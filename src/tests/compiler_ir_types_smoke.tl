@@ -1589,7 +1589,8 @@
 
 ;; Arenas destroyed from here on are poisoned, so a read of a retired label
 ;; generation traps instead of passing silently.
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (compiler-ir-smoke-label-spelling [index : i64]) : String
   (str_cat.str-cat "ir-smoke-label-" (string.int->string index)))
@@ -3409,7 +3410,7 @@
         (operand-var 10)
         (operand-var 11)
         (operand-var 12)
-        true
+        1
         4
         (I64))]
     [(= index 29)
@@ -3586,7 +3587,7 @@
     [(= index 25) " A10 S11 V12 | dst -1 | succ"]
     [(= index 26) " A10 S11 V12 M13 | dst -1 | succ"]
     [(= index 27) " A10 S11 M12 | dst 1 | succ"]
-    [(= index 28) " A10 A11 S12 | dst 1 | succ"]
+    [(= index 28) " A10 V11 S12 | dst 1 | succ"]
     [(= index 29) " V10 V11 V12 S13 | dst 1 | succ"]
     [(= index 30) " S10 S11 | dst 1 | succ"]
     [(= index 31) " | dst 1 | succ"]
@@ -6953,7 +6954,7 @@
               v0
               v0
               v0
-              false
+              0
               4
               t0)))
         151

@@ -141,29 +141,42 @@
 
 (cfg
   compiler-arena-debug
-  (extern (tl_arena_debug_protect_never_reset [handle : i64]) : unit (:symbol "tl_arena_debug_protect_never_reset")))
+  (unsafe
+    (extern (tl_arena_debug_protect_never_reset [handle : i64]) : unit (:symbol "tl_arena_debug_protect_never_reset"))))
+
 (cfg
   compiler-arena-debug
-  (extern (tl_arena_debug_assert_pool_install [handle : i64]) : unit (:symbol "tl_arena_debug_assert_pool_install")))
+  (unsafe
+    (extern (tl_arena_debug_assert_pool_install [handle : i64]) : unit (:symbol "tl_arena_debug_assert_pool_install"))))
 
 (define (compiler-arena-debug-protect-never-reset! [_handle : i64]) : unit
-  (cfg compiler-arena-debug (tl_arena_debug_protect_never_reset _handle) unit))
+  (cfg
+    compiler-arena-debug
+    (unsafe
+      (tl_arena_debug_protect_never_reset _handle))
+    unit))
 
 (cfg
   compiler-arena-debug
-  (extern (tl_arena_debug_retire_protected [handle : i64]) : unit (:symbol "tl_arena_debug_retire_protected")))
+  (unsafe
+    (extern (tl_arena_debug_retire_protected [handle : i64]) : unit (:symbol "tl_arena_debug_retire_protected"))))
 
 ;; Only an explicit terminal owner boundary may call this after unpublishing
 ;; every retained view. Ordinary destroy/reset remains forbidden in debug mode.
 (define (compiler-arena-retire-protected-owner! [handle : i64]) : unit
   (cfg
     compiler-arena-debug
-    (tl_arena_debug_retire_protected handle)
+    (unsafe
+      (tl_arena_debug_retire_protected handle))
     (unsafe
       (arena.tl_arena_destroy handle))))
 
 (define (compiler-arena-debug-assert-pool-install! [_handle : i64]) : unit
-  (cfg compiler-arena-debug (tl_arena_debug_assert_pool_install _handle) unit))
+  (cfg
+    compiler-arena-debug
+    (unsafe
+      (tl_arena_debug_assert_pool_install _handle))
+    unit))
 
 ;; Compiler AST pool storage starts with 16 MiB instead of a general arena's
 ;; 64 MiB. Larger inputs append general chunks that pack multiple segments.
@@ -195,7 +208,9 @@
 ;; id. Rendering must decode the latter instead of indexing the intern pool with
 ;; the composite value.
 (define (ast-nominal-name-id-part-display [name-id : i64]) : String
-  (ci.intern-syntax-name-text-or name-id "<structural-nominal>"))
+  (ci.intern-syntax-name-text-or
+    (ci.intern-active-syntax-source-name-id-or name-id false name-id)
+    "<structural-nominal>"))
 
 (define (ast-nominal-name-id-display [name-id : i64]) : String
   (if (or
@@ -995,6 +1010,13 @@
 (defenum AstMatch
   (Match i64 AstMatchArmList))
 
+;; The bytes of a loader-generated payload. An `include-str-lzss` payload stays
+;; its source text and preset window until something emits it, so a program that
+;; is only checked compresses nothing. `compiler_binary_data` reads either.
+(defenum AstBinaryData
+  (Stored String)
+  (LzssSource String String))
+
 (defenum AstExpr
   (Spanned i64 AstSourceSpan)
   (Literal AstLiteral)
@@ -1115,7 +1137,7 @@
   ;; Loader-generated payload for `(include-bin name "path")`. This is not a
   ;; source expression; it typechecks as `(__tl_dyn-array u8)` and lowers to
   ;; static data.
-  (BinaryData String)
+  (BinaryData (Box AstBinaryData))
   (ProgramArgc)
   (ProgramArgv)
   (ProgramEnvp)
@@ -7127,26 +7149,6 @@
       (set! (array-ref kinds.slots index) kind)
       unit)))
 
-(define (ast-macro-type-kind-list-eq-at?
-  [a : (& a AstMacroTypeKindList)]
-  [b : (& b AstMacroTypeKindList)]
-  [index : i64]) : bool
-  (if (not
-    (= (ast-macro-type-kind-list-len a) (ast-macro-type-kind-list-len b)))
-    false
-    (if (>= index (ast-macro-type-kind-list-len a))
-      true
-      (and
-        (=
-          (ast-macro-type-kind-list-get a index 0)
-          (ast-macro-type-kind-list-get b index 0))
-        (ast-macro-type-kind-list-eq-at? a b (+ index 1))))))
-
-(define (ast-macro-type-kind-list-eq?
-  [a : (& a AstMacroTypeKindList)]
-  [b : (& b AstMacroTypeKindList)]) : bool
-  (ast-macro-type-kind-list-eq-at? a b 0))
-
 (define (ast-macro-type-kind-list-copy-from
   [source : (& source AstMacroTypeKindList)]
   [out : (&mut out AstMacroTypeKindList)]
@@ -9202,6 +9204,30 @@
     children
     cur))
 
+;; A payload whose bytes are `bytes` as they stand.
+(define (ast-expr-stored-bytes [bytes : String]) : AstExpr
+  (AstExpr.BinaryData (box (AstBinaryData.Stored bytes))))
+
+(define (ast-binary-data-eq? [a : (& AstBinaryData)] [b : (& AstBinaryData)]) : bool
+  (match a
+    [(Stored left)
+      (match b
+        [(Stored right) (string.eq left right)]
+        [_ false])]
+    [(LzssSource left left-window)
+      (match b
+        [(LzssSource right right-window)
+          (and (string.eq left right) (string.eq left-window right-window))]
+        [_ false])]))
+
+(define (ast-binary-data-copy [data : (& data AstBinaryData)]) : (Box
+    AstBinaryData)
+  (box
+    (match data
+      [(Stored bytes) (AstBinaryData.Stored (string.copy bytes))]
+      [(LzssSource text window)
+        (AstBinaryData.LzssSource (string.copy text) (string.copy window))])))
+
 ;; A copy of one node that owns its payloads: fresh child lists and boxes, and
 ;; clones of every type, pattern, literal and byte string, over the same child
 ;; ids. A `Spanned` node's span is the one payload the walk does not visit, so
@@ -9213,7 +9239,7 @@
   `(clone-ast-literal (& ,literal)))
 
 (defmacro (ast-child-clone-bytes [bytes : Expr]) : Expr
-  `(string.copy (& ,bytes)))
+  `(ast-binary-data-copy (& (deref ,bytes))))
 
 (define (ast-expr-clone-node [expr : (& AstExpr)]) : AstExpr
   (match expr
@@ -9866,7 +9892,8 @@
           [_ false])]
       [(AstExpr.BinaryData a0)
         (match ,r
-          [(AstExpr.BinaryData b0) (string.eq a0 b0)]
+          [(AstExpr.BinaryData b0)
+            (ast-binary-data-eq? (& (deref a0)) (& (deref b0)))]
           [_ false])]
       [(AstExpr.ProgramArgc)
         (match ,r
@@ -12563,7 +12590,7 @@
   `(ast-compaction-remap-literal ,lit))
 
 (defmacro (ast-compaction-remap-bytes-hook [_remap : Expr] [bytes : Expr]) : Expr
-  `(ast-compaction-copy-string ,bytes))
+  `(ast-binary-data-copy (& (deref ,bytes))))
 
 (define (ast-compaction-remap-pattern
   [remap : (& remap AstProgramCompactionRemap)]
@@ -13766,17 +13793,6 @@
   (match abi
     [(CVarargsTyped ty) ty]
     [_ (Unit)]))
-
-(define (ast-lifetime-list-eq-at?
-  [a : (& a AstLifetimeList)]
-  [b : (& b AstLifetimeList)]
-  [len : i64]) : bool
-  (for [index (iterator.range 0 len)]
-    (unless
-      (= (array-ref a.slots index) (array-ref b.slots index))
-      (return false))
-    unit)
-  true)
 
 (define (ast-type-eq? [a : AstType] [b : AstType]) : bool
   (ast-type-children-eq?

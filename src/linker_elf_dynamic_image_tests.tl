@@ -5,6 +5,7 @@
 (import linker_elf_dynamic_bind as bind)
 (import linker_elf_dynamic_loader as loader)
 (import linker_elf_dynamic as dynamic)
+(import linker_elf_dynamic_tests as dynamic_tests)
 (import linker_elf_version_codec as versions)
 (import linker_elf_dso_select as select)
 (import linker_elf_image_validate as validate)
@@ -456,7 +457,11 @@
         (test.assert-i64-eq dynsym.link 4 ".dynsym links .dynstr")
         (let
           [rows : (__tl_dyn-array dynamic.DynamicSymbol)
-            (dynamic.decode-dynsym (& i.bytes) dynsym.offset count (&mut check))]
+            (dynamic_tests.decode-dynsym
+              (& i.bytes)
+              dynsym.offset
+              count
+              (&mut check))]
           (test.assert-true check.ok "decode .dynsym")
           (for [k (iterator.range 1 count)]
             (let

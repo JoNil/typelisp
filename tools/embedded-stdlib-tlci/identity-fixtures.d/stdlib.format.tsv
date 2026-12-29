@@ -54,5 +54,6 @@ stdlib.format/format-prepare-print-plan!	3	variadic	expr	tests/integration/forma
 stdlib.format/format-print-plan!	4	fixed	expr	tests/integration/format_stdio_scoped_dispatch.tl	ok	default	assembly
 stdlib.format/format-print-stream!	2	variadic	expr	tests/integration/format_stdio_live_writer.tl	ok	default	assembly
 stdlib.format/format-writer-hook-probe	1	fixed	expr	tests/integration/format_stdio_scoped_dispatch.tl	ok	default	assembly
+stdlib.format/debug-ordering	0	fixed	decls	stdlib/tests/format_debug_unordered.tl	ok	default	assembly
 stdlib.format/debug-unordered!	4	fixed	expr	stdlib/tests/format_debug_unordered.tl	ok	default	assembly
 stdlib.format/debug-unordered-fragment!	5	fixed	expr	stdlib/tests/format_debug_unordered.tl	ok	default	assembly

@@ -1,0 +1,434 @@
+# A `: Module` macro or cross-module `: Decls` `(module ...)` may not add
+# declarations to an existing hand-written module (#13047).
+do none
+target -
+opt 0 2
+
+case macro-handwritten-module-orders
+file made.tl
+(define (get) : i64
+  (let [t (array 1 2)] (array-length (& t))))
+end-file
+file g.tl
+(defmacro (y) : Module
+  `(begin
+    (module made)
+    (define (array-length [a : (& (Array i32 2))]) : i64 9)
+    (define (q) : i64 1)))
+end-file
+file gd.tl
+(defmacro (yd) : Decls
+  `(begin
+    (module made)
+    (define (array-length [a : (& (Array i32 2))]) : i64 9)
+    (define (q) : i64 1)))
+(defmacro (yd-body) : Decls
+  `(module made
+    (define (array-length [a : (& (Array i32 2))]) : i64 9)
+    (define (q) : i64 1)))
+end-file
+file h.tl
+(defmacro (load-made) : Decls
+  `(import made))
+end-file
+file wrap.tl
+(import made)
+(define (go) : i64 (made.get))
+end-file
+file hw.tl
+(defmacro (load-wrap) : Decls
+  `(import wrap))
+end-file
+file main_mod_a.tl
+(import made)
+(import g)
+(import (g.y) as m)
+(define (main) : i64 (+ (* 10 (made.get)) (m.q)))
+end-file
+file main_mod_b.tl
+(import g)
+(import (g.y) as m)
+(import made)
+(define (main) : i64 (+ (* 10 (made.get)) (m.q)))
+end-file
+file main_decls_a.tl
+(import made)
+(import gd)
+(gd.yd)
+(define (main) : i64 (+ (* 10 (made.get)) (made.q)))
+end-file
+file main_decls_b.tl
+(import gd)
+(gd.yd)
+(import made)
+(define (main) : i64 (+ (* 10 (made.get)) (made.q)))
+end-file
+file main_order3_direct.tl
+(import g)
+(import h)
+(import (g.y) as m)
+(h.load-made)
+(define (main) : i64 (+ (* 10 (made.get)) (m.q)))
+end-file
+file main_order3_transitive.tl
+(import g)
+(import hw)
+(import (g.y) as m)
+(hw.load-wrap)
+(define (main) : i64 (+ (* 10 (wrap.go)) (m.q)))
+end-file
+file main_order3_decls.tl
+(import gd)
+(import h)
+(gd.yd-body)
+(h.load-made)
+(define (main) : i64 (+ (* 10 (made.get)) (made.q)))
+end-file
+step mod-a-prebuilt
+run run "{{dir}}/main_mod_a.tl" --opt-level {{opt}}
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `made`
+step mod-a-source
+run run "{{dir}}/main_mod_a.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `made`
+step mod-b-prebuilt
+run run "{{dir}}/main_mod_b.tl" --opt-level {{opt}}
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `made`
+step mod-b-source
+run run "{{dir}}/main_mod_b.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `made`
+step decls-a-prebuilt
+run run "{{dir}}/main_decls_a.tl" --opt-level {{opt}}
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `made`
+step decls-a-source
+run run "{{dir}}/main_decls_a.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `made`
+step decls-b-prebuilt
+run run "{{dir}}/main_decls_b.tl" --opt-level {{opt}}
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `made`
+step decls-b-source
+run run "{{dir}}/main_decls_b.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `made`
+step order3-direct-prebuilt
+run run "{{dir}}/main_order3_direct.tl" --opt-level {{opt}}
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `made`
+step order3-direct-source
+run run "{{dir}}/main_order3_direct.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `made`
+step order3-transitive-prebuilt
+run run "{{dir}}/main_order3_transitive.tl" --opt-level {{opt}}
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `made`
+step order3-transitive-source
+run run "{{dir}}/main_order3_transitive.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `made`
+step order3-decls-prebuilt
+run run "{{dir}}/main_order3_decls.tl" --opt-level {{opt}}
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `made`
+step order3-decls-source
+run run "{{dir}}/main_order3_decls.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `made`
+
+case macro-handwritten-root-and-empty
+opt 0
+file g_root.tl
+(defmacro (y) : Module
+  `(begin
+    (module main)
+    (define (array-length [a : (& (Array i32 2))]) : i64 9)
+    (define (q) : i64 1)))
+end-file
+file main_root.tl
+(module main)
+(import g_root)
+(import (g_root.y) as m)
+(define (get) : i64 (let [t (array 1 2)] (array-length (& t))))
+(define (main) : i64 (+ (* 10 (get)) (m.q)))
+end-file
+file empty_made.tl
+end-file
+file g_empty.tl
+(defmacro (y) : Module
+  `(begin
+    (module empty_made)
+    (define (q) : i64 1)))
+end-file
+file main_empty.tl
+(import empty_made)
+(import g_empty)
+(import (g_empty.y) as m)
+(define (main) : i64 (m.q))
+end-file
+step root-prebuilt
+run run "{{dir}}/main_root.tl" --opt-level 0
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `main`
+step root-source
+run run "{{dir}}/main_root.tl" --opt-level 0 --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `main`
+step empty-prebuilt
+run run "{{dir}}/main_empty.tl" --opt-level 0
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `empty_made`
+step empty-source
+run run "{{dir}}/main_empty.tl" --opt-level 0 --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `empty_made`
+
+case macro-handwritten-stdlib-parity
+file g_str.tl
+(defmacro (add) : Module
+  `(begin
+    (module stdlib.string)
+    (define (mine) : i64 42)))
+end-file
+file h_str.tl
+(defmacro (load-str) : Decls
+  `(import stdlib.string))
+end-file
+file unimported.tl
+(import g_str)
+(import (g_str.add) as x)
+(define (main) : i64 (x.mine))
+end-file
+file imported.tl
+(import stdlib.string)
+(import g_str)
+(import (g_str.add) as x)
+(define (main) : i64 (x.mine))
+end-file
+file order3_str.tl
+(import g_str)
+(import h_str)
+(import (g_str.add) as x)
+(h_str.load-str)
+(define (main) : i64 (x.mine))
+end-file
+step unimported-prebuilt
+run run "{{dir}}/unimported.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step unimported-source
+run run "{{dir}}/unimported.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step imported-prebuilt
+run run "{{dir}}/imported.tl" --opt-level {{opt}}
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
+step imported-source
+run run "{{dir}}/imported.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
+step order3-str-prebuilt
+run run "{{dir}}/order3_str.tl" --opt-level {{opt}}
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
+step order3-str-source
+run run "{{dir}}/order3_str.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
+
+case macro-handwritten-dep-tli
+opt 0 2
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(define (get) : i64
+  (let [t (array 1 2)] (array-length (& t))))
+end-file
+file dep_empty/typelisp.pkg
+(package (name "dep_empty") (version "1") (kind lib))
+end-file
+file dep_empty/src/lib.tl
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/g.tl
+(defmacro (y) : Module
+  `(begin
+    (module dep.src.lib)
+    (define (array-length [a : (& (Array i32 2))]) : i64 9)
+    (define (q) : i64 1)))
+end-file
+file app/src/main.tl
+(import dep.src.lib as lib)
+(import src.g as g)
+(import (g.y) as m)
+(define (main) : i64 (+ (* 10 (lib.get)) (m.q)))
+end-file
+file app_empty/typelisp.pkg
+(package (name "app_empty") (version "1") (kind bin) (dependencies (dep_empty "../dep_empty")))
+end-file
+file app_empty/src/g.tl
+(defmacro (ye) : Module
+  `(begin
+    (module dep_empty.src.lib)
+    (define (q) : i64 1)))
+end-file
+file app_empty/src/main.tl
+(import dep_empty.src.lib as empty)
+(import src.g as g)
+(import (g.ye) as m)
+(define (main) : i64 (m.q))
+end-file
+step dep-tli-prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `dep.src.lib`
+step dep-tli-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `dep.src.lib`
+step dep-empty-tli-prebuilt
+sh rm -rf "{{dir}}/dep_empty/target" "{{dir}}/app_empty/target"
+run run --manifest-path "{{dir}}/app_empty/typelisp.pkg" --opt-level {{opt}}
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `dep_empty.src.lib`
+step dep-empty-tli-source
+sh rm -rf "{{dir}}/dep_empty/target" "{{dir}}/app_empty/target"
+run run --manifest-path "{{dir}}/app_empty/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `dep_empty.src.lib`
+
+case macro-handwritten-accepted-neighbors
+file decls_local.tl
+(defmacro (add-helper) : Decls
+  `(define (helper) : i64 20))
+(defmacro (add-self) : Decls
+  `(begin
+    (module caller_mod)
+    (define (self-helper) : i64 12)))
+end-file
+file caller_mod.tl
+(module caller_mod)
+(import decls_local)
+(decls_local.add-helper)
+(decls_local.add-self)
+(define (total) : i64 (+ (helper) (self-helper)))
+end-file
+file fresh_gen.tl
+(defmacro (make-fresh) : Module
+  `(begin
+    (module generated.fresh_neighbor)
+    (define (ten) : i64 10)))
+end-file
+file main.tl
+(import caller_mod)
+(import fresh_gen)
+(import (fresh_gen.make-fresh) as fg)
+(import stdlib.vector as vector)
+(import stdlib.sort as sort)
+(import (vector.vector i64) as iv)
+(import (sort.vec i64) as is)
+(define (main) : i64
+  (let [v : iv.Vec (iv.new)]
+    (iv.push-ref! (&mut v) 2)
+    (iv.push-ref! (&mut v) 0)
+    (is.sort! (&mut v))
+    (+ (caller_mod.total) (fg.ten) (iv.get (& v) 0 99))))
+end-file
+step neighbors-prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step neighbors-source
+run run "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+
+case macro-handwritten-lazy-tli-generated-extend
+opt 0 2
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.vector)
+(import (stdlib.vector.vector i16) as iv)
+(define (get-base) : i64
+  (let
+    [v : iv.Vec (iv.new)]
+    (iv.push-ref! (&mut v) (cast 20 : i16))
+    (cast (iv.get (& v) 0 (cast 0 : i16)) : i64)))
+end-file
+file app_load_first/typelisp.pkg
+(package (name "app_load_first") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app_load_first/src/h.tl
+(defmacro (load-dep) : Decls
+  `(import dep.src.lib as dep_lib))
+end-file
+file app_load_first/src/main.tl
+(import stdlib.vector)
+(import stdlib.sort)
+(import src.h as h)
+(h.load-dep)
+(import (stdlib.vector.vector i16) as iv)
+(import (stdlib.sort.vec i16) as isort)
+(define (main) : i64
+  (let
+    [v : iv.Vec (iv.new)]
+    (iv.push-ref! (&mut v) (cast 22 : i16))
+    (iv.push-ref! (&mut v) (cast 10 : i16))
+    (isort.sort! (&mut v))
+    (+ (dep_lib.get-base) (cast (iv.get (& v) 1 (cast 0 : i16)) : i64))))
+end-file
+file app_ext_first/typelisp.pkg
+(package (name "app_ext_first") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app_ext_first/src/h.tl
+(defmacro (load-dep) : Decls
+  `(import dep.src.lib as dep_lib))
+end-file
+file app_ext_first/src/main.tl
+(import stdlib.vector)
+(import stdlib.sort)
+(import src.h as h)
+(import (stdlib.vector.vector i16) as iv)
+(import (stdlib.sort.vec i16) as isort)
+(h.load-dep)
+(define (main) : i64
+  (let
+    [v : iv.Vec (iv.new)]
+    (iv.push-ref! (&mut v) (cast 22 : i16))
+    (iv.push-ref! (&mut v) (cast 10 : i16))
+    (isort.sort! (&mut v))
+    (+ (dep_lib.get-base) (cast (iv.get (& v) 1 (cast 0 : i16)) : i64))))
+end-file
+step load-first-prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_load_first/target"
+run run --manifest-path "{{dir}}/app_load_first/typelisp.pkg" --opt-level {{opt}}
+exit 42
+stderr empty
+step load-first-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_load_first/target"
+run run --manifest-path "{{dir}}/app_load_first/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step ext-first-prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_ext_first/target"
+run run --manifest-path "{{dir}}/app_ext_first/typelisp.pkg" --opt-level {{opt}}
+exit 42
+stderr empty
+step ext-first-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_ext_first/target"
+run run --manifest-path "{{dir}}/app_ext_first/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty

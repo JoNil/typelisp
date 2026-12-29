@@ -316,16 +316,6 @@
 (define (tli-hydrate-name [text : (& str)]) : i64
   (intern.intern-slice text 0 (string.string-length text)))
 
-;; `known-id` is the intern id of `known`. Equal text would intern to it again,
-;; so the probe is skipped; intern order is unchanged.
-(define (tli-hydrate-name-or-known
-  [text : (& str)]
-  [known : (& str)]
-  [known-id : i64]) : i64
-  (if (string.eq text known)
-    known-id
-    (tli-hydrate-name text)))
-
 (define (tli-hydrate-nominal-name [name : (& str)]) : i64
   (ast.ast-nominal-name-id-key (tli-hydrate-name name)))
 
@@ -436,17 +426,11 @@
 
 (defstruct TliHydratedFunction
   (name i64)
-  (module-name i64)
-  (link-symbol i64)
   (signature-id i64)
   (abi ast.AstExternAbi)
   (effect-flags i64))
 
-;; `module-id` is the intern id of `module-name`, the owning record's name.
-(define (tli-hydrate-function
-  [row : (& tli.TliFnDecl)]
-  [module-name : (& str)]
-  [module-id : i64]) : TliHydratedFunction
+(define (tli-hydrate-function [row : (& tli.TliFnDecl)]) : TliHydratedFunction
   (let
     [count : i64 (array-length row.params)]
     [fixed-count : i64
@@ -468,11 +452,8 @@
             (ast.AstExternAbi.CVarargsTyped
               (ast.ty-node-get
                 (tli-hydrate-type-id (& (array-ref row.params fixed-count).ty))))])]
-      [name-id : i64 (tli-hydrate-name (& row.name))]
       (TliHydratedFunction
-        name-id
-        (tli-hydrate-name-or-known (& row.module-name) module-name module-id)
-        (tli-hydrate-name-or-known (& row.link-symbol) (& row.name) name-id)
+        (tli-hydrate-name (& row.name))
         (ast.ty-node-push
           (&
             (ast.AstType.Func
@@ -480,23 +461,6 @@
               (tli-hydrate-type-id (& row.return-type)))))
         abi
         row.summary.effect-flags))))
-
-(defstruct TliHydratedValue
-  (name i64)
-  (module-name i64)
-  (link-symbol i64)
-  (type-id i64)
-  (flags i64)
-  (is-extern bool))
-
-(define (tli-hydrate-value [row : (& tli.TliValueDecl)]) : TliHydratedValue
-  (TliHydratedValue
-    (tli-hydrate-name (& row.name))
-    (tli-hydrate-name (& row.module-name))
-    (tli-hydrate-name (& row.link-symbol))
-    (tli-hydrate-type-id (& row.ty))
-    row.flags
-    row.is-extern))
 
 (defenum TliNativeMacro
   (Native i64 i64 u8)
@@ -951,7 +915,9 @@
       [body-len : i64
         (tli-hydrate-archive-symbol-body! name scratch-ptr one-pass?)]
       [len : i64 (+ body-len 4)]
-      [dst : (MutPtr u8) (string.string-runtime-alloc len)]
+      [dst : (MutPtr u8)
+        (unsafe
+          (string.string-runtime-alloc len))]
       (unsafe
         (ptr-write! dst (cast 95 : u8)))
       (unsafe
@@ -1134,18 +1100,19 @@
   (ret ast.AstType)
   (body-id i64))
 
+(defstruct TliHydratedMacroSource
+  (module-id i64)
+  (source-path-id i64)
+  (source-sha256 (Array u8 32))
+  (source-cfg-names (__tl_dyn-array String)))
+
 (defstruct TliHydratedMacroEntry
   (identity-id i64)
   (flags i64)
   (result-kind u8)
   (tlci-entry-index i64)
   (tlci-catalog-sha256 (Array u8 32))
-  ;; The interpreted fallback re-reads the defining source: only the module,
-  ;; source path, digest and cfgs this interface was produced from select its body.
-  (module-id i64)
-  (source-path-id i64)
-  (source-sha256 (Array u8 32))
-  (source-cfg-names (__tl_dyn-array String))
+  (source-slot i64)
   ;; Cached fallback AST body ids for the active pool context (avoids
   ;; re-parsing the declaring source on repeated expansions of macros from
   ;; the same file).
@@ -1163,6 +1130,7 @@
 (import (vector.vector TliHydratedFnSummaryRow core) as fn_summary_vec)
 (import (vector.vector TliHydratedSpmdInline core) as spmd_inline_vec)
 (import (vector.vector TliHydratedMacroEntry core) as macro_vec)
+(import (vector.vector TliHydratedMacroSource core) as macro_source_vec)
 (import (vector.vector TliHydratedTypeLayout core) as layout_vec)
 (import (vector.vector (__tl_dyn-array i64) core) as archive_symbols_vec)
 (import (vector.vector (__tl_dyn-array TliHydratedGlobalWrite) core) as write_set_vec)
@@ -1202,6 +1170,13 @@
   (No)
   (Some tli.TliDecodeFailure))
 
+(defstruct TliHydratedGenerated
+  (digest i64)
+  ;; The source that generated it.
+  (place-id i64))
+
+(import (vector.vector TliHydratedGenerated core) as generated_vec)
+
 (defstruct TliHydratedFacts
   ;; End of the `startup-order` prefix whose modules may defer; -2 awaits the
   ;; entry's imports.
@@ -1222,6 +1197,8 @@
   (any-fn-program-shadow bool)
   ;; Module id -> the provenance id of the rows its interface projected.
   (hydrated-modules tli_i64_map.Map)
+  ;; Module ids projected from records with `tli-module-is-generated`.
+  (hydrated-generated-modules tli_i64_map.Map)
   (fn-summary-slots tli_i64_map.Map)
   (fn-summary-by-link-slots tli_i64_map.Map)
   (fn-summaries fn_summary_vec.Vec)
@@ -1232,6 +1209,7 @@
   (spmd-inline-entries spmd_inline_vec.Vec)
   (macro-slots tli_i64_map.Map)
   (macros macro_vec.Vec)
+  (macro-sources macro_source_vec.Vec)
   (cleanup-link-symbols tli_i64_map.Map)
   (type-layout-slots tli_i64_map.Map)
   (type-layouts layout_vec.Vec)
@@ -1251,7 +1229,62 @@
   ;; Every projected record's `global-write-sets`, each symbol interned once,
   ;; and the slot of row 0 of the record being projected.
   (write-sets write_set_vec.Vec)
-  (write-set-base i64))
+  (write-set-base i64)
+  ;; Every projected record's `generated`, and (module, name) -> its slot.
+  (generated generated_vec.Vec)
+  (generated-slots tli_i64_map.Map))
+
+;: The slot in `facts.generated` of what an interface generated as NAME-ID in
+;: the module, or -1.
+(define (tli-hydrated-generated-slot
+  [facts : (& TliHydratedFacts)]
+  [module-id : i64]
+  [name-id : i64]) : i64
+  (tli_i64_map.get-value-or
+    (& facts.generated-slots)
+    (tli-generated-key module-id name-id)
+    -1))
+
+(define (tli-generated-key [module-id : i64] [name-id : i64]) : i64
+  (intern_state.intern-structural-key-raw
+    (intern_state.intern-structural-session-composite-pair-key
+      (tli-template-structural-session)
+      module-id
+      name-id)))
+
+(define (tli-hydrate-generated!
+  [facts : (&mut TliHydratedFacts)]
+  [record : (& tli.TliModuleRecord)]
+  [place-id : i64]) : unit
+  (for [i (iterator.range 0 (array-length record.generated))]
+    (let
+      [row (& (array-ref record.generated i))]
+      [key : i64
+        (tli-generated-key
+          (tli-hydrate-name (& row.module-name))
+          (tli-hydrate-name (& row.name)))]
+      [slot : i64 (tli_i64_map.get-value-or (& facts.generated-slots) key -1)]
+      (cond
+        [(< slot 0)
+          (tli_i64_map.insert-ref!
+            (&mut facts.generated-slots)
+            key
+            facts.generated.len)
+          (generated_vec.push-ref!
+            (&mut facts.generated)
+            (TliHydratedGenerated row.digest place-id))]
+        [(!= (array-ref facts.generated.slots slot).digest row.digest)
+          (set!
+            facts.failure
+            (TliOptionalFailure.Some
+              (tli.TliDecodeFailure
+                (tli.TliDecodeError.DigestMismatch)
+                0
+                (str_cat.str-cat
+                  "incompatible generated module `"
+                  (& row.module-name)
+                  "` across interfaces"))))]
+        [else unit]))))
 
 (define (tli-hydrated-facts-new [module-count : i64]) : TliHydratedFacts
   (TliHydratedFacts
@@ -1268,6 +1301,7 @@
     0
     false
     (tli_i64_map.with-capacity 32)
+    (tli_i64_map.with-capacity 8)
     (tli_i64_map.with-capacity 256)
     (tli_i64_map.with-capacity 256)
     (fn_summary_vec.new)
@@ -1276,6 +1310,7 @@
     (spmd_inline_vec.new)
     (tli_i64_map.with-capacity 64)
     (macro_vec.new)
+    (macro_source_vec.new)
     (tli_i64_map.with-capacity 4)
     (tli_i64_map.with-capacity 128)
     (layout_vec.new)
@@ -1286,7 +1321,9 @@
     (tli_i64_vec.new)
     (tli_i64_vec.new)
     (write_set_vec.new)
-    0))
+    0
+    (generated_vec.new)
+    (tli_i64_map.with-capacity 0)))
 
 (define (tli-link-slot [facts : (& TliHydratedFacts)] [link-id : i64]) : i64
   (tli_i64_map.get-value-or (& facts.fn-summary-by-link-slots) link-id -1))
@@ -1309,6 +1346,11 @@
   [facts : (& TliHydratedFacts)]
   [module-id : i64]) : i64
   (tli_i64_map.get-value-or (& facts.hydrated-modules) module-id -1))
+
+(define (tli-hydrated-facts-module-generated?
+  [facts : (& TliHydratedFacts)]
+  [module-id : i64]) : bool
+  (tli_i64_map.contains? (& facts.hydrated-generated-modules) module-id))
 
 (define (tli-hydrated-facts-fn-summary-slot
   [facts : (& TliHydratedFacts)]
@@ -1394,13 +1436,6 @@
   (set! (array-ref facts.macros.slots slot).fallback-pool-bases pool-bases)
   (set! (array-ref facts.macros.slots slot).fallback-body-id body-id))
 
-;; What the interpreted fallback needs to re-read a hydrated macro's body.
-(defstruct TliHydratedMacroSource
-  (module-id i64)
-  (source-path-id i64)
-  (source-sha256 (Array u8 32))
-  (source-cfg-names (__tl_dyn-array String)))
-
 (define (tli-hydrated-facts-macro-fallback-replaying?
   [facts : (& TliHydratedFacts)]
   [slot : i64]) : bool
@@ -1416,17 +1451,13 @@
   [facts : (& TliHydratedFacts)]
   [slot : i64]) : TliHydratedMacroSource
   (let
-    [digest : (Array u8 32) (make-array u8 32)]
-    (for [index (iterator.range 0 32)]
-      (set!
-        (array-ref digest index)
-        (array-ref (tli-hydrated-facts-macro-at facts slot).source-sha256 index)))
+    [index : i64 (tli-hydrated-facts-macro-at facts slot).source-slot]
+    [source (& (array-ref facts.macro-sources.slots index))]
     (TliHydratedMacroSource
-      (tli-hydrated-facts-macro-at facts slot).module-id
-      (tli-hydrated-facts-macro-at facts slot).source-path-id
-      digest
-      (tli-hydrate-string-array-copy
-        (& (array-ref facts.macros.slots slot).source-cfg-names)))))
+      source.module-id
+      source.source-path-id
+      source.source-sha256
+      (tli-hydrate-string-array-copy (& source.source-cfg-names)))))
 
 ;; The fallback may read a body only from the exact source text the interface
 ;; was produced from.
@@ -1538,7 +1569,7 @@
             [copy : (__tl_dyn-array u8) (__tl_make-array u8 n)]
             (for [i (iterator.range 0 n)]
               (set! (array-ref copy i) (array-ref raw i)))
-            (ast.AstExpr.BinaryData
+            (ast.ast-expr-stored-bytes
               (byte_buf.to-string (byte_buf.from-array copy))))]
         [_ (ast.AstExpr.Literal (ast.AstLiteral.Unit))])]
     (ast.ast-node-pool-context-expr-push pools node)))
@@ -2443,24 +2474,18 @@
   [package-version : (& str)]
   [spmd-callables : (& tlci.TlciSpmdCallables)]
   [source-path : (& str)]
-  [module-name : (& str)]
   [mod-id : i64]
   [prov-id : i64]
   [record-index : i64]
   [fn-index : i64]) : i64
   (let
-    [fn-info : TliHydratedFunction
-      (tli-hydrate-function row module-name mod-id)]
+    [fn-info : TliHydratedFunction (tli-hydrate-function row)]
     [eflags : i64 row.summary.effect-flags]
     [unsafe-decl : bool (!= (bit-and eflags 1) 0)]
     [meta : ast.AstDeclMeta (tli-hydrate-fn-meta eflags)]
     [archive-sym : String
       (tli-hydrate-archive-fn-symbol-with-mode is-stdlib source-path row)]
-    [archive-sym-id : i64
-      (tli-hydrate-name-or-known
-        (& archive-sym)
-        (& row.link-symbol)
-        fn-info.link-symbol)]
+    [archive-sym-id : i64 (tli-hydrate-name (& archive-sym))]
     [ext-flags : i64
       (if row.is-extern
         row.extern-flags
@@ -2670,7 +2695,7 @@
   [mod-id : i64]
   [prov-id : i64]) : i64
   (let
-    [val-info : TliHydratedValue (tli-hydrate-value row)]
+    [name : i64 (tli-hydrate-name (& row.name))]
     [comptime-only : bool (!= (bit-and row.flags 1) 0)]
     [unsafe-decl : bool (!= (bit-and row.flags 2) 0)]
     [has-const : bool
@@ -2678,7 +2703,7 @@
         [(None) false]
         [_ true])]
     [meta : ast.AstDeclMeta (tli-hydrate-decl-meta comptime-only 0)]
-    [ty : ast.AstType (ast.ty-node-get val-info.type-id)]
+    [ty : ast.AstType (ast.ty-node-get (tli-hydrate-type-id (& row.ty)))]
     (if (and comptime-only has-const (not row.is-extern))
       (let
         [expr-id : i64
@@ -2686,7 +2711,7 @@
         [decl : ast.AstDecl
           (tli-hydrate-wrap-unsafe
             unsafe-decl
-            (ast.AstDecl.Def meta val-info.name (Some ty) expr-id))]
+            (ast.AstDecl.Def meta name (Some ty) expr-id))]
         (tli-hydrate-push-decl!
           decls
           paths
@@ -2724,7 +2749,7 @@
             unsafe-decl
             (ast.AstDecl.Extern
               meta
-              val-info.name
+              name
               (ast.AstExternKind.Value)
               (box ext-meta)
               ty))]
@@ -2760,10 +2785,8 @@
   [paths : (&mut ast.AstDeclPathList)]
   [modules : (&mut ast.AstDeclModuleList)]
   [row : (& tli.TliMacroHandle)]
-  [source-sha256 : (& (Array u8 32))]
-  [source-cfg-names : (& (__tl_dyn-array String))]
   [source-path : (& str)]
-  [source-path-id : i64]
+  [source-slot : i64]
   [mod-id : i64]
   [prov-id : i64]) : unit
   (let
@@ -2811,10 +2834,7 @@
             row.result-kind
             row.tlci-entry-index
             row.tlci-catalog-sha256
-            mod-id
-            source-path-id
-            (deref source-sha256)
-            (tli-hydrate-string-array-copy source-cfg-names)
+            source-slot
             0
             -1
             false))
@@ -3067,7 +3087,14 @@
       (unsafe
         (arena.from-raw-handle facts.owner-arena))
       (tli_i64_map.insert-ref! (&mut facts.hydrated-modules) mod-id prov-id)
-      (tli-hydrate-record-call-sets! facts record))
+      (when
+        (!= (bit-and record.flags tli.tli-module-is-generated) 0)
+        (tli_i64_map.insert-ref!
+          (&mut facts.hydrated-generated-modules)
+          mod-id
+          1))
+      (tli-hydrate-record-call-sets! facts record)
+      (tli-hydrate-generated! facts record prov-id))
     (tli-hydrate-push-decl!
       decls
       paths
@@ -3145,7 +3172,6 @@
                 package-version
                 spmd-callables
                 (& physical-path)
-                (& record.name)
                 mod-id
                 prov-id
                 slot-index
@@ -3203,6 +3229,17 @@
       (> (array-length record.macros) 0)
       (let
         [source-path-id : i64 (tli-hydrate-name (& source-path))]
+        [source-slot : i64 facts.macro-sources.len]
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle facts.owner-arena))
+          (macro_source_vec.push-ref!
+            (&mut facts.macro-sources)
+            (TliHydratedMacroSource
+              mod-id
+              source-path-id
+              record.source-sha256
+              (tli-hydrate-string-array-copy source-cfg-names))))
         (for [i (iterator.range 0 (array-length record.macros))]
           (tli-hydrate-project-macro!
             facts
@@ -3211,10 +3248,8 @@
             paths
             modules
             (& (array-ref record.macros i))
-            (& record.source-sha256)
-            source-cfg-names
             (& physical-path)
-            source-path-id
+            source-slot
             mod-id
             prov-id))))))
 
@@ -3615,6 +3650,27 @@
   [multi : (& TliMultiCatalog)]
   [module-name : (& str)]) : bool
   (>= (tli-multi-catalog-find-module multi module-name) 0))
+
+(define (tli-multi-catalog-has-handwritten-module?
+  [multi : (& TliMultiCatalog)]
+  [module-name : (& str)]) : bool
+  (let
+    [gid : i64 (tli-multi-catalog-find-module multi module-name)]
+    (if (< gid 0)
+      false
+      (let
+        [b-idx : i64 (tli_i64_vec.get (& multi.gid-bundle) gid -1)]
+        [local : i64 (tli_i64_vec.get (& multi.gid-local) gid -1)]
+        (and
+          (>= b-idx 0)
+          (>= local 0)
+          (=
+            (bit-and
+              (array-ref
+                (array-ref multi.bundles.slots b-idx).directory.entries
+                local).flags
+              tli.tli-module-is-generated)
+            0))))))
 
 ;; Module names of the attached `--extra-tli` bundles: neither the stdlib nor a
 ;; package dependency.
@@ -4074,7 +4130,6 @@
           ""
           (& bundle.spmd-callables)
           (& (tli-hydrate-physical-path true "" "" (& record.source-path)))
-          (& record.name)
           entry.owner
           entry.provenance
           module.gid
@@ -4271,7 +4326,12 @@
                     (array-ref
                       (array-ref multi.bundles.slots b-idx).records
                       local).source-path))]
-              [prov-id : i64 (tli-hydrate-name (& phys-path))]
+              [prov-id : i64
+                (tli-hydrate-name
+                  (&
+                    (tli-hydrate-provenance-path
+                      (array-ref multi.bundles.slots b-idx).is-stdlib
+                      (& phys-path))))]
               (when
                 (and
                   (< dummy-body-id 0)

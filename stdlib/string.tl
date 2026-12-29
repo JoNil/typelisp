@@ -18,7 +18,8 @@
 (import stdlib.checked_size)
 
 ;: Runtime bounds-check trap shared with array/string indexing.
-(extern (tl_oob_abort) : never)
+(unsafe
+  (extern (tl_oob_abort) : never (:safe)))
 
 ;: Runtime helper that builds a borrowed string view record without copying
 ;: bytes. The public wrappers below perform bounds checks before calling it.
@@ -28,7 +29,8 @@
     str)))
 
 ;: Runtime active-arena allocator used by integer rendering.
-(extern (string-runtime-alloc [arg0 : i64]) : (MutPtr u8) (:symbol "tl_alloc"))
+(unsafe
+  (extern (string-runtime-alloc [arg0 : i64]) : (MutPtr u8) (:symbol "tl_alloc")))
 
 ;; Caller contract: `n >= 0`; `src` points at at least `n` initialized readable
 ;; bytes; `dst` points at at least `n` writable bytes; and both ranges remain
@@ -141,7 +143,9 @@
       (if negative
         (+ digits 1)
         digits)]
-    [buf : (MutPtr u8) (string-runtime-alloc len)]
+    [buf : (MutPtr u8)
+      (unsafe
+        (string-runtime-alloc len))]
     (if negative
       (unsafe
         (int->string-write-byte! buf 0 45))
@@ -188,40 +192,56 @@
 
 ;: Expand to a copy of the `len` bytes at the `(Ptr u8)` `sp` to the
 ;: `(MutPtr u8)` `dp`. The expansion belongs inside `unsafe`: both ranges must
-;: hold `len >= 0` bytes and must not overlap. Whole words go first, then the
-;: last word (or, below eight bytes, a pair of four-, two- or one-byte moves)
-;: is copied overlapping what is already written, which writes those bytes
-;: again with the same values.
+;: hold `len >= 0` bytes and must not overlap. Aligned 8-byte pairs copy whole
+;: words followed by a non-overlapping aligned u32/u16/u8 tail; short unaligned
+;: lengths (<=4) copy inline byte-by-byte and longer unaligned pairs delegate to
+;: `string-runtime-copy-bytes!` so no misaligned typed load or store is emitted.
 (defmacro (string-bytes-copy! [dp : Expr] [sp : Expr] [len : Expr]) : unit
-  `(cond
-    [(>= ,len 8)
-      (let
-        [dw : (MutPtr i64) (ptr-cast ,dp : (MutPtr i64))]
-        [sw : (Ptr i64) (ptr-cast ,sp : (Ptr i64))]
-        [words : i64 (shr ,len 3)]
-        [i : i64 0]
-        (while (< i words)
-          (ptr-write! (ptr-offset dw i) (ptr-read (ptr-offset sw i)))
-          (set! i (+ i 1)))
-        (ptr-write!
-          (ptr-cast (ptr-offset ,dp (- ,len 8)) : (MutPtr i64))
-          (ptr-read (ptr-cast (ptr-offset ,sp (- ,len 8)) : (Ptr i64)))))]
-    [(>= ,len 4)
-      (let
-        [head : u32 (ptr-read (ptr-cast ,sp : (Ptr u32)))]
-        [tail : u32
-          (ptr-read (ptr-cast (ptr-offset ,sp (- ,len 4)) : (Ptr u32)))]
-        (ptr-write! (ptr-cast ,dp : (MutPtr u32)) head)
-        (ptr-write! (ptr-cast (ptr-offset ,dp (- ,len 4)) : (MutPtr u32)) tail))]
-    [(>= ,len 2)
-      (let
-        [head : u16 (ptr-read (ptr-cast ,sp : (Ptr u16)))]
-        [tail : u16
-          (ptr-read (ptr-cast (ptr-offset ,sp (- ,len 2)) : (Ptr u16)))]
-        (ptr-write! (ptr-cast ,dp : (MutPtr u16)) head)
-        (ptr-write! (ptr-cast (ptr-offset ,dp (- ,len 2)) : (MutPtr u16)) tail))]
-    [(= ,len 1) (ptr-write! ,dp (ptr-read ,sp))]
-    [else unit]))
+  `(let
+    [copy-dp : (MutPtr u8) ,dp]
+    [copy-sp : (Ptr u8) ,sp]
+    [copy-len : i64 ,len]
+    (cond
+      [(<= copy-len 0) unit]
+      [(= copy-len 1) (ptr-write! copy-dp (ptr-read copy-sp))]
+      [(=
+          (bit-and
+            (bit-or (ptr->int copy-dp) (ptr->int copy-sp))
+            (cast 7 : u64))
+          (cast 0 : u64))
+        (let
+          [copy-off : i64 0]
+          (when
+            (>= copy-len 8)
+            (let
+              [copy-dw : (MutPtr i64) (ptr-cast copy-dp : (MutPtr i64))]
+              [copy-sw : (Ptr i64) (ptr-cast copy-sp : (Ptr i64))]
+              [copy-words : i64 (shr copy-len 3)]
+              [copy-i : i64 0]
+              (while (< copy-i copy-words)
+                (ptr-write!
+                  (ptr-offset copy-dw copy-i)
+                  (ptr-read (ptr-offset copy-sw copy-i)))
+                (set! copy-i (+ copy-i 1)))
+              (set! copy-off (shl copy-words 3))))
+          (when
+            (!= (bit-and copy-len 4) 0)
+            (ptr-write!
+              (ptr-cast (ptr-offset copy-dp copy-off) : (MutPtr u32))
+              (ptr-read (ptr-cast (ptr-offset copy-sp copy-off) : (Ptr u32))))
+            (set! copy-off (+ copy-off 4)))
+          (when
+            (!= (bit-and copy-len 2) 0)
+            (ptr-write!
+              (ptr-cast (ptr-offset copy-dp copy-off) : (MutPtr u16))
+              (ptr-read (ptr-cast (ptr-offset copy-sp copy-off) : (Ptr u16))))
+            (set! copy-off (+ copy-off 2)))
+          (when
+            (!= (bit-and copy-len 1) 0)
+            (ptr-write!
+              (ptr-offset copy-dp copy-off)
+              (ptr-read (ptr-offset copy-sp copy-off)))))]
+      [else (string-runtime-copy-bytes! copy-dp copy-sp copy-len)])))
 
 ;: Copy `n` bytes from owned `chunk` into `dst` at byte offset `start`.
 ;: Unsafe: `0 <= n <= string-length(chunk)` and the destination range must be
@@ -264,7 +284,9 @@
       [src : (Ptr u8)
         (unsafe
           (string-data text))]
-      [dst : (MutPtr u8) (string-runtime-alloc len)]
+      [dst : (MutPtr u8)
+        (unsafe
+          (string-runtime-alloc len))]
       (unsafe
         (str-copy-bytes-into (ptr-offset src start) dst 0 len))
       (unsafe
@@ -284,7 +306,9 @@
     [right-src : (Ptr u8)
       (unsafe
         (string-data right))]
-    [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+    [dst : (MutPtr u8)
+      (unsafe
+        (string-runtime-alloc total-len))]
     (unsafe
       (str-copy-bytes-into left-src dst 0 left-len))
     (unsafe
@@ -298,7 +322,9 @@
     [len : i64 (__tl_string_length text)]
     (when (< len 0) (tl_oob_abort))
     (let
-      [dst : (MutPtr u8) (string-runtime-alloc len)]
+      [dst : (MutPtr u8)
+        (unsafe
+          (string-runtime-alloc len))]
       (unsafe
         (str-copy-bytes-into (string-data text) dst 0 len)
         (string-from-bytes (ptr-cast dst : (Ptr u8)) len)))))
@@ -326,7 +352,9 @@
       (checked_size.overflow)
       unit)
     (let
-      [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+      [dst : (MutPtr u8)
+        (unsafe
+          (string-runtime-alloc total-len))]
       [copy-index : i64 0]
       [off : i64 0]
       (while (< copy-index count)
@@ -356,15 +384,24 @@
         (checked_size.overflow)
         "")
       (let
-        [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+        [dst : (MutPtr u8)
+          (unsafe
+            (string-runtime-alloc total-len))]
         (unsafe
-          (str-copy-borrowed-bytes-into a dst 0 a-len))
-        (unsafe
-          (str-copy-borrowed-bytes-into b dst a-len b-len))
-        (unsafe
-          (str-copy-borrowed-bytes-into c dst (+ a-len b-len) c-len))
-        (unsafe
-          (string-from-bytes (ptr-cast dst : (Ptr u8)) total-len))))))
+          (let
+            [p : (MutPtr u8) (ptr-offset dst a-len)]
+            [bp : (Ptr u8) (string-data b)]
+            (string-runtime-copy-bytes! dst (string-data a) a-len)
+            (if (= b-len 1)
+              (ptr-write! p (ptr-read bp))
+              (string-runtime-copy-bytes! p bp b-len))
+            (when
+              (> c-len 0)
+              (string-runtime-copy-bytes!
+                (ptr-offset p b-len)
+                (string-data c)
+                c-len))
+            (string-from-bytes (ptr-cast dst : (Ptr u8)) total-len)))))))
 
 ;: Return a fresh active-arena String by concatenating four borrowed strings.
 (define (concat4-borrowed
@@ -388,17 +425,21 @@
         (checked_size.overflow)
         "")
       (let
-        [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+        [dst : (MutPtr u8)
+          (unsafe
+            (string-runtime-alloc total-len))]
         (unsafe
-          (str-copy-borrowed-bytes-into a dst 0 a-len))
-        (unsafe
-          (str-copy-borrowed-bytes-into b dst a-len b-len))
-        (unsafe
-          (str-copy-borrowed-bytes-into c dst (+ a-len b-len) c-len))
-        (unsafe
-          (str-copy-borrowed-bytes-into d dst (+ a-len (+ b-len c-len)) d-len))
-        (unsafe
-          (string-from-bytes (ptr-cast dst : (Ptr u8)) total-len))))))
+          (let
+            [p : (MutPtr u8) (ptr-offset dst a-len)]
+            (string-runtime-copy-bytes! dst (string-data a) a-len)
+            (string-runtime-copy-bytes! p (string-data b) b-len)
+            (set! p (ptr-offset p b-len))
+            (string-runtime-copy-bytes! p (string-data c) c-len)
+            (string-runtime-copy-bytes!
+              (ptr-offset p c-len)
+              (string-data d)
+              d-len)
+            (string-from-bytes (ptr-cast dst : (Ptr u8)) total-len)))))))
 
 ;: Return a fresh active-arena String by concatenating five borrowed strings.
 (define (concat5-borrowed
@@ -425,23 +466,23 @@
         (checked_size.overflow)
         "")
       (let
-        [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+        [dst : (MutPtr u8)
+          (unsafe
+            (string-runtime-alloc total-len))]
         (unsafe
-          (str-copy-borrowed-bytes-into a dst 0 a-len))
-        (unsafe
-          (str-copy-borrowed-bytes-into b dst a-len b-len))
-        (unsafe
-          (str-copy-borrowed-bytes-into c dst (+ a-len b-len) c-len))
-        (unsafe
-          (str-copy-borrowed-bytes-into d dst (+ a-len (+ b-len c-len)) d-len))
-        (unsafe
-          (str-copy-borrowed-bytes-into
-            e
-            dst
-            (+ a-len (+ b-len (+ c-len d-len)))
-            e-len))
-        (unsafe
-          (string-from-bytes (ptr-cast dst : (Ptr u8)) total-len))))))
+          (let
+            [p : (MutPtr u8) (ptr-offset dst a-len)]
+            (string-runtime-copy-bytes! dst (string-data a) a-len)
+            (string-runtime-copy-bytes! p (string-data b) b-len)
+            (set! p (ptr-offset p b-len))
+            (string-runtime-copy-bytes! p (string-data c) c-len)
+            (set! p (ptr-offset p c-len))
+            (string-runtime-copy-bytes! p (string-data d) d-len)
+            (string-runtime-copy-bytes!
+              (ptr-offset p d-len)
+              (string-data e)
+              e-len)
+            (string-from-bytes (ptr-cast dst : (Ptr u8)) total-len)))))))
 
 ;: Return a fresh active-arena String by concatenating three owned strings.
 (define (concat3 [a : String] [b : String] [c : String]) : String
@@ -459,15 +500,24 @@
         (checked_size.overflow)
         "")
       (let
-        [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+        [dst : (MutPtr u8)
+          (unsafe
+            (string-runtime-alloc total-len))]
         (unsafe
-          (str-copy-owned-bytes-into a dst 0 a-len))
-        (unsafe
-          (str-copy-owned-bytes-into b dst a-len b-len))
-        (unsafe
-          (str-copy-owned-bytes-into c dst (+ a-len b-len) c-len))
-        (unsafe
-          (string-from-bytes (ptr-cast dst : (Ptr u8)) total-len))))))
+          (let
+            [p : (MutPtr u8) (ptr-offset dst a-len)]
+            [bp : (Ptr u8) (string-data (& b))]
+            (string-runtime-copy-bytes! dst (string-data (& a)) a-len)
+            (if (= b-len 1)
+              (ptr-write! p (ptr-read bp))
+              (string-runtime-copy-bytes! p bp b-len))
+            (when
+              (> c-len 0)
+              (string-runtime-copy-bytes!
+                (ptr-offset p b-len)
+                (string-data (& c))
+                c-len))
+            (string-from-bytes (ptr-cast dst : (Ptr u8)) total-len)))))))
 
 ;: Return a fresh active-arena String by concatenating four owned strings.
 (define (concat4 [a : String] [b : String] [c : String] [d : String]) : String
@@ -487,17 +537,21 @@
         (checked_size.overflow)
         "")
       (let
-        [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+        [dst : (MutPtr u8)
+          (unsafe
+            (string-runtime-alloc total-len))]
         (unsafe
-          (str-copy-owned-bytes-into a dst 0 a-len))
-        (unsafe
-          (str-copy-owned-bytes-into b dst a-len b-len))
-        (unsafe
-          (str-copy-owned-bytes-into c dst (+ a-len b-len) c-len))
-        (unsafe
-          (str-copy-owned-bytes-into d dst (+ a-len (+ b-len c-len)) d-len))
-        (unsafe
-          (string-from-bytes (ptr-cast dst : (Ptr u8)) total-len))))))
+          (let
+            [p : (MutPtr u8) (ptr-offset dst a-len)]
+            (string-runtime-copy-bytes! dst (string-data (& a)) a-len)
+            (string-runtime-copy-bytes! p (string-data (& b)) b-len)
+            (set! p (ptr-offset p b-len))
+            (string-runtime-copy-bytes! p (string-data (& c)) c-len)
+            (string-runtime-copy-bytes!
+              (ptr-offset p c-len)
+              (string-data (& d))
+              d-len)
+            (string-from-bytes (ptr-cast dst : (Ptr u8)) total-len)))))))
 
 ;: Return a fresh active-arena String by concatenating five owned strings.
 (define (concat5
@@ -524,23 +578,23 @@
         (checked_size.overflow)
         "")
       (let
-        [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+        [dst : (MutPtr u8)
+          (unsafe
+            (string-runtime-alloc total-len))]
         (unsafe
-          (str-copy-owned-bytes-into a dst 0 a-len))
-        (unsafe
-          (str-copy-owned-bytes-into b dst a-len b-len))
-        (unsafe
-          (str-copy-owned-bytes-into c dst (+ a-len b-len) c-len))
-        (unsafe
-          (str-copy-owned-bytes-into d dst (+ a-len (+ b-len c-len)) d-len))
-        (unsafe
-          (str-copy-owned-bytes-into
-            e
-            dst
-            (+ a-len (+ b-len (+ c-len d-len)))
-            e-len))
-        (unsafe
-          (string-from-bytes (ptr-cast dst : (Ptr u8)) total-len))))))
+          (let
+            [p : (MutPtr u8) (ptr-offset dst a-len)]
+            (string-runtime-copy-bytes! dst (string-data (& a)) a-len)
+            (string-runtime-copy-bytes! p (string-data (& b)) b-len)
+            (set! p (ptr-offset p b-len))
+            (string-runtime-copy-bytes! p (string-data (& c)) c-len)
+            (set! p (ptr-offset p c-len))
+            (string-runtime-copy-bytes! p (string-data (& d)) d-len)
+            (string-runtime-copy-bytes!
+              (ptr-offset p d-len)
+              (string-data (& e))
+              e-len)
+            (string-from-bytes (ptr-cast dst : (Ptr u8)) total-len)))))))
 
 ;: Return a fresh active-arena owned substring copied from borrowed text.
 (define (substring [text : (& text str)] [start : i64] [len : i64]) : String
@@ -595,49 +649,53 @@
           -1
           (+ start offset))))))
 
-;; Every read lies inside [0, len). Past the whole words, the last 8 bytes are
-;; read as one word that overlaps what was already compared; below 8 bytes, the
-;; first and the last 4 (or 2) bytes together cover the range, overlapping in
-;; the middle -- two compares where a byte loop spends one per byte.
-;: Expand to whether the `len` bytes at the `(Ptr u8)` variables `lp` and `rp`
+;; Every read lies inside [0, len) and satisfies SPEC 5.20 alignment. Dispatch
+;; on length first so known-length comparisons fold to their width arm; each
+;; wide arm checks pointer alignment before typed loads and finishes remaining
+;; or unaligned bytes with alignment-1 reads.
+;: Expand to whether the `len` bytes at the `(Ptr u8)` expressions `lp` and `rp`
 ;: are equal. The expansion belongs inside `unsafe` in a function returning
-;: bool: both ranges must hold `len >= 0` readable bytes, and a mismatch in the
-;: word loop returns false from that function.
+;: bool: both ranges must hold `len >= 0` readable bytes, and a mismatch returns
+;: false from that function.
 (defmacro (string-bytes-eq [lp : Expr] [rp : Expr] [len : Expr]) : bool
-  `(cond
-    [(= (ptr->int ,lp) (ptr->int ,rp)) true]
-    [(>= ,len 8)
+  `(let
+    [eq-lp : (Ptr u8) ,lp]
+    [eq-rp : (Ptr u8) ,rp]
+    [eq-len : i64 ,len]
+    [eq-la : u64 (ptr->int eq-lp)]
+    [eq-ra : u64 (ptr->int eq-rp)]
+    (if (= eq-la eq-ra)
+      true
       (let
-        [lw : (Ptr i64) (ptr-cast ,lp : (Ptr i64))]
-        [rw : (Ptr i64) (ptr-cast ,rp : (Ptr i64))]
-        [words : i64 (shr ,len 3)]
-        [i : i64 0]
-        (while (< i words)
-          (if (not
-            (= (ptr-read (ptr-offset lw i)) (ptr-read (ptr-offset rw i))))
+        [eq-or : u64 (bit-or eq-la eq-ra)]
+        [eq-i : i64 0]
+        (cond
+          [(and (>= eq-len 8) (= (bit-and eq-or (cast 7 : u64)) (cast 0 : u64)))
+            (let
+              [eq-lw : (Ptr i64) (ptr-cast eq-lp : (Ptr i64))]
+              [eq-rw : (Ptr i64) (ptr-cast eq-rp : (Ptr i64))]
+              [eq-words : i64 (shr eq-len 3)]
+              (while (< eq-i eq-words)
+                (if (!=
+                  (ptr-read (ptr-offset eq-lw eq-i))
+                  (ptr-read (ptr-offset eq-rw eq-i)))
+                  (return false)
+                  (set! eq-i (+ eq-i 1))))
+              (set! eq-i (shl eq-words 3)))]
+          [(and (>= eq-len 4) (= (bit-and eq-or (cast 3 : u64)) (cast 0 : u64)))
+            (if (!=
+              (ptr-read (ptr-cast eq-lp : (Ptr u32)))
+              (ptr-read (ptr-cast eq-rp : (Ptr u32))))
+              (return false)
+              (set! eq-i 4))]
+          [else unit])
+        (while (< eq-i eq-len)
+          (if (!=
+            (ptr-read (ptr-offset eq-lp eq-i))
+            (ptr-read (ptr-offset eq-rp eq-i)))
             (return false)
-            (set! i (+ i 1))))
-        (=
-          (ptr-read (ptr-cast (ptr-offset ,lp (- ,len 8)) : (Ptr i64)))
-          (ptr-read (ptr-cast (ptr-offset ,rp (- ,len 8)) : (Ptr i64)))))]
-    [(>= ,len 4)
-      (and
-        (=
-          (ptr-read (ptr-cast ,lp : (Ptr u32)))
-          (ptr-read (ptr-cast ,rp : (Ptr u32))))
-        (=
-          (ptr-read (ptr-cast (ptr-offset ,lp (- ,len 4)) : (Ptr u32)))
-          (ptr-read (ptr-cast (ptr-offset ,rp (- ,len 4)) : (Ptr u32)))))]
-    [(>= ,len 2)
-      (and
-        (=
-          (ptr-read (ptr-cast ,lp : (Ptr u16)))
-          (ptr-read (ptr-cast ,rp : (Ptr u16))))
-        (=
-          (ptr-read (ptr-cast (ptr-offset ,lp (- ,len 2)) : (Ptr u16)))
-          (ptr-read (ptr-cast (ptr-offset ,rp (- ,len 2)) : (Ptr u16)))))]
-    [(= ,len 1) (= (ptr-read ,lp) (ptr-read ,rp))]
-    [else true]))
+            (set! eq-i (+ eq-i 1))))
+        true))))
 
 ;: Compare two borrowed strings byte-for-byte without allocating.
 (define (eq [left : (& left str)] [right : (& right str)]) : bool

@@ -33,7 +33,6 @@
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 (import compiler_embedded_stdlib as ces)
-(import compiler_lzss as lzss)
 (import stdlib.sort)
 (import stdlib.string)
 (import stdlib.string_utf8 as utf8)
@@ -1108,6 +1107,34 @@
   (cfgs sym_i64_env.SymI64Env)
   (stdlib-roots svec.Vec))
 
+;; A lazy-skipped import kept for replay when reflection becomes observable.
+(defstruct CompilerLoadDeferredImport
+  (package? bool)
+  (resolved String)
+  (resolved-id i64)
+  (import-path String)
+  (expected-module ast.AstMaybeModuleName)
+  (import-root String)
+  (cfgs sym_i64_env.SymI64Env)
+  (importer-source-module String)
+  (importer-source-module-id i64)
+  (manifest-dir String)
+  (source-root String)
+  (fallback String)
+  (source-fallback String)
+  (source-fallback-id-hint i64))
+
+(clone_gen.gen-clone CompilerLoadDeferredImport)
+
+(defstruct CompilerLoadDeferredImportList
+  (slots (__tl_dyn-array CompilerLoadDeferredImport))
+  (len i64))
+
+(define (compiler-load-deferred-import-list-empty) : CompilerLoadDeferredImportList
+  (CompilerLoadDeferredImportList
+    (__tl_make-array CompilerLoadDeferredImport 0)
+    0))
+
 ;; Copy handle into `compiler-load-slot-registry.session-slots`.
 ;; `shared-address` carries the single monotonic per-session identity validated
 ;; on every slot access, install, and retire. `abi-pad` (always 0) keeps the
@@ -1141,6 +1168,8 @@
   (surface-summaries (__tl_dyn-array CompilerLoadSurfaceSummaryList))
   (surface-summary-load-depth (__tl_dyn-array i64))
   (lazy-import-skip-record-count (__tl_dyn-array i64))
+  (deferred-imports (__tl_dyn-array CompilerLoadDeferredImportList))
+  (reflection-observable (__tl_dyn-array bool))
   (lazy-qualified-observer CompilerLoadLazyQualifiedObserverState)
   (embedded-stdlib-provenance CompilerLoadEmbeddedStdlibProvenanceState)
   (dependency-catalog CompilerLoadDependencyCatalogRegistry)
@@ -1185,8 +1214,7 @@
   (load-diagnostics (__tl_dyn-array cdiag.CompilerDiagnosticList))
   ;; Programs parsed by the top-level load in progress; see
   ;; CompilerLoadParsedProgramSlot. Slot storage lives in `owner-arena`.
-  (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms))
-  (lzss-dict-cache (__tl_dyn-array lzss.CompilerLzssDictCache)))
+  (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms)))
 
 ;; Process-lifetime arena (`0`) captured at module startup so persistent slot
 ;; tables and free lists never allocate inside transient compile/job arenas.
@@ -1216,6 +1244,8 @@
     (__tl_make-array CompilerLoadSurfaceSummaryList 0)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
+    (__tl_make-array CompilerLoadDeferredImportList 0)
+    (__tl_make-array bool 0)
     (CompilerLoadLazyQualifiedObserverState
       (__tl_make-array bool 0)
       (__tl_make-array i64 0)
@@ -1255,8 +1285,7 @@
     (__tl_make-array CompilerLoadModuleViews 0)
     (__tl_make-array cdiag.CompilerDiagnosticList 0)
     (__tl_make-array cdiag.CompilerDiagnosticList 0)
-    (__tl_make-array CompilerLoadParsedPrograms 0)
-    (__tl_make-array lzss.CompilerLzssDictCache 0)))
+    (__tl_make-array CompilerLoadParsedPrograms 0)))
 
 (define (compiler-load-session-slots-make [cap : i64]) : (__tl_dyn-array
     CompilerLoadSessionData)
@@ -1621,6 +1650,10 @@
       (compiler-load-session-state-i64-cell 0)]
     [lazy-import-skip-record-count : (__tl_dyn-array i64)
       (compiler-load-session-state-i64-cell 0)]
+    [deferred-imports : (__tl_dyn-array CompilerLoadDeferredImportList)
+      (__tl_make-array (compiler-load-deferred-import-list-empty))]
+    [reflection-observable : (__tl_dyn-array bool)
+      (compiler-load-session-state-bool-cell false)]
     [lazy-qualified-observer : CompilerLoadLazyQualifiedObserverState
       (compiler-load-lazy-qualified-observer-state-new)]
     [initial : CompilerLoadSessionData
@@ -1646,6 +1679,8 @@
         surface-summaries
         surface-summary-load-depth
         lazy-import-skip-record-count
+        deferred-imports
+        reflection-observable
         lazy-qualified-observer
         (compiler-load-embedded-stdlib-provenance-state-new)
         catalog
@@ -1674,8 +1709,7 @@
             (__tl_make-array String 0)))
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
-        (__tl_make-array (compiler-load-parsed-programs-empty))
-        (__tl_make-array lzss.CompilerLzssDictCache.Empty))]
+        (__tl_make-array (compiler-load-parsed-programs-empty)))]
     (compiler-load-session-slot-alloc! initial)))
 
 (define (compiler-load-session-state-new-with-standalone-reset-safety
@@ -2327,6 +2361,20 @@
             (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox)))]
         (tli_hydrate.tli-multi-catalog-has-module? (& holder.multi) module-name)))))
 
+(define (compiler-load-tli-addr-has-handwritten-module?
+  [addr : i64]
+  [module-name : (& str)]) : bool
+  (if (= addr 0)
+    false
+    (unsafe
+      (let
+        [holder : CompilerLoadTliCatalogBox
+          (ptr-read
+            (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox)))]
+        (tli_hydrate.tli-multi-catalog-has-handwritten-module?
+          (& holder.multi)
+          module-name)))))
+
 (define (compiler-load-session-state-tli-module-sha256
   [state : (& CompilerLoadSessionState)]
   [module-name : (& str)]) : tli_hydrate.TliOptionalDigest
@@ -2522,6 +2570,24 @@
     (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)
     module-name))
 
+(define (compiler-load-session-state-tli-has-handwritten-module?
+  [state : (& CompilerLoadSessionState)]
+  [module-name : (& str)]) : bool
+  (compiler-load-tli-addr-has-handwritten-module?
+    (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)
+    module-name))
+
+(define (compiler-load-session-state-has-handwritten-source?
+  [state : (& CompilerLoadSessionState)]
+  [import-path : (& str)]
+  [resolved : (& str)]) : bool
+  (or
+    (compiler-load-session-state-tli-has-handwritten-module? state import-path)
+    (compiler-load-module-source-on-disk? state resolved)
+    (match (compiler-load-embedded-stdlib-source-for-path resolved)
+      [(CompilerEmbeddedStdlibSomeSource _) true]
+      [(CompilerEmbeddedStdlibNoSource) false])))
+
 (define compiler-load-tli-hydration-error-prefix : String
   "compiler-load: TLI hydration failed: ")
 
@@ -2543,6 +2609,7 @@
   (let
     [addr : i64
       (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
+    [macros-before : i64 (compiler-load-tli-facts-macro-count state)]
     (if (= addr 0)
       (Err
         (box
@@ -2593,9 +2660,17 @@
             (arena.tl_arena_set enclosing))
           (match projected
             [(Ok decls paths modules next-seen)
+              (compiler-load-session-state-note-tli-macros! state macros-before)
               (compiler-load-session-state-note-tli-stdlib-paths!
                 state
                 (& paths))
+              (try
+                (compiler-load-check-imported-closure
+                  (& (deref state))
+                  (& decls)
+                  (& paths)
+                  seen
+                  false))
               (compiler-load-tli-complete-source-stdlib!
                 state
                 stdlib-roots
@@ -2623,6 +2698,7 @@
   (let
     [addr : i64
       (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
+    [macros-before : i64 (compiler-load-tli-facts-macro-count state)]
     (if (= addr 0)
       (ResultCompilerLoadPackageTliHydrate.Missing)
       (let
@@ -2716,6 +2792,7 @@
               modules
               next-seen
               primary-mod-id)
+              (compiler-load-session-state-note-tli-macros! state macros-before)
               (compiler-load-session-state-note-tli-stdlib-paths!
                 state
                 (& paths))
@@ -3922,12 +3999,6 @@
   [state : (& CompilerLoadSessionState)]) : i64
   (cdiag.compiler-diagnostic-list-count
     (& (array-ref (compiler-load-session-data state).load-diagnostics 0))))
-
-(define (compiler-load-session-state-lzss-cache-empty?
-  [state : (& CompilerLoadSessionState)]) : bool
-  (match (& (array-ref (compiler-load-session-data state).lzss-dict-cache 0))
-    [(Empty) true]
-    [_ false]))
 
 (define (compiler-load-session-state-set-cache-enabled!
   [state : (& CompilerLoadSessionState)]
@@ -5179,7 +5250,6 @@
   (parser.compiler-parse-edit-owner-set! 0)
   (when
     compiler-load-edit-can-rewind
-    (compiler-load-lzss-cache-clear! (& compiler-load-active-session-state))
     (ci.intern-expansion-rollback!
       (unsafe
         (ptr-read (ptr-addr-of compiler-load-edit-expansion-floor))))
@@ -5548,17 +5618,10 @@
   (compiler-load-session-state-load-resolution-reset!
     (& (array-ref compiler-load-default-session-state 0))))
 
-(define (compiler-load-lzss-cache-clear! [state : (& CompilerLoadSessionState)]) : unit
-  (owned_view.compiler-owned-cell-set!
-    (compiler-load-session-data state).lzss-dict-cache
-    0
-    lzss.CompilerLzssDictCache.Empty))
-
 ;; Drop the sources settled for the current load and the programs it parsed.
 (define (compiler-load-session-state-load-resolution-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-session-state-parsed-programs-clear! state)
-  (compiler-load-lzss-cache-clear! state)
   (owned_view.compiler-owned-cell-set!
     (compiler-load-session-data state).embedded-stdlib-provenance.resolved-embedded
     0
@@ -7205,8 +7268,10 @@
   (let
     [normalized : String (compiler-load-normalize-path path)]
     (or
-      (string.eq normalized "stdlib/runtime.tl")
-      (string.eq normalized compiler-load-core-macro-prelude-path))))
+      (compiler-load-path-suffix? (& normalized) "stdlib/runtime.tl")
+      (compiler-load-path-suffix?
+        (& normalized)
+        compiler-load-core-macro-prelude-path))))
 
 (define (compiler-load-stdlib-import? [path : (& path str)]) : bool
   (or
@@ -7794,33 +7859,46 @@
         (Some module-id)
         alias))))
 
-;; The dotted identity a normalized source PATH has below ROOT, or "" when it
-;; lies outside ROOT or a directory or file name holds a dot.
-(define (compiler-load-source-identity-below-root
+;; The dotted identity a source PATH has below ROOT when both compare as
+;; CWD-joined normalized paths, or "" when PATH lies outside ROOT or a
+;; directory or file name below ROOT holds a dot.
+(define (compiler-load-source-identity-below-root-at
+  [cwd : (& str)]
   [path : (& str)]
   [root : (& str)]) : String
   (let
+    [canonical-path : String (compiler-load-canonical-path-at cwd path)]
+    [canonical-root : String (compiler-load-canonical-path-at cwd root)]
     [prefix : String
-      (if (compiler-load-cwd-directory? root)
+      (if (compiler-load-cwd-directory? (& canonical-root))
         ""
-        (compiler-load-root-prefix root))]
-    [prefix-len : i64 (string.string-length prefix)]
-    [path-len : i64 (string.string-length path)]
+        (compiler-load-root-prefix (& canonical-root)))]
+    [prefix-len : i64 (string.string-length (& prefix))]
+    [path-len : i64 (string.string-length (& canonical-path))]
     [relative : String
       (cond
         [(> prefix-len 0)
-          (if (compiler-load-string-prefix-at? path prefix 0)
-            (string.substring path prefix-len (- path-len prefix-len))
+          (if (cfg
+            windows
+            (compiler-load-string-prefix-at?
+              (& (source_overlay.compiler-source-path-fold (& canonical-path)))
+              (& (source_overlay.compiler-source-path-fold (& prefix)))
+              0)
+            (compiler-load-string-prefix-at? (& canonical-path) (& prefix) 0))
+            (string.substring
+              (& canonical-path)
+              prefix-len
+              (- path-len prefix-len))
             "")]
         [(or
-            (compiler-load-absolute-path? path)
-            (fs.path-normalized-escapes? path))
+            (compiler-load-absolute-path? (& canonical-path))
+            (fs.path-normalized-escapes? (& canonical-path)))
           ""]
-        [else (string.copy path)])]
+        [else (string.copy (& canonical-path))])]
     (if (compiler-load-tl-path? (& relative))
       (let
         [stem : String
-          (compiler-load-strip-tl-extension (string.copy relative))]
+          (compiler-load-strip-tl-extension (string.copy (& relative)))]
         (if (>= (compiler-load-dotted-module-last-dot (& stem)) 0)
           ""
           (compiler-load-module-id-from-path-text (& relative))))
@@ -7861,7 +7939,10 @@
                   (- depth 1))
                 "")]
             [below : String
-              (compiler-load-source-identity-below-root path (& dep-root))]
+              (compiler-load-source-identity-below-root-at
+                (& (compiler-load-session-invocation-paths-ref state).cwd)
+                path
+                (& dep-root))]
             (cond
               [(> (string.string-length nested) 0) (return nested)]
               [(> (string.string-length below) 0)
@@ -7869,34 +7950,24 @@
               [else unit])))
         "")]))
 
-;; The identity PATH has below a stdlib root, in its absolute or its CLI
-;; spelling (`compiler-load-root-source-path`); "" when none holds it.
+;; The identity PATH has below a stdlib root when both compare as CWD-joined
+;; normalized paths; "" when none holds it.
 (define (compiler-load-source-identity-below-stdlib-root
   [state : (& state CompilerLoadSessionState)]
   [path : (& str)]
   [stdlib-roots : (& svec.Vec)]) : String
-  (for [i (iterator.range 0 (svec.len stdlib-roots))]
-    (let
-      [root : String (svec.get stdlib-roots i "")]
-      [spelled : String
-        (compiler-load-source-identity-below-root
-          path
-          (&
-            (compiler-load-normalize-path
-              (&
-                (compiler-load-root-source-path
-                  (& root)
-                  ""
-                  (string.copy (& root))
-                  (& (compiler-load-session-invocation-paths-ref state)))))))]
-      [below : String
-        (if (> (string.string-length spelled) 0)
-          spelled
-          (compiler-load-source-identity-below-root
-            path
-            (& (compiler-load-normalize-path (& root)))))]
-      (when (> (string.string-length below) 0) (return below))))
-  "")
+  (let
+    [cwd (& (compiler-load-session-invocation-paths-ref state).cwd)]
+    (for [i (iterator.range 0 (svec.len stdlib-roots))]
+      (let
+        [root : String (svec.get stdlib-roots i "")]
+        (when
+          (> (string.string-length (& root)) 0)
+          (let
+            [below : String
+              (compiler-load-source-identity-below-root-at cwd path (& root))]
+            (when (> (string.string-length (& below)) 0) (return below))))))
+    ""))
 
 ;; The module identity of a moduleless source at normalized PATH: its dotted
 ;; path below SOURCE-ROOT, the directory of the load's entry, or below a stdlib
@@ -7910,9 +7981,10 @@
   [source-root : (& str)]
   [stdlib-roots : (& svec.Vec)]) : String
   (let
+    [cwd (& (compiler-load-session-invocation-paths-ref state).cwd)]
     [below-root : String
-      (compiler-load-source-identity-below-root path source-root)]
-    (when (> (string.string-length below-root) 0) (return below-root))
+      (compiler-load-source-identity-below-root-at cwd path source-root)]
+    (when (> (string.string-length (& below-root)) 0) (return below-root))
     (let
       [below-stdlib-root : String
         (compiler-load-source-identity-below-stdlib-root
@@ -7920,7 +7992,7 @@
           path
           stdlib-roots)]
       (when
-        (> (string.string-length below-stdlib-root) 0)
+        (> (string.string-length (& below-stdlib-root)) 0)
         (return below-stdlib-root)))
     (match (compiler-load-discover-manifest-with-state
       state
@@ -7934,11 +8006,12 @@
               path
               (& manifest-path)
               8)]
-          (if (> (string.string-length below-dependency) 0)
+          (if (> (string.string-length (& below-dependency)) 0)
             below-dependency
-            (compiler-load-source-identity-below-root
+            (compiler-load-source-identity-below-root-at
+              cwd
               path
-              (& (compiler-load-dirname manifest-path)))))])))
+              (& (compiler-load-dirname (& manifest-path))))))])))
 
 ;; A dotted import resolves beside its importer before the load root, so its
 ;; spelling alone does not name the file: `helper` from `src/nested/user.tl`
@@ -8141,6 +8214,7 @@
         (& normalized))]
     (cond
       [(not (compiler-load-stdlib-import? (& normalized))) true]
+      [(and (not embedded?) (compiler-load-source-absent? (& normalized))) true]
       [(if embedded?
           disk-listed?
           embedded-listed?)
@@ -8215,6 +8289,18 @@
           (string.copy other)
           "; name the file by its full path to use it as an ordinary program, or its directory with --stdlib-root to use it as the stdlib module")))))
 
+;; Whether two paths name one file on disk: 1, 0, or -1 when a path has none.
+(define (compiler-load-same-disk-file [a : (& str)] [b : (& str)]) : i64
+  (match (fs.file-identity a)
+    [(OkFsFileIdentity left)
+      (match (fs.file-identity b)
+        [(OkFsFileIdentity right)
+          (if (and (= left.device right.device) (= left.file right.file))
+            1
+            0)]
+        [_ -1])]
+    [_ -1]))
+
 ;; A named root must not supply another file as the stdlib module that the entry
 ;; PATH, spelled `stdlib/x.tl`, is to its importers (#12744). A prelude's path is
 ;; logical and names no entry. A package's sources are not checked: `test` loads
@@ -8232,26 +8318,18 @@
       (& (compiler-load-stdlib-suffix path))
       stdlib-roots)
       [(RootFound other)
-        (match (fs.file-identity path)
-          [(OkFsFileIdentity own)
-            (match (fs.file-identity (& other))
-              [(OkFsFileIdentity named)
-                (unless
-                  (and (= own.device named.device) (= own.file named.file))
-                  (return
-                    (Err
-                      (compiler-load-resolved-source-conflict-diagnostic
-                        path
-                        (& other)))))]
-              [_ unit])]
-          [_ unit])]
+        (when
+          (= (compiler-load-same-disk-file path (& other)) 0)
+          (return
+            (Err
+              (compiler-load-resolved-source-conflict-diagnostic path (& other)))))]
       [_ unit]))
   (Ok))
 
 ;; Settle the `stdlib/...` import on PATH, read from the embedded stdlib
 ;; (EMBEDDED?) or from disk.
 (define (compiler-load-settle-stdlib-source-with-state
-  [state : (&mut CompilerLoadSessionState)]
+  [state : (& state CompilerLoadSessionState)]
   [path : String]
   [embedded? : bool]) : ResultPkgResolve
   (if (compiler-load-session-state-note-resolved-source!
@@ -8332,7 +8410,8 @@
   [stdlib-roots : (& svec.Vec)]
   [fallback : String]) : ResultPkgResolve
   (match candidate
-    [(RootFound path) (Ok path)]
+    [(RootFound path)
+      (compiler-load-settle-stdlib-source-with-state state path false)]
     [(RootProbeFailed path)
       (ManifestError (compiler-load-source-read-diagnostic (& path)))]
     [(RootAbsent)
@@ -8351,10 +8430,12 @@
     state
     module-path
     stdlib-roots)
-    [(RootFound root-path) (Ok root-path)]
+    [(RootFound root-path)
+      (compiler-load-settle-stdlib-source-with-state state root-path false)]
     [(RootProbeFailed root-path)
       (ManifestError (compiler-load-source-read-diagnostic (& root-path)))]
-    [(RootAbsent) (Ok fallback)]))
+    [(RootAbsent)
+      (compiler-load-settle-stdlib-source-with-state state fallback false)]))
 
 (define (compiler-load-nested-import-root? [root : (& root str)]) : bool
   (or
@@ -8396,7 +8477,8 @@
                 (& module-path)
                 stdlib-roots
                 root-primary))]
-          [(RootFound path) (Ok path)]
+          [(RootFound path)
+            (compiler-load-settle-stdlib-source-with-state state path false)]
           [(RootProbeFailed path)
             (ManifestError (compiler-load-source-read-diagnostic (& path)))])
         (compiler-load-resolve-root-module-path-with-state
@@ -9062,33 +9144,13 @@
 (define (compiler-load-include-bin-def-with-pools
   [pools : ast.AstNodePoolContext]
   [name : i64]
-  [contents : String]) : ast.AstDecl
+  [contents : ast.AstBinaryData]) : ast.AstDecl
   (ast.ast-decl-def-id
     name
     (Some (ast.ast-ty-dyn-array-with-pools pools (& (U8))))
-    (ast.ast-node-pool-context-expr-push pools (BinaryData contents))))
-
-(define (compiler-load-include-str-lzss-def-with-pools
-  [state : (& state CompilerLoadSessionState)]
-  [pools : ast.AstNodePoolContext]
-  [name : i64]
-  [contents : (& str)]
-  [history : (& str)]) : ast.AstDecl
-  (let
-    [c (& (compiler-load-session-data state).lzss-dict-cache)]
-    (compiler-load-include-bin-def-with-pools
-      pools
-      name
-      (if (>
-        (array-ref
-          (compiler-load-session-data state).surface-summary-load-depth
-          0)
-        0)
-        (lzss.compiler-lzss-encode-cached c history contents)
-        (lzss.compiler-lzss-encode history contents)))))
+    (ast.ast-node-pool-context-expr-push pools (BinaryData (box contents)))))
 
 (define (compiler-load-include-def-with-pools
-  [state : (& state CompilerLoadSessionState)]
   [kind : CompilerLoadIncludeKind]
   [pools : ast.AstNodePoolContext]
   [name : i64]
@@ -9096,7 +9158,7 @@
   [importer-path : (& str)]
   [include-path : (& str)]
   [resolved : (& str)]
-  [history : (& str)]) : ResultCompilerLoadInclude
+  [history : String]) : ResultCompilerLoadInclude
   ;; Runtime text includes promise the same UTF-8 contents as source literals.
   ;; Comptime and compressed includes are compiler-owned byte payloads.
   (when
@@ -9133,13 +9195,12 @@
       [(ComptimeString)
         (compiler-load-include-str-comptime-def-with-pools pools name contents)]
       [(LzssString)
-        (compiler-load-include-str-lzss-def-with-pools
-          state
+        (compiler-load-include-bin-def-with-pools
           pools
           name
-          (& contents)
-          history)]
-      [(Binary) (compiler-load-include-bin-def-with-pools pools name contents)])))
+          (LzssSource contents history))]
+      [(Binary)
+        (compiler-load-include-bin-def-with-pools pools name (Stored contents))])))
 
 (define (compiler-load-include-site-diagnostic
   [site : (& ast.AstDeclList)]
@@ -9390,7 +9451,6 @@
                   (& include-path))]
               [_ (ResultCompilerLoadIncludeHistory.Ok "")]))]
         (compiler-load-include-def-with-pools
-          state
           kind
           pools
           name
@@ -9398,7 +9458,7 @@
           (& importer-path)
           (& include-path)
           (& resolved)
-          (& history)))]
+          history))]
     [(ErrIoString _)
       (Err
         (box
@@ -10384,21 +10444,6 @@
 (define (compiler-load-source-path-id [path : (& path str)]) : i64
   (ci.intern-source-slice path 0 (ci.intern-private-string-length path)))
 
-(define (compiler-load-seen-module-contains?
-  [seen : sym_i64_env.SymI64Env]
-  [_name : (& str)]
-  [name-id : i64]) : bool
-  (sym_i64_env.sym-i64-contains-id seen name-id))
-
-;; A module's value in `seen` is the source that holds it. A surface's own
-;; `seen` set is serialized without holders, as 1.
-(define (compiler-load-seen-module-bind
-  [seen : sym_i64_env.SymI64Env]
-  [_name : (& str)]
-  [name-id : i64]
-  [holder-source-id : i64]) : sym_i64_env.SymI64Env
-  (sym_i64_env.sym-i64-bind-id seen name-id holder-source-id))
-
 (define (compiler-load-reachable-path-add!
   [out : (&mut ast.AstDeclPathList)]
   [added : (&mut load_path_map.Map)]
@@ -10438,7 +10483,8 @@
       (match (sym_i64_env.sym-i64-view cursor)
         [(SymI64ViewNil) (set! done true)]
         [(SymI64ViewBind _ holder rest)
-          ;; Value 1 is a dedup marker. Larger values are source-path ids.
+          ;; Value 1 is a dedup marker, or a module of a surface, whose `seen`
+          ;; is stored without holders. Larger values are source-path ids.
           (when
             (> holder 1)
             (let
@@ -11543,7 +11589,6 @@
 (define (compiler-load-session-state-surface-summaries-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-surface-summaries-epoch-bump!)
-  (compiler-load-lzss-cache-clear! state)
   (let
     [payload-owner : i64
       (compiler-load-session-state-surface-summary-owner-arena (& state))]
@@ -11560,7 +11605,15 @@
       (owned_view.compiler-owned-cell-set!
         (compiler-load-session-data state).lazy-import-skip-record-count
         0
-        0))
+        0)
+      (owned_view.compiler-owned-cell-set!
+        (compiler-load-session-data state).deferred-imports
+        0
+        (compiler-load-deferred-import-list-empty))
+      (owned_view.compiler-owned-cell-set!
+        (compiler-load-session-data state).reflection-observable
+        0
+        false))
     (owned_view.compiler-owned-cell-set!
       (compiler-load-session-data state).surface-summary-owner-arena
       0
@@ -11608,8 +11661,7 @@
     (owned_view.compiler-owned-cell-set!
       (compiler-load-session-data state).surface-summary-load-depth
       0
-      next)
-    (when (<= next 0) (compiler-load-lzss-cache-clear! state))))
+      next)))
 
 (define (compiler-load-surface-summary-load-exit!) : unit
   (compiler-load-session-state-surface-summary-load-exit!
@@ -11743,7 +11795,6 @@
   [state : (& CompilerLoadSessionState)]
   [loaded : ResultCompilerLoadWithPaths]) : ResultCompilerLoadWithPaths
   (compiler-load-session-state-parsed-programs-clear! state)
-  (compiler-load-lzss-cache-clear! state)
   (if (> (compiler-load-session-state-partial-count state) 0)
     (compiler-load-session-state-partial-finish state loaded)
     loaded))
@@ -11953,6 +12004,221 @@
     0
     (+ (compiler-load-session-state-lazy-import-skip-count state) 1)))
 
+(define (compiler-load-session-state-reflection-observable?
+  [state : (& CompilerLoadSessionState)]) : bool
+  (array-ref (compiler-load-session-data state).reflection-observable 0))
+
+(define (compiler-load-session-state-note-reflection-observable!
+  [state : (& CompilerLoadSessionState)]) : unit
+  (owned_view.compiler-owned-cell-set!
+    (compiler-load-session-data state).reflection-observable
+    0
+    true))
+
+(define (compiler-load-session-state-deferred-import-record!
+  [state : (& CompilerLoadSessionState)]
+  [package? : bool]
+  [resolved : (& str)]
+  [resolved-id : i64]
+  [import-path : (& str)]
+  [expected-module : ast.AstMaybeModuleName]
+  [import-root : (& str)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [importer-source-module : (& str)]
+  [importer-source-module-id : i64]
+  [manifest-dir : (& str)]
+  [source-root : (& str)]
+  [fallback : (& str)]
+  [source-fallback : (& str)]
+  [source-fallback-id-hint : i64]) : unit
+  (let
+    [owner : i64
+      (compiler-load-session-state-surface-summary-owner-arena-ensure! state)]
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle owner))
+      (let
+        [cell : CompilerLoadDeferredImportList
+          (owned_view.compiler-owned-element-view
+            (compiler-load-session-data state).deferred-imports
+            0)]
+        [old-len : i64 cell.len]
+        [slots : (__tl_dyn-array CompilerLoadDeferredImport)
+          (if (< old-len (array-length cell.slots))
+            cell.slots
+            (let
+              [capacity : i64
+                (if (< (array-length cell.slots) 4)
+                  4
+                  (* (array-length cell.slots) 2))]
+              [bigger : (__tl_dyn-array CompilerLoadDeferredImport)
+                (__tl_make-array CompilerLoadDeferredImport capacity)]
+              (for [index (iterator.range 0 old-len)]
+                (set!
+                  (array-ref bigger index)
+                  (clone-compiler-load-deferred-import
+                    (& (array-ref cell.slots index)))))
+              bigger))]
+        (set!
+          (array-ref slots old-len)
+          (CompilerLoadDeferredImport
+            package?
+            (string.copy resolved)
+            resolved-id
+            (string.copy import-path)
+            expected-module
+            (string.copy import-root)
+            cfgs
+            (string.copy importer-source-module)
+            importer-source-module-id
+            (string.copy manifest-dir)
+            (string.copy source-root)
+            (string.copy fallback)
+            (string.copy source-fallback)
+            source-fallback-id-hint))
+        (owned_view.compiler-owned-cell-set!
+          (compiler-load-session-data state).deferred-imports
+          0
+          (CompilerLoadDeferredImportList slots (+ old-len 1)))))))
+
+(define (compiler-load-reflection-trigger-name? [name-id : i64]) : bool
+  (let
+    [leaf-id : i64 (ci.intern-dotted-final-id name-id)]
+    (if (< leaf-id 0)
+      false
+      (let
+        [text : String (ci.intern-str leaf-id)]
+        (or
+          (string.eq (& text) "module-value?")
+          (string.eq (& text) "module-value-type")
+          (string.eq (& text) "module-value-expr")
+          (string.eq (& text) "module-export-macro?")
+          (string.eq (& text) "module-hook")
+          (string.eq (& text) "import")
+          (string.eq (& text) "defmacro"))))))
+
+(defmacro (compiler-load-reflection-child-hook
+  [state : Expr]
+  [bases : Expr]
+  [node-id : Expr]) : Expr
+  `(compiler-load-expr-note-reflections ,state ,bases ,node-id))
+
+(defmacro (compiler-load-reflection-child-unit
+  [_state : Expr]
+  [_bases : Expr]
+  [_ignored : Expr]) : Expr
+  `unit)
+
+(define (compiler-load-expr-note-reflections
+  [state : (& CompilerLoadSessionState)]
+  [bases : i64]
+  [node-id : i64]) : unit
+  (unless
+    (compiler-load-session-state-reflection-observable? state)
+    (let
+      [node : ast.AstExpr
+        (ast.ast-expr-segment-bases-get-unspanned bases node-id)]
+      (match (& node)
+        [(Call func-id _)
+          (let
+            [func : ast.AstExpr
+              (ast.ast-expr-segment-bases-get-unspanned bases func-id)]
+            (match (& func)
+              [(Var name-id)
+                (when
+                  (compiler-load-reflection-trigger-name? name-id)
+                  (compiler-load-session-state-note-reflection-observable!
+                    state))]
+              [_ unit]))]
+        [_ unit])
+      (unless
+        (compiler-load-session-state-reflection-observable? state)
+        (ast.ast-expr-for-each-child
+          node
+          compiler-load-reflection-child-hook
+          compiler-load-reflection-child-unit
+          compiler-load-reflection-child-unit
+          compiler-load-reflection-child-unit
+          state
+          bases)))))
+
+(define (compiler-load-decl-list-note-reflections!
+  [state : (& CompilerLoadSessionState)]
+  [bases : i64]
+  [decls : (& ast.AstDeclList)]) : unit
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (unless
+      (compiler-load-session-state-reflection-observable? state)
+      (match (ast.ast-decl-unwrapped-ref
+        (ast.ast-decl-list-ref-borrowed decls index))
+        [(ModuleBody _ body-box)
+          (compiler-load-decl-list-note-reflections!
+            state
+            bases
+            (& (deref body-box)))]
+        [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (DefMacro _ _ _ _ body)
+             (Test _ body _ _))
+          (compiler-load-expr-note-reflections state bases body)]
+        [(Import _ (Spec (Macro info) _ _ _ _))
+          (compiler-load-expr-note-reflections state bases info.call)]
+        [(Import _ (Spec (MacroDecls info) _ _ _ _))
+          (compiler-load-expr-note-reflections state bases info.call)]
+        [_ unit]))))
+
+(define (compiler-load-session-state-note-program-reflection!
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]
+  [bases : i64]
+  [program : (& program ast.AstProgram)]) : unit
+  (when
+    (and
+      (not (compiler-load-session-state-reflection-observable? state))
+      (not (compiler-load-prelude-importer? path)))
+    (match program
+      [(Program decls-box)
+        (compiler-load-decl-list-note-reflections!
+          state
+          bases
+          (& (deref decls-box)))])))
+
+(define (compiler-load-tli-facts-macro-count
+  [state : (& CompilerLoadSessionState)]) : i64
+  (let
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
+    (if (= addr 0)
+      0
+      (unsafe
+        (ptr-read
+          (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox))).facts.macros.len))))
+
+(define (compiler-load-session-state-note-tli-macros!
+  [state : (& CompilerLoadSessionState)]
+  [before : i64]) : unit
+  (let
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
+    (when
+      (!= addr 0)
+      (unsafe
+        (let
+          [holder : CompilerLoadTliCatalogBox
+            (ptr-read
+              (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox)))]
+          (for [index (iterator.range before holder.facts.macros.len)]
+            (let
+              [entry (& (array-ref holder.facts.macros.slots index))]
+              [source
+                (&
+                  (array-ref holder.facts.macro-sources.slots entry.source-slot))]
+              [text : String (ci.intern-str source.module-id)]
+              (unless
+                (or
+                  (string.eq (& text) "stdlib.core_macros")
+                  (string.eq (& text) "stdlib.runtime"))
+                (compiler-load-session-state-note-reflection-observable! state)
+                (return unit)))))))))
+
 (define (compiler-load-surface-summary-source-active?
   [summaries : (& CompilerLoadSurfaceSummaryList)]
   [source-path-id : i64]) : bool
@@ -12093,7 +12359,16 @@
                 summary.declaration-module-id
                 cbi.compiler-builtin-id-fix-empty))]
           [(No) summary.qualified-load])
-        (compiler-load-seen-module-contains? seen "" summary.module-id))]))
+        (sym_i64_env.sym-i64-contains-id seen summary.module-id)
+        ;; Another file's module: load this one, which reports the clash.
+        (match (compiler-load-check-module-holder
+          state
+          summary.module-id
+          source-path-id
+          seen
+          false)
+          [(Ok) true]
+          [(Err _) false]))]))
 
 (define (compiler-load-seen-expected-module-with-paths
   [state : (& CompilerLoadSessionState)]
@@ -12305,6 +12580,11 @@
           (parser.ResultAstProgramDiagnostic.Err
             (compiler-load-source-read-diagnostic (& path)))]))
       [(Ok program)
+        (compiler-load-session-state-note-program-reflection!
+          load-state
+          path
+          (ast.ast-node-pool-context-expr-segment-bases (& pools))
+          (& program))
         (match (compiler-load-surface-summary-build
           (& (string.copy path))
           source-path-id
@@ -14651,17 +14931,36 @@
 ;; compilation and must be typechecked even while nothing references them.
 ;; Module-declared, stdlib, or root-resident targets are library units that
 ;; lazy loading may skip while they stay unused.
+(define (compiler-load-canonical-path-under-roots?
+  [cwd : (& str)]
+  [path : (& str)]
+  [roots : (& svec.Vec)]
+  [count : i64]) : bool
+  (let
+    [full : String (compiler-load-canonical-path-at cwd path)]
+    (for [index (iterator.range 0 count)]
+      (let
+        [raw : String (svec.get roots index "")]
+        (when
+          (> (string.string-length (& raw)) 0)
+          (let
+            [root : String (compiler-load-canonical-path-at cwd (& raw))]
+            (when
+              (compiler-load-cache-path-under-root? (& full) (& root))
+              (return true)))))))
+  false)
+
 (define (compiler-load-lazy-import-include-semantics?
   [summary : (& summary CompilerLoadSurfaceSummary)]
   [_resolved : (& str)]
+  [cwd : (& str)]
   [stdlib-roots : (& svec.Vec)]) : bool
   (and
     (not summary.explicit-module)
     (not (compiler-load-stdlib-import? summary.source-path))
     (not
-      (compiler-load-path-under-roots-from?
-        ;; The summary retains the normalized spelling for this resolved ID.
-        ;; Reuse it instead of rebuilding the same owner for every lazy check.
+      (compiler-load-canonical-path-under-roots?
+        cwd
         summary.source-path
         stdlib-roots
         (svec.len stdlib-roots)))))
@@ -14686,6 +14985,7 @@
     [result : bool
       (if (or
         (not (compiler-load-session-state-lazy-imports-enabled? load-state))
+        (compiler-load-session-state-reflection-observable? load-state)
         (compiler-load-prelude-importer? importer-path))
         false
         (match (compiler-load-session-state-surface-summary-find-source
@@ -14696,6 +14996,7 @@
             (if (compiler-load-lazy-import-include-semantics?
               summary
               (& (string.copy resolved))
+              (& (compiler-load-session-invocation-paths-ref load-state).cwd)
               stdlib-roots)
               false
               (let
@@ -15698,6 +15999,23 @@
         (return (- index start))))
     (- count start)))
 
+(define (compiler-load-imported-here
+  [diag : (Box cdiag.CompilerDiagnostic)]
+  [importer-path : (& str)]
+  [span : (& ast.AstSourceSpan)])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (cdiag.compiler-diagnostic-with-secondary-if-new
+      (__tl-box-place diag)
+      (&
+        (cdiag.compiler-diagnostic-primary-span
+          (&
+            (cdiag.compiler-diagnostic-from-ast-span
+              (string.copy importer-path)
+              (ast.clone-ast-source-span span)
+              ""))))
+      (& (cdiag.CompilerDiagnosticSomeString "imported here")))))
+
 ;; The declaration walk for a list whose head is NOT an ordinary declaration.
 ;; Every arm recurses through
 ;; `compiler-load-decls-with-module-and-roots-cfg-root-with-pools`, which folds
@@ -16039,7 +16357,7 @@
                             importer-source-module-id
                             after-import-seen
                             stdlib-roots
-                            import-root
+                            (string.copy import-root)
                             cfgs
                             pools)
                             [(Ok rest-decls rest-paths rest-modules rest-seen)
@@ -16058,6 +16376,22 @@
                                   (begin
                                     (compiler-load-session-state-lazy-import-record-skip!
                                       load-state)
+                                    (compiler-load-session-state-deferred-import-record!
+                                      load-state
+                                      false
+                                      (& resolved)
+                                      resolved-id
+                                      (& import-path)
+                                      expected-module
+                                      (& import-root)
+                                      import-cfgs
+                                      (& importer-source-module)
+                                      importer-source-module-id
+                                      (& "")
+                                      (& "")
+                                      (& "")
+                                      (& "")
+                                      -1)
                                     (Ok
                                       (compiler-load-decls-after-import
                                         kind
@@ -16148,37 +16482,14 @@
                             import-root
                             cfgs
                             pools)
-                          (let
-                            [origin : cdiag.CompilerDiagnostic
-                              (cdiag.compiler-diagnostic-from-ast-span
-                                importer-path
-                                (ast.clone-ast-source-span span)
-                                "")]
-                            (Err
-                              (box
-                                (cdiag.compiler-diagnostic-with-secondary
-                                  (__tl-box-place diag)
-                                  (cdiag.compiler-diagnostic-primary-span
-                                    (& origin))
-                                  (cdiag.CompilerDiagnosticSomeString
-                                    "imported here"))))))]))]
+                          (Err
+                            (compiler-load-imported-here
+                              diag
+                              (& importer-path)
+                              span)))]))]
                 [(ManifestError diag)
                   (Err
-                    (box
-                      (cdiag.compiler-diagnostic-with-secondary-if-new
-                        (__tl-box-place diag)
-                        (&
-                          (cdiag.CompilerDiagnosticSpan
-                            (string.copy (& importer-path))
-                            (ast.ast-source-span-start-line
-                              (ast.clone-ast-source-span span))
-                            (ast.ast-source-span-start-col
-                              (ast.clone-ast-source-span span))
-                            (ast.ast-source-span-end-line
-                              (ast.clone-ast-source-span span))
-                            (ast.ast-source-span-end-col
-                              (ast.clone-ast-source-span span))))
-                        (& (cdiag.CompilerDiagnosticSomeString "imported here")))))]
+                    (compiler-load-imported-here diag (& importer-path) span))]
                 [(Err message)
                   (compiler-load-session-state-partial-report-import!
                     load-state
@@ -16468,6 +16779,158 @@
     ""
     cbi.compiler-builtin-id-fix-empty))
 
+(define (compiler-load-drain-deferred-imports-at
+  [load-state : (&mut CompilerLoadSessionState)]
+  [items : (& items CompilerLoadDeferredImportList)]
+  [index : i64]
+  [decls : ast.AstDeclList]
+  [paths : ast.AstDeclPathList]
+  [modules : ast.AstDeclModuleList]
+  [seen : sym_i64_env.SymI64Env]
+  [stdlib-roots : (& svec.Vec)]
+  [deps : (& CompilerPkgDeps)]
+  [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
+  (if (>= index items.len)
+    (Ok decls paths modules seen)
+    (let
+      [item (& (array-ref items.slots index))]
+      [resolved : String (string.copy (& item.resolved))]
+      [expected-module : ast.AstMaybeModuleName
+        (match item.expected-module
+          [(Some expected-id) (ast.AstMaybeModuleName.Some expected-id)]
+          [(No) (ast.AstMaybeModuleName.No)])]
+      [cfgs : sym_i64_env.SymI64Env
+        (sym_i64_env.SymI64Env
+          item.cfgs.store-address
+          item.cfgs.head
+          item.cfgs.key-bloom)]
+      [result : ResultCompilerLoadWithPaths
+        (if item.package?
+          (let
+            [manifest-dir : String (string.copy (& item.manifest-dir))]
+            [source-root : String (string.copy (& item.source-root))]
+            [fallback : String (string.copy (& item.fallback))]
+            [source-fallback : String (string.copy (& item.source-fallback))]
+            (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback
+              resolved
+              item.resolved-id
+              seen
+              stdlib-roots
+              expected-module
+              true
+              (& manifest-dir)
+              (& source-root)
+              deps
+              cfgs
+              true
+              fallback
+              source-fallback
+              item.source-fallback-id-hint))
+          (let
+            [import-path : String (string.copy (& item.import-path))]
+            [import-root : String (string.copy (& item.import-root))]
+            [importer-source-module : String
+              (string.copy (& item.importer-source-module))]
+            [kind : ast.AstImportKind (ast.AstImportKind.Module)]
+            (compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
+              load-state
+              (& resolved)
+              item.resolved-id
+              seen
+              stdlib-roots
+              kind
+              import-path
+              expected-module
+              (& import-root)
+              cfgs
+              pools
+              (& importer-source-module)
+              item.importer-source-module-id)))]
+      (match result
+        [(Err diag) (Err diag)]
+        [(Ok loaded-decls loaded-paths loaded-modules loaded-seen)
+          (compiler-load-drain-deferred-imports-at
+            load-state
+            items
+            (+ index 1)
+            (compiler-load-decl-list-append (& decls) (& loaded-decls))
+            (compiler-load-decl-path-list-append (& paths) (& loaded-paths))
+            (compiler-load-decl-module-list-append
+              (& modules)
+              (& loaded-modules))
+            loaded-seen
+            stdlib-roots
+            deps
+            pools)]))))
+
+(define (compiler-load-drain-deferred-imports
+  [load-state : (&mut CompilerLoadSessionState)]
+  [loaded : ResultCompilerLoadWithPaths]
+  [stdlib-roots : (& svec.Vec)]
+  [deps : (& CompilerPkgDeps)]
+  [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
+  (let
+    [items : CompilerLoadDeferredImportList
+      (owned_view.compiler-owned-element-view
+        (compiler-load-session-data load-state).deferred-imports
+        0)]
+    [result : ResultCompilerLoadWithPaths
+      (if (or
+        (not (compiler-load-session-state-reflection-observable? load-state))
+        (= items.len 0))
+        loaded
+        (match loaded
+          [(Err diag) (Err diag)]
+          [(Ok decls paths modules seen)
+            (compiler-load-drain-deferred-imports-at
+              load-state
+              (& items)
+              0
+              decls
+              paths
+              modules
+              seen
+              stdlib-roots
+              deps
+              pools)]))]
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle
+          (compiler-load-session-data load-state).owner-arena))
+      (owned_view.compiler-owned-cell-set!
+        (compiler-load-session-data load-state).deferred-imports
+        0
+        (compiler-load-deferred-import-list-empty))
+      (when
+        (and
+          (compiler-load-session-state-reflection-observable? load-state)
+          (match (& result)
+            [(Ok _ _ _ _) true]
+            [(Err _) false]))
+        (owned_view.compiler-owned-cell-set!
+          (compiler-load-session-data load-state).lazy-import-skip-record-count
+          0
+          0)))
+    result))
+
+(define (compiler-load-drain-deferred-imports-for-state
+  [load-state : (&mut CompilerLoadSessionState)]
+  [seen : sym_i64_env.SymI64Env]
+  [stdlib-roots : (& svec.Vec)]
+  [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
+  (let
+    [deps : CompilerPkgDeps (compiler-pkg-deps-empty)]
+    (compiler-load-drain-deferred-imports
+      load-state
+      (Ok
+        (ast.ast-decl-list-new)
+        (ast.ast-decl-path-list-new)
+        (ast.ast-decl-module-list-new)
+        seen)
+      stdlib-roots
+      (& deps)
+      pools)))
+
 (define (compiler-load-program-with-paths-and-roots-expect-cfg-root-fallback-with-pools
   [load-state : (&mut CompilerLoadSessionState)]
   [path : (& str)]
@@ -16498,6 +16961,12 @@
             stdlib-roots)))]
     [_ : unit
       (compiler-load-session-state-surface-summary-load-enter! load-state)]
+    [_reflection : unit
+      (compiler-load-session-state-note-program-reflection!
+        load-state
+        path
+        (ast.ast-node-pool-context-expr-segment-bases (& pools))
+        (& program))]
     [source-path-id : i64 parse-identity.source-path-id]
     [module-fallback : CompilerLoadModuleFallback
       (compiler-load-module-fallback-from-roots-at
@@ -16537,7 +17006,16 @@
             (compiler-load-entry-projection! load-state (& load-decls))
             (match identity
               [(Ok module-id module-name-id)
-                (match (compiler-load-check-expected-module
+                (set!
+                  seen
+                  (compiler-load-seen-entry-bind
+                    seen
+                    entry-depth
+                    expected-module
+                    module-name-id
+                    (not explicit-module)
+                    source-path-id))
+                (match (match (compiler-load-check-expected-module
                   (& (string.copy source-path))
                   (if adopt-declared-module
                     No
@@ -16545,12 +17023,17 @@
                   (string.copy module-id)
                   module-name-id)
                   [(Ok _ _)
+                    (compiler-load-check-module-holder
+                      load-state
+                      module-name-id
+                      source-path-id
+                      seen
+                      false)]
+                  [(Err diag) (ResultCompilerLoadAliasCheck.Err diag)])
+                  [(Ok)
                     (let
                       [seen? : bool
-                        (compiler-load-seen-module-contains?
-                          seen
-                          (& (string.copy module-id))
-                          module-name-id)]
+                        (sym_i64_env.sym-i64-contains-id seen module-name-id)]
                       [view : i64
                         (compiler-load-module-view-open!
                           path
@@ -16608,9 +17091,8 @@
                                 module-name-id
                                 (& (string.copy source-module))
                                 source-module-id
-                                (compiler-load-seen-module-bind
+                                (sym_i64_env.sym-i64-bind-id
                                   seen
-                                  (& module-id)
                                   module-name-id
                                   source-path-id)
                                 stdlib-roots
@@ -16622,9 +17104,22 @@
                         seen?))]
                   [(Err diag) (Err diag)])]
               [(Err diag) (Err diag)]))])]
+    [final-loaded : ResultCompilerLoadWithPaths
+      (if (= entry-depth 0)
+        (let
+          [deps : CompilerPkgDeps (compiler-pkg-deps-empty)]
+          (compiler-load-drain-deferred-imports
+            load-state
+            loaded
+            stdlib-roots
+            (& deps)
+            pools))
+        loaded)]
     (compiler-load-session-state-surface-summary-load-exit! load-state)
     (if (= entry-depth 0)
-      (match (compiler-load-session-state-partial-load-exit load-state loaded)
+      (match (compiler-load-session-state-partial-load-exit
+        load-state
+        final-loaded)
         [(Ok decls paths modules loaded-seen)
           (let
             [_
@@ -16637,7 +17132,7 @@
                   ImportCollisionsOnly))]
             (Ok decls paths modules loaded-seen))]
         [(Err diag) (Err diag)])
-      loaded)))
+      final-loaded)))
 
 (define (compiler-load-program-with-paths-and-roots-expect-cfg-root
   [path : (& str)]
@@ -18708,105 +19203,219 @@
         (and
           (not (compiler-load-synthetic-provenance-path? (& pa)))
           (not (compiler-load-synthetic-provenance-path? (& pb)))
-          (string.eq
-            (compiler-load-canonical-path (& pa))
-            (compiler-load-canonical-path (& pb))))))))
+          (or
+            (string.eq
+              (compiler-load-canonical-path (& pa))
+              (compiler-load-canonical-path (& pb)))
+            (= (compiler-load-same-disk-file (& pa) (& pb)) 1)))))))
 
-;; Two sources of one module identity: the module, the source that holds it
-;; (-1 when there is no clash) and the source an import brings.
-(defstruct CompilerLoadIdentityClash
-  (module-id i64)
-  (holder i64)
-  (source-id i64))
+(define (compiler-load-entry-key-id [name-id : i64]) : i64
+  (ci.intern-composite-pair-id name-id name-id))
 
-(define (compiler-load-identity-clash-none) : CompilerLoadIdentityClash
-  (CompilerLoadIdentityClash cbi.compiler-builtin-id-fix-empty -1 -1))
-
-;; Whether HOLDER is a source of a package other than the one in MANIFEST-DIR.
-;; Paths differ in spelling (a hydrated `.tli` names absolute ones), so the
-;; packages are compared. A source without a package belongs to no other one.
-(define (compiler-load-source-in-other-package?
-  [holder : i64]
-  [manifest-dir : (& str)]) : bool
-  (and
-    (> holder 1)
-    (let
-      [package : i64
-        (compiler-load-provider-id-for-path (& (ci.intern-str holder)))]
-      (and
-        (> package 0)
-        (!=
-          package
-          (compiler-load-provider-id-for-path
-            (& (compiler-load-join-root-path manifest-dir "typelisp.pkg"))))))))
-
-;; A module identity has one recorded holder. A package import that finds its
-;; module already held by another source would lose its declarations and bind
-;; its alias to that source. Local sources may share a module among themselves.
-(define (compiler-load-package-import-identity-clash
-  [source-path-id : i64]
-  [module-id : i64]
+;; SEEN with the entry file SOURCE-PATH-ID as the holder of its name: of its
+;; file name, however its path is spelled, if it has no `(module ...)` line and
+;; no package names it by its path. A load with an empty SEEN is a prelude.
+(define (compiler-load-seen-entry-bind
   [seen : sym_i64_env.SymI64Env]
-  [package-externs : bool]
-  [manifest-dir : (& str)]) : CompilerLoadIdentityClash
-  (let
-    [holder : i64 (sym_i64_env.sym-i64-lookup-id-or (& seen) module-id -1)]
-    (if (and
-      (!= module-id cbi.compiler-builtin-id-fix-empty)
-      (>= holder 0)
-      (not (compiler-load-same-source-path-id? holder source-path-id))
-      (or
-        package-externs
-        (compiler-load-source-in-other-package? holder manifest-dir))
-      ;; The provider registry decides between two stdlib sources.
-      (not
-        (and
-          (> holder 1)
-          (compiler-load-provider-path? (& (ci.intern-str holder)))
-          (compiler-load-provider-path? (& (ci.intern-str source-path-id))))))
-      (CompilerLoadIdentityClash module-id holder source-path-id)
-      (compiler-load-identity-clash-none))))
+  [entry-depth : i64]
+  [expected-module : ast.AstMaybeModuleName]
+  [module-id : i64]
+  [file-name? : bool]
+  [source-path-id : i64]) : sym_i64_env.SymI64Env
+  (if (and
+    (= entry-depth 0)
+    (compiler-load-no-expected-module? expected-module)
+    (>= seen.head 0))
+    (sym_i64_env.sym-i64-bind-id
+      seen
+      (compiler-load-entry-key-id
+        (if (and
+          file-name?
+          (not (compiler-load-stdlib-module-id? module-id))
+          (match (compiler-load-source-package-dir
+            (& compiler-load-active-session-state)
+            (& (ci.intern-str source-path-id)))
+            [(CompilerLoadNoPath) true]
+            [_ false]))
+          (compiler-load-parse-context-name-id
+            (&
+              (compiler-load-canonical-module-id-from-path
+                (& (fs.basename (& (ci.intern-str source-path-id)))))))
+          module-id))
+      source-path-id)
+    seen))
 
-;; Check every module hydrated in the transitive closure of a package
-;; dependency import against the pre-import holder table: the first module
-;; another source holds.
-(define (compiler-load-imported-closure-identity-clash
-  [imported-decls : (& ast.AstDeclList)]
-  [imported-paths : (& ast.AstDeclPathList)]
-  [seen : sym_i64_env.SymI64Env]) : CompilerLoadIdentityClash
+;; Whether the resolver settled MODULE-PATH on SOURCE-ID, not just a root above.
+(define (compiler-load-source-settled?
+  [state : (& CompilerLoadSessionState)]
+  [source-id : i64]
+  [module-path : (& str)]) : bool
   (let
-    [n : i64 (ast.ast-decl-list-len imported-decls)]
-    (for [i (iterator.range 0 n)]
-      (match (ast.ast-decl-list-ref-borrowed imported-decls i)
-        [(Module mod-id)
-          (let
-            [clash : CompilerLoadIdentityClash
-              (compiler-load-package-import-identity-clash
-                (ast.ast-decl-path-list-provenance-id
-                  imported-paths
-                  i
-                  cbi.compiler-builtin-id-fix-empty)
-                mod-id
-                seen
-                true
-                "")]
-            (when (>= clash.holder 0) (return clash)))]
-        [_ unit]))
-    (compiler-load-identity-clash-none)))
+    [path : String (compiler-load-normalize-path (ci.intern-str source-id))]
+    [suffix : String (compiler-load-stdlib-suffix module-path)]
+    (or
+      (string.eq
+        (compiler-load-session-state-settled-stdlib-suffix
+          state
+          (& path)
+          (compiler-load-source-path-id (& path)))
+        suffix)
+      ;; For the unloaded runtime below: the file a named root would supply.
+      (and
+        (< (compiler-load-session-state-stdlib-claimant state module-path) 0)
+        (match (compiler-load-resolve-stdlib-root
+          (& suffix)
+          (& (compiler-load-session-stdlib-roots-snapshot)))
+          [(RootFound file)
+            (compiler-load-same-source-path-id?
+              source-id
+              (compiler-load-source-path-id (& file)))]
+          [_ false])))))
 
-(define (compiler-load-identity-clash-message
-  [clash : (& CompilerLoadIdentityClash)])
+;; Whether the stdlib supplied SOURCE-ID as the module at MODULE-PATH: the
+;; compiler, the resolver or, if no root has the module, an unchanged copy.
+(define (compiler-load-source-from-stdlib?
+  [state : (& CompilerLoadSessionState)]
+  [source-id : i64]
+  [module-path : (& str)]) : bool
+  (let
+    [path : String (ci.intern-str source-id)]
+    (or
+      (compiler-load-synthetic-provenance-path? (& path))
+      (compiler-load-source-settled? state source-id module-path)
+      (and
+        (< (compiler-load-session-state-stdlib-claimant state module-path) 0)
+        (match (compiler-load-session-state-peek-source-text state (& path))
+          [(OkIoString text)
+            (match (compiler-load-verified-embedded-projection-for-disk
+              state
+              (& (compiler-load-stdlib-suffix module-path))
+              (& text))
+              [(CompilerEmbeddedStdlibSomeSource _) true]
+              [_ false])]
+          [_ false])))))
+
+(define (compiler-load-source-label [source-id : i64] [module-id : i64])
   (:cold) : String
-  (str_cat.str-cat
-    "compiler-load: import gives module '"
-    (ci.intern-str clash.module-id)
-    "' two sources, "
-    (if (> clash.holder 1)
-      (ci.intern-str clash.holder)
-      "a prebuilt interface")
-    " and "
-    (ci.intern-str clash.source-id)
-    "; declare a distinct module in one of them"))
+  (cond
+    [(<= source-id 1) "a prebuilt interface"]
+    [(compiler-load-string-prefix-at? (& (ci.intern-str source-id)) "<" 0)
+      (str_cat.str-cat "the compiler's own " (ci.intern-str module-id))]
+    [else (ci.intern-str source-id)]))
+
+;; One module identity, one file: a second file's declarations would be lost and
+;; its importers would use the first one's. Reject the file SOURCE-PATH-ID if
+;; another one holds its module. Holder 1 names no file.
+(define (compiler-load-check-module-holder
+  [state : (& CompilerLoadSessionState)]
+  [module-id : i64]
+  [source-path-id : i64]
+  [seen : sym_i64_env.SymI64Env]
+  [package-externs : bool]) : ResultCompilerLoadAliasCheck
+  (let
+    [stdlib? : bool (compiler-load-stdlib-module-id? module-id)]
+    [entry : i64
+      (sym_i64_env.sym-i64-lookup-id-or
+        (& seen)
+        (compiler-load-entry-key-id module-id)
+        -1)]
+    [holder : i64 (sym_i64_env.sym-i64-lookup-id-or (& seen) module-id -1)]
+    [source : i64 source-path-id]
+    [path : String ""]
+    (when
+      (< holder 0)
+      ;; A library build and `check` don't load the runtime every program links.
+      ;; Goes when #12654 step 2 reserves the `stdlib.` names.
+      (set!
+        holder
+        (cond
+          [(not stdlib?) entry]
+          [(and (= module-id (ci.intern "stdlib.runtime")) (>= seen.head 0)) 1]
+          [else holder])))
+    (when
+      (or
+        (= module-id cbi.compiler-builtin-id-fix-empty)
+        (<
+          holder
+          (if (or package-externs stdlib?)
+            0
+            2))
+        (and (= holder source) (< entry 0)))
+      (return (Ok)))
+    (when
+      stdlib?
+      (set!
+        path
+        (compiler-load-dotted-module-path-uncached
+          (& (ci.intern-str module-id))))
+      ;; `holder` from `seen` is already stamped (except 1); only an unstamped
+      ;; embedded `source` still goes by the plain `stdlib/...` spelling.
+      (let
+        [embedded : i64
+          (compiler-load-source-path-id
+            (& (compiler-load-embedded-stdlib-provenance-path (& path))))]
+        (when (= holder 1) (set! holder embedded))
+        (when
+          (and
+            (or (!= source entry) (= holder source))
+            (= source (compiler-load-source-path-id (& path)))
+            (match (compiler-load-session-state-resolved-source state (& path))
+              [(ResolvedEmbedded) true]
+              [_ false]))
+          (set! source embedded))))
+    (if (or
+      (compiler-load-same-source-path-id? holder source)
+      ;; The provider registry decides between two stdlib sources.
+      (and
+        stdlib?
+        (compiler-load-source-from-stdlib? state holder (& path))
+        (compiler-load-source-from-stdlib? state source (& path))))
+      (Ok)
+      (Err
+        (box
+          (cdiag.compiler-diagnostic-load
+            AmbiguousImport
+            (cdiag.compiler-diagnostic-at-start
+              (ci.intern-str
+                (if (compiler-load-synthetic-provenance-path?
+                  (& (ci.intern-str source)))
+                  holder
+                  source))
+              (str_cat.str-cat
+                "compiler-load: import gives module '"
+                (ci.intern-str module-id)
+                "' two sources, "
+                (compiler-load-source-label holder module-id)
+                " and "
+                (compiler-load-source-label source module-id)
+                "; rename one module, or give the file its own `(module ...)` line"
+                (if stdlib?
+                  ", or name the directory of an edited stdlib file with --stdlib-root"
+                  "")))))))))
+
+;; Check every module hydrated in the transitive closure of an import against
+;; the holders before it: the first module another source holds.
+(define (compiler-load-check-imported-closure
+  [state : (& CompilerLoadSessionState)]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
+  [seen : sym_i64_env.SymI64Env]
+  [package-externs : bool]) : ResultCompilerLoadAliasCheck
+  (for [i (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (match (ast.ast-decl-list-ref-borrowed decls i)
+      [(Module module-id)
+        (try
+          (compiler-load-check-module-holder
+            state
+            module-id
+            (ast.ast-decl-path-list-provenance-id
+              paths
+              i
+              cbi.compiler-builtin-id-fix-empty)
+            seen
+            package-externs))]
+      [_ unit]))
+  (Ok))
 
 (define (compiler-load-package-dependency-source-options
   [state : (& CompilerLoadSessionState)]
@@ -19431,56 +20040,22 @@
                                   expected-module
                                   alias
                                   (& imported-decls))])]
-                          (let
-                            ;; An unused import is skipped and brings no source.
-                            [clash-module : ast.AstMaybeModuleName
-                              (if preload-skip
-                                No
-                                validated-module)]
-                            [own-clash : CompilerLoadIdentityClash
-                              (match clash-module
-                                [(Some module-id)
-                                  (compiler-load-package-import-identity-clash
-                                    resolved-id
-                                    module-id
-                                    seen
-                                    package-externs
-                                    (& manifest-dir))]
-                                [(No) (compiler-load-identity-clash-none)])]
-                            [clash : CompilerLoadIdentityClash
-                              (if (and package-externs (< own-clash.holder 0))
-                                (compiler-load-imported-closure-identity-clash
-                                  (& imported-decls)
-                                  (& imported-paths)
-                                  seen)
-                                own-clash)]
-                            (when
-                              (>= clash.holder 0)
-                              (return
-                                (Err
-                                  (box
-                                    (cdiag.compiler-diagnostic-load
-                                      AmbiguousImport
-                                      (cdiag.compiler-diagnostic-from-ast-span
-                                        importer-path
-                                        (ast.clone-ast-source-span span)
-                                        ;; A stdlib name, or an import a stdlib
-                                        ;; module makes, reads as the end-of-load E0305.
-                                        (let
-                                          [stdlib-id : i64
-                                            (cond
-                                              [(compiler-load-stdlib-module-id?
-                                                  clash.module-id)
-                                                clash.module-id]
-                                              [(compiler-load-stdlib-module-id?
-                                                  importer-source-module-id)
-                                                importer-source-module-id]
-                                              [else -1])]
-                                          (if (>= stdlib-id 0)
-                                            (compiler-load-incompatible-message
-                                              stdlib-id)
-                                            (compiler-load-identity-clash-message
-                                              (& clash)))))))))))
+                          (when
+                            package-externs
+                            (match (compiler-load-check-imported-closure
+                              (& compiler-load-active-session-state)
+                              (& imported-decls)
+                              (& imported-paths)
+                              seen
+                              true)
+                              [(Err diag)
+                                (return
+                                  (Err
+                                    (compiler-load-imported-here
+                                      diag
+                                      (& importer-path)
+                                      span)))]
+                              [_ unit]))
                           (when
                             (not
                               (or
@@ -19519,7 +20094,7 @@
                             importer-source-module-id
                             after-import-seen
                             stdlib-roots
-                            manifest-dir
+                            (string.copy manifest-dir)
                             source-root
                             deps
                             cfgs)
@@ -19539,6 +20114,26 @@
                                   (begin
                                     (compiler-load-session-state-lazy-import-record-skip!
                                       (& compiler-load-active-session-state))
+                                    (compiler-load-session-state-deferred-import-record!
+                                      (& compiler-load-active-session-state)
+                                      true
+                                      (& resolved)
+                                      resolved-id
+                                      (& import-path)
+                                      expected-module
+                                      (& "")
+                                      provider-cfgs
+                                      (& importer-source-module)
+                                      importer-source-module-id
+                                      (& manifest-dir)
+                                      (& source-root)
+                                      (& fallback)
+                                      (& source-fallback)
+                                      (if (string.eq
+                                        (& source-fallback)
+                                        (& importer-source-module))
+                                        importer-source-module-id
+                                        -1))
                                     (Ok
                                       (compiler-load-decls-after-import
                                         kind
@@ -19630,24 +20225,14 @@
                             source-root
                             deps
                             cfgs)
-                          (Err diag))]))]
+                          (Err
+                            (compiler-load-imported-here
+                              diag
+                              (& importer-path)
+                              span)))]))]
                 [(ManifestError diag)
                   (Err
-                    (box
-                      (cdiag.compiler-diagnostic-with-secondary-if-new
-                        (__tl-box-place diag)
-                        (&
-                          (cdiag.CompilerDiagnosticSpan
-                            (string.copy (& importer-path))
-                            (ast.ast-source-span-start-line
-                              (ast.clone-ast-source-span span))
-                            (ast.ast-source-span-start-col
-                              (ast.clone-ast-source-span span))
-                            (ast.ast-source-span-end-line
-                              (ast.clone-ast-source-span span))
-                            (ast.ast-source-span-end-col
-                              (ast.clone-ast-source-span span))))
-                        (& (cdiag.CompilerDiagnosticSomeString "imported here")))))]
+                    (compiler-load-imported-here diag (& importer-path) span))]
                 [(Err message)
                   (compiler-load-session-state-partial-report-import!
                     (& compiler-load-active-session-state)
@@ -19833,6 +20418,12 @@
         (compiler-load-session-data compiler-load-active-session-state).surface-summary-load-depth
         0)]
     [_ : unit (compiler-load-surface-summary-load-enter!)]
+    [_reflection : unit
+      (compiler-load-session-state-note-program-reflection!
+        (& compiler-load-active-session-state)
+        path
+        (ast.ast-node-pool-active-expr-segment-bases)
+        (& program))]
     [source-path-id : i64 parse-identity.source-path-id]
     [module-fallback : CompilerLoadModuleFallback
       (compiler-load-module-fallback-from-roots-at
@@ -19869,7 +20460,16 @@
                 source-module-id)]
             (match identity
               [(Ok module-id module-name-id)
-                (match (compiler-load-check-expected-module
+                (set!
+                  seen
+                  (compiler-load-seen-entry-bind
+                    seen
+                    entry-depth
+                    expected-module
+                    module-name-id
+                    false
+                    source-path-id))
+                (match (match (compiler-load-check-expected-module
                   (& (string.copy source-path))
                   (if adopt-declared-module
                     No
@@ -19877,12 +20477,17 @@
                   (string.copy module-id)
                   module-name-id)
                   [(Ok _ _)
+                    (compiler-load-check-module-holder
+                      (& compiler-load-active-session-state)
+                      module-name-id
+                      source-path-id
+                      seen
+                      false)]
+                  [(Err diag) (ResultCompilerLoadAliasCheck.Err diag)])
+                  [(Ok)
                     (let
                       [seen? : bool
-                        (compiler-load-seen-module-contains?
-                          seen
-                          (& (string.copy module-id))
-                          module-name-id)]
+                        (sym_i64_env.sym-i64-contains-id seen module-name-id)]
                       [view : i64
                         (compiler-load-module-view-open!
                           path
@@ -19938,9 +20543,8 @@
                                 module-name-id
                                 (& (string.copy source-module))
                                 source-module-id
-                                (compiler-load-seen-module-bind
+                                (sym_i64_env.sym-i64-bind-id
                                   seen
-                                  (& (string.copy module-id))
                                   module-name-id
                                   source-path-id)
                                 stdlib-roots
@@ -19953,11 +20557,20 @@
                         seen?))]
                   [(Err diag) (Err diag)])]
               [(Err diag) (Err diag)]))])]
+    [final-loaded : ResultCompilerLoadWithPaths
+      (if (= entry-depth 0)
+        (compiler-load-drain-deferred-imports
+          (&mut (compiler-load-serial-test-session-state))
+          loaded
+          stdlib-roots
+          deps
+          (ast.ast-node-pool-context-capture-active))
+        loaded)]
     (compiler-load-surface-summary-load-exit!)
     (if (= entry-depth 0)
       (match (compiler-load-session-state-partial-load-exit
         (& compiler-load-active-session-state)
-        loaded)
+        final-loaded)
         [(Ok decls paths modules loaded-seen)
           (let
             [_
@@ -19968,7 +20581,7 @@
                   paths))]
             (Ok decls paths modules loaded-seen))]
         [(Err diag) (Err diag)])
-      loaded)))
+      final-loaded)))
 
 (define (compiler-load-package-program-with-paths-and-roots-expect
   [path : (& path str)]
@@ -24854,6 +25467,23 @@
         (& compiler-load-active-session-state)
         (& (compiler-load-canonical-path path))))))
 
+;: The canonical directory of the nearest `typelisp.pkg` at or above the source
+;: at PATH, whatever stdlib roots are named. The walk ends at the cwd's manifest
+;: once it passes the filesystem root; that relative one isn't above PATH.
+(define (compiler-load-source-package-dir
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]) : CompilerLoadMaybePath
+  (match (compiler-load-discover-manifest-with-state
+    state
+    (& (compiler-load-canonical-path path)))
+    [(CompilerLoadSomePath manifest)
+      (if (fs.path-absolute? (& manifest))
+        (CompilerLoadSomePath
+          (compiler-load-canonical-path
+            (& (compiler-load-dirname (& manifest)))))
+        (CompilerLoadNoPath))]
+    [(CompilerLoadNoPath) (CompilerLoadNoPath)]))
+
 ;: The provider of the source at physical PATH (#8733): stdlib, else the
 ;: interned canonical directory of the nearest `typelisp.pkg` at or above it
 ;: (the root package or the dependency package that holds the file, as import
@@ -24879,19 +25509,11 @@
           (& compiler-load-active-session-state)
           (& source))
           (compiler-load-provider-stdlib)
-          ;; The walk ends at the cwd's manifest once it passes the filesystem
-          ;; root; only a manifest above SOURCE itself names its provider.
-          (match (compiler-load-discover-manifest-with-state
+          (match (compiler-load-source-package-dir
             (& compiler-load-active-session-state)
             (& source))
-            [(CompilerLoadSomePath manifest)
-              (if (fs.path-absolute? (& manifest))
-                (ci.intern
-                  (source_overlay.compiler-source-path-fold
-                    (&
-                      (compiler-load-canonical-path
-                        (& (compiler-load-dirname (& manifest)))))))
-                (compiler-load-provider-no-package))]
+            [(CompilerLoadSomePath dir)
+              (ci.intern (source_overlay.compiler-source-path-fold (& dir)))]
             [(CompilerLoadNoPath) (compiler-load-provider-no-package)])))]))
 
 ;: CFGS for parsing a file read from PATH: only stdlib source may write the

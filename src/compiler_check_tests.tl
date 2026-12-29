@@ -25,6 +25,21 @@
 (cfg test (import stdlib.iterator))
 (cfg test (import stdlib.test))
 
+(define (compiler-check-source [path : String] [source : String])
+  (:cold) : check_core.ResultCompilerCheck
+  (check_core.compiler-check-source-with-roots-and-cfg
+    path
+    source
+    (svec.new)
+    (check_core.compiler-check-language-cfgs)))
+
+(define (compiler-typecheck-summary-score
+  [summary : tc_core.CompilerTypecheckSummary])
+  (:cold) : i64
+  (match summary
+    [(CompilerTypecheckSummary values functions externs)
+      (+ values (+ (* functions 10) (* externs 100)))]))
+
 (cfg
   test
   (define (compiler-check-budget-test-source-count
@@ -605,7 +620,7 @@
                 (& reference)
                 (& (array-ref bad index)))]
             [rejected : bool
-              (match (check_core.compiler-check-source
+              (match (compiler-check-source
                 "tests/array_reference_transfer.tl"
                 source)
                 [(Ok _ _) false]
@@ -698,7 +713,7 @@
 
 (define (main) : i64
   (render-vaule 42))"]
-    (match (check_core.compiler-check-source
+    (match (compiler-check-source
       (string.copy (& path))
       (string.copy (& source)))
       [(Ok _ _) false]
@@ -757,7 +772,7 @@
                       [CompilerDiagnosticNoString false])))))))])))
 
 (define (compiler-check-stdlib-import-help-not-machine-fix-ok?) : bool
-  (match (check_core.compiler-check-source
+  (match (compiler-check-source
     "tests/import_help_only.tl"
     "(define (main) : i64 (begin (println \"value\") 0))")
     [(Ok _ _) false]
@@ -775,7 +790,7 @@
   [col : i64]
   [end-line : i64]
   [end-col : i64]) : bool
-  (match (check_core.compiler-check-source (string.copy (& path)) source)
+  (match (compiler-check-source (string.copy (& path)) source)
     [(Ok _ _) false]
     [(Err diagnostics-box _)
       (let
@@ -958,7 +973,7 @@
       18
       8
       18)
-    (match (check_core.compiler-check-source
+    (match (compiler-check-source
       "tests/caller_operand_boundary.tl"
       "(defmacro (once [e : Expr]) : Expr e)
 (define (f) : u8 (once (once 255)))
@@ -1032,7 +1047,7 @@
             0)))]))
 
 (define (compiler-check-duplicate-type-location-ok?) : bool
-  (match (check_core.compiler-check-source
+  (match (compiler-check-source
     "tests/duplicate_type_location.tl"
     "(defstruct Point (x i64))
 (defstruct Point (y i64))
@@ -1051,7 +1066,7 @@
           (= (cdiag.compiler-diagnostic-col diag) 1)))]))
 
 (define (compiler-check-independent-diagnostics-ok?) : bool
-  (match (check_core.compiler-check-source
+  (match (compiler-check-source
     "tests/multiple_diagnostics.tl"
     "(define (a) : i64 (unknown-one 1))
 (define (b) : i64 (unknown-two 2))
@@ -1123,9 +1138,7 @@
 (define (main) : i64 0)"]
     (and
       (compiler-check-parser-recovery-result-ok?
-        (check_core.compiler-check-source
-          (string.copy (& path))
-          (string.copy (& source))))
+        (compiler-check-source (string.copy (& path)) (string.copy (& source))))
       (compiler-check-parser-recovery-result-ok?
         (compiler_check_core.compiler-check-package-source-with-roots-and-cfg
           path
@@ -1140,7 +1153,7 @@
               (svec.new))))))))
 
 (define (compiler-check-poison-suppresses-derived-diagnostics-ok?) : bool
-  (match (check_core.compiler-check-source
+  (match (compiler-check-source
     "tests/poison_diagnostics.tl"
     "(define (broken) : i64 (unknown-origin 1))
 (define (derived-one) : i64 (broken))
@@ -1526,7 +1539,7 @@
   [col : i64]
   [origin-line : i64]
   [origin-col : i64]) : bool
-  (match (check_core.compiler-check-source (string.copy (& path)) source)
+  (match (compiler-check-source (string.copy (& path)) source)
     [(Ok _ _) false]
     [(Err diagnostics-box _)
       (let
@@ -1635,7 +1648,7 @@
     (overlay_tests.compiler-source-overlay-tests-ok?)))
 
 (define (compiler-check-source-ok? [path : String] [source : String]) : bool
-  (match (check_core.compiler-check-source path source)
+  (match (compiler-check-source path source)
     [(Ok _ _) true]
     [(Err _ _) false]))
 
@@ -1643,7 +1656,7 @@
   [path : String]
   [source : String]
   [want : String]) : bool
-  (match (check_core.compiler-check-source path source)
+  (match (compiler-check-source path source)
     [(Ok _ _) false]
     [(Err diag _)
       (let
@@ -1686,7 +1699,10 @@
                 (check_core.compiler-check-language-cfgs))
               (tc_core.tc-serial-job-state))]))]
     [(Fatal diagnostics)
-      (Err diagnostics (check_core.compiler-check-serial-advisories))]))
+      (Err
+        diagnostics
+        (check_core.compiler-check-advisories-for-job
+          (tc_core.tc-serial-job-state)))]))
 
 (define (compiler-check-direct-source-ok? [path : String] [source : String]) : bool
   (match (compiler-check-direct-source path source)
@@ -1719,10 +1735,10 @@
     (array-length items)))")
 
 (define (compiler-check-virtual-import-ok?) : bool
-  (match (check_core.compiler-check-source
+  (match (compiler-check-source
     "src/virtual_entry.tl"
     (compiler-check-virtual-import-source))
-    [(Ok summary _) (> (tc_api.compiler-typecheck-summary-score summary) 0)]
+    [(Ok summary _) (> (compiler-typecheck-summary-score summary) 0)]
     [(Err _ _) false]))
 
 (define (compiler-check-inline-layout-name-ok?
@@ -1794,13 +1810,13 @@
     [(Err _) false]))
 
 (define (compiler-check-export-ok?) : bool
-  (match (check_core.compiler-check-source
+  (match (compiler-check-source
     "src/export_entry.tl"
     "(defstruct Pair (left i64))
 (defenum Maybe (Present i64))
 (define answer : i64 42)
 (define (main) : i64 answer)")
-    [(Ok summary _) (> (tc_api.compiler-typecheck-summary-score summary) 0)]
+    [(Ok summary _) (> (compiler-typecheck-summary-score summary) 0)]
     [(Err _ _) false]))
 
 (define (compiler-check-qualified-export-cache-reset-ok?) : bool
@@ -1823,7 +1839,7 @@
 (define (main) : i64 a.x)")))
 
 (define (compiler-check-virtual-error-ok?) : bool
-  (match (check_core.compiler-check-source
+  (match (compiler-check-source
     "docs/examples/bad_type.tl"
     "(define (main) : i64 true)")
     [(Ok _ _) false]
@@ -1907,15 +1923,13 @@
   (let
     [source : String "(define (main) : i64 0)"]
     (ast.ty-node-pool-reset!)
-    (match (check_core.compiler-check-source
+    (match (compiler-check-source
       "tests/pool_reset_a.tl"
       (string.copy (& source)))
       [(Ok _ _)
         (let
           [first-len : i64 (ast.ty-node-pool-len)]
-          (match (check_core.compiler-check-source
-            "tests/pool_reset_b.tl"
-            source)
+          (match (compiler-check-source "tests/pool_reset_b.tl" source)
             [(Ok _ _)
               (let
                 [second-len : i64 (ast.ty-node-pool-len)]

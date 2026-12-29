@@ -7,7 +7,6 @@
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_diagnostic as diag)
-(import compiler_incremental_binary as binary)
 (import compiler_intern as ci)
 (import compiler_ir_text as irt)
 (import compiler_symbols as csym)
@@ -20,6 +19,19 @@
 (import stdlib.test)
 (import stdlib.vector)
 (import (vector.vector String) as strings)
+
+(define (tli-test-bytes-eq?
+  [left : (& left (__tl_dyn-array u8))]
+  [right : (& right (__tl_dyn-array u8))]) : bool
+  (let
+    [equal? : bool (= (array-length left) (array-length right))]
+    [index : i64 0]
+    (while (and equal? (< index (array-length left)))
+      (if (= (array-ref left index) (array-ref right index))
+        unit
+        (set! equal? false))
+      (+= index 1))
+    equal?))
 
 (define (extract-fixture) : String
   "(module fixture)
@@ -61,12 +73,12 @@
 (define (stop) : never (io.panic \"stop\"))
 (unsafe (define (unsafe-id [x : i64]) : i64 x))
 (defdispatch dispatch (scalar startup))
-(extern (foreign [fixed : i64] [tail : ...i64]) : i64 (:symbol \"external_name\"))
-(extern errno-slot (:symbol \"errno_slot\") (:link-lib \"crt_fixture\") : i64)
+(unsafe (extern (foreign [fixed : i64] [tail : ...i64]) : i64 (:symbol \"external_name\")))
+(unsafe (extern errno-slot (:symbol \"errno_slot\") (:link-lib \"crt_fixture\") : i64))
 (defmacro (keep [value : Expr]) : Expr value)
 (define (hidden-unsafe) : i64 (unsafe 1))
 (define (via-hidden) : i64 (hidden-unsafe))
-(define (reads-errno) : i64 errno-slot)
+(define (reads-errno) : i64 (unsafe errno-slot))
 ")
 
 (define (extract-fixture-bundle-named-flags
@@ -107,7 +119,7 @@
     (match (codec.tli-decode-bundle (& encoded))
       [(Ok decoded)
         (test.assert-true
-          (binary.compiler-incremental-binary-bytes-eq?
+          (tli-test-bytes-eq?
             (& encoded)
             (& (codec.tli-encode-bundle (& decoded))))
           "extract, decode and re-encode agree byte-for-byte")
@@ -939,7 +951,7 @@
 (defdispatch hi-arena (scalar hi-ar-a) (avx2 hi-ar-b))
 (define (via-hi-arena [f : (-> unit)]) : i64
   (hi-arena 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 f))
-(extern (c-hook [xs : (__tl_dyn-array (-> unit))] ...) : unit (:symbol \"c_hook\"))
+(unsafe (extern (c-hook [xs : (__tl_dyn-array (-> unit))] ...) : unit (:symbol \"c_hook\")))
 (define (via-extern [xs : (__tl_dyn-array (-> unit))]) : unit (unsafe (c-hook xs)))
 ")]
     (extract-assert-dispatch-mask (& row) "disp-ignore" 0)
@@ -1199,7 +1211,7 @@
     [extern-ptr-row : tli.TliModuleRecord
       (extract-fixture-module
         "(module fixture)
-(extern (raw-spawn [p : (Ptr (-> i64 i64))]) : i64 (:symbol \"raw_spawn\"))
+(unsafe (extern (raw-spawn [p : (Ptr (-> i64 i64))]) : i64 (:symbol \"raw_spawn\")))
 (define (launch) : i64
   (let [child : (-> i64 i64) (lambda ([x : i64]) : i64 x)]
     (unsafe (raw-spawn (ptr-cast (ptr-addr-of child) : (Ptr (-> i64 i64)))))))
@@ -1336,7 +1348,6 @@
           "0.1.0"
           (& (tlci.tlci-spmd-callables-empty))
           "provider.tl"
-          (& fn.module-name)
           (hydrate.tli-hydrate-name (& fn.module-name))
           0
           0
@@ -1756,9 +1767,13 @@
 (define (fresh [a : i64]) : String (string.int->string a))
 (define (call [f : (-> String unit)] [b : String]) : unit (f b))
 (define (hook [a : (& Hook)] [b : String]) : unit (a.run b))
+(define (runs [f : (-> unit)]) : unit (f))
+(defstruct Line (run (-> unit)) (n i64))
+(define (hand-on [a : (& Line)]) : unit (runs a.run))
+(defdispatch disp-runs (scalar runs))
 (defstruct Lend (run (-> arena.Arena unit)))
 (define (lend [a : (& Lend)] [b : arena.Arena]) : unit (a.run b))
-(extern (foreign [a : i64]) : i64 (:symbol \"foreign\"))
+(unsafe (extern (foreign [a : i64]) : i64 (:symbol \"foreign\")))
 "))]
     [unknown : i64 tli.tli-call-flow-unknown]
     (extract-assert-call-flow (& row) "look" (array 0 0 0 0))
@@ -1771,20 +1786,31 @@
       "fresh"
       (array 0 0 tli.tli-call-flow-own 0))
     (extract-assert-call-flow (& row) "call" (array 0 0 0 1))
-    ;; What the stored function keeps is up to the program that reads the row,
-    ;; but for one that takes a handle.
+    ;; What a stored function keeps is up to the program that reads the row.
     (extract-assert-call-flow
       (& row)
       "hook"
       (array tli.tli-call-flow-values 0 (+ tli.tli-call-flow-own 3) 0))
     (extract-assert-call-flow
       (& row)
+      "hand-on"
+      (array tli.tli-call-flow-values 0 0 0))
+    (extract-assert-call-flow
+      (& row)
       "lend"
-      (array (+ tli.tli-call-flow-own 3) 0 (+ tli.tli-call-flow-own 3) 0))
+      (array tli.tli-call-flow-values 0 (+ tli.tli-call-flow-own 3) 0))
     (extract-assert-call-flow
       (& row)
       "foreign"
-      (array unknown unknown unknown unknown))))
+      (array unknown unknown unknown unknown))
+    (test.assert-i64-eq
+      (array-length row.dispatches)
+      1
+      "fixture has one dispatch")
+    (test.assert-i64-eq
+      (array-ref (array-ref row.dispatches 0).summary.call-flow 3)
+      1
+      "dispatch call-flow records called parameter")))
 
 (test
   tli-fnflow-r1-regressions

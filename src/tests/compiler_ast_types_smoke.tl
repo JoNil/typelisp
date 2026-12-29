@@ -2,6 +2,7 @@
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_ast_types as ast)
+(import compiler_binary_data as binary_data)
 (import compiler_ast_types_tests as ast_tests)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
@@ -1225,7 +1226,7 @@
         (= (ast.ast-macro-type-kind-list-get (& copied) 0 0) 11)
         (= (ast.ast-macro-type-kind-list-get (& copied) 1 0) 22)
         (= (ast.ast-macro-type-kind-list-get (& copied) 2 0) 33)
-        (not (ast.ast-macro-type-kind-list-eq? (& source) (& copied)))))))
+        (= (ast.ast-macro-type-kind-list-get (& source) 0 0) 99)))))
 
 (define (compiler-ast-program-copy-append-smoke?) : bool
   (let
@@ -1369,7 +1370,8 @@
   (match decl
     [(Def _ _ (No) value)
       (match (ast.ast-node-pool-context-expr-get pools value)
-        [(BinaryData text) (string.eq text "bytes")]
+        [(BinaryData data)
+          (string.eq (binary_data.binary-data-bytes (& (deref data))) "bytes")]
         [_ false])]
     [_ false]))
 
@@ -1528,7 +1530,9 @@
         source-pools
         (Literal (ast.ast-lit-generated-string "hello")))]
     [binary-expr : i64
-      (ast.ast-node-pool-context-expr-push source-pools (BinaryData "bytes"))]
+      (ast.ast-node-pool-context-expr-push
+        source-pools
+        (ast.ast-expr-stored-bytes "bytes"))]
     [macro-func : i64
       (ast.ast-node-pool-context-expr-push
         source-pools

@@ -29,23 +29,27 @@
 ;: tools are short-lived.
 (cfg
   windows
-  (extern (env-win-get-environment-strings) : (Ptr u8) (:symbol "GetEnvironmentStringsA")))
+  (unsafe
+    (extern (env-win-get-environment-strings) : (Ptr u8) (:symbol "GetEnvironmentStringsA"))))
 
 ;: Windows kernel32 environment mutation binding. A null `value` removes the
 ;: variable; a non-null pointer (including an empty C string) sets it.
 (cfg
   windows
-  (extern (env-win-set-environment-variable
-    [name : (Ptr u8)]
-    [value : (Ptr u8)]) : i32 (:symbol "SetEnvironmentVariableA")))
+  (unsafe
+    (extern (env-win-set-environment-variable
+      [name : (Ptr u8)]
+      [value : (Ptr u8)]) : i32 (:symbol "SetEnvironmentVariableA"))))
 
 ;: Arena hooks used to keep Linux replacement environment entries alive for the
 ;: rest of the process. Linux has no kernel-owned mutable environment: `envp` is
 ;: userspace storage supplied at process entry and later passed to `execve`.
-(extern (env-arena-make) : i64 (:symbol "tl_arena_make"))
+(unsafe
+  (extern (env-arena-make) : i64 (:symbol "tl_arena_make") (:safe)))
 
 ;: Return the current active arena handle for restoration after mutation.
-(extern (env-arena-current) : i64 (:symbol "tl_arena_current"))
+(unsafe
+  (extern (env-arena-current) : i64 (:symbol "tl_arena_current") (:safe)))
 
 ;: Switch the active arena while persistent Linux environment storage is built.
 (unsafe
@@ -300,7 +304,9 @@
   (unsafe
     (define (env-getenv-ptr-windows [name : (& name str)]) : (Ptr u8)
       (let
-        [p : (Ptr u8) (env-win-get-environment-strings)]
+        [p : (Ptr u8)
+          (unsafe
+            (env-win-get-environment-strings))]
         [result : (Ptr u8) (ptr-null : (Ptr u8))]
         [stop : bool false]
         (while (not stop)
@@ -570,11 +576,15 @@
         [value-bytes : (__tl_dyn-array u8) (c-string-bytes value)]
         (not
           (=
-            (env-win-set-environment-variable
+            (let
+              [name-arg : (Ptr u8)
+                (unsafe
+                  (array-u8-ptr name-bytes))]
+              [value-arg : (Ptr u8)
+                (unsafe
+                  (array-u8-ptr value-bytes))]
               (unsafe
-                (array-u8-ptr name-bytes))
-              (unsafe
-                (array-u8-ptr value-bytes)))
+                (env-win-set-environment-variable name-arg value-arg)))
             (cast 0 : i32))))
       false)))
 
@@ -590,10 +600,13 @@
         [name-bytes : (__tl_dyn-array u8) (c-string-bytes name)]
         (not
           (=
-            (env-win-set-environment-variable
+            (let
+              [name-arg : (Ptr u8)
+                (unsafe
+                  (array-u8-ptr name-bytes))]
+              [value : (Ptr u8) (ptr-null : (Ptr u8))]
               (unsafe
-                (array-u8-ptr name-bytes))
-              (ptr-null : (Ptr u8)))
+                (env-win-set-environment-variable name-arg value)))
             (cast 0 : i32)))))))
 
 ;: Set `name` to `value` in the current process environment. Empty values remain

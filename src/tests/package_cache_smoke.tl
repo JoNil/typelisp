@@ -18,6 +18,18 @@
 (import stdlib.iterator)
 (import stdlib.string)
 
+(define (package-cache-then-mkdir [result : io.ResultIoUnit] [path : String])
+  (:cold) : io.ResultIoUnit
+  (let
+    [_ (try result)]
+    (fs.try-mkdir-if-missing (& path))))
+
+(define (package-cache-prepare-entry-parents [root : (& str)])
+  (:cold) : io.ResultIoUnit
+  (package-cache-then-mkdir
+    (fs.try-mkdir-if-missing root)
+    (cache.package-cache-git-dir root)))
+
 (define (main) : i64
   (package-cache-self-test))
 
@@ -103,9 +115,7 @@
   [key : (& key cache.PackageCacheKey)]) : io.ResultIoUnit
   (let
     [entry : String (cache.package-cache-entry-path root key)]
-    (cache.package-cache-then-mkdir
-      (cache.package-cache-prepare-entry-parents root)
-      entry)))
+    (package-cache-then-mkdir (package-cache-prepare-entry-parents root) entry)))
 
 (define (package-cache-parse-ok?
   [dep : String]

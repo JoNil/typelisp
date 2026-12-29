@@ -392,21 +392,6 @@
                 entry-offsets
                 macro-count)))))]))
 
-;; Emit the layout's base fixups as a tlci fixups section: one u64 slot offset
-;; per absolute pointer slot, which the loader rebases by the map base.
-(define (compiler-tlci-native-emit-fixups
-  [layout : (& layout CompilerTlciNativeLayout)]) : (__tl_dyn-array u8)
-  (let
-    [count : i64 layout.fixup-count]
-    [out : (__tl_dyn-array u8)
-      (__tl_make-array u8 (* count tlci_core.tlci-section-fixup-record-size))]
-    (for [index (iterator.range 0 count)]
-      (tlci_core.tlci-set-u64!
-        (&mut out)
-        (* index tlci_core.tlci-section-fixup-record-size)
-        (array-ref layout.fixup-offsets index)))
-    out))
-
 ;; Reverse the compiler's assembly-safe spelling for the callback-name
 ;; alphabet. Callback names contain lowercase ASCII, hyphens, `?`, and `->`;
 ;; they never contain source underscores, so this transform is unambiguous.

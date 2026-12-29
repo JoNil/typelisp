@@ -877,6 +877,13 @@
   (tli-write-u32! ctx (array-length row.global-write-sets))
   (for [index (iterator.range 0 (array-length row.global-write-sets))]
     (tli-write-global-writes! ctx (& (array-ref row.global-write-sets index))))
+  (tli-write-u32! ctx (array-length row.generated))
+  (for [index (iterator.range 0 (array-length row.generated))]
+    (let
+      [item (& (array-ref row.generated index))]
+      (tli-write-name! ctx (& item.module-name))
+      (tli-write-name! ctx (& item.name))
+      (tli-write-u64! ctx item.digest)))
   (when
     (!= (bit-and row.flags tli.tli-module-has-templates) 0)
     (tli-write-blob! ctx (& row.templates.identity))
@@ -2071,22 +2078,19 @@
       15)
     (tli-read-tag! rd tli-last-type-tag)))
 
+(unsafe
+  (define (tli-u32-in-range [base : (Ptr u8)] [at : i64]) : i64
+    (let
+      [value : u32 0]
+      (unsafe
+        (ptr-write!
+          (ptr-cast (ptr-addr-of value) : (MutPtr (Array u8 4)))
+          (ptr-read (ptr-cast (ptr-offset base at) : (Ptr (Array u8 4))))))
+      (cast value : i64))))
+
 (define (tli-pool-offset-at [pool : (& pool TliPool)] [id : i64]) : i64
-  (let
-    [at : i64 (+ pool.table (* 4 id))]
-    [value : i64 0]
-    (for [byte (iterator.range 0 4)]
-      (set!
-        value
-        (bit-or
-          value
-          (shl
-            (cast
-              (unsafe
-                (ptr-read (ptr-offset pool.base (+ at byte))))
-              : i64)
-            (* 8 byte)))))
-    value))
+  (unsafe
+    (tli-u32-in-range pool.base (+ pool.table (* 4 id)))))
 
 (define (tli-pool-utf8-valid?
   [pool : (& TliPool)]
@@ -2653,6 +2657,31 @@
       length
       body-sha)))
 
+(define (tli-fn-sync-error [flags : i64] [extern? : bool]) : String
+  (let
+    [origins : i64
+      (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)]
+    [fresh-switch : i64
+      (bit-or tli.tli-fn-sync-return-fresh tli.tli-fn-sync-switches-arena)]
+    (cond
+      [(= (bit-and flags origins) origins)
+        "TLI sync return origin sets both static and fresh bits"]
+      [(= (bit-and flags fresh-switch) fresh-switch)
+        "TLI sync return origin cannot be fresh when function may switch arenas"]
+      [(and extern? (!= (bit-and flags (bit-or origins fresh-switch)) 0))
+        "TLI extern function cannot carry sync return origin flags"]
+      [else ""])))
+
+(define (tli-check-fn-sync!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [flags : i64]
+  [extern? : bool]) : unit
+  (let
+    [error : String (tli-fn-sync-error flags extern?)]
+    (when
+      (> (string.string-length (& error)) 0)
+      (tli-fail! rd tli-error-flags error))))
+
 (define (tli-read-fn-decl!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
   [pool : (& pool TliPool)]
@@ -2671,42 +2700,7 @@
     [params : (__tl_dyn-array tli.TliParam) (tli-read-params! rd pool true)]
     [ret : tli.TliType (tli-read-type! rd pool true 1)]
     [effect-flags : i64 (tli-read-flags! rd tli.tli-fn-effect-flags-mask)]
-    (when
-      (=
-        (bit-and
-          effect-flags
-          (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh))
-        (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh))
-      (tli-fail!
-        rd
-        tli-error-flags
-        "TLI sync return origin sets both static and fresh bits"))
-    (when
-      (=
-        (bit-and
-          effect-flags
-          (bit-or tli.tli-fn-sync-return-fresh tli.tli-fn-sync-switches-arena))
-        (bit-or tli.tli-fn-sync-return-fresh tli.tli-fn-sync-switches-arena))
-      (tli-fail!
-        rd
-        tli-error-flags
-        "TLI sync return origin cannot be fresh when function may switch arenas"))
-    (when
-      (and
-        extern?
-        (!=
-          (bit-and
-            effect-flags
-            (bit-or
-              (bit-or
-                tli.tli-fn-sync-return-static
-                tli.tli-fn-sync-return-fresh)
-              tli.tli-fn-sync-switches-arena))
-          0))
-      (tli-fail!
-        rd
-        tli-error-flags
-        "TLI extern function cannot carry sync return origin flags"))
+    (tli-check-fn-sync! rd effect-flags extern?)
     (when
       (and
         (!= (bit-and effect-flags tli.tli-fn-spmd-scalar) 0)
@@ -2777,7 +2771,7 @@
 
 ;; Check a function row as `tli-read-fn-decl!` does, up to the relations between
 ;; its fields and the contents of its summary's tail, which its decode checks.
-(define (tli-skim-fn-row!
+(define (tli-skim-general-fn-row!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
   [pool : (& pool TliPool)]
   [rows : (&mut rows tli.TliFnRows)]) : tli.TliFnRowRef
@@ -2815,29 +2809,7 @@
         [extras : i64 (tli-read-count! rd 4 0)]
         [callbacks : i64
           (bit-or tli.tli-fn-arena-callback tli.tli-fn-spawn-callback)]
-        [sync-bits : i64
-          (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)]
-        [sync-fresh-switch : i64
-          (bit-or tli.tli-fn-sync-return-fresh tli.tli-fn-sync-switches-arena)]
-        [sync-all : i64 (bit-or sync-bits tli.tli-fn-sync-switches-arena)]
-        (when
-          (= (bit-and flags sync-bits) sync-bits)
-          (tli-fail!
-            rd
-            tli-error-flags
-            "TLI sync return origin sets both static and fresh bits"))
-        (when
-          (= (bit-and flags sync-fresh-switch) sync-fresh-switch)
-          (tli-fail!
-            rd
-            tli-error-flags
-            "TLI sync return origin cannot be fresh when function may switch arenas"))
-        (when
-          (and (!= extern 0) (!= (bit-and flags sync-all) 0))
-          (tli-fail!
-            rd
-            tli-error-flags
-            "TLI extern function cannot carry sync return origin flags"))
+        (tli-check-fn-sync! rd flags (!= extern 0))
         (tli-skim-bytes! rd (* 4 extras))
         (tli-skim-set! rd (&mut rows.call-sets))
         (for [_set (iterator.range 0 3)]
@@ -2863,6 +2835,179 @@
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
   [needed : (&mut needed i64)]) : unit
   (set! (deref needed) (math.i64-max (deref needed) (tli-read-u32! rd))))
+
+(unsafe
+  (define (tli-simple-fn-summary-at
+    [reader : (& cursor.ByteReader)]
+    [base : (Ptr u8)]
+    [names : i64]
+    [limit : i64]) : i64
+    (let
+      [params : i64
+        (unsafe
+          (tli-u32-in-range base (+ reader.offset 31)))]
+      [pos : i64 (+ reader.offset 35)]
+      (when (> params tli-max-count) (return -1))
+      (while true
+        (when (> pos (- limit 129)) (return -1))
+        (when
+          (> params 0)
+          (when
+            (>=
+              (unsafe
+                (tli-u32-in-range base pos))
+              names)
+            (return -1))
+          (+= pos 4))
+        (let
+          [tag : i64 (cast (array-ref reader.bytes pos) : i64)]
+          (+= pos 1)
+          (cond
+            [(or (and (>= tag 24) (<= tag 26)) (= tag 37))
+              (when
+                (>=
+                  (unsafe
+                    (tli-u32-in-range base pos))
+                  names)
+                (return -1))
+              (+= pos 4)
+              (set! tag (cast (array-ref reader.bytes pos) : i64))
+              (+= pos 1)]
+            [(or (= tag 22) (= tag 23) (and (>= tag 33) (<= tag 35)))
+              (set! tag (cast (array-ref reader.bytes pos) : i64))
+              (+= pos 1)]
+            [else unit])
+          (when
+            (> tag 18)
+            (unless (or (= tag 27) (= tag 29) (= tag 31)) (return -1))
+            (when
+              (>=
+                (unsafe
+                  (tli-u32-in-range base pos))
+                names)
+              (return -1))
+            (+= pos 4)))
+        (when (= params 0) (return pos))
+        (when (> (array-ref reader.bytes pos) (cast 1 : u8)) (return -1))
+        (+= pos 1)
+        (-= params 1))
+      -1)))
+
+(define (tli-skim-fn-row!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [pool : (& pool TliPool)]
+  [rows : (&mut rows tli.TliFnRows)]) : tli.TliFnRowRef
+  (let
+    [at : i64 rd.cursor.offset]
+    [work-left : i64 (- rd.cursor.max-work rd.cursor.work)]
+    (when
+      (or
+        (not (cursor.available? (& rd.cursor) 165))
+        (> rd.cursor.end (array-length rd.cursor.bytes))
+        (< work-left 165)
+        (< (- rd.max-owned-bytes rd.owned-bytes) 48))
+      (return (tli-skim-general-fn-row! rd pool rows)))
+    (let
+      [base : (Ptr u8)
+        (unsafe
+          (ptr-cast (__tl_array-data rd.cursor.bytes) : (Ptr u8)))]
+      [name : i64
+        (unsafe
+          (tli-u32-in-range base at))]
+      [link : i64
+        (unsafe
+          (tli-u32-in-range base (+ at 8)))]
+      [abi : i64 (cast (array-ref rd.cursor.bytes (+ at 12)) : i64)]
+      [meta : i64 (cast (array-ref rd.cursor.bytes (+ at 13)) : i64)]
+      [extern : i64 (cast (array-ref rd.cursor.bytes (+ at 18)) : i64)]
+      [limit : i64 (+ at (math.i64-min work-left (- rd.cursor.end at)))]
+      (when
+        (or
+          (>= name pool.count)
+          (>=
+            (unsafe
+              (tli-u32-in-range base (+ at 4)))
+            pool.count)
+          (>= link pool.count)
+          (> abi 3)
+          (> meta tli.tli-fn-meta-wrapped-export)
+          (>=
+            (unsafe
+              (tli-u32-in-range base (+ at 14)))
+            pool.count)
+          (> extern 1)
+          (!=
+            (unsafe
+              (tli-u32-in-range base (+ at 27)))
+            0))
+        (return (tli-skim-general-fn-row! rd pool rows)))
+      (let
+        [pos : i64
+          (unsafe
+            (tli-simple-fn-summary-at (& rd.cursor) base pool.count limit))]
+        (when
+          (or (< pos 0) (> pos (- limit 129)))
+          (return (tli-skim-general-fn-row! rd pool rows)))
+        (let
+          [flags : i64
+            (unsafe
+              (tli-u32-in-range base pos))]
+          [indirect? : bool
+            (!= (bit-and flags tli.tli-fn-has-indirect-effects) 0)]
+          [end : i64
+            (+
+              pos
+              (if indirect?
+                133
+                129))]
+          [callbacks : i64
+            (bit-or tli.tli-fn-arena-callback tli.tli-fn-spawn-callback)]
+          (when
+            (or
+              (> end limit)
+              (!= flags (bit-and flags tli.tli-fn-effect-flags-mask))
+              (!=
+                (unsafe
+                  (tli-u32-in-range base (+ pos 12)))
+                0)
+              (>
+                (string.string-length
+                  (& (tli-fn-sync-error flags (!= extern 0))))
+                0))
+            (return (tli-skim-general-fn-row! rd pool rows)))
+          (+= rd.owned-bytes 48)
+          (+= rd.cursor.work (- end at))
+          (set! rd.cursor.offset end)
+          (set!
+            rows.call-sets
+            (math.i64-max
+              rows.call-sets
+              (math.i64-max
+                (unsafe
+                  (tli-u32-in-range base (+ pos 16)))
+                (unsafe
+                  (tli-u32-in-range base (+ pos 32))))))
+          (when
+            indirect?
+            (set!
+              rows.call-sets
+              (math.i64-max
+                rows.call-sets
+                (unsafe
+                  (tli-u32-in-range base (+ pos 36))))))
+          (for [offset (iterator.range 5 8)]
+            (set!
+              rows.write-sets
+              (math.i64-max
+                rows.write-sets
+                (unsafe
+                  (tli-u32-in-range base (+ pos (* offset 4)))))))
+          (tli.TliFnRowRef
+            at
+            name
+            link
+            flags
+            (= (bit-or abi meta extern (bit-and flags callbacks)) 0)))))))
 
 ;; Pool ids follow the canonical text order, so the row order check compares
 ;; ids without reading text.
@@ -3417,8 +3562,7 @@
     (while (and rd.cursor.ok? (< index length))
       (let
         [name : String (tli-read-name! rd pool)]
-        [flags : i64
-          (tli-read-flags! rd (bit-or 31 tli.tli-module-has-templates))]
+        [flags : i64 (tli-read-flags! rd tli.tli-module-flags-mask)]
         [start : i64 (cursor.read-u64! (&mut rd.cursor))]
         [size : i64 (cursor.read-u64! (&mut rd.cursor))]
         [digest : (Array u8 32) (tli-read-digest! rd)]
@@ -3833,7 +3977,7 @@
     [source : String (tli-read-name! rd pool)]
     [source-hash : (Array u8 32) (tli-read-digest! rd)]
     [cfg-hash : (Array u8 32) (tli-read-digest! rd)]
-    [flags : i64 (tli-read-flags! rd (bit-or 31 tli.tli-module-has-templates))]
+    [flags : i64 (tli-read-flags! rd tli.tli-module-flags-mask)]
     (when
       (not (and (= flags entry.flags) (string.eq (& name) (& entry.name))))
       (tli-fail!
@@ -3873,6 +4017,14 @@
             (__tl_dyn-array tli.TliGlobalWrite)
             9
             (tli-read-global-write-set! rd pool))
+          (read-counted!
+            rd
+            tli.TliGeneratedRow
+            16
+            (tli.TliGeneratedRow
+              (tli-read-name! rd pool)
+              (tli-read-name! rd pool)
+              (tli-read-u64! rd)))
           (tli-read-template-payload! rd flags directory.flags))]
       (tli-check-arena-call-sets! rd (& record))
       (tli-check-global-write-sets! rd (& record))

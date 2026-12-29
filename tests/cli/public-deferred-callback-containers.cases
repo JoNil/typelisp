@@ -1,0 +1,403 @@
+# Container callbacks passed to an unknown callee are deferred only when every
+# function the callee may reach has a body checked in this program (#12915).
+# Covers library functions used as values through `.tli`, container callbacks
+# across 1-library and 2-library interfaces, safe neighbours, and the declared
+# `.tli`-only conservative refusal when a library function is a candidate.
+do none
+target -
+opt -
+
+case deferred-callback-containers
+
+file mk.sh
+d=$1/$2
+lib=${3:-lib.tl}
+mkdir -p "$d/dep/src" "$d/app/src"
+echo '(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))' > "$d/dep/typelisp.pkg"
+echo '(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))' > "$d/app/typelisp.pkg"
+{ echo '(module dep.src.lib)'; echo '(import stdlib.arena)'; cat "$1/$lib"; } > "$d/dep/src/lib.tl"
+cat "$1/app.tl" "$d/main.tl" > "$d/app/src/main.tl"
+{ grep '^(import ' "$d/app/src/main.tl" | grep -v 'import dep'; cat "$1/$lib"; grep -v '^(import ' "$d/app/src/main.tl"; } | sed 's/L\.//g' > "$d/one.tl"
+end-file
+
+file lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (call [g : (-> unit)]) : unit (g))
+(defstruct Hook (f (-> unit)) (n i64))
+(define (nop-hook [_h : Hook]) : unit unit)
+(define (run [h : Hook] [k : (-> (-> unit) unit)]) : unit (k h.f))
+(define (fix [h : Hook]) : unit (run h scoped))
+end-file
+
+file cfglib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (call [g : (-> unit)]) : unit (g))
+(defstruct Cfg (on (-> unit)) (off (-> unit)) (n i64))
+(define (serve [c : (& Cfg)]) : unit (begin (c.on) (c.off)))
+end-file
+
+file app.tl
+(import stdlib.string)
+(import stdlib.arena)
+(import dep.src.lib as L)
+(defstruct K (text String) (n i64))
+(define kk : K (K "" 0))
+(define (keep) : unit (set! kk.text (string.append "safe" "-text")))
+(define (count) : unit (set! kk.n (+ kk.n 1)))
+(define (intact) : i64 (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+
+# Library function used as a value through `.tli` (#12915): all value forms.
+file val-local/main.tl
+(define (main) : i64 (let [r L.fix] (r (L.Hook keep 1))) (intact))
+end-file
+file val-local-safe/main.tl
+(define (main) : i64 (let [r L.fix] (r (L.Hook count 1))) (keep) (intact))
+end-file
+
+file val-argument/main.tl
+(define (use [r : (-> L.Hook unit)]) : unit (r (L.Hook keep 1)))
+(define (main) : i64 (use L.fix) (intact))
+end-file
+file val-argument-safe/main.tl
+(define (use [r : (-> L.Hook unit)]) : unit (r (L.Hook count 1)))
+(define (main) : i64 (use L.fix) (keep) (intact))
+end-file
+
+file val-global/main.tl
+(define gr : (-> L.Hook unit) L.nop-hook)
+(define (main) : i64 (set! gr L.fix) (gr (L.Hook keep 1)) (intact))
+end-file
+file val-global-safe/main.tl
+(define gr : (-> L.Hook unit) L.nop-hook)
+(define (main) : i64 (set! gr L.fix) (gr (L.Hook count 1)) (keep) (intact))
+end-file
+
+file val-field/main.tl
+(defstruct Box (r (-> L.Hook unit)) (k i64))
+(define (main) : i64 (let [b (Box L.fix 1)] (b.r (L.Hook keep 1))) (intact))
+end-file
+file val-field-safe/main.tl
+(defstruct Box (r (-> L.Hook unit)) (k i64))
+(define (main) : i64 (let [b (Box L.fix 1)] (b.r (L.Hook count 1))) (keep) (intact))
+end-file
+
+file val-if/main.tl
+(define (main) : i64 (let [r (if (= kk.n 0) L.fix L.nop-hook)] (r (L.Hook keep 1))) (intact))
+end-file
+file val-if-safe/main.tl
+(define (main) : i64 (let [r (if (= kk.n 0) L.fix L.nop-hook)] (r (L.Hook count 1))) (keep) (intact))
+end-file
+
+file val-lambda/main.tl
+(define (use [r : (-> L.Hook unit)]) : unit (r (L.Hook keep 1)))
+(define (main) : i64 (use (lambda ([h : L.Hook]) : unit (let [q L.run] (q h L.scoped)))) (intact))
+end-file
+file val-lambda-safe/main.tl
+(define (use [r : (-> L.Hook unit)]) : unit (r (L.Hook count 1)))
+(define (main) : i64 (use (lambda ([h : L.Hook]) : unit (let [q L.run] (q h L.scoped)))) (keep) (intact))
+end-file
+
+file val-dispatch/main.tl
+(define (w1 [h : L.Hook]) : unit (let [q L.run] (q h L.scoped)))
+(define (w2 [h : L.Hook]) : unit (let [q L.run] (q h L.scoped)))
+(define (w3 [h : L.Hook]) : unit (let [q L.run] (q h L.scoped)))
+(defdispatch disp (scalar w1) (avx2 w2) (avx512 w3))
+(define (main) : i64 (disp (L.Hook keep 1)) (intact))
+end-file
+file val-dispatch-safe/main.tl
+(define (w1 [h : L.Hook]) : unit (let [q L.run] (q h L.scoped)))
+(define (w2 [h : L.Hook]) : unit (let [q L.run] (q h L.scoped)))
+(define (w3 [h : L.Hook]) : unit (let [q L.run] (q h L.scoped)))
+(defdispatch disp (scalar w1) (avx2 w2) (avx512 w3))
+(define (main) : i64 (disp (L.Hook count 1)) (keep) (intact))
+end-file
+
+file val-with/main.tl
+(define (main) : i64 (let [q L.fix] (with ([h (L.Hook keep 1) q]) unit)) (intact))
+end-file
+file val-with-safe/main.tl
+(define (main) : i64 (let [q L.fix] (with ([h (L.Hook count 1) q]) unit)) (keep) (intact))
+end-file
+
+# Safe neighbours: local handler table, direct library call, by-ref rewrite,
+# and unused library helper that forwards a container to an arena scope.
+file safe-handler-table/main.tl
+(defstruct Ev (on (-> unit)) (off (-> unit)))
+(define (fire [e : (& Ev)]) : unit (begin (e.on) (e.off)))
+(define (with-ev [e : (& Ev)] [k : (-> (& Ev) unit)]) : unit (k e))
+(define (main) : i64 (let [e (Ev keep count)] (with-ev (& e) fire)) (intact))
+end-file
+
+file safe-cfg-direct/main.tl
+(define (main) : i64 (let [c (L.Cfg keep count 2)] (L.serve (& c))) (intact))
+end-file
+
+file safe-by-ref-rewrite/main.tl
+(defstruct J (f (-> unit)) (n i64))
+(defstruct Ad (n i64) (go (-> J unit)))
+(define (pl [j : J]) : unit (j.f))
+(define (cl [x : (& Ad)]) : unit (x.go (J count 1)))
+(define (main) : i64 (L.call keep) (let [x (Ad 0 pl)] (cl (& x))) (intact))
+end-file
+
+file safe-unused-helper/main.tl
+(define (main) : i64 (L.call keep) (intact))
+end-file
+
+# Declared `.tli`-only conservative refusal: passing a library function as a
+# candidate for an unknown callee that takes a callback struct is accepted when
+# all bodies are checked from source, and refused with E0205 through `.tli`.
+file tli-only-cfg-val/main.tl
+(define (start [s : (-> (& L.Cfg) unit)]) : unit (let [c (L.Cfg keep count 2)] (s (& c))))
+(define (main) : i64 (start L.serve) (intact))
+end-file
+
+# Container-through-`.tli` shapes: 1-library struct package and 2-library tuple package.
+file gap-1lib/a/typelisp.pkg
+(package (name "a") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file gap-1lib/a/src/lib.tl
+(module a.src.lib)
+(import stdlib.arena)
+(defstruct J (f (-> unit)) (k i64))
+(define (fire [j : (& J)] [k : (-> (& J) unit)]) : unit (k j))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define slot : (-> (-> unit) unit) scoped)
+(define (pass [j : (& J)]) : unit (slot j.f))
+end-file
+file gap-1lib/app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (a "../a")))
+end-file
+file gap-1lib/app/src/main.tl
+(import stdlib.string)
+(import stdlib.arena)
+(import a.src.lib as a)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (main) : i64
+  (let [j (a.J keep 1)] (a.fire (& j) a.pass))
+  (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 3 99))))
+end-file
+file gap-1lib/safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (a "../a")))
+end-file
+file gap-1lib/safe/src/main.tl
+(import stdlib.string)
+(import stdlib.arena)
+(import a.src.lib as a)
+(define saved : String "")
+(define n : i64 0)
+(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (count) : unit (set! n (+ n 1)))
+(define (main) : i64
+  (let [j (a.J count 1)] (a.fire (& j) a.pass))
+  (keep)
+  (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 3 99))))
+end-file
+
+file gap-2lib/a/typelisp.pkg
+(package (name "a") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file gap-2lib/a/src/lib.tl
+(module a.src.lib)
+(define (nop) : unit unit)
+(define gt : (Tuple i64 (-> unit)) (tuple 1 nop))
+(define (on [f : (-> unit)]) : unit (set! gt (tuple 1 f)))
+(define (fire [k : (-> (Tuple i64 (-> unit)) unit)]) : unit (k gt))
+end-file
+file gap-2lib/b/typelisp.pkg
+(package (name "b") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file gap-2lib/b/src/lib.tl
+(module b.src.lib)
+(import stdlib.arena)
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define slot : (-> (-> unit) unit) scoped)
+(define (pass [t : (Tuple i64 (-> unit))]) : unit (slot (tuple-ref t 1)))
+end-file
+file gap-2lib/app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (a "../a") (b "../b")))
+end-file
+file gap-2lib/app/src/main.tl
+(import stdlib.string)
+(import stdlib.arena)
+(import a.src.lib as a)
+(import b.src.lib as b)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (main) : i64
+  (a.on keep)
+  (a.fire b.pass)
+  (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 3 99))))
+end-file
+file gap-2lib/safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (a "../a") (b "../b")))
+end-file
+file gap-2lib/safe/src/main.tl
+(import stdlib.string)
+(import stdlib.arena)
+(import a.src.lib as a)
+(import b.src.lib as b)
+(define saved : String "")
+(define n : i64 0)
+(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (count) : unit (set! n (+ n 1)))
+(define (main) : i64
+  (a.on count)
+  (a.fire b.pass)
+  (keep)
+  (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 3 99))))
+end-file
+
+step val-local
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-local
+run check --manifest-path "{{dir}}/val-local/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]:
+
+step val-local-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-local-safe
+run run --manifest-path "{{dir}}/val-local-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step val-argument
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-argument
+run check --manifest-path "{{dir}}/val-argument/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]:
+
+step val-argument-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-argument-safe
+run run --manifest-path "{{dir}}/val-argument-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step val-global
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-global
+run check --manifest-path "{{dir}}/val-global/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]:
+
+step val-global-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-global-safe
+run run --manifest-path "{{dir}}/val-global-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step val-field
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-field
+run check --manifest-path "{{dir}}/val-field/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]:
+
+step val-field-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-field-safe
+run run --manifest-path "{{dir}}/val-field-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step val-if
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-if
+run check --manifest-path "{{dir}}/val-if/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]:
+
+step val-if-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-if-safe
+run run --manifest-path "{{dir}}/val-if-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step val-lambda
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-lambda
+run check --manifest-path "{{dir}}/val-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]:
+
+step val-lambda-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-lambda-safe
+run run --manifest-path "{{dir}}/val-lambda-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step val-dispatch
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-dispatch
+run check --manifest-path "{{dir}}/val-dispatch/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]:
+
+step val-dispatch-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-dispatch-safe
+run run --manifest-path "{{dir}}/val-dispatch-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step val-with
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-with
+run check --manifest-path "{{dir}}/val-with/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]:
+
+step val-with-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" val-with-safe
+run run --manifest-path "{{dir}}/val-with-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step gap-1lib
+run check --manifest-path "{{dir}}/gap-1lib/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]:
+
+step gap-1lib-safe
+run run --manifest-path "{{dir}}/gap-1lib/safe/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step gap-2lib
+run check --manifest-path "{{dir}}/gap-2lib/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]:
+
+step gap-2lib-safe
+run run --manifest-path "{{dir}}/gap-2lib/safe/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step safe-handler-table
+sh sh "{{dir}}/mk.sh" "{{dir}}" safe-handler-table cfglib.tl
+run run --manifest-path "{{dir}}/safe-handler-table/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step safe-handler-table-one
+run run "{{dir}}/safe-handler-table/one.tl" --target {{host-target}}
+exit 3
+
+step safe-cfg-direct
+sh sh "{{dir}}/mk.sh" "{{dir}}" safe-cfg-direct cfglib.tl
+run run --manifest-path "{{dir}}/safe-cfg-direct/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step safe-cfg-direct-one
+run run "{{dir}}/safe-cfg-direct/one.tl" --target {{host-target}}
+exit 3
+
+step safe-by-ref-rewrite
+sh sh "{{dir}}/mk.sh" "{{dir}}" safe-by-ref-rewrite cfglib.tl
+run run --manifest-path "{{dir}}/safe-by-ref-rewrite/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step safe-by-ref-rewrite-one
+run run "{{dir}}/safe-by-ref-rewrite/one.tl" --target {{host-target}}
+exit 3
+
+step safe-unused-helper
+sh sh "{{dir}}/mk.sh" "{{dir}}" safe-unused-helper
+run run --manifest-path "{{dir}}/safe-unused-helper/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step safe-unused-helper-one
+run run "{{dir}}/safe-unused-helper/one.tl" --target {{host-target}}
+exit 3
+
+step tli-only-cfg-val-tli
+sh sh "{{dir}}/mk.sh" "{{dir}}" tli-only-cfg-val cfglib.tl
+run check --manifest-path "{{dir}}/tli-only-cfg-val/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]:
+
+step tli-only-cfg-val-one
+run run "{{dir}}/tli-only-cfg-val/one.tl" --target {{host-target}}
+exit 3

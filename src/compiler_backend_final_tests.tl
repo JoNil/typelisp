@@ -20,6 +20,19 @@
 (import stdlib.string)
 (import stdlib.test)
 
+(define compiler-object-elf-symbol-size : i64
+  24)
+
+(define (compiler-object-elf-section-field
+  [object : (& str)]
+  [index : i64]
+  [field : i64]) : i64
+  (layout.compiler-object-layout-u32-at
+    object
+    (+
+      (layout.compiler-object-layout-u32-at object 40)
+      (+ (* index elf.compiler-object-elf-section-header-size) field))))
+
 (define (coff-section [obj : (& str)] [name : (& str)]) : i64
   (for [i (iterator.range 0 (layout.compiler-object-layout-u16-at obj 2))]
     (let
@@ -30,14 +43,14 @@
 (define (elf-section [obj : (& str)] [name : (& str)]) : i64
   (let
     [names
-      (elf.compiler-object-elf-section-field
+      (compiler-object-elf-section-field
         obj
         (layout.compiler-object-layout-u16-at obj 62)
         24)]
     [name-len (string.string-length name)]
     (for [i (iterator.range 1 (layout.compiler-object-layout-u16-at obj 60))]
       (let
-        [at (+ names (elf.compiler-object-elf-section-field obj i 0))]
+        [at (+ names (compiler-object-elf-section-field obj i 0))]
         (when
           (and
             (string.is-string-prefix-at obj name at)
@@ -75,13 +88,12 @@
         [strings (elf-section obj ".strtab")]
         (when (or (< table 0) (< strings 0)) (return -1))
         (let
-          [start (elf.compiler-object-elf-section-field obj table 24)]
-          [size (elf.compiler-object-elf-section-field obj table 32)]
-          [strtab (elf.compiler-object-elf-section-field obj strings 24)]
-          (for [i
-            (iterator.range 0 (/ size elf.compiler-object-elf-symbol-size))]
+          [start (compiler-object-elf-section-field obj table 24)]
+          [size (compiler-object-elf-section-field obj table 32)]
+          [strtab (compiler-object-elf-section-field obj strings 24)]
+          (for [i (iterator.range 0 (/ size compiler-object-elf-symbol-size))]
             (let
-              [row (+ start (* i elf.compiler-object-elf-symbol-size))]
+              [row (+ start (* i compiler-object-elf-symbol-size))]
               [at (+ strtab (layout.compiler-object-layout-u32-at obj row))]
               (when
                 (and
@@ -151,10 +163,35 @@
                   (return true)))))))))
   false)
 
+(define (compiler-object-layout-hex-digit [hex : (& hex str)] [index : i64]) : i64
+  (let
+    [c : char (layout.compiler-object-layout-string-ref hex index)]
+    (cond
+      [(and (>= c '0') (<= c '9')) (- (cast c : i64) (cast '0' : i64))]
+      [(and (>= c 'a') (<= c 'f')) (+ 10 (- (cast c : i64) (cast 'a' : i64)))]
+      [(and (>= c 'A') (<= c 'F')) (+ 10 (- (cast c : i64) (cast 'A' : i64)))]
+      [else 0])))
+
+;; Push the bytes HEX spells, two hex digits per byte.
+(define (compiler-object-layout-push-hex!
+  [out : (&mut out buf.ByteBufBuilder)]
+  [hex : (& hex str)]) : unit
+  (let
+    [i : i64 0]
+    [n : i64 (layout.compiler-object-layout-string-length hex)]
+    (while (< (+ i 1) n)
+      (layout.compiler-object-layout-push-u8!
+        out
+        (+
+          (* 16 (compiler-object-layout-hex-digit hex i))
+          (compiler-object-layout-hex-digit hex (+ i 1))))
+      (+= i 2))
+    unit))
+
 (define (bytes-from-hex [hex : (& str)]) : String
   (let
     [out (buf.byte-buf-builder-new)]
-    (layout.compiler-object-layout-push-hex! (&mut out) hex)
+    (compiler-object-layout-push-hex! (&mut out) hex)
     (buf.byte-buf-builder-finish-string (& out))))
 
 (define (assembled-text [text : (& str)] [target : state.CompilerBackendTarget]) : String
@@ -169,8 +206,8 @@
               ""
               (string.substring
                 (& obj)
-                (elf.compiler-object-elf-section-field (& obj) section 24)
-                (elf.compiler-object-elf-section-field (& obj) section 32))))]
+                (compiler-object-elf-section-field (& obj) section 24)
+                (compiler-object-elf-section-field (& obj) section 32))))]
         [(Windows)
           (let
             [header (coff-section (& obj) ".text")]
@@ -189,9 +226,9 @@
   (let
     [src
       (if bridges
-        "(extern (image) : i64 (:symbol \"tl_tlci_call_image_entry\"))
-(extern (macro-entry) : i64 (:symbol \"tl_tlci_call_macro_entry\"))
-(define (main) : i64 (+ (image) (macro-entry)))"
+        "(unsafe (extern (image) : i64 (:symbol \"tl_tlci_call_image_entry\")))
+(unsafe (extern (macro-entry) : i64 (:symbol \"tl_tlci_call_macro_entry\")))
+(define (main) : i64 (+ (unsafe (image)) (unsafe (macro-entry))))"
         "(define (main) : i64 42)")]
     (match (test_support.compiler-backend-lower-source-for-target src target)
       [(Err _) (io.panic "startup fixture failed to lower")]

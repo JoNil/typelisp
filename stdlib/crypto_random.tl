@@ -224,7 +224,10 @@
     (extern (windows-free-library [module : i64]) : i32 (:symbol "FreeLibrary"))))
 
 ;: Windows kernel32 last-error reader for loader failures.
-(cfg windows (extern (windows-get-last-error) : u32 (:symbol "GetLastError")))
+(cfg
+  windows
+  (unsafe
+    (extern (windows-get-last-error) : u32 (:symbol "GetLastError") (:safe))))
 
 ;: Return a stack-owned NUL-terminated `bcrypt.dll` spelling.
 (cfg

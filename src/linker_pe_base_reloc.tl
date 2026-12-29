@@ -10,12 +10,12 @@
 (import stdlib.format)
 (import stdlib.iterator)
 (import stdlib.sort)
-(import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.vector)
 (import (vector.vector Site core) as sites)
 (import (vector.vector i64) as ints)
 (import (sort.vec i64) as sorted)
+(cfg test (import stdlib.string))
 (cfg test (import stdlib.test))
 
 ;; IMAGE_REL_BASED_ABSOLUTE pads a block; IMAGE_REL_BASED_DIR64 adds the
@@ -54,16 +54,6 @@
     [(Dynamic) 0x160]
     [(Fixed) 0x100]))
 
-;; A selected feature that needs rebasing (a DLL image) rejects a fixed base.
-(define (require-dynamic [rebase : (& Rebase)] [feature : (& str)]) : graph.Status
-  (match rebase
-    [(Dynamic) (Ok)]
-    [(Fixed)
-      (Err (cat.str-cat (string.copy feature) " requires a dynamic image base"))]))
-
-;; One absolute image address. `section` is the graph section whose
-;; relocation wrote it, or -1; `directory` is the data directory whose
-;; builder wrote it, or -1.
 (defstruct Site
   (rva i64)
   (kind i64)
@@ -476,16 +466,27 @@
   (test.assert-i64-eq (file-characteristics (& (Dynamic))) 0x22 "relocatable")
   (test.assert-i64-eq (dll-characteristics (& (Fixed))) 0x100 "NX only")
   (test.assert-i64-eq (dll-characteristics (& (Dynamic))) 0x160 "ASLR")
-  (match (require-dynamic (& (Fixed)) "a DLL image")
-    [(Ok) (test.assert-true false "fixed DLL accepted")]
-    [(Err why)
-      (test.assert-string-eq
-        (& why)
-        "a DLL image requires a dynamic image base"
-        "fixed rejection")])
-  (match (require-dynamic (& (Dynamic)) "a DLL image")
-    [(Ok) unit]
-    [(Err why) (test.assert-true false why)]))
+  (let
+    [fixed : Rebase (Fixed)]
+    [dynamic : Rebase (Dynamic)]
+    (match (match (& fixed)
+      [(Dynamic) (graph.Status.Ok)]
+      [(Fixed)
+        (graph.Status.Err
+          (cat.str-cat "a DLL image" " requires a dynamic image base"))])
+      [(Ok) (test.assert-true false "fixed DLL accepted")]
+      [(Err why)
+        (test.assert-string-eq
+          (& why)
+          "a DLL image requires a dynamic image base"
+          "fixed rejection")])
+    (match (match (& dynamic)
+      [(Dynamic) (graph.Status.Ok)]
+      [(Fixed)
+        (graph.Status.Err
+          (cat.str-cat "a DLL image" " requires a dynamic image base"))])
+      [(Ok) unit]
+      [(Err why) (test.assert-true false why)])))
 
 (test
   base-reloc-plan-rejections

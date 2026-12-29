@@ -2142,17 +2142,6 @@
     "end"
     (lsp-position line (+ col 1))))
 
-(define (lsp-source-for-compiler-span
-  [fallback-path : (& fallback-path str)]
-  [fallback-text : (& str)]
-  [span : (& span cdiag.CompilerDiagnosticSpan)])
-  (:cold) : String
-  (let
-    [path : String (cdiag.compiler-diagnostic-span-path span)]
-    (if (or (string.eq path "") (string.eq path fallback-path))
-      (string.copy fallback-text)
-      (lsp-read-file-text-or (& path) ""))))
-
 (define (lsp-position-from-byte-line-col
   [text : (& text str)]
   [line : i64]
@@ -7964,6 +7953,27 @@
   (:cold) : lvf.LspDeclEntry
   (lvf.LspDeclEntry "" "" 0 0 0 0 0 0 0 13 false))
 
+;; Where the definition form that `text[i]` opens starts: inside
+;; `(unsafe ...)`, else at I itself.
+(define (lsp-unsafe-inner-start [text : (& text str)] [i : i64] [n : i64])
+  (:cold) : i64
+  (let
+    [head : i64 (source_text.source-text-skip-space text (+ i 1) n)]
+    [head-end : i64 (lsp-scan-ident text head n)]
+    (if (string.eq (string.substring text head (- head-end head)) "unsafe")
+      (let
+        [inner : i64 head-end]
+        [done : bool false]
+        (while (not done)
+          (set! inner (source_text.source-text-skip-space text inner n))
+          (if (and (< inner n) (= (string.string-ref text inner) ';'))
+            (set! inner (source_text.source-text-skip-line text inner n))
+            (set! done true)))
+        (if (and (< inner n) (= (string.string-ref text inner) '('))
+          inner
+          i))
+      i)))
+
 (define (lsp-decl-kind-at [text : (& text str)] [i : i64] [n : i64])
   (:cold) : String
   (let
@@ -8034,13 +8044,14 @@
             (when
               (= depth 1)
               (let
-                [name-off : i64 (lsp-def-name-offset-at text i n)]
+                [inner : i64 (lsp-unsafe-inner-start text i n)]
+                [name-off : i64 (lsp-def-name-offset-at text inner n)]
                 (when
                   (>= name-off 0)
                   (let
                     [name : String (lsp-symbol-at-offset text name-off)]
-                    [kind : String (lsp-decl-kind-at text i n)]
-                    [symbol-kind : i64 (lsp-decl-symbol-kind-at text i n)]
+                    [kind : String (lsp-decl-kind-at text inner n)]
+                    [symbol-kind : i64 (lsp-decl-symbol-kind-at text inner n)]
                     [form-end : i64 (lsp-skip-paren-group text i n)]
                     [form-start-lc : LspLineCol
                       (lsp-line-col-cache-at-offset! (&mut lc-cache) text i)]
@@ -15645,20 +15656,6 @@
     (unsafe
       (arena.tl_arena_destroy lsp-edit-arena))
     (set! lsp-edit-arena 0)))
-
-;; Run exact framed bytes through the production parser and request handlers.
-;; Input and captured results live in the enclosing arena; all transient
-;; parser, document, check, and transport state lives in a destroyable arena.
-(define (lsp-frame-run-transcript
-  [input : (& input str)]
-  [stdlib-roots : lsp_svec.Vec]
-  [prefix-cache-stats : bool])
-  (:cold) : LspTranscriptResult
-  (lsp-frame-run-transcript-ref
-    input
-    (& stdlib-roots)
-    prefix-cache-stats
-    sem.compiler-semantic-index-parse-error-limit))
 
 (define (lsp-frame-run-transcript-ref
   [input : (& input str)]

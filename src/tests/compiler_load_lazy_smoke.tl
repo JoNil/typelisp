@@ -50,6 +50,41 @@
         (not (load_tests.compiler-load-test-seen-contains? seen "nested.dep")))]
     [(Err _) false]))
 
+(define (lazy-reflection-deferred-import-ok?) : bool
+  (load.compiler-load-test-mkdir "target/cl_lazy_reflection")
+  (load.compiler-load-test-mkdir "target/cl_lazy_reflection/lazy")
+  (load.compiler-load-test-mkdir "target/cl_lazy_reflection/lazy/reflection")
+  (lazy-write-text
+    "target/cl_lazy_reflection/lazy/reflection/dep.tl"
+    "(module lazy.reflection.dep)
+(define (value) : i64 7)")
+  (lazy-write-text
+    "target/cl_lazy_reflection/lazy/reflection/querier.tl"
+    "(module lazy.reflection.querier)
+(defmacro (ask) : bool (module-value? \"lazy.reflection.dep\" \"value\"))")
+  (lazy-write-text
+    "target/cl_lazy_reflection/entry.tl"
+    "(module lazy.reflection.entry)
+(import lazy.reflection.dep as dep)
+(import lazy.reflection.querier as q)
+(define (main) : i64 (if (q.ask) 42 0))")
+  (match (load_tests.compiler-load-file-with-paths
+    "target/cl_lazy_reflection/entry.tl"
+    (sym_i64_env.sym-i64-empty))
+    [(Ok _ _ _ seen)
+      (and
+        (= (load_tests.compiler-load-lazy-import-skip-count) 0)
+        (load_tests.compiler-load-test-seen-contains?
+          seen
+          "lazy.reflection.entry")
+        (load_tests.compiler-load-test-seen-contains?
+          seen
+          "lazy.reflection.dep")
+        (load_tests.compiler-load-test-seen-contains?
+          seen
+          "lazy.reflection.querier"))]
+    [(Err _) false]))
+
 (define (lazy-used-dotted-import-ok?) : bool
   (load.compiler-load-test-mkdir "target/cl_lazy_dotted_used")
   (load.compiler-load-test-mkdir "target/cl_lazy_dotted_used/nested")
@@ -276,7 +311,7 @@
       "target/cl_lazy_local_extern"
       "(module lazy.local.extern.entry)
 (import nested.dep as dep)
-(extern (read-byte [arg0 : (Ptr u8)]) : u8)
+(unsafe (extern (read-byte [arg0 : (Ptr u8)]) : u8))
 (define (main) : i64 42)"
       true)
     (lazy-local-decl-entry-ok?
@@ -325,14 +360,14 @@
       "target/cl_lazy_local_extern_type"
       "(module lazy.local.extern.type.entry)
 (import nested.dep as dep)
-(extern (read-box [arg0 : (Ptr dep.Box)]) : u8)
+(unsafe (extern (read-box [arg0 : (Ptr dep.Box)]) : u8))
 (define (main) : i64 42)"
       false)
     (lazy-local-decl-entry-ok?
       "target/cl_lazy_local_extern_varargs"
       "(module lazy.local.extern.varargs.entry)
 (import nested.dep as dep)
-(extern (sum-boxes [count : i64] [value : ...dep.Box]) : i32 (:symbol \"sum_boxes\"))
+(unsafe (extern (sum-boxes [count : i64] [value : ...dep.Box]) : i32 (:symbol \"sum_boxes\")))
 (define (main) : i64 42)"
       false)
     (lazy-local-decl-entry-ok?
@@ -977,6 +1012,9 @@
   (unless
     (lazy-unused-dotted-import-ok?)
     (return (io.panic "lazy unused dotted import smoke mismatch")))
+  (unless
+    (lazy-reflection-deferred-import-ok?)
+    (return (io.panic "lazy reflection deferred import smoke mismatch")))
   (unless
     (lazy-used-dotted-import-ok?)
     (return (io.panic "lazy used dotted import smoke mismatch")))

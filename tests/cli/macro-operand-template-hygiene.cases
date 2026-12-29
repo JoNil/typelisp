@@ -1,0 +1,648 @@
+# A macro expanded eagerly in another macro's operand cannot bind a free
+# template name to a binder that enclosing macro introduces from caller syntax
+# (#9672). Direct source binders and intentional caller-supplied binders keep
+# their behavior, and bare enum variants still resolve in expected type.
+do none
+target -
+opt 0 2
+
+case macro-operand-eager-capture
+cwd {{dir}}
+file next_ops.tl
+(defmacro (next-i) : i64
+  `(+ i 1))
+end-file
+file each_ops.tl
+(import stdlib.iterator)
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+end-file
+file same_module.tl
+(import stdlib.iterator)
+
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+
+(defmacro (next-i) : i64
+  `(+ i 1))
+
+(define (main) : i64
+  (let [total : i64 0]
+    (each i 3 (+= total (next-i)))
+    total))
+end-file
+file cross_next.tl
+(import stdlib.iterator)
+(import next_ops.*)
+
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+
+(define (main) : i64
+  (let [total : i64 0]
+    (each i 3 (+= total (next-i)))
+    total))
+end-file
+file cross_each.tl
+(import stdlib.iterator)
+(import each_ops.*)
+
+(defmacro (next-i) : i64
+  `(+ i 1))
+
+(define (main) : i64
+  (let [total : i64 0]
+    (each i 3 (+= total (next-i)))
+    total))
+end-file
+file cross_both.tl
+(import next_ops.*)
+(import each_ops.*)
+
+(define (main) : i64
+  (let [total : i64 0]
+    (each i 3 (+= total (next-i)))
+    total))
+end-file
+step same-prebuilt
+run check same_module.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> same_module.tl:7:7
+step same-source
+run check same_module.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> same_module.tl:7:7
+step cross-next-prebuilt
+run check cross_next.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> next_ops.tl:2:7
+step cross-next-source
+run check cross_next.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> next_ops.tl:2:7
+step cross-each-prebuilt
+run check cross_each.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> cross_each.tl:5:7
+step cross-each-source
+run check cross_each.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> cross_each.tl:5:7
+step cross-both-prebuilt
+run check cross_both.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> next_ops.tl:2:7
+step cross-both-source
+run check cross_both.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> next_ops.tl:2:7
+
+case macro-operand-direct-bindings
+cwd {{dir}}
+opt 0
+file direct_for.tl
+(import stdlib.iterator)
+(defmacro (next-i) : i64
+  `(+ i 1))
+(define (main) : i64
+  (let [total : i64 0]
+    (for [i (iterator.range 0 3)]
+      (+= total (next-i)))
+    total))
+end-file
+file direct_let.tl
+(defmacro (next-i) : i64
+  `(+ i 1))
+(define (main) : i64
+  (let [total : i64 0]
+    (let [i : i64 3]
+      (+= total (next-i)))
+    total))
+end-file
+file direct_lambda.tl
+(defmacro (next-i) : i64
+  `(+ i 1))
+(define (main) : i64
+  ((lambda [[i : i64]] : i64
+    (next-i)) 3))
+end-file
+file direct_with_x.tl
+(import stdlib.comptime)
+(defmacro (next-i) : i64
+  `(+ i 1))
+(defmacro (with-x [name : Expr] [body : Expr]) : i64
+  (match name
+    [(comptime.Expr.Var binder)
+      (comptime.expr-let-scope binder `(cast 3 : i64) body)]
+    [_ (comptime.comptime-error "expected var")]))
+(define (main) : i64
+  (with-x i (next-i)))
+end-file
+step for-prebuilt
+run check direct_for.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> direct_for.tl:3:7
+step for-source
+run check direct_for.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> direct_for.tl:3:7
+step let-prebuilt
+run check direct_let.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> direct_let.tl:2:7
+step let-source
+run check direct_let.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> direct_let.tl:2:7
+step lambda-prebuilt
+run check direct_lambda.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> direct_lambda.tl:2:7
+step lambda-source
+run check direct_lambda.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> direct_lambda.tl:2:7
+step with-x-prebuilt
+run check direct_with_x.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> direct_with_x.tl:3:7
+step with-x-source
+run check direct_with_x.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name i
+stderr contains --> direct_with_x.tl:3:7
+
+case macro-operand-intentional-capture
+cwd {{dir}}
+file each_capture.tl
+(import stdlib.iterator)
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+(define (main) : i64
+  (let [total : i64 0]
+    (each i 3 (+= total i))
+    total))
+end-file
+file with_x_capture.tl
+(import stdlib.comptime)
+(defmacro (with-x [name : Expr] [body : Expr]) : i64
+  (match name
+    [(comptime.Expr.Var binder)
+      (comptime.expr-let-scope binder `(cast 3 : i64) body)]
+    [_ (comptime.comptime-error "expected var")]))
+(define (main) : i64
+  (with-x i i))
+end-file
+step each-prebuilt
+run run each_capture.tl --opt-level {{opt}}
+exit 3
+step each-source
+run run each_capture.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 3
+step with-x-prebuilt
+run run with_x_capture.tl --opt-level {{opt}}
+exit 3
+step with-x-source
+run run with_x_capture.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 3
+
+case macro-operand-enum-variant
+cwd {{dir}}
+file variant_macros.tl
+(defenum Color (Red) (Green))
+(defmacro (mk-green) : Color
+  `Green)
+end-file
+file variant_same.tl
+(import stdlib.iterator)
+(defenum Color (Red) (Green))
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+(defmacro (mk-green) : Color
+  `Green)
+(define (score [c : Color]) : i64
+  (match c
+    [(Red) 0]
+    [(Green) 1]))
+(define (main) : i64
+  (let [total : i64 0]
+    (each i 3
+      (let [c : Color (mk-green)]
+        (+= total (score c))))
+    total))
+end-file
+file variant_cross.tl
+(import stdlib.iterator)
+(import variant_macros as vm)
+(import variant_macros.*)
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+(define (score [c : vm.Color]) : i64
+  (match c
+    [(vm.Red) 0]
+    [(vm.Green) 1]))
+(define (main) : i64
+  (let [total : i64 0]
+    (each i 3
+      (let [c : vm.Color (mk-green)]
+        (+= total (score c))))
+    total))
+end-file
+file variant_shadow.tl
+(import stdlib.iterator)
+(defenum Color (Red) (Green))
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+(defmacro (mk-green) : Color
+  `Green)
+(define (score [c : Color]) : i64
+  (match c
+    [(Red) 0]
+    [(Green) 1]))
+(define (main) : i64
+  (let [total : i64 0]
+    (each Green 3
+      (let [c : Color (mk-green)]
+        (+= total (score c))))
+    total))
+end-file
+file opt_helper.tl
+(import stdlib.option)
+(import (option.option i64) as opt_i64)
+(import (option.option String) as opt_str)
+(defmacro (mk-none-i64) : opt_i64.Option
+  `None)
+(defmacro (mk-some-i64 [v : Expr]) : opt_i64.Option
+  `(Some ,v))
+(defmacro (mk-none-str) : opt_str.Option
+  `None)
+(define (run-in-when) : i64
+  (let [total : i64 0]
+    (when true
+      (let [o : opt_i64.Option (mk-some-i64 3)]
+        (let [n : opt_i64.Option (mk-none-i64)]
+          (let [s : opt_str.Option (mk-none-str)]
+            (match o
+              [(Some v) (+= total v)]
+              [(None) unit])
+            (match n
+              [(Some v) (+= total v)]
+              [(None) unit])
+            (match s
+              [(Some _) (+= total 100)]
+              [(None) (+= total 1)])))))
+    total))
+end-file
+file variant_imported_expected.tl
+(import stdlib.iterator)
+(import stdlib.option)
+(import (option.option i64) as opt_i64)
+(import opt_helper as oh)
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+(define (main) : i64
+  (let [total : i64 (oh.run-in-when)]
+    (each None 2
+      (let [n : opt_i64.Option (oh.mk-none-i64)]
+        (match n
+          [(Some v) (+= total v)]
+          [(None) (+= total 1)])))
+    total))
+end-file
+file builtins_in_operand.tl
+(import stdlib.iterator)
+(import stdlib.string)
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+(defmacro (apply-unary [op : Expr] [a : Expr]) : i64
+  `(,op ,a))
+(defmacro (measure-step [flag : bool]) : i64
+  `(let [arr : (Array i64 2) (array 10 20)]
+    (let [n : i64 (+ (array-length arr) (apply-unary string-length "abcd"))]
+      (when ,flag (+= n 1))
+      (cond
+        [(> n 6) n]
+        [else 0]))))
+(define (main) : i64
+  (let [total : i64 0]
+    (each i 6
+      (+= total (measure-step true)))
+    total))
+end-file
+file other_enum.tl
+(defenum Other (Red) (Blue))
+end-file
+file variant_nested_expr_name.tl
+(import stdlib.iterator)
+(import stdlib.option)
+(import (option.option i64) as opt_i64)
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+(defmacro (id [e : Expr]) : Expr e)
+(defmacro (mk-none) : opt_i64.Option
+  `(id None))
+(defmacro (mk-some [v : Expr]) : opt_i64.Option
+  `(id (Some ,v)))
+(define (main) : i64
+  (let [total : i64 0]
+    (when true
+      (let [o : opt_i64.Option (mk-some 3)]
+        (let [n : opt_i64.Option (mk-none)]
+          (match o
+            [(Some v) (+= total v)]
+            [(None) unit])
+          (match n
+            [(Some _) (+= total 100)]
+            [(None) (+= total 1)]))))
+    (each None 2
+      (let [o : opt_i64.Option (mk-some 1)]
+        (let [n : opt_i64.Option (mk-none)]
+          (match o
+            [(Some v) (+= total v)]
+            [(None) unit])
+          (match n
+            [(Some _) (+= total 100)]
+            [(None) (+= total 1)]))))
+    total))
+end-file
+file variant_retarget_other_enum.tl
+(import stdlib.iterator)
+(import other_enum as oe)
+(defenum Color (Red) (Green))
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+(defmacro (mk-red) : Expr `Red)
+(define (main) : i64
+  (let [total : i64 0]
+    (when true
+      (let [c (mk-red)]
+        (match c
+          [(Red) (+= total 1)]
+          [(Green) unit]))
+      (let [o : oe.Other (mk-red)]
+        (match o
+          [(oe.Red) (+= total 2)]
+          [(oe.Blue) unit])))
+    (each Red 2
+      (let [o : oe.Other (mk-red)]
+        (match o
+          [(oe.Red) (+= total 3)]
+          [(oe.Blue) unit])))
+    total))
+end-file
+file variant_expr_var_ambiguous.tl
+(import stdlib.comptime)
+(import other_enum as oe)
+(define Red : i64 42)
+(defmacro (make-red) : Expr
+  (comptime.expr-var "Red"))
+(define (main) : i64
+  (let [total : i64 0]
+    (when true
+      (let [o : oe.Other (make-red)]
+        (match o
+          [(oe.Red) (+= total 1)]
+          [(oe.Blue) unit])))
+    total))
+end-file
+step same-prebuilt
+run run variant_same.tl --opt-level {{opt}}
+exit 3
+step same-source
+run run variant_same.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 3
+step cross-prebuilt
+run run variant_cross.tl --opt-level {{opt}}
+exit 3
+step cross-source
+run run variant_cross.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 3
+step shadow-prebuilt
+run run variant_shadow.tl --opt-level {{opt}}
+exit 3
+step shadow-source
+run run variant_shadow.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 3
+step imported-expected-prebuilt
+run run variant_imported_expected.tl --opt-level {{opt}}
+exit 6
+step imported-expected-source
+run run variant_imported_expected.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 6
+step nested-expr-name-prebuilt
+run run variant_nested_expr_name.tl --opt-level {{opt}}
+exit 8
+step nested-expr-name-source
+run run variant_nested_expr_name.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 8
+step retarget-other-prebuilt
+run run variant_retarget_other_enum.tl --opt-level {{opt}}
+exit 9
+step retarget-other-source
+run run variant_retarget_other_enum.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 9
+step expr-var-ambiguous-prebuilt
+run check variant_expr_var_ambiguous.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: ambiguous `Red`
+step expr-var-ambiguous-source
+run check variant_expr_var_ambiguous.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: ambiguous `Red`
+step builtins-prebuilt
+run run builtins_in_operand.tl --opt-level {{opt}}
+exit 42
+step builtins-source
+run run builtins_in_operand.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 42
+
+case macro-operand-dotted-capture
+cwd {{dir}}
+file foo/p.tl
+(defmacro (ten) : i64 `10)
+(define (val) : i64 21)
+end-file
+file dotted_capture.tl
+(import stdlib.comptime)
+(defstruct Pair (x i64))
+(defmacro (with-p [name : Expr] [body : Expr]) : i64
+  (match name
+    [(comptime.Expr.Var binder)
+      (comptime.expr-let-scope binder `(Pair 41) body)]
+    [_ (comptime.comptime-error "expected var")]))
+(defmacro (read-p-x) : i64
+  `(+ p.x 1))
+(define (main) : i64
+  (with-p p (read-p-x)))
+end-file
+file self_mod_dotted_mod.tl
+(import stdlib.comptime)
+(defstruct Pair (x i64))
+(defmacro (with-p [name : Expr] [body : Expr]) : i64
+  (match name
+    [(comptime.Expr.Var binder)
+      (comptime.expr-let-scope binder `(Pair 41) body)]
+    [_ (comptime.comptime-error "expected var")]))
+(defmacro (read-m-x) : i64
+  `(+ self_mod_dotted_mod.x 1))
+(define (run) : i64
+  (with-p self_mod_dotted_mod (read-m-x)))
+end-file
+file self_mod_dotted.tl
+(import self_mod_dotted_mod as m)
+(define (main) : i64 (m.run))
+end-file
+file imported_mod_dotted.tl
+(import stdlib.comptime)
+(import foo.p)
+(defstruct Inner (x i64))
+(defstruct Outer (p Inner))
+(defmacro (with-foo [name : Expr] [body : Expr]) : i64
+  (match name
+    [(comptime.Expr.Var binder)
+      (comptime.expr-let-scope binder `(Outer (Inner 41)) body)]
+    [_ (comptime.comptime-error "expected var")]))
+(defmacro (read-foo-p-x) : i64
+  `(+ foo.p.x 1))
+(define (main) : i64
+  (with-foo foo (read-foo-p-x)))
+end-file
+file imported_mod_id_capture.tl
+(import stdlib.comptime)
+(import foo.p)
+(defstruct Outer (p i64))
+(defmacro (id [e : Expr]) : Expr e)
+(defmacro (with-foo [name : Expr] [body : Expr]) : i64
+  (match name
+    [(comptime.Expr.Var binder)
+      (comptime.expr-let-scope binder `(Outer 41) body)]
+    [_ (comptime.comptime-error "expected var")]))
+(defmacro (read-foo-p) : i64
+  `(+ (id foo.p) 1))
+(define (main) : i64
+  (with-foo foo (read-foo-p)))
+end-file
+file module_strategy_in_operand.tl
+(import stdlib.comptime)
+(import stdlib.iterator)
+(import foo.p)
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+(defmacro (call-val [m : Module]) : i64
+  (let [callee : Expr (comptime.module-value-expr (comptime.module-name m) "val")]
+    `(,callee)))
+(defmacro (via-mod) : i64
+  `(call-val foo.p))
+(define (main) : i64
+  (let [total : i64 0]
+    (each foo 2
+      (+= total (via-mod)))
+    total))
+end-file
+file qualified_macro_in_operand.tl
+(import stdlib.iterator)
+(import foo.p)
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+(defmacro (add-ten) : i64
+  `(+ (foo.p.ten) 1))
+(define (main) : i64
+  (let [total : i64 0]
+    (each i 3
+      (+= total (add-ten)))
+    total))
+end-file
+step dotted-prebuilt
+run check dotted_capture.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name p
+stderr contains --> dotted_capture.tl:9:7
+step dotted-source
+run check dotted_capture.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name p
+stderr contains --> dotted_capture.tl:9:7
+step self-mod-dotted-prebuilt
+run check self_mod_dotted.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name self_mod_dotted_mod
+stderr contains --> self_mod_dotted_mod.tl:9:7
+step self-mod-dotted-source
+run check self_mod_dotted.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name self_mod_dotted_mod
+stderr contains --> self_mod_dotted_mod.tl:9:7
+step imported-mod-dotted-prebuilt
+run check imported_mod_dotted.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name foo
+stderr contains --> imported_mod_dotted.tl:11:7
+step imported-mod-dotted-source
+run check imported_mod_dotted.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name foo
+stderr contains --> imported_mod_dotted.tl:11:7
+step qualified-macro-prebuilt
+run run qualified_macro_in_operand.tl --opt-level {{opt}}
+exit 33
+step qualified-macro-source
+run run qualified_macro_in_operand.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 33
+step imported-mod-id-capture-prebuilt
+run check imported_mod_id_capture.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name foo
+stderr contains --> imported_mod_id_capture.tl:11:11
+step imported-mod-id-capture-source
+run check imported_mod_id_capture.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name foo
+stderr contains --> imported_mod_id_capture.tl:11:11
+step module-strategy-prebuilt
+run run module_strategy_in_operand.tl --opt-level {{opt}}
+exit 42
+step module-strategy-source
+run run module_strategy_in_operand.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 42
+
+case macro-operand-existing-hygiene
+opt 0
+step free-template-prebuilt
+run run "{{root}}/tests/integration/macro_free_template_name.tl" --opt-level 0 --stdlib-root "{{root}}/tests/integration"
+exit 42
+step free-template-source
+run run "{{root}}/tests/integration/macro_free_template_name.tl" --opt-level 0 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --stdlib-root "{{root}}/tests/integration"
+exit 42
+step binding-clause-prebuilt
+run run "{{root}}/tests/integration/macro_binding_clause_hygiene.tl" --opt-level 0 --stdlib-root "{{root}}/tests/integration"
+exit 42
+step binding-clause-source
+run run "{{root}}/tests/integration/macro_binding_clause_hygiene.tl" --opt-level 0 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --stdlib-root "{{root}}/tests/integration"
+exit 42
+step callee-prebuilt
+run run "{{root}}/tests/integration/macro_binding_clause_callee.tl" --opt-level 0 --stdlib-root "{{root}}/tests/integration"
+exit 42
+step callee-source
+run run "{{root}}/tests/integration/macro_binding_clause_callee.tl" --opt-level 0 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --stdlib-root "{{root}}/tests/integration"
+exit 42
+step fresh-names-prebuilt
+run run "{{root}}/tests/integration/macro_fresh_names.tl" --opt-level 0 --stdlib-root "{{root}}/tests/integration"
+exit 42
+step fresh-names-source
+run run "{{root}}/tests/integration/macro_fresh_names.tl" --opt-level 0 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --stdlib-root "{{root}}/tests/integration"
+exit 42

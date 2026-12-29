@@ -3055,18 +3055,23 @@
 ;; Generated code stores TLS only through the current-arena store builtin,
 ;; which is lowered at a call site, where %rax is call-clobbered.
 (define (compiler-backend-shared-object-tls-scratch
-  [function : (& function str)]) : String
-  (cond
-    [(or
-        (string.eq function "tl_alloc")
-        (string.eq function "tl_arena_set")
-        (string.eq function "tl_backtrace_stack_set"))
-      "%rax"]
-    [(string.eq function "tl_alloc_global") "%r11"]
-    [(string.eq function "tl_region_reset") "%rbx"]
-    [(string.eq function "tl_thread_init") "%rdi"]
-    [(string.is-string-prefix-at function "tl_" 0) ""]
-    [else "%rax"]))
+  [function : (& function str)]
+  [symbol : (& symbol str)]) : String
+  (if (string.is-string-prefix-at symbol "tl_profile_alloc_" 0)
+    (if (string.eq function "tl_region_reset")
+      "%rax"
+      "%r11")
+    (cond
+      [(or
+          (string.eq function "tl_alloc")
+          (string.eq function "tl_arena_set")
+          (string.eq function "tl_backtrace_stack_set"))
+        "%rax"]
+      [(string.eq function "tl_alloc_global") "%r11"]
+      [(string.eq function "tl_region_reset") "%rbx"]
+      [(string.eq function "tl_thread_init") "%rdi"]
+      [(string.is-string-prefix-at function "tl_" 0) ""]
+      [else "%rax"])))
 
 (defenum CompilerBackendSharedObjectLine
   (:must-use)
@@ -3139,11 +3144,44 @@
                 "), "
                 dest))]
           [(and
-              (string.eq mnemonic "movq")
+              (string.eq mnemonic "cmpq")
+              (> (string.string-length (& load-symbol)) 0)
+              (string.is-string-prefix-at dest "%" 0))
+            (let
+              [scratch : String
+                (compiler-backend-shared-object-tls-scratch
+                  function
+                  (& load-symbol))]
+              (if (or
+                (= (string.string-length (& scratch)) 0)
+                (string.eq scratch dest))
+                (Err
+                  (str_cat.str-cat
+                    "backend: no shared-object scratch register for TLS compare `"
+                    text
+                    "` in "
+                    function))
+                (Ok
+                  (str_cat.str-cat
+                    "    movq "
+                    load-symbol
+                    "@gottpoff(%rip), "
+                    scratch
+                    "\n    cmpq %fs:("
+                    scratch
+                    "), "
+                    dest))))]
+          [(and
+              (or
+                (string.eq mnemonic "movq")
+                (string.eq mnemonic "addq")
+                (string.eq mnemonic "subq"))
               (> (string.string-length (& store-symbol)) 0))
             (let
               [scratch : String
-                (compiler-backend-shared-object-tls-scratch function)]
+                (compiler-backend-shared-object-tls-scratch
+                  function
+                  (& store-symbol))]
               (if (or
                 (= (string.string-length (& scratch)) 0)
                 (string.eq scratch source))
@@ -3159,7 +3197,9 @@
                     store-symbol
                     "@gottpoff(%rip), "
                     scratch
-                    "\n    movq "
+                    "\n    "
+                    mnemonic
+                    " "
                     source
                     ", %fs:("
                     scratch
@@ -3959,6 +3999,7 @@
                             (str_cat.str-cat
                               (runtime_common.compiler-backend-runtime-entry-data)
                               (runtime_linux.compiler-backend-runtime-arena-data
+                                false
                                 false
                                 false
                                 true

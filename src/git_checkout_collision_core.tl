@@ -68,9 +68,6 @@
   (nodes (__tl_dyn-array GitCollisionNode) (:opaque))
   (bytes buffer.ByteBufBuilder (:opaque)))
 
-(defstruct GitCollisionIndex
-  (sealed GitCollisionBuilder (:opaque)))
-
 (defenum GitCollisionStart
   (:must-use)
   (Ok GitCollisionBuilder)
@@ -214,9 +211,6 @@
     builder.used.allocation-bytes
     builder.used.work))
 
-(define (git-collision-frozen-usage [index : (& GitCollisionIndex)]) : GitCollisionLimits
-  (git-collision-usage (& index.sealed)))
-
 (define (git-collision-tighten!
   [builder : (&mut GitCollisionBuilder)]
   [limits : GitCollisionLimits]) : GitCollisionTighten
@@ -228,9 +222,6 @@
     [(Fits)
       (set! builder.limits limits)
       (Ok)]))
-
-(define (git-collision-freeze [builder : GitCollisionBuilder]) : GitCollisionIndex
-  (GitCollisionIndex builder))
 
 ;; The conceptual bit stream has a 1 marker before each byte, then its
 ;; eight bits (low bit first), and a 0 marker at the end. Nothing is encoded

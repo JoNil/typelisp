@@ -60,6 +60,7 @@
       [(not
           (or
             (string.eq feature "always")
+            (string.eq feature "profile")
             (string.eq feature "startup-profile")
             (string.eq feature "abi-fixture")))
         "unknown feature"]
@@ -480,6 +481,13 @@
     (test.assert-true
       (string.eq
         (runtime-bindings-test-first-missing
+          (& (runtime-bindings-test-rows "windows-x86_64" "profile"))
+          (& plain))
+        "TlsAlloc")
+      "a `profile` row is only used with that feature")
+    (test.assert-true
+      (string.eq
+        (runtime-bindings-test-first-missing
           (& (runtime-bindings-test-rows "windows-x86_64" "startup-profile"))
           (& plain))
         "QueryPerformanceCounter")
@@ -551,12 +559,12 @@ windows-x86_64\tB9\tfunction\ta9.lib\talways"]
   ;; linker inputs decide resolution. An unused declaration leaves no entry.
   (let
     [source
-      "(extern (get-std-handle [kind : i64]) : u64 (:symbol \"GetStdHandle\"))
-(extern (get-last-error) : i32 (:symbol \"GetLastError\"))
-(extern (custom) : i64 (:symbol \"custom_fixture_symbol\"))
-(extern (unused) : i64 (:symbol \"unused_fixture_symbol\"))
+      "(unsafe (extern (get-std-handle [kind : i64]) : u64 (:symbol \"GetStdHandle\")))
+(unsafe (extern (get-last-error) : i32 (:symbol \"GetLastError\") (:safe)))
+(unsafe (extern (custom) : i64 (:symbol \"custom_fixture_symbol\")))
+(unsafe (extern (unused) : i64 (:symbol \"unused_fixture_symbol\")))
 (define (main) : i64
-  (+ (cast (get-std-handle -11) : i64) (cast (get-last-error) : i64) (custom)))"]
+  (+ (cast (unsafe (get-std-handle -11)) : i64) (cast (get-last-error) : i64) (unsafe (custom))))"]
     (match (source_tests.assemble-source-for-target source (Windows))
       [(Err _) (io.panic "the Windows external fixture did not assemble")]
       [(Ok obj)

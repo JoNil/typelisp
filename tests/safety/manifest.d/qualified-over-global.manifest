@@ -1,0 +1,6 @@
+# Safety corpus cases: `m.n` is the imported module's value although an own global `m` has a field `n` (#12861).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+qualified_over_global_value|run-exit|tests/safety/qualified_over_global/moved_entry.tl|97|-
+qualified_over_global_set_reject|check-fail|tests/safety/qualified_over_global/set_reject.tl|-|error[E0220]: typecheck: cannot assign to global `n` owned by module `dep`
+qualified_over_global_borrow_reject|check-fail|tests/safety/qualified_over_global/borrow_reject.tl|-|error[E0220]: typecheck: cannot mutably borrow global `n` owned by module `dep`

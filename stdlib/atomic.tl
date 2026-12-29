@@ -46,43 +46,51 @@
   (array-length items.slots))
 
 ;: Sequentially consistent atomic load of one `i64` buffer element.
-(extern (atomic-i64-load [items : (& source AtomicI64Buffer)] [index : i64]) : i64 (:symbol "tl_atomic_i64_load"))
+(unsafe
+  (extern (atomic-i64-load [items : (& source AtomicI64Buffer)] [index : i64]) : i64 (:symbol "tl_atomic_i64_load") (:safe)))
 
 ;: Sequentially consistent atomic store of one `i64` buffer element.
-(extern (atomic-i64-store!
-  [items : (& source AtomicI64Buffer)]
-  [index : i64]
-  [value : i64]) : unit (:symbol "tl_atomic_i64_store"))
+(unsafe
+  (extern (atomic-i64-store!
+    [items : (& source AtomicI64Buffer)]
+    [index : i64]
+    [value : i64]) : unit (:symbol "tl_atomic_i64_store") (:safe)))
 
 ;: Sequentially consistent atomic add to one `i64` buffer element.
-(extern (atomic-i64-add!
-  [items : (& source AtomicI64Buffer)]
-  [index : i64]
-  [delta : i64]) : unit (:symbol "tl_atomic_i64_add"))
+(unsafe
+  (extern (atomic-i64-add!
+    [items : (& source AtomicI64Buffer)]
+    [index : i64]
+    [delta : i64]) : unit (:symbol "tl_atomic_i64_add") (:safe)))
 
 ;: Sequentially consistent atomic fetch-add of one `i64` buffer element.
-(extern (atomic-i64-fetch-add!
-  [items : (& source AtomicI64Buffer)]
-  [index : i64]
-  [delta : i64]) : i64 (:symbol "tl_atomic_i64_fetch_add"))
+(unsafe
+  (extern (atomic-i64-fetch-add!
+    [items : (& source AtomicI64Buffer)]
+    [index : i64]
+    [delta : i64]) : i64 (:symbol "tl_atomic_i64_fetch_add") (:safe)))
 
 ;: Sequentially consistent atomic load of one `i32` buffer element.
-(extern (atomic-i32-load [items : (& source AtomicI32Buffer)] [index : i64]) : i32 (:symbol "tl_atomic_i32_load"))
+(unsafe
+  (extern (atomic-i32-load [items : (& source AtomicI32Buffer)] [index : i64]) : i32 (:symbol "tl_atomic_i32_load") (:safe)))
 
 ;: Sequentially consistent atomic store of one `i32` buffer element.
-(extern (atomic-i32-store!
-  [items : (& source AtomicI32Buffer)]
-  [index : i64]
-  [value : i32]) : unit (:symbol "tl_atomic_i32_store"))
+(unsafe
+  (extern (atomic-i32-store!
+    [items : (& source AtomicI32Buffer)]
+    [index : i64]
+    [value : i32]) : unit (:symbol "tl_atomic_i32_store") (:safe)))
 
 ;: Sequentially consistent atomic add to one `i32` buffer element.
-(extern (atomic-i32-add!
-  [items : (& source AtomicI32Buffer)]
-  [index : i64]
-  [delta : i32]) : unit (:symbol "tl_atomic_i32_add"))
+(unsafe
+  (extern (atomic-i32-add!
+    [items : (& source AtomicI32Buffer)]
+    [index : i64]
+    [delta : i32]) : unit (:symbol "tl_atomic_i32_add") (:safe)))
 
 ;: Sequentially consistent atomic fetch-add of one `i32` buffer element.
-(extern (atomic-i32-fetch-add!
-  [items : (& source AtomicI32Buffer)]
-  [index : i64]
-  [delta : i32]) : i32 (:symbol "tl_atomic_i32_fetch_add"))
+(unsafe
+  (extern (atomic-i32-fetch-add!
+    [items : (& source AtomicI32Buffer)]
+    [index : i64]
+    [delta : i32]) : i32 (:symbol "tl_atomic_i32_fetch_add") (:safe)))

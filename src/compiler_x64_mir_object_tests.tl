@@ -36,7 +36,8 @@
 (import stdlib.vector)
 (import (vector.vector i64 core) as reps)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (unwrap-object [res : archive.ResultObject]) : archive.Object
   (match res

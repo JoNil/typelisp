@@ -176,7 +176,11 @@
       (if (< capacity 16)
         16
         capacity)]
-    (AsmBuf (string.string-runtime-alloc cap) cap 0)))
+    (AsmBuf
+      (unsafe
+        (string.string-runtime-alloc cap))
+      cap
+      0)))
 
 (define (asm-buf-grow! [buf : (&mut buf AsmBuf)] [needed : i64]) : unit
   (let
@@ -185,7 +189,9 @@
       (if (< doubled needed)
         needed
         doubled)]
-    [bigger : (MutPtr u8) (string.string-runtime-alloc capacity)]
+    [bigger : (MutPtr u8)
+      (unsafe
+        (string.string-runtime-alloc capacity))]
     (unsafe
       (string.str-copy-bytes-into
         (unsafe

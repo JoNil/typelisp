@@ -12,6 +12,19 @@
 (import stdlib.string)
 (import stdlib.test)
 
+(define (tli-test-bytes-eq?
+  [left : (& left (__tl_dyn-array u8))]
+  [right : (& right (__tl_dyn-array u8))]) : bool
+  (let
+    [equal? : bool (= (array-length left) (array-length right))]
+    [index : i64 0]
+    (while (and equal? (< index (array-length left)))
+      (if (= (array-ref left index) (array-ref right index))
+        unit
+        (set! equal? false))
+      (+= index 1))
+    equal?))
+
 (define (tli-test-hash [first : i64]) : (Array u8 32)
   (let
     [hash : (Array u8 32) (make-array u8 32)]
@@ -355,6 +368,9 @@
       ;; Borrows of row 1's global across a call of set 0, and across any.
       (__tl_make-array 1 0 1 -1)
       (tli-test-write-sets reversed?)
+      (__tl_make-array
+        (tli.TliGeneratedRow "fixture" "get" 7)
+        (tli.TliGeneratedRow "stdlib.eq.generated.i64" "import x" -5))
       (tli.tli-template-payload-empty))))
 
 ;; Row 0 is written in either order; row 1 is a single write.
@@ -411,6 +427,7 @@
       -1
       (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+      (__tl_make-array tli.TliGeneratedRow 0)
       (tli.tli-template-payload-empty))))
 
 (define (tli-test-bundle [reversed? : bool]) : tli.TliBundle
@@ -485,10 +502,34 @@
               0
               "runtime-only module")
             (test.assert-true
-              (binary.compiler-incremental-binary-bytes-eq?
-                (& bytes)
-                (& reencoded))
+              (tli-test-bytes-eq? (& bytes) (& reencoded))
               "canonical re-encode"))]))))
+
+(test
+  tli-module-is-generated-flag-roundtrip
+  (let
+    [bundle : tli.TliBundle (tli-test-bundle false)]
+    (set!
+      (array-ref bundle.modules 0).flags
+      (bit-or (array-ref bundle.modules 0).flags tli.tli-module-is-generated))
+    (let
+      [bytes : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bundle))]
+      (match (codec.tli-decode-bundle (& bytes))
+        [(Err failure) (io.panic failure.message)]
+        [(Ok decoded)
+          (test.assert-true
+            (!=
+              (bit-and
+                (array-ref decoded.modules 0).flags
+                tli.tli-module-is-generated)
+              0)
+            "generated module flag survives roundtrip")
+          (test.assert-i64-eq
+            (bit-and
+              (array-ref decoded.modules 1).flags
+              tli.tli-module-is-generated)
+            0
+            "handwritten module flag stays clear")]))))
 
 (define (tli-test-refresh-content! [bytes : (&mut bytes (__tl_dyn-array u8))]) : unit
   (let
@@ -524,7 +565,7 @@
       (let
         [encoded : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bundle))]
         (test.assert-true
-          (binary.compiler-incremental-binary-bytes-eq? bytes (& encoded))
+          (tli-test-bytes-eq? bytes (& encoded))
           "decoded bundle re-encodes byte for byte")
         bundle)]))
 
@@ -536,7 +577,7 @@
     [reversed : (__tl_dyn-array u8)
       (codec.tli-encode-bundle (& (tli-test-bundle true)))]
     (test.assert-true
-      (binary.compiler-incremental-binary-bytes-eq? (& bytes) (& reversed))
+      (tli-test-bytes-eq? (& bytes) (& reversed))
       "shuffling modules and unordered tables preserves the bytes")
     (let
       [bundle : tli.TliBundle (tli-test-round-trip (& bytes))]
@@ -593,6 +634,19 @@
             [_ (test.assert-true false "arena call bucket struct")])]
         [_ (test.assert-true false "arena call bucket is a function type")])
       (test.assert-i64-eq fn.summary.global-write-set 0 "global write set row")
+      (test.assert-i64-eq (array-length module.generated) 2 "generated rows")
+      (test.assert-string-eq
+        (& (array-ref module.generated 1).module-name)
+        "stdlib.eq.generated.i64"
+        "generated row module")
+      (test.assert-string-eq
+        (& (array-ref module.generated 1).name)
+        "import x"
+        "generated row name")
+      (test.assert-i64-eq
+        (array-ref module.generated 1).digest
+        -5
+        "generated row digest")
       (test.assert-i64-eq
         dispatch.summary.global-write-set
         1
@@ -1081,7 +1135,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v27-wire-tags-and-digests
+  tli-v33-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -1090,8 +1144,8 @@
       (codec.tli-write-context-new
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
-    (test.assert-i64-eq (array-length wire) 431 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 27 "wire schema")
+    (test.assert-i64-eq (array-length wire) 435 "runtime-only exemplar length")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 33 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1104,7 +1158,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "b98c9f755a9fcf90cac97386edee2b69724bb3b92982910725e0c40eb8300adb"
+            "4e3243a6986d0a29abdb7a6bfcc56318d66627c62d9b5b7b808041dd1876d742"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1114,11 +1168,11 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "464cc183338c5aec7a79a2be0b179beccc020831315bd5775d2313cef8513d93"
+              "7e9c3ae4bf2763faf4177c5dfccff9bd7af7a6063fdd1e1d73e0a06cd0412eac"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
-            "fa452d45d447ee1269f36241ae17c06117c691345c4195c7d8d4759a3ec9500b"
+            "717b08a6fbcabc413e93b652631423dd24f2faed266e04a2ecf4918c38b091e3"
             "independently computed module digest"))])
     (for [tag (iterator.range 0 (array-length types))]
       (let
@@ -2151,6 +2205,113 @@
     [(codec.TliTextResult.Ok text) text]
     [(codec.TliTextResult.Err error) (io.panic (& error.message))]))
 
+(define (tli-test-row-reader
+  [directory : (& codec.TliDirectory)]
+  [wire : (& (__tl_dyn-array u8))]
+  [length : i64]
+  [work : i64]
+  [owned : i64]) : binary.CompilerIncrementalBinaryReader
+  (let
+    [rd : binary.CompilerIncrementalBinaryReader
+      (codec.tli-section-reader directory 1 length 17)]
+    (set! rd.cursor.bytes (binary.compiler-incremental-binary-copy wire))
+    (set! rd.cursor.work 11)
+    (set! rd.cursor.max-work (+ 11 work))
+    (set! rd.max-owned-bytes (+ 17 owned))
+    (when
+      (< work 0)
+      (binary.compiler-incremental-binary-fail! (&mut rd) 77 0 "earlier"))
+    rd))
+
+(define (tli-test-compare-row
+  [directory : (& codec.TliDirectory)]
+  [wire : (& (__tl_dyn-array u8))]
+  [length : i64]
+  [work : i64]
+  [owned : i64]) : unit
+  (let
+    [a (tli-test-row-reader directory wire length work owned)]
+    [b (tli-test-row-reader directory wire length work owned)]
+    [left : tli.TliFnRows
+      (tli.TliFnRows (__tl_make-array tli.TliFnRowRef 0) 4 6)]
+    [right : tli.TliFnRows
+      (tli.TliFnRows (__tl_make-array tli.TliFnRowRef 0) 4 6)]
+    [x (codec.tli-skim-fn-row! (&mut a) (& directory.pool) (&mut left))]
+    [y
+      (codec.tli-skim-general-fn-row! (&mut b) (& directory.pool) (&mut right))]
+    (test.assert-true
+      (and
+        (= x.at y.at)
+        (= x.name-id y.name-id)
+        (= x.link-id y.link-id)
+        (= x.effect-flags y.effect-flags)
+        (= x.plain? y.plain?))
+      "matching skimmed row")
+    (test.assert-i64-eq left.call-sets right.call-sets "call set bound")
+    (test.assert-i64-eq left.write-sets right.write-sets "write set bound")
+    (test.assert-i64-eq a.owned-bytes b.owned-bytes "owned charge")
+    (test.assert-i64-eq a.cursor.work b.cursor.work "work charge")
+    (test.assert-i64-eq a.cursor.offset b.cursor.offset "row end")
+    (test.assert-true (= a.cursor.ok? b.cursor.ok?) "row acceptance")
+    (test.assert-i64-eq a.cursor.error-code b.cursor.error-code "first failure")
+    (test.assert-i64-eq
+      a.cursor.error-offset
+      b.cursor.error-offset
+      "failure offset")
+    (test.assert-string-eq
+      (& a.cursor.error-message)
+      (& b.cursor.error-message)
+      "failure diagnostic")))
+
+(test
+  tli-skim-common-row-matches-general-reader
+  (let
+    [directory
+      (tli-test-owned-directory
+        (& (codec.tli-encode-bundle (& (tli-test-bundle false)))))]
+    [wire : (__tl_dyn-array u8) (__tl_make-array u8 186)]
+    (le.set-u32! (&mut wire) 1 1)
+    (le.set-u32! (&mut wire) 5 2)
+    (le.set-u32! (&mut wire) 9 3)
+    (le.set-u32! (&mut wire) 15 4)
+    (le.set-u32! (&mut wire) 32 1)
+    (le.set-u32! (&mut wire) 36 5)
+    (set! (array-ref wire 40) (cast 25 : u8))
+    (le.set-u32! (&mut wire) 41 6)
+    (set! (array-ref wire 45) (cast 29 : u8))
+    (le.set-u32! (&mut wire) 46 7)
+    (set! (array-ref wire 50) (cast 1 : u8))
+    (set! (array-ref wire 51) (cast 33 : u8))
+    (le.set-u32! (&mut wire) 69 11)
+    (le.set-u32! (&mut wire) 73 12)
+    (le.set-u32! (&mut wire) 77 15)
+    (le.set-u32! (&mut wire) 81 13)
+    (le.set-u32! (&mut wire) 85 10)
+    (le.set-u32! (&mut wire) 89 19)
+    (tli-test-compare-row (& directory) (& wire) 181 181 48)
+    (le.set-u32! (&mut wire) 53 tli.tli-fn-has-indirect-effects)
+    (for [limit (iterator.range 0 186)]
+      (tli-test-compare-row (& directory) (& wire) limit 185 48)
+      (tli-test-compare-row (& directory) (& wire) 185 limit 48))
+    (for [owned (iterator.range 0 49)]
+      (tli-test-compare-row (& directory) (& wire) 185 185 owned))
+    (tli-test-compare-row (& directory) (& wire) 185 -1 48)
+    (for [pos (iterator.range 1 93)]
+      (tli-test-compare-row
+        (& directory)
+        (& (tli-test-byte-set (& wire) pos 255))
+        185
+        185
+        48))
+    (le.set-u32!
+      (&mut wire)
+      53
+      (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh))
+    (tli-test-compare-row (& directory) (& wire) 185 185 48)
+    (le.set-u32! (&mut wire) 53 tli.tli-fn-sync-return-static)
+    (set! (array-ref wire 19) (cast 1 : u8))
+    (tli-test-compare-row (& directory) (& wire) 185 185 48)))
+
 (test
   tli-skimmed-fn-rows-match-their-decode
   (let
@@ -2308,10 +2469,10 @@
       pool-b2.len
       "compact pool count independent of encode order")
     (test.assert-true
-      (binary.compiler-incremental-binary-bytes-eq? (& bytes-a1) (& bytes-a2))
+      (tli-test-bytes-eq? (& bytes-a1) (& bytes-a2))
       "plain bundle bytes identical across A-then-B and B-then-A")
     (test.assert-true
-      (binary.compiler-incremental-binary-bytes-eq? (& bytes-b1) (& bytes-b2))
+      (tli-test-bytes-eq? (& bytes-b1) (& bytes-b2))
       "compact bundle bytes identical across A-then-B and B-then-A")
     (let
       [decoded-a : tli.TliBundle (tli-test-round-trip (& bytes-a2))]

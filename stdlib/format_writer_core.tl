@@ -109,7 +109,8 @@
       (ptr-write! (ptr-offset format-writer-registry-keys index) value))))
 
 ;: Runtime abort entry used when every bounded registry slot is active.
-(extern (format-writer-registry-abort [message : String]) : never (:symbol "tl_abort_string"))
+(unsafe
+  (extern (format-writer-registry-abort [message : String]) : never (:symbol "tl_abort_string") (:safe)))
 
 ;: Acquire the process-wide registry lock.
 (unsafe

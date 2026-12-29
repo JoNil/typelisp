@@ -14,6 +14,18 @@
     (tc_core.tc-serial-job-state)
     (ast.ast-node-pool-context-capture-active)))
 
+;; PROGRAM with its type parameters named, as macro expansion does it before every
+;; production specialization.
+(define (spec-test-own [program : ast.AstProgram]) : ast.AstProgram
+  (match program
+    [(Program decls-box)
+      (let
+        [decls : ast.AstDeclList (deref decls-box)]
+        (spec.spec-own-type-params!
+          (ast.ast-node-pool-context-capture-active)
+          (&mut decls))
+        (ast.ast-program decls))]))
+
 (define (resource-with-owner [owner : (& owner spec.SpecOwnerContext)]) : ast.AstExpr
   (let
     [value : i64
@@ -179,7 +191,9 @@
        (with ([r T U]) 0))
      (define (main) : i64 (bad (type i64) (type bool)))")
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program) (spec-test-checker))
+      (match (spec.compiler-specialize-program
+        (& (spec-test-own program))
+        (spec-test-checker))
         [(Err boxed-diag)
           (let
             [diag (& (deref boxed-diag))]

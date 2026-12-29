@@ -4,8 +4,6 @@
 ;; synthetic byte buffers into it, flips code pages from RW to RX, keeps data
 ;; pages non-executable, and releases the mapping. Container parsing, fixups,
 ;; and callback ABI entry belong to tlci_loader.
-(import stdlib.io)
-(cfg test (import stdlib.string))
 (import stdlib.str_cat_runtime as str_cat)
 
 (defstruct TlciPageRegion
@@ -97,24 +95,29 @@
 
 (cfg
   windows
-  (extern (tlci-pages-win-virtual-alloc
-    [address : i64]
-    [size : i64]
-    [allocation-type : i32]
-    [protect : i32]) : i64 (:symbol "VirtualAlloc")))
+  (unsafe
+    (extern (tlci-pages-win-virtual-alloc
+      [address : i64]
+      [size : i64]
+      [allocation-type : i32]
+      [protect : i32]) : i64 (:symbol "VirtualAlloc"))))
+
 (cfg
   windows
-  (extern (tlci-pages-win-virtual-protect
-    [address : i64]
-    [size : i64]
-    [new-protect : i32]
-    [old-protect : (MutPtr i32)]) : i32 (:symbol "VirtualProtect")))
+  (unsafe
+    (extern (tlci-pages-win-virtual-protect
+      [address : i64]
+      [size : i64]
+      [new-protect : i32]
+      [old-protect : (MutPtr i32)]) : i32 (:symbol "VirtualProtect"))))
+
 (cfg
   windows
-  (extern (tlci-pages-win-virtual-free
-    [address : i64]
-    [size : i64]
-    [free-type : i32]) : i32 (:symbol "VirtualFree")))
+  (unsafe
+    (extern (tlci-pages-win-virtual-free
+      [address : i64]
+      [size : i64]
+      [free-type : i32]) : i32 (:symbol "VirtualFree"))))
 
 (define (tlci-pages-round-size [byte-count : i64]) : i64
   (bit-and (+ byte-count (- tlci-pages-page-size 1)) (- 0 tlci-pages-page-size)))
@@ -184,11 +187,12 @@
 (cfg
   windows
   (define (tlci-pages-windows-allocate-rw [size : i64]) : i64
-    (tlci-pages-win-virtual-alloc
-      0
-      size
-      tlci-pages-windows-mem-commit-reserve
-      tlci-pages-windows-page-readwrite)))
+    (unsafe
+      (tlci-pages-win-virtual-alloc
+        0
+        size
+        tlci-pages-windows-mem-commit-reserve
+        tlci-pages-windows-page-readwrite))))
 
 (cfg
   windows
@@ -196,12 +200,16 @@
     (let
       [old : (__tl_dyn-array i32) (__tl_make-array i32 1)]
       [ok : i32
-        (tlci-pages-win-virtual-protect
-          region.addr
-          region.size
-          protect
+        (let
+          [old-protect : (MutPtr i32)
+            (unsafe
+              (ptr-cast (__tl_array-data old) : (MutPtr i32)))]
           (unsafe
-            (ptr-cast (__tl_array-data old) : (MutPtr i32))))]
+            (tlci-pages-win-virtual-protect
+              region.addr
+              region.size
+              protect
+              old-protect)))]
       (not (= ok (cast 0 : i32))))))
 
 (cfg
@@ -209,10 +217,11 @@
   (define (tlci-pages-windows-release [region : TlciPageRegion]) : bool
     (not
       (=
-        (tlci-pages-win-virtual-free
-          region.addr
-          0
-          tlci-pages-windows-mem-release)
+        (unsafe
+          (tlci-pages-win-virtual-free
+            region.addr
+            0
+            tlci-pages-windows-mem-release))
         (cast 0 : i32)))))
 
 (define (tlci-pages-platform-allocate-rw [size : i64]) : i64
@@ -250,9 +259,6 @@
       (if (<= addr 0)
         (Err "tlci pages: page allocation failed")
         (Ok (TlciPageRegion addr size code true false))))))
-
-(define (tlci-pages-allocate-code [byte-count : i64]) : ResultTlciPageRegion
-  (tlci-pages-allocate-rw byte-count true))
 
 (define (tlci-pages-allocate-data [byte-count : i64]) : ResultTlciPageRegion
   (tlci-pages-allocate-rw byte-count false))
@@ -317,182 +323,3 @@
 
 (define (tlci-pages-rollback-error [region : TlciPageRegion] [primary : String]) : String
   (tlci-pages-first-error primary (tlci-pages-release region)))
-
-(define (tlci-pages-map-code [bytes : (& bytes (__tl_dyn-array u8))]) : ResultTlciPageRegion
-  (let
-    [region (try (tlci-pages-allocate-code (array-length bytes)))]
-    (match (tlci-pages-copy-from-array! region bytes)
-      [(Err message) (Err (tlci-pages-rollback-error region message))]
-      [(Ok)
-        (match (tlci-pages-protect-code-executable region)
-          [(Ok executable) (Ok executable)]
-          [(Err message) (Err (tlci-pages-rollback-error region message))])])))
-
-(define (tlci-pages-map-data [bytes : (& bytes (__tl_dyn-array u8))]) : ResultTlciPageRegion
-  (let
-    [region (try (tlci-pages-allocate-data (array-length bytes)))]
-    (match (tlci-pages-copy-from-array! region bytes)
-      [(Err message) (Err (tlci-pages-rollback-error region message))]
-      [(Ok) (Ok region)])))
-
-(define (tlci-pages-read-byte [region : TlciPageRegion] [offset : i64]) : u8
-  (unsafe
-    (ptr-read (ptr-offset (tlci-pages-addr->ptr-u8 region.addr) offset))))
-
-(define (tlci-pages-test-bytes [a : u8] [b : u8] [c : u8]) : (__tl_dyn-array u8)
-  (__tl_make-array a b c))
-
-(define (tlci-pages-test-release-ok? [region : TlciPageRegion]) : bool
-  (match (tlci-pages-release region)
-    [(Ok) true]
-    [(Err _) false]))
-
-(define (tlci-pages-test-panic-if [failed : bool] [message : String]) : unit
-  (if failed
-    (io.panic message)
-    unit))
-
-(cfg
-  test
-  (define (tlci-pages-test-map-rollback?
-    [code? : bool]
-    [copy? : bool]
-    [protect? : bool]
-    [release? : bool]
-    [expected : String]) : bool
-    (let
-      [bytes : (__tl_dyn-array u8)
-        (tlci-pages-test-bytes (cast 1 : u8) (cast 2 : u8) (cast 3 : u8))]
-      [_inject : unit (tlci-pages-test-inject! copy? protect? false release?)]
-      [result : ResultTlciPageRegion
-        (if code?
-          (tlci-pages-map-code bytes)
-          (tlci-pages-map-data bytes))]
-      [attempts : i64 tlci-pages-test-release-attempts]
-      [_reset : unit (tlci-pages-test-inject! false false false false)]
-      (and
-        (= attempts 1)
-        (match result
-          [(Err message) (string.eq message expected)]
-          [(Ok region)
-            (match (tlci-pages-release region)
-              [(or (Ok) (Err _)) false])])))))
-
-(test
-  tlci-pages-first-error-policy
-  (tlci-pages-test-panic-if
-    (not
-      (and
-        (string.eq
-          (tlci-pages-first-error "tlci pages: injected copy failure" (Ok))
-          "tlci pages: injected copy failure")
-        (string.eq
-          (tlci-pages-first-error
-            "tlci pages: injected copy failure"
-            (Err "tlci pages: page release failed"))
-          "tlci pages: injected copy failure; cleanup/release: tlci pages: page release failed")))
-    "tlci pages: first-error policy changed"))
-
-(test
-  tlci-pages-map-rollback-faults
-  (tlci-pages-test-panic-if
-    (not
-      (and
-        (tlci-pages-test-map-rollback?
-          true
-          true
-          false
-          false
-          "tlci pages: injected copy failure")
-        (tlci-pages-test-map-rollback?
-          false
-          true
-          false
-          false
-          "tlci pages: injected copy failure")
-        (tlci-pages-test-map-rollback?
-          true
-          true
-          false
-          true
-          "tlci pages: injected copy failure; cleanup/release: tlci pages: page release failed")
-        (tlci-pages-test-map-rollback?
-          false
-          true
-          false
-          true
-          "tlci pages: injected copy failure; cleanup/release: tlci pages: page release failed")
-        (tlci-pages-test-map-rollback?
-          true
-          false
-          true
-          false
-          "tlci pages: code page protection failed")
-        (tlci-pages-test-map-rollback?
-          true
-          false
-          true
-          true
-          "tlci pages: code page protection failed; cleanup/release: tlci pages: page release failed")))
-    "tlci pages: injected rollback failed"))
-
-(test
-  tlci-pages-invalid-size
-  (match (tlci-pages-allocate-code 0)
-    [(Err _) unit]
-    [(Ok region)
-      (match (tlci-pages-release region)
-        [(Ok) (io.panic "tlci pages: expected invalid size failure")]
-        [(Err message) (io.panic message)])]))
-
-(test
-  tlci-pages-map-data-non-executable
-  (let
-    [bytes : (__tl_dyn-array u8)
-      (tlci-pages-test-bytes (cast 17 : u8) (cast 34 : u8) (cast 51 : u8))]
-    (match (tlci-pages-map-data bytes)
-      [(Err message) (io.panic message)]
-      [(Ok region)
-        (let
-          [content-ok : bool
-            (and
-              (= (cast (tlci-pages-read-byte region 0) : i64) 17)
-              (= (cast (tlci-pages-read-byte region 1) : i64) 34)
-              (= (cast (tlci-pages-read-byte region 2) : i64) 51))]
-          [flags-ok : bool
-            (and (not region.code) region.writable (not region.executable))]
-          [exec-rejected : bool
-            (match (tlci-pages-protect-code-executable region)
-              [(Err _) true]
-              [(Ok _) false])]
-          [release-ok : bool (tlci-pages-test-release-ok? region)]
-          (tlci-pages-test-panic-if
-            (not (and content-ok flags-ok exec-rejected release-ok))
-            "tlci pages: data mapping failed")
-          unit)])))
-
-(test
-  tlci-pages-map-code-rx
-  (let
-    [bytes : (__tl_dyn-array u8)
-      (tlci-pages-test-bytes (cast 195 : u8) (cast 144 : u8) (cast 144 : u8))]
-    (match (tlci-pages-map-code bytes)
-      [(Err message) (io.panic message)]
-      [(Ok region)
-        (let
-          [content-ok : bool
-            (and
-              (= (cast (tlci-pages-read-byte region 0) : i64) 195)
-              (= (cast (tlci-pages-read-byte region 1) : i64) 144)
-              (= (cast (tlci-pages-read-byte region 2) : i64) 144))]
-          [flags-ok : bool
-            (and region.code (not region.writable) region.executable)]
-          [copy-rejected : bool
-            (match (tlci-pages-copy-from-array! region bytes)
-              [(Err _) true]
-              [(Ok) false])]
-          [release-ok : bool (tlci-pages-test-release-ok? region)]
-          (tlci-pages-test-panic-if
-            (not (and content-ok flags-ok copy-rejected release-ok))
-            "tlci pages: code mapping failed")
-          unit)])))

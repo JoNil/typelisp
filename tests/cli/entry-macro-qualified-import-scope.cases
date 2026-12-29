@@ -1,0 +1,214 @@
+# An entry-module macro template resolves free names in the entry module's
+# definition environment (SPEC 3.7.2, 4.4.3). A module imported only by
+# qualified name binds none of its declarations bare, so a template's free name
+# cannot reach it (#11710). The same rules hold on the prebuilt and source
+# stdlib routes.
+do none
+target -
+opt -
+
+case entry-macro-qualified-only-rejects-bare-names
+file lib.tl
+(define offset : i64 41)
+(define (bump [x : i64]) : i64 (+ x 1))
+(defenum Hue (Red) (Green))
+end-file
+file global-qualified.tl
+(import lib)
+(defmacro (m) : i64 `(+ offset 1))
+(define (main) : i64 (m))
+end-file
+file global-aliased.tl
+(import lib as l)
+(defmacro (m) : i64 `(+ offset 1))
+(define (main) : i64 (m))
+end-file
+file function-qualified.tl
+(import lib)
+(defmacro (m) : i64 `(bump 41))
+(define (main) : i64 (m))
+end-file
+file function-aliased.tl
+(import lib as l)
+(defmacro (m) : i64 `(bump 41))
+(define (main) : i64 (m))
+end-file
+file variant-qualified.tl
+(import lib)
+(defmacro (m) : i64 `Green)
+(define (main) : i64 (m))
+end-file
+file variant-aliased.tl
+(import lib as l)
+(defmacro (m) : i64 `Green)
+(define (main) : i64 (m))
+end-file
+file named-module.tl
+(module app)
+(import lib)
+(defmacro (m) : i64 `(+ offset 1))
+(define (main) : i64 (m))
+end-file
+file decls.tl
+(import lib)
+(defmacro (gen) : Decls `(begin (define (f) : i64 (+ offset 1))))
+(gen)
+(define (main) : i64 (f))
+end-file
+file module.tl
+(import lib)
+(defmacro (gen) : Module `(module made (define (f) : i64 (+ offset 1))))
+(import (gen) as made)
+(define (main) : i64 (made.f))
+end-file
+step global-qualified-prebuilt
+run check "{{dir}}/global-qualified.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name offset
+stderr contains global-qualified.tl:2:
+step global-qualified-source
+run check "{{dir}}/global-qualified.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name offset
+step global-aliased-prebuilt
+run check "{{dir}}/global-aliased.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name offset
+step global-aliased-source
+run check "{{dir}}/global-aliased.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name offset
+step function-qualified
+run check "{{dir}}/function-qualified.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name bump
+step function-aliased
+run check "{{dir}}/function-aliased.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name bump
+step variant-qualified
+run check "{{dir}}/variant-qualified.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name Green
+step variant-aliased
+run check "{{dir}}/variant-aliased.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name Green
+step named-module
+run check "{{dir}}/named-module.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name offset
+step decls
+run check "{{dir}}/decls.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name offset
+step module
+run check "{{dir}}/module.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name offset
+
+case entry-macro-qualified-only-accepts-visible-bindings
+file lib.tl
+(define offset : i64 100)
+(define (bump [x : i64]) : i64 (+ x 1))
+end-file
+file g.tl
+(defmacro (mk) : Module
+  `(begin
+    (module g.made)
+    (define offset : i64 41)))
+end-file
+file enumlib.tl
+(define Green : i64 7)
+end-file
+file color.tl
+(defenum Color (Red) (Green))
+(define (score [c : Color]) : i64
+  (match c
+    [(Red) 1]
+    [(Green) 2]))
+end-file
+file enum-main.tl
+(import enumlib)
+(import color as c)
+(defmacro (m) : i64 `(c.score Green))
+(define (main) : i64 (m))
+end-file
+file root-owned.tl
+(import lib)
+(define offset : i64 41)
+(defmacro (m) : i64 `(+ offset 1))
+(define (main) : i64 (m))
+end-file
+file star.tl
+(import lib.*)
+(defmacro (m) : i64 `(+ offset 1))
+(define (main) : i64 (m))
+end-file
+file item.tl
+(import lib.offset)
+(defmacro (m) : i64 `(+ offset 1))
+(define (main) : i64 (m))
+end-file
+file item-as.tl
+(import lib.offset as off)
+(defmacro (m) : i64 `(+ off 1))
+(define (main) : i64 (m))
+end-file
+file flat.tl
+(import g)
+(import (g.mk))
+(defmacro (m) : i64 `(+ offset 1))
+(define (main) : i64 (m))
+end-file
+file qualified.tl
+(import lib)
+(defmacro (m) : i64 `(+ lib.offset 1))
+(define (main) : i64 (m))
+end-file
+file stdlib-bare.tl
+(import stdlib.string)
+(defmacro (m) : i64
+  `(cond [(string-eq "a" "a") (+ 40 (array-length (array 1 2)))] [else 0]))
+(define (main) : i64 (m))
+end-file
+step enum-prebuilt
+run run "{{dir}}/enum-main.tl" --stdlib-root "{{root}}/stdlib"
+exit 2
+stderr empty
+step enum-source
+run run "{{dir}}/enum-main.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 2
+stderr empty
+step root-owned
+run run "{{dir}}/root-owned.tl" --stdlib-root "{{root}}/stdlib"
+exit 42
+stderr empty
+step star
+run run "{{dir}}/star.tl" --stdlib-root "{{root}}/stdlib"
+exit 101
+stderr empty
+step item
+run run "{{dir}}/item.tl" --stdlib-root "{{root}}/stdlib"
+exit 101
+stderr empty
+step item-as
+run run "{{dir}}/item-as.tl" --stdlib-root "{{root}}/stdlib"
+exit 101
+stderr empty
+step flat
+run run "{{dir}}/flat.tl" --stdlib-root "{{root}}/stdlib"
+exit 42
+stderr empty
+step qualified
+run run "{{dir}}/qualified.tl" --stdlib-root "{{root}}/stdlib"
+exit 101
+stderr empty
+step stdlib-bare-prebuilt
+run run "{{dir}}/stdlib-bare.tl" --stdlib-root "{{root}}/stdlib"
+exit 42
+stderr empty
+step stdlib-bare-source
+run run "{{dir}}/stdlib-bare.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 42
+stderr empty

@@ -1098,9 +1098,10 @@ take that type, such as `len` or `into-next`.
 #### 3.5.5 Sealed handle types
 
 A struct or enum is a **sealed handle type** when one of its fields or variant
-payloads names an `unsafe` cleanup hook (§4.3.1), holds a `Ptr` or `MutPtr` to
-an `(:opaque)` aggregate, or embeds a sealed handle type other than through an
-`(:owned)` field. Such a value owns a resource that safe code must not mint:
+payloads names an `unsafe` `define` cleanup hook of its own module family
+(§4.3.1, §4.7.1), holds a `Ptr` or `MutPtr` to an `(:opaque)` aggregate, or
+embeds a sealed handle type other than through an `(:owned)` field. Such a
+value owns a resource that safe code must not mint:
 outside the type's module family (§3.5.4), a constructor call, a constructor
 or nullary variant named as a value, `make-array` storage holding it by value,
 and a `set!`, `&mut` borrow or `replace!` of one of its fields or of storage
@@ -1108,7 +1109,9 @@ nested in one, such as a field of a struct it holds or an array or tuple
 element, require an `unsafe` context (E0209). Holding, passing, returning and moving a
 value, reading its fields, and its implicit cleanup stay safe. There is no
 marker: the rule follows from the declarations, so a module seals a handle by
-marking its storage `(:opaque)` or its cleanup hook `unsafe`.
+marking its storage `(:opaque)` or its cleanup `define` hook `unsafe` (an
+unsafe `extern` is never accepted directly as a `:cleanup` hook; wrap it in a
+`define` function).
 
 ### 3.6 Type aliases
 
@@ -1139,7 +1142,12 @@ modules are different templates; a bare call resolves the name in the calling
 module; and an instance is declared in its template's module in the template's
 place, so its body sees that module's own declarations, whichever module
 asked for the instance. An imported template can be called through the default
-or explicit module alias, including from a package dependency.
+or explicit module alias, including from a package dependency. Inside the
+template, a `[comptime T : type]` parameter shadows every declared, imported or
+generated type of that name, but no builtin type. A local value named `T` hides
+it where a value is meant, not where a type is. Macros in the body expand before
+the parameter has a value: `type-kind` answers `"type-var"` for it there, and a
+query that needs the type is an error.
 
 #### 3.7.1 Typed expression macros
 
@@ -1558,7 +1566,13 @@ compiler reuses the existing declaration and does not create a second
 namespace item. Repeating the same identity with a different declaration
 kind, signature, field/variant shape, aggregate markers such as `:must-use`,
 body, or namespace effects is an
-incompatible-duplicate diagnostic. Different generated identities that bind
+incompatible-duplicate diagnostic. A module that a `: Module` macro made is one
+only with an expansion that gives the same declarations in the same order, each
+of its names standing for the same declaration; anything else, also an addition,
+is the diagnostic, which names both places. The same holds between packages, and
+the entry files of two packages are two modules. Additions remain possible to a
+`vector.vector` module by `sort.vec`, and to a module created only by `: Decls`
+macros (never to a hand-written module, as below). Different generated identities that bind
 the same visible value/type/constructor/variant name are ordinary duplicate
 namespace errors, with the generated keys included in the diagnostic.
 
@@ -1573,6 +1587,13 @@ declaration, so a replayed `(module ...)` still sets the owner of the
 declarations that follow it, including those after the call. Within one owner,
 repeating an identity with an incompatible payload is still the
 incompatible-duplicate diagnostic.
+
+Neither a `: Module` macro nor an explicit `(module ...)` in a `: Decls` macro
+targeting another module may add declarations to an existing hand-written
+module (loaded from source or hydrated from a `.tli`, in any import order).
+That is rejected with E0503; a `: Decls` macro may still splice declarations
+into its own calling module, and a `: Module` macro may still extend a
+generated module (such as `sort.vec` extending `stdlib.vector.generated.*`).
 
 Generated declarations enter the same namespaces as hand-written
 declarations: `defstruct` binds the nominal type, struct constructor, and
@@ -1657,6 +1678,10 @@ macro body:
   string slicing, string length, `int->string`, layout/reflection queries, and the
   `Expr`/`ExprList`/`ExprClause` constructor and inspector surface are
   available.
+- A macro body may call these helpers and other macros, but no other function.
+  What the called name resolves to at the macro's definition decides, not how
+  it is spelled: a program's own function is refused even if it, its module or
+  its import alias has a helper's or helper module's name.
 - CTFE lexical `let` bindings may be updated with `set!` and used by `while`.
   This is compile-time-local mutation only: assignments store only CTFE values,
   cannot address runtime places, and every loop iteration shares the enclosing
@@ -2230,7 +2255,21 @@ A view keeps the references it was read through. Read
 through `&mut` references only, it is a *mutable view*: writing its elements
 or fields, `replace!` of its parts and lending it with `(&mut ...)` write the
 referent itself, and a view read through it, a copy of it, or a binding of a
-`match` on it (a view of the matched part) is mutable too.
+`match` on it (a view of the matched part) is mutable too. Three views are
+read-only whatever they were read through: a copy of a `match` binding; a view
+whose owner is not known, which is one that a call returned or that an `if` or
+`match` selected; and what a `match` binds of an enum's view that has no name, as
+in `(match (let [z x.e] z) ...)`. Neither such a view nor a part of it is written
+or lent with `(&mut ...)`: match the place, `(match x.e ...)`, or bind the view to
+a name first. A function that lends a part for writing returns a reference
+`(&mut r T)`, and a caller can lend the part itself, `(&mut x.field)`.
+No form that gives a view is lent whole, as in `(&mut (begin c x.field))`, since
+the write would not reach the owner.
+A `&mut` inside a view is held to the same rules, also when a `match`, a `let`
+or a join bound it to a name, and also when it is an arena handle
+`(in r (&mut r T))`: nothing is written through it if the view was read through
+a `&` or its owner is not known, and a write through it is a write of what lies
+behind the view, which a live borrow of that rejects.
 A name bound to a view, however it was bound, has no storage of its own and
 cannot be assigned: `(set! u value)` is rejected with `E0207` whatever the
 value, while a value allocated in an arena, or moved out of a box there, is not
@@ -2239,14 +2278,38 @@ tagged with an arena's region is also rejected when the checker cannot tell
 whether the name owns that value or views it.
 A `match` on a view, or through a reference, binds a move-only part as a view
 too, also a part that holds references: no form may take it out of its owner
-(`E0208`). A `match` on a temporary moves the parts out.
+(`E0208`). A `match` on a temporary moves the parts out. `try` always takes its
+operand apart, so a view is no operand for it.
+Not supported yet (`E0211`), and refused also where no view is behind it: a
+`match` that takes apart a view that has no name, unless its type is an enum; one
+on a value in an arena that the function knows only by a parameter,
+`[a : (& (arena.Arena r))]`, unless its type is an enum and the value has a name or
+holds references; and, for a value in an arena that a call or another form gives,
+moving a part out of a struct that holds references and using a handle
+`(in r (&mut r T))`: bind the value to a name first. Nor is anything written
+(`E0207`) through a `&mut` that a struct, enum or tuple in a parameter's arena
+holds, or into a box that an enum there holds, if what the box holds has
+references. In the last case, change the enum in a function that takes and returns
+it, as in `(set! x (in-arena a (change x)))`.
+A value that is not named by a plain place is owned only if the checker knows
+that it is. An `if`, `cond`, `match`, `begin`, `let` or `in-arena` form gives a
+view if any value it can give is one, and that view is used under the rules of
+this section in every position: projected, matched, bound, lent, passed, or
+owned by a `with`. Neither the view's type nor the kind of arena behind it, or
+whether an annotation names that arena, changes this.
+A copy of a `match` binding borrows all of the part that the binding stands for:
+writing any of that part before the copy's last use is rejected ("cannot ...
+borrowed place"). Bind a reference to what is read, `(& p.field)`, to write the
+rest.
 The declared signature decides whether a call's result is a view, before the
 caller's lifetimes are filled in; for a function value it is the function type's
 own. A result whose declared type has no region tag is a value of the caller's
 own, whatever references it holds. A declared result `(in r T)` is one too when
 a parameter is the arena `r`, as in `[a : (& (arena.Arena r))]`: the function's
 body is checked for it, and returning a view as such a result is rejected with
-`E0208`. Any other tagged result counts as a view, also when the caller's
+`E0208`. So is a result tagged with the region of an arena in the caller that no
+parameter mentions, which only a closure made there gives: its body is checked
+the same way. Any other tagged result counts as a view, also when the caller's
 lifetime for `r` is an arena.
 A mutable view that is written holds its path exclusively while it is used, as
 a `&mut` reborrow does: using the owner, or another view of the same storage,
@@ -2258,6 +2321,12 @@ behind a shared reference", or "mutable borrow through a shared reference"
 when the write reaches a `&mut` through that `&`). The non-escaping subtype
 rule above concerns
 arena regions; it does not make a view writable or owned.
+
+**Implementation note (non-normative).** The checker does not yet see every use
+of another view of the same storage: not where a form without a name gives it, as
+in `(match (begin x m) ...)` for a name `m` (#12909, #12910), nor in a second
+`match` on an enum in a parameter's arena (#12863), nor in a second call of a
+closure that stored a reborrow of what it captured (#12952).
 
 **Confinement rule:** A region-tagged value may cross a function boundary only
 when the signature explicitly preserves its input-tied lifetime. For example,
@@ -4280,7 +4349,11 @@ assigning the ordinary `(-> ...)` value would erase the checker-only unsafe-call
 effect. This fail-closed rule covers inferred and annotated locals and globals,
 branches, arguments and returns, assignment, aggregates, and captures. A
 field or payload `(:cleanup ...)` hook, which the compiler calls implicitly,
-cannot name an unsafe declaration either. Nor can a `defdispatch` variant
+cannot name an unsafe `extern` in any module (E0209) — it must wrap it in a
+function, or use a `(:safe)` extern — and cannot name an unsafe `define`
+outside the owning type's module family (E0209); an unsafe `define` of the
+owning type's own module family is allowed and makes the owning type a sealed
+handle type (§3.5.5, §4.7.1). Nor can a `defdispatch` variant
 (E0219), since calls through the dispatch are ordinary safe calls; it names a
 safe wrapper instead.
 
@@ -4405,9 +4478,22 @@ platform path separators and package-root spellings.
 The dotted identity is the canonical module identity for files without an
 explicit module declaration. An explicit `(module ident)` declaration overrides
 the inferred identity for following declarations until another module boundary
-appears. A program that uses files of two packages with one module identity is
-rejected, whatever the import order. An import whose alias is never used does
-not count.
+appears.
+
+One module identity belongs to one file. A program that loads a second file for
+an identity that another file holds, the entry file included, is rejected with
+E0305, whatever the import order. The error names both files. Rename one of the
+modules, give a file its own module declaration, or name the directory of an
+edited stdlib file with `--stdlib-root`. An entry file that has no module
+declaration and belongs to no package also holds its file name. An unchanged
+copy of a stdlib module counts as that module. An aliased import of a file with
+a module declaration loads no file and does not count when the importing file
+uses neither the alias nor a name that the module declares, unless another
+loaded module triggers reflection or macro materialization of lazy imports. Any
+other import, one of a stdlib module included, may load its file and then
+counts. A module that a `(module ident body...)` form or a macro declares belongs to no file. Its
+declarations join those of a file with the same identity, and a name that both
+declare is rejected.
 
 Identity resolution maps a dotted identity to a source file:
 
@@ -4535,6 +4621,22 @@ example, `data.value` projects `value` when `data` is a local binding, even if
 `data` is also an imported module alias. Otherwise an existing fully qualified
 value wins; if none exists, a visible ordinary global leading segment also
 selects projection. Remaining names follow the qualified lookup rules below.
+The entry file follows the same rule:
+
+```lisp test=run name=qualified-value-over-global-field exit=42 stdout=""
+(import stdlib.string)
+
+(defstruct Settings
+  (append i64)
+  (width i64))
+
+(define string : Settings
+  (Settings 1 40))
+
+(define (main) : i64
+  ;; `append` is a function of the module, `width` only a field of the global.
+  (+ (string.string-length (string.append "a" "b")) string.width))
+```
 
 Qualified lookup applies to:
 
@@ -5538,14 +5640,18 @@ type:
 
 - `(:cleanup field-cleanup-fn)` marks a direct resource field and names the
   cleanup function for that field. The function must have type `(-> F unit)`,
-  where `F` is the field type. It may be an unsafe declaration (§4.3.1) of the
-  owning type's own module family (§3.5.4), such as a hook that releases a raw
-  pointer or handle: the compiler still calls it implicitly where the owner's
-  scope ends, in safe code too, and the owning type is then a sealed handle
+  where `F` is the field type. It may be a safe function, a `(:safe)` extern,
+  or an unsafe `define` function (§4.3.1) of the owning type's own module
+  family (§3.5.4), such as a hook that releases a raw pointer or handle: the
+  compiler still calls it implicitly where the owner's scope ends, in safe
+  code too, and an unsafe `define` hook makes the owning type a sealed handle
   type (§3.5.5), so outside its module family only unsafe code can build a
-  value whose cleanup runs the hook. A hook naming another family's unsafe
-  declaration is rejected with E0209, since any module could then run it from
-  safe code. The same applies to an enum payload's `(:cleanup ...)` metadata.
+  value whose cleanup runs the hook. A hook naming an unsafe `extern` is
+  rejected with E0209 in every module (including its own family) and must be
+  wrapped in a `define` function; a hook naming another family's unsafe
+  declaration is also rejected with E0209 and requires a wrapper in the
+  owning type's family. The same applies to an enum payload's
+  `(:cleanup ...)` metadata.
 - `(:owned)` marks a field whose type is itself cleanup-owning. The field uses
   that type's declared cleanup function.
 
@@ -8456,8 +8562,11 @@ lambda, directly or through other such locals, stays that function until it is
 assigned or mutably borrowed. The cleanup function of a `with` binding counts as
 not known when a local names it. A function parameter that the enclosing function
 passes on is checked at each call of that function instead. A function inside
-a struct, tuple, enum or array passed to a callee that is not known is checked
-only when the program calls a function of its type inside an arena scope.
+a struct, tuple, enum or array passed to a callee that is not known is deferred
+(checked only when the program calls a function of its type inside an arena
+scope) only when every function that callee may reach has a body checked in this
+program; otherwise (including when compiling a library, or when a library
+function through `.tli` is a candidate) it is checked at the call.
 
 ```lisp test=ignore name=unknown-callee-callback reason="rejected with E0205; pinned by tests/cli/public-c410-strict-callbacks.cases"
 (define (keep) : unit (set! saved (string.append "a" "b")))
@@ -8467,27 +8576,23 @@ only when the program calls a function of its type inside an arena scope.
   [(Twice) (twice keep)])
 ```
 
-Through a dependency's interface, the check can miss a function inside a struct,
-tuple, enum or array:
-
-- when the application or the dependency passes it to a callee that is not known
-  (#12790)
-- when it is passed to a library function used as a value: one that a local,
-  global, parameter, field, element or `with` cleanup names, as in
-  `(let [r dep.run] (r (Hook keep) dep.scoped))`, also when an application
-  function passes on part of its own parameter that way (#12915)
-
-It can also miss a function value that a dependency holds but another one
-declares (#12790), and a dependency's closure called under the application's own
-arena (#12044).
+Through a dependency's interface, the check can still miss a function value that
+a dependency declares and another dependency or a container passes through an
+interface (#12790), and a dependency's closure called under the application's
+own arena (#12044).
 
 The compiler reports the result once it has checked the whole program. The
-exemption for a call inside `unsafe` covers that call only. A function parameter
-passed in `(unsafe (scoped g))` is still followed, as in
+exemption for a call inside `unsafe` covers that call only, and does not apply
+when the call's resolved callee is a named `extern` function or a C function
+pointer (`CFunc`, including extern data of `CFunc` type): calling an ordinary
+TypeLisp helper inside `unsafe` remains the way to exempt the store. A function
+parameter passed in `(unsafe (scoped g))` is still followed, as in
 `(unsafe (with-arena z (g)))`. Part of a parameter, as in
 `(unsafe (scoped h.f))`, is not checked at the callers: whoever writes the
-`unsafe` answers for it. Other calls outside every scoped arena are unaffected,
-so a helper that grows a caller's vector stays valid there.
+`unsafe` answers for it. Function values forged via `unsafe` `ptr-read` and calls
+inside `unsafe` bodies are likewise outside the safe candidate and body check:
+whoever writes the `unsafe` answers for them. Other calls outside every scoped
+arena are unaffected, so a helper that grows a caller's vector stays valid there.
 
 **Bare handles under a scoped arena (#12612, #12852):** a bare handle may be of
 any arena, also of the one active at the call. What the body of an `in-arena`
@@ -8502,7 +8607,12 @@ known to be another's. That is so if
 
 Any other handle may be the caller's, such as one in a parameter, in a field of
 a local, in a capture, from a call or from an `if`. What the body allocates then
-counts as the caller's.
+counts as the caller's. Conversely, a `with-escape` over a handle other than a
+direct local non-escaping `arena.make` or `(arena.from-raw-handle ...)` may
+rewind an arena a global names, so calls inside it whose bodies store or call
+under a global's handle (or call an unknown function value across a library
+boundary) are rejected (E0205), and `arena.rewind-safe!` or `with-escape`
+rejects a local `arena.make` whose handle escaped past the body (#12870, #12967).
 
 Under a known handle, a stored value counts too unless it is known to be new in
 the form. New are:

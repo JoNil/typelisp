@@ -7,11 +7,20 @@
 (import stdlib.string)
 (cfg test (import stdlib.test))
 
-(extern (tl_arena_poison_enable) : unit)
-(extern (tl_arena_make) : i64)
-(extern (tl_arena_current) : i64)
-(extern (tl_alloc [bytes : i64]) : (MutPtr u8))
-(extern (tl_region_mark) : i64)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
+
+(unsafe
+  (extern (tl_arena_make) : i64 (:safe)))
+
+(unsafe
+  (extern (tl_arena_current) : i64 (:safe)))
+
+(unsafe
+  (extern (tl_alloc [bytes : i64]) : (MutPtr u8)))
+
+(unsafe
+  (extern (tl_region_mark) : i64 (:safe)))
 
 (unsafe
   (extern (tl_arena_set [arena : i64]) : unit))
@@ -48,7 +57,9 @@
 
 (define (test-dirty-arena-alloc-address [bytes : i64]) : u64
   (let
-    [raw : (MutPtr u8) (tl_alloc bytes)]
+    [raw : (MutPtr u8)
+      (unsafe
+        (tl_alloc bytes))]
     (unsafe
       (ptr->int (ptr-cast raw : (Ptr u8))))))
 

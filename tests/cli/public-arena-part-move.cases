@@ -1,0 +1,200 @@
+do none
+target -
+opt -
+
+# A part of an arena value that holds a reference is a part of the value, as
+# one of a value without references is: it can't be moved out while it is
+# borrowed (#12908).
+case arena-part-move-while-borrowed
+file lib.tl
+(defstruct S
+  (n (Box i64)))
+
+(defenum V
+  (A S)
+  (B i64 i64))
+
+(defstruct R
+  (:lifetimes p)
+  (r (& p i64))
+  (b (Box V))
+  (s S))
+
+(defstruct M
+  (:lifetimes p)
+  (r (&mut p i64))
+  (s S))
+
+(defenum E
+  (:lifetimes p)
+  (Y (Box (R p)))
+  (N))
+
+(defstruct Slots
+  (:lifetimes p)
+  (m (&mut p (Array V 2)))
+  (n i64))
+end-file
+file reject.tl
+(import stdlib.arena)
+(import lib)
+
+;; The box is moved out while a match reads its contents.
+(define (box-part [_o : (& (arena.Arena p))] [x : (in p (lib.R p))]) : i64
+  (match (& (deref x.b))
+    [(A s)
+      (let
+        [y x.b]
+        (set! (deref y) (lib.V.B 1234567 1))
+        (deref s.n))]
+    [_ 90]))
+
+;; The same with a name for the value and a name for the borrow.
+(define (named [_o : (& (arena.Arena p))] [x : (in p (lib.R p))]) : i64
+  (let
+    [w x]
+    [z (& w.s)]
+    [y w.s]
+    (set! (deref y.n) 9)
+    (deref z.n)))
+
+(define (whole [_o : (& (arena.Arena p))] [held : (in p (lib.R p))]) : i64
+  (let
+    [z (& held.s)]
+    [y held]
+    (+ (deref z.n) (deref y.r))))
+
+(define (exclusive [_o : (& (arena.Arena p))] [m : (in p (lib.M p))]) : i64
+  (let
+    [z (& m.s)]
+    [y m.s]
+    (set! (deref y.n) 9)
+    (deref z.n)))
+
+;; A write stays refused: the index rebinds `t` after the place is formed, so
+;; it would reach the old array, whose element is borrowed.
+(define (rebound
+  [_o : (& (arena.Arena p))]
+  [t : (in p (lib.Slots p))]
+  [u : (in p (lib.Slots p))]) : i64
+  (match (& (array-ref (deref t.m) 1))
+    [(A s)
+      (begin
+        (set!
+          (array-ref
+            (deref t.m)
+            (begin
+              (set! t u)
+              1))
+          (lib.V.B 1234567 1))
+        (deref s.n))]
+    [_ 90]))
+
+(define (main) : i64
+  0)
+end-file
+file ok.tl
+(import stdlib.arena)
+(import lib)
+
+;; The box is moved out after the last read of its contents: 7 + 1.
+(define (box-part [_o : (& (arena.Arena p))] [x : (in p (lib.R p))]) : i64
+  (let
+    [before : i64
+      (match (& (deref x.b))
+        [(A s) (deref s.n)]
+        [_ 90])]
+    [y x.b]
+    (set! (deref y) (lib.V.B 1 1))
+    (match (& (deref y))
+      [(B n _) (+ before n)]
+      [_ 90])))
+
+;; Another part is borrowed: 5 + 2.
+(define (sibling [_o : (& (arena.Arena p))] [x : (in p (lib.R p))]) : i64
+  (let
+    [w x]
+    [z (& w.s)]
+    [y w.b]
+    (set! (deref y) (lib.V.B 2 1))
+    (match (& (deref y))
+      [(B n _) (+ n (deref z.n))]
+      [_ 90])))
+
+;; 3 + 5.
+(define (whole [_o : (& (arena.Arena p))] [held : (in p (lib.R p))]) : i64
+  (let
+    [before : i64 (deref held.r)]
+    [y held]
+    (+ before (deref y.s.n))))
+
+(define (change-payload [a : (lib.E p)]) : (lib.E p)
+  (match a
+    [(Y k)
+      (begin
+        (set! (deref k).s (lib.S (box 19)))
+        (lib.E.Y k))]
+    [(N) lib.E.N]))
+
+;; 19: the contents of a payload's box are written (#13220 helper rewrite).
+(define (payload [o : (& (arena.Arena p))] [a : (in p (lib.E p))]) : i64
+  (begin
+    (set! a (in-arena o (change-payload a)))
+    (match a
+      [(Y k) (deref (deref k).s.n)]
+      [(N) 0])))
+
+(define (main) : i64
+  (let
+    [o (arena.make)]
+    [i (in-arena (& o) (box (cast 3 : i64)))]
+    (+
+      (box-part (& o) (in-arena (& o) (made (& (deref i)))))
+      (sibling (& o) (in-arena (& o) (made (& (deref i)))))
+      (whole (& o) (in-arena (& o) (made (& (deref i)))))
+      (payload (& o) (in-arena (& o) (lib.E.Y (box (made (& (deref i))))))))))
+
+(define (made [r : (& p i64)]) : (lib.R p)
+  (lib.R r (box (lib.V.A (lib.S (box 7)))) (lib.S (box 5))))
+end-file
+cwd {{dir}}
+step source-reject
+run check reject.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr contains error[E0207]: typecheck: cannot move borrowed place `x.b`
+stderr contains error[E0207]: typecheck: cannot move borrowed place `w.s`
+stderr contains error[E0207]: typecheck: cannot move borrowed place `held`
+stderr contains error[E0207]: typecheck: cannot move borrowed place `m.s`
+stderr contains error[E0207]: typecheck: mutable borrow through a shared reference
+step source-build-ok-O0
+run build ok.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 0 -o "{{dir}}/ok-source0{{exe}}"
+exit 0
+step source-run-ok-O0
+exec "{{dir}}/ok-source0{{exe}}"
+exit 42
+step source-build-ok-O2
+run build ok.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 2 -o "{{dir}}/ok-source2{{exe}}"
+exit 0
+step source-run-ok-O2
+exec "{{dir}}/ok-source2{{exe}}"
+exit 42
+step prebuilt-reject
+run check reject.tl --target {{host-target}}
+exit nonzero
+stderr contains error[E0207]: typecheck: cannot move borrowed place `x.b`
+stderr contains error[E0207]: typecheck: cannot move borrowed place `w.s`
+stderr contains error[E0207]: typecheck: cannot move borrowed place `held`
+stderr contains error[E0207]: typecheck: cannot move borrowed place `m.s`
+stderr contains error[E0207]: typecheck: mutable borrow through a shared reference
+step prebuilt-build-ok-O0
+run build ok.tl --target {{host-target}} --opt-level 0 -o "{{dir}}/ok-prebuilt0{{exe}}"
+exit 0
+step prebuilt-run-ok-O0
+exec "{{dir}}/ok-prebuilt0{{exe}}"
+exit 42
+step prebuilt-build-ok-O2
+run build ok.tl --target {{host-target}} --opt-level 2 -o "{{dir}}/ok-prebuilt2{{exe}}"
+exit 0
+step prebuilt-run-ok-O2
+exec "{{dir}}/ok-prebuilt2{{exe}}"
+exit 42
