@@ -76,6 +76,23 @@ case "$INLINE_TEST_WORKERS" in
         exit 2
         ;;
 esac
+if [ "${TYPELISP_INLINE_TEST_WORKERS+x}" != x ] && [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+    INLINE_TEST_WORKERS=1
+fi
+if [ "${TYPELISP_INLINE_TEST_JOBS+x}" = x ]; then
+    INLINE_TEST_JOBS=$TYPELISP_INLINE_TEST_JOBS
+elif [ "$INLINE_TEST_WORKERS" -eq 1 ]; then
+    INLINE_TEST_JOBS=1
+else
+    INLINE_TEST_JOBS=2
+fi
+case "$INLINE_TEST_JOBS" in
+    1 | 2 | 3 | 4) ;;
+    *)
+        echo "invalid TYPELISP_INLINE_TEST_JOBS: $INLINE_TEST_JOBS (expected 1-4)" >&2
+        exit 2
+        ;;
+esac
 INLINE_TEST_CHUNK_FILES=12
 INLINE_TEST_CHUNK_TARGET_COUNT=32
 INLINE_TEST_COMBINED_LIGHT_CHUNKS=1
@@ -871,6 +888,9 @@ inline_test_run_part() {
     if [ -f "$WORKDIR/$_pool_job.combined" ]; then
         _pool_phase=batch-run-combined
         set -- "$@" --combined
+        if [ "$INLINE_TEST_JOBS" -gt 1 ]; then
+            set -- "$@" --jobs "$INLINE_TEST_JOBS"
+        fi
     fi
     if [ -f "$WORKDIR/$_pool_job.no-prebuilt-stdlib" ]; then
         set -- "$@" --no-prebuilt-stdlib
