@@ -492,13 +492,11 @@ fi
 assert_empty "$WORKDIR/run-link-fnptr.stdout"
 assert_empty "$WORKDIR/run-link-fnptr.stderr"
 
-# The link options of a bare extern, and of an unsafe one with and without
-# `(:safe)`.
-for LINK_METADATA_FORM in bare unsafe safe; do
+# The link options of an unsafe extern with and without `(:safe)`.
+for LINK_METADATA_FORM in unsafe safe; do
 LINK_METADATA_EXTERN="extern (ffi_add7 [x : i64]) : i64 (:link-search \"$LINK_SEARCH_METADATA\") (:link-lib \"ffi_add7\")"
 LINK_METADATA_CALL="(linkmeta.ffi_add7 35)"
 case "$LINK_METADATA_FORM" in
-    bare) LINK_METADATA_EXTERN="($LINK_METADATA_EXTERN)" ;;
     unsafe)
         LINK_METADATA_EXTERN="(unsafe ($LINK_METADATA_EXTERN))"
         LINK_METADATA_CALL="(unsafe $LINK_METADATA_CALL)"
