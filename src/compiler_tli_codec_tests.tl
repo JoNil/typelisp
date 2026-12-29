@@ -2558,3 +2558,101 @@
               (test.assert-true
                 false
                 "skim accepted extern with switches-arena flag")]))))))
+
+(test
+  tli-foreign-callbacks-round-trip-and-fail-closed
+  ;; Empty foreign-callbacks round-trips with 0 entries.
+  (let
+    [empty-bundle : tli.TliBundle (tli-test-bundle false)]
+    [dec : tli.TliBundle
+      (tli-test-round-trip (& (codec.tli-encode-bundle (& empty-bundle))))]
+    (test.assert-i64-eq
+      (array-length (array-ref dec.modules 0).foreign-callbacks)
+      0
+      "empty foreign-callbacks stays 0"))
+  ;; Canonical order (reversed vs sorted input) and flags 1/2/3 round-trip.
+  (let
+    [fwd : tli.TliBundle (tli-test-bundle false)]
+    [rev : tli.TliBundle (tli-test-bundle false)]
+    [f-rows : (__tl_dyn-array tli.TliGlobalWrite)
+      (__tl_make-array
+        (tli.TliGlobalWrite "a.lib/f1" (cast 1 : u8))
+        (tli.TliGlobalWrite "b.lib/f2" (cast 2 : u8))
+        (tli.TliGlobalWrite "c.lib/f3" (cast 3 : u8)))]
+    [r-rows : (__tl_dyn-array tli.TliGlobalWrite)
+      (__tl_make-array
+        (tli.TliGlobalWrite "c.lib/f3" (cast 3 : u8))
+        (tli.TliGlobalWrite "a.lib/f1" (cast 1 : u8))
+        (tli.TliGlobalWrite "b.lib/f2" (cast 2 : u8)))]
+    (set! (array-ref fwd.modules 0).foreign-callbacks f-rows)
+    (set! (array-ref rev.modules 0).foreign-callbacks r-rows)
+    (let
+      [wf : (__tl_dyn-array u8) (codec.tli-encode-bundle (& fwd))]
+      [wr : (__tl_dyn-array u8) (codec.tli-encode-bundle (& rev))]
+      [dec : tli.TliBundle (tli-test-round-trip (& wf))]
+      [got (& (array-ref dec.modules 0).foreign-callbacks)]
+      (test.assert-true
+        (tli-test-bytes-eq? (& wf) (& wr))
+        "foreign-callbacks encoding is order-independent")
+      (test.assert-i64-eq (array-length (deref got)) 3 "3 foreign callbacks")
+      (test.assert-string-eq
+        (& (array-ref (deref got) 0).symbol)
+        "a.lib/f1"
+        "first canonical symbol")
+      (test.assert-i64-eq
+        (cast (array-ref (deref got) 0).flags : i64)
+        1
+        "arena-only flag")
+      (test.assert-string-eq
+        (& (array-ref (deref got) 1).symbol)
+        "b.lib/f2"
+        "second canonical symbol")
+      (test.assert-i64-eq
+        (cast (array-ref (deref got) 1).flags : i64)
+        2
+        "spawn-only flag")
+      (test.assert-string-eq
+        (& (array-ref (deref got) 2).symbol)
+        "c.lib/f3"
+        "third canonical symbol")
+      (test.assert-i64-eq
+        (cast (array-ref (deref got) 2).flags : i64)
+        3
+        "arena+spawn flags")))
+  ;; Fail-closed on invalid flags (0 and 4) and malformed canonical ids.
+  (let
+    [bad-cases : (__tl_dyn-array tli.TliGlobalWrite)
+      (__tl_make-array
+        (tli.TliGlobalWrite "m/fn" (cast 0 : u8))
+        (tli.TliGlobalWrite "m/fn" (cast 4 : u8))
+        (tli.TliGlobalWrite "noslash" (cast 1 : u8))
+        (tli.TliGlobalWrite "/fn" (cast 1 : u8))
+        (tli.TliGlobalWrite "mod/" (cast 1 : u8))
+        (tli.TliGlobalWrite "" (cast 1 : u8)))]
+    (for [k (iterator.range 0 (array-length bad-cases))]
+      (let
+        [b : tli.TliBundle (tli-test-bundle false)]
+        [item (& (array-ref bad-cases k))]
+        (set!
+          (array-ref b.modules 0).foreign-callbacks
+          (__tl_make-array
+            (tli.TliGlobalWrite (string.copy (& item.symbol)) item.flags)))
+        (match (codec.tli-decode-bundle (& (codec.tli-encode-bundle (& b))))
+          [(codec.TliBundleResult.Err err)
+            (tli-test-error! (& err) (tli.TliDecodeError.UnknownTag))]
+          [_
+            (test.assert-true
+              false
+              "accepted malformed foreign-callbacks entry")]))))
+  ;; Duplicate canonical symbols must fail canonical order check.
+  (let
+    [dup : tli.TliBundle (tli-test-bundle false)]
+    (set!
+      (array-ref dup.modules 0).foreign-callbacks
+      (__tl_make-array
+        (tli.TliGlobalWrite "m/dup" (cast 1 : u8))
+        (tli.TliGlobalWrite "m/dup" (cast 2 : u8))))
+    (match (codec.tli-decode-bundle (& (codec.tli-encode-bundle (& dup))))
+      [(codec.TliBundleResult.Err err)
+        (tli-test-error! (& err) (tli.TliDecodeError.UnknownTag))]
+      [_ (test.assert-true false "accepted duplicate foreign-callbacks symbol")])))

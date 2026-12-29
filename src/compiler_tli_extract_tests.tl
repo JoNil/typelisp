@@ -2489,3 +2489,43 @@
       (bit-and (array-ref row.dispatches 0).summary.effect-flags 4)
       0
       "defdispatch is never comptime PURE")))
+
+(test
+  tli-extract-foreign-callbacks-empty-and-newly-escaping
+  ;; Self-contained module with its own callbacks emits 0 foreign-callbacks.
+  (let
+    [self-src : String
+      "(module self_cb)
+(define (f [x : i64]) : i64 x)
+(define slot : (-> i64 i64) f)
+"]
+    [row : tli.TliModuleRecord
+      (extract-fixture-module-named-flags "self_cb" self-src 0)]
+    (test.assert-i64-eq
+      (array-length row.foreign-callbacks)
+      0
+      "self-contained module emits no foreign-callbacks"))
+  ;; A module using a foreign stdlib function as a value records that canonical
+  ;; symbol with arena+spawn callback bits, not unused foreign functions.
+  (let
+    [foreign-src : String
+      "(module hooks)
+(import stdlib.math as math)
+(define abs-slot : (-> i64 i64) math.i64-abs)
+"]
+    [row : tli.TliModuleRecord
+      (extract-fixture-module-named-flags "hooks" foreign-src 0)]
+    [found : bool false]
+    (for [i (iterator.range 0 (array-length row.foreign-callbacks))]
+      (let
+        [entry (& (array-ref row.foreign-callbacks i))]
+        (when
+          (string.eq (& entry.symbol) "stdlib.math/i64-abs")
+          (set! found true)
+          (test.assert-i64-eq
+            (cast entry.flags : i64)
+            3
+            "sets both arena and spawn callback bits"))))
+    (test.assert-true
+      found
+      "records newly escaping foreign function stdlib.math/i64-abs")))

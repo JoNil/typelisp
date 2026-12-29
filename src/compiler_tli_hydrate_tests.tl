@@ -3143,3 +3143,181 @@
         (not (tli-test-open-selection? (& root) false))
         "directory as selector"))
     (pgt.remove-tree (& root))))
+
+(test
+  tli-hydrate-foreign-callbacks-and-gid-reachability
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [cfg-digest : (Array u8 32) (make-array u8 32)]
+    [m0-wire : (__tl_dyn-array u8)
+      (tli-test-make-simple-bundle
+        "m0"
+        "m0/m0.tl"
+        cfg-digest
+        (__tl_make-array tli.TliImport 0)
+        false
+        "_tl_m0_helper")]
+    [cat0 : hydrate.TliCatalog
+      (match (hydrate.tli-catalog-open-lazy
+        (& m0-wire)
+        "build"
+        "target"
+        (& cfg-digest))
+        [(Ok c) c]
+        [(Err f) (io.panic f.message)])]
+    [m1-imps : (__tl_dyn-array tli.TliImport)
+      (__tl_make-array
+        (tli.TliImport
+          "m0"
+          0
+          ""
+          ""
+          (array-ref cat0.directory.entries 0).module-sha256))]
+    [m1-rec : tli.TliModuleRecord
+      (tli.TliModuleRecord
+        "m1"
+        "m1/m1.tl"
+        (make-array u8 32)
+        cfg-digest
+        0
+        m1-imps
+        (__tl_make-array String 0)
+        (__tl_make-array tli.TliTypeDecl 0)
+        (__tl_make-array tli.TliFnDecl 0)
+        (tli.tli-fn-rows-empty)
+        (__tl_make-array tli.TliValueDecl 0)
+        (__tl_make-array tli.TliMacroHandle 0)
+        (__tl_make-array tli.TliDispatchDecl 0)
+        (__tl_make-array tli.TliType 0)
+        (__tl_make-array (__tl_dyn-array i64) 0)
+        -1
+        (__tl_make-array i64 0)
+        (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array (tli.TliGlobalWrite "m0/helper" (cast 3 : u8)))
+        (tli.tli-template-payload-empty))]
+    [m1-wire : (__tl_dyn-array u8)
+      (codec.tli-encode-bundle
+        (&
+          (tli.TliBundle
+            0
+            "build"
+            "target"
+            (__tl_make-array m1-rec)
+            (__tl_make-array tli.TliCompactGlobal 0)
+            (__tl_make-array tli.TliCompactBodyEntry 0))))]
+    [m2-wire : (__tl_dyn-array u8)
+      (tli-test-make-simple-bundle
+        "m2"
+        "m2/m2.tl"
+        cfg-digest
+        (__tl_make-array tli.TliImport 0)
+        false
+        "_tl_m2_helper")]
+    [cat1 : hydrate.TliCatalog
+      (match (hydrate.tli-catalog-open-lazy
+        (& m1-wire)
+        "build"
+        "target"
+        (& cfg-digest))
+        [(Ok c) c]
+        [(Err f) (io.panic f.message)])]
+    [cat2 : hydrate.TliCatalog
+      (match (hydrate.tli-catalog-open-lazy
+        (& m2-wire)
+        "build"
+        "target"
+        (& cfg-digest))
+        [(Ok c) c]
+        [(Err f) (io.panic f.message)])]
+    [multi : hydrate.TliMultiCatalog
+      (hydrate.tli-multi-catalog-new (arena.tl_arena_current))]
+    (match (hydrate.tli-multi-catalog-attach-bundle!
+      (&mut multi)
+      (arena.tl_arena_current)
+      false
+      "m0"
+      "0.1.0"
+      "/m0"
+      "/m0/libm0.a"
+      (tlci.tlci-spmd-callables-empty)
+      cat0.directory
+      (& cfg-digest)
+      (sym_i64_env.sym-i64-empty))
+      [(Ok _) unit]
+      [(Err msg) (io.panic msg)])
+    (match (hydrate.tli-multi-catalog-attach-bundle!
+      (&mut multi)
+      (arena.tl_arena_current)
+      false
+      "m1"
+      "0.1.0"
+      "/m1"
+      "/m1/libm1.a"
+      (tlci.tlci-spmd-callables-empty)
+      cat1.directory
+      (& cfg-digest)
+      (sym_i64_env.sym-i64-empty))
+      [(Ok _) unit]
+      [(Err msg) (io.panic msg)])
+    (match (hydrate.tli-multi-catalog-attach-bundle!
+      (&mut multi)
+      (arena.tl_arena_current)
+      false
+      "m2"
+      "0.1.0"
+      "/m2"
+      "/m2/libm2.a"
+      (tlci.tlci-spmd-callables-empty)
+      cat2.directory
+      (& cfg-digest)
+      (sym_i64_env.sym-i64-empty))
+      [(Ok _) unit]
+      [(Err msg) (io.panic msg)])
+    (let
+      [m0-gid : i64 (hydrate.tli-multi-catalog-find-module (& multi) "m0")]
+      [m1-gid : i64 (hydrate.tli-multi-catalog-find-module (& multi) "m1")]
+      [m2-gid : i64 (hydrate.tli-multi-catalog-find-module (& multi) "m2")]
+      [gids : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [facts : hydrate.TliHydratedFacts
+        (hydrate.tli-hydrated-facts-new multi.gid-bundle.len)]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-capture-active)]
+      (set! (array-ref gids 0) m1-gid)
+      (set! (array-ref gids 1) m2-gid)
+      (set!
+        facts.catalog-ptr
+        (unsafe
+          (cast (ptr->int (ptr-addr-of multi)) : i64)))
+      (match (hydrate.tli-multi-project-gids-closure!
+        (&mut multi)
+        (&mut facts)
+        (& gids)
+        (sym_i64_env.sym-i64-empty)
+        pools)
+        [(Ok _ _ _ _)
+          (let
+            [cid : i64 (hydrate.tli-hydrate-canonical-id "m0/helper")]
+            [slot : i64
+              (hydrate.tli-hydrated-facts-fn-summary-slot (& facts) cid)]
+            [reach : (__tl_dyn-array bool)
+              (hydrate.tli-hydrated-facts-gid-reachable (& facts) m1-gid)]
+            (test.assert-true (>= slot 0) "m0/helper summary exists")
+            (let
+              [row (hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot)]
+              (test.assert-i64-eq
+                (bit-and row.effect-flags tli.tli-fn-arena-callback)
+                tli.tli-fn-arena-callback
+                "m1 foreign-callbacks sets arena-callback on m0/helper")
+              (test.assert-i64-eq
+                (bit-and row.effect-flags tli.tli-fn-spawn-callback)
+                tli.tli-fn-spawn-callback
+                "m1 foreign-callbacks sets spawn-callback on m0/helper")
+              (test.assert-true
+                (not row.own-arena-callback)
+                "own-arena-callback stays false for foreign-added callback"))
+            (test.assert-true (array-ref reach m1-gid) "m1 reaches itself")
+            (test.assert-true (array-ref reach m0-gid) "m1 reaches imported m0")
+            (test.assert-true
+              (not (array-ref reach m2-gid))
+              "m1 does not reach sibling m2"))]
+        [(Err f) (io.panic f.message)]))))

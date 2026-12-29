@@ -3722,57 +3722,60 @@
                           (!= bits 0)
                           (let
                             [fn-name : String (tli-extract-name fn-name-id)]
-                            [sym : String
-                              (if (>
-                                (string.string-length (& raw-module-name))
-                                0)
-                                (str_cat.str-cat
-                                  (string.copy (& raw-module-name))
-                                  "/"
-                                  fn-name)
-                                fn-name)]
-                            (unless
-                              (str_map.contains? (& seen) (string.copy (& sym)))
-                              (str_map.insert-ref!
-                                (&mut seen)
-                                (string.copy (& sym))
-                                1)
+                            (when
+                              (and
+                                (> (string.string-length (& raw-module-name)) 0)
+                                (> (string.string-length (& fn-name)) 0))
                               (let
-                                [matched? : bool false]
-                                (when
-                                  (> count 1)
-                                  (for [slot (iterator.range 0 count)]
-                                    (let
-                                      [imps
-                                        (&
-                                          (array-ref (deref records) slot).imports)]
-                                      [has? : bool false]
-                                      (for [k (iterator.range 0 imps.len)]
-                                        (when
-                                          (string.eq
+                                [sym : String
+                                  (str_cat.str-cat
+                                    (string.copy (& raw-module-name))
+                                    "/"
+                                    fn-name)]
+                                (unless
+                                  (str_map.contains?
+                                    (& seen)
+                                    (string.copy (& sym)))
+                                  (str_map.insert-ref!
+                                    (&mut seen)
+                                    (string.copy (& sym))
+                                    1)
+                                  (let
+                                    [matched? : bool false]
+                                    (when
+                                      (> count 1)
+                                      (for [slot (iterator.range 0 count)]
+                                        (let
+                                          [imps
                                             (&
-                                              (array-ref imps.slots k).module-name)
-                                            (& raw-module-name))
-                                          (set! has? true)
-                                          (break)))
-                                      (when
-                                        has?
-                                        (set! matched? true)
+                                              (array-ref (deref records) slot).imports)]
+                                          [has? : bool false]
+                                          (for [k (iterator.range 0 imps.len)]
+                                            (when
+                                              (string.eq
+                                                (&
+                                                  (array-ref imps.slots k).module-name)
+                                                (& raw-module-name))
+                                              (set! has? true)
+                                              (break)))
+                                          (when
+                                            has?
+                                            (set! matched? true)
+                                            (global_writes.push-ref!
+                                              (&mut
+                                                (array-ref (deref records) slot).foreign-callbacks)
+                                              (tli.TliGlobalWrite
+                                                (string.copy (& sym))
+                                                (cast bits : u8)))))))
+                                    (unless
+                                      matched?
+                                      (for [slot (iterator.range 0 count)]
                                         (global_writes.push-ref!
                                           (&mut
                                             (array-ref (deref records) slot).foreign-callbacks)
                                           (tli.TliGlobalWrite
                                             (string.copy (& sym))
-                                            (cast bits : u8)))))))
-                                (unless
-                                  matched?
-                                  (for [slot (iterator.range 0 count)]
-                                    (global_writes.push-ref!
-                                      (&mut
-                                        (array-ref (deref records) slot).foreign-callbacks)
-                                      (tli.TliGlobalWrite
-                                        (string.copy (& sym))
-                                        (cast bits : u8))))))))))))]
+                                            (cast bits : u8))))))))))))))]
                 [(Err _) unit]))))))))
 
 (define (tli-extract-finish-module

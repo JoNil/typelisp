@@ -1,0 +1,579 @@
+# Multi-library callback soundness through `.tli` (schema 31, #12790):
+# - Shape 1: foreign functions used as values by another library (arena & spawn),
+#   including transitive 3-library chains and safe twins.
+# - Shape 3 & struct-passed extern callbacks: cross-dependency storing functions
+#   and storing lambdas checked against another dependency's assumed buckets,
+#   without false refusals on safe twins or dep-internal static-literal callbacks.
+# - Schema 30 artifacts fail loudly with an unsupported schema error.
+# Run by scripts/verify-public-tools.sh on both prebuilt and --no-prebuilt-stdlib.
+do none
+target -
+opt -
+
+case multilib-foreign-callback-values
+file texts/texts.tl
+(import stdlib.string)
+
+(define saved : String
+  "")
+
+(define counter : i64
+  0)
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (noop) : unit
+  unit)
+
+(define (bump) : i64
+  (set! counter (+ counter 1))
+  counter)
+
+(define (pure-val) : i64
+  42)
+end-file
+file texts/root.tl
+(import texts)
+
+(define (main) : i64
+  0)
+end-file
+file hooks/hooks.tl
+(import texts)
+
+(define on-line : (-> unit)
+  texts.keep)
+
+(define bump-slot : (-> i64)
+  texts.bump)
+end-file
+file hooks/root.tl
+(import hooks)
+
+(define (main) : i64
+  0)
+end-file
+file safe_hooks/safe_hooks.tl
+(import texts)
+
+(define safe-line : (-> unit)
+  texts.noop)
+
+(define pure-slot : (-> i64)
+  texts.pure-val)
+end-file
+file safe_hooks/root.tl
+(import safe_hooks)
+
+(define (main) : i64
+  0)
+end-file
+file relay/relay.tl
+(import hooks)
+
+(define (give) : (-> unit)
+  hooks.on-line)
+end-file
+file relay/root.tl
+(import relay)
+
+(define (main) : i64
+  0)
+end-file
+file use/shape1_reject.tl
+(import stdlib.arena)
+(import hooks)
+
+(define (run [f : (-> unit)]) : unit
+  (f))
+
+(define (main) : i64
+  (with-arena z (run hooks.on-line))
+  0)
+end-file
+file use/chain3_reject.tl
+(import stdlib.arena)
+(import relay)
+
+(define (main) : i64
+  (with-arena z ((relay.give)))
+  0)
+end-file
+file use/spawn_reject.tl
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import hooks)
+
+(define (main) : i64
+  (match (t.spawn (lambda () : i64 (hooks.bump-slot)))
+    [(t.I64SpawnOk h) (t.join-value-or (t.join h) 0)]
+    [(t.I64SpawnErr _) 0]))
+end-file
+file use/shape1_safe.tl
+(import stdlib.arena)
+(import safe_hooks)
+
+(define (run [f : (-> unit)]) : unit
+  (f))
+
+(define (main) : i64
+  (with-arena z (run safe_hooks.safe-line))
+  42)
+end-file
+file use/spawn_safe.tl
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import safe_hooks)
+
+(define (main) : i64
+  (match (t.spawn (lambda () : i64 (safe_hooks.pure-slot)))
+    [(t.I64SpawnOk h) (t.join-value-or (t.join h) 0)]
+    [(t.I64SpawnErr _) 0]))
+end-file
+
+step emit-texts-pre
+run compile "{{dir}}/texts/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/texts.tli"
+exit 0
+stderr empty
+step emit-hooks-pre
+run compile "{{dir}}/hooks/root.tl" --emit-tli --extra-tli "{{dir}}/texts.tli" --target {{host-target}} -o "{{dir}}/hooks.tli"
+exit 0
+stderr empty
+step emit-safe-hooks-pre
+run compile "{{dir}}/safe_hooks/root.tl" --emit-tli --extra-tli "{{dir}}/texts.tli" --target {{host-target}} -o "{{dir}}/safe_hooks.tli"
+exit 0
+stderr empty
+step emit-relay-pre
+run compile "{{dir}}/relay/root.tl" --emit-tli --extra-tli "{{dir}}/texts.tli" --extra-tli "{{dir}}/hooks.tli" --target {{host-target}} -o "{{dir}}/relay.tli"
+exit 0
+stderr empty
+step shape1-reject-pre
+run compile "{{dir}}/use/shape1_reject.tl" --extra-tli "{{dir}}/texts.tli" --extra-tli "{{dir}}/hooks.tli" --target {{host-target}} -o "{{dir}}/s1.s"
+exit nonzero
+stderr contains error[E0205]
+step chain3-reject-pre
+run compile "{{dir}}/use/chain3_reject.tl" --extra-tli "{{dir}}/texts.tli" --extra-tli "{{dir}}/hooks.tli" --extra-tli "{{dir}}/relay.tli" --target {{host-target}} -o "{{dir}}/c3.s"
+exit nonzero
+stderr contains error[E0205]
+step spawn-reject-pre
+run compile "{{dir}}/use/spawn_reject.tl" --extra-tli "{{dir}}/texts.tli" --extra-tli "{{dir}}/hooks.tli" --target {{host-target}} -o "{{dir}}/sp.s"
+exit nonzero
+stderr contains error[E0217]
+step shape1-safe-pre
+run compile "{{dir}}/use/shape1_safe.tl" --extra-tli "{{dir}}/texts.tli" --extra-tli "{{dir}}/safe_hooks.tli" --target {{host-target}} -o "{{dir}}/s1_ok.s"
+exit 0
+stderr empty
+step spawn-safe-pre
+run compile "{{dir}}/use/spawn_safe.tl" --extra-tli "{{dir}}/texts.tli" --extra-tli "{{dir}}/safe_hooks.tli" --target {{host-target}} -o "{{dir}}/sp_ok.s"
+exit 0
+stderr empty
+
+step emit-texts-src
+run compile "{{dir}}/texts/root.tl" --no-prebuilt-stdlib --emit-tli --target {{host-target}} -o "{{dir}}/texts_np.tli"
+exit 0
+stderr empty
+step emit-hooks-src
+run compile "{{dir}}/hooks/root.tl" --no-prebuilt-stdlib --emit-tli --extra-tli "{{dir}}/texts_np.tli" --target {{host-target}} -o "{{dir}}/hooks_np.tli"
+exit 0
+stderr empty
+step emit-safe-hooks-src
+run compile "{{dir}}/safe_hooks/root.tl" --no-prebuilt-stdlib --emit-tli --extra-tli "{{dir}}/texts_np.tli" --target {{host-target}} -o "{{dir}}/safe_hooks_np.tli"
+exit 0
+stderr empty
+step emit-relay-src
+run compile "{{dir}}/relay/root.tl" --no-prebuilt-stdlib --emit-tli --extra-tli "{{dir}}/texts_np.tli" --extra-tli "{{dir}}/hooks_np.tli" --target {{host-target}} -o "{{dir}}/relay_np.tli"
+exit 0
+stderr empty
+step shape1-reject-src
+run compile "{{dir}}/use/shape1_reject.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_np.tli" --extra-tli "{{dir}}/hooks_np.tli" --target {{host-target}} -o "{{dir}}/s1_np.s"
+exit nonzero
+stderr contains error[E0205]
+step chain3-reject-src
+run compile "{{dir}}/use/chain3_reject.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_np.tli" --extra-tli "{{dir}}/hooks_np.tli" --extra-tli "{{dir}}/relay_np.tli" --target {{host-target}} -o "{{dir}}/c3_np.s"
+exit nonzero
+stderr contains error[E0205]
+step spawn-reject-src
+run compile "{{dir}}/use/spawn_reject.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_np.tli" --extra-tli "{{dir}}/hooks_np.tli" --target {{host-target}} -o "{{dir}}/sp_np.s"
+exit nonzero
+stderr contains error[E0217]
+step shape1-safe-src
+run compile "{{dir}}/use/shape1_safe.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_np.tli" --extra-tli "{{dir}}/safe_hooks_np.tli" --target {{host-target}} -o "{{dir}}/s1_ok_np.s"
+exit 0
+stderr empty
+step spawn-safe-src
+run compile "{{dir}}/use/spawn_safe.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_np.tli" --extra-tli "{{dir}}/safe_hooks_np.tli" --target {{host-target}} -o "{{dir}}/sp_ok_np.s"
+exit 0
+stderr empty
+
+case cross-dependency-assumed-callbacks
+file dep/typelisp.pkg
+(package
+  (name "dep")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+
+(define (run-made [get : (-> (-> i64 i64))]) : i64
+  (let
+    [g (get)]
+    (with-arena z (g 1))))
+end-file
+file fake_lam/typelisp.pkg
+(package
+  (name "fake_lam")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file fake_lam/src/lib.tl
+(module fake_lam.src.lib)
+(import stdlib.string)
+
+(define saved : String
+  "")
+
+(define (make) : (-> i64 i64)
+  (lambda ([n : i64]) : i64
+    (set! saved (string.append "aaaaaaaa" "bbbbbbbb"))
+    n))
+end-file
+file fake_fn/typelisp.pkg
+(package
+  (name "fake_fn")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file fake_fn/src/lib.tl
+(module fake_fn.src.lib)
+(import stdlib.string)
+
+(define saved : String
+  "")
+
+(define (save [n : i64]) : i64
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb"))
+  n)
+
+(define (make-function) : (-> i64 i64)
+  save)
+end-file
+file fake_ok/typelisp.pkg
+(package
+  (name "fake_ok")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file fake_ok/src/lib.tl
+(module fake_ok.src.lib)
+
+(define saved : String
+  "")
+
+(define (make) : (-> i64 i64)
+  (lambda ([n : i64]) : i64
+    (set! saved "static-literal")
+    (+ n 41)))
+end-file
+file dep_lit/typelisp.pkg
+(package
+  (name "dep_lit")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file dep_lit/src/lib.tl
+(module dep_lit.src.lib)
+(import stdlib.arena)
+
+(define saved : String
+  "")
+
+(define (store-arg [s : String]) : unit
+  (set! saved s))
+
+(define cb : (-> String unit)
+  store-arg)
+
+(define (run-lit [f : (-> String unit)]) : i64
+  (with-arena z (f "static-literal"))
+  42)
+end-file
+file box_dep/typelisp.pkg
+(package
+  (name "box_dep")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file box_dep/src/lib.tl
+(module box_dep.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String
+  "x")
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (pay-keep) : unit
+  (keep))
+
+(define (pay-save) : unit
+  (in-arena (arena.current) (keep)))
+
+(define (pay-lit) : unit
+  (set! saved "static-literal"))
+
+(define (scoped [f : (-> unit)]) : unit
+  (with-arena z (f)))
+
+(defstruct J
+  (f (-> unit))
+  (n i64))
+
+(define (scj [j : (& J)]) : unit
+  (scoped j.f))
+
+(define (fire [j : (& J)] [k : (-> (& J) unit)]) : unit
+  (k j))
+end-file
+file app_viadep/typelisp.pkg
+(package
+  (name "app_viadep")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (dep "../dep") (fake_lam "../fake_lam")))
+end-file
+file app_viadep/src/main.tl
+(import dep.src.lib as dep)
+(import fake_lam.src.lib as mine)
+
+(define (main) : i64
+  (dep.run-made mine.make))
+end-file
+file app_viafn/typelisp.pkg
+(package
+  (name "app_viafn")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (dep "../dep") (fake_fn "../fake_fn")))
+end-file
+file app_viafn/src/main.tl
+(import dep.src.lib as dep)
+(import fake_fn.src.lib as mine)
+
+(define (main) : i64
+  (dep.run-made mine.make-function))
+end-file
+file app_safe_lam/typelisp.pkg
+(package
+  (name "app_safe_lam")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (dep "../dep") (fake_ok "../fake_ok")))
+end-file
+file app_safe_lam/src/main.tl
+(import dep.src.lib as dep)
+(import fake_ok.src.lib as mine)
+
+(define (main) : i64
+  (dep.run-made mine.make))
+end-file
+file app_safe_lit/typelisp.pkg
+(package
+  (name "app_safe_lit")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (dep_lit "../dep_lit")))
+end-file
+file app_safe_lit/src/main.tl
+(import dep_lit.src.lib as d)
+
+(define (noop [_s : String]) : unit
+  unit)
+
+(define (main) : i64
+  (d.run-lit noop))
+end-file
+file app_struct_keep/typelisp.pkg
+(package
+  (name "app_struct_keep")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (box_dep "../box_dep")))
+end-file
+file app_struct_keep/src/main.tl
+(import box_dep.src.lib as m0)
+
+(define (main) : i64
+  (let
+    [j (m0.J m0.pay-keep 1)]
+    (m0.fire (& j) m0.scj))
+  0)
+end-file
+file app_struct_save/typelisp.pkg
+(package
+  (name "app_struct_save")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (box_dep "../box_dep")))
+end-file
+file app_struct_save/src/main.tl
+(import box_dep.src.lib as m0)
+
+(define (main) : i64
+  (let
+    [j (m0.J m0.pay-save 1)]
+    (m0.fire (& j) m0.scj))
+  0)
+end-file
+file app_struct_safe/typelisp.pkg
+(package
+  (name "app_struct_safe")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (box_dep "../box_dep")))
+end-file
+file app_struct_safe/src/main.tl
+(import box_dep.src.lib as m0)
+
+(define (main) : i64
+  (let
+    [j (m0.J m0.pay-lit 1)]
+    (m0.fire (& j) m0.scj))
+  42)
+end-file
+file app_net_safe/typelisp.pkg
+(package
+  (name "app_net_safe")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (dep_lit "../dep_lit")))
+end-file
+file app_net_safe/src/main.tl
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+(import dep_lit.src.lib as d)
+
+(define (clock) : i64
+  1)
+
+(define (go-on [_i : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
+  (exchange.HttpExchangeContinue))
+
+(define (noop [_s : String]) : unit
+  unit)
+
+(define (main) : i64
+  (let
+    [c (chain.deadline-control 1000 clock go-on)]
+    (match (c (exchange.HttpExchangeAdvance))
+      [(exchange.HttpExchangeContinue) (d.run-lit noop)]
+      [_ 1])))
+end-file
+
+step viadep-reject-pre
+run check --manifest-path "{{dir}}/app_viadep/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step viadep-reject-src
+run check --no-prebuilt-stdlib --manifest-path "{{dir}}/app_viadep/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step viafn-reject-pre
+run check --manifest-path "{{dir}}/app_viafn/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step viafn-reject-src
+run check --no-prebuilt-stdlib --manifest-path "{{dir}}/app_viafn/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step struct-keep-reject-pre
+run check --manifest-path "{{dir}}/app_struct_keep/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step struct-keep-reject-src
+run check --no-prebuilt-stdlib --manifest-path "{{dir}}/app_struct_keep/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step struct-save-reject-pre
+run check --manifest-path "{{dir}}/app_struct_save/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step struct-save-reject-src
+run check --no-prebuilt-stdlib --manifest-path "{{dir}}/app_struct_save/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+
+step safe-lam-pre
+run run --manifest-path "{{dir}}/app_safe_lam/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step safe-lam-src
+run run --no-prebuilt-stdlib --manifest-path "{{dir}}/app_safe_lam/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step safe-lit-pre
+run run --manifest-path "{{dir}}/app_safe_lit/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step safe-lit-src
+run run --no-prebuilt-stdlib --manifest-path "{{dir}}/app_safe_lit/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step safe-struct-pre
+run run --manifest-path "{{dir}}/app_struct_safe/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step safe-struct-src
+run run --no-prebuilt-stdlib --manifest-path "{{dir}}/app_struct_safe/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step safe-net-pre
+run run --manifest-path "{{dir}}/app_net_safe/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step safe-net-src
+run run --no-prebuilt-stdlib --manifest-path "{{dir}}/app_net_safe/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+
+case old-schema-30-rejected
+file lib/m.tl
+(define (id [x : i64]) : i64
+  x)
+end-file
+file lib/root.tl
+(import m)
+
+(define (main) : i64
+  0)
+end-file
+file use/app.tl
+(import m)
+
+(define (main) : i64
+  (m.id 1))
+end-file
+step emit-schema-31
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/m31.tli"
+exit 0
+stderr empty
+step patch-to-schema-30
+sh { head -c 4 "{{dir}}/m31.tli"; printf '\036\000\000\000'; tail -c +9 "{{dir}}/m31.tli"; } > "{{dir}}/m30.tli"
+step prebuilt-old-schema-30-reject
+run compile "{{dir}}/use/app.tl" --extra-tli "{{dir}}/m30.tli" --target {{host-target}} -o "{{dir}}/app.s"
+exit nonzero
+stderr contains unsupported TLI schema version
+step noprebuilt-old-schema-30-reject
+run compile "{{dir}}/use/app.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/m30.tli" --target {{host-target}} -o "{{dir}}/app_np.s"
+exit nonzero
+stderr contains unsupported TLI schema version

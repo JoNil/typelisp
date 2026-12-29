@@ -2494,6 +2494,49 @@
     (when (= access 0) (tli-fail! rd tli-error-tag "TLI global has no access"))
     (tli.TliGlobalWrite name (cast access : u8))))
 
+(define (tli-canonical-symbol? [text : (& str)]) : bool
+  (let
+    [len : i64 (string.string-length text)]
+    (for [i (iterator.range 0 len)]
+      (when
+        (= (string.string-ref text i) '/')
+        (return (and (> i 0) (< (+ i 1) len)))))
+    false))
+
+(define (tli-read-foreign-callback!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [pool : (& pool TliPool)]) : tli.TliGlobalWrite
+  (let
+    [row : tli.TliGlobalWrite (tli-read-global-write! rd pool)]
+    (unless
+      (tli-canonical-symbol? (& row.symbol))
+      (tli-fail!
+        rd
+        tli-error-tag
+        "TLI foreign callback symbol must be canonical module/name"))
+    row))
+
+(define (tli-check-foreign-callback-order!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [prev : (& str)]
+  [curr : (& str)]) : unit
+  (tli-check-order! rd prev 0 "" curr 0 "")
+  (when
+    (string.eq prev curr)
+    (tli-fail! rd tli-error-tag "TLI foreign callback symbol is duplicated")))
+
+(define (tli-read-foreign-callbacks!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [pool : (& pool TliPool)]) : (__tl_dyn-array tli.TliGlobalWrite)
+  (read-counted-ordered!
+    rd
+    tli.TliGlobalWrite
+    5
+    (tli-read-foreign-callback! rd pool)
+    previous
+    item
+    (tli-check-foreign-callback-order! rd (& previous.symbol) (& item.symbol))))
+
 (define (tli-read-global-writes!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
   [pool : (& pool TliPool)]) : (__tl_dyn-array tli.TliGlobalWrite)
@@ -3873,7 +3916,7 @@
             (__tl_dyn-array tli.TliGlobalWrite)
             9
             (tli-read-global-write-set! rd pool))
-          (tli-read-global-writes! rd pool)
+          (tli-read-foreign-callbacks! rd pool)
           (tli-read-template-payload! rd flags directory.flags))]
       (tli-check-arena-call-sets! rd (& record))
       (tli-check-global-write-sets! rd (& record))
