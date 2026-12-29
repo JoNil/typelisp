@@ -118134,6 +118134,11 @@
                     [else
                       (let
                         [params (bit-and wanted (- tc-flow-owner 1))]
+                        (tc-flow-add!
+                          c
+                          index
+                          tc-flow-result
+                          (tc-flow-allocated c))
                         (tc-flow-unfollowed! c index params true)
                         (tc-flow-unfollowed-decl!
                           owner
@@ -118413,39 +118418,47 @@
         ;; The cleanup calls the resource value itself (a callback resource).
         (when
           (!= (bit-and (tc-flow-read! c cleanup tc-flow-called) 1) 0)
-          (if (< arg 0)
-            (when
-              (tc-flow-value-call! ctx c c.function ty 0)
-              (tc-flow-add! c c.function 0 value))
-            (let
-              [unwrapped : i64 (tc-global-effect-unwrap-borrow ctx arg)]
-              [passed : i64 (tc-flow-function ctx c unwrapped)]
-              [param : i64 (tc-flow-param c (tc-flow-name ctx c unwrapped))]
-              (cond
-                [(!= param 0) (tc-flow-add! c c.function tc-flow-called param)]
-                [(begin
-                  (tc-flow-want! c passed (& (effect_words.new)) value)
-                  (and
-                    (= (tc-flow-kind! ctx c passed) 1)
-                    (= (tc-flow-read! c passed tc-flow-called) 0)))
-                  (tc-flow-run!
-                    c
-                    c.function
-                    passed
-                    (& (effect_words.new))
-                    value)
-                  (when
-                    (and (< passed -1) (!= (tc-flow-read! c passed 1) 0))
-                    (tc-flow-add! c c.function tc-flow-aliased tc-flow-unknown))]
-                [else
-                  (when
-                    (tc-flow-value-call!
-                      ctx
+          (cond
+            [(!= c.outside 0) (tc-flow-opaque! c c.function)]
+            [(< arg 0)
+              (when
+                (tc-flow-value-call! ctx c c.function ty 0)
+                (tc-flow-add! c c.function 0 value))]
+            [else
+              (let
+                [unwrapped : i64 (tc-global-effect-unwrap-borrow ctx arg)]
+                [passed : i64 (tc-flow-function ctx c unwrapped)]
+                [param : i64 (tc-flow-param c (tc-flow-name ctx c unwrapped))]
+                (cond
+                  [(!= param 0)
+                    (tc-flow-add! c c.function tc-flow-called param)]
+                  [(begin
+                    (tc-flow-want! c passed (& (effect_words.new)) value)
+                    (and
+                      (= (tc-flow-kind! ctx c passed) 1)
+                      (= (tc-flow-read! c passed tc-flow-called) 0)))
+                    (tc-flow-run!
                       c
                       c.function
-                      (tc-flow-callback-type ctx c cleanup 0 unwrapped)
-                      0)
-                    (tc-flow-add! c c.function 0 value))]))))))))
+                      passed
+                      (& (effect_words.new))
+                      value)
+                    (when
+                      (and (< passed -1) (!= (tc-flow-read! c passed 1) 0))
+                      (tc-flow-add!
+                        c
+                        c.function
+                        tc-flow-aliased
+                        tc-flow-unknown))]
+                  [else
+                    (when
+                      (tc-flow-value-call!
+                        ctx
+                        c
+                        c.function
+                        (tc-flow-callback-type ctx c cleanup 0 unwrapped)
+                        0)
+                      (tc-flow-add! c c.function 0 value))]))]))))))
 
 ;; What calls of each of the first `count` declarations do in any program, for
 ;; its interface row.
