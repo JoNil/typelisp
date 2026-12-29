@@ -116012,11 +116012,13 @@
 (define tc-ff-part : i64
   -3)
 
-;; `tc-fnflow-argument!`: the argument is judged at its call, and the callee is
-;; no function named there.
+;; `tc-fnflow-argument!`: the argument is judged at its call.
 (define tc-ff-here : i64
   16)
-(define tc-ff-local : i64
+
+;; No body checked in this program is known to take the argument over. Only
+;; without this bit may a question about it be put off.
+(define tc-ff-open : i64
   32)
 
 ;; The argument is part of a parameter (`tc-arena-store-parts!`).
@@ -116542,10 +116544,12 @@
             [stored : i64 0]
             ;; Walking the head left a lambda's effects here.
             [lambda w.lambda]
-            [local
-              (if (or (>= b 0) (< nm 0))
-                tc-ff-local
-                0)]
+            [local? (or (>= b 0) (< nm 0))]
+            [open
+              (cond
+                [(= known tc-ff-lambda) 0]
+                [(and (>= cl 0) (< cl cnt) (tc-fnflow-body? cx cl)) 0]
+                [else tc-ff-open])]
             (for [i (iterator.range 0 args.len)]
               (let
                 [arg (ast.ast-expr-list-get args i 0)]
@@ -116553,12 +116557,10 @@
                 [eff : i64 15]
                 (cond
                   [(!= known tc-ff-lambda)
-                    (when
-                      (or (!= m 0) (!= local 0))
-                      (set! eff (tc-ff-use! f w cl i)))]
+                    (when (or (!= m 0) local?) (set! eff (tc-ff-use! f w cl i)))]
                   [(< i 14) (set! eff (bit-and (shr lambda (* 4 i)) 15))]
                   [else unit])
-                (tc-ff-argument! cx w arg m (bit-or eff local))
+                (tc-ff-argument! cx w arg m (bit-or eff open))
                 (when
                   (!= m 0)
                   ;; That a callee is not known says nothing about the functions
@@ -117014,19 +117016,20 @@
       (arena_store_nodes.insert-ref! (&mut f.facts) key (bit-or old eff)))))
 
 ;; How kind 2 or 3 query `q` finds its argument used: what the callee does with
-;; it, and `tc-ff-here` unless the callers of the function around the call may
-;; answer, `tc-ff-from-part` when not all can. What is not known here counts as used in any way.
+;; it, `tc-ff-here` unless the callers of the function around the call may
+;; answer, `tc-ff-from-part` when not all can, and `tc-ff-open`. What is not known
+;; here counts as used in any way.
 (define (tc-fnflow-argument!
   [ctx : TcContext]
   [f : (&mut f TcFnflow)]
   [q : (& q TcArenaStoreQuery)]) : i64
   (let
     [named? (< q.callee f.graph.indirect)]
-    [eff : i64 (+ 15 tc-ff-here)]
+    [eff : i64 (+ 15 (+ tc-ff-here tc-ff-open))]
     (when
       named?
       (tc-fnflow-solve! ctx f q.callee)
-      (set! eff (bit-or (tc-ff-rd f q.callee q.index) tc-ff-here))
+      (set! eff (bit-or (tc-ff-rd f q.callee q.index) (- eff 15)))
       (when (= (bit-and eff 2) 0) (return eff)))
     (when (and (= q.owner -2) (not named?)) (return 0))
     (when (or (< q.owner 0) (< q.argument 0)) (return eff))
@@ -118901,11 +118904,12 @@
   (unsafe
     (ptr-read (int->ptr (cast address : u64) : (Ptr TcArenaStoreQuery)))))
 
-(define (tc-fnflow-defer? [ctx : TcContext] [d : i64]) : bool
+;; Whether declaration `d` is a function whose body this program checks.
+(define (tc-fnflow-body? [ctx : TcContext] [d : i64]) : bool
   (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
     (tc-context-symbols ctx)
     d)
-    [(Extern _ _ _ _ _) false]
+    [(DefFn _ _ _ _ _ _) true]
     [(DefDispatch _ _ vs)
       (let
         [ow (tc-context-with-nominal-owner-index-module ctx d)]
@@ -118913,9 +118917,9 @@
         (for [i (iterator.range 0 (array-length ids))]
           (let
             [v (array-ref ids i)]
-            (when (or (< v 0) (not (tc-fnflow-defer? ctx v))) (return false))))
+            (when (or (< v 0) (not (tc-fnflow-body? ctx v))) (return false))))
         true)]
-    [_ true]))
+    [_ false]))
 
 ;; Sort the queries `parts`, whose argument is part of a parameter. Callers
 ;; answer only if all are known, as a function value may come from code that
@@ -118966,11 +118970,7 @@
                   (set! here false))))
             (set! cursor edge.next)))
         (cond
-          ;; The body of an interface's function asks nothing here.
-          [(and
-              here
-              (= q.head -2)
-              (or (>= q.callee count) (tc-fnflow-defer? ctx q.callee)))
+          [(and (or here (>= q.callee count)) (= q.head -2))
             (effect_words.push-ref! deferred head)]
           [here (effect_words.push-ref! asked head)]
           [(!= q.head -2) (effect_words.push-ref! passed q.function)]
@@ -119079,28 +119079,42 @@
       (unsafe
         (deref state).plain-split)]
     ;; Collect every query's roots first: a collection after a witness would
-    ;; discard the witness caches. Defer local-callee container bucket queries
-    ;; (`head == -2`) until non-container arena roots are collected so unrelated
-    ;; sibling callbacks in a multi-callback struct are not falsely rejected.
+    ;; discard the witness caches. A query about a function in a container
+    ;; (`head == -2`) is deferred until the other arena roots are collected, so
+    ;; unrelated sibling callbacks in a struct are not falsely rejected, but only
+    ;; when a body checked here takes the container over (`tc-ff-open`).
     (while (!= head 0)
       (let
         [q (tc-arena-store-query-at head)]
         [fn? (>= q.kind 2)]
         [fl : i64 0]
         [b2 false]
+        [open? false]
         [rt q.callee]
         (when
           fn?
           (set! rt q.function)
           (set! fl (tc-fnflow-argument! ctx (&mut fnflow) (& q)))
           (set! b2 (!= (bit-and fl 2) 0))
+          (set!
+            open?
+            (and
+              (!= (bit-and fl tc-ff-open) 0)
+              (not
+                (and
+                  b2
+                  (= q.head -2)
+                  (>= q.callee indirect)
+                  (tc-arena-store-bodies? ctx state q.callee)))))
           (when
-            (and b2 (= (bit-and fl tc-ff-here) 0) (< q.exempt 0))
-            (cond
-              [(!= (bit-and fl tc-ff-from-part) 0)
-                (effect_words.push-ref! (&mut parts) head)]
-              [(!= q.head -2) (effect_words.push-ref! (&mut passed) rt)]
-              [else unit])
+            (and
+              b2
+              (= (bit-and fl tc-ff-here) 0)
+              (< q.exempt 0)
+              (not (and open? (= q.head -2))))
+            (if (!= (bit-and fl tc-ff-from-part) 0)
+              (effect_words.push-ref! (&mut parts) head)
+              (effect_words.push-ref! (&mut passed) rt))
             (tc-global-call-effects-collect! ctx state rt true)
             (set! head q.next)
             (continue)))
@@ -119112,11 +119126,8 @@
           (let
             [df? (and fn? (= q.head -2))]
             (when
-              (and
-                fn?
-                (< q.callee indirect)
-                (not (tc-fnflow-defer? ctx q.callee)))
-              (set! df? (not b2)))
+              open?
+              (set! df? (and (not b2) (or df? (< q.callee indirect)))))
             (if df?
               (effect_words.push-ref! (&mut deferred) head)
               (begin
@@ -119148,7 +119159,7 @@
           (let
             [nd (effect_words.get (& passed) i 0)]
             (when (and (>= nd 0) (< nd n)) (set! (array-ref vis nd) true))))
-        (tc-arena-store-reach! (& qg) (&mut vis))
+        (tc-arena-store-reach! (& qg) (&mut vis) (& (__tl_make-array bool 0)))
         (let
           [any? (and (< indirect n) (array-ref vis indirect))]
           (for [i (iterator.range 0 deferred.len)]
@@ -119263,9 +119274,11 @@
       (set! (deref state).arena-queued queued))
     out))
 
+;; Mark in `v` what the nodes marked there call, but follow no node in `skip`.
 (define (tc-arena-store-reach!
   [g : (& g global_effects.Graph)]
-  [v : (&mut v (__tl_dyn-array bool))]) : unit
+  [v : (&mut v (__tl_dyn-array bool))]
+  [skip : (& skip (__tl_dyn-array bool))]) : unit
   (let
     [n (array-length v)]
     [ch true]
@@ -119280,11 +119293,53 @@
             (let
               [e (global_effects.link-at (& g.links) (- cur 1))]
               (when
-                (and (>= e.node 0) (< e.node n) (array-ref v e.node))
+                (and
+                  (>= e.node 0)
+                  (< e.node n)
+                  (array-ref v e.node)
+                  (or
+                    (>= e.node (array-length skip))
+                    (not (array-ref skip e.node))))
                 (set! (array-ref v cl) true)
                 (set! ch true)
                 (break))
               (set! cur e.next))))))))
+
+;; Whether each function that a call of bucket `root` may run is known and has a
+;; body checked here, which answers for what it is given. A library's callers may
+;; bring other functions.
+(define (tc-arena-store-bodies?
+  [ctx : TcContext]
+  [state : (MutPtr TcGlobalCallEffects)]
+  [root : i64]) : bool
+  (when
+    (unsafe
+      (deref state).plain-split)
+    (return false))
+  (tc-global-call-effects-collect! ctx state root true)
+  (let
+    [g (tc-arena-store-query-graph state)]
+    [n (array-length g.callers)]
+    [vis (__tl_make-array bool n)]
+    [skip (__tl_make-array bool n)]
+    [lambdas (effect_words.new)]
+    [found? false]
+    (when (>= root n) (return false))
+    (set! (array-ref vis root) true)
+    (for [i (iterator.range 0 g.indirect)]
+      (set! (array-ref skip i) true))
+    (tc-arena-store-lambda-nodes! state (&mut lambdas))
+    (for [i (iterator.range 0 lambdas.len)]
+      (set! (array-ref skip (effect_words.get (& lambdas) i 0)) true))
+    (tc-arena-store-reach! (& g) (&mut vis) (& skip))
+    (for [i (iterator.range 0 n)]
+      (when
+        (and (array-ref vis i) (array-ref skip i))
+        (when
+          (and (< i g.indirect) (not (tc-fnflow-body? ctx i)))
+          (return false))
+        (set! found? true)))
+    found?))
 
 (define (tc-arena-store-lambda-nodes!
   [s : (MutPtr TcGlobalCallEffects)]

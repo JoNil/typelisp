@@ -1558,7 +1558,7 @@
               (< r n)
               (or (>= r cnt) (!= (bit-and (array-ref facts.fnflow.ext r) 3) 0)))
             (set! (array-ref vis r) true))))
-      (tc.tc-arena-store-reach! (& qg) (&mut vis))
+      (tc.tc-arena-store-reach! (& qg) (&mut vis) (& (__tl_make-array bool 0)))
       (for [u (iterator.range cnt n)]
         (when
           (and (array-ref vis u) (not (array-ref lam u)))
