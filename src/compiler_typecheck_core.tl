@@ -12688,6 +12688,32 @@
       (TcSelectedResult.Ok ty occ (TcSelectedSink.Capture cap))]
     [_ result]))
 
+;; The regions that `with-escape` over operand `id` of type `ty` rewinds, and
+;; the region marker's own name unless it is a direct local `arena.make` owner
+;; (whose non-escape is checked by the lender lane) or `arena.from-raw-handle`
+;; (#12870, #12967).
+(define (tc-escape-targets
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [id : i64]
+  [ty : (& ty ast.AstType)]) : TcNameIdList
+  (let
+    [targets : TcNameIdList
+      (tc-in-arena-target-regions ctx env (tc-context-expr-get ctx id) ty)]
+    (if (match (tc-context-expr-get ctx (tc-peel-wrapper-id ctx id))
+      [(Var name)
+        (or
+          (tc-ordinary-arena-owner-active-id? env name)
+          (tc-atomic-arena-owner-active-id? env name))]
+      [(Call func _)
+        (tc-sync-stdlib-function?
+          ctx
+          (tc-global-effect-callee ctx (& (tc-context-expr-get ctx func)) -1)
+          "stdlib.arena/from-raw-handle")]
+      [_ false])
+      targets
+      (tc-name-id-list-add targets (tc-region-marker-id)))))
+
 ;; `with-scratch` and `with-escape` (SPEC 5.16, #8223): the body is checked in
 ;; a scratch region, and `tc-clone-out-type` checks its clone-out step (or
 ;; plain Copy result when `step` is `-1` or identity) and enforces forbidden
@@ -12747,11 +12773,7 @@
         (let
           [escape-targets : TcNameIdList
             (if (>= scratch-id 0)
-              (tc-in-arena-target-regions
-                ctx
-                env
-                (tc-context-expr-get ctx scratch-id)
-                (& scratch-ty))
+              (tc-escape-targets ctx env scratch-id (& scratch-ty))
               Nil)]
           (match (let
             [source : ownership.OwnershipSource
@@ -100856,7 +100878,8 @@
 ;; using `(Region target (Var scratch-region))` under `tc-region-marker-id`:
 ;; `tc-active-region-owned-by-arena-id?` sees it as active (#10930), and
 ;; `tc-in-arena-regions` remaps inner `in-arena` on the same owner to
-;; `scratch-region` (#10929).
+;; `scratch-region` (#10929). The marker's own name stands for an arena that a
+;; global may name (`tc-escape-targets`).
 (define (tc-push-escape-target-regions
   [env : TcTypeEnv]
   [targets : TcNameIdList]
@@ -108817,7 +108840,10 @@
                 (tc-arena-store-remap-node indirect remap edge.node)]
               ;; Other negative keys name expressions and lambdas for queries.
               (when
-                (or (>= key 0) (= key tc-arena-store-chosen-key))
+                (or
+                  (>= key 0)
+                  (= key tc-arena-store-chosen-key)
+                  (= key tc-arena-store-hidden-key))
                 (tc-global-effect-graph-add-write! out mapped-writer key))
               (set! head edge.next)))]
         [_ unit]))))
@@ -109085,6 +109111,12 @@
 ;; handle may be the caller's arena's, or a local that changed in one.
 (define tc-arena-store-handle-key : i64
   -4611686018427387905)
+
+;; The key a function writes whose `in-arena` over a global's handle keeps a store
+;; or a call out of the summary: the arena may be the one a `with-escape` around
+;; a call of it rewinds.
+(define tc-arena-store-hidden-key : i64
+  -4611686018427387909)
 
 ;; Expression `id` names local `name`: record for the queries about it what it
 ;; is here, a lambda's node or the union (macro copies of `id` may disagree).
@@ -110526,6 +110558,13 @@
             (csym.compiler-symbol-kind-value-define)))
           0
           1)]
+      [tagged? : bool
+        (and
+          (>= value 0)
+          (tc-arena-store-fact?
+            (& collector.tagged)
+            (tc-arena-store-node ctx value)
+            4))]
       ;; Where these values belong, their types say; whose content they hold,
       ;; call flow asks.
       [chosen? : bool
@@ -110533,10 +110572,7 @@
           (!= collector.outside 0)
           (>= value 0)
           (or
-            (tc-arena-store-fact?
-              (& collector.tagged)
-              (tc-arena-store-node ctx value)
-              4)
+            tagged?
             (tc-arena-store-explicit-result? ctx collector value)
             (and
               (>= collector.inarena 0)
@@ -110559,12 +110595,20 @@
             (&mut collector.graph)
             node
             (+ (tc-arena-store-global-key collector.graph.indirect) sink))]
-        [(= sink 0)
-          (tc-global-effect-graph-add-write!
-            (&mut collector.graph)
-            node
-            tc-arena-store-chosen-key)]
-        [else unit]))))
+        [else
+          ;; A region names no arena that a global's handle does.
+          (unless
+            tagged?
+            (tc-global-effect-graph-add-write!
+              (&mut collector.graph)
+              node
+              tc-arena-store-hidden-key))
+          (when
+            (= sink 0)
+            (tc-global-effect-graph-add-write!
+              (&mut collector.graph)
+              node
+              tc-arena-store-chosen-key))]))))
 
 ;; Whether stored value `value` is an `in-arena` over an arena with no region
 ;; whose result is allocated inside it (`tc-arena-store-fresh?`).
@@ -112370,6 +112414,12 @@
           (when
             (or (< var-name 0) (= callee collector.graph.indirect))
             (set! collector.arena-pure false))
+          (when
+            (and explicit (>= callee 0) (= collector.flowing 0))
+            (tc-global-effect-graph-add-write!
+              (&mut collector.graph)
+              node
+              tc-arena-store-hidden-key))
           (tc-global-effect-call-edge!
             ctx
             collector
@@ -113823,6 +113873,12 @@
                   index
                   tc-arena-store-chosen-key))
               (when
+                (!= (bit-and row.effect-flags tli.tli-fn-hides-arena-store) 0)
+                (global_effects.add-write!
+                  (&mut collector.graph)
+                  index
+                  tc-arena-store-hidden-key))
+              (when
                 (!= (bit-and row.effect-flags 16) 0)
                 (global_effects.add-write!
                   (&mut collector.graph)
@@ -114137,6 +114193,11 @@
                     (&mut graph)
                     count
                     (tc-arena-store-wild-node count))
+                  ;; A function value of the importing program may hide a store.
+                  (global_effects.add-write!
+                    (&mut graph)
+                    (tc-arena-store-wild-node count)
+                    tc-arena-store-hidden-key)
                   graph)
                 (global_effects.new 0))
               (arena_store_nodes.with-capacity 0)
@@ -115378,6 +115439,25 @@
       0
       call.argument)))
 
+(define (tc-arena-store-record-rewound!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [call : TcArenaStoreCall]
+  [callee : i64]) : unit
+  (when
+    (and
+      (tc-env-has-escape-rewound-region? env)
+      (match (tc-escape-rewound-region env (tc-region-marker-id))
+        [(Some _) true]
+        [(No) false]))
+    (tc-arena-store-record!
+      ctx
+      call
+      0
+      callee
+      tc-arena-store-rewound-index
+      false)))
+
 (define (tc-arena-store-exempt [ctx : TcContext] [env : TcTypeEnv]) : i64
   (if (tc-in-unsafe? env)
     (let
@@ -115529,6 +115609,7 @@
             (when
               (>= reg 0)
               (tc-arena-store-record! ctx call 0 cl -1 false)
+              (tc-arena-store-record-rewound! ctx env call cl)
               (when w? (tc-arena-store-record! ctx call 1 cl -1 false)))
             (when
               (and fn? (< cl ind))
@@ -115767,6 +115848,7 @@
             (when
               (>= region 0)
               (tc-arena-store-record! ctx call 0 callee -1 false)
+              (tc-arena-store-record-rewound! ctx env call callee)
               ;; A C function pointer captures nothing.
               (when
                 (and (>= callee indirect) (not foreign?))
@@ -115817,6 +115899,11 @@
 (define tc-arena-store-captures-index : i64
   -2)
 
+;; The `index` of a kind 0 query inside a `with-escape` whose arena a global may
+;; name: it counts what an `in-arena` over such a handle hides.
+(define tc-arena-store-rewound-index : i64
+  -3)
+
 ;; The node `query` asks about: the lambda its `head` names, else its function
 ;; or callee; -1 when its callers answer it, or the lambda captures nothing an
 ;; allocation could be stored into.
@@ -115844,7 +115931,11 @@
           [else (set! named graph.indirect)])
         (set! cursor edge.next)))
     (cond
-      [(and (< named 0) parameter?) -1]
+      [(and
+          (< named 0)
+          parameter?
+          (!= query.index tc-arena-store-rewound-index))
+        -1]
       [(<= named graph.indirect) node]
       [(and
           (= query.index tc-arena-store-captures-index)
@@ -115947,6 +116038,27 @@
               (tc-global-effect-node-name ctx node)
               "`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own")))))
     ""))
+
+;; The error for a call of `callee` along `path` in a `with-escape` body whose
+;; arena a global may name (`tc-arena-store-rewound-index`).
+(define (tc-arena-store-rewound-message
+  [ctx : TcContext]
+  [indirect : i64]
+  [callee : i64]
+  [path : (& path effect_words.Vec)])
+  (:cold) : String
+  (str_cat.str-cat
+    "typecheck: cannot call `"
+    (tc-global-effect-node-name ctx callee)
+    "` here: a global may name the arena that `with-escape` rewinds, and "
+    (if (=
+      (effect_words.get path (- (effect_words.len path) 1) -1)
+      (tc-arena-store-wild-node indirect))
+      "a function value of the importing program"
+      "an `in-arena` over a global's handle")
+    " may store an allocation of it (via "
+    (tc-arena-store-chain ctx path)
+    "); use `with-scratch` or a local non-escaping `arena.make`; region value would escape"))
 
 ;; --- function-value flow (#12001, #12005, #12076) ----------------------------
 ;; Track per-parameter calls (scoped or ordinary), stores and returns in 4-bit
@@ -119166,13 +119278,19 @@
         (when
           (and (>= node 0) b2)
           (let
+            [rewound? : bool
+              (and
+                (= query.kind 0)
+                (= query.index tc-arena-store-rewound-index))]
             [global : effect_words.Vec
               (if (= query.kind 1)
                 (effect_words.new)
                 (tc-arena-store-witness!
                   state
                   node
-                  (tc-arena-store-global-key indirect)))]
+                  (if rewound?
+                    tc-arena-store-hidden-key
+                    (tc-arena-store-global-key indirect))))]
             [path : effect_words.Vec
               (if (or
                 (= query.kind 1)
@@ -119188,6 +119306,7 @@
                 ;; Copies of one macro's call report it once.
                 (!= (tc_i64_i64_map.get-value-or (& queued) key 0) -1)
                 (or
+                  rewound?
                   (>= query.exempt 0)
                   (begin
                     (when
@@ -119207,20 +119326,27 @@
                   [message : String
                     (tc-kind-message
                       (RegionEscape)
-                      (if (>= query.kind 2)
-                        ""
-                        (str_cat.str-cat
-                          "typecheck: cannot call `"
-                          (tc-global-effect-node-name ctx query.callee)
-                          "` here: it allocates in the active arena and may store an allocation "
-                          (if (= query.kind 0)
-                            "into a global"
-                            "through this argument")
-                          ", which would outlive the arena (via "
-                          (tc-arena-store-chain ctx (& path))
-                          ")"
-                          (tc-arena-store-handle-hint ctx state (& path))
-                          "; region value would escape")))]
+                      (cond
+                        [rewound?
+                          (tc-arena-store-rewound-message
+                            ctx
+                            indirect
+                            query.callee
+                            (& path))]
+                        [(>= query.kind 2) ""]
+                        [else
+                          (str_cat.str-cat
+                            "typecheck: cannot call `"
+                            (tc-global-effect-node-name ctx query.callee)
+                            "` here: it allocates in the active arena and may store an allocation "
+                            (if (= query.kind 0)
+                              "into a global"
+                              "through this argument")
+                            ", which would outlive the arena (via "
+                            (tc-arena-store-chain ctx (& path))
+                            ")"
+                            (tc-arena-store-handle-hint ctx state (& path))
+                            "; region value would escape")]))]
                   [located : String
                     (if (>= query.kind 2)
                       (tc-callback-arena-error
@@ -119240,7 +119366,9 @@
                       query.source-path)))))
             ;; A module interface names what passed (#11694).
             (unless
-              (= (tc_i64_i64_map.get-value-or (& queued) key 0) -1)
+              (or
+                rewound?
+                (= (tc_i64_i64_map.get-value-or (& queued) key 0) -1))
               (tc-arena-store-assume! state node))))))
     (tc-arena-store-assumed-diagnostics! ctx state (&mut out))
     ;; Each query is answered once, by the check that queued it.

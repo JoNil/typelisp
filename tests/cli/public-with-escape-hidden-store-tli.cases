@@ -1,0 +1,403 @@
+# Prebuilt (--extra-tli) and source parity for #12870: hidden `in-arena` stores
+# over a global's handle propagate through 3-package chains, re-exports,
+# generic functions, and defdispatch; unknown callbacks inside a library's
+# `with-escape` over a non-local handle are refused at library build time; and
+# schema-27 `.tli` artifacts fail loudly with an unsupported schema error.
+# Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case three-package-chain-hidden-store
+file lib_a/a.tl
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String
+  "")
+
+(define home : arena.Arena
+  (arena.make))
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (leaf-store) : unit
+  (in-arena home (keep)))
+
+(define (leaf-ok) : i64
+  1)
+end-file
+file lib_a/root.tl
+(import a)
+
+(define (main) : i64
+  0)
+end-file
+file lib_b/b.tl
+(import a)
+(import a.leaf-store as reexported-store)
+
+(define (mid-store) : unit
+  (a.leaf-store))
+
+(define (mid-ok) : i64
+  (a.leaf-ok))
+end-file
+file lib_b/root.tl
+(import b)
+
+(define (main) : i64
+  0)
+end-file
+file lib_c/c.tl
+(import b)
+
+(define (top-store) : unit
+  (b.mid-store))
+
+(define (gen-store [comptime T : type] [x : T]) : T
+  (b.mid-store)
+  x)
+
+(define (call-gen-store [x : i64]) : i64
+  (gen-store (type i64) x))
+
+(define (disp-scalar) : i64
+  (b.mid-store)
+  1)
+
+(defdispatch disp-store (scalar disp-scalar))
+
+(define (top-ok) : i64
+  (b.mid-ok))
+end-file
+file lib_c/root.tl
+(import c)
+
+(define (main) : i64
+  0)
+end-file
+file use/chain_reject.tl
+(import stdlib.arena)
+(import c)
+
+(define (run-in [s : arena.Arena]) : i64
+  (with-escape s (begin (c.top-store) 0)))
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (run-in a)))
+end-file
+file use/reexport_reject.tl
+(import stdlib.arena)
+(import b)
+
+(define (run-in [s : arena.Arena]) : i64
+  (with-escape s (begin (b.reexported-store) 0)))
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (run-in a)))
+end-file
+file use/generic_reject.tl
+(import stdlib.arena)
+(import c)
+
+(define (run-in [s : arena.Arena]) : i64
+  (with-escape s (c.call-gen-store 7)))
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (run-in a)))
+end-file
+file use/defdispatch_reject.tl
+(import stdlib.arena)
+(import c)
+
+(define (run-in [s : arena.Arena]) : i64
+  (with-escape s (c.disp-store)))
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (run-in a)))
+end-file
+file use/safe_twins_ok.tl
+(import stdlib.arena)
+(import b)
+(import c)
+
+(define (run-clean [s : arena.Arena]) : i64
+  (with-escape s (c.top-ok)))
+
+(define (main) : i64
+  (let
+    [local (arena.make)]
+    [x (with-escape local (begin (c.top-store) (b.reexported-store) (c.call-gen-store 1) (c.disp-store)))]
+    [y (with-scratch (begin (c.top-store) (b.reexported-store) (c.call-gen-store 2) (c.disp-store)))]
+    [z (run-clean local)]
+    (arena.destroy-safe! local)
+    (+ x (+ y z))))
+end-file
+step emit-a-prebuilt
+run compile "{{dir}}/lib_a/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/a.tli"
+exit 0
+stderr empty
+step emit-b-prebuilt
+run compile "{{dir}}/lib_b/root.tl" --emit-tli --extra-tli "{{dir}}/a.tli" --target {{host-target}} -o "{{dir}}/b.tli"
+exit 0
+stderr empty
+step emit-c-prebuilt
+run compile "{{dir}}/lib_c/root.tl" --emit-tli --extra-tli "{{dir}}/a.tli" --extra-tli "{{dir}}/b.tli" --target {{host-target}} -o "{{dir}}/c.tli"
+exit 0
+stderr empty
+step prebuilt-chain-reject
+run compile "{{dir}}/use/chain_reject.tl" --extra-tli "{{dir}}/a.tli" --extra-tli "{{dir}}/b.tli" --extra-tli "{{dir}}/c.tli" --target {{host-target}} -o "{{dir}}/chain.s"
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step prebuilt-reexport-reject
+run compile "{{dir}}/use/reexport_reject.tl" --extra-tli "{{dir}}/a.tli" --extra-tli "{{dir}}/b.tli" --target {{host-target}} -o "{{dir}}/reexport.s"
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step prebuilt-generic-reject
+run compile "{{dir}}/use/generic_reject.tl" --extra-tli "{{dir}}/a.tli" --extra-tli "{{dir}}/b.tli" --extra-tli "{{dir}}/c.tli" --target {{host-target}} -o "{{dir}}/generic.s"
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step prebuilt-defdispatch-reject
+run compile "{{dir}}/use/defdispatch_reject.tl" --extra-tli "{{dir}}/a.tli" --extra-tli "{{dir}}/b.tli" --extra-tli "{{dir}}/c.tli" --target {{host-target}} -o "{{dir}}/disp.s"
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step prebuilt-safe-twins-ok
+run compile "{{dir}}/use/safe_twins_ok.tl" --extra-tli "{{dir}}/a.tli" --extra-tli "{{dir}}/b.tli" --extra-tli "{{dir}}/c.tli" --target {{host-target}} -o "{{dir}}/safe.s"
+exit 0
+stderr empty
+step emit-a-noprebuilt
+run compile "{{dir}}/lib_a/root.tl" --no-prebuilt-stdlib --emit-tli --target {{host-target}} -o "{{dir}}/a_np.tli"
+exit 0
+stderr empty
+step emit-b-noprebuilt
+run compile "{{dir}}/lib_b/root.tl" --no-prebuilt-stdlib --emit-tli --extra-tli "{{dir}}/a_np.tli" --target {{host-target}} -o "{{dir}}/b_np.tli"
+exit 0
+stderr empty
+step emit-c-noprebuilt
+run compile "{{dir}}/lib_c/root.tl" --no-prebuilt-stdlib --emit-tli --extra-tli "{{dir}}/a_np.tli" --extra-tli "{{dir}}/b_np.tli" --target {{host-target}} -o "{{dir}}/c_np.tli"
+exit 0
+stderr empty
+step noprebuilt-chain-reject
+run compile "{{dir}}/use/chain_reject.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/a_np.tli" --extra-tli "{{dir}}/b_np.tli" --extra-tli "{{dir}}/c_np.tli" --target {{host-target}} -o "{{dir}}/chain_np.s"
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step noprebuilt-reexport-reject
+run compile "{{dir}}/use/reexport_reject.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/a_np.tli" --extra-tli "{{dir}}/b_np.tli" --target {{host-target}} -o "{{dir}}/reexport_np.s"
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step noprebuilt-generic-reject
+run compile "{{dir}}/use/generic_reject.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/a_np.tli" --extra-tli "{{dir}}/b_np.tli" --extra-tli "{{dir}}/c_np.tli" --target {{host-target}} -o "{{dir}}/generic_np.s"
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step noprebuilt-defdispatch-reject
+run compile "{{dir}}/use/defdispatch_reject.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/a_np.tli" --extra-tli "{{dir}}/b_np.tli" --extra-tli "{{dir}}/c_np.tli" --target {{host-target}} -o "{{dir}}/disp_np.s"
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step noprebuilt-safe-twins-ok
+run compile "{{dir}}/use/safe_twins_ok.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/a_np.tli" --extra-tli "{{dir}}/b_np.tli" --extra-tli "{{dir}}/c_np.tli" --target {{host-target}} -o "{{dir}}/safe_np.s"
+exit 0
+stderr empty
+
+case library-callback-refused-no-assumption
+file lib_bad/cb.tl
+(import stdlib.arena)
+
+(define (run-cb [a : arena.Arena] [f : (-> unit)]) : i64
+  (with-escape a (begin (f) 0)))
+end-file
+file lib_bad/root.tl
+(import cb)
+
+(define (main) : i64
+  0)
+end-file
+file lib_ok/cb_ok.tl
+(import stdlib.arena)
+
+(define (run-scratch [f : (-> unit)]) : i64
+  (with-scratch (begin (f) 0)))
+
+(define (run-local [f : (-> unit)]) : i64
+  (let
+    [local (arena.make)]
+    [r : i64 (with-escape local (begin (f) (cast 0 : i64)))]
+    (arena.destroy-safe! local)
+    r))
+end-file
+file lib_ok/root.tl
+(import cb_ok)
+
+(define (main) : i64
+  0)
+end-file
+file use/call_ok.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import cb_ok)
+
+(define saved : String
+  "")
+
+(define home : arena.Arena
+  (arena.make))
+
+(define (hide) : unit
+  (in-arena home (set! saved (string.append "aa" "bb"))))
+
+(define (main) : i64
+  (+ (cb_ok.run-scratch hide) (cb_ok.run-local hide)))
+end-file
+step prebuilt-cb-lib-refused
+run compile "{{dir}}/lib_bad/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/bad.tli"
+exit nonzero
+stderr contains a function value of the importing program may store an allocation of it
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step noprebuilt-cb-lib-refused
+run compile "{{dir}}/lib_bad/root.tl" --no-prebuilt-stdlib --emit-tli --target {{host-target}} -o "{{dir}}/bad_np.tli"
+exit nonzero
+stderr contains a function value of the importing program may store an allocation of it
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step prebuilt-cb-ok-emit
+run compile "{{dir}}/lib_ok/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/ok.tli"
+exit 0
+stderr empty
+step prebuilt-cb-ok-use
+run compile "{{dir}}/use/call_ok.tl" --extra-tli "{{dir}}/ok.tli" --target {{host-target}} -o "{{dir}}/call_ok.s"
+exit 0
+stderr empty
+step noprebuilt-cb-ok-emit
+run compile "{{dir}}/lib_ok/root.tl" --no-prebuilt-stdlib --emit-tli --target {{host-target}} -o "{{dir}}/ok_np.tli"
+exit 0
+stderr empty
+step noprebuilt-cb-ok-use
+run compile "{{dir}}/use/call_ok.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/ok_np.tli" --target {{host-target}} -o "{{dir}}/call_ok_np.s"
+exit 0
+stderr empty
+
+case old-schema-27-rejected
+file lib/m.tl
+(define (id [x : i64]) : i64
+  x)
+end-file
+file lib/root.tl
+(import m)
+
+(define (main) : i64
+  0)
+end-file
+file use/app.tl
+(import m)
+
+(define (main) : i64
+  (m.id 1))
+end-file
+step emit-schema-30
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/m30.tli"
+exit 0
+stderr empty
+step patch-to-schema-27
+sh { head -c 4 "{{dir}}/m30.tli"; printf '\033\000\000\000'; tail -c +9 "{{dir}}/m30.tli"; } > "{{dir}}/m27.tli"
+step prebuilt-old-schema-27-reject
+run compile "{{dir}}/use/app.tl" --extra-tli "{{dir}}/m27.tli" --target {{host-target}} -o "{{dir}}/app.s"
+exit nonzero
+stderr contains unsupported TLI schema version
+step noprebuilt-old-schema-27-reject
+run compile "{{dir}}/use/app.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/m27.tli" --target {{host-target}} -o "{{dir}}/app_np.s"
+exit nonzero
+stderr contains unsupported TLI schema version
+
+case package-generic-hidden-store
+file dep/typelisp.pkg
+(package
+  (name "dep")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String
+  "")
+
+(define home : arena.Arena
+  (arena.make))
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (hide) : unit
+  (in-arena home (keep)))
+
+(define (gen-hide [comptime T : type] [x : T]) : T
+  (hide)
+  x)
+end-file
+file app_bad/typelisp.pkg
+(package
+  (name "app_bad")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app_bad/src/main.tl
+(import stdlib.arena)
+(import dep.src.lib as dep)
+
+(define (run-in [s : arena.Arena]) : i64
+  (with-escape s (dep.gen-hide (type i64) 7)))
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (run-in a)))
+end-file
+file app_ok/typelisp.pkg
+(package
+  (name "app_ok")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app_ok/src/main.tl
+(import stdlib.arena)
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (let
+    [local (arena.make)]
+    [x (with-escape local (dep.gen-hide (type i64) 3))]
+    [y (with-scratch (dep.gen-hide (type i64) 4))]
+    (arena.destroy-safe! local)
+    (+ x y)))
+end-file
+step pkg-prebuilt-generic-reject
+run check --manifest-path "{{dir}}/app_bad/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step pkg-prebuilt-generic-ok
+run check --manifest-path "{{dir}}/app_ok/typelisp.pkg" --target {{host-target}}
+exit 0
+stderr empty
+step pkg-noprebuilt-generic-reject
+run check --manifest-path "{{dir}}/app_bad/typelisp.pkg" --no-prebuilt-stdlib --target {{host-target}}
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step pkg-noprebuilt-generic-ok
+run check --manifest-path "{{dir}}/app_ok/typelisp.pkg" --no-prebuilt-stdlib --target {{host-target}}
+exit 0
+stderr empty

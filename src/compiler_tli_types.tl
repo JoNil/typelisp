@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  27)
+  30)
 (define tli-header-size : i64
   144)
 
@@ -298,8 +298,13 @@
 ;; or foreign callee that could).
 (define tli-fn-sync-switches-arena : i64
   2097152)
+
+;; The function may store what it allocates in an `in-arena` over a global's
+;; handle, or call a function there.
+(define tli-fn-hides-arena-store : i64
+  4194304)
 (define tli-fn-effect-flags-mask : i64
-  4194303)
+  8388607)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64
