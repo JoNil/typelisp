@@ -21,5 +21,13 @@
         `(append (quoted ,a) ,(comptime.expr-int (expr-list-length items)))]
       [_ `0])))
 
+(defmacro (quoted-unquote) : i64
+  (let
+    [q : Expr '(append ,(append 1 2))]
+    (match q
+      [(comptime.Expr.Call _ items)
+        (comptime.expr-int (expr-list-length items))]
+      [_ `0])))
+
 (define (main) : i64
-  (append (outer 32) (helper-size)))
+  (+ (append (outer 32) (helper-size)) (- (quoted-unquote) 1)))

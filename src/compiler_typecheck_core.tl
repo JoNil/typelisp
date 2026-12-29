@@ -105183,16 +105183,19 @@
   (let
     [helper : i64
       (ctfe_support.ctfe-macro-call-helper-id (tc-macro-ctfe-state state) func)]
+    [session : cis.InternStructuralSessionHandle
+      (tc-macro-state-structural-session state)]
+    [name-id : i64
+      (tc-expr-var-name-id
+        expr-bases
+        (& (ast.ast-expr-segment-bases-get expr-bases func)))]
     (if (or
       (< helper 0)
-      (tc-string-list-contains-ref
+      (tc-comptime-purity-bound-name?
+        session
         bound
-        (&
-          (tc-hygiene-name-text-id-for-session
-            (tc-macro-state-structural-session state)
-            (tc-expr-var-name-id
-              expr-bases
-              (& (ast.ast-expr-segment-bases-get expr-bases func)))))))
+        (& (tc-hygiene-name-text-id-for-session session name-id))
+        name-id))
       -1
       helper)))
 
@@ -140788,7 +140791,8 @@
                 [(= helper -1) 0]
                 [(= helper -3) 1]
                 [else (- -3 helper)]))))]
-      [(or (Quote _) (Quasiquote _))
+      [(Quote _) (return false)]
+      [(Quasiquote _)
         (when template? (return false))
         (set! template? true)]
       [(or (Unquote _) (UnquoteSplicing _)) (set! template? false)]

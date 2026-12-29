@@ -5,23 +5,40 @@ do none
 target -
 opt -
 
-# The refusal has the generic code, which the safety corpus rejects.
+# A lexical binder shadowing a stdlib helper is refused at expansion time, never
+# invoking the shadowed helper.
 case parameter-and-local
 file parameter.tl
 (defmacro (size [string-append : Expr]) : i64
-  (expr-int (string-length (string-append "a" "b"))))
+  (expr-int (string-length (string-append 1 2))))
 
 (define (main) : i64
   (size 1))
+end-file
+file parameter_error.tl
+(defmacro (boom [comptime-error : Expr]) : i64
+  (comptime-error "msg"))
+
+(define (main) : i64
+  (boom 1))
 end-file
 file local.tl
 (defmacro (size) : i64
   (let
     [string-append : i64 5]
-    (expr-int (string-length (string-append "a" "b")))))
+    (expr-int (string-length (string-append 1 2)))))
 
 (define (main) : i64
   (size))
+end-file
+file local_error.tl
+(defmacro (boom) : i64
+  (let
+    [comptime-error : i64 5]
+    (comptime-error "msg")))
+
+(define (main) : i64
+  (boom))
 end-file
 file pattern.tl
 (defmacro (size [n : Expr]) : i64
@@ -32,15 +49,38 @@ file pattern.tl
 (define (main) : i64
   (size 5))
 end-file
+file pattern_error.tl
+(defmacro (boom [n : Expr]) : i64
+  (match n
+    [(comptime.Expr.Int comptime-error) (comptime-error "msg")]
+    [_ `1]))
+
+(define (main) : i64
+  (boom 5))
+end-file
 run check "{{dir}}/pattern.tl"
 exit 1
-stderr contains error[E0200]: typecheck: call target is not a function
+stderr contains error[E0506]: unsupported compile-time call string-length: it calls a runtime binding
+run check "{{dir}}/pattern_error.tl"
+exit 1
+stderr contains error[E0506]: unsupported compile-time call comptime-error: it calls a runtime binding
+stderr not-contains error[E0505]
 run check "{{dir}}/parameter.tl"
 exit 1
-stderr contains error[E0200]: typecheck: call target is not a function
+stderr contains error[E0506]: unsupported compile-time call string-append: it calls a runtime binding
+stderr not-contains expects a String argument
+run check "{{dir}}/parameter_error.tl"
+exit 1
+stderr contains error[E0506]: unsupported compile-time call comptime-error: it calls a runtime binding
+stderr not-contains error[E0505]
 run check "{{dir}}/local.tl"
 exit 1
-stderr contains error[E0200]: typecheck: call target is not a function
+stderr contains error[E0506]: unsupported compile-time call string-append: it calls a runtime binding
+stderr not-contains expects a String argument
+run check "{{dir}}/local_error.tl"
+exit 1
+stderr contains error[E0506]: unsupported compile-time call comptime-error: it calls a runtime binding
+stderr not-contains error[E0505]
 
 case user-helper-from-package
 file dep/typelisp.pkg
@@ -164,3 +204,95 @@ run expand --manifest-path typelisp.pkg --dependency-macros-from-source
 stderr empty
 stdout contains (source-ctfe)
 stdout not-contains (native-tlci)
+
+# A native package macro that shadows a helper or emits macros with shadowed
+# binders refuses the shadowed calls as runtime bindings on both routes.
+case shadowed-helper-from-package
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib"))
+end-file
+file dep/src/lib.tl
+(defmacro (make-param-boom) : Decls
+  `(defmacro (boom [comptime-error : Expr]) : i64
+     (comptime-error "msg")))
+
+(defmacro (make-let-size) : Decls
+  `(defmacro (size) : i64
+     (let
+       [string-append : i64 5]
+       (expr-int (string-length (string-append 1 2))))))
+
+(defmacro (make-match-boom) : Decls
+  `(defmacro (mboom [n : Expr]) : i64
+     (match n
+       [(comptime.Expr.Int comptime-error) (comptime-error "msg")]
+       [_ `1])))
+
+(defmacro (shadow-let-branch [flag : Expr]) : i64
+  (if (expr-string? flag)
+    (let
+      [comptime-error : (-> String Expr) (comptime-error "init")]
+      (comptime-error "body"))
+    `42))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (dep.shadow-let-branch 1))
+end-file
+file app/param.tl
+(import dep.src.lib as dep)
+(dep.make-param-boom)
+
+(define (main) : i64
+  (boom 1))
+end-file
+file app/let.tl
+(import dep.src.lib as dep)
+(dep.make-let-size)
+
+(define (main) : i64
+  (size))
+end-file
+file app/match.tl
+(import dep.src.lib as dep)
+(dep.make-match-boom)
+
+(define (main) : i64
+  (mboom 5))
+end-file
+cwd {{dir}}/app
+run run --manifest-path typelisp.pkg
+exit 42
+sh cp "{{dir}}/app/param.tl" "{{dir}}/app/src/main.tl"
+run expand --manifest-path typelisp.pkg
+exit 1
+stderr contains error[E0506]: unsupported compile-time call comptime-error: it calls a runtime binding
+stderr not-contains error[E0505]
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+exit 1
+stderr contains error[E0506]: unsupported compile-time call comptime-error: it calls a runtime binding
+stderr not-contains error[E0505]
+sh cp "{{dir}}/app/let.tl" "{{dir}}/app/src/main.tl"
+run expand --manifest-path typelisp.pkg
+exit 1
+stderr contains error[E0506]: unsupported compile-time call string-append: it calls a runtime binding
+stderr not-contains expects a String argument
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+exit 1
+stderr contains error[E0506]: unsupported compile-time call string-append: it calls a runtime binding
+stderr not-contains expects a String argument
+sh cp "{{dir}}/app/match.tl" "{{dir}}/app/src/main.tl"
+run expand --manifest-path typelisp.pkg
+exit 1
+stderr contains error[E0506]: unsupported compile-time call comptime-error: it calls a runtime binding
+stderr not-contains error[E0505]
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+exit 1
+stderr contains error[E0506]: unsupported compile-time call comptime-error: it calls a runtime binding
+stderr not-contains error[E0505]

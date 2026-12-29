@@ -11437,6 +11437,14 @@
             (cis.intern-expression-name-fallback-id
               (ctfe-env-structural-session env)
               candidate)]
+          [store : CtfeEnvArena (ctfe-env-arena-read env.arena-store)]
+          [root : i64
+            (if (and
+              (ci.intern-renderable-id? name)
+              (not (ci.intern-qualified? name))
+              (ci.intern-dotted? name))
+              (ci.intern-leading-dot-id name)
+              -1)]
           ;; Without a checked target, a macro identity's spelling: a
           ;; definition-site global, or a Decls output's free name that its
           ;; output scope has yet to settle.
@@ -11445,6 +11453,13 @@
               (ctfe-call-target-payload fact)
               (ctfe-source-helper-id
                 (ctfe-macro-raw-name-id (ctfe-env-structural-session env) name)))]
+          ;; A lexical binding shadows any helper, even before its body is checked.
+          (when
+            (or
+              (>= (ctfe-env-find-slot store env.head name) 0)
+              (and (>= root 0) (>= (ctfe-env-find-slot store env.head root) 0)))
+            (return
+              (ctfe-unsupported-call expr name (ctfe-call-target-local) env)))
           ;; In a checked body only a selected builtin or helper is called; a
           ;; declaration or runtime binding is not one, whatever its spelling.
           (when
