@@ -274,7 +274,8 @@
 (defstruct OwnershipLoan
   (place i64)
   (parent i64)
-  (exclusive? bool))
+  (exclusive? bool)
+  (shallow? bool))
 
 (defenum OwnershipAccess
   (Read)
@@ -772,7 +773,7 @@
             (if (< idx 0)
               -2
               idx))])]
-    (OwnershipLoan p parent exclusive?)))
+    (OwnershipLoan p parent exclusive? false)))
 
 (define (ownership-terminator-goto
   [body-id : (& body-id OwnershipBodyId)]
@@ -4078,6 +4079,7 @@
   [place : i64]
   [grant : i64]
   [write? : bool]
+  [shallow? : bool]
   [work : (&mut work i64)]
   [limit : i64]) : i64
   (let
@@ -4152,7 +4154,16 @@
                       (&mut relation-work)
                       9223372036854775807))))]
             (unless
-              exempt?
+              (or
+                exempt?
+                (and
+                  (> place (array-ref body.loans i).place)
+                  (array-ref body.loans i).shallow?)
+                (and
+                  shallow?
+                  (or
+                    (< place (array-ref body.loans i).place)
+                    (array-ref body.loans i).shallow?)))
               (let
                 [other : i64 (array-ref body.loans i).place]
                 [target : i64 other]
@@ -4203,8 +4214,17 @@
   [limit : i64]) : OwnershipResult
   (when (= (array-length body.loans) 0) (return OwnershipResult.Ok))
   (let
+    [instrs (& (array-ref body.blocks block).instructions)]
+    [s : bool
+      (and
+        (< instruction (array-length instrs))
+        (match (& (array-ref instrs instruction))
+          [(or (OwnershipInstruction.Borrow l)
+               (OwnershipInstruction.Reborrow l))
+            (array-ref body.loans l).shallow?]
+          [_ false]))]
     [conflict : i64
-      (ownership-loan-conflict body live state place grant write? work limit)]
+      (ownership-loan-conflict body live state place grant write? s work limit)]
     (cond
       [(= conflict -2)
         (ownership-failure
@@ -4919,12 +4939,14 @@
       (ownership-read state source block index instr-source)]
     [(or (OwnershipInstruction.Borrow loan)
          (OwnershipInstruction.Reborrow loan))
-      (ownership-read
-        state
-        (array-ref body.loans loan).place
-        block
-        index
-        instr-source)]
+      (if (array-ref body.loans loan).shallow?
+        OwnershipResult.Ok
+        (ownership-read
+          state
+          (array-ref body.loans loan).place
+          block
+          index
+          instr-source))]
     [(OwnershipInstruction.ReadThrough _ place)
       (ownership-read state place block index instr-source)]
     [(OwnershipInstruction.WriteThrough _ _) OwnershipResult.Ok]
@@ -7589,7 +7611,7 @@
             (return (Err (ownership-cleanup-budget-failure (& source)))))
           (set!
             (array-ref loans i)
-            (OwnershipLoan loan.place loan.parent loan.exclusive?))
+            (OwnershipLoan loan.place loan.parent loan.exclusive? loan.shallow?))
           (set! (array-ref loan-sources i) (ownership-source-copy loan-source))
           (set! i (+ i 1))))
       (set! i 0)

@@ -16,7 +16,7 @@
     [limits (manifest.default-limits)]
     (match (elf.closed-plan
       (& profile)
-      true
+      1
       (elf.compiler-link-origins)
       (& limits))
       [(Err reason) (test.assert-true false reason)]
@@ -76,7 +76,7 @@
     (set! profile.debug.build-id (n.NoBuildId))
     (match (elf.closed-plan
       (& profile)
-      false
+      0
       (elf.compiler-link-origins)
       (& limits))
       [(Err reason) (test.assert-true false reason)]

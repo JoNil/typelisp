@@ -464,15 +464,7 @@
     [origin : String
       (cond
         [(not (string.eq selected "")) (string.copy selected)]
-        [(or
-            (string.eq reason "target default")
-            (string.eq reason "in-process Linux assembler")
-            (string.eq reason "in-process Windows assembler")
-            (string.eq reason "in-process Linux archive producer")
-            (string.eq reason "in-process Windows archive producer"))
-          "builtin"]
-        [(string.eq reason "MSVC toolchain discovery") "derived"]
-        [else "environment"])]
+        [else "builtin"])]
     (config-emit
       output
       key
@@ -495,6 +487,19 @@
       (match target
         [(Linux) "in-process Linux archive producer"]
         [(Windows) "in-process Windows archive producer"])]
+    (config-emit
+      output
+      "link-mode"
+      (json.JsonString
+        (native_tools.link-mode-name (& paths.native-tools.link-mode)))
+      (if paths.native-tools.has-link-mode
+        "cli"
+        "builtin")
+      (if paths.native-tools.has-link-mode
+        "explicit invocation option"
+        "compiler default")
+      false
+      (json.member-list-empty))
     (config-emit-native-tool output "assembler" (& tools.origins.assembler) "")
     (config-emit-native-tool
       output

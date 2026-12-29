@@ -18,8 +18,37 @@
 (import compiler_typecheck_core as tc)
 (import compiler_ast_types as ast)
 (import compiler_semantic_index as sem)
+(import compiler_load as cload)
+(import compiler_parse_core as parse_core)
 (import compiler_symbols as csym)
 (import source_text_core as source_text)
+
+(define (compiler-check-source-index-with-roots-and-cfg
+  [path : String]
+  [source : String]
+  [stdlib-roots : svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : sem.ResultCompilerCheckWithSemanticIndex
+  (cload.compiler-load-session-state-note-configured-stdlib-roots!
+    (& cload.compiler-load-active-session-state)
+    (& stdlib-roots))
+  (let
+    [parsed : parse_core.ResultAstProgramRecovery
+      (sem.compiler-check-source-index-parse
+        (& path)
+        (& source)
+        cfgs
+        sem.compiler-semantic-index-parse-error-limit)]
+    (sem.compiler-check-source-index-in-project
+      path
+      source
+      parsed
+      stdlib-roots
+      cfgs
+      (& (check_core.CompilerCheckSourceProject.File))
+      check_core.CompilerCheckObserver.Unobserved
+      false
+      sem.compiler-semantic-index-parse-error-limit)))
 
 ;; Layout queries need the struct names unqualified. Lint does not count a use
 ;; inside `(type ...)`.
@@ -255,7 +284,7 @@
   [path : String]
   [source : String]
   [stdlib-roots : svec.Vec]) : sem.ResultCompilerCheckWithSemanticIndex
-  (sem.compiler-check-source-index-with-roots-and-cfg
+  (compiler-check-source-index-with-roots-and-cfg
     path
     source
     stdlib-roots
@@ -4628,7 +4657,7 @@
   (cfg semantic-feature (enabled-answer) (disabled-answer)))"]
     [owners-before : i64 (compiler-semantic-source-index-live-owner-count)]
     [complete : bool
-      (match (sem.compiler-check-source-index-with-roots-and-cfg
+      (match (compiler-check-source-index-with-roots-and-cfg
         "src/tests/generated_cfg_semantic.tl"
         source
         (svec.new)

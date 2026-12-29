@@ -1,15 +1,13 @@
 ;; Native tool selections acquired before compiler or package work begins.
-;; A target's tools come either from ambient lookup, run only when the
-;; target's tools are first needed, or from one selected stored toolchain
-;; profile (#7368): `--toolchain-profile <id>`, else the target's `toolchain
-;; select` record. Ambient lookup reads CC, TYPELISP_* and PATH from the
-;; environment snapshotted at capture; MSVC discovery (`msvc.find-tool`)
-;; reads the live process environment. A selected profile is loaded at its
+;; Ordinary builds never discover ambient linkers, C drivers, or MSVC tools
+;; (`msvc.find-tool`, `CC`, `TYPELISP_LINUX_CC`, `TYPELISP_WINDOWS_LINK`,
+;; `PATH`/`LIB`). External tools come strictly from one selected stored
+;; toolchain profile (#7368, #7424): `--toolchain-profile <id>`, else the
+;; target's `toolchain select` record. A selected profile is loaded at its
 ;; pinned generation and every file it seals revalidated by the process that
 ;; resolves it (`resolve!`) and by each package worker that runs a tool; a
 ;; worker that runs none leaves it unresolved, so its tools refuse to run.
-;; The tools then run with an exact, empty environment and ambient lookup is
-;; never reached for that target.
+;; The tools then run with an exact, empty environment.
 (import native_link_manifest_types as n)
 (import external_link_plan as plan)
 (import external_link_plan_windows as win_plan)
@@ -19,7 +17,6 @@
 (import stdlib.env)
 (import stdlib.fs)
 (import stdlib.io)
-(import stdlib.msvc)
 (import stdlib.process)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -29,6 +26,35 @@
 (defstruct CompilerHostSetting
   (value String)
   (origin String))
+
+(defenum LinkMode
+  (LinkModeAuto)
+  (LinkModeInternal)
+  (LinkModeExternal))
+
+(clone_gen.gen-clone LinkMode)
+
+(defenum ResultLinkMode
+  (OkLinkMode LinkMode)
+  (ErrLinkMode String))
+
+(define (link-mode-parse [value : (& str)]) : ResultLinkMode
+  (cond
+    [(string.eq value "auto") (OkLinkMode (LinkModeAuto))]
+    [(string.eq value "internal") (OkLinkMode (LinkModeInternal))]
+    [(string.eq value "external") (OkLinkMode (LinkModeExternal))]
+    [else
+      (ErrLinkMode
+        (str_cat.str-cat
+          "invalid --link-mode `"
+          (string.copy value)
+          "`: expected auto, internal, or external"))]))
+
+(define (link-mode-name [mode : (& LinkMode)]) : String
+  (match mode
+    [(LinkModeAuto) "auto"]
+    [(LinkModeInternal) "internal"]
+    [(LinkModeExternal) "external"]))
 
 (define (compiler-invocation-path [path : (& str)] [cwd : (& str)]) : String
   (if (fs.path-absolute? path)
@@ -71,94 +97,6 @@
             (return executable))))))
   (string.copy tool))
 
-(defstruct SourceToolOrigins
-  (assembler String)
-  (linker String)
-  (crt-linker String))
-
-(clone_gen.gen-clone SourceToolOrigins)
-
-;: The environment ambient lookup reads, snapshotted when the invocation
-;: starts so a later change in this process is never seen.
-(defstruct AmbientEnv
-  (linux-cc String)
-  (cc String)
-  (windows-link String)
-  (has-path bool)
-  (path String)
-  (inherited process.ProcessEnvList))
-
-(clone_gen.gen-clone AmbientEnv)
-
-(define (ambient-env) : AmbientEnv
-  (let
-    [path-value : env.EnvMaybeString (env.get "PATH")]
-    [inherited : process.ProcessEnvList
-      (source-tool-inherited-env (& path-value))]
-    (AmbientEnv
-      (env.var-value "TYPELISP_LINUX_CC")
-      (env.var-value "CC")
-      (env.var-value "TYPELISP_WINDOWS_LINK")
-      (match path-value
-        [(EnvSomeString _) true]
-        [(EnvNoString) false])
-      (match path-value
-        [(EnvSomeString text) text]
-        [(EnvNoString) (string.copy "")])
-      inherited)))
-
-(define (setting-of
-  [value : (& str)]
-  [name : String]
-  [fallback : CompilerHostSetting]) : CompilerHostSetting
-  (if (string.eq value "")
-    fallback
-    (CompilerHostSetting (string.copy value) name)))
-
-;: Where a selected profile comes from: its stored id, the origin of the
-;: selection (`--toolchain-profile` or `toolchain select`), the record
-;: generation it pins ("" for the record stored now) and the store root.
-(defstruct SelectionSource
-  (id String)
-  (origin String)
-  (generation String)
-  (store String))
-
-(clone_gen.gen-clone SelectionSource)
-
-;: A selection whose generation this process loaded and revalidated, at
-;: `source.generation`, with the bound library roots, sealed profile files,
-;: explicit profile-declared Windows linker flavor (never inferred from a
-;: basename), and the linker row's identity, which the spawn checks the
-;: linker's bytes against.
-(defstruct SealedSelection
-  (source SelectionSource)
-  (library-roots (__tl_dyn-array n.NativeRootBinding))
-  (files (__tl_dyn-array n.ProfileFile))
-  (windows-linker-flavor win_plan.WindowsToolFlavor)
-  (linker n.ExpectedContent))
-
-(clone_gen.gen-clone SealedSelection)
-
-(defenum ToolchainSelection
-  (AmbientTools)
-  (AmbientDeferred)
-  (ProfilePending SelectionSource)
-  (ProfileRejected SelectionSource String)
-  (ProfileSealed SealedSelection))
-
-(clone_gen.gen-clone ToolchainSelection)
-
-(defstruct SourceToolBindings
-  (linker process.ProcessCommand)
-  (crt-linker process.ProcessCommand)
-  (cwd String)
-  (inherited-env process.ProcessEnvList)
-  (origins SourceToolOrigins)
-  (selection ToolchainSelection))
-
-(clone_gen.gen-clone SourceToolBindings)
-
 (define (source-tool-captured-command
   [tool : String]
   [cwd : (& str)]
@@ -177,155 +115,140 @@
         resolved)
       (process.args-empty))))
 
-(defstruct SourceToolSelection
-  (command process.ProcessCommand)
-  (origin String))
-
-(define (source-tool-windows-binding
-  [variable : String]
-  [override : String]
-  [msvc-tool : String]
-  [fallback : String]
-  [cwd : (& str)]
-  [path : (& env.EnvMaybeStringList)]) : SourceToolSelection
-  (if (not (string.eq override ""))
-    (SourceToolSelection
-      (source-tool-captured-command override cwd path)
-      variable)
-    (match (msvc.find-tool "x86_64-pc-windows-msvc" (& msvc-tool))
-      [(OkMsvcTool tool)
-        (SourceToolSelection
-          (process.command-with-env-list
-            (source-tool-captured-command (msvc.tool-executable tool) cwd path)
-            (msvc.tool-process-env tool))
-          "MSVC toolchain discovery")]
-      [(ErrMsvcTool _)
-        (SourceToolSelection
-          (source-tool-captured-command fallback cwd path)
-          "target default")])))
-
-(define (inherited-names) : (Array String 8)
-  (array
-    "PATH"
-    "LIB"
-    "LIBPATH"
-    "LIBRARY_PATH"
-    "LD_LIBRARY_PATH"
-    "COMPILER_PATH"
-    "GCC_EXEC_PREFIX"
-    "SDKROOT"))
-
-(define (inherited-value [rows : (& process.ProcessEnvList)] [name : (& str)]) : env.EnvMaybeString
-  (for [index (iterator.range 0 (process.env-count rows))]
-    (when
-      (process.env-name-same? (& (process.env-name-ref rows index)) name)
-      (return (EnvSomeString (process.env-value-ref rows index)))))
-  EnvNoString)
-
-(define (source-tool-inherited-env [path : (& env.EnvMaybeString)]) : process.ProcessEnvList
-  (let
-    [names : (Array String 8) (inherited-names)]
-    [out : process.ProcessEnvList (process.env-empty)]
-    (for [offset (iterator.range 0 (- (array-length names) 1))]
+(define (capture-git [cwd : (& str)]) : String
+  (match (env.get "PATH")
+    [(EnvSomeString path-text)
       (let
-        [index : i64 (- (- (array-length names) 1) offset)]
-        [name : String (string.copy (& (array-ref names index)))]
-        (match (env.get (& name))
-          [(EnvSomeString value) (set! out (process.env-cons name value out))]
-          [EnvNoString unit])))
-    (match path
-      [(EnvSomeString value) (process.env-cons "PATH" (string.copy value) out)]
-      [EnvNoString out])))
+        [paths : env.EnvStringList (env.path-split (& path-text))]
+        [found : String (source-tool-find-command-on-path "git" (& paths) cwd)]
+        (if (source-tool-has-path-separator? (& found))
+          (compiler-invocation-path (& found) cwd)
+          found))]
+    [(EnvNoString) (string.copy "git")]))
 
-(define (select-bindings
-  [target : target_cfg.CompilerTargetCfg]
-  [cwd : (& str)]
-  [snapshot : (& AmbientEnv)]) : SourceToolBindings
-  (let
-    [path-list : env.EnvMaybeStringList
-      (if snapshot.has-path
-        (EnvSomeStringList (env.path-split (& snapshot.path)))
-        (EnvNoStringList))]
-    [inherited-env : process.ProcessEnvList
-      (process.clone-process-env-list (& snapshot.inherited))]
-    (match target
-      [(Linux)
-        (let
-          [cc : CompilerHostSetting
-            (setting-of
-              (& snapshot.linux-cc)
-              "TYPELISP_LINUX_CC"
-              (setting-of
-                (& snapshot.cc)
-                "CC"
-                (CompilerHostSetting "cc" "target default")))]
-          (SourceToolBindings
-            (source-tool-captured-command "ld" cwd (& path-list))
-            (source-tool-captured-command cc.value cwd (& path-list))
-            (string.copy cwd)
-            inherited-env
-            (SourceToolOrigins
-              "in-process Linux assembler"
-              "target default"
-              cc.origin)
-            (AmbientTools)))]
-      [(Windows)
-        (let
-          [link : SourceToolSelection
-            (source-tool-windows-binding
-              "TYPELISP_WINDOWS_LINK"
-              (string.copy (& snapshot.windows-link))
-              "link.exe"
-              "lld-link"
-              cwd
-              (& path-list))]
-          (SourceToolBindings
-            link.command
-            (process.command "" (process.args-empty))
-            (string.copy cwd)
-            inherited-env
-            (SourceToolOrigins
-              "in-process Windows assembler"
-              link.origin
-              "unused on Windows")
-            (AmbientTools)))])))
+(defstruct SourceToolOrigins
+  (assembler String)
+  (linker String)
+  (crt-linker String))
+
+(clone_gen.gen-clone SourceToolOrigins)
+
+;: Where a selected profile comes from: its stored id, the origin of the
+;: selection (`--toolchain-profile` or `toolchain select`), the record
+;: generation it pins ("" for the record stored now) and the store root.
+(defstruct SelectionSource
+  (id String)
+  (origin String)
+  (generation String)
+  (store String))
+
+(clone_gen.gen-clone SelectionSource)
+
+;: A selection whose generation this process loaded and revalidated, at
+;: `source.generation`, with the bound library roots, sealed profile files,
+;: explicit profile-declared Windows linker flavor (never inferred from a
+;: basename), profile capability flags, and the linker row's identity, which
+;: the spawn checks the linker's bytes against.
+(defstruct SealedSelection
+  (source SelectionSource)
+  (library-roots (__tl_dyn-array n.NativeRootBinding))
+  (files (__tl_dyn-array n.ProfileFile))
+  (windows-linker-flavor win_plan.WindowsToolFlavor)
+  (linker n.ExpectedContent)
+  (is-dynamic bool)
+  (has-linker bool))
+
+(clone_gen.gen-clone SealedSelection)
+
+(defenum ToolchainSelection
+  (NoProfileSelected)
+  (ProfilePending SelectionSource)
+  (ProfileRejected SelectionSource String)
+  (ProfileSealed SealedSelection))
+
+(clone_gen.gen-clone ToolchainSelection)
+
+(defstruct SourceToolBindings
+  (linker process.ProcessCommand)
+  (crt-linker process.ProcessCommand)
+  (cwd String)
+  (origins SourceToolOrigins)
+  (selection ToolchainSelection)
+  (link-mode LinkMode))
+
+(clone_gen.gen-clone SourceToolBindings)
 
 (defstruct InvocationNativeTools
   (linux SourceToolBindings)
   (windows SourceToolBindings)
   (git String)
   (cwd String)
-  (ambient AmbientEnv))
+  (link-mode LinkMode)
+  (has-link-mode bool))
 
 (clone_gen.gen-clone InvocationNativeTools)
 
+(define (default-origins [linux? : bool] [selection : (& ToolchainSelection)]) : SourceToolOrigins
+  (let
+    [asm : String
+      (if linux?
+        "in-process Linux assembler"
+        "in-process Windows assembler")]
+    (match selection
+      [(ProfilePending source)
+        (let
+          [origin : String (selection-origin source)]
+          (SourceToolOrigins
+            asm
+            (string.copy (& origin))
+            (if linux?
+              origin
+              "unused on Windows")))]
+      [(ProfileRejected _ why)
+        (SourceToolOrigins
+          asm
+          (string.copy why)
+          (if linux?
+            (string.copy why)
+            "unused on Windows"))]
+      [_
+        (SourceToolOrigins
+          asm
+          (if linux?
+            "in-process Linux linker"
+            "in-process Windows linker")
+          (if linux?
+            "none (select a Linux toolchain profile for C linking)"
+            "unused on Windows"))])))
+
 (define (empty-bindings) : SourceToolBindings
-  (placeholder "" (AmbientTools)))
+  (placeholder true "" (NoProfileSelected) (LinkModeAuto)))
 
 (define (empty) : InvocationNativeTools
   (InvocationNativeTools
-    (empty-bindings)
-    (empty-bindings)
+    (placeholder true "" (NoProfileSelected) (LinkModeAuto))
+    (placeholder false "" (NoProfileSelected) (LinkModeAuto))
     ""
     ""
-    (AmbientEnv "" "" "" false "" (process.env-empty))))
+    (LinkModeAuto)
+    false))
 
-;: Bindings that run no tool yet: deferred ambient lookup, a pending or
-;: rejected selection. Every role's origin names the selection.
-(define (placeholder [cwd : (& str)] [selection : ToolchainSelection]) : SourceToolBindings
+;: Bindings that run no external tool yet: no selected profile, or a pending
+;: or rejected selection.
+(define (placeholder
+  [linux? : bool]
+  [cwd : (& str)]
+  [selection : ToolchainSelection]
+  [mode : LinkMode]) : SourceToolBindings
   (let
-    [origin : String
-      (match (& selection)
-        [(ProfilePending source) (selection-origin source)]
-        [(ProfileRejected _ why) (string.copy why)]
-        [_ (string.copy "")])]
+    [origins : SourceToolOrigins (default-origins linux? (& selection))]
     (SourceToolBindings
       (process.command "" (process.args-empty))
       (process.command "" (process.args-empty))
       (string.copy cwd)
-      (process.env-empty)
-      (SourceToolOrigins "" (string.copy (& origin)) (string.copy (& origin)))
-      selection)))
+      origins
+      selection
+      mode)))
 
 (define (selection-origin [source : (& SelectionSource)]) : String
   (str_cat.str-cat
@@ -341,19 +264,23 @@
     "Windows"))
 
 ;: The target's `toolchain select` record in `dir` as a pending selection,
-;: or deferred ambient lookup when there is none.
+;: or `NoProfileSelected` when there is none.
 (define (recorded [dir : (& str)] [linux? : bool] [cwd : (& str)]) : SourceToolBindings
   (if (string.eq dir "")
-    (placeholder cwd (AmbientDeferred))
+    (placeholder linux? cwd (NoProfileSelected) (LinkModeAuto))
     (match (store.read-selection dir linux?)
-      [(NoSelection) (placeholder cwd (AmbientDeferred))]
+      [(NoSelection)
+        (placeholder linux? cwd (NoProfileSelected) (LinkModeAuto))]
       [(Selected id generation)
         (placeholder
+          linux?
           cwd
           (ProfilePending
-            (SelectionSource id "toolchain select" generation (string.copy dir))))]
+            (SelectionSource id "toolchain select" generation (string.copy dir)))
+          (LinkModeAuto))]
       [(SelectionBad why)
         (placeholder
+          linux?
           cwd
           (ProfileRejected
             (SelectionSource "" "toolchain select" "" (string.copy dir))
@@ -362,23 +289,27 @@
               (store.selection-path dir linux?)
               ": "
               why
-              "; rerun toolchain select or toolchain select --clear")))])))
+              "; rerun toolchain select or toolchain select --clear"))
+          (LinkModeAuto))])))
 
 (define (capture [cwd : (& str)]) : InvocationNativeTools
   (let
     [dir : String (store.config-dir false)]
-    [snapshot : AmbientEnv (ambient-env)]
-    [path : env.EnvMaybeStringList
-      (if snapshot.has-path
-        (EnvSomeStringList (env.path-split (& snapshot.path)))
-        (EnvNoStringList))]
     (InvocationNativeTools
       (recorded (& dir) true cwd)
       (recorded (& dir) false cwd)
-      (process.command-executable
-        (& (source-tool-captured-command "git" cwd (& path))))
+      (capture-git cwd)
       (string.copy cwd)
-      snapshot)))
+      (LinkModeAuto)
+      false)))
+
+(define (set-link-mode!
+  [tools : (&mut InvocationNativeTools)]
+  [mode : LinkMode]) : unit
+  (set! tools.link-mode (clone-link-mode (& mode)))
+  (set! tools.has-link-mode true)
+  (set! tools.linux.link-mode (clone-link-mode (& mode)))
+  (set! tools.windows.link-mode mode))
 
 ;: Select the stored profile `id` for this invocation (`--toolchain-profile`),
 ;: replacing any `toolchain select` record. Its target's tools come from it;
@@ -387,6 +318,7 @@
   (let
     [mode : store.IdMode (store.id-mode id)]
     [cwd : String (string.copy (& tools.cwd))]
+    [lm : LinkMode (clone-link-mode (& tools.link-mode))]
     [flag : String (str_cat.str-cat "--toolchain-profile " (string.copy id))]
     (if (string.eq (& mode.mode) "")
       (let
@@ -397,16 +329,27 @@
         (set!
           tools.linux
           (placeholder
+            true
             (& cwd)
-            (ProfileRejected (explicit-source id) (string.copy (& why)))))
+            (ProfileRejected (explicit-source id) (string.copy (& why)))
+            (clone-link-mode (& lm))))
         (set!
           tools.windows
-          (placeholder (& cwd) (ProfileRejected (explicit-source id) why))))
+          (placeholder
+            false
+            (& cwd)
+            (ProfileRejected (explicit-source id) why)
+            lm)))
       (let
         [chosen : SourceToolBindings
-          (placeholder (& cwd) (ProfilePending (explicit-source id)))]
+          (placeholder
+            mode.linux?
+            (& cwd)
+            (ProfilePending (explicit-source id))
+            (clone-link-mode (& lm)))]
         [other : SourceToolBindings
           (placeholder
+            (not mode.linux?)
             (& cwd)
             (ProfileRejected
               (explicit-source id)
@@ -415,7 +358,8 @@
                 " selects a "
                 (target-name mode.linux?)
                 " profile; this build targets "
-                (target-name (not mode.linux?)))))]
+                (target-name (not mode.linux?))))
+            lm)]
         (if mode.linux?
           (begin
             (set! tools.linux chosen)
@@ -439,11 +383,13 @@
       (string.eq (& source.origin) "--toolchain-profile")]
     [(ProfileRejected source _)
       (string.eq (& source.origin) "--toolchain-profile")]
+    [(ProfileSealed sealed)
+      (string.eq (& sealed.source.origin) "--toolchain-profile")]
     [_ false]))
 
 ;: The `config show` origin of a selected profile's tools: `cli` for
 ;: `--toolchain-profile`, `user` for a `toolchain select` record; "" when
-;: the tools are ambient.
+;: no profile is selected.
 (define (selection-config-origin [slot : (& SourceToolBindings)]) : String
   (match (& slot.selection)
     [(ProfilePending source) (selection-kind (& source.origin))]
@@ -501,7 +447,11 @@
 
 ;: Load the selected generation and revalidate every file it seals:
 ;: bindings whose tools come from it, or a rejection naming the selection.
-(define (seal [source : (& SelectionSource)] [linux? : bool] [cwd : (& str)]) : SourceToolBindings
+(define (seal
+  [source : (& SelectionSource)]
+  [linux? : bool]
+  [cwd : (& str)]
+  [link-mode : LinkMode]) : SourceToolBindings
   (let
     [origin : String (selection-origin source)]
     [mode : store.IdMode (store.id-mode (& source.id))]
@@ -519,10 +469,12 @@
           (target-name linux?))))
       [(Stale why)
         (placeholder
+          linux?
           cwd
           (ProfileRejected
             (clone-selection-source source)
-            (str_cat.str-cat origin ": " why)))]
+            (str_cat.str-cat origin ": " why))
+          link-mode)]
       [(Loaded stored)
         (let
           [bindings : rv.ToolchainRootBindings stored.bindings]
@@ -538,20 +490,31 @@
                 [(win_plan.ProfileFlavorRejected why)
                   (return
                     (placeholder
+                      linux?
                       cwd
                       (ProfileRejected
                         (clone-selection-source source)
                         (str_cat.str-cat
                           origin
                           ": "
-                          (plan.rejection-text (& why))))))]))]
+                          (plan.rejection-text (& why))))
+                      link-mode))]))]
+          [linker-cmd : process.ProcessCommand
+            (profile-tool (& stored.profile) roots 2)]
+          [has-linker? : bool
+            (not (string.eq (& (process.command-executable (& linker-cmd))) ""))]
+          [is-dynamic? : bool
+            (and
+              (= (array-length (& stored.profile.outputs)) 1)
+              (match (& (array-ref stored.profile.outputs 0))
+                [(n.DynamicExecutable) true]
+                [_ false]))]
           (SourceToolBindings
-            (profile-tool (& stored.profile) roots 2)
+            linker-cmd
             (if linux?
               (profile-tool (& stored.profile) roots 3)
               (process.command "" (process.args-empty)))
             (string.copy cwd)
-            (process.env-empty)
             (SourceToolOrigins
               (if linux?
                 "in-process Linux assembler"
@@ -574,7 +537,10 @@
                   (__tl_make-array n.ProfileFile 0)
                   (clone_gen.deep stored.profile.files))
                 win-flavor
-                (tool-content (& stored.profile) 2)))))])))
+                (tool-content (& stored.profile) 2)
+                is-dynamic?
+                has-linker?))
+            link-mode))])))
 
 ;: Bound logical roots referenced by the profile's library files, in profile
 ;: root order. Tool roots are excluded so tool directories are never searched
@@ -619,28 +585,21 @@
     [(Linux) true]
     [(Windows) false]))
 
-;: `slot` with its deferred ambient lookup run; any other slot unchanged.
-(define (settle
-  [slot : SourceToolBindings]
-  [target : target_cfg.CompilerTargetCfg]
-  [snapshot : (& AmbientEnv)]) : SourceToolBindings
-  (match (& slot.selection)
-    [(AmbientDeferred) (select-bindings target (& slot.cwd) snapshot)]
-    [_ slot]))
-
-;: `slot` with a pending selection sealed and deferred lookup run.
+;: `slot` with a pending selection sealed; any other slot unchanged.
 (define (settle-sealed
   [slot : SourceToolBindings]
-  [target : target_cfg.CompilerTargetCfg]
-  [snapshot : (& AmbientEnv)]) : SourceToolBindings
+  [target : target_cfg.CompilerTargetCfg]) : SourceToolBindings
   (match (& slot.selection)
     [(ProfilePending source)
-      (seal source (linux-target? (& target)) (& slot.cwd))]
-    [_ (settle slot target snapshot)]))
+      (seal
+        source
+        (linux-target? (& target))
+        (& slot.cwd)
+        (clone-link-mode (& slot.link-mode)))]
+    [_ slot]))
 
 ;: Seal the selected profile of `target` once, before its first tool or file
-;: use in this process, or run its deferred ambient lookup once: the
-;: rejection, or "" when the target's tools are ready.
+;: use in this process: the rejection, or "" when the target's tools are ready.
 (define (resolve!
   [tools : (&mut InvocationNativeTools)]
   [target : target_cfg.CompilerTargetCfg]) : String
@@ -654,22 +613,12 @@
     (match (& slot.selection)
       [(ProfilePending _)
         (let
-          [sealed : SourceToolBindings
-            (settle-sealed slot target (& tools.ambient))]
+          [sealed : SourceToolBindings (settle-sealed slot target)]
           [why : String (selection-problem (& sealed))]
           (if linux?
             (set! tools.linux sealed)
             (set! tools.windows sealed))
           why)]
-      ;; Look the ambient tools up once for the rest of the process.
-      [(AmbientDeferred)
-        (let
-          [ambient-tools : SourceToolBindings
-            (settle slot target (& tools.ambient))]
-          (if linux?
-            (set! tools.linux ambient-tools)
-            (set! tools.windows ambient-tools))
-          "")]
       [_ (selection-problem (& slot))])))
 
 ;: Install the selection `source` a package worker received for `target`:
@@ -682,14 +631,17 @@
   [source : SelectionSource]
   [seal? : bool]) : String
   (let
+    [linux? : bool (linux-target? (& target))]
     [cwd : String
-      (match target
-        [(Linux) (string.copy (& tools.linux.cwd))]
-        [(Windows) (string.copy (& tools.windows.cwd))])]
-    [pending : SourceToolBindings (placeholder (& cwd) (ProfilePending source))]
-    (match target
-      [(Linux) (set! tools.linux pending)]
-      [(Windows) (set! tools.windows pending)])
+      (if linux?
+        (string.copy (& tools.linux.cwd))
+        (string.copy (& tools.windows.cwd)))]
+    [lm : LinkMode (clone-link-mode (& tools.link-mode))]
+    [pending : SourceToolBindings
+      (placeholder linux? (& cwd) (ProfilePending source) lm)]
+    (if linux?
+      (set! tools.linux pending)
+      (set! tools.windows pending))
     (if seal?
       (resolve! tools target)
       "")))
@@ -714,7 +666,7 @@
         [_ (n.UnspecifiedContent)])]
     [_ (n.UnspecifiedContent)]))
 
-;: The selected sealed profile of `tools`, if any.
+;: Whether a sealed toolchain profile is active on `tools`.
 (define (sealed? [tools : (& SourceToolBindings)]) : bool
   (match (& tools.selection)
     [(ProfileSealed _) true]
@@ -725,7 +677,7 @@
 (define (bindings
   [tools : (& InvocationNativeTools)]
   [target : target_cfg.CompilerTargetCfg]) : SourceToolBindings
-  (settle (slot tools (& target)) target (& tools.ambient)))
+  (slot tools (& target)))
 
 ;: `bindings`, sealing a pending selection for this use only: for a caller
 ;: that takes the tools once and hands them on (a package build, its
@@ -733,7 +685,7 @@
 (define (sealed-bindings
   [tools : (& InvocationNativeTools)]
   [target : target_cfg.CompilerTargetCfg]) : SourceToolBindings
-  (settle-sealed (slot tools (& target)) target (& tools.ambient)))
+  (settle-sealed (slot tools (& target)) target))
 
 (define (slot
   [tools : (& InvocationNativeTools)]

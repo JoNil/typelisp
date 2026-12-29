@@ -1065,12 +1065,26 @@
 ;: The option that selects a stored toolchain profile for a build, run or
 ;: test (`native_tool_config_core`).
 (define cli-toolchain-profile-spec : String
-  " --toolchain-profile <id>")
+  " --toolchain-profile <id> --link-mode <auto|internal|external>")
 
 (define (cli-toolchain-profile-option!
   [options : (&mut options CliCompileOptions)]
   [args : (&mut args CliArgs)])
   (:cold) : bool
+  (when
+    (string.eq args.name "--link-mode")
+    (let
+      [raw : String (cli-args-value args)]
+      (cond
+        [options.paths.native-tools.has-link-mode (cli-option-duplicate! args)]
+        [else
+          (match (native_tools.link-mode-parse (& raw))
+            [(native_tools.OkLinkMode mode)
+              (native_tools.set-link-mode!
+                (&mut options.paths.native-tools)
+                mode)]
+            [(native_tools.ErrLinkMode why) (cli-args-fail! args why)])])
+      (return true)))
   (unless (string.eq args.name "--toolchain-profile") (return false))
   (let
     [id : String (cli-args-value args)]

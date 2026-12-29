@@ -5,4 +5,5 @@
   (entry "src/main.tl")
   (link
     (linux-args "provider.o")
-    (windows-args "provider.obj")))
+    (windows-search-paths ".")
+    (windows-libraries "provider")))

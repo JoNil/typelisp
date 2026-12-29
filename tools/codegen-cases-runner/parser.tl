@@ -404,28 +404,99 @@
             (string.contains (& path) "{{")))))
     false))
 
-;; Only accept a literal copy from the repo to this variant's directory.
-;; Shell expansions and additional commands must keep the repo barrier.
-(define (repo-copy-to-variant? [raw : (& raw str)]) : bool
+(define (repo-literal-operand? [word : (& word str)]) : bool
+  (or
+    (literal-relative-operand? word "\"{{root}}/")
+    (literal-relative-operand? word "\"{{native-root}}/")))
+
+(define (variant-literal-operand? [word : (& word str)]) : bool
+  (or
+    (literal-relative-operand? word "\"{{dir}}/")
+    (literal-relative-operand? word "\"{{native-dir}}/")))
+
+(define (repo-readonly-sh? [raw : (& raw str)]) : bool
   (let
     [words : svec.Vec (util.split-words-blank raw)]
     [count : i64 (svec.len (& words))]
-    [source : String (svec.get (& words) (- count 2) "")]
-    [dest : String (svec.get (& words) (- count 1) "")]
+    [head : String (svec.get (& words) 0 "")]
     [flag : String (svec.get (& words) 1 "")]
-    (and
-      (string.eq (svec.get (& words) 0 "") "cp")
-      (or
-        (= count 3)
-        (and
-          (= count 4)
-          (or (string.eq (& flag) "-R") (string.eq (& flag) "-r"))))
-      (or
-        (literal-relative-operand? (& source) "\"{{root}}/")
-        (literal-relative-operand? (& source) "\"{{native-root}}/"))
-      (or
-        (literal-relative-operand? (& dest) "\"{{dir}}/")
-        (literal-relative-operand? (& dest) "\"{{native-dir}}/")))))
+    (cond
+      [(and (string.eq (& head) "cp") (>= count 3))
+        (let
+          [first : i64
+            (if (or (string.eq (& flag) "-R") (string.eq (& flag) "-r"))
+              2
+              1)]
+          [dest : i64 (- count 1)]
+          (if (or
+            (>= first dest)
+            (not (variant-literal-operand? (svec.get (& words) dest ""))))
+            false
+            (let
+              [i : i64 first]
+              [ok : bool true]
+              (while (and ok (< i dest))
+                (unless
+                  (repo-literal-operand? (svec.get (& words) i ""))
+                  (set! ok false))
+                (+= i 1))
+              ok)))]
+      [(and
+          (string.eq (& head) "cmp")
+          (or (= count 3) (and (= count 4) (string.eq (& flag) "-s"))))
+        (let
+          [a : String (svec.get (& words) (- count 2) "")]
+          [b : String (svec.get (& words) (- count 1) "")]
+          (or
+            (and (repo-literal-operand? (& a)) (variant-literal-operand? (& b)))
+            (and (variant-literal-operand? (& a)) (repo-literal-operand? (& b)))))]
+      [else (repo-readonly-ccv-assign? raw)])))
+
+(define (repo-readonly-ccv-assign? [raw : (& raw str)]) : bool
+  (let
+    [parts : svec.Vec (util.split-by-sep raw ";")]
+    (unless
+      (and
+        (= (svec.len (& parts)) 4)
+        (not (string.contains raw "$"))
+        (not (string.contains raw "`"))
+        (not (string.contains raw ">"))
+        (not (string.contains raw "<"))
+        (not (string.contains raw "|"))
+        (not (string.contains raw "&"))
+        (not (string.contains raw "'"))
+        (not (string.contains raw "\n")))
+      (return false))
+    (let
+      [p0 : String (util.trim-blanks (svec.get (& parts) 0 ""))]
+      [p1w : svec.Vec (util.split-words-blank (svec.get (& parts) 1 ""))]
+      [p2 : String (util.trim-blanks (svec.get (& parts) 2 ""))]
+      [p3 : String (util.trim-blanks (svec.get (& parts) 3 ""))]
+      [eq2 : i64 (util.index-of-str-from (& p2) "=\"" 9)]
+      (and
+        (util.starts-with? (& p0) "CCV_")
+        (util.ends-with? (& p0) "=")
+        (util.valid-var-name?
+          (string.substring (& p0) 4 (- (string.string-length (& p0)) 5)))
+        (= (svec.len (& p1w)) 6)
+        (string.eq (svec.get (& p1w) 0 "") "if")
+        (string.eq (svec.get (& p1w) 1 "") "[")
+        (or
+          (string.eq (svec.get (& p1w) 3 "") "=")
+          (string.eq (svec.get (& p1w) 3 "") "!="))
+        (string.eq (svec.get (& p1w) 5 "") "]")
+        (util.starts-with? (& p2) "then CCV_")
+        (> eq2 9)
+        (util.valid-var-name? (string.substring (& p2) 9 (- eq2 9)))
+        (util.ends-with? (& p2) "\"")
+        (not
+          (string.contains
+            (string.substring
+              (& p2)
+              (+ eq2 2)
+              (- (string.string-length (& p2)) (+ eq2 3)))
+            "\""))
+        (string.eq (& p3) "fi")))))
 
 ;; The caller only shares workers across audited fragments. Still drain the
 ;; whole queue for commands that can write through an explicit repo path.
@@ -448,7 +519,7 @@
               [(= row.kind rk-sh)
                 (and
                   (text-touches-repo? (& row.a))
-                  (not (repo-copy-to-variant? (& row.a))))]
+                  (not (repo-readonly-sh? (& row.a))))]
               [else
                 (and
                   (or (= row.kind rk-run) (= row.kind rk-exec))

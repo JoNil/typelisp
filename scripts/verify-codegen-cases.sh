@@ -549,6 +549,29 @@ fi
 
 # ---------------------------------------------------------------- native runner build helper
 
+cc_cached_build() {
+    _cb_cache=$1 _cb_bin=$2 _cb_label=$3
+    shift 3
+    [ ! -x "$_cb_bin" ] || return 0
+    (
+        mkdir -p "$_cb_cache/build-lock"
+        # Parallel gates share cold helper builds, which can take minutes on Windows.
+        BOUNDED_POOL_LOCK_SECONDS=900 bounded_pool_lock "$_cb_cache/build-lock"
+        _cb_tmp=
+        trap '[ -z "$_cb_tmp" ] || rm -rf -- "$_cb_tmp"; bounded_pool_unlock "$_cb_cache/build-lock"' EXIT
+        trap 'exit 1' HUP INT TERM
+        if [ ! -x "$_cb_bin" ]; then
+            _cb_tmp=$(mktemp -d "$_cb_cache/.build.XXXXXX")
+            "$COMPILER" build "$@" -o "$_cb_tmp/out$BIN_EXT" >&2
+            [ -s "$_cb_tmp/out$BIN_EXT" ] && [ -x "$_cb_tmp/out$BIN_EXT" ] || {
+                echo "$_cb_label build emitted no executable" >&2
+                exit 1
+            }
+            mv -- "$_cb_tmp/out$BIN_EXT" "$_cb_bin"
+        fi
+    )
+}
+
 cc_ensure_runner_bin() {
     if [ -n "${CODEGEN_CASES_RUNNER_BIN:-}" ]; then
         if [ ! -f "$CODEGEN_CASES_RUNNER_BIN" ] || [ ! -x "$CODEGEN_CASES_RUNNER_BIN" ]; then
@@ -569,31 +592,32 @@ cc_ensure_runner_bin() {
         ci_compiler_artifact_sha256_stdin)
     RUNNER_CACHE="$ROOT/target/codegen-cases-runner/$RUNNER_KEY"
     RUNNER_BIN="$RUNNER_CACHE/runner$BIN_EXT"
+    cc_cached_build "$RUNNER_CACHE" "$RUNNER_BIN" "codegen-cases-runner" \
+        "$RUNNER_SOURCE_DIR/main.tl" --stdlib-root "$RUNNER_STDLIB_ROOT" \
+        --stdlib-root "$RUNNER_SOURCE_DIR" --opt-level 1
+}
 
-    if [ ! -x "$RUNNER_BIN" ]; then
-        (
-            mkdir -p "$RUNNER_CACHE/build-lock"
-            # Parallel gates share the cold runner build, which can take
-            # minutes on Windows.
-            BOUNDED_POOL_LOCK_SECONDS=900 bounded_pool_lock "$RUNNER_CACHE/build-lock"
-            RUNNER_TEMP=
-            trap '[ -z "$RUNNER_TEMP" ] || rm -rf -- "$RUNNER_TEMP"; bounded_pool_unlock "$RUNNER_CACHE/build-lock"' EXIT
-            trap 'exit 1' HUP INT TERM
-            if [ ! -x "$RUNNER_BIN" ]; then
-                RUNNER_TEMP=$(mktemp -d "$RUNNER_CACHE/.build.XXXXXX")
-                "$COMPILER" build "$RUNNER_SOURCE_DIR/main.tl" \
-                    --stdlib-root "$RUNNER_STDLIB_ROOT" \
-                    --stdlib-root "$RUNNER_SOURCE_DIR" \
-                    --opt-level 1 \
-                    -o "$RUNNER_TEMP/runner$BIN_EXT" >&2
-                [ -s "$RUNNER_TEMP/runner$BIN_EXT" ] && [ -x "$RUNNER_TEMP/runner$BIN_EXT" ] || {
-                    echo "codegen-cases-runner build emitted no executable" >&2
-                    exit 1
-                }
-                mv -- "$RUNNER_TEMP/runner$BIN_EXT" "$RUNNER_BIN"
-            fi
-        )
-    fi
+cc_cases_need_git_refs_server() {
+    for _cg_arg do
+        [ -e "$_cg_arg" ] || continue
+        if grep -rFq -e '{{git-refs-server}}' -e '{{native-git-refs-server}}' -- "$_cg_arg"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+cc_ensure_git_refs_server_bin() {
+    GR_SRC="tests/fixtures/git_refs_server.tl"
+    GR_STDLIB_HASHES=$(find -L stdlib -type f -exec sha256sum -- {} +)
+    GR_STDLIB_HASH=$(printf '%s\n' "$GR_STDLIB_HASHES" | LC_ALL=C sort | ci_compiler_artifact_sha256_stdin)
+    GR_SRC_HASH=$(ci_compiler_artifact_sha256_stdin < "$GR_SRC")
+    [ -n "${COMPILER_HASH:-}" ] || COMPILER_HASH=$(ci_compiler_artifact_sha256_stdin < "$COMPILER")
+    GR_KEY=$(printf '%s\n' "git-refs-server-opt0" "$COMPILER_HASH" "$GR_SRC_HASH" "$GR_STDLIB_HASH" "$CC_HOST" "${TYPELISP_STDLIB_ROOT:-}" "${TYPELISP_SYSROOT:-}" |
+        ci_compiler_artifact_sha256_stdin)
+    GR_CACHE="$ROOT/target/codegen-cases-runner/$GR_KEY"
+    GR_BIN="$GR_CACHE/git-refs-server$BIN_EXT"
+    cc_cached_build "$GR_CACHE" "$GR_BIN" "codegen-cases-runner: git_refs_server" "$GR_SRC" --opt-level 0
 }
 
 if [ "$CC_PRINT_RUNNER_BIN" -eq 1 ]; then
@@ -725,6 +749,113 @@ fi
 
 cc_ensure_runner_bin
 
+# On Linux and Windows, select a sealed host toolchain profile once per
+# compiler binary into a cached test config directory unless the caller already
+# selected one. Ordinary builds never run ambient C-driver/MSVC discovery
+# (#7424); cases that test unselected or custom profile state override
+# XDG_CONFIG_HOME or APPDATA explicitly.
+cc_ensure_host_toolchain_profile() {
+    if [ "$CC_HOST" = linux ]; then
+        if [ -n "${XDG_CONFIG_HOME:-}" ] &&
+            [ -f "$XDG_CONFIG_HOME/typelisp/toolchain-profiles/selected-linux.selection" ]; then
+            return 0
+        fi
+        _hp_driver=
+        _hp_dialect=
+        if _hp_driver=$(command -v gcc 2>/dev/null); then
+            _hp_dialect=gcc
+        elif _hp_driver=$(command -v clang 2>/dev/null); then
+            _hp_dialect=clang
+        else
+            return 0
+        fi
+        _hp_driver=$(readlink -f "$_hp_driver" 2>/dev/null || printf '%s' "$_hp_driver")
+        _hp_key=$(printf '%s\n%s\n' "$COMPILER" "$_hp_driver" | cksum | awk '{ print $1 "-" $2 }')
+        _hp_root="$ROOT/target/codegen-cases-host-profile/linux-$_hp_key"
+        _hp_cfg="$_hp_root/config"
+        _hp_sel="$_hp_cfg/typelisp/toolchain-profiles/selected-linux.selection"
+        if [ ! -f "$_hp_sel" ]; then
+            mkdir -p "$_hp_root/profile-lock" "$_hp_cfg"
+            # Parallel gates share this checkout and profile store; serialize
+            # creation so only one imports, never a conflicting empty-head race.
+            (
+                BOUNDED_POOL_LOCK_SECONDS=900 \
+                    bounded_pool_lock "$_hp_root/profile-lock"
+                trap 'bounded_pool_unlock "$_hp_root/profile-lock"' EXIT
+                trap 'exit 1' HUP INT TERM
+                if [ ! -f "$_hp_sel" ]; then
+                    _hp_probes="$_hp_root/probes.$$"
+                    mkdir -p "$_hp_probes"
+                    XDG_CONFIG_HOME="$_hp_cfg" "$COMPILER" toolchain discover-linux \
+                        --driver "$_hp_driver" --dialect "$_hp_dialect" \
+                        --scratch "$_hp_probes" --runtime-floor 2.17 \
+                        --profile-id host-ci --store --select dyn-nonpie >/dev/null 2>&1 || true
+                    rm -rf "$_hp_probes"
+                fi
+                bounded_pool_unlock "$_hp_root/profile-lock"
+                trap - EXIT
+            ) || true
+        fi
+        if [ -f "$_hp_sel" ]; then
+            XDG_CONFIG_HOME=$_hp_cfg
+            export XDG_CONFIG_HOME
+        fi
+        return 0
+    fi
+    if [ "$CC_HOST" = windows ]; then
+        if [ -n "${APPDATA:-}" ] &&
+            [ -f "$APPDATA/typelisp/toolchain-profiles/selected-windows.selection" ]; then
+            return 0
+        fi
+        [ -x "$ROOT/scripts/ci-msvc-x64-link-env.sh" ] || [ -f "$ROOT/scripts/ci-msvc-x64-link-env.sh" ] || return 0
+        _hp_msvc=$(sh "$ROOT/scripts/ci-msvc-x64-link-env.sh" 2>/dev/null || true)
+        _hp_link=$(printf '%s\n' "$_hp_msvc" | sed -n 's/^TYPELISP_WINDOWS_LINK=//p')
+        _hp_ucrt=$(printf '%s\n' "$_hp_msvc" | sed -n 's/^LIB=//p' | tr ';' '\n' | tr '\\' '/' | sed 's:/*$::' | grep -i '/ucrt/x64$' | head -n 1)
+        [ -n "$_hp_link" ] && [ -n "$_hp_ucrt" ] || return 0
+        _hp_um=$(printf '%s' "$_hp_ucrt" | sed 's:/[Uu][Cc][Rr][Tt]/x64$:/um/x64:')
+        _hp_sdkver=$(basename "$(dirname "$(dirname "$_hp_ucrt")")")
+        _hp_tooldir=$(dirname "$_hp_link")
+        _hp_toolset=$(basename "$(dirname "$(dirname "$(dirname "$(dirname "$_hp_link")")")")")
+        _hp_vc="$(dirname "$(dirname "$(dirname "$(dirname "$_hp_link")")")")/lib/x64"
+        _hp_key=$(printf '%s\n%s\n%s\n' "$COMPILER" "$_hp_link" "$_hp_sdkver" | cksum | awk '{ print $1 "-" $2 }')
+        _hp_root="$ROOT/target/codegen-cases-host-profile/win-$_hp_key"
+        _hp_cfg="$_hp_root/config"
+        _hp_cfg_native=$(cc_native_path "$_hp_cfg")
+        _hp_sel="$_hp_cfg/typelisp/toolchain-profiles/selected-windows.selection"
+        if [ ! -f "$_hp_sel" ]; then
+            mkdir -p "$_hp_root/profile-lock" "$_hp_cfg"
+            # Parallel gates share this checkout and profile store; serialize
+            # creation so only one imports, never a conflicting empty-head race.
+            (
+                BOUNDED_POOL_LOCK_SECONDS=900 \
+                    bounded_pool_lock "$_hp_root/profile-lock"
+                trap 'bounded_pool_unlock "$_hp_root/profile-lock"' EXIT
+                trap 'exit 1' HUP INT TERM
+                if [ ! -f "$_hp_sel" ]; then
+                    APPDATA="$_hp_cfg_native" "$COMPILER" toolchain import-windows \
+                        --vc-lib "$_hp_vc" --ucrt-lib "$_hp_ucrt" --um-lib "$_hp_um" \
+                        --linker "$_hp_link" --archiver "$_hp_tooldir/lib.exe" \
+                        --family msvc --toolset-version "$_hp_toolset" --sdk-version "$_hp_sdkver" \
+                        --crt-modes md --profile-id host-ci --store --select md.console >/dev/null 2>&1 || true
+                fi
+                bounded_pool_unlock "$_hp_root/profile-lock"
+                trap - EXIT
+            ) || true
+        fi
+        if [ -f "$_hp_sel" ]; then
+            APPDATA=$_hp_cfg_native
+            export APPDATA
+        fi
+    fi
+}
+cc_ensure_host_toolchain_profile
+
+CC_RUNNER_GIT_REFS_SERVER=
+if cc_cases_need_git_refs_server "$@"; then
+    cc_ensure_git_refs_server_bin
+    CC_RUNNER_GIT_REFS_SERVER=$GR_BIN
+fi
+
 CC_NATIVE_ROOT=$(cc_native_path "$ROOT")
 CC_RUNNER_ROOT=$ROOT
 CC_RUNNER_COMPILER=$COMPILER
@@ -740,6 +871,7 @@ if [ "$CC_HOST" = windows ]; then
     CC_RUNNER_COMPILER=$(cc_native_path "$COMPILER")
     CC_RUNNER_WORK_ROOT=$(cc_native_path "$CC_WORK_ROOT")
     CC_RUNNER_SH=$(cc_native_path "$CC_RUNNER_SH")
+    [ -z "$CC_RUNNER_GIT_REFS_SERVER" ] || CC_RUNNER_GIT_REFS_SERVER=$(cc_native_path "$CC_RUNNER_GIT_REFS_SERVER")
     [ -z "$CC_RUNNER_SDE" ] || CC_RUNNER_SDE=$(cc_native_path "$CC_RUNNER_SDE")
     [ -z "$CC_RUNNER_TIMING_FILE" ] || CC_RUNNER_TIMING_FILE=$(cc_native_path "$CC_RUNNER_TIMING_FILE")
     CC_RUNNER_MSYS_TMP=$(cc_native_path /tmp)
@@ -756,6 +888,7 @@ TYPELISP_CODEGEN_CASES_COMPILER=$CC_RUNNER_COMPILER
 TYPELISP_CODEGEN_CASES_HOST=$CC_HOST
 TYPELISP_CODEGEN_CASES_NATIVE_ISAS=$(printf '%s' "$SIMDEX_NATIVE_ISAS" | tr '\n' ' ')
 TYPELISP_CODEGEN_CASES_SH=$CC_RUNNER_SH
+TYPELISP_CODEGEN_CASES_GIT_REFS_SERVER=$CC_RUNNER_GIT_REFS_SERVER
 TYPELISP_CODEGEN_CASES_MSYS_TMP=$CC_RUNNER_MSYS_TMP
 TYPELISP_CODEGEN_CASES_MSYS_ROOT=$CC_RUNNER_MSYS_ROOT
 CODEGEN_CASES_WORKDIR=$CC_RUNNER_WORK_ROOT
@@ -764,6 +897,7 @@ TYPELISP_CI_TIMING_FILE=$CC_RUNNER_TIMING_FILE
 export TYPELISP_CODEGEN_CASES_ROOT TYPELISP_CODEGEN_CASES_NATIVE_ROOT \
     TYPELISP_CODEGEN_CASES_COMPILER TYPELISP_CODEGEN_CASES_HOST \
     TYPELISP_CODEGEN_CASES_NATIVE_ISAS TYPELISP_CODEGEN_CASES_SH \
+    TYPELISP_CODEGEN_CASES_GIT_REFS_SERVER \
     TYPELISP_CODEGEN_CASES_MSYS_TMP TYPELISP_CODEGEN_CASES_MSYS_ROOT \
     CODEGEN_CASES_WORKDIR TYPELISP_SDE_BIN TYPELISP_CI_TIMING_FILE
 

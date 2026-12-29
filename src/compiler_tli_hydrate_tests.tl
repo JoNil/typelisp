@@ -13,6 +13,7 @@
   (import compiler_intern_state as intern_state))
 (import compiler_tli_extract as extract)
 (import compiler_ast_types as ast)
+(import compiler_ast_types_tests as ast_tests)
 (import compiler_cfg_core as cfg_core)
 (import compiler_load as load)
 (import compiler_typecheck_api as api)
@@ -668,7 +669,7 @@
       [(Invalidate life inner)
         (test.assert-i64-eq life (intern.intern "r") "invalidate lifetime")
         (test.assert-true
-          (ast.ty-node-shallow-eq? inner (& (ast.AstType.I64)))
+          (ast_tests.ty-node-shallow-eq? inner (& (ast.AstType.I64)))
           "invalidate inner type")]
       [_ (io.panic "expected a hydrated Invalidate")])))
 
@@ -757,7 +758,7 @@
                   1
                   "varargs tail tuple length after the job ends")
                 (test.assert-true
-                  (ast.ty-node-shallow-eq?
+                  (ast_tests.ty-node-shallow-eq?
                     (ast.ast-type-list-get
                       (& (ast.ty-node-type-list items))
                       0

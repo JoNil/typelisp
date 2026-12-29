@@ -17,8 +17,10 @@
 (import stdlib.io)
 (import compiler_ast_types as ast)
 (import compiler_symbols as csym)
+(import compiler_symbols_tests as symbols_tests)
 (import compiler_target_cfg_core as target_cfg)
-(import compiler_parse_core as parser)
+(cfg test (import compiler_parse_core as parser))
+(import compiler_parse_core_tests as parse_tests)
 (import sym_i64_env)
 (cfg test (import cli_option_core as cli_option))
 (cfg test (import package_profile_core as pkg_profile))
@@ -683,7 +685,7 @@
   [edit : cdiag.CompilerDiagnosticTextEdit]) : cdiag.CompilerDiagnosticMaybeString
   (let
     [span : cdiag.CompilerDiagnosticSpan
-      (cdiag.compiler-diagnostic-text-edit-span
+      (cdiag_tests.compiler-diagnostic-text-edit-span
         (cdiag.clone-compiler-diagnostic-text-edit (& edit)))]
     [start : i64
       (compiler-check-fix-test-position-index
@@ -701,7 +703,7 @@
       (CompilerDiagnosticSomeString
         (str_cat.str-cat
           (string.substring source 0 start)
-          (cdiag.compiler-diagnostic-text-edit-replacement edit)
+          (cdiag_tests.compiler-diagnostic-text-edit-replacement edit)
           (string.substring source end (- source-len end)))))))
 
 (define (compiler-check-near-miss-fix-ok?) : bool
@@ -730,11 +732,11 @@
                 (cdiag.clone-compiler-diagnostic-fix
                   (& (array-ref fixes.slots 0)))]
               [edits : cdiag.CompilerDiagnosticTextEditSeq
-                (cdiag.compiler-diagnostic-fix-edits
+                (cdiag_tests.compiler-diagnostic-fix-edits
                   (cdiag.clone-compiler-diagnostic-fix (& fix)))]
               (and
                 (string.eq
-                  (cdiag.compiler-diagnostic-fix-title
+                  (cdiag_tests.compiler-diagnostic-fix-title
                     (cdiag.clone-compiler-diagnostic-fix (& fix)))
                   "Replace misspelled name")
                 (match (cdiag.compiler-diagnostic-fix-applicability fix)
@@ -746,7 +748,7 @@
                     (cdiag.clone-compiler-diagnostic-text-edit
                       (& (array-ref edits.slots 0)))]
                   [span : cdiag.CompilerDiagnosticSpan
-                    (cdiag.compiler-diagnostic-text-edit-span
+                    (cdiag_tests.compiler-diagnostic-text-edit-span
                       (cdiag.clone-compiler-diagnostic-text-edit (& edit)))]
                   (and
                     (string.eq (cdiag.compiler-diagnostic-span-path span) path)
@@ -755,7 +757,7 @@
                     (= (cdiag.compiler-diagnostic-span-end-line span) 5)
                     (= (cdiag.compiler-diagnostic-span-end-col span) 16)
                     (string.eq
-                      (cdiag.compiler-diagnostic-text-edit-replacement
+                      (cdiag_tests.compiler-diagnostic-text-edit-replacement
                         (cdiag.clone-compiler-diagnostic-text-edit (& edit)))
                       "render-value")
                     (match (compiler-check-fix-test-apply source edit)
@@ -1010,11 +1012,11 @@
               (cdiag.clone-compiler-diagnostic-fix
                 (& (array-ref fixes.slots 0)))]
             [edits : cdiag.CompilerDiagnosticTextEditSeq
-              (cdiag.compiler-diagnostic-fix-edits
+              (cdiag_tests.compiler-diagnostic-fix-edits
                 (cdiag.clone-compiler-diagnostic-fix (& fix)))]
             (and
               (string.eq
-                (cdiag.compiler-diagnostic-fix-title fix)
+                (cdiag_tests.compiler-diagnostic-fix-title fix)
                 "Replace misspelled name")
               (= edits.len 1)
               (string.eq (& (array-ref edits.slots 0).replacement) "io.emit")))))]))
@@ -1677,7 +1679,7 @@
 (define (compiler-check-direct-source [path : String] [source : String]) : check_core.ResultCompilerCheck
   (check_core.compiler-check-reset-pools!)
   (tc_core.tc-job-state-reset-advisories! (tc_core.tc-serial-job-state))
-  (match (parser.parse-ast-source-recovery-diagnostic-with-cfg
+  (match (parse_tests.parse-ast-source-recovery-diagnostic-with-cfg
     (string.copy (& path))
     (& source)
     (check_core.compiler-check-language-cfgs))
@@ -1783,9 +1785,9 @@
     [(Ok decls _ _ _)
       (let
         [program : ast.AstProgram (ast.ast-program decls)]
-        (match (csym.build-compiler-symbols program)
+        (match (symbols_tests.build-compiler-symbols program)
           [(Ok symbols)
-            (match (csym.build-compiler-registries program)
+            (match (symbols_tests.build-compiler-registries program)
               [(Ok registries)
                 (let
                   [ctx : tc_core.TcContext

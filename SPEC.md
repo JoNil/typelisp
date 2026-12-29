@@ -2850,6 +2850,12 @@ mutations, mutable borrows, and shared borrows that remain live at activation
 are rejected. Tracked sibling fields remain independent; runtime indexes from
 the same root are conservatively overlapping.
 
+While an index of a place borrowed by `&`, `&mut`, `+=`, `-=`, `replace!` or a
+call argument runs, the references, boxes and outer array elements the place
+goes through are borrowed shared: an index that writes, moves or rebinds one is
+rejected (E0207), and `let` can bind such an index before the borrow. The array
+a variable itself holds is not borrowed, so an index may write or grow it.
+
 ```lisp test=ignore name=auto-borrow-reject-temporary reason="negative example for immutable call-site auto-borrowing"
 (define (takes-ref [n : (& value i64)]) : i64
   (read-ref n))
@@ -4004,6 +4010,14 @@ later mutation of the original, and never holds the original's address. A
 function name used as a function value is the exception: it initializes the
 global statically with that function's closure descriptor. An `(unsafe ...)`
 around one static initializer keeps it static.
+
+A global without an annotation, written or declared by a macro, takes its type
+from its initializer, which sees the same functions, globals and constructors
+as an annotated one: those its module declares, in any order, and those it
+imports. Globals whose initializers only name each other have no type and are
+rejected. An initializer that calls a macro, or names an item a macro
+generates (such as one of a generated module, through an alias or a flat
+import), currently needs the annotation.
 
 Global initializers are typechecked like ordinary expressions but must be
 closed over top-level declarations that are safe to evaluate during global
@@ -6765,10 +6779,16 @@ guards.
   including through imports. Function-valued storage remains assignable.
 - The place is evaluated first, left-to-right through its receiver and
   projections, retaining each receiver and index value before evaluating
-  `expr` once. Rebinding a receiver or changing an index does not retarget the
-  store: a reference, slice, or Box receiver keeps the storage it selected. A
-  by-value array, dynamic-array, struct or tuple receiver is its variable's own
-  storage, so assigning that variable in `expr` writes the same storage the
+  `expr` once. Changing an index variable does not retarget the store. While an
+  index or `expr` runs, every `Box`, reference, or `Slice` reference that the
+  store goes through (and any value containing it) is borrowed shallowly: an
+  index or `expr` that moves, swaps, assigns, or mutably borrows one is
+  rejected (`E0207`), and `let` can bind the index or `expr` before the `set!`.
+  The contents behind a `Box` or reference are not borrowed by this hold, so
+  `expr` may read, reborrow, mutate, or grow them (for example growing an array
+  inside a `Box` or taking and replacing a stored field). A by-value array,
+  dynamic-array, struct, or tuple receiver is its variable's own storage, so
+  assigning or growing that variable in `expr` writes the same storage the
   store then updates, and the two variables never share storage afterwards.
   An array-element place denotes that logical index in the selected
   array: after `expr`, the store checks the current length and uses the current

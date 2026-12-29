@@ -1557,3 +1557,44 @@
         (pg.has-runtime? (& (pg.open-library (& arch-path) (& prefix))))
         "stray header fails closed"))
     (remove-tree (& out))))
+
+(test
+  begin-scratch-removes-empty-link-cwd-only
+  (let
+    [out (temp-dir)]
+    [parent (pg.generations-dir (& out))]
+    [empty-stage (gen.join-child (& parent) ".stage-10-1")]
+    [empty-cwd (gen.join-child (& empty-stage) "o.obj.link-cwd")]
+    [nonempty-stage (gen.join-child (& parent) ".stage-11-1")]
+    [nonempty-cwd (gen.join-child (& nonempty-stage) "o.obj.link-cwd")]
+    [keep (gen.join-child (& nonempty-cwd) "keep")]
+    [txn (gen.txn (gen.no-faults))]
+    (test.assert-true
+      (io.result-unit-ok? (fs.try-mkdir (& parent)))
+      "mkdir generations")
+    (test.assert-true
+      (io.result-unit-ok? (fs.try-mkdir (& empty-stage)))
+      "mkdir empty-cwd stage")
+    (test.assert-true
+      (io.result-unit-ok? (fs.try-mkdir (& empty-cwd)))
+      "mkdir empty link-cwd")
+    (write-text (& (gen.join-child (& empty-stage) "o.obj")) "obj")
+    (test.assert-true
+      (io.result-unit-ok? (fs.try-mkdir (& nonempty-stage)))
+      "mkdir nonempty-cwd stage")
+    (test.assert-true
+      (io.result-unit-ok? (fs.try-mkdir (& nonempty-cwd)))
+      "mkdir nonempty link-cwd")
+    (write-text (& keep) "keep")
+    (match (pg.begin-scratch! (&mut txn) (& out))
+      [(StageDir scratch)
+        (test.assert-true
+          (gen.absent? (& empty-stage))
+          "stage with empty o.obj.link-cwd removed")
+        (test.assert-false
+          (gen.absent? (& nonempty-stage))
+          "stage with nonempty o.obj.link-cwd preserved")
+        (expect (& (read-text (& keep))) "keep" "nonempty link-cwd untouched")
+        (remove-tree (& scratch))]
+      [(StageFailed why) (test.assert-true false why)])
+    (remove-tree (& out))))
