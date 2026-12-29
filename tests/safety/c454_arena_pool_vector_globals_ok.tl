@@ -5,7 +5,8 @@
 (import stdlib.vector)
 (import (vector.vector String) as strings)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define home : arena.Arena
   (arena.make))

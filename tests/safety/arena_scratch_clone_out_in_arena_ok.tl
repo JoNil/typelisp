@@ -3,7 +3,8 @@
 ;: body is accepted and sees live storage (red-team finds f01-f06).
 (import stdlib.string)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (main) : i64
   (begin

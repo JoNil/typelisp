@@ -1,5 +1,6 @@
 ;; #12284: borrows of a C function pointer place call the borrowed pointer.
-(extern (resolve) : (CFunc nullable (-> i64 i64)) (:symbol "tl_cfn_resolve"))
+(unsafe
+  (extern (resolve) : (CFunc nullable (-> i64 i64)) (:symbol "tl_cfn_resolve")))
 
 (defstruct Table
   (entry (CFunc non-null (-> i64 i64))))
@@ -9,7 +10,10 @@
 
 (define (main) : i64
   (let
-    [f : (CFunc non-null (-> i64 i64)) (c-fn-check (resolve))]
+    [f : (CFunc non-null (-> i64 i64))
+      (c-fn-check
+        (unsafe
+          (resolve)))]
     [local (& f)]
     [table : Table (Table f)]
     [field (& table.entry)]

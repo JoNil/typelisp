@@ -5,9 +5,11 @@
 ;; generated-role handles and rendered names survive; every persistent reset
 ;; releases the owner's generations and leaves the installed owner intact.
 (import compiler_intern as ci)
+(import compiler_intern_tests as intern_tests)
 (import compiler_intern_state as cis)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (session-for [state : (& state ci.InternCompatState)]) : cis.InternStructuralSessionHandle
   (cis.intern-structural-session-handle-from-source-names
@@ -53,16 +55,16 @@
   (and
     (=
       ci.intern-active-structural-owner
-      (ci.intern-compat-state-structural-table-owner state))
+      (intern_tests.intern-compat-state-structural-table-owner state))
     (=
       ci.intern-active-structural-entries-address
-      (ci.intern-compat-state-structural-table-entries-address state))))
+      (intern_tests.intern-compat-state-structural-table-entries-address state))))
 
 (define (main) : i64
   (tl_arena_poison_enable)
   (let
     [home : ci.InternCompatState (ci.intern-compat-state-capture-active)]
-    [live : i64 (ci.intern-structural-generations-live)]
+    [live : i64 (intern_tests.intern-structural-generations-live)]
     [a : ci.InternCompatState (ci.intern-compat-state-new)]
     [b : ci.InternCompatState (ci.intern-compat-state-new)]
     [a-left : i64 (ci.intern-compat-state-intern (&mut a) "a-left")]
@@ -108,7 +110,7 @@
         (ci.intern-private-string-eq
           (ci.intern-composite-rendered-name a-pair)
           "a-left+a-right")
-        (= (ci.intern-structural-generations-live) (+ live 2)))]
+        (= (intern_tests.intern-structural-generations-live) (+ live 2)))]
     ;; B is installed and grows over the same record indices while A grows
     ;; further through its session alone.
     [_capture-a : unit (ci.intern-compat-state-capture-from-globals! (&mut a))]
@@ -135,7 +137,7 @@
             a-session
             a-pair)
           "a-left+a-right")
-        (= (ci.intern-structural-generations-live) (+ live 4)))]
+        (= (intern_tests.intern-structural-generations-live) (+ live 4)))]
     ;; A is installed again over its session-grown table.
     [_capture-b : unit (ci.intern-compat-state-capture-from-globals! (&mut b))]
     [_reinstall-a : unit (ci.intern-compat-state-install! a)]
@@ -174,7 +176,7 @@
       (ci.intern-compat-state-capture-from-globals! (&mut a))]
     [_restore-home : unit (ci.intern-compat-state-install! home)]
     [_reset-a : unit (ci.intern-compat-state-persistent-arena-reset! (&mut a))]
-    [after-a : i64 (ci.intern-structural-generations-live)]
+    [after-a : i64 (intern_tests.intern-structural-generations-live)]
     [_reset-b : unit (ci.intern-compat-state-persistent-arena-reset! (&mut b))]
     [home-pair : i64 (ci.intern-composite-pair-id 7 8)]
     (cond
@@ -182,6 +184,6 @@
       [(not interleaved-ok?) 2]
       [(not reinstalled-ok?) 3]
       [(not (= after-a (+ live 2))) 4]
-      [(not (= (ci.intern-structural-generations-live) live)) 5]
+      [(not (= (intern_tests.intern-structural-generations-live) live)) 5]
       [(not (= (ci.intern-composite-pair-id 7 8) home-pair)) 6]
       [else 42])))

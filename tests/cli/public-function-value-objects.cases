@@ -28,11 +28,11 @@ file base/src/lib.tl
   [q : Pair]) : i64
   (+ a (* 2 b) (* 3 c) (* 4 d) (* 5 p.x) (* 6 p.y) (* 7 e) (* 8 q.x) (* 9 q.y)))
 
-(extern (scaled [a : i64] [b : f64] [c : i64]) : i64 (:symbol "fv_scaled"))
+(unsafe (extern (scaled [a : i64] [b : f64] [c : i64]) : i64 (:symbol "fv_scaled")))
 
 (define mix-value : (-> i64 f64 i64 i64) mix)
 (define wide-value : (-> i64 i64 i64 i64 Pair i64 Pair i64) wide)
-(define scaled-value : (-> i64 f64 i64 i64) scaled)
+(define scaled-value : (-> i64 f64 i64 i64) (unsafe scaled))
 (define text-value : (-> i64 String) string.int->string)
 end-file
 file scale/typelisp.pkg
@@ -69,10 +69,10 @@ file app/src/main.tl
     [(not (check-wide base.wide-value)) 3]
     [(not (check-wide base.wide)) 4]
     [(not (check-three base.scaled-value 11)) 5]
-    [(not (check-three base.scaled 11)) 6]
+    [(not (check-three (unsafe base.scaled) 11)) 6]
     [(not (check-text base.text-value)) 7]
     [(not (check-text string.int->string)) 8]
-    [(!= (scale.scaled 4 2.0 3) 11) 9]
+    [(!= (unsafe (scale.scaled 4 2.0 3)) 11) 9]
     [else 42]))
 end-file
 step build

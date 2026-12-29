@@ -21,17 +21,17 @@ if [ -z "$compilers" ]; then
 fi
 
 cat > "$D/main.tl" <<'TL'
-(extern (c-enter [depth : i64]) : i64 (:symbol "c_enter"))
-(extern (c-walk) : i64 (:symbol "c_walk"))
+(unsafe (extern (c-enter [depth : i64]) : i64 (:symbol "c_enter")))
+(unsafe (extern (c-walk) : i64 (:symbol "c_walk")))
 
 ;; Only C calls this, so it is always a frame of its own.
 (define (reenter [depth : i64])
   (:export-symbol "tl_reenter") : i64
-  (+ (c-walk) depth))
+  (+ (unsafe (c-walk)) depth))
 
 (define (outer [depth : i64])
   (:export-symbol "tl_outer") : i64
-  (+ (c-enter depth) 1))
+  (+ (unsafe (c-enter depth)) 1))
 
 (define (main) : i64
   (- (outer 0) 3))

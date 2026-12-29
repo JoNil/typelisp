@@ -1401,9 +1401,9 @@
     (set!
       body.loans
       (__tl_make-array
-        (own.OwnershipLoan 1 -1 false)
-        (own.OwnershipLoan 1 0 false)
-        (own.OwnershipLoan 9 -1 true)))
+        (own.OwnershipLoan 1 -1 false false)
+        (own.OwnershipLoan 1 0 false false)
+        (own.OwnershipLoan 9 -1 true false)))
     (set! body.loan-sources (ownership-test-sources 3 5))
     (OwnershipTestDemands body offsets cyclic)))
 

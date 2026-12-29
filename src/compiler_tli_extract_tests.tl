@@ -73,12 +73,12 @@
 (define (stop) : never (io.panic \"stop\"))
 (unsafe (define (unsafe-id [x : i64]) : i64 x))
 (defdispatch dispatch (scalar startup))
-(extern (foreign [fixed : i64] [tail : ...i64]) : i64 (:symbol \"external_name\"))
-(extern errno-slot (:symbol \"errno_slot\") (:link-lib \"crt_fixture\") : i64)
+(unsafe (extern (foreign [fixed : i64] [tail : ...i64]) : i64 (:symbol \"external_name\")))
+(unsafe (extern errno-slot (:symbol \"errno_slot\") (:link-lib \"crt_fixture\") : i64))
 (defmacro (keep [value : Expr]) : Expr value)
 (define (hidden-unsafe) : i64 (unsafe 1))
 (define (via-hidden) : i64 (hidden-unsafe))
-(define (reads-errno) : i64 errno-slot)
+(define (reads-errno) : i64 (unsafe errno-slot))
 ")
 
 (define (extract-fixture-bundle-named-flags
@@ -951,7 +951,7 @@
 (defdispatch hi-arena (scalar hi-ar-a) (avx2 hi-ar-b))
 (define (via-hi-arena [f : (-> unit)]) : i64
   (hi-arena 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 f))
-(extern (c-hook [xs : (__tl_dyn-array (-> unit))] ...) : unit (:symbol \"c_hook\"))
+(unsafe (extern (c-hook [xs : (__tl_dyn-array (-> unit))] ...) : unit (:symbol \"c_hook\")))
 (define (via-extern [xs : (__tl_dyn-array (-> unit))]) : unit (unsafe (c-hook xs)))
 ")]
     (extract-assert-dispatch-mask (& row) "disp-ignore" 0)
@@ -1211,7 +1211,7 @@
     [extern-ptr-row : tli.TliModuleRecord
       (extract-fixture-module
         "(module fixture)
-(extern (raw-spawn [p : (Ptr (-> i64 i64))]) : i64 (:symbol \"raw_spawn\"))
+(unsafe (extern (raw-spawn [p : (Ptr (-> i64 i64))]) : i64 (:symbol \"raw_spawn\")))
 (define (launch) : i64
   (let [child : (-> i64 i64) (lambda ([x : i64]) : i64 x)]
     (unsafe (raw-spawn (ptr-cast (ptr-addr-of child) : (Ptr (-> i64 i64)))))))
@@ -1348,7 +1348,6 @@
           "0.1.0"
           (& (tlci.tlci-spmd-callables-empty))
           "provider.tl"
-          (& fn.module-name)
           (hydrate.tli-hydrate-name (& fn.module-name))
           0
           0
@@ -1774,7 +1773,7 @@
 (defdispatch disp-runs (scalar runs))
 (defstruct Lend (run (-> arena.Arena unit)))
 (define (lend [a : (& Lend)] [b : arena.Arena]) : unit (a.run b))
-(extern (foreign [a : i64]) : i64 (:symbol \"foreign\"))
+(unsafe (extern (foreign [a : i64]) : i64 (:symbol \"foreign\")))
 "))]
     [unknown : i64 tli.tli-call-flow-unknown]
     (extract-assert-call-flow (& row) "look" (array 0 0 0 0))

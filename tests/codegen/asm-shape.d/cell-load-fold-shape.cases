@@ -114,10 +114,10 @@ file cell_c_argument.tl
 (defstruct Words
   (:repr c)
   (a i64) (b i64) (c i64))
-(extern (take [w : Words] [x : f64]) : i64 (:symbol "take_words"))
+(unsafe (extern (take [w : Words] [x : f64]) : i64 (:symbol "take_words")))
 (define ratio : f64 9.0)
 (define (pass) (:cold) : i64
-  (take (Words 1 2 3) (unsafe (ptr-read (ptr-addr-of ratio)))))
+  (let [w (Words 1 2 3)] [x : f64 (unsafe (ptr-read (ptr-addr-of ratio)))] (unsafe (take w x))))
 (define (main) : i64
   (set! ratio 8.0)
   (pass))

@@ -1,30 +1,18 @@
-;; `typelisp build`'s C-runtime link on Linux (C282). A program that names a
-;; native library (`--link-lib`, `--link-search`, `--link-arg`) links into a
-;; dynamic ET_EXEC through the internal dynamic link driver, under the
-;; dyn-nonpie mode of a sealed toolchain profile: its start and end files,
-;; runtime libraries, loader and PT_INTERP spelling, and its library search
-;; roots. `acquire-profile` reuses the profile the user cache's
-;; `toolchain_profile_store` holds for the C driver's pinned identity (path,
-;; size, SHA-256) and the discovery probe-matrix and translation versions;
-;; otherwise, or when a sealed file no longer matches, it derives the profile
-;; by in-process discovery and import (about fifteen driver probes, run in the
-;; link's cancel scope) and stores it. Before the link, every sealed file's
-;; digest is checked against its profile row. Resolution then owns the bytes
-;; shared by package freshness and the image writer.
+;; `typelisp build`'s C-runtime link on Linux (C282, #7424). A program that
+;; names a native library (`--link-lib`, `--link-search`, `--link-arg`) links
+;; into a dynamic ET_EXEC through the internal dynamic link driver, strictly
+;; under the dyn-nonpie mode of an explicitly selected sealed toolchain
+;; profile (`--toolchain-profile <id>` or `toolchain select`): its start and
+;; end files, runtime libraries, loader and PT_INTERP spelling, and its
+;; library search roots. Ordinary builds never run ambient C-driver discovery.
 (import package_archive as pa)
 (import linker_input_file as link_input)
 (import stdlib.math)
 (import cli_event_core as events)
 (import native_link_facts as nlf)
 (import native_link_manifest_types as n)
-(import toolchain_profile_probe as probe)
-(import toolchain_profile_linux_discovery as discovery)
-(import toolchain_profile_linux_discovery_types as d)
-(import toolchain_profile_linux_discovery_import as discovery_import)
-(import toolchain_profile_linux_import_types as t)
 (import toolchain_profile_revalidate as rv)
 (import toolchain_profile_store as store)
-(import build_artifact_generation as gen)
 (import linker_elf_dynamic_link as driver)
 (import linker_elf_dso_select as select)
 (import linker_elf_dynamic_bind as bind)
@@ -46,255 +34,21 @@
   (profile n.NativeToolchainProfile)
   (bindings rv.ToolchainRootBindings))
 
-;; Only an already sealed and revalidated generation can give a package hit.
-;; A store miss commits us to rebuilding before we run discovery, even if it
-;; reproduces exactly the generation in the previous runtime transcript.
+;; Provenance of the selected sealed profile generation.
 (defstruct ProfileUse
   (provenance String)
   (generation String)
   (reused? bool))
 
-;: `Interrupted`: the link's
-;: cancel scope was interrupted while discovery probed the C driver; the
-;: running probe tree was terminated.
 (defenum ProfileResult
   (:must-use)
   (Ok SealedProfile ProfileUse)
-  (Err String)
-  (Interrupted))
-
-;: A discovered profile with its canonical frame, store key and probe count.
-(defenum DiscoverResult
-  (Discovered SealedProfile (__tl_dyn-array u8) String i64)
-  (DiscoverFailed String)
-  (DiscoverInterrupted))
+  (Err String))
 
 (defenum LinkResult
   (:must-use)
   (Ok)
   (Err String))
-
-;: The link's cancel scope: `cancelled?` of `mask` reports a deferred
-;: interrupt when `mask` is zero or more; -1 is no scope.
-(defstruct CancelScope
-  (mask i64)
-  (cancelled? (-> i64 bool)))
-
-(define (no-cancel-scope) : CancelScope
-  (CancelScope -1 probe.never-cancelled))
-
-(define (interrupted? [cancel : (& CancelScope)]) : bool
-  (and (>= cancel.mask 0) (cancel.cancelled? cancel.mask)))
-
-(define (discover
-  [driver-path : (& str)]
-  [dialect : d.LinuxDriverDialect]
-  [scratch : (& str)]
-  [cancel : (& CancelScope)]) : discovery.ResultLinuxDiscovery
-  (discovery.discover
-    (probe.native-link-discovery-authority cancel.mask cancel.cancelled?)
-    driver-path
-    dialect
-    scratch
-    (svec.new)
-    (svec.new)))
-
-;: The store key of the dyn-nonpie profile discovered from the driver at
-;: `driver-path` with `size` bytes and SHA-256 `digest` (hex).
-(define (store-key [driver-path : (& str)] [size : i64] [digest : (& str)]) : String
-  (cat.str-cat
-    "linux-driver-discovery mode dyn-nonpie probe-matrix "
-    (string.int->string (cast discovery.probe-matrix-version : i64))
-    " translation "
-    (string.int->string (cast discovery_import.translation-version : i64))
-    " floor 1.0.0 profile build size "
-    (string.int->string size)
-    " sha256 "
-    (string.copy digest)
-    " driver "
-    (string.copy driver-path)))
-
-;: The dyn-nonpie profile of the C driver at `driver-path`, a GCC- or
-;: Clang-compatible x86-64 Linux driver, probed in a private directory beneath
-;: `scratch`. The build declares no C runtime floor; 1.0 is the least the
-;: importer admits and records.
-(define (discover-profile
-  [driver-path : (& str)]
-  [scratch : (& str)]
-  [cancel : (& CancelScope)]) : DiscoverResult
-  (let
-    [request : d.LinuxDiscoveredImportRequest
-      (match (discover driver-path (d.DialectGcc) scratch cancel)
-        [(OkLinuxDiscovery found) found]
-        [(ErrLinuxDiscovery gcc-why)
-          (when (interrupted? cancel) (return (DiscoverInterrupted)))
-          (match (discover driver-path (d.DialectClang) scratch cancel)
-            [(OkLinuxDiscovery found) found]
-            [(ErrLinuxDiscovery clang-why)
-              (when (interrupted? cancel) (return (DiscoverInterrupted)))
-              (return
-                (DiscoverFailed
-                  (cat.str-cat
-                    "toolchain discovery of "
-                    (string.copy driver-path)
-                    " failed as a GCC driver: "
-                    gcc-why
-                    "; as a Clang driver: "
-                    clang-why)))])])]
-    (match (discovery_import.plan-import
-      (& request)
-      (n.RuntimeVersion (cast 1 : u32) (cast 0 : u32) (cast 0 : u32))
-      "build")
-      [(ErrImportPlan why)
-        (DiscoverFailed (cat.str-cat "toolchain profile import failed: " why))]
-      [(OkImportPlan planned)
-        (match (discovery_import.import-plan (& planned))
-          [(ErrImportRun why)
-            (DiscoverFailed
-              (cat.str-cat "toolchain profile import failed: " why))]
-          [(OkImportRun run)
-            (match run.outcome
-              [(ErrLinuxImport error)
-                (DiscoverFailed
-                  (cat.str-cat
-                    "toolchain profile import rejected "
-                    error.field
-                    ": "
-                    error.detail))]
-              [(OkLinuxImport result)
-                (for [i (iterator.range 0 (array-length result.modes))]
-                  (let
-                    [outcome : (& result t.LinuxModeOutcome)
-                      (& (array-ref result.modes i))]
-                    (when
-                      (match (& outcome.kind)
-                        [(t.ModeDynNonPie) true]
-                        [_ false])
-                      (return
-                        (match (& outcome.status)
-                          [(ModeProfile profile frame _)
-                            (Discovered
-                              (SealedProfile
-                                (n.clone-native-toolchain-profile profile)
-                                (rv.ToolchainRootBindings
-                                  rv.bindings-version
-                                  (rv.copy-roots (& planned.roots))))
-                              (store.copy-array frame)
-                              (store-key
-                                driver-path
-                                request.driver.size
-                                (& request.driver.digest))
-                              request.metrics.probes)]
-                          [(ModeNotSupported _)
-                            (DiscoverFailed
-                              (cat.str-cat
-                                "toolchain profile lacks the dyn-nonpie mode: "
-                                (string.copy (& (array-ref planned.reasons 1)))))])))))
-                (DiscoverFailed "toolchain profile lacks the dyn-nonpie mode")])])])))
-
-;: The C driver's dyn-nonpie profile with every sealed file revalidated,
-;: and its provenance: reused from the user cache's store, or discovered
-;: (with its probe count). A stored profile is reused only under the
-;: driver's current identity and while every sealed file still matches its
-;: row; otherwise discovery runs and its profile replaces the entry (a store
-;: that cannot be written only costs the next build its reuse).
-(define (acquire-profile
-  [driver-path : (& str)]
-  [scratch : (& str)]
-  [cancel : (& CancelScope)]) : ProfileResult
-  (unless
-    (fs.path-absolute? driver-path)
-    (return
-      (Err
-        (cat.str-cat
-          "the C driver `"
-          (string.copy driver-path)
-          "` is not an absolute path; it was not found on PATH (set TYPELISP_LINUX_CC or CC)"))))
-  (let
-    [dir : String (store.cache-dir)]
-    [observed : String
-      (if (string.eq (& dir) "")
-        ""
-        (store.observe-head (& dir) driver-path "dyn-nonpie"))]
-    (unless
-      (string.eq (& dir) "")
-      (match (probe.acquire driver-path (& (probe.default-limits)))
-        [(OkPinnedExecutable pinned)
-          (match (store.load
-            (& dir)
-            driver-path
-            "dyn-nonpie"
-            (& (store-key driver-path pinned.size (& pinned.digest))))
-            [(Loaded stored)
-              (let
-                [sealed : SealedProfile
-                  (SealedProfile stored.profile stored.bindings)]
-                (when
-                  (and
-                    (string.eq
-                      (&
-                        (store.stale-file
-                          (& sealed.profile)
-                          (& sealed.bindings)))
-                      "")
-                    (input-rows-resolve? (& sealed)))
-                  (return
-                    (Ok
-                      sealed
-                      (ProfileUse
-                        "toolchain profile: reused, 0 probes"
-                        stored.generation
-                        true)))))]
-            [(Stale _) unit])]
-        [(ErrPinnedExecutable _) unit]))
-    (match (discover-profile driver-path scratch cancel)
-      [(DiscoverInterrupted) (Interrupted)]
-      [(DiscoverFailed why) (Err why)]
-      [(Discovered sealed frame key probes)
-        (let
-          [stale : String
-            (store.stale-file (& sealed.profile) (& sealed.bindings))]
-          (unless
-            (string.eq (& stale) "")
-            (return
-              (Err
-                (cat.str-cat
-                  "toolchain profile file changed since it was sealed: "
-                  stale))))
-          ;; A busy or failed store, or another build's entry, only costs
-          ;; the next build its reuse.
-          (unless
-            (string.eq (& dir) "")
-            (let
-              [_ignored : store.SaveResult
-                (store.save!
-                  (& dir)
-                  driver-path
-                  "dyn-nonpie"
-                  (& key)
-                  (& frame)
-                  (& sealed.bindings)
-                  (& observed)
-                  false
-                  (gen.no-faults))]
-              unit))
-          (let
-            [generation
-              (store.buf-trailer-hex
-                (&
-                  (store.encode-bindings
-                    (& key)
-                    (& (store.encode-profile (& frame)))
-                    (& sealed.bindings))))]
-            (Ok
-              sealed
-              (ProfileUse
-                (cat.str-cat
-                  "toolchain profile: discovered, "
-                  (string.int->string probes)
-                  " probes")
-                generation
-                false))))])))
 
 ;: The selected stored profile (#7368): the generation this process
 ;: already loaded and revalidated, read again from `store` (its digests pin

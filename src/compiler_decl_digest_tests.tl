@@ -356,35 +356,41 @@
     [t : i64 (ci.intern "T")]
     [la1 : i64
       (cis.intern-macro-local-identity-raw
-        (cis.intern-structural-session-macro-local-identity ses def-a1 2049 t))]
+        (cis.intern-structural-session-macro-local-identity ses def-a1 3073 t))]
     [la2 : i64
       (cis.intern-macro-local-identity-raw
-        (cis.intern-structural-session-macro-local-identity ses def-a2 2050 t))]
+        (cis.intern-structural-session-macro-local-identity ses def-a2 3074 t))]
     [lb : i64
       (cis.intern-macro-local-identity-raw
-        (cis.intern-structural-session-macro-local-identity ses def-b 2049 t))]
+        (cis.intern-structural-session-macro-local-identity ses def-b 3073 t))]
     [oa : i64
       (cis.intern-macro-local-identity-raw
         (cis.intern-structural-session-macro-local-identity ses def-a1 1025 t))]
     [ob : i64
       (cis.intern-macro-local-identity-raw
         (cis.intern-structural-session-macro-local-identity ses def-b 1025 t))]
+    [cd : i64
+      (cis.intern-macro-local-identity-raw
+        (cis.intern-structural-session-macro-local-identity ses def-a1 2048 t))]
     [wa1 (plain-writer)]
     [wa2 (plain-writer)]
     [wb (plain-writer)]
     [woa (plain-writer)]
     [wob (plain-writer)]
+    [wcd (plain-writer)]
     (digest.name! (&mut wa1) la1)
     (digest.name! (&mut wa2) la2)
     (digest.name! (&mut wb) lb)
     (digest.name! (&mut woa) oa)
     (digest.name! (&mut wob) ob)
+    (digest.name! (&mut wcd) cd)
     (let
       [ha1 : i64 (digest.finish (&mut wa1))]
       [ha2 : i64 (digest.finish (&mut wa2))]
       [hb : i64 (digest.finish (&mut wb))]
       [hoa : i64 (digest.finish (&mut woa))]
       [hob : i64 (digest.finish (&mut wob))]
+      [hcd : i64 (digest.finish (&mut wcd))]
       (test.assert-i64-eq
         ha1
         ha2
@@ -395,4 +401,7 @@
       (test.assert-i64-eq
         hoa
         hob
-        "output-only free names from different definition modules share a digest"))))
+        "output-only free names from different definition modules share a digest")
+      (test.assert-true
+        (and (!= hcd ha1) (!= hcd hoa))
+        "caller-deferred scope 2048 stays distinct from free type bands"))))

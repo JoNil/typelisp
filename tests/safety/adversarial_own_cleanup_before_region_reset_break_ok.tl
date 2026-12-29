@@ -1,5 +1,6 @@
 ;; with cleanup runs before the region reset on break.
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (import stdlib.string)
 

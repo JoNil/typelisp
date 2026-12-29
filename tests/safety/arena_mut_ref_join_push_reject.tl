@@ -1,7 +1,8 @@
 ;; #9834: a joined mutable reference is invariant in its referent, and a
 ;; `&mut` of arena storage does not join with a `&mut` of outer storage. The
 ;; push would otherwise grow `items` with arena storage.
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (main) : i64
   (begin

@@ -2270,6 +2270,222 @@
     (unless (rooted.ok? (rooted.close-directory! (&mut work))) (return 277)))
   0)
 
+;; Portable no-replace entry publication: fresh move, AlreadyExists collision
+;; preserving both source and existing target, invalid names, closed dirs,
+;; pre-rename cancel, and target-specific fault injection.
+(define (publish-entry-tests [parent : (& rooted.Directory)]) : i64
+  (with
+    ([work
+        (rooted.create-directory parent "publish-entry" rooted.never-cancelled)
+        rooted.drop-directory])
+    (unless
+      (rooted.ok? (rooted.directory-status (& work)).operation)
+      (return 278))
+    ;; Invalid component names rejected before OS call.
+    (let
+      [bad1 : rooted.Mutation
+        (rooted.publish-entry!
+          (& work)
+          "a/b"
+          (& work)
+          "ok"
+          rooted.never-cancelled)]
+      [bad2 : rooted.Mutation
+        (rooted.publish-entry!
+          (& work)
+          "ok"
+          (& work)
+          ".."
+          rooted.never-cancelled)]
+      (unless
+        (and
+          (match bad1.operation
+            [(InvalidComponent) true]
+            [_ false])
+          (match bad2.operation
+            [(InvalidComponent) true]
+            [_ false]))
+        (return 279)))
+    ;; Closed directory returns Closed.
+    (with
+      ([closed-dir
+          (rooted.create-directory (& work) "closed-pe" rooted.never-cancelled)
+          rooted.drop-directory])
+      (unless
+        (and
+          (rooted.ok? (rooted.directory-status (& closed-dir)).operation)
+          (rooted.ok? (rooted.close-directory! (&mut closed-dir))))
+        (return 280))
+      (let
+        [r1 : rooted.Mutation
+          (rooted.publish-entry!
+            (& closed-dir)
+            "a"
+            (& work)
+            "b"
+            rooted.never-cancelled)]
+        [r2 : rooted.Mutation
+          (rooted.publish-entry!
+            (& work)
+            "a"
+            (& closed-dir)
+            "b"
+            rooted.never-cancelled)]
+        (unless
+          (and (closed? r1.operation) (closed? r2.operation))
+          (return 281))))
+    (unless
+      (rooted.ok?
+        (rooted.remove-empty-directory!
+          (& work)
+          "closed-pe"
+          rooted.never-cancelled).operation)
+      (return 282))
+    ;; Stage file, test cancel, fresh no-replace publish, and collision.
+    (with
+      ([stage1
+          (rooted.create-directory (& work) "pe-stage1" rooted.never-cancelled)
+          rooted.drop-directory])
+      (unless
+        (and
+          (rooted.ok? (rooted.directory-status (& stage1)).operation)
+          (write-named-file! (& stage1) "item" "support-v1"))
+        (return 283))
+      (let
+        [cancelled : rooted.Mutation
+          (rooted.publish-entry! (& stage1) "item" (& work) "imm-v1" cancel)]
+        (unless
+          (and
+            (match cancelled.operation
+              [(Cancelled) true]
+              [_ false])
+            (closed? cancelled.close))
+          (return 284)))
+      (let
+        [pub1 : rooted.Mutation
+          (rooted.publish-entry!
+            (& stage1)
+            "item"
+            (& work)
+            "imm-v1"
+            rooted.never-cancelled)]
+        (unless
+          (and
+            (rooted.ok? pub1.operation)
+            (match pub1.close
+              [(or (Ok) (Closed)) true]
+              [_ false])
+            (read-component-matches? (& work) "imm-v1" "support-v1"))
+          (return 285)))
+      ;; Second file targeting the same immutable name collides with AlreadyExists.
+      (unless (write-named-file! (& stage1) "item2" "support-v2") (return 286))
+      (let
+        [col : rooted.Mutation
+          (rooted.publish-entry!
+            (& stage1)
+            "item2"
+            (& work)
+            "imm-v1"
+            rooted.never-cancelled)]
+        (unless
+          (and
+            (match col.operation
+              [(AlreadyExists) true]
+              [_ false])
+            (match col.close
+              [(or (Ok) (Closed)) true]
+              [_ false])
+            (read-component-matches? (& work) "imm-v1" "support-v1")
+            (read-component-matches? (& stage1) "item2" "support-v2"))
+          (return 287)))
+      (unless
+        (rooted.ok?
+          (rooted.unlink-entry! (& stage1) "item2" rooted.never-cancelled).operation)
+        (return 288))
+      (unless (rooted.ok? (rooted.close-directory! (&mut stage1))) (return 289)))
+    (unless
+      (rooted.ok?
+        (rooted.remove-empty-directory!
+          (& work)
+          "pe-stage1"
+          rooted.never-cancelled).operation)
+      (return 290))
+    ;; Target-specific fault injection.
+    (cfg
+      windows
+      (begin
+        (unless (write-named-file! (& work) "pe-fault" "pf") (return 291))
+        (native.inject! native.RenameFailure)
+        (let
+          [rf : rooted.Mutation
+            (rooted.publish-entry!
+              (& work)
+              "pe-fault"
+              (& work)
+              "imm-v2"
+              rooted.never-cancelled)]
+          (native.inject! native.Normal)
+          (unless
+            (and
+              (match rf.operation
+                [(IoFailure) true]
+                [_ false])
+              (rooted.ok? rf.close))
+            (return 292)))
+        (native.inject! native.FlushAndClose)
+        (let
+          [fc : rooted.Mutation
+            (rooted.publish-entry!
+              (& work)
+              "pe-fault"
+              (& work)
+              "imm-v2"
+              rooted.never-cancelled)]
+          (native.inject! native.Normal)
+          (unless
+            (and
+              (rooted.ok? fc.operation)
+              (match fc.close
+                [(CloseFailure) true]
+                [_ false]))
+            (return 293))))
+      (begin
+        (unless (write-named-file! (& work) "pe-fault" "pf") (return 291))
+        (fail-next! native.fs-linux-rooted-syscall-kind-renameat2 18)
+        (let
+          [exdev : rooted.Mutation
+            (rooted.publish-entry!
+              (& work)
+              "pe-fault"
+              (& work)
+              "imm-v2"
+              rooted.never-cancelled)]
+          (unless
+            (match exdev.operation
+              [(CrossDevice) true]
+              [_ false])
+            (return 292)))
+        (fail-next! native.fs-linux-rooted-syscall-kind-renameat2 38)
+        (let
+          [unsup : rooted.Mutation
+            (rooted.publish-entry!
+              (& work)
+              "pe-fault"
+              (& work)
+              "imm-v2"
+              rooted.never-cancelled)]
+          (unless
+            (match unsup.operation
+              [(Unsupported) true]
+              [_ false])
+            (return 293)))
+        (unless
+          (rooted.ok?
+            (rooted.unlink-entry! (& work) "pe-fault" rooted.never-cancelled).operation)
+          (return 294))))
+    (unless (rooted.ok? (rooted.close-directory! (&mut work))) (return 295)))
+  0)
+
 (define (main) : i64
   (with
     ([root (rooted.open-root "." rooted.never-cancelled) rooted.drop-directory])
@@ -2321,6 +2537,9 @@
               (let
                 [cutover-code : i64 (replace-and-flush-tests (& root))]
                 (unless (= cutover-code 0) (return cutover-code)))
+              (let
+                [pub-entry-code : i64 (publish-entry-tests (& root))]
+                (unless (= pub-entry-code 0) (return pub-entry-code)))
               (if (and
                 (rooted.ok? (rooted.publication-volume (& child)))
                 (rooted.ok? (rooted.close-directory! (&mut child)))

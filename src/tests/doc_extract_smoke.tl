@@ -268,7 +268,7 @@
 
 ;# later module
 ;: external doc
-(extern (io.emit [arg0 : String]) : unit)
+(unsafe (extern (io.emit [arg0 : String]) : unit))
 ;: struct doc
 (defstruct Point (x i64) (y i64))
 ;: macro doc

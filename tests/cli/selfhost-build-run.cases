@@ -190,8 +190,8 @@ stderr empty
 # survives a success or a failure.
 case selfhost-cli-build-failed-link-keeps-output
 file unresolved.tl
-(extern (missing-8192) : i64 (:symbol "tl_missing_8192"))
-(define (main) : i64 (missing-8192))
+(unsafe (extern (missing-8192) : i64 (:symbol "tl_missing_8192")))
+(define (main) : i64 (unsafe (missing-8192)))
 end-file
 sh printf 'previous build output\n' > "{{dir}}/kept{{exe}}"
 sh chmod 640 "{{dir}}/kept{{exe}}"
@@ -505,7 +505,7 @@ file root/src/main.tl
 end-file
 sh printf '%s\t%s\n' "p/f" "$(cc_native_path "{{dir}}/remote")" >> "{{dir}}/routes"
 sh mkdir -p "{{dir}}/config/typelisp"
-sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh cp "{{git-refs-server}}" "{{dir}}/refs{{exe}}"
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
@@ -653,7 +653,7 @@ end-file
 # first fetch, and later the second, while each process owns a claimed stage.
 sh printf '%s\t%s\n' "a/b" "$(cc_native_path "{{dir}}/remote")" >> "{{dir}}/routes"
 sh mkdir -p "{{dir}}/config/typelisp"
-sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh cp "{{git-refs-server}}" "{{dir}}/refs{{exe}}"
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 sh . "{{root}}/scripts/lib-package-lock-test-wait.sh"
@@ -886,7 +886,7 @@ file root/src/main.tl
 end-file
 sh printf '%s\t%s\n' "l/b" "$(cc_native_path "{{dir}}/remote")" >> "{{dir}}/routes"
 sh mkdir -p "{{dir}}/config/typelisp"
-sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh cp "{{git-refs-server}}" "{{dir}}/refs{{exe}}"
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 step selfhost-cli-package-graph-github-lock-missing
@@ -1288,7 +1288,7 @@ file root/src/main.tl
 end-file
 sh printf '%s\t%s\n' "f/l" "$(cc_native_path "{{dir}}/remote")" >> "{{dir}}/routes"
 sh mkdir -p "{{dir}}/config/typelisp"
-sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh cp "{{git-refs-server}}" "{{dir}}/refs{{exe}}"
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}}

@@ -15,9 +15,14 @@
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
+(import (vector.vector source_overlay.CompilerSourceOverlayEntry core) as overlay_entry_vec)
 (import cli_event_core as events)
 (import compiler_typecheck_core as tc)
 (import sym_i64_env)
+
+(define (compiler-source-overlay-entry-count
+  [overlay : (& overlay source_overlay.CompilerSourceOverlay)]) : i64
+  (overlay_entry_vec.len (& overlay.entries)))
 
 (defstruct CompilerCheckOverlayResult
   (check check_core.ResultCompilerCheck)
@@ -1085,10 +1090,7 @@
       (source_overlay.compiler-source-content-eq?
         (& again.content)
         (& first.content))
-      (=
-        (source_overlay.compiler-source-overlay-entry-count
-          (& provider.overlay))
-        0))))
+      (= (compiler-source-overlay-entry-count (& provider.overlay)) 0))))
 
 (define (compiler-source-overlay-tests-ok?) : bool
   (and

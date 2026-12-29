@@ -1,0 +1,148 @@
+# Branded pool builder + vector push across package interface (.tli) on both
+# prebuilt and source stdlib routes, plus hostile outer-allocation leak cases.
+do none
+target -
+opt -
+
+case branded-pool-tli
+file dep_pool/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_pool/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.vector)
+(import (vector.vector String) as strings)
+
+(defstruct Pool
+  (:lifetimes r)
+  (home (arena.Arena r))
+  (names (in r strings.Vec))
+  (last (in r String)))
+
+(define (mk [home : (arena.Arena r)]) : (Pool r)
+  (let
+    [v (in-arena home (strings.new))]
+    [s (in-arena home (string.append "init" "!"))]
+    (Pool home v s)))
+
+(define (store! [pool : (&mut (Pool r))]) : unit
+  (in-arena
+    pool.home
+    (let
+      [s1 (string.append "pkg-" "entry-0123456789")]
+      [s2 (string.append "pkg-" "entry-0123456789")]
+      (strings.push-ref! (&mut pool.names) s1)
+      (set! pool.last s2))))
+
+(define (verify [pool : (& (Pool r))] [expected : i64]) : i64
+  (let
+    [n (strings.len (& pool.names))]
+    [first (strings.get (& pool.names) 0 "")]
+    [last (strings.get (& pool.names) (- expected 1) "")]
+    (if (and
+      (= n expected)
+      (string-eq first "pkg-entry-0123456789")
+      (string-eq last pool.last))
+      42
+      7)))
+
+(define (bad-arg! [pool : (&mut (Pool r))] [s : String]) : unit
+  (in-arena pool.home (strings.push-ref! (&mut pool.names) s)))
+
+(define (bad-local! [pool : (&mut (Pool r))]) : unit
+  (let
+    [s (string.append "outer-" "leak")]
+    (in-arena pool.home (strings.push-ref! (&mut pool.names) s))))
+end-file
+file app_ok/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_pool")))
+end-file
+file app_ok/src/main.tl
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(import dep.src.lib as D)
+
+(unsafe (extern (tl_arena_poison_enable) : unit (:safe)))
+
+(define (main) : i64
+  (unsafe
+    (tl_arena_poison_enable))
+  (let
+    [home (arena.make)]
+    [pool (D.mk home)]
+    (with-arena
+      outer
+      (for [_ (iterator.range 0 12)]
+        (let
+          [noise (string.append "OUTER_POISON_XXXXXXXX" "YYYY")]
+          (with-arena
+            inner
+            (when
+              (= (string.string-length (string.append noise "_Z")) 27)
+              (D.store! (&mut pool))
+              (D.store! (&mut pool)))))))
+    (let
+      [churn (string.append "CHURN_1111111111111111" "22222222")]
+      (if (= (string.string-length churn) 30)
+        (D.verify (& pool) 24)
+        1))))
+end-file
+file app_bad_arg/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_pool")))
+end-file
+file app_bad_arg/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as D)
+
+(define (main) : i64
+  (let
+    [home (arena.make)]
+    [pool (D.mk home)]
+    (with-arena tmp (D.bad-arg! (&mut pool) (string.append "a" "b")))
+    0))
+end-file
+file app_bad_local/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_pool")))
+end-file
+file app_bad_local/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as D)
+
+(define (main) : i64
+  (let
+    [home (arena.make)]
+    [pool (D.mk home)]
+    (with-arena tmp (D.bad-local! (&mut pool)))
+    0))
+end-file
+
+step ok
+run run --manifest-path "{{dir}}/app_ok/typelisp.pkg" --target {{host-target}}
+exit 42
+step ok-src
+run run --manifest-path "{{dir}}/app_ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step bad-arg
+run build --manifest-path "{{dir}}/app_bad_arg/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: cannot call `bad-arg!` here: it allocates in the active arena and may store an allocation through this argument
+step bad-arg-src
+run build --manifest-path "{{dir}}/app_bad_arg/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: cannot call `bad-arg!` here: it allocates in the active arena and may store an allocation through this argument
+step bad-local
+run build --manifest-path "{{dir}}/app_bad_local/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: cannot call `bad-local!` here: it allocates in the active arena and may store an allocation through this argument
+step bad-local-src
+run build --manifest-path "{{dir}}/app_bad_local/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: cannot call `bad-local!` here: it allocates in the active arena and may store an allocation through this argument

@@ -36,6 +36,9 @@ case "$SAFETY_WORKERS" in
     1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;;
     *) fail "invalid TYPELISP_SAFETY_WORKERS: $SAFETY_WORKERS (expected 1-8)" ;;
 esac
+if [ "${TYPELISP_SAFETY_WORKERS+x}" != x ] && [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+    SAFETY_WORKERS=1
+fi
 SAFETY_CHECK_CHUNK_SIZE=${TYPELISP_SAFETY_CHECK_CHUNK_SIZE:-128}
 SAFETY_RUN_CHUNK_SIZE=${TYPELISP_SAFETY_RUN_CHUNK_SIZE:-24}
 SAFETY_JOB_CAP_MIB=448
@@ -176,6 +179,7 @@ classify_check_batch_stream() {
     _ccb_rej=$6
     _ccb_label=$7
     _ccb_parity=${8:-}
+    _ccb_checked=${9:-}
 
     _ccb_status=$(classify_check_status "$_ccb_rc")
     if [ "$_ccb_status" != normal ]; then
@@ -203,6 +207,7 @@ classify_check_batch_stream() {
         -v route="$_ccb_route" \
         -v rej_file="$_ccb_rej" \
         -v parity_file="$_ccb_parity" \
+        -v checked_file="$_ccb_checked" \
         -v label="$_ccb_label" \
         -v repo_root="${ROOT_HOST:-}" \
         -v work_root="${WORKDIR_HOST:-}" "$DIAGNOSTIC_PATH_AWK"'
@@ -301,12 +306,10 @@ classify_check_batch_stream() {
                     fail_entry(case_label " rendered an internal typecheck error transport instead of decoding it", out_n, err_n)
             }
         }
-        # Arena brands and unsupported CTFE call symbols have per-compilation
-        # IDs. Preserve names, kinds and equality by numbering on first use.
+        # Arena brands have per-compilation IDs. Preserve kinds and equality by
+        # numbering on first use.
         function normalize_diagnostic_ids(line,    pattern, id, kind, normalized) {
             pattern = "arena-brand/(ordinary|atomic)#[0-9]+"
-            if (line ~ /^error\[E0506\]: unsupported compile-time call .* resolved as /)
-                pattern = "#[0-9]+"
             while (match(line, pattern)) {
                 id = substr(line, RSTART, RLENGTH)
                 kind = id
@@ -461,6 +464,10 @@ classify_check_batch_stream() {
                 fail_entry(label " unexpected trailing line after CHECK_BATCH_END: " trailing, 0, 0)
             close(rej_file)
             if (parity_file != "") close(parity_file)
+            if (checked_file != "") {
+                printf "%d\n", total > checked_file
+                close(checked_file)
+            }
             exit 0
         }
     ' < "$_ccb_out"
@@ -525,11 +532,11 @@ count_and_validate_manifest() {
 }
 
 # Plan all manifest cases into parallel pool jobs:
-#   - check-depth-NN: the 3 slow depth-255..257 fixtures, queued first so they
-#     never tail-straggle
-#   - run-compile-NN -> run-exec-NN: compile --batch + assemble/link/exec chunks
+#   - heavy check-host-NN chunks first (LPT-sorted) so slow network/sync/compiler
+#     batches never tail-straggle
 #   - check-win-src-01 / check-win-emb-01: Windows-target source & embedded routes
-#   - check-host-NN: remaining check-ok / check-fail chunks
+#   - run-compile-NN -> run-exec-NN: compile --batch + assemble/link/exec chunks
+#   - remaining light check-host-NN chunks last to pack the tail tightly
 plan_safety_pool() {
     JOBS_DIR="$WORKDIR/jobs"
     RUN_DIR="$WORKDIR/run"
@@ -538,58 +545,25 @@ plan_safety_pool() {
     POOL_QUEUE="$JOBS_DIR/pool.queue"
     : > "$POOL_QUEUE"
 
-    # Pass 1: validate every manifest row, resolve any @loc{...} anchors, verify
-    # source files exist, and emit one resolved manifest for deterministic chunking.
-    RESOLVED_MANIFEST="$WORKDIR/manifest.resolved"
-    : > "$RESOLVED_MANIFEST"
-    row_order=0
-    while IFS='|' read -r case_id mode source expected_code stderr_contains || [ -n "$case_id" ]; do
-        case "$case_id" in
-            "" | \#*) continue ;;
-        esac
-        [ -n "$mode" ] || fail "$case_id missing mode"
-        [ -n "$source" ] || fail "$case_id missing source"
-        [ -f "$source" ] || fail "$case_id source does not exist: $source"
-        case "$mode" in
-            check-ok | check-ok-windows)
-                diagnostic_source=$source
-                ;;
-            check-fail)
-                [ -n "$stderr_contains" ] && [ "$stderr_contains" != "-" ] ||
-                    fail "$case_id check-fail missing stderr expectation"
-                diagnostic_source=$source
-                if [ "$expected_code" != "-" ]; then
-                    diagnostic_source=$expected_code
-                    case "$diagnostic_source" in
-                        *'@loc{'*)
-                            diagnostic_source=$(resolve_source_locations "$diagnostic_source") ||
-                                fail "$case_id invalid diagnostic location"
-                            ;;
-                    esac
-                fi
-                ;;
-            check-fail-windows)
-                [ -n "$stderr_contains" ] && [ "$stderr_contains" != "-" ] ||
-                    fail "$case_id check-fail-windows missing stderr expectation"
-                diagnostic_source=$source
-                ;;
-            run-exit)
-                diagnostic_source=$expected_code
-                ;;
-            run-trap)
-                [ -n "$stderr_contains" ] && [ "$stderr_contains" != "-" ] ||
-                    fail "$case_id run-trap missing stderr expectation"
-                diagnostic_source=$expected_code
-                ;;
-            *)
-                fail "$case_id has unknown safety corpus mode: $mode"
-                ;;
-        esac
-        row_order=$((row_order + 1))
-        printf '%s|%s|%s|%s|%s|%s\n' \
-            "$row_order" "$case_id" "$mode" "$source" "$diagnostic_source" "$stderr_contains" \
-            >> "$RESOLVED_MANIFEST"
-    done < "$NORMALIZED_MANIFEST"
+    # Resolve any @loc{...} diagnostic anchors up front (only matching rows
+    # invoke resolve_source_locations, avoiding a per-row shell loop).
+    ANCHORS_FILE="$WORKDIR/manifest.anchors"
+    : > "$ANCHORS_FILE"
+    if grep -q '@loc{' "$NORMALIZED_MANIFEST"; then
+        grep '@loc{' "$NORMALIZED_MANIFEST" |
+            while IFS='|' read -r _cid _mode _src _exp _needle || [ -n "$_cid" ]; do
+                case "$_cid" in
+                    "" | \#*) continue ;;
+                esac
+                case "$_mode:$_exp" in
+                    check-fail:*'@loc{'*)
+                        _resolved=$(resolve_source_locations "$_exp") ||
+                            fail "$_cid invalid diagnostic location"
+                        printf '%s|%s\n' "$_cid" "$_resolved"
+                        ;;
+                esac
+            done > "$ANCHORS_FILE"
+    fi
 
     ROOT_HOST=$(host_path "$ROOT")
     WORKDIR_HOST=$(host_path "$WORKDIR_ABS")
@@ -598,6 +572,7 @@ plan_safety_pool() {
     JOBS_DIR_HOST=$(host_path "$WORKDIR_ABS/jobs")
 
     awk -F '|' \
+        -v anchors_file="$ANCHORS_FILE" \
         -v jobs_dir="$JOBS_DIR" \
         -v root_host="$ROOT_HOST" \
         -v run_dir_host="$RUN_DIR_HOST" \
@@ -607,6 +582,11 @@ plan_safety_pool() {
         -v run_chunk_size="$SAFETY_RUN_CHUNK_SIZE" \
         -v cap="$SAFETY_JOB_CAP_MIB" \
         -v queue="$POOL_QUEUE" '
+        function fail_plan(msg) {
+            print "FAIL: " msg > "/dev/stderr"
+            failed = 1
+            exit 1
+        }
         function safe_name(s,    out) {
             out = s
             gsub(/[/\\:]/, "_", out)
@@ -616,30 +596,97 @@ plan_safety_pool() {
             if (needs == "") needs = "-"
             print name "|" cap "|" needs >> queue
         }
-        {
-            order = $1
-            cid = $2
-            mode = $3
-            src = $4
-            diag = $5
-            needle = $6
-            if (mode == "check-ok" || mode == "check-fail") {
-                if (cid == "region_type_depth_255_loan_reject" ||
-                    cid == "lifetime_shape_depth_256_check" ||
-                    cid == "lifetime_shape_depth_257_reject") {
-                    depth_n++
-                    depth_rows[depth_n] = $0
-                    depth_srcs[depth_n] = src
+        function verify_and_weight_source(cid, src, want_weight,    rc, fline, w) {
+            if (src in src_checked) {
+                if (want_weight && !(src in src_weight)) {
+                    # Already checked for non-host mode; weigh now.
                 } else {
-                    host_n++
-                    host_rows[host_n] = $0
-                    host_srcs[host_n] = src
+                    return
                 }
+            }
+            w = 0
+            rc = (getline fline < src)
+            if (rc < 0) fail_plan(cid " source does not exist: " src)
+            src_checked[src] = 1
+            if (want_weight) {
+                while (rc > 0) {
+                    w += length(fline) + 1
+                    if (fline ~ /\(import[[:space:]]+compiler_/) {
+                        w += 50000
+                    } else if (fline ~ /\(import[[:space:]]+stdlib\.net\./) {
+                        w += 30000
+                    } else if (fline ~ /\(import[[:space:]]+stdlib\.(sync|fs|process|http|tls|crypto)/) {
+                        w += 10000
+                    } else if (fline ~ /\(import[[:space:]]+\((sync|thread)\./) {
+                        w += 8000
+                    } else if (fline ~ /\(import[[:space:]]+stdlib\./) {
+                        w += 1000
+                    } else if (fline ~ /\(import[[:space:]]/) {
+                        w += 500
+                    }
+                    rc = (getline fline < src)
+                }
+                src_weight[src] = w
+            }
+            close(src)
+        }
+        BEGIN {
+            while ((getline aline < anchors_file) > 0) {
+                sub(/\r$/, "", aline)
+                sep = index(aline, "|")
+                if (sep > 1) anchors[substr(aline, 1, sep - 1)] = substr(aline, sep + 1)
+            }
+            close(anchors_file)
+            row_order = 0
+        }
+        {
+            sub(/\r$/, "")
+            cid = $1
+            if (cid == "" || cid ~ /^#/) next
+            mode = $2
+            src = $3
+            exp_code = $4
+            needle = $5
+            if (mode == "") fail_plan(cid " missing mode")
+            if (src == "") fail_plan(cid " missing source")
+            if (mode == "check-ok" || mode == "check-ok-windows") {
+                diag = src
+            } else if (mode == "check-fail") {
+                if (needle == "" || needle == "-") fail_plan(cid " check-fail missing stderr expectation")
+                diag = src
+                if (exp_code != "-") {
+                    if (index(exp_code, "@loc{") > 0) {
+                        if (!(cid in anchors)) fail_plan(cid " invalid diagnostic location")
+                        diag = anchors[cid]
+                    } else {
+                        diag = exp_code
+                    }
+                }
+            } else if (mode == "check-fail-windows") {
+                if (needle == "" || needle == "-") fail_plan(cid " check-fail-windows missing stderr expectation")
+                diag = src
+            } else if (mode == "run-exit") {
+                diag = exp_code
+            } else if (mode == "run-trap") {
+                if (needle == "" || needle == "-") fail_plan(cid " run-trap missing stderr expectation")
+                diag = exp_code
+            } else {
+                fail_plan(cid " has unknown safety corpus mode: " mode)
+            }
+            row_order++
+            resolved = row_order "|" cid "|" mode "|" src "|" diag "|" needle
+            if (mode == "check-ok" || mode == "check-fail") {
+                verify_and_weight_source(cid, src, 1)
+                host_n++
+                host_rows[host_n] = resolved
+                host_srcs[host_n] = src
             } else if (mode == "check-ok-windows" || mode == "check-fail-windows") {
+                verify_and_weight_source(cid, src, 0)
                 win_n++
-                win_rows[win_n] = $0
+                win_rows[win_n] = resolved
                 win_srcs[win_n] = src
-            } else if (mode == "run-exit" || mode == "run-trap") {
+            } else {
+                verify_and_weight_source(cid, src, 0)
                 run_n++
                 run_ids[run_n] = cid
                 run_modes[run_n] = mode
@@ -649,17 +696,80 @@ plan_safety_pool() {
             }
         }
         END {
-            # 1. Slow depth-255..257 fixtures first (one per job).
-            for (i = 1; i <= depth_n; i++) {
-                job = sprintf("check-depth-%02d", i)
-                print depth_rows[i] > (jobs_dir "/" job ".meta")
-                print root_host "/" depth_srcs[i] > (jobs_dir "/" job ".list")
+            if (failed) exit 1
+
+            # Group host check-ok / check-fail rows by source so duplicate-source
+            # rows share one chunk and one batch entry, then LPT-sort by weight.
+            host_uniq_n = 0
+            host_chunks = 0
+            for (i = 1; i <= host_n; i++) {
+                src_file = host_srcs[i]
+                if (!(src_file in host_src_chunk)) {
+                    c = int(host_uniq_n / check_chunk_size) + 1
+                    host_uniq_n++
+                    if (c > host_chunks) host_chunks = c
+                    host_src_chunk[src_file] = c
+                    host_chunk_srcs[c, ++host_chunk_src_n[c]] = src_file
+                }
+                c = host_src_chunk[src_file]
+                host_chunk_rows[c, ++host_chunk_row_n[c]] = host_rows[i]
+            }
+            for (c = 1; c <= host_chunks; c++) {
+                job = sprintf("check-host-%02d", c)
+                w = 0
+                for (ri = 1; ri <= host_chunk_row_n[c]; ri++) {
+                    print host_chunk_rows[c, ri] > (jobs_dir "/" job ".meta")
+                }
+                for (si = 1; si <= host_chunk_src_n[c]; si++) {
+                    src_file = host_chunk_srcs[c, si]
+                    print root_host "/" src_file > (jobs_dir "/" job ".list")
+                    w += src_weight[src_file]
+                }
                 close(jobs_dir "/" job ".meta")
                 close(jobs_dir "/" job ".list")
-                emit_job(job, "-")
+                host_job[c] = job
+                host_weight[c] = w
+                host_emitted[c] = 0
+            }
+            for (rank = 1; rank <= host_chunks; rank++) {
+                best = 0
+                for (c = 1; c <= host_chunks; c++) {
+                    if (host_emitted[c]) continue
+                    if (best == 0 || host_weight[c] > host_weight[best]) best = c
+                }
+                host_emitted[best] = 1
+                sorted_host_job[rank] = host_job[best]
             }
 
-            # 2. Run compile --batch + assemble/link/exec chunks.
+            # 1. Heaviest half of host check chunks first.
+            heavy_end = int((host_chunks + 1) / 2)
+            for (rank = 1; rank <= heavy_end; rank++) {
+                emit_job(sorted_host_job[rank], "-")
+            }
+
+            # 2. Windows-target source and embedded stdlib check batches.
+            if (win_n > 0) {
+                sjob = "check-win-src-01"
+                ejob = "check-win-emb-01"
+                for (i = 1; i <= win_n; i++) {
+                    print win_rows[i] > (jobs_dir "/" sjob ".meta")
+                    print win_rows[i] > (jobs_dir "/" ejob ".meta")
+                    if (!(win_srcs[i] in win_seen)) {
+                        win_seen[win_srcs[i]] = 1
+                        print win_srcs[i] > (jobs_dir "/" sjob ".list")
+                        print root_host "/" win_srcs[i] > (jobs_dir "/" ejob ".list")
+                    }
+                }
+                close(jobs_dir "/" sjob ".meta")
+                close(jobs_dir "/" sjob ".list")
+                close(jobs_dir "/" ejob ".meta")
+                close(jobs_dir "/" ejob ".list")
+                emit_job(sjob, "-")
+                emit_job(ejob, "-")
+            }
+
+            # 3. Run compile --batch + assemble/link/exec chunks in the middle
+            # so slow runtime chunks finish well ahead of the tail.
             run_chunks = int((run_n + run_chunk_size - 1) / run_chunk_size)
             for (c = 1; c <= run_chunks; c++) {
                 cjob = sprintf("run-compile-%02d", c)
@@ -688,102 +798,39 @@ plan_safety_pool() {
                 emit_job(ejob, cjob)
             }
 
-            # 3. Windows-target source and embedded stdlib check batches.
-            if (win_n > 0) {
-                sjob = "check-win-src-01"
-                ejob = "check-win-emb-01"
-                for (i = 1; i <= win_n; i++) {
-                    print win_rows[i] > (jobs_dir "/" sjob ".meta")
-                    print win_rows[i] > (jobs_dir "/" ejob ".meta")
-                    if (!(win_srcs[i] in win_seen)) {
-                        win_seen[win_srcs[i]] = 1
-                        print win_srcs[i] > (jobs_dir "/" sjob ".list")
-                        print root_host "/" win_srcs[i] > (jobs_dir "/" ejob ".list")
-                    }
-                }
-                close(jobs_dir "/" sjob ".meta")
-                close(jobs_dir "/" sjob ".list")
-                close(jobs_dir "/" ejob ".meta")
-                close(jobs_dir "/" ejob ".list")
-                emit_job(sjob, "-")
-                emit_job(ejob, "-")
+            # 4. Lightest host check chunks last to pack the tail tightly.
+            for (rank = heavy_end + 1; rank <= host_chunks; rank++) {
+                emit_job(sorted_host_job[rank], "-")
             }
 
-            # 4. Remaining host check-ok / check-fail chunks, grouped by source so
-            # duplicate-source rows (including across manifest fragments) share one
-            # chunk and one batch entry, then LPT-sorted so compiler-importing and
-            # larger chunks start before light chunks.
-            host_uniq_n = 0
-            host_chunks = 0
-            for (i = 1; i <= host_n; i++) {
-                src_file = host_srcs[i]
-                if (!(src_file in host_src_chunk)) {
-                    c = int(host_uniq_n / check_chunk_size) + 1
-                    host_uniq_n++
-                    if (c > host_chunks) host_chunks = c
-                    host_src_chunk[src_file] = c
-                    host_chunk_srcs[c, ++host_chunk_src_n[c]] = src_file
-                }
-                c = host_src_chunk[src_file]
-                host_chunk_rows[c, ++host_chunk_row_n[c]] = host_rows[i]
-            }
-            for (c = 1; c <= host_chunks; c++) {
-                job = sprintf("check-host-%02d", c)
-                w = 0
-                for (ri = 1; ri <= host_chunk_row_n[c]; ri++) {
-                    print host_chunk_rows[c, ri] > (jobs_dir "/" job ".meta")
-                }
-                for (si = 1; si <= host_chunk_src_n[c]; si++) {
-                    src_file = host_chunk_srcs[c, si]
-                    print root_host "/" src_file > (jobs_dir "/" job ".list")
-                    while ((getline fline < src_file) > 0) {
-                        w += length(fline) + 1
-                        if (fline ~ /\(import[[:space:]]+compiler_/) {
-                            w += 50000
-                        } else if (fline ~ /\(import[[:space:]]+stdlib\./) {
-                            w += 1000
-                        } else if (fline ~ /\(import[[:space:]]/) {
-                            w += 500
-                        }
-                    }
-                    close(src_file)
-                }
-                close(jobs_dir "/" job ".meta")
-                close(jobs_dir "/" job ".list")
-                host_job[c] = job
-                host_weight[c] = w
-                host_emitted[c] = 0
-            }
-            for (rank = 1; rank <= host_chunks; rank++) {
-                best = 0
-                for (c = 1; c <= host_chunks; c++) {
-                    if (host_emitted[c]) continue
-                    if (best == 0 || host_weight[c] > host_weight[best]) {
-                        best = c
-                    }
-                }
-                host_emitted[best] = 1
-                emit_job(host_job[best], "-")
-            }
-
-            printf "%d|%d|%d\n", depth_n + host_n, win_n, run_n > (jobs_dir "/plan.counts")
+            printf "%d|%d|%d\n", host_n, win_n, run_n > (jobs_dir "/plan.counts")
             close(jobs_dir "/plan.counts")
         }
-    ' "$RESOLVED_MANIFEST"
+    ' "$NORMALIZED_MANIFEST"
 }
 
 prepare_interpreted_stdlib() (
     # Byte-equivalent source modules can use the embedded catalog (#8765).
     # The trailing non-prose comment keeps this scratch copy on the interpreter.
+    dst="$WORKDIR_ABS/source-stdlib-cwd/stdlib"
     cd "$ROOT/stdlib"
-    find . -name '*.tl' -type f -exec sh -e -c '
-        destination=$1
-        shift
-        for source do
-            mkdir -p "$destination/${source%/*}"
-            { cat "$source" && printf "\n;; safety corpus interpreter control\n"; } > "$destination/$source"
-        done
-    ' sh "$WORKDIR_ABS/source-stdlib-cwd/stdlib" {} +
+    find . -type d | (cd "$dst" && xargs sh -e -c '[ "$#" -eq 0 ] || mkdir -p -- "$@"' sh)
+    awk -v d="$dst" '
+        {
+            sub(/\r$/, "")
+            if ($0 == "") next
+            src = $0
+            out = d "/" src
+            while ((rc = (getline line < src)) > 0) print line > out
+            if (rc < 0) {
+                print "FAIL: cannot read stdlib source: " src > "/dev/stderr"
+                exit 1
+            }
+            print ";; safety corpus interpreter control" > out
+            close(src)
+            close(out)
+        }
+    ' "$WORKDIR_ABS/stdlib-sources"
 )
 
 prepare_integration_root() (
@@ -791,16 +838,18 @@ prepare_integration_root() (
     # Keep names such as process_runtime.tl from shadowing the embedded copy.
     mkdir -p "$WORKDIR_ABS/fixtures/tests"
     cp -R "$ROOT/tests/integration" "$WORKDIR_ABS/fixtures/tests"
-    cd "$ROOT/stdlib"
-    find . -name '*.tl' -type f -exec sh -e -c '
-        destination=$1
-        shift
-        for source do
-            if [ -f "$destination/$source" ]; then
-                rm "$destination/$source"
-            fi
-        done
-    ' sh "$WORKDIR_ABS/fixtures/tests/integration" {} +
+    cd "$WORKDIR_ABS/fixtures/tests/integration"
+    awk '
+        {
+            sub(/\r$/, "")
+            if ($0 == "") next
+            if ((getline _ < $0) >= 0) {
+                close($0)
+                print
+            }
+        }
+    ' "$WORKDIR_ABS/stdlib-sources" |
+        xargs sh -e -c '[ "$#" -eq 0 ] || rm -f -- "$@"' sh
 )
 
 prepare_source_only_stdlib() (
@@ -816,11 +865,30 @@ prepare_source_only_stdlib() (
     find . -name '*.tl' -type f | sed 's,^\./,,' |
         LC_ALL=C sort > "$WORKDIR_ABS/stdlib-sources"
     LC_ALL=C comm -23 "$WORKDIR_ABS/stdlib-sources" "$WORKDIR_ABS/embedded-sources" > "$WORKDIR_ABS/source-only-sources"
-    while IFS= read -r source; do
-        destination="$WORKDIR_ABS/source-only-stdlib/$source"
-        mkdir -p "$(dirname -- "$destination")"
-        cp "$source" "$destination"
-    done < "$WORKDIR_ABS/source-only-sources"
+    awk '
+        {
+            sub(/\r$/, "")
+            if ($0 == "") next
+            d = ($0 ~ /\//) ? $0 : "."
+            if (d != ".") sub(/\/[^\/]+$/, "", d)
+            if (!seen[d]++) print d
+        }
+    ' "$WORKDIR_ABS/source-only-sources" > "$WORKDIR_ABS/source-only-dirs"
+    awk '$0 != "."' "$WORKDIR_ABS/source-only-dirs" |
+        (cd "$WORKDIR_ABS/source-only-stdlib" && xargs sh -e -c '[ "$#" -eq 0 ] || mkdir -p -- "$@"' sh)
+    while IFS= read -r dir; do
+        target="$WORKDIR_ABS/source-only-stdlib"
+        [ "$dir" = . ] || target="$target/$dir"
+        awk -v want="$dir" '
+            {
+                sub(/\r$/, "")
+                d = ($0 ~ /\//) ? $0 : "."
+                if (d != ".") sub(/\/[^\/]+$/, "", d)
+                if (d == want) print
+            }
+        ' "$WORKDIR_ABS/source-only-sources" |
+            xargs -n 64 sh -e -c 't=$1; shift; [ "$#" -eq 0 ] || cp -- "$@" "$t/"' sh "$target"
+    done < "$WORKDIR_ABS/source-only-dirs"
 )
 
 run_host_batch() (
@@ -850,7 +918,13 @@ run_check_batch_job() {
     fi
     _out="$_stem.stdout"
     _err="$_stem.stderr"
-    _rej="$_stem.rejections"
+    if [ "$_route" = host-embedded ]; then
+        _rej="$_stem.rejections"
+        _checked=
+    else
+        _rej="$JOBS_DIR/$_job.rejections.tsv"
+        _checked="$JOBS_DIR/$_job.checked"
+    fi
     _parity=
     _list_host="$JOBS_DIR_HOST/$_job.list"
     _rc=0
@@ -884,14 +958,10 @@ run_check_batch_job() {
             ;;
     esac
     set -e
-    classify_check_batch_stream "$_meta" "$_out" "$_err" "$_rc" "$_route" "$_rej" "$_job ($_route)" "$_parity" || return 1
+    classify_check_batch_stream "$_meta" "$_out" "$_err" "$_rc" "$_route" "$_rej" "$_job ($_route)" "$_parity" "$_checked" || return 1
     if [ "$_route" = host-embedded ]; then
         require_check_parity "$_job" "$JOBS_DIR/$_job.parity" "$_parity" || return 1
-    else
-        mv "$_rej" "$JOBS_DIR/$_job.rejections.tsv"
     fi
-    _count=$(wc -l < "$_meta" | tr -d ' ')
-    printf '%s\n' "$_count" > "$JOBS_DIR/$_job.checked"
 }
 
 run_compile_batch_job() {
@@ -936,14 +1006,35 @@ run_compile_batch_job() {
 verify_run_compile_parity() {
     _compile_job=$1
     _compile_stem="$JOBS_DIR/$_compile_job"
-    for _suffix in '' .embedded; do
-        awk -v repo_root="$ROOT_HOST" -v work_root="$WORKDIR_HOST" "$DIAGNOSTIC_PATH_AWK"'
-            { sub(/\r$/, ""); print normalize_diagnostic_paths($0) }
-        ' "$_compile_stem$_suffix.stderr" > "$_compile_stem$_suffix.compile-diagnostics" || return 1
-    done
-    if ! diff -u "$_compile_stem.compile-diagnostics" "$_compile_stem.embedded.compile-diagnostics"; then
-        fail "$_compile_job host-embedded compile diagnostics differ from interpreted host"
-    fi
+    awk -v label="$_compile_job" \
+        -v repo_root="$ROOT_HOST" \
+        -v work_root="$WORKDIR_HOST" \
+        -v host_file="$_compile_stem.stderr" \
+        -v emb_file="$_compile_stem.embedded.stderr" "$DIAGNOSTIC_PATH_AWK"'
+        BEGIN {
+            line_no = 0
+            while (1) {
+                hr = (getline h < host_file)
+                er = (getline e < emb_file)
+                if (hr < 0 || er < 0) {
+                    print "FAIL: " label " could not read compile diagnostics" > "/dev/stderr"
+                    exit 1
+                }
+                if (hr == 0 && er == 0) break
+                line_no++
+                if (hr == 1) { sub(/\r$/, "", h); h = normalize_diagnostic_paths(h) } else h = "<eof>"
+                if (er == 1) { sub(/\r$/, "", e); e = normalize_diagnostic_paths(e) } else e = "<eof>"
+                if (hr != er || h != e) {
+                    print "FAIL: " label " host-embedded compile diagnostics differ from interpreted host at line " line_no > "/dev/stderr"
+                    print "  host:          " h > "/dev/stderr"
+                    print "  host-embedded: " e > "/dev/stderr"
+                    exit 1
+                }
+            }
+            close(host_file)
+            close(emb_file)
+        }
+    ' || return 1
     if [ "$BUILD_TARGET" = windows-x86_64 ]; then
         _source_outputs="$_compile_stem.artifacts"
         _embedded_outputs="$_compile_stem.embedded.artifacts"
@@ -976,7 +1067,7 @@ run_exec_chunk_job() {
 bounded_pool_run_job() {
     _bp_job=$1
     case "$_bp_job" in
-        check-depth-* | check-host-*)
+        check-host-*)
             run_check_batch_job "$_bp_job" host &&
                 run_check_batch_job "$_bp_job" host-embedded
             ;;
@@ -1034,9 +1125,9 @@ if ci_local_scope_active &&
 fi
 
 plan_safety_pool
+prepare_source_only_stdlib
 prepare_interpreted_stdlib
 prepare_integration_root
-prepare_source_only_stdlib
 POOL_DIR="$WORKDIR/pool"
 bounded_pool_init "$POOL_DIR" "$SAFETY_POOL_BUDGET_MIB" "$POOL_QUEUE" ||
     fail "infrastructure-resource-failure: failed to initialize safety worker pool"
@@ -1067,7 +1158,7 @@ while IFS='|' read -r _qjob _qcap _qneeds; do
         '' | *[!0-9]*) fail "infrastructure-resource-failure: invalid count for $_qjob" ;;
     esac
     case "$_qjob" in
-        check-depth-* | check-host-* | run-exec-*)
+        check-host-* | run-exec-*)
             checked=$((checked + _n))
             ;;
         check-win-src-*)

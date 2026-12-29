@@ -11,10 +11,10 @@ file struct_field.tl
 (defstruct TwoWords
   (a i64)
   (b i64))
-(extern float-int (:symbol "c_float_int") : FloatInt)
-(extern two-words (:symbol "c_two_words") : TwoWords)
-(define (field) (:cold) : i64 (cast float-int.b : i64))
-(define (second) (:cold) : i64 two-words.b)
+(unsafe (extern float-int (:symbol "c_float_int") : FloatInt))
+(unsafe (extern two-words (:symbol "c_two_words") : TwoWords))
+(define (field) (:cold) : i64 (cast (unsafe float-int.b) : i64))
+(define (second) (:cold) : i64 (unsafe two-words.b))
 (define (main) : i64 (+ (field) (second)))
 end-file
 
@@ -92,16 +92,16 @@ file -x provider/src/lib.tl
 (defstruct TwoWords
   (a i64)
   (b i64))
-(extern float-int (:symbol "tl_structs_float_int") : FloatInt)
-(extern two-words (:symbol "tl_structs_two_words") : TwoWords)
-(extern no (:symbol "tl_narrow_false") : bool)
-(extern (fill [base : i64]) : unit (:symbol "tl_structs_fill") (:link-arg "{{dir}}/structs.o") (:link-arg "{{dir}}/narrow.o"))
+(unsafe (extern float-int (:symbol "tl_structs_float_int") : FloatInt))
+(unsafe (extern two-words (:symbol "tl_structs_two_words") : TwoWords))
+(unsafe (extern no (:symbol "tl_narrow_false") : bool))
+(unsafe (extern (fill [base : i64]) : unit (:symbol "tl_structs_fill") (:link-arg "{{dir}}/structs.o") (:link-arg "{{dir}}/narrow.o")))
 (define off : bool false)
 (define small : i32 -3)
 (define (set-second [value : i32]) : unit
-  (set! float-int.b value))
+  (unsafe (set! float-int.b value)))
 (define (second-plus [comptime k : i64]) : i64
-  (+ k (+ (cast float-int.b : i64) (if no 1000 two-words.b))))
+  (+ k (+ (cast (unsafe float-int.b) : i64) (if (unsafe no) 1000 (unsafe two-words.b)))))
 end-file
 file app/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
@@ -112,18 +112,18 @@ file app/src/main.tl
 (define (swap [x : c.TwoWords]) : c.TwoWords
   (c.TwoWords x.b x.a))
 (define (main) : i64
-  (c.fill 10)
+  (unsafe (c.fill 10))
   (let
-    [copy c.float-int]
-    [swapped (swap c.two-words)]
+    [copy (unsafe c.float-int)]
+    [swapped (swap (unsafe c.two-words))]
     [off c.off]
     [small c.small]
     (c.set-second (cast 77 : i32))
     (cond
       [(!= (cast copy.b : i64) 12) 1]
       [(!= (+ (* 100 swapped.a) swapped.b) 1211) 2]
-      [c.no 3]
-      [(!= (cast c.float-int.b : i64) 77) 4]
+      [(unsafe c.no) 3]
+      [(!= (cast (unsafe c.float-int.b) : i64) 77) 4]
       [(!= (c.second-plus 1) 90) 5]
       [off 6]
       [(!= (cast small : i64) -3) 7]

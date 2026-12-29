@@ -128,13 +128,15 @@
           (put! w (num! r.left-id) (owner! r.middle-id) (name! r.right-id))]
         [(= r.kind (ci.intern-structural-kind-macro-local))
           (cond
-            [(and (>= r.middle-id 2048) (< r.middle-id 3072))
+            [(= r.middle-id 2048)
+              (put! w (name! r.left-id) (scope! r.middle-id) (name! r.right-id))]
+            [(and (>= r.middle-id 3072) (< r.middle-id 4096))
               (match (cis.intern-structural-session-record-for-raw
                 (cis.InternStructuralSessionHandle w.session)
                 r.left-id)
                 [(Some def-rec) (owner! w def-rec.left-id)]
                 [(No) (ordinal! w (- -1 r.left-id))])
-              (put! w (num! 2048) (name! r.right-id))]
+              (put! w (num! 3072) (name! r.right-id))]
             [(and (>= r.middle-id 1024) (< r.middle-id 2048))
               (put! w (num! 1024) (name! r.right-id))]
             [else

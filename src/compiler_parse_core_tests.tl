@@ -20,6 +20,54 @@
 (import (option.option i64) as option_i64)
 (import compiler_parse_core as parser)
 
+;; Moved from compiler_parse_core.tl: test-only standalone parser adapters.
+(define (compiler-parse-semantic-origin-run
+  [decls : (& decls ast.AstDeclList)]
+  [slot : i64]) : parser.CompilerParseMaybeSemanticOriginRun
+  (parser.compiler-parse-semantic-origin-run-in-state
+    (parser.compiler-parse-control-from-cfg (sym_i64_env.sym-i64-empty))
+    decls
+    slot))
+
+(define (parse-ast-expr
+  [dispatch : sym_i64_env.SymI64Env]
+  [s : reader.SpannedSexpr]) : parser.ResultAstExpr
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [result : parser.ResultAstExpr
+      (parser.parse-ast-expr-with-pools dispatch pools s)]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (match result
+      [(Ok expr) (Ok expr)]
+      [(Err message) (Err (cdiag.compiler-diagnostic-untagged-message message))])))
+
+(define (parse-ast-decl-maybe
+  [dispatch : sym_i64_env.SymI64Env]
+  [s : reader.SpannedSexpr]) : parser.ResultAstMaybeDecl
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [result : parser.ResultAstMaybeDecl
+      (parser.parse-ast-decl-maybe-with-pools dispatch pools s)]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (match result
+      [(NoDecl) NoDecl]
+      [(SomeDecl decl) (SomeDecl decl)]
+      [(Decls decls) (Decls decls)]
+      [(Err message) (Err (cdiag.compiler-diagnostic-untagged-message message))])))
+
+(define (parse-ast-source-recovery-diagnostic-with-cfg
+  [path : String]
+  [src : (& str)]
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : parser.ResultAstProgramRecovery
+  (parser.parse-ast-source-recovery-diagnostic
+    path
+    src
+    cfgs
+    parser.parse-recovery-unlimited))
+
 (define (compiler-parse-origin-column-fixture [index : i64]) : parser.ParseSemanticOriginRecord
   (let
     [span : token.SourceSpan
@@ -217,7 +265,7 @@
 (define (parser-test-owns-text? [text : (& str)] [spelling : (& str)]) : bool
   (and
     (string.eq text spelling)
-    (not (ast.ast-string-same-storage? text spelling))))
+    (not (ast_tests.ast-string-same-storage? text spelling))))
 
 (define (parser-test-owns-parsed-strings?) : bool
   (let
@@ -535,7 +583,7 @@
   (parse-ast-program-with-cfg toks (parser.compiler-cfg-empty)))
 
 (define (parse-ast-source-recovery-diagnostic [path : String] [src : String]) : parser.ResultAstProgramRecovery
-  (parser.parse-ast-source-recovery-diagnostic-with-cfg
+  (parse-ast-source-recovery-diagnostic-with-cfg
     path
     (& src)
     (parser.compiler-cfg-empty)))
@@ -1552,7 +1600,7 @@
         "(defstruct Bad (:repr c) (:repr c) (x i64))"
         (& duplicate))
       (compiler-parse-diagnostic-code-is?
-        "(extern (bad [arg0 : i64]) : i64 (:abi stdcall))"
+        "(unsafe (extern (bad [arg0 : i64]) : i64 (:abi stdcall)))"
         (& unknown)))))
 
 ;; A parser error handed out as text has no kind tag, from every entry point
@@ -1571,11 +1619,11 @@
                 [dispatch : sym_i64_env.SymI64Env
                   (parser.compiler-parse-dispatch-env)]
                 (and
-                  (match (parser.parse-ast-expr dispatch form)
+                  (match (parse-ast-expr dispatch form)
                     [(Err message)
                       (string.eq message "parse: malformed binary expression")]
                     [(Ok _) false])
-                  (match (parser.parse-ast-decl-maybe dispatch form)
+                  (match (parse-ast-decl-maybe dispatch form)
                     [(Err message)
                       (string.eq message "parse: malformed binary expression")]
                     [_ false])
@@ -1710,13 +1758,13 @@
 
 (define (compiler-parse-raw-pointer-ok?) : bool
   (match (parser.parse-ast-source
-    "(extern (raw-map [arg0 : (Ptr i64)]) : (MutPtr (Ptr u8)))")
+    "(unsafe (extern (raw-map [arg0 : (Ptr i64)]) : (MutPtr (Ptr u8))))")
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
         (if (<= (ast.ast-decl-list-len (& decls)) 0)
           false
-          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+          (match (ast.ast-decl-list-unwrapped-ref-at (& decls) 0)
             [(Extern decl-meta name _ _ ty)
               (if (<= (ast.ast-decl-list-len (& decls)) 1)
                 (and
@@ -1761,25 +1809,25 @@
   [inputs : ast.AstExternLinkInputList]) : bool
   (and
     (= (ast.ast-extern-link-input-list-len (& inputs)) 3)
-    (compiler-parse-extern-link-row-ok? (& inputs) 0 0 "m" 76 90)
-    (compiler-parse-extern-link-row-ok? (& inputs) 1 1 "native/lib" 92 118)
+    (compiler-parse-extern-link-row-ok? (& inputs) 0 0 "m" 84 98)
+    (compiler-parse-extern-link-row-ok? (& inputs) 1 1 "native/lib" 100 126)
     (compiler-parse-extern-link-row-ok?
       (& inputs)
       2
       2
       "-Wl,--as-needed"
-      120
-      148)))
+      128
+      156)))
 
 (define (compiler-parse-extern-metadata-ok?) : bool
   (match (parser.parse-ast-source
-    "(extern (local-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\") (:link-lib \"m\") (:link-search \"native/lib\") (:link-arg \"-Wl,--as-needed\"))")
+    "(unsafe (extern (local-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\") (:link-lib \"m\") (:link-search \"native/lib\") (:link-arg \"-Wl,--as-needed\")))")
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
         (and
           (= (ast.ast-decl-list-len (& decls)) 1)
-          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+          (match (ast.ast-decl-list-unwrapped-ref-at (& decls) 0)
             [(Extern decl-meta name _ metadata ty)
               (let
                 [metadata-view : ast.AstExternMetadata
@@ -1794,7 +1842,7 @@
                     [(Metadata (C) _ _ _ _) true]
                     [_ false])
                   (compiler-parse-extern-link-inputs-ok?
-                    (ast.ast-extern-metadata-link-inputs metadata-view))
+                    (ast_tests.ast-extern-metadata-link-inputs metadata-view))
                   (match ty
                     [(Func args ret)
                       (let
@@ -1818,7 +1866,7 @@
 
 (define (compiler-parse-extern-varargs-metadata-rejected-ok?) : bool
   (compiler-parse-error-ok?
-    "(extern (snprintf [arg0 : (MutPtr u8)] [arg1 : i64] [arg2 : (Ptr u8)] [arg3 : f64]) : i32 (:abi c-varargs 3) (:symbol \"snprintf\"))"
+    "(unsafe (extern (snprintf [arg0 : (MutPtr u8)] [arg1 : i64] [arg2 : (Ptr u8)] [arg3 : f64]) : i32 (:abi c-varargs 3) (:symbol \"snprintf\")))"
     (parser.parse-ast-extern-c-varargs-legacy-message)))
 
 (define (compiler-parse-extern-head-typed-varargs-decl-ok?
@@ -1929,20 +1977,20 @@
 
 (define (compiler-parse-extern-function-head-varargs-ok?) : bool
   (match (parser.parse-ast-source
-    "(extern (snprintf [buf : (MutPtr u8)] [len : i64] [fmt : (Ptr u8)] [arg : ...f64]) : i32 (:symbol \"snprintf\"))
-(extern (printf [fmt : (Ptr u8)] ...) : i32 (:symbol \"printf\"))
-(extern (local-add [a : i64] [b : i64]) : i64 (:symbol \"foreign_add_exact\"))")
+    "(unsafe (extern (snprintf [buf : (MutPtr u8)] [len : i64] [fmt : (Ptr u8)] [arg : ...f64]) : i32 (:symbol \"snprintf\")))
+(unsafe (extern (printf [fmt : (Ptr u8)] ...) : i32 (:symbol \"printf\")))
+(unsafe (extern (local-add [a : i64] [b : i64]) : i64 (:symbol \"foreign_add_exact\")))")
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
         (and
           (= (ast.ast-decl-list-len (& decls)) 3)
           (compiler-parse-extern-head-typed-varargs-decl-ok?
-            (ast.ast-decl-list-ref-borrowed (& decls) 0))
+            (ast.ast-decl-list-unwrapped-ref-at (& decls) 0))
           (compiler-parse-extern-head-open-varargs-decl-ok?
-            (ast.ast-decl-list-ref-borrowed (& decls) 1))
+            (ast.ast-decl-list-unwrapped-ref-at (& decls) 1))
           (compiler-parse-extern-head-fixed-decl-ok?
-            (ast.ast-decl-list-ref-borrowed (& decls) 2))))]
+            (ast.ast-decl-list-unwrapped-ref-at (& decls) 2))))]
     [(Err _) false]))
 
 (define (compiler-parse-raw-pointer-ops-ok?) : bool
@@ -1988,8 +2036,8 @@
         "(define (neg) : i64 1)"
         "(unsafe (define (neg [a : i64]) : i64 a))"
         "(module m (define (neg [a : i64]) : i64 a))"
-        "(extern (neg [a : i64]) : i64)"
-        "(extern neg : (CFunc non-null (-> i64 i64)))"
+        "(unsafe (extern (neg [a : i64]) : i64))"
+        "(unsafe (extern neg : (CFunc non-null (-> i64 i64))))"
         "(defmacro (neg [a : Expr]) : i64 a)"
         "(defdispatch neg (scalar f))"
         "(defstruct neg (x i64))"
@@ -1999,8 +2047,8 @@
     ;; Only a `define` function or a `defmacro` can be called qualified.
     [unqualified : (__tl_dyn-array String)
       (__tl_make-array
-        "(extern (replace! [a : i64]) : i64)"
-        "(extern replace! : (CFunc non-null (-> i64 i64)))"
+        "(unsafe (extern (replace! [a : i64]) : i64))"
+        "(unsafe (extern replace! : (CFunc non-null (-> i64 i64))))"
         "(defdispatch replace! (scalar f))"
         "(defstruct replace! (x i64))"
         "(defenum E (Other) (replace! i64))"
@@ -3326,38 +3374,50 @@
 (define (compiler-parse-extern-metadata-error-tests-ok?) : bool
   (and
     (compiler-parse-error-ok?
-      "(extern (f) : i64 (:abi stdcall))"
+      "(unsafe (extern (f) : i64 (:abi stdcall)))"
       "parse: unknown extern ABI stdcall")
     (compiler-parse-error-ok?
-      "(extern (f) : i64 (:symbol bad))"
+      "(unsafe (extern (f) : i64 (:symbol bad)))"
       "parse: malformed extern :symbol metadata")
     (compiler-parse-error-ok?
-      "(extern (f) : i64 (:link-lib bad))"
+      "(unsafe (extern (f) : i64 (:link-lib bad)))"
       "parse: malformed extern :link-lib metadata")
     (compiler-parse-error-ok?
-      "(extern (f) : i64 (:link-arg \"\"))"
+      "(unsafe (extern (f) : i64 (:link-arg \"\")))"
       "parse: extern :link-arg must not be empty")
     (compiler-parse-error-ok?
-      "(extern (f) : i64 (:abi c) (:abi c))"
+      "(unsafe (extern (f) : i64 (:abi c) (:abi c)))"
       "parse: duplicate extern :abi metadata")
     (compiler-parse-error-ok?
-      "(extern (f) : i64 (:abi c-varargs))"
+      "(unsafe (extern (f) : i64 (:abi c-varargs)))"
       (parser.parse-ast-extern-c-varargs-legacy-message))
     (compiler-parse-error-ok?
-      "(extern (f) : i64 (:abi c-varargs -1))"
+      "(unsafe (extern (f) : i64 (:abi c-varargs -1)))"
       (parser.parse-ast-extern-c-varargs-legacy-message))
     (compiler-parse-error-ok?
-      "(extern (f ... [x : i64]) : i64)"
+      "(unsafe (extern (f ... [x : i64]) : i64))"
       "parse: extern varargs tail must be final")
     (compiler-parse-error-ok?
-      "(extern (f [x : i64] ...) (:abi c-varargs 1) : i64)"
+      "(unsafe (extern (f [x : i64] ...) (:abi c-varargs 1) : i64))"
       (parser.parse-ast-extern-c-varargs-legacy-message))
     (compiler-parse-error-ok?
-      "(extern (f) : i64 (:link \"x\"))"
+      "(unsafe (extern (f) : i64 (:link \"x\")))"
       "parse: unknown extern metadata :link")
     (compiler-parse-ok? "(unsafe (extern (f) : i64 (:safe)))")
     (compiler-parse-error-ok?
+      "(extern (f) : i64)"
+      "parse: a foreign declaration must be `(unsafe (extern ...))`; add `(:safe)` when every call is safe")
+    (compiler-parse-error-ok?
+      "(extern x : i64)"
+      "parse: a foreign declaration must be `(unsafe (extern ...))`; add `(:safe)` when every call is safe")
+    (compiler-parse-error-ok?
       "(extern (f) : i64 (:safe))"
+      "parse: a foreign declaration must be `(unsafe (extern ...))`; add `(:safe)` when every call is safe")
+    (compiler-parse-error-ok?
+      "(unsafe (extern x (:safe) : i64))"
+      "parse: (:safe) is only for an extern function without varargs inside `(unsafe ...)`")
+    (compiler-parse-error-ok?
+      "(unsafe (extern (f [x : i64] ...) : i64 (:safe)))"
       "parse: (:safe) is only for an extern function without varargs inside `(unsafe ...)`")
     (compiler-parse-error-ok?
       "(unsafe (extern (f) : i64 (:safe) (:safe)))"
@@ -3702,7 +3762,7 @@
   (and
     (compiler-parse-ok? "(define answer : i64 42)")
     (compiler-parse-ok? "(define (add [a : i64] [b : i64]) : i64 (+ a b))")
-    (compiler-parse-ok? "(extern (puts [arg0 : String]) : unit)")
+    (compiler-parse-ok? "(unsafe (extern (puts [arg0 : String]) : unit))")
     (compiler-parse-ok? "(defenum Maybe (Some i64) (None))")
     (compiler-parse-ok? "(defstruct Point (x i64) (y i64))")
     (compiler-parse-ok? "(import stdlib.core)")
@@ -3720,7 +3780,9 @@
     (compiler-parse-error-ok?
       "(define (main) : i64)"
       "parse: malformed function definition")
-    (compiler-parse-error-ok? "(extern puts)" "parse: malformed extern")
+    (compiler-parse-error-ok?
+      "(unsafe (extern puts))"
+      "parse: malformed extern")
     (compiler-parse-error-ok? "(defenum)" "parse: malformed defenum")
     (compiler-parse-error-ok? "(defstruct)" "parse: malformed defstruct")
     (compiler-parse-error-ok? "(import)" "parse: malformed import")))
@@ -4875,7 +4937,8 @@
           (& msg)
           "define :c-export cannot be used on functions with comptime parameters")]
       [(Ok _) false])
-    (match (parser.parse-ast-source "(extern (ext-fn) : i64 (:c-export \"a\"))")
+    (match (parser.parse-ast-source
+      "(unsafe (extern (ext-fn) : i64 (:c-export \"a\")))")
       [(Err msg) (string.contains (& msg) "unknown extern metadata :c-export")]
       [(Ok _) false])))
 
@@ -5244,7 +5307,7 @@
     "(import stdlib.test)
 (defstruct Point (x i64) (y i64))
 (defenum Maybe (None) (Some i64))
-(extern (io.emit-string [arg0 : String]) : unit)
+(unsafe (extern (io.emit-string [arg0 : String]) : unit))
 (define answer : i64 42)
 (define (main [argc : i64] [name : String]) : i64
   (let
@@ -5258,7 +5321,7 @@
           [else 0]))))")
     [(Ok program)
       (if (and
-        (= (compiler-parse-smoke-score program) 36)
+        (= (compiler-parse-smoke-score program) 46)
         (compiler-parse-nested-expr-span-ok?)
         (compiler-parse-error-span-ok?)
         (compiler-parse-reader-delimiter-diagnostics-ok?)

@@ -1,4 +1,5 @@
-(extern (fetch) : (CFunc non-null (-> (Ptr u8) i64)) (:symbol "tl_callee_first"))
+(unsafe
+  (extern (fetch) : (CFunc non-null (-> (Ptr u8) i64)) (:symbol "tl_callee_first")))
 
 (import tl_right as b)
 

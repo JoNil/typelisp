@@ -513,7 +513,9 @@
     (if (or (not closed) (= count 0))
       asm
       (let
-        [live : (MutPtr u8) (runtime.runtime-alloc count)]
+        [live : (MutPtr u8)
+          (unsafe
+            (runtime.runtime-alloc count))]
         (for [index (iterator.range 0 count)]
           (unsafe
             (ptr-write! (ptr-offset live index) 0)))

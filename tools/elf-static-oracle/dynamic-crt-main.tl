@@ -4,13 +4,20 @@
 (import stdlib.io)
 (import stdlib.string)
 
-(extern (crt_scale [value : i64]) : i64)
-(extern (getpid) : i32)
+(unsafe
+  (extern (crt_scale [value : i64]) : i64))
+
+(unsafe
+  (extern (getpid) : i32))
 
 (define (main) : i64
   (let
-    [pid : i32 (getpid)]
-    [value : i64 (crt_scale 21)]
+    [pid : i32
+      (unsafe
+        (getpid))]
+    [value : i64
+      (unsafe
+        (crt_scale 21))]
     (io.print
       "typelisp: {} {}\n"
       (string.int->string value)

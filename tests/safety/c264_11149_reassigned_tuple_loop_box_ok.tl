@@ -1,6 +1,7 @@
 ;; Regression for #11149: with arena poisoning on, a non-SSA loop-carried Box
 ;; stays live across the backedge after reassigning a tuple in the same function.
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (defstruct In
   (tag i64)

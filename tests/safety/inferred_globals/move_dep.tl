@@ -1,0 +1,2 @@
+(define name : String
+  "x")

@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-entry-back-import	4	all	stage2 entry file that is imported back	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/entry-back-import.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that an entry file without a module line that another file imports is one module, in plain programs and packages, batches and the language server, that a second file of its name is rejected and that a library with an import cycle says so.

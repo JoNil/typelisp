@@ -124,8 +124,9 @@ exec env {{cfg}} {{poison}} "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{
 exit nonzero
 stderr contains um-lib/kernel32.lib
 sh rm -r "{{native-dir}}/xwin/um" && mv "{{native-dir}}/xwin/um-moved" "{{native-dir}}/xwin/um"
-# A damaged selection is refused, never ignored; clearing it restores the
-# ambient lookup, which the poisoned settings then fail.
+# A damaged selection is refused, never ignored; clearing it leaves no Windows
+# toolchain profile selected, and ambient TYPELISP_WINDOWS_LINK is ignored
+# (#7424).
 sh printf 'typelisp toolchain selection v2\n' > "{{native-dir}}/config/typelisp/toolchain-profiles/selected-windows.selection"
 exec env {{cfg}} {{poison}} "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{{native-dir}}/hello.exe" --target windows-x86_64 --stdlib-root "{{native-root}}/stdlib"
 exit nonzero
@@ -135,4 +136,5 @@ exit 0
 stdout is cleared windows
 exec env {{cfg}} {{poison}} "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{{native-dir}}/hello.exe" --target windows-x86_64 --stdlib-root "{{native-root}}/stdlib" --link-lib kernel32
 exit nonzero
-stderr contains missing-link
+stderr contains Windows external link for native library: kernel32 requires a selected toolchain profile
+stderr not-contains missing-link

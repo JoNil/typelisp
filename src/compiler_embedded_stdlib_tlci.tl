@@ -5896,7 +5896,8 @@
                 [arg-c : i64])
                 (:export-symbol ,(comptime.expr-string symbol)) : i64
                 (,callback session arg-a arg-b arg-c))
-              (extern ,pointer (:symbol ,(comptime.expr-string symbol)) : u8))
+              (unsafe
+                (extern ,pointer (:symbol ,(comptime.expr-string symbol)) : u8)))
             out))))
     `(begin
       ,@out)))
@@ -5917,7 +5918,8 @@
 
 (cfg
   windows
-  (extern host-platform-abort-pointer (:symbol "__tlci_host_abort") : u8))
+  (unsafe
+    (extern host-platform-abort-pointer (:symbol "__tlci_host_abort") : u8)))
 
 ;; Registry rows append in source order; their storage index is an
 ;; implementation detail and never enters the image ABI. Spare capacity keeps

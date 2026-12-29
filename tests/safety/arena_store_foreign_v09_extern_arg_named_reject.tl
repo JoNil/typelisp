@@ -15,14 +15,18 @@
 (defstruct Hooks
   (on-step (-> i64 i64)))
 
-(extern (probe-reg [cb : (MutPtr (-> i64 i64))]) : unit (:symbol "probe_reg"))
+(unsafe
+  (extern (probe-reg [cb : (MutPtr (-> i64 i64))]) : unit (:symbol "probe_reg")))
 
 (define (go2 [f : (CFunc non-null (-> i32 i32))] [e : (-> i64 i64)]) : i32
   (let
     [slot : (-> i64 i64) leak]
-    (probe-reg
+    (let
+      [cb : (MutPtr (-> i64 i64))
+        (unsafe
+          (ptr-addr-of slot))]
       (unsafe
-        (ptr-addr-of slot))))
+        (probe-reg cb))))
   (f (cast 1 : i32)))
 
 (define (main) : i64

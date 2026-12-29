@@ -29,7 +29,8 @@
   (inner ProfileCInner)
   (tail i64))
 
-(extern (profile-c-roundtrip [value : ProfileCOuter]) : ProfileCOuter (:symbol "tl_profile_c_roundtrip"))
+(unsafe
+  (extern (profile-c-roundtrip [value : ProfileCOuter]) : ProfileCOuter (:symbol "tl_profile_c_roundtrip")))
 
 (define profile-struct-layout-score : i64
   (comptime

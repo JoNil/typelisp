@@ -5,7 +5,7 @@
 # executable's function and `apply_add` calls a value the executable made.
 file dso.tl
 (defstruct Pair (x i64) (y i64))
-(extern (twice [x : i64]) : i64 (:symbol "host_twice"))
+(unsafe (extern (twice [x : i64]) : i64 (:symbol "host_twice")))
 
 (define (add [a : i64] [b : f64] [c : i64]) : i64
   (+ a (cast b : i64) c))
@@ -15,7 +15,7 @@ file dso.tl
   (+ a (tuple-ref t 2) (cast b : i64)))
 
 (define hook : (-> i64 f64 i64 i64) add)
-(define host-hook : (-> i64 i64) twice)
+(define host-hook : (-> i64 i64) (unsafe twice))
 
 (define (call-wide [f : (-> i64 i64 i64 i64 Pair i64 Pair i64)] [a : i64]) (:cold) : i64
   (+ 1 (f a 2 3 4 (Pair 5 6) 7 (Pair 8 9))))
@@ -38,16 +38,16 @@ end-file
 
 # The shared-object model hides every definition, so a second object exports.
 file entry.tl
-(extern (run [a : i64]) : i64 (:symbol "dso_run"))
-(extern (apply-add [f : (Ptr (-> i64 f64 i64 i64))]) : i64 (:symbol "dso_apply"))
-(define (probe [a : i64]) (:export-symbol "probe") : i64 (run a))
+(unsafe (extern (run [a : i64]) : i64 (:symbol "dso_run")))
+(unsafe (extern (apply-add [f : (Ptr (-> i64 f64 i64 i64))]) : i64 (:symbol "dso_apply")))
+(define (probe [a : i64]) (:export-symbol "probe") : i64 (unsafe (run a)))
 (define (probe-apply [f : (Ptr (-> i64 f64 i64 i64))]) (:export-symbol "probe_apply") : i64
-  (apply-add f))
+  (unsafe (apply-add f)))
 end-file
 
 file driver.tl
-(extern (probe [a : i64]) : i64)
-(extern (probe-apply [f : (Ptr (-> i64 f64 i64 i64))]) : i64 (:symbol "probe_apply"))
+(unsafe (extern (probe [a : i64]) : i64))
+(unsafe (extern (probe-apply [f : (Ptr (-> i64 f64 i64 i64))]) : i64 (:symbol "probe_apply")))
 (define (twice [x : i64]) (:export-symbol "host_twice") : i64 (* 2 x))
 (define (mix [a : i64] [b : f64] [c : i64]) : i64
   (+ (* 100 a) (* 10 (cast b : i64)) c))
@@ -55,10 +55,9 @@ file driver.tl
   (let
     [f : (-> i64 f64 i64 i64) mix]
     (if (=
-      (probe-apply
-        (unsafe (ptr-cast (ptr-addr-of f) : (Ptr (-> i64 f64 i64 i64)))))
+      (let [f-arg : (Ptr (-> i64 f64 i64 i64)) (unsafe (ptr-cast (ptr-addr-of f) : (Ptr (-> i64 f64 i64 i64))))] (unsafe (probe-apply f-arg)))
       123)
-      (probe 9)
+      (unsafe (probe 9))
       6)))
 end-file
 

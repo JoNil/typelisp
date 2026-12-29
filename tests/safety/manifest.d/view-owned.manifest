@@ -1,0 +1,82 @@
+# Safety corpus cases: a value that is no plain place is owned only if the checker knows it is (SPEC 3.9).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+# What a closure returns
+view_12730_closure_declared_reject|check-fail|tests/safety/closure_view_result_reject.tl|tests/safety/closure_view_result_reject.tl:28:9|error[E0208]: typecheck: cannot move a `K` out of
+view_12730_closure_inferred_reject|check-fail|tests/safety/closure_view_result_reject.tl|tests/safety/closure_view_result_reject.tl:39:9|error[E0208]: typecheck: cannot move a `K` out of
+view_12730_closure_tagged_reject|check-fail|tests/safety/closure_view_result_reject.tl|tests/safety/closure_view_result_reject.tl:50:9|error[E0208]: typecheck: cannot move a `K` out of
+view_12730_closure_called_reject|check-fail|tests/safety/closure_view_result_reject.tl|tests/safety/closure_view_result_reject.tl:61:9|error[E0208]: typecheck: cannot move a `K` out of
+view_12730_closure_joined_reject|check-fail|tests/safety/closure_view_result_reject.tl|tests/safety/closure_view_result_reject.tl:75:11|error[E0208]: typecheck: cannot move a `K` out of
+view_12730_closure_region_reject|check-fail|tests/safety/closure_view_result_region_reject.tl|tests/safety/closure_view_result_region_reject.tl:12:3|error[E0205]: typecheck: lambda return value has region-tagged type
+view_12730_closure_owned|run-exit|tests/safety/closure_owned_result_ok.tl|20|-
+
+# A copy of a `match` binder borrows the whole part
+view_12723_enum_binder_reject|check-fail|tests/safety/view_binder_copy_reject.tl|tests/safety/view_binder_copy_reject.tl:26:17|as in `(& p.field)`, or use `p` itself
+view_12723_struct_binder_reject|check-fail|tests/safety/view_binder_copy_reject.tl|tests/safety/view_binder_copy_reject.tl:36:24|error[E0207]: typecheck: cannot assign to borrowed place `p.b`
+view_12723_joined_copy_reject|check-fail|tests/safety/view_binder_copy_reject.tl|tests/safety/view_binder_copy_reject.tl:48:24|error[E0207]: typecheck: cannot assign to borrowed place `p.b`
+view_12723_written_copy_reject|check-fail|tests/safety/view_binder_copy_reject.tl|tests/safety/view_binder_copy_reject.tl:58:17|error[E0207]: typecheck: 
+
+# The parts of a joined view, and the ways out of both
+view_12730_join_part_write_reject|check-fail|tests/safety/view_join_part_write_reject.tl|tests/safety/view_join_part_write_reject.tl:22:20|error[E0207]: typecheck: cannot mutably borrow `p.b` behind a shared reference
+view_owned_rewrites|run-exit|tests/safety/view_owned_rewrites_ok.tl|15|-
+
+# A view of a local arena's storage, with and without the annotation that names its region
+view_12730_arena_unnamed_reject|check-fail|tests/safety/view_arena_brand_reject.tl|tests/safety/view_arena_brand_reject.tl:30:18|error[E0208]: typecheck: cannot move a `K` out of
+view_12730_arena_unnamed_name_reject|check-fail|tests/safety/view_arena_brand_reject.tl|tests/safety/view_arena_brand_reject.tl:38:18|error[E0208]: typecheck: cannot move a `K` out of
+view_12730_arena_unnamed_atomic_reject|check-fail|tests/safety/view_arena_brand_reject.tl|tests/safety/view_arena_brand_reject.tl:45:18|error[E0208]: typecheck: cannot move a `K` out of
+view_12730_arena_unnamed_built_reject|check-fail|tests/safety/view_arena_brand_reject.tl|tests/safety/view_arena_brand_reject.tl:52:20|error[E0208]: typecheck: cannot move a `K` out of
+view_12730_arena_unnamed_passed_reject|check-fail|tests/safety/view_arena_brand_reject.tl|tests/safety/view_arena_brand_reject.tl:59:18|error[E0208]: typecheck: cannot move a `K` out of
+view_12730_arena_unnamed_with_reject|check-fail|tests/safety/view_arena_brand_reject.tl|tests/safety/view_arena_brand_reject.tl:66:16|error[E0208]: typecheck: cannot move a `K` out of
+view_12730_arena_unnamed_closure_reject|check-fail|tests/safety/view_arena_brand_reject.tl|tests/safety/view_arena_brand_reject.tl:75:9|error[E0208]: typecheck: cannot move a `K` out of
+view_12730_arena_named_reject|check-fail|tests/safety/view_arena_brand_reject.tl|tests/safety/view_arena_brand_reject.tl:83:18|error[E0208]: typecheck: cannot move a `K` out of
+view_12730_arena_global_reject|check-fail|tests/safety/view_arena_brand_reject.tl|tests/safety/view_arena_brand_reject.tl:89:18|error[E0208]: typecheck: cannot move a `K` out of
+view_12730_arena_scoped_reject|check-fail|tests/safety/view_arena_brand_reject.tl|tests/safety/view_arena_brand_reject.tl:97:20|error[E0208]: typecheck: cannot move a `K` out of
+
+# A `match` on an enum's view, on any other view that has no name (not supported), and the valid neighbours
+view_12730_match_struct_taken_reject|check-fail|tests/safety/view_match_reject.tl|tests/safety/view_match_reject.tl:40:3|error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+view_12730_match_struct_written_reject|check-fail|tests/safety/view_match_reject.tl|tests/safety/view_match_reject.tl:47:3|error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+view_12730_match_enum_taken_reject|check-fail|tests/safety/view_match_reject.tl|tests/safety/view_match_reject.tl:54:18|error[E0208]: typecheck: cannot move a `K` out of a shared reference
+view_12730_match_tuple_taken_reject|check-fail|tests/safety/view_match_reject.tl|tests/safety/view_match_reject.tl:59:3|error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+view_12730_match_array_taken_reject|check-fail|tests/safety/view_match_reject.tl|tests/safety/view_match_reject.tl:66:3|error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+view_12730_match_box_taken_reject|check-fail|tests/safety/view_match_reject.tl|tests/safety/view_match_reject.tl:73:3|error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+view_12730_match_join_taken_reject|check-fail|tests/safety/view_match_reject.tl|tests/safety/view_match_reject.tl:80:3|error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+view_12730_match_mixed_arms_reject|check-fail|tests/safety/view_match_reject.tl|tests/safety/view_match_reject.tl:92:16|error[E0208]: typecheck: cannot move a `K` out of a shared reference
+view_12730_match_arena_written_reject|check-fail|tests/safety/view_match_reject.tl|tests/safety/view_match_reject.tl:97:3|error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+view_12730_match|run-exit|tests/safety/view_match_ok.tl|127|-
+
+# What a call or another form gives as a view is not lent for writing; the error names the forms that work
+view_12730_call_lent_write_reject|check-fail|tests/safety/view_call_lent_reject.tl|tests/safety/view_call_lent_reject.tl:18:8|as in `(&mut x.field)`
+view_12730_form_lent_write_reject|check-fail|tests/safety/view_call_lent_reject.tl|tests/safety/view_call_lent_reject.tl:22:5|as in `(&mut x.field)`
+
+# `try` takes its operand apart by value
+view_12730_try_local_arena_reject|check-fail|tests/safety/view_try_reject.tl|tests/safety/view_try_reject.tl:28:13|error[E0208]: typecheck: cannot move a `Res` out of
+view_12730_try_atomic_arena_reject|check-fail|tests/safety/view_try_reject.tl|tests/safety/view_try_reject.tl:36:13|error[E0208]: typecheck: cannot move a `Res` out of
+view_12730_try_named_arena_reject|check-fail|tests/safety/view_try_reject.tl|tests/safety/view_try_reject.tl:44:13|error[E0208]: typecheck: cannot move a `Res` out of
+view_12730_try_joined_reject|check-fail|tests/safety/view_try_reject.tl|tests/safety/view_try_reject.tl:55:9|error[E0208]: typecheck: cannot move a `Res` out of
+
+# A `&mut` that leaves a view by a pattern, plain or an arena handle, is written under the rules of the view (#12730, #12842)
+view_12730_behind_shared_let_reject|check-fail|tests/safety/view_behind_write_reject.tl|tests/safety/view_behind_write_reject.tl:49:25|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12730_behind_shared_names_reject|check-fail|tests/safety/view_behind_write_reject.tl|tests/safety/view_behind_write_reject.tl:60:22|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12730_behind_joined_reject|check-fail|tests/safety/view_behind_write_reject.tl|tests/safety/view_behind_write_reject.tl:67:18|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12730_behind_live_reject|check-fail|tests/safety/view_behind_write_reject.tl|tests/safety/view_behind_write_reject.tl:77:18|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+view_12730_behind_live_held_reject|check-fail|tests/safety/view_behind_write_reject.tl|tests/safety/view_behind_write_reject.tl:89:9|error[E0207]: typecheck: cannot mutably borrow borrowed place `h`
+view_12730_behind_live_within_reject|check-fail|tests/safety/view_behind_write_reject.tl|tests/safety/view_behind_write_reject.tl:98:9|error[E0207]: typecheck: cannot mutably borrow borrowed place `w`
+view_12842_handle_live_lent_reject|check-fail|tests/safety/view_handle_write_reject.tl|tests/safety/view_handle_write_reject.tl:38:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+view_12842_handle_live_replaced_reject|check-fail|tests/safety/view_handle_write_reject.tl|tests/safety/view_handle_write_reject.tl:52:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+view_12842_handle_live_assigned_reject|check-fail|tests/safety/view_handle_write_reject.tl|tests/safety/view_handle_write_reject.tl:69:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+view_12842_handle_shared_reject|check-fail|tests/safety/view_handle_write_reject.tl|tests/safety/view_handle_write_reject.tl:78:18|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12842_handle_in_tuple_reject|check-fail|tests/safety/view_handle_write_reject.tl|tests/safety/view_handle_write_reject.tl:89:26|error[E0207]: typecheck: cannot assign to borrowed place `t`
+view_12842_handle_in_tuples_reject|check-fail|tests/safety/view_handle_write_reject.tl|tests/safety/view_handle_write_reject.tl:101:26|error[E0207]: typecheck: cannot assign to borrowed place `t`
+view_12842_handle_in_box_reject|check-fail|tests/safety/view_handle_write_reject.tl|tests/safety/view_handle_write_reject.tl:113:26|error[E0207]: typecheck: cannot assign to borrowed place `t`
+view_12842_handle_in_box_tuple_reject|check-fail|tests/safety/view_handle_write_reject.tl|tests/safety/view_handle_write_reject.tl:125:26|error[E0207]: typecheck: cannot assign to borrowed place `t`
+view_12842_handle_in_arena_tuple_reject|check-fail|tests/safety/view_handle_write_reject.tl|tests/safety/view_handle_write_reject.tl:137:26|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12842_handle_in_arena_box_reject|check-fail|tests/safety/view_handle_write_reject.tl|tests/safety/view_handle_write_reject.tl:149:26|error[E0207]: typecheck: cannot assign to borrowed place `t`
+view_behind_write|run-exit|tests/safety/view_behind_write_ok.tl|63|-
+
+# The same for a viewed `Box`, whose name holds the address of the word: lowering relies on these errors
+view_12723_word_copy_matched_reject|check-fail|tests/safety/view_word_write_reject.tl|tests/safety/view_word_write_reject.tl:42:21|error[E0207]: typecheck: cannot assign to borrowed place `m.e`
+view_12723_word_copy_projected_reject|check-fail|tests/safety/view_word_write_reject.tl|tests/safety/view_word_write_reject.tl:54:24|error[E0207]: typecheck: cannot assign to borrowed place `w`
+view_12730_word_call_lent_reject|check-fail|tests/safety/view_word_write_reject.tl|tests/safety/view_word_write_reject.tl:58:8|error[E0207]: typecheck: cannot mutably borrow a view that a call or another form gives
+view_12730_word_call_taken_reject|check-fail|tests/safety/view_word_write_reject.tl|tests/safety/view_word_write_reject.tl:62:14|error[E0207]: typecheck: cannot mutably borrow a view that a call or another form gives
+view_12730_word_call_taken_written_reject|check-fail|tests/safety/view_word_write_reject.tl|tests/safety/view_word_write_reject.tl:67:14|error[E0207]: typecheck: cannot mutably borrow a view that a call or another form gives
+view_12730_word_call_lent_in_begin_reject|check-fail|tests/safety/view_word_write_reject.tl|tests/safety/view_word_write_reject.tl:74:5|error[E0207]: typecheck: cannot mutably borrow a view that a call or another form gives

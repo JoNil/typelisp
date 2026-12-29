@@ -9,8 +9,13 @@
 
 (cfg
   windows
-  (extern (set-native-error [code : i32]) : unit (:symbol "SetLastError")))
-(cfg windows (extern (native-error) : i32 (:symbol "GetLastError")))
+  (unsafe
+    (extern (set-native-error [code : i32]) : unit (:symbol "SetLastError") (:safe))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (native-error) : i32 (:symbol "GetLastError") (:safe))))
 
 (define (check-get [expected : i64]) : bool
   (cfg windows (set-native-error (cast 1234 : i32)))

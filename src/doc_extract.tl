@@ -368,6 +368,12 @@
         (doc-scan-form-end src inner n)
         0)]
     [i : i64 (doc-decl-next-token src (+ inner 1) n)]
+    (when
+      (not
+        (string.eq
+          (string.substring src i (- (lexer.scan-symbol-end src i n) i))
+          "extern"))
+      (return (string.copy src)))
     (while (< i end)
       (let
         [next : i64

@@ -50,6 +50,9 @@ case "$SHARED_OBJECT_WORKERS" in
         exit 2
         ;;
 esac
+if [ "${TYPELISP_SHARED_OBJECT_WORKERS+x}" != x ] && [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+    SHARED_OBJECT_WORKERS=1
+fi
 SHARED_OBJECT_COMPILE_WORKERS=${TYPELISP_SHARED_OBJECT_COMPILE_WORKERS:-4}
 case "$SHARED_OBJECT_COMPILE_WORKERS" in
     1 | 2 | 3 | 4) ;;
@@ -58,6 +61,9 @@ case "$SHARED_OBJECT_COMPILE_WORKERS" in
         exit 2
         ;;
 esac
+if [ "${TYPELISP_SHARED_OBJECT_COMPILE_WORKERS+x}" != x ] && [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+    SHARED_OBJECT_COMPILE_WORKERS=1
+fi
 
 # Each slot compiles and then checks its batch. Limit both phases to the
 # smaller worker setting and admit their maximum concurrent caps together.
@@ -99,21 +105,33 @@ check_batch() {
     _job=$1
     _chunk_failures="$COMPILE_CHUNKS_DIR/$_job.failures"
     : > "$_chunk_failures"
-    while IFS='|' read -r _source _assembly; do
+    while IFS='|' read -r _source _col2 _col3; do
+        if [ -n "${_col3:-}" ]; then
+            _obj=$_col2
+            _assembly=$_col3
+        else
+            _assembly=$_col2
+            _obj=${_assembly%.s}.o
+        fi
         dir=${_assembly%/*}
         name=${dir##*/}
-        if ! "$COMPILER" assemble "$dir/$name.s" -o "$dir/$name.o" 2> "$dir/assemble.stderr"; then
+        if [ -n "${_col3:-}" ]; then
+            if [ ! -f "$_obj" ]; then
+                chunk_fail "$_chunk_failures" "$name" "missing in-process object: $_obj"
+                continue
+            fi
+        elif ! "$COMPILER" assemble "$_assembly" -o "$_obj" 2> "$dir/assemble.stderr"; then
             chunk_fail "$_chunk_failures" "$name" "assembly failed: $(head -1 "$dir/assemble.stderr")"
             continue
         fi
-        if readelf -rW "$dir/$name.o" | grep -q 'R_X86_64_TPOFF32'; then
+        if readelf -rW "$_obj" | grep -q 'R_X86_64_TPOFF32'; then
             chunk_fail "$_chunk_failures" "$name" "object has a local-exec TLS relocation"
         fi
-        if ! cc -shared -o "$dir/cc.so" "$dir/$name.o" 2> "$dir/cc.stderr"; then
+        if ! cc -shared -o "$dir/cc.so" "$_obj" 2> "$dir/cc.stderr"; then
             chunk_fail "$_chunk_failures" "$name" "cc -shared failed: $(grep -v ': warning:' "$dir/cc.stderr" | head -1)"
             continue
         fi
-        if ! ld -shared -o "$dir/ld.so" "$dir/$name.o" 2> "$dir/ld.stderr"; then
+        if ! ld -shared -o "$dir/ld.so" "$_obj" 2> "$dir/ld.stderr"; then
             chunk_fail "$_chunk_failures" "$name" "ld -shared failed: $(head -1 "$dir/ld.stderr")"
             continue
         fi
@@ -162,7 +180,7 @@ check_batch() {
                 }
             }
         '
-        rm -f "$dir/$name.s" "$dir/$name.o" "$dir/cc.so" "$dir/ld.so"
+        rm -f "$_assembly" "$_obj" "$dir/cc.so" "$dir/ld.so"
     done < "$COMPILE_CHUNKS_DIR/$_job.txt"
     return 0
 }
@@ -313,8 +331,11 @@ echo "[shared-object] compile $(wc -l < "$NAMES" | tr -d ' ') programs, $(wc -l 
 : > "$COMPILE_QUEUE"
 
 # Use transitive compiler LOC for src/ smokes, with a base cost and staged
-# source LOC for other tests. Spread the heaviest rows across batches first
-# and queue the batches by total estimated work.
+# source LOC for other tests. Normal rows assemble in-process inside compile
+# --batch through a 3-field input|object|assembly row. Heavy compiler smokes
+# (>= 200000) stay 2-field so their in-process assembly cannot push peak RSS
+# past the 1536 MiB single-chunk cap. Spread the heaviest rows across batches
+# first and queue the batches by total estimated work.
 SRC_WEIGHTS="$WORKDIR/src-weights.txt"
 build_invariance_write_src_weights "$ACCEPTED" "$SRC_WEIGHTS" "$ROOT"
 paste -d '|' "$ACCEPTED" "$BATCH" | awk -F '|' -v weights="$SRC_WEIGHTS" '
@@ -331,7 +352,9 @@ paste -d '|' "$ACCEPTED" "$BATCH" | awk -F '|' -v weights="$SRC_WEIGHTS" '
             while ((getline line < source) > 0) cost += 4
             close(source)
         }
-        print cost "|" source "|" $NF
+        obj = $NF
+        sub(/\.s$/, ".o", obj)
+        print cost "|" source "|" $NF "|" obj
     }
 ' | LC_ALL=C sort -t '|' -k1,1nr > "$WORKDIR/weighted-batch.txt"
 
@@ -344,7 +367,8 @@ awk -F '|' -v dir="$COMPILE_CHUNKS_DIR" -v heavy="$SHARED_OBJECT_HEAVY_MIB" \
             if (weight[i] < weight[bucket]) bucket = i
         }
         job = sprintf("batch-%03d", bucket)
-        print $2 "|" $3 >> (dir "/" job ".txt")
+        row = ($1 < 200000) ? $2 "|" $4 "|" $3 : $2 "|" $3
+        print row >> (dir "/" job ".txt")
         close(dir "/" job ".txt")
         weight[bucket] += $1
         if ($1 > max_row[bucket]) max_row[bucket] = $1
@@ -360,7 +384,8 @@ awk -F '|' -v dir="$COMPILE_CHUNKS_DIR" -v heavy="$SHARED_OBJECT_HEAVY_MIB" \
 ' "$WORKDIR/weighted-batch.txt" | LC_ALL=C sort -t '|' -k1,1nr | cut -d '|' -f 2- >> "$COMPILE_QUEUE"
 
 LC_ALL=C sort "$BATCH" > "$WORKDIR/batch.expected"
-cat "$COMPILE_CHUNKS_DIR"/batch-*.txt | LC_ALL=C sort > "$WORKDIR/batch.planned"
+cat "$COMPILE_CHUNKS_DIR"/batch-*.txt | awk -F '|' '{ print $1 "|" $NF }' |
+    LC_ALL=C sort > "$WORKDIR/batch.planned"
 cmp "$WORKDIR/batch.expected" "$WORKDIR/batch.planned" || fail "shared-object compile plan changed case coverage"
 
 # Queue the pinned raw-thread rejections in small chunks.

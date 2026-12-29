@@ -302,9 +302,9 @@ for tree in a b; do
 PKG
         printf '%s\n' '(define (answer [x : i64]) : i64 (+ x 1))' > dep/src/lib.tl
         cat > probe.tl <<'SRC'
-(extern (answer [x : i64]) : i64 (:symbol "_tl___tl_package_pe_5fcv_5fdep_2fsrc_2flib_2etl_3a_3aanswer"))
+(unsafe (extern (answer [x : i64]) : i64 (:symbol "_tl___tl_package_pe_5fcv_5fdep_2fsrc_2flib_2etl_3a_3aanswer")))
 (define (helper [x : i64]) : i64 (+ x 1))
-(define (main) : i64 (answer (helper 40)))
+(define (main) : i64 (let [x : i64 (helper 40)] (unsafe (answer x))))
 SRC
         for opt in 0 2; do
             case "$opt" in 0) profile=dev;; 2) profile=release;; esac

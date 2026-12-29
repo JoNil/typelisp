@@ -2,10 +2,12 @@
 (import stdlib.sync)
 (import (sync.channel String) as texts)
 
-(extern (foreign-make-string) : String (:symbol "foreign_make_string"))
+(unsafe
+  (extern (foreign-make-string) : String (:symbol "foreign_make_string")))
 
 (define (from-extern) : String
-  (foreign-make-string))
+  (unsafe
+    (foreign-make-string)))
 
 (define (main) : i64
   (let

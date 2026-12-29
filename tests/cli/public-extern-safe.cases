@@ -33,9 +33,9 @@ file template-data.tl
 (define (main) : i64 0)
 end-file
 file codes
-1 only
+1 bare
 2 only
-3 only
+3 bare
 4 only
 5 only
 6 once
@@ -44,7 +44,7 @@ file codes
 9 other
 end-file
 file codes.sh
-awk '/^error/ { kind = /is only for an extern function without varargs/ ? "only" : /takes no arguments and appears once/ ? "once" : "other" } sub(/.*main\.tl:/, "") { sub(/:.*/, ""); print $0, kind }' "$1" | diff codes - || exit 1
+awk '/^error/ { kind = /a foreign declaration must be/ ? "bare" : /is only for an extern function without varargs/ ? "only" : /takes no arguments and appears once/ ? "once" : "other" } sub(/.*main\.tl:/, "") { sub(/:.*/, ""); print $0, kind }' "$1" | diff codes - || exit 1
 grep '^error' "$1" | grep -v '^error\[E010[0-9]\]: parse: ' && exit 1 || exit 0
 end-file
 step source
@@ -54,7 +54,7 @@ sh cd "{{dir}}" && sh codes.sh main.err
 step template
 run check "{{dir}}/template.tl"
 exit 1
-stderr contains error[E0103]: parse: (:safe) is only for an extern function without varargs inside `(unsafe ...)`
+stderr contains error[E0107]: parse: a foreign declaration must be `(unsafe (extern ...))`; add `(:safe)` when every call is safe
 step template-data
 run check "{{dir}}/template-data.tl"
 exit 1
@@ -129,7 +129,7 @@ end-file
 file src/bad.tl
 (import ext)
 (import ext.raw)
-(import ext.danger)(import ext.count)(import (ext.make) as gen)
+(import ext.danger)(import ext.count)(import (ext.make) as gen)(unsafe (extern own : i64))
 (define (apply [f : (-> i64 i64)]) : i64 (f 1))
 (define (r5) : i64 (ext.raw 1))
 (define (r6) : i64 (raw 1))
@@ -153,6 +153,8 @@ file src/bad.tl
 (define (r24) : i64 (gen.raw 1))
 (define (r25) : i64 (apply gen.raw))
 (define (r26) : i64 gen.count)
+(define (r27) : unit (set! own 1))
+(define (r28) : unit (set! raw 1))
 (define (main) : i64 0)
 end-file
 file rejected
@@ -172,15 +174,17 @@ E0219 17
 E0219 18
 E0219 19
 E0209 20
-E0209 21
-E0209 22
+E0220 21
+E0220 22
 E0209 23
 E0209 24
 E0209 25
 E0209 26
+E0209 27
+E0215 28
 end-file
 file codes.sh
-sed -n 's/^error\[\(E[0-9]*\)\].*/\1/p; s/^ *--> .*bad\.tl:\([0-9]*\):.*/\1/p' "$1" | paste -d ' ' - - > "$1.codes"
+awk '/^error/ { code = substr($0, 7, 5) } code && sub(/.*--> .*bad\.tl:/, "") { sub(/:.*/, ""); print code, $0; code = "" }' "$1" > "$1.codes"
 diff rejected "$1.codes"
 end-file
 # `compile` stops at the first error, so each rejected line gets a run of its own.
@@ -409,6 +413,8 @@ file main.tl
   (extern (abs [x : i32]) : i32 (:symbol "abs") (:safe)))
 ;: Error number.
 (unsafe (extern errno : i32))
+;: A body that names the marker.
+(unsafe (define (marker) : String "(:safe)"))
 (define (main) : i64 0)
 end-file
 file lib.tl
@@ -440,6 +446,7 @@ contains (unsafe (define (peek [p : (Ptr i64)]) : i64 (unsafe (ptr-read p))))
 contains   (extern (strlen [s : (Ptr u8)]) : u64))
 contains (extern (abs [x : i32]) : i32 (:symbol "abs") (:safe))
 contains (unsafe (extern errno : i32))
+contains (unsafe (define (marker) : String "(:safe)"))
 not-contains checked: any argument
 step search-index
 run doc --manifest-path "{{dir}}/docs/typelisp.pkg"

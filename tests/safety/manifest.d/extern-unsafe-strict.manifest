@@ -1,0 +1,16 @@
+# Safety corpus cases: bare extern declarations are rejected and foreign calls require unsafe unless marked (:safe).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+extern_unsafe_strict_bare_fn_reject|check-fail|tests/safety/extern_unsafe_strict/bare_extern_fn_reject.tl|-|error[E0107]: parse: a foreign declaration must be `(unsafe (extern ...))`; add `(:safe)` when every call is safe
+extern_unsafe_strict_bare_data_reject|check-fail|tests/safety/extern_unsafe_strict/bare_extern_data_reject.tl|-|error[E0107]: parse: a foreign declaration must be `(unsafe (extern ...))`; add `(:safe)` when every call is safe
+extern_unsafe_strict_bare_safe_reject|check-fail|tests/safety/extern_unsafe_strict/bare_extern_safe_reject.tl|-|error[E0107]: parse: a foreign declaration must be `(unsafe (extern ...))`; add `(:safe)` when every call is safe
+extern_unsafe_strict_bare_macro_decls_reject|check-fail|tests/safety/extern_unsafe_strict/bare_extern_macro_decls_reject.tl|-|error[E0107]: parse: a foreign declaration must be `(unsafe (extern ...))`; add `(:safe)` when every call is safe
+extern_unsafe_strict_bare_macro_module_reject|check-fail|tests/safety/extern_unsafe_strict/bare_extern_macro_module_reject.tl|-|error[E0107]: parse: a foreign declaration must be `(unsafe (extern ...))`; add `(:safe)` when every call is safe
+extern_unsafe_strict_region_reset_bare_reject|check-fail|tests/safety/extern_unsafe_strict/region_reset_bare_reject.tl|-|error[E0107]: parse: a foreign declaration must be `(unsafe (extern ...))`; add `(:safe)` when every call is safe
+extern_unsafe_strict_cexport_cfunc_bare_reject|check-fail|tests/safety/extern_unsafe_strict/cexport_cfunc_bare_reject.tl|-|error[E0107]: parse: a foreign declaration must be `(unsafe (extern ...))`; add `(:safe)` when every call is safe
+extern_unsafe_strict_cexport_extern_bare_reject|check-fail|tests/safety/extern_unsafe_strict/cexport_extern_bare_reject.tl|-|error[E0107]: parse: a foreign declaration must be `(unsafe (extern ...))`; add `(:safe)` when every call is safe
+extern_unsafe_strict_region_reset_wrapped_reject|check-fail|tests/safety/extern_unsafe_strict/region_reset_wrapped_reject.tl|-|error[E0209]: typecheck: tl_region_mark requires unsafe context
+extern_unsafe_strict_cexport_cfunc_wrapped_reject|check-fail|tests/safety/extern_unsafe_strict/cexport_cfunc_wrapped_reject.tl|-|error[E0209]: typecheck: bad-ptr requires unsafe context
+extern_unsafe_strict_cexport_extern_wrapped_reject|check-fail|tests/safety/extern_unsafe_strict/cexport_extern_wrapped_reject.tl|-|error[E0209]: typecheck: again requires unsafe context
+extern_unsafe_strict_safe_ok|run-exit|tests/safety/extern_unsafe_strict/safe_extern_ok.tl|42|-
+extern_unsafe_strict_unsafe_call_ok|run-exit|tests/safety/extern_unsafe_strict/unsafe_extern_call_ok.tl|42|-

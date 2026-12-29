@@ -14,17 +14,21 @@
   (fovy f32)
   (projection i32))
 
-(extern (camera-mem-ok [camera : CameraMem]) : i64 (:symbol "tl_cabi_camera_mem_ok"))
+(unsafe
+  (extern (camera-mem-ok [camera : CameraMem]) : i64 (:symbol "tl_cabi_camera_mem_ok")))
 
 (define (main) : i64
   (if (=
-    (camera-mem-ok
-      (CameraMem
-        (Vector3Mem 10.0 3.7 14.0)
-        (Vector3Mem 10.0 3.0 13.0)
-        (Vector3Mem 0.0 1.0 0.0)
-        78.0
-        0))
+    (let
+      [camera
+        (CameraMem
+          (Vector3Mem 10.0 3.7 14.0)
+          (Vector3Mem 10.0 3.0 13.0)
+          (Vector3Mem 0.0 1.0 0.0)
+          78.0
+          0)]
+      (unsafe
+        (camera-mem-ok camera)))
     1)
     42
     8))

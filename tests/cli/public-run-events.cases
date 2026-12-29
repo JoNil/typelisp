@@ -158,17 +158,13 @@ sh mkdir -p "{{dir}}/fake"
 run build "{{dir}}/fake-linker.tl" -o "{{dir}}/fake/ld{{exe}}"
 sh CCV_link=$(cc_native_path "{{dir}}/fake/ld{{exe}}")
 step spawn-failure
-# A native search directory selects the configured tool. On Windows it is the
-# linker, which writes an image the run cannot spawn. On Linux it is the C
-# driver whose sealed profile the internal dynamic link needs (C282): the fake
-# tool answers no discovery probe, so the link fails closed.
-exec env TYPELISP_LINUX_CC="{{link}}" TYPELISP_WINDOWS_LINK="{{link}}" "{{compiler}}" run main.tl --debug --link-search . --message-format json > events
+# A native search directory without a selected toolchain profile is rejected
+# deterministically before output creation on both Linux and Windows even when
+# ambient TYPELISP_LINUX_CC / TYPELISP_WINDOWS_LINK are set (#7424).
+sh CCV_empty_cfg=$(cc_native_path "{{dir}}/empty-config")
+exec env XDG_CONFIG_HOME="{{empty_cfg}}" APPDATA="{{empty_cfg}}" TYPELISP_LINUX_CC="{{link}}" TYPELISP_WINDOWS_LINK="{{link}}" "{{compiler}}" run main.tl --debug --link-search . --message-format json > events
 exit 1
-if-host windows
-sh cd "{{dir}}" && jq -e -s 'any(.[]; .kind == "native-tool" and .role == "linker" and .exit_code == 0) and ([.[] | select(.kind == "command-error")] | length == 1 and (.[0].message | contains("failed to run executable"))) and .[-1].kind == "command-status" and .[-1].command == "run" and .[-1].exit_code == 1' events >/dev/null
-else
-sh cd "{{dir}}" && jq -e -s 'any(.[]; .kind == "native-tool" and .role == "linker" and .tool == "typelisp-dynamic-elf-v1" and .exit_code == 1) and ([.[] | select(.kind == "command-error")] | length == 1 and (.[0].message | contains("toolchain discovery"))) and .[-1].kind == "command-status" and .[-1].command == "run" and .[-1].exit_code == 1' events >/dev/null
-end-if
+sh cd "{{dir}}" && jq -e -s '([.[] | select(.kind == "command-error")] | length == 1 and (.[0].message | contains("toolchain profile"))) and .[-1].kind == "command-status" and .[-1].command == "run" and .[-1].exit_code == 1' events >/dev/null
 
 case run-inherit-closed-descriptors
 hosts linux
@@ -242,7 +238,7 @@ file main.tl
 (define (main) : i64 0)
 end-file
 file ffi.tl
-(extern (unused-native) : i64 (:link-search "native") (:link-search "native"))
+(unsafe (extern (unused-native) : i64 (:link-search "native") (:link-search "native")))
 end-file
 file typelisp.pkg
 (package (name "events-native") (version "0.1.0") (kind "bin") (entry "main.tl") (link (search-paths "package-native")))
@@ -291,8 +287,8 @@ sh cd "{{dir}}" && for stream in rebuilt fresh; do jq -e -s --arg target "{{host
 
 case extern-private-cache-path
 file git/ssh_x3a__x2f__x2f_EXTERN_FIXTURE_x40_host_x2f_repo/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ffi.tl
-(extern (first) : i64 (:link-search "native"))
-(extern (second) : i64 (:link-search "native"))
+(unsafe (extern (first) : i64 (:link-search "native")))
+(unsafe (extern (second) : i64 (:link-search "native")))
 (define (main) : i64 0)
 end-file
 file private-plan.jq

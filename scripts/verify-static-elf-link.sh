@@ -358,14 +358,16 @@ verify_note "$RUN/pkg/target/dev/closed" "$RUN/debug.manifest" "$RUN/debug.profi
 llvm-dwarfdump --verify "$RUN/pkg/target/dev/closed"
 test ! -e "$ELF_DENIED"
 
-# A native linker input links internally under the configured C driver's
-# sealed profile (C282): with that driver denied, its discovery probes fail,
-# the link fails closed and the earlier image stays.
-capture "$RUN/crt" denied "$TL" build --debug "$RUN/argv.tl" --link-lib c \
+# A native linker input without a selected toolchain profile is rejected
+# deterministically before output creation (#7424): poisoned TYPELISP_LINUX_CC
+# is never probed and the earlier image stays untouched.
+capture "$RUN/crt" env XDG_CONFIG_HOME="$RUN/empty-config" TYPELISP_LINUX_CC="$RUN/deny/configured-cc" \
+    PATH="$RUN/deny:$PATH" "$TL" build --debug "$RUN/argv.tl" --link-lib c \
     -o "$RUN/source-a/argv"
 test "$(cat "$RUN/crt.status")" != 0
-grep -Fq "toolchain discovery of $RUN/deny/configured-cc failed" "$RUN/crt.err"
+grep -Fq "selected Linux toolchain profile" "$RUN/crt.err"
 cmp "$RUN/source-a/argv" "$RUN/source-b/argv"
+test ! -e "$ELF_DENIED"
 
 # Cross the standalone reader's 64 MiB default using a real compiler object.
 truncate -s 65M "$RUN/blob"
@@ -381,8 +383,8 @@ test ! -e "$ELF_DENIED"
 
 # An unsuccessful selected link cannot damage an earlier executable.
 cat > "$RUN/missing.tl" <<'TL'
-(extern (missing) : i64 (:symbol "missing_static_link_definition"))
-(define (main) : i64 (missing))
+(unsafe (extern (missing) : i64 (:symbol "missing_static_link_definition")))
+(define (main) : i64 (unsafe (missing)))
 TL
 capture "$RUN/missing" denied "$TL" build "$RUN/missing.tl" -o "$RUN/repeat"
 test "$(cat "$RUN/missing.status")" != 0
@@ -716,11 +718,22 @@ reject_id 'image size'
 
 # The compiler must still select CRT startup and a native provider when an
 # explicit library requires them.
+# Explicit C-library link under a selected sealed dyn-nonpie host profile (#7424).
+mkdir -p "$RUN/host-cfg" "$RUN/host-probes"
+ELF_HOST_CC=$(readlink -f "$(command -v gcc || command -v clang)")
+ELF_HOST_DIALECT=gcc
+case "$(basename "$ELF_HOST_CC")" in
+    *clang*) ELF_HOST_DIALECT=clang ;;
+esac
+XDG_CONFIG_HOME="$RUN/host-cfg" "$TL" toolchain discover-linux \
+    --driver "$ELF_HOST_CC" --dialect "$ELF_HOST_DIALECT" \
+    --scratch "$RUN/host-probes" --runtime-floor 2.17 \
+    --profile-id static-elf-host --store --select dyn-nonpie >/dev/null
 cat > "$RUN/native.tl" <<'TL'
-(extern (pid) : i32 (:symbol "getpid"))
-(define (main) : i64 (if (> (pid) (cast 0 : i32)) 42 1))
+(unsafe (extern (pid) : i32 (:symbol "getpid")))
+(define (main) : i64 (if (> (unsafe (pid)) (cast 0 : i32)) 42 1))
 TL
-"$TL" build "$RUN/native.tl" --link-lib c -o "$RUN/native"
+XDG_CONFIG_HOME="$RUN/host-cfg" "$TL" build "$RUN/native.tl" --link-lib c -o "$RUN/native"
 capture "$RUN/native-run" "$RUN/native"
 test "$(cat "$RUN/native-run.status")" = 42
 

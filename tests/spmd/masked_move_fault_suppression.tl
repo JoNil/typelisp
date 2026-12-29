@@ -1,7 +1,10 @@
 ;; #5674: inactive AVX2 masked-load and masked-store lanes may point into an
 ;; unmapped page. The active two i64 lanes end exactly at the preceding page
 ;; boundary, so a full-width memory access faults while vpmaskmovq must not.
-(cfg linux (extern (tl_alloc [bytes : u64]) : u64))
+(cfg
+  linux
+  (unsafe
+    (extern (tl_alloc [bytes : u64]) : u64)))
 
 (cfg
   linux
@@ -19,7 +22,13 @@
   linux
   (define (array-i64-from-raw [data : i64] [len : i64]) : (__tl_dyn-array i64)
     (let
-      [descriptor : i64 (cast (tl_alloc (cast 16 : u64)) : i64)]
+      [descriptor : i64
+        (cast
+          (let
+            [bytes : u64 (cast 16 : u64)]
+            (unsafe
+              (tl_alloc bytes)))
+          : i64)]
       (write-i64! descriptor data)
       (write-i64! (+ descriptor 8) len)
       (unsafe

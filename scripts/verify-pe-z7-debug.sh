@@ -61,11 +61,11 @@ for lib in native crt inline; do
 done
 
 cat > "$DIR/app.tl" <<'SRC'
-(extern (z7-answer [k : i32]) : i32
+(unsafe (extern (z7-answer [k : i32]) : i32
   (:symbol "z7_answer")
   (:link-lib "z7")
-  (:link-search "native"))
-(define (main) : i64 (cast (z7-answer 40) : i64))
+  (:link-search "native")))
+(define (main) : i64 (cast (unsafe (z7-answer 40)) : i64))
 SRC
 sed 's/"native"/"crt"/' "$DIR/app.tl" > "$DIR/crt.tl"
 sed 's/"native"/"inline"/' "$DIR/app.tl" > "$DIR/inline.tl"
@@ -87,59 +87,47 @@ cmp "$DIR/a/app.exe" "$DIR/b/app.exe" || fail 'repeated /Z7 images differ'
 cmp "$DIR/a/app.pdb" "$DIR/b/app.pdb" || fail 'repeated /Z7 PDBs differ'
 "$ORACLE" --check-pair "$DIR/a/app.exe" "$DIR/a/app.pdb" || fail 'oracle rejected the /Z7 pair'
 
-# A default library that is not on the link is left to the host linker. With
-# every host linker denied, its reason names the object and the library.
+# A default library that is not on the link fails closed inside static_pe
+# with zero host fallback (#7424), naming the object and the library.
 mkdir -p "$DIR/c"
 if build c/app.exe crt.tl --debug; then fail '/DEFAULTLIB:libcmt linked without libcmt'; fi
 grep -F '/DEFAULTLIB:libcmt.lib names a library that is not on the link' "$DIR/c.events" >/dev/null ||
     { cat "$DIR/c.events" >&2; fail 'missing /DEFAULTLIB diagnostic'; }
-grep -F 'Windows host linker selected for' "$DIR/c.events" >/dev/null ||
-    { cat "$DIR/c.events" >&2; fail '/DEFAULTLIB did not defer to the host linker'; }
-# Inlinee lines are not merged yet: the inlining library is left to the host
-# linker with that reason, never linked without them.
+grep -F '"tool":"typelisp-static-pe-v1","exit_code":1' "$DIR/c.events" >/dev/null ||
+    { cat "$DIR/c.events" >&2; fail '/DEFAULTLIB did not fail directly in typelisp-static-pe-v1'; }
+if grep -F 'Windows external linker selected for' "$DIR/c.events" >/dev/null; then
+    cat "$DIR/c.events" >&2
+    fail '/DEFAULTLIB unexpectedly fell back to the host linker'
+fi
+# Inlinee lines are not merged yet: static_pe fails closed directly with that
+# reason and never falls back to a host linker.
 mkdir -p "$DIR/n"
 if build n/app.exe inline.tl --debug; then fail 'an inlining /Z7 library linked without its inlinee lines'; fi
 grep -F 'inlinee lines (C13 subsection 0xf6) are not supported yet' "$DIR/n.events" >/dev/null &&
-    grep -F 'Windows host linker selected for' "$DIR/n.events" >/dev/null ||
-    { cat "$DIR/n.events" >&2; fail 'the inlining library did not defer to the host linker'; }
-# With a host linker, the same build still links: lld-link finds the default
-# library through LIB, which the internal linker never searches.
+    grep -F '"tool":"typelisp-static-pe-v1","exit_code":1' "$DIR/n.events" >/dev/null ||
+    { cat "$DIR/n.events" >&2; fail 'the inlining library did not fail directly in typelisp-static-pe-v1'; }
+if grep -F 'Windows external linker selected for' "$DIR/n.events" >/dev/null; then
+    cat "$DIR/n.events" >&2
+    fail 'the inlining library unexpectedly fell back to the host linker'
+fi
+# Once internal PE linking is selected (#7424), a non-/Zl object with
+# /DEFAULTLIB:libcmt.lib fails closed directly in static_pe with zero fallback
+# to any host linker, even if ambient TYPELISP_WINDOWS_LINK and LIB are set.
 mkdir -p "$DIR/host" "$DIR/stub"
 printf '.text\n.globl z7_stub\nz7_stub: retq\n' > "$DIR/stub/stub.s"
 clang --target=x86_64-pc-windows-msvc -c "$DIR/stub/stub.s" -o "$DIR/stub/stub.obj"
 for name in libcmt oldnames; do
     write_coff_archive "$PREFIX" "$DIR/stub" "$name.lib" stub.obj || fail "could not archive $name.lib"
 done
-# lld-link stands in for link.exe without a Windows SDK. Each failed pass
-# lists undefined system functions (at most lld-link's error limit), which
-# join a stub kernel32 import library; the link must succeed once they stop
-# being new. The environment takes Windows paths for the Windows tools.
 LINK=$(command -v lld-link) || fail 'lld-link is required'
-host_link() {
-    (cd "$DIR" && LIB=$(native_path "$DIR/stub") TYPELISP_WINDOWS_LINK=$(native_path "$LINK") \
-        "$TL" build crt.tl --no-prebuilt-stdlib --target windows-x86_64 -o host/app.exe) > "$DIR/host.log" 2>&1
-}
-for dll in kernel32 ntdll; do
-    printf 'LIBRARY %s.dll\nEXPORTS\n' "$dll" > "$DIR/stub/$dll.def"
-    llvm-dlltool -m i386:x86-64 -d "$DIR/stub/$dll.def" -l "$DIR/stub/$dll.lib" || fail "llvm-dlltool failed for $dll"
-done
-: > "$DIR/stub/imports"
-until host_link; do
-    grep -F 'Windows host linker selected for' "$DIR/host.log" | grep -F '/DEFAULTLIB:libcmt.lib' >/dev/null ||
-        { cat "$DIR/host.log" >&2; fail 'the non-/Zl library did not defer to the host linker'; }
-    sed -n 's/^lld-link\(\.exe\)\{0,1\}: error: undefined symbol: \([A-Za-z0-9_]*\)\r\{0,1\}$/\2/p' "$DIR/host.log" |
-        sort -u > "$DIR/stub/missing"
-    sort -u "$DIR/stub/imports" "$DIR/stub/missing" > "$DIR/stub/next"
-    if cmp -s "$DIR/stub/imports" "$DIR/stub/next"; then
-        cat "$DIR/host.log" >&2
-        fail 'the non-/Zl library did not link through the host linker'
-    fi
-    mv "$DIR/stub/next" "$DIR/stub/imports"
-    { printf 'LIBRARY kernel32.dll\nEXPORTS\n'; cat "$DIR/stub/imports"; } > "$DIR/stub/kernel32.def"
-    llvm-dlltool -m i386:x86-64 -d "$DIR/stub/kernel32.def" -l "$DIR/stub/kernel32.lib" ||
-        fail 'llvm-dlltool failed for kernel32'
-done
-[ -s "$DIR/host/app.exe" ] || fail 'the host linker wrote no image'
+if (cd "$DIR" && LIB=$(native_path "$DIR/stub") TYPELISP_WINDOWS_LINK=$(native_path "$LINK") \
+    "$TL" build crt.tl --no-prebuilt-stdlib --target windows-x86_64 -o host/app.exe) \
+    > "$DIR/host.log" 2>&1; then
+    fail 'internal PE link unexpectedly fell back to host linker for /DEFAULTLIB:libcmt.lib'
+fi
+grep -F '/DEFAULTLIB:libcmt.lib' "$DIR/host.log" >/dev/null ||
+    { cat "$DIR/host.log" >&2; fail 'expected /DEFAULTLIB:libcmt.lib rejection'; }
+[ ! -e "$DIR/host/app.exe" ] || fail 'failed internal PE link published an image'
 
 # An import library is a native library the internal linker reads itself.
 # Like link.exe, it finds user32.lib in the working directory before the
@@ -148,11 +136,11 @@ mkdir -p "$DIR/imp"
 printf 'LIBRARY user32.dll\nEXPORTS\nMessageBeep\n' > "$DIR/user32.def"
 llvm-dlltool -m i386:x86-64 -d "$DIR/user32.def" -l "$DIR/user32.lib" || fail 'llvm-dlltool failed'
 cat > "$DIR/imp.tl" <<'SRC'
-(extern (beep [k : u32]) : i32
+(unsafe (extern (beep [k : u32]) : i32
   (:symbol "MessageBeep")
   (:link-lib "user32")
-  (:link-search "imp"))
-(define (main) : i64 (cast (beep 0) : i64))
+  (:link-search "imp")))
+(define (main) : i64 (cast (unsafe (beep 0)) : i64))
 SRC
 mkdir -p "$DIR/i"
 build i/app.exe imp.tl || { cat "$DIR/i.events" >&2; fail 'the import library did not link'; }
@@ -257,19 +245,23 @@ if "$ORACLE" --pdb "$DIR/typeserver.obj" "$DIR/typeserver.exe" "$DIR/typeserver.
 fi
 grep -F '/Zi type server PDB `compiler.pdb` is not supported; compile with /Z7' "$DIR/typeserver.log" >/dev/null ||
     { cat "$DIR/typeserver.log" >&2; fail 'missing type-server diagnostic'; }
-# From a user's native library the same object is left to the host linker,
-# whose denial then reports the type server.
+# From a user's native library the same object fails closed directly in
+# typelisp-static-pe-v1 with zero fallback to any host linker (#7424).
 mkdir -p "$DIR/tslib" "$DIR/t"
 clang --target=x86_64-pc-windows-msvc -DLIBRARY_MEMBER -c "$ROOT/tools/pe-static-oracle/typeserver.S" \
     -o "$DIR/tslib/ts.obj"
 write_coff_archive "$PREFIX" "$DIR/tslib" ts.lib ts.obj || fail 'could not archive ts.lib'
 cat > "$DIR/ts.tl" <<'SRC'
-(extern (ts-value) : i32 (:symbol "ts_value") (:link-lib "ts") (:link-search "tslib"))
-(define (main) : i64 (cast (ts-value) : i64))
+(unsafe (extern (ts-value) : i32 (:symbol "ts_value") (:link-lib "ts") (:link-search "tslib")))
+(define (main) : i64 (cast (unsafe (ts-value)) : i64))
 SRC
 if build t/app.exe ts.tl --debug; then fail 'a type-server library linked without a host linker'; fi
 grep -F '/Zi type server PDB `compiler.pdb` is not supported; compile with /Z7' "$DIR/t.events" >/dev/null &&
-    grep -F 'Windows host linker selected for' "$DIR/t.events" >/dev/null ||
-    { cat "$DIR/t.events" >&2; fail 'the type-server library did not defer to the host linker'; }
+    grep -F '"tool":"typelisp-static-pe-v1","exit_code":1' "$DIR/t.events" >/dev/null ||
+    { cat "$DIR/t.events" >&2; fail 'the type-server library did not fail directly in typelisp-static-pe-v1'; }
+if grep -F 'Windows external linker selected for' "$DIR/t.events" >/dev/null; then
+    cat "$DIR/t.events" >&2
+    fail 'the type-server library unexpectedly fell back to the host linker'
+fi
 build t/release.exe ts.tl || { cat "$DIR/t.events" >&2; fail 'a release link read the type-server types'; }
 echo 'clang-cl /Z7 C library: internal --debug link, merged TPI/IPI, lines and diagnostics passed.'

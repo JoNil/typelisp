@@ -40,123 +40,159 @@
   (b i64)
   (c i64))
 
-(extern (two-ints
-  [a : i64]
-  [b : i64]
-  [c : i64]
-  [d : i64]
-  [e : i64]
-  [p : Ints]
-  [f : i64]) : i64 (:symbol "tl_cabi_two_ints"))
-(extern two-ints-ptr (:symbol "tl_cabi_two_ints_ptr") : (CFunc
-  non-null
-  (-> i64 i64 i64 i64 i64 Ints i64 i64)))
-(extern (two-mixed
-  [a : i64]
-  [b : i64]
-  [c : i64]
-  [d : i64]
-  [e : i64]
-  [f : i64]
-  [x : IntFloat]
-  [g : f64]) : i64 (:symbol "tl_cabi_two_mixed"))
-(extern (two-floats
-  [a : f64]
-  [b : f64]
-  [c : f64]
-  [d : f64]
-  [e : f64]
-  [f : f64]
-  [g : f64]
-  [x : Floats]
-  [h : f64]
-  [y : FloatInt]
-  [i : i64]) : i64 (:symbol "tl_cabi_two_floats"))
-(extern (two-several
-  [a : i64]
-  [b : i64]
-  [c : i64]
-  [d : i64]
-  [e : i64]
-  [x : Words12]
-  [f : f64]
-  [y : Ints]
-  [g : i64]
-  [z : Floats12]
-  [h : i64]) : i64 (:symbol "tl_cabi_two_several"))
-(extern (two-sret
-  [a : i64]
-  [b : i64]
-  [c : i64]
-  [d : i64]
-  [x : Ints]
-  [e : i64]
-  [y : IntFloat]) : Words24 (:symbol "tl_cabi_two_sret"))
-(extern (two-pair
-  [a : i64]
-  [b : i64]
-  [c : i64]
-  [d : i64]
-  [e : i64]
-  [x : Words12]
-  [y : Words24]
-  [f : i64]
-  [z : Ints]) : Ints (:symbol "tl_cabi_two_pair"))
-(extern two-pair-ptr (:symbol "tl_cabi_two_pair_ptr") : (CFunc
-  non-null
-  (-> i64 i64 i64 i64 i64 Words12 Words24 i64 Ints Ints)))
-(extern (two-globals
-  [a : f32]
-  [b : f64]
-  [c : f32]
-  [d : f64]
-  [e : f32]
-  [f : f64]
-  [g : f32]
-  [x : Floats12]
-  [h : f64]
-  [i : i64]) : i64 (:symbol "tl_cabi_two_globals"))
-(extern (two-string-mixed
-  [a : i64]
-  [b : i64]
-  [c : i64]
-  [d : i64]
-  [s : String]
-  [x : IntFloat]) : i64 (:symbol "tl_cabi_two_string_mixed"))
-(extern (two-string-ints
-  [a : i64]
-  [b : i64]
-  [c : i64]
-  [s : String]
-  [x : Ints]
-  [f : i64]) : i64 (:symbol "tl_cabi_two_string_ints"))
-(extern (two-variadic [ints : i64] ...) : i64 (:symbol "tl_cabi_two_variadic"))
-(extern (two-callback
-  [a : i64]
-  [b : i64]
-  [c : i64]
-  [d : i64]
-  [e : i64]
-  [x : Ints]
-  [y : IntFloat]
-  [f : i64]) : i64 (:symbol "tl_cabi_two_callback"))
+(unsafe
+  (extern (two-ints
+    [a : i64]
+    [b : i64]
+    [c : i64]
+    [d : i64]
+    [e : i64]
+    [p : Ints]
+    [f : i64]) : i64 (:symbol "tl_cabi_two_ints")))
+
+(unsafe
+  (extern two-ints-ptr (:symbol "tl_cabi_two_ints_ptr") : (CFunc
+    non-null
+    (-> i64 i64 i64 i64 i64 Ints i64 i64))))
+
+(unsafe
+  (extern (two-mixed
+    [a : i64]
+    [b : i64]
+    [c : i64]
+    [d : i64]
+    [e : i64]
+    [f : i64]
+    [x : IntFloat]
+    [g : f64]) : i64 (:symbol "tl_cabi_two_mixed")))
+
+(unsafe
+  (extern (two-floats
+    [a : f64]
+    [b : f64]
+    [c : f64]
+    [d : f64]
+    [e : f64]
+    [f : f64]
+    [g : f64]
+    [x : Floats]
+    [h : f64]
+    [y : FloatInt]
+    [i : i64]) : i64 (:symbol "tl_cabi_two_floats")))
+
+(unsafe
+  (extern (two-several
+    [a : i64]
+    [b : i64]
+    [c : i64]
+    [d : i64]
+    [e : i64]
+    [x : Words12]
+    [f : f64]
+    [y : Ints]
+    [g : i64]
+    [z : Floats12]
+    [h : i64]) : i64 (:symbol "tl_cabi_two_several")))
+
+(unsafe
+  (extern (two-sret
+    [a : i64]
+    [b : i64]
+    [c : i64]
+    [d : i64]
+    [x : Ints]
+    [e : i64]
+    [y : IntFloat]) : Words24 (:symbol "tl_cabi_two_sret")))
+
+(unsafe
+  (extern (two-pair
+    [a : i64]
+    [b : i64]
+    [c : i64]
+    [d : i64]
+    [e : i64]
+    [x : Words12]
+    [y : Words24]
+    [f : i64]
+    [z : Ints]) : Ints (:symbol "tl_cabi_two_pair")))
+
+(unsafe
+  (extern two-pair-ptr (:symbol "tl_cabi_two_pair_ptr") : (CFunc
+    non-null
+    (-> i64 i64 i64 i64 i64 Words12 Words24 i64 Ints Ints))))
+
+(unsafe
+  (extern (two-globals
+    [a : f32]
+    [b : f64]
+    [c : f32]
+    [d : f64]
+    [e : f32]
+    [f : f64]
+    [g : f32]
+    [x : Floats12]
+    [h : f64]
+    [i : i64]) : i64 (:symbol "tl_cabi_two_globals")))
+
+(unsafe
+  (extern (two-string-mixed
+    [a : i64]
+    [b : i64]
+    [c : i64]
+    [d : i64]
+    [s : String]
+    [x : IntFloat]) : i64 (:symbol "tl_cabi_two_string_mixed")))
+
+(unsafe
+  (extern (two-string-ints
+    [a : i64]
+    [b : i64]
+    [c : i64]
+    [s : String]
+    [x : Ints]
+    [f : i64]) : i64 (:symbol "tl_cabi_two_string_ints")))
+
+(unsafe
+  (extern (two-variadic [ints : i64] ...) : i64 (:symbol "tl_cabi_two_variadic")))
+
+(unsafe
+  (extern (two-callback
+    [a : i64]
+    [b : i64]
+    [c : i64]
+    [d : i64]
+    [e : i64]
+    [x : Ints]
+    [y : IntFloat]
+    [f : i64]) : i64 (:symbol "tl_cabi_two_callback")))
 
 ;; The wrappers are cold so that their arguments are their own parameters.
 (define (call-ints [f : i64] [p : Ints] [a : i64])
   (:cold) : i64
-  (two-ints a 2 3 4 5 p f))
+  (unsafe
+    (two-ints a 2 3 4 5 p f)))
 
 (define (call-pointer [f : i64] [p : Ints] [a : i64])
   (:cold) : i64
-  (two-ints-ptr a 2 3 4 5 p f))
+  ((unsafe
+      two-ints-ptr)
+    a
+    2
+    3
+    4
+    5
+    p
+    f))
 
 (define (call-mixed [g : f64] [x : IntFloat] [f : i64] [a : i64])
   (:cold) : i64
-  (two-mixed a 2 3 4 5 f x g))
+  (unsafe
+    (two-mixed a 2 3 4 5 f x g)))
 
 (define (call-floats [i : i64] [y : FloatInt] [h : f64] [x : Floats] [a : f64])
   (:cold) : i64
-  (two-floats a 2.0 3.0 4.0 5.0 6.0 7.0 x h y i))
+  (unsafe
+    (two-floats a 2.0 3.0 4.0 5.0 6.0 7.0 x h y i)))
 
 (define (call-several
   [h : i64]
@@ -166,18 +202,23 @@
   [f : f64]
   [x : Words12])
   (:cold) : i64
-  (two-several 1 2 3 4 5 x f y g z h))
+  (unsafe
+    (two-several 1 2 3 4 5 x f y g z h)))
 
 (define (call-sret [y : IntFloat] [e : i64] [x : Ints] [a : i64])
   (:cold) : i64
   (let
-    [r : Words24 (two-sret a 2 3 4 x e y)]
+    [r : Words24
+      (unsafe
+        (two-sret a 2 3 4 x e y))]
     (+ (* (+ (* r.a 1000) r.b) 100) r.c)))
 
 (define (call-pair [z : Ints] [f : i64] [y : Words24] [x : Words12] [a : i64])
   (:cold) : i64
   (let
-    [r : Ints (two-pair a 2 3 4 5 x y f z)]
+    [r : Ints
+      (unsafe
+        (two-pair a 2 3 4 5 x y f z))]
     (+ (* r.a 1000000) r.b)))
 
 (define (call-pair-pointer
@@ -188,7 +229,18 @@
   [a : i64])
   (:cold) : i64
   (let
-    [r : Ints (two-pair-ptr a 2 3 4 5 x y f z)]
+    [r : Ints
+      ((unsafe
+          two-pair-ptr)
+        a
+        2
+        3
+        4
+        5
+        x
+        y
+        f
+        z)]
     (+ (* r.a 1000000) r.b)))
 
 ;; A global or literal takes the register that its type says.
@@ -201,35 +253,33 @@
 
 (define (call-globals [h : f64] [x : Floats12] [g : f32])
   (:cold) : i64
-  (two-globals
-    global-f32
-    global-f64
-    (cast 3.0 : f32)
-    4.0
-    (cast 5.0 : f32)
-    6.0
-    g
-    x
-    h
-    global-i64))
+  (let
+    [c : f32 (cast 3.0 : f32)]
+    [e : f32 (cast 5.0 : f32)]
+    (unsafe
+      (two-globals global-f32 global-f64 c 4.0 e 6.0 g x h global-i64))))
 
 ;; A string is not a struct, but it takes two registers too.
 (define (call-string-mixed [x : IntFloat] [s : String] [a : i64])
   (:cold) : i64
-  (two-string-mixed a 2 3 4 s x))
+  (unsafe
+    (two-string-mixed a 2 3 4 s x)))
 
 (define (call-string-ints [f : i64] [x : Ints] [s : String] [a : i64])
   (:cold) : i64
-  (two-string-ints a 2 3 s x f))
+  (unsafe
+    (two-string-ints a 2 3 s x f)))
 
 ;; The first call has a register left for both words of `y`, the second has not.
 (define (call-variadic-fits [g : f64] [y : IntFloat] [x : Floats])
   (:cold) : i64
-  (two-variadic 1 x 3 y g))
+  (unsafe
+    (two-variadic 1 x 3 y g)))
 
 (define (call-variadic-stack [g : f64] [y : IntFloat] [x : Floats])
   (:cold) : i64
-  (two-variadic 5 x 3 4 5 6 7 y g))
+  (unsafe
+    (two-variadic 5 x 3 4 5 6 7 y g)))
 
 (define (exported
   [a : i64]
@@ -241,11 +291,20 @@
   [y : IntFloat]
   [f : i64])
   (:export-symbol "tl_cabi_two_exported") : i64
-  (+ (* 10 (two-mixed a b c d e x.a (IntFloat x.b (cast y.i : f64)) y.f)) f))
+  (+
+    (*
+      10
+      (let
+        [f-arg : i64 x.a]
+        [x-arg (IntFloat x.b (cast y.i : f64))]
+        (unsafe
+          (two-mixed a b c d e f-arg x-arg y.f))))
+    f))
 
 (define (call-callback [f : i64] [y : IntFloat] [x : Ints] [a : i64])
   (:cold) : i64
-  (two-callback a 2 3 4 5 x y f))
+  (unsafe
+    (two-callback a 2 3 4 5 x y f)))
 
 (define (main) : i64
   (cond

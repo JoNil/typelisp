@@ -596,8 +596,8 @@ work. They are intentionally separate from safe references and borrowing: raw
 pointers are unsafe values, not checked references.
 
 ```lisp test=ignore name=raw-pointer-type-template reason=template
-(extern (read-byte [arg0 : (Ptr u8)]) : u8)
-(extern (write-byte [arg0 : (MutPtr u8)] [arg1 : u8]) : unit)
+(unsafe (extern (read-byte [arg0 : (Ptr u8)]) : u8))
+(unsafe (extern (write-byte [arg0 : (MutPtr u8)] [arg1 : u8]) : unit))
 ```
 
 Type forms:
@@ -1678,6 +1678,10 @@ macro body:
   string slicing, string length, `int->string`, layout/reflection queries, and the
   `Expr`/`ExprList`/`ExprClause` constructor and inspector surface are
   available.
+- A macro body may call these helpers and other macros, but no other function.
+  What the called name resolves to at the macro's definition decides, not how
+  it is spelled: a program's own function is refused even if it, its module or
+  its import alias has a helper's or helper module's name.
 - CTFE lexical `let` bindings may be updated with `set!` and used by `while`.
   This is compile-time-local mutation only: assignments store only CTFE values,
   cannot address runtime places, and every loop iteration shares the enclosing
@@ -2263,7 +2267,21 @@ A view keeps the references it was read through. Read
 through `&mut` references only, it is a *mutable view*: writing its elements
 or fields, `replace!` of its parts and lending it with `(&mut ...)` write the
 referent itself, and a view read through it, a copy of it, or a binding of a
-`match` on it (a view of the matched part) is mutable too.
+`match` on it (a view of the matched part) is mutable too. Three views are
+read-only whatever they were read through: a copy of a `match` binding; a view
+whose owner is not known, which is one that a call returned or that an `if` or
+`match` selected; and what a `match` binds of an enum's view that has no name, as
+in `(match (let [z x.e] z) ...)`. Neither such a view nor a part of it is written
+or lent with `(&mut ...)`: match the place, `(match x.e ...)`, or bind the view to
+a name first. A function that lends a part for writing returns a reference
+`(&mut r T)`, and a caller can lend the part itself, `(&mut x.field)`.
+No form that gives a view is lent whole, as in `(&mut (begin c x.field))`, since
+the write would not reach the owner.
+A `&mut` inside a view is held to the same rules, also when a `match`, a `let`
+or a join bound it to a name, and also when it is an arena handle
+`(in r (&mut r T))`: nothing is written through it if the view was read through
+a `&` or its owner is not known, and a write through it is a write of what lies
+behind the view, which a live borrow of that rejects.
 A name bound to a view, however it was bound, has no storage of its own and
 cannot be assigned: `(set! u value)` is rejected with `E0207` whatever the
 value, while a value allocated in an arena, or moved out of a box there, is not
@@ -2272,14 +2290,38 @@ tagged with an arena's region is also rejected when the checker cannot tell
 whether the name owns that value or views it.
 A `match` on a view, or through a reference, binds a move-only part as a view
 too, also a part that holds references: no form may take it out of its owner
-(`E0208`). A `match` on a temporary moves the parts out.
+(`E0208`). A `match` on a temporary moves the parts out. `try` always takes its
+operand apart, so a view is no operand for it.
+Not supported yet (`E0211`), and refused also where no view is behind it: a
+`match` that takes apart a view that has no name, unless its type is an enum; one
+on a value in an arena that the function knows only by a parameter,
+`[a : (& (arena.Arena r))]`, unless its type is an enum and the value has a name or
+holds references; and, for a value in an arena that a call or another form gives,
+moving a part out of a struct that holds references and using a handle
+`(in r (&mut r T))`: bind the value to a name first. Nor is anything written
+(`E0207`) through a `&mut` that a struct, enum or tuple in a parameter's arena
+holds, or into a box that an enum there holds, if what the box holds has
+references. In the last case, change the enum in a function that takes and returns
+it, as in `(set! x (in-arena a (change x)))`.
+A value that is not named by a plain place is owned only if the checker knows
+that it is. An `if`, `cond`, `match`, `begin`, `let` or `in-arena` form gives a
+view if any value it can give is one, and that view is used under the rules of
+this section in every position: projected, matched, bound, lent, passed, or
+owned by a `with`. Neither the view's type nor the kind of arena behind it, or
+whether an annotation names that arena, changes this.
+A copy of a `match` binding borrows all of the part that the binding stands for:
+writing any of that part before the copy's last use is rejected ("cannot ...
+borrowed place"). Bind a reference to what is read, `(& p.field)`, to write the
+rest.
 The declared signature decides whether a call's result is a view, before the
 caller's lifetimes are filled in; for a function value it is the function type's
 own. A result whose declared type has no region tag is a value of the caller's
 own, whatever references it holds. A declared result `(in r T)` is one too when
 a parameter is the arena `r`, as in `[a : (& (arena.Arena r))]`: the function's
 body is checked for it, and returning a view as such a result is rejected with
-`E0208`. Any other tagged result counts as a view, also when the caller's
+`E0208`. So is a result tagged with the region of an arena in the caller that no
+parameter mentions, which only a closure made there gives: its body is checked
+the same way. Any other tagged result counts as a view, also when the caller's
 lifetime for `r` is an arena.
 A mutable view that is written holds its path exclusively while it is used, as
 a `&mut` reborrow does: using the owner, or another view of the same storage,
@@ -2291,6 +2333,12 @@ behind a shared reference", or "mutable borrow through a shared reference"
 when the write reaches a `&mut` through that `&`). The non-escaping subtype
 rule above concerns
 arena regions; it does not make a view writable or owned.
+
+**Implementation note (non-normative).** The checker does not yet see every use
+of another view of the same storage: not where a form without a name gives it, as
+in `(match (begin x m) ...)` for a name `m` (#12909, #12910), nor in a second
+`match` on an enum in a parameter's arena (#12863), nor in a second call of a
+closure that stored a reborrow of what it captured (#12952).
 
 **Confinement rule:** A region-tagged value may cross a function boundary only
 when the signature explicitly preserves its input-tied lifetime. For example,
@@ -2813,6 +2861,12 @@ shared borrows of the reserved place are accepted, but overlapping moves,
 mutations, mutable borrows, and shared borrows that remain live at activation
 are rejected. Tracked sibling fields remain independent; runtime indexes from
 the same root are conservatively overlapping.
+
+While an index of a place borrowed by `&`, `&mut`, `+=`, `-=`, `replace!` or a
+call argument runs, the references, boxes and outer array elements the place
+goes through are borrowed shared: an index that writes, moves or rebinds one is
+rejected (E0207), and `let` can bind such an index before the borrow. The array
+a variable itself holds is not borrowed, so an index may write or grow it.
 
 ```lisp test=ignore name=auto-borrow-reject-temporary reason="negative example for immutable call-site auto-borrowing"
 (define (takes-ref [n : (& value i64)]) : i64
@@ -3969,6 +4023,14 @@ function name used as a function value is the exception: it initializes the
 global statically with that function's closure descriptor. An `(unsafe ...)`
 around one static initializer keeps it static.
 
+A global without an annotation, written or declared by a macro, takes its type
+from its initializer, which sees the same functions, globals and constructors
+as an annotated one: those its module declares, in any order, and those it
+imports. Globals whose initializers only name each other have no type and are
+rejected. An initializer that calls a macro, or names an item a macro
+generates (such as one of a generated module, through an alias or a flat
+import), currently needs the annotation.
+
 Global initializers are typechecked like ordinary expressions but must be
 closed over top-level declarations that are safe to evaluate during global
 initialization. Unsupported initializer forms are diagnosed rather than treated
@@ -4011,7 +4073,9 @@ Defines a named function.
 
 ### 4.3 `extern` - external symbol
 
-Declares an external symbol to link against. The function-head form writes fixed
+Declares an external symbol to link against. Every `extern` declaration must be
+written inside an `(unsafe (extern ...))` wrapper (§4.3.1); a bare `(extern ...)`
+declaration is a parse error (E0107). The function-head form writes fixed
 parameters directly on the extern head and uses the return type after `:`; it is
 a direct external function declaration. The bare-name form declares an external
 data symbol whose value is loaded when the name is used. Native code-pointer
@@ -4029,13 +4093,13 @@ field, or through an enum payload. Pointers, references, boxes and dynamic
 arrays carry the value indirectly and are not inspected; a `CFunc` field is
 valid.
 
-External data is a writable storage place. If its declaration is unsafe
-(§4.3.1), each use below also needs `unsafe`: `(set! name value)` stores a value
-of the declared type, and `(unsafe (ptr-addr-of name))` returns a `(MutPtr T)`
-to its storage for declared type `T`. Reads, writes and addresses all refer to
-the same external linker symbol, including any `:symbol` override. The native
-declaration must provide storage with the declared layout and permit any writes
-performed by the program; TypeLisp does not infer C `const` qualification.
+External data is a writable storage place and is always unsafe (§4.3.1); every
+read, `(set! name value)` write, and `(ptr-addr-of name)` (which returns a
+`(MutPtr T)` to its storage for declared type `T`) requires `unsafe`. Reads,
+writes and addresses all refer to the same external linker symbol, including any
+`:symbol` override. The native declaration must provide storage with the
+declared layout and permit any writes performed by the program; TypeLisp does
+not infer C `const` qualification.
 
 An explicit C function-pointer type is `(CFunc mode (-> argument-types... result-type))`.
 Modes are `nullable`, `non-null`, `unsafe-nullable`, and `unsafe-non-null`.
@@ -4058,8 +4122,8 @@ target C ABI and uses the local name as the external linker symbol unless
 metadata overrides it.
 
 ```lisp test=ignore name=extern-function-head-varargs reason="requires native symbols"
-(extern (printf [fmt : (Ptr u8)] ...) : i32 (:symbol "printf"))
-(extern (sumf [count : i64] [value : ...f64]) : i32 (:symbol "sumf"))
+(unsafe (extern (printf [fmt : (Ptr u8)] ...) : i32 (:symbol "printf")))
+(unsafe (extern (sumf [count : i64] [value : ...f64]) : i32 (:symbol "sumf")))
 ```
 
 In a function-head extern, bare `...` marks an open C varargs tail. A bracketed
@@ -4092,9 +4156,9 @@ Metadata appears outside the function head after the return type:
 For bare-name external data declarations, metadata appears before the `:`:
 
 ```lisp test=ignore name=extern-value-and-function-pointer reason="requires native symbols"
-(extern foreign-counter (:symbol "foreign_counter") : i64)
-(extern foreign-add-ptr (:symbol "foreign_add_ptr") : (CFunc non-null (-> i64 i64)))
-(define (main) : i64 (+ foreign-counter (foreign-add-ptr 35)))
+(unsafe (extern foreign-counter (:symbol "foreign_counter") : i64))
+(unsafe (extern foreign-add-ptr (:symbol "foreign_add_ptr") : (CFunc non-null (-> i64 i64))))
+(define (main) : i64 (+ (unsafe foreign-counter) ((unsafe foreign-add-ptr) 35)))
 ```
 
 Extern link metadata strings must be non-empty. Link metadata may be repeated.
@@ -4208,11 +4272,11 @@ fiber-local storage. Only TypeLisp executables use `GS:0x28` for the arena.
 
 Example:
 ```lisp test=check name=extern-declaration
-(extern (foreign-add [a : i64] [b : i64]) : i64)
+(unsafe (extern (foreign-add [a : i64] [b : i64]) : i64))
 ```
 
 ```lisp test=ignore name=extern-link-metadata-declaration reason="requires native library fixture"
-(extern (native-add [a : i64] [b : i64]) : i64 (:link-search "native/lib") (:link-lib "native_math"))
+(unsafe (extern (native-add [a : i64] [b : i64]) : i64 (:link-search "native/lib") (:link-lib "native_math")))
 ```
 
 #### Explicit C function exports (`:c-export`)
@@ -4266,7 +4330,8 @@ downstream C artifacts:
 ### 4.3.1 `(unsafe declaration)` - unsafe functions and externs
 
 An unsafe declaration is written by wrapping exactly one function `define` or
-`extern` declaration:
+`extern` declaration. Every `extern` declaration must use this wrapper; a bare
+`(extern ...)` is rejected (E0107):
 
 ```lisp test=ignore name=unsafe-declaration-surface reason="demonstrates call-site gating"
 (unsafe (define (raw-read [p : (Ptr i64)]) : i64
@@ -4286,11 +4351,10 @@ check. Inside `unsafe` an extern function may also be used as a function value,
 and extern data may be read, assigned with `set!` and passed to `ptr-addr-of`.
 Outside `unsafe` each of these is rejected (E0209).
 
-`(:safe)` on an extern function inside the wrapper states that its contract
-holds for every argument. Safe code may then call it and use it as a function
-value, exactly as if it were declared without the wrapper. The marker takes no
-arguments and appears at most once. It is rejected on an extern outside
-`(unsafe ...)`, on extern data, and on a varargs function:
+`(:safe)` on a non-varargs extern function inside `(unsafe (extern ...))`
+states that its contract holds for every argument; safe code may then call it
+and use it as a function value. The marker takes no arguments and appears at
+most once. It is rejected on extern data and on a varargs function:
 
 ```lisp test=ignore name=unsafe-extern-safe-marker reason="requires native symbols"
 (unsafe (extern (abs [x : i32]) : i32 (:safe)))
@@ -4421,7 +4485,9 @@ follow-up specifies their shadowing and re-export rules.
 Each module loads once per program: different import spellings that resolve to
 the same module load one instance, and non-macro import cycles terminate
 through that load-once rule rather than being rejected. Cycles through macro
-tables are rejected; see §4.4.4.
+tables are rejected; see §4.4.4. The modules of a library package may not
+import each other in a cycle yet: building the library reports the two files
+(#12935).
 
 String-path imports from earlier revisions are rejected. Filesystem strings
 remain valid for include forms such as `include-str` and `include-bin`.
@@ -4443,8 +4509,11 @@ an identity that another file holds, the entry file included, is rejected with
 E0305, whatever the import order. The error names both files. Rename one of the
 modules, give a file its own module declaration, or name the directory of an
 edited stdlib file with `--stdlib-root`. An entry file that has no module
-declaration and belongs to no package also holds its file name. An unchanged
-copy of a stdlib module counts as that module. An aliased import of a file with
+declaration holds the identity that its path below the package directory gives,
+or its file name when it belongs to no package, also when no import names it. An
+import that reaches the entry file under any other spelling than a `stdlib.` one
+names that same module. An unchanged copy of a stdlib module counts as that
+module. An aliased import of a file with
 a module declaration loads no file and does not count when the importing file
 uses neither the alias nor a name that the module declares, unless another
 loaded module triggers reflection or macro materialization of lazy imports. Any
@@ -6729,10 +6798,16 @@ guards.
   including through imports. Function-valued storage remains assignable.
 - The place is evaluated first, left-to-right through its receiver and
   projections, retaining each receiver and index value before evaluating
-  `expr` once. Rebinding a receiver or changing an index does not retarget the
-  store: a reference, slice, or Box receiver keeps the storage it selected. A
-  by-value array, dynamic-array, struct or tuple receiver is its variable's own
-  storage, so assigning that variable in `expr` writes the same storage the
+  `expr` once. Changing an index variable does not retarget the store. While an
+  index or `expr` runs, every `Box`, reference, or `Slice` reference that the
+  store goes through (and any value containing it) is borrowed shallowly: an
+  index or `expr` that moves, swaps, assigns, or mutably borrows one is
+  rejected (`E0207`), and `let` can bind the index or `expr` before the `set!`.
+  The contents behind a `Box` or reference are not borrowed by this hold, so
+  `expr` may read, reborrow, mutate, or grow them (for example growing an array
+  inside a `Box` or taking and replacing a stored field). A by-value array,
+  dynamic-array, struct, or tuple receiver is its variable's own storage, so
+  assigning or growing that variable in `expr` writes the same storage the
   store then updates, and the two variables never share storage afterwards.
   An array-element place denotes that logical index in the selected
   array: after `expr`, the store checks the current length and uses the current
@@ -9708,7 +9783,7 @@ the TypeLisp typechecker. The form is an expression block like `begin`: it
 evaluates one or more body expressions in order and returns the last value.
 
 ```lisp test=ignore name=unsafe-pointer-read-example reason="requires an external pointer provider"
-(extern (first-byte) : (Ptr u8))
+(unsafe (extern (first-byte) : (Ptr u8)))
 
 (define (main) : i64
   (unsafe
@@ -11684,7 +11759,7 @@ contract.
 Programs may opt into poison-on-reclaim mode with:
 
 ```lisp test=check name=arena-poison-enable-extern
-(extern (tl_arena_poison_enable) : unit)
+(unsafe (extern (tl_arena_poison_enable) : unit (:safe)))
 ```
 
 After `tl_arena_poison_enable` is called, Linux `tl_region_reset` and
@@ -13051,22 +13126,22 @@ identical between String, writer, stdout, and stderr targets.
 ### Extern call
 
 ```lisp test=run name=extern-tl-alloc exit=0 stdout=""
-(extern (tl_alloc [arg0 : i64]) : u64)
+(unsafe (extern (tl_alloc [arg0 : i64]) : u64))
 
 (define (main) : i64
   (begin
-    (tl_alloc 16)
+    (unsafe (tl_alloc 16))
     0))
 ```
 
 ### Raw pointer FFI sketch
 
 ```lisp test=ignore name=raw-pointer-ffi-sketch reason="requires an external pointer provider"
-(extern (c-buffer) : (MutPtr u8))
+(unsafe (extern (c-buffer) : (MutPtr u8)))
 
 (define (main) : i64
   (let
-    [p : (MutPtr u8) (c-buffer)]
+    [p : (MutPtr u8) (unsafe (c-buffer))]
     (if (ptr-null? p)
       1
       (unsafe
@@ -13088,7 +13163,6 @@ top-level     ::= define-var
                 | unsafe-decl
                 | dispatch-decl
                 | defmacro
-                | extern-decl
                 | module-decl
                 | import-decl
                 | include-str-decl
@@ -13112,7 +13186,7 @@ include-str-lzss-decl ::= "(" "include-str-lzss" ident string ")"
 include-bin-decl ::= "(" "include-bin" ident string ")"
 define-func   ::= "(" "define" "(" ident param* ")" [":" type] expr+ ")"
 unsafe-decl   ::= "(" "unsafe" unsafe-decl-payload ")"
-unsafe-decl-payload ::= define-func | extern-decl  ; (:safe) only here
+unsafe-decl-payload ::= define-func | extern-decl
 dispatch-decl ::= "(" "defdispatch" ident dispatch-variant+ ")"
 dispatch-variant ::= "(" dispatch-isa ident ")"
 dispatch-isa  ::= "scalar" | "avx2" | "avx512"
@@ -13142,7 +13216,7 @@ extern-meta   ::= "(" ":abi" "c" ")"
                 | "(" ":link-lib" string ")"
                 | "(" ":link-search" string ")"
                 | "(" ":link-arg" string ")"
-                | "(" ":safe" ")"                   ; function in unsafe-decl, not varargs
+                | "(" ":safe" ")"                   ; non-varargs function extern only
 module-decl   ::= "(" "module" module-ident ")"
 import-decl   ::= "(" "import" module-ident [item-suffix] [import-alias] ")"
                 | "(" "import" macro-call [item-suffix] [import-alias] ")"

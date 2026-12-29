@@ -401,33 +401,28 @@ EOF
     [ "$code" -eq 0 ] || fail "tool-wrapper seed build failed: $(cat "$err")"
     [ ! -s "$err" ] || fail "tool-wrapper seed build wrote stderr: $(cat "$err")"
     assert_contains "$ROOT_INPUTS" 'assembler 21:typelisp-linux-x86_64'
+    assert_contains "$ROOT_INPUTS" 'typelisp-static-elf-v1'
     assert_contains "$DEP_INPUTS" 'assembler 21:typelisp-linux-x86_64'
     assert_contains "$DEP_INPUTS" 'archive-profile 9:gnu-ar-v1'
-    if grep -Fxq ar "$TOOL_LOG"; then
-        fail "package build invoked an external archiver"
+    if [ -s "$TOOL_LOG" ]; then
+        fail "freestanding package build invoked ambient PATH tools: $(cat "$TOOL_LOG")"
     fi
-    assert_contains "$TOOL_LOG" ld
-    if grep -Fxq cc "$TOOL_LOG"; then
-        fail "archive-only package build used the C linker driver"
-    fi
-    wrapper_calls=$(wc -l < "$TOOL_LOG" | tr -d ' ')
-    [ "$wrapper_calls" -gt 0 ] || fail "tool-wrapper seed recorded no native tools"
     sleep 1
     run_graph wrapper-noop
     [ "$code" -eq 0 ] || fail "tool-wrapper no-op build failed: $(cat "$err")"
     assert_artifact_role "$out" Fresh "fresh_root$EXE_SUFFIX"
     assert_artifact_role "$out" Fresh "${LIB_PREFIX}fresh_dep$LIB_SUFFIX"
-    after_calls=$(wc -l < "$TOOL_LOG" | tr -d ' ')
-    [ "$after_calls" -eq "$wrapper_calls" ] || fail "no-op package build invoked native tools"
+    if [ -s "$TOOL_LOG" ]; then
+        fail "no-op package build invoked ambient PATH tools: $(cat "$TOOL_LOG")"
+    fi
 
     printf '\n# external assembler identity change\n' >> "$WRAP/as"
     run_graph assembler-identity
     [ "$code" -eq 0 ] || fail "external assembler identity check failed: $(cat "$err")"
     assert_artifact_role "$out" Fresh "fresh_root$EXE_SUFFIX"
     assert_artifact_role "$out" Fresh "${LIB_PREFIX}fresh_dep$LIB_SUFFIX"
-    [ "$(wc -l < "$TOOL_LOG" | tr -d ' ')" -eq "$after_calls" ] || fail "external assembler identity change invoked native tools"
-    if grep -Fxq as "$TOOL_LOG"; then
-        fail "package build invoked an external assembler"
+    if [ -s "$TOOL_LOG" ]; then
+        fail "external assembler identity change invoked ambient PATH tools: $(cat "$TOOL_LOG")"
     fi
 
     printf '\n# external archiver identity change\n' >> "$WRAP/ar"
@@ -435,16 +430,19 @@ EOF
     [ "$code" -eq 0 ] || fail "external archiver identity check failed: $(cat "$err")"
     assert_artifact_role "$out" Fresh "fresh_root$EXE_SUFFIX"
     assert_artifact_role "$out" Fresh "${LIB_PREFIX}fresh_dep$LIB_SUFFIX"
-    [ "$(wc -l < "$TOOL_LOG" | tr -d ' ')" -eq "$after_calls" ] || fail "external archiver identity change invoked native tools"
+    if [ -s "$TOOL_LOG" ]; then
+        fail "external archiver identity change invoked ambient PATH tools: $(cat "$TOOL_LOG")"
+    fi
 
-    printf '\n# linker identity change\n' >> "$WRAP/ld"
+    printf '\n# external linker identity change\n' >> "$WRAP/ld"
     run_graph tool-identity
-    [ "$code" -eq 0 ] || fail "tool-identity rebuild failed: $(cat "$err")"
-    assert_artifact_role "$out" Built "fresh_root$EXE_SUFFIX"
+    [ "$code" -eq 0 ] || fail "ambient linker identity check failed: $(cat "$err")"
+    assert_artifact_role "$out" Fresh "fresh_root$EXE_SUFFIX"
     assert_artifact_role "$out" Fresh "${LIB_PREFIX}fresh_dep$LIB_SUFFIX"
     assert_artifact_role "$out" Fresh "fresh_dep.tlci"
-    identity_calls=$(wc -l < "$TOOL_LOG" | tr -d ' ')
-    [ "$identity_calls" -gt "$after_calls" ] || fail "tool identity change did not invoke native tools"
+    if [ -s "$TOOL_LOG" ]; then
+        fail "ambient linker identity change invoked ambient PATH tools: $(cat "$TOOL_LOG")"
+    fi
 fi
 
 # A comptime-only (macro body) edit leaves the native archive alone but still
@@ -519,28 +517,14 @@ assert_same "$WORK/serial.before" "$WORK/serial.failure"
 
 snapshot "$WORK/failure.before" \
     "$ROOT_ASM" "$ROOT_OBJ" "$ROOT_RUNTIME" "$ROOT_INPUTS"
-sed 's/dep.add-one 42/dep.add-one 43/' "$WORK/pkg/src/main.tl" > "$WORK/main.next"
-mv "$WORK/main.next" "$WORK/pkg/src/main.tl"
-if [ "$HOST_OS" = linux ]; then
-    FAIL_LINK_DIR="$WORK/fail-link"
-    mkdir -p "$FAIL_LINK_DIR"
-    cat > "$FAIL_LINK_DIR/ld" <<'EOF'
-#!/usr/bin/env sh
-exit 97
+# Inject an undefined external symbol so the internal linker fails after
+# compilation and assembly; previously published outputs must stay untouched.
+cat > "$WORK/pkg/src/main.tl" <<'EOF'
+(import dep.src.lib as dep)
+(unsafe (extern (tl_missing_freshness_symbol) : i64 (:symbol "tl_missing_freshness_symbol")))
+(define (main) : i64 (+ (dep.add-one 43) (unsafe (tl_missing_freshness_symbol))))
 EOF
-    chmod +x "$FAIL_LINK_DIR/ld"
-    PATH="$FAIL_LINK_DIR:$PATH" run_graph failed-link
-else
-    # Exercise a declared native link input so the injected host linker owns
-    # this failure even when closed dependency archives link in-process.
-    sed 's/(entry "src\/main.tl")/(entry "src\/main.tl") (link (windows-libraries "kernel32"))/' \
-        "$WORK/pkg/typelisp.pkg" > "$WORK/native.pkg"
-    mv "$WORK/native.pkg" "$WORK/pkg/typelisp.pkg"
-    TYPELISP_WINDOWS_LINK=where.exe
-    export TYPELISP_WINDOWS_LINK
-    run_graph failed-link
-    unset TYPELISP_WINDOWS_LINK
-fi
+run_graph failed-link
 [ "$code" -ne 0 ] || fail "failing linker package build unexpectedly succeeded"
 snapshot "$WORK/failure.after" \
     "$ROOT_ASM" "$ROOT_OBJ" "$ROOT_RUNTIME" "$ROOT_INPUTS"

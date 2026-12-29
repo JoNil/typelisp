@@ -15,7 +15,8 @@
 (define (mkf) : (CFunc non-null (-> i32 i32))
   (c-fn-check (ptr-null : (CFunc nullable (-> i32 i32)))))
 
-(extern (probe-slot) : (MutPtr (-> i64 i64)) (:symbol "probe_slot"))
+(unsafe
+  (extern (probe-slot) : (MutPtr (-> i64 i64)) (:symbol "probe_slot")))
 
 (define (main) : i64
   (unsafe

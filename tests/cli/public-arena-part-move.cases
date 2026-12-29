@@ -128,14 +128,21 @@ file ok.tl
     [y held]
     (+ before (deref y.s.n))))
 
-;; 19: the contents of a payload's box are written.
-(define (payload [_o : (& (arena.Arena p))] [a : (in p (lib.E p))]) : i64
+(define (change-payload [a : (lib.E p)]) : (lib.E p)
   (match a
     [(Y k)
       (begin
         (set! (deref k).s (lib.S (box 19)))
-        (deref (deref k).s.n))]
-    [(N) 0]))
+        (lib.E.Y k))]
+    [(N) lib.E.N]))
+
+;; 19: the contents of a payload's box are written (#13220 helper rewrite).
+(define (payload [o : (& (arena.Arena p))] [a : (in p (lib.E p))]) : i64
+  (begin
+    (set! a (in-arena o (change-payload a)))
+    (match a
+      [(Y k) (deref (deref k).s.n)]
+      [(N) 0])))
 
 (define (main) : i64
   (let

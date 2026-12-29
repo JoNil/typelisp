@@ -759,13 +759,13 @@ end-file
 file src/main.tl
 (import stdlib.io)
 (import dep.src.lib as dep)
-(extern (raw-six [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64])
-  : i64 (:symbol "tl_abi_package_six"))
+(unsafe (extern (raw-six [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64])
+  : i64 (:symbol "tl_abi_package_six")))
 (define (main) : i64
   (let [x : i64 (io.arg-count)]
     (if (and
       (= (dep.six x 2 3 4 5 6) (+ x 20))
-      (= (raw-six x 2 3 4 5 6) (+ x 20)))
+      (= (unsafe (raw-six x 2 3 4 5 6)) (+ x 20)))
       42 1)))
 end-file
 step package-build
@@ -1735,13 +1735,13 @@ file vendor/depabi/src/main.tl
 end-file
 file src/main.tl
 (import depabi.src.main as dep)
-(extern offset (:symbol "_tl___tl_package_archive_5fruntime_2fsrc_2fmain_2etl_3a_3aexported_2dnumber") : i64)
+(unsafe (extern offset (:symbol "_tl___tl_package_archive_5fruntime_2fsrc_2fmain_2etl_3a_3aexported_2dnumber") : i64))
 (defenum Flag (Off) (On) (Number i64))
 (define (select [x : i64]) : Flag (if (= x 40) On Off))
 (define (from-dependency [x : i64]) : i64
   (match (select x)
     [Off 1]
-    [On (+ (dep.local-flag (dep.rebind (dep.allocate x))) offset)]
+    [On (+ (dep.local-flag (dep.rebind (dep.allocate x))) (unsafe offset))]
     [(Number n) n]))
 (cfg
   (not archive-allocating-consumer)

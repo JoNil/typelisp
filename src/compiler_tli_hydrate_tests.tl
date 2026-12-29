@@ -13,6 +13,7 @@
   (import compiler_intern_state as intern_state))
 (import compiler_tli_extract as extract)
 (import compiler_ast_types as ast)
+(import compiler_ast_types_tests as ast_tests)
 (import compiler_cfg_core as cfg_core)
 (import compiler_load as load)
 (import compiler_typecheck_api as api)
@@ -390,9 +391,9 @@
         (tli.TliImport "dep" 2 "alias" "item" (make-array u8 32))))
     (when
       valid-pin
-      (test.assert-true
-        (extract.tli-extract-pin-imports! (&mut bundle))
-        "fixture import pins"))
+      (match (extract.tli-extract-pin-imports! (&mut bundle))
+        [(Ok) unit]
+        [(Err message) (test.assert-true false message)]))
     (codec.tli-encode-bundle (& bundle))))
 
 (define (tli-hydrate-open [wire : (& wire (__tl_dyn-array u8))]) : hydrate.TliCatalog
@@ -668,7 +669,7 @@
       [(Invalidate life inner)
         (test.assert-i64-eq life (intern.intern "r") "invalidate lifetime")
         (test.assert-true
-          (ast.ty-node-shallow-eq? inner (& (ast.AstType.I64)))
+          (ast_tests.ty-node-shallow-eq? inner (& (ast.AstType.I64)))
           "invalidate inner type")]
       [_ (io.panic "expected a hydrated Invalidate")])))
 
@@ -733,10 +734,7 @@
         ;; Copy the ABI without promoting any of its payloads out of this arena.
         (let
           [hydrated : hydrate.TliHydratedFunction
-            (hydrate.tli-hydrate-function
-              (& row)
-              (& row.module-name)
-              (hydrate.tli-hydrate-name (& row.module-name)))]
+            (hydrate.tli-hydrate-function (& row))]
           (ptr-write!
             (ptr-cast (ptr-addr-of abi) : (MutPtr ast.AstExternAbi))
             hydrated.abi))))
@@ -760,7 +758,7 @@
                   1
                   "varargs tail tuple length after the job ends")
                 (test.assert-true
-                  (ast.ty-node-shallow-eq?
+                  (ast_tests.ty-node-shallow-eq?
                     (ast.ast-type-list-get
                       (& (ast.ty-node-type-list items))
                       0
@@ -1103,10 +1101,7 @@
     (for [index (iterator.range 0 (array-length row.functions))]
       (let
         [fn : hydrate.TliHydratedFunction
-          (hydrate.tli-hydrate-function
-            (& (array-ref row.functions index))
-            (& row.name)
-            (hydrate.tli-hydrate-name (& row.name)))]
+          (hydrate.tli-hydrate-function (& (array-ref row.functions index)))]
         (when
           (!= (bit-and fn.effect-flags 8) 0)
           (match (ast.ty-node-get fn.signature-id)
@@ -2872,7 +2867,7 @@
           mods
           (__tl_make-array tli.TliCompactGlobal 0)
           bodies)]
-      [_pin : bool (extract.tli-extract-pin-imports! (&mut bundle))]
+      [_pin (extract.tli-extract-pin-imports! (&mut bundle))]
       [wire : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bundle))]
       (tli-test-run-startup-init-case (& wire) (& cfg-digest) dispatch?))))
 
@@ -3066,6 +3061,108 @@
           (+= same 1))
         (when (= same n) (return at))))
     (io.panic "the bundle has no such text")))
+
+(define (tli-test-source-macro [name : String] [identity : String]) : tli.TliMacroHandle
+  (tli.TliMacroHandle
+    name
+    "stdlib.leaf"
+    identity
+    0
+    (cast 0 : u8)
+    (__tl_make-array tli.TliMacroParam 0)
+    -1
+    (make-array u8 32)))
+
+(define (tli-test-project-source-macros!
+  [facts : (&mut hydrate.TliHydratedFacts)]
+  [owner : i64]
+  [provenance : i64]) : unit
+  (let
+    [row : tli.TliModuleRecord
+      (tli-hydrate-fixture-module "stdlib.leaf" "start" 0)]
+    [multi : hydrate.TliMultiCatalog
+      (hydrate.tli-multi-catalog-new (arena.tl_arena_current))]
+    [digest : (Array u8 32) (make-array u8 32)]
+    (set! row.source-path "stdlib/leaf.tl")
+    (set! (array-ref digest 3) (cast 7 : u8))
+    (set! row.source-sha256 digest)
+    (set!
+      row.macros
+      (__tl_make-array
+        (tli-test-source-macro "first" "stdlib.leaf/first")
+        (tli-test-source-macro "second" "stdlib.leaf/second")))
+    (let
+      [bundle : tli.TliBundle
+        (tli.TliBundle
+          0
+          "build"
+          "target"
+          (__tl_make-array row)
+          (__tl_make-array tli.TliCompactGlobal 0)
+          (__tl_make-array tli.TliCompactBodyEntry 0))]
+      (match (hydrate.tli-multi-catalog-attach-bundle!
+        (&mut multi)
+        (arena.tl_arena_current)
+        true
+        ""
+        ""
+        ""
+        "/libstdlib.a"
+        (tlci.tlci-spmd-callables-empty)
+        (tli-test-owned-directory (& (codec.tli-encode-bundle (& bundle))))
+        (& (make-array u8 32))
+        (cfg_core.compiler-cfg-enable (cfg_core.compiler-cfg-empty) "feature"))
+        [(Ok _) unit]
+        [(Err m) (io.panic m)]))
+    (match (hydrate.tli-multi-project-module-closure!
+      (&mut multi)
+      facts
+      "stdlib.leaf"
+      (sym_i64_env.sym-i64-empty)
+      (ast.ast-node-pool-context-new-with-capacities 4 4))
+      [(Err failure) (io.panic failure.message)]
+      [(Ok decls paths _ _)
+        (test.assert-i64-eq decls.len 3 "marker and both macros")
+        (for [i (iterator.range 0 3)]
+          (test.assert-i64-eq
+            (ast.ast-decl-path-list-owner-id (& paths) i -1)
+            owner
+            "macro owner")
+          (test.assert-i64-eq
+            (ast.ast-decl-path-list-provenance-id (& paths) i -1)
+            provenance
+            "macro provenance"))])
+    (let
+      [bundle (&mut (array-ref multi.bundles.slots 0))]
+      [names : (__tl_dyn-array String)
+        (replace! bundle.cfg-names (__tl_make-array String 0))]
+      (set! (array-ref names 0) "changed"))))
+
+(test
+  tli-macro-fallback-owns-record-source
+  (let
+    [facts : hydrate.TliHydratedFacts (hydrate.tli-hydrated-facts-new 1)]
+    [owner : i64 (intern.intern "stdlib.leaf")]
+    [path : i64 (intern.intern "stdlib/leaf.tl")]
+    [provenance : i64 (intern.intern "<tli-stdlib>:stdlib/leaf.tl")]
+    (tli-test-project-source-macros! (&mut facts) owner provenance)
+    (test.assert-i64-eq facts.macros.len 2 "both fallback entries")
+    (for [i (iterator.range 0 2)]
+      (let
+        [source (hydrate.tli-hydrated-facts-macro-source (& facts) i)]
+        (test.assert-i64-eq source.module-id owner "defining module")
+        (test.assert-i64-eq source.source-path-id path "defining source path")
+        (test.assert-i64-eq
+          (cast (array-ref source.source-sha256 3) : i64)
+          7
+          "defining digest")
+        (test.assert-string-eq
+          (& (array-ref source.source-cfg-names 0))
+          "feature"
+          "retained cfg")
+        (let
+          [names : (__tl_dyn-array String) source.source-cfg-names]
+          (set! (array-ref names 0) "edited"))))))
 
 (test tli-deferred-row-hydrates-on-demand (tli-test-deferred-row "" ""))
 

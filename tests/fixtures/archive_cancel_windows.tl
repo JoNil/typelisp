@@ -9,9 +9,14 @@
 (import stdlib.string)
 (import stdlib.test)
 
-(extern (alloc-console) : i32 (:symbol "AllocConsole"))
-(extern (free-console) : i32 (:symbol "FreeConsole"))
-(extern (send-control-event [event : u32] [group : u32]) : i32 (:symbol "GenerateConsoleCtrlEvent"))
+(unsafe
+  (extern (alloc-console) : i32 (:symbol "AllocConsole")))
+
+(unsafe
+  (extern (free-console) : i32 (:symbol "FreeConsole")))
+
+(unsafe
+  (extern (send-control-event [event : u32] [group : u32]) : i32 (:symbol "GenerateConsoleCtrlEvent")))
 
 (unsafe
   (extern (create-event
@@ -20,7 +25,8 @@
     [initial : i32]
     [name : (Ptr u8)]) : i64 (:symbol "CreateEventA")))
 
-(extern (set-event [event : i64]) : i32 (:symbol "SetEvent"))
+(unsafe
+  (extern (set-event [event : i64]) : i32 (:symbol "SetEvent")))
 
 (unsafe
   (extern (wait-for-handles
@@ -68,7 +74,10 @@
 ;; waits for the production control handler to record it before proceeding.
 (define (await-cancellation!) : unit
   (test.assert-true
-    (!= (set-event ready-event) 0)
+    (!=
+      (unsafe
+        (set-event ready-event))
+      0)
     "signal archive fixture ready")
   (let
     [attempt : i64 0]
