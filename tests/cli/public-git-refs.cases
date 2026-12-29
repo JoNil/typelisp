@@ -10,7 +10,7 @@ sh CCV_first=$(git -C "{{dir}}/d" rev-parse HEAD)
 sh git -C "{{dir}}/d" tag stable && git -C "{{dir}}/d" branch café
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture tag -a café -m annotated
 sh mkdir -p "{{dir}}/config/typelisp"
-sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh cp "{{git-refs-server}}" "{{dir}}/refs{{exe}}"
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 file p/typelisp.pkg

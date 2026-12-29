@@ -81,7 +81,8 @@
     ""
     ""
     ""
-    "sh"))
+    "sh"
+    ""))
 (define wave-fragments : fragments.Vec
   (fragments.new))
 (define wave-jobs : jobvec.Vec
@@ -92,6 +93,10 @@
   0)
 (define wave-unclaimed : i64
   0)
+(define wave-total-active : i64
+  0)
+(define wave-repo-exclusive : bool
+  false)
 
 (define (prepare-wave-work! [start : i64] [end : i64] [nf : i64]) : unit
   (let
@@ -106,38 +111,68 @@
         (workvec.push-ref! (&mut work) (FragmentWork first i 0 false)))
       (+= fi 1))
     (set! wave-work work)
-    (set! wave-unclaimed (- end start))))
+    (set! wave-unclaimed (- end start))
+    (set! wave-total-active 0)
+    (set! wave-repo-exclusive false)))
 
-;; Return a job index, -1 if all jobs have been claimed, or -2 if a fragment
-;; barrier needs an active job to finish before any more work can be claimed.
+;; Return a job index, -1 if all jobs have been claimed, or -2 if a fragment or
+;; repo barrier needs active jobs to finish before any more work can be claimed.
+;; Non-repo-barrier jobs from independent fragments are claimed ahead of
+;; repo-barrier jobs so unrelated fragments do not drain workers repeatedly,
+;; while intra-fragment order is preserved strictly.
 (define (claim-wave-job!) : i64
   (unsafe
     (exec.spinlock-acquire! (ptr-addr-of wave-lock)))
   (let
-    [fi : i64 0]
     [nf : i64 (workvec.len (& wave-work))]
     [job : i64
       (if (= wave-unclaimed 0)
         -1
         -2)]
-    (while (and (= job -2) (< fi nf))
+    (when
+      (and (= job -2) (not wave-repo-exclusive))
       (let
-        [next : i64 (array-ref wave-work.slots fi).next]
-        (when
-          (and
-            (< next (array-ref wave-work.slots fi).end)
-            (not (array-ref wave-work.slots fi).exclusive))
+        [fi : i64 0]
+        (while (and (= job -2) (< fi nf))
           (let
-            [barrier : bool (array-ref wave-jobs.slots next).needs-barrier]
-            [active : i64 (array-ref wave-work.slots fi).active]
+            [next : i64 (array-ref wave-work.slots fi).next]
             (when
-              (or (not barrier) (= active 0))
-              (set! job next)
-              (set! (array-ref wave-work.slots fi).next (+ next 1))
-              (set! (array-ref wave-work.slots fi).active (+ active 1))
-              (set! (array-ref wave-work.slots fi).exclusive barrier)
-              (-= wave-unclaimed 1)))))
-      (+= fi 1))
+              (and
+                (< next (array-ref wave-work.slots fi).end)
+                (not (array-ref wave-work.slots fi).exclusive))
+              (let
+                [repo : bool
+                  (array-ref wave-jobs.slots next).needs-repo-barrier]
+                [barrier : bool (array-ref wave-jobs.slots next).needs-barrier]
+                [active : i64 (array-ref wave-work.slots fi).active]
+                (when
+                  (and (not repo) (or (not barrier) (= active 0)))
+                  (set! job next)
+                  (set! (array-ref wave-work.slots fi).next (+ next 1))
+                  (set! (array-ref wave-work.slots fi).active (+ active 1))
+                  (set! (array-ref wave-work.slots fi).exclusive barrier)
+                  (+= wave-total-active 1)
+                  (-= wave-unclaimed 1)))))
+          (+= fi 1)))
+      (when
+        (and (= job -2) (= wave-total-active 0))
+        (let
+          [fi : i64 0]
+          (while (and (= job -2) (< fi nf))
+            (let
+              [next : i64 (array-ref wave-work.slots fi).next]
+              (when
+                (and
+                  (< next (array-ref wave-work.slots fi).end)
+                  (= (array-ref wave-work.slots fi).active 0))
+                (set! job next)
+                (set! (array-ref wave-work.slots fi).next (+ next 1))
+                (set! (array-ref wave-work.slots fi).active 1)
+                (set! (array-ref wave-work.slots fi).exclusive true)
+                (set! wave-repo-exclusive true)
+                (set! wave-total-active 1)
+                (-= wave-unclaimed 1)))
+            (+= fi 1)))))
     (unsafe
       (exec.spinlock-release! (ptr-addr-of wave-lock)))
     job))
@@ -145,12 +180,15 @@
 (define (finish-wave-job! [index : i64]) : unit
   (let
     [fi : i64 (array-ref wave-jobs.slots index).fragment-idx]
+    [repo : bool (array-ref wave-jobs.slots index).needs-repo-barrier]
     (unsafe
       (exec.spinlock-acquire! (ptr-addr-of wave-lock)))
     (set!
       (array-ref wave-work.slots fi).active
       (- (array-ref wave-work.slots fi).active 1))
     (set! (array-ref wave-work.slots fi).exclusive false)
+    (-= wave-total-active 1)
+    (when repo (set! wave-repo-exclusive false))
     (unsafe
       (exec.spinlock-release! (ptr-addr-of wave-lock)))))
 
@@ -629,25 +667,7 @@
         (&mut results)
         (exec.VariantResult index 0 0 0 0 0 0 "" ""))
       (+= index 1))
-    (set! index 0)
-    (while (< index count)
-      (let
-        [end : i64 (+ index 1)]
-        [barrier : bool (array-ref wave-jobs.slots index).needs-repo-barrier]
-        (unless
-          barrier
-          (while (and
-            (< end count)
-            (not (array-ref wave-jobs.slots end).needs-repo-barrier))
-            (+= end 1)))
-        (run-wave!
-          index
-          end
-          (if barrier
-            1
-            workers)
-          (&mut results))
-        (set! index end)))
+    (run-wave! 0 count workers (&mut results))
     (let
       [totals : WaveTotals (WaveTotals 0 0 0 0 0 0)]
       [view : (& results (Slice exec.VariantResult)) (resvec.view (& results))]
@@ -773,6 +793,8 @@
                   (env-nonempty-or "TYPELISP_CI_TIMING_HOST" "unknown")]
                 [sh-bin : String
                   (env-nonempty-or "TYPELISP_CODEGEN_CASES_SH" "sh")]
+                [git-refs-server : String
+                  (env-or "TYPELISP_CODEGEN_CASES_GIT_REFS_SERVER" "")]
                 [work-root : String
                   (env-nonempty-or
                     "CODEGEN_CASES_WORKDIR"
@@ -862,7 +884,8 @@
                               timing-file
                               timing-gate
                               timing-host
-                              sh-bin))
+                              sh-bin
+                              git-refs-server))
                           (while (and (= fatal-exit 0) (< fi expanded-n))
                             (let
                               [cfile : String
@@ -942,6 +965,14 @@
                                     (&mut pre-vars)
                                     "compiler"
                                     (& wave-cfg.compiler))
+                                  (util.var-table-set!
+                                    (&mut pre-vars)
+                                    "git-refs-server"
+                                    (& wave-cfg.git-refs-server))
+                                  (util.var-table-set!
+                                    (&mut pre-vars)
+                                    "native-git-refs-server"
+                                    (& wave-cfg.git-refs-server))
                                   (let
                                     [npf : i64
                                       (parser.parsed-pre-files-len (& pf))]

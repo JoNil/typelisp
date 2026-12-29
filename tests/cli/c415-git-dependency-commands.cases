@@ -15,7 +15,7 @@ sh git -C "{{dir}}/lib" init -q && git -C "{{dir}}/lib" add . && git -C "{{dir}}
 sh CCV_rev=$(git -C "{{dir}}/lib" rev-parse HEAD)
 sh printf '%s\t%s\n' "a/lib" "$(cc_native_path "{{dir}}/lib")" > "{{dir}}/routes"
 sh mkdir -p "{{dir}}/config/typelisp"
-sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh cp "{{git-refs-server}}" "{{dir}}/refs{{exe}}"
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 file -x app/typelisp.pkg
@@ -140,7 +140,7 @@ sh echo '(define (moved) : i64 43)' > "{{dir}}/lib/src/lib.tl" && git -C "{{dir}
 sh CCV_moved=$(git -C "{{dir}}/lib" rev-parse HEAD)
 sh printf '%s\t%s\n' "a/lib" "$(cc_native_path "{{dir}}/lib")" > "{{dir}}/routes"
 sh mkdir -p "{{dir}}/config/typelisp"
-sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh cp "{{git-refs-server}}" "{{dir}}/refs{{exe}}"
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 file app/typelisp.pkg
@@ -254,7 +254,7 @@ sh CCV_rev=$(git -C "{{dir}}/lib" rev-parse HEAD)
 sh printf '%s\t%s\n' "a/lib" "$(cc_native_path "{{dir}}/lib")" > "{{dir}}/routes"
 sh mkdir -p "{{dir}}/config/typelisp"
 sh printf '%s\n' '{"version":1,"cache-dir":"cache"}' > "{{dir}}/config/typelisp/config.json"
-sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh cp "{{git-refs-server}}" "{{dir}}/refs{{exe}}"
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 file -x app/typelisp.pkg
@@ -341,7 +341,7 @@ sh CCV_moved=$(git -C "{{dir}}/lib" rev-parse HEAD)
 sh git -C "{{dir}}/lib" checkout -q -B main {{first}}
 sh printf '%s\t%s\n' "a/lib" "$(cc_native_path "{{dir}}/lib")" > "{{dir}}/routes"
 sh mkdir -p "{{dir}}/config/typelisp"
-sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh cp "{{git-refs-server}}" "{{dir}}/refs{{exe}}"
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 file app/typelisp.pkg

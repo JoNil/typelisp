@@ -34,7 +34,8 @@
   (ci-timing-file String)
   (ci-timing-gate String)
   (ci-timing-host String)
-  (sh-bin String))
+  (sh-bin String)
+  (git-refs-server String))
 
 ;; Per-variant execution result returned to the main thread for deterministic printing.
 (defstruct VariantResult
@@ -4402,6 +4403,14 @@
     (util.var-table-set! (&mut st.vars) "lib-prefix" (& cfg.lib-prefix))
     (util.var-table-set! (&mut st.vars) "lib-suffix" (& cfg.lib-suffix))
     (util.var-table-set! (&mut st.vars) "compiler" (& cfg.compiler))
+    (util.var-table-set!
+      (&mut st.vars)
+      "git-refs-server"
+      (& cfg.git-refs-server))
+    (util.var-table-set!
+      (&mut st.vars)
+      "native-git-refs-server"
+      (& cfg.git-refs-server))
     ;; Resolve source path
     (when
       (> (string.string-length (& cdef.source)) 0)
