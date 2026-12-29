@@ -6,7 +6,8 @@
 (import stdlib.time)
 (import (thread.handle i64) as ti)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (pick [_a : arena.Arena] [b : arena.Arena]) : arena.Arena
   b)

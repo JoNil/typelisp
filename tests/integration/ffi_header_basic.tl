@@ -98,7 +98,9 @@
   (:export-symbol "fh_raw_hidden") : i64
   0)
 
-(extern (ffi_header_basic_drive) : i64)
+(unsafe
+  (extern (ffi_header_basic_drive) : i64))
 
 (define (main) : i64
-  (ffi_header_basic_drive))
+  (unsafe
+    (ffi_header_basic_drive)))

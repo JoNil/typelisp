@@ -4,9 +4,16 @@
 
 ;; Compiler-private runtime ABI. Source-level aligned allocation remains out of
 ;; scope; this fixture exercises the backend building block directly.
-(extern (tl_alloc_aligned [size : i64] [alignment : i64]) : i64)
-(extern (tl_arena_poison_enable) : unit)
-(cfg linux (extern (tl_alloc [size : i64]) : i64))
+(unsafe
+  (extern (tl_alloc_aligned [size : i64] [alignment : i64]) : i64))
+
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
+
+(cfg
+  linux
+  (unsafe
+    (extern (tl_alloc [size : i64]) : i64)))
 
 (define (align-up [value : i64] [alignment : i64]) : i64
   (bit-and (+ value (- alignment 1)) (- 0 alignment)))
@@ -26,13 +33,27 @@
     [_peak-reset : unit (profile.alloc-reset-peak)]
     [total-before : i64 (profile.alloc-total)]
     [live-before : i64 (profile.alloc-live)]
-    [p8 : i64 (tl_alloc_aligned 1 8)]
-    [p16 : i64 (tl_alloc_aligned 9 16)]
-    [p32 : i64 (tl_alloc_aligned 17 32)]
-    [p64 : i64 (tl_alloc_aligned 33 64)]
-    [p4096 : i64 (tl_alloc_aligned 65 4096)]
-    [z1 : i64 (tl_alloc_aligned 0 32)]
-    [z2 : i64 (tl_alloc_aligned 0 32)]
+    [p8 : i64
+      (unsafe
+        (tl_alloc_aligned 1 8))]
+    [p16 : i64
+      (unsafe
+        (tl_alloc_aligned 9 16))]
+    [p32 : i64
+      (unsafe
+        (tl_alloc_aligned 17 32))]
+    [p64 : i64
+      (unsafe
+        (tl_alloc_aligned 33 64))]
+    [p4096 : i64
+      (unsafe
+        (tl_alloc_aligned 65 4096))]
+    [z1 : i64
+      (unsafe
+        (tl_alloc_aligned 0 32))]
+    [z2 : i64
+      (unsafe
+        (tl_alloc_aligned 0 32))]
     [finish : i64 (arena.mark-raw-handle (arena.mark))]
     [total-after : i64 (profile.alloc-total)]
     [live-after : i64 (profile.alloc-live)]
@@ -90,12 +111,16 @@
         ;; lint-allow: raw-arena-op -- isolate aligned rewind behavior.
         (arena.set! owner))]
     [mark : arena.ArenaMark (arena.mark)]
-    [first : i64 (tl_alloc_aligned 57 4096)]
+    [first : i64
+      (unsafe
+        (tl_alloc_aligned 57 4096))]
     [_reset : unit
       (unsafe
         ;; lint-allow: raw-arena-op -- the fixture deliberately exercises rewind.
         (arena.rewind mark))]
-    [second : i64 (tl_alloc_aligned 57 4096)]
+    [second : i64
+      (unsafe
+        (tl_alloc_aligned 57 4096))]
     [ok : bool (and (= first second) (aligned? second 4096))]
     (unsafe
       ;; lint-allow: raw-arena-op -- restore the caller before retiring owner.
@@ -118,9 +143,13 @@
     [arena-end : i64 (+ root (cfg linux 262144 67108864))]
     [start : i64 (align-up cursor 4096)]
     [payload : i64 (- arena-end start)]
-    [exact : i64 (tl_alloc_aligned payload 4096)]
+    [exact : i64
+      (unsafe
+        (tl_alloc_aligned payload 4096))]
     [exact-end : i64 (arena.mark-raw-handle (arena.mark))]
-    [overflow : i64 (tl_alloc_aligned 8 4096)]
+    [overflow : i64
+      (unsafe
+        (tl_alloc_aligned 8 4096))]
     [root-after : i64 (arena.raw-handle (arena.current))]
     [ok : bool
       (and
@@ -172,8 +201,14 @@
           (let
             [end : i64 (chunk-word chunk 24)]
             [cursor : i64 (chunk-word chunk 16)]
-            [fill : i64 (tl_alloc (- end cursor))]
-            [first : i64 (tl_alloc 8)]
+            [fill : i64
+              (let
+                [size : i64 (- end cursor)]
+                (unsafe
+                  (tl_alloc size)))]
+            [first : i64
+              (unsafe
+                (tl_alloc 8))]
             [next : i64 (chunk-word root 56)]
             (set!
               valid
@@ -195,7 +230,10 @@
             valid
             (= (profile.alloc-live) live-before)
             (= (chunk-word root 56) root)
-            (= (tl_alloc 8) (+ root 64)))))
+            (=
+              (unsafe
+                (tl_alloc 8))
+              (+ root 64)))))
       (unsafe
         ;; lint-allow: raw-arena-op -- restore the caller before retiring owner.
         (arena.set! home)
@@ -214,9 +252,15 @@
         ;; lint-allow: raw-arena-op -- exercise ordinary and atomic map paths.
         (arena.set! owner))
       (let
-        [huge : i64 (tl_alloc_aligned 67108872 4096)]
+        [huge : i64
+          (unsafe
+            (tl_alloc_aligned 67108872 4096))]
         [huge-chunk : i64 (chunk-word root 56)]
-        [next : i64 (- (tl_alloc 4096) 64)]
+        [next : i64
+          (-
+            (unsafe
+              (tl_alloc 4096))
+            64)]
         [ok : bool
           (and
             (= huge (+ huge-chunk 4096))
@@ -243,7 +287,9 @@
       (arena.tl_arena_set owner))
     (while (< i 4096)
       (let
-        [current : i64 (tl_alloc_aligned 17 64)]
+        [current : i64
+          (unsafe
+            (tl_alloc_aligned 17 64))]
         (when
           (aligned? current 64)
           (unsafe
@@ -335,12 +381,16 @@
       (arena.set! owner))
     (let
       [mark : arena.ArenaMark (arena.mark)]
-      [first : i64 (tl_alloc_aligned 257 4096)]
+      [first : i64
+        (unsafe
+          (tl_alloc_aligned 257 4096))]
       [_reset : unit
         (unsafe
           ;; lint-allow: raw-arena-op -- the fixture deliberately exercises rewind.
           (arena.rewind mark))]
-      [second : i64 (tl_alloc_aligned 257 4096)]
+      [second : i64
+        (unsafe
+          (tl_alloc_aligned 257 4096))]
       [ok : bool (and (= first second) (aligned? second 4096))]
       (unsafe
         ;; lint-allow: raw-arena-op -- restore the caller before retiring owner.

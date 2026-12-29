@@ -4,9 +4,14 @@
 (import stdlib.io)
 (import stdlib.arena)
 
-(extern (reserve-native [bytes : i64]) : (MutPtr i64) (:symbol "tl_alloc"))
-(extern (reserve-c [bytes : i64]) : (MutPtr i64) (:abi c) (:symbol "tl_alloc"))
-(extern (reserve-large [bytes : i64]) : (MutPtr u8) (:symbol "tl_alloc"))
+(unsafe
+  (extern (reserve-native [bytes : i64]) : (MutPtr i64) (:symbol "tl_alloc")))
+
+(unsafe
+  (extern (reserve-c [bytes : i64]) : (MutPtr i64) (:abi c) (:symbol "tl_alloc")))
+
+(unsafe
+  (extern (reserve-large [bytes : i64]) : (MutPtr u8) (:symbol "tl_alloc")))
 
 (defstruct Pair
   (x i64)
@@ -29,11 +34,15 @@
       (Pair (mix (+ seed 50) (+ seed 51)) (mix (+ seed 52) (+ seed 53)))]
     [p5 : Pair
       (Pair (mix (+ seed 60) (+ seed 61)) (mix (+ seed 62) (+ seed 63)))]
-    [cell : (MutPtr i64) (reserve-native 24)]
+    [cell : (MutPtr i64)
+      (unsafe
+        (reserve-native 24))]
     [_write : unit
       (unsafe
         (ptr-write! cell (+ p0.x (+ p3.y p5.x))))]
-    [second : (MutPtr i64) (reserve-c 63)]
+    [second : (MutPtr i64)
+      (unsafe
+        (reserve-c 63))]
     [_second : unit
       (unsafe
         (ptr-write! second 999))]
@@ -120,7 +129,11 @@
     [segment : i64 (current-segment owner)]
     [limit : i64 (word-at (+ segment limit-offset))]
     [cursor : i64 (word-at (+ segment 16))]
-    [_filler : (MutPtr u8) (reserve-large (- (- limit cursor) 16))]
+    [_filler : (MutPtr u8)
+      (let
+        [bytes : i64 (- (- limit cursor) 16)]
+        (unsafe
+          (reserve-large bytes)))]
     unit))
 
 (define (main) : i64

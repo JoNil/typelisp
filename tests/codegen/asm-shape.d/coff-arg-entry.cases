@@ -2,10 +2,10 @@ args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib --cfg closed-executable-
 
 file entry.tl
 (import stdlib.io)
-(extern (tick) : i64)
+(unsafe (extern (tick) : i64))
 
 (define (record [value : i64] [limit : i64]) : i64
-  (tick)
+  (unsafe (tick))
   (if (= limit 0)
     value
     (+ value (record (bit-xor value limit) (- limit 1)))))
@@ -21,13 +21,13 @@ file entry.tl
 end-file
 
 file preserve.tl
-(extern (tick) : i64)
+(unsafe (extern (tick) : i64))
 (define (last [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:cold) : i64
-  (+ (tick) (+ a (+ b (+ c (+ d (+ e f)))))))
+  (+ (unsafe (tick)) (+ a (+ b (+ c (+ d (+ e f)))))))
 
 (define (main) : i64
   (let
-    [seed (tick)]
+    [seed (unsafe (tick))]
     [a (last 1 2 3 4 seed seed)]
     [b (last 2 3 4 5 seed seed)]
     (+ a (+ b seed))))
@@ -47,15 +47,15 @@ file folded.tl
     (twin-b v (+ n 1))
     (+ (* v.p 3) (+ v.q n))))
 
-(extern (tick) : i64)
+(unsafe (extern (tick) : i64))
 (define (main) : i64
   (let
-    [seed (tick)]
+    [seed (unsafe (tick))]
     [a (twin-a (PairA 3 2) seed)]
     [b (twin-a (PairA 5 4) seed)]
     [c (twin-b (PairB 7 6) seed)]
     [d (twin-b (PairB 9 8) seed)]
-    (+ (+ seed (tick)) (+ (+ a b) (+ c d)))))
+    (+ (+ seed (unsafe (tick))) (+ (+ a b) (+ c d)))))
 end-file
 
 # Only the two matching calls may enter before the described prologue.

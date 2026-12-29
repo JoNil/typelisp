@@ -63,8 +63,11 @@
     (ptr-write! (int->ptr (cast address : u64) : (MutPtr i64)) word)))
 
 ;; A located return PC is stored as a signed delta from its own word.
-(extern rows-begin (:symbol "tl_abort_rows_begin") : i32)
-(extern rows-end (:symbol "tl_abort_rows_end") : i32)
+(unsafe
+  (extern rows-begin (:symbol "tl_abort_rows_begin") : i32))
+
+(unsafe
+  (extern rows-end (:symbol "tl_abort_rows_end") : i32))
 
 (define (located? [pc : i64]) : bool
   (unsafe

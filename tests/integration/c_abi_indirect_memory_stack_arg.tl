@@ -9,9 +9,10 @@
   (d i64)
   (e i64))
 
-(extern target (:symbol "tl_cabi_indirect_memory_ptr") : (CFunc
-  non-null
-  (-> i64 i64 i64 i64 i64 i64 i64 S i64)))
+(unsafe
+  (extern target (:symbol "tl_cabi_indirect_memory_ptr") : (CFunc
+    non-null
+    (-> i64 i64 i64 i64 i64 i64 i64 S i64))))
 
 (define (call
   [a : i64]
@@ -22,7 +23,18 @@
   [f : i64]
   [s : S])
   (:cold) : i64
-  (+ 1 (target a b c d e f 0 s)))
+  (+
+    1
+    ((unsafe
+        target)
+      a
+      b
+      c
+      d
+      e
+      f
+      0
+      s)))
 
 (define (main) : i64
   (call 1 2 3 4 5 20 (S 1 2 3 4 5)))

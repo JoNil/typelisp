@@ -15,7 +15,11 @@
         (ptr-cast (ptr-addr-of word) : (MutPtr i64)))]
     (real.fill (& items) 8)
     (cond
-      [(!= (atomic-i64-load (& items) 1) 701) 1]
+      [(!=
+          (unsafe
+            (atomic-i64-load (& items) 1))
+          701)
+        1]
       [(!= (atomic.atomic-i64-load (& items) 1) 10) 2]
       [(!= (real.sum (& items) (&mut out) 8) 280) 3]
       [(!= (atomic-i32-load 30 9) 39) 4]

@@ -12,7 +12,8 @@
 (define (mkf) : (CFunc non-null (-> i32 i32))
   (c-fn-check (ptr-null : (CFunc nullable (-> i32 i32)))))
 
-(extern cf (:symbol "probe_cf") : (CFunc non-null (-> i32 i32)))
+(unsafe
+  (extern cf (:symbol "probe_cf") : (CFunc non-null (-> i32 i32))))
 
 (define keep : (-> i32 i32)
   leak2)
@@ -22,7 +23,9 @@
   x)
 
 (define (go2 [f : (CFunc non-null (-> i32 i32))] [e : (-> i64 i64)]) : i32
-  (cf (cast 1 : i32)))
+  ((unsafe
+      cf)
+    (cast 1 : i32)))
 
 (define (main) : i64
   (with-scratch (go2 (mkf) leak))

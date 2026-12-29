@@ -20,13 +20,18 @@
 (import stdlib.time)
 (import stdlib.io)
 
-(extern (image-module [name : (Ptr u16)]) : u64 (:symbol "GetModuleHandleW"))
-(extern (event
-  [attributes : (Ptr u8)]
-  [manual : i32]
-  [initial : i32]
-  [name : (Ptr u16)]) : u64 (:symbol "CreateEventW"))
-(extern (close-event [handle : u64]) : i32 (:symbol "CloseHandle"))
+(unsafe
+  (extern (image-module [name : (Ptr u16)]) : u64 (:symbol "GetModuleHandleW")))
+
+(unsafe
+  (extern (event
+    [attributes : (Ptr u8)]
+    [manual : i32]
+    [initial : i32]
+    [name : (Ptr u16)]) : u64 (:symbol "CreateEventW")))
+
+(unsafe
+  (extern (close-event [handle : u64]) : i32 (:symbol "CloseHandle")))
 
 (define error-code : i32
   0)
@@ -369,14 +374,15 @@
     [attrs : SecurityAttributes (SecurityAttributes 24 (ptr-null : (Ptr u8)) 1)]
     (set!
       last-socket
-      (event
-        (if (= fault inherited-handle)
-          (unsafe
-            (ptr-cast (ptr-addr-of attrs) : (Ptr u8)))
-          (ptr-null : (Ptr u8)))
-        0
-        0
-        (ptr-null : (Ptr u16)))))
+      (let
+        [attributes : (Ptr u8)
+          (if (= fault inherited-handle)
+            (unsafe
+              (ptr-cast (ptr-addr-of attrs) : (Ptr u8)))
+            (ptr-null : (Ptr u8)))]
+        [name : (Ptr u16) (ptr-null : (Ptr u16))]
+        (unsafe
+          (event attributes 0 0 name)))))
   (test.assert-true (!= last-socket 0) "event owner")
   last-socket)
 
@@ -520,7 +526,12 @@
     (test.assert-true (= s last-socket) "recycled event handle")
     (return 0))
   (test.assert-true
-    (and (or (tcp?) (= s last-socket)) (!= (close-event s) 0))
+    (and
+      (or (tcp?) (= s last-socket))
+      (!=
+        (unsafe
+          (close-event s))
+        0))
     "exactly one close")
   ;; A setup error must already have been captured.
   (set! error-code 10004)
@@ -755,8 +766,11 @@
         (ptr-write! data 213))
       1]))
 
-(extern (signal-event [handle : u64]) : i32 (:symbol "SetEvent"))
-(extern (wait-event [handle : u64] [timeout : u32]) : u32 (:symbol "WaitForSingleObject"))
+(unsafe
+  (extern (signal-event [handle : u64]) : i32 (:symbol "SetEvent")))
+
+(unsafe
+  (extern (wait-event [handle : u64] [timeout : u32]) : u32 (:symbol "WaitForSingleObject")))
 
 (define entered : u64
   0)
@@ -795,12 +809,18 @@
             100000))
         "one native read slice capped at 100 ms")
       (test.assert-true
-        (!= (signal-event entered) 0)
+        (!=
+          (unsafe
+            (signal-event entered))
+          0)
         "entered select with live lease")
       (when
         native-revoke?
         (test.assert-true
-          (= (wait-event resume 10000) 0)
+          (=
+            (unsafe
+              (wait-event resume 10000))
+            0)
           "resume native select after revocation"))
       (let
         [rc
@@ -813,7 +833,10 @@
         (unless
           native-revoke?
           (test.assert-true
-            (= (wait-event resume 10000) 0)
+            (=
+              (unsafe
+                (wait-event resume 10000))
+              0)
             "cancel before returning from readiness"))
         (return rc))]
     [_ unit])
@@ -941,7 +964,13 @@
 ;: A stale token must never reach the provider after the number is recycled.
 (define (reused-handle) : unit
   (set! fault recycle-socket)
-  (set! last-socket (event (ptr-null : (Ptr u8)) 0 0 (ptr-null : (Ptr u16))))
+  (set!
+    last-socket
+    (let
+      [attributes : (Ptr u8) (ptr-null : (Ptr u8))]
+      [name : (Ptr u16) (ptr-null : (Ptr u16))]
+      (unsafe
+        (event attributes 0 0 name))))
   (test.assert-true (!= last-socket 0) "event for handle reuse")
   (let
     [host : net.NetAdapter (script-adapter)]
@@ -980,7 +1009,12 @@
             [_ (io.panic "close live generation")])]
         [_ (io.panic "recycled socket bind")]))
     (test.assert-i64-eq closes (+ before 2) "one close per numeric lifetime"))
-  (test.assert-true (!= (close-event last-socket) 0) "release fixture event"))
+  (test.assert-true
+    (!=
+      (unsafe
+        (close-event last-socket))
+      0)
+    "release fixture event"))
 
 (define (owner-step [op : net.NetOperation] [token : i64]) : net.NetStep
   (let
@@ -1003,7 +1037,10 @@
   (net.V6 (net.SocketAddrV6 (ip.ipv6 0 0 0 0 0 0 0 1) 0 0)))
 
 (define (native-canceled?) : bool
-  (= (wait-event resume 0) 0))
+  (=
+    (unsafe
+      (wait-event resume 0))
+    0))
 
 (define (cancel-worker [_arg : i64]) : i64
   (match (net.udp-bind (udp.adapter) (native-bind-address) (net.default-limits))
@@ -1061,8 +1098,20 @@
 ;: its public UdpSocket; only the private dispatch test shares a token.
 (define (native-wait-case [close? : bool]) : unit
   (set! native-revoke? close?)
-  (set! entered (event (ptr-null : (Ptr u8)) 1 0 (ptr-null : (Ptr u16))))
-  (set! resume (event (ptr-null : (Ptr u8)) 1 0 (ptr-null : (Ptr u16))))
+  (set!
+    entered
+    (let
+      [attributes : (Ptr u8) (ptr-null : (Ptr u8))]
+      [name : (Ptr u16) (ptr-null : (Ptr u16))]
+      (unsafe
+        (event attributes 1 0 name))))
+  (set!
+    resume
+    (let
+      [attributes : (Ptr u8) (ptr-null : (Ptr u8))]
+      [name : (Ptr u16) (ptr-null : (Ptr u16))]
+      (unsafe
+        (event attributes 1 0 name))))
   (let
     [token
       (if close?
@@ -1082,7 +1131,10 @@
       [(ThreadSpawnErr _) (io.panic "spawn native waiter")]
       [(ThreadSpawnOk worker)
         (test.assert-i64-eq
-          (cast (wait-event entered 10000) : i64)
+          (cast
+            (unsafe
+              (wait-event entered 10000))
+            : i64)
           0
           "wait entered")
         (when
@@ -1096,7 +1148,12 @@
             (assert-native-revoked token)))
         (test.assert-i64-eq closes before-closes "native close deferred")
         (test.assert-i64-eq cleanups before-cleanups "Winsock cleanup deferred")
-        (test.assert-true (!= (signal-event resume) 0) "release native waiter")
+        (test.assert-true
+          (!=
+            (unsafe
+              (signal-event resume))
+            0)
+          "release native waiter")
         (match (unsafe
           (thread.wait-for (& worker) 10000))
           [(ThreadWaitReady) unit]
@@ -1113,8 +1170,18 @@
       cleanups
       (+ before-cleanups 1)
       "one native Winsock cleanup"))
-  (test.assert-true (!= (close-event entered) 0) "close entered event")
-  (test.assert-true (!= (close-event resume) 0) "close resume event"))
+  (test.assert-true
+    (!=
+      (unsafe
+        (close-event entered))
+      0)
+    "close entered event")
+  (test.assert-true
+    (!=
+      (unsafe
+        (close-event resume))
+      0)
+    "close resume event"))
 
 (define probes : i64
   0)
@@ -1124,8 +1191,18 @@
   (+= probes 1)
   (when
     (= probes 2)
-    (test.assert-true (!= (signal-event entered) 0) "worker acquired lease")
-    (test.assert-true (= (wait-event resume 10000) 0) "resume duplicate"))
+    (test.assert-true
+      (!=
+        (unsafe
+          (signal-event entered))
+        0)
+      "worker acquired lease")
+    (test.assert-true
+      (=
+        (unsafe
+          (wait-event resume 10000))
+        0)
+      "resume duplicate"))
   false)
 
 (define (copy-worker [token : i64]) : i64
@@ -1145,8 +1222,20 @@
 (define (duplicate-race [close-source? : bool]) : unit
   (set! fault 0)
   (set! probes 0)
-  (set! entered (event (ptr-null : (Ptr u8)) 0 0 (ptr-null : (Ptr u16))))
-  (set! resume (event (ptr-null : (Ptr u8)) 0 0 (ptr-null : (Ptr u16))))
+  (set!
+    entered
+    (let
+      [attributes : (Ptr u8) (ptr-null : (Ptr u8))]
+      [name : (Ptr u16) (ptr-null : (Ptr u16))]
+      (unsafe
+        (event attributes 0 0 name))))
+  (set!
+    resume
+    (let
+      [attributes : (Ptr u8) (ptr-null : (Ptr u8))]
+      [name : (Ptr u16) (ptr-null : (Ptr u16))]
+      (unsafe
+        (event attributes 0 0 name))))
   (let
     [before : i64 closes]
     [source : i64 (new-token (net.Create) -1)]
@@ -1155,7 +1244,12 @@
       (thread.spawn copy-worker source))
       [(ThreadSpawnErr _) (io.panic "spawn duplicate")]
       [(ThreadSpawnOk worker)
-        (test.assert-true (= (wait-event entered 10000) 0) "wait for duplicate")
+        (test.assert-true
+          (=
+            (unsafe
+              (wait-event entered 10000))
+            0)
+          "wait for duplicate")
         (let
           [survivor : i64
             (if close-source?
@@ -1167,7 +1261,12 @@
               sibling))
           (let
             [replacement : i64 (new-token (net.Duplicate) survivor)]
-            (test.assert-true (!= (signal-event resume) 0) "release duplicate")
+            (test.assert-true
+              (!=
+                (unsafe
+                  (signal-event resume))
+                0)
+              "release duplicate")
             (match (unsafe
               (thread.join worker))
               [(ThreadJoinErr _) (io.panic "join duplicate")]
@@ -1180,8 +1279,18 @@
             (close-token survivor)))])
     (test.assert-i64-eq closes (+ before 1) "one native close after race")
     (test.assert-i64-eq startups cleanups "duplicate race lease balance"))
-  (test.assert-true (!= (close-event entered) 0) "close ready event")
-  (test.assert-true (!= (close-event resume) 0) "close resume event"))
+  (test.assert-true
+    (!=
+      (unsafe
+        (close-event entered))
+      0)
+    "close ready event")
+  (test.assert-true
+    (!=
+      (unsafe
+        (close-event resume))
+      0)
+    "close resume event"))
 
 (define (owner-capacity) : unit
   (set! fault 0)
@@ -1810,15 +1919,16 @@
     [attrs (SecurityAttributes 24 (ptr-null : (Ptr u8)) 1)]
     (set!
       last-socket
-      (event
-        (match script
-          [(InheritedPeer)
-            (unsafe
-              (ptr-cast (ptr-addr-of attrs) : (Ptr u8)))]
-          [_ (ptr-null : (Ptr u8))])
-        0
-        0
-        (ptr-null : (Ptr u16)))))
+      (let
+        [attributes : (Ptr u8)
+          (match script
+            [(InheritedPeer)
+              (unsafe
+                (ptr-cast (ptr-addr-of attrs) : (Ptr u8)))]
+            [_ (ptr-null : (Ptr u8))])]
+        [name-arg : (Ptr u16) (ptr-null : (Ptr u16))]
+        (unsafe
+          (event attributes 0 0 name-arg)))))
   (+= creates 1)
   (set! stage 1)
   (unsafe
@@ -2823,7 +2933,11 @@
           [(WinsockTableErr _) (io.panic "table")]
           [(WinsockTableOk original)
             (let
-              [image : u64 (image-module (ptr-null : (Ptr u16)))]
+              [image : u64
+                (let
+                  [name-arg : (Ptr u16) (ptr-null : (Ptr u16))]
+                  (unsafe
+                    (image-module name-arg)))]
               [table : ws.WinsockTable (native-wait-table original image)]
               (run-native-waits table original)
               (set!

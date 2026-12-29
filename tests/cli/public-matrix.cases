@@ -423,30 +423,30 @@ long ffi_ctor_value(void) {
 }
 end-file
 file with space/link file.tl
-(extern (ffi_add7 [x : i64]) : i64)
-(define (main) : i64 (ffi_add7 35))
+(unsafe (extern (ffi_add7 [x : i64]) : i64))
+(define (main) : i64 (unsafe (ffi_add7 35)))
 end-file
 file with space/ctor file.tl
 (import stdlib.string)
 
-(extern (ffi_ctor_value) : i64)
+(unsafe (extern (ffi_ctor_value) : i64))
 (define (main) : i64
-  (if (string.eq (string.int->string (ffi_ctor_value)) "42")
-    (ffi_ctor_value)
+  (if (string.eq (string.int->string (unsafe (ffi_ctor_value))) "42")
+    (unsafe (ffi_ctor_value))
     1))
 end-file
 file native/inputs.tl
-(extern (ffi_ctor_value) : i64 (:link-lib "ffi_ctor"))
+(unsafe (extern (ffi_ctor_value) : i64 (:link-lib "ffi_ctor")))
 end-file
 file link-metadata.tl
 (import stdlib.io)
 (import native.inputs)
 
-(extern (ffi_add7 [x : i64]) : i64 (:link-lib "ffi_add7"))
+(unsafe (extern (ffi_add7 [x : i64]) : i64 (:link-lib "ffi_add7")))
 
 (define (main) : i64
   (io.print "linked\n")
-  (if (= (ffi_add7 35) 42) (inputs.ffi_ctor_value) 1))
+  (if (= (unsafe (ffi_add7 35)) 42) (unsafe (inputs.ffi_ctor_value)) 1))
 end-file
 step link-lib-assemble
 exec as "{{dir}}/ffi_add7.s" -o "{{dir}}/ffi_add7.o"
@@ -538,8 +538,8 @@ file pkg-link/typelisp.pkg
     (windows-libraries "pkg_link_missing_on_linux")))
 end-file
 file pkg-link/src/main.tl
-(extern (ffi_add7 [x : i64]) : i64)
-(define (main) : i64 (ffi_add7 35))
+(unsafe (extern (ffi_add7 [x : i64]) : i64))
+(define (main) : i64 (unsafe (ffi_add7 35)))
 end-file
 sh mkdir -p "{{dir}}/pkg-link/vendor" && cp "{{dir}}/libffi_add7.a" "{{dir}}/pkg-link/vendor/"
 step pkg-link-build
@@ -564,8 +564,8 @@ file pkg-link-metadata/typelisp.pkg
     (search-paths "vendor")))
 end-file
 file pkg-link-metadata/src/main.tl
-(extern (ffi_add7 [x : i64]) : i64 (:link-lib "ffi_add7"))
-(define (main) : i64 (ffi_add7 35))
+(unsafe (extern (ffi_add7 [x : i64]) : i64 (:link-lib "ffi_add7")))
+(define (main) : i64 (unsafe (ffi_add7 35)))
 end-file
 sh mkdir -p "{{dir}}/pkg-link-metadata/vendor" && cp "{{dir}}/libffi_add7.a" "{{dir}}/pkg-link-metadata/vendor/"
 step pkg-link-metadata-build
@@ -607,9 +607,9 @@ file wrap/typelisp.pkg
     (windows-libraries "wrap_missing_on_linux")))
 end-file
 file wrap/src/lib.tl
-(extern (ffi_add7 [x : i64]) : i64)
+(unsafe (extern (ffi_add7 [x : i64]) : i64))
 (cfg (all wrap-linux (not wrap-app-linux))
-  (define (wrap-add [x : i64]) : i64 (ffi_add7 x)))
+  (define (wrap-add [x : i64]) : i64 (unsafe (ffi_add7 x))))
 (define (wrap-profile-debug) : i64 (cfg compiler-backtrace 1 0))
 end-file
 file app/typelisp.pkg
@@ -744,8 +744,8 @@ file wa/typelisp.pkg
     (linux-libraries "a1")))
 end-file
 file wa/src/lib.tl
-(extern (a_entry [x : i64]) : i64)
-(define (wa-entry [x : i64]) : i64 (a_entry x))
+(unsafe (extern (a_entry [x : i64]) : i64))
+(define (wa-entry [x : i64]) : i64 (unsafe (a_entry x)))
 end-file
 file wb/typelisp.pkg
 (package
@@ -801,8 +801,8 @@ file native-repo/typelisp.pkg
     (linux-libraries "ffi_add7")))
 end-file
 file native-repo/src/lib.tl
-(extern (ffi_add7 [x : i64]) : i64)
-(define (remote-add [x : i64]) : i64 (ffi_add7 x))
+(unsafe (extern (ffi_add7 [x : i64]) : i64))
+(define (remote-add [x : i64]) : i64 (unsafe (ffi_add7 x)))
 end-file
 sh mkdir -p "{{dir}}/native-repo/vendor" && cp "{{dir}}/wrap/vendor/libffi_add7.a" "{{dir}}/native-repo/vendor/"
 file escape-repo/typelisp.pkg
@@ -815,8 +815,8 @@ file escape-repo/typelisp.pkg
     (linux-libraries "ffi_add7")))
 end-file
 file escape-repo/src/lib.tl
-(extern (ffi_add7 [x : i64]) : i64)
-(define (remote-add [x : i64]) : i64 (ffi_add7 x))
+(unsafe (extern (ffi_add7 [x : i64]) : i64))
+(define (remote-add [x : i64]) : i64 (unsafe (ffi_add7 x)))
 end-file
 sh git -C "{{dir}}/native-repo" init -q && git -C "{{dir}}/native-repo" add . && git -C "{{dir}}/native-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "native input fixture"
 sh git -C "{{dir}}/escape-repo" init -q && git -C "{{dir}}/escape-repo" add . && git -C "{{dir}}/escape-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "native path fixture"

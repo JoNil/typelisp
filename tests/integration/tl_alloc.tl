@@ -1,5 +1,7 @@
-(extern (tl_alloc [arg0 : i64]) : u64)
+(unsafe
+  (extern (tl_alloc [arg0 : i64]) : u64))
 
 (define (main) : i64
-  (tl_alloc 16)
+  (unsafe
+    (tl_alloc 16))
   0)

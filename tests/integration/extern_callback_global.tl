@@ -1,15 +1,22 @@
 (import stdlib.io)
 
-(extern (invoke [callback : (Ptr (-> i64))]) : i64 (:symbol "tl_test_callback_invoke"))
+(unsafe
+  (extern (invoke [callback : (Ptr (-> i64))]) : i64 (:symbol "tl_test_callback_invoke")))
 
 ;; C keeps the descriptor the slot holds, not the slot.
-(extern (save [callback : (Ptr (-> i64))]) : i64 (:symbol "tl_test_callback_save"))
-(extern (invoke-exported) : i64 (:symbol "tl_test_callback_invoke_exported"))
-(extern (invoke-saved) : i64 (:symbol "tl_test_callback_invoke_saved"))
+(unsafe
+  (extern (save [callback : (Ptr (-> i64))]) : i64 (:symbol "tl_test_callback_save")))
+
+(unsafe
+  (extern (invoke-exported) : i64 (:symbol "tl_test_callback_invoke_exported")))
+
+(unsafe
+  (extern (invoke-saved) : i64 (:symbol "tl_test_callback_invoke_saved")))
 
 ;; Spelled like the runtime's region-mark reader, but linked to C code that
 ;; re-enters TypeLisp: the link, not the spelling, decides its effects.
-(extern (tl_region_mark) : i64 (:symbol "tl_test_callback_invoke_exported"))
+(unsafe
+  (extern (tl_region_mark) : i64 (:symbol "tl_test_callback_invoke_exported")))
 
 (defstruct Payload
   (value i64)
@@ -31,12 +38,14 @@
 (define (invoke-through [depth : i64]) : i64
   (if (> depth 0)
     (invoke-through (- depth 1))
-    (invoke-saved)))
+    (unsafe
+      (invoke-saved))))
 
 (define (alias-through [depth : i64]) : i64
   (if (> depth 0)
     (alias-through (- depth 1))
-    (tl_region_mark)))
+    (unsafe
+      (tl_region_mark))))
 
 (define (read-around-callback [n : i64] [mode : i64]) : i64
   (let
@@ -48,13 +57,22 @@
       (begin
         (cond
           [(= mode 0)
-            (invoke
+            (let
+              [callback-arg : (Ptr (-> i64))
+                (unsafe
+                  (ptr-cast (ptr-addr-of callback) : (Ptr (-> i64))))]
               (unsafe
-                (ptr-cast (ptr-addr-of callback) : (Ptr (-> i64)))))]
-          [(= mode 1) (invoke-saved)]
+                (invoke callback-arg)))]
+          [(= mode 1)
+            (unsafe
+              (invoke-saved))]
           [(= mode 2) (invoke-through n)]
-          [(= mode 3) (invoke-exported)]
-          [(= mode 4) (tl_region_mark)]
+          [(= mode 3)
+            (unsafe
+              (invoke-exported))]
+          [(= mode 4)
+            (unsafe
+              (tl_region_mark))]
           [else (alias-through n)])
         unit)
       (+= i 1))
@@ -65,9 +83,12 @@
   (set! payload (Payload 0 7 9))
   (let
     [callback : (-> i64) increment]
-    (save
+    (let
+      [callback-arg : (Ptr (-> i64))
+        (unsafe
+          (ptr-cast (ptr-addr-of callback) : (Ptr (-> i64))))]
       (unsafe
-        (ptr-cast (ptr-addr-of callback) : (Ptr (-> i64))))))
+        (save callback-arg))))
   (let
     [sum : i64 (read-around-callback n mode)]
     (and
@@ -85,11 +106,13 @@
     [first : i64
       (if (> depth 0)
         (alias-through depth)
-        (tl_region_mark))]
+        (unsafe
+          (tl_region_mark)))]
     [second : i64
       (if (> depth 0)
         (alias-through depth)
-        (tl_region_mark))]
+        (unsafe
+          (tl_region_mark)))]
     (and (= first 1) (= second 2) (= counter 2))))
 
 ;; Read, call, read without a loop: the second read may not reuse the first.
@@ -97,7 +120,8 @@
   (let
     [before : i64 counter]
     (begin
-      (tl_region_mark)
+      (unsafe
+        (tl_region_mark))
       unit)
     (- counter before)))
 

@@ -10,12 +10,12 @@ opt -
 
 case cfunc-scratch-callsite-extra-tli
 file lib/cfn.tl
-(extern cb (:symbol "probe_cb") : (CFunc non-null (-> i32 i32)))
+(unsafe (extern cb (:symbol "probe_cb") : (CFunc non-null (-> i32 i32))))
 
-(extern cbx (:symbol "probe_cbx") : (CFunc non-null (-> (MutPtr (-> i64 i64)) i32)))
+(unsafe (extern cbx (:symbol "probe_cbx") : (CFunc non-null (-> (MutPtr (-> i64 i64)) i32))))
 
 (define (get-cb) : (CFunc non-null (-> i32 i32))
-  cb)
+  (unsafe cb))
 end-file
 file lib/root.tl
 (import cfn)
@@ -33,7 +33,7 @@ file use/neg_callback.tl
   x)
 
 (define (main) : i64
-  (with-scratch (let [slot : (-> i64 i64) leak] (cfn.cbx (unsafe (ptr-addr-of slot)))))
+  (with-scratch (let [slot : (-> i64 i64) leak] ((unsafe cfn.cbx) (unsafe (ptr-addr-of slot)))))
   0)
 end-file
 file use/neg_direct.tl
@@ -67,7 +67,7 @@ file use/ok.tl
 
 (define (main) : i64
   (leak 1)
-  (with-scratch (cfn.cb (cast 1 : i32)))
+  (with-scratch ((unsafe cfn.cb) (cast 1 : i32)))
   (let [f : (CFunc non-null (-> i32 i32)) (cfn.get-cb)]
     (with-scratch (f (cast 2 : i32))))
   0)
@@ -86,9 +86,9 @@ file use/neg_local_callback.tl
   (+ x 1))
 
 (define (main) : i64
-  (with-scratch (let [slot : (-> i64 i64) pure] (cfn.cbx (unsafe (ptr-addr-of slot)))))
+  (with-scratch (let [slot : (-> i64 i64) pure] ((unsafe cfn.cbx) (unsafe (ptr-addr-of slot)))))
   (let [f : (-> i64 i64) leak]
-    (with-scratch (let [slot : (-> i64 i64) f] (cfn.cbx (unsafe (ptr-addr-of slot))))))
+    (with-scratch (let [slot : (-> i64 i64) f] ((unsafe cfn.cbx) (unsafe (ptr-addr-of slot))))))
   0)
 end-file
 step emit-cfunc-tli

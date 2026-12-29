@@ -1,0 +1,9 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_checks": [
+    {"raw_contains": "\"diagnostics\":[]"},
+    {"jsonpath_id": 2, "raw_contains": "\"result\":[{\"name\":\"foo\",\"kind\":12,\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":39}},\"selectionRange\":{\"start\":{\"line\":0,\"character\":17},\"end\":{\"line\":0,\"character\":20}}},{\"name\":\"errno\",\"kind\":13,\"range\":{\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":29}},\"selectionRange\":{\"start\":{\"line\":1,\"character\":16},\"end\":{\"line\":1,\"character\":21}}},{\"name\":\"bar\",\"kind\":12,\"range\":{\"start\":{\"line\":2,\"character\":0},\"end\":{\"line\":2,\"character\":41}},\"selectionRange\":{\"start\":{\"line\":2,\"character\":17},\"end\":{\"line\":2,\"character\":20}},\"children\":[{\"name\":\"x\",\"kind\":13,\"range\":{\"start\":{\"line\":2,\"character\":21},\"end\":{\"line\":2,\"character\":30}},\"selectionRange\":{\"start\":{\"line\":2,\"character\":22},\"end\":{\"line\":2,\"character\":23}}}]},{\"name\":\"main\",\"kind\":12,\"range\":{\"start\":{\"line\":3,\"character\":0},\"end\":{\"line\":3,\"character\":23}},\"selectionRange\":{\"start\":{\"line\":3,\"character\":9},\"end\":{\"line\":3,\"character\":13}}}]"},
+    {"jsonpath_id": 3, "jsonpath_result": null}
+  ]
+}

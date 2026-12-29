@@ -18,10 +18,14 @@
 (defstruct Hooks
   (on-step (Box (-> i64 i64))))
 
-(extern hooks (:symbol "probe_hooks") : Hooks)
+(unsafe
+  (extern hooks (:symbol "probe_hooks") : Hooks))
 
 (define (stash) : unit
-  (set! hooks.on-step (box leak)))
+  (let
+    [value (box leak)]
+    (unsafe
+      (set! hooks.on-step value))))
 
 (define (main) : i64
   (stash)

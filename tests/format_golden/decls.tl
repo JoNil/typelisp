@@ -1,8 +1,11 @@
 (import std)
 (import ffi)
 
-(extern (emit-string [arg0 : String]) : unit (:abi c) (:symbol "external_emit_string"))
-(extern (print-int [arg0 : i64]) : unit)
+(unsafe
+  (extern (emit-string [arg0 : String]) : unit (:abi c) (:symbol "external_emit_string")))
+
+(unsafe
+  (extern (print-int [arg0 : i64]) : unit))
 
 (define KEY_A : i64
   1)

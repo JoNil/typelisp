@@ -15,7 +15,8 @@
 (defstruct Hooks
   (on-step (-> i64 i64)))
 
-(extern (probe-slot) : (MutPtr (-> i64 i64)) (:symbol "probe_slot"))
+(unsafe
+  (extern (probe-slot) : (MutPtr (-> i64 i64)) (:symbol "probe_slot")))
 
 (define (go2 [f : (CFunc non-null (-> i32 i32))] [e : (-> i64 i64)]) : i32
   (unsafe

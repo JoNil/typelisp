@@ -18,14 +18,18 @@
 (define (getter) : (-> i64 i64)
   leak)
 
-(extern (probe-reg-getter [g : (MutPtr (-> (-> i64 i64)))]) : unit (:symbol "probe_reg_getter"))
+(unsafe
+  (extern (probe-reg-getter [g : (MutPtr (-> (-> i64 i64)))]) : unit (:symbol "probe_reg_getter")))
 
 (define (stash) : unit
   (let
     [slot : (-> (-> i64 i64)) getter]
-    (probe-reg-getter
+    (let
+      [g : (MutPtr (-> (-> i64 i64)))
+        (unsafe
+          (ptr-addr-of slot))]
       (unsafe
-        (ptr-addr-of slot)))))
+        (probe-reg-getter g)))))
 
 (define (main) : i64
   (stash)

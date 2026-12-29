@@ -2394,7 +2394,9 @@
   ;; branches to (`lower-state-leave-terminated-block!`): building the
   ;; function's blocks then drops the unreachable ones.
   (dead-blocks? bool)
-  (terminated? bool))
+  (terminated? bool)
+  ;; The words of the function's frame objects.
+  (frame-words i64))
 
 ;; The carrier is the cell's address, so it is Copy (the sym_i64_env idiom):
 ;; every lowering transition shares and advances the one function state cell linearly.
@@ -2544,7 +2546,8 @@
           -1
           (LowerSpmdLaneGang -1 -1 -1)
           false
-          false)))))
+          false
+          0)))))
 
 (defenum LowerMaybeArrayVar
   (No)
@@ -4148,10 +4151,42 @@
   (:cold) : (Box cdiag.CompilerDiagnostic)
   (box (lower-diagnostic message)))
 
+;; `diag`, at `expr-id` if it has no position of its own.
+(define (lower-err-in-expr
+  [ctx : (& ctx tc_core.TcContext)]
+  [expr-id : i64]
+  [diag : (Box cdiag.CompilerDiagnostic)])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (if (and
+    (string.eq (cdiag.compiler-diagnostic-path (& (deref diag))) "")
+    (= (cdiag.compiler-diagnostic-line (& (deref diag))) 1)
+    (= (cdiag.compiler-diagnostic-col (& (deref diag))) 1))
+    (box
+      (cdiag.compiler-diagnostic-with-primary-span
+        (& (deref diag))
+        (cdiag.compiler-diagnostic-primary-span
+          (& (lower-diagnostic-at-expr-id ctx expr-id "")))))
+    diag))
+
 (define (lower-diagnostic-with-fallback-path
   [diag : cdiag.CompilerDiagnostic]
   [path : String]) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-with-fallback-path diag path))
+
+;; `diag` from the body of the declaration at `index`: in the file of the
+;; declaration, and at the body if it has no position of its own.
+(define (lower-err-in-decl
+  [ctx : (& ctx tc_core.TcContext)]
+  [paths : (& ast.AstDeclPathList)]
+  [index : i64]
+  [decl-path : (& str)]
+  [body-id : i64]
+  [diag : (Box cdiag.CompilerDiagnostic)])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (lower-diagnostic-with-fallback-path
+      (deref (lower-err-in-expr ctx body-id diag))
+      (lower-decl-location-path true paths index decl-path))))
 
 (define (lower-resetting-entry-in-live-session?) : bool
   (load.compiler-load-active-session-live?))
@@ -14312,6 +14347,11 @@
     [d (lower-state-box state)]
     (deref d).next-var))
 
+(define (lower-state-frame-words [state : LowerState]) : i64
+  (let
+    [d (lower-state-box state)]
+    (deref d).frame-words))
+
 (define (lower-state-current-label [state : LowerState]) : i64
   (let
     [d (lower-state-box state)]
@@ -17090,7 +17130,7 @@
           (if (lower-type-register-group? ctx (& ty))
             2
             1)]
-        (match (lower-reserve-inline-slot-vars
+        (match (lower-reserve-inline-object
           state
           slots
           (& (lower-home-storage-type ctx (& ty))))
@@ -18432,12 +18472,11 @@
         (Var var-id)
         result-ty)]))
 
-;; A stack object alone must fit a 16-byte-aligned signed i64 frame.
-;; Keep the object's own extent word-aligned, including the addressable
-;; placeholder for a zero-sized value. A negative count signals overflow.
+;; The words of a stack object, one for a zero-sized value, whose address must
+;; still be its own. A negative count signals a size past the frame limit.
 (define (lower-inline-storage-slot-count [size : i64]) : i64
   (cond
-    [(< (tc_core.tc-inline-layout-align-up size 16) 0) -1]
+    [(or (< size 0) (> size ir.compiler-ir-frame-limit)) -1]
     [(<= size 8) 1]
     [else (/ (+ size 7) 8)]))
 
@@ -18445,22 +18484,26 @@
   (lower-inline-storage-slot-count
     (tc_core.tc-inline-layout-add size (- (tc_core.tc-max-i64 8 align) 8))))
 
-;; One var per word and one `Alloc`, of the last: `compiler-ir-object-words`.
-(define (lower-reserve-inline-slot-vars
+;; One `Alloc` for the whole object: `compiler-ir-object-words`.
+(define (lower-reserve-inline-object
   [state : LowerState]
   [slots : i64]
   [ty : (& ast.AstType)]) : LowerInlineStorage
   (match (lower-state-alloc-var state)
     [(Alloc allocated var-id)
-      (if (<= slots 1)
-        (Storage (lower-state-emit allocated (Alloc var-id (deref ty))) var-id)
-        (lower-reserve-inline-slot-vars allocated (- slots 1) ty))]))
+      (let
+        [data (lower-state-box allocated)]
+        (+= (deref data).frame-words slots))
+      (Storage (lower-state-emit allocated (Alloc var-id (deref ty))) var-id)]))
+
+(define (lower-frame-too-big-message) : String
+  (str_cat.str-cat "lower: " (ir.compiler-ir-frame-limit-message)))
 
 (define (lower-reserve-inline-words
   [state : LowerState]
   [slots : i64]
   [ty : (& ty ast.AstType)]) : LowerExpr
-  (match (lower-reserve-inline-slot-vars state slots ty)
+  (match (lower-reserve-inline-object state slots ty)
     [(Storage storage-state storage-var)
       (match (lower-state-alloc-var storage-state)
         [(Alloc addr-alloc addr-var)
@@ -18472,8 +18515,6 @@
             (Var addr-var)
             (deref ty))])]))
 
-;; The native frame rounds up to 16 bytes in signed i64 arithmetic. Check
-;; the object's necessary minimum before reserving a var for each word.
 (define (lower-reserve-inline-storage
   [state : LowerState]
   [size : i64]
@@ -18481,9 +18522,7 @@
   (let
     [slots : i64 (lower-inline-storage-slot-count size)]
     (if (< slots 0)
-      (Err
-        (lower-err
-          "lower: inline storage exceeds the aligned native stack frame size range"))
+      (Err (lower-err (lower-frame-too-big-message)))
       (Ok (lower-reserve-inline-words state slots ty)))))
 
 ;; Reserve `size` bytes of inline stack storage aligned to `align` (power of
@@ -18501,9 +18540,7 @@
     (let
       [slots : i64 (lower-aligned-inline-storage-slot-count size align)]
       (if (< slots 0)
-        (Err
-          (lower-err
-            "lower: inline storage exceeds the aligned native stack frame size range"))
+        (Err (lower-err (lower-frame-too-big-message)))
         (match (lower-reserve-inline-words state slots ty)
           [(Expr raw-state raw-ptr _)
             (match (lower-emit-binop-borrowed
@@ -31784,131 +31821,6 @@
                 (& init-expr))))]
         (Ok (tc_core.tc-let-binding-plain-bind-type ctx resolved source-ty))))))
 
-(define lower-frame-inline-storage-limit : i64
-  2146435072)
-
-;; Lowering emits one IR var per inline storage word, so a frame beyond the
-;; target's reach would exhaust the compiler long before the backend sees it.
-;; When a function's var count first passes each power of two from 4096 on, the
-;; `let` bindings in reach are summed once (`lower-let-frame-bytes`).
-(define lower-frame-check-first-vars : i64
-  4096)
-
-(define (lower-frame-check-due? [before : i64] [after : i64]) : bool
-  (and
-    (>= after lower-frame-check-first-vars)
-    (let
-      [mark : i64 lower-frame-check-first-vars]
-      (while (<= mark (- after mark))
-        (set! mark (* mark 2)))
-      (< before mark))))
-
-(define (lower-frame-bytes-add [total : i64] [bytes : i64]) : i64
-  (if (> bytes (- lower-frame-inline-storage-limit total))
-    (+ lower-frame-inline-storage-limit 1)
-    (+ total bytes)))
-
-;; The checked type of one binding (typecheck's let facts, else its
-;; annotation) and that type's inline layout size; 0 when either is unknown.
-(define (lower-let-binding-frame-bytes
-  [ctx : tc_core.TcContext]
-  [body-id : i64]
-  [ordinal : i64]
-  [binding : (& ast.AstLetBinding)]) : i64
-  (match binding
-    [(ast.AstLetBinding.Binding name maybe-ty init-id)
-      (let
-        [facts : tc_core.TcCheckedLetBindingFactState
-          (tc_core.tc-job-state-checked-let-binding-facts
-            (tc_core.tc-context-job-state ctx))]
-        [data : tc_core.TcCheckedLetBindingFactStateData
-          (tc_core.tc-checked-let-binding-fact-state-data facts)]
-        [ty : ast.AstType
-          (match (tc_core.tc-checked-let-binding-fact-lookup
-            facts
-            data.current-declaration-ordinal
-            body-id
-            ordinal
-            name
-            init-id)
-            [(Hit ty _) ty]
-            [_
-              (match maybe-ty
-                [(Some ty) (tc_core.tc-resolve-type ctx (deref (& ty)))]
-                [(No) (return 0)])])]
-        (match (tc_core.tc-inline-aggregate-type-layout ctx ty)
-          [(Ok info) (tc_core.tc-layout-info-size info)]
-          [(Err _) 0]))]))
-
-(define (lower-let-bindings-frame-bytes
-  [ctx : tc_core.TcContext]
-  [bindings : (& bindings ast.AstLetBindingList)]
-  [body-id : i64]
-  [total : i64]) : i64
-  (let
-    [sum : i64 total]
-    (for [index (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
-      (set!
-        sum
-        (lower-frame-bytes-add
-          sum
-          (lower-let-binding-frame-bytes
-            ctx
-            body-id
-            index
-            (&
-              (ast.ast-let-binding-list-get
-                bindings
-                index
-                (ast.ast-let-binding-fallback)))))))
-    sum))
-
-;; Adds the bindings of every `let` under `expr-id` that shares its frame (a
-;; lambda body is its own function). Stops once the sum is past the limit.
-(define (lower-expr-let-frame-bytes
-  [ctx : tc_core.TcContext]
-  [expr-id : i64]
-  [total : i64]) : i64
-  (if (or (< expr-id 0) (> total lower-frame-inline-storage-limit))
-    total
-    (let
-      [expr : ast.AstExpr (lower-context-expr-get ctx expr-id)]
-      [children : ast.AstExprList
-        (ast.ast-expr-child-ids (lower-clone-ast-expr (& expr)))]
-      [sum : i64
-        (match expr
-          [(or (ast.AstExpr.Lambda _) (ast.AstExpr.Quote _)
-               (ast.AstExpr.Quasiquote _) (ast.AstExpr.Comptime _))
-            (return total)]
-          [(ast.AstExpr.Let let-box)
-            (match (__tl-box-place let-box)
-              [(ast.AstLet.Let bindings body)
-                (lower-let-bindings-frame-bytes ctx (& bindings) body total)])]
-          [_ total])]
-      (for [index (iterator.range 0 children.len)]
-        (set!
-          sum
-          (lower-expr-let-frame-bytes
-            ctx
-            (ast.ast-expr-list-get (& children) index -1)
-            sum)))
-      sum)))
-
-(define (lower-let-frame-bytes
-  [ctx : tc_core.TcContext]
-  [bindings : (& bindings ast.AstLetBindingList)]
-  [body-id : i64]) : i64
-  (lower-expr-let-frame-bytes
-    ctx
-    body-id
-    (lower-let-bindings-frame-bytes ctx bindings body-id 0)))
-
-(define (lower-frame-too-big-message) : String
-  (str_cat.str-cat
-    "lower: the `let` bindings of this function need more than "
-    (string.int->string lower-frame-inline-storage-limit)
-    " bytes of stack frame; the value is too big for the target frame, whose slots are addressed through a signed 32-bit displacement"))
-
 (define (lower-expr-result-type-or-check-id-raw
   [scope : LowerExprScope]
   [type-cache : (& LowerTypeCache)]
@@ -44023,6 +43935,10 @@
                                                                         result-base
                                                                         result-ty)))])]))])]))])])])])])])])])])])]))
 
+;; A function whose frame passes this takes its elements into heap storage.
+(define lower-array-take-frame-words : i64
+  4096)
+
 (define (lower-array-take-storage
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -44035,7 +43951,7 @@
           (> slots 0)
           (<=
             slots
-            (- lower-frame-check-first-vars (lower-state-next-var state))))
+            (- lower-array-take-frame-words (lower-state-frame-words state))))
           (lower-reserve-inline-storage-aligned state size align ty)
           (Ok
             (lower-reserve-heap-storage-aligned
@@ -48584,38 +48500,27 @@
               maybe-ty
               init-box)]
           [lowered
-            (try
-              (lower-let-init
-                scope.ctx
-                state
-                scope.env
-                scope.type-env
-                maybe-ty
-                (& init)
-                init-box
-                name-id
-                bindings
-                (+ index 1)
-                body-id
-                (& source-result)))]
+            (match (lower-let-init
+              scope.ctx
+              state
+              scope.env
+              scope.type-env
+              maybe-ty
+              (& init)
+              init-box
+              name-id
+              bindings
+              (+ index 1)
+              body-id
+              (& source-result))
+              [(Ok lowered) lowered]
+              [(Err diag)
+                (return
+                  (ResultLowerEnv.Err
+                    (lower-err-in-expr scope.ctx init-box diag)))])]
           (match lowered
             [(LowerExpr.Expr init-state init-value init-ty)
               (let
-                [_frame : unit
-                  (when
-                    (and
-                      (lower-frame-check-due?
-                        init-mark
-                        (lower-state-next-var init-state))
-                      (>
-                        (lower-let-frame-bytes scope.ctx bindings body-id)
-                        lower-frame-inline-storage-limit))
-                    (return
-                      (ResultLowerEnv.Err
-                        (lower-err-at-id
-                          scope.ctx
-                          init-box
-                          (lower-frame-too-big-message)))))]
                 [binding-ty : ast.AstType
                   (lower-let-binding-type scope.ctx maybe-ty init-ty)]
                 [source-ty : ast.AstType
@@ -81502,7 +81407,15 @@
                                               (set! cur-spans init-spans)
                                               init-value)]
                                           [(Err init-message)
-                                            (return (Err init-message))]))]
+                                            (return
+                                              (Err
+                                                (lower-err-in-decl
+                                                  (& decl-ctx)
+                                                  (& paths)
+                                                  cursor.index
+                                                  (& decl-path)
+                                                  expr-box
+                                                  init-message)))]))]
                                     [(Ok init) init])]
                                 (ir.compiler-ir-global-builder-push!
                                   (&mut cur-globals)
@@ -81682,7 +81595,15 @@
                                           lower-state
                                           "function"
                                           logical-name))
-                                      (return (Err message)))]
+                                      (return
+                                        (Err
+                                          (lower-err-in-decl
+                                            (& decl-ctx)
+                                            (& paths)
+                                            cursor.index
+                                            (& decl-path)
+                                            body-box
+                                            message))))]
                                   [(Ok callable-functions next-spans)
                                     (let
                                       [wrapper-fns : ir.CompilerIrFunctionSeq
@@ -81730,7 +81651,15 @@
                                                             lower-state
                                                             "function"
                                                             logical-name))
-                                                        (return (Err message)))]
+                                                        (return
+                                                          (Err
+                                                            (lower-err-in-decl
+                                                              (& decl-ctx)
+                                                              (& paths)
+                                                              cursor.index
+                                                              (& decl-path)
+                                                              body-box
+                                                              message))))]
                                                     [(Ok built-fns wrapper-sig)
                                                       (set!
                                                         wrapper-fns
@@ -81851,7 +81780,15 @@
                                       lower-state
                                       "function"
                                       logical-name))
-                                  (return (Err message)))])))]
+                                  (return
+                                    (Err
+                                      (lower-err-in-decl
+                                        (& decl-ctx)
+                                        (& paths)
+                                        cursor.index
+                                        (& decl-path)
+                                        body-box
+                                        message))))])))]
                       [(DefDispatch decl-meta name variants)
                         (match (lower-dispatch-decl
                           (LowerDeclPassContext

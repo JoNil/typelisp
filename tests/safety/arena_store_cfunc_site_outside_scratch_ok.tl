@@ -9,14 +9,16 @@
   (set! leaked (string.append "leak-" "x"))
   x)
 
-(extern cbx (:symbol "probe_cbx") : (CFunc
-  non-null
-  (-> (MutPtr (-> i64 i64)) i32)))
+(unsafe
+  (extern cbx (:symbol "probe_cbx") : (CFunc
+    non-null
+    (-> (MutPtr (-> i64 i64)) i32))))
 
 (define (main) : i64
   (let
     [slot : (-> i64 i64) leak]
-    (cbx
+    ((unsafe
+        cbx)
       (unsafe
         (ptr-addr-of slot))))
   0)

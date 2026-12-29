@@ -15367,6 +15367,7 @@
         [(None) false])]
     [(None) false]))
 
+;; A parameter's slot follows its place among the parameters, not its id.
 (define (compiler-reg-color-spill-param-pins-ok?) : bool
   (match (compiler-reg-color-stack-slots
     (ast.ast-node-pool-reader-type-segment-bases)
@@ -15386,9 +15387,9 @@
     [(Remap remap slots _ _ _)
       (and
         (= slots 2)
-        (= (array-ref remap 1) 1)
+        (= (array-ref remap 1) 0)
         (= (array-ref remap 0) (array-ref remap 2))
-        (not (= (array-ref remap 0) 1)))]
+        (not (= (array-ref remap 0) 0)))]
     [(None) false]))
 
 (define (compiler-reg-color-avx2-param-ranges-ok?) : bool
@@ -15426,7 +15427,6 @@
       (& (live.compiler-live-set-empty))
       (& (__tl_make-array i64 0))
       false
-      false
       true
       false
       (& (live.compiler-live-function-empty)))
@@ -15438,7 +15438,7 @@
           (compiler-regalloc-self-test-require!
             "AVX2 special parameter range reservation"
             (and
-              (= uniform 2)
+              (= uniform 0)
               (>= active 3)
               (<= (+ active 1) slots)
               (or (< uniform (- active 3)) (> uniform active))
@@ -15468,7 +15468,6 @@
         vars
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
-        false
         stack-only?
         true
         false
@@ -15843,7 +15842,6 @@
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
         false
-        false
         share-slots?
         false
         (& (live.compiler-live-function-empty)))
@@ -15987,12 +15985,7 @@
         vars
         (live.compiler-live-set-empty))
         [(Remap remap slots _ _ _)
-          (and
-            (= slots 2)
-            (= (array-ref remap 0) 0)
-            (= (array-ref remap 1) 1)
-            (= (array-ref remap 3) 0)
-            (= (array-ref remap 4) 1))]
+          (and (= slots 2) (= (array-ref remap 1) 1) (= (array-ref remap 4) 1))]
         [(None) false])]))
 
 (define (compiler-reg-packed-storage-color-case
@@ -16039,13 +16032,9 @@
           0)])
     (if escapes?
       ;; Unmapped storage receives private slots after the coloring walk.
+      (and (= (array-ref remap 1) -1) (>= (array-ref remap 7) 1))
       (and
-        (= (array-ref remap 0) -1)
-        (= (array-ref remap 1) -1)
-        (>= (array-ref remap 6) 0))
-      (and
-        (>= (array-ref remap 0) 0)
-        (= (array-ref remap 0) (array-ref remap 6))
+        (>= (array-ref remap 1) 1)
         (= (array-ref remap 1) (array-ref remap 7))))))
 
 (test
@@ -16275,6 +16264,20 @@
     structural?
     true))
 
+;; Whether no slot holds a word of both objects. An object has the slot in
+;; `remap` and the one below it, or -1 before it gets a private one.
+(define (compiler-reg-two-word-objects-apart?
+  [remap : (& (__tl_dyn-array i64))]
+  [a : i64]
+  [b : i64]) : bool
+  (let
+    [gap : i64 (- (array-ref remap a) (array-ref remap b))]
+    (or
+      (< (array-ref remap a) 0)
+      (< (array-ref remap b) 0)
+      (>= gap 2)
+      (<= gap -2))))
+
 (define (compiler-reg-sret-color-case-with-authority
   [ordinary? : bool]
   [overlap? : bool]
@@ -16310,15 +16313,10 @@
       0)
     (if (or ordinary? overlap? derived-escape? (not available?))
       (if (not available?)
-        (and (< (array-ref remap 0) 0) (< (array-ref remap 5) 0))
-        (or
-          (< (array-ref remap 0) 0)
-          (< (array-ref remap 5) 0)
-          (not (= (array-ref remap 0) (array-ref remap 5)))))
+        (and (< (array-ref remap 1) 0) (< (array-ref remap 6) 0))
+        (compiler-reg-two-word-objects-apart? (& remap) 1 6))
       (and
-        (>= (array-ref remap 0) 0)
-        (>= (array-ref remap 1) 0)
-        (= (array-ref remap 0) (array-ref remap 5))
+        (>= (array-ref remap 1) 1)
         (= (array-ref remap 1) (array-ref remap 6))))))
 
 (test
@@ -16935,13 +16933,12 @@
           [(Remap remap slots _ _ _)
             (and
               (= assignment-count 0)
-              ;; Each arm's object has a base and a reserved word, which no
-              ;; instruction defines.
+              ;; Each arm has an object, and one id (%1, %5) nothing names.
               (= ineligible-count 2)
               (= interval-count (- vars 2))
               (< slots vars)
               (= (array-ref remap 0) 0)
-              (= (array-ref remap 1) (array-ref remap 5))
+              (>= (array-ref remap 2) 1)
               (= (array-ref remap 2) (array-ref remap 6))
               (= (array-ref remap 3) (array-ref remap 7))
               (= (array-ref remap 4) (array-ref remap 8)))]
@@ -16972,7 +16969,6 @@
           vars
           (& (live.compiler-live-set-empty))
           (& (__tl_make-array i64 0))
-          false
           true
           true
           false
@@ -19515,7 +19511,6 @@
     (& identity-pinned)
     (& (__tl_make-array i64 0))
     false
-    false
     true
     false
     (& (live.compiler-live-function-empty))))
@@ -20019,7 +20014,6 @@
           (& (live.compiler-live-set-empty))
           (& direct)
           false
-          false
           true
           false
           (& (live.compiler-live-function-empty)))
@@ -20098,7 +20092,6 @@
           (& (live.compiler-live-set-empty))
           (& direct)
           false
-          false
           true
           false
           (& (live.compiler-live-function-empty)))
@@ -20174,7 +20167,6 @@
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
         false
-        false
         true
         false
         (& (live.compiler-live-function-empty)))]
@@ -20198,7 +20190,6 @@
         2
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
-        false
         false
         true
         false
@@ -20235,7 +20226,6 @@
         1
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
-        false
         false
         true
         false
@@ -20332,7 +20322,6 @@
           vars
           (& (live.compiler-live-set-empty))
           (& (__tl_make-array i64 0))
-          false
           false
           true
           false
@@ -20443,7 +20432,6 @@
           vars
           (& (live.compiler-live-set-empty))
           (& (__tl_make-array i64 0))
-          false
           false
           true
           false
@@ -20581,7 +20569,6 @@
         3
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
-        false
         false
         true
         false
@@ -20975,7 +20962,6 @@
       8
       (& (live.compiler-live-set-empty))
       (& (__tl_make-array i64 0))
-      false
       false
       true
       false
@@ -21640,21 +21626,14 @@
                 0)])
           (test.assert-true
             (and
-              (>= (array-ref remap-a 1) 0)
-              (= (array-ref remap-a 1) (array-ref remap-a 6))
+              (>= (array-ref remap-a 2) 1)
               (= (array-ref remap-a 2) (array-ref remap-a 7)))
             "disjoint arms calling nocapture runtime/internal helpers share storage slots")
           (test.assert-true
-            (and
-              (< (array-ref remap-b 1) 0)
-              (< (array-ref remap-b 2) 0)
-              (>= (array-ref remap-b 5) 0))
+            (and (< (array-ref remap-b 2) 0) (>= (array-ref remap-b 6) 1))
             "capturing internal call invalidates its storage range while nocapture arm stays colorable")
           (test.assert-true
-            (and
-              (< (array-ref remap-c 2) 0)
-              (< (array-ref remap-c 3) 0)
-              (>= (array-ref remap-c 7) 0))
+            (and (< (array-ref remap-c 3) 0) (>= (array-ref remap-c 8) 1))
             "casting AddrOf to u64 and passing as arg 2 of tl_mem_fill8 captures/invalidates the range"))
         (reg.compiler-reg-nocapture-clear!)])))
 
@@ -21778,15 +21757,14 @@
           0)])
     (test.assert-true
       (and
-        (>= (array-ref remap-d 0) 0)
-        (= (array-ref remap-d 0) (array-ref remap-d 5))
+        (>= (array-ref remap-d 1) 1)
         (= (array-ref remap-d 1) (array-ref remap-d 6)))
       "multiple AddrOfs of one Alloc run merge and still reuse disjoint storage")
     (test.assert-true
-      (!= (array-ref remap-o 0) (array-ref remap-o 5))
+      (compiler-reg-two-word-objects-apart? (& remap-o) 1 6)
       "interleaved storage between two AddrOfs of the first run does not alias")
     (test.assert-true
-      (!= (array-ref remap-l 1) (array-ref remap-l 7))
+      (compiler-reg-two-word-objects-apart? (& remap-l) 2 8)
       "loop-carried multi-AddrOf storage extends across the backedge and does not alias"))
   ;; Regression (a): Alloc s at pos 0 of loop header B0 (`range-starts == hdr-start == 0`)
   ;; with Alloc t in B1 -> B0 must extend s across the backedge so s and t do not alias.
@@ -21874,10 +21852,10 @@
           vars
           0)])
     (test.assert-true
-      (!= (array-ref remap-hz 1) (array-ref remap-hz 7))
+      (compiler-reg-two-word-objects-apart? (& remap-hz) 2 8)
       "multi-AddrOf Alloc at pos 0 of loop header extends across backedge and does not alias latch Alloc")
     (test.assert-true
-      (!= (array-ref remap-bh 1) (array-ref remap-bh 6))
+      (compiler-reg-two-word-objects-apart? (& remap-bh) 2 7)
       "multi-AddrOf spanning latch to exit extends backward to loop header and does not alias header Alloc")))
 
 (test

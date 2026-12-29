@@ -5,7 +5,10 @@
 (defstruct Handle
   (fd i64))
 
-(extern handle-ptr (:symbol "c43_handle_ptr") : (CFunc non-null (-> Handle i64)))
+(unsafe
+  (extern handle-ptr (:symbol "c43_handle_ptr") : (CFunc
+    non-null
+    (-> Handle i64))))
 
 (defmacro (handle-call [fp : Expr] [value : Expr]) : Expr
   `(let

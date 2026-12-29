@@ -6,7 +6,8 @@
 (import (thread.handle i64) as ti)
 (import stdlib.time)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (rewind-bare [a : arena.Arena]) : i64
   (with-escape

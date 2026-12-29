@@ -57,17 +57,22 @@
     (string.substring s from (- (string.string-length s) from))
     ""))
 
-(extern tail-entry (:symbol "tl_string_export_tail") : u8)
+(unsafe
+  (extern tail-entry (:symbol "tl_string_export_tail") : u8))
 
 (unsafe
   (extern (c-calls [tail : (MutPtr u8)]) : i64 (:symbol "tl_string_export_calls")))
 
-(extern (c-write [a : i64] [s : String] [t : String] [b : i64]) : i64 (:symbol "tl_string_export_write"))
-(extern (c-skip [s : String] [count : i64]) : String (:symbol "tl_string_export_skip"))
+(unsafe
+  (extern (c-write [a : i64] [s : String] [t : String] [b : i64]) : i64 (:symbol "tl_string_export_write")))
+
+(unsafe
+  (extern (c-skip [s : String] [count : i64]) : String (:symbol "tl_string_export_skip")))
 
 (define (call-write [s : String])
   (:cold) : i64
-  (c-write 1 s s 2))
+  (unsafe
+    (c-write 1 s s 2)))
 
 (define (call-skip [f : (-> String i64 String)] [s : String])
   (:cold) : String
@@ -81,12 +86,40 @@
     [text : String (string.int->string 56789)]
     (cond
       [(!= c-result 0) c-result]
-      [(!= (c-write 1 text text 2) 156789567892) 11]
+      [(!=
+          (unsafe
+            (c-write 1 text text 2))
+          156789567892)
+        11]
       [(not (string.eq text "56789")) 12]
-      [(not (string.eq (c-skip text 1) "6789")) 13]
-      [(not (string.eq (call-skip c-skip "56789") "789")) 14]
+      [(not
+          (string.eq
+            (unsafe
+              (c-skip text 1))
+            "6789"))
+        13]
+      [(not
+          (string.eq
+            (call-skip
+              (unsafe
+                c-skip)
+              "56789")
+            "789"))
+        14]
       ;; A result goes straight back to C, and to an export called from here.
-      [(!= (call-write (c-skip "56789" 3)) 189892) 15]
-      [(!= (first-string (c-skip "56789" 3) 4 3.0) 8943) 16]
+      [(!=
+          (call-write
+            (unsafe
+              (c-skip "56789" 3)))
+          189892)
+        15]
+      [(!=
+          (first-string
+            (unsafe
+              (c-skip "56789" 3))
+            4
+            3.0)
+          8943)
+        16]
       [(not (string.eq (tail 2 1.0 "56789" (Wide 1 2 3) 6) "789")) 17]
       [else 42])))

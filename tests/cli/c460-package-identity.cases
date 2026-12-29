@@ -61,9 +61,9 @@ entry:
     ret
 end-file
 file pe_app.tl
-(extern (lib_a) : i64)
-(extern (lib_b) : i64)
-(define (main) : i64 (+ (lib_a) (lib_b)))
+(unsafe (extern (lib_a) : i64))
+(unsafe (extern (lib_b) : i64))
+(define (main) : i64 (+ (unsafe (lib_a)) (unsafe (lib_b))))
 end-file
 file shared_ab.c
 extern long long lib_a(void), lib_b(void);
@@ -235,9 +235,9 @@ entry:
     ret
 end-file
 file pe_app.tl
-(extern (lib_a) : i64)
-(extern (lib_b) : i64)
-(define (main) : i64 (+ (lib_a) (lib_b)))
+(unsafe (extern (lib_a) : i64))
+(unsafe (extern (lib_b) : i64))
+(define (main) : i64 (+ (unsafe (lib_a)) (unsafe (lib_b))))
 end-file
 file check.sh
 set -eu

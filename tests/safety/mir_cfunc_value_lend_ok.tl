@@ -5,14 +5,20 @@
 ;; the argument a field, tuple or array element, a struct or a cleanup owner;
 ;; the calls also run in match arms and loops. Checked only: the callees are C
 ;; symbols.
-(extern (first) : (CFunc non-null (-> (__tl_dyn-array i64) i64)) (:symbol "tl_callee_first"))
-(extern (direct [s : (__tl_dyn-array i64)]) : i64 (:symbol "tl_direct"))
-(extern data-fn (:symbol "tl_data_fn") : (CFunc
-  non-null
-  (-> (__tl_dyn-array i64) i64)))
+(unsafe
+  (extern (first) : (CFunc non-null (-> (__tl_dyn-array i64) i64)) (:symbol "tl_callee_first")))
+
+(unsafe
+  (extern (direct [s : (__tl_dyn-array i64)]) : i64 (:symbol "tl_direct")))
+
+(unsafe
+  (extern data-fn (:symbol "tl_data_fn") : (CFunc
+    non-null
+    (-> (__tl_dyn-array i64) i64))))
 
 (define selected : (CFunc non-null (-> (__tl_dyn-array i64) i64))
-  (first))
+  (unsafe
+    (first)))
 
 (define (close-fd [_fd : i64]) : unit
   unit)
@@ -38,14 +44,22 @@
   [shared : (& Holder)]
   [s : (__tl_dyn-array i64)]) : i64
   (let
-    [local : (CFunc non-null (-> (__tl_dyn-array i64) i64)) (first)]
+    [local : (CFunc non-null (-> (__tl_dyn-array i64) i64))
+      (unsafe
+        (first))]
     (+
-      (direct s)
-      (direct s)
+      (unsafe
+        (direct s))
+      (unsafe
+        (direct s))
       (selected s)
       (selected s)
-      (data-fn s)
-      (data-fn s)
+      ((unsafe
+          data-fn)
+        s)
+      ((unsafe
+          data-fn)
+        s)
       (callback s)
       (callback s)
       (local s)
@@ -54,8 +68,12 @@
       (h.callback s)
       (shared.callback s)
       (shared.callback s)
-      ((first) s)
-      ((first) s))))
+      ((unsafe
+          (first))
+        s)
+      ((unsafe
+          (first))
+        s))))
 
 (define (arguments
   [callback : (CFunc non-null (-> (__tl_dyn-array i64) i64))]

@@ -17,13 +17,15 @@
 
 (cfg
   windows
-  (extern (fixture-win-get-std-handle [id : i32]) : i64 (:symbol "GetStdHandle")))
+  (unsafe
+    (extern (fixture-win-get-std-handle [id : i32]) : i64 (:symbol "GetStdHandle"))))
 
 ;; SetStdHandle is outside the internal PE linker's import set, so it is
 ;; resolved at run time from kernel32.
 (cfg
   windows
-  (extern (fixture-win-load-library [name : (Ptr u8)]) : i64 (:symbol "LoadLibraryA")))
+  (unsafe
+    (extern (fixture-win-load-library [name : (Ptr u8)]) : i64 (:symbol "LoadLibraryA"))))
 
 (cfg
   windows
@@ -34,7 +36,8 @@
 
 (cfg
   windows
-  (extern (fixture-win-close-handle [handle : i64]) : i32 (:symbol "CloseHandle")))
+  (unsafe
+    (extern (fixture-win-close-handle [handle : i64]) : i32 (:symbol "CloseHandle"))))
 
 (cfg
   windows
@@ -52,7 +55,11 @@
     (let
       [module-name : (__tl_dyn-array u8) (io.c-string "kernel32.dll")]
       [entry-name : (__tl_dyn-array u8) (io.c-string "SetStdHandle")]
-      [module : i64 (fixture-win-load-library (io.array-const-ptr module-name))]
+      [module : i64
+        (let
+          [name : (Ptr u8) (io.array-const-ptr module-name)]
+          (unsafe
+            (fixture-win-load-library name)))]
       (when (= module 0) (io.panic "io_std_write_fail: LoadLibraryA failed\n"))
       (let
         [entry : (CFunc unsafe-nullable (-> i32 i64 i32))
@@ -160,7 +167,12 @@
       (if (string.eq mode "closed")
         (when
           (=
-            (fixture-win-close-handle (fixture-win-get-std-handle id))
+            (let
+              [handle : i64
+                (unsafe
+                  (fixture-win-get-std-handle id))]
+              (unsafe
+                (fixture-win-close-handle handle)))
             (cast 0 : i32))
           (io.panic "io_std_write_fail: CloseHandle failed\n"))
         (let
@@ -177,7 +189,12 @@
                     0
                     (cast 0 : i32)))
                 (cast 0 : i32))
-              (= (fixture-win-close-handle (array-ref ends 0)) (cast 0 : i32))
+              (=
+                (let
+                  [handle : i64 (array-ref ends 0)]
+                  (unsafe
+                    (fixture-win-close-handle handle)))
+                (cast 0 : i32))
               (=
                 (fixture-win-set-std-handle id (array-ref ends 1))
                 (cast 0 : i32)))

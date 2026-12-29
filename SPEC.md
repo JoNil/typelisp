@@ -596,8 +596,8 @@ work. They are intentionally separate from safe references and borrowing: raw
 pointers are unsafe values, not checked references.
 
 ```lisp test=ignore name=raw-pointer-type-template reason=template
-(extern (read-byte [arg0 : (Ptr u8)]) : u8)
-(extern (write-byte [arg0 : (MutPtr u8)] [arg1 : u8]) : unit)
+(unsafe (extern (read-byte [arg0 : (Ptr u8)]) : u8))
+(unsafe (extern (write-byte [arg0 : (MutPtr u8)] [arg1 : u8]) : unit))
 ```
 
 Type forms:
@@ -4061,7 +4061,9 @@ Defines a named function.
 
 ### 4.3 `extern` - external symbol
 
-Declares an external symbol to link against. The function-head form writes fixed
+Declares an external symbol to link against. Every `extern` declaration must be
+written inside an `(unsafe (extern ...))` wrapper (§4.3.1); a bare `(extern ...)`
+declaration is a parse error (E0107). The function-head form writes fixed
 parameters directly on the extern head and uses the return type after `:`; it is
 a direct external function declaration. The bare-name form declares an external
 data symbol whose value is loaded when the name is used. Native code-pointer
@@ -4079,13 +4081,13 @@ field, or through an enum payload. Pointers, references, boxes and dynamic
 arrays carry the value indirectly and are not inspected; a `CFunc` field is
 valid.
 
-External data is a writable storage place. If its declaration is unsafe
-(§4.3.1), each use below also needs `unsafe`: `(set! name value)` stores a value
-of the declared type, and `(unsafe (ptr-addr-of name))` returns a `(MutPtr T)`
-to its storage for declared type `T`. Reads, writes and addresses all refer to
-the same external linker symbol, including any `:symbol` override. The native
-declaration must provide storage with the declared layout and permit any writes
-performed by the program; TypeLisp does not infer C `const` qualification.
+External data is a writable storage place and is always unsafe (§4.3.1); every
+read, `(set! name value)` write, and `(ptr-addr-of name)` (which returns a
+`(MutPtr T)` to its storage for declared type `T`) requires `unsafe`. Reads,
+writes and addresses all refer to the same external linker symbol, including any
+`:symbol` override. The native declaration must provide storage with the
+declared layout and permit any writes performed by the program; TypeLisp does
+not infer C `const` qualification.
 
 An explicit C function-pointer type is `(CFunc mode (-> argument-types... result-type))`.
 Modes are `nullable`, `non-null`, `unsafe-nullable`, and `unsafe-non-null`.
@@ -4108,8 +4110,8 @@ target C ABI and uses the local name as the external linker symbol unless
 metadata overrides it.
 
 ```lisp test=ignore name=extern-function-head-varargs reason="requires native symbols"
-(extern (printf [fmt : (Ptr u8)] ...) : i32 (:symbol "printf"))
-(extern (sumf [count : i64] [value : ...f64]) : i32 (:symbol "sumf"))
+(unsafe (extern (printf [fmt : (Ptr u8)] ...) : i32 (:symbol "printf")))
+(unsafe (extern (sumf [count : i64] [value : ...f64]) : i32 (:symbol "sumf")))
 ```
 
 In a function-head extern, bare `...` marks an open C varargs tail. A bracketed
@@ -4142,9 +4144,9 @@ Metadata appears outside the function head after the return type:
 For bare-name external data declarations, metadata appears before the `:`:
 
 ```lisp test=ignore name=extern-value-and-function-pointer reason="requires native symbols"
-(extern foreign-counter (:symbol "foreign_counter") : i64)
-(extern foreign-add-ptr (:symbol "foreign_add_ptr") : (CFunc non-null (-> i64 i64)))
-(define (main) : i64 (+ foreign-counter (foreign-add-ptr 35)))
+(unsafe (extern foreign-counter (:symbol "foreign_counter") : i64))
+(unsafe (extern foreign-add-ptr (:symbol "foreign_add_ptr") : (CFunc non-null (-> i64 i64))))
+(define (main) : i64 (+ (unsafe foreign-counter) ((unsafe foreign-add-ptr) 35)))
 ```
 
 Extern link metadata strings must be non-empty. Link metadata may be repeated.
@@ -4258,11 +4260,11 @@ fiber-local storage. Only TypeLisp executables use `GS:0x28` for the arena.
 
 Example:
 ```lisp test=check name=extern-declaration
-(extern (foreign-add [a : i64] [b : i64]) : i64)
+(unsafe (extern (foreign-add [a : i64] [b : i64]) : i64))
 ```
 
 ```lisp test=ignore name=extern-link-metadata-declaration reason="requires native library fixture"
-(extern (native-add [a : i64] [b : i64]) : i64 (:link-search "native/lib") (:link-lib "native_math"))
+(unsafe (extern (native-add [a : i64] [b : i64]) : i64 (:link-search "native/lib") (:link-lib "native_math")))
 ```
 
 #### Explicit C function exports (`:c-export`)
@@ -4316,7 +4318,8 @@ downstream C artifacts:
 ### 4.3.1 `(unsafe declaration)` - unsafe functions and externs
 
 An unsafe declaration is written by wrapping exactly one function `define` or
-`extern` declaration:
+`extern` declaration. Every `extern` declaration must use this wrapper; a bare
+`(extern ...)` is rejected (E0107):
 
 ```lisp test=ignore name=unsafe-declaration-surface reason="demonstrates call-site gating"
 (unsafe (define (raw-read [p : (Ptr i64)]) : i64
@@ -4336,11 +4339,10 @@ check. Inside `unsafe` an extern function may also be used as a function value,
 and extern data may be read, assigned with `set!` and passed to `ptr-addr-of`.
 Outside `unsafe` each of these is rejected (E0209).
 
-`(:safe)` on an extern function inside the wrapper states that its contract
-holds for every argument. Safe code may then call it and use it as a function
-value, exactly as if it were declared without the wrapper. The marker takes no
-arguments and appears at most once. It is rejected on an extern outside
-`(unsafe ...)`, on extern data, and on a varargs function:
+`(:safe)` on a non-varargs extern function inside `(unsafe (extern ...))`
+states that its contract holds for every argument; safe code may then call it
+and use it as a function value. The marker takes no arguments and appears at
+most once. It is rejected on extern data and on a varargs function:
 
 ```lisp test=ignore name=unsafe-extern-safe-marker reason="requires native symbols"
 (unsafe (extern (abs [x : i32]) : i32 (:safe)))
@@ -9769,7 +9771,7 @@ the TypeLisp typechecker. The form is an expression block like `begin`: it
 evaluates one or more body expressions in order and returns the last value.
 
 ```lisp test=ignore name=unsafe-pointer-read-example reason="requires an external pointer provider"
-(extern (first-byte) : (Ptr u8))
+(unsafe (extern (first-byte) : (Ptr u8)))
 
 (define (main) : i64
   (unsafe
@@ -11745,7 +11747,7 @@ contract.
 Programs may opt into poison-on-reclaim mode with:
 
 ```lisp test=check name=arena-poison-enable-extern
-(extern (tl_arena_poison_enable) : unit)
+(unsafe (extern (tl_arena_poison_enable) : unit (:safe)))
 ```
 
 After `tl_arena_poison_enable` is called, Linux `tl_region_reset` and
@@ -13112,22 +13114,22 @@ identical between String, writer, stdout, and stderr targets.
 ### Extern call
 
 ```lisp test=run name=extern-tl-alloc exit=0 stdout=""
-(extern (tl_alloc [arg0 : i64]) : u64)
+(unsafe (extern (tl_alloc [arg0 : i64]) : u64))
 
 (define (main) : i64
   (begin
-    (tl_alloc 16)
+    (unsafe (tl_alloc 16))
     0))
 ```
 
 ### Raw pointer FFI sketch
 
 ```lisp test=ignore name=raw-pointer-ffi-sketch reason="requires an external pointer provider"
-(extern (c-buffer) : (MutPtr u8))
+(unsafe (extern (c-buffer) : (MutPtr u8)))
 
 (define (main) : i64
   (let
-    [p : (MutPtr u8) (c-buffer)]
+    [p : (MutPtr u8) (unsafe (c-buffer))]
     (if (ptr-null? p)
       1
       (unsafe
@@ -13149,7 +13151,6 @@ top-level     ::= define-var
                 | unsafe-decl
                 | dispatch-decl
                 | defmacro
-                | extern-decl
                 | module-decl
                 | import-decl
                 | include-str-decl
@@ -13173,7 +13174,7 @@ include-str-lzss-decl ::= "(" "include-str-lzss" ident string ")"
 include-bin-decl ::= "(" "include-bin" ident string ")"
 define-func   ::= "(" "define" "(" ident param* ")" [":" type] expr+ ")"
 unsafe-decl   ::= "(" "unsafe" unsafe-decl-payload ")"
-unsafe-decl-payload ::= define-func | extern-decl  ; (:safe) only here
+unsafe-decl-payload ::= define-func | extern-decl
 dispatch-decl ::= "(" "defdispatch" ident dispatch-variant+ ")"
 dispatch-variant ::= "(" dispatch-isa ident ")"
 dispatch-isa  ::= "scalar" | "avx2" | "avx512"
@@ -13203,7 +13204,7 @@ extern-meta   ::= "(" ":abi" "c" ")"
                 | "(" ":link-lib" string ")"
                 | "(" ":link-search" string ")"
                 | "(" ":link-arg" string ")"
-                | "(" ":safe" ")"                   ; function in unsafe-decl, not varargs
+                | "(" ":safe" ")"                   ; non-varargs function extern only
 module-decl   ::= "(" "module" module-ident ")"
 import-decl   ::= "(" "import" module-ident [item-suffix] [import-alias] ")"
                 | "(" "import" macro-call [item-suffix] [import-alias] ")"
