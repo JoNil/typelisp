@@ -1,0 +1,16 @@
+# Safety corpus cases: stored callbacks handed on in a caller's arena (#12789)
+# and unfollowed function-value / dispatch cleanups (#12938).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_stored_callback_field_reject|check-fail|tests/safety/arena_stored_callback_field_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_stored_callback_field_ok|run-exit|tests/safety/arena_stored_callback_field_ok.tl|42|-
+arena_stored_callback_for_reject|check-fail|tests/safety/arena_stored_callback_for_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_stored_callback_for_ok|run-exit|tests/safety/arena_stored_callback_for_ok.tl|42|-
+arena_stored_callback_handle_ok|run-exit|tests/safety/arena_stored_callback_handle_ok.tl|42|-
+arena_stored_callback_handle_reject|check-fail|tests/safety/arena_stored_callback_handle_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_stored_callback_cleanup_resource_reject|check-fail|tests/safety/arena_stored_callback_cleanup_resource_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_value_field_reject|check-fail|tests/safety/arena_cleanup_value_field_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_value_payload_reject|check-fail|tests/safety/arena_cleanup_value_payload_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_value_parameter_reject|check-fail|tests/safety/arena_cleanup_value_parameter_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_value_local_reject|check-fail|tests/safety/arena_cleanup_value_local_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_value_global_hook_reject|check-fail|tests/safety/arena_cleanup_value_global_hook_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later

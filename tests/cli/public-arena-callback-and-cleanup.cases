@@ -1,0 +1,478 @@
+# Cross-package stored callbacks handed on inside an arena (#12789) and
+# unfollowed function-value / imported defdispatch / C-callback cleanups (#12938).
+do none
+target -
+opt -
+
+case arena-callback-and-cleanup-tli
+file dep_cb/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_cb/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+
+(define home : arena.Arena
+  (arena.make))
+(define log : String
+  "")
+(define gf : (-> unit)
+  nop)
+
+(define (nop) : unit
+  unit)
+
+(defstruct Line
+  (run (-> unit))
+  (n i64))
+
+(defstruct HandleLine
+  (run (-> (& u arena.Arena) unit))
+  (n i64))
+
+(define (runs [f : (-> unit)]) : unit
+  (f))
+
+(defdispatch disp-runs
+  (scalar runs))
+
+(define (mid [l : (& r Line)]) : unit
+  (runs l.run))
+
+(define (mid-disp [l : (& r Line)]) : unit
+  (disp-runs l.run))
+
+(define (mid-log-home [l : (& r Line)]) : unit
+  (in-arena home (set! log (string.int->string l.n)))
+  (runs l.run))
+
+(define (mid-thru-glob [f : (-> unit)]) : unit
+  (set! gf f)
+  (runs gf))
+
+(define (all-for [fs : (& r (Slice (-> unit)))]) : unit
+  (for [f fs] (runs (deref f))))
+
+(define (mid-if [l : (& r Line)]) : unit
+  (runs
+    (if (> l.n 0)
+      l.run
+      nop)))
+
+(define (all-lines [ls : (& r (Slice Line))]) : unit
+  (for [l ls] (runs l.run)))
+
+(define (runs-handle [f : (-> (& u arena.Arena) unit)]) : unit
+  (let
+    [c : arena.Arena (arena.current)]
+    (f (& c))))
+
+(define (mid-handle [l : (& r HandleLine)]) : unit
+  (runs-handle l.run))
+end-file
+file app_cb_reject/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_cb")))
+end-file
+file app_cb_reject/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define saved : String
+  "")
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (step [a : (& q arena.Arena)] [l : (& r lib.Line)]) : unit
+  (in-arena (deref a) (lib.mid l)))
+
+(define (main) : i64
+  (let
+    [l (lib.Line keep 1)]
+    [a (arena.make)]
+    (step (& a) (& l))
+    (arena.destroy-safe! a))
+  42)
+end-file
+file app_cb_disp_reject/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_cb")))
+end-file
+file app_cb_disp_reject/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define saved : String
+  "")
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (step [a : (& q arena.Arena)] [l : (& r lib.Line)]) : unit
+  (in-arena (deref a) (lib.mid-disp l)))
+
+(define (main) : i64
+  (let
+    [l (lib.Line keep 1)]
+    [a (arena.make)]
+    (step (& a) (& l))
+    (arena.destroy-safe! a))
+  42)
+end-file
+file app_cb_ok/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_cb")))
+end-file
+file app_cb_ok/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define cnt : i64
+  0)
+
+(define (count) : unit
+  (set! cnt (+ cnt 1)))
+
+(define (look [a : (& r arena.Arena)]) : unit
+  unit)
+
+(define (step
+  [a : (& q arena.Arena)]
+  [l : (& r lib.Line)]
+  [fs : (& s (Slice (-> unit)))]
+  [ls : (& t (Slice lib.Line))]
+  [hl : (& u lib.HandleLine)]) : unit
+  (in-arena
+    (deref a)
+    (lib.mid-log-home l)
+    (lib.mid-thru-glob count)
+    (lib.all-for fs)
+    (lib.mid-if l)
+    (lib.all-lines ls)
+    (lib.mid-handle hl)))
+
+(define (main) : i64
+  (let
+    [l (lib.Line count 1)]
+    [fs : (Array (-> unit) 2) (array count count)]
+    [ls : (Array lib.Line 1) (array (lib.Line count 1))]
+    [hl (lib.HandleLine look 1)]
+    [a (arena.make)]
+    (step (& a) (& l) (slice-view (& fs) 0 2) (slice-view (& ls) 0 1) (& hl))
+    (arena.destroy-safe! a))
+  (if (= cnt 6)
+    42
+    7))
+end-file
+file dep_disp_bad/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_disp_bad/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String
+  "")
+
+(define (s1 [n : i64]) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(defdispatch d1
+  (scalar s1)
+  (avx2 s1))
+
+(defstruct File
+  (:cleanup drop-file)
+  (fd i64 (:cleanup d1)))
+end-file
+file app_disp_with_reject/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_disp_bad")))
+end-file
+file app_disp_with_reject/src/main.tl
+(import stdlib.arena)
+(import dep.src.lib as lib)
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([f 1 lib.d1]) unit)))
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (feed (& a))
+    (arena.destroy-safe! a))
+  42)
+end-file
+file app_disp_field_reject/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_disp_bad")))
+end-file
+file app_disp_field_reject/src/main.tl
+(import stdlib.arena)
+(import dep.src.lib as lib)
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([f (lib.File 1) lib.drop-file]) unit)))
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (feed (& a))
+    (arena.destroy-safe! a))
+  42)
+end-file
+file dep_disp_ok/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_disp_ok/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+
+(define count : i64
+  0)
+
+(define (s1 [n : i64]) : unit
+  (set! count (+ count n)))
+
+(defdispatch d1
+  (scalar s1)
+  (avx2 s1))
+
+(defstruct File
+  (:cleanup drop-file)
+  (fd i64 (:cleanup d1)))
+end-file
+file app_disp_ok/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_disp_ok")))
+end-file
+file app_disp_ok/src/main.tl
+(import stdlib.arena)
+(import dep.src.lib as lib)
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([n 1 lib.d1]) (with ([f (lib.File 1) lib.drop-file]) unit))))
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (feed (& a))
+    (arena.destroy-safe! a))
+  42)
+end-file
+file dep_fnval/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_fnval/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+
+(extern (c-close [fd : i64]) : unit (:symbol "tl_arena_poison_enable"))
+
+(define (none [n : i64]) : unit
+  unit)
+
+(define (none2 [n : i64]) : unit
+  unit)
+
+(define hook : (-> i64 unit)
+  none)
+
+(define (on [f : (-> i64 unit)]) : unit
+  (set! hook f))
+
+(defstruct File
+  (:cleanup drop-file)
+  (fd i64 (:cleanup hook)))
+
+(defenum Slot
+  (:cleanup drop-slot)
+  (Empty)
+  (Full i64 (:cleanup hook)))
+
+(define (use-param [f : (-> i64 unit)]) : i64
+  (with ([n 1 f]) 3))
+
+(define (use-local-if [b : bool]) : i64
+  (let
+    [f
+      (if b
+        none
+        none2)]
+    (with ([n 1 f]) 3)))
+
+(define (use-field) : i64
+  (with ([f (File 1) drop-file]) (with ([s (Full 1) drop-slot]) (with ([c 1 c-close]) 3))))
+end-file
+file app_fnval_reject/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_fnval")))
+end-file
+file app_fnval_reject/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define saved : String
+  "")
+
+(define (st [n : i64]) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (let [n (lib.use-field)] unit)))
+
+(define (main) : i64
+  (lib.on st)
+  (let
+    [a (arena.make)]
+    (feed (& a))
+    (arena.destroy-safe! a))
+  42)
+end-file
+file app_fnval_ok/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_fnval")))
+end-file
+file app_fnval_ok/src/main.tl
+(import stdlib.arena)
+(import dep.src.lib as lib)
+
+(define (none [n : i64]) : unit
+  unit)
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena
+    (deref h)
+    (let
+      [a (lib.use-param none)]
+      [b (lib.use-local-if true)]
+      [c (lib.use-field)]
+      unit)))
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (feed (& a))
+    (arena.destroy-safe! a))
+  42)
+end-file
+file dep_c_cb/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_c_cb/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+
+(extern (c-each [f : (Ptr (-> unit))]) : unit (:symbol "tl_arena_poison_enable"))
+
+(define none : (Ptr (-> unit))
+  (unsafe
+    (int->ptr (cast 0 : u64) : (Ptr (-> unit)))))
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([f none c-each]) unit)))
+end-file
+file app_c_cb_reject/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_c_cb")))
+end-file
+file app_c_cb_reject/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define saved : String
+  "")
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define hook : (-> unit)
+  keep)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (lib.feed (& a))
+    (arena.destroy-safe! a))
+  42)
+end-file
+step stored-cb-reject
+run build --manifest-path "{{dir}}/app_cb_reject/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step stored-cb-reject-src
+run build --manifest-path "{{dir}}/app_cb_reject/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step stored-cb-disp-reject
+run build --manifest-path "{{dir}}/app_cb_disp_reject/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step stored-cb-disp-reject-src
+run build --manifest-path "{{dir}}/app_cb_disp_reject/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step stored-cb-ok
+run run --manifest-path "{{dir}}/app_cb_ok/typelisp.pkg" --target {{host-target}}
+exit 42
+step stored-cb-ok-src
+run run --manifest-path "{{dir}}/app_cb_ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step dispatch-with-reject
+run build --manifest-path "{{dir}}/app_disp_with_reject/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step dispatch-with-reject-src
+run build --manifest-path "{{dir}}/app_disp_with_reject/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step dispatch-field-reject
+run build --manifest-path "{{dir}}/app_disp_field_reject/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step dispatch-field-reject-src
+run build --manifest-path "{{dir}}/app_disp_field_reject/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step dispatch-ok
+run run --manifest-path "{{dir}}/app_disp_ok/typelisp.pkg" --target {{host-target}}
+exit 42
+step dispatch-ok-src
+run run --manifest-path "{{dir}}/app_disp_ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step fnval-reject
+run build --manifest-path "{{dir}}/app_fnval_reject/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step fnval-reject-src
+run build --manifest-path "{{dir}}/app_fnval_reject/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step fnval-ok
+run run --manifest-path "{{dir}}/app_fnval_ok/typelisp.pkg" --target {{host-target}}
+exit 42
+step fnval-ok-src
+run run --manifest-path "{{dir}}/app_fnval_ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step c-cb-reject
+run build --manifest-path "{{dir}}/app_c_cb_reject/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: `keep` may store an allocation where it would outlive an arena
+step c-cb-reject-src
+run build --manifest-path "{{dir}}/app_c_cb_reject/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: `keep` may store an allocation where it would outlive an arena
