@@ -78093,7 +78093,13 @@
     [helper : i64
       (if (< name 0)
         (return (Err message))
-        (ctfe_support.ctfe-source-helper-id name))]
+        (ctfe_support.ctfe-source-helper-id
+          (if (tc-runtime-identity-head? ctx name)
+            (macro-hygiene-source-name-id-or
+              (tc-context-structural-session ctx)
+              name
+              name)
+            name)))]
     [found : ast.AstMaybeType ast.AstMaybeType.No]
     (when
       (and
@@ -79370,10 +79376,12 @@
                   ;; Macro transformer checking installs the bare helper ID in its private
                   ;; environment. Runtime checking does not, even when a qualified wrapper
                   ;; declaration is visible through an imported module.
-                  (not
-                    (tc-name-bound-id?
-                      env
-                      (tc-entry-hidden-source-key-id ctx env helper-id)))
+                  (or
+                    runtime-head?
+                    (not
+                      (tc-name-bound-id?
+                        env
+                        (tc-entry-hidden-source-key-id ctx env helper-id))))
                   (or
                     free?
                     ;; A real stdlib.comptime wrapper is a declaration, but its qualified
@@ -135766,19 +135774,12 @@
             [(!= macro-name.declaration-id -2) source-id]
             [(macro-hygiene-builtin-spelling? source-id) source-id]
             [(or tc-macro-hygiene-call-head? env.operand?)
-              (if (or
-                (csym.compiler-symbols-handle-found?
-                  (csym.compiler-symbols-lookup-macro-in-module-id-or
-                    (tc-context-symbols ctx)
-                    cbi.compiler-builtin-id-core-macros-module
-                    source-id
-                    (csym.compiler-symbols-missing-handle)))
-                (ctfe_support.ctfe-builtin-module-value-id? source-id)
-                (and
-                  (ctfe_support.ctfe-builtin-reflection-id? source-id)
-                  (!= source-id cbi.compiler-builtin-id-array-length))
-                (ctfe_support.ctfe-builtin-comptime-error-id? source-id)
-                (ctfe_support.ctfe-builtin-inspector-id? source-id))
+              (if (csym.compiler-symbols-handle-found?
+                (csym.compiler-symbols-lookup-macro-in-module-id-or
+                  (tc-context-symbols ctx)
+                  cbi.compiler-builtin-id-core-macros-module
+                  source-id
+                  (csym.compiler-symbols-missing-handle)))
                 source-id
                 (let
                   [b
@@ -143487,10 +143488,19 @@
         (match record.role
           [(RuntimePrivateIntrinsic) record.source-name-id]
           [_
-            (tc-module-value-helper-id
-              ctx
-              record.definition-module-id
-              record.source-name-id)])]
+            (let
+              [target : i64
+                (tc-module-value-helper-id
+                  ctx
+                  record.definition-module-id
+                  record.source-name-id)]
+              (if (and
+                (= target -3)
+                (=
+                  record.definition-module-id
+                  cbi.compiler-builtin-id-runtime-module))
+                (ctfe_support.ctfe-source-helper-id record.source-name-id)
+                target))])]
       [(No)
         (let
           [source (ctfe_support.ctfe-macro-raw-name-id session resolved)]

@@ -547,3 +547,57 @@ run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdli
 exit 0
 stderr contains ok t1
 stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+
+# CTFE reflection, module-value?, and size-of builtins passed in caller
+# operands keep builtin meaning even when `made` shadows their bare names
+# (both inside `(comptime ...)` and inside generated macro transformers).
+case module-operand-ctfe-builtins-shadowed-in-made
+file dep.tl
+(define val : i64 7)
+end-file
+file g.tl
+(import stdlib.comptime)
+(defmacro (mk-ctfe [v1 : Expr] [v2 : Expr] [v3 : Expr]) : Module
+  `(begin
+    (module made_ctfe)
+    (define (struct-field-count [t : i64]) : i64 99)
+    (define (module-value? [m : i64] [n : i64]) : i64 99)
+    (define (size-of [t : i64]) : i64 99)
+    (define (get-fields) : i64 ,v1)
+    (define (get-has) : i64 (if ,v2 10 1))
+    (define (get-size) : i64 ,v3)))
+(defmacro (mk-macro [q1 : Expr] [q2 : Expr] [q3 : Expr]) : Module
+  `(begin
+    (module made_ctfe_mac)
+    (define (struct-field-count [t : i64]) : i64 99)
+    (define (module-value? [m : (& str)] [n : (& str)]) : bool false)
+    (define (size-of [t : i64]) : i64 99)
+    (defmacro (ans) : Expr
+      (comptime.expr-int
+        (+ ,q1 (+ (if ,q2 10 0) ,q3))))
+    (define (get) : i64 (ans))))
+end-file
+file main.tl
+(import dep)
+(import g)
+(defstruct Pair (a i64) (b i64))
+(import (g.mk-ctfe
+  (comptime (struct-field-count (type Pair)))
+  (comptime (module-value? "dep" "val"))
+  (comptime (size-of (type Pair)))) as m1)
+(import (g.mk-macro
+  (struct-field-count (type Pair))
+  (module-value? "dep" "val")
+  (size-of (type Pair))) as m2)
+(define (main) : i64
+  (+ (+ (m1.get-fields) (+ (m1.get-has) (m1.get-size))) (m2.get)))
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 47
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 47
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 47
