@@ -28,6 +28,10 @@
   4)
 (define tli-module-has-templates : i64
   32)
+(define tli-module-is-generated : i64
+  64)
+(define tli-module-flags-mask : i64
+  (bit-or 31 (bit-or tli-module-has-templates tli-module-is-generated)))
 
 (defenum TliDecodeError
   (Magic)

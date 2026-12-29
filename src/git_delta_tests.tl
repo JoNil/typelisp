@@ -5,6 +5,411 @@
 (import stdlib.io)
 (import stdlib.string)
 
+;: Convenience boundary for one independent delta application.
+(define (git-delta-apply
+  [base : (& base str)]
+  [delta : (& delta str)]
+  [limits : (& limits git_delta.GitDeltaLimits)]) : git_delta.ResultGitDeltaBytes
+  (let
+    [budget : git_delta.GitDeltaBudget (git_delta.git-delta-budget-new)]
+    (git_delta.git-delta-apply-with-budget base delta limits (&mut budget))))
+
+(defenum GitDeltaObjectKind
+  (Blob)
+  (Tree)
+  (Commit)
+  (Tag))
+
+(defenum GitDeltaExpectedKind
+  (Any)
+  (Exact GitDeltaObjectKind))
+
+(defenum GitDeltaEntryBody
+  (Stored GitDeltaObjectKind String)
+  ;; Absolute base offset after pack framing has decoded the OFS distance.
+  (Ofs i64 GitDeltaExpectedKind String)
+  (Ref String GitDeltaExpectedKind String))
+
+(defstruct GitDeltaEntry
+  (offset i64)
+  ;; Opaque here. The pack/index layer may populate IDs for REF lookups.
+  (object-id String)
+  (body GitDeltaEntryBody))
+
+;: Caller-injected mapping from an absolute pack offset to an entry slot.
+(defstruct GitDeltaOffsetLookup
+  (offset i64)
+  (entry-index i64))
+
+(defenum GitDeltaIdTarget
+  (Entry i64)
+  (Thin i64))
+
+;: Caller-injected mapping from an opaque object ID to a pack or thin slot.
+(defstruct GitDeltaIdLookup
+  (object-id String)
+  (target GitDeltaIdTarget))
+
+(defstruct GitDeltaThinBase
+  (object-id String)
+  (kind GitDeltaObjectKind)
+  (bytes String))
+
+(defstruct GitDeltaLookupTables
+  (offsets (__tl_dyn-array GitDeltaOffsetLookup))
+  (ids (__tl_dyn-array GitDeltaIdLookup))
+  (thin-bases (__tl_dyn-array GitDeltaThinBase)))
+
+(defstruct GitDeltaResolvedSet
+  (objects (__tl_dyn-array String))
+  (kinds (__tl_dyn-array GitDeltaObjectKind))
+  (budget git_delta.GitDeltaBudget)
+  (reconstructed i64))
+
+(defenum ResultGitDeltaResolvedSet
+  (:must-use)
+  (Err String)
+  (Ok GitDeltaResolvedSet))
+
+;; Nonnegative dependency slots address `entries`; negative slots encode
+;; caller-provided thin bases as `-thin-index - 1`.
+(defenum ResultGitDeltaDependency
+  (:must-use)
+  (Err String)
+  (Ok i64))
+
+(define (git-delta-entry-at
+  [entries : (& entries (__tl_dyn-array GitDeltaEntry))]
+  [index : i64]) : (& entries GitDeltaEntry)
+  (& (array-ref entries index)))
+
+(define (git-delta-thin-at
+  [thin-bases : (& thin_bases (__tl_dyn-array GitDeltaThinBase))]
+  [index : i64]) : (& thin_bases GitDeltaThinBase)
+  (& (array-ref thin-bases index)))
+
+(define (git-delta-kind-eq?
+  [left : (& left GitDeltaObjectKind)]
+  [right : (& right GitDeltaObjectKind)]) : bool
+  (match left
+    [(Blob)
+      (match right
+        [(Blob) true]
+        [_ false])]
+    [(Tree)
+      (match right
+        [(Tree) true]
+        [_ false])]
+    [(Commit)
+      (match right
+        [(Commit) true]
+        [_ false])]
+    [(Tag)
+      (match right
+        [(Tag) true]
+        [_ false])]))
+
+(define (git-delta-kind-owned-copy [kind : (& kind GitDeltaObjectKind)]) : GitDeltaObjectKind
+  (match kind
+    [(Blob) (Blob)]
+    [(Tree) (Tree)]
+    [(Commit) (Commit)]
+    [(Tag) (Tag)]))
+
+(define (git-delta-expected-kind-matches?
+  [expected : (& expected GitDeltaExpectedKind)]
+  [actual : (& actual GitDeltaObjectKind)]) : bool
+  (match expected
+    [(Any) true]
+    [(Exact required) (git-delta-kind-eq? required actual)]))
+
+(define (git-delta-resolve-offset-lookup!
+  [entries : (& entries (__tl_dyn-array GitDeltaEntry))]
+  [lookups : (& lookups (__tl_dyn-array GitDeltaOffsetLookup))]
+  [current-offset : i64]
+  [base-offset : i64]
+  [limits : (& limits git_delta.GitDeltaLimits)]
+  [budget : (&mut budget git_delta.GitDeltaBudget)]) : ResultGitDeltaDependency
+  (let
+    [matches : i64 0]
+    [target : i64 -1]
+    (when
+      (or (< base-offset 0) (<= current-offset base-offset))
+      (return (Err "git delta: OFS dependency is not strictly backward")))
+    (unless
+      (git_delta.git-delta-budget-charge-lookup! budget limits)
+      (return (Err "git delta: lookup limit exceeded")))
+    (for [index (iterator.range 0 (array-length lookups))]
+      (unless
+        (git_delta.git-delta-budget-charge-work! budget limits 1)
+        (return (Err "git delta: total work limit exceeded")))
+      (let
+        [candidate : (& lookups GitDeltaOffsetLookup)
+          (& (array-ref lookups index))]
+        (when
+          (= candidate.offset base-offset)
+          (+= matches 1)
+          (set! target candidate.entry-index))))
+    (cond
+      [(= matches 0) (Err "git delta: missing OFS base")]
+      [(> matches 1) (Err "git delta: ambiguous OFS base")]
+      [(or (< target 0) (>= target (array-length entries)))
+        (Err "git delta: invalid OFS lookup target")]
+      [(!= (git-delta-entry-at entries target).offset base-offset)
+        (Err "git delta: inconsistent OFS lookup")]
+      [else (Ok target)])))
+
+(define (git-delta-resolve-id-lookup!
+  [entries : (& entries (__tl_dyn-array GitDeltaEntry))]
+  [lookups : (& lookups (__tl_dyn-array GitDeltaIdLookup))]
+  [thin-bases : (& thin_bases (__tl_dyn-array GitDeltaThinBase))]
+  [object-id : (& object_id str)]
+  [limits : (& limits git_delta.GitDeltaLimits)]
+  [budget : (&mut budget git_delta.GitDeltaBudget)]) : ResultGitDeltaDependency
+  (let
+    [matches : i64 0]
+    [target-kind : i64 -1]
+    [target-index : i64 -1]
+    (when
+      (= (string.string-length object-id) 0)
+      (return (Err "git delta: empty REF object id")))
+    (unless
+      (git_delta.git-delta-budget-charge-lookup! budget limits)
+      (return (Err "git delta: lookup limit exceeded")))
+    (for [index (iterator.range 0 (array-length lookups))]
+      (unless
+        (git_delta.git-delta-budget-charge-work! budget limits 1)
+        (return (Err "git delta: total work limit exceeded")))
+      (let
+        [candidate : (& lookups GitDeltaIdLookup) (& (array-ref lookups index))]
+        (when
+          (string.eq candidate.object-id object-id)
+          (+= matches 1)
+          (match (& candidate.target)
+            [(Entry entry-index)
+              (set! target-kind 0)
+              (set! target-index entry-index)]
+            [(Thin thin-index)
+              (set! target-kind 1)
+              (set! target-index thin-index)]))))
+    (cond
+      [(= matches 0) (Err "git delta: missing REF base")]
+      [(> matches 1) (Err "git delta: ambiguous REF base")]
+      [(= target-kind 0)
+        (if (or (< target-index 0) (>= target-index (array-length entries)))
+          (Err "git delta: invalid REF entry target")
+          (if (string.eq
+            (git-delta-entry-at entries target-index).object-id
+            object-id)
+            (Ok target-index)
+            (Err "git delta: inconsistent REF entry lookup")))]
+      [(= target-kind 1)
+        (if (or (< target-index 0) (>= target-index (array-length thin-bases)))
+          (Err "git delta: invalid thin base target")
+          (if (string.eq
+            (git-delta-thin-at thin-bases target-index).object-id
+            object-id)
+            (Ok (- 0 (+ target-index 1)))
+            (Err "git delta: inconsistent thin base lookup")))]
+      [else (Err "git delta: invalid REF lookup target")])))
+
+(define (git-delta-copy-owned [value : (& value str)]) : String
+  (string.substring value 0 (string.string-length value)))
+
+;: Resolve every entry with one iterative DFS state machine. Entry state 0 is
+;: unseen, 1 is on the active dependency stack, and 2 is memoized/completed.
+(define (git-delta-resolve
+  [entries : (& entries (__tl_dyn-array GitDeltaEntry))]
+  [tables : (& tables GitDeltaLookupTables)]
+  [limits : (& limits git_delta.GitDeltaLimits)]) : ResultGitDeltaResolvedSet
+  (let
+    [count : i64 (array-length entries)]
+    [states : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [depths : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [dependencies : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [objects : (__tl_dyn-array String) (__tl_make-array String count)]
+    [kinds : (__tl_dyn-array GitDeltaObjectKind)
+      (__tl_make-array GitDeltaObjectKind count)]
+    [stack : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [budget : git_delta.GitDeltaBudget (git_delta.git-delta-budget-new)]
+    [reconstructed : i64 0]
+    (unless
+      (git_delta.git-delta-limits-valid? limits)
+      (return (Err "git delta: invalid limits")))
+    (for [root (iterator.range 0 count)]
+      (if (!= (array-ref states root) 2)
+        (let
+          [stack-count : i64 1]
+          (set! (array-ref stack 0) root)
+          (while (> stack-count 0)
+            (let
+              [slot : i64 (array-ref stack (- stack-count 1))]
+              [entry : (& entries GitDeltaEntry)
+                (git-delta-entry-at entries slot)]
+              [state : i64 (array-ref states slot)]
+              (cond
+                [(= state 0)
+                  (unless
+                    (git_delta.git-delta-budget-charge-work!
+                      (&mut budget)
+                      limits
+                      1)
+                    (return (Err "git delta: total work limit exceeded")))
+                  (set! (array-ref states slot) 1)
+                  (match (& entry.body)
+                    [(Stored kind bytes)
+                      (let
+                        [length : i64 (string.string-length bytes)]
+                        (when
+                          (> length limits.max-object-bytes)
+                          (return
+                            (Err "git delta: stored object exceeds limit")))
+                        (unless
+                          (git_delta.git-delta-budget-charge-work!
+                            (&mut budget)
+                            limits
+                            length)
+                          (return (Err "git delta: total work limit exceeded")))
+                        (set!
+                          (array-ref objects slot)
+                          (git-delta-copy-owned bytes))
+                        (set!
+                          (array-ref kinds slot)
+                          (git-delta-kind-owned-copy kind))
+                        (set! (array-ref states slot) 2)
+                        (-= stack-count 1))]
+                    [(Ofs base-offset _ _)
+                      (when
+                        (> stack-count limits.max-depth)
+                        (return (Err "git delta: chain depth limit exceeded")))
+                      (let
+                        [dependency
+                          (try
+                            (git-delta-resolve-offset-lookup!
+                              entries
+                              tables.offsets
+                              entry.offset
+                              base-offset
+                              limits
+                              (&mut budget)))]
+                        (set! (array-ref dependencies slot) dependency)
+                        (cond
+                          [(= (array-ref states dependency) 1)
+                            (return (Err "git delta: dependency cycle"))]
+                          [(= (array-ref states dependency) 0)
+                            (when
+                              (>= stack-count count)
+                              (return
+                                (Err "git delta: dependency stack overflow")))
+                            (set! (array-ref stack stack-count) dependency)
+                            (+= stack-count 1)]
+                          [else unit]))]
+                    [(Ref object-id _ _)
+                      (when
+                        (> stack-count limits.max-depth)
+                        (return (Err "git delta: chain depth limit exceeded")))
+                      (let
+                        [dependency
+                          (try
+                            (git-delta-resolve-id-lookup!
+                              entries
+                              tables.ids
+                              tables.thin-bases
+                              object-id
+                              limits
+                              (&mut budget)))]
+                        (set! (array-ref dependencies slot) dependency)
+                        (if (>= dependency 0)
+                          (cond
+                            [(= (array-ref states dependency) 1)
+                              (return (Err "git delta: dependency cycle"))]
+                            [(= (array-ref states dependency) 0)
+                              (when
+                                (>= stack-count count)
+                                (return
+                                  (Err "git delta: dependency stack overflow")))
+                              (set! (array-ref stack stack-count) dependency)
+                              (+= stack-count 1)]
+                            [else unit])
+                          unit))])]
+                [(= state 1)
+                  (let
+                    [dependency : i64 (array-ref dependencies slot)]
+                    [base-kind : GitDeltaObjectKind (Blob)]
+                    [base-bytes : String ""]
+                    [base-depth : i64 0]
+                    (if (>= dependency 0)
+                      (begin
+                        (when
+                          (!= (array-ref states dependency) 2)
+                          (return
+                            (Err "git delta: unresolved dependency state")))
+                        (unless
+                          (git_delta.git-delta-budget-charge-work!
+                            (&mut budget)
+                            limits
+                            (string.string-length
+                              (& (array-ref objects dependency))))
+                          (return (Err "git delta: total work limit exceeded")))
+                        (set!
+                          base-bytes
+                          (git-delta-copy-owned
+                            (& (array-ref objects dependency))))
+                        (set! base-kind (array-ref kinds dependency))
+                        (set! base-depth (array-ref depths dependency)))
+                      (let
+                        [thin-index : i64 (- (- 0 dependency) 1)]
+                        (when
+                          (or
+                            (< thin-index 0)
+                            (>= thin-index (array-length tables.thin-bases)))
+                          (return (Err "git delta: invalid thin dependency")))
+                        (let
+                          [thin : (& tables GitDeltaThinBase)
+                            (git-delta-thin-at tables.thin-bases thin-index)]
+                          [thin-length : i64 (string.string-length thin.bytes)]
+                          (when
+                            (> thin-length limits.max-object-bytes)
+                            (return
+                              (Err "git delta: thin base exceeds object limit")))
+                          (unless
+                            (git_delta.git-delta-budget-charge-work!
+                              (&mut budget)
+                              limits
+                              thin-length)
+                            (return
+                              (Err "git delta: total work limit exceeded")))
+                          (set! base-bytes (git-delta-copy-owned thin.bytes))
+                          (set! base-kind (git-delta-kind-owned-copy thin.kind)))))
+                    (when
+                      (>= base-depth limits.max-depth)
+                      (return (Err "git delta: chain depth limit exceeded")))
+                    (match (& entry.body)
+                      [(Stored _ _)
+                        (return (Err "git delta: invalid stored entry state"))]
+                      [(or (Ofs _ expected delta) (Ref _ expected delta))
+                        (unless
+                          (git-delta-expected-kind-matches? expected base-kind)
+                          (return (Err "git delta: object type mismatch")))
+                        (let
+                          [object
+                            (try
+                              (git_delta.git-delta-apply-with-budget
+                                (& base-bytes)
+                                delta
+                                limits
+                                (&mut budget)))]
+                          (set! (array-ref objects slot) object))])
+                    (set! (array-ref kinds slot) base-kind)
+                    (set! (array-ref depths slot) (+ base-depth 1))
+                    (set! (array-ref states slot) 2)
+                    (+= reconstructed 1)
+                    (-= stack-count 1))]
+                [else (-= stack-count 1)])))
+          unit)
+        unit))
+    (Ok (GitDeltaResolvedSet objects kinds budget reconstructed))))
+
 (define (git-delta-test-limits) : git_delta.GitDeltaLimits
   (git_delta.GitDeltaLimits
     200000
@@ -137,8 +542,7 @@
     [(Err _) true]
     [(Ok _) false]))
 
-(define (git-delta-test-resolve-error?
-  [result : git_delta.ResultGitDeltaResolvedSet]) : bool
+(define (git-delta-test-resolve-error? [result : ResultGitDeltaResolvedSet]) : bool
   (match result
     [(Err _) true]
     [(Ok _) false]))
@@ -260,7 +664,7 @@
             65536
             size)]
         [delta : String (git-delta-test-copy-delta 132000 offset size mask)]
-        (match (git_delta.git-delta-apply (& base) (& delta) (& limits))
+        (match (git-delta-apply (& base) (& delta) (& limits))
           [(Err _) (set! ok false)]
           [(Ok object)
             (if (or
@@ -330,43 +734,43 @@
     (set! work-limit.max-total-work 104)
     (set! invalid-limits.max-expansion-ratio 0)
     (and
-      (match (git_delta.git-delta-apply (& base) (& valid) (& limits))
+      (match (git-delta-apply (& base) (& valid) (& limits))
         [(Ok object) (string.eq object "AB")]
         [_ false])
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& base) (& empty) (& limits)))
+        (git-delta-apply (& base) (& empty) (& limits)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& base) (& base-mismatch) (& limits)))
+        (git-delta-apply (& base) (& base-mismatch) (& limits)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& base) (& reserved) (& limits)))
+        (git-delta-apply (& base) (& reserved) (& limits)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& base) (& truncated-insert) (& limits)))
+        (git-delta-apply (& base) (& truncated-insert) (& limits)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& base) (& truncated-copy) (& limits)))
+        (git-delta-apply (& base) (& truncated-copy) (& limits)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& base) (& outside-copy) (& limits)))
+        (git-delta-apply (& base) (& outside-copy) (& limits)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& base) (& long-insert) (& limits)))
+        (git-delta-apply (& base) (& long-insert) (& limits)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& base) (& short-output) (& limits)))
+        (git-delta-apply (& base) (& short-output) (& limits)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& base) (& trailing) (& limits)))
+        (git-delta-apply (& base) (& trailing) (& limits)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& base) (& valid) (& base-limit)))
+        (git-delta-apply (& base) (& valid) (& base-limit)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& base) (& valid) (& result-limit)))
+        (git-delta-apply (& base) (& valid) (& result-limit)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& base) (& valid) (& delta-limit)))
+        (git-delta-apply (& base) (& valid) (& delta-limit)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& copy-base) (& copy) (& ratio-limit)))
+        (git-delta-apply (& copy-base) (& copy) (& ratio-limit)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& copy-base) (& copy) (& instruction-limit)))
+        (git-delta-apply (& copy-base) (& copy) (& instruction-limit)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& copy-base) (& copy) (& copy-limit)))
+        (git-delta-apply (& copy-base) (& copy) (& copy-limit)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& copy-base) (& copy) (& work-limit)))
+        (git-delta-apply (& copy-base) (& copy) (& work-limit)))
       (git-delta-test-bytes-error?
-        (git_delta.git-delta-apply (& base) (& valid) (& invalid-limits))))))
+        (git-delta-apply (& base) (& valid) (& invalid-limits))))))
 
 (define (git-delta-test-malformed-corpus?) : bool
   (let
@@ -381,7 +785,7 @@
         [delta : String (git-delta-test-raw-delta 1 1 opcode 0 0 0 1)]
         (if (not
           (git-delta-test-bytes-error?
-            (git_delta.git-delta-apply (& base) (& delta) (& limits))))
+            (git-delta-apply (& base) (& delta) (& limits))))
           (set! ok false)
           unit)
         (+= opcode 1)))
@@ -394,69 +798,63 @@
           [prefix : String (string.substring (& valid) 0 cut)]
           (if (not
             (git-delta-test-bytes-error?
-              (git_delta.git-delta-apply (& base) (& prefix) (& limits))))
+              (git-delta-apply (& base) (& prefix) (& limits))))
             (set! ok false)
             unit)
           (+= cut 1)))
       ok)))
 
-(define (git-delta-test-empty-offsets) : (__tl_dyn-array
-    git_delta.GitDeltaOffsetLookup)
-  (__tl_make-array git_delta.GitDeltaOffsetLookup 0))
+(define (git-delta-test-empty-offsets) : (__tl_dyn-array GitDeltaOffsetLookup)
+  (__tl_make-array GitDeltaOffsetLookup 0))
 
-(define (git-delta-test-empty-ids) : (__tl_dyn-array git_delta.GitDeltaIdLookup)
-  (__tl_make-array git_delta.GitDeltaIdLookup 0))
+(define (git-delta-test-empty-ids) : (__tl_dyn-array GitDeltaIdLookup)
+  (__tl_make-array GitDeltaIdLookup 0))
 
-(define (git-delta-test-empty-thin) : (__tl_dyn-array
-    git_delta.GitDeltaThinBase)
-  (__tl_make-array git_delta.GitDeltaThinBase 0))
+(define (git-delta-test-empty-thin) : (__tl_dyn-array GitDeltaThinBase)
+  (__tl_make-array GitDeltaThinBase 0))
 
 (define (git-delta-test-mixed-resolver?) : bool
   (let
-    [entries : (__tl_dyn-array git_delta.GitDeltaEntry)
-      (__tl_make-array git_delta.GitDeltaEntry 5)]
-    [offsets : (__tl_dyn-array git_delta.GitDeltaOffsetLookup)
-      (__tl_make-array git_delta.GitDeltaOffsetLookup 1)]
-    [ids : (__tl_dyn-array git_delta.GitDeltaIdLookup)
-      (__tl_make-array git_delta.GitDeltaIdLookup 2)]
-    [thin : (__tl_dyn-array git_delta.GitDeltaThinBase)
-      (__tl_make-array git_delta.GitDeltaThinBase 1)]
+    [entries : (__tl_dyn-array GitDeltaEntry) (__tl_make-array GitDeltaEntry 5)]
+    [offsets : (__tl_dyn-array GitDeltaOffsetLookup)
+      (__tl_make-array GitDeltaOffsetLookup 1)]
+    [ids : (__tl_dyn-array GitDeltaIdLookup)
+      (__tl_make-array GitDeltaIdLookup 2)]
+    [thin : (__tl_dyn-array GitDeltaThinBase)
+      (__tl_make-array GitDeltaThinBase 1)]
     [limits : git_delta.GitDeltaLimits (git-delta-test-limits)]
-    (set!
-      (array-ref entries 0)
-      (git_delta.GitDeltaEntry 10 "id-a" (Stored (Blob) "A")))
+    (set! (array-ref entries 0) (GitDeltaEntry 10 "id-a" (Stored (Blob) "A")))
     (set!
       (array-ref entries 1)
-      (git_delta.GitDeltaEntry
+      (GitDeltaEntry
         20
         "id-b"
         (Ofs 10 (Any) (git-delta-test-insert-delta 1 "AB"))))
     (set!
       (array-ref entries 2)
-      (git_delta.GitDeltaEntry
+      (GitDeltaEntry
         30
         "id-c"
         (Ref "id-b" (Exact (Blob)) (git-delta-test-insert-delta 2 "ABC"))))
     (set!
       (array-ref entries 3)
-      (git_delta.GitDeltaEntry
+      (GitDeltaEntry
         40
         "id-thin-child"
         (Ref "id-thin" (Exact (Tree)) (git-delta-test-insert-delta 1 "TX"))))
     (set!
       (array-ref entries 4)
-      (git_delta.GitDeltaEntry
+      (GitDeltaEntry
         50
         "id-d"
         (Ref "id-b" (Any) (git-delta-test-insert-delta 2 "ABD"))))
-    (set! (array-ref offsets 0) (git_delta.GitDeltaOffsetLookup 10 0))
-    (set! (array-ref ids 0) (git_delta.GitDeltaIdLookup "id-b" (Entry 1)))
-    (set! (array-ref ids 1) (git_delta.GitDeltaIdLookup "id-thin" (Thin 0)))
-    (set! (array-ref thin 0) (git_delta.GitDeltaThinBase "id-thin" (Tree) "T"))
+    (set! (array-ref offsets 0) (GitDeltaOffsetLookup 10 0))
+    (set! (array-ref ids 0) (GitDeltaIdLookup "id-b" (Entry 1)))
+    (set! (array-ref ids 1) (GitDeltaIdLookup "id-thin" (Thin 0)))
+    (set! (array-ref thin 0) (GitDeltaThinBase "id-thin" (Tree) "T"))
     (let
-      [tables : git_delta.GitDeltaLookupTables
-        (git_delta.GitDeltaLookupTables offsets ids thin)]
-      (match (git_delta.git-delta-resolve (& entries) (& tables) (& limits))
+      [tables : GitDeltaLookupTables (GitDeltaLookupTables offsets ids thin)]
+      (match (git-delta-resolve (& entries) (& tables) (& limits))
         [(Err _) false]
         [(Ok resolved)
           (and
@@ -472,28 +870,25 @@
 
 (define (git-delta-test-forward-ref?) : bool
   (let
-    [entries : (__tl_dyn-array git_delta.GitDeltaEntry)
-      (__tl_make-array git_delta.GitDeltaEntry 2)]
-    [ids : (__tl_dyn-array git_delta.GitDeltaIdLookup)
-      (__tl_make-array git_delta.GitDeltaIdLookup 1)]
+    [entries : (__tl_dyn-array GitDeltaEntry) (__tl_make-array GitDeltaEntry 2)]
+    [ids : (__tl_dyn-array GitDeltaIdLookup)
+      (__tl_make-array GitDeltaIdLookup 1)]
     [limits : git_delta.GitDeltaLimits (git-delta-test-limits)]
     (set!
       (array-ref entries 0)
-      (git_delta.GitDeltaEntry
+      (GitDeltaEntry
         10
         "child"
         (Ref "base" (Any) (git-delta-test-insert-delta 1 "B"))))
-    (set!
-      (array-ref entries 1)
-      (git_delta.GitDeltaEntry 20 "base" (Stored (Blob) "A")))
-    (set! (array-ref ids 0) (git_delta.GitDeltaIdLookup "base" (Entry 1)))
+    (set! (array-ref entries 1) (GitDeltaEntry 20 "base" (Stored (Blob) "A")))
+    (set! (array-ref ids 0) (GitDeltaIdLookup "base" (Entry 1)))
     (let
-      [tables : git_delta.GitDeltaLookupTables
-        (git_delta.GitDeltaLookupTables
+      [tables : GitDeltaLookupTables
+        (GitDeltaLookupTables
           (git-delta-test-empty-offsets)
           ids
           (git-delta-test-empty-thin))]
-      (match (git_delta.git-delta-resolve (& entries) (& tables) (& limits))
+      (match (git-delta-resolve (& entries) (& tables) (& limits))
         [(Err _) false]
         [(Ok resolved)
           (and
@@ -502,198 +897,173 @@
 
 (define (git-delta-test-cycle-rejected?) : bool
   (let
-    [entries : (__tl_dyn-array git_delta.GitDeltaEntry)
-      (__tl_make-array git_delta.GitDeltaEntry 2)]
-    [ids : (__tl_dyn-array git_delta.GitDeltaIdLookup)
-      (__tl_make-array git_delta.GitDeltaIdLookup 2)]
+    [entries : (__tl_dyn-array GitDeltaEntry) (__tl_make-array GitDeltaEntry 2)]
+    [ids : (__tl_dyn-array GitDeltaIdLookup)
+      (__tl_make-array GitDeltaIdLookup 2)]
     [limits : git_delta.GitDeltaLimits (git-delta-test-limits)]
     (set!
       (array-ref entries 0)
-      (git_delta.GitDeltaEntry
-        10
-        "a"
-        (Ref "b" (Any) (git-delta-test-insert-delta 1 "A"))))
+      (GitDeltaEntry 10 "a" (Ref "b" (Any) (git-delta-test-insert-delta 1 "A"))))
     (set!
       (array-ref entries 1)
-      (git_delta.GitDeltaEntry
-        20
-        "b"
-        (Ref "a" (Any) (git-delta-test-insert-delta 1 "B"))))
-    (set! (array-ref ids 0) (git_delta.GitDeltaIdLookup "a" (Entry 0)))
-    (set! (array-ref ids 1) (git_delta.GitDeltaIdLookup "b" (Entry 1)))
+      (GitDeltaEntry 20 "b" (Ref "a" (Any) (git-delta-test-insert-delta 1 "B"))))
+    (set! (array-ref ids 0) (GitDeltaIdLookup "a" (Entry 0)))
+    (set! (array-ref ids 1) (GitDeltaIdLookup "b" (Entry 1)))
     (let
-      [tables : git_delta.GitDeltaLookupTables
-        (git_delta.GitDeltaLookupTables
+      [tables : GitDeltaLookupTables
+        (GitDeltaLookupTables
           (git-delta-test-empty-offsets)
           ids
           (git-delta-test-empty-thin))]
       (git-delta-test-resolve-error?
-        (git_delta.git-delta-resolve (& entries) (& tables) (& limits))))))
+        (git-delta-resolve (& entries) (& tables) (& limits))))))
 
 (define (git-delta-test-missing-ref-rejected?) : bool
   (let
-    [entries : (__tl_dyn-array git_delta.GitDeltaEntry)
-      (__tl_make-array git_delta.GitDeltaEntry 1)]
+    [entries : (__tl_dyn-array GitDeltaEntry) (__tl_make-array GitDeltaEntry 1)]
     [limits : git_delta.GitDeltaLimits (git-delta-test-limits)]
     (set!
       (array-ref entries 0)
-      (git_delta.GitDeltaEntry
+      (GitDeltaEntry
         10
         "child"
         (Ref "missing" (Any) (git-delta-test-insert-delta 1 "A"))))
     (let
-      [tables : git_delta.GitDeltaLookupTables
-        (git_delta.GitDeltaLookupTables
+      [tables : GitDeltaLookupTables
+        (GitDeltaLookupTables
           (git-delta-test-empty-offsets)
           (git-delta-test-empty-ids)
           (git-delta-test-empty-thin))]
       (git-delta-test-resolve-error?
-        (git_delta.git-delta-resolve (& entries) (& tables) (& limits))))))
+        (git-delta-resolve (& entries) (& tables) (& limits))))))
 
 (define (git-delta-test-ambiguous-ref-rejected?) : bool
   (let
-    [entries : (__tl_dyn-array git_delta.GitDeltaEntry)
-      (__tl_make-array git_delta.GitDeltaEntry 2)]
-    [ids : (__tl_dyn-array git_delta.GitDeltaIdLookup)
-      (__tl_make-array git_delta.GitDeltaIdLookup 2)]
+    [entries : (__tl_dyn-array GitDeltaEntry) (__tl_make-array GitDeltaEntry 2)]
+    [ids : (__tl_dyn-array GitDeltaIdLookup)
+      (__tl_make-array GitDeltaIdLookup 2)]
     [limits : git_delta.GitDeltaLimits (git-delta-test-limits)]
-    (set!
-      (array-ref entries 0)
-      (git_delta.GitDeltaEntry 10 "base" (Stored (Blob) "A")))
+    (set! (array-ref entries 0) (GitDeltaEntry 10 "base" (Stored (Blob) "A")))
     (set!
       (array-ref entries 1)
-      (git_delta.GitDeltaEntry
+      (GitDeltaEntry
         20
         "child"
         (Ref "base" (Any) (git-delta-test-insert-delta 1 "B"))))
-    (set! (array-ref ids 0) (git_delta.GitDeltaIdLookup "base" (Entry 0)))
-    (set! (array-ref ids 1) (git_delta.GitDeltaIdLookup "base" (Entry 0)))
+    (set! (array-ref ids 0) (GitDeltaIdLookup "base" (Entry 0)))
+    (set! (array-ref ids 1) (GitDeltaIdLookup "base" (Entry 0)))
     (let
-      [tables : git_delta.GitDeltaLookupTables
-        (git_delta.GitDeltaLookupTables
+      [tables : GitDeltaLookupTables
+        (GitDeltaLookupTables
           (git-delta-test-empty-offsets)
           ids
           (git-delta-test-empty-thin))]
       (git-delta-test-resolve-error?
-        (git_delta.git-delta-resolve (& entries) (& tables) (& limits))))))
+        (git-delta-resolve (& entries) (& tables) (& limits))))))
 
 (define (git-delta-test-invalid-ofs-rejected?) : bool
   (let
-    [entries : (__tl_dyn-array git_delta.GitDeltaEntry)
-      (__tl_make-array git_delta.GitDeltaEntry 1)]
-    [offsets : (__tl_dyn-array git_delta.GitDeltaOffsetLookup)
-      (__tl_make-array git_delta.GitDeltaOffsetLookup 1)]
+    [entries : (__tl_dyn-array GitDeltaEntry) (__tl_make-array GitDeltaEntry 1)]
+    [offsets : (__tl_dyn-array GitDeltaOffsetLookup)
+      (__tl_make-array GitDeltaOffsetLookup 1)]
     [limits : git_delta.GitDeltaLimits (git-delta-test-limits)]
     (set!
       (array-ref entries 0)
-      (git_delta.GitDeltaEntry
+      (GitDeltaEntry
         10
         "child"
         (Ofs 20 (Any) (git-delta-test-insert-delta 1 "A"))))
-    (set! (array-ref offsets 0) (git_delta.GitDeltaOffsetLookup 20 9))
+    (set! (array-ref offsets 0) (GitDeltaOffsetLookup 20 9))
     (let
-      [tables : git_delta.GitDeltaLookupTables
-        (git_delta.GitDeltaLookupTables
+      [tables : GitDeltaLookupTables
+        (GitDeltaLookupTables
           offsets
           (git-delta-test-empty-ids)
           (git-delta-test-empty-thin))]
       (git-delta-test-resolve-error?
-        (git_delta.git-delta-resolve (& entries) (& tables) (& limits))))))
+        (git-delta-resolve (& entries) (& tables) (& limits))))))
 
 (define (git-delta-test-type-mismatch-rejected?) : bool
   (let
-    [entries : (__tl_dyn-array git_delta.GitDeltaEntry)
-      (__tl_make-array git_delta.GitDeltaEntry 1)]
-    [ids : (__tl_dyn-array git_delta.GitDeltaIdLookup)
-      (__tl_make-array git_delta.GitDeltaIdLookup 1)]
-    [thin : (__tl_dyn-array git_delta.GitDeltaThinBase)
-      (__tl_make-array git_delta.GitDeltaThinBase 1)]
+    [entries : (__tl_dyn-array GitDeltaEntry) (__tl_make-array GitDeltaEntry 1)]
+    [ids : (__tl_dyn-array GitDeltaIdLookup)
+      (__tl_make-array GitDeltaIdLookup 1)]
+    [thin : (__tl_dyn-array GitDeltaThinBase)
+      (__tl_make-array GitDeltaThinBase 1)]
     [limits : git_delta.GitDeltaLimits (git-delta-test-limits)]
     (set!
       (array-ref entries 0)
-      (git_delta.GitDeltaEntry
+      (GitDeltaEntry
         10
         "child"
         (Ref "thin" (Exact (Blob)) (git-delta-test-insert-delta 1 "B"))))
-    (set! (array-ref ids 0) (git_delta.GitDeltaIdLookup "thin" (Thin 0)))
-    (set! (array-ref thin 0) (git_delta.GitDeltaThinBase "thin" (Tree) "T"))
+    (set! (array-ref ids 0) (GitDeltaIdLookup "thin" (Thin 0)))
+    (set! (array-ref thin 0) (GitDeltaThinBase "thin" (Tree) "T"))
     (let
-      [tables : git_delta.GitDeltaLookupTables
-        (git_delta.GitDeltaLookupTables (git-delta-test-empty-offsets) ids thin)]
+      [tables : GitDeltaLookupTables
+        (GitDeltaLookupTables (git-delta-test-empty-offsets) ids thin)]
       (git-delta-test-resolve-error?
-        (git_delta.git-delta-resolve (& entries) (& tables) (& limits))))))
+        (git-delta-resolve (& entries) (& tables) (& limits))))))
 
 (define (git-delta-test-depth-rejected?) : bool
   (let
-    [entries : (__tl_dyn-array git_delta.GitDeltaEntry)
-      (__tl_make-array git_delta.GitDeltaEntry 3)]
-    [ids : (__tl_dyn-array git_delta.GitDeltaIdLookup)
-      (__tl_make-array git_delta.GitDeltaIdLookup 2)]
+    [entries : (__tl_dyn-array GitDeltaEntry) (__tl_make-array GitDeltaEntry 3)]
+    [ids : (__tl_dyn-array GitDeltaIdLookup)
+      (__tl_make-array GitDeltaIdLookup 2)]
     [limits : git_delta.GitDeltaLimits (git-delta-test-limits)]
     (set! limits.max-depth 1)
-    (set!
-      (array-ref entries 0)
-      (git_delta.GitDeltaEntry 10 "a" (Stored (Blob) "A")))
+    (set! (array-ref entries 0) (GitDeltaEntry 10 "a" (Stored (Blob) "A")))
     (set!
       (array-ref entries 1)
-      (git_delta.GitDeltaEntry
-        20
-        "b"
-        (Ref "a" (Any) (git-delta-test-insert-delta 1 "B"))))
+      (GitDeltaEntry 20 "b" (Ref "a" (Any) (git-delta-test-insert-delta 1 "B"))))
     (set!
       (array-ref entries 2)
-      (git_delta.GitDeltaEntry
-        30
-        "c"
-        (Ref "b" (Any) (git-delta-test-insert-delta 1 "C"))))
-    (set! (array-ref ids 0) (git_delta.GitDeltaIdLookup "a" (Entry 0)))
-    (set! (array-ref ids 1) (git_delta.GitDeltaIdLookup "b" (Entry 1)))
+      (GitDeltaEntry 30 "c" (Ref "b" (Any) (git-delta-test-insert-delta 1 "C"))))
+    (set! (array-ref ids 0) (GitDeltaIdLookup "a" (Entry 0)))
+    (set! (array-ref ids 1) (GitDeltaIdLookup "b" (Entry 1)))
     (let
-      [tables : git_delta.GitDeltaLookupTables
-        (git_delta.GitDeltaLookupTables
+      [tables : GitDeltaLookupTables
+        (GitDeltaLookupTables
           (git-delta-test-empty-offsets)
           ids
           (git-delta-test-empty-thin))]
       (git-delta-test-resolve-error?
-        (git_delta.git-delta-resolve (& entries) (& tables) (& limits))))))
+        (git-delta-resolve (& entries) (& tables) (& limits))))))
 
 (define (git-delta-test-fanout-budget-error?
   [copied-limit : i64]
   [lookup-limit : i64]
   [instruction-limit : i64]) : bool
   (let
-    [entries : (__tl_dyn-array git_delta.GitDeltaEntry)
-      (__tl_make-array git_delta.GitDeltaEntry 3)]
-    [ids : (__tl_dyn-array git_delta.GitDeltaIdLookup)
-      (__tl_make-array git_delta.GitDeltaIdLookup 1)]
+    [entries : (__tl_dyn-array GitDeltaEntry) (__tl_make-array GitDeltaEntry 3)]
+    [ids : (__tl_dyn-array GitDeltaIdLookup)
+      (__tl_make-array GitDeltaIdLookup 1)]
     [limits : git_delta.GitDeltaLimits (git-delta-test-limits)]
     (set! limits.max-copied-bytes copied-limit)
     (set! limits.max-lookups lookup-limit)
     (set! limits.max-instructions instruction-limit)
-    (set!
-      (array-ref entries 0)
-      (git_delta.GitDeltaEntry 10 "base" (Stored (Blob) "A")))
+    (set! (array-ref entries 0) (GitDeltaEntry 10 "base" (Stored (Blob) "A")))
     (set!
       (array-ref entries 1)
-      (git_delta.GitDeltaEntry
+      (GitDeltaEntry
         20
         "one"
         (Ref "base" (Any) (git-delta-test-copy-delta 1 0 1 16))))
     (set!
       (array-ref entries 2)
-      (git_delta.GitDeltaEntry
+      (GitDeltaEntry
         30
         "two"
         (Ref "base" (Any) (git-delta-test-copy-delta 1 0 1 16))))
-    (set! (array-ref ids 0) (git_delta.GitDeltaIdLookup "base" (Entry 0)))
+    (set! (array-ref ids 0) (GitDeltaIdLookup "base" (Entry 0)))
     (let
-      [tables : git_delta.GitDeltaLookupTables
-        (git_delta.GitDeltaLookupTables
+      [tables : GitDeltaLookupTables
+        (GitDeltaLookupTables
           (git-delta-test-empty-offsets)
           ids
           (git-delta-test-empty-thin))]
       (git-delta-test-resolve-error?
-        (git_delta.git-delta-resolve (& entries) (& tables) (& limits))))))
+        (git-delta-resolve (& entries) (& tables) (& limits))))))
 
 (define (git-delta-test-require [ok : bool] [message : String]) : unit
   (if ok

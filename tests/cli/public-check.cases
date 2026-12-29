@@ -1280,6 +1280,10 @@ step check-unused-struct
 run check "{{dir}}/unused-struct.tl" --stdlib-root "{{dir}}/root" --stdlib-root "{{root}}/stdlib"
 stderr empty
 stdout contains Type checking passed!
+step check-unused-struct-source
+run check "{{dir}}/unused-struct.tl" --stdlib-root "{{dir}}/root" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+stderr empty
+stdout contains Type checking passed!
 step check-unused-enum
 run check "{{dir}}/unused-enum.tl" --stdlib-root "{{dir}}/root" --stdlib-root "{{root}}/stdlib"
 stderr empty
@@ -1290,6 +1294,11 @@ stderr empty
 stdout contains Type checking passed!
 step check-cleanup-owner
 run check "{{dir}}/cleanup-owner.tl" --stdlib-root "{{dir}}/root" --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains error[E0206]: typecheck: return type mismatch: expected i64, found bool
+step check-cleanup-owner-source
+run check "{{dir}}/cleanup-owner.tl" --stdlib-root "{{dir}}/root" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 1
 stdout empty
 stderr contains error[E0206]: typecheck: return type mismatch: expected i64, found bool

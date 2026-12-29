@@ -1098,9 +1098,10 @@ take that type, such as `len` or `into-next`.
 #### 3.5.5 Sealed handle types
 
 A struct or enum is a **sealed handle type** when one of its fields or variant
-payloads names an `unsafe` cleanup hook (§4.3.1), holds a `Ptr` or `MutPtr` to
-an `(:opaque)` aggregate, or embeds a sealed handle type other than through an
-`(:owned)` field. Such a value owns a resource that safe code must not mint:
+payloads names an `unsafe` `define` cleanup hook of its own module family
+(§4.3.1, §4.7.1), holds a `Ptr` or `MutPtr` to an `(:opaque)` aggregate, or
+embeds a sealed handle type other than through an `(:owned)` field. Such a
+value owns a resource that safe code must not mint:
 outside the type's module family (§3.5.4), a constructor call, a constructor
 or nullary variant named as a value, `make-array` storage holding it by value,
 and a `set!`, `&mut` borrow or `replace!` of one of its fields or of storage
@@ -1108,7 +1109,9 @@ nested in one, such as a field of a struct it holds or an array or tuple
 element, require an `unsafe` context (E0209). Holding, passing, returning and moving a
 value, reading its fields, and its implicit cleanup stay safe. There is no
 marker: the rule follows from the declarations, so a module seals a handle by
-marking its storage `(:opaque)` or its cleanup hook `unsafe`.
+marking its storage `(:opaque)` or its cleanup `define` hook `unsafe` (an
+unsafe `extern` is never accepted directly as a `:cleanup` hook; wrap it in a
+`define` function).
 
 ### 3.6 Type aliases
 
@@ -1139,7 +1142,12 @@ modules are different templates; a bare call resolves the name in the calling
 module; and an instance is declared in its template's module in the template's
 place, so its body sees that module's own declarations, whichever module
 asked for the instance. An imported template can be called through the default
-or explicit module alias, including from a package dependency.
+or explicit module alias, including from a package dependency. Inside the
+template, a `[comptime T : type]` parameter shadows every declared, imported or
+generated type of that name, but no builtin type. A local value named `T` hides
+it where a value is meant, not where a type is. Macros in the body expand before
+the parameter has a value: `type-kind` answers `"type-var"` for it there, and a
+query that needs the type is an error.
 
 #### 3.7.1 Typed expression macros
 
@@ -1573,6 +1581,13 @@ declaration, so a replayed `(module ...)` still sets the owner of the
 declarations that follow it, including those after the call. Within one owner,
 repeating an identity with an incompatible payload is still the
 incompatible-duplicate diagnostic.
+
+Neither a `: Module` macro nor an explicit `(module ...)` in a `: Decls` macro
+targeting another module may add declarations to an existing hand-written
+module (loaded from source or hydrated from a `.tli`, in any import order).
+That is rejected with E0503; a `: Decls` macro may still splice declarations
+into its own calling module, and a `: Module` macro may still extend a
+generated module (such as `sort.vec` extending `stdlib.vector.generated.*`).
 
 Generated declarations enter the same namespaces as hand-written
 declarations: `defstruct` binds the nominal type, struct constructor, and
@@ -4274,7 +4289,11 @@ assigning the ordinary `(-> ...)` value would erase the checker-only unsafe-call
 effect. This fail-closed rule covers inferred and annotated locals and globals,
 branches, arguments and returns, assignment, aggregates, and captures. A
 field or payload `(:cleanup ...)` hook, which the compiler calls implicitly,
-cannot name an unsafe declaration either. Nor can a `defdispatch` variant
+cannot name an unsafe `extern` in any module (E0209) — it must wrap it in a
+function, or use a `(:safe)` extern — and cannot name an unsafe `define`
+outside the owning type's module family (E0209); an unsafe `define` of the
+owning type's own module family is allowed and makes the owning type a sealed
+handle type (§3.5.5, §4.7.1). Nor can a `defdispatch` variant
 (E0219), since calls through the dispatch are ordinary safe calls; it names a
 safe wrapper instead.
 
@@ -5544,14 +5563,18 @@ type:
 
 - `(:cleanup field-cleanup-fn)` marks a direct resource field and names the
   cleanup function for that field. The function must have type `(-> F unit)`,
-  where `F` is the field type. It may be an unsafe declaration (§4.3.1) of the
-  owning type's own module family (§3.5.4), such as a hook that releases a raw
-  pointer or handle: the compiler still calls it implicitly where the owner's
-  scope ends, in safe code too, and the owning type is then a sealed handle
+  where `F` is the field type. It may be a safe function, a `(:safe)` extern,
+  or an unsafe `define` function (§4.3.1) of the owning type's own module
+  family (§3.5.4), such as a hook that releases a raw pointer or handle: the
+  compiler still calls it implicitly where the owner's scope ends, in safe
+  code too, and an unsafe `define` hook makes the owning type a sealed handle
   type (§3.5.5), so outside its module family only unsafe code can build a
-  value whose cleanup runs the hook. A hook naming another family's unsafe
-  declaration is rejected with E0209, since any module could then run it from
-  safe code. The same applies to an enum payload's `(:cleanup ...)` metadata.
+  value whose cleanup runs the hook. A hook naming an unsafe `extern` is
+  rejected with E0209 in every module (including its own family) and must be
+  wrapped in a `define` function; a hook naming another family's unsafe
+  declaration is also rejected with E0209 and requires a wrapper in the
+  owning type's family. The same applies to an enum payload's
+  `(:cleanup ...)` metadata.
 - `(:owned)` marks a field whose type is itself cleanup-owning. The field uses
   that type's declared cleanup function.
 

@@ -1,15 +1,92 @@
 ;; package_lock_smoke.tl - Inline package lockfile helper tests.
 (import package_dep_core)
+(import package_cache_core)
 (import package_lock_core)
 (cfg test (import package_lock_controls_core as lock_controls))
 (cfg test (import stdlib.byte_buf))
 (cfg test (import stdlib.env))
-(cfg test (import stdlib.fs))
+(import stdlib.fs)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector package_lock_core.PackageLockEntry core) as package_lock_entry_vec)
+
+(define (package-lock-test-stage-path
+  [destination : String]
+  [sequence : i64]
+  [attempt : i64]) : String
+  (str_cat.str-cat
+    destination
+    (package_lock_core.package-lock-stage-infix)
+    (string.int->string (fs.process-id))
+    "."
+    (string.int->string sequence)
+    "."
+    (string.int->string attempt)))
+
+(define (package-lock-test-entry-matches?
+  [entry : package_lock_core.PackageLockEntry]
+  [alias : String]
+  [url : String]
+  [kind : package_cache_core.PackageCachePinKind]
+  [pin-value : String]
+  [commit : String]) : bool
+  (and
+    (string.eq entry.alias alias)
+    (string.eq entry.url url)
+    (package_cache_core.package-cache-pin-kind-eq? entry.pin-kind kind)
+    (string.eq entry.pin-value pin-value)
+    (string.eq entry.commit commit)))
+
+(define (package-lock-test-list-has-entry?
+  [entries : (& entries package_lock_entry_vec.Vec)]
+  [alias : String]
+  [url : String]
+  [kind : package_cache_core.PackageCachePinKind]
+  [pin-value : String]
+  [commit : String]) : bool
+  (match (package_lock_core.package-lock-entry-list-lookup entries alias)
+    [(No) false]
+    [(Some entry)
+      (package-lock-test-entry-matches? entry alias url kind pin-value commit)]))
+
+(define (package-lock-test-capture [manifest : String] [lock-path : String]) : package_lock_core.ResultPackageEditSnapshot
+  (let
+    [root : String (fs.dirname (& lock-path))]
+    [candidate : String (package_lock_core.package-edit-guard-name (& root))]
+    (unless
+      (match (package_lock_core.package-edit-enrolled? (& root) (& candidate))
+        [(OkIoBool present) present]
+        [(ErrIoBool error) (return (Err (io.error-message error)))])
+      (let
+        [first : package_lock_core.ResultPackageEditSnapshot
+          (package_lock_core.package-edit-read-pair
+            (string.copy (& manifest))
+            (string.copy (& lock-path)))]
+        (unless
+          (match (package_lock_core.package-edit-enrolled?
+            (& root)
+            (& candidate))
+            [(OkIoBool present) present]
+            [(ErrIoBool error) (return (Err (io.error-message error)))])
+          (return first))))
+    (let
+      [guard
+        (try
+          (package_lock_core.package-lock-transaction-lock-path (& lock-path)))]
+      [lock (try (package_lock_core.package-edit-acquire (& guard)))]
+      [result : package_lock_core.ResultPackageEditSnapshot
+        (match (package_lock_core.package-edit-recover (& guard) (& root) true)
+          [(Err message) (Err message)]
+          [(Ok _) (package_lock_core.package-edit-read-pair manifest lock-path)])]
+      [_ (try (package_lock_core.package-edit-release lock))]
+      result)))
+
+(define (package-lock-test-transaction-read [path : String]) : package_lock_core.ResultPackageEditSnapshot
+  (package-lock-test-capture
+    (fs.path-join (& (fs.dirname (& path))) "typelisp.pkg")
+    path))
 
 (define (package-lock-valid-source) : String
   "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"zeta\") (url \"https://github.com/owner/zeta.git\") (pin (rev \"abcdef0123456789abcdef0123456789abcdef01\")) (context normal) (targets all) (commit \"abcdef0123456789abcdef0123456789abcdef01\")) (dependency (alias \"alpha\") (url \"https://github.com/owner/alpha.git\") (pin (branch \"main\")) (context normal) (targets all) (commit \"1111111111111111111111111111111111111111\"))))")
@@ -37,14 +114,14 @@
         (and
           (string.eq lock.version package_lock_core.package-lock-version)
           (= (package_lock_entry_vec.len (& entries)) 2)
-          (package_lock_core.package-lock-list-has-entry?
+          (package-lock-test-list-has-entry?
             entries
             "alpha"
             "https://github.com/owner/alpha.git"
             (Branch)
             "main"
             "1111111111111111111111111111111111111111")
-          (package_lock_core.package-lock-list-has-entry?
+          (package-lock-test-list-has-entry?
             entries
             "zeta"
             "https://github.com/owner/zeta.git"
@@ -72,14 +149,14 @@
             [entries : package_lock_entry_vec.Vec again.entries]
             (and
               (= (package_lock_entry_vec.len (& entries)) 2)
-              (package_lock_core.package-lock-list-has-entry?
+              (package-lock-test-list-has-entry?
                 entries
                 "alpha"
                 "https://github.com/owner/alpha.git"
                 (Branch)
                 "main"
                 "1111111111111111111111111111111111111111")
-              (package_lock_core.package-lock-list-has-entry?
+              (package-lock-test-list-has-entry?
                 entries
                 "zeta"
                 "https://github.com/owner/zeta.git"
@@ -182,7 +259,7 @@
 (cfg
   test
   (define (package-lock-transaction-test-snapshot [path : String]) : package_lock_core.PackageEditSnapshot
-    (match (package_lock_core.package-lock-transaction-read path)
+    (match (package-lock-test-transaction-read path)
       [(Err message) (package-lock-transaction-test-fail message)]
       [(Ok snapshot) snapshot])))
 
@@ -301,7 +378,7 @@
           [lock-name : String "typelisp.lock"]
           [path : String (fs.path-join (& root) (& lock-name))]
           [collision : String
-            (package_lock_core.package-lock-stage-path (string.copy path) 1 0)]
+            (package-lock-test-stage-path (string.copy path) 1 0)]
           [collision-source : String "unrelated staging owner\n"]
           [source-a : String
             "(typelisp-lock\n  (version \"v2\")\n  (dependencies\n  ))\n"]

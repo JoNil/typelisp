@@ -1183,18 +1183,17 @@
   (lanes i64)
   (ty ast.AstType))
 
-;; A checked SPMD gather. The lowering has already validated every logical
-;; index, in lane order, before this instruction is emitted. Direct indexes
-;; load a contiguous i64 vector from `index-base` starting at `index`. When
-;; `lane-offset` is true, the loaded values are offsets and the backend adds
-;; the logical foreach lanes starting at `index`. `base` is the gathered
-;; element data pointer.
+;; One lane of a checked SPMD gather: element `index` of `base` becomes lane
+;; `lane` of the vector `into`, which holds the lanes before it (`Unit` for lane
+;; 0). `index` is the value the lane's bounds check read; the check comes right
+;; before this. Only the next lane reads an unfinished vector: where the backend
+;; keeps its lanes until the last one comes is its own affair.
 (defstruct CompilerIrInstrGatherLoadPayload
   (dst i64)
   (base CompilerIrValue)
-  (index-base CompilerIrValue)
+  (into CompilerIrValue)
   (index CompilerIrValue)
-  (lane-offset bool)
+  (lane i64)
   (lanes i64)
   (ty ast.AstType))
 
@@ -1873,21 +1872,13 @@
 (define (ir-instr-gather-load
   [dst : i64]
   [base : CompilerIrValue]
-  [index-base : CompilerIrValue]
+  [into : CompilerIrValue]
   [index : CompilerIrValue]
-  [lane-offset : bool]
+  [lane : i64]
   [lanes : i64]
   [ty : ast.AstType]) : CompilerIrInstr
   (GatherLoad
-    (box
-      (CompilerIrInstrGatherLoadPayload
-        dst
-        base
-        index-base
-        index
-        lane-offset
-        lanes
-        ty))))
+    (box (CompilerIrInstrGatherLoadPayload dst base into index lane lanes ty))))
 
 (define (ir-instr-vector-shuffle
   [dst : i64]
@@ -2881,13 +2872,13 @@
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.GatherLoad
-          (box (fields dst base index-base index lane-offset lanes ty)))
+          (box (fields dst base into index lane lanes ty)))
         (ir-instr-gather-load
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,address base ,@use-tail)
-          (compiler-ir-map-use value ,address index-base ,@use-tail)
+          (compiler-ir-map-use value ,vector into ,@use-tail)
           (compiler-ir-map-use value ,scalar index ,@use-tail)
-          lane-offset
+          lane
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.VectorShuffle
@@ -3289,7 +3280,7 @@
       (,visit ,@contexts (Mask) (& payload.mask))]
     [(GatherLoad payload)
       (,visit ,@contexts (Address) (& payload.base))
-      (,visit ,@contexts (Address) (& payload.index-base))
+      (,visit ,@contexts (Vector) (& payload.into))
       (,visit ,@contexts (Scalar) (& payload.index))]
     [(VectorShuffle payload)
       (,visit ,@contexts (Vector) (& payload.source))
@@ -8190,9 +8181,9 @@
       (ir-instr-gather-load
         payload.dst
         (deref (& payload.base))
-        (deref (& payload.index-base))
+        (deref (& payload.into))
         (deref (& payload.index))
-        payload.lane-offset
+        payload.lane
         payload.lanes
         (compiler-ir-clone-type-ref pools (& payload.ty)))]
     [(VectorShuffle payload)
@@ -8792,9 +8783,9 @@
       (ir-instr-gather-load
         payload.dst
         (deref (& payload.base))
-        (deref (& payload.index-base))
+        (deref (& payload.into))
         (deref (& payload.index))
-        payload.lane-offset
+        payload.lane
         payload.lanes
         (deref (& payload.ty)))]
     [(VectorShuffle payload)
@@ -10116,13 +10107,11 @@
         "gather_load "
         (compiler-ir-value-render p.base)
         ", "
-        (compiler-ir-value-render p.index-base)
+        (compiler-ir-value-render p.into)
         ", "
         (compiler-ir-value-render p.index)
-        " lane_offset "
-        (if p.lane-offset
-          "true"
-          "false")
+        " lane "
+        (string.int->string p.lane)
         " lanes "
         (string.int->string p.lanes)
         " : "
