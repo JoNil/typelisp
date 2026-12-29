@@ -2197,25 +2197,34 @@
     (let
       [inputs : build_run_core.SourceToolNativeLink
         (build_run_core.source-tool-link-inputs-empty)]
-      [manifest : String (fs.path-join root-dir "typelisp.pkg")]
+      [norm-root : String (fs.path-normalize root-dir)]
+      [norm-a : String (fs.path-normalize a-path)]
+      [norm-b : String
+        (if (string.eq b-path "")
+          ""
+          (fs.path-normalize b-path))]
+      [manifest : String
+        (load.compiler-load-join-root-path (& norm-root) "typelisp.pkg")]
       (set! inputs.facts.root-package "v5_pkg")
       (set! inputs.facts.root-path (string.copy (& manifest)))
       (nlf.native-link-facts-add!
         (&mut inputs.facts)
         (nlf.NativeLinkKind.Archive)
-        a-path
+        (& norm-a)
         (nlf.NativeLinkOrigin.DependencyArchive
           "dep_a"
-          (fs.path-join root-dir "dep_a/typelisp.pkg")))
+          (load.compiler-load-join-root-path (& norm-root) "dep_a/typelisp.pkg")))
       (when
-        (not (string.eq b-path ""))
+        (not (string.eq (& norm-b) ""))
         (nlf.native-link-facts-add!
           (&mut inputs.facts)
           (nlf.NativeLinkKind.Archive)
-          b-path
+          (& norm-b)
           (nlf.NativeLinkOrigin.DependencyArchive
             "dep_b"
-            (fs.path-join root-dir "dep_b/typelisp.pkg"))))
+            (load.compiler-load-join-root-path
+              (& norm-root)
+              "dep_b/typelisp.pkg"))))
       (when
         (not (string.eq extra-arg ""))
         (nlf.native-link-facts-add!
@@ -2308,6 +2317,10 @@
         (test.assert-true
           (and
             (not (string.contains (& v5-a.canonical) (& root-a)))
+            (not
+              (string.contains
+                (& v5-a.canonical)
+                (& (fs.path-normalize (& root-a)))))
             (not (string.contains (& v5-a.canonical) "cwd-one"))
             (not (string.contains (& v5-a.canonical) "working-directory"))
             (not (string.contains (& v5-a.canonical) "tool-path"))
