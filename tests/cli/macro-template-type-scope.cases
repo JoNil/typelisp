@@ -70,7 +70,7 @@ file answers
 # The type of a field, asked for while the output is still being published.
 (defmacro (d) : Decls `(begin (q.declare U) (defstruct W (x U) (y (Array U 2)))))~(g.d)~(q.field-size W)~32
 (defmacro (d) : Decls `(begin (defstruct W (x U) (y (Array U 2))) (q.declare U)))~(g.d)~(q.field-size W)~32
-(defmacro (d) : Decls `(defstruct W (x T) (y T)))~(g.d)~(q.field-size W)~E0201
+(defmacro (d) : Decls `(defstruct W (x T) (y T)))~(g.d)~(q.field-size W)~E0506
 # An alias of the output, when the macro's module has it for another module.
 (import lib as l) (defmacro (d) : Decls `(begin (import wide as l) (define (h) : i64 (comptime (size-of (type l.T))))))~(g.d)~(h)~32
 (import lib as l) (defmacro (m) : Module `(begin (module made) (import wide as l) (define (h) : i64 (comptime (size-of (type l.T))))))~(import (g.m) as m)~(m.h)~32
@@ -218,6 +218,55 @@ printf '%s\n' '(import g)' '(g.d)' '(define (go) : i64 (h))' > user.tl
 printf '%s\n' '(import user)' '(defstruct T (a i64) (b i64) (c i64))' '(define (main) : i64 (user.go))' > main.tl
 got=$(sh run.sh $1)
 [ "$got" = 32 ] || { echo "decls item import operand-size: $got, not 32" >&2; failed=1; }
+# CFunc mode keeps plain spelling while its signature type resolves in macro scope.
+printf '%s\n' '(import stdlib.comptime)' '(defstruct T (a i64))' \
+    '(defmacro (mk) : Decls `(define (use [cb : (CFunc nullable (-> T i64))]) : i64 8))' \
+    '(defmacro (mk-mod) : Module `(begin (module cfmod) (define (use [cb : (CFunc nullable (-> T i64))]) : i64 9)))' > g.tl
+printf '%s\n' '(import g)' '(g.mk)' '(import (g.mk-mod) as cm)' \
+    '(defstruct T (a i64) (b i64) (c i64))' \
+    '(define (main) : i64 (+ (use (ptr-null : (CFunc nullable (-> g.T i64)))) (cm.use (ptr-null : (CFunc nullable (-> g.T i64))))))' > main.tl
+got=$(sh run.sh $1)
+[ "$got" = 17 ] || { echo "cfunc mode and sig scope: $got, not 17" >&2; failed=1; }
+# CTFE reflection on a struct in a pending `: Decls` output must not resolve its
+# unsettled field type through the use-site module.
+printf '%s\n' '(import stdlib.comptime)' \
+    '(defmacro (emit-fsize [t : type]) : Decls (match (type-info t) [(Struct _ fields) (match (array-ref fields.items 0).ty [(Struct _ inner) `(define (fsize) : i64 ,(comptime.expr-int (* 8 inner.len)))] [_ `(define (fsize) : i64 99)])] [_ `(define (fsize) : i64 88)]))' > rf.tl
+printf '%s\n' '(import stdlib.comptime)' '(import rf)' '(defstruct T (a i64))' \
+    '(defmacro (mk) : Decls `(begin (import wide) (defstruct W (x T)) (rf.emit-fsize W)))' > g.tl
+printf '%s\n' '(import g)' '(defstruct T (a i64) (b i64) (c i64))' '(g.mk)' '(define (main) : i64 (fsize))' > main.tl
+got=$(sh run.sh $1)
+[ "$got" = 99 ] || { echo "pending decls reflect field: $got, not 99" >&2; failed=1; }
+# Shadowed local inside `[comptime T : type]` keeps type-param identity in macro operands.
+printf '%s\n' '(import stdlib.comptime)' '(import q)' \
+    '(defmacro (mk-op) : Decls `(define (f [comptime T : type] [x : T]) : i64 (let [a : i64 1] (let [T : i64 2] (+ T (q.operand-size T))))))' \
+    '(defmacro (mk-mod) : Module `(begin (module tpmod) (import q) (define (f [comptime T : type] [x : T]) : i64 (let [T : i64 2] (+ T (q.operand-size T))))))' \
+    '(defmacro (mk-ty) : Decls `(define (f2 [comptime T : type] [x : T]) : i64 (let [T : i64 2] (q.size T))))' > g.tl
+printf '%s\n' '(import g)' '(defstruct T (a i64) (b i64) (c i64))' '(g.mk-op)' '(import (g.mk-mod) as tm)' \
+    '(define (main) : i64 (+ (f (type i32) (cast 0 : i32)) (tm.f (type i32) (cast 0 : i32))))' > main.tl
+got=$(sh run.sh $1)
+[ "$got" = 12 ] || { echo "shadowed local in type-param operand-size: $got, not 12" >&2; failed=1; }
+printf '%s\n' '(import g)' '(defstruct T (a i64) (b i64) (c i64))' '(g.mk-ty)' \
+    '(define (main) : i64 (f2 (type i32) (cast 0 : i32)))' > main.tl
+got=$(sh run.sh $1)
+[ "${got%% *}" = E0201 ] || { echo "shadowed local in type-param q.size: $got, not E0201" >&2; failed=1; }
+# Non-type binding `T` passed to a nested `: Decls` macro keeps macro provenance.
+printf '%s\n' '(import stdlib.comptime)' \
+    '(defmacro (emit-h [t : Expr]) : Decls `(define (h) : i64 (cast (comptime (size-of (type ,t))) : i64)))' > eh.tl
+printf '%s\n' '(import stdlib.comptime)' '(import eh)' '(defstruct T (a i64) (b i64))' \
+    '(defmacro (mk) : Decls `(begin (define (T) : i64 1) (eh.emit-h T)))' > g.tl
+printf '%s\n' '(import g)' '(defenum T (A i64 i64 i64))' '(g.mk)' '(define (main) : i64 (h))' > main.tl
+got=$(sh run.sh $1)
+[ "$got" = 16 ] || { echo "nested decls non-type T def-bound: $got, not 16" >&2; failed=1; }
+printf '%s\n' '(import stdlib.comptime)' '(import eh)' \
+    '(defmacro (mk) : Decls `(begin (define (T) : i64 1) (eh.emit-h T)))' > g.tl
+got=$(sh run.sh $1)
+[ "${got%% *}" = E0201 ] || { echo "nested decls non-type T unbound: $got, not E0201" >&2; failed=1; }
+# Nested `: Decls` operand does not settle a free type name before output imports load.
+printf '%s\n' '(import stdlib.comptime)' '(import eh)' '(defstruct T (a i64))' \
+    '(defmacro (mk) : Decls `(begin (import wide.T as T) (eh.emit-h T)))' > g.tl
+printf '%s\n' '(import g)' '(g.mk)' '(define (main) : i64 (h))' > main.tl
+got=$(sh run.sh $1)
+[ "$got" = 32 ] || { echo "nested decls operand item import: $got, not 32" >&2; failed=1; }
 exit $failed
 end-file
 file held

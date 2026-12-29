@@ -43810,16 +43810,16 @@
     [else (No)]))
 
 (define (tc-stdlib-comptime-syntax-type-id [canonical-id : i64]) : ast.AstMaybeType
-  (let
-    [_ : unit (cbi.compiler-builtin-refresh!)]
-    (if (and
-      (csym.compiler-composite-pair-key-id? canonical-id)
-      (=
+  (if (not (csym.compiler-composite-pair-key-id? canonical-id))
+    (No)
+    (let
+      [_ : unit (cbi.compiler-builtin-refresh!)]
+      (if (=
         (csym.compiler-composite-pair-left-id canonical-id)
-        cbi.compiler-builtin-id-fix-stdlib_dot_comptime))
-      (tc-stdlib-comptime-syntax-base-type
-        (csym.compiler-composite-pair-right-id canonical-id))
-      (No))))
+        cbi.compiler-builtin-id-fix-stdlib_dot_comptime)
+        (tc-stdlib-comptime-syntax-base-type
+          (csym.compiler-composite-pair-right-id canonical-id))
+        (No)))))
 
 (define (tc-stdlib-comptime-syntax-alias?
   [canonical-name : (& canonical-name str)]
@@ -123929,8 +123929,9 @@
   ;; declaration name unrenamed without affecting expression calls `(test x)`.
   (decl-position? bool)
   ;; Declaration type-syntax mode: 0 expr, 1 type, 2 struct members,
-  ;; 3 enum members, 4 `->` param list, 5 lifetime, 6 arg0-type/rest-expr,
-  ;; 7 enum-variant payload types until first `:keyword`.
+  ;; 3 enum members, 4 CFunc mode-then-type, 5 lifetime,
+  ;; 6 arg0-type/rest-expr, 7 enum-variant payload types until first `:keyword`,
+  ;; 8 lifetime(s)-then-type (`in`, `:invalidate`, `&`, `&mut`), 9 plain spelling.
   (types i64))
 
 (defmacro (macro-hygiene-expr-push [env : Expr] [node : Expr]) : Expr
@@ -134326,30 +134327,55 @@
                               (+ depth 4096)
                               source)
                             source))
-                        (match (cis.intern-structural-session-macro-local-record-for-raw
-                          session
-                          name-id)
-                          [(Some rec)
-                            (if (macro-hygiene-free-local-scope? rec.scope-id)
-                              (let
-                                [bound : i64
-                                  (cis.intern-macro-local-identity-raw
-                                    (cis.intern-structural-session-macro-local-identity
-                                      session
-                                      rec.macro-definition
-                                      (+
-                                        4096
-                                        (if (>= rec.scope-id 3072)
-                                          (- rec.scope-id 3072)
-                                          (- rec.scope-id 1024)))
-                                      rec.source-name-id))]
-                                (macro-hygiene-env-push
-                                  (macro-hygiene-env-type-param-kind)
-                                  env
-                                  name-id
-                                  bound))
-                              env)]
-                          [(No) env])))]
+                        (let
+                          [fallback : i64
+                            (cis.intern-expression-name-fallback-id
+                              session
+                              name-id)]
+                          (match (cis.intern-structural-session-macro-local-record-for-raw
+                            session
+                            fallback)
+                            [(Some rec)
+                              (if (macro-hygiene-free-local-scope? rec.scope-id)
+                                (let
+                                  [bound : i64
+                                    (cis.intern-macro-local-identity-raw
+                                      (cis.intern-structural-session-macro-local-identity
+                                        session
+                                        rec.macro-definition
+                                        (+
+                                          4096
+                                          (if (>= rec.scope-id 3072)
+                                            (- rec.scope-id 3072)
+                                            (- rec.scope-id 1024)))
+                                        rec.source-name-id))]
+                                  [e1 : MacroHygieneEnv
+                                    (macro-hygiene-env-push
+                                      (macro-hygiene-env-type-param-kind)
+                                      env
+                                      fallback
+                                      bound)]
+                                  (match (cis.intern-expression-name-record
+                                    session
+                                    name-id)
+                                    [(Some er)
+                                      (let
+                                        [e2 : MacroHygieneEnv
+                                          (macro-hygiene-env-push
+                                            (macro-hygiene-env-type-param-kind)
+                                            e1
+                                            name-id
+                                            bound)]
+                                        (if (= er.origin-id 0)
+                                          e2
+                                          (macro-hygiene-env-push
+                                            (macro-hygiene-env-expression-binder-kind)
+                                            e2
+                                            er.origin-id
+                                            bound)))]
+                                    [(No) e1]))
+                                env)]
+                            [(No) env]))))]
                   [_ env])
                 (if (> items.len 0)
                   (macro-hygiene-output-type-list-lifetimes-env
@@ -134443,9 +134469,13 @@
             (& expr))]
         (match (ast.ast-expr-unspan-view-ref (& uview))
           [(Var name-id)
-            (if pattern-name?
-              (macro-hygiene-output-pattern-name-id env name-id)
-              env)]
+            (cond
+              [(not pattern-name?) env]
+              [(ctfe_support.macro-expression-name-id?
+                  (macro-hygiene-env-structural-session env)
+                  name-id)
+                (macro-hygiene-output-bind-id env name-id)]
+              [else (macro-hygiene-output-pattern-name-id env name-id)])]
           [(Call func-box _)
             (match (ast.ast-expr-segment-bases-get-unspanned
               (macro-hygiene-expr-segment-bases env)
@@ -136497,10 +136527,8 @@
           [else 7])]
       [(= types 1)
         (cond
-          [(or
-              (= head-id (cbi.compiler-builtin-ctfe "Array"))
-              (= head-id (cbi.compiler-builtin-ctfe "CFunc")))
-            6]
+          [(= head-id (cbi.compiler-builtin-ctfe "Array")) 6]
+          [(= head-id (cbi.compiler-builtin-ctfe "CFunc")) 4]
           [(or
               (= head-id (cbi.compiler-builtin-ctfe "in"))
               (= head-id (cbi.compiler-builtin-ctfe ":invalidate"))
@@ -136529,6 +136557,8 @@
       [next-env : MacroHygieneEnv env]
       [item-id : i64 (ast.ast-expr-list-get exprs index 0)]
       (cond
+        [(and (= env.types 4) (= index 0)) (set! item-env.types 9)]
+        [(= env.types 4) (set! item-env.types 1)]
         [(and (= env.types 6) (= index 0)) (set! item-env.types 1)]
         [(= env.types 6) (set! item-env.types 0)]
         [(= env.types 7)
@@ -136793,6 +136823,45 @@
           (+= at 2)))))
   name)
 
+;; If NAME is a local shadowing an enclosing `[comptime T : type]` parameter
+;; (band 5120..6143), return that template type parameter's own name; else NAME.
+(define (macro-template-type-param-for-shadowed-local
+  [state : TcMacroState]
+  [name : i64]) : i64
+  (let
+    [session (tc-macro-state-structural-session state)]
+    (match (cis.intern-structural-session-macro-local-record-for-raw
+      session
+      name)
+      [(Some orig)
+        (when
+          (and (>= orig.scope-id 5120) (< orig.scope-id 6144))
+          (let
+            [params : (__tl_dyn-array i64)
+              (tc-macro-walk-field state macro-template-type-params)]
+            [len : i64 (array-length params)]
+            [at : i64 0]
+            (while (< (+ at 1) len)
+              (let
+                [p : i64 (array-ref params at)]
+                (when
+                  (or
+                    (= p orig.source-name-id)
+                    (match (cis.intern-structural-session-macro-local-record-for-raw
+                      session
+                      p)
+                      [(Some pm)
+                        (and
+                          (= pm.macro-definition orig.macro-definition)
+                          (>= pm.scope-id 4096)
+                          (< pm.scope-id 5120)
+                          (= pm.source-name-id orig.source-name-id))]
+                      [(No) false]))
+                  (return (array-ref params (+ at 1)))))
+              (+= at 2))))
+        name]
+      [(No) name])))
+
 ;; A type name in the output of MACRO-NAME (SPEC 3.7.2).
 ;; - Plain text spelled like an enclosing template type parameter means it.
 ;; - A template's own `[comptime T : type]` parameter keeps its binding.
@@ -136821,7 +136890,10 @@
       (macro-hygiene-env-structural-session env)]
     (when
       (macro-decl-output-free-name? ctx name)
-      (return (macro-settle-active-or-def-type-name ctx name)))
+      (return
+        (if env.generated?
+          name
+          (macro-settle-active-or-def-type-name ctx name))))
     (let
       [source : i64 (tc-hygiene-template-source-id-or session name -1)]
       (when
@@ -136853,24 +136925,57 @@
                                 dr.macro-name-id
                                 cbi.compiler-builtin-id-fix-empty)]
                             [(No) false])]
-                        (if (or
-                          caller?
-                          (< orig.scope-id 0)
-                          (>= orig.scope-id 1024))
-                          rec.fallback-id
-                          (let
-                            [free : i64
-                              (cis.intern-macro-local-identity-raw
-                                (cis.intern-structural-session-macro-local-identity
+                        (cond
+                          [(and
+                              (not caller?)
+                              (>= orig.scope-id 4096)
+                              (< orig.scope-id 5120))
+                            (macro-template-type-param-own-name
+                              env.state
+                              rec.origin-id
+                              true)]
+                          [(and
+                              (not caller?)
+                              (>= orig.scope-id 5120)
+                              (< orig.scope-id 6144))
+                            (macro-template-type-param-for-shadowed-local
+                              env.state
+                              rec.origin-id)]
+                          [(or
+                              caller?
+                              (< orig.scope-id 0)
+                              (>= orig.scope-id 1024))
+                            rec.fallback-id]
+                          [else
+                            (let
+                              [def-bound? : bool
+                                (match (cis.intern-structural-session-macro-definition-record
                                   session
-                                  orig.macro-definition
-                                  (+ orig.scope-id 1024)
-                                  rec.source-name-id))]
-                            (if env.generated?
-                              free
-                              (macro-settle-active-or-def-type-name ctx free)))))]
+                                  orig.macro-definition)
+                                  [(Some dr)
+                                    (>=
+                                      (macro-resolve-type-in-module-id
+                                        ctx
+                                        dr.definition-module-id
+                                        rec.source-name-id)
+                                      0)]
+                                  [(No) false])]
+                              [free : i64
+                                (cis.intern-macro-local-identity-raw
+                                  (cis.intern-structural-session-macro-local-identity
+                                    session
+                                    orig.macro-definition
+                                    (+
+                                      orig.scope-id
+                                      (if def-bound?
+                                        3072
+                                        1024))
+                                    rec.source-name-id))]
+                              (if env.generated?
+                                free
+                                (macro-settle-active-or-def-type-name ctx free)))]))]
                     [(No) rec.fallback-id])])]
-            [(No) name])))
+            [(No) (macro-template-type-param-for-shadowed-local env.state name)])))
       (when
         (or
           (!=
@@ -137625,13 +137730,11 @@
                           [(Err _) (MacroMaybeDecl.No)])
                         (MacroMaybeDecl.No))]))])))
         (MacroMaybeDecl.No)))
-      [(Some _ definition-module-id _ params ret _)
+      [(Some _ definition-module-id _ params _ _)
         (let
           [arg-env : MacroHygieneEnv env]
           (unless
-            (or
-              (macro-hygiene-prelude-macro-module? definition-module-id)
-              (and (not caller-op?) (tc-macro-result-decl-emitting? (& ret))))
+            (macro-hygiene-prelude-macro-module? definition-module-id)
             (set! arg-env.operand? true))
           (if has-bracket?
             (let
@@ -137951,6 +138054,13 @@
                 [(= env.types 1) (macro-hygiene-type-name env macro-name name)]
                 [(= env.types 5)
                   (macro-hygiene-rename-lifetime-id env macro-name name)]
+                [(= env.types 9)
+                  (let
+                    [session (macro-hygiene-env-structural-session env)]
+                    (tc-hygiene-template-source-id-or
+                      session
+                      name
+                      (cis.intern-expression-name-fallback-id session name)))]
                 [else (macro-hygiene-rename-var-id env macro-name depth name)])))]
         [(BracketClause items)
           (ast.ast-expr-bracket-clause-with-pools
@@ -138090,6 +138200,16 @@
                                 macro-name
                                 depth)))
                           out)]
+                      [(or (= env.types 2) (= env.types 3))
+                        (let
+                          [arg-env : MacroHygieneEnv call-env]
+                          (set! arg-env.decl-position? false)
+                          (macro-hygiene-expr-list
+                            expr-bases
+                            args
+                            arg-env
+                            macro-name
+                            depth))]
                       [else
                         (let
                           [arg-env : MacroHygieneEnv call-env]
@@ -152128,12 +152248,31 @@
                               (macro-decls-single-non-module-quasiquote?
                                 call-ctx
                                 (& body)))
-                              (macro-expand-exprs
-                                call-ctx
-                                global-env
-                                orig-decls
-                                0
-                                args)
+                              (let
+                                [state : TcMacroState
+                                  (tc-context-macro-state call-ctx)]
+                                [op-depth : i64
+                                  (tc-macro-walk-field
+                                    state
+                                    macro-expression-operand-depth)]
+                                [_enter : unit
+                                  (tc-macro-walk-set!
+                                    state
+                                    macro-expression-operand-depth
+                                    (+ op-depth 1))]
+                                [res
+                                  (macro-expand-exprs
+                                    call-ctx
+                                    global-env
+                                    orig-decls
+                                    0
+                                    args)]
+                                [_leave : unit
+                                  (tc-macro-walk-set!
+                                    state
+                                    macro-expression-operand-depth
+                                    op-depth)]
+                                res)
                               (macro-caller-template-operands
                                 call-ctx
                                 global-env
@@ -155193,7 +155332,7 @@
   [call-key : i64]
   [module-id : i64]
   [position : i64]
-  [rest : i64]) : unit
+  [rest : i64]) : i64
   (in-arena
     (unsafe
       (arena.from-raw-handle (macro-expand-scratch-arena-get state)))
@@ -155237,7 +155376,8 @@
             (> (macro-decl-output-scope-word scopes scope 4) 0)
             (macro-decl-output-key-pending? keys module-id call-key))
             (- -2 scope)
-            scope))))))
+            scope)))
+      scope)))
 
 ;; The walk reached one of a scope's own imports or nested outputs.
 (define (macro-decl-output-import-walked!
@@ -155392,6 +155532,34 @@
               (when
                 (and (>= sym-index 0) (< sym-index (array-length sym-decls)))
                 (set! (array-ref sym-decls sym-index) (ast.clone-ast-decl decl))))])))
+    (when
+      (match (ast.ast-decl-unwrapped-ref decl)
+        [(or (DefStruct _ _ _ _ _) (DefStructLifetimes _ _ _ _ _ _)
+             (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _))
+          true]
+        [_ false])
+      (let
+        [state : TcMacroState (tc-context-macro-state ctx)]
+        [owner : i64
+          (tc-macro-walk-field state macro-expand-ctfe-env-owner-arena)]
+        (when
+          (and
+            (tc-macro-walk-field state macro-expand-ctfe-env-has-metadata)
+            (!= owner 0))
+          (let
+            [ctfe-env : ctfe_support.CtfeEnv
+              (tc-macro-walk-field state macro-expand-ctfe-env-value)]
+            [reflections : ctfe_support.CtfeReflectInfoList
+              (ctfe_support.ctfe-env-reflections (& ctfe-env))]
+            [mod-text : String (tc-env-key-name-text module-id)]
+            (in-arena
+              (unsafe
+                (arena.from-raw-handle owner))
+              (ctfe_support.ctfe-reflect-info-list-update-decl!
+                reflections
+                (& mod-text)
+                module-id
+                decl))))))
     (if macro?
       (Ok env)
       (tc-extend-top-env-for-splice
@@ -156400,16 +156568,19 @@
   [decls : (&mut decls ast.AstDeclList)]
   [start : i64]
   [end : i64]
-  [module-id : i64]) : i64
+  [module-id : i64]
+  [scope : i64]) : i64
   (let
     [key-id : i64 (macro-decl-list-first-key-id decls start end)]
-    [scope : i64 (macro-decl-output-scope-of-key keys module-id key-id)]
     [flags : i64 0]
     (when
       (and
         (>= scope 0)
         (= (macro-decl-output-scope-word scopes scope 0) module-id)
-        (not (macro-decl-output-key-pending? keys module-id key-id)))
+        (= (macro-decl-output-scope-word scopes scope 4) 0)
+        (or
+          (< key-id 0)
+          (not (macro-decl-output-key-pending? keys module-id key-id))))
       (let
         [output-scope : (MacroDeclOutputScope keys)
           (macro-decl-output-scope-at scopes keys emitted true scope)]
@@ -156443,6 +156614,7 @@
   [ctx : TcContext]
   [scopes : (& scopes effect_words.Vec)]
   [keys : (& keys tc_i64_i64_map.Map)]
+  [active : (& active effect_words.Vec)]
   [deferred : (&mut deferred effect_words.Vec)]
   [emitted : (& emitted ast.AstDeclList)]
   [decl : (& ast.AstDecl)]
@@ -156459,6 +156631,23 @@
             (macro-decl-output-key-pending? keys module-id key-id)
             (macro-decl-output-settled-kind? decl))
           scope]
+        [(and
+            (< key-id 0)
+            (match (ast.ast-decl-unwrapped-ref decl)
+              [(Test _ _ _ _) true]
+              [_ false]))
+          (let
+            [depth : i64 (effect_words.get active 0 0)]
+            [top : i64
+              (if (> depth 0)
+                (effect_words.get active depth -1)
+                -1)]
+            (if (and
+              (>= top 0)
+              (= (macro-decl-output-scope-word scopes top 0) module-id)
+              (> (macro-decl-output-scope-word scopes top 4) 0))
+              top
+              -1))]
         [(and
             (>= key-id 0)
             (tc-macro-walk-field
@@ -156609,19 +156798,20 @@
   [module-id : i64]
   [position : i64]
   [rest : i64]) : bool
-  (macro-decl-output-scope-enter!
-    (tc-context-macro-state ctx)
-    scopes
-    keys
-    active
-    decls
-    start
-    end
-    call-key
-    module-id
-    position
-    rest)
   (let
+    [entered-scope : i64
+      (macro-decl-output-scope-enter!
+        (tc-context-macro-state ctx)
+        scopes
+        keys
+        active
+        decls
+        start
+        end
+        call-key
+        module-id
+        position
+        rest)]
     [flags : i64
       (macro-decl-output-settle-splice!
         ctx
@@ -156631,9 +156821,10 @@
         decls
         start
         end
-        module-id)]
+        module-id
+        entered-scope)]
     (when
-      (and (= call-key -2) (!= (bit-and flags 2) 0))
+      (!= (bit-and flags 2) 0)
       (let
         [key-id : i64 (macro-decl-list-first-key-id decls start end)]
         [scope : i64 (macro-decl-output-scope-of-key keys module-id key-id)]
@@ -157722,6 +157913,7 @@
                           cur-ctx
                           (& output-scopes)
                           (& output-keys)
+                          (& output-active)
                           (&mut output-deferred)
                           (macro-segmented-program-prefix-decls-ref
                             (& walk-state))

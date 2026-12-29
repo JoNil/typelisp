@@ -3033,6 +3033,76 @@
         markers)]
     (ctfe-reflect-info-list-add-if-missing-id infos info key-id)))
 
+;; Overwrite an existing struct/enum reflection slot in place once its fields
+;; or variants settle in a generated output scope.
+(define (ctfe-reflect-info-list-update-decl!
+  [infos : CtfeReflectInfoList]
+  [module : (& str)]
+  [module-id : i64]
+  [decl : (& ast.AstDecl)]) : unit
+  (match (ast.ast-decl-unwrapped-ref decl)
+    [(or (DefStruct decl-meta name _ cleanup fields)
+         (DefStructLifetimes decl-meta name _ _ cleanup fields))
+      (let
+        [key-id : i64
+          (if (= (string.string-length module) 0)
+            name
+            (ctfe-qualified-name-key-id module-id name))]
+        (match (ctfe_key_map.get (& infos.index) key-id)
+          [(LookupFound slot)
+            (let
+              [name-str : String
+                (ci.intern-syntax-name-text-or name "<structural-name>")]
+              [key : String
+                (if (= (string.string-length module) 0)
+                  (string.copy name-str)
+                  (str_cat.str-cat
+                    (string.copy module)
+                    "/"
+                    (string.copy name-str)))]
+              (set!
+                (array-ref infos.slots slot)
+                (Struct
+                  key
+                  (string.copy module)
+                  (string.copy name-str)
+                  key-id
+                  (ctfe-reflect-struct-cleanup (& (string.copy module)) cleanup)
+                  (ctfe-reflect-field-list-from-fields fields)
+                  (ast.ast-decl-meta-aggregate-markers decl-meta))))]
+          [(LookupMissing) unit]))]
+    [(or (DefEnum decl-meta name cleanup variants)
+         (DefEnumLifetimes decl-meta name _ cleanup variants))
+      (let
+        [key-id : i64
+          (if (= (string.string-length module) 0)
+            name
+            (ctfe-qualified-name-key-id module-id name))]
+        (match (ctfe_key_map.get (& infos.index) key-id)
+          [(LookupFound slot)
+            (let
+              [name-str : String
+                (ci.intern-syntax-name-text-or name "<structural-name>")]
+              [key : String
+                (if (= (string.string-length module) 0)
+                  (string.copy name-str)
+                  (str_cat.str-cat
+                    (string.copy module)
+                    "/"
+                    (string.copy name-str)))]
+              (set!
+                (array-ref infos.slots slot)
+                (Enum
+                  key
+                  (string.copy module)
+                  (string.copy name-str)
+                  key-id
+                  (ctfe-reflect-enum-cleanup (& (string.copy module)) cleanup)
+                  (ctfe-reflect-variant-list-from-variants variants)
+                  (ast.ast-decl-meta-aggregate-markers decl-meta))))]
+          [(LookupMissing) unit]))]
+    [_ unit]))
+
 (define (ctfe-reflections-from-decls
   [decls : (& ast.AstDeclList)]
   [module : String]
@@ -5364,31 +5434,6 @@
   [infos : (& infos CtfeReflectInfoList)]
   [alias-scope : i64]
   [name-id : i64]) : ast.AstMaybeType
-  ;; A name of an incomplete output scope means the type its module declares.
-  (when
-    (not (ci.intern-renderable-id? name-id))
-    (match (cis.intern-structural-session-macro-local-record-for-raw
-      (cis.intern-structural-session-handle-from-source-names
-        (ci.intern-source-name-session-capture-active-handle))
-      name-id)
-      [(Some record)
-        (let
-          [own : i64
-            (if (or
-              (< alias-scope 0)
-              (= alias-scope cbi.compiler-builtin-id-fix-empty))
-              record.source-name-id
-              (ctfe-qualified-name-key-id alias-scope record.source-name-id))]
-          [declared : ast.AstMaybeType
-            (ctfe-reflect-info-canonical-type-for-key infos own)]
-          (return
-            (match declared
-              [(Some (or (Struct id) (Enum id)))
-                (if (= id own)
-                  declared
-                  (No))]
-              [_ (No)])))]
-      [(No) unit]))
   (when
     (and (>= alias-scope 0) (ci.intern-renderable-id? name-id))
     (let
@@ -13695,17 +13740,23 @@
                                   dr.macro-name-id
                                   cbi.compiler-builtin-id-fix-empty)]
                               [(No) false])]
-                          (if (and
-                            (not caller?)
-                            (>= orig.scope-id 0)
-                            (< orig.scope-id 1024))
-                            (cis.intern-macro-local-identity-raw
-                              (cis.intern-structural-session-macro-local-identity
-                                session
-                                orig.macro-definition
-                                (+ orig.scope-id 1024)
-                                rec.source-name-id))
-                            rec.fallback-id))]
+                          (cond
+                            [(and
+                                (not caller?)
+                                (>= orig.scope-id 4096)
+                                (< orig.scope-id 6144))
+                              rec.origin-id]
+                            [(and
+                                (not caller?)
+                                (>= orig.scope-id 0)
+                                (< orig.scope-id 1024))
+                              (cis.intern-macro-local-identity-raw
+                                (cis.intern-structural-session-macro-local-identity
+                                  session
+                                  orig.macro-definition
+                                  (+ orig.scope-id 1024)
+                                  rec.source-name-id))]
+                            [else rec.fallback-id]))]
                       [(No) rec.fallback-id])])]
               [(No)
                 (match (cis.intern-structural-session-macro-local-record-for-raw
