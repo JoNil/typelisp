@@ -1,0 +1,88 @@
+# An import finds the module that the file declares, also when its alias is that
+# very name and its path another one: `(import sub.lob)` of a file that says
+# `(module lob)`. An importer with a module line used to look for `sub.lob`.
+do none
+target -
+opt -
+
+file program.sh
+# program.sh FORM: writes main.tl, which gives 7, and the files it imports.
+set -eu
+i='(import sub.lob)' entry='(module main)'
+use() { printf '%s\n' "(module $1)" "$i" "(define (use) : i64 $2)" > "$1.tl"; }
+case $1 in
+  call) u='(lob.one)' ;;
+  value) u='(let [p lob.one] (p))' ;;
+  global) u='lob.k' ;;
+  struct) u='(let [s : lob.S (lob.S 7)] s.a)' ;;
+  macro) u='(lob.m)' ;;
+  no-line) u='(lob.one)' entry= ;;
+  *) u='(lob.one)' ;;
+esac
+mkdir -p sub other
+printf '%s\n' '(module lob)' '(define (one) : i64 7)' '(define k : i64 7)' '(defstruct S (a i64))' '(defmacro (m) : i64 `7)' > sub/lob.tl
+main="(define (main) : i64 $u)"
+case $1 in
+  macro-body)
+    printf '%s\n' '(module mid)' "$i" '(defmacro (mm) : i64 `(lob.one))' > mid.tl
+    i='(import mid)' main='(define (main) : i64 (mid.mm))' ;;
+  generated)
+    printf '%s\n' '(module mid)' "(defmacro (gen [n : i64]) : Module \`(begin (module gen.mid) $i (define (use) : i64 (lob.one))))" > mid.tl
+    i='(import mid) (import (mid.gen 1) as g)' main='(define (main) : i64 (g.use))' ;;
+  other-lob)
+    use mid '(lob.one)'
+    printf '%s\n' '(module zed)' '(define (one) : i64 2)' > other/lob.tl
+    i='(import other.lob)'; use too '(lob.one)'
+    i='(import too) (import mid)' main='(define (main) : i64 (- (+ (mid.use) (too.use)) 2))' ;;
+esac
+printf '%s\n' "$entry" "$i" "$main" > main.tl
+end-file
+
+case declared-import-program
+each call value global struct macro no-line macro-body generated other-lob
+cwd {{dir}}
+sh cd "{{dir}}" && sh "{{work}}/program.sh" {{each}}
+step run
+run run main.tl
+exit 7
+run run main.tl --no-prebuilt-stdlib --opt-level 0
+exit 7
+
+case declared-import-dependency
+each none line
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/lob.tl"))
+end-file
+file dep/src/lob.tl
+(module lob)
+(define (one) : i64 7)
+end-file
+sh case {{each}} in line) echo '(module src.main)' ;; none) ;; esac > "{{dir}}/app/src-main"
+sh mkdir -p "{{dir}}/app/src"; printf '%s\n' '(import dep.src.lob)' '(define (main) : i64 (lob.one))' | cat "{{dir}}/app/src-main" - > "{{dir}}/app/src/main.tl"
+cwd {{dir}}
+step run
+run run --manifest-path app/typelisp.pkg
+exit 7
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 7
+
+# The same with a chosen alias (#12896).
+case declared-import-alias
+file typelisp.pkg
+(package (name "app") (version "1") (kind bin))
+end-file
+file src/main.tl
+(module app) (import src.util as helper) (define (main) : i64 (helper.two))
+end-file
+file src/util.tl
+(module helper) (define (two) : i64 2)
+end-file
+cwd {{dir}}
+step run
+run check
+exit 0
+run run
+exit 2

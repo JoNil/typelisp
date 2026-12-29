@@ -155561,14 +155561,6 @@
                           expected
                           alias
                           (& imported-decls)))]
-                    [after-import-alias : ast.AstMaybeImportAlias
-                      (cload.compiler-load-after-import-alias
-                        load-state
-                        resolved-path-id
-                        kind
-                        expected
-                        alias
-                        (& imported-decls))]
                     [source-import : ast.AstDeclList
                       (ast.ast-decl-list-singleton decl)]
                     [tail-decls : ast.AstDeclList
@@ -155576,7 +155568,7 @@
                         kind
                         resolved
                         after-import-expected
-                        after-import-alias
+                        alias
                         span
                         module
                         module-id
@@ -155589,7 +155581,7 @@
                         decl-path
                         decl-provenance-id
                         decl-owner-id
-                        after-import-alias
+                        alias
                         (& imported-decls)
                         (ast.ast-decl-path-list-new))]
                     [materialized-decls : ast.AstDeclList
