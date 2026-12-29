@@ -1,5 +1,5 @@
 after gvn @optimizer_load_fresh_alloc.tl::load-across-fresh-alloc
-function @optimizer_load_fresh_alloc.tl::load-across-fresh-alloc(values=%0:(__tl_dyn-array i64)) -> i64 vars 33 {
+function @optimizer_load_fresh_alloc.tl::load-across-fresh-alloc(values=%0:(__tl_dyn-array i64)) -> i64 vars 32 {
 entry:
   %1 = gep %0, 1 : i64
   %2 = load %1 : i64
@@ -19,27 +19,27 @@ make_array_len_ok.2:
   %8 = mul %4, 8 : i64
   %9 = call tl_alloc(%8) : u64
   %10 = call tl_array_zero(%9, %8) : unit
-  %29 = mov 0 : u64
-  %30 = mov 0 : i64
-  %31 = mov %9 : u64
-  %32 = mov %4 : i64
+  %28 = mov 0 : u64
+  %29 = mov 0 : i64
+  %30 = mov %9 : u64
+  %31 = mov %4 : i64
+  %16 = mov 0 : i64
   %17 = mov 0 : i64
-  %18 = mov 0 : i64
-  %20 = mov %32 : i64
-  bounds_check 0, %20 message "bounds_ok.3"
-  %22 = mov %31 : u64
-  %23 = gep %22, 0 : i64
-  store_ptr %23, %3 : i64
-  %24 = gep %0, 1 : i64
-  %26 = add %3, %2 : i64
-  return %26
+  %19 = mov %31 : i64
+  bounds_check 0, %19 message "bounds_ok.3"
+  %21 = mov %30 : u64
+  %22 = gep %21, 0 : i64
+  store_ptr %22, %3 : i64
+  %23 = gep %0, 1 : i64
+  %25 = add %3, %2 : i64
+  return %25
 }
 
 after gvn @optimizer_load_fresh_alloc.tl::load-across-fresh-alloc
-function @optimizer_load_fresh_alloc.tl::load-across-fresh-alloc(values=%0:(__tl_dyn-array i64)) -> i64 vars 34 {
+function @optimizer_load_fresh_alloc.tl::load-across-fresh-alloc(values=%0:(__tl_dyn-array i64)) -> i64 vars 33 {
 entry:
-  %33 = gep %0, 1 : i64
-  %2 = load %33 : i64
+  %32 = gep %0, 1 : i64
+  %2 = load %32 : i64
   jump make_array_len_nonneg.0
 
 make_array_len_nonneg.0:
@@ -48,14 +48,14 @@ make_array_len_nonneg.0:
 make_array_len_ok.2:
   %9 = call tl_alloc(32) : u64
   %10 = call tl_array_zero(%9, 32) : unit
-  %23 = gep %9, 0 : i64
-  store_ptr %23, %2 : i64
-  %26 = add %2, %2 : i64
-  return %26
+  %22 = gep %9, 0 : i64
+  store_ptr %22, %2 : i64
+  %25 = add %2, %2 : i64
+  return %25
 }
 
 after gvn @main
-function @main() -> i64 vars 14 {
+function @main() -> i64 vars 13 {
 entry:
   %0 = load &@optimizer_load_fresh_alloc.tl::load-across-fresh-alloc-fn : (-> (__tl_dyn-array i64) i64)
   %1 = mov 2 : i64
@@ -73,18 +73,18 @@ make_array_len_ok.2:
   %5 = mul %1, 8 : i64
   %6 = call tl_alloc(%5) : u64
   %7 = call tl_array_zero(%6, %5) : unit
-  %9 = alloc (__tl_dyn-array i64)
-  %10 = addr_of %9 storage 2
-  %11 = gep %10, 0 : u8
-  store_ptr %11, %6 : (ElemPtr 8)
-  %12 = gep %10, 8 : u8
-  store_ptr %12, %1 : i64
-  %13 = call* %0(%10) : i64 abi (-> (__tl_dyn-array i64) i64)
-  return %13
+  %8 = alloc (__tl_dyn-array i64)
+  %9 = addr_of %8 storage 2
+  %10 = gep %9, 0 : u8
+  store_ptr %10, %6 : (ElemPtr 8)
+  %11 = gep %9, 8 : u8
+  store_ptr %11, %1 : i64
+  %12 = call* %0(%9) : i64 abi (-> (__tl_dyn-array i64) i64)
+  return %12
 }
 
 after gvn @main
-function @main() -> i64 vars 14 {
+function @main() -> i64 vars 13 {
 entry:
   %0 = load &@optimizer_load_fresh_alloc.tl::load-across-fresh-alloc-fn : (-> (__tl_dyn-array i64) i64)
   jump make_array_len_nonneg.0
@@ -95,12 +95,12 @@ make_array_len_nonneg.0:
 make_array_len_ok.2:
   %6 = call tl_alloc(16) : u64
   %7 = call tl_array_zero(%6, 16) : unit
-  %9 = alloc (__tl_dyn-array i64)
-  %10 = addr_of %9 storage 2
-  %11 = gep %10, 0 : u8
-  store_ptr %11, %6 : (ElemPtr 8)
-  %12 = gep %10, 8 : u8
-  store_ptr %12, 2 : i64
-  %13 = call* %0(%10) : i64 abi (-> (__tl_dyn-array i64) i64)
-  return %13
+  %8 = alloc (__tl_dyn-array i64)
+  %9 = addr_of %8 storage 2
+  %10 = gep %9, 0 : u8
+  store_ptr %10, %6 : (ElemPtr 8)
+  %11 = gep %9, 8 : u8
+  store_ptr %11, 2 : i64
+  %12 = call* %0(%9) : i64 abi (-> (__tl_dyn-array i64) i64)
+  return %12
 }
