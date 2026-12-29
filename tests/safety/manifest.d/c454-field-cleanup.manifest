@@ -33,5 +33,5 @@ arena_cleanup_value_parameter_ok|run-exit|tests/safety/arena_cleanup_value_param
 arena_cleanup_value_local_ok|run-exit|tests/safety/arena_cleanup_value_local_ok.tl|42|-
 arena_cleanup_value_field_ok|run-exit|tests/safety/arena_cleanup_value_field_ok.tl|42|-
 arena_cleanup_value_payload_ok|run-exit|tests/safety/arena_cleanup_value_payload_ok.tl|42|-
-arena_cleanup_value_field_set_later_ok|run-exit|tests/safety/arena_cleanup_value_field_set_later_ok.tl|42|-
+arena_cleanup_value_field_set_later_ok|check-fail|tests/safety/arena_cleanup_value_field_set_later_ok.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
 arena_cleanup_c_function_ok|run-exit|tests/safety/arena_cleanup_c_function_ok.tl|42|-

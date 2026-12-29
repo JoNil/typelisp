@@ -487,7 +487,7 @@
       "Foo")
     (compiler-symbols-duplicate-value-error-ok?
       "(defenum A (Foo))
-(extern (Foo [arg0 : i64]) : i64)"
+(unsafe (extern (Foo [arg0 : i64]) : i64))"
       "Foo")
     (compiler-symbols-duplicate-value-error-ok?
       "(defenum A (Foo))
@@ -630,7 +630,11 @@
 
 ;; #8587: a duplicate definition is reported at the duplicate declaration's
 ;; form (line 2, column 1), as a duplicate `defstruct` is, not at its body.
-(define (compiler-symbols-duplicate-decl-span-ok? [src : String]) : bool
+;; An `extern` inside `(unsafe ...)` reports its inner form at column 9.
+(define (compiler-symbols-duplicate-decl-span-ok?
+  [src : String]
+  [want-line : i64]
+  [want-col : i64]) : bool
   (match (parser.parse-ast-source (& src))
     [(Ok program)
       (let
@@ -647,8 +651,8 @@
             (let
               [diag : cdiag.CompilerDiagnostic (deref diag-box)]
               (and
-                (= (cdiag.compiler-diagnostic-line (& diag)) 2)
-                (= (cdiag.compiler-diagnostic-col (& diag)) 1)))]
+                (= (cdiag.compiler-diagnostic-line (& diag)) want-line)
+                (= (cdiag.compiler-diagnostic-col (& diag)) want-col)))]
           [(Ok _) false]))]
     [(Err _) false]))
 
@@ -657,23 +661,33 @@
     (compiler-symbols-duplicate-decl-span-ok?
       "(define (f [v : i64]) : i64 (+ v 1))
 (define (f [v : i64]) : i64 (+ v 2))
-(define (main) : i64 (f 1))")
+(define (main) : i64 (f 1))"
+      2
+      1)
     (compiler-symbols-duplicate-decl-span-ok?
       "(define x : i64 1)
 (define x : i64 2)
-(define (main) : i64 x)")
+(define (main) : i64 x)"
+      2
+      1)
     (compiler-symbols-duplicate-decl-span-ok?
-      "(extern (getpid) : i32)
-(extern (getpid) : i32)
-(define (main) : i64 0)")
+      "(unsafe (extern (getpid) : i32))
+(unsafe (extern (getpid) : i32))
+(define (main) : i64 0)"
+      2
+      9)
     (compiler-symbols-duplicate-decl-span-ok?
       "(defmacro (m) : Expr `1)
 (defmacro (m) : Expr `2)
-(define (main) : i64 (m))")
+(define (main) : i64 (m))"
+      2
+      1)
     (compiler-symbols-duplicate-decl-span-ok?
       "(defstruct P (x i64))
 (defstruct P (x i64))
-(define (main) : i64 0)")))
+(define (main) : i64 0)"
+      2
+      1)))
 
 (define (compiler-symbols-struct-value-collisions-ok?) : bool
   (and
@@ -687,7 +701,7 @@
       "Point")
     (compiler-symbols-duplicate-value-error-ok?
       "(defstruct Point (x i64))
-(extern (Point [arg0 : i64]) : i64)"
+(unsafe (extern (Point [arg0 : i64]) : i64))"
       "Point")))
 
 (define (compiler-registries-duplicate-variant-ok?) : bool
@@ -2395,6 +2409,16 @@
         (csym.compiler-symbols-comptime-module-id?
           (csym.compiler-symbol-root-module-id)))
       (not (csym.compiler-symbols-comptime-module-id? generated-comptime-id))
+      (csym.compiler-symbols-qualified-only-module-id?
+        cbi.compiler-builtin-id-runtime-module)
+      (csym.compiler-symbols-qualified-only-module-id?
+        cbi.compiler-builtin-id-fix-stdlib_dot_comptime)
+      (not
+        (csym.compiler-symbols-qualified-only-module-id?
+          (csym.compiler-symbol-root-module-id)))
+      (not
+        (csym.compiler-symbols-qualified-only-module-id?
+          cbi.compiler-builtin-id-fix-stdlib_dot_string))
       (=
         (csym.compiler-struct-field-key-id-in-module-by-id
           cbi.compiler-builtin-id-fix-empty
@@ -2889,7 +2913,7 @@
     "(import stdlib.test)
 (defstruct Point (x i64) (y i64))
 (defenum Maybe (None) (Some i64))
-(extern (io.emit-string [arg0 : String]) : unit)
+(unsafe (extern (io.emit-string [arg0 : String]) : unit))
 (define answer : i64 42)
 (define (main [argc : i64] [name : String]) : i64
   (let

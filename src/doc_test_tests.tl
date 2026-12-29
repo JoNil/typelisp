@@ -151,8 +151,7 @@
 
 (define (doc-test-run-failure-vector-growth-smoke-ok?) : bool
   (let
-    [failures : doc_run_failure_vec.Vec
-      (doc_test.doc-test-run-failure-list-empty)]
+    [failures : doc_run_failure_vec.Vec (doc_run_failure_vec.new)]
     (for [index (iterator.range 1 (+ 5 1))]
       (doc_run_failure_vec.push-ref!
         (&mut failures)
@@ -1102,7 +1101,7 @@ typecheck: return type mismatch")))]
     [report : doc_test.DocTestRunReport
       (doc_test.DocTestRunReport.Report
         2
-        (doc_test.doc-test-run-failure-list-empty)
+        (doc_run_failure_vec.new)
         (doc_test.doc-test-join-advisories (& advisories-out)))]
     [captured : String (doc_test.doc-test-run-report-advisories (& report))]
     (and

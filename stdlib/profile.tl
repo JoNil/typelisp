@@ -6,22 +6,29 @@
 ;: Windows kernel32 high-resolution performance counter bindings.
 (cfg
   windows
-  (extern (windows-query-performance-counter [arg0 : (MutPtr i64)]) : i32 (:symbol "QueryPerformanceCounter")))
+  (unsafe
+    (extern (windows-query-performance-counter [arg0 : (MutPtr i64)]) : i32 (:symbol "QueryPerformanceCounter"))))
+
 (cfg
   windows
-  (extern (windows-query-performance-frequency [arg0 : (MutPtr i64)]) : i32 (:symbol "QueryPerformanceFrequency")))
+  (unsafe
+    (extern (windows-query-performance-frequency [arg0 : (MutPtr i64)]) : i32 (:symbol "QueryPerformanceFrequency"))))
 
 ;: Runtime hook backing `alloc-total`.
-(extern (alloc-total-hook) : i64 (:symbol "tl_profile_alloc_total"))
+(unsafe
+  (extern (alloc-total-hook) : i64 (:symbol "tl_profile_alloc_total") (:safe)))
 
 ;: Runtime hook backing `alloc-live`.
-(extern (alloc-live-hook) : i64 (:symbol "tl_profile_alloc_live"))
+(unsafe
+  (extern (alloc-live-hook) : i64 (:symbol "tl_profile_alloc_live") (:safe)))
 
 ;: Runtime hook backing `alloc-peak`.
-(extern (alloc-peak-hook) : i64 (:symbol "tl_profile_alloc_peak"))
+(unsafe
+  (extern (alloc-peak-hook) : i64 (:symbol "tl_profile_alloc_peak") (:safe)))
 
 ;: Runtime hook backing `alloc-reset-peak`.
-(extern (alloc-reset-peak-hook) : unit (:symbol "tl_profile_alloc_reset_peak"))
+(unsafe
+  (extern (alloc-reset-peak-hook) : unit (:symbol "tl_profile_alloc_reset_peak") (:safe)))
 
 ;: Linux `clock_gettime(CLOCK_MONOTONIC)` via raw syscall 228.
 (cfg
@@ -68,9 +75,12 @@
     (let
       [counter : i64 0]
       [status : i32
-        (windows-query-performance-counter
+        (let
+          [arg0 : (MutPtr i64)
+            (unsafe
+              (ptr-addr-of counter))]
           (unsafe
-            (ptr-addr-of counter)))]
+            (windows-query-performance-counter arg0)))]
       (if (= status (cast 0 : i32))
         0
         counter))))
@@ -82,9 +92,12 @@
     (let
       [frequency : i64 0]
       [status : i32
-        (windows-query-performance-frequency
+        (let
+          [arg0 : (MutPtr i64)
+            (unsafe
+              (ptr-addr-of frequency))]
           (unsafe
-            (ptr-addr-of frequency)))]
+            (windows-query-performance-frequency arg0)))]
       (if (= status (cast 0 : i32))
         0
         frequency))))
@@ -97,13 +110,19 @@
       [counter : i64 0]
       [freq : i64 0]
       [counter-ok : i32
-        (windows-query-performance-counter
+        (let
+          [arg0 : (MutPtr i64)
+            (unsafe
+              (ptr-addr-of counter))]
           (unsafe
-            (ptr-addr-of counter)))]
+            (windows-query-performance-counter arg0)))]
       [freq-ok : i32
-        (windows-query-performance-frequency
+        (let
+          [arg0 : (MutPtr i64)
+            (unsafe
+              (ptr-addr-of freq))]
           (unsafe
-            (ptr-addr-of freq)))]
+            (windows-query-performance-frequency arg0)))]
       (if (or (= counter-ok (cast 0 : i32)) (= freq-ok (cast 0 : i32)))
         0
         (if (= freq 0)

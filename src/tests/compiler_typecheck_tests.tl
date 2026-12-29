@@ -23,6 +23,36 @@
 (import compiler_intern_tests as intern_tests)
 (import compiler_intern_state as cis)
 
+(define (compiler-typecheck-summary-score
+  [summary : tc_core.CompilerTypecheckSummary])
+  (:cold) : i64
+  (match summary
+    [(CompilerTypecheckSummary values functions externs)
+      (+ values (+ (* functions 10) (* externs 100)))]))
+
+(define (typecheck-compiler-program-with-paths-checked
+  [program : ast.AstProgram]
+  [paths : ast.AstDeclPathList])
+  (:cold) : tc_core.ResultCompilerTypecheckChecked
+  (let
+    [request : tc_api.TypecheckRequest
+      (tc_api.typecheck-request-serial
+        program
+        paths
+        (svec.new)
+        ""
+        (tc_api.typecheck-compiler-source-language-cfgs)
+        (tc_core.tc-prefix-default-cache-scope))]
+    ;; Direct in-memory callers may seed surface summaries before this entry.
+    (set! request.clear-source-caches false)
+    (tc_api.typecheck-compiler-request-checked request)))
+
+(define (typecheck-compiler-program [program : ast.AstProgram])
+  (:cold) : tc_core.ResultCompilerTypecheck
+  (tc_api.typecheck-compiler-program-with-paths
+    program
+    (ast.ast-decl-path-list-new)))
+
 (define (compiler-typecheck-write-text [path : String] [contents : String]) : unit
   (io.write-file path (byte_buf.str-as-bytes (& contents))))
 
@@ -42,28 +72,28 @@
 
 (define (compiler-typecheck-with-io-source [src : String]) : String
   (str_cat.str-cat
-    "(extern (io.emit-int [arg0 : i64]) : unit)
-(extern (io.emit-bool [arg0 : bool]) : unit)
-(extern (io.emit-float [arg0 : f64]) : unit)
-(extern (io.emit-char [arg0 : char]) : unit)
-(extern (emit-newline) : unit)
-(extern (io.emit-string [arg0 : (& arg0 str)]) : unit)
-(extern (io.emit-str [arg0 : (& arg0 str)]) : unit)
-(extern (io.print-error [arg0 : (& arg0 str)]) : unit)
-(extern (io.panic [arg0 : (& arg0 str)]) : never)
-(extern (io.error [arg0 : (& arg0 str)]) : never)
-(extern (arg-count) : i64)
-(extern (io.arg [arg0 : i64]) : String)
+    "(unsafe (extern (io.emit-int [arg0 : i64]) : unit (:safe)))
+(unsafe (extern (io.emit-bool [arg0 : bool]) : unit (:safe)))
+(unsafe (extern (io.emit-float [arg0 : f64]) : unit (:safe)))
+(unsafe (extern (io.emit-char [arg0 : char]) : unit (:safe)))
+(unsafe (extern (emit-newline) : unit (:safe)))
+(unsafe (extern (io.emit-string [arg0 : (& arg0 str)]) : unit (:safe)))
+(unsafe (extern (io.emit-str [arg0 : (& arg0 str)]) : unit (:safe)))
+(unsafe (extern (io.print-error [arg0 : (& arg0 str)]) : unit (:safe)))
+(unsafe (extern (io.panic [arg0 : (& arg0 str)]) : never (:safe)))
+(unsafe (extern (io.error [arg0 : (& arg0 str)]) : never (:safe)))
+(unsafe (extern (arg-count) : i64 (:safe)))
+(unsafe (extern (io.arg [arg0 : i64]) : String (:safe)))
 (defstruct ByteBuf
   (slots (__tl_dyn-array u8))
   (len i64))
-(extern (io.read-file [arg0 : String]) : ByteBuf)
-(extern (io.read-file-status [arg0 : String]) : i64)
-(extern (io.write-file [arg0 : String] [arg1 : (& arg1 bytes)]) : unit)
-(extern (io.write-file-status [arg0 : String] [arg1 : (& arg1 bytes)]) : i64)
-(extern (io.append-file-status [arg0 : String] [arg1 : (& arg1 bytes)]) : i64)
-(extern (io.file-exists? [arg0 : String]) : bool)
-(extern (io.file-exists-status [arg0 : String]) : i64)
+(unsafe (extern (io.read-file [arg0 : String]) : ByteBuf (:safe)))
+(unsafe (extern (io.read-file-status [arg0 : String]) : i64 (:safe)))
+(unsafe (extern (io.write-file [arg0 : String] [arg1 : (& arg1 bytes)]) : unit (:safe)))
+(unsafe (extern (io.write-file-status [arg0 : String] [arg1 : (& arg1 bytes)]) : i64 (:safe)))
+(unsafe (extern (io.append-file-status [arg0 : String] [arg1 : (& arg1 bytes)]) : i64 (:safe)))
+(unsafe (extern (io.file-exists? [arg0 : String]) : bool (:safe)))
+(unsafe (extern (io.file-exists-status [arg0 : String]) : i64 (:safe)))
 (unsafe (extern (io.file-open-status [arg0 : String] [arg1 : i64]) : i64))
 (unsafe (extern (io.file-close-status [arg0 : i64]) : i64))
 (unsafe (extern (io.file-read-chunk-status [arg0 : i64] [arg1 : i64]) : i64))
@@ -71,10 +101,10 @@
 (unsafe (extern (io.file-flush-status [arg0 : i64]) : i64))
 (unsafe (extern (io.file-read-chunk-bytes [arg0 : i64]) : ByteBuf))
 (unsafe (extern (io.file-read-chunk-eof? [arg0 : i64]) : bool))
-(extern (read-stdin-line) : ByteBuf)
-(extern (io.read-stdin-bytes [arg0 : i64]) : ByteBuf)
-(extern (stdin-eof?) : bool)
-(extern (flush-stdout) : unit)
+(unsafe (extern (read-stdin-line) : ByteBuf (:safe)))
+(unsafe (extern (io.read-stdin-bytes [arg0 : i64]) : ByteBuf (:safe)))
+(unsafe (extern (stdin-eof?) : bool (:safe)))
+(unsafe (extern (flush-stdout) : unit (:safe)))
 "
     src))
 
@@ -97,18 +127,18 @@
   (compiler-typecheck-with-io-source
     (compiler-typecheck-with-alloc-string-helper-source
       (str_cat.str-cat
-        "(extern (mkdir-status [arg0 : String]) : i64)
-(extern (remove-file-status [arg0 : String]) : i64)
-(extern (remove-dir-status [arg0 : String]) : i64)
-(extern (rename-status [arg0 : String] [arg1 : String]) : i64)
-(extern (read-dir-status [arg0 : String]) : i64)
-(extern (read-dir [arg0 : String]) : String)
-(extern (file-kind-status [arg0 : String]) : i64)
-(extern (file-size-status [arg0 : String]) : i64)
-(extern (file-size [arg0 : String]) : i64)
-(extern (process-id) : i64)
-(extern (current-dir-status) : i64)
-(extern (current-dir) : String)
+        "(unsafe (extern (mkdir-status [arg0 : String]) : i64 (:safe)))
+(unsafe (extern (remove-file-status [arg0 : String]) : i64 (:safe)))
+(unsafe (extern (remove-dir-status [arg0 : String]) : i64 (:safe)))
+(unsafe (extern (rename-status [arg0 : String] [arg1 : String]) : i64 (:safe)))
+(unsafe (extern (read-dir-status [arg0 : String]) : i64 (:safe)))
+(unsafe (extern (read-dir [arg0 : String]) : String (:safe)))
+(unsafe (extern (file-kind-status [arg0 : String]) : i64 (:safe)))
+(unsafe (extern (file-size-status [arg0 : String]) : i64 (:safe)))
+(unsafe (extern (file-size [arg0 : String]) : i64 (:safe)))
+(unsafe (extern (process-id) : i64 (:safe)))
+(unsafe (extern (current-dir-status) : i64 (:safe)))
+(unsafe (extern (current-dir) : String (:safe)))
 "
         src))))
 
@@ -126,10 +156,10 @@
 (define (compiler-typecheck-with-arena-source [src : String]) : String
   (str_cat.str-cat
     "(module stdlib.arena)
-(extern (tl_arena_make) : i64)
-(extern (tl_arena_make_atomic) : i64)
-(extern (tl_arena_current) : i64)
-(extern (tl_region_mark) : i64)
+(unsafe (extern (tl_arena_make) : i64 (:safe)))
+(unsafe (extern (tl_arena_make_atomic) : i64 (:safe)))
+(unsafe (extern (tl_arena_current) : i64 (:safe)))
+(unsafe (extern (tl_region_mark) : i64 (:safe)))
 (unsafe (extern (tl_arena_set [arg0 : i64]) : unit))
 (unsafe (extern (tl_arena_destroy [arg0 : i64]) : unit))
 (unsafe (extern (tl_region_reset [arg0 : i64]) : unit))
@@ -271,7 +301,7 @@
 (define (compiler-typecheck-program-error-ok?
   [program : ast.AstProgram]
   [want : String]) : bool
-  (match (tc_api.typecheck-compiler-program program)
+  (match (typecheck-compiler-program program)
     [(Err diag)
       (let
         [first : cdiag.CompilerDiagnostic
@@ -379,7 +409,7 @@
 
 (define (compiler-typecheck-ok-score? [src : String] [want : i64]) : bool
   (match (tc_api.typecheck-compiler-source src)
-    [(Ok summary) (= (tc_api.compiler-typecheck-summary-score summary) want)]
+    [(Ok summary) (= (compiler-typecheck-summary-score summary) want)]
     [(Err _) false]))
 
 (define (compiler-typecheck-stdlib-program-result
@@ -428,7 +458,7 @@
   [src : String]
   [want : i64]) : bool
   (match (compiler-typecheck-stdlib-program-result path src)
-    [(Ok summary) (= (tc_api.compiler-typecheck-summary-score summary) want)]
+    [(Ok summary) (= (compiler-typecheck-summary-score summary) want)]
     [(Err _) false]))
 
 (define (compiler-typecheck-stdlib-error-ok?
@@ -4459,7 +4489,7 @@
 (defenum OtherResult (OkOther i64) (ErrOther Error))
 (defenum OuterOption (SomeOuter bool) (NoneOuter))")
     [(Ok program)
-      (match (tc_api.typecheck-compiler-program-with-paths-checked
+      (match (typecheck-compiler-program-with-paths-checked
         program
         (ast.ast-decl-path-list-new))
         [(Ok _ ctx _ _) (compiler-typecheck-try-query-context-ok? ctx)]
@@ -5471,7 +5501,7 @@
 (define (compiler-typecheck-raw-pointer-op-tests-ok?) : bool
   (and
     (compiler-typecheck-ok?
-      "(extern (raw-make) : (MutPtr i64))
+      "(unsafe (extern (raw-make) : (MutPtr i64)))
 (define (main [n : u64]) : u64
   (unsafe
     (let
@@ -5647,103 +5677,103 @@
 (define (compiler-typecheck-raw-pointer-tests-ok?) : bool
   (and
     (compiler-typecheck-ok?
-      "(extern (raw-sink [arg0 : (Ptr i64)]) : unit)
-(extern (raw-make) : (MutPtr (Ptr u8)))
+      "(unsafe (extern (raw-sink [arg0 : (Ptr i64)]) : unit))
+(unsafe (extern (raw-make) : (MutPtr (Ptr u8))))
 (define (main [p : (Ptr i64)]) : unit
-  (raw-sink p))")
+  (unsafe (raw-sink p)))")
     (compiler-typecheck-raw-pointer-render-ok?)))
 
 (define (compiler-typecheck-extern-head-varargs-tests-ok?) : bool
   (and
     (compiler-typecheck-ok?
-      "(extern (local-add [a : i64] [b : i64]) : i64 (:symbol \"foreign_add_exact\"))
+      "(unsafe (extern (local-add [a : i64] [b : i64]) : i64 (:symbol \"foreign_add_exact\")))
 (define (main) : i64
-  (local-add 1 2))")
+  (unsafe (local-add 1 2)))")
     (compiler-typecheck-ok?
-      "(extern (printf [fmt : (Ptr u8)] ...) : i32 (:symbol \"printf\"))
+      "(unsafe (extern (printf [fmt : (Ptr u8)] ...) : i32 (:symbol \"printf\")))
 (define (main [fmt : (Ptr u8)]) : i64
-  (cast (printf fmt 1 2.0) : i64))")
+  (cast (unsafe (printf fmt 1 2.0)) : i64))")
     (compiler-typecheck-ok?
-      "(extern (sumf [count : i64] [value : ...f64]) : i32 (:symbol \"sumf\"))
+      "(unsafe (extern (sumf [count : i64] [value : ...f64]) : i32 (:symbol \"sumf\")))
 (define (main) : i64
-  (cast (sumf 2 1.0 2.0) : i64))")
+  (cast (unsafe (sumf 2 1.0 2.0)) : i64))")
     (compiler-typecheck-error-ok?
-      "(extern (sumf [count : i64] [value : ...f64]) : i32 (:symbol \"sumf\"))
+      "(unsafe (extern (sumf [count : i64] [value : ...f64]) : i32 (:symbol \"sumf\")))
 (define (main) : i64
-  (cast (sumf 1 true) : i64))"
+  (cast (unsafe (sumf 1 true)) : i64))"
       "typecheck: call `sumf` argument 2 type mismatch: expected f64, found bool")
     (compiler-typecheck-ok?
       "(defenum VarargPayload (VarargPayloadI64 i64))
-(extern (bad [count : i64] [value : ...VarargPayload]) : i64 (:symbol \"bad\"))")
+(unsafe (extern (bad [count : i64] [value : ...VarargPayload]) : i64 (:symbol \"bad\")))")
     (compiler-typecheck-ok?
-      "(extern (resolve [name : (Ptr u8)]) : (CFunc non-null (-> i64 i64)) (:symbol \"resolve\"))
+      "(unsafe (extern (resolve [name : (Ptr u8)]) : (CFunc non-null (-> i64 i64)) (:symbol \"resolve\")))
 (define (main) : i64
-  (let [resolved : (CFunc non-null (-> i64 i64)) (resolve (ptr-null : (Ptr u8)))]
+  (let [resolved : (CFunc non-null (-> i64 i64)) (let [name : (Ptr u8) (ptr-null : (Ptr u8))] (unsafe (resolve name)))]
     (resolved 41)))")
     (compiler-typecheck-error-ok?
-      "(extern raw-fn (:symbol \"tl_test_raw_fn\") : (-> i64 i64))
+      "(unsafe (extern raw-fn (:symbol \"tl_test_raw_fn\") : (-> i64 i64)))
 (define (apply1 [f : (-> i64 i64)] [x : i64]) : i64 (f x))
 (define (main) : i64
-  (let [copied : (-> i64 i64) raw-fn]
+  (let [copied : (-> i64 i64) (unsafe raw-fn)]
     (apply1 copied 41)))"
       "typecheck: raw C function pointer requires an explicit CFunc type")
     (compiler-typecheck-error-ok?
-      "(extern (resolve [name : (Ptr u8)]) : (-> i64 i64) (:symbol \"resolve\"))
+      "(unsafe (extern (resolve [name : (Ptr u8)]) : (-> i64 i64) (:symbol \"resolve\")))
 (define (apply1 [f : (-> i64 i64)] [x : i64]) : i64 (f x))
 (define (main) : i64
-  (apply1 (resolve (ptr-null : (Ptr u8))) 41))"
+  (apply1 (let [name : (Ptr u8) (ptr-null : (Ptr u8))] (unsafe (resolve name))) 41))"
       "typecheck: raw C function pointer requires an explicit CFunc type")))
 
 (define (compiler-typecheck-extern-abi-tests-ok?) : bool
   (and
     (compiler-typecheck-ok?
       "(defstruct Box (value i64))
-(extern (foreign-callback [arg0 : (Ptr i64)] [arg1 : (CFunc non-null (-> i64 i64))]) : i64 (:abi c) (:symbol \"foreign_callback\") (:link-lib \"ffi_callback\") (:link-search \"native\") (:link-arg \"-Wl,--whole-archive\"))
-(extern (foreign-box [arg0 : Box]) : unit (:abi c) (:symbol \"foreign_box\"))")
+(unsafe (extern (foreign-callback [arg0 : (Ptr i64)] [arg1 : (CFunc non-null (-> i64 i64))]) : i64 (:abi c) (:symbol \"foreign_callback\") (:link-lib \"ffi_callback\") (:link-search \"native\") (:link-arg \"-Wl,--whole-archive\")))
+(unsafe (extern (foreign-box [arg0 : Box]) : unit (:abi c) (:symbol \"foreign_box\")))")
     (compiler-typecheck-ok?
-      "(extern (observe [value : String]) : unit)
+      "(unsafe (extern (observe [value : String]) : unit))
 (define (main) : String
   (let [value : String \"retained\"]
     (begin
-      (observe value)
+      (unsafe (observe value))
       value)))")
     (compiler-typecheck-extern-head-varargs-tests-ok?)
     (compiler-typecheck-error-location-ok?
       "(module main)
-(extern (bad [arg0 : (Tuple i64 i64)]) : i64 (:abi c) (:symbol \"bad_tuple\"))"
+(unsafe (extern (bad [arg0 : (Tuple i64 i64)]) : i64 (:abi c) (:symbol \"bad_tuple\")))"
       "typecheck: extern ABI c does not support parameter type (Tuple i64 i64)"
       2
-      1)
+      9)
     (compiler-typecheck-error-ok?
-      "(extern (bad [arg0 : (Array i64 2)]) : i64 (:abi c) (:symbol \"bad_array\"))"
+      "(unsafe (extern (bad [arg0 : (Array i64 2)]) : i64 (:abi c) (:symbol \"bad_array\")))"
       "typecheck: extern ABI c does not support parameter type (Array i64 2)")
     ;; Scalar `f32` is a supported C ABI extern parameter and return type
     ;; (passed/returned in XMM registers via single-precision `movss`).
     (compiler-typecheck-ok?
-      "(extern (bad [arg0 : f32]) : f32 (:abi c) (:symbol \"bad_f32\"))")
+      "(unsafe (extern (bad [arg0 : f32]) : f32 (:abi c) (:symbol \"bad_f32\")))")
     (compiler-typecheck-ok?
       "(defenum Status (Ready) (Done) (Failed))
-(extern (status-echo [arg0 : Status]) : Status (:abi c) (:symbol \"status_echo\"))
-(extern (status-varargs [arg0 : Status] [arg1 : ...Status]) : i64 (:abi c) (:symbol \"status_varargs\"))
-(extern status-echo-ptr (:symbol \"status_echo_ptr\") : (CFunc non-null (-> Status Status)))
+(unsafe (extern (status-echo [arg0 : Status]) : Status (:abi c) (:symbol \"status_echo\")))
+(unsafe (extern (status-varargs [arg0 : Status] [arg1 : ...Status]) : i64 (:abi c) (:symbol \"status_varargs\")))
+(unsafe (extern status-echo-ptr (:symbol \"status_echo_ptr\") : (CFunc non-null (-> Status Status))))
 (define (main) : i64
   (let
-    [copied : (CFunc non-null (-> Status Status)) status-echo-ptr]
-    [echoed : Status (status-echo (Ready))]
+    [copied : (CFunc non-null (-> Status Status)) (unsafe status-echo-ptr)]
+    [echoed : Status (let [arg0 (Ready)] (unsafe (status-echo arg0)))]
     [copied-echoed : Status (copied echoed)]
-    (status-varargs copied-echoed (Done) (Failed))))")
+    (let [arg1 (Done)] [arg1-arg (Failed)] (unsafe (status-varargs copied-echoed arg1 arg1-arg)))))")
     (compiler-typecheck-ok?
       "(defenum AbiPayload (AbiPayloadI64 i64))
-(extern (bad [arg0 : AbiPayload]) : i64 (:abi c) (:symbol \"bad_enum_param\"))")
+(unsafe (extern (bad [arg0 : AbiPayload]) : i64 (:abi c) (:symbol \"bad_enum_param\")))")
     (compiler-typecheck-ok?
       "(defenum AbiPayload (AbiPayloadI64 i64))
-(extern (bad [arg0 : i64]) : AbiPayload (:abi c) (:symbol \"bad_enum_return\"))")
+(unsafe (extern (bad [arg0 : i64]) : AbiPayload (:abi c) (:symbol \"bad_enum_return\")))")
     (compiler-typecheck-ok?
       "(defenum RefOption (:lifetimes a) (SomeRef (& a i64)) (NoRef))
-(extern (bad [arg0 : (RefOption n)]) : i64 (:abi c) (:symbol \"bad_enum_args_param\"))")
+(unsafe (extern (bad [arg0 : (RefOption n)]) : i64 (:abi c) (:symbol \"bad_enum_args_param\")))")
     (compiler-typecheck-ok?
       "(defenum RefOption (:lifetimes a) (SomeRef (& a i64)) (NoRef))
-(extern (bad [arg0 : i64]) : (RefOption n) (:abi c) (:symbol \"bad_enum_args_return\"))")))
+(unsafe (extern (bad [arg0 : i64]) : (RefOption n) (:abi c) (:symbol \"bad_enum_args_return\")))")))
 
 (define (compiler-typecheck-reference-return-param-ref-source) : String
   "(define (id [r : (& n i64)]) : (& n i64) r)
@@ -6785,7 +6815,7 @@
     (compiler-typecheck-ok?
       "(defstruct Color (r u8) (g u8) (b u8) (a u8))
 (defenum Tone (Tone u8) (Silent))
-(extern (ffi-take-i32 [x : i32]) : i32)
+(unsafe (extern (ffi-take-i32 [x : i32]) : i32))
 (define global-u8 : u8 255)
 (define (take-i16 [x : i16]) : i16 x)
 (define (take-u32 [x : u32]) : u32 x)
@@ -6815,7 +6845,7 @@
 (define (return-u64-high-bit) : u64 9223372036854775808)
 (define (call-i16) : i16 (take-i16 -32768))
 (define (call-u32) : u32 (take-u32 2147483648))
-(define (ffi-call) : i32 (ffi-take-i32 2147483647))
+(define (ffi-call) : i32 (unsafe (ffi-take-i32 2147483647)))
 (define (bin-left [x : u8]) : u8 (+ 1 x))
 (define (bin-right [x : u16]) : u16 (+ x 1))
 (define (two-literals) : i32 (+ 1 2))
@@ -7543,7 +7573,8 @@
       "(define (f) : i64 (cast 0x10000000000000000 : i64))"
       "typecheck: integer literal 0x10000000000000000 does not fit expected type u64")
     ;; #11194: entry-module top-level define does not shadow an imported
-    ;; module's import alias, while same-module and local shadowing still work.
+    ;; module's import alias, while a local does. A define beside the alias gives
+    ;; its fields where the module has no item of that name.
     (compiler-typecheck-ok?
       "(module tick (define (now) : i64 42))
 (module helper
@@ -7566,9 +7597,9 @@
     (compiler-typecheck-ok?
       "(module tick (define (now) : i64 42))
 (import tick as clock)
-(defstruct LocalClock (now i64))
-(define clock : LocalClock (LocalClock 9))
-(define (main) : i64 clock.now)")))
+(defstruct LocalClock (now i64) (own i64))
+(define clock : LocalClock (LocalClock 9 8))
+(define (main) : i64 (+ (clock.now) clock.own))")))
 
 ;; spmd-reduce operator/type rules (SPEC 5.15): `sum` accepts i32/i64/f32/f64,
 ;; `min`/`max` accept i32/i64, `all`/`any` accept bool. (The varying-value
@@ -8882,7 +8913,7 @@
                 (ast.ast-decl-def-macro-id name params ret body)]
               [_
                 (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))])))
-        (match (tc_api.typecheck-compiler-program (ast.ast-program rebuilt))
+        (match (typecheck-compiler-program (ast.ast-program rebuilt))
           [(Ok _) true]
           [(Err _) false]))]
     [(Err _) false]))
@@ -9527,12 +9558,12 @@
 (define (main) : i64 0)"
       "typecheck: comptime purity rejects unsafe block; reference path: bad -> unsafe")
     (compiler-typecheck-error-ok?
-      "(extern (io.read-file [path : String]) : String)
+      "(unsafe (extern (io.read-file [path : String]) : String (:safe)))
 (defmacro (bad) : Expr (io.read-file \"input.txt\"))
 (define (main) : i64 0)"
       "typecheck: comptime purity rejects extern reference io.read-file; reference path: bad -> io.read-file")
     (compiler-typecheck-error-ok?
-      "(extern (raw-read) : String)
+      "(unsafe (extern (raw-read) : String (:safe)))
 (define (helper) : String (raw-read))
 (defmacro (bad) : Expr (helper))
 (define (main) : i64 0)"
@@ -9573,8 +9604,8 @@
 (define (main) : i64 0)"
       "typecheck: comptime purity rejects mutable global live; reference path: bad -> read-live -> live")
     (compiler-typecheck-error-ok?
-      "(extern (raw-tick) : i64)
-(define (main) : i64 (let [f : (-> i64) raw-tick] (comptime (if false (f) 2))))"
+      "(unsafe (extern (raw-tick) : i64))
+(define (main) : i64 (let [f : (-> i64) (unsafe raw-tick)] (comptime (if false (f) 2))))"
       "typecheck: comptime purity rejects runtime local f; reference path: comptime -> f")))
 
 ;; --- macro expansion phase --------------------------------------------------
@@ -10820,7 +10851,7 @@
     unit
     (io.panic "typecheck: array-builtin signature tests failed"))
   (match (tc_api.typecheck-compiler-source
-    "(extern (print-i64 [arg0 : i64]) : unit)
+    "(unsafe (extern (print-i64 [arg0 : i64]) : unit))
 (define answer : i64 40)
 (define (inc [x : i64]) : i64 (+ x 1))
 (define (main [flag : bool]) : i64
@@ -10830,7 +10861,7 @@
       (set! x (+ x 1))
       (if flag x 0))))")
     [(Ok summary)
-      (if (= (tc_api.compiler-typecheck-summary-score summary) 121)
+      (if (= (compiler-typecheck-summary-score summary) 121)
         unit
         (io.panic "typecheck: smoke score mismatch"))]
     [(Err diag)
@@ -11874,11 +11905,11 @@
     ;; A call through a C function pointer value lends its operands (SPEC
     ;; 4.3), as a direct extern call does, wherever the pointer comes from.
     (compiler-typecheck-ok?
-      "(extern (make-callback) : (CFunc non-null (-> (__tl_dyn-array i64) i64)) (:symbol \"tl_make_callback\"))
+      "(unsafe (extern (make-callback) : (CFunc non-null (-> (__tl_dyn-array i64) i64)) (:symbol \"tl_make_callback\")))
 (defstruct CallbackHolder (callback (CFunc non-null (-> (__tl_dyn-array i64) i64))))
-(define global-callback : (CFunc non-null (-> (__tl_dyn-array i64) i64)) (make-callback))
+(define global-callback : (CFunc non-null (-> (__tl_dyn-array i64) i64)) (unsafe (make-callback)))
 (define (lend-twice [callback : (CFunc non-null (-> (__tl_dyn-array i64) i64))] [holder : CallbackHolder] [s : (__tl_dyn-array i64)]) : i64
-  (+ (callback s) (global-callback s) (holder.callback s) ((make-callback) s)))")
+  (+ (callback s) (global-callback s) (holder.callback s) ((unsafe (make-callback)) s)))")
     (compiler-typecheck-error-ok?
       "(defstruct Packet (text (__tl_dyn-array i64)))
 (define (lend-moved [callback : (CFunc non-null (-> (__tl_dyn-array i64) i64))] [s : (__tl_dyn-array i64)]) : i64
@@ -13106,8 +13137,8 @@
 (define (main) : i64 0)")
 
 (define (compiler-typecheck-dup-extern-source) : String
-  "(extern (f [arg0 : i64]) : i64)
-(extern (f [arg0 : i64]) : i64)
+  "(unsafe (extern (f [arg0 : i64]) : i64))
+(unsafe (extern (f [arg0 : i64]) : i64))
 (define (main) : i64 0)")
 
 (define (compiler-typecheck-dup-extern-paths) : ast.AstDeclPathList
@@ -13211,8 +13242,7 @@
                     (ast.ast-struct-repr-c)
                     cleanup
                     fields))
-                (match (tc_api.typecheck-compiler-program
-                  (ast.ast-program decls))
+                (match (typecheck-compiler-program (ast.ast-program decls))
                   [(Err diag)
                     (let
                       [value : cdiag.CompilerDiagnostic
@@ -13231,7 +13261,7 @@
   (compiler-typecheck-write-text
     "target/tc_decl_origin_dep.tl"
     "(module tc_decl_origin_dep)
-(extern (bad [arg0 : (Tuple i64 i64)]) : i64 (:abi c))")
+(unsafe (extern (bad [arg0 : (Tuple i64 i64)]) : i64 (:abi c)))")
   (compiler-typecheck-write-text
     "target/tc_decl_origin_entry.tl"
     "(module tc.decl_origin_entry)
@@ -13256,7 +13286,7 @@
                 (cdiag.compiler-diagnostic-path value)
                 "target/tc_decl_origin_dep.tl")
               (= (cdiag.compiler-diagnostic-line value) 2)
-              (= (cdiag.compiler-diagnostic-col value) 1)))]
+              (= (cdiag.compiler-diagnostic-col value) 9)))]
         [(Ok _) false])]
     [(Err _) false]))
 
@@ -13335,7 +13365,7 @@
       "symbols: duplicate value declaration Foo")
     (compiler-typecheck-error-ok?
       "(defenum A (Foo))
-(extern (Foo [arg0 : i64]) : i64)"
+(unsafe (extern (Foo [arg0 : i64]) : i64))"
       "symbols: duplicate value declaration Foo")
     (compiler-typecheck-error-ok?
       "(defenum A (Foo))
@@ -13351,7 +13381,7 @@
       "symbols: duplicate value declaration Point")
     (compiler-typecheck-error-ok?
       "(defstruct Point (x i64))
-(extern (Point [arg0 : i64]) : i64)"
+(unsafe (extern (Point [arg0 : i64]) : i64))"
       "symbols: duplicate value declaration Point")
     (compiler-typecheck-ok?
       "(define (string.string-length [n : i64]) : i64 n)
@@ -14455,7 +14485,7 @@
         "(import stdlib.string as ,nm)"
         "(define (g [x : (Ptr ,nm)]) : i64 42)"
         "(defmacro (,nm [x : Expr]) : Expr x)"
-        "(extern (,nm) : i64)")]
+        "(unsafe (extern (,nm) : i64))")]
     [ok? : bool (> (svec.len (& markers)) 0)]
     (for [position (iterator.range 0 (array-length positions))]
       (for [index (iterator.range 0 (svec.len (& markers)))]

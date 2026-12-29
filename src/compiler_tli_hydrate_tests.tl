@@ -39,6 +39,16 @@
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as i64_map)
 
+(define (tli-sysroot-file-overrides-expected?
+  [full : (& str)]
+  [expected : (& str)]) : bool
+  (match (io.try-read-file full)
+    [(OkIoBytes actual)
+      (sysroot.tli-sysroot-text-overrides-expected?
+        (& (byte_buf.to-string actual))
+        expected)]
+    [(ErrIoBytes _) true]))
+
 (define (tli-test-bytes-eq?
   [left : (& left (__tl_dyn-array u8))]
   [right : (& right (__tl_dyn-array u8))]) : bool
@@ -75,6 +85,7 @@
       -1
       (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+      (__tl_make-array tli.TliGeneratedRow 0)
       (tli.tli-template-payload-empty))))
 
 (cfg
@@ -722,10 +733,7 @@
         ;; Copy the ABI without promoting any of its payloads out of this arena.
         (let
           [hydrated : hydrate.TliHydratedFunction
-            (hydrate.tli-hydrate-function
-              (& row)
-              (& row.module-name)
-              (hydrate.tli-hydrate-name (& row.module-name)))]
+            (hydrate.tli-hydrate-function (& row))]
           (ptr-write!
             (ptr-cast (ptr-addr-of abi) : (MutPtr ast.AstExternAbi))
             hydrated.abi))))
@@ -963,12 +971,12 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (when
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& top-file)
             "(define x : i64 1)\n")
           (io.panic "exact-matching file reported stdlib override"))
         (unless
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& top-file)
             "(define x : i64 2)\n")
           (io.panic "modified top-level file missed stdlib override"))
@@ -978,7 +986,7 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (when
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& top-file)
             "(define x : i64 1)\n\n")
           (io.panic "blanked inline-test file reported stdlib override"))
@@ -989,7 +997,7 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (unless
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& nested-file)
             "(define y : i64 0)\n")
           (io.panic "modified nested file missed stdlib override"))
@@ -1092,10 +1100,7 @@
     (for [index (iterator.range 0 (array-length row.functions))]
       (let
         [fn : hydrate.TliHydratedFunction
-          (hydrate.tli-hydrate-function
-            (& (array-ref row.functions index))
-            (& row.name)
-            (hydrate.tli-hydrate-name (& row.name)))]
+          (hydrate.tli-hydrate-function (& (array-ref row.functions index)))]
         (when
           (!= (bit-and fn.effect-flags 8) 0)
           (match (ast.ty-node-get fn.signature-id)
@@ -1556,6 +1561,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref bodies 0)
@@ -1777,6 +1783,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -2796,6 +2803,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref mods 1)
@@ -2818,6 +2826,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref ext-refs 0)
@@ -3052,6 +3061,108 @@
         (when (= same n) (return at))))
     (io.panic "the bundle has no such text")))
 
+(define (tli-test-source-macro [name : String] [identity : String]) : tli.TliMacroHandle
+  (tli.TliMacroHandle
+    name
+    "stdlib.leaf"
+    identity
+    0
+    (cast 0 : u8)
+    (__tl_make-array tli.TliMacroParam 0)
+    -1
+    (make-array u8 32)))
+
+(define (tli-test-project-source-macros!
+  [facts : (&mut hydrate.TliHydratedFacts)]
+  [owner : i64]
+  [provenance : i64]) : unit
+  (let
+    [row : tli.TliModuleRecord
+      (tli-hydrate-fixture-module "stdlib.leaf" "start" 0)]
+    [multi : hydrate.TliMultiCatalog
+      (hydrate.tli-multi-catalog-new (arena.tl_arena_current))]
+    [digest : (Array u8 32) (make-array u8 32)]
+    (set! row.source-path "stdlib/leaf.tl")
+    (set! (array-ref digest 3) (cast 7 : u8))
+    (set! row.source-sha256 digest)
+    (set!
+      row.macros
+      (__tl_make-array
+        (tli-test-source-macro "first" "stdlib.leaf/first")
+        (tli-test-source-macro "second" "stdlib.leaf/second")))
+    (let
+      [bundle : tli.TliBundle
+        (tli.TliBundle
+          0
+          "build"
+          "target"
+          (__tl_make-array row)
+          (__tl_make-array tli.TliCompactGlobal 0)
+          (__tl_make-array tli.TliCompactBodyEntry 0))]
+      (match (hydrate.tli-multi-catalog-attach-bundle!
+        (&mut multi)
+        (arena.tl_arena_current)
+        true
+        ""
+        ""
+        ""
+        "/libstdlib.a"
+        (tlci.tlci-spmd-callables-empty)
+        (tli-test-owned-directory (& (codec.tli-encode-bundle (& bundle))))
+        (& (make-array u8 32))
+        (cfg_core.compiler-cfg-enable (cfg_core.compiler-cfg-empty) "feature"))
+        [(Ok _) unit]
+        [(Err m) (io.panic m)]))
+    (match (hydrate.tli-multi-project-module-closure!
+      (&mut multi)
+      facts
+      "stdlib.leaf"
+      (sym_i64_env.sym-i64-empty)
+      (ast.ast-node-pool-context-new-with-capacities 4 4))
+      [(Err failure) (io.panic failure.message)]
+      [(Ok decls paths _ _)
+        (test.assert-i64-eq decls.len 3 "marker and both macros")
+        (for [i (iterator.range 0 3)]
+          (test.assert-i64-eq
+            (ast.ast-decl-path-list-owner-id (& paths) i -1)
+            owner
+            "macro owner")
+          (test.assert-i64-eq
+            (ast.ast-decl-path-list-provenance-id (& paths) i -1)
+            provenance
+            "macro provenance"))])
+    (let
+      [bundle (&mut (array-ref multi.bundles.slots 0))]
+      [names : (__tl_dyn-array String)
+        (replace! bundle.cfg-names (__tl_make-array String 0))]
+      (set! (array-ref names 0) "changed"))))
+
+(test
+  tli-macro-fallback-owns-record-source
+  (let
+    [facts : hydrate.TliHydratedFacts (hydrate.tli-hydrated-facts-new 1)]
+    [owner : i64 (intern.intern "stdlib.leaf")]
+    [path : i64 (intern.intern "stdlib/leaf.tl")]
+    [provenance : i64 (intern.intern "<tli-stdlib>:stdlib/leaf.tl")]
+    (tli-test-project-source-macros! (&mut facts) owner provenance)
+    (test.assert-i64-eq facts.macros.len 2 "both fallback entries")
+    (for [i (iterator.range 0 2)]
+      (let
+        [source (hydrate.tli-hydrated-facts-macro-source (& facts) i)]
+        (test.assert-i64-eq source.module-id owner "defining module")
+        (test.assert-i64-eq source.source-path-id path "defining source path")
+        (test.assert-i64-eq
+          (cast (array-ref source.source-sha256 3) : i64)
+          7
+          "defining digest")
+        (test.assert-string-eq
+          (& (array-ref source.source-cfg-names 0))
+          "feature"
+          "retained cfg")
+        (let
+          [names : (__tl_dyn-array String) source.source-cfg-names]
+          (set! (array-ref names 0) "edited"))))))
+
 (test tli-deferred-row-hydrates-on-demand (tli-test-deferred-row "" ""))
 
 (test
@@ -3127,3 +3238,36 @@
         (not (tli-test-open-selection? (& root) false))
         "directory as selector"))
     (pgt.remove-tree (& root))))
+
+(test
+  tli-hydrate-generated-conflict-fails-closed
+  (let
+    [a : tli.TliModuleRecord (tli-hydrate-fixture-module "mod.a" "" 0)]
+    [b : tli.TliModuleRecord (tli-hydrate-fixture-module "mod.b" "" 0)]
+    [facts : hydrate.TliHydratedFacts (hydrate.tli-hydrated-facts-new 2)]
+    (set!
+      a.generated
+      (__tl_make-array
+        (tli.TliGeneratedRow "stdlib.vector.generated.i64" "sort!" 111)))
+    (set!
+      b.generated
+      (__tl_make-array
+        (tli.TliGeneratedRow "stdlib.vector.generated.i64" "sort!" 111)))
+    (hydrate.tli-hydrate-generated! (&mut facts) (& a) (intern.intern "a.tl"))
+    (hydrate.tli-hydrate-generated! (&mut facts) (& b) (intern.intern "b.tl"))
+    (test.assert-true
+      (match (& facts.failure)
+        [(hydrate.TliOptionalFailure.No) true]
+        [_ false])
+      "matching hydrated generated rows succeed")
+    (set!
+      b.generated
+      (__tl_make-array
+        (tli.TliGeneratedRow "stdlib.vector.generated.i64" "sort!" 222)))
+    (hydrate.tli-hydrate-generated! (&mut facts) (& b) (intern.intern "b.tl"))
+    (test.assert-true
+      (match (& facts.failure)
+        [(hydrate.TliOptionalFailure.Some failure)
+          (string.contains (& failure.message) "incompatible generated module")]
+        [_ false])
+      "conflicting hydrated generated rows fail closed immediately")))

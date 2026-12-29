@@ -12,6 +12,15 @@
 (import lsp_vector_families as lvf)
 (import (vector.vector lvf.LspDeclEntry core) as lsp_decl_vec)
 
+(define (lsp-decl-vec-get
+  [decls : (& decls lsp_decl_vec.Vec)]
+  [index : i64]
+  [fallback : lvf.LspDeclEntry])
+  (:cold) : lvf.LspDeclEntry
+  (if (and (>= index 0) (< index (lsp_decl_vec.len decls)))
+    (lvf.lsp-decl-entry-clone (lvf.lsp-decl-vec-ref decls index))
+    fallback))
+
 ;; --------------------------------------------------------------------------
 ;; lsp-find-form-at-offset / lsp-find-form-end-at-offset
 ;; --------------------------------------------------------------------------
@@ -116,9 +125,9 @@
     (if (and (= foo-idx 0) (= baz-idx 2))
       (let
         [foo-entry : lvf.LspDeclEntry
-          (lvf.lsp-decl-vec-get (& decls) foo-idx (lsp.lsp-decl-entry-fallback))]
+          (lsp-decl-vec-get (& decls) foo-idx (lsp.lsp-decl-entry-fallback))]
         [baz-entry : lvf.LspDeclEntry
-          (lvf.lsp-decl-vec-get (& decls) baz-idx (lsp.lsp-decl-entry-fallback))]
+          (lsp-decl-vec-get (& decls) baz-idx (lsp.lsp-decl-entry-fallback))]
         [moved : String
           (format_tests.format-rules-render-source-width
             (lsp.lsp-move-form-after text foo-entry baz-entry)

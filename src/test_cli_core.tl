@@ -8369,11 +8369,7 @@
               [root-module? : bool
                 (and
                   (= file-index 0)
-                  (not
-                    (compiler_load.compiler-load-seen-module-contains?
-                      seen
-                      (& mod-name)
-                      mod-id))
+                  (not (sym_i64_env.sym-i64-contains-id seen mod-id))
                   (not
                     (compiler_load.compiler-load-stdlib-import?
                       (compiler_load.compiler-load-normalize-path (& source)))))]
@@ -8422,6 +8418,29 @@
                 [(Err _)
                   (set! err-msg (str_cat.str-cat "load failed for " source))])
               (+= cursor 1))))
+        (when
+          (string.eq err-msg "")
+          (let
+            [pools : ast.AstNodePoolContext
+              (ast.ast-node-pool-context-capture-active)]
+            [drained : compiler_load.ResultCompilerLoadWithPaths
+              (compiler_load.compiler-load-drain-deferred-imports-for-state
+                (&mut (compiler_load.compiler-load-serial-test-session-state))
+                seen
+                effective-roots
+                pools)]
+            (unsafe
+              (ast.ast-node-pool-context-install! pools))
+            (match drained
+              [(Ok drained-decls drained-paths _ next-seen)
+                (set! seen next-seen)
+                (tltest-combined-push-decls!
+                  (&mut acc-decls)
+                  (&mut acc-paths)
+                  (&mut origins)
+                  drained-decls
+                  drained-paths)]
+              [(Err _) (set! err-msg "deferred import load failed")])))
         (compiler_load.compiler-load-surface-summary-load-exit!)
         (parser.compiler-parse-decl-origin-alias-vec-register!
           (& acc-decls)

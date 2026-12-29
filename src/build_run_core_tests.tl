@@ -135,9 +135,9 @@
   (let
     [metadata-inputs : build_run.SourceToolNativeLink
       (match (parser.parse-ast-source
-        "(extern (first) : i64 (:link-lib \"m\"))
-         (extern (second) : i64 (:link-lib \"m\") (:link-search \"native\") (:link-arg \"-Wl,a\"))
-         (extern (unannotated) : i64)")
+        "(unsafe (extern (first) : i64 (:link-lib \"m\")))
+         (unsafe (extern (second) : i64 (:link-lib \"m\") (:link-search \"native\") (:link-arg \"-Wl,a\")))
+         (unsafe (extern (unannotated) : i64))")
         [(Ok (Program decls))
           (build_run.source-tool-link-inputs-from-decls
             (& (deref decls))
@@ -272,10 +272,10 @@
 
 (define (source-tool-windows-assembly-object-smoke-ok?) : bool
   (match (source_tests.assemble-source-for-target
-    "(extern (unused-direct [value : i64]) : i64
-  (:symbol \"typelisp_unused_direct\"))
-(extern unused-data (:symbol \"typelisp_unused_data\") : i64)
-(extern unused-fnptr (:symbol \"typelisp_unused_fnptr\") : (CFunc non-null (-> i64 i64)))
+    "(unsafe (extern (unused-direct [value : i64]) : i64
+  (:symbol \"typelisp_unused_direct\")))
+(unsafe (extern unused-data (:symbol \"typelisp_unused_data\") : i64))
+(unsafe (extern unused-fnptr (:symbol \"typelisp_unused_fnptr\") : (CFunc non-null (-> i64 i64))))
 (define (main) : i64 0)"
     (Windows))
     [(Ok obj)
@@ -297,11 +297,11 @@
 
 (define (source-tool-windows-extern-relocations-smoke-ok?) : bool
   (match (source_tests.assemble-source-for-target
-    "(extern (a) : i64 (:symbol \"GetStdHandle\"))
-(extern (b) : i64 (:symbol \"NtCreateFile\"))
-(extern (c) : i64 (:symbol \"GetCurrentProcessId\"))
-(extern (d) : i64 (:symbol \"NtOpenFile\"))
-(define (main) : i64 (+ (a) (b) (c) (d)))"
+    "(unsafe (extern (a) : i64 (:symbol \"GetStdHandle\")))
+(unsafe (extern (b) : i64 (:symbol \"NtCreateFile\")))
+(unsafe (extern (c) : i64 (:symbol \"GetCurrentProcessId\")))
+(unsafe (extern (d) : i64 (:symbol \"NtOpenFile\")))
+(define (main) : i64 (+ (unsafe (a)) (unsafe (b)) (unsafe (c)) (unsafe (d))))"
     (Windows))
     [(Ok obj)
       (and
@@ -1258,9 +1258,9 @@
       "a.tl"
       (ci.intern "a.tl"))
     (match (parser.parse-ast-source
-      "(extern (first) : i64
+      "(unsafe (extern (first) : i64
   (:link-search \"native\")
-  (:link-lib \"m\"))")
+  (:link-lib \"m\")))")
       [(Ok (Program decls))
         (let
           [inputs : build_run.SourceToolNativeLink

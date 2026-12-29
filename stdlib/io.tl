@@ -58,7 +58,8 @@
 ;: directly, mirroring how the Linux side issues raw syscalls.
 (cfg
   windows
-  (extern (io-win-get-std-handle [arg0 : i32]) : i64 (:symbol "GetStdHandle")))
+  (unsafe
+    (extern (io-win-get-std-handle [arg0 : i32]) : i64 (:symbol "GetStdHandle"))))
 
 (cfg
   windows
@@ -94,7 +95,8 @@
 
 (cfg
   windows
-  (extern (io-win-are-file-apis-ansi) : i32 (:symbol "AreFileApisANSI")))
+  (unsafe
+    (extern (io-win-are-file-apis-ansi) : i32 (:symbol "AreFileApisANSI") (:safe))))
 
 (cfg
   windows
@@ -145,7 +147,10 @@
   (unsafe
     (extern (io-win-get-file-attributes-wide [arg0 : (Ptr u16)]) : i32 (:symbol "GetFileAttributesW"))))
 
-(cfg windows (extern (io-win-get-last-error) : i32 (:symbol "GetLastError")))
+(cfg
+  windows
+  (unsafe
+    (extern (io-win-get-last-error) : i32 (:symbol "GetLastError") (:safe))))
 
 ;: Map fd 0/1/2 to stdin/stdout/stderr. Windows file HANDLEs have 32
 ;: significant bits. Sign-extend the i32 representation for the Win64 ABI.
@@ -153,9 +158,21 @@
   windows
   (define (io-windows-fd-handle [fd : i32]) : i64
     (cond
-      [(= fd (cast 0 : i32)) (io-win-get-std-handle (cast -10 : i32))]
-      [(= fd (cast 1 : i32)) (io-win-get-std-handle (cast -11 : i32))]
-      [(= fd (cast 2 : i32)) (io-win-get-std-handle (cast -12 : i32))]
+      [(= fd (cast 0 : i32))
+        (let
+          [arg0 : i32 (cast -10 : i32)]
+          (unsafe
+            (io-win-get-std-handle arg0)))]
+      [(= fd (cast 1 : i32))
+        (let
+          [arg0 : i32 (cast -11 : i32)]
+          (unsafe
+            (io-win-get-std-handle arg0)))]
+      [(= fd (cast 2 : i32))
+        (let
+          [arg0 : i32 (cast -12 : i32)]
+          (unsafe
+            (io-win-get-std-handle arg0)))]
       [else (cast fd : i64)])))
 
 (cfg
@@ -521,7 +538,8 @@
 ;: former backend `exit` CRT-ABI shim.
 (cfg
   windows
-  (extern (io-win-exit-process [arg0 : i32]) : never (:symbol "ExitProcess")))
+  (unsafe
+    (extern (io-win-exit-process [arg0 : i32]) : never (:symbol "ExitProcess") (:safe))))
 
 (cfg
   windows
@@ -604,7 +622,10 @@
   (unsafe
     (extern (io-linux-error-word) : (MutPtr i64) (:symbol "tl_thread_local_word_addr"))))
 
-(cfg windows (extern (io-win-tls-alloc) : u32 (:symbol "TlsAlloc")))
+(cfg
+  windows
+  (unsafe
+    (extern (io-win-tls-alloc) : u32 (:symbol "TlsAlloc") (:safe))))
 
 ;; Win64 TLS values are pointer-sized. The slot carries an opaque i64,
 ;; so these bindings preserve the value's bits without dereferencing it.
@@ -620,7 +641,8 @@
 
 (cfg
   windows
-  (extern (io-win-set-last-error [code : i32]) : unit (:symbol "SetLastError")))
+  (unsafe
+    (extern (io-win-set-last-error [code : i32]) : unit (:symbol "SetLastError") (:safe))))
 
 ;; Zero means unused, -1 means a writer is allocating, and a positive
 ;; value is the zero-extended DWORD index plus one. A fresh thread's value is zero.
@@ -3183,12 +3205,16 @@
         (= stdin-buffer.data (cast 0 : u64))
         (let
           [previous : i64 (io_core.io-arena-current)]
-          (io_core.io-arena-set (io_core.io-arena-make))
+          (let
+            [arg0 : i64 (io_core.io-arena-make)]
+            (unsafe
+              (io_core.io-arena-set arg0)))
           (set!
             stdin-buffer.data
             (unsafe
               (io_core.io-file-ptr-addr (io_core.io-runtime-alloc 65536))))
-          (io_core.io-arena-set previous)))
+          (unsafe
+            (io_core.io-arena-set previous))))
       (let
         [got : i64
           (unsafe

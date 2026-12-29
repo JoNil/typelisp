@@ -131,20 +131,8 @@
   (Cancelled)
   (OverLimit))
 
-(define (plan-domain) : String
-  (string.copy (& inventory.git-inventory-domain)))
-
-(define plan-schema : i64
-  inventory.git-inventory-schema)
-
-(define (plan-commit [plan : (& owner Plan)]) : (& owner git.GitObjectId)
-  (& plan.commit))
-
 (define (plan-root [plan : (& owner Plan)]) : (& owner git.GitObjectId)
   (& plan.root))
-
-(define (plan-limits [plan : (& owner Plan)]) : (& owner Limits)
-  (& plan.limits))
 
 (define (plan-usage [plan : (& owner Plan)]) : (& owner Usage)
   (& plan.usage))
@@ -369,12 +357,10 @@
 
 (define (scoped-blob-length!
   [build : (&mut Builder)]
-  [leaf : arena.Arena]
   [at : (& Location)]
   [lookup : (-> String i64 SourceResult)]
   [digest : (-> String String)]) : i64
-  (with-escape
-    leaf
+  (with-scratch
     (let
       [remaining : i64 (- build.limits.total-blob-bytes build.usage.blob-bytes)]
       [ceiling : i64
@@ -579,7 +565,6 @@
 ;; above the current frame participate, so siblings may share a verified tree.
 (define (visit-tree
   [build : (&mut Builder)]
-  [leaf : arena.Arena]
   [current : (& position Position)]
   [handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
@@ -622,7 +607,6 @@
         (unsafe
           (read-tree!
             build
-            leaf
             current
             handle
             active
@@ -634,7 +618,6 @@
 
 (define (read-tree!
   [build : (&mut Builder)]
-  [leaf : arena.Arena]
   [current : (& position Position)]
   [handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
@@ -681,7 +664,6 @@
                 (unless
                   (visit-entry
                     build
-                    leaf
                     current
                     handle
                     active
@@ -705,7 +687,6 @@
 
 (define (visit-entry
   [build : (&mut Builder)]
-  [leaf : arena.Arena]
   [parent : (& Position)]
   [parent-handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
@@ -772,7 +753,7 @@
             [(DirectoryAdded _) 0]
             [(FileAdded)
               (if (preflight-lookup! build (& at))
-                (scoped-blob-length! build leaf (& at) lookup digest)
+                (scoped-blob-length! build (& at) lookup digest)
                 -1)])]
         (when (< length 0) (return false))
         (in-arena
@@ -790,7 +771,7 @@
             (let
               [path : String (path-copy-at build at.index)]
               [next : Position (Position at path)]
-              (visit-tree build leaf (& next) handle active lookup digest))]
+              (visit-tree build (& next) handle active lookup digest))]
           [_ true])))))
 
 (define (copy-kind [row : (& Entry)]) : inventory.GitInventoryKind
@@ -903,7 +884,6 @@
 
 (define (traverse-root!
   [build : (&mut Builder)]
-  [leaf : arena.Arena]
   [root : (& git.GitObjectId)]
   [lookup : (-> String i64 SourceResult)]
   [digest : (-> String String)]) : bool
@@ -918,7 +898,7 @@
           ""))]
     [active : (Array git.GitObjectId 129) (make-array git.GitObjectId 129)]
     (in-arena build.arena (init-row-chunks! build))
-    (visit-tree build leaf (& top) handle (&mut active) lookup digest)))
+    (visit-tree build (& top) handle (&mut active) lookup digest)))
 
 (define (build-plan
   [verified : (& binding git.GitVerifiedCommit)]
@@ -948,8 +928,7 @@
         (> size lim.work)
         (return (Err (plan-error (WorkLimit) -1 0 (& root.binary) ""))))
       (with
-        ([scratch (arena.make) arena.destroy-safe!]
-          [leaf (arena.make) arena.destroy-safe!])
+        ([scratch (arena.make) arena.destroy-safe!])
         (match (in-arena scratch (new-index (& lim)))
           [(Err issue)
             (Err
@@ -972,8 +951,7 @@
                     (__tl_make-array (__tl_dyn-array Entry) 0)
                     index
                     initial))]
-              [leaf-ref (in-arena leaf (arena.current))]
-              (if (traverse-root! (&mut build) leaf-ref root lookup digest)
+              (if (traverse-root! (&mut build) root lookup digest)
                 (let
                   [used : collision.GitCollisionLimits
                     (collision.git-collision-usage (& build.index))]

@@ -151,6 +151,8 @@ end-file
 
 # One load reads a constant element: nothing loads a pointer first.
 file direct.tl
+(import stdlib.string)
+
 (define primes : (Array i64 5) (array 2 3 5 7 11))
 (define names : (Array String 2) (array "ab" "cdef"))
 

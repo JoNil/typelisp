@@ -495,7 +495,7 @@ end
 
 ;; One rejection per origin class, each with a witness and call chain.
 (define (header-test-provenance-rejected) : String
-  "(defstruct Node\n  (:repr c)\n  (value i64))\n\n(extern (foreign-node) : (Ptr Node) (:symbol \"foreign_node\"))\n\n(define (local-address)\n  (:c-export \"prov_stack\") : (MutPtr i64)\n  (let\n    [x : i64 7]\n    (unsafe (ptr-addr-of x))))\n\n(define (round-trip [p : (Ptr Node)])\n  (:c-export \"prov_int\") : (Ptr Node)\n  (unsafe (int->ptr (ptr->int p) : (Ptr Node))))\n\n(define (loaded [pp : (Ptr (Ptr Node))])\n  (:c-export \"prov_load\") : (Ptr Node)\n  (unsafe (ptr-read pp)))\n\n(define (either [a : (Ptr Node)] [b : (Ptr Node)] [c : bool])\n  (:c-export \"prov_mixed\") : (Ptr Node)\n  (if c a b))\n\n(define (foreign)\n  (:c-export \"prov_foreign\") : (Ptr Node)\n  (unsafe (foreign-node)))\n\n(define (leak) : (MutPtr i64)\n  (let\n    [y : i64 1]\n    (unsafe (ptr-addr-of y))))\n\n(define (helper-leak [p : (Ptr Node)])\n  (:c-export \"prov_helper\") : (MutPtr i64)\n  (leak))\n\n(define (bytes-of [s : String]) : (Ptr u8)\n  (unsafe (string-data s)))\n\n(define (scratch)\n  (:c-export \"prov_scratch\") : (Ptr u8)\n  (bytes-of \"x\"))\n\n(define (apply-fn [g : (-> (Ptr Node) (Ptr Node))] [p : (Ptr Node)]) : (Ptr Node)\n  (g p))\n\n(define (same [p : (Ptr Node)]) : (Ptr Node)\n  p)\n\n(define (indirect [p : (Ptr Node)])\n  (:c-export \"prov_indirect\") : (Ptr Node)\n  (apply-fn same p))\n\n(define (alpha) : (MutPtr i64)\n  (let\n    [a : i64 1]\n    (unsafe (ptr-addr-of a))))\n\n(define (omega) : (MutPtr i64)\n  (let\n    [z : i64 2]\n    (unsafe (ptr-addr-of z))))\n\n(define (pick [c : bool])\n  (:c-export \"prov_pick\") : (MutPtr i64)\n  (if c (omega) (alpha)))\n")
+  "(defstruct Node\n  (:repr c)\n  (value i64))\n\n(unsafe (extern (foreign-node) : (Ptr Node) (:symbol \"foreign_node\")))\n\n(define (local-address)\n  (:c-export \"prov_stack\") : (MutPtr i64)\n  (let\n    [x : i64 7]\n    (unsafe (ptr-addr-of x))))\n\n(define (round-trip [p : (Ptr Node)])\n  (:c-export \"prov_int\") : (Ptr Node)\n  (unsafe (int->ptr (ptr->int p) : (Ptr Node))))\n\n(define (loaded [pp : (Ptr (Ptr Node))])\n  (:c-export \"prov_load\") : (Ptr Node)\n  (unsafe (ptr-read pp)))\n\n(define (either [a : (Ptr Node)] [b : (Ptr Node)] [c : bool])\n  (:c-export \"prov_mixed\") : (Ptr Node)\n  (if c a b))\n\n(define (foreign)\n  (:c-export \"prov_foreign\") : (Ptr Node)\n  (unsafe (foreign-node)))\n\n(define (leak) : (MutPtr i64)\n  (let\n    [y : i64 1]\n    (unsafe (ptr-addr-of y))))\n\n(define (helper-leak [p : (Ptr Node)])\n  (:c-export \"prov_helper\") : (MutPtr i64)\n  (leak))\n\n(define (bytes-of [s : String]) : (Ptr u8)\n  (unsafe (string-data s)))\n\n(define (scratch)\n  (:c-export \"prov_scratch\") : (Ptr u8)\n  (bytes-of \"x\"))\n\n(define (apply-fn [g : (-> (Ptr Node) (Ptr Node))] [p : (Ptr Node)]) : (Ptr Node)\n  (g p))\n\n(define (same [p : (Ptr Node)]) : (Ptr Node)\n  p)\n\n(define (indirect [p : (Ptr Node)])\n  (:c-export \"prov_indirect\") : (Ptr Node)\n  (apply-fn same p))\n\n(define (alpha) : (MutPtr i64)\n  (let\n    [a : i64 1]\n    (unsafe (ptr-addr-of a))))\n\n(define (omega) : (MutPtr i64)\n  (let\n    [z : i64 2]\n    (unsafe (ptr-addr-of z))))\n\n(define (pick [c : bool])\n  (:c-export \"prov_pick\") : (MutPtr i64)\n  (if c (omega) (alpha)))\n")
 
 ;; The `prov_pick` export with `alpha` and `omega` declared in swapped order.
 (define (header-test-provenance-rejected-permuted) : String
@@ -556,7 +556,8 @@ end
 
 ;; Poison reclaimed arena bytes so a diagnostic or table that still named the
 ;; released lowering or evidence arenas would read 0xA5 garbage.
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (header-test-provenance-poisoned [source : String]) : String
   (tl_arena_poison_enable)
@@ -616,7 +617,7 @@ end
           (test.assert-true
             (string.contains (& hdr) "#ifndef TYPELISP_FIXTURE_H")
             hdr)
-          (match (abi.ffi-abi-table-deserialize (& abi-text))
+          (match (abi.ffi-abi-table-deserialize-impl (& abi-text) true)
             [(Err msg)
               (io.panic
                 (str_cat.str-cat "abi round-trip failed: " msg "\n" abi-text))]
@@ -677,7 +678,7 @@ end
           (test.assert-true
             (string.contains (& abi-text) "module fixture\n")
             (string.copy (& abi-text)))
-          (match (abi.ffi-abi-table-deserialize (& abi-text))
+          (match (abi.ffi-abi-table-deserialize-impl (& abi-text) true)
             [(Err msg)
               (io.panic
                 (str_cat.str-cat "abi round-trip failed: " msg "\n" abi-text))]

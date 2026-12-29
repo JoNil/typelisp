@@ -91,24 +91,28 @@
 ;: Windows kernel32 `QueryPerformanceCounter` binding used for seed variation.
 (cfg
   windows
-  (extern (windows-query-performance-counter [arg0 : (MutPtr i64)]) : i32 (:symbol "QueryPerformanceCounter")))
+  (unsafe
+    (extern (windows-query-performance-counter [arg0 : (MutPtr i64)]) : i32 (:symbol "QueryPerformanceCounter"))))
 
 ;: Windows kernel32 `GetSystemTimeAsFileTime` binding used for seed variation.
 ;: Declared exactly as `stdlib.time` declares it (the FILETIME's low and high
 ;: `u32` halves): every declaration of a foreign symbol must agree.
 (cfg
   windows
-  (extern (windows-get-system-time-as-file-time [arg0 : (MutPtr u32)]) : unit (:symbol "GetSystemTimeAsFileTime")))
+  (unsafe
+    (extern (windows-get-system-time-as-file-time [arg0 : (MutPtr u32)]) : unit (:symbol "GetSystemTimeAsFileTime"))))
 
 ;: Windows kernel32 `GetCurrentProcessId` binding used for seed variation.
 (cfg
   windows
-  (extern (windows-get-current-process-id) : u32 (:symbol "GetCurrentProcessId")))
+  (unsafe
+    (extern (windows-get-current-process-id) : u32 (:symbol "GetCurrentProcessId") (:safe))))
 
 ;: Windows kernel32 `GetCurrentThreadId` binding used for seed variation.
 (cfg
   windows
-  (extern (windows-get-current-thread-id) : u32 (:symbol "GetCurrentThreadId")))
+  (unsafe
+    (extern (windows-get-current-thread-id) : u32 (:symbol "GetCurrentThreadId") (:safe))))
 
 ;: Linear sequence of non-negative weights in a contiguous backing array.
 (defstruct RandomWeightList
@@ -356,13 +360,19 @@
       [counter : (__tl_dyn-array i64) (__tl_make-array i64 1)]
       [file-time : (__tl_dyn-array u32) (__tl_make-array u32 2)]
       [_counter-ok : i32
-        (windows-query-performance-counter
+        (let
+          [arg0 : (MutPtr i64)
+            (unsafe
+              (__tl_array-data counter))]
           (unsafe
-            (__tl_array-data counter)))]
+            (windows-query-performance-counter arg0)))]
       [_file-time-ok : unit
-        (windows-get-system-time-as-file-time
+        (let
+          [arg0 : (MutPtr u32)
+            (unsafe
+              (__tl_array-data file-time))]
           (unsafe
-            (__tl_array-data file-time)))]
+            (windows-get-system-time-as-file-time arg0)))]
       [counter-seed : u64 (cast (array-ref counter 0) : u64)]
       [time-seed : u64
         (rotl64-17

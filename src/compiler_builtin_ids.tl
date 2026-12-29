@@ -1246,14 +1246,6 @@
 (define (state-ref [state : (& state CompilerBuiltinIdsState)] [index : i64]) : i64
   (array-ref state.ids index))
 
-;; State-owned CTFE builtin lookup: reads the state's own snapshot instead of
-;; the compatibility-global CTFE id array, so an uninstalled state's table can
-;; be queried without installing it.
-(define (state-ctfe-ref
-  [state : (& state CompilerBuiltinIdsState)]
-  [index : i64]) : i64
-  (array-ref state.ctfe-ids index))
-
 ;; State-owned table validation: does this state's builtin table belong to the
 ;; given intern generation and table id? Mirrors
 ;; `compiler-builtin-table-current?` for a state that may not be installed in
@@ -1265,12 +1257,6 @@
   (and
     (= (state-generation state) generation)
     (= (state-table-id state) table-id)))
-
-(define (state-set!
-  [state : (&mut state CompilerBuiltinIdsState)]
-  [index : i64]
-  [value : i64]) : unit
-  (set! (array-ref state.ids index) value))
 
 (define (compiler-builtin-ctfe-ref [index : i64]) : i64
   (array-ref compiler-builtin-ctfe-ids index))
@@ -2230,14 +2216,12 @@
 
 (define (compiler-builtin-lower-length-call-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)
-  (or
-    (compiler-builtin-id-any4?
-      name-id
-      compiler-builtin-id-array-length
-      compiler-builtin-id-length
-      compiler-builtin-id-string-length
-      compiler-builtin-id-private-array-length)
-    (= name-id compiler-builtin-id-tl-private-string-length)))
+  (compiler-builtin-id-any4?
+    name-id
+    compiler-builtin-id-array-length
+    compiler-builtin-id-length
+    compiler-builtin-id-private-array-length
+    compiler-builtin-id-tl-private-string-length))
 
 (define (compiler-builtin-lower-array-length-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)

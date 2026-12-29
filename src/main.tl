@@ -24,7 +24,8 @@
 ;; specialization as build/run/test.
 (cfg
   compiler-arena-sanitizer
-  (extern (cli-arena-sanitize-enable) : unit (:symbol "tl_arena_sanitize_enable")))
+  (unsafe
+    (extern (cli-arena-sanitize-enable) : unit (:symbol "tl_arena_sanitize_enable") (:safe))))
 
 (import stdlib.str_cat_runtime as str_cat)
 (cfg

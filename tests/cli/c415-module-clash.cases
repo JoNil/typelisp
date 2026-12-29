@@ -326,14 +326,14 @@ file -x app/typelisp.pkg
 (package (name "app") (version "1") (kind bin) (entry "src/{{each}}.tl") (dependencies (dep "../dep")))
 end-file
 file app/src/dep-first.tl
-(import dep.src.util as d) (import src.util as _mine) (cfg test (import stdlib.test))
+(import dep.src.util as d) (import src.util as _mine) (cfg test (import stdlib.runtime))
 (define (main) : i64 (d.two))
-(test value (test.assert-i64-eq (main) 2 "value"))
+(test value (unless (= (main) 2) (runtime.os-exit 1)))
 end-file
 file app/src/root-first.tl
-(import src.util as _mine) (import dep.src.util as d) (cfg test (import stdlib.test))
+(import src.util as _mine) (import dep.src.util as d) (cfg test (import stdlib.runtime))
 (define (main) : i64 (d.two))
-(test value (test.assert-i64-eq (main) 2 "value"))
+(test value (unless (= (main) 2) (runtime.os-exit 1)))
 end-file
 cwd {{dir}}
 step check
