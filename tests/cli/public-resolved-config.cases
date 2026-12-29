@@ -326,6 +326,7 @@ sh chmod +x "{{dir}}/worker.sh" "{{dir}}/wrong-tool/ld"
 # A dependency manifest can exceed the maximum size of a single exec argument.
 sh awk 'BEGIN { for (i = 0; i < 8192; i++) print "; frozen manifest input" }' >> "{{dir}}/dep/typelisp.pkg"
 sh mkdir -p "{{dir}}/original-tools" && cp "{{work}}/inherited-ld.sh" "{{dir}}/original-tools/ld" && chmod +x "{{dir}}/original-tools/ld"
+sh if [ -n "${XDG_CONFIG_HOME:-}" ] && [ -d "$XDG_CONFIG_HOME/typelisp/toolchain-profiles" ]; then cp -R "$XDG_CONFIG_HOME/typelisp/toolchain-profiles" "{{dir}}/serial-config/typelisp/"; fi
 step serial-package
 exec env -u COMPILER_PATH XDG_CONFIG_HOME="{{dir}}/serial-config" LIBRARY_PATH=original-native-input PATH="{{dir}}/original-tools:$PATH" "{{compiler}}" build --manifest-path "{{dir}}/typelisp.pkg" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 stderr empty

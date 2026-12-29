@@ -751,13 +751,26 @@ cc_ensure_host_toolchain_profile() {
         _hp_cfg="$_hp_root/config"
         _hp_sel="$_hp_cfg/typelisp/toolchain-profiles/selected-linux.selection"
         if [ ! -f "$_hp_sel" ]; then
-            _hp_probes="$_hp_root/probes.$$"
-            mkdir -p "$_hp_cfg" "$_hp_probes"
-            XDG_CONFIG_HOME="$_hp_cfg" "$COMPILER" toolchain discover-linux \
-                --driver "$_hp_driver" --dialect "$_hp_dialect" \
-                --scratch "$_hp_probes" --runtime-floor 2.17 \
-                --profile-id host-ci --store --select dyn-nonpie >/dev/null 2>&1 || true
-            rm -rf "$_hp_probes"
+            mkdir -p "$_hp_root/profile-lock" "$_hp_cfg"
+            # Parallel gates share this checkout and profile store; serialize
+            # creation so only one imports, never a conflicting empty-head race.
+            (
+                BOUNDED_POOL_LOCK_SECONDS=900 \
+                    bounded_pool_lock "$_hp_root/profile-lock"
+                trap 'bounded_pool_unlock "$_hp_root/profile-lock"' EXIT
+                trap 'exit 1' HUP INT TERM
+                if [ ! -f "$_hp_sel" ]; then
+                    _hp_probes="$_hp_root/probes.$$"
+                    mkdir -p "$_hp_probes"
+                    XDG_CONFIG_HOME="$_hp_cfg" "$COMPILER" toolchain discover-linux \
+                        --driver "$_hp_driver" --dialect "$_hp_dialect" \
+                        --scratch "$_hp_probes" --runtime-floor 2.17 \
+                        --profile-id host-ci --store --select dyn-nonpie >/dev/null 2>&1 || true
+                    rm -rf "$_hp_probes"
+                fi
+                bounded_pool_unlock "$_hp_root/profile-lock"
+                trap - EXIT
+            ) || true
         fi
         if [ -f "$_hp_sel" ]; then
             XDG_CONFIG_HOME=$_hp_cfg
@@ -786,12 +799,24 @@ cc_ensure_host_toolchain_profile() {
         _hp_cfg_native=$(cc_native_path "$_hp_cfg")
         _hp_sel="$_hp_cfg/typelisp/toolchain-profiles/selected-windows.selection"
         if [ ! -f "$_hp_sel" ]; then
-            mkdir -p "$_hp_cfg"
-            APPDATA="$_hp_cfg_native" "$COMPILER" toolchain import-windows \
-                --vc-lib "$_hp_vc" --ucrt-lib "$_hp_ucrt" --um-lib "$_hp_um" \
-                --linker "$_hp_link" --archiver "$_hp_tooldir/lib.exe" \
-                --family msvc --toolset-version "$_hp_toolset" --sdk-version "$_hp_sdkver" \
-                --crt-modes md --profile-id host-ci --store --select md.console >/dev/null 2>&1 || true
+            mkdir -p "$_hp_root/profile-lock" "$_hp_cfg"
+            # Parallel gates share this checkout and profile store; serialize
+            # creation so only one imports, never a conflicting empty-head race.
+            (
+                BOUNDED_POOL_LOCK_SECONDS=900 \
+                    bounded_pool_lock "$_hp_root/profile-lock"
+                trap 'bounded_pool_unlock "$_hp_root/profile-lock"' EXIT
+                trap 'exit 1' HUP INT TERM
+                if [ ! -f "$_hp_sel" ]; then
+                    APPDATA="$_hp_cfg_native" "$COMPILER" toolchain import-windows \
+                        --vc-lib "$_hp_vc" --ucrt-lib "$_hp_ucrt" --um-lib "$_hp_um" \
+                        --linker "$_hp_link" --archiver "$_hp_tooldir/lib.exe" \
+                        --family msvc --toolset-version "$_hp_toolset" --sdk-version "$_hp_sdkver" \
+                        --crt-modes md --profile-id host-ci --store --select md.console >/dev/null 2>&1 || true
+                fi
+                bounded_pool_unlock "$_hp_root/profile-lock"
+                trap - EXIT
+            ) || true
         fi
         if [ -f "$_hp_sel" ]; then
             APPDATA=$_hp_cfg_native
