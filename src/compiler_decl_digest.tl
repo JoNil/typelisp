@@ -494,7 +494,12 @@
 
 (define (repr! [w : (&mut (Out a))] [value : (& ast.AstStructRepr)]) : unit
   (match (ast.ast-struct-repr-value-ref value)
-    [(Default) (num! w 0)]
+    [(Default align aligns)
+      (put!
+        w
+        (num! 0)
+        (num! align)
+        (each (ast.ast-field-aligns-len aligns) field-align! aligns))]
     [(C align aligns)
       (put!
         w
@@ -534,7 +539,7 @@
   [xs : (& ast.AstExternLinkInputList)]
   [i : i64]) : unit
   (match (& (array-ref xs.slots i))
-    [(ast.AstExternLinkInput kind input _)
+    [(ast.AstExternLinkInput kind input _ _)
       (put! w (num! (tag kind)) (text! input))]))
 
 (define (extern-metadata!

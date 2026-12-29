@@ -37,7 +37,7 @@ awk -F'|' '
     /^error/ && text == "" { text = $0 }
     END { exit bad }' "$dir/out"
 end-file
-sh cp "{{root}}/tests/fixtures/generated-digest/parts.txt" "{{dir}}/table"
+sh cp "{{root}}/tests/fixtures/generated-digest/parts.in" "{{dir}}/table"
 sh sh "{{dir}}/table.sh" "{{compiler}}" "{{dir}}"
 
 # An expression macro, `for` and `when` in a generated body, twice (#12787).
