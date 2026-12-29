@@ -15,6 +15,11 @@
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
+(import (vector.vector source_overlay.CompilerSourceOverlayEntry core) as overlay_entry_vec)
+
+(define (compiler-source-overlay-entry-count
+  [overlay : (& overlay source_overlay.CompilerSourceOverlay)]) : i64
+  (overlay_entry_vec.len (& overlay.entries)))
 
 (define overlay-test-a : String
   "(import b)
@@ -930,10 +935,7 @@
       (source_overlay.compiler-source-content-eq?
         (& again.content)
         (& first.content))
-      (=
-        (source_overlay.compiler-source-overlay-entry-count
-          (& provider.overlay))
-        0))))
+      (= (compiler-source-overlay-entry-count (& provider.overlay)) 0))))
 
 (define (compiler-source-overlay-tests-ok?) : bool
   (and

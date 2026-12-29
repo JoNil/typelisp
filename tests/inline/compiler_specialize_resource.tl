@@ -1,5 +1,6 @@
 ;; Owner isolation and diagnostic order for resource specialization.
 (import compiler_specialize as spec)
+(import tests.compiler_specialize_tests as spec_tests)
 (import compiler_typecheck_core as tc_core)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
@@ -139,29 +140,29 @@
                   (let
                     [decls : ast.AstDeclList (deref boxed-decls)]
                     (test.assert-true
-                      (spec.compiler-specialize-decl-list-defines?
+                      (spec_tests.compiler-specialize-decl-list-defines?
                         decls
                         "__tl_specialized_pick_i64_1_none")
                       "own initializer sees template")
                     (test.assert-true
-                      (spec.compiler-specialize-decl-list-defines?
+                      (spec_tests.compiler-specialize-decl-list-defines?
                         decls
                         "__tl_specialized_pick_i64_2_none")
                       "own cleanup sees template")
                     (test.assert-true
                       (not
-                        (spec.compiler-specialize-decl-list-defines?
+                        (spec_tests.compiler-specialize-decl-list-defines?
                           decls
                           "__tl_specialized_pick_i64_3_none"))
                       "later initializer sees resource")
                     (test.assert-true
                       (not
-                        (spec.compiler-specialize-decl-list-defines?
+                        (spec_tests.compiler-specialize-decl-list-defines?
                           decls
                           "__tl_specialized_pick_i64_4_none"))
                       "body sees resource")
                     (test.assert-true
-                      (spec.compiler-specialize-decl-list-defines?
+                      (spec_tests.compiler-specialize-decl-list-defines?
                         decls
                         "__tl_specialized_pick_i64_5_none")
                       "sibling restores template"))])]

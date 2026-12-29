@@ -14,6 +14,7 @@
 (import compiler_ir_types as ir)
 (import compiler_ir_text as irt)
 (import compiler_ast_types as ast)
+(import compiler_ast_types_tests as ast_tests)
 (import compiler_builtin_ids as cbi)
 (import stdlib.string)
 (import stdlib.test)
@@ -3996,7 +3997,7 @@
       (ast.ast-node-pool-context-new-with-capacities 4 16)]
     [cursor : u64 (ast.ast-type-pool-cell-cursor job.type-pool)]
     [i64-a : i64 (ast.ast-node-pool-context-type-push job (I64))]
-    [_clear1 : unit (ast.ast-node-pool-context-type-dedup-clear! job)]
+    [_clear1 : unit (ast_tests.ast-node-pool-context-type-dedup-clear! job)]
     [i64-b : i64 (ast.ast-node-pool-context-type-push job (I64))]
     [list-a : i64
       (ast.ast-type-pool-list-intern! cursor (& (__tl_make-array i64-a)) 1)]
@@ -4005,7 +4006,7 @@
     [lifetimes : i64
       (ast.ast-type-pool-list-intern! cursor (& (__tl_make-array 11)) 1)]
     [func-a : i64 (ast.ast-node-pool-context-type-push job (Func list-a i64-a))]
-    [_clear2 : unit (ast.ast-node-pool-context-type-dedup-clear! job)]
+    [_clear2 : unit (ast_tests.ast-node-pool-context-type-dedup-clear! job)]
     [func-b : i64 (ast.ast-node-pool-context-type-push job (Func list-b i64-b))]
     [bases : i64 (ast.ast-node-pool-context-type-segment-bases (& job))]
     [zii : ir.CompilerIrType (ir.CompilerIrType 0)]

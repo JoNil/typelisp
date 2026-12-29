@@ -1,5 +1,6 @@
 ;; #9581: canonical type-ID equality on the job's type-walk table.
 (import compiler_ast_types as ast)
+(import compiler_ast_types_tests as ast_tests)
 (import compiler_typecheck_core as tc)
 (import compiler_check_core as check_core)
 (import compiler_intern as ci)
@@ -19,13 +20,13 @@
 ;; neither side is deduplicated against the other (or against itself).
 (define (canon-eq-raw-dag [depth : i64] [leaf : ast.AstType]) : i64
   (let
-    [node : i64 (ast.ty-node-push-raw (& leaf))]
+    [node : i64 (ast_tests.ty-node-push-raw (& leaf))]
     (for [_level (iterator.range 0 depth)]
       (let
         [children : ast.AstTypeList (ast.ast-type-list-with-capacity 2)]
         (ast.ast-type-list-push (&mut children) node)
         (ast.ast-type-list-push (&mut children) node)
-        (set! node (ast.ty-node-push-raw (& (ast.ast-ty-tuple children))))))
+        (set! node (ast_tests.ty-node-push-raw (& (ast.ast-ty-tuple children))))))
     node))
 
 (define (canon-eq-pair [a : i64] [b : i64]) : i64
@@ -56,7 +57,7 @@
 (define (canon-eq-push-raw [ty : ast.AstType]) : i64
   (let
     [node : ast.AstType ty]
-    (ast.ty-node-push-raw (& node))))
+    (ast_tests.ty-node-push-raw (& node))))
 
 (define (canon-eq-push [ty : ast.AstType]) : i64
   (let

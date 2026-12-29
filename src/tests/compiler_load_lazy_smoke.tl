@@ -13,6 +13,7 @@
 (import compiler_diagnostic as cdiag)
 (import compiler_intern as ci)
 (import compiler_parse_core as parser)
+(import compiler_parse_core_tests as parse_tests)
 (import read as reader)
 (import sym_i64_env)
 
@@ -894,7 +895,7 @@
 (define (lazy-semantic-origin-same-defstruct-ok?
   [decls : (& decls ast.AstDeclList)]
   [slot : i64]) : bool
-  (match (parser.compiler-parse-semantic-origin-run decls slot)
+  (match (parse_tests.compiler-parse-semantic-origin-run decls slot)
     [(Some run)
       (let
         [type-origin : parser.CompilerParseSemanticOrigin

@@ -2551,7 +2551,7 @@
                         (= after.rows warm.rows)
                         (= after.origins.runs warm.origins.runs)
                         (= after.origins.occurrences warm.origins.occurrences)
-                        (= (ast.ast-node-protected-journal-count) 0)
+                        (= (ast_tests.ast-node-protected-journal-count) 0)
                         (match (ast.ast-node-get node)
                           [(Var id) (= id cbi.compiler-builtin-id-fix-input)]
                           [_ false])
@@ -4827,13 +4827,13 @@
     [main-path-id : i64
       (load.compiler-load-source-path-id "C:/pkg/src/main.tl")]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "target/exp/compiler-load-owner/stdlib/runtime.tl"
         runtime-path-id
-        (ast.ast-decl-path-cons-with-owner-id
+        (ast_tests.ast-decl-path-cons-with-owner-id
           "C:/pkg/src/main.tl"
           main-path-id
-          (ast.ast-decl-path-cons-with-owner-id
+          (ast_tests.ast-decl-path-cons-with-owner-id
             "C:/pkg/src/main.tl"
             main-path-id
             (ast.ast-decl-path-list-new))))]

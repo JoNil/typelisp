@@ -18,6 +18,12 @@
 ;; lint-allow: unused-import
 (import compiler_intern.InternSyntaxId)
 
+;; lint-allow: unused-import
+(import compiler_intern.InternStructuralEntry)
+
+;; lint-allow: unused-import
+(import compiler_intern.InternSlotId)
+
 (cfg
   test
   (define (intern-id-size) : i64
@@ -28,10 +34,117 @@
   (define (intern-syntax-id-size) : i64
     (comptime (size-of (type InternSyntaxId)))))
 
+;; Moved from compiler_intern.tl: test-only intern inspection helpers.
+(defmacro (intern-structural-table-first-slot
+  [table : Expr]
+  [kind : Expr]
+  [left : Expr]
+  [middle : Expr]
+  [right : Expr]) : i64
+  `(bit-and
+    (ci.intern-structural-slot-mix
+      (ci.intern-structural-hash ,kind ,left ,middle ,right))
+    (- (array-length (__tl-project-field-name ,table "map-slots")) 1)))
+
+(define (intern-bucket [hash : i64] [capacity : i64]) : i64
+  (bit-and hash (- capacity 1)))
+
+(define (intern-structural-record-slot-bytes) : i64
+  (+
+    (comptime (size-of (type InternStructuralEntry)))
+    (+
+      (comptime (size-of (type String)))
+      (comptime (size-of (type InternSlotId))))))
+
+(define (intern-structural-generations-made-count) : i64
+  (__tl-project-field
+    (array-ref ci.intern-process-counters 0)
+    structural-generations-made))
+
+(define (intern-structural-generations-live) : i64
+  (let
+    [counters (& (array-ref ci.intern-process-counters 0))]
+    (-
+      counters.structural-generations-made
+      counters.structural-generations-destroyed)))
+
+(define (intern-compat-state-generated-next-id
+  [state : (& state ci.InternCompatState)]) : i64
+  (unsafe
+    (__tl-project-field
+      (deref (int->ptr state.core-address : (Ptr ci.CompilerInternCore)))
+      generated-next-id)))
+
+(define (intern-compat-state-core-ptr [state : (& state ci.InternCompatState)]) : (Ptr
+    ci.CompilerInternCore)
+  (unsafe
+    (int->ptr state.core-address : (Ptr ci.CompilerInternCore))))
+
+(define (intern-compat-state-persistent-arena-floor-mark
+  [state : (& state ci.InternCompatState)]) : i64
+  (unsafe
+    (__tl-project-field
+      (deref (int->ptr state.core-address : (Ptr ci.CompilerInternCore)))
+      persistent-arena-floor-mark)))
+
+(define (intern-compat-state-persistent-substring
+  [state : (&mut state ci.InternCompatState)]
+  [text : (& text str)]
+  [start : i64]
+  [len : i64]) : String
+  (ci.intern-core-persistent-substring
+    (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))
+    text
+    start
+    len))
+
+(define (intern-compat-state-structural-table-owner
+  [state : (& state ci.InternCompatState)]) : i64
+  (unsafe
+    (__tl-project-field
+      (deref
+        (ptr-cast
+          (__tl_array-data
+            (deref (int->ptr state.core-address : (Ptr ci.CompilerInternCore))).structural-table-cell)
+          : (Ptr ci.InternStructuralTable)))
+      owner)))
+
+(define (intern-compat-state-structural-table-entries-address
+  [state : (& state ci.InternCompatState)]) : u64
+  (unsafe
+    (ptr->int
+      (ptr-cast
+        (__tl_array-data
+          (deref
+            (ptr-cast
+              (__tl_array-data
+                (deref
+                  (int->ptr state.core-address : (Ptr ci.CompilerInternCore))).structural-table-cell)
+              : (Ptr ci.InternStructuralTable))).entries)
+        : (Ptr u8)))))
+
+(define (intern-compat-state-structural-entries-capacity
+  [state : (& state ci.InternCompatState)]) : i64
+  (array-length
+    (__tl-project-field
+      (array-ref
+        (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).structural-table-cell
+        0)
+      entries)))
+
+(define (intern-compat-state-structural-map-capacity
+  [state : (& state ci.InternCompatState)]) : i64
+  (array-length
+    (__tl-project-field
+      (array-ref
+        (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).structural-table-cell
+        0)
+      map-slots)))
+
 (define (intern-compat-state-qualified-last-slash
   [state : (& state ci.InternCompatState)]
   [id : i64]) : i64
-  (ci.intern-core-last-slash (ci.intern-compat-state-core-ptr state) id))
+  (ci.intern-core-last-slash (intern-compat-state-core-ptr state) id))
 
 (define (intern-qualified-module [id : i64]) : String
   (let
@@ -902,7 +1015,7 @@
 
 (define (intern-structural-generation-tests-ok?) : bool
   (let
-    [live : i64 (ci.intern-structural-generations-live)]
+    [live : i64 (intern-structural-generations-live)]
     [state : ci.InternCompatState (ci.intern-compat-state-new)]
     [other : ci.InternCompatState (ci.intern-compat-state-new)]
     [left : i64 (ci.intern-compat-state-intern (&mut state) "generation/left")]
@@ -942,7 +1055,7 @@
     [first-records : i64 first.records-arena]
     [first-map : i64 first.map-arena]
     [first-capacity : i64 (array-length first.entries)]
-    [first-live : i64 (ci.intern-structural-generations-live)]
+    [first-live : i64 (intern-structural-generations-live)]
     [_more : i64 (intern-structural-generation-fill! (&mut state) 5000000 6000)]
     ;; The other state grows over the same record indices in between.
     [_other : i64
@@ -957,7 +1070,7 @@
         (= initial-map 0)
         ;; Each grown table keeps exactly its current two generations.
         (= first-live (+ live 2))
-        (= (ci.intern-structural-generations-live) (+ live 4))
+        (= (intern-structural-generations-live) (+ live 4))
         (not (= first-records 0))
         (not (= first-map 0))
         ;; A released generation's address can be reused by a later one, so
@@ -1002,7 +1115,7 @@
         (= logical.len 0)
         (= logical.records-arena second.records-arena)
         (= logical.map-arena second.map-arena)
-        (= (ci.intern-structural-generations-live) (+ live 4)))]
+        (= (intern-structural-generations-live) (+ live 4)))]
     ;; Floor and full persistent resets release both generations first. The
     ;; floor is marked while the state's persistent arena is current, as the
     ;; loader does.
@@ -1025,7 +1138,7 @@
         (= floor.len 0)
         (= floor.records-arena 0)
         (= floor.map-arena 0)
-        (= (ci.intern-structural-generations-live) (+ live 2))
+        (= (intern-structural-generations-live) (+ live 2))
         (let
           [first-after-reset : i64
             (intern-structural-generation-fill! (&mut state) 8000000 600)]
@@ -1034,7 +1147,7 @@
             (=
               first-after-reset
               (intern-structural-generation-fill! (&mut state) 8000000 1))))
-        (= (ci.intern-structural-generations-live) (+ live 4)))]
+        (= (intern-structural-generations-live) (+ live 4)))]
     [_full : unit (ci.intern-compat-state-persistent-arena-reset! (&mut state))]
     [full : ci.InternStructuralTable
       (intern-structural-generation-table (& state))]
@@ -1047,7 +1160,7 @@
       (= full.len 0)
       (= full.records-arena 0)
       (= full.map-arena 0)
-      (= (ci.intern-structural-generations-live) (+ live 2))
+      (= (intern-structural-generations-live) (+ live 2))
       (not (= after-other.records-arena 0))
       (= (ci.intern-compat-state-composite-pair-id (&mut other) 3 4) other-pair))))
 
@@ -1091,7 +1204,7 @@
     (while (and (not grew?) (< iterations max-iterations))
       (let
         [_copied : String
-          (ci.intern-compat-state-persistent-substring
+          (intern-compat-state-persistent-substring
             (&mut state)
             source
             iterations
@@ -1108,7 +1221,7 @@
       [grown-head : i64
         (ci.intern-compat-state-persistent-arena-current-head state)]
       [post-copy : String
-        (ci.intern-compat-state-persistent-substring (&mut state) source 0 64)]
+        (intern-compat-state-persistent-substring (&mut state) source 0 64)]
       [post-copy-restored? : bool (= (ci.tl_arena_current) home)]
       [post-id : i64
         (ci.intern-compat-state-intern (&mut state) "state/post-growth")]
@@ -1133,7 +1246,7 @@
             (ci.tl_arena_set (ci.intern-compat-state-persistent-arena state)))
           (let
             [copied : String
-              (ci.intern-compat-state-persistent-substring
+              (intern-compat-state-persistent-substring
                 (&mut state)
                 source
                 1
@@ -1258,9 +1371,9 @@
       (for [id (iterator.range 0 mark)]
         (let
           [name : String (ci.intern-compat-state-str state id)]
-          [slot : i64 (ci.intern-bucket (ci.intern-hash (& name)) capacity)]
+          [slot : i64 (intern-bucket (ci.intern-hash (& name)) capacity)]
           (while (!= (array-ref model slot) 0)
-            (set! slot (ci.intern-bucket (+ slot 1) capacity)))
+            (set! slot (intern-bucket (+ slot 1) capacity)))
           (set! (array-ref model slot) (+ id 1)))))
     model))
 
@@ -1691,12 +1804,12 @@
       (intern-structural-generation-table state)]
     [kind : i64 (ci.intern-structural-kind-triple)]
     [slot : i64
-      (ci.intern-structural-table-first-slot table kind role 0 component)]
+      (intern-structural-table-first-slot table kind role 0 component)]
     [candidate : i64 (+ component 1)]
     (while (< candidate (+ component 65536))
       (when
         (=
-          (ci.intern-structural-table-first-slot table kind role 0 candidate)
+          (intern-structural-table-first-slot table kind role 0 candidate)
           slot)
         (return candidate))
       (+= candidate 1))
@@ -2416,7 +2529,7 @@
       [floor-map-gen : i64
         (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).floor-map-alloc-gen]
       [floor-mark : i64
-        (ci.intern-compat-state-persistent-arena-floor-mark (& state))]
+        (intern-compat-state-persistent-arena-floor-mark (& state))]
       (for [cycle (iterator.range 0 2)]
         (for [i (iterator.range 0 5000)]
           (ci.intern-compat-state-intern
@@ -2488,7 +2601,7 @@
           [pre16k-resizes : i64
             (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).floor-map-resizes]
           [pre16k-floor-mark : i64
-            (ci.intern-compat-state-persistent-arena-floor-mark (& state))]
+            (intern-compat-state-persistent-arena-floor-mark (& state))]
           (for [i (iterator.range 0 5000)]
             (ci.intern-compat-state-intern
               (&mut state)

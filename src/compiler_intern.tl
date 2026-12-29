@@ -84,10 +84,6 @@
   `(unsafe
     (ptr-read (ptr-offset (int->ptr ,address : (Ptr i64)) ,index))))
 
-(defmacro (intern-active-u8-ref [address : Expr] [index : Expr]) : u8
-  `(unsafe
-    (ptr-read (ptr-offset (int->ptr ,address : (Ptr u8)) ,index))))
-
 (defmacro (intern-active-i64-set!
   [address : Expr]
   [index : Expr]
@@ -140,18 +136,6 @@
             (deref (int->ptr ,address : (Ptr CompilerInternCore))).structural-table-cell)
           : (Ptr InternStructuralTable)))
       ,field)))
-
-(defmacro (intern-core-address-structural-entries-address [address : Expr]) : u64
-  `(unsafe
-    (ptr->int
-      (ptr-cast
-        (__tl_array-data
-          (deref
-            (ptr-cast
-              (__tl_array-data
-                (deref (int->ptr ,address : (Ptr CompilerInternCore))).structural-table-cell)
-              : (Ptr InternStructuralTable))).entries)
-        : (Ptr u8)))))
 
 (defmacro (intern-core-address-structural-rendered-names-address
   [address : Expr]) : u64
@@ -576,13 +560,6 @@
 
 (define (intern-structural-kind-valid? [kind : i64]) : bool
   (and (> kind 0) (<= kind 255)))
-
-(define (intern-structural-record-slot-bytes) : i64
-  (+
-    (comptime (size-of (type InternStructuralEntry)))
-    (+
-      (comptime (size-of (type String)))
-      (comptime (size-of (type InternSlotId))))))
 
 ;; 1024 sets x 2 ways x 32 B = 64 KiB (one cache line per set).
 (defmacro (intern-structural-pair-fast-cache-sets) : i64
@@ -1566,17 +1543,6 @@
         (* (+ ,middle 31) 2862933555777941757)
         (* (+ ,right 47) 3202034522624059733)))))
 
-(defmacro (intern-structural-table-first-slot
-  [table : Expr]
-  [kind : Expr]
-  [left : Expr]
-  [middle : Expr]
-  [right : Expr]) : i64
-  `(bit-and
-    (intern-structural-slot-mix
-      (intern-structural-hash ,kind ,left ,middle ,right))
-    (- (array-length (__tl-project-field-name ,table "map-slots")) 1)))
-
 ;; Pack an 8-bit hash fingerprint into bits 24..31 of each non-empty `map-slots`
 ;; `u32` (low 24 bits hold `index + 1` in `1..16777215`, so non-empty is never 0).
 (defmacro (intern-structural-map-fingerprint [mixed : Expr]) : u32
@@ -1680,18 +1646,6 @@
       (&mut (array-ref intern-process-counters 0)))
     (unsafe
       (tl_arena_destroy generation))))
-
-(define (intern-structural-generations-made-count) : i64
-  (__tl-project-field
-    (array-ref intern-process-counters 0)
-    structural-generations-made))
-
-(define (intern-structural-generations-live) : i64
-  (let
-    [counters (& (array-ref intern-process-counters 0))]
-    (-
-      counters.structural-generations-made
-      counters.structural-generations-destroyed)))
 
 (define (intern-structural-table-grow-records!
   [cell : (&mut cell (__tl_dyn-array InternStructuralTable))]) : unit
@@ -2473,23 +2427,6 @@
       [_unused : i64 core.pool-count]
       (intern-hash s))))
 
-(define (intern-core-hash-slice
-  [core : (& core CompilerInternCore)]
-  [s : (& s str)]
-  [start : i64]
-  [len : i64]) : i64
-  (cfg
-    compile-profile
-    (intern-hash-words-with-profile
-      core.profile-metrics-address
-      (unsafe
-        (string-data s))
-      start
-      len)
-    (let
-      [_unused : i64 core.pool-count]
-      (intern-hash-slice s start len))))
-
 (define (intern-core-hash-address [core-address : u64] [s : (& s str)]) : i64
   (cfg
     compile-profile
@@ -2519,9 +2456,6 @@
     (let
       [_unused : u64 core-address]
       (intern-hash-slice s start len))))
-
-(define (intern-bucket [hash : i64] [capacity : i64]) : i64
-  (bit-and hash (- capacity 1)))
 
 (define (intern-substring [text : (& text str)] [start : i64] [len : i64]) : String
   (let
@@ -4716,14 +4650,6 @@
 (define (intern-compat-state-table-id [state : (& state InternCompatState)]) : i64
   state.table-id)
 
-(define (intern-compat-state-generated-next-id
-  [state : (& state InternCompatState)]) : i64
-  (intern-core-address-field state.core-address generated-next-id))
-
-(define (intern-compat-state-core-ptr [state : (& state InternCompatState)]) : (Ptr
-    CompilerInternCore)
-  (intern-core-address-ptr state.core-address))
-
 (cfg
   (any compile-profile test)
   (define (intern-compat-state-profile-metrics-address-ref
@@ -4742,10 +4668,6 @@
       0
       (unsafe
         (ptr-read (ptr-offset (int->ptr root : (Ptr i64)) 7))))))
-
-(define (intern-compat-state-persistent-arena-floor-mark
-  [state : (& state InternCompatState)]) : i64
-  (intern-core-address-field state.core-address persistent-arena-floor-mark))
 
 (define (intern-compat-state-persistent-arena-floor-refresh!
   [state : (&mut state InternCompatState)]) : unit
@@ -4785,17 +4707,6 @@
       [core (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))]
       (intern-core-reset-to! core mark)
       (set! state.reset-generation core.reset-generation))))
-
-(define (intern-compat-state-persistent-substring
-  [state : (&mut state InternCompatState)]
-  [text : (& text str)]
-  [start : i64]
-  [len : i64]) : String
-  (intern-core-persistent-substring
-    (& (array-ref (array-ref intern-core-slots state.core-slot) 0))
-    text
-    start
-    len))
 
 (define (intern-compat-state-persistent-copy
   [state : (&mut state InternCompatState)]
@@ -5193,32 +5104,6 @@
 (define (intern-compat-state-structural-count
   [state : (& state InternCompatState)]) : i64
   (intern-core-address-structural-field state.core-address len))
-
-(define (intern-compat-state-structural-table-owner
-  [state : (& state InternCompatState)]) : i64
-  (intern-core-address-structural-field state.core-address owner))
-
-(define (intern-compat-state-structural-table-entries-address
-  [state : (& state InternCompatState)]) : u64
-  (intern-core-address-structural-entries-address state.core-address))
-
-(define (intern-compat-state-structural-entries-capacity
-  [state : (& state InternCompatState)]) : i64
-  (array-length
-    (__tl-project-field
-      (array-ref
-        (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
-        0)
-      entries)))
-
-(define (intern-compat-state-structural-map-capacity
-  [state : (& state InternCompatState)]) : i64
-  (array-length
-    (__tl-project-field
-      (array-ref
-        (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
-        0)
-      map-slots)))
 
 (define (intern-compat-state-structural-table-intern!
   [state : (&mut state InternCompatState)]
@@ -6206,10 +6091,6 @@
 (define (intern-source-name-session-capture-active-handle) : InternSourceNameSessionHandle
   (intern-source-name-session-handle
     (intern-source-name-session-capture-active)))
-
-(define (intern-source-name-session-structural-table-len
-  [session : (& session InternSourceNameSession)]) : i64
-  (intern-core-address-structural-field session.core-address len))
 
 (define (intern-source-name-session-structural-table-entry
   [session : (& session InternSourceNameSession)]

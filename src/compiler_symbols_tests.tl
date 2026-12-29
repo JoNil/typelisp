@@ -6,6 +6,7 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_parse_core as parser)
 (import compiler_ast_types as ast)
+(import compiler_ast_types_tests as ast_tests)
 (import compiler_intern as ci)
 (import sym_i64_env)
 (import stdlib.string)
@@ -13,6 +14,44 @@
 (import (option.option i64) as option_i64)
 (import compiler_symbols as csym)
 (import compiler_diagnostic as cdiag)
+
+;; Moved from compiler_symbols.tl: test-only build adapters.
+(define (compiler-symbols-set-owner-module-id
+  [symbols : csym.CompilerSymbols]
+  [index : i64]
+  [module-id : i64]) : csym.CompilerSymbols
+  (match symbols
+    [(CompilerSymbols values types macros decls owner-module-ids decl-count)
+      (csym.compiler-symbol-map-mutated! (&mut types))
+      (set! (array-ref owner-module-ids index) module-id)
+      (CompilerSymbols values types macros decls owner-module-ids decl-count)]))
+
+(define (build-compiler-symbols [program : (& program ast.AstProgram)]) : csym.ResultCompilerSymbols
+  (match program
+    [(Program decls)
+      (let
+        [symbols
+          (try
+            (csym.build-compiler-symbol-list-in-module
+              decls
+              (& (ast.ast-decl-path-list-new))
+              (csym.compiler-symbols-empty-with-decls
+                (csym.compiler-decl-list-index-count decls))
+              0
+              (csym.compiler-symbol-root-module-id)
+              cbi.compiler-builtin-id-fix-empty))]
+        [aliased : csym.CompilerSymbols
+          (csym.build-compiler-symbol-aliases-list
+            decls
+            decls
+            symbols
+            (csym.compiler-symbol-root-module-id))]
+        (Ok aliased))]))
+
+(define (build-compiler-registries [program : (& program ast.AstProgram)]) : csym.ResultCompilerRegistries
+  (let
+    [symbols (try (build-compiler-symbols program))]
+    (csym.build-compiler-registries-with-symbols program (& symbols))))
 
 (define (compiler-registry-handle-kind [handle : i64]) : i64
   (csym.compiler-symbol-handle-kind handle))
@@ -41,7 +80,7 @@
 (define (build-compiler-symbols-from-source [src : String]) : csym.ResultCompilerSymbols
   (let
     [program (try (parser.parse-ast-source (& src)))]
-    (csym.build-compiler-symbols program)))
+    (build-compiler-symbols program)))
 
 ;; Registry handles encode the flattened declaration owner index. A generated
 ;; declaration splice before an existing owner therefore needs to move the
@@ -127,7 +166,7 @@
 (define (build-compiler-registries-from-source [src : String]) : csym.ResultCompilerRegistries
   (let
     [program (try (parser.parse-ast-source (& src)))]
-    (csym.build-compiler-registries program)))
+    (build-compiler-registries program)))
 
 (define (compiler-symbols-owner-module-id-at-index
   [symbols : (& symbols csym.CompilerSymbols)]
@@ -502,7 +541,7 @@
     "(module lib)
 (defenum ResB (Err i64) (Ok i64))")
     [(Ok base-program)
-      (match (csym.build-compiler-symbols base-program)
+      (match (build-compiler-symbols base-program)
         [(Ok base-symbols)
           (match (parser.parse-ast-source (& root-src))
             [(Ok (Program root-box))
@@ -703,9 +742,9 @@
     "(defenum Left (Same))
 (defenum Right (Same))")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (build-compiler-registries program)
             [(Ok registries)
               (let
                 [left-id : i64
@@ -757,7 +796,7 @@
     "(defmacro (all [first : bool] [rest : bool ...]) : bool first)
 (define (main) : i64 0)")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
           (let
             [all-id : i64
@@ -800,7 +839,7 @@
     "(define same : i64 1)
 (defmacro (same) : bool (expr-bool true))")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
           (let
             [same-id : i64
@@ -830,7 +869,7 @@
 (defmacro (same) : bool (expr-bool true))
 (define same : i64 1)")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
           (let
             [left-id : i64 cbi.compiler-builtin-id-fix-left]
@@ -875,7 +914,7 @@
     "(defmacro (same) : bool (expr-bool true))
 (defenum Choice (same))")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
           (let
             [same-id : i64
@@ -1083,9 +1122,9 @@
     "(defenum NotStruct (None))
 (defstruct Borrowed (:lifetimes owner) (value (& owner i64)))")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (build-compiler-registries program)
             [(Ok registries)
               (let
                 [struct-index : i64 1]
@@ -1161,9 +1200,9 @@
   (match (parser.parse-ast-source
     (& (compiler-registries-incremental-base-source)))
     [(Ok base-program)
-      (match (csym.build-compiler-symbols base-program)
+      (match (build-compiler-symbols base-program)
         [(Ok base-symbols)
-          (match (csym.build-compiler-registries base-program)
+          (match (build-compiler-registries base-program)
             [(Ok base-registries)
               (match (parser.parse-ast-source "(defstruct Inserted (id i64))")
                 [(Ok splice-program)
@@ -1191,8 +1230,7 @@
   (defenum Later (Empty) (Value i64))
   (defstruct Record (value i64)))")
                               [(Ok combined-program)
-                                (match (csym.build-compiler-symbols
-                                  combined-program)
+                                (match (build-compiler-symbols combined-program)
                                   [(Ok combined-symbols)
                                     (and
                                       (compiler-registries-incremental-later-variant-ok?
@@ -1214,7 +1252,7 @@
     "(module data)
 (defmacro (all [first : bool]) : bool first)")
     [(Ok base-program)
-      (match (csym.build-compiler-symbols base-program)
+      (match (build-compiler-symbols base-program)
         [(Ok base-symbols)
           (match (parser.parse-ast-source
             "(module fresh)
@@ -1265,9 +1303,9 @@
   (match (parser.parse-ast-source
     (& (compiler-registries-incremental-base-source)))
     [(Ok base-program)
-      (match (csym.build-compiler-symbols base-program)
+      (match (build-compiler-symbols base-program)
         [(Ok base-symbols)
-          (match (csym.build-compiler-registries base-program)
+          (match (build-compiler-registries base-program)
             [(Ok base-registries)
               (match (parser.parse-ast-source
                 "(module fresh
@@ -1383,9 +1421,9 @@
 (defenum Maybe (None) (Some i64))
 (define (main) : i64 0)")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (build-compiler-registries program)
             [(Ok registries)
               (and
                 (=
@@ -1463,7 +1501,7 @@
 (defstruct Point (x i64))
 (define (helper) : i64 0)")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
           (let
             [top : i64 (compiler-symbols-index-named (& symbols) "Top")]
@@ -1549,7 +1587,7 @@
               (begin
                 (set!
                   symbols
-                  (csym.compiler-symbols-set-owner-module-id
+                  (compiler-symbols-set-owner-module-id
                     symbols
                     point
                     (ci.intern "__tl_macro_local$hidden")))
@@ -1562,7 +1600,7 @@
               (begin
                 (set!
                   symbols
-                  (csym.compiler-symbols-set-owner-module-id
+                  (compiler-symbols-set-owner-module-id
                     symbols
                     point
                     (ci.intern-composite-pair-id left-id point-id)))
@@ -1607,9 +1645,9 @@
 (define (compiler-symbols-module-scope-ok?) : bool
   (match (parser.parse-ast-source (& (compiler-symbols-module-scope-source)))
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (build-compiler-registries program)
             [(Ok registries)
               (let
                 [left-module-id : i64
@@ -1735,9 +1773,9 @@
     [outer-span : ast.AstSourceSpan (ast.ast-source-span 3 1 3 30)]
     [inner-span : ast.AstSourceSpan (ast.ast-source-span 3 5 3 20)]
     [value : i64 (ast.ast-node-push (Literal (ast.ast-lit-int 7)))]
-    [inner : i64 (ast.ast-expr-spanned value inner-span)]
-    [outer : i64 (ast.ast-expr-spanned inner outer-span)]
-    [negated : i64 (ast.ast-expr-unary Neg inner)]
+    [inner : i64 (ast_tests.ast-expr-spanned value inner-span)]
+    [outer : i64 (ast_tests.ast-expr-spanned inner outer-span)]
+    [negated : i64 (ast_tests.ast-expr-unary Neg inner)]
     [bare : i64 (ast.ast-node-push (Literal (ast.ast-lit-int 8)))]
     [name : i64 (ci.intern-generated-name "span_view")]
     (and
@@ -1760,9 +1798,9 @@
 (define (compiler-symbols-structural-id-api-ok?) : bool
   (match (parser.parse-ast-source (& (compiler-symbols-module-scope-source)))
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (build-compiler-registries program)
             [(Ok registries)
               (and
                 (=
@@ -1908,9 +1946,9 @@
 (import data as d)
 (define (main) : i64 (d.get))")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (build-compiler-registries program)
             [(Ok registries)
               (let
                 [alias-id : i64
@@ -2021,7 +2059,7 @@
 (defenum Expr (Bool i64))
 (define (expr-bool [value : i64]) : i64 value)")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
           (let
             [comptime-module-id : i64
@@ -2152,7 +2190,7 @@
 (import data.*)
 (define (f) : i64 0)")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
           (let
             [point-id : i64
@@ -2187,7 +2225,7 @@
 (import data.*)
 (define (f) : i64 0)")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
           (let
             [point-id : i64
@@ -2240,7 +2278,7 @@
     "(define deep : i64 a.b.Enum.Variant)
 (define qualified : i64 q/a.b.Enum.Variant)")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
           (let
             [deep-id : i64
@@ -2901,9 +2939,9 @@
           (match (Some x) [(Some v) v] [_ 0])
           0))))")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (build-compiler-registries program)
             [(Ok registries)
               (let
                 [ok : bool true]

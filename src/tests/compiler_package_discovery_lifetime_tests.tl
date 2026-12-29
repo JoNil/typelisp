@@ -17,6 +17,7 @@
 (import compiler_diagnostic as diag)
 (import compiler_driver_core as driver)
 (import compiler_intern as ci)
+(import compiler_intern_tests as intern_tests)
 (import compiler_load as load)
 (import compiler_load_tests as load_tests)
 (import doc_test)
@@ -388,20 +389,22 @@
   (driver.compiler-driver-reset-file-state!)
   (let
     [table-id : i64 (ci.intern-active-table-id)]
-    [live : i64 (ci.intern-structural-generations-live)]
+    [live : i64 (intern_tests.intern-structural-generations-live)]
     [ok? : bool true]
     ;; Each job grows its child's records and map at least once, then
     ;; releases every generation before the parent is used again.
     (for [index (iterator.range 0 3)]
       (let
-        [made : i64 (ci.intern-structural-generations-made-count)]
+        [made : i64 (intern_tests.intern-structural-generations-made-count)]
         (set!
           ok?
           (and
             ok?
             (discovery-test-wide-load-ok?)
-            (>= (ci.intern-structural-generations-made-count) (+ made 2))
-            (= (ci.intern-structural-generations-live) live)))))
+            (>=
+              (intern_tests.intern-structural-generations-made-count)
+              (+ made 2))
+            (= (intern_tests.intern-structural-generations-live) live)))))
     (unless
       (and ok? (= table-id (ci.intern-active-table-id)))
       (io.panic "package discovery retained structural generations"))))

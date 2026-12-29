@@ -4,6 +4,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_parse_core as parser)
 (import compiler_ast_types as ast)
+(import compiler_ast_types_tests as ast_tests)
 (import compiler_ctfe as ctfe)
 (import compiler_diagnostic as cdiag)
 (import compiler_float as cfloat)
@@ -24,6 +25,71 @@
 
 ;; lint-allow: unused-import
 (import compiler_specialize.SpecTemplateShadowStateData)
+
+;; Moved from compiler_specialize.tl: test-only lookup and registry types.
+(defenum SpecCallTarget
+  (None)
+  (Template spec.SpecTemplate i64))
+
+(defenum GenMaybeEntry
+  (None)
+  (Some ast.AstDecl))
+
+;; Moved from compiler_specialize.tl: test-only lookup and registry helpers.
+(define (compiler-specialize-decl-list-defines?
+  [decls : (& decls ast.AstDeclList)]
+  [name : String]) : bool
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-unwrapped-ref
+        (ast.ast-decl-list-ref-borrowed decls index))
+        [(DefFn decl-meta fn-name _ _ _ _)
+          (when (string.eq (spec_ci.intern-str fn-name) name) (return true))]
+        [_ unit]))
+    false))
+
+(define (spec-template-lookup
+  [templates : (& templates spec.SpecTemplateEnv)]
+  [intern-state : (&mut intern-state spec_ci.InternCompatState)]
+  [name-id : i64]) : SpecCallTarget
+  (match (spec.spec-template-lookup-slot templates intern-state name-id)
+    [(Some template-index alias)
+      (let
+        [data : spec.SpecTemplateEnvData
+          (spec.spec-template-env-data (spec.SpecTemplateEnv templates.address))]
+        (Template
+          (spec.spec-template-clone
+            (& (array-ref data.templates.slots template-index)))
+          alias))]
+    [(None) (None)]))
+
+(define (spec-template-env-shadow-let-binding-names
+  [templates : (& templates spec.SpecTemplateEnv)]
+  [bindings : (& bindings ast.AstLetBindingList)]) : spec.SpecTemplateEnv
+  (spec.spec-binder-scope-templates
+    (spec.spec-binder-scope-mask-let-binding-names
+      (spec.SpecBinderScope.Templates (deref templates))
+      bindings)))
+
+(define (gen-registry-lookup-with-owner
+  [registry : (& registry spec.GenRegistry)]
+  [key : spec.SpecStructuralKey]) : GenMaybeEntry
+  (match (spec.gen-registry-lookup-slot registry key)
+    [(Some slot)
+      (Some
+        (ast.clone-ast-decl
+          (ast.ast-decl-list-ref-borrowed (& registry.decls) slot)))]
+    [(None) (None)]))
+
+(define (gen-registry-insert-with-owner
+  [registry : spec.GenRegistry]
+  [key : spec.SpecStructuralKey]
+  [decl : ast.AstDecl]) : spec.GenRegistry
+  (let
+    [slot : i64 (ast.ast-decl-list-len (& registry.decls))]
+    (ast.ast-decl-list-push (&mut registry.decls) decl)
+    (spec.gen-registry-insert-index registry key slot)))
 
 (define (spec-template-env-shadow-state
   [templates : (& templates spec.SpecTemplateEnv)]) : spec.SpecTemplateShadowState
@@ -401,9 +467,8 @@
               (let
                 [decls : ast.AstDeclList (deref decls-box)]
                 (and
-                  (not
-                    (spec.compiler-specialize-decl-list-defines? decls "alloc"))
-                  (spec.compiler-specialize-decl-list-defines?
+                  (not (compiler-specialize-decl-list-defines? decls "alloc"))
+                  (compiler-specialize-decl-list-defines?
                     decls
                     "__tl_specialized_alloc_type_i64_none")))])]
         [(Err _) false])]
@@ -442,9 +507,9 @@
               (let
                 [decls : ast.AstDeclList (deref decls-box)]
                 [original : bool
-                  (spec.compiler-specialize-decl-list-defines? decls "scale")]
+                  (compiler-specialize-decl-list-defines? decls "scale")]
                 [generated : bool
-                  (spec.compiler-specialize-decl-list-defines?
+                  (compiler-specialize-decl-list-defines?
                     decls
                     "__tl_specialized_scale_i64_2_none")]
                 (and (not original) generated))])]
@@ -455,7 +520,7 @@
   [templates : spec.SpecTemplateEnv]
   [intern-state : (&mut intern-state spec_ci.InternCompatState)]
   [name-id : i64]) : bool
-  (match (spec.spec-template-lookup templates intern-state name-id)
+  (match (spec-template-lookup templates intern-state name-id)
     [(Template _ _) true]
     [(None) false]))
 
@@ -558,9 +623,9 @@
           (No)
           binding-value))]
     [binding-both : spec.SpecTemplateEnv
-      (spec.spec-template-env-shadow-let-binding-names base bindings)]
+      (spec-template-env-shadow-let-binding-names base bindings)]
     [param-then-binding : spec.SpecTemplateEnv
-      (spec.spec-template-env-shadow-let-binding-names param-both bindings)]
+      (spec-template-env-shadow-let-binding-names param-both bindings)]
     [unrelated : spec.SpecTemplateEnv
       (spec.spec-template-env-shadow-name base cbi.compiler-builtin-id-fix-flag)]
     [wide : spec.SpecTemplateEnv
@@ -724,7 +789,7 @@
             [(Program decls-box)
               (let
                 [decls : ast.AstDeclList (deref decls-box)]
-                (spec.compiler-specialize-decl-list-defines?
+                (compiler-specialize-decl-list-defines?
                   decls
                   "__tl_specialized_pick_type_i64_none"))])]
         [(Err _) false])]
@@ -1008,8 +1073,7 @@
               (let
                 [decls : ast.AstDeclList (deref decls-box)]
                 (and
-                  (not
-                    (spec.compiler-specialize-decl-list-defines? decls "alloc"))
+                  (not (compiler-specialize-decl-list-defines? decls "alloc"))
                   (=
                     (compiler-specialize-decl-list-count-defs
                       decls
@@ -1287,7 +1351,7 @@
           (Bool)
           (spec.spec-type-subst-new)))]
     (and
-      (match (spec.spec-template-lookup
+      (match (spec-template-lookup
         template-env
         (&mut intern-state)
         cbi.compiler-builtin-id-fix-second)
@@ -1339,7 +1403,7 @@
                   [(Program decls-box)
                     (let
                       [decls : ast.AstDeclList (deref decls-box)]
-                      (spec.compiler-specialize-decl-list-defines?
+                      (compiler-specialize-decl-list-defines?
                         decls
                         (specialize-point-reflection-symbol)))])))]
           [(Err _) false]))]
@@ -1362,7 +1426,7 @@
           (let
             [decls : ast.AstDeclList
               (compiler-specialize-program-decls specialized)]
-            (spec.compiler-specialize-decl-list-defines?
+            (compiler-specialize-decl-list-defines?
               decls
               (specialize-point-reflection-symbol)))]
         [(Err _) false])]
@@ -1721,11 +1785,11 @@
         "RegistryBox"
         "generated-key")]
     [registry : spec.GenRegistry
-      (spec.gen-registry-insert-with-owner
+      (gen-registry-insert-with-owner
         (spec.gen-registry-empty)
         key
         (ast.clone-ast-decl (& decl)))]
-    (match (spec.gen-registry-lookup-with-owner registry key)
+    (match (gen-registry-lookup-with-owner registry key)
       [(Some found) (spec.gen-decl-eq? (& found) (& decl))]
       [(None) false])))
 
@@ -1774,7 +1838,7 @@
     (and
       (not
         (spec.gen-decl-eq?
-          (& (ast.ast-decl-test-id name body span))
+          (& (ast_tests.ast-decl-test-id name body span))
           (&
             (ast.ast-decl-test-metadata-id
               name
@@ -1783,7 +1847,7 @@
               span))))
       (not
         (spec.gen-decl-eq?
-          (& (ast.ast-decl-test-id name body span))
+          (& (ast_tests.ast-decl-test-id name body span))
           (&
             (ast.ast-decl-test-metadata-id
               name
@@ -1965,7 +2029,7 @@
           [(Ok specialized)
             (match specialized
               [(Program decls)
-                (spec.compiler-specialize-decl-list-defines?
+                (compiler-specialize-decl-list-defines?
                   (deref decls)
                   "__tl_specialized_pick_i64_7_none")])]
           [_ false])]

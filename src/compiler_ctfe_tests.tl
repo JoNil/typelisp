@@ -8,6 +8,7 @@
 (import compiler_float as cfloat)
 (import stdlib.arena)
 (import compiler_ast_types as ast)
+(import compiler_ast_types_tests as ast_tests)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
@@ -33,13 +34,150 @@
     [(Struct _ _ _ _ _ _ markers) (not (= (bit-and markers 1) 0))]
     [(Enum _ _ _ _ _ _ markers) (not (= (bit-and markers 1) 0))]))
 
+;; Moved from compiler_ctfe.tl: test-only serial wrappers and inspectors.
+(define (ctfe-result-hygiene-free-reset-for-state!
+  [state : ctfe.CompilerCtfeMacroState]) : unit
+  (unsafe
+    (set!
+      (deref (ctfe.compiler-ctfe-macro-state-ptr state)).result-hygiene-free-node
+      -1)))
+
+(define (ctfe-result-hygiene-free-reset!) : unit
+  (ctfe-result-hygiene-free-reset-for-state!
+    (ctfe.compiler-ctfe-serial-macro-state)))
+
+(define (ctfe-result-hygiene-free-node-id) : i64
+  (ctfe.ctfe-result-hygiene-free-node-id-for-state
+    (ctfe.compiler-ctfe-serial-macro-state)))
+
+(define (ctfe-visible-macro-names-reset!) : unit
+  (ctfe.ctfe-visible-macro-names-reset-for-state!
+    (ctfe.compiler-ctfe-serial-macro-state)))
+
+(define (ctfe-visible-macro-name-add! [name-id : i64]) : unit
+  (ctfe.ctfe-visible-macro-name-add-for-state!
+    (ctfe.compiler-ctfe-serial-macro-state)
+    name-id))
+
+(define (ctfe-result-macro-provenance-reset!) : unit
+  (ctfe.ctfe-result-macro-provenance-reset-for-state!
+    (ctfe.compiler-ctfe-serial-macro-state)))
+
+(define (ctfe-result-may-contain-macro?) : bool
+  (ctfe.ctfe-result-may-contain-macro-for-state?
+    (ctfe.compiler-ctfe-serial-macro-state)))
+
+(define (ctfe-source-string-value [string-id : i64]) : ctfe.CompilerCtfeValue
+  (ctfe.ctfe-source-string-value-for-source-names
+    (ci.intern-source-name-session-capture-active-handle)
+    string-id))
+
+(define (ctfe-env-with-layouts-and-pools
+  [layouts : ctfe.CtfeLayoutInfoList]
+  [pools : ast.AstNodePoolContext]) : ctfe.CtfeEnv
+  (ctfe.ctfe-env-new
+    pools
+    layouts
+    (ctfe.ctfe-reflect-info-list-empty)
+    (ci.intern-source-name-session-capture-active-handle)
+    (ctfe.compiler-ctfe-serial-macro-state)))
+
+(define (ctfe-env-with-reflections-and-pools
+  [reflections : ctfe.CtfeReflectInfoList]
+  [pools : ast.AstNodePoolContext]) : ctfe.CtfeEnv
+  (ctfe.ctfe-env-new
+    pools
+    (ctfe.ctfe-layout-info-list-empty)
+    reflections
+    (ci.intern-source-name-session-capture-active-handle)
+    (ctfe.compiler-ctfe-serial-macro-state)))
+
+;; Set the nearest CTFE-local binding. Finding an immutable binding with the
+;; same name stops the search, matching ordinary lexical shadowing rules.
+(define (ctfe-env-set-local-id!
+  [env : ctfe.CtfeEnv]
+  [name-id : i64]
+  [value : ctfe.CompilerCtfeValue]) : bool
+  (let
+    [store : (Box ctfe.CtfeEnvArena) (ctfe.ctfe-env-arena-box env.arena-store)]
+    [slot : i64
+      (ctfe.ctfe-env-find-slot (__tl-box-place store) env.head name-id)]
+    (if (< slot 0)
+      false
+      (let
+        [binding : ctfe.CtfeEnvBinding
+          (ctfe.ctfe-env-arena-binding-at (__tl-box-place store) slot)]
+        (if binding.mutable-local
+          (begin
+            (set! binding.value value)
+            (ctfe.ctfe-env-arena-write-index!
+              (&mut (__tl-box-place store))
+              slot
+              binding)
+            true)
+          false)))))
+
+(define (ctfe-module-macro-export-reset!) : unit
+  (ctfe.ctfe-module-macro-export-reset-for-state!
+    (ctfe.compiler-ctfe-serial-macro-state)))
+
+(define (ctfe-module-macro-export-add-id! [module-id : i64] [name-id : i64]) : unit
+  (ctfe.ctfe-module-macro-export-add-id-for-state!
+    (ctfe.compiler-ctfe-serial-macro-state)
+    module-id
+    name-id))
+
+(define (compiler-ctfe-eval-at-type
+  [expr : (& ast.AstExpr)]
+  [env : (& env ctfe.CtfeEnv)]
+  [fuel : i64]
+  [context : (& ast.AstType)]) : ctfe.ResultCtfe
+  (let
+    [expected : ast.AstMaybeType (ctfe.ctfe-literal-context-type context)]
+    (match (ctfe.ctfe-eval-expected expr env fuel (& expected))
+      [(Ok value next-fuel)
+        (ctfe.ctfe-coerce-to-type value context expr next-fuel)]
+      [(Err diag) (Err diag)])))
+
+(define (ctfe-type-size-with-pools
+  [pools : ast.AstNodePoolContext]
+  [layouts : (& ctfe.CtfeLayoutInfoList)]
+  [ty : (& ast.AstType)]) : i64
+  (ctfe.ctfe-type-layout false pools layouts ty))
+
+(define (ctfe-type-align-with-pools
+  [pools : ast.AstNodePoolContext]
+  [layouts : (& ctfe.CtfeLayoutInfoList)]
+  [ty : (& ast.AstType)]) : i64
+  (ctfe.ctfe-type-layout true pools layouts ty))
+
+(define (ctfe-expr-if-in-env? [env : ctfe.CtfeEnv] [e : i64]) : bool
+  (match (ctfe.ctfe-ast-get env e)
+    [(If _ _ _) true]
+    [_ false]))
+
+(define (ctfe-expr-if-cond-in-env [env : ctfe.CtfeEnv] [e : i64]) : i64
+  (match (ctfe.ctfe-ast-get env e)
+    [(If c _ _) c]
+    [_ (ctfe.ctfe-ast-push env (Literal (Unit)))]))
+
+(define (ctfe-expr-if-then-in-env [env : ctfe.CtfeEnv] [e : i64]) : i64
+  (match (ctfe.ctfe-ast-get env e)
+    [(If _ t _) t]
+    [_ (ctfe.ctfe-ast-push env (Literal (Unit)))]))
+
+(define (ctfe-expr-if-else-in-env [env : ctfe.CtfeEnv] [e : i64]) : i64
+  (match (ctfe.ctfe-ast-get env e)
+    [(If _ _ el) el]
+    [_ (ctfe.ctfe-ast-push env (Literal (Unit)))]))
+
 (define (ctfe-env-with-layouts [layouts : ctfe.CtfeLayoutInfoList]) : ctfe.CtfeEnv
-  (ctfe.ctfe-env-with-layouts-and-pools
+  (ctfe-env-with-layouts-and-pools
     layouts
     (ast.ast-node-pool-context-capture-active)))
 
 (define (ctfe-env-with-reflections [reflections : ctfe.CtfeReflectInfoList]) : ctfe.CtfeEnv
-  (ctfe.ctfe-env-with-reflections-and-pools
+  (ctfe-env-with-reflections-and-pools
     reflections
     (ast.ast-node-pool-context-capture-active)))
 
@@ -142,16 +280,16 @@
   (ast.ast-expr-list-empty? lst))
 
 (define (ctfe-expr-if? [e : i64]) : bool
-  (ctfe.ctfe-expr-if-in-env? (ctfe.ctfe-env-empty) e))
+  (ctfe-expr-if-in-env? (ctfe.ctfe-env-empty) e))
 
 (define (ctfe-expr-if-cond [e : i64]) : i64
-  (ctfe.ctfe-expr-if-cond-in-env (ctfe.ctfe-env-empty) e))
+  (ctfe-expr-if-cond-in-env (ctfe.ctfe-env-empty) e))
 
 (define (ctfe-expr-if-then [e : i64]) : i64
-  (ctfe.ctfe-expr-if-then-in-env (ctfe.ctfe-env-empty) e))
+  (ctfe-expr-if-then-in-env (ctfe.ctfe-env-empty) e))
 
 (define (ctfe-expr-if-else [e : i64]) : i64
-  (ctfe.ctfe-expr-if-else-in-env (ctfe.ctfe-env-empty) e))
+  (ctfe-expr-if-else-in-env (ctfe.ctfe-env-empty) e))
 
 (define (ctfe-expr-list-head [lst : ast.AstExprList]) : i64
   (if (ast.ast-expr-list-empty? (& lst))
@@ -569,7 +707,7 @@
 ;; type: wrapping, unsigned u64 ordering and division, and a diagnostic for
 ;; every runtime trap (#10920, #10921, #10941).
 (define (ctfe-int-test-typed [value : i64] [ty : ast.AstType]) : i64
-  (ast.ast-expr-cast
+  (ast_tests.ast-expr-cast
     (ast.ast-node-push (Literal (ast.ast-lit-int value)))
     (& ty)))
 
@@ -680,10 +818,14 @@
         (ast.ast-node-push
           (Binary (Add) (ast.ast-node-push (Var x-id)) (lit 1))))]
     (and
-      (ctfe-int-test-i64? (ast.ast-expr-cast literal-sum (& (I64))) -2147483648)
-      (ctfe-int-test-i64? (ast.ast-expr-cast let-sum (& (I64))) -2147483648)
       (ctfe-int-test-i64?
-        (ast.ast-expr-cast (lit 3000000000) (& (I64)))
+        (ast_tests.ast-expr-cast literal-sum (& (I64)))
+        -2147483648)
+      (ctfe-int-test-i64?
+        (ast_tests.ast-expr-cast let-sum (& (I64)))
+        -2147483648)
+      (ctfe-int-test-i64?
+        (ast_tests.ast-expr-cast (lit 3000000000) (& (I64)))
         3000000000)
       (ctfe-int-test-error?
         (ast.ast-node-push (Binary (Shl) (lit 1) (lit 40)))
@@ -952,22 +1094,22 @@
     [two-quarter : i64 (ast.ast-node-push (Literal (ast.ast-lit-float "2.25")))]
     [zero : i64 (ast.ast-node-push (Literal (ast.ast-lit-float "0.0")))]
     [neg-zero : i64 (ast.ast-node-push (Literal (ast.ast-lit-float "-0.0")))]
-    [one-f32 : i64 (ast.ast-expr-cast one-five (& (F32)))]
-    [zero-f32 : i64 (ast.ast-expr-cast zero (& (F32)))]
+    [one-f32 : i64 (ast_tests.ast-expr-cast one-five (& (F32)))]
+    [zero-f32 : i64 (ast_tests.ast-expr-cast zero (& (F32)))]
     [sum-f32 : i64 (ast.ast-node-push (Binary (Add) one-f32 zero-f32))]
     [neg-f32 : i64 (ast.ast-node-push (Unary (Neg) sum-f32))]
-    [wide-f32 : i64 (ast.ast-expr-cast one-f32 (& (F64)))]
+    [wide-f32 : i64 (ast_tests.ast-expr-cast one-f32 (& (F64)))]
     [large-f32 : i64
-      (ast.ast-expr-cast
+      (ast_tests.ast-expr-cast
         (ast.ast-node-push (Literal (ast.ast-lit-float "3.0e+38")))
         (& (F32)))]
     [two-f32 : i64
-      (ast.ast-expr-cast
+      (ast_tests.ast-expr-cast
         (ast.ast-node-push (Literal (ast.ast-lit-float "2.0")))
         (& (F32)))]
     [overflow-f32 : i64 (ast.ast-node-push (Binary (Mul) large-f32 two-f32))]
     [overflow-f32-cast : i64
-      (ast.ast-expr-cast
+      (ast_tests.ast-expr-cast
         (ast.ast-node-push (Literal (ast.ast-lit-float "3.5e+38")))
         (& (F32)))]
     [overflow-f64-left : i64
@@ -980,14 +1122,14 @@
     [neg : i64 (ast.ast-node-push (Unary (Neg) sum))]
     [neg-int : i64 (ast.ast-node-push (Literal (ast.ast-lit-int (- 0 42))))]
     [u64-max : i64
-      (ast.ast-expr-cast
+      (ast_tests.ast-expr-cast
         (ast.ast-node-push (Literal (ast.ast-lit-int (- 0 1))))
         (& (U64)))]
-    [u64-max-f64 : i64 (ast.ast-expr-cast u64-max (& (F64)))]
-    [u64-max-f32 : i64 (ast.ast-expr-cast u64-max (& (F32)))]
+    [u64-max-f64 : i64 (ast_tests.ast-expr-cast u64-max (& (F64)))]
+    [u64-max-f32 : i64 (ast_tests.ast-expr-cast u64-max (& (F32)))]
     [u64-f32-above-tie : i64
-      (ast.ast-expr-cast
-        (ast.ast-expr-cast
+      (ast_tests.ast-expr-cast
+        (ast_tests.ast-expr-cast
           (ast.ast-node-push
             (Literal (ast.ast-lit-int (- 0 9223371487098961919))))
           (& (U64)))
@@ -999,13 +1141,13 @@
         (ast.ast-let-binding-cons
           (& (ast.ast-let-binding-id x-id (Some (U64)) u64-max))
           (& (ast.ast-let-binding-list-new)))
-        (ast.ast-expr-cast u64-var (& (F64))))]
+        (ast_tests.ast-expr-cast u64-var (& (F64))))]
     [untyped-let-u64-max-f64 : i64
       (ast.ast-expr-let
         (ast.ast-let-binding-cons
           (& (ast.ast-let-binding-id x-id (No) u64-max))
           (& (ast.ast-let-binding-list-new)))
-        (ast.ast-expr-cast u64-var (& (F64))))]
+        (ast_tests.ast-expr-cast u64-var (& (F64))))]
     [m-id : i64 (ctfe.ctfe-materialize-generated-name-id "m")]
     [match-u64-var : i64 (ast.ast-node-push (Var m-id))]
     [match-u64-max-f64 : i64
@@ -1015,30 +1157,30 @@
           (&
             (ast.ast-match-arm
               (ast.ast-pat-binding-id m-id)
-              (ast.ast-expr-cast match-u64-var (& (F64)))))
+              (ast_tests.ast-expr-cast match-u64-var (& (F64)))))
           (& (ast.ast-match-arm-list-new))))]
     [char-a : i64 (ast.ast-node-push (Literal (Char 'A')))]
-    [char-a-f64 : i64 (ast.ast-expr-cast char-a (& (F64)))]
-    [neg-int-f64 : i64 (ast.ast-expr-cast neg-int (& (F64)))]
+    [char-a-f64 : i64 (ast_tests.ast-expr-cast char-a (& (F64)))]
+    [neg-int-f64 : i64 (ast_tests.ast-expr-cast neg-int (& (F64)))]
     [rounded-int-f32 : i64
-      (ast.ast-expr-cast
+      (ast_tests.ast-expr-cast
         (ast.ast-node-push (Literal (ast.ast-lit-int 16777217)))
         (& (F32)))]
-    [f64-to-i64 : i64 (ast.ast-expr-cast sum (& (I64)))]
-    [f32-to-i64 : i64 (ast.ast-expr-cast one-f32 (& (I64)))]
+    [f64-to-i64 : i64 (ast_tests.ast-expr-cast sum (& (I64)))]
+    [f32-to-i64 : i64 (ast_tests.ast-expr-cast one-f32 (& (I64)))]
     [f64-to-char-to-i64 : i64
-      (ast.ast-expr-cast
-        (ast.ast-expr-cast
+      (ast_tests.ast-expr-cast
+        (ast_tests.ast-expr-cast
           (ast.ast-node-push (Literal (ast.ast-lit-float "65.9")))
           (& (Char)))
         (& (I64)))]
     [f64-out-of-i64 : i64
-      (ast.ast-expr-cast
+      (ast_tests.ast-expr-cast
         (ast.ast-node-push
           (Literal (ast.ast-lit-float "9223372036854775808.0")))
         (& (I64)))]
     [f64-u64-high-bit : i64
-      (ast.ast-expr-cast
+      (ast_tests.ast-expr-cast
         (ast.ast-node-push
           (Literal (ast.ast-lit-float "9223372036854775808.0")))
         (& (U64)))]
@@ -1113,7 +1255,7 @@
     [tenth : i64 (ast.ast-node-push (Literal (ast.ast-lit-float "0.1")))]
     [tenth-f32 : i64 (ast.ast-expr-ann-id tenth (ast.ty-node-push (& (F32))))]
     [square : i64 (ast.ast-node-push (Binary (Mul) tenth-f32 tenth-f32))]
-    [widened : i64 (ast.ast-expr-cast tenth-f32 (& (F64)))]
+    [widened : i64 (ast_tests.ast-expr-cast tenth-f32 (& (F64)))]
     [mixed : i64
       (ast.ast-node-push
         (Binary
@@ -1131,23 +1273,23 @@
         (ast.ast-let-binding-cons
           (& (ast.ast-let-binding-id x-id (Some (F32)) tenth))
           (& (ast.ast-let-binding-list-new)))
-        (ast.ast-expr-cast (ast.ast-node-push (Var x-id)) (& (F64))))]
+        (ast_tests.ast-expr-cast (ast.ast-node-push (Var x-id)) (& (F64))))]
     [f32-to-i32 : i64
-      (ast.ast-expr-cast
+      (ast_tests.ast-expr-cast
         (ast.ast-expr-ann-id
           (ast.ast-node-push (Literal (ast.ast-lit-float "-3.7")))
           (ast.ty-node-push (& (F32))))
         (& (I32)))]
     [f64-to-i32-low : i64
-      (ast.ast-expr-cast
+      (ast_tests.ast-expr-cast
         (ast.ast-node-push (Literal (ast.ast-lit-float "-2147483648.5")))
         (& (I32)))]
     [f64-to-i32-below : i64
-      (ast.ast-expr-cast
+      (ast_tests.ast-expr-cast
         (ast.ast-node-push (Literal (ast.ast-lit-float "-2147483649.0")))
         (& (I32)))]
     [f64-to-u8 : i64
-      (ast.ast-expr-cast
+      (ast_tests.ast-expr-cast
         (ast.ast-node-push (Literal (ast.ast-lit-float "-0.5")))
         (& (U8)))]
     [near-one-diff : i64
@@ -1164,7 +1306,7 @@
         (ast.ast-let-binding-cons
           (& (ast.ast-let-binding-id y-id (Some (F32)) near-one-diff))
           (& (ast.ast-let-binding-list-new)))
-        (ast.ast-expr-cast (ast.ast-node-push (Var y-id)) (& (F64))))]
+        (ast_tests.ast-expr-cast (ast.ast-node-push (Var y-id)) (& (F64))))]
     [zero-f32 : i64
       (ast.ast-expr-ann-id
         (ast.ast-node-push (Literal (ast.ast-lit-float "0.0")))
@@ -1234,14 +1376,14 @@
         env
         "binary operation in comptime requires matching operand types")
       ;; A comptime body evaluated in its f32 context.
-      (match (ctfe.compiler-ctfe-eval-at-type
+      (match (compiler-ctfe-eval-at-type
         (& (ctfe.ctfe-ast-get env near-one-diff))
         env
         (ctfe.ctfe-fuel-limit)
         (& (F32)))
         [(Ok (F32 actual) _) (= actual 0.0)]
         [_ false])
-      (match (ctfe.compiler-ctfe-eval-at-type
+      (match (compiler-ctfe-eval-at-type
         (& (ctfe.ctfe-ast-get env huge))
         env
         (ctfe.ctfe-fuel-limit)
@@ -1482,8 +1624,8 @@
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     (and
-      (= (ctfe.ctfe-type-size-with-pools pools layouts (& ty)) size)
-      (= (ctfe.ctfe-type-align-with-pools pools layouts (& ty)) align))))
+      (= (ctfe-type-size-with-pools pools layouts (& ty)) size)
+      (= (ctfe-type-align-with-pools pools layouts (& ty)) align))))
 
 ;; A bare tuple lays out like the backend's tuples: elements at their aligned
 ;; offsets, the total rounded up to the widest alignment. Unknown and oversized
@@ -2229,8 +2371,8 @@
     [base-pools : ast.AstNodePoolContext (ctfe.ctfe-env-pools base-env)]
     [foreign-pools : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new
-        (& (ast.ast-expr-node-pool-state-create 8))
-        (& (ast.ast-type-node-pool-state-create 8))
+        (& (ast_tests.ast-expr-node-pool-state-create 8))
+        (& (ast_tests.ast-type-node-pool-state-create 8))
         ;; Self-test scratch pool: never installed, owned by the caller arena.
         (arena.tl_arena_current))]
     [foreign-ty : ast.AstType
@@ -2441,16 +2583,16 @@
 (define (compiler-ctfe-reflection-program) : ast.AstProgram
   (let
     [fields : ast.AstFieldDefList
-      (ast.ast-field-def-cons
+      (ast_tests.ast-field-def-cons
         (&
-          (ast.ast-field-def-id
+          (ast_tests.ast-field-def-id
             (ci.intern-syntax-id-from-raw cbi.compiler-builtin-id-fix-id)
             (I64)
             (No)))
         (&
-          (ast.ast-field-def-cons
+          (ast_tests.ast-field-def-cons
             (&
-              (ast.ast-field-def-id
+              (ast_tests.ast-field-def-id
                 (ci.intern-syntax-id-from-raw cbi.compiler-builtin-id-fix-label)
                 (String)
                 (No)))
@@ -3448,7 +3590,7 @@
         field-name-lit
         true-expr)]
     [helper-name-lit : i64
-      (ctfe.ctfe-ast-push env (Literal (ast.ast-lit-string-id helper-id)))]
+      (ctfe.ctfe-ast-push env (Literal (ast_tests.ast-lit-string-id helper-id)))]
     [helper-expr : i64
       (compiler-ctfe-call1-in-env
         env
@@ -4205,8 +4347,8 @@
     [list-var : ast.AstExpr (Var list-name)]
     [foreign-pools : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new
-        (& (ast.ast-expr-node-pool-state-create 2))
-        (& (ast.ast-type-node-pool-state-create 2))
+        (& (ast_tests.ast-expr-node-pool-state-create 2))
+        (& (ast_tests.ast-type-node-pool-state-create 2))
         ;; Self-test scratch pool: never installed, owned by the caller arena.
         (arena.tl_arena_current))]
     (and
@@ -4519,15 +4661,15 @@
     [descendant : ctfe.CtfeEnv
       (ctfe.ctfe-env-extend-id local other-id (& (I64 9)))]
     [updated-through-descendant? : bool
-      (ctfe.ctfe-env-set-local-id! descendant name-id (I64 2))]
+      (ctfe-env-set-local-id! descendant name-id (I64 2))]
     [immutable-shadow : ctfe.CtfeEnv
       (ctfe.ctfe-env-extend-id descendant name-id (& (I64 3)))]
     [immutable-stopped? : bool
-      (not (ctfe.ctfe-env-set-local-id! immutable-shadow name-id (I64 4)))]
+      (not (ctfe-env-set-local-id! immutable-shadow name-id (I64 4)))]
     [local-shadow : ctfe.CtfeEnv
       (ctfe.ctfe-env-extend-local-typed-id descendant name-id (I64 5) (I64))]
     [local-shadow-updated? : bool
-      (ctfe.ctfe-env-set-local-id! local-shadow name-id (I64 6))]
+      (ctfe-env-set-local-id! local-shadow name-id (I64 6))]
     (and
       updated-through-descendant?
       immutable-stopped?
@@ -4544,20 +4686,20 @@
   (let
     [definition-pools : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new
-        (& (ast.ast-expr-node-pool-state-create 8))
-        (& (ast.ast-type-node-pool-state-create 8))
+        (& (ast_tests.ast-expr-node-pool-state-create 8))
+        (& (ast_tests.ast-type-node-pool-state-create 8))
         ;; Self-test scratch pool: never installed, owned by the caller arena.
         (arena.tl_arena_current))]
     [rebased-pools : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new
-        (& (ast.ast-expr-node-pool-state-create 8))
-        (& (ast.ast-type-node-pool-state-create 8))
+        (& (ast_tests.ast-expr-node-pool-state-create 8))
+        (& (ast_tests.ast-type-node-pool-state-create 8))
         ;; Self-test scratch pool: never installed, owned by the caller arena.
         (arena.tl_arena_current))]
     [syntax-pools : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new
-        (& (ast.ast-expr-node-pool-state-create 8))
-        (& (ast.ast-type-node-pool-state-create 8))
+        (& (ast_tests.ast-expr-node-pool-state-create 8))
+        (& (ast_tests.ast-type-node-pool-state-create 8))
         ;; Self-test scratch pool: never installed, owned by the caller arena.
         (arena.tl_arena_current))]
     [layout-name : i64 cbi.compiler-builtin-id-fix-Packet]
@@ -5752,10 +5894,10 @@
             (ast.ast-node-push (Literal (ast.ast-lit-float "5.0")))
             (ast.ast-node-push (Literal (ast.ast-lit-float "-0.0"))))))]
     [x32 : i64
-      (ast.ast-expr-cast
+      (ast_tests.ast-expr-cast
         (ast.ast-node-push (Literal (ast.ast-lit-float "1.00006103515625")))
         (& (F32)))]
-    [neg-one32 : i64 (ast.ast-expr-cast neg-one (& (F32)))]
+    [neg-one32 : i64 (ast_tests.ast-expr-cast neg-one (& (F32)))]
     [call32-cancel : i64
       (ast.ast-node-push
         (Call fma-fn (compiler-ctfe-expr-list3 x32 x32 neg-one32)))]

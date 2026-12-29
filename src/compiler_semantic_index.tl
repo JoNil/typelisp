@@ -6689,33 +6689,6 @@
     (check_core.compiler-check-observer-finish! observing)
     result))
 
-(define (compiler-check-source-index-with-roots-and-cfg
-  [path : String]
-  [source : String]
-  [stdlib-roots : svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env])
-  (:cold) : ResultCompilerCheckWithSemanticIndex
-  (cload.compiler-load-session-state-note-configured-stdlib-roots!
-    (& cload.compiler-load-active-session-state)
-    (& stdlib-roots))
-  (let
-    [parsed : parse_core.ResultAstProgramRecovery
-      (compiler-check-source-index-parse
-        (& path)
-        (& source)
-        cfgs
-        compiler-semantic-index-parse-error-limit)]
-    (compiler-check-source-index-in-project
-      path
-      source
-      parsed
-      stdlib-roots
-      cfgs
-      (& (check_core.CompilerCheckSourceProject.File))
-      check_core.CompilerCheckObserver.Unobserved
-      false
-      compiler-semantic-index-parse-error-limit)))
-
 (define (compiler-semantic-source-index-find-editable-record-at
   [index : (& index CompilerSemanticSourceIndex)]
   [wanted-path : (& wanted-path str)]

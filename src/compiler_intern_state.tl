@@ -4,7 +4,6 @@
 ;; compiler_intern. This adapter gives worker code a nominal structural view of
 ;; an explicitly owned source-name session.
 (import compiler_abort as abort)
-(import stdlib.iterator)
 (import compiler_intern as ci)
 (import compiler_builtin_ids as cbi)
 
@@ -224,9 +223,6 @@
 
 (defstruct InternLowerPrivateIdentity
   (value i64))
-
-(define (intern-lower-private-identity-size) : i64
-  (comptime (size-of (type InternLowerPrivateIdentity))))
 
 (defmacro (intern-lower-private-identity-raw [identity : Expr]) : i64
   `(__tl-project-field-name ,identity "value"))
@@ -659,34 +655,6 @@
               (> encoded-index table-len))
               kind-fallback
               (cast (array-ref table.entries (- encoded-index 1)).kind : i64))))))))
-
-;; Measurement/test boundary: report exact retained records by structural kind
-;; without exposing table storage or making callers classify raw handles.
-(define (intern-structural-session-kind-count
-  [handle : InternStructuralSessionHandle]
-  [kind : i64]) : i64
-  (if (or
-    (not (intern-structural-session-valid? handle))
-    (not (ci.intern-structural-kind-valid? kind)))
-    0
-    (let
-      [session : ci.InternSourceNameSession
-        (intern-structural-session-handle-session handle)]
-      [count : i64 0]
-      (for [index
-        (iterator.range
-          0
-          (ci.intern-source-name-session-structural-table-len (& session)))]
-        (if (=
-          (cast
-            (ci.intern-source-name-session-structural-table-entry
-              (& session)
-              index).kind
-            : i64)
-          kind)
-          (+= count 1)
-          unit))
-      count)))
 
 (define (intern-structural-session-source-name-component-valid?
   [handle : InternStructuralSessionHandle]
@@ -1319,13 +1287,6 @@
                 No)]
             [(= role 21) (Some (SpmdRowView component))]
             [else No])))]))
-
-(define (intern-structural-session-lower-private-record-for-raw
-  [handle : InternStructuralSessionHandle]
-  [raw : i64]) : InternMaybeLowerPrivateRecord
-  (intern-structural-session-lower-private-record
-    handle
-    (InternLowerPrivateIdentity raw)))
 
 ;; Render boundary for mixed source/syntax ids. Nonzero handles prove ownership
 ;; and record kind in their explicit session before exposing a source spelling;

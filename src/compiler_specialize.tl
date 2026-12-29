@@ -14,20 +14,6 @@
 (import compiler_intern as spec_ci)
 (import compiler_builtin_ids as cbi)
 (import compiler_owned_view as owned_view)
-
-(define (compiler-specialize-decl-list-defines?
-  [decls : (& decls ast.AstDeclList)]
-  [name : String]) : bool
-  (let
-    [count : i64 (ast.ast-decl-list-len decls)]
-    (for [index (iterator.range 0 count)]
-      (match (ast.ast-decl-unwrapped-ref
-        (ast.ast-decl-list-ref-borrowed decls index))
-        [(DefFn decl-meta fn-name _ _ _ _)
-          (when (string.eq (spec_ci.intern-str fn-name) name) (return true))]
-        [_ unit]))
-    false))
-
 (import compiler_profile_state as profile_state)
 (cfg (any compile-profile test) (import compiler_profile_counters as counters))
 
@@ -52,10 +38,6 @@
 (defenum SpecMaybeTemplate
   (None)
   (Some i64 i64))
-
-(defenum SpecCallTarget
-  (None)
-  (Template SpecTemplate i64))
 
 ;; Both shadow trees retain sibling scopes by head index. The sparse template
 ;; tree counts only template and alias slots. The runtime tree records every
@@ -768,11 +750,6 @@
   (Ok ast.AstProgram ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
-(defenum ResultSpecDecls
-  (:must-use)
-  (Ok ast.AstDeclList)
-  (Err (Box cdiag.CompilerDiagnostic)))
-
 (defenum ResultSpecDeclsWithPaths
   (:must-use)
   (Ok ast.AstDeclList ast.AstDeclPathList)
@@ -807,10 +784,6 @@
   (:must-use)
   (Ok ast.AstMatchArmList)
   (Err (Box cdiag.CompilerDiagnostic)))
-
-(defenum GenMaybeEntry
-  (None)
-  (Some ast.AstDecl))
 
 (defenum ResultGenKey
   (:must-use)
@@ -1491,21 +1464,6 @@
           [(Some template-index _) (Some template-index alias)]
           [(None) (None)])))))
 
-(define (spec-template-lookup
-  [templates : (& templates SpecTemplateEnv)]
-  [intern-state : (&mut intern-state spec_ci.InternCompatState)]
-  [name-id : i64]) : SpecCallTarget
-  (match (spec-template-lookup-slot templates intern-state name-id)
-    [(Some template-index alias)
-      (let
-        [data : SpecTemplateEnvData
-          (spec-template-env-data (SpecTemplateEnv templates.address))]
-        (Template
-          (spec-template-clone
-            (& (array-ref data.templates.slots template-index)))
-          alias))]
-    [(None) (None)]))
-
 (define (spec-template-env-shadow-name
   [templates : (& templates SpecTemplateEnv)]
   [name-id : i64]) : SpecTemplateEnv
@@ -1550,14 +1508,6 @@
     (spec-binder-scope-mask-params
       (SpecBinderScope.Templates (deref templates))
       params)))
-
-(define (spec-template-env-shadow-let-binding-names
-  [templates : (& templates SpecTemplateEnv)]
-  [bindings : (& bindings ast.AstLetBindingList)]) : SpecTemplateEnv
-  (spec-binder-scope-templates
-    (spec-binder-scope-mask-let-binding-names
-      (SpecBinderScope.Templates (deref templates))
-      bindings)))
 
 (define (spec-template-env-shadow-pattern
   [templates : (& templates SpecTemplateEnv)]
@@ -2582,16 +2532,6 @@
     [(LookupFound slot) (Some slot)]
     [(LookupMissing) (None)]))
 
-(define (gen-registry-lookup-with-owner
-  [registry : (& registry GenRegistry)]
-  [key : SpecStructuralKey]) : GenMaybeEntry
-  (match (gen-registry-lookup-slot registry key)
-    [(Some slot)
-      (Some
-        (ast.clone-ast-decl
-          (ast.ast-decl-list-ref-borrowed (& registry.decls) slot)))]
-    [(None) (None)]))
-
 (define (gen-registry-insert-index
   [registry : GenRegistry]
   [key : SpecStructuralKey]
@@ -2601,15 +2541,6 @@
     (spec-structural-key-raw key)
     decl-index)
   registry)
-
-(define (gen-registry-insert-with-owner
-  [registry : GenRegistry]
-  [key : SpecStructuralKey]
-  [decl : ast.AstDecl]) : GenRegistry
-  (let
-    [slot : i64 (ast.ast-decl-list-len (& registry.decls))]
-    (ast.ast-decl-list-push (&mut registry.decls) decl)
-    (gen-registry-insert-index registry key slot)))
 
 (define (gen-decl-visible-name-id [decl : (& ast.AstDecl)]) : SpecMaybeId
   (match decl
@@ -5029,13 +4960,6 @@
   (match maybe-ty
     [(No) No]
     [(Some ty) (spec-substitute-type-step owner subs ty changed?)]))
-
-(define (spec-substitute-type-or-clone
-  [mapped : ast.AstMaybeType]
-  [orig : (& ast.AstType)]) : ast.AstType
-  (match mapped
-    [(Some next) next]
-    [(No) (deref orig)]))
 
 (define (spec-substitute-walk-default-with-owner
   [owner : (& owner SpecOwnerContext)]

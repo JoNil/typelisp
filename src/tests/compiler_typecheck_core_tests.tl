@@ -5,6 +5,7 @@
 (import stdlib.arena)
 (import stdlib.hashmap)
 (import compiler_symbols as csym)
+(import compiler_symbols_tests as symbols_tests)
 (cfg test (import compiler_global_effects as global_effects))
 (cfg test (import compiler_check_core as check))
 (cfg test (import compiler_lower as lower))
@@ -18,6 +19,7 @@
 (import compiler_intern_state as cis)
 (import compiler_diagnostic as cdiag)
 (import compiler_ctfe as ctfe_support)
+(cfg test (import compiler_ctfe_tests as ctfe_tests))
 (import compiler_specialize as spec)
 (import (hashmap.hashmap i64 i64) as tc_i64_i64_map)
 (import stdlib.string)
@@ -33,9 +35,11 @@
 (import sym_i64_env)
 (import compiler_typecheck_core as tc_core)
 (import compiler_parse_core as parser)
+(import compiler_parse_core_tests as parse_tests)
 (import read as reader)
 (import lex as lexer)
 (import compiler_typed_occurrence as typed)
+(import compiler_typed_occurrence_tests as typed_tests)
 (import compiler_ownership_core as ownership)
 (import compiler_ownership_normalize as ownership_normalize)
 
@@ -596,7 +600,8 @@
       (ast.ast-node-pool-context-publish-to-compat! pools)
       (let
         [before : i64 (ast.ast-node-pool-context-expr-len pools)]
-        [respans : i64 (ast.ast-node-pool-context-expr-respan-count pools)]
+        [respans : i64
+          (ast_tests.ast-node-pool-context-expr-respan-count pools)]
         [env : tc_core.MacroHygieneEnv
           (tc_core.macro-hygiene-env-empty state pools)]
         [_bind : unit
@@ -663,7 +668,7 @@
                 1
                 2))
             (=
-              (ast.ast-node-pool-context-expr-respan-count pools)
+              (ast_tests.ast-node-pool-context-expr-respan-count pools)
               (+
                 respans
                 (if nested?
@@ -699,7 +704,7 @@
                 [(Var actual) (= actual renamed)]
                 [_ false])
               true)
-            (ast.ast-node-pool-context-expr-span-oracle-ok? pools))]
+            (ast_tests.ast-node-pool-context-expr-span-oracle-ok? pools))]
         [unrelated : i64
           (ast.ast-node-pool-context-expr-push
             pools
@@ -717,7 +722,7 @@
               (ast.ast-node-pool-context-expr-source-owner pools out-view)
               out-view)
             (tc-hygiene-span-line? pools out-view false 2)
-            (ast.ast-node-pool-context-expr-span-oracle-ok? pools)))
+            (ast_tests.ast-node-pool-context-expr-span-oracle-ok? pools)))
         (tc_core.tc-job-state-retire-owned-storage! job)
         (unsafe
           (ast.ast-node-pool-context-install! previous))
@@ -800,7 +805,7 @@
           (= (ast.ast-node-pool-context-expr-source-owner pools literal) view)
           (tc-hygiene-span-line? pools literal true 42)
           (tc-hygiene-span-line? pools view false 42)
-          (ast.ast-node-pool-context-expr-span-oracle-ok? pools))
+          (ast_tests.ast-node-pool-context-expr-span-oracle-ok? pools))
         "hygiene on another pool must preserve the installed owner"))
     (unsafe
       (ast.ast-node-pool-context-install! previous))
@@ -1284,7 +1289,7 @@
   (let
     [program (ast.ast-program (tc-module-carry-test-decls pools source))]
     [symbols
-      (match (csym.build-compiler-symbols (& program))
+      (match (symbols_tests.build-compiler-symbols (& program))
         [(Ok value) value]
         [(Err message) (io.panic message)])]
     [registries
@@ -2688,7 +2693,7 @@
         (ast.ast-expr-clone-node (& call-expr))
         (& (ast.ast-expr-clone-node (& call-expr))))
         [(Ok form)
-          (match (parser.parse-ast-decl-maybe dispatch form)
+          (match (parse_tests.parse-ast-decl-maybe dispatch form)
             [(SomeDecl decl)
               (match decl
                 [(Def _ name _ _) name]
@@ -7577,7 +7582,7 @@
       (ast.ast-lifetime-list-push (&mut lifetimes) i))
     (let
       [node : i64
-        (ast.ty-node-push-raw
+        (ast_tests.ty-node-push-raw
           (& (ast.ast-ty-struct-args (ci.intern "Inner") lifetimes)))]
       (ast.ast-type-list-push (&mut fields) node)
       (let
@@ -7627,14 +7632,17 @@
             (if (= step 1)
               16
               32))]
-        [leaf : i64 (ast.ty-node-push-raw (& (I64)))]
-        [node : i64 (ast.ty-node-push-raw (& (ast.AstType.Ref from leaf)))]
+        [leaf : i64 (ast_tests.ty-node-push-raw (& (I64)))]
+        [node : i64
+          (ast_tests.ty-node-push-raw (& (ast.AstType.Ref from leaf)))]
         (for [_level (iterator.range 0 depth)]
           (let
             [elems : ast.AstTypeList (ast.ast-type-list-with-capacity 2)]
             (ast.ast-type-list-push (&mut elems) node)
             (ast.ast-type-list-push (&mut elems) node)
-            (set! node (ast.ty-node-push-raw (& (ast.ast-ty-tuple elems))))))
+            (set!
+              node
+              (ast_tests.ty-node-push-raw (& (ast.ast-ty-tuple elems))))))
         (let
           [expansions : i64 tc_core.tc-lifetime-subst-shared-expansions]
           [created : i64 tc_core.tc-lifetime-subst-shared-new-nodes]
@@ -8073,7 +8081,10 @@
       [_test : unit
         (ast.ast-decl-list-push
           (&mut base)
-          (ast.ast-decl-test-id test-name 22 (ast.ast-source-span 1 2 3 4)))]
+          (ast_tests.ast-decl-test-id
+            test-name
+            22
+            (ast.ast-source-span 1 2 3 4)))]
       [_bin : unit
         (ast.ast-decl-list-push (&mut base) (IncludeBin bin-name "summary.bin"))]
       [_str : unit
@@ -8293,7 +8304,7 @@
               (= (ast.ast-source-span-start-line span) 93)
               (= (ast.ast-source-span-start-col span) 5))]
           [_ false])
-        (ast.ast-node-pool-context-expr-span-oracle-ok? pools-c)))
+        (ast_tests.ast-node-pool-context-expr-span-oracle-ok? pools-c)))
     (unsafe
       (ast.ast-node-pool-context-install! pools-b))
     (set!
@@ -10789,10 +10800,10 @@
         (Module p1)
         (ast.ast-decl-list-singleton (Module p0)))]
     [prefix-paths-rev : ast.AstDeclPathList
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "p1"
         11
-        (ast.ast-decl-path-cons-with-owner-id
+        (ast_tests.ast-decl-path-cons-with-owner-id
           "p0"
           10
           (ast.ast-decl-path-list-new)))]
@@ -10803,13 +10814,13 @@
           (Module b)
           (ast.ast-decl-list-singleton (Module c))))]
     [source-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "a"
         20
-        (ast.ast-decl-path-cons-with-owner-id
+        (ast_tests.ast-decl-path-cons-with-owner-id
           "b"
           21
-          (ast.ast-decl-path-cons-with-owner-id
+          (ast_tests.ast-decl-path-cons-with-owner-id
             "c"
             22
             (ast.ast-decl-path-list-new))))]
@@ -10818,16 +10829,19 @@
         (Module x)
         (ast.ast-decl-list-singleton (Module y)))]
     [xy-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "x"
         30
-        (ast.ast-decl-path-cons-with-owner-id
+        (ast_tests.ast-decl-path-cons-with-owner-id
           "y"
           31
           (ast.ast-decl-path-list-new)))]
     [zs : ast.AstDeclList (ast.ast-decl-list-singleton (Module z))]
     [z-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-cons-with-owner-id "z" 40 (ast.ast-decl-path-list-new))]
+      (ast_tests.ast-decl-path-cons-with-owner-id
+        "z"
+        40
+        (ast.ast-decl-path-list-new))]
     [state : tc_core.TcJobState (tc_core.tc-job-state-new)]
     (tc_core.macro-expand-scratch-begin!
       (tc_core.tc-job-state-macro-state state))
@@ -12509,12 +12523,12 @@
     [right-decls : ast.AstDeclList
       (ast.ast-decl-list-singleton (Module right-id))]
     [left-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "left"
         51
         (ast.ast-decl-path-list-new))]
     [right-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "right"
         61
         (ast.ast-decl-path-list-new))]
@@ -14475,7 +14489,7 @@
       (ctfe_support.ctfe-result-hygiene-free-note-for-state!
         (tc_core.tc-macro-ctfe-state state-a)
         17)
-      (ctfe_support.ctfe-result-hygiene-free-reset-for-state!
+      (ctfe_tests.ctfe-result-hygiene-free-reset-for-state!
         (tc_core.tc-macro-ctfe-state state-b))
       (let
         [failed-env : ctfe_support.CtfeEnv
@@ -15652,7 +15666,7 @@
       intern-state
       body
       0
-      (typed.typed-resolution-unavailable intern-state))))
+      (typed_tests.typed-resolution-unavailable intern-state))))
 
 (define (tc-selected-test-store
   [lease : (& lease (typed.TypedBodyLease intern))]) : typed.TypedStore
@@ -19049,19 +19063,19 @@
       (begin
         (ast.ast-field-def-list-push
           (&mut fields-a)
-          (ast.ast-field-def-id
+          (ast_tests.ast-field-def-id
             (ci.intern-syntax-id-from-raw first)
             ast.AstType.Bool
             ast.AstFieldCleanup.No))
         (ast.ast-field-def-list-push
           (&mut fields-a)
-          (ast.ast-field-def-id
+          (ast_tests.ast-field-def-id
             (ci.intern-syntax-id-from-raw member)
             ast.AstType.I64
             ast.AstFieldCleanup.No))
         (ast.ast-field-def-list-push
           (&mut fields-b)
-          (ast.ast-field-def-id
+          (ast_tests.ast-field-def-id
             (ci.intern-syntax-id-from-raw member)
             ast.AstType.Bool
             ast.AstFieldCleanup.No)))]
@@ -19084,7 +19098,7 @@
             fields-b)))]
     [program : ast.AstProgram (ast.ast-program decls)]
     [symbols : csym.CompilerSymbols
-      (match (csym.build-compiler-symbols (& program))
+      (match (symbols_tests.build-compiler-symbols (& program))
         [(csym.ResultCompilerSymbols.Ok value) value]
         [(csym.ResultCompilerSymbols.Err message) (io.panic message)])]
     [registries : csym.CompilerRegistries
@@ -20342,7 +20356,7 @@
             (& parse-state)
             (check.compiler-check-language-cfgs))]
         [decls : ast.AstDeclList
-          (match (parser.parse-ast-source-recovery-diagnostic-with-cfg
+          (match (parse_tests.parse-ast-source-recovery-diagnostic-with-cfg
             (string.copy (& path))
             "(define (immediate) : i64
                ((lambda ([lambda-arg : i64]) : i64 (+ lambda-arg 1)) 41))"
@@ -20889,7 +20903,7 @@
         [_
           (ast.ast-field-def-list-push
             (&mut fields)
-            (ast.ast-field-def-id
+            (ast_tests.ast-field-def-id
               (ci.InternSyntaxId (cast (ci.intern "value") : u64))
               ref-x-i64
               ast.AstFieldCleanup.No))]
@@ -20904,7 +20918,7 @@
               fields))]
         [program : ast.AstProgram (ast.ast-program decls)]
         [symbols : csym.CompilerSymbols
-          (match (csym.build-compiler-symbols (& program))
+          (match (symbols_tests.build-compiler-symbols (& program))
             [(Ok value) value]
             [(Err message) (io.panic message)])]
         [registries : csym.CompilerRegistries
@@ -22275,11 +22289,11 @@
       (match (parser.parse-ast-source (& src))
         [(Err _) (test.assert-true false "c361 cross-bit fixture must parse")]
         [(Ok program)
-          (match (csym.build-compiler-symbols (& program))
+          (match (symbols_tests.build-compiler-symbols (& program))
             [(Err _)
               (test.assert-true false "c361 cross-bit symbols must build")]
             [(Ok symbols)
-              (match (csym.build-compiler-registries (& program))
+              (match (symbols_tests.build-compiler-registries (& program))
                 [(Err _)
                   (test.assert-true
                     false

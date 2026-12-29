@@ -18,6 +18,64 @@
 ;; lint-allow: unused-import
 (import compiler_intern_state.InternTemplateSourceIdentity)
 
+;; lint-allow: unused-import
+(import compiler_intern_state.InternLowerPrivateIdentity)
+(import compiler_intern_tests as intern_tests)
+
+;; Moved from compiler_intern_state.tl: test-only session inspection adapters.
+(define (intern-lower-private-identity-size) : i64
+  (comptime (size-of (type InternLowerPrivateIdentity))))
+
+(define (intern-source-name-session-structural-table-len
+  [session : (& session ci.InternSourceNameSession)]) : i64
+  (unsafe
+    (__tl-project-field
+      (deref
+        (ptr-cast
+          (__tl_array-data
+            (deref
+              (int->ptr session.core-address : (Ptr ci.CompilerInternCore))).structural-table-cell)
+          : (Ptr ci.InternStructuralTable)))
+      len)))
+
+(define (intern-structural-session-kind-count
+  [handle : cis.InternStructuralSessionHandle]
+  [kind : i64]) : i64
+  (if (or
+    (not (cis.intern-structural-session-valid? handle))
+    (not (ci.intern-structural-kind-valid? kind)))
+    0
+    (let
+      [session : ci.InternSourceNameSession
+        (cis.intern-structural-session-handle-session handle)]
+      [count : i64 0]
+      (for [index
+        (iterator.range
+          0
+          (intern-source-name-session-structural-table-len (& session)))]
+        (if (=
+          (cast
+            (ci.intern-source-name-session-structural-table-entry
+              (& session)
+              index).kind
+            : i64)
+          kind)
+          (+= count 1)
+          unit))
+      count)))
+
+(define (intern-structural-session-lower-private-record-for-raw
+  [handle : cis.InternStructuralSessionHandle]
+  [raw : i64]) : cis.InternMaybeLowerPrivateRecord
+  (cis.intern-structural-session-lower-private-record
+    handle
+    (cis.InternLowerPrivateIdentity raw)))
+
+;; Moved from compiler_intern.tl: raw byte read for lookup image snapshots.
+(defmacro (intern-active-u8-ref [address : Expr] [index : Expr]) : u8
+  `(unsafe
+    (ptr-read (ptr-offset (int->ptr ,address : (Ptr u8)) ,index))))
+
 (define (intern-identity-test-session [state : (& state ci.InternCompatState)]) : cis.InternStructuralSessionHandle
   (cis.intern-structural-session-handle-from-source-names
     (ci.intern-source-name-session-handle-from-state state)))
@@ -300,13 +358,13 @@
       (intern-fresh-record-components-match? session last (- limit 1) source)
       "the record after the old 131072 pool limit round-trips")
     (test.assert-i64-eq
-      (cis.intern-structural-session-kind-count
+      (intern-structural-session-kind-count
         session
         (ci.intern-structural-kind-fresh-local))
       limit
       "fresh-local kind count includes every growth insertion")
     (test.assert-i64-eq
-      (cis.intern-structural-session-kind-count
+      (intern-structural-session-kind-count
         session
         (ci.intern-structural-kind-template-source))
       1
@@ -323,13 +381,13 @@
       32
       "packed structural entry occupies one half cache line (32 bytes)")
     (test.assert-i64-eq
-      (ci.intern-structural-record-slot-bytes)
+      (intern_tests.intern-structural-record-slot-bytes)
       (+ 36 (comptime (size-of (type String))))
       "each reserved structural record slot accounts for 36 scalar bytes plus inline String")
     (test.assert-true
       (>=
         (intern-structural-session-record-reserved-bytes session)
-        (* limit (ci.intern-structural-record-slot-bytes)))
+        (* limit (intern_tests.intern-structural-record-slot-bytes)))
       "reserved-byte metric covers all retained records")))
 
 (cfg
@@ -389,7 +447,7 @@
   [handle : cis.InternStructuralSessionHandle]) : i64
   (*
     (intern-structural-session-record-capacity handle)
-    (ci.intern-structural-record-slot-bytes)))
+    (intern_tests.intern-structural-record-slot-bytes)))
 
 ;; Snapshot exact storage and contents, rather than hashes, so a read-only
 ;; lookup cannot hide record growth, cache promotion or identity allocation.
@@ -408,7 +466,7 @@
     (for [index (iterator.range 0 (* count ,width))]
       (set!
         (array-ref ,image ,cursor)
-        (cast (ci.intern-active-u8-ref address index) : i64))
+        (cast (intern-active-u8-ref address index) : i64))
       (+= ,cursor 1))))
 
 (define (intern-lookup-image [state : (& state ci.InternCompatState)]) : (__tl_dyn-array
@@ -601,7 +659,7 @@
           (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).structural-table-cell
           0))]
     [bucket : i64
-      (ci.intern-structural-table-first-slot
+      (intern_tests.intern-structural-table-first-slot
         table
         (ci.intern-structural-kind-triple)
         left
@@ -611,7 +669,7 @@
     (while (not
       (=
         bucket
-        (ci.intern-structural-table-first-slot
+        (intern_tests.intern-structural-table-first-slot
           table
           (ci.intern-structural-kind-triple)
           other

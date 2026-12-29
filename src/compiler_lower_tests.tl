@@ -13,15 +13,20 @@
 (import compiler_ir_types as ir)
 (import compiler_ir_text as irt)
 (import compiler_ast_types as ast)
+(import compiler_ast_types_tests as ast_tests)
 (import compiler_intern as ci)
+(import compiler_intern_tests as intern_tests)
 (import compiler_intern_state as cis)
+(import compiler_intern_state_tests as cis_tests)
 (cfg test (import compiler_profile_state as profile_state))
 (import compiler_parse_core as parser)
 (import compiler_typecheck_core as tc_core)
 (import compiler_symbols as csym)
+(import compiler_symbols_tests as symbols_tests)
 (import compiler_typecheck_api as tc_api)
 (import compiler_load as load)
 (import compiler_ctfe as ctfe)
+(import compiler_ctfe_tests as ctfe_tests)
 (import stdlib.hashmap)
 (import (hashmap.hashmap (Tuple i64 i64 i64) i64) as exposure_reference)
 (import sym_i64_env)
@@ -1522,7 +1527,7 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [spanned-inner : i64
       (ast.ast-expr-push-with-source-span pools (Var value-id) span)]
-    [wrapped : i64 (ast.ast-expr-cast spanned-inner (& (I64)))]
+    [wrapped : i64 (ast_tests.ast-expr-cast spanned-inner (& (I64)))]
     [diag : cdiag.CompilerDiagnostic
       (lower.lower-diagnostic-at-expr-id-with-pools
         pools
@@ -2160,9 +2165,9 @@
   (tc_core.tc-agg-caches-reset!)
   (match (parser.parse-ast-source (& (compiler-lower-stable-word-mask-source)))
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (symbols_tests.build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (symbols_tests.build-compiler-registries program)
             [(Ok registries)
               (let
                 [ctx : tc_core.TcContext
@@ -7771,15 +7776,15 @@
     (and
       (=
         (lower.lower-function-decl-count
-          (ast.ast-decl-list-cons-owned
-            (ast.ast-decl-comptime-decl
+          (ast_tests.ast-decl-list-cons-owned
+            (ast_tests.ast-decl-comptime-decl
               (ast.ast-decl-unsafe (ast.clone-ast-decl (& fn))))
             (& (ast.ast-decl-list-new))))
         1)
       (=
         (lower.lower-function-decl-count
-          (ast.ast-decl-list-cons-owned
-            (ast.ast-decl-unsafe (ast.ast-decl-comptime-decl fn))
+          (ast_tests.ast-decl-list-cons-owned
+            (ast.ast-decl-unsafe (ast_tests.ast-decl-comptime-decl fn))
             (& (ast.ast-decl-list-new))))
         1))))
 
@@ -12602,7 +12607,7 @@
 (define (intern-compat-state-generated-count [state : (& ci.InternCompatState)]) : i64
   (-
     (- (ci.intern-capacity) 1)
-    (ci.intern-compat-state-generated-next-id state)))
+    (intern_tests.intern-compat-state-generated-next-id state)))
 
 ;; Selection, generated linker-name canonicalization, source metadata, and
 ;; diagnostic spans all belong to the caller's compile job. A same-shaped
@@ -14390,13 +14395,13 @@
     [helper-id : i64 cbi.compiler-builtin-id-fix-helper]
     [dead-id : i64 (lower-test-generated-name-id "dead")]
     (ast.ast-program
-      (ast.ast-decl-list-cons-owned
+      (ast_tests.ast-decl-list-cons-owned
         (ast.ast-decl-def-id
           callback-id
           No
           (ast.ast-node-push (Var callback-target-id)))
         (&
-          (ast.ast-decl-list-cons-owned
+          (ast_tests.ast-decl-list-cons-owned
             (ast.ast-decl-def-fn-id
               main-id
               (ast.ast-param-list-new)
@@ -14405,21 +14410,21 @@
                 (ast.ast-node-push (Var helper-id))
                 (ast.ast-expr-list-new)))
             (&
-              (ast.ast-decl-list-cons-owned
+              (ast_tests.ast-decl-list-cons-owned
                 (ast.ast-decl-def-fn-id
                   helper-id
                   (ast.ast-param-list-new)
                   (I64)
                   (ast.ast-node-push (Literal (ast.ast-lit-int 7))))
                 (&
-                  (ast.ast-decl-list-cons-owned
+                  (ast_tests.ast-decl-list-cons-owned
                     (ast.ast-decl-def-fn-id
                       callback-target-id
                       (ast.ast-param-list-new)
                       (I64)
                       (ast.ast-node-push (Literal (ast.ast-lit-int 11))))
                     (&
-                      (ast.ast-decl-list-cons-owned
+                      (ast_tests.ast-decl-list-cons-owned
                         (ast.ast-decl-def-fn-id
                           dead-id
                           (ast.ast-param-list-new)
@@ -14474,14 +14479,14 @@
 
 (define (compiler-lower-ast-dce-no-main-program) : ast.AstProgram
   (ast.ast-program
-    (ast.ast-decl-list-cons-owned
+    (ast_tests.ast-decl-list-cons-owned
       (ast.ast-decl-def-fn-id
         (lower-test-generated-name-id "helper")
         (ast.ast-param-list-new)
         (I64)
         (ast.ast-node-push (Literal (ast.ast-lit-int 7))))
       (&
-        (ast.ast-decl-list-cons-owned
+        (ast_tests.ast-decl-list-cons-owned
           (ast.ast-decl-def-fn-id
             (lower-test-generated-name-id "dead")
             (ast.ast-param-list-new)
@@ -14491,21 +14496,21 @@
 
 (define (compiler-lower-macro-body-dce-program) : ast.AstProgram
   (ast.ast-program
-    (ast.ast-decl-list-cons-owned
+    (ast_tests.ast-decl-list-cons-owned
       (ast.ast-decl-def-fn-id
         (lower-test-generated-name-id "main")
         (ast.ast-param-list-new)
         (I64)
         (ast.ast-node-push (Literal (ast.ast-lit-int 0))))
       (&
-        (ast.ast-decl-list-cons-owned
+        (ast_tests.ast-decl-list-cons-owned
           (ast.ast-decl-def-fn-id
             (lower-test-generated-name-id "macro-only-helper")
             (ast.ast-param-list-new)
             (I64)
             (ast.ast-node-push (Literal (ast.ast-lit-int 7))))
           (&
-            (ast.ast-decl-list-cons-owned
+            (ast_tests.ast-decl-list-cons-owned
               (ast.ast-decl-def-macro-id
                 (lower-test-generated-name-id "macro-uses-helper")
                 (ast.ast-macro-param-list-new)
@@ -14518,20 +14523,20 @@
 
 (define (compiler-lower-stdlib-comptime-runtime-dce-program) : ast.AstProgram
   (ast.ast-program
-    (ast.ast-decl-list-cons-owned
+    (ast_tests.ast-decl-list-cons-owned
       (ast.ast-decl-module-id (lower-test-generated-name-id "stdlib.comptime"))
       (&
-        (ast.ast-decl-list-cons-owned
+        (ast_tests.ast-decl-list-cons-owned
           (ast.ast-decl-def-fn-id
             (lower-test-generated-name-id "ctfe-runtime-helper")
             (ast.ast-param-list-new)
             (I64)
             (ast.ast-node-push (Literal (ast.ast-lit-int 7))))
           (&
-            (ast.ast-decl-list-cons-owned
+            (ast_tests.ast-decl-list-cons-owned
               (ast.ast-decl-module-id (lower-test-generated-name-id "main"))
               (&
-                (ast.ast-decl-list-cons-owned
+                (ast_tests.ast-decl-list-cons-owned
                   (ast.ast-decl-def-fn-id
                     (lower-test-generated-name-id "main")
                     (ast.ast-param-list-new)
@@ -14542,25 +14547,25 @@
 (define (compiler-lower-stdlib-comptime-runtime-skip-keeps-types-ok?) : bool
   (let
     [decls : ast.AstDeclList
-      (ast.ast-decl-list-cons-owned
+      (ast_tests.ast-decl-list-cons-owned
         (ast.ast-decl-def-fn-id
           (lower-test-generated-name-id "ctfe-runtime-helper")
           (ast.ast-param-list-new)
           (I64)
           (ast.ast-node-push (Literal (ast.ast-lit-int 7))))
         (&
-          (ast.ast-decl-list-cons-owned
-            (ast.ast-decl-comptime-decl
+          (ast_tests.ast-decl-list-cons-owned
+            (ast_tests.ast-decl-comptime-decl
               (ast.ast-decl-def-struct-id
                 (lower-test-generated-name-id "ExprClauseList")
                 (ast.ast-struct-repr-default)
                 No
                 (ast.ast-field-def-list-new)))
             (&
-              (ast.ast-decl-list-cons-owned
+              (ast_tests.ast-decl-list-cons-owned
                 (ast.ast-decl-module-id (lower-test-generated-name-id "main"))
                 (&
-                  (ast.ast-decl-list-cons-owned
+                  (ast_tests.ast-decl-list-cons-owned
                     (ast.ast-decl-def-fn-id
                       (lower-test-generated-name-id "main")
                       (ast.ast-param-list-new)
@@ -14578,30 +14583,30 @@
   (let
     [program : ast.AstProgram
       (ast.ast-program
-        (ast.ast-decl-list-cons-owned
+        (ast_tests.ast-decl-list-cons-owned
           (ast.ast-decl-module-id
             (lower-test-generated-name-id "stdlib.comptime"))
           (&
-            (ast.ast-decl-list-cons-owned
+            (ast_tests.ast-decl-list-cons-owned
               (ast.ast-decl-def-fn-id
                 (lower-test-generated-name-id "ctfe-runtime-helper")
                 (ast.ast-param-list-new)
                 (I64)
                 (ast.ast-node-push (Literal (ast.ast-lit-int 7))))
               (&
-                (ast.ast-decl-list-cons-owned
-                  (ast.ast-decl-comptime-decl
+                (ast_tests.ast-decl-list-cons-owned
+                  (ast_tests.ast-decl-comptime-decl
                     (ast.ast-decl-def-struct-id
                       (lower-test-generated-name-id "ExprClauseList")
                       (ast.ast-struct-repr-default)
                       No
                       (ast.ast-field-def-list-new)))
                   (&
-                    (ast.ast-decl-list-cons-owned
+                    (ast_tests.ast-decl-list-cons-owned
                       (ast.ast-decl-module-id
                         (lower-test-generated-name-id "main"))
                       (&
-                        (ast.ast-decl-list-cons-owned
+                        (ast_tests.ast-decl-list-cons-owned
                           (ast.ast-decl-def-fn-id
                             (lower-test-generated-name-id "main")
                             (ast.ast-param-list-new)
@@ -14664,7 +14669,7 @@
     [used-enum-id : i64 cbi.compiler-builtin-id-fix-UsedEnum]
     [used-box-id : i64 cbi.compiler-builtin-id-fix-UsedBox]
     (ast.ast-program
-      (ast.ast-decl-list-cons-owned
+      (ast_tests.ast-decl-list-cons-owned
         (ast.ast-decl-def-enum-id
           used-enum-id
           No
@@ -14676,7 +14681,7 @@
                 (ast.ast-variant-payload-cleanup-list-new)))
             (& (ast.ast-variant-def-list-new))))
         (&
-          (ast.ast-decl-list-cons-owned
+          (ast_tests.ast-decl-list-cons-owned
             (ast.ast-decl-def-enum-id
               (lower-test-generated-name-id "DeadEnum")
               No
@@ -14688,33 +14693,33 @@
                     (ast.ast-variant-payload-cleanup-list-new)))
                 (& (ast.ast-variant-def-list-new))))
             (&
-              (ast.ast-decl-list-cons-owned
+              (ast_tests.ast-decl-list-cons-owned
                 (ast.ast-decl-def-struct-id
                   used-box-id
                   (ast.ast-struct-repr-default)
                   No
-                  (ast.ast-field-def-cons
+                  (ast_tests.ast-field-def-cons
                     (&
-                      (ast.ast-field-def-id
+                      (ast_tests.ast-field-def-id
                         (lower-test-generated-syntax-id "value")
                         (Enum used-enum-id)
                         No))
                     (& (ast.ast-field-def-list-new))))
                 (&
-                  (ast.ast-decl-list-cons-owned
+                  (ast_tests.ast-decl-list-cons-owned
                     (ast.ast-decl-def-struct-id
                       (lower-test-generated-name-id "DeadBox")
                       (ast.ast-struct-repr-default)
                       No
-                      (ast.ast-field-def-cons
+                      (ast_tests.ast-field-def-cons
                         (&
-                          (ast.ast-field-def-id
+                          (ast_tests.ast-field-def-id
                             (lower-test-generated-syntax-id "value")
                             (I64)
                             No))
                         (& (ast.ast-field-def-list-new))))
                     (&
-                      (ast.ast-decl-list-cons-owned
+                      (ast_tests.ast-decl-list-cons-owned
                         (ast.ast-decl-def-fn-id
                           cbi.compiler-builtin-id-fix-main
                           (ast.ast-param-list-new)
@@ -14726,19 +14731,19 @@
   (let
     [types-id : i64 (load.compiler-load-source-path-id "types.tl")]
     [entry-id : i64 (load.compiler-load-source-path-id "entry.tl")]
-    (ast.ast-decl-path-cons-with-owner-id
+    (ast_tests.ast-decl-path-cons-with-owner-id
       "types.tl"
       types-id
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "types.tl"
         types-id
-        (ast.ast-decl-path-cons-with-owner-id
+        (ast_tests.ast-decl-path-cons-with-owner-id
           "types.tl"
           types-id
-          (ast.ast-decl-path-cons-with-owner-id
+          (ast_tests.ast-decl-path-cons-with-owner-id
             "types.tl"
             types-id
-            (ast.ast-decl-path-cons-with-owner-id
+            (ast_tests.ast-decl-path-cons-with-owner-id
               "entry.tl"
               entry-id
               (ast.ast-decl-path-list-new))))))))
@@ -14750,7 +14755,7 @@
     [dead-result-id : i64
       (load.compiler-load-parse-context-name-id "io.DeadResult")]
     (ast.ast-program
-      (ast.ast-decl-list-cons-owned
+      (ast_tests.ast-decl-list-cons-owned
         (ast.ast-decl-def-enum-id
           result-id
           No
@@ -14762,7 +14767,7 @@
                 (ast.ast-variant-payload-cleanup-list-new)))
             (& (ast.ast-variant-def-list-new))))
         (&
-          (ast.ast-decl-list-cons-owned
+          (ast_tests.ast-decl-list-cons-owned
             (ast.ast-decl-def-enum-id
               dead-result-id
               No
@@ -14774,7 +14779,7 @@
                     (ast.ast-variant-payload-cleanup-list-new)))
                 (& (ast.ast-variant-def-list-new))))
             (&
-              (ast.ast-decl-list-cons-owned
+              (ast_tests.ast-decl-list-cons-owned
                 (ast.ast-decl-def-fn-id
                   cbi.compiler-builtin-id-fix-main
                   (ast.ast-param-list-new)
@@ -14786,81 +14791,81 @@
   (let
     [types-id : i64 (load.compiler-load-source-path-id "types.tl")]
     [entry-id : i64 (load.compiler-load-source-path-id "entry.tl")]
-    (ast.ast-decl-path-cons-with-owner-id
+    (ast_tests.ast-decl-path-cons-with-owner-id
       "types.tl"
       types-id
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "types.tl"
         types-id
-        (ast.ast-decl-path-cons-with-owner-id
+        (ast_tests.ast-decl-path-cons-with-owner-id
           "entry.tl"
           entry-id
           (ast.ast-decl-path-list-new))))))
 
 (define (compiler-lower-type-decl-dce-arena-support-program) : ast.AstProgram
   (ast.ast-program
-    (ast.ast-decl-list-cons-owned
+    (ast_tests.ast-decl-list-cons-owned
       (ast.ast-decl-module-id
         (load.compiler-load-parse-context-name-id "stdlib.arena"))
       (&
-        (ast.ast-decl-list-cons-owned
+        (ast_tests.ast-decl-list-cons-owned
           (ast.ast-decl-def-struct-id
             (ci.intern-dotted-tail-id
               cbi.compiler-builtin-id-fix-arena_dot_Arena)
             (ast.ast-struct-repr-default)
             No
-            (ast.ast-field-def-cons
+            (ast_tests.ast-field-def-cons
               (&
-                (ast.ast-field-def-id
+                (ast_tests.ast-field-def-id
                   (lower-test-generated-syntax-id "handle")
                   (I64)
                   No))
               (& (ast.ast-field-def-list-new))))
           (&
-            (ast.ast-decl-list-cons-owned
+            (ast_tests.ast-decl-list-cons-owned
               (ast.ast-decl-def-struct-id
                 cbi.compiler-builtin-id-fix-ArenaMark
                 (ast.ast-struct-repr-default)
                 No
-                (ast.ast-field-def-cons
+                (ast_tests.ast-field-def-cons
                   (&
-                    (ast.ast-field-def-id
+                    (ast_tests.ast-field-def-id
                       (lower-test-generated-syntax-id "handle")
                       (I64)
                       No))
                   (& (ast.ast-field-def-list-new))))
               (&
-                (ast.ast-decl-list-cons-owned
+                (ast_tests.ast-decl-list-cons-owned
                   (ast.ast-decl-def-struct-id
                     (lower-test-generated-name-id "DeadArenaPeer")
                     (ast.ast-struct-repr-default)
                     No
-                    (ast.ast-field-def-cons
+                    (ast_tests.ast-field-def-cons
                       (&
-                        (ast.ast-field-def-id
+                        (ast_tests.ast-field-def-id
                           (lower-test-generated-syntax-id "handle")
                           (I64)
                           No))
                       (& (ast.ast-field-def-list-new))))
                   (&
-                    (ast.ast-decl-list-cons-owned
+                    (ast_tests.ast-decl-list-cons-owned
                       (ast.ast-decl-module-id cbi.compiler-builtin-id-fix-main)
                       (&
-                        (ast.ast-decl-list-cons-owned
+                        (ast_tests.ast-decl-list-cons-owned
                           (ast.ast-decl-def-struct-id
                             cbi.compiler-builtin-id-fix-ThreadBox
                             (ast.ast-struct-repr-default)
                             No
-                            (ast.ast-field-def-cons
+                            (ast_tests.ast-field-def-cons
                               (&
-                                (ast.ast-field-def-id
+                                (ast_tests.ast-field-def-id
                                   (lower-test-generated-syntax-id "owner")
                                   (Struct
                                     cbi.compiler-builtin-id-fix-arena_dot_Arena)
                                   No))
                               (& (ast.ast-field-def-list-new))))
                           (&
-                            (ast.ast-decl-list-cons-owned
+                            (ast_tests.ast-decl-list-cons-owned
                               (ast.ast-decl-def-fn-id
                                 cbi.compiler-builtin-id-fix-main
                                 (ast.ast-param-list-new)
@@ -14874,25 +14879,25 @@
     [arena-id : i64 (load.compiler-load-source-path-id "arena.tl")]
     [entry-id : i64 (load.compiler-load-source-path-id "entry.tl")]
     [thread-id : i64 (load.compiler-load-source-path-id "thread.tl")]
-    (ast.ast-decl-path-cons-with-owner-id
+    (ast_tests.ast-decl-path-cons-with-owner-id
       "arena.tl"
       arena-id
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "arena.tl"
         arena-id
-        (ast.ast-decl-path-cons-with-owner-id
+        (ast_tests.ast-decl-path-cons-with-owner-id
           "arena.tl"
           arena-id
-          (ast.ast-decl-path-cons-with-owner-id
+          (ast_tests.ast-decl-path-cons-with-owner-id
             "arena.tl"
             arena-id
-            (ast.ast-decl-path-cons-with-owner-id
+            (ast_tests.ast-decl-path-cons-with-owner-id
               "entry.tl"
               entry-id
-              (ast.ast-decl-path-cons-with-owner-id
+              (ast_tests.ast-decl-path-cons-with-owner-id
                 "thread.tl"
                 thread-id
-                (ast.ast-decl-path-cons-with-owner-id
+                (ast_tests.ast-decl-path-cons-with-owner-id
                   "entry.tl"
                   entry-id
                   (ast.ast-decl-path-list-new))))))))))
@@ -14911,27 +14916,27 @@
           (& (ast.ast-let-binding-list-new)))
         unit-expr)]
     (ast.ast-program
-      (ast.ast-decl-list-cons-owned
+      (ast_tests.ast-decl-list-cons-owned
         (ast.ast-decl-def-struct-id
           cbi.compiler-builtin-id-fix-ImportedMark
           (ast.ast-struct-repr-default)
           No
           (ast.ast-field-def-list-new))
         (&
-          (ast.ast-decl-list-cons-owned
+          (ast_tests.ast-decl-list-cons-owned
             (ast.ast-decl-def-struct-id
               (lower-test-generated-name-id "DeadMark")
               (ast.ast-struct-repr-default)
               No
               (ast.ast-field-def-list-new))
             (&
-              (ast.ast-decl-list-cons-owned
-                (ast.ast-decl-test-id
+              (ast_tests.ast-decl-list-cons-owned
+                (ast_tests.ast-decl-test-id
                   (lower-test-generated-name-id "uses-imported-mark-annotation")
                   test-body
                   (ast.ast-source-span 1 1 1 1))
                 (&
-                  (ast.ast-decl-list-cons-owned
+                  (ast_tests.ast-decl-list-cons-owned
                     (ast.ast-decl-def-fn-id
                       cbi.compiler-builtin-id-fix-main
                       (ast.ast-param-list-new)
@@ -14943,63 +14948,63 @@
   (let
     [types-id : i64 (load.compiler-load-source-path-id "types.tl")]
     [entry-id : i64 (load.compiler-load-source-path-id "entry.tl")]
-    (ast.ast-decl-path-cons-with-owner-id
+    (ast_tests.ast-decl-path-cons-with-owner-id
       "types.tl"
       types-id
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "types.tl"
         types-id
-        (ast.ast-decl-path-cons-with-owner-id
+        (ast_tests.ast-decl-path-cons-with-owner-id
           "entry.tl"
           entry-id
-          (ast.ast-decl-path-cons-with-owner-id
+          (ast_tests.ast-decl-path-cons-with-owner-id
             "entry.tl"
             entry-id
             (ast.ast-decl-path-list-new)))))))
 
 (define (compiler-lower-type-decl-dce-body-pattern-program) : ast.AstProgram
   (ast.ast-program
-    (ast.ast-decl-list-cons-owned
+    (ast_tests.ast-decl-list-cons-owned
       (ast.ast-decl-module-id
         (load.compiler-load-parse-context-name-id "struct.match.geom"))
       (&
-        (ast.ast-decl-list-cons-owned
+        (ast_tests.ast-decl-list-cons-owned
           (ast.ast-decl-def-struct-id
             (load.compiler-load-parse-context-name-id "QPoint")
             (ast.ast-struct-repr-default)
             No
-            (ast.ast-field-def-cons
+            (ast_tests.ast-field-def-cons
               (&
-                (ast.ast-field-def-id
+                (ast_tests.ast-field-def-id
                   (lower-test-generated-syntax-id "x")
                   (I64)
                   No))
               (&
-                (ast.ast-field-def-cons
+                (ast_tests.ast-field-def-cons
                   (&
-                    (ast.ast-field-def-id
+                    (ast_tests.ast-field-def-id
                       (lower-test-generated-syntax-id "y")
                       (I64)
                       No))
                   (& (ast.ast-field-def-list-new))))))
           (&
-            (ast.ast-decl-list-cons-owned
+            (ast_tests.ast-decl-list-cons-owned
               (ast.ast-decl-def-struct-id
                 (lower-test-generated-name-id "DeadGeom")
                 (ast.ast-struct-repr-default)
                 No
-                (ast.ast-field-def-cons
+                (ast_tests.ast-field-def-cons
                   (&
-                    (ast.ast-field-def-id
+                    (ast_tests.ast-field-def-id
                       (lower-test-generated-syntax-id "value")
                       (I64)
                       No))
                   (& (ast.ast-field-def-list-new))))
               (&
-                (ast.ast-decl-list-cons-owned
+                (ast_tests.ast-decl-list-cons-owned
                   (ast.ast-decl-module-id cbi.compiler-builtin-id-fix-main)
                   (&
-                    (ast.ast-decl-list-cons-owned
+                    (ast_tests.ast-decl-list-cons-owned
                       (ast.ast-decl-def-fn-id
                         cbi.compiler-builtin-id-fix-main
                         (ast.ast-param-list-new)
@@ -15031,19 +15036,19 @@
   (let
     [geom-id : i64 (load.compiler-load-source-path-id "geom.tl")]
     [entry-id : i64 (load.compiler-load-source-path-id "entry.tl")]
-    (ast.ast-decl-path-cons-with-owner-id
+    (ast_tests.ast-decl-path-cons-with-owner-id
       "geom.tl"
       geom-id
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "geom.tl"
         geom-id
-        (ast.ast-decl-path-cons-with-owner-id
+        (ast_tests.ast-decl-path-cons-with-owner-id
           "geom.tl"
           geom-id
-          (ast.ast-decl-path-cons-with-owner-id
+          (ast_tests.ast-decl-path-cons-with-owner-id
             "entry.tl"
             entry-id
-            (ast.ast-decl-path-cons-with-owner-id
+            (ast_tests.ast-decl-path-cons-with-owner-id
               "entry.tl"
               entry-id
               (ast.ast-decl-path-list-new))))))))
@@ -16104,55 +16109,55 @@
           (set! ok false))
         (unless
           (compiler-lower-private-record-missing?
-            (cis.intern-structural-session-lower-private-record-for-raw
+            (cis_tests.intern-structural-session-lower-private-record-for-raw
               session-a
               former-collision-raw))
           (set! ok false))
         (unless
           (compiler-lower-private-record-missing?
-            (cis.intern-structural-session-lower-private-record-for-raw
+            (cis_tests.intern-structural-session-lower-private-record-for-raw
               session-a
               unknown-kind-raw))
           (set! ok false))
         (unless
           (compiler-lower-private-record-missing?
-            (cis.intern-structural-session-lower-private-record-for-raw
+            (cis_tests.intern-structural-session-lower-private-record-for-raw
               session-b
               (array-ref identities 12)))
           (set! ok false))
-        (match (cis.intern-structural-session-lower-private-record-for-raw
+        (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
           (array-ref identities 12))
           [(Some (SpmdReduceUniform)) unit]
           [_ (set! ok false)])
-        (match (cis.intern-structural-session-lower-private-record-for-raw
+        (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
           high-owner-a)
           [(Some (CleanupHidden owner-id))
             (unless (= owner-id high-owner) (set! ok false))]
           [_ (set! ok false)])
-        (match (cis.intern-structural-session-lower-private-record-for-raw
+        (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
           (array-ref identities 16))
           [(Some (WhileExit ordinal)) (unless (= ordinal 1) (set! ok false))]
           [_ (set! ok false)])
-        (match (cis.intern-structural-session-lower-private-record-for-raw
+        (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
           (array-ref identities 19))
           [(Some (SpmdDomainBound ordinal))
             (unless (= ordinal 3) (set! ok false))]
           [_ (set! ok false)])
-        (match (cis.intern-structural-session-lower-private-record-for-raw
+        (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
           (array-ref identities 20))
           [(Some (SpmdRowIndex)) unit]
           [_ (set! ok false)])
-        (match (cis.intern-structural-session-lower-private-record-for-raw
+        (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
           (array-ref identities 21))
           [(Some (SpmdRowStart)) unit]
           [_ (set! ok false)])
-        (match (cis.intern-structural-session-lower-private-record-for-raw
+        (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
           (array-ref identities 23))
           [(Some (SpmdRowView ordinal)) (unless (= ordinal 2) (set! ok false))]
@@ -16173,7 +16178,7 @@
           (set! ok false))
         (unless
           (=
-            (cis.intern-structural-session-kind-count
+            (cis_tests.intern-structural-session-kind-count
               session-a
               (ci.intern-structural-kind-lower-private))
             729)
@@ -16183,7 +16188,7 @@
           (set! ok false))
         (unless
           (=
-            (ci.intern-structural-record-slot-bytes)
+            (intern_tests.intern-structural-record-slot-bytes)
             (+ 36 (comptime (size-of (type String)))))
           (set! ok false)))
       (let
@@ -16197,7 +16202,7 @@
         (ci.intern-compat-state-reset-to! (&mut reset-to-state) mark)
         (unless
           (compiler-lower-private-record-missing?
-            (cis.intern-structural-session-lower-private-record-for-raw
+            (cis_tests.intern-structural-session-lower-private-record-for-raw
               reset-to-session
               reset-to-identity))
           (set! ok false)))
@@ -16211,14 +16216,14 @@
         (ci.intern-compat-state-reset! (&mut reset-state))
         (unless
           (compiler-lower-private-record-missing?
-            (cis.intern-structural-session-lower-private-record-for-raw
+            (cis_tests.intern-structural-session-lower-private-record-for-raw
               reset-session
               reset-identity))
           (set! ok false)))
       (and
         ok
         (=
-          (cis.intern-lower-private-identity-size)
+          (cis_tests.intern-lower-private-identity-size)
           (comptime (size-of (type i64))))))
     "lower-private records are typed, canonical, session-owned, and collision-free"))
 
@@ -17119,12 +17124,22 @@
         ;; Its elements are two-word shared Slice views, like `(& str)`.
         (lower.lower-supported-reference-type? ctx nested-ref-dyn-array)
         (not (lower.lower-supported-reference-type? ctx borrowed-ref-dyn-array))
-        (= (ctfe.ctfe-type-size-with-pools pools (& layouts) (& ref)) 16)
-        (= (ctfe.ctfe-type-align-with-pools pools (& layouts) (& mut-ref)) 8)
+        (= (ctfe_tests.ctfe-type-size-with-pools pools (& layouts) (& ref)) 16)
         (=
-          (ctfe.ctfe-type-size-with-pools pools (& layouts) (& ordinary-ref))
+          (ctfe_tests.ctfe-type-align-with-pools pools (& layouts) (& mut-ref))
           8)
-        (= (ctfe.ctfe-type-size-with-pools pools (& layouts) (& bare-slice)) -1)
+        (=
+          (ctfe_tests.ctfe-type-size-with-pools
+            pools
+            (& layouts)
+            (& ordinary-ref))
+          8)
+        (=
+          (ctfe_tests.ctfe-type-size-with-pools
+            pools
+            (& layouts)
+            (& bare-slice))
+          -1)
         (match (tc_core.tc-inline-aggregate-type-layout ctx ref)
           [(Ok info)
             (and
@@ -20114,7 +20129,7 @@
     [session : cis.InternStructuralSessionHandle
       (lower.compiler-lower-state-structural-session owner)]
     [records-before : i64
-      (cis.intern-structural-session-kind-count
+      (cis_tests.intern-structural-session-kind-count
         session
         (ci.intern-structural-kind-triple))]
     [kinds : (Array i64 5) (array 0 0 0 -9223372036854775807 1)]
@@ -20156,7 +20171,7 @@
             expected
             "scalar and tuple binding ordinals agree"))))
     (test.assert-i64-eq
-      (cis.intern-structural-session-kind-count
+      (cis_tests.intern-structural-session-kind-count
         session
         (ci.intern-structural-kind-triple))
       (+ records-before 4)
@@ -21656,10 +21671,10 @@
         [group0-id : i64 (lower-test-nominal-id (& program) "Group0")]
         [group3-id : i64 (lower-test-nominal-id (& program) "Group3")]
         [mixed-id : i64 (lower-test-nominal-id (& program) "MixedWord")]
-        (match (csym.build-compiler-symbols (& program))
+        (match (symbols_tests.build-compiler-symbols (& program))
           [(Err _) (test.assert-true false "symbols should build")]
           [(Ok symbols)
-            (match (csym.build-compiler-registries (& program))
+            (match (symbols_tests.build-compiler-registries (& program))
               [(Err _) (test.assert-true false "registries should build")]
               [(Ok registries)
                 (let

@@ -179,16 +179,6 @@
 (define (compiler-ctfe-serial-macro-state) : CompilerCtfeMacroState
   (CompilerCtfeMacroState compiler-ctfe-serial-macro-state-address))
 
-;; A generic syntax intrinsic can prove that its result contains only captured
-;; caller expressions plus hygiene-inert syntax. Publish that exact root to the
-;; expression-macro handoff so it can reuse the tree instead of cloning it.
-(define (ctfe-result-hygiene-free-reset-for-state!
-  [state : CompilerCtfeMacroState]) : unit
-  (unsafe
-    (set!
-      (deref (compiler-ctfe-macro-state-ptr state)).result-hygiene-free-node
-      -1)))
-
 (define (ctfe-begin-macro-expansion!
   [state : CompilerCtfeMacroState]
   [module-id : i64]) : unit
@@ -268,13 +258,6 @@
 (define (ctfe-unreadable-made-name [state : CompilerCtfeMacroState]) : i64
   (unsafe
     (deref (compiler-ctfe-macro-state-view state)).unreadable-name))
-
-(define (ctfe-result-hygiene-free-reset!) : unit
-  (ctfe-result-hygiene-free-reset-for-state! (compiler-ctfe-serial-macro-state)))
-
-(define (ctfe-result-hygiene-free-node-id) : i64
-  (ctfe-result-hygiene-free-node-id-for-state
-    (compiler-ctfe-serial-macro-state)))
 
 ;; Transformer construction records only the event that can make an otherwise
 ;; expanded syntax value need another macro walk: creating a call whose callee
@@ -364,21 +347,6 @@
   [state : CompilerCtfeMacroState]) : bool
   (unsafe
     (deref (compiler-ctfe-macro-state-view state)).result-may-contain-macro))
-
-(define (ctfe-visible-macro-names-reset!) : unit
-  (ctfe-visible-macro-names-reset-for-state! (compiler-ctfe-serial-macro-state)))
-
-(define (ctfe-visible-macro-name-add! [name-id : i64]) : unit
-  (ctfe-visible-macro-name-add-for-state!
-    (compiler-ctfe-serial-macro-state)
-    name-id))
-
-(define (ctfe-result-macro-provenance-reset!) : unit
-  (ctfe-result-macro-provenance-reset-for-state!
-    (compiler-ctfe-serial-macro-state)))
-
-(define (ctfe-result-may-contain-macro?) : bool
-  (ctfe-result-may-contain-macro-for-state? (compiler-ctfe-serial-macro-state)))
 
 (define (ctfe-macro-provenance-callee-base-name-id
   [session : cis.InternStructuralSessionHandle]
@@ -923,11 +891,6 @@
   [string-id : i64]) : CompilerCtfeValue
   (ctfe-source-string-value-for-session
     (cis.intern-structural-session-handle-from-source-names source-names)
-    string-id))
-
-(define (ctfe-source-string-value [string-id : i64]) : CompilerCtfeValue
-  (ctfe-source-string-value-for-source-names
-    (ci.intern-source-name-session-capture-active-handle)
     string-id))
 
 (cfg
@@ -1797,26 +1760,6 @@
 
 (define (ctfe-env-empty) : CtfeEnv
   (ctfe-env-empty-with-pools (ast.ast-node-pool-context-capture-active)))
-
-(define (ctfe-env-with-layouts-and-pools
-  [layouts : CtfeLayoutInfoList]
-  [pools : ast.AstNodePoolContext]) : CtfeEnv
-  (ctfe-env-new
-    pools
-    layouts
-    (ctfe-reflect-info-list-empty)
-    (ci.intern-source-name-session-capture-active-handle)
-    (compiler-ctfe-serial-macro-state)))
-
-(define (ctfe-env-with-reflections-and-pools
-  [reflections : CtfeReflectInfoList]
-  [pools : ast.AstNodePoolContext]) : CtfeEnv
-  (ctfe-env-new
-    pools
-    (ctfe-layout-info-list-empty)
-    reflections
-    (ci.intern-source-name-session-capture-active-handle)
-    (compiler-ctfe-serial-macro-state)))
 
 (define (ctfe-env-with-reflections-and-pools-and-source-names
   [reflections : CtfeReflectInfoList]
@@ -2730,30 +2673,6 @@
         [binding : CtfeEnvBinding (ctfe-env-arena-binding-at store slot)]
         (Some binding.ty)))))
 
-;; Set the nearest CTFE-local binding. Finding an immutable binding with the
-;; same name stops the search, matching ordinary lexical shadowing rules.
-(define (ctfe-env-set-local-id!
-  [env : CtfeEnv]
-  [name-id : i64]
-  [value : CompilerCtfeValue]) : bool
-  (let
-    [store : (Box CtfeEnvArena) (ctfe-env-arena-box env.arena-store)]
-    [slot : i64 (ctfe-env-find-slot (__tl-box-place store) env.head name-id)]
-    (if (< slot 0)
-      false
-      (let
-        [binding : CtfeEnvBinding
-          (ctfe-env-arena-binding-at (__tl-box-place store) slot)]
-        (if binding.mutable-local
-          (begin
-            (set! binding.value value)
-            (ctfe-env-arena-write-index!
-              (&mut (__tl-box-place store))
-              slot
-              binding)
-            true)
-          false)))))
-
 (define (ctfe-string-prefix? [text : (& str)] [prefix : String]) : bool
   (let
     [text-len : i64 (ctfe-private-string-length text)]
@@ -2951,15 +2870,6 @@
     (ctfe_key_map.contains?
       (& data.module-macro-export-keys)
       (ctfe-qualified-name-key-id module-id name-id))))
-
-(define (ctfe-module-macro-export-reset!) : unit
-  (ctfe-module-macro-export-reset-for-state! (compiler-ctfe-serial-macro-state)))
-
-(define (ctfe-module-macro-export-add-id! [module-id : i64] [name-id : i64]) : unit
-  (ctfe-module-macro-export-add-id-for-state!
-    (compiler-ctfe-serial-macro-state)
-    module-id
-    name-id))
 
 ;; Public value signatures are indexed separately from CtfeEnv. Keeping this
 ;; reset-scoped side table avoids widening every immutable CTFE environment
@@ -6470,19 +6380,6 @@
     (ctfe-fuel-exhausted expr)
     (ctfe-eval-node-expected expr (deref env) (- fuel 1) expected)))
 
-;; Evaluate a `(comptime ...)` body the checker types as CONTEXT, so its
-;; literals and result have that type as they would at runtime.
-(define (compiler-ctfe-eval-at-type
-  [expr : (& ast.AstExpr)]
-  [env : (& env CtfeEnv)]
-  [fuel : i64]
-  [context : (& ast.AstType)]) : ResultCtfe
-  (let
-    [expected : ast.AstMaybeType (ctfe-literal-context-type context)]
-    (match (ctfe-eval-expected expr env fuel (& expected))
-      [(Ok value next-fuel) (ctfe-coerce-to-type value context expr next-fuel)]
-      [(Err diag) (Err diag)])))
-
 (define (ctfe-eval-node [expr : (& ast.AstExpr)] [env : CtfeEnv] [fuel : i64]) : ResultCtfe
   (ctfe-eval-node-expected expr env fuel (& (ast.AstMaybeType.No))))
 
@@ -6782,18 +6679,6 @@
     (if alignment?
       layout.align
       layout.size)))
-
-(define (ctfe-type-size-with-pools
-  [pools : ast.AstNodePoolContext]
-  [layouts : (& CtfeLayoutInfoList)]
-  [ty : (& ast.AstType)]) : i64
-  (ctfe-type-layout false pools layouts ty))
-
-(define (ctfe-type-align-with-pools
-  [pools : ast.AstNodePoolContext]
-  [layouts : (& CtfeLayoutInfoList)]
-  [ty : (& ast.AstType)]) : i64
-  (ctfe-type-layout true pools layouts ty))
 
 (define (ctfe-layout-query-value-with-pools
   [pools : ast.AstNodePoolContext]
@@ -15438,28 +15323,6 @@
           index
           (ast.ast-expr-binding-clause-fallback))))
     (ctfe-expr-binding-clause-list->expr-list-into env lst (+ index 1) out)))
-
-;; INSPECTORS (predicates) -----------------------------------------------------
-(define (ctfe-expr-if-in-env? [env : CtfeEnv] [e : i64]) : bool
-  (match (ctfe-ast-get env e)
-    [(If _ _ _) true]
-    [_ false]))
-
-;; INSPECTORS (extractors) -----------------------------------------------------
-(define (ctfe-expr-if-cond-in-env [env : CtfeEnv] [e : i64]) : i64
-  (match (ctfe-ast-get env e)
-    [(If c _ _) c]
-    [_ (ctfe-ast-push env (Literal (Unit)))]))
-
-(define (ctfe-expr-if-then-in-env [env : CtfeEnv] [e : i64]) : i64
-  (match (ctfe-ast-get env e)
-    [(If _ t _) t]
-    [_ (ctfe-ast-push env (Literal (Unit)))]))
-
-(define (ctfe-expr-if-else-in-env [env : CtfeEnv] [e : i64]) : i64
-  (match (ctfe-ast-get env e)
-    [(If _ _ el) el]
-    [_ (ctfe-ast-push env (Literal (Unit)))]))
 
 (define (ctfe-expr-list-nth [lst : (& lst ast.AstExprList)] [index : i64]) : i64
   (if (or (< index 0) (>= index lst.len))

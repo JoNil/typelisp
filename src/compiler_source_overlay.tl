@@ -504,11 +504,6 @@
     (overlay_entry_vec.new)
     (compiler-source-overlay-default-limits)))
 
-(define (compiler-source-overlay-entry-count
-  [overlay : (& overlay CompilerSourceOverlay)])
-  (:cold) : i64
-  (overlay_entry_vec.len (& overlay.entries)))
-
 ;; The index of the admitted entry for canonical `path`, or -1.
 (define (compiler-source-overlay-find
   [overlay : (& overlay CompilerSourceOverlay)]

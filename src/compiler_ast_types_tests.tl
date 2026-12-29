@@ -75,8 +75,321 @@
   [mark : i64]) : ast.AstExprNodePoolState
   (ast.ast-expr-node-pool-state-reset-to pool mark))
 
+;; Moved from compiler_ast_types.tl: test-only pool result types and adapter.
+(defenum AstExprSpanOracleResult
+  (NotSpanned)
+  (CanonicalMatch)
+  (ReSpanMatch)
+  (MissingSidecar)
+  (UnexpectedDifference))
+
+(defenum AstExprNodePoolPushResult
+  (AstExprNodePoolPushOk ast.AstExprNodePoolState i64))
+
+(defenum AstTypeNodePoolPushResult
+  (AstTypeNodePoolPushOk ast.AstTypeNodePoolState i64))
+
+(define (ast-node-pool-context-publish-newer! [pools : ast.AstNodePoolContext]) : unit
+  (unless
+    ast.ast-node-pool-compat-context-explicit?
+    (ast.ast-node-pool-context-adopt-active-expr! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))))
+
+;; Moved from compiler_ast_types.tl: test-only AST helpers and pool probes.
+(define (ast-expr-node-pool-state-create [capacity : i64]) : ast.AstExprNodePoolState
+  (ast.ast-expr-node-pool-state-init capacity (arena.tl_arena_current)))
+
+(define (ast-expr-node-pool-state-push-in-place!
+  [pool : (&mut pool ast.AstExprNodePoolState)]
+  [node : ast.AstExpr]) : i64
+  (ast.ast-expr-node-pool-state-push-cell-ptr!
+    (unsafe
+      (int->ptr
+        (ast.ast-place-address pool)
+        : (MutPtr ast.AstExprNodePoolState)))
+    (& node)))
+
+(define (ast-expr-node-pool-state-push
+  [pool : ast.AstExprNodePoolState]
+  [node : ast.AstExpr]) : AstExprNodePoolPushResult
+  (let
+    [next : ast.AstExprNodePoolState pool]
+    [id : i64 (ast-expr-node-pool-state-push-in-place! (&mut next) node)]
+    (AstExprNodePoolPushOk next id)))
+
+(define (ast-expr-node-pool-state-get
+  [pool : (& pool ast.AstExprNodePoolState)]
+  [id : i64]) : ast.AstExpr
+  (let
+    [biased-base : i64
+      (unsafe
+        (ptr-read
+          (ptr-offset
+            (int->ptr pool.segment-bases : (Ptr i64))
+            (shr id ast.ast-expr-node-pool-segment-shift))))]
+    (unsafe
+      (ptr-read
+        (int->ptr
+          (+ biased-base (* id (ast.ast-expr-node-bytes)))
+          : (Ptr ast.AstExpr))))))
+
+(define (ast-expr-node-pool-state-set!
+  [pool : ast.AstExprNodePoolState]
+  [id : i64]
+  [node : ast.AstExpr]) : ast.AstExprNodePoolState
+  (ast.ast-expr-node-pool-state-set-cell-ptr!
+    (unsafe
+      (int->ptr
+        (ast.ast-place-address pool)
+        : (MutPtr ast.AstExprNodePoolState)))
+    id
+    (& node))
+  pool)
+
+(define (ast-expr-node-pool-state-canonical-span-count
+  [pool : (& ast.AstExprNodePoolState)]) : i64
+  (ast.ast-expr-span-table-count pool.canonical-span-records))
+
+(define (ast-expr-node-pool-state-span-oracle
+  [pool : (& pool ast.AstExprNodePoolState)]
+  [id : i64]) : AstExprSpanOracleResult
+  (if (or (< id 0) (>= id (ast.ast-expr-node-pool-state-len pool)))
+    (NotSpanned)
+    (match (ast-expr-node-pool-state-get pool id)
+      [(Spanned _ legacy-span)
+        (match (ast.ast-expr-node-pool-state-view-span pool id)
+          [(No) (MissingSidecar)]
+          [(Some view-span)
+            (if (not (ast.ast-source-span-eq? legacy-span view-span))
+              (UnexpectedDifference)
+              (match (ast.ast-expr-node-pool-state-canonical-span pool id)
+                [(No) (MissingSidecar)]
+                [(Some canonical-span)
+                  (if (ast.ast-source-span-eq? canonical-span view-span)
+                    (CanonicalMatch)
+                    (ReSpanMatch))]))])]
+      [_ (NotSpanned)])))
+
+(define (ast-expr-node-pool-state-span-oracle-ok?
+  [pool : (& ast.AstExprNodePoolState)]) : bool
+  (let
+    [id : i64 0]
+    [ok : bool true]
+    (while (and ok (< id (ast.ast-expr-node-pool-state-len pool)))
+      (match (ast-expr-node-pool-state-span-oracle pool id)
+        [(or (MissingSidecar) (UnexpectedDifference)) (set! ok false)]
+        [_ unit])
+      (+= id 1))
+    ok))
+
+(define (ast-node-pool-context-expr-respan-count
+  [pools : (& pools ast.AstNodePoolContext)]) : i64
+  (let
+    [state : ast.AstExprNodePoolState
+      (unsafe
+        (ptr-read (ast.ast-expr-pool-cell-ptr pools.expr-pool)))]
+    (ast.ast-expr-span-table-count state.respan-records)))
+
+(define (ast-node-pool-context-expr-span-oracle
+  [pools : (& pools ast.AstNodePoolContext)]
+  [id : i64]) : AstExprSpanOracleResult
+  (let
+    [state : ast.AstExprNodePoolState
+      (unsafe
+        (ptr-read (ast.ast-expr-pool-cell-ptr pools.expr-pool)))]
+    (ast-expr-node-pool-state-span-oracle (& state) id)))
+
+(define (ast-node-pool-context-expr-span-oracle-ok?
+  [pools : (& pools ast.AstNodePoolContext)]) : bool
+  (let
+    [state : ast.AstExprNodePoolState
+      (unsafe
+        (ptr-read (ast.ast-expr-pool-cell-ptr pools.expr-pool)))]
+    (ast-expr-node-pool-state-span-oracle-ok? (& state))))
+
+(define (ast-node-pool-context-type-dedup-clear!
+  [pools : ast.AstNodePoolContext]) : unit
+  (let
+    [state : ast.AstTypeNodePoolState
+      (unsafe
+        (ptr-read (ast.ast-type-pool-cell-ptr pools.type-pool)))]
+    (ast.ast-type-pool-dedup-clear! state.revision-cell)))
+
 (define (ty-node-pool-capacity) : i64
-  (ast.ty-node-pool-capacity))
+  (*
+    (ast.ast-type-pool-cursor-segment-count ast.ty-node-pool-revision-cell)
+    ast.ast-type-node-pool-segment-size))
+
+(define (ty-node-dedup-grow!) : unit
+  (unsafe
+    (ast.ast-type-pool-dedup-grow!
+      (int->ptr ast.ty-node-pool-revision-cell : (MutPtr ast.AstTypePoolCursor)))))
+
+(define (ty-node-push-raw [node : (& ast.AstType)]) : i64
+  (unsafe
+    (ast.ast-type-pool-append!
+      (int->ptr ast.ty-node-pool-revision-cell : (MutPtr ast.AstTypePoolCursor))
+      node)))
+
+(defmacro (ast-type-id-same? [a : Expr] [b : Expr]) : Expr
+  `(= ,a ,b))
+
+(define (ty-node-shallow-value-eq?
+  [a : (& a ast.AstType)]
+  [b : (& b ast.AstType)]) : bool
+  (ast.ast-type-children-eq?
+    a
+    b
+    false
+    ast.ty-node-pool-segment-bases
+    ast-type-id-same?))
+
+(define (ty-node-shallow-eq? [a-id : i64] [b : (& ast.AstType)]) : bool
+  (let
+    [a : ast.AstType (ast.ty-node-get a-id)]
+    (ty-node-shallow-value-eq? (& a) b)))
+
+(define (ast-decl-comptime-decl [inner : ast.AstDecl]) : ast.AstDecl
+  (ast.ast-decl-with-meta
+    (ast.AstDeclMeta.Rich
+      (box
+        (ast.AstDeclMetaValue.Comptime
+          ast.AstGeneratedDeclMeta.No
+          (ast.ast-decl-markers inner))))
+    inner))
+
+(define (ast-decl-list-cons-owned
+  [head : ast.AstDecl]
+  [rest : (& ast.AstDeclList)]) : ast.AstDeclList
+  (let
+    [out : ast.AstDeclList
+      (ast.ast-decl-list-with-capacity (+ 1 (ast.ast-decl-list-len rest)))]
+    (ast.ast-decl-list-push (&mut out) head)
+    (ast.ast-decl-list-append-from (&mut out) rest 0)
+    out))
+
+(define (ast-decl-path-cons-with-owner-id
+  [head : String]
+  [owner-id : i64]
+  [rest : ast.AstDeclPathList]) : ast.AstDeclPathList
+  (ast.ast-decl-path-cons-with-owner-and-provenance-id
+    head
+    owner-id
+    owner-id
+    rest))
+
+(define (ast-decl-test-id [name : i64] [body : i64] [span : ast.AstSourceSpan]) : ast.AstDecl
+  (ast.AstDecl.Test
+    name
+    body
+    (ast.AstTestMetadata (box ast.AstTestMetadataValue.None))
+    span))
+
+(define (ast-expr-cast [expr : i64] [ty : (& ast.AstType)]) : i64
+  (ast.ast-node-push (ast.AstExpr.Cast expr (ast.ty-node-push ty))))
+
+(define (ast-expr-set-id [name : i64] [value : i64]) : i64
+  (ast.ast-node-push (ast.AstExpr.Set name value)))
+
+(define (ast-expr-spanned [inner : i64] [span : ast.AstSourceSpan]) : i64
+  (ast.ast-node-push (ast.AstExpr.Spanned inner span)))
+
+(define (ast-expr-unary [op : ast.AstUnOp] [inner : i64]) : i64
+  (ast.ast-node-push (ast.AstExpr.Unary op inner)))
+
+(define (ast-field-def-id
+  [name : ci.InternSyntaxId]
+  [ty : ast.AstType]
+  [cleanup : ast.AstFieldCleanup]) : ast.AstFieldDef
+  (ast.AstFieldDef.Def name ty cleanup false))
+
+(define (ast-field-def-cons
+  [head : (& ast.AstFieldDef)]
+  [rest : (& ast.AstFieldDefList)]) : ast.AstFieldDefList
+  (let
+    [out : ast.AstFieldDefList
+      (ast.ast-field-def-list-with-capacity (+ 1 rest.len))]
+    (ast.ast-field-def-list-push
+      (&mut out)
+      (match head
+        [(ast.AstFieldDef.Def name ty cleanup opaque?)
+          (ast.AstFieldDef.Def name ty cleanup opaque?)]))
+    (ast.ast-field-def-list-append-from (&mut out) rest 0)
+    out))
+
+(define (ast-lit-float-text [lit : ast.AstLiteral]) : String
+  (match lit
+    [(ast.AstLiteral.Float text-id) (ast.ast-lit-text text-id)]
+    [_ ""]))
+
+(define (ast-lit-string-id [string-id : i64]) : ast.AstLiteral
+  (ast.AstLiteral.String string-id))
+
+(define (ast-extern-abi-eq?
+  [a : (& ast.AstExternAbi)]
+  [b : (& ast.AstExternAbi)]) : bool
+  (match a
+    [(ast.AstExternAbi.C)
+      (match b
+        [(ast.AstExternAbi.C) true]
+        [_ false])]
+    [(ast.AstExternAbi.CVarargsOpen)
+      (match b
+        [(ast.AstExternAbi.CVarargsOpen) true]
+        [_ false])]
+    [(ast.AstExternAbi.CVarargsTyped aty)
+      (match b
+        [(ast.AstExternAbi.CVarargsTyped bty) (ast.ast-type-eq? aty bty)]
+        [_ false])]
+    [(ast.AstExternAbi.TypeLisp)
+      (match b
+        [(ast.AstExternAbi.TypeLisp) true]
+        [_ false])]))
+
+(define (ast-extern-link-input-list-eq?
+  [a : (& ast.AstExternLinkInputList)]
+  [b : (& ast.AstExternLinkInputList)]) : bool
+  (when (!= a.len b.len) (return false))
+  (for [index (iterator.range 0 a.len)]
+    (let
+      [left (& (array-ref a.slots index))]
+      [right (& (array-ref b.slots index))]
+      (unless
+        (and
+          (=
+            (ast.ast-extern-link-kind-tag (& left.kind))
+            (ast.ast-extern-link-kind-tag (& right.kind)))
+          (string.eq (& left.text) (& right.text))
+          (ast.ast-source-span-eq? (deref (& left.span)) (deref (& right.span))))
+        (return false))))
+  true)
+
+(define (ast-extern-metadata-link-inputs [metadata : ast.AstExternMetadata]) : ast.AstExternLinkInputList
+  (match metadata
+    [(ast.AstExternMetadata.Metadata _ _ link-inputs _ _) link-inputs]))
+
+(define (ast-string-same-storage? [left : (& left str)] [right : (& right str)]) : bool
+  (and
+    (= (string.string-length left) (string.string-length right))
+    (unsafe
+      (= (ptr->int (string-data left)) (ptr->int (string-data right))))))
+
+(define (ast-node-protected-journal-count) : i64
+  ast.ast-node-protected-journal-len)
+
+(define (ast-type-node-pool-state-create [capacity : i64]) : ast.AstTypeNodePoolState
+  (ast.ast-type-node-pool-state-init capacity (arena.tl_arena_current)))
+
+(define (ast-type-node-pool-state-push
+  [pool : ast.AstTypeNodePoolState]
+  [node : (& ast.AstType)]) : AstTypeNodePoolPushResult
+  (let
+    [id : i64 (ast.ast-type-pool-push! pool.revision-cell node)]
+    (set!
+      pool.revision
+      (ast.ast-type-pool-cursor-live-revision pool.revision-cell))
+    (AstTypeNodePoolPushOk pool id)))
 
 ;; The AST smoke fixtures inspect and configure the real canonical index.
 (define (ast-type-node-pool-test-cursor
@@ -509,7 +822,7 @@
         (Some (I64))
         (ast.ast-node-push (Literal (ast.ast-lit-int 9))))]
     [nested : ast.AstDecl
-      (ast.ast-decl-unsafe (ast.ast-decl-comptime-decl generated))]
+      (ast.ast-decl-unsafe (ast-decl-comptime-decl generated))]
     [program : ast.AstProgram
       (ast.ast-program
         (ast.ast-decl-list-prepend-builder
@@ -921,7 +1234,7 @@
           (ast.clone-ast-decl (& unmarked))
           1)]
       [comptime-decl : ast.AstDecl
-        (ast.ast-decl-comptime-decl (ast.clone-ast-decl (& marked)))]
+        (ast-decl-comptime-decl (ast.clone-ast-decl (& marked)))]
       [generated-decl : ast.AstDecl
         (ast.ast-decl-comptime-decl-with-meta
           No
@@ -978,7 +1291,7 @@
     (ast.ast-node-set! kept (Literal (ast.ast-lit-int 8)))
     (ast.ast-node-set! above (Literal (ast.ast-lit-int 9)))
     (let
-      [journaled : i64 (ast.ast-node-protected-journal-count)]
+      [journaled : i64 (ast-node-protected-journal-count)]
       [rewritten : bool
         (match (ast.ast-node-get kept)
           [(Literal _) true]
@@ -993,13 +1306,13 @@
           (match (ast.ast-node-get above)
             [(Literal _) true]
             [_ false])]
-        [emptied : bool (= (ast.ast-node-protected-journal-count) 0)]
+        [emptied : bool (= (ast-node-protected-journal-count) 0)]
         (ast.ast-node-set! kept (Literal (ast.ast-lit-int 10)))
         (let
-          [noted-again : bool (= (ast.ast-node-protected-journal-count) 1)]
+          [noted-again : bool (= (ast-node-protected-journal-count) 1)]
           (ast.ast-node-protected-floor-set! 0)
           (let
-            [dropped : bool (= (ast.ast-node-protected-journal-count) 0)]
+            [dropped : bool (= (ast-node-protected-journal-count) 0)]
             (ast.ast-node-pool-reset-to! base)
             (and
               (= journaled 2)
@@ -1815,7 +2128,7 @@
         (ast-unwrap-memo-range-matches-naive? bases 0 len)
         "the unwrap memo agrees with a walk of the reused rows")
       (dirty_support.test-dirty-require
-        (ast.ast-expr-node-pool-state-span-oracle-ok? (& state))
+        (ast-expr-node-pool-state-span-oracle-ok? (& state))
         "the span sidecar agrees with the reused rows"))))
 
 (cfg
@@ -2044,7 +2357,7 @@
           (* (- expr-size 600) 32))
         "unwritten rows of the second segment hold the dirty pattern")
       (ast.ast-node-pool-context-reset-to! actual expr-mark type-mark)
-      (ast.ast-node-pool-context-type-dedup-clear! expected)
+      (ast-node-pool-context-type-dedup-clear! expected)
       ;; Nothing of the discarded generation is visible before the reuse.
       (dirty_support.test-dirty-require
         (match (ast.ast-expr-node-pool-state-view-span
@@ -2266,7 +2579,7 @@
               [_ false])
             (string.eq (ast.ast-lit-int-text int-empty) "7")
             (string.eq (ast.ast-lit-int-text int-hex) "0x2a")
-            (string.eq (ast.ast-lit-float-text flt) "3.25"))
+            (string.eq (ast-lit-float-text flt) "3.25"))
           (io.panic
             "ast: 32B AstExprList or AstLiteral reset-survival invariant failed"))))))
 
@@ -2400,7 +2713,7 @@
           (ast.ast-type-segment-bases-flags-get bases reused-slot)
           (cast 0 : u8)))]
     ;; dedup-clear! clears scalar-ids; out-of-range/invalid refs return conservative 15.
-    [_clr : unit (ast.ast-node-pool-context-type-dedup-clear! pools)]
+    [_clr : unit (ast-node-pool-context-type-dedup-clear! pools)]
     [i64-after-clr : i64 (ast.ast-node-pool-context-type-push pools (I64))]
     [bad-cfunc : i64
       (ast.ast-node-pool-context-type-push

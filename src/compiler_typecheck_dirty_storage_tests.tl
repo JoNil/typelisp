@@ -28,6 +28,7 @@
 (import compiler_typecheck_api as tc_api)
 (import compiler_typecheck_core as tc_core)
 (import compiler_typed_occurrence as typed)
+(import compiler_typed_occurrence_tests as typed_tests)
 
 (define (dirty-pattern [index : i64]) : u8
   (if (= index 0)
@@ -426,7 +427,7 @@
         (& intern-state)
         body
         0
-        (typed.typed-resolution-unavailable (& intern-state)))]
+        (typed_tests.typed-resolution-unavailable (& intern-state)))]
     [store : typed.TypedStore
       (match (typed.typed-store-new-growing
         (& lease)
