@@ -191,7 +191,7 @@ shared-locals|(g.shared 1)|(g.shared 1)|11
 shared-locals-other|(g.shared 1)|(g.shared 2)|E0503
 wildcards|(g.wild 1)|(g.wild 1)|11
 wildcards-other|(g.wild 1)|(g.wild-other 1)|E0503
-written-by-hand|src.hand|(g.byhand 2)|E0503
+written-by-hand|src.hand|(g.byhand 2)|HAND
 stdlib-owned|(g.extra 1)|(g.extra 1)|E0503
 end-file
 file table.sh
@@ -213,6 +213,7 @@ while IFS='|' read -r row library application want; do
             else order "(import $application as m)" '(import dep.src.lib as d)'; fi
             "$compiler" run --manifest-path "$p/app/typelisp.pkg" $route > "$p/out" 2>&1; got=$?
             grep -q 'error\[E0503\].*has incompatible payload' "$p/out" && got=E0503
+            grep -q 'error\[E0503\].*cannot add declarations to hand-written module' "$p/out" && got=HAND
             [ "$got" = "$want" ] || { echo "$row, $turn first $route: $got, want $want: $(grep -m1 error "$p/out")"; bad=1; }
         done
     done
