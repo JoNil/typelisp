@@ -13911,9 +13911,10 @@
           1
           (shr code 8)))
       " x "
-      (if (> kind 0)
-        (str_cat.str-cat "i" (string.int->string kind))
-        (string.copy (& (array-ref names (+ kind 7))))))))
+      (cond
+        [(= (bit-and code 255) opt-vty-unit) "unit"]
+        [(> kind 0) (str_cat.str-cat "i" (string.int->string kind))]
+        [else (string.copy (& (array-ref names (+ kind 7))))]))))
 
 (define (opt-vty-of [bases : i64] [ty : (& ast.AstType)]) : i64
   (match ty
@@ -13966,7 +13967,6 @@
     [(or (MaskBinOp _ _ _ _ lanes) (MaskNot _ _ lanes) (MaskReduce _ _ _ lanes)
          (TailMask _ _ _ lanes))
       (opt-vty-lanes lanes opt-vty-mask)]
-    [(SpmdCall p) (opt-vty-lanes p.lanes opt-vty-mask)]
     [_
       (match (ir.compiler-ir-instr-dst-type-borrowed instr)
         [(Some ty) (opt-vty-of bases (& ty))]
@@ -14004,7 +14004,6 @@
     [(VectorCompare p) (opt-vty-lanes p.lanes opt-vty-mask)]
     [(VectorReduce _ _ _ _ ty) (opt-vty-packed bases ty)]
     [(MaskReduce _ _ _ _) 10]
-    [(SpmdCall _) opt-vty-unjudged]
     [_ (opt-vty-own bases instr)]))
 
 (define (opt-vty-phi
@@ -14034,9 +14033,10 @@
           (match instr
             [(Mov _ src _) (opt-vty-copy (& (deref types)) src declared)]
             [(Phi _ inputs _) (opt-vty-phi (& (deref types)) inputs declared)]
+            [(SpmdCall _) opt-vty-unjudged]
             [_ declared])]
         (when
-          (= declared opt-vty-unit)
+          (= (bit-and declared 255) opt-vty-unit)
           (set! (array-ref types.unit-defs dst) true))
         (cond
           [(= code old) unit]
@@ -14166,10 +14166,26 @@
           (str_cat.str-cat
             "optimizer verify: operand %"
             (string.int->string var)
-            " is defined as 1 x unit but read as "
+            " is defined as "
+            (opt-vty-name (opt-vty-lanes (shr stated 8) opt-vty-unit))
+            " but read as "
             (opt-vty-name stated)))
         (Ok))]
     [_ (Ok)]))
+
+(define (opt-verify-binary-types
+  [types : (& OptOperandTypes)]
+  [own : i64]
+  [lhs : (& ir.CompilerIrValue)]
+  [rhs : (& ir.CompilerIrValue)]
+  [compare? : bool]) : ResultCompilerOptimizeVerify
+  (try (opt-verify-operand-type types own lhs))
+  (try (opt-verify-operand-type types own rhs))
+  (when
+    (and compare? (<= (bit-and own 255) 7))
+    (try (opt-verify-compare-unit types own lhs))
+    (return (opt-verify-compare-unit types own rhs)))
+  (Ok))
 
 ;; What an instruction that `opt-verify-instr-types` does not list states for an
 ;; operand in `role`.
@@ -14181,7 +14197,12 @@
     [own : i64 (opt-vty-own types.bases instr)]
     (match role
       [(Address) 0]
-      [(Mask) (opt-vty-lanes (shr own 8) opt-vty-mask)]
+      [(Mask)
+        (opt-vty-lanes
+          (match instr
+            [(SpmdCall p) p.lanes]
+            [_ (shr own 8)])
+          opt-vty-mask)]
       [(CallArg) opt-vty-unjudged]
       [(PhiInput) (array-ref types.codes (ir.compiler-ir-instr-dst instr))]
       [_
@@ -14211,33 +14232,41 @@
     [(BinOp _ op lhs rhs ty)
       (let
         [own : i64 (opt-vty-packed types.bases ty)]
-        [and? : bool
-          (match op
-            [(BitAnd) true]
-            [_ false])]
-        (try
-          (opt-verify-operand-type
-            types
-            (if and?
-              (opt-vty-masked rhs own)
-              own)
-            lhs))
-        (try
-          (opt-verify-operand-type
-            types
-            (cond
-              [and? (opt-vty-masked lhs own)]
-              [(ir.compiler-ir-binop-shift? op)
-                (opt-vty-of
-                  types.bases
-                  (& (ir.compiler-ir-binop-shift-count-type op)))]
-              [else own])
-            rhs))
-        (when
-          (and (<= own 7) (ir.compiler-ir-binop-compare? op))
-          (try (opt-verify-compare-unit types own lhs))
-          (return (opt-verify-compare-unit types own rhs)))
-        (Ok))]
+        (match op
+          [(BitAnd)
+            (try (opt-verify-operand-type types (opt-vty-masked rhs own) lhs))
+            (opt-verify-operand-type types (opt-vty-masked lhs own) rhs)]
+          [_
+            (when
+              (ir.compiler-ir-binop-shift? op)
+              (try (opt-verify-operand-type types own lhs))
+              (return
+                (opt-verify-operand-type
+                  types
+                  (opt-vty-of
+                    types.bases
+                    (& (ir.compiler-ir-binop-shift-count-type op)))
+                  rhs)))
+            (opt-verify-binary-types
+              types
+              own
+              lhs
+              rhs
+              (ir.compiler-ir-binop-compare? op))]))]
+    [(VectorCompare p)
+      (opt-verify-binary-types
+        types
+        (opt-vty-own types.bases instr)
+        (& p.lhs)
+        (& p.rhs)
+        true)]
+    [(VectorBinOp p)
+      (opt-verify-binary-types
+        types
+        (opt-vty-own types.bases instr)
+        (& p.lhs)
+        (& p.rhs)
+        (ir.compiler-ir-binop-compare? (& p.op)))]
     [(Mov dst value _)
       (opt-verify-operand-type types (array-ref types.codes dst) value)]
     [(or (Load _ value _) (TotalEnumSwitch value _ _ _ _) (Xgetbv _ value))

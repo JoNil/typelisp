@@ -3756,15 +3756,23 @@ done:
     "lt 0, %1 : i64"
     "operand %1 is defined as 1 x i32 but read as 1 x i64"))
 
-(define (opt-operand-type-private [body : (& str)] [want : (& str)]) : unit
+(define (opt-operand-type-private
+  [lanes : i64]
+  [body : (& str)]
+  [want : (& str)]) : unit
   (match (irt.func
     (str_cat.str-cat
-      "function @h(mask=%0:bool, x=%1:unit) -> bool vars 4 {
+      "function @h(mask=%0:bool, x=%1:unit) -> bool vars 5 {
 entry:
 "
       body
+      (if (= lanes 1)
+        "
+  return %3"
+        "
+  %4 = mask_reduce_any %3 lanes 4
+  return %4")
       "
-  return %3
 }"))
     [(Function name params ret vars blocks _ cold?)
       (let
@@ -3777,15 +3785,22 @@ entry:
           (&mut args)
           (ir.CompilerIrSpmdPrivateParam.Param
             1
-            (Source 0 (Uniform) (Unit))
+            (Source
+              0
+              (if (= lanes 1)
+                (Uniform)
+                (Varying))
+              (Unit))
             (Unit)))
         (let
           [abi : ir.CompilerIrSpmdPrivateAbi
             (ir.CompilerIrSpmdPrivateAbi
               (V1)
               name
-              (Scalar)
-              1
+              (if (= lanes 1)
+                (Scalar)
+                (Avx2))
+              lanes
               args
               (None)
               (Value (Uniform) (Bool)))]
@@ -3812,19 +3827,22 @@ entry:
   (let
     [param : String "operand %1 is defined as 1 x unit but read as 1 x i64"]
     [copy : String "operand %2 is defined as 1 x unit but read as 1 x i64"]
-    (opt-operand-type-private "%3 = lt %1, 0 : i64" (& param))
-    (opt-operand-type-private "%3 = ge 0, %1 : i64" (& param))
-    (opt-operand-type-private "%3 = eq %1, unit : unit" "")
+    (opt-operand-type-private 1 "%3 = lt %1, 0 : i64" (& param))
+    (opt-operand-type-private 1 "%3 = ge 0, %1 : i64" (& param))
+    (opt-operand-type-private 1 "%3 = eq %1, unit : unit" "")
     (opt-operand-type-private
+      1
       "%3 = lt unit, 0 : i64"
       "operand unit is read as 1 x i64")
     (for [comparison (array "lt %2, 0 : i64" "lt 0, %2 : i64")]
       (opt-operand-type-private
+        1
         (str_cat.str-cat "%2 = mov %1 : unit
   %3 = " (& comparison))
         (& copy))
       (for [first? (array true false)]
         (opt-operand-type-private
+          1
           (str_cat.str-cat
             "branch %0, a, b
 a:
@@ -3846,6 +3864,7 @@ done:
             (& comparison))
           (& copy))
         (opt-operand-type-private
+          1
           (str_cat.str-cat
             "branch %0, a, b
 a:
@@ -3861,6 +3880,168 @@ done:
   %3 = "
             (& comparison))
           (& copy))))))
+
+(test
+  operand-types-check-integer-vector-comparisons
+  (for [operands (array "unit, %0" "%0, unit")]
+    (ot.opt-operand-type-expect
+      ""
+      (str_cat.str-cat
+        "%0 = splat 0 lanes 4 : i64
+%1 = vector_compare_lt "
+        (& operands)
+        " lanes 4 : i64
+return 0")
+      "operand unit is read as 4 x i64"))
+  (ot.opt-operand-type-expect
+    "x=%0:unit"
+    "%1 = vector_compare_eq 0, %0 lanes 1 : u8
+return 0"
+    "operand %0 is defined as 1 x unit but read as 1 x i8")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = splat unit lanes 4 : (Region values unit)
+%1 = mov %0 : unit
+%2 = vector_compare_ge %1, %0 lanes 4 : (Invalidate owner u64)
+return 0"
+    "operand %1 is defined as 4 x unit but read as 4 x i64")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = vector_lt unit, 0 lanes 1 : i32
+return 0"
+    "operand unit is read as 1 x i32")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = splat 1 lanes 4 : i32
+%1 = vector_compare_lt unit, %0 lanes 4 : i64
+return 0"
+    "operand %0 is defined as 4 x i32 but read as 4 x i64")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = splat 1 lanes 4 : i64
+%1 = vector_compare_lt %0, %0 lanes 4 : i64
+%2 = vector_compare_eq unit, unit lanes 4 : unit
+%3 = vector_compare_lt %0, %0 lanes 4 : f64
+return 0"
+    ""))
+
+(test
+  operand-types-check-private-vector-comparisons
+  (opt-operand-type-private
+    1
+    "%3 = vector_compare_lt %1, 0 lanes 1 : i64"
+    "operand %1 is defined as 1 x unit but read as 1 x i64")
+  (opt-operand-type-private
+    1
+    "%3 = vector_compare_lt 0, unit lanes 1 : i64"
+    "operand unit is read as 1 x i64")
+  (opt-operand-type-private
+    4
+    "%2 = splat 0 lanes 4 : i64
+  %3 = vector_compare_lt %2, %1 lanes 4 : i64"
+    "operand %1 is defined as 4 x unit but read as 4 x i64")
+  (opt-operand-type-private
+    4
+    "%2 = splat 0 lanes 4 : i64
+  %3 = vector_compare_lt unit, %2 lanes 4 : i64"
+    "operand unit is read as 4 x i64")
+  (opt-operand-type-private
+    4
+    "%2 = splat unit lanes 4 : unit
+  %3 = vector_compare_lt %2, %2 lanes 4 : i64"
+    "operand %2 is defined as 4 x unit but read as 4 x i64")
+  (opt-operand-type-private
+    4
+    "%2 = splat 0 lanes 4 : i32
+  %3 = vector_compare_lt %2, %2 lanes 4 : i64"
+    "operand %2 is defined as 4 x i32 but read as 4 x i64")
+  (opt-operand-type-private
+    4
+    "%2 = splat 0 lanes 4 : i64
+  %3 = vector_compare_lt %2, %2 lanes 4 : i64"
+    ""))
+
+(define (opt-operand-type-private-result
+  [signature : (& str)]
+  [value : (& str)]
+  [want : (& str)]) : unit
+  (match (irt.func
+    (str_cat.str-cat
+      "function @helper(mask=%0:bool) -> "
+      signature
+      " vars 1 {
+entry:
+  return "
+      value
+      "
+}"))
+    [(Function name params ret vars blocks _ cold?)
+      (let
+        [args : ir.CompilerIrSpmdCallArgSeq
+          (ir.compiler-ir-spmd-call-arg-seq-empty)]
+        [result : ir.CompilerIrSpmdCallResult
+          (Value 0 (Uniform) (deref (& ret)))]
+        [abi : ir.CompilerIrSpmdPrivateAbi
+          (ir.compiler-ir-test-spmd-private-abi
+            name
+            (Scalar)
+            1
+            (& args)
+            (& result))]
+        [call : ir.CompilerIrInstr
+          (ir.compiler-ir-test-spmd-private-call
+            name
+            (Scalar)
+            1
+            (& (Bool true))
+            (& args)
+            (& result))]
+        [helper : ir.CompilerIrFunction
+          (Function name params ret vars blocks (SpmdPrivate (box abi)) cold?)]
+        [caller : ir.CompilerIrFunction
+          (Function
+            (ir.compiler-ir-symbol "caller")
+            (ir.compiler-ir-param-seq-empty)
+            (Bool)
+            2
+            (ir.compiler-ir-blocks
+              (ir.CompilerIrBlock.Block
+                (ir.compiler-ir-label "entry")
+                (ir.compiler-ir-instr-seq3
+                  call
+                  (irt.instr "%1 = lt %0, 0 : i64")
+                  (irt.instr "return %1"))))
+            Ordinary
+            false)]
+        [functions : ir.CompilerIrFunctionSeq
+          (ir.compiler-ir-function-seq-prepend
+            helper
+            (ir.compiler-ir-function-seq1 caller))]
+        [err : String
+          (ir.compiler-ir-spmd-private-abi-program-error (& functions))]
+        [producer : String
+          (ot.opt-operand-type-verdict
+            (ir.compiler-ir-function-seq-borrow (& functions) 0)
+            true)]
+        [got : String
+          (ot.opt-operand-type-verdict
+            (ir.compiler-ir-function-seq-borrow (& functions) 1)
+            true)]
+        (test.assert-true (string.eq err "") err)
+        (test.assert-true (string.eq producer "") producer)
+        (test.assert-true
+          (if (string.eq want "")
+            (string.eq got "")
+            (string.contains (& got) want))
+          (str_cat.str-cat signature " gave: " (& got))))]))
+
+(test
+  operand-types-check-private-call-results
+  (opt-operand-type-private-result
+    "(Region values (Invalidate owner unit))"
+    "unit"
+    "operand %0 is defined as 1 x unit but read as 1 x i64")
+  (opt-operand-type-private-result "i64" "0" ""))
 
 (test
   gep-use-splitting
