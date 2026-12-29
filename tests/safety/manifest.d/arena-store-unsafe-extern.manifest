@@ -16,3 +16,4 @@ arena_store_unsafe_safe_extern_reject|check-fail|tests/safety/arena_store_unsafe
 arena_store_unsafe_cfunc_param_extern_reject|check-fail|tests/safety/arena_store_unsafe_cfunc_param_extern_reject.tl|-|error[E0205]: typecheck: cannot call `ext-run` here: it allocates in the active arena and may store an allocation into a global
 arena_store_unsafe_with_extern_cleanup_reject|check-fail|tests/safety/arena_store_unsafe_with_extern_cleanup_reject.tl|-|error[E0205]: typecheck: cannot call `ext-clean` here: it allocates in the active arena and may store an allocation into a global
 arena_store_unsafe_extern_wrapper_ok|check-ok|tests/safety/arena_store_unsafe_extern_wrapper_ok.tl|-|-
+arena_store_unsafe_extern_varargs_ok|check-ok|tests/safety/arena_store_unsafe_extern_varargs_ok.tl|-|-

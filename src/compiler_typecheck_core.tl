@@ -22664,12 +22664,16 @@
           0)))))
 
 (define (tc-selected-call-abi [ctx : TcContext] [key : i64]) : TcMaybeExternAbi
-  (if (< key 0)
-    TcMaybeExternAbi.No
-    (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) key)
-      [(Ok (Extern _ _ (Function) metadata _))
-        (TcMaybeExternAbi.Some (ast.ast-extern-metadata-abi (deref metadata)))]
-      [_ TcMaybeExternAbi.No])))
+  (let
+    [syms : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    (if (csym.compiler-symbols-decl-valid-index? syms key)
+      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index syms key)
+        [(Extern _ _ (Function) metadata _)
+          (match metadata
+            [(ast.AstExternMetadata.Metadata abi _ _ _ _)
+              (TcMaybeExternAbi.Some (tc-clone-ast-extern-abi abi))])]
+        [_ TcMaybeExternAbi.No])
+      TcMaybeExternAbi.No)))
 
 ;; An extern signature the call slice records: value or reference parameters
 ;; (a reference argument is lent for the call) and a value result.
