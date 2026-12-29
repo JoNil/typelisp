@@ -11664,6 +11664,7 @@
             module-id
             base
             (& delta)
+            (& delta-paths)
             (No)
             inert?)
             [(Ok next-ctx next-top)
@@ -11890,6 +11891,7 @@
         module-id
         base
         (& non-event-delta)
+        (& flat.paths)
         (No)
         false)
         [(Ok next-ctx next-top)

@@ -3824,3 +3824,91 @@ line2 &lt;&amp;&gt;
       (tltest-xml-well-formed? (& tltest-command-failure-golden))
       (tltest-command-failure-golden-matches?))
     (io.panic "test: a JUnit transcript golden is not well-formed XML")))
+
+(define (tltest-combined-host-target-name) : String
+  (cfg windows "windows-x86_64" "linux-x86_64"))
+
+(define (tltest-count-prefix-entries [dir : (& str)] [prefix : (& str)]) : i64
+  (match (fs.try-read-dir dir)
+    [(ErrIoStringVector _) -1]
+    [(OkIoStringVector entries)
+      (let
+        [found : i64 0]
+        (for [index (iterator.range 0 (fs.string-vector-len (& entries)))]
+          (let
+            [name : String (fs.string-vector-get (& entries) index "")]
+            (when (string.is-string-prefix-at (& name) prefix 0) (+= found 1))))
+        found)]))
+
+(test
+  test-cli-combined-large-batch-fallback-temp-dir-cleanup
+  (:timeout-ms 300000)
+  (match (build_run_core.source-tool-create-temp-dir "tltest-combined-150")
+    [(Err message) (io.panic message)]
+    [(Ok root)
+      (let
+        [src-dir : String
+          (build_run_core.source-tool-fs-path-join (& root) "src")]
+        [tmp-dir : String
+          (build_run_core.source-tool-fs-path-join (& root) "tmp")]
+        [count : i64 150]
+        [paths : cli_svec.Vec (cli_svec.new)]
+        [roots : cli_svec.Vec (tltest-roots-for-self-test)]
+        [invocation : tltest.TestInvocation (tltest.tltest-invocation)]
+        [_mk-src : i64 (fs.mkdir-status (& src-dir))]
+        [_mk-tmp : i64 (fs.mkdir-status (& tmp-dir))]
+        (for [index (iterator.range 0 count)]
+          (let
+            [file : String
+              (build_run_core.source-tool-fs-path-join
+                (& src-dir)
+                (str_cat.str-cat "f" (string.int->string index) ".tl"))]
+            [body : String
+              (if (< index 2)
+                "(module dup)\n(test ok unit)\n"
+                "(test ok unit)\n")]
+            (tltest-write-text (& file) body)
+            (cli_svec.push-ref! (&mut paths) file)))
+        (set! invocation.tool.combined true)
+        (set! invocation.execution.jobs 1)
+        (set! invocation.compiler.paths.temp-root (string.copy (& tmp-dir)))
+        (driver.compiler-driver-reset-file-state!)
+        (let
+          [config : tltest.TestConfig
+            (tltest.TestConfig.Batch
+              (cli_svec.clone-vec (& paths))
+              (tltest-combined-host-target-name)
+              (Scalar)
+              roots
+              0
+              (Run))]
+          [status : i64
+            (compiler_load.compiler-command-session-finish
+              (compiler_load.compiler-command-session-enter
+                (& invocation.compiler.paths))
+              (tltest.tltest-run-config config (&mut invocation)))]
+          [leftovers : i64
+            (tltest-count-prefix-entries (& tmp-dir) "typelisp-test")]
+          (driver.compiler-driver-reset-file-state!)
+          (for [index (iterator.range 0 count)]
+            (let
+              [file : String (cli_svec.get (& paths) index "")]
+              (match (fs.try-remove-file-if-exists (& file))
+                [(OkIoUnit) unit]
+                [(ErrIoUnit _) unit])))
+          (match (fs.try-remove-dir-if-exists (& src-dir))
+            [(OkIoUnit) unit]
+            [(ErrIoUnit _) unit])
+          (match (fs.try-remove-dir-if-exists (& tmp-dir))
+            [(OkIoUnit) unit]
+            [(ErrIoUnit _) unit])
+          (match (fs.try-remove-dir-if-exists (& root))
+            [(OkIoUnit) unit]
+            [(ErrIoUnit _) unit])
+          (unless
+            (= status 0)
+            (io.panic "test: --combined large batch fallback did not exit 0"))
+          (unless
+            (= leftovers 0)
+            (io.panic
+              "test: --combined large batch fallback leaked typelisp-test temp dirs"))))]))

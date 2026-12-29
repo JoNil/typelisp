@@ -39,6 +39,23 @@ if [ ! -x "$COMPILER" ]; then
     exit 1
 fi
 
+if [ "${TYPELISP_REPL_CORPUS_WORKERS+x}" = x ]; then
+    REPL_CORPUS_WORKERS=$TYPELISP_REPL_CORPUS_WORKERS
+elif [ "${TYPELISP_SPEC_CORPUS_WORKERS+x}" = x ]; then
+    REPL_CORPUS_WORKERS=$TYPELISP_SPEC_CORPUS_WORKERS
+elif [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+    REPL_CORPUS_WORKERS=1
+else
+    REPL_CORPUS_WORKERS=4
+fi
+case "$REPL_CORPUS_WORKERS" in
+    1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;;
+    *)
+        echo "invalid TYPELISP_REPL_CORPUS_WORKERS: $REPL_CORPUS_WORKERS (expected 1-8)" >&2
+        exit 2
+        ;;
+esac
+
 MODE=${1:-all}
 case "$MODE" in
     all | repl | lsp) ;;
@@ -430,18 +447,25 @@ run_repl_corpus() {
     # and evaluations create their own temporary directories.
     while IFS="$TAB" read -r path name spec; do
         printf '%s\t%s\t%s\n' "$path" "$name" "$spec" >> "$WORKDIR/repl-shard-$repl_shard"
-        repl_shard=$(((repl_shard + 1) % 4))
+        repl_shard=$(((repl_shard + 1) % REPL_CORPUS_WORKERS))
     done < "$repl_cases"
-    repl_pids=
-    for shard in "$WORKDIR"/repl-shard-*; do
-        [ -f "$shard" ] || continue
-        (run_repl_shard "$shard") &
-        repl_pids="$repl_pids $!"
-    done
     repl_worker_failed=0
-    for worker in $repl_pids; do
-        wait "$worker" || repl_worker_failed=1
-    done
+    if [ "$REPL_CORPUS_WORKERS" -eq 1 ]; then
+        for shard in "$WORKDIR"/repl-shard-*; do
+            [ -f "$shard" ] || continue
+            run_repl_shard "$shard" || repl_worker_failed=1
+        done
+    else
+        repl_pids=
+        for shard in "$WORKDIR"/repl-shard-*; do
+            [ -f "$shard" ] || continue
+            (run_repl_shard "$shard") &
+            repl_pids="$repl_pids $!"
+        done
+        for worker in $repl_pids; do
+            wait "$worker" || repl_worker_failed=1
+        done
+    fi
     while IFS="$TAB" read -r path name spec; do
         case_id=${name%%/*}_${name#*/}
         if [ -f "$WORKDIR/$case_id.done" ]; then

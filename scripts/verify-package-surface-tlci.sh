@@ -45,6 +45,14 @@ esac
     exit 1
 }
 
+case "${TYPELISP_PACKAGE_SURFACE_WORKERS-3}" in
+    1 | 2 | 3) PACKAGE_SURFACE_WORKERS=${TYPELISP_PACKAGE_SURFACE_WORKERS-3} ;;
+    *) echo "TYPELISP_PACKAGE_SURFACE_WORKERS must be an integer from 1 to 3: $TYPELISP_PACKAGE_SURFACE_WORKERS" >&2; exit 2 ;;
+esac
+if [ "${TYPELISP_PACKAGE_SURFACE_WORKERS+x}" != x ] && [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+    PACKAGE_SURFACE_WORKERS=1
+fi
+
 WORKDIR="$ROOT/target/package-surface-tlci/$NL_HOST_OS"
 BASE="$WORKDIR/base"
 LEFT="$WORKDIR/left"
@@ -351,6 +359,12 @@ case "$WORKDIR" in
 esac
 rm -rf "$WORKDIR"
 mkdir -p "$WORKDIR"
+if [ "$PACKAGE_SURFACE_WORKERS" -lt 3 ] && [ "$NL_HOST_OS" != windows ]; then
+    mkdir -p "$WORKDIR/serial-config/typelisp"
+    printf '{"version":1,"jobs":1}\n' > "$WORKDIR/serial-config/typelisp/config.json"
+    XDG_CONFIG_HOME="$WORKDIR/serial-config"
+    export XDG_CONFIG_HOME
+fi
 TYPELISP_DEPENDENCY_TLCI_VERIFY=1
 export TYPELISP_DEPENDENCY_TLCI_VERIFY
 unset TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE || true
@@ -1158,6 +1172,7 @@ EOF
 
 verify_package_cases() (
     echo "[package-surface-tlci] package cleanup ownership and imported macro layout"
+    [ "$PACKAGE_SURFACE_WORKERS" -ge 3 ] || export TYPELISP_CODEGEN_CASES_WORKERS=1
     TYPELISP_BIN="$COMPILER" scripts/verify-codegen-cases.sh \
         tests/cli/package-cleanup.cases tests/cli/package-imported-layout.cases \
         tests/cli/package-collection-debug.cases
@@ -1180,8 +1195,8 @@ verify_v7_v11|1
 verify_package_cases|1
 EOF
 POOL="$WORKDIR/families-pool"
-bounded_pool_init "$POOL" 3 "$QUEUE"
-bounded_pool_start "$POOL" 3
+bounded_pool_init "$POOL" "$PACKAGE_SURFACE_WORKERS" "$QUEUE"
+bounded_pool_start "$POOL" "$PACKAGE_SURFACE_WORKERS"
 pool_status=0
 bounded_pool_join "$POOL" || pool_status=$?
 while IFS='|' read -r family _slots; do
