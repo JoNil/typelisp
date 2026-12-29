@@ -8227,7 +8227,8 @@
                 tools
                 target
                 (& link-inputs)
-                debug)]
+                debug
+                false)]
             (when
               (match (& job.route)
                 [(link_classify.RejectedLink) true]

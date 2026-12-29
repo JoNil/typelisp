@@ -1,4 +1,6 @@
-(extern (initialize) : unit (:symbol "tl_thread_init"))
+(unsafe
+  (extern (initialize) : unit (:symbol "tl_thread_init")))
 
 (define (library-worker) : unit
-  (initialize))
+  (unsafe
+    (initialize)))

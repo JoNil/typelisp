@@ -32,7 +32,7 @@ duplicate rows.
 | E0218 | typecheck | compile-time constraint | typechecker | raise-site `CompilerTypecheckKind` | detailed |
 | E0219 | typecheck | unsafe callable effect erasure | typechecker | raise-site `CompilerTypecheckKind` | detailed |
 | E0220 | typecheck | global written outside its module | typechecker | raise-site `CompilerTypecheckKind` | detailed |
-| E0221 | typecheck | opaque representation used outside its module family | typechecker | raise-site `CompilerTypecheckKind` | detailed |
+| E0221 | typecheck | opaque representation or reserved stdlib namespace | typechecker | raise-site `CompilerTypecheckKind` | detailed |
 | E0222 | typecheck | call may write a borrowed global | typechecker | raise-site `CompilerTypecheckKind` | detailed |
 | E0101 | parse | unbalanced delimiter | reader | `token.SourceErrorKind` `DelimiterError` | detailed |
 | E0102 | parse | malformed token | lexer, reader | `token.SourceErrorKind` `TokenError` | detailed |
@@ -285,7 +285,7 @@ file.
 | Invalid pattern syntax | `parse: expected pattern`, slice-pattern `&` rest errors, `(or ...)` with fewer than two alternatives, malformed `(fields ...)` entries | E0104 | parser | detailed |
 | Unknown metadata or keyword | `unknown <form> metadata`, `unknown extern ABI`, `unknown defdispatch ISA`, `unknown struct repr`, `unsupported <op> operator`, `CFunc mode must be ...`, `:spmd-callable` class keywords, unknown macro `:kind` names and constraint forms | E0105 | parser | detailed |
 | Duplicate metadata | `duplicate <form> <key> metadata`, duplicate `:spmd-callable` fields and specializations, duplicate macro `:kind` names, `foreach domain bindings must use distinct names` | E0106 | parser | detailed |
-| Removed or deferred syntax | `... was removed; use ...`, `... is retired`, `no longer supported`, `:consume`, `packed repr is reserved`, source-level generics or traits | E0107 | parser | detailed |
+| Removed or deferred syntax | `... was removed; use ...`, `... is retired`, `no longer supported`, `:consume`, `packed repr is reserved`, bare `(extern ...)`, source-level generics or traits | E0107 | parser | detailed |
 | Constraints, type position, REPL input and internal shapes | `unknown type constructor ...` and the deferred public SPMD source types (`varying`, `Vector`, `Mask`), reported through the type-argument parser's malformed-form tag; `field :align metadata requires struct (:repr c) metadata`, `:align value must be a power of two ...`, `lanes must be greater than one`, `... cannot be used on functions with comptime parameters`, `expected REPL input`, `trailing tokens after REPL input`, `malformed internal resolved type ...` | E0103 | parser | detailed |
 
 An unknown escape is E0102 only in a character literal (SPEC §5.1). In a

@@ -190,9 +190,9 @@ is no `export` form).
 ```lisp
 (defenum Tree (Leaf i64) (Node (Box Tree) (Box Tree)))
 (defstruct Pair (fst i64) (snd i64))
-(extern (foreign-add [a : i64] [b : i64]) : i64)
-(extern (printf [fmt : (Ptr u8)] ...) : i32 (:symbol "printf"))
-(extern foreign-add-ptr (:symbol "foreign_add_ptr") : (CFunc non-null (-> i64 i64)))
+(unsafe (extern (foreign-add [a : i64] [b : i64]) : i64))
+(unsafe (extern (printf [fmt : (Ptr u8)] ...) : i32 (:symbol "printf")))
+(unsafe (extern foreign-add-ptr (:symbol "foreign_add_ptr") : (CFunc non-null (-> i64 i64))))
 (import stdlib.string)
 ```
 
@@ -222,10 +222,11 @@ local name; `(:symbol "...")` binds an exact foreign symbol (without the
 `_tl_` prefix used for ordinary TypeLisp declarations). Function-head externs
 are direct external functions; bare-name externs are external data symbols,
 and a `CFunc` data type holds a raw C function pointer called with the C ABI.
-Wrapped as `(unsafe (extern ...))`, a declaration can be used only inside
+Every foreign declaration must be written as `(unsafe (extern ...))` (a bare
+`(extern ...)` is a compile error). By default it can be used only inside
 `unsafe`: calling it, taking it as a function value, and reading or writing
-external data. Add `(:safe)` to such a function when its contract holds for every
-argument, and safe code may call it:
+external data. Add `(:safe)` to a non-varargs extern function when its contract
+holds for every argument, and safe code may call it:
 
 ```lisp
 (unsafe (extern (abs [x : i32]) : i32 (:safe)))

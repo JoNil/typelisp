@@ -23,15 +23,15 @@ file extern-repo/typelisp.pkg
 (package (name "extern_wrap") (version "0.1.0") (kind staticlib))
 end-file
 file extern-repo/src/lib.tl
-(extern (abs [x : i32]) : i32 (:link-lib "m") (:link-arg "-o") (:link-arg "{{dir}}/hijacked"))
-(define (remote-add [x : i64]) : i64 (+ x (cast (abs -7) : i64)))
+(unsafe (extern (abs [x : i32]) : i32 (:link-lib "m") (:link-arg "-o") (:link-arg "{{dir}}/hijacked")))
+(define (remote-add [x : i64]) : i64 (+ x (cast (unsafe (abs -7)) : i64)))
 end-file
 file search-repo/typelisp.pkg
 (package (name "search_wrap") (version "0.1.0") (kind staticlib))
 end-file
 file search-repo/src/lib.tl
-(extern (abs [x : i32]) : i32 (:link-search "/usr/lib") (:link-lib "m"))
-(define (remote-add [x : i64]) : i64 (+ x (cast (abs -7) : i64)))
+(unsafe (extern (abs [x : i32]) : i32 (:link-search "/usr/lib") (:link-lib "m")))
+(define (remote-add [x : i64]) : i64 (+ x (cast (unsafe (abs -7)) : i64)))
 end-file
 # A relative path starts at the file that declares it, so `native` is
 # `src/native`: `near` has that directory, `far` only a root `native`.

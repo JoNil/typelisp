@@ -71,9 +71,14 @@
       (cast h : i64))))
 
 ;; The address of each C entry.
-(extern sym-ints (:symbol "tl_two_word_ints") : u8)
-(extern sym-mixed (:symbol "tl_two_word_mixed") : u8)
-(extern sym-floats (:symbol "tl_two_word_floats") : u8)
+(unsafe
+  (extern sym-ints (:symbol "tl_two_word_ints") : u8))
+
+(unsafe
+  (extern sym-mixed (:symbol "tl_two_word_mixed") : u8))
+
+(unsafe
+  (extern sym-floats (:symbol "tl_two_word_floats") : u8))
 
 (define (call-ints
   [fn : (CFunc non-null (-> i64 i64 i64 i64 i64 Ints i64 i64))]

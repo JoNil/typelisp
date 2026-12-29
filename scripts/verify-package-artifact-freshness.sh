@@ -521,7 +521,7 @@ snapshot "$WORK/failure.before" \
 # compilation and assembly; previously published outputs must stay untouched.
 cat > "$WORK/pkg/src/main.tl" <<'EOF'
 (import dep.src.lib as dep)
-(extern (tl_missing_freshness_symbol) : i64 (:symbol "tl_missing_freshness_symbol"))
+(unsafe (extern (tl_missing_freshness_symbol) : i64 (:symbol "tl_missing_freshness_symbol")))
 (define (main) : i64 (+ (dep.add-one 43) (unsafe (tl_missing_freshness_symbol))))
 EOF
 run_graph failed-link

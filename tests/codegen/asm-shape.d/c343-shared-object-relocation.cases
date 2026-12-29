@@ -1,10 +1,10 @@
 # stage2-regalloc-backend-asm-shape-gates
 # A relocation modifier can also be the name of a different (or the same) import.
 file imports.tl
-(extern g (:symbol "GOTPCREL") : i64)
-(extern other (:symbol "other_symbol") : i64)
-(define (read-other) (:export-symbol "read_other") : i64 other)
-(define (read) (:export-symbol "read_g") : i64 g)
+(unsafe (extern g (:symbol "GOTPCREL") : i64))
+(unsafe (extern other (:symbol "other_symbol") : i64))
+(define (read-other) (:export-symbol "read_other") : i64 (unsafe other))
+(define (read) (:export-symbol "read_g") : i64 (unsafe g))
 end-file
 
 case shared-object-extern-relocation-name

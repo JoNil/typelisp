@@ -10,8 +10,8 @@ file main.tl
 (define (main) : i64 0)
 end-file
 file extern.tl
-(extern (abs [x : i32]) : i32 (:link-lib "sub/x"))
-(define (main) : i64 (cast (abs 0) : i64))
+(unsafe (extern (abs [x : i32]) : i32 (:link-lib "sub/x")))
+(define (main) : i64 (cast (unsafe (abs 0)) : i64))
 end-file
 file package/typelisp.pkg
 (package
@@ -43,7 +43,7 @@ step extern-slash
 run build "{{dir}}/extern.tl" -o "{{dir}}/extern" --target linux-x86_64
 exit nonzero
 stderr contains library declared by extern `abs`
-stderr contains extern.tl:1:31) names a path
+stderr contains extern.tl:1:39) names a path
 test ! -e "{{dir}}/extern"
 step package-slash
 run build --manifest-path "{{dir}}/package/typelisp.pkg" --target linux-x86_64

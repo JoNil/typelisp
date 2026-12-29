@@ -7,8 +7,11 @@
 (import stdlib.thread)
 (import (thread.handle i64) as ti)
 
-(extern (tl_arena_poison_enable) : unit)
-(extern (tl_region_mark) : i64)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
+
+(unsafe
+  (extern (tl_region_mark) : i64 (:safe)))
 
 (define (at [a : arena.Arena]) : i64
   (in-arena a (tl_region_mark)))

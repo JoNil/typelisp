@@ -59,13 +59,15 @@
         -1)
       (= (lower.lower-inline-storage-slot-count 268435456) 33554432)
       (=
-        (lower.lower-inline-storage-slot-count 9223372036854775792)
-        1152921504606846974)
-      (= (lower.lower-inline-storage-slot-count 9223372036854775793) -1)
+        (lower.lower-inline-storage-slot-count ir.compiler-ir-frame-limit)
+        268304384)
+      (=
+        (lower.lower-inline-storage-slot-count (+ ir.compiler-ir-frame-limit 1))
+        -1)
       (=
         (lower.lower-inline-storage-slot-count ast.ast-inline-layout-max-size)
         -1))
-    "inline storage must fit an aligned stack frame"))
+    "inline storage must fit the stack frame limit"))
 
 (test
   compiler-lower-unresolved-logical-id-is-not-a-root
@@ -4497,12 +4499,12 @@
            (match (deref right) [(Leaf value) value] [_ 0]))])))")
 
 (define (compiler-lower-inline-imported-enum-payload-source) : String
-  "(module stdlib.maybe_string)
+  "(module maybe_string)
 (defenum MaybeString (No) (Some String))
 (define (maybe-string-single [value : String]) : MaybeString
   (MaybeString.Some value))
 (module main)
-(import stdlib.maybe_string)
+(import maybe_string)
 (define (main) : i64
   (length
     (match (maybe_string.maybe-string-single \"a\")
@@ -4815,7 +4817,7 @@
       (>
         (lower-test-functions-call-count
           functions
-          "stdlib.maybe_string/maybe-string-single")
+          "maybe_string/maybe-string-single")
         0)]
     [_ false]))
 
@@ -7464,7 +7466,7 @@
     [(Err _) false]))
 
 (define (compiler-lower-module-entry-main-source) : String
-  "(module stdlib.arena)
+  "(module demo.arena)
 (define (helper) : i64 41)
 (define (main) : i64 (helper))")
 
@@ -15271,10 +15273,16 @@
                 (not (lower-test-decl-list-defines? kept "macro-only-helper"))))])])))
 
 (define (compiler-lower-stdlib-comptime-runtime-dce-ok?) : bool
-  (match (lower-compiler-program-with-decl-paths
+  (match (lower-compiler-stdlib-program-with-decl-paths
     "entry.tl"
     (compiler-lower-stdlib-comptime-runtime-dce-program)
-    (ast.ast-decl-path-list-new))
+    (ast.ast-decl-root-path-cons
+      "stdlib/comptime.tl"
+      (ast.ast-decl-root-path-cons
+        "stdlib/comptime.tl"
+        (ast.ast-decl-root-path-cons
+          "entry.tl"
+          (ast.ast-decl-root-path-cons "entry.tl" (ast.ast-decl-path-list-new))))))
     [(Ok lowered _ lower-owner)
       (let
         [ok : bool

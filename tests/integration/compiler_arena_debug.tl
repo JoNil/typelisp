@@ -4,7 +4,8 @@
 (import stdlib.string)
 (import compiler_ast_types)
 
-(extern (tl_alloc [size : i64]) : i64)
+(unsafe
+  (extern (tl_alloc [size : i64]) : i64))
 
 (define (compiler-arena-debug-fixture-protected) : i64
   (let
@@ -53,7 +54,9 @@
     [_set : unit
       (unsafe
         (arena.tl_arena_set handle))]
-    [_overflow : i64 (tl_alloc 16777216)]
+    [_overflow : i64
+      (unsafe
+        (tl_alloc 16777216))]
     (compiler_ast_types.compiler-arena-debug-protect-never-reset! handle)
     (unsafe
       (arena.tl_region_reset 0))
@@ -64,7 +67,9 @@
     [_clear : unit
       (unsafe
         (arena.tl_arena_set 0))]
-    [_allocation : i64 (tl_alloc 8)]
+    [_allocation : i64
+      (unsafe
+        (tl_alloc 8))]
     [handle : i64 (arena.tl_arena_current)]
     (compiler_ast_types.compiler-arena-debug-protect-never-reset! handle)
     (unsafe
@@ -76,9 +81,13 @@
     [_clear : unit
       (unsafe
         (arena.tl_arena_set 0))]
-    [first : i64 (tl_alloc 8)]
+    [first : i64
+      (unsafe
+        (tl_alloc 8))]
     [mark : i64 (arena.tl_region_mark)]
-    [second : i64 (tl_alloc 8)]
+    [second : i64
+      (unsafe
+        (tl_alloc 8))]
     (unsafe
       (arena.tl_region_reset mark))
     (unsafe
@@ -126,7 +135,8 @@
       (begin
         (unsafe
           (arena.tl_arena_set handle))
-        (tl_alloc 16777216)
+        (unsafe
+          (tl_alloc 16777216))
         (unsafe
           (arena.tl_arena_set home))))
     (compiler_ast_types.compiler-arena-retire-protected-owner! handle)

@@ -30,10 +30,10 @@ behaviour() {
 # table reached through a section-relative relocation, and a common symbol.
 cat > "$RUN/prog.tl" <<'TL'
 (import stdlib.io)
-(extern (partial_probe [x : i64]) : i64)
+(unsafe (extern (partial_probe [x : i64]) : i64))
 (define (main) : i64
-  (io.print "probe {}\n" (partial_probe 5))
-  (- (partial_probe 2) 20))
+  (io.print "probe {}\n" (unsafe (partial_probe 5)))
+  (- (unsafe (partial_probe 2)) 20))
 TL
 cat > "$RUN/probe.c" <<'C'
 long partial_table[4] = {7, 11, 13, 17};

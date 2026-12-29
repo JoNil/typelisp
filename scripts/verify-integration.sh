@@ -49,7 +49,7 @@ EOF
 integration_shards() {
     cat <<'EOF'
 default|-|stage-stdlib embedded embedded-scalar
-opt-levels|-opt-levels|stage-stdlib-opt0 stage-stdlib-opt1 stage-stdlib-opt2 embedded-opt0 embedded-opt1 embedded-opt2
+opt-levels|-opt-levels|stage-stdlib-opt0 stage-stdlib-opt1 stage-stdlib-opt2 embedded-opt0 embedded-opt1 embedded-opt2 stage-stdlib-opts embedded-opts
 EOF
 }
 
@@ -460,7 +460,7 @@ integration_batch_group_run() {
         embedded-scalar)
             set -- "$@" --backend-mode scalar
             ;;
-        embedded-opt0 | stage-stdlib-opt0 | embedded-opt1 | stage-stdlib-opt1 | embedded-opt2 | stage-stdlib-opt2)
+        embedded-opt0 | stage-stdlib-opt0 | embedded-opt1 | stage-stdlib-opt1 | embedded-opt2 | stage-stdlib-opt2 | embedded-opts | stage-stdlib-opts)
             set -- "$@" --opt-level "${_compile_group##*opt}"
             ;;
         *)
@@ -1785,7 +1785,7 @@ manifest_row_split_opt_level() {
             MANIFEST_ROW_OPT_LEVEL=${MANIFEST_ROW_OPT_LEVEL%%+*}
             MANIFEST_ROW_EXTRA=${MANIFEST_ROW_EXTRA#opt-level:*+}
             case "$MANIFEST_ROW_OPT_LEVEL" in
-                0 | 1 | 2) ;;
+                0 | 1 | 2 | s) ;;
                 *) echo "invalid manifest optimization level: $MANIFEST_ROW_OPT_LEVEL" >&2; return 1 ;;
             esac
             ;;
@@ -2026,7 +2026,7 @@ integration_build_dedup_plan() {
                 if (plus <= 1) fail("invalid manifest optimization level for " name)
                 opt = substr(rest, 1, plus - 1)
                 rest = substr(rest, plus + 1)
-                if (opt != "0" && opt != "1" && opt != "2") {
+                if (opt != "0" && opt != "1" && opt != "2" && opt != "s") {
                     fail("invalid manifest optimization level: " opt)
                 }
             }
@@ -2253,7 +2253,7 @@ integration_batch_queue() {
                 if (plus <= 1) fail("invalid manifest optimization level for " name)
                 opt = substr(rest, 1, plus - 1)
                 rest = substr(rest, plus + 1)
-                if (opt != "0" && opt != "1" && opt != "2") {
+                if (opt != "0" && opt != "1" && opt != "2" && opt != "s") {
                     fail("invalid manifest optimization level: " opt)
                 }
             }
@@ -3767,7 +3767,7 @@ windows_process_manifest_link_results() {
                 lock_group = (name == "compiler_codegen_smoke_suite" || name == "compiler_lower_smoke") ? "typelisp-fs" : "-"
                 # Pinned rows (name_optN) inherit their manifest base weight.
                 base = name
-                if (extra ~ /^opt-level:/) sub(/_opt[0-9]+$/, "", base)
+                if (extra ~ /^opt-level:/) sub(/_opt[0-9s]+$/, "", base)
                 weight = (name in start_weight) ? start_weight[name] : ((base in start_weight) ? start_weight[base] : 0)
 
                 nargs = 0

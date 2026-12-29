@@ -10,7 +10,8 @@
 (import stdlib.iterator)
 (import stdlib.test)
 
-(extern (image-module [name : (Ptr u16)]) : u64 (:symbol "GetModuleHandleW"))
+(unsafe
+  (extern (image-module [name : (Ptr u16)]) : u64 (:symbol "GetModuleHandleW")))
 
 (defenum Fault
   (None)
@@ -663,7 +664,11 @@
       [(WinsockTableErr _) (io.panic "prepare the Winsock export table")]
       [(WinsockTableOk original)
         (let
-          [image (image-module (ptr-null : (Ptr u16)))]
+          [image
+            (let
+              [name-arg : (Ptr u16) (ptr-null : (Ptr u16))]
+              (unsafe
+                (image-module name-arg)))]
           [table original]
           (set!
             table.startup

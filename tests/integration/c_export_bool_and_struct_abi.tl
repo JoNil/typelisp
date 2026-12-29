@@ -232,30 +232,77 @@
   (match t
     [(tuple x y) (tuple (+ x (cast s.a : i64)) (+ y 5))]))
 
-(extern sym-bool (:symbol "tl_cabi_repro_bool") : u8)
-(extern sym-bool-stack (:symbol "tl_cabi_repro_bool_stack") : u8)
-(extern sym-s1 (:symbol "tl_cabi_repro_s1") : u8)
-(extern sym-s2 (:symbol "tl_cabi_repro_s2") : u8)
-(extern sym-s3 (:symbol "tl_cabi_repro_s3") : u8)
-(extern sym-arr4 (:symbol "tl_cabi_repro_arr4") : u8)
-(extern sym-s7 (:symbol "tl_cabi_repro_s7") : u8)
-(extern sym-f1 (:symbol "tl_cabi_repro_f1") : u8)
-(extern sym-f2 (:symbol "tl_cabi_repro_f2") : u8)
-(extern sym-vec3-sum (:symbol "tl_cabi_repro_vec3_sum") : u8)
-(extern sym-vec3-make (:symbol "tl_cabi_repro_vec3_make") : u8)
-(extern sym-mix (:symbol "tl_cabi_repro_mix") : u8)
-(extern sym-s16 (:symbol "tl_cabi_repro_s16") : u8)
-(extern sym-d2 (:symbol "tl_cabi_repro_d2") : u8)
-(extern sym-mix16 (:symbol "tl_cabi_repro_mix16") : u8)
-(extern sym-nested (:symbol "tl_cabi_repro_nested") : u8)
-(extern sym-big24-sum (:symbol "tl_cabi_repro_big24_sum") : u8)
-(extern sym-big24-make (:symbol "tl_cabi_repro_big24_make") : u8)
-(extern sym-bool-bignonc (:symbol "tl_cabi_repro_bool_bignonc") : u8)
-(extern sym-bool-tup2 (:symbol "tl_cabi_repro_bool_tup2") : u8)
-(extern sym-bool-takes-tup2 (:symbol "tl_cabi_repro_bool_takes_tup2") : u8)
-(extern sym-bool-takes-arr2 (:symbol "tl_cabi_repro_bool_takes_arr2") : u8)
-(extern sym-bool-takes-arr3 (:symbol "tl_cabi_repro_bool_takes_arr3") : u8)
-(extern sym-s1-tup2 (:symbol "tl_cabi_repro_s1_tup2") : u8)
+(unsafe
+  (extern sym-bool (:symbol "tl_cabi_repro_bool") : u8))
+
+(unsafe
+  (extern sym-bool-stack (:symbol "tl_cabi_repro_bool_stack") : u8))
+
+(unsafe
+  (extern sym-s1 (:symbol "tl_cabi_repro_s1") : u8))
+
+(unsafe
+  (extern sym-s2 (:symbol "tl_cabi_repro_s2") : u8))
+
+(unsafe
+  (extern sym-s3 (:symbol "tl_cabi_repro_s3") : u8))
+
+(unsafe
+  (extern sym-arr4 (:symbol "tl_cabi_repro_arr4") : u8))
+
+(unsafe
+  (extern sym-s7 (:symbol "tl_cabi_repro_s7") : u8))
+
+(unsafe
+  (extern sym-f1 (:symbol "tl_cabi_repro_f1") : u8))
+
+(unsafe
+  (extern sym-f2 (:symbol "tl_cabi_repro_f2") : u8))
+
+(unsafe
+  (extern sym-vec3-sum (:symbol "tl_cabi_repro_vec3_sum") : u8))
+
+(unsafe
+  (extern sym-vec3-make (:symbol "tl_cabi_repro_vec3_make") : u8))
+
+(unsafe
+  (extern sym-mix (:symbol "tl_cabi_repro_mix") : u8))
+
+(unsafe
+  (extern sym-s16 (:symbol "tl_cabi_repro_s16") : u8))
+
+(unsafe
+  (extern sym-d2 (:symbol "tl_cabi_repro_d2") : u8))
+
+(unsafe
+  (extern sym-mix16 (:symbol "tl_cabi_repro_mix16") : u8))
+
+(unsafe
+  (extern sym-nested (:symbol "tl_cabi_repro_nested") : u8))
+
+(unsafe
+  (extern sym-big24-sum (:symbol "tl_cabi_repro_big24_sum") : u8))
+
+(unsafe
+  (extern sym-big24-make (:symbol "tl_cabi_repro_big24_make") : u8))
+
+(unsafe
+  (extern sym-bool-bignonc (:symbol "tl_cabi_repro_bool_bignonc") : u8))
+
+(unsafe
+  (extern sym-bool-tup2 (:symbol "tl_cabi_repro_bool_tup2") : u8))
+
+(unsafe
+  (extern sym-bool-takes-tup2 (:symbol "tl_cabi_repro_bool_takes_tup2") : u8))
+
+(unsafe
+  (extern sym-bool-takes-arr2 (:symbol "tl_cabi_repro_bool_takes_arr2") : u8))
+
+(unsafe
+  (extern sym-bool-takes-arr3 (:symbol "tl_cabi_repro_bool_takes_arr3") : u8))
+
+(unsafe
+  (extern sym-s1-tup2 (:symbol "tl_cabi_repro_s1_tup2") : u8))
 
 (define (main) : i64
   (unsafe

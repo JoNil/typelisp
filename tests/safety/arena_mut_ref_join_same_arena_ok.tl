@@ -1,6 +1,7 @@
 ;; #9834: two `&mut` borrows of the same arena's locals agree on the referent
 ;; and on the arena region, so the join stays legal.
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (main) : i64
   (begin

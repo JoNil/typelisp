@@ -7,20 +7,20 @@ opt 0 1 2 s
 args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
 
 file volatile-value.tl
-(extern (load64 [p : (MutPtr i64)]) : i64 (:symbol "tl_volatile_i64_load_ptr"))
-(extern (store64 [p : (MutPtr i64)] [value : i64]) : unit (:symbol "tl_volatile_i64_store_ptr"))
-(extern (load32 [p : (MutPtr i32)]) : i32 (:symbol "tl_volatile_i32_load_ptr"))
-(extern (store32 [p : (MutPtr i32)] [value : i32]) : unit (:symbol "tl_volatile_i32_store_ptr"))
+(unsafe (extern (load64 [p : (MutPtr i64)]) : i64 (:symbol "tl_volatile_i64_load_ptr")))
+(unsafe (extern (store64 [p : (MutPtr i64)] [value : i64]) : unit (:symbol "tl_volatile_i64_store_ptr")))
+(unsafe (extern (load32 [p : (MutPtr i32)]) : i32 (:symbol "tl_volatile_i32_load_ptr")))
+(unsafe (extern (store32 [p : (MutPtr i32)] [value : i32]) : unit (:symbol "tl_volatile_i32_store_ptr")))
 (define (twice64 [p : (MutPtr i64)]) (:cold) : i64
-  (let [f : (-> (MutPtr i64) i64) load64] (+ (f p) (f p))))
+  (let [f : (-> (MutPtr i64) i64) (unsafe load64)] (+ (f p) (f p))))
 (define (twice32 [p : (MutPtr i32)]) (:cold) : i32
-  (let [f : (-> (MutPtr i32) i32) load32] (+ (f p) (f p))))
+  (let [f : (-> (MutPtr i32) i32) (unsafe load32)] (+ (f p) (f p))))
 (define (unused [p : (MutPtr i64)]) (:cold) : unit
-  (let [f : (-> (MutPtr i64) i64) load64] (f p) (f p) unit))
+  (let [f : (-> (MutPtr i64) i64) (unsafe load64)] (f p) (f p) unit))
 (define (overwrite64 [p : (MutPtr i64)]) (:cold) : unit
-  (let [f : (-> (MutPtr i64) i64 unit) store64] (f p 1) (f p 2)))
+  (let [f : (-> (MutPtr i64) i64 unit) (unsafe store64)] (f p 1) (f p 2)))
 (define (overwrite32 [p : (MutPtr i32)]) (:cold) : unit
-  (let [f : (-> (MutPtr i32) i32 unit) store32] (f p (cast 1 : i32)) (f p (cast 2 : i32))))
+  (let [f : (-> (MutPtr i32) i32 unit) (unsafe store32)] (f p (cast 1 : i32)) (f p (cast 2 : i32))))
 (define (main) : i64
   (unsafe
     (let [wide : (MutPtr i64) (int->ptr 8 : (MutPtr i64))] [narrow : (MutPtr i32) (int->ptr 8 : (MutPtr i32))]

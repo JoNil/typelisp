@@ -2,7 +2,8 @@
 ;; depth: a `&mut` of caller storage nested in a tuple or array does not join a
 ;; `&mut` of arena storage, or a growing push would put arena storage into the
 ;; caller's array (#9089). Here the join is a `match`.
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (main) : i64
   (begin

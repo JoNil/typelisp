@@ -199,16 +199,16 @@ DIFFERENTIAL_LIST="$WORKDIR/differential.list"
 DIFFERENTIAL_PLAN="$WORKDIR/differential.plan"
 ALLOWED_EXTERN_SOURCE="$WORKDIR/allowed_external.tl"
 cat > "$ALLOWED_EXTERN_SOURCE" <<'EOF'
-(extern (win-get-std-handle [kind : i64]) : u64 (:symbol "GetStdHandle"))
+(unsafe (extern (win-get-std-handle [kind : i64]) : u64 (:symbol "GetStdHandle")))
 
 (define (main) : i64
   (begin
-    (win-get-std-handle -11)
+    (unsafe (win-get-std-handle -11))
     42))
 EOF
 NT_CREATE_FILE_SOURCE="$WORKDIR/nt_create_file.tl"
 cat > "$NT_CREATE_FILE_SOURCE" <<'EOF'
-(extern (win-nt-create-file
+(unsafe (extern (win-nt-create-file
   [file-handle : i64]
   [desired-access : i64]
   [object-attributes : i64]
@@ -219,34 +219,34 @@ cat > "$NT_CREATE_FILE_SOURCE" <<'EOF'
   [create-disposition : i64]
   [create-options : i64]
   [ea-buffer : i64]
-  [ea-length : i64]) : i32 (:symbol "NtCreateFile"))
+  [ea-length : i64]) : i32 (:symbol "NtCreateFile")))
 
 (define (main) : i64
   (begin
-    (win-nt-create-file 0 0 0 0 0 0 0 0 0 0 0)
+    (unsafe (win-nt-create-file 0 0 0 0 0 0 0 0 0 0 0))
     42))
 EOF
 NT_OPEN_FILE_SOURCE="$WORKDIR/nt_open_file.tl"
 cat > "$NT_OPEN_FILE_SOURCE" <<'EOF'
-(extern (win-nt-open-file
+(unsafe (extern (win-nt-open-file
   [file-handle : i64]
   [desired-access : i64]
   [object-attributes : i64]
   [io-status-block : i64]
   [share-access : i64]
-  [open-options : i64]) : i32 (:symbol "NtOpenFile"))
+  [open-options : i64]) : i32 (:symbol "NtOpenFile")))
 
 (define (main) : i64
   (begin
-    (win-nt-open-file 0 0 0 0 0 0)
+    (unsafe (win-nt-open-file 0 0 0 0 0 0))
     42))
 EOF
 FLOAT_POSITION_SOURCE="$WORKDIR/float_position.tl"
 cat > "$FLOAT_POSITION_SOURCE" <<'EOF'
-(extern (win-take-float [value : f64]) : i64 (:symbol "TakeFloat"))
+(unsafe (extern (win-take-float [value : f64]) : i64 (:symbol "TakeFloat")))
 
 (define (main) : i64
-  (win-take-float 42.0))
+  (unsafe (win-take-float 42.0)))
 EOF
 
 write_differential_rows() {

@@ -1,7 +1,8 @@
 ;; #9770 control: a capturing closure made outside any arena is returned.
 (import stdlib.io)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (mk [x : i64]) : (-> i64)
   (lambda () : i64

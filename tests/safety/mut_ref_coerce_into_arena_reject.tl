@@ -1,6 +1,7 @@
 ;; A `&mut` of caller storage does not coerce into an arena region: a growing
 ;; push through it would put arena storage into the caller's array (#9089).
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (main) : i64
   (begin

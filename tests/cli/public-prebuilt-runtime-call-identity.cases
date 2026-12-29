@@ -8,11 +8,11 @@ opt 0 1 2 s
 file inlined.tl
 (import stdlib.atomic)
 (import stdlib.byte_buf)
-(extern (tl_oob_abort) : never (:symbol "other_bounds"))
-(extern (tl_shift_abort) : never (:symbol "other_shift"))
+(unsafe (extern (tl_oob_abort) : never (:symbol "other_bounds")))
+(unsafe (extern (tl_shift_abort) : never (:symbol "other_shift")))
 (define (consumer [n : i64]) (:cold) : i64
-  (when (= n 99) (tl_oob_abort))
-  (when (= n 100) (tl_shift_abort))
+  (when (= n 99) (unsafe (tl_oob_abort)))
+  (when (= n 100) (unsafe (tl_shift_abort)))
   (let [buf (atomic.i64-buffer n)]
     [v (byte_buf.bytes-slice-view (byte_buf.str-as-bytes "abcdef") 1 n)]
     (+ (atomic.i64-buffer-length (& buf)) (byte_buf.bytes-length v))))
@@ -20,14 +20,14 @@ file inlined.tl
 end-file
 
 file targets.tl
-(extern (tl_oob_abort) : never (:symbol "other_bounds"))
+(unsafe (extern (tl_oob_abort) : never (:symbol "other_bounds")))
 end-file
 
 file root_before.tl
-(extern (tl_oob_abort) : never)
+(unsafe (extern (tl_oob_abort) : never (:safe)))
 (import targets as callbacks)
 (define (explicit [n : i64]) (:cold) : i64
-  (if (= n 0) (callbacks.tl_oob_abort) 30))
+  (if (= n 0) (unsafe (callbacks.tl_oob_abort)) 30))
 (define (implicit [n : i64]) (:cold) : i64 (length (__tl_make-array i64 n)))
 (define (root-explicit [n : i64]) (:cold) : i64
   (if (= n 0) (tl_oob_abort) 0))
@@ -35,21 +35,21 @@ file root_before.tl
 end-file
 
 file before.tl
-(extern (tl_oob_abort) : never)
+(unsafe (extern (tl_oob_abort) : never (:safe)))
 (import targets as callbacks)
 (define (explicit [n : i64]) (:cold) : i64
-  (if (= n 0) (callbacks.tl_oob_abort) 30))
+  (if (= n 0) (unsafe (callbacks.tl_oob_abort)) 30))
 (define (implicit [n : i64]) (:cold) : i64 (length (__tl_make-array i64 n)))
 (define (main) : i64 (+ (explicit 1) (implicit 12)))
 end-file
 
 file forms.tl
-(extern (tl_oob_abort) : i64)
-(extern (tl_shift_abort) : unit)
-(extern (tl_div_abort) : i64)
-(define (tail) (:cold) : i64 (let [f : (-> i64) tl_oob_abort] (f)))
-(define (returned) (:cold) : i64 (tl_div_abort))
-(define (unit-typed) (:cold) : unit (tl_shift_abort))
+(unsafe (extern (tl_oob_abort) : i64))
+(unsafe (extern (tl_shift_abort) : unit))
+(unsafe (extern (tl_div_abort) : i64))
+(define (tail) (:cold) : i64 (let [f : (-> i64) (unsafe tl_oob_abort)] (f)))
+(define (returned) (:cold) : i64 (unsafe (tl_div_abort)))
+(define (unit-typed) (:cold) : unit (unsafe (tl_shift_abort)))
 (define (main) : i64 (if (= (returned) 1) (tail) (begin (unit-typed) 0)))
 end-file
 
@@ -73,14 +73,14 @@ case runtime-call-identity-executed
 hosts linux
 file template.tl
 (import stdlib.string)
-(extern (tl_alloc_zeroed [n : i64]) : i64 (:symbol "llabs") (:link-lib "c"))
-(extern (tl_string_concat [n : i64]) : i64 (:symbol "labs") (:link-lib "c"))
-(extern (tl_oob_abort [n : i32]) : i32 (:symbol "abs") (:link-lib "c"))
+(unsafe (extern (tl_alloc_zeroed [n : i64]) : i64 (:symbol "llabs") (:link-lib "c")))
+(unsafe (extern (tl_string_concat [n : i64]) : i64 (:symbol "labs") (:link-lib "c")))
+(unsafe (extern (tl_oob_abort [n : i32]) : i32 (:symbol "abs") (:link-lib "c")))
 
 (define (explicit) (:cold) : i64
   (+
-    (+ (tl_alloc_zeroed -1) (tl_string_concat -4))
-    (cast (tl_oob_abort -5) : i64)))
+    (+ (unsafe (tl_alloc_zeroed -1)) (unsafe (tl_string_concat -4)))
+    (cast (unsafe (tl_oob_abort -5)) : i64)))
 
 (define (implicit [n : i64]) (:cold) : i64
   (let [items (__tl_make-array i64 n)]

@@ -1219,7 +1219,7 @@ file unused-enum.tl
 end-file
 file unused-extern.tl
 (import local_decl_lib as unused)
-(extern (read-byte [arg0 : (Ptr u8)]) : u8)
+(unsafe (extern (read-byte [arg0 : (Ptr u8)]) : u8))
 (define (main) : i64 0)
 end-file
 file cleanup-owner.tl
@@ -1267,7 +1267,7 @@ file payload-cleanup.tl
 end-file
 file extern-type.tl
 (import local_decl_lib as unused)
-(extern (read-t [arg0 : (Ptr unused.T)]) : u8)
+(unsafe (extern (read-t [arg0 : (Ptr unused.T)]) : u8))
 (define (main) : i64 0)
 end-file
 file local-macro.tl
@@ -1499,7 +1499,7 @@ run build "{{dir}}/callable.tl" --target {{host-target}} --cfg reachable -o "{{d
 exit 1
 stdout empty
 stderr contains error[E0710]: lower: reference-typed programs require borrow/reference lowering support
-stderr contains callable.tl:1:1
+stderr contains callable.tl:3:51
 step check-unreachable
 run check "{{dir}}/callable.tl" --target {{host-target}}
 stdout contains Type checking passed!

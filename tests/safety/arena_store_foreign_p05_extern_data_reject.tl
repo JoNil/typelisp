@@ -17,9 +17,13 @@
 (define (mkf) : (CFunc non-null (-> i32 i32))
   (c-fn-check (ptr-null : (CFunc nullable (-> i32 i32)))))
 
-(extern hooks (:symbol "probe_hooks") : Hooks)
+(unsafe
+  (extern hooks (:symbol "probe_hooks") : Hooks))
 
 (define (main) : i64
-  (set! hooks (Hooks (box leak)))
+  (let
+    [value (Hooks (box leak))]
+    (unsafe
+      (set! hooks value)))
   (with-scratch (go (mkf)))
   0)

@@ -240,7 +240,8 @@
 
 (defstruct Lowered
   (input n.NativeLinkSemanticInput)
-  (roots (__tl_dyn-array n.NativeRootBinding)))
+  (roots (__tl_dyn-array n.NativeRootBinding))
+  (manifest-bytes (__tl_dyn-array u8)))
 
 (defenum ResultLowered
   (:must-use)
@@ -736,7 +737,9 @@
   [profile : n.NativeToolchainProfile]
   [output : n.NativeOutputKind]
   ;; The program object's host path, or an archive's member names.
-  [objects : (& (__tl_dyn-array String))]) : ResultLoweredDetailed
+  [objects : (& (__tl_dyn-array String))]
+  [canonical-bytes? : bool]
+  [validate? : bool]) : ResultLoweredDetailed
   (let
     [limits : core.NativeLinkLimits (lower-limits)]
     [link? : bool
@@ -864,60 +867,79 @@
                       "manifest"
                       "manifest.build"
                       why)))])]
-          ;; Consumers get what the bytes say.
+          [encoded : (__tl_dyn-array u8) (__tl_make-array u8 0)]
+          ;; Consumers get what the bytes say when canonical bytes are requested.
           [decoded : n.NativeLinkManifest
-            (match (match (records.encode-manifest-record
-              (& manifest)
-              (& limits.wire))
-              [(codec.NativeBytes data)
-                (record_codec.decode-manifest-record (& data) (& limits.wire))]
-              [(codec.NativeEncodeFailed why)
-                (record_codec.NativeManifestFailed why)])
-              [(record_codec.NativeManifest value) value]
-              [(record_codec.NativeManifestFailed _)
-                (return
-                  (ErrDetailed
-                    (single-failure
-                      "invalid-version"
-                      "manifest"
-                      "manifest.encode"
-                      "native link manifest has no canonical encoding")))])]
+            (if canonical-bytes?
+              (match (records.encode-manifest-record
+                (& manifest)
+                (& limits.wire))
+                [(codec.NativeBytes data)
+                  (match (record_codec.decode-manifest-record
+                    (& data)
+                    (& limits.wire))
+                    [(record_codec.NativeManifest value)
+                      (set! encoded data)
+                      value]
+                    [(record_codec.NativeManifestFailed _)
+                      (return
+                        (ErrDetailed
+                          (single-failure
+                            "invalid-version"
+                            "manifest"
+                            "manifest.encode"
+                            "native link manifest has no canonical encoding")))])]
+                [(codec.NativeEncodeFailed _)
+                  (return
+                    (ErrDetailed
+                      (single-failure
+                        "invalid-version"
+                        "manifest"
+                        "manifest.encode"
+                        "native link manifest has no canonical encoding")))])
+              (records.normalize-manifest manifest))]
           [input (n.NativeLinkSemanticInput decoded profile)]
-          [checked : core.NativeLinkValidation
-            (core.validate-into!
-              (& input)
-              (& limits)
-              (codec.TrustReservedProfile))]
-          (if checked.ok
-            (OkDetailed (Lowered input roots))
+          (when
+            validate?
             (let
-              [diags : (__tl_dyn-array LowerDiagnostic)
-                (__tl_make-array LowerDiagnostic checked.count)]
-              [event-count : i64 (array-length (& input.manifest.events))]
-              (for [i (iterator.range 0 checked.count)]
+              [checked : core.NativeLinkValidation
+                (core.validate-into!
+                  (& input)
+                  (& limits)
+                  (codec.TrustReservedProfile))]
+              (unless
+                checked.ok
                 (let
-                  [d : (& checked core.NativeLinkDiagnostic)
-                    (& (array-ref checked.diagnostics i))]
-                  [eid : String
-                    (if (and
-                      (>= d.event-ordinal 0)
-                      (< d.event-ordinal event-count))
-                      (string.copy
-                        (& (array-ref input.manifest.events d.event-ordinal).id))
-                      "manifest")]
-                  (set!
-                    (array-ref diags i)
-                    (LowerDiagnostic
-                      (core.reason-name (& d.reason))
-                      eid
-                      (string.copy (& d.field))
-                      (string.copy (& d.detail))))))
-              (ErrDetailed
-                (LowerFailure
-                  (str_cat.str-cat
-                    "native link manifest: "
-                    (format-diagnostics (& diags)))
-                  diags)))))))))
+                  [diags : (__tl_dyn-array LowerDiagnostic)
+                    (__tl_make-array LowerDiagnostic checked.count)]
+                  [event-count : i64 (array-length (& input.manifest.events))]
+                  (for [i (iterator.range 0 checked.count)]
+                    (let
+                      [d : (& checked core.NativeLinkDiagnostic)
+                        (& (array-ref checked.diagnostics i))]
+                      [eid : String
+                        (if (and
+                          (>= d.event-ordinal 0)
+                          (< d.event-ordinal event-count))
+                          (string.copy
+                            (&
+                              (array-ref input.manifest.events d.event-ordinal).id))
+                          "manifest")]
+                      (set!
+                        (array-ref diags i)
+                        (LowerDiagnostic
+                          (core.reason-name (& d.reason))
+                          eid
+                          (string.copy (& d.field))
+                          (string.copy (& d.detail))))))
+                  (return
+                    (ErrDetailed
+                      (LowerFailure
+                        (str_cat.str-cat
+                          "native link manifest: "
+                          (format-diagnostics (& diags)))
+                        diags)))))))
+          (OkDetailed (Lowered input roots encoded)))))))
 
 ;: The validated manifest of one link and the host directories of its roots.
 ;: `facts` are the link's rows, which the caller has checked with
@@ -928,7 +950,7 @@
   [output : n.NativeOutputKind]
   ;; The program object's host path, or an archive's member names.
   [objects : (& (__tl_dyn-array String))]) : ResultLowered
-  (match (lower-detailed facts profile output objects)
+  (match (lower-detailed facts profile output objects true true)
     [(OkDetailed value) (Ok value)]
     [(ErrDetailed failure) (Err failure.message)]))
 

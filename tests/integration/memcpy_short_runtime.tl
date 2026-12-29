@@ -1,7 +1,10 @@
 ;; Copies must preserve snapshot semantics under overlap, leave surrounding
 ;; bytes alone, and never read outside either end of a short source range.
-(extern (copy-bytes [dst : (MutPtr u8)] [src : (Ptr u8)] [n : i64]) : unit (:symbol "tl_memcpy"))
-(extern (copy-fresh [dst : (MutPtr u8)] [src : (Ptr u8)] [n : i64]) : unit (:symbol "tl_memcpy_fresh"))
+(unsafe
+  (extern (copy-bytes [dst : (MutPtr u8)] [src : (Ptr u8)] [n : i64]) : unit (:symbol "tl_memcpy")))
+
+(unsafe
+  (extern (copy-fresh [dst : (MutPtr u8)] [src : (Ptr u8)] [n : i64]) : unit (:symbol "tl_memcpy_fresh")))
 
 (define (pattern [i : i64]) : u8
   (cast (bit-and (+ (* i 37) 11) 255) : u8))
@@ -12,8 +15,10 @@
   [n : i64]
   [fresh : bool]) : unit
   (if fresh
-    (copy-fresh dst src n)
-    (copy-bytes dst src n)))
+    (unsafe
+      (copy-fresh dst src n))
+    (unsafe
+      (copy-bytes dst src n))))
 
 (define (overlap-cases) : bool
   (let

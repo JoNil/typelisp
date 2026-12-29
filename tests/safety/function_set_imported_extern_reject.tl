@@ -2,5 +2,6 @@
 
 (define (main) : i64
   (begin
-    (set! dep.foreign dep.big)
+    (unsafe
+      (set! dep.foreign dep.big))
     42))

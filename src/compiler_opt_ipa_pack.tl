@@ -335,7 +335,7 @@
 (define (ipa-emit-ctx-alloc!
   [pools : ast.AstNodePoolContext]
   [out : (&mut ir.CompilerIrInstrBuilder)]
-  [v0 : i64]
+  [object : i64]
   [ctx-addr : i64]
   [slot-count : i64]) : unit
   (let
@@ -343,10 +343,10 @@
       (ast.ast-ty-array-with-pools pools (& (ast.AstType.U64)) slot-count)]
     (ir.compiler-ir-instr-builder-push!
       out
-      (ir.CompilerIrInstr.Alloc (+ v0 (- slot-count 1)) arr-ty))
+      (ir.CompilerIrInstr.Alloc object arr-ty))
     (ir.compiler-ir-instr-builder-push!
       out
-      (ir.CompilerIrInstr.AddrOf ctx-addr (+ v0 (- slot-count 1)) slot-count))))
+      (ir.CompilerIrInstr.AddrOf ctx-addr object slot-count))))
 
 (define (ipa-emit-slot-gep!
   [out : (&mut ir.CompilerIrInstrBuilder)]
@@ -2884,7 +2884,7 @@
           [pvals : ir.CompilerIrValueBuilder
             (ir.compiler-ir-value-builder-with-capacity params.len)]
           [v0 : i64 (+ max-pv 1)]
-          [ctx-addr : i64 (+ v0 sc)]
+          [ctx-addr : i64 (+ v0 1)]
           (set! (array-ref nv 0) (+ ctx-addr 1))
           (for [p (iterator.range 0 params.len)]
             (ir.compiler-ir-value-builder-push!
@@ -3213,7 +3213,7 @@
                                                       plan.fn-slot-count
                                                       f)]
                                                   [v0 : i64 (array-ref nv 0)]
-                                                  [ca : i64 (+ v0 sc)]
+                                                  [ca : i64 (+ v0 1)]
                                                   [prev : i64
                                                     (array-ref
                                                       blk-group-head

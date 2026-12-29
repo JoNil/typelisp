@@ -68,8 +68,8 @@ end-file
 file want.sh
 # want.sh WANT COMMAND...: WANT is an exit status, err:CODE for an expected
 # error code, MODULE:TEXT:TEXT for the E0305 that names MODULE and both TEXTs,
-# or root:MODULE for the one that asks for the file's stdlib root. Runs
-# prebuilt and from source.
+# root:MODULE for the one that asks for the file's stdlib root, or
+# reserved:MODULE for E0221 reserving stdlib. Runs prebuilt and from source.
 set -eu
 want=$1; shift
 for route in "" --no-prebuilt-stdlib; do
@@ -80,6 +80,12 @@ for route in "" --no-prebuilt-stdlib; do
       code=${want#err:}
       [ "$status" -ne 0 ] || { echo "exit $status, want $code: $* $route" >&2; echo "$out" >&2; exit 1; }
       case $out in *"error[$code]"*) ;; *) echo "no \`error[$code]\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac ;;
+    reserved:*)
+      module=${want#reserved:}
+      [ "$status" -ne 0 ] || { echo "exit $status, want E0221: $* $route" >&2; echo "$out" >&2; exit 1; }
+      for text in 'error[E0221]: typecheck: ' "module \`$module\` is reserved for the stdlib" '--stdlib-root'; do
+        case $out in *"$text"*) ;; *) echo "no \`$text\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+      done ;;
     *:*)
       module=${want%%:*} files=${want#*:} advice='rename one module, or give the file its own `(module ...)` line'
       [ "$module" != root ] || { module=$files; files=".tl:the compiler's own $module"; advice='--stdlib-root'; }
@@ -355,17 +361,23 @@ step lsp
 exec sh "{{work}}/lsp.sh" "{{compiler}}" "{{dir}}" "{{root-uri}}" {{each}}.tl
 stdout contains "code":"E0305"
 
-# Every program links the runtime, so no file can take its name: not in a
-# library, whose build loads no runtime, and not in a program that uses it.
+# Every program links the runtime, and `stdlib.*` is reserved for the stdlib,
+# so no file can take its name: not in a library, whose build loads no runtime,
+# not in a program that uses it, and not in the LSP.
 case module-one-identity-runtime
 each macro foreach comptime
 sh CCV_name=c254_private_intrinsic_forged_runtime_{{each}}_reject
 sh cp "{{root}}/tests/safety/{{name}}.tl" "{{dir}}/forged.tl"
 cwd {{dir}}
 step forged
-exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" check forged.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" check forged.tl
 exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" build forged.tl -o "{{native-dir}}/out{{exe}}"
 exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" compile forged.tl --no-entry -o "{{native-dir}}/out.s"
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh grep -v '^[[:space:]]*;;' "{{dir}}/forged.tl" > "{{dir}}/forged_lsp.tl"
+step lsp
+exec sh "{{work}}/lsp.sh" "{{compiler}}" "{{dir}}" "{{root-uri}}" forged_lsp.tl
+stdout contains "code":"E0221"
 
 case module-one-identity-runtime-library
 each entry import
@@ -392,17 +404,17 @@ file app/src/main.tl
 end-file
 cwd {{dir}}/lib
 step library
-exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" check
-exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" test
-exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" build
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" check
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" test
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" build
 sh ! find "{{dir}}/lib" -name "*.tli" -o -name "*.a" -o -name "*.lib" | grep .
 cwd {{dir}}/app
 step user
-exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" check
-exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" build
-exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" run
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" check
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" build
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" run
 
-# A stdlib name that no loaded module has is the program's own.
+# Even a `stdlib.*` name that no loaded module has is reserved for the stdlib (#12654).
 case module-one-identity-stdlib-free
 file own.tl
 (module stdlib.base64)
@@ -417,21 +429,25 @@ file only.tl
 (define (main) : i64 (+ (* 10 (mine.base64-value 67)) (fresh.three)))
 end-file
 cwd {{dir}}
-exec sh "{{work}}/want.sh" 33 "{{compiler}}" run only.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" run only.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.mything "{{compiler}}" check fresh.tl
 
 # An edited file of the prelude checked by its name, without its root, is a
-# second file for a module that the compiler already loaded (#12859). `test`
-# loads the named file as the prelude instead, and runs its tests (#8813).
+# second file for a module that the compiler already loaded (#12859); an edited
+# `stdlib/runtime.tl` is rejected as a reserved stdlib name (#12654). `test`
+# loads an edited prelude file only when its root is named with `--stdlib-root`,
+# and rejects an unrooted edit without running its tests (#12654).
 case module-one-identity-stdlib-file
 each clone core_macros comptime runtime
 sh mkdir -p "{{dir}}/stdlib" "{{dir}}/tested/stdlib"
 sh { cat "{{root}}/stdlib/{{each}}.tl"; printf '\n(define (edited-oops) : i64 "text")\n'; } > "{{dir}}/stdlib/{{each}}.tl"
 sh { cat "{{root}}/stdlib/{{each}}.tl"; printf '\n(test edited-oops (panic "edited test runs"))\n'; } > "{{dir}}/tested/stdlib/{{each}}.tl"
+sh case "{{each}}" in runtime) CCV_want=reserved:stdlib.runtime; CCV_compile_want=root:stdlib.runtime ;; *) CCV_want=root:stdlib.{{each}}; CCV_compile_want=root:stdlib.{{each}} ;; esac
 cwd {{dir}}
 step edited
-exec sh "{{work}}/want.sh" root:stdlib.{{each}} "{{compiler}}" check stdlib/{{each}}.tl
-exec sh "{{work}}/want.sh" root:stdlib.{{each}} "{{compiler}}" check ./stdlib/{{each}}.tl
-exec sh "{{work}}/want.sh" root:stdlib.{{each}} "{{compiler}}" compile stdlib/{{each}}.tl --no-entry -o "{{native-dir}}/out.s"
+exec sh "{{work}}/want.sh" "{{want}}" "{{compiler}}" check stdlib/{{each}}.tl
+exec sh "{{work}}/want.sh" "{{want}}" "{{compiler}}" check ./stdlib/{{each}}.tl
+exec sh "{{work}}/want.sh" "{{compile-want}}" "{{compiler}}" compile stdlib/{{each}}.tl --no-entry -o "{{native-dir}}/out.s"
 # By its full path it is an ordinary file, which the compiler checks.
 exec sh "{{work}}/want.sh" 1 "{{compiler}}" check "{{native-dir}}/stdlib/{{each}}.tl"
 step named
@@ -439,11 +455,17 @@ run check stdlib/{{each}}.tl --stdlib-root stdlib
 exit 1
 stderr contains edited-oops
 stderr not-contains E0305
+stderr not-contains E0221
 cwd {{dir}}/tested
 step test
 run test stdlib/{{each}}.tl
 exit nonzero
+stderr not-contains edited-oops
+run test stdlib/{{each}}.tl --stdlib-root stdlib
+exit nonzero
 stderr contains edited-oops
+stderr not-contains E0305
+stderr not-contains E0221
 
 # A local disk file at `stdlib/<mod>.tl` imported as a sibling (without a root)
 # must not masquerade as the compiler's own embedded stdlib module.
@@ -480,7 +502,7 @@ file stdlib/user_b64_rev.tl
 end-file
 cwd {{dir}}
 step runtime
-exec sh "{{work}}/want.sh" stdlib.runtime:stdlib/runtime.tl:stdlib "{{compiler}}" check stdlib/user_rt.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.user_rt "{{compiler}}" check stdlib/user_rt.tl
 exec sh "{{work}}/want.sh" stdlib.runtime:stdlib/runtime.tl:stdlib "{{compiler}}" run stdlib/user_rt.tl
 step comptime-prebuilt
 run check stdlib/user_ct.tl
@@ -788,8 +810,11 @@ exec sh "{{work}}/want.sh" root:stdlib.base64 "{{compiler}}" build
 exec sh "{{work}}/want.sh" root:stdlib.base64 "{{compiler}}" run
 
 # An unused alias of a prebuilt stdlib module brings no file on either stdlib
-# route in either import order, plain or package; reflection materializes it on
-# both routes (#12838).
+# route in either import order, plain or package: a valid program with an unused
+# stdlib alias passes, a local `(module stdlib.base64)` beside an unused alias
+# reaches typecheck and rejects with E0221 (not E0305) on both routes, and a
+# used alias or reflection materializes it and clashes with E0305 on both routes
+# (#12838, #12654).
 case module-one-identity-stdlib-idle
 file plain/base64.tl
 (module stdlib.base64)
@@ -807,6 +832,22 @@ file plain/ba.tl
 (import stdlib.base64 as _s)
 (cfg test (import stdlib.runtime))
 (define (main) : i64 (mine.base64-value 67))
+(test value (unless (= (main) 23) (runtime.os-exit 1)))
+end-file
+file plain/used_ab.tl
+(import stdlib.base64 as s)
+(import base64 as mine)
+(define (main) : i64 (+ (mine.base64-value 67) (s.base64-value 67)))
+end-file
+file plain/used_ba.tl
+(import base64 as mine)
+(import stdlib.base64 as s)
+(define (main) : i64 (+ (mine.base64-value 67) (s.base64-value 67)))
+end-file
+file plain/ok_idle.tl
+(import stdlib.base64 as _s)
+(cfg test (import stdlib.runtime))
+(define (main) : i64 23)
 (test value (unless (= (main) 23) (runtime.os-exit 1)))
 end-file
 file plain/reflected_clash.tl
@@ -840,6 +881,15 @@ file pkg/src/ba.tl
 (define (main) : i64 (mine.base64-value 67))
 (test value (unless (= (main) 23) (runtime.os-exit 1)))
 end-file
+file pkg_ok/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/ok_idle.tl"))
+end-file
+file pkg_ok/src/ok_idle.tl
+(import stdlib.base64 as _s)
+(cfg test (import stdlib.runtime))
+(define (main) : i64 23)
+(test value (unless (= (main) 23) (runtime.os-exit 1)))
+end-file
 file ab.pkg
 (package (name "app") (version "1") (kind bin) (entry "src/ab.tl"))
 end-file
@@ -847,27 +897,41 @@ file ba.pkg
 (package (name "app") (version "1") (kind bin) (entry "src/ba.tl"))
 end-file
 cwd {{dir}}/plain
-step plain
-exec sh "{{work}}/want.sh" 0 "{{compiler}}" check ab.tl
-exec sh "{{work}}/want.sh" 0 "{{compiler}}" check ba.tl
-exec sh "{{work}}/want.sh" 0 "{{compiler}}" build ab.tl -o "{{native-dir}}/ab{{exe}}"
-exec sh "{{work}}/want.sh" 0 "{{compiler}}" build ba.tl -o "{{native-dir}}/ba{{exe}}"
-exec sh "{{work}}/want.sh" 23 "{{compiler}}" run ab.tl
-exec sh "{{work}}/want.sh" 23 "{{compiler}}" run ba.tl
-exec sh "{{work}}/want.sh" 0 "{{compiler}}" test ab.tl
-exec sh "{{work}}/want.sh" 0 "{{compiler}}" test ba.tl
+step plain-idle-reserved
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" check ab.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" check ba.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" build ab.tl -o "{{native-dir}}/ab{{exe}}"
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" build ba.tl -o "{{native-dir}}/ba{{exe}}"
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" run ab.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" run ba.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" test ab.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" test ba.tl
+step plain-used-clash
+exec sh "{{work}}/want.sh" stdlib.base64:base64.tl:stdlib "{{compiler}}" check used_ab.tl
+exec sh "{{work}}/want.sh" stdlib.base64:base64.tl:stdlib "{{compiler}}" check used_ba.tl
+step plain-idle-ok
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check ok_idle.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" build ok_idle.tl -o "{{native-dir}}/ok_idle{{exe}}"
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run ok_idle.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" test ok_idle.tl
 step plain-reflected
 exec sh "{{work}}/want.sh" stdlib.base64:base64.tl:stdlib "{{compiler}}" check reflected_clash.tl
 exec sh "{{work}}/want.sh" 23 "{{compiler}}" run reflected_ok.tl
 cwd {{dir}}/pkg
 sh cp "{{dir}}/ab.pkg" "{{dir}}/pkg/typelisp.pkg"
 step package-ab
-exec sh "{{work}}/want.sh" 0 "{{compiler}}" check
-exec sh "{{work}}/want.sh" 0 "{{compiler}}" build
-exec sh "{{work}}/want.sh" 23 "{{compiler}}" run
-exec sh "{{work}}/want.sh" 0 "{{compiler}}" test
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" check
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" build
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" run
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" test
 sh cp "{{dir}}/ba.pkg" "{{dir}}/pkg/typelisp.pkg"
 step package-ba
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" check
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" build
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" run
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" test
+cwd {{dir}}/pkg_ok
+step package-ok-idle
 exec sh "{{work}}/want.sh" 0 "{{compiler}}" check
 exec sh "{{work}}/want.sh" 0 "{{compiler}}" build
 exec sh "{{work}}/want.sh" 23 "{{compiler}}" run

@@ -3,7 +3,8 @@
 (import stdlib.test)
 (import stdlib.iterator)
 
-(extern (find-byte [src : (Ptr u8)] [count : i64] [value : u8]) : i64 (:symbol "tl_memchr"))
+(unsafe
+  (extern (find-byte [src : (Ptr u8)] [count : i64] [value : u8]) : i64 (:symbol "tl_memchr")))
 
 (define (reference-search [src : (Ptr u8)] [count : i64] [value : u8]) : i64
   (for [i (iterator.range 0 count)]
@@ -48,7 +49,10 @@
                 (set! (array-ref bytes (+ alignment hit)) value)
                 (set! (array-ref bytes (+ alignment (+ hit 1))) value)
                 (unless
-                  (= (find-byte src n value) (reference-search src n value))
+                  (=
+                    (unsafe
+                      (find-byte src n value))
+                    (reference-search src n value))
                   (return false))
                 (set! (array-ref bytes (+ alignment hit)) other)
                 (set! (array-ref bytes (+ alignment (+ hit 1))) other))))
@@ -58,7 +62,10 @@
           (for [value (iterator.range 0 256)]
             (unless
               (=
-                (find-byte src n (cast value : u8))
+                (let
+                  [value-arg : u8 (cast value : u8)]
+                  (unsafe
+                    (find-byte src n value-arg)))
                 (reference-search src n (cast value : u8)))
               (return false))))))
     ;; Neither empty nor negative lengths may dereference the pointer.
@@ -67,9 +74,24 @@
         (unsafe
           (int->ptr (cast 0 : u64) : (Ptr u8)))]
       (and
-        (= (find-byte null 0 (cast 0 : u8)) -1)
-        (= (find-byte null -1 (cast 255 : u8)) -1)
-        (= (find-byte null -9223372036854775808 (cast 1 : u8)) -1)))))
+        (=
+          (let
+            [value-arg : u8 (cast 0 : u8)]
+            (unsafe
+              (find-byte null 0 value-arg)))
+          -1)
+        (=
+          (let
+            [value-arg : u8 (cast 255 : u8)]
+            (unsafe
+              (find-byte null -1 value-arg)))
+          -1)
+        (=
+          (let
+            [value-arg : u8 (cast 1 : u8)]
+            (unsafe
+              (find-byte null -9223372036854775808 value-arg)))
+          -1)))))
 
 ;; Linux's inaccessible neighbors catch reads before the start or past the
 ;; supplied end. The cross-platform differential cases above cover both ABIs.
@@ -106,13 +128,25 @@
               (for [i (iterator.range 0 n)]
                 (unsafe
                   (ptr-write! (ptr-offset data i) (cast 128 : u8))))
-              (unless (= (find-byte src n (cast 0 : u8)) -1) (set! ok false))
+              (unless
+                (=
+                  (let
+                    [value : u8 (cast 0 : u8)]
+                    (unsafe
+                      (find-byte src n value)))
+                  -1)
+                (set! ok false))
               (when
                 (> n 0)
                 (unsafe
                   (ptr-write! (ptr-offset data (- n 1)) (cast 0 : u8)))
                 (unless
-                  (= (find-byte src n (cast 0 : u8)) (- n 1))
+                  (=
+                    (let
+                      [value : u8 (cast 0 : u8)]
+                      (unsafe
+                        (find-byte src n value)))
+                    (- n 1))
                   (set! ok false))))))
         (set! ok false))
       (unless

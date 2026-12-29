@@ -6,7 +6,8 @@
 (import (vector.vector i64) as ivec)
 (import (vector.vector String) as svec)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (fill [v : (&mut ivec.Vec)]) : unit
   (for [i (iterator.range 0 20)]

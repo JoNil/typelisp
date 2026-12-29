@@ -179,12 +179,12 @@ step stdlib-subdir-entry-check
 run check --target {{host-target}} stdlib/crypto_hmac_sha256/extra.tl
 exit 1
 stderr contains error[E0221]
-stderr contains opaque type stdlib.crypto_hmac_sha256/HmacSha256Storage outside its module family
+stderr contains module `stdlib.crypto_hmac_sha256.extra` is reserved for the stdlib
 step stdlib-subdir-entry-check-source
 run check --target {{host-target}} --no-prebuilt-stdlib stdlib/crypto_hmac_sha256/extra.tl
 exit 1
 stderr contains error[E0221]
-stderr contains opaque type stdlib.crypto_hmac_sha256/HmacSha256Storage outside its module family
+stderr contains module `stdlib.crypto_hmac_sha256.extra` is reserved for the stdlib
 step stdlib-subdir-package-check
 run check --target {{host-target}} --manifest-path typelisp.pkg
 exit 1
@@ -218,17 +218,17 @@ step cwd-dummy-file-check
 run check --target {{host-target}} stdlib/crypto_secret/steal.tl
 exit 1
 stderr contains error[E0221]
-stderr contains opaque type stdlib.crypto_secret/SecretStorage outside its module family
+stderr contains module `stdlib.crypto_secret.steal` is reserved for the stdlib
 step cwd-dummy-file-check-source
 run check --target {{host-target}} --no-prebuilt-stdlib stdlib/crypto_secret/steal.tl
 exit 1
 stderr contains error[E0221]
-stderr contains opaque type stdlib.crypto_secret/SecretStorage outside its module family
+stderr contains module `stdlib.crypto_secret.steal` is reserved for the stdlib
 step cwd-dummy-manifest-check
 run check --target {{host-target}} --manifest-path typelisp.pkg
 exit 1
 stderr contains error[E0221]
-stderr contains opaque type stdlib.crypto_secret/SecretStorage outside its module family
+stderr contains module `stdlib.crypto_secret.steal` is reserved for the stdlib
 step cwd-dummy-import
 run check --target {{host-target}} dummy-user.tl
 exit 1

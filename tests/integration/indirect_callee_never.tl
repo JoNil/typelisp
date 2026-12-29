@@ -1,6 +1,11 @@
-(extern (callback) : (CFunc non-null (-> i64 i64)) (:symbol "tl_never_callback"))
-(extern (calls) : i64 (:symbol "tl_never_calls"))
-(extern (gets) : i64 (:symbol "tl_never_gets"))
+(unsafe
+  (extern (callback) : (CFunc non-null (-> i64 i64)) (:symbol "tl_never_callback")))
+
+(unsafe
+  (extern (calls) : i64 (:symbol "tl_never_calls")))
+
+(unsafe
+  (extern (gets) : i64 (:symbol "tl_never_gets")))
 
 (define selected : i64
   0)
@@ -66,7 +71,9 @@
         (mark!)
         (return 42))
       : (CFunc non-null (-> i64 i64)))
-    ((callback) (argument!))))
+    ((unsafe
+        (callback))
+      (argument!))))
 
 (define (with-cleanup [_f : (-> i64 i64)]) : i64
   (with
@@ -90,8 +97,14 @@
   (let
     [a (language-tail inc)]
     [b (language-ordinary inc)]
-    [c (foreign-tail (callback))]
-    [d (foreign-ordinary (callback))]
+    [c
+      (foreign-tail
+        (unsafe
+          (callback)))]
+    [d
+      (foreign-ordinary
+        (unsafe
+          (callback)))]
     [e (foreign-factory)]
     [f (with-cleanup inc)]
     [g (conditional true inc)]
@@ -108,7 +121,13 @@
       (= selected 7)
       (= arguments 1)
       (= cleaned 7)
-      (= (calls) 0)
-      (= (gets) 2))
+      (=
+        (unsafe
+          (calls))
+        0)
+      (=
+        (unsafe
+          (gets))
+        2))
       42
       1)))

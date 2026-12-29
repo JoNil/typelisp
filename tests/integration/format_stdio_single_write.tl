@@ -32,7 +32,10 @@
         (format.formatter-write-string! formatter (string.int->string (% i 10)))
         (set! i (+ i 1))))))
 
-(cfg windows (extern (current-process) : i64 (:symbol "GetCurrentProcess")))
+(cfg
+  windows
+  (unsafe
+    (extern (current-process) : i64 (:symbol "GetCurrentProcess"))))
 
 (cfg
   windows

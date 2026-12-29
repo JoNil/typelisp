@@ -9,7 +9,7 @@
 # scripts/verify-integration.sh runs).
 #
 # hosts is all, linux or windows. opt lists the levels a row runs at, in
-# order: `-` is the default-level group and 0/1/2 pin `--opt-level N`
+# order: `-` is the default-level group and 0/1/2/s pin `--opt-level N`
 # in a separate batch group (extra prefixed `opt-level:N+`). A row with several
 # levels expands to `name` for `-` and `name_optN` for N; a row with one level
 # keeps its name. extra is `-` for none. `$SRC` in extra is the staged source
@@ -45,7 +45,7 @@ BEGIN {
     count = split($3, levels, ",")
     for (i = 1; i <= count; i++) {
         level = levels[i]
-        if (level != "-" && level != "0" && level != "1" && level != "2") fail("invalid opt level for " name ": " level)
+        if (level != "-" && level != "0" && level != "1" && level != "2" && level != "s") fail("invalid opt level for " name ": " level)
         row = (level == "-" || count == 1) ? name : name "_opt" level
         if (emitted[row]++) fail("duplicate expanded row " row)
         extra = ($9 == "-") ? "" : $9

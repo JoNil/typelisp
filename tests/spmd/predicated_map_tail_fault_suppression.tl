@@ -3,7 +3,10 @@
 ;; the backing data ends exactly at an unmapped page. A full-width access would
 ;; fault, so successful scalar/AVX2/AVX-512 parity proves inactive lanes remain
 ;; suppressed.
-(cfg linux (extern (tl_alloc [bytes : u64]) : u64))
+(cfg
+  linux
+  (unsafe
+    (extern (tl_alloc [bytes : u64]) : u64)))
 
 (cfg
   linux
@@ -21,7 +24,13 @@
   linux
   (define (array-i64-from-raw [data : i64] [len : i64]) : (__tl_dyn-array i64)
     (let
-      [descriptor : i64 (cast (tl_alloc (cast 16 : u64)) : i64)]
+      [descriptor : i64
+        (cast
+          (let
+            [bytes : u64 (cast 16 : u64)]
+            (unsafe
+              (tl_alloc bytes)))
+          : i64)]
       (write-i64! descriptor data)
       (write-i64! (+ descriptor 8) len)
       (unsafe

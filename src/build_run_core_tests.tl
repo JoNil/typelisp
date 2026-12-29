@@ -16,6 +16,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.test)
 (import build_run_core as build_run)
+(import native_link_classify as link_classify)
 (import native_tool_config_core as native_tools)
 (import native_link_manifest_types as native_types)
 (import external_link_plan_windows as win_plan)
@@ -2340,3 +2341,279 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
     "."
     "libfoo.lib"
     "bare filename"))
+
+(define (classify-bytes-eq?
+  [a : (& (__tl_dyn-array u8))]
+  [b : (& (__tl_dyn-array u8))]) : bool
+  (let
+    [n : i64 (array-length a)]
+    (when (!= n (array-length b)) (return false))
+    (for [i (iterator.range 0 n)]
+      (when (!= (array-ref a i) (array-ref b i)) (return false)))
+    true))
+
+(test
+  source-tool-classify-link-admit-digests-true-reflects-archive-edits
+  (let
+    [tmp : String
+      (match (fs.try-create-temp-dir "classify-digests")
+        [(OkIoString d) d]
+        [(ErrIoString _) ""])]
+    ;; Normalize to '/' so the Linux target path split sees the leaf name on Windows hosts.
+    [arch-path : String
+      (fs.path-normalize (& (fs.path-join (& tmp) "libsample.a")))]
+    [v1 : (__tl_dyn-array u8)
+      (byte_buf.to-array
+        (byte_buf.from-string "!<arch>\nversion-one-payload\n"))]
+    [v2 : (__tl_dyn-array u8)
+      (byte_buf.to-array
+        (byte_buf.from-string "!<arch>\nversion-two-payload\n"))]
+    [linux-tools : native_tools.SourceToolBindings
+      (native_tools.placeholder
+        true
+        (& tmp)
+        (native_tools.NoProfileSelected)
+        (native_tools.LinkModeAuto))]
+    [win-tools : native_tools.SourceToolBindings
+      (native_tools.placeholder
+        false
+        (& tmp)
+        (native_tools.NoProfileSelected)
+        (native_tools.LinkModeAuto))]
+    [inputs : build_run.SourceToolNativeLink
+      (source-tool-link-test-add
+        (build_run.source-tool-link-inputs-empty)
+        (nlf.NativeLinkKind.Archive)
+        (& arch-path))]
+    (io.write-file
+      (& arch-path)
+      (__tl_bytes-view (& v1) 0 (array-length (& v1))))
+    (let
+      [lin-a1 : link_classify.ClassifiedLinkJob
+        (build_run.source-tool-classify-link
+          (& linux-tools)
+          (be_state.Linux)
+          (& inputs)
+          false
+          true)]
+      [lin-a2 : link_classify.ClassifiedLinkJob
+        (build_run.source-tool-classify-link
+          (& linux-tools)
+          (be_state.Linux)
+          (& inputs)
+          false
+          true)]
+      [win-a : link_classify.ClassifiedLinkJob
+        (build_run.source-tool-classify-link
+          (& win-tools)
+          (be_state.Windows)
+          (& inputs)
+          false
+          true)]
+      (io.write-file
+        (& arch-path)
+        (__tl_bytes-view (& v2) 0 (array-length (& v2))))
+      (let
+        [lin-b : link_classify.ClassifiedLinkJob
+          (build_run.source-tool-classify-link
+            (& linux-tools)
+            (be_state.Linux)
+            (& inputs)
+            false
+            true)]
+        [win-b : link_classify.ClassifiedLinkJob
+          (build_run.source-tool-classify-link
+            (& win-tools)
+            (be_state.Windows)
+            (& inputs)
+            false
+            true)]
+        (test.assert-i64-eq lin-a1.classify-count 1 "linux v1 classifies once")
+        (test.assert-true
+          (string.eq
+            (& (link_classify.route-name (& lin-a1.route)))
+            "typelisp-static-elf-v1")
+          "linux archive classifies as InternalStaticElf")
+        (test.assert-true
+          (> (array-length (& lin-a1.manifest-bytes)) 0)
+          "admit-digests? = true emits canonical Linux manifest bytes")
+        (test.assert-true
+          (classify-bytes-eq?
+            (& lin-a1.manifest-bytes)
+            (& lin-a2.manifest-bytes))
+          "unchanged archive yields identical Linux manifest bytes")
+        (test.assert-true
+          (not
+            (classify-bytes-eq?
+              (& lin-a1.manifest-bytes)
+              (& lin-b.manifest-bytes)))
+          "archive byte edit changes Linux manifest bytes when admit-digests? = true")
+        (test.assert-true
+          (string.eq
+            (& (link_classify.route-name (& win-a.route)))
+            "typelisp-static-pe-v1")
+          "windows archive classifies as InternalStaticPe")
+        (test.assert-true
+          (> (array-length (& win-a.manifest-bytes)) 0)
+          "admit-digests? = true emits canonical Windows manifest bytes")
+        (test.assert-true
+          (not
+            (classify-bytes-eq?
+              (& win-a.manifest-bytes)
+              (& win-b.manifest-bytes)))
+          "archive byte edit changes Windows manifest bytes when admit-digests? = true")))
+    (match (fs.try-remove-file-if-exists (& arch-path))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& tmp))
+      [_ unit])))
+
+(test
+  source-tool-classify-link-admit-digests-false-preserves-route-without-hashing
+  (let
+    [tmp : String
+      (match (fs.try-create-temp-dir "classify-fast")
+        [(OkIoString d) d]
+        [(ErrIoString _) ""])]
+    ;; Normalize to '/' so the Linux target path split sees the leaf name on Windows hosts.
+    [uncached-path : String
+      (fs.path-normalize (& (fs.path-join (& tmp) "nonexistent-uncached.a")))]
+    [win-norm-path : String
+      (fs.path-normalize "C:\\Users\\example\\nonexistent-uncached.a")]
+    [linux-tools : native_tools.SourceToolBindings
+      (native_tools.placeholder
+        true
+        (& tmp)
+        (native_tools.NoProfileSelected)
+        (native_tools.LinkModeAuto))]
+    [win-tools : native_tools.SourceToolBindings
+      (native_tools.placeholder
+        false
+        (& tmp)
+        (native_tools.NoProfileSelected)
+        (native_tools.LinkModeAuto))]
+    [win-internal : native_tools.SourceToolBindings
+      (native_tools.placeholder
+        false
+        (& tmp)
+        (native_tools.NoProfileSelected)
+        (native_tools.LinkModeInternal))]
+    [arch-inputs : build_run.SourceToolNativeLink
+      (source-tool-link-test-add
+        (build_run.source-tool-link-inputs-empty)
+        (nlf.NativeLinkKind.Archive)
+        (& uncached-path))]
+    [win-norm-inputs : build_run.SourceToolNativeLink
+      (source-tool-link-test-add
+        (build_run.source-tool-link-inputs-empty)
+        (nlf.NativeLinkKind.Archive)
+        (& win-norm-path))]
+    [crt-inputs : build_run.SourceToolNativeLink
+      (source-tool-link-test-add
+        (build_run.source-tool-link-inputs-empty)
+        (nlf.NativeLinkKind.Library)
+        "c")]
+    [raw-inputs : build_run.SourceToolNativeLink
+      (source-tool-link-test-add
+        (build_run.source-tool-link-inputs-empty)
+        (nlf.NativeLinkKind.RawArg)
+        "-NOLOGO")]
+    [lin-fast : link_classify.ClassifiedLinkJob
+      (build_run.source-tool-classify-link
+        (& linux-tools)
+        (be_state.Linux)
+        (& arch-inputs)
+        false
+        false)]
+    [lin-win-norm : link_classify.ClassifiedLinkJob
+      (build_run.source-tool-classify-link
+        (& linux-tools)
+        (be_state.Linux)
+        (& win-norm-inputs)
+        false
+        false)]
+    [win-fast : link_classify.ClassifiedLinkJob
+      (build_run.source-tool-classify-link
+        (& win-tools)
+        (be_state.Windows)
+        (& arch-inputs)
+        false
+        false)]
+    [crt-fast : link_classify.ClassifiedLinkJob
+      (build_run.source-tool-classify-link
+        (& linux-tools)
+        (be_state.Linux)
+        (& crt-inputs)
+        false
+        false)]
+    [crt-full : link_classify.ClassifiedLinkJob
+      (build_run.source-tool-classify-link
+        (& linux-tools)
+        (be_state.Linux)
+        (& crt-inputs)
+        false
+        true)]
+    [raw-fast : link_classify.ClassifiedLinkJob
+      (build_run.source-tool-classify-link
+        (& win-internal)
+        (be_state.Windows)
+        (& raw-inputs)
+        false
+        false)]
+    [raw-full : link_classify.ClassifiedLinkJob
+      (build_run.source-tool-classify-link
+        (& win-internal)
+        (be_state.Windows)
+        (& raw-inputs)
+        false
+        true)]
+    (test.assert-i64-eq
+      lin-fast.classify-count
+      1
+      "linux fast path classifies once")
+    (test.assert-true
+      (string.eq
+        (& (link_classify.route-name (& lin-fast.route)))
+        "typelisp-static-elf-v1")
+      "linux fast path preserves InternalStaticElf")
+    (test.assert-true
+      (string.eq
+        (& (link_classify.route-name (& lin-win-norm.route)))
+        "typelisp-static-elf-v1")
+      "normalized Windows-style archive path classifies as InternalStaticElf for Linux target")
+    (test.assert-i64-eq
+      (array-length (& lin-fast.manifest-bytes))
+      0
+      "linux fast path skips canonical manifest bytes")
+    (test.assert-i64-eq
+      arch-inputs.facts.archives.items.len
+      0
+      "fast path leaves uncached archives unhashed")
+    (test.assert-true
+      (string.eq
+        (& (link_classify.route-name (& win-fast.route)))
+        "typelisp-static-pe-v1")
+      "windows fast path preserves InternalStaticPe")
+    (test.assert-i64-eq
+      (array-length (& win-fast.manifest-bytes))
+      0
+      "windows fast path skips canonical manifest bytes")
+    (test.assert-true
+      (and
+        (string.eq
+          (& (link_classify.route-name (& crt-fast.route)))
+          (& (link_classify.route-name (& crt-full.route))))
+        (string.eq
+          (& (link_classify.reject-kind-name (& crt-fast.reject-kind)))
+          (& (link_classify.reject-kind-name (& crt-full.reject-kind)))))
+      "linux CRT rejection matches between admit-digests? false and true")
+    (test.assert-true
+      (and
+        (string.eq
+          (& (link_classify.route-name (& raw-fast.route)))
+          (& (link_classify.route-name (& raw-full.route))))
+        (string.eq
+          (& (link_classify.reject-kind-name (& raw-fast.reject-kind)))
+          (& (link_classify.reject-kind-name (& raw-full.reject-kind)))))
+      "windows raw-arg rejection matches between admit-digests? false and true")
+    (match (fs.try-remove-dir-if-exists (& tmp))
+      [_ unit])))
