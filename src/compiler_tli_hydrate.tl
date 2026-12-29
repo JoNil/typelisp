@@ -1126,6 +1126,7 @@
   (inline-ir-sha256 (Array u8 32))
   (is-extern bool)
   (program-shadowed bool)
+  (own-arena-callback bool)
   (record-index i64)
   (fn-index i64))
 
@@ -1246,8 +1247,12 @@
   (arena-call-sets archive_symbols_vec.Vec)
   ;; The `arena-call-sets` slot of row 0 of the record being projected.
   (arena-call-set-base i64)
-  ;; The slot of each projected record's `assumed-call-set`.
+  ;; The slot of each projected record's `assumed-call-set`, and its gid.
   (arena-assumed tli_i64_vec.Vec)
+  (arena-assumed-gids tli_i64_vec.Vec)
+  ;; Canonical id -> callback flags (`tli-fn-arena-callback` /
+  ;; `tli-fn-spawn-callback`) added by foreign modules' `foreign-callbacks`.
+  (foreign-callbacks tli_i64_map.Map)
   ;; Every projected record's `borrowed-calls`, as slots of the facts' sets.
   (borrowed-calls tli_i64_vec.Vec)
   ;; Every projected record's `global-write-sets`, each symbol interned once,
@@ -1287,6 +1292,8 @@
     (archive_symbols_vec.new)
     0
     (tli_i64_vec.new)
+    (tli_i64_vec.new)
+    (tli_i64_map.with-capacity 8)
     (tli_i64_vec.new)
     (write_set_vec.new)
     0))
@@ -2408,9 +2415,12 @@
       [canonical-id : i64
         (csym.compiler-symbol-module-key-id-by-id mod-id name-id)]
       [slot : i64 (fn_summary_vec.len (& facts.fn-summaries))]
+      [extra-cb : i64
+        (tli_i64_map.get-value-or (& facts.foreign-callbacks) canonical-id 0)]
       [row : TliHydratedFnSummaryRow
         (tli-hydrate-summary-row
           summary
+          extra-cb
           facts.arena-call-set-base
           (& facts.write-sets)
           facts.write-set-base
@@ -2539,6 +2549,7 @@
 ;; names the row whose compact body O2 / SPMD hydration decodes on demand.
 (define (tli-hydrate-summary-row
   [summary : (& tli.TliFnSummary)]
+  [extra-cb-flags : i64]
   [call-set-base : i64]
   [write-sets : (& write_set_vec.Vec)]
   [write-set-base : i64]
@@ -2555,7 +2566,7 @@
         (array-ref extra-copy i)
         (array-ref summary.arena-arg-store-extra i)))
     (TliHydratedFnSummaryRow
-      summary.effect-flags
+      (bit-or summary.effect-flags extra-cb-flags)
       summary.arena-arg-store-mask
       extra-copy
       (if (< summary.arena-call-set 0)
@@ -2589,6 +2600,7 @@
       summary.inline-ir-sha256
       is-extern
       program-shadowed
+      (!= (bit-and summary.effect-flags tli.tli-fn-arena-callback) 0)
       record-index
       fn-index)))
 
@@ -2603,7 +2615,8 @@
   [package-version : (& str)]
   [source-path : (& str)]
   [mod-id : i64]
-  [prov-id : i64]) : i64
+  [prov-id : i64]
+  [record-index : i64]) : i64
   (let
     [name-id : i64 (tli-hydrate-name (& row.name))]
     [unsafe-decl : bool (!= (bit-and row.flags 1) 0)]
@@ -2663,7 +2676,7 @@
       archive-sym-id
       false
       false
-      -1
+      record-index
       -1)
     archive-sym-id))
 
@@ -2943,12 +2956,28 @@
       (string.substring path plen (- len plen))
       (string.copy path))))
 
+(define (tli-hydrate-canonical-id [text : (& str)]) : i64
+  (let
+    [len : i64 (string.string-length text)]
+    [slash : i64 -1]
+    (for [i (iterator.range 0 len)]
+      (when (= (string.string-ref text i) '/') (set! slash i) (break)))
+    (if (and (> slash 0) (< (+ slash 1) len))
+      (let
+        [mod-id : i64 (tli-hydrate-name (& (string.substring text 0 slash)))]
+        [name-id : i64
+          (tli-hydrate-name
+            (& (string.substring text (+ slash 1) (- len (+ slash 1)))))]
+        (csym.compiler-symbol-module-key-id-by-id mod-id name-id))
+      (tli-hydrate-name text))))
+
 ;; Append the record's arena call types and sets to the facts, set indices
 ;; rebased onto the facts' types, and note where its sets begin. Hydrate the
-;; record's global write sets for its summaries.
+;; record's global write sets for its summaries and apply foreign callback flags.
 (define (tli-hydrate-record-call-sets!
   [facts : (&mut TliHydratedFacts)]
-  [record : (& record tli.TliModuleRecord)]) : unit
+  [record : (& record tli.TliModuleRecord)]
+  [slot-index : i64]) : unit
   (let
     [type-base : i64 (call_type_vec.len (& facts.arena-call-types))]
     (set!
@@ -2970,7 +2999,37 @@
       (>= record.assumed-call-set 0)
       (tli_i64_vec.push-ref!
         (&mut facts.arena-assumed)
-        (+ facts.arena-call-set-base record.assumed-call-set)))
+        (+ facts.arena-call-set-base record.assumed-call-set))
+      (tli_i64_vec.push-ref! (&mut facts.arena-assumed-gids) slot-index))
+    (for [i (iterator.range 0 (array-length record.foreign-callbacks))]
+      (let
+        [entry (& (array-ref record.foreign-callbacks i))]
+        [bits : i64 (cast entry.flags : i64)]
+        [cb-flags : i64
+          (+
+            (if (!= (bit-and bits 1) 0)
+              tli.tli-fn-arena-callback
+              0)
+            (if (!= (bit-and bits 2) 0)
+              tli.tli-fn-spawn-callback
+              0))]
+        [cid : i64 (tli-hydrate-canonical-id (& entry.symbol))]
+        [prev : i64
+          (tli_i64_map.get-value-or (& facts.foreign-callbacks) cid 0)]
+        (tli_i64_map.insert-ref!
+          (&mut facts.foreign-callbacks)
+          cid
+          (bit-or prev cb-flags))
+        (let
+          [fn-slot : i64
+            (tli_i64_map.get-value-or (& facts.fn-summary-slots) cid -1)]
+          (when
+            (>= fn-slot 0)
+            (set!
+              (array-ref facts.fn-summaries.slots fn-slot).effect-flags
+              (bit-or
+                (array-ref facts.fn-summaries.slots fn-slot).effect-flags
+                cb-flags))))))
     (set! facts.write-set-base facts.write-sets.len)
     (for [i (iterator.range 0 (array-length record.global-write-sets))]
       (let
@@ -3081,7 +3140,7 @@
           (&mut facts.hydrated-generated-modules)
           mod-id
           1))
-      (tli-hydrate-record-call-sets! facts record))
+      (tli-hydrate-record-call-sets! facts record slot-index))
     (tli-hydrate-push-decl!
       decls
       paths
@@ -3193,7 +3252,8 @@
           package-version
           (& physical-path)
           mod-id
-          prov-id)))
+          prov-id
+          slot-index)))
     (for [i (iterator.range 0 (array-length record.values))]
       (set!
         (array-ref archive-symbols (+ fn-count i))
@@ -4037,6 +4097,56 @@
 (define (tli-facts-catalog [facts : (& facts TliHydratedFacts)]) : TliMultiCatalog
   (unsafe
     (ptr-read (int->ptr (cast facts.catalog-ptr : u64) : (Ptr TliMultiCatalog)))))
+
+;; Every module gid in `from-gid`'s bundle or transitively imported by it.
+(define (tli-hydrated-facts-gid-reachable
+  [facts : (& facts TliHydratedFacts)]
+  [from-gid : i64]) : (__tl_dyn-array bool)
+  (when
+    (or (= facts.catalog-ptr 0) (< from-gid 0))
+    (return (__tl_make-array bool 0)))
+  (let
+    [multi : TliMultiCatalog (tli-facts-catalog facts)]
+    [n : i64 multi.gid-bundle.len]
+    [seen : (__tl_dyn-array bool) (__tl_make-array bool n)]
+    [queue : tli_i64_vec.Vec (tli_i64_vec.new)]
+    (when (>= from-gid n) (return seen))
+    (let
+      [bundle-idx : i64 (array-ref multi.gid-bundle.slots from-gid)]
+      (for [g (iterator.range 0 n)]
+        (when
+          (= (array-ref multi.gid-bundle.slots g) bundle-idx)
+          (set! (array-ref seen g) true)
+          (tli_i64_vec.push-ref! (&mut queue) g))))
+    (let
+      [cursor : i64 0]
+      (while (< cursor queue.len)
+        (let
+          [g : i64 (array-ref queue.slots cursor)]
+          [b-idx : i64 (array-ref multi.gid-bundle.slots g)]
+          [local : i64 (array-ref multi.gid-local.slots g)]
+          (+= cursor 1)
+          (let
+            [bundle (& (array-ref multi.bundles.slots b-idx))]
+            (when
+              (array-ref bundle.record-decoded local)
+              (let
+                [rec (& (array-ref bundle.records local))]
+                (for [i (iterator.range 0 (array-length rec.imports))]
+                  (let
+                    [imp-gid : i64
+                      (tli_str_map.get-value-or
+                        (& multi.module-to-gid)
+                        (string.copy (& (array-ref rec.imports i).module-name))
+                        -1)]
+                    (when
+                      (and
+                        (>= imp-gid 0)
+                        (< imp-gid n)
+                        (not (array-ref seen imp-gid)))
+                      (set! (array-ref seen imp-gid) true)
+                      (tli_i64_vec.push-ref! (&mut queue) imp-gid))))))))))
+    seen))
 
 (define (tli-deferred-unsafe? [entry : (& TliDeferredFn)]) : bool
   (!= (bit-and entry.effect-flags 1) 0))

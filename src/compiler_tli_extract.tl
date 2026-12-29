@@ -54,6 +54,7 @@
 (import (vector.vector tli.TliType core) as call_types)
 (import (vector.vector (__tl_dyn-array i64) core) as call_sets)
 (import (vector.vector (__tl_dyn-array tli.TliGlobalWrite) core) as write_sets)
+(import (vector.vector tli.TliGlobalWrite core) as global_writes)
 (cfg embedded-stdlib-tlci (import compiler_embedded_stdlib_tlci as tlci))
 
 (defstruct TliPackageCompanionBinding
@@ -120,6 +121,7 @@
   ;; lambda callback row, flattened; the id is -1 for an undeclared return.
   (lambda-rows indices.Vec)
   (borrowed-calls indices.Vec)
+  (foreign-callbacks global_writes.Vec)
   (from-source bool))
 
 (defenum TliExtractResult
@@ -3637,6 +3639,142 @@
                     (indices.push-ref! (&mut out.borrowed-calls) set)))))))
         (set! head query.next)))))
 
+;; Record foreign TypeLisp functions whose values newly escape in this bundle
+;; (arena or spawn callbacks not already marked in their defining interface,
+;; #12790).
+(define (tli-extract-foreign-callbacks!
+  [records : (&mut records (__tl_dyn-array TliExtractModule))]
+  [ctx : tc.TcContext]
+  [sources : (& sources (__tl_dyn-array TliSource))]
+  [decl-paths : (& (__tl_dyn-array String))]
+  [is-stdlib : bool]
+  [facts : (& facts TliExtractEffects)])
+  (:cold) : unit
+  (let
+    [count : i64 (array-length (deref records))]
+    [decl-count : i64
+      (symbols.compiler-symbols-decl-count (tc.tc-context-symbols (& ctx)))]
+    [seen : str_map.Map (str_map.with-capacity 8)]
+    (for [index (iterator.range 0 decl-count)]
+      (let
+        [arena? : bool
+          (tli-extract-arena-callback? (& facts.arena-graph) index)]
+        [spawn? : bool
+          (and
+            (< index (array-length facts.spawn-callbacks))
+            (array-ref facts.spawn-callbacks index))]
+        (when
+          (or arena? spawn?)
+          (let
+            [module-id : i64 (tli-extract-owner ctx index)]
+            [raw-module-name : String (tli-extract-module-name module-id)]
+            [owner-slot : i64
+              (if (> (string.string-length (& raw-module-name)) 0)
+                (tli-extract-find-module sources (& raw-module-name))
+                (if is-stdlib
+                  (tli-extract-find-module sources (& raw-module-name))
+                  (tli-extract-source-for-path
+                    sources
+                    (& (array-ref (deref decl-paths) index)))))]
+            (when
+              (< owner-slot 0)
+              (match (symbols.compiler-symbols-decl-at-index
+                (tc.tc-context-symbols (& ctx))
+                index)
+                [(Ok decl)
+                  (let
+                    [fn-name-id : i64
+                      (match (ast.ast-decl-unwrapped-ref (& decl))
+                        [(Extern _ name (Function) metadata _)
+                          (match metadata
+                            [(ast.AstExternMetadata.Metadata (TypeLisp) _ _ _ _)
+                              name]
+                            [_ -1])]
+                        [(DefFn _ name _ _ _ _) name]
+                        [(DefDispatch _ name _) name]
+                        [_ -1])]
+                    (when
+                      (>= fn-name-id 0)
+                      (let
+                        [cid : i64
+                          (tc.tc-tli-hydrated-decl-canonical-id ctx index)]
+                        [existing : i64
+                          (if (>= cid 0)
+                            (tc.tc-tli-hydrated-fn-summary-flags ctx cid)
+                            -1)]
+                        [had-arena? : bool
+                          (and
+                            (>= existing 0)
+                            (!= (bit-and existing tli.tli-fn-arena-callback) 0))]
+                        [had-spawn? : bool
+                          (and
+                            (>= existing 0)
+                            (!= (bit-and existing tli.tli-fn-spawn-callback) 0))]
+                        [bits : i64
+                          (+
+                            (if (and arena? (not had-arena?))
+                              1
+                              0)
+                            (if (and spawn? (not had-spawn?))
+                              2
+                              0))]
+                        (when
+                          (!= bits 0)
+                          (let
+                            [fn-name : String (tli-extract-name fn-name-id)]
+                            [sym : String
+                              (if (>
+                                (string.string-length (& raw-module-name))
+                                0)
+                                (str_cat.str-cat
+                                  (string.copy (& raw-module-name))
+                                  "/"
+                                  fn-name)
+                                fn-name)]
+                            (unless
+                              (str_map.contains? (& seen) (string.copy (& sym)))
+                              (str_map.insert-ref!
+                                (&mut seen)
+                                (string.copy (& sym))
+                                1)
+                              (let
+                                [matched? : bool false]
+                                (when
+                                  (> count 1)
+                                  (for [slot (iterator.range 0 count)]
+                                    (let
+                                      [imps
+                                        (&
+                                          (array-ref (deref records) slot).imports)]
+                                      [has? : bool false]
+                                      (for [k (iterator.range 0 imps.len)]
+                                        (when
+                                          (string.eq
+                                            (&
+                                              (array-ref imps.slots k).module-name)
+                                            (& raw-module-name))
+                                          (set! has? true)
+                                          (break)))
+                                      (when
+                                        has?
+                                        (set! matched? true)
+                                        (global_writes.push-ref!
+                                          (&mut
+                                            (array-ref (deref records) slot).foreign-callbacks)
+                                          (tli.TliGlobalWrite
+                                            (string.copy (& sym))
+                                            (cast bits : u8)))))))
+                                (unless
+                                  matched?
+                                  (for [slot (iterator.range 0 count)]
+                                    (global_writes.push-ref!
+                                      (&mut
+                                        (array-ref (deref records) slot).foreign-callbacks)
+                                      (tli.TliGlobalWrite
+                                        (string.copy (& sym))
+                                        (cast bits : u8))))))))))))]
+                [(Err _) unit]))))))))
+
 (define (tli-extract-finish-module
   [source : (& TliSource)]
   [path : String]
@@ -3663,6 +3801,7 @@
         _
         _
         borrowed
+        foreign-cbs
         _)
       (let
         [inits : (__tl_dyn-array String)
@@ -3691,6 +3830,7 @@
           assumed
           (tli-extract-finish-vector i64 borrowed)
           (tli-extract-finish-vector (__tl_dyn-array tli.TliGlobalWrite) wsets)
+          (tli-extract-finish-vector tli.TliGlobalWrite foreign-cbs)
           (tli.tli-template-payload-empty)))]))
 
 (define (tli-extract-empty-module [path : (& str)] [from-source : bool])
@@ -3716,6 +3856,7 @@
     (i64_map.with-capacity 0)
     (indices.new)
     (indices.new)
+    (global_writes.new)
     from-source))
 
 (define (tli-extract-open-modules-for-program
@@ -4254,6 +4395,13 @@
           (& root-type-slots)
           (& root-origins))]
       (tli-extract-borrowed! (&mut records) ctx (& roots) (& facts))
+      (tli-extract-foreign-callbacks!
+        (&mut records)
+        ctx
+        sources
+        (& decl-paths)
+        is-stdlib
+        (& facts))
       (for [slot (iterator.range 0 count)]
         (when
           (and

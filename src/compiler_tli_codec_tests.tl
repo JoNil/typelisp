@@ -368,6 +368,7 @@
       ;; Borrows of row 1's global across a call of set 0, and across any.
       (__tl_make-array 1 0 1 -1)
       (tli-test-write-sets reversed?)
+      (__tl_make-array tli.TliGlobalWrite 0)
       (tli.tli-template-payload-empty))))
 
 ;; Row 0 is written in either order; row 1 is a single write.
@@ -424,6 +425,7 @@
       -1
       (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+      (__tl_make-array tli.TliGlobalWrite 0)
       (tli.tli-template-payload-empty))))
 
 (define (tli-test-bundle [reversed? : bool]) : tli.TliBundle
@@ -1127,8 +1129,8 @@
       (codec.tli-write-context-new
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
-    (test.assert-i64-eq (array-length wire) 431 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 30 "wire schema")
+    (test.assert-i64-eq (array-length wire) 435 "runtime-only exemplar length")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 31 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1141,7 +1143,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "9456e0c834e7ec8e260a6f3d72a7b02bf7350eb5497becc473c9507a3a1cf775"
+            "9a13b867924562d100061fa68320d9a107479dfeed03aa4860dea967bf974e91"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1151,11 +1153,11 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "673e410747b57e2060ac575034a83a92aa8c3b34779c625477d53f40817b9251"
+              "5a361a124e1bc8dd09fa6a2eb1a4fa4772b6236b70ac4ddd040b898ce7525846"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
-            "fa452d45d447ee1269f36241ae17c06117c691345c4195c7d8d4759a3ec9500b"
+            "717b08a6fbcabc413e93b652631423dd24f2faed266e04a2ecf4918c38b091e3"
             "independently computed module digest"))])
     (for [tag (iterator.range 0 (array-length types))]
       (let

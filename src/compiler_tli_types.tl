@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  30)
+  31)
 (define tli-header-size : i64
   144)
 
@@ -502,6 +502,10 @@
   (borrowed-calls (__tl_dyn-array i64))
   ;; Each distinct non-empty list of globals a summary writes or reads, once.
   (global-write-sets (__tl_dyn-array (__tl_dyn-array TliGlobalWrite)))
+  ;; Foreign functions whose values escape in this module (not already marked
+  ;; as callbacks in their defining interface): bit 1 is `tli-fn-arena-callback`,
+  ;; bit 2 is `tli-fn-spawn-callback` (#12790).
+  (foreign-callbacks (__tl_dyn-array TliGlobalWrite))
   (templates TliTemplatePayload))
 
 ;; The wire function count, decoded or skimmed.
