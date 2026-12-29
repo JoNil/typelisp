@@ -25589,6 +25589,7 @@
                         (when
                           (and
                             (not vo2?)
+                            (> (+ orig-vars (object-words-of orig-blocks 1)) 16)
                             (not (bs.compiler-backend-state-debug-info? st))
                             (let
                               [raw-n : String

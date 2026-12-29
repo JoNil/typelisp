@@ -1,7 +1,6 @@
 ;; `s` arrives in two words, and the second gets a var of its own, above all
 ;; others. The five arrays must still find room in the frame, however few vars
 ;; the function has.
-(import stdlib.io)
 (import stdlib.string)
 
 (define (touch [p : (&mut (Array i64 300))] [n : i64])
