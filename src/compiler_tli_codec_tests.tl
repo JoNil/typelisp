@@ -12,6 +12,19 @@
 (import stdlib.string)
 (import stdlib.test)
 
+(define (tli-test-bytes-eq?
+  [left : (& left (__tl_dyn-array u8))]
+  [right : (& right (__tl_dyn-array u8))]) : bool
+  (let
+    [equal? : bool (= (array-length left) (array-length right))]
+    [index : i64 0]
+    (while (and equal? (< index (array-length left)))
+      (if (= (array-ref left index) (array-ref right index))
+        unit
+        (set! equal? false))
+      (+= index 1))
+    equal?))
+
 (define (tli-test-hash [first : i64]) : (Array u8 32)
   (let
     [hash : (Array u8 32) (make-array u8 32)]
@@ -485,10 +498,34 @@
               0
               "runtime-only module")
             (test.assert-true
-              (binary.compiler-incremental-binary-bytes-eq?
-                (& bytes)
-                (& reencoded))
+              (tli-test-bytes-eq? (& bytes) (& reencoded))
               "canonical re-encode"))]))))
+
+(test
+  tli-module-is-generated-flag-roundtrip
+  (let
+    [bundle : tli.TliBundle (tli-test-bundle false)]
+    (set!
+      (array-ref bundle.modules 0).flags
+      (bit-or (array-ref bundle.modules 0).flags tli.tli-module-is-generated))
+    (let
+      [bytes : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bundle))]
+      (match (codec.tli-decode-bundle (& bytes))
+        [(Err failure) (io.panic failure.message)]
+        [(Ok decoded)
+          (test.assert-true
+            (!=
+              (bit-and
+                (array-ref decoded.modules 0).flags
+                tli.tli-module-is-generated)
+              0)
+            "generated module flag survives roundtrip")
+          (test.assert-i64-eq
+            (bit-and
+              (array-ref decoded.modules 1).flags
+              tli.tli-module-is-generated)
+            0
+            "handwritten module flag stays clear")]))))
 
 (define (tli-test-refresh-content! [bytes : (&mut bytes (__tl_dyn-array u8))]) : unit
   (let
@@ -524,7 +561,7 @@
       (let
         [encoded : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bundle))]
         (test.assert-true
-          (binary.compiler-incremental-binary-bytes-eq? bytes (& encoded))
+          (tli-test-bytes-eq? bytes (& encoded))
           "decoded bundle re-encodes byte for byte")
         bundle)]))
 
@@ -536,7 +573,7 @@
     [reversed : (__tl_dyn-array u8)
       (codec.tli-encode-bundle (& (tli-test-bundle true)))]
     (test.assert-true
-      (binary.compiler-incremental-binary-bytes-eq? (& bytes) (& reversed))
+      (tli-test-bytes-eq? (& bytes) (& reversed))
       "shuffling modules and unordered tables preserves the bytes")
     (let
       [bundle : tli.TliBundle (tli-test-round-trip (& bytes))]
@@ -2308,10 +2345,10 @@
       pool-b2.len
       "compact pool count independent of encode order")
     (test.assert-true
-      (binary.compiler-incremental-binary-bytes-eq? (& bytes-a1) (& bytes-a2))
+      (tli-test-bytes-eq? (& bytes-a1) (& bytes-a2))
       "plain bundle bytes identical across A-then-B and B-then-A")
     (test.assert-true
-      (binary.compiler-incremental-binary-bytes-eq? (& bytes-b1) (& bytes-b2))
+      (tli-test-bytes-eq? (& bytes-b1) (& bytes-b2))
       "compact bundle bytes identical across A-then-B and B-then-A")
     (let
       [decoded-a : tli.TliBundle (tli-test-round-trip (& bytes-a2))]

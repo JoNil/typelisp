@@ -7,6 +7,173 @@
 (import stdlib.test)
 (import stdlib.profile as runtime-profile)
 
+(defenum ArchiveClaimResult
+  (:lifetimes input)
+  (:must-use)
+  (Opened archive.ArchiveMemberId (& input str))
+  (AlreadyOpened archive.ArchiveMemberId)
+  (ClaimFailed archive.ArchiveError))
+
+(defenum ArchiveOutputResult
+  (:must-use)
+  (Output String)
+  (OutputFailed archive.ArchiveError))
+
+(define (check-id
+  [directory : (& d (archive.ArchiveDirectory input))]
+  [id : archive.ArchiveMemberId]) : archive.ArchiveIdCheck
+  (cond
+    [(!= id.archive.input directory.identity.input)
+      (archive.InvalidId (WrongInput))]
+    [(!= id.archive.content directory.identity.content)
+      (archive.InvalidId (StaleIdentity))]
+    [(or (< id.ordinal 0) (>= id.ordinal (array-length directory.members)))
+      (archive.InvalidId (InvalidMember))]
+    [else
+      (let
+        [member : (& d archive.ArchiveMember)
+          (& (array-ref directory.members id.ordinal))]
+        (if (= member.id.header-offset id.header-offset)
+          (archive.ValidId)
+          (archive.InvalidId (InvalidMember))))]))
+
+;; A valid ordinal is checked before indexing and its header offset must match
+;; the directory. Payload bounds come only from the completed immutable scan.
+(define (open!
+  [directory : (& d (archive.ArchiveDirectory input))]
+  [session : (&mut s archive.ArchiveSession)]
+  [id : archive.ArchiveMemberId]) : (ArchiveClaimResult input)
+  (when
+    (< session.work-left 1)
+    (return
+      (ClaimFailed
+        (archive.ArchiveError
+          (WorkLimit)
+          (archive.clone-archive-identity (& session.identity))
+          id.ordinal
+          id.header-offset))))
+  (-= session.work-left 1)
+  (match (archive.check-session directory (& session))
+    [(InvalidId kind)
+      (return
+        (ClaimFailed
+          (archive.ArchiveError
+            kind
+            (archive.clone-archive-identity (& session.identity))
+            id.ordinal
+            id.header-offset)))]
+    [(ValidId) unit])
+  (match (check-id directory id)
+    [(InvalidId kind)
+      (return
+        (ClaimFailed
+          (archive.ArchiveError
+            kind
+            (archive.clone-archive-identity (& session.identity))
+            id.ordinal
+            id.header-offset)))]
+    [(ValidId) unit])
+  (if (array-ref session.claimed id.ordinal)
+    (AlreadyOpened id)
+    (begin
+      (set! (array-ref session.claimed id.ordinal) true)
+      (let
+        [member : (& d archive.ArchiveMember)
+          (& (array-ref directory.members id.ordinal))]
+        (Opened
+          id
+          (string.substring-view
+            directory.bytes
+            member.payload-offset
+            member.payload-size))))))
+
+(define (encode
+  [members : (& m (Slice output.ArchiveEncodeMember))]
+  [identity : archive.ArchiveIdentity]
+  [profile : (& p archive.ArchiveProfile)]
+  [limits : archive.ArchiveLimits]) : ArchiveOutputResult
+  (match (output.encode-buffer members identity profile limits)
+    [(Buffer bytes) (Output (buf.to-string bytes))]
+    [(BufferFailed error) (OutputFailed error)]))
+
+(define (append-hex [out : buf.ByteBuf] [value : u64] [digits : i64]) : buf.ByteBuf
+  (let
+    [index : i64 digits]
+    (while (> index 0)
+      (let
+        [shift : i64 (* (- index 1) 4)]
+        [digit : i64 (cast (bit-and (shr value shift) (cast 15 : u64)) : i64)]
+        (set!
+          out
+          (buf.push
+            out
+            (cast
+              (if (< digit 10)
+                (+ digit 48)
+                (+ digit 87))
+              : u8)))
+        (-= index 1)))
+    out))
+
+;; Fixed-width hex is locale independent and makes the allocation bound exact.
+;; One archive row (42 bytes), then one physical-member row (103 bytes) each.
+;; Dumping shares the session work budget but does not claim/open any payload.
+(define (dump
+  [directory : (& d (archive.ArchiveDirectory input))]
+  [session : (&mut s archive.ArchiveSession)]) : ArchiveOutputResult
+  (let
+    [identity (archive.clone-archive-identity (& directory.identity))]
+    [count : i64 (array-length directory.members)]
+    (match (archive.check-session directory (& session))
+      [(InvalidId kind)
+        (return (OutputFailed (archive.ArchiveError kind identity -1 0)))]
+      [(ValidId) unit])
+    (when
+      (>= count session.limits.max-diagnostic-rows)
+      (return
+        (OutputFailed (archive.ArchiveError (DiagnosticLimit) identity -1 0))))
+    (when
+      (or (< session.work-left 126) (> count (/ (- session.work-left 126) 309)))
+      (return (OutputFailed (archive.ArchiveError (WorkLimit) identity -1 0))))
+    (let
+      [total : i64 (+ 42 (* count 103))]
+      [out : buf.ByteBuf (buf.with-capacity total)]
+      (-= session.work-left (* total 3))
+      (set! out (buf.append-bytes out (buf.str-as-bytes "archive ")))
+      (set! out (append-hex out identity.input 16))
+      (set! out (buf.push out (cast 58 : u8)))
+      (set! out (append-hex out identity.content 16))
+      (set! out (buf.push out (cast 10 : u8)))
+      (for [index (iterator.range 0 count)]
+        (let
+          [member : (& d archive.ArchiveMember)
+            (& (array-ref directory.members index))]
+          [values : (Array i64 4)
+            (array
+              member.id.ordinal
+              member.id.header-offset
+              member.payload-offset
+              member.payload-size)]
+          (for [field (iterator.range 0 4)]
+            (set! out (append-hex out (cast (array-ref values field) : u64) 16))
+            (set! out (buf.push out (cast 32 : u8))))
+          (for [byte (iterator.range 0 16)]
+            (set!
+              out
+              (append-hex out (cast (array-ref member.raw-name byte) : u64) 2)))
+          (set! out (buf.push out (cast 32 : u8)))
+          (set!
+            out
+            (buf.push
+              out
+              (cast
+                (if member.special
+                  83
+                  79)
+                : u8)))
+          (set! out (buf.push out (cast 10 : u8)))))
+      (Output (buf.to-string out)))))
+
 (define (profile) : archive.ArchiveProfile
   (archive.ArchiveProfile
     (cast 1 : u64)
@@ -86,13 +253,13 @@
           [(SessionReady session)
             (match (archive.map-index! (& directory) (&mut session) 8 true)
               [(IndexMapped id)
-                (match (archive.open! (& directory) (&mut session) id)
+                (match (open! (& directory) (&mut session) id)
                   [(Opened opened payload)
                     (test.assert-i64-eq
                       opened.header-offset
                       8
                       "header provenance")
-                    (match (archive.open! (& directory) (&mut session) id)
+                    (match (open! (& directory) (&mut session) id)
                       [(AlreadyOpened again)
                         (test.assert-i64-eq
                           again.ordinal
@@ -375,7 +542,7 @@
           (array 999999999999 999999 999999 16777215)
           "xy")
         (output.ArchiveEncodeMember "/               " (array -1 -1 -1 -1) ""))]
-    (match (output.encode (& plans) (identity) (& policy) (limits))
+    (match (encode (& plans) (identity) (& policy) (limits))
       [(Output bytes) bytes]
       [_
         (test.assert-true false "canonical encode")
@@ -389,7 +556,7 @@
     policy))
 
 (define (assert-output-error
-  [result : output.ArchiveOutputResult]
+  [result : ArchiveOutputResult]
   [kind : i64]
   [ordinal : i64]
   [offset : i64]) : unit
@@ -407,7 +574,7 @@
     [_ (test.assert-true false "index should fail")]))
 
 (define (assert-claim-error
-  [result : (archive.ArchiveClaimResult input)]
+  [result : (ArchiveClaimResult input)]
   [kind : i64]
   [ordinal : i64]
   [offset : i64]) : unit
@@ -469,9 +636,9 @@
                 [(IndexMapped id)
                   (test.assert-i64-eq id.ordinal 2 "special hook identity")]
                 [_ (test.assert-true false "special hook")])
-              (match (archive.open! (& directory) (&mut session) first)
+              (match (open! (& directory) (&mut session) first)
                 [(Opened _ payload)
-                  (match (archive.open! (& directory) (&mut session) second)
+                  (match (open! (& directory) (&mut session) second)
                     [(Opened id second-payload)
                       (test.assert-i64-eq id.ordinal 1 "second claim")
                       (test.assert-true
@@ -488,31 +655,31 @@
                         (ptr->int (ptr-offset (string-data (& data)) 68)))
                       "payload borrows exact source span"))]
                 [_ (test.assert-true false "first claim")])
-              (match (archive.open! (& directory) (&mut session) third)
+              (match (open! (& directory) (&mut session) third)
                 [(Opened _ payload)
                   (test.assert-i64-eq
                     (string.string-length payload)
                     0
                     "empty payload")]
                 [_ (test.assert-true false "special payload")])
-              (match (archive.open! (& directory) (&mut session) first)
+              (match (open! (& directory) (&mut session) first)
                 [(AlreadyOpened id)
                   (test.assert-i64-eq id.header-offset 8 "repeat stable ID")]
                 [_ (test.assert-true false "first stays claimed")])
-              (match (output.dump (& directory) (&mut session))
-                [(Output dump)
+              (match (dump (& directory) (&mut session))
+                [(Output dumped)
                   (test.assert-i64-eq
-                    (string.string-length (& dump))
+                    (string.string-length (& dumped))
                     351
                     "bounded dump size")
                   (test.assert-string-eq
-                    (string.substring-view (& dump) 0 145)
+                    (string.substring-view (& dumped) 0 145)
                     "archive 0000000000000029:0000000000000049\n0000000000000000 0000000000000008 0000000000000044 0000000000000003 6475702f202020202020202020202020 O\n"
                     "stable dump golden")
-                  (match (output.dump (& directory) (&mut session))
+                  (match (dump (& directory) (&mut session))
                     [(Output again)
                       (test.assert-true
-                        (string.eq (& dump) (& again))
+                        (string.eq (& dumped) (& again))
                         "repeat dump")]
                     [_ (test.assert-true false "repeat dump budget")])]
                 [_ (test.assert-true false "directory dump")]))]
@@ -545,39 +712,39 @@
                     -1
                     offset)))
               (assert-claim-error
-                (archive.open! (& directory) (&mut session) bad)
+                (open! (& directory) (&mut session) bad)
                 20
                 -1
                 8)
               (set! bad.ordinal 3)
               (assert-claim-error
-                (archive.open! (& directory) (&mut session) bad)
+                (open! (& directory) (&mut session) bad)
                 20
                 3
                 8)
               (set! bad.ordinal 0)
               (set! bad.header-offset 72)
               (assert-claim-error
-                (archive.open! (& directory) (&mut session) bad)
+                (open! (& directory) (&mut session) bad)
                 20
                 0
                 72)
               (set! bad.header-offset 8)
               (set! bad.archive.input (cast 42 : u64))
               (assert-claim-error
-                (archive.open! (& directory) (&mut session) bad)
+                (open! (& directory) (&mut session) bad)
                 18
                 0
                 8)
               (set! bad.archive.input (cast 41 : u64))
               (set! bad.archive.content (cast 74 : u64))
               (assert-claim-error
-                (archive.open! (& directory) (&mut session) bad)
+                (open! (& directory) (&mut session) bad)
                 19
                 0
                 8)
               (set! bad.archive.content (cast 73 : u64))
-              (match (archive.open! (& directory) (&mut session) bad)
+              (match (open! (& directory) (&mut session) bad)
                 [(Opened _ _) unit]
                 [_ (test.assert-true false "invalid IDs never claim")])
               (set! session.limits.max-index-entries session.index-entries)
@@ -587,21 +754,13 @@
                 -1
                 8)
               (set! session.limits.max-diagnostic-rows 3)
-              (assert-output-error
-                (output.dump (& directory) (&mut session))
-                9
-                -1
-                0)
+              (assert-output-error (dump (& directory) (&mut session)) 9 -1 0)
               (set! session.limits.max-diagnostic-rows 4)
               (set! session.work-left 1052)
-              (assert-output-error
-                (output.dump (& directory) (&mut session))
-                8
-                -1
-                0)
+              (assert-output-error (dump (& directory) (&mut session)) 8 -1 0)
               (set! session.work-left 0)
               (assert-claim-error
-                (archive.open! (& directory) (&mut session) bad)
+                (open! (& directory) (&mut session) bad)
                 8
                 0
                 8)
@@ -620,7 +779,7 @@
               (set! session.work-left 100)
               (set! session.profile-tag (cast 2 : u64))
               (assert-claim-error
-                (archive.open! (& directory) (&mut session) bad)
+                (open! (& directory) (&mut session) bad)
                 2
                 0
                 8)
@@ -632,7 +791,7 @@
                 (match (archive.scan (& data) foreign (& policy) (limits))
                   [(Scanned other)
                     (assert-claim-error
-                      (archive.open! (& other) (&mut session) bad)
+                      (open! (& other) (&mut session) bad)
                       18
                       0
                       8)]
@@ -662,52 +821,24 @@
       (array-ref plans 0)
       (output.ArchiveEncodeMember "dup/            " (array 0 0 0 420) "abc"))
     (set! caps.max-input-bytes 71)
-    (assert-output-error
-      (output.encode (& plans) (identity) (& policy) caps)
-      3
-      0
-      71)
+    (assert-output-error (encode (& plans) (identity) (& policy) caps) 3 0 71)
     (set! caps.max-input-bytes 70)
-    (assert-output-error
-      (output.encode (& plans) (identity) (& policy) caps)
-      3
-      0
-      8)
+    (assert-output-error (encode (& plans) (identity) (& policy) caps) 3 0 8)
     (set! caps.max-input-bytes 7)
-    (assert-output-error
-      (output.encode (& plans) (identity) (& policy) caps)
-      3
-      -1
-      0)
+    (assert-output-error (encode (& plans) (identity) (& policy) caps) 3 -1 0)
     (set! caps (limits))
     (set! caps.max-members 0)
-    (assert-output-error
-      (output.encode (& plans) (identity) (& policy) caps)
-      4
-      0
-      8)
+    (assert-output-error (encode (& plans) (identity) (& policy) caps) 4 0 8)
     (set! caps (limits))
     (set! caps.max-retained-bytes 0)
-    (assert-output-error
-      (output.encode (& plans) (identity) (& policy) caps)
-      5
-      0
-      8)
+    (assert-output-error (encode (& plans) (identity) (& policy) caps) 5 0 8)
     (set! caps (limits))
     (set! caps.max-work 348)
-    (assert-output-error
-      (output.encode (& plans) (identity) (& policy) caps)
-      8
-      -1
-      72)
+    (assert-output-error (encode (& plans) (identity) (& policy) caps) 8 -1 72)
     (set! caps.max-work 132)
-    (assert-output-error
-      (output.encode (& plans) (identity) (& policy) caps)
-      8
-      0
-      8)
+    (assert-output-error (encode (& plans) (identity) (& policy) caps) 8 0 8)
     (set! caps.max-work 349)
-    (match (output.encode (& plans) (identity) (& policy) caps)
+    (match (encode (& plans) (identity) (& policy) caps)
       [(Output data)
         (test.assert-true
           (string.eq (& data) (one-member))
@@ -717,46 +848,26 @@
     (set!
       (array-ref plans 0)
       (output.ArchiveEncodeMember "short" (array 0 0 0 0) ""))
-    (assert-output-error
-      (output.encode (& plans) (identity) (& policy) caps)
-      15
-      0
-      8)
+    (assert-output-error (encode (& plans) (identity) (& policy) caps) 15 0 8)
     (set!
       (array-ref plans 0)
       (output.ArchiveEncodeMember "dup/            " (array -2 0 0 0) ""))
-    (assert-output-error
-      (output.encode (& plans) (identity) (& policy) caps)
-      23
-      0
-      24)
+    (assert-output-error (encode (& plans) (identity) (& policy) caps) 23 0 24)
     (set!
       (array-ref plans 0)
       (output.ArchiveEncodeMember "dup/            " (array 0 1000000 0 0) ""))
-    (assert-output-error
-      (output.encode (& plans) (identity) (& policy) caps)
-      23
-      0
-      36)
+    (assert-output-error (encode (& plans) (identity) (& policy) caps) 23 0 36)
     (set!
       (array-ref policy.numbers 1)
       (archive.ArchiveNumberRule 10 true 9223372036854775807))
-    (assert-output-error
-      (output.encode (& plans) (identity) (& policy) caps)
-      23
-      0
-      36)
+    (assert-output-error (encode (& plans) (identity) (& policy) caps) 23 0 36)
     (set! policy (special-profile))
     (set! caps.max-special-members 0)
     (set!
       (array-ref plans 0)
       (output.ArchiveEncodeMember "/               " (array 0 0 0 0) ""))
-    (assert-output-error
-      (output.encode (& plans) (identity) (& policy) caps)
-      6
-      0
-      8)
-    (match (output.encode (slice-view plans 0 0) (identity) (& policy) caps)
+    (assert-output-error (encode (& plans) (identity) (& policy) caps) 6 0 8)
+    (match (encode (slice-view plans 0 0) (identity) (& policy) caps)
       [(Output data)
         (test.assert-true (string.eq (& data) "!<arch>\n") "empty encode")]
       [_ (test.assert-true false "empty encoder")])))
@@ -780,7 +891,7 @@
             "raw name preserves NUL")
           (match (archive.new-session (& directory))
             [(SessionReady session)
-              (match (archive.open!
+              (match (open!
                 (& directory)
                 (&mut session)
                 (archive.clone-archive-member-id (& member.id)))
@@ -877,7 +988,7 @@
             (buf.to-string payload)))]
       [small : String (one-member)]
       [small-allocation : i64 (scan-allocation (& small))]
-      (match (output.encode (& plans) (identity) (& policy) (limits))
+      (match (encode (& plans) (identity) (& policy) (limits))
         [(Output large)
           (let
             [large-allocation : i64 (scan-allocation (& large))]

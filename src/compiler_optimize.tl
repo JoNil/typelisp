@@ -9160,7 +9160,7 @@
       (Select = value value value = type)
       (FloatMulAdd = value value value type)
       (PredicatedLoad = value value value = type)
-      (GatherLoad = value value value flag = type)
+      (GatherLoad = value value value = = type)
       (VectorShuffle = value value maybe-value value = type)
       (CallIndirect = value call-args type type)
       (CallIndirectC = value call-args type)
@@ -128932,7 +128932,15 @@
   (let
     [len : i64 bases.len]
     (unless
-      (or (< var 0) (< global 0) (< off 0) (>= len opt-load-global-bases-cap))
+      (or (< var 0) (< global 0) (< off 0))
+      (when
+        (>= len opt-load-global-bases-cap)
+        ;; Full: forget the oldest base. The newest are the ones read next.
+        (-= len 1)
+        (for [index (iterator.range 0 len)]
+          (set!
+            (array-ref bases.slots index)
+            (array-ref bases.slots (+ index 1)))))
       (let
         [old-cap : i64 (array-length bases.slots)]
         (when

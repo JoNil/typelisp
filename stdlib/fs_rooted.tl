@@ -39,7 +39,8 @@
   (CloseFailure)
   (Closed)
   (SharingViolation)
-  (ReadOnly))
+  (ReadOnly)
+  (CrossDevice))
 
 ;: Operation and close results. Closed in the close slot means no close was attempted.
 (defstruct Status
@@ -118,6 +119,7 @@
       [(LinuxRootedFlushFailure) FlushFailure]
       [(LinuxRootedCloseFailure) CloseFailure]
       [(LinuxRootedClosed) Closed]
+      [(LinuxRootedCrossDevice) CrossDevice]
       [_ IoFailure])))
 
 ;: Translate Windows creation outcomes into the portable taxonomy.
@@ -146,7 +148,7 @@
       [(ReadOnly) ReadOnly]
       ;; These outcomes belong to the native staging and publication API.
       [(NotAttempted) IoFailure]
-      [(CrossVolume) IoFailure]
+      [(CrossVolume) CrossDevice]
       [(NotEmpty) IoFailure]
       [(DispositionMarked) IoFailure]
       ;; These belong to the native source-rewrite guard and snapshot API.
@@ -413,8 +415,9 @@
 (define (continue-read [_step : fs.RootedReadStep]) : bool
   false)
 
-;: Open an existing physical directory relative to the retained parent.
-(define (reopen-directory [parent : (& Directory)] [name : (& str)]) : Directory
+;: Open an existing physical directory relative to the retained parent for a
+;: standalone read-only inventory step, without requiring a cancellation source.
+(define (inspect-directory [parent : (& Directory)] [name : (& str)]) : Directory
   (cfg
     windows
     (Directory (native.inspect-directory (& parent.owner) name 255))
@@ -423,6 +426,27 @@
       (Directory
         (if (ok? validation)
           (native.linux-rooted-inspect-directory (& parent.owner) name)
+          (native.linux-rooted-failed-directory
+            native.LinuxRootedInvalidComponent))
+        validation))))
+
+;: Open an existing physical directory relative to the retained parent without
+;: following links or crossing mounts, returning the same move-only authority
+;: as create-directory. Reuses component validation and preserves independent
+;: operation and close outcomes. On Linux, literal backslash is a single byte
+;: in one component name (no traversal); Windows rejects backslash and colon.
+(define (reopen-directory
+  [parent : (& Directory)]
+  [name : (& str)]
+  [cancel : (-> bool)]) : Directory
+  (cfg
+    windows
+    (Directory (native.reopen-directory (& parent.owner) name 255 cancel))
+    (let
+      [validation : Outcome (linux-component-outcome name)]
+      (Directory
+        (if (ok? validation)
+          (native.linux-rooted-reopen-directory (& parent.owner) name cancel)
           (native.linux-rooted-failed-directory
             native.LinuxRootedInvalidComponent))
         validation))))
@@ -584,6 +608,105 @@
     windows
     (windows-outcome (native.close-reader! (&mut reader.owner)))
     (linux-outcome (native.linux-rooted-read-file-close! (&mut reader.owner)))))
+
+;: Reset a live reader cursor to byte offset zero without reopening its path.
+(define (rewind-reader!
+  [reader : (&mut Reader)]
+  [cancel : (-> fs.RootedReadStep bool)]) : Outcome
+  (cfg
+    windows
+    (windows-outcome
+      (native.rewind!
+        (&mut reader.owner)
+        (lambda () : bool
+          (cancel fs.ReadBytes))))
+    (linux-outcome
+      (native.linux-rooted-read-file-rewind!
+        (&mut reader.owner)
+        (lambda () : bool
+          (cancel fs.ReadBytes))))))
+
+;: Verified metadata and opaque physical identity captured from a live reader.
+(cfg
+  (not windows)
+  (defstruct ReaderSnapshot
+    (result Outcome)
+    (length i64)
+    (permissions i64)
+    (executable bool)
+    (links u64)
+    (device u64 (:opaque))
+    (inode u64 (:opaque))))
+
+;: Verified metadata and opaque physical identity captured from a live reader.
+(cfg
+  windows
+  (defstruct ReaderSnapshot
+    (result Outcome)
+    (length i64)
+    (permissions i64)
+    (executable bool)
+    (links u64)
+    (id native.FileId (:opaque))))
+
+;: Snapshot exact metadata and physical identity from the live read handle.
+(define (reader-snapshot
+  [reader : (& Reader)]
+  [cancel : (-> fs.RootedReadStep bool)]) : ReaderSnapshot
+  (cfg
+    windows
+    (let
+      [snap : native.SourceSnapshot
+        (native.source-snapshot
+          (& reader.owner)
+          (lambda () : bool
+            (cancel fs.CheckReader)))]
+      [outcome : Outcome
+        (match snap.result
+          [(AttributesUnsupported) Unsupported]
+          [_ (windows-outcome snap.result)])]
+      (ReaderSnapshot
+        outcome
+        snap.length
+        (cast snap.attributes : i64)
+        false
+        snap.links
+        snap.id))
+    (let
+      [snap : native.FsLinuxRootedSourceSnapshot
+        (native.linux-rooted-read-file-source-snapshot
+          (& reader.owner)
+          (lambda () : bool
+            (cancel fs.CheckReader)))]
+      [outcome : Outcome (linux-outcome snap.result)]
+      (ReaderSnapshot
+        outcome
+        snap.length
+        snap.permissions
+        (!= (bit-and snap.permissions 64) 0)
+        snap.links
+        snap.device
+        snap.inode))))
+
+(define (snapshot-identified? [snapshot : (& ReaderSnapshot)]) : bool
+  (and
+    (> snapshot.links (cast 0 : u64))
+    (match snapshot.result
+      [(Ok) true]
+      [(Unsupported) true]
+      [_ false])))
+
+;: True when both snapshots carry valid physical identity for the same file.
+(define (same-file-identity?
+  [left : (& ReaderSnapshot)]
+  [right : (& ReaderSnapshot)]) : bool
+  (and
+    (snapshot-identified? left)
+    (snapshot-identified? right)
+    (cfg
+      windows
+      (native.same-id? (& left.id) (& right.id))
+      (and (= left.device right.device) (= left.inode right.inode)))))
 
 ;: Linux name mutations require a directory controlled by the effective user.
 ;: Windows callers choose a cache root with a trusted ACL.
@@ -749,7 +872,7 @@
         name
         (+ fs.owned-tree-max-depth 1)))
     (with
-      ([dir (reopen-directory parent name) drop-directory])
+      ([dir (reopen-directory parent name never-cancelled) drop-directory])
       (let
         [opened : Status (directory-status (& dir))]
         (if (ok? opened.operation)
@@ -807,12 +930,53 @@
   (ExecutableFile)
   (PrivateFile))
 
-;: Write the exact promised bytes, apply the requested mode, optionally flush,
-;: and close. A failed operation still reports its independent close result.
-(define (finish!
+;: Write one chunk to a live exclusively created file without applying its
+;: final mode, flushing, or closing. Failures stick on the file handle.
+(define (write-chunk!
   [file : (&mut File)]
   [data : (& bytes)]
   [promised : i64]
+  [cancel : (-> bool)]) : Outcome
+  (cfg
+    windows
+    (windows-outcome
+      (native.write-chunk! (&mut file.owner) data promised cancel))
+    (let
+      [prior-ok : bool
+        (and
+          (match file.local-error
+            [(Ok) true]
+            [_ false])
+          (ok? (linux-outcome (native.linux-rooted-file-result (& file.owner)))))]
+      [raw : native.FsLinuxRootedResult
+        (native.linux-rooted-file-write-chunk!
+          (&mut file.owner)
+          data
+          promised
+          cancel)]
+      [operation : Outcome (linux-outcome raw)]
+      (cond
+        [(match operation
+            [(Closed) true]
+            [_ false])
+          Closed]
+        [(match file.local-error
+            [(LengthMismatch) true]
+            [_ false])
+          LengthMismatch]
+        [(and
+          prior-ok
+          (match operation
+            [(WriteFailure) (!= promised (byte_buf.bytes-length data))]
+            [_ false]))
+          (set! file.local-error LengthMismatch)
+          LengthMismatch]
+        [else operation]))))
+
+;: Apply the requested mode, optionally flush, and close a live file once.
+;: Any sticky chunk-write failure skips mode/flush while still closing once.
+(define (seal!
+  [file : (&mut File)]
   [mode : FileMode]
   [flush : bool]
   [cancel : (-> bool)]) : Finished
@@ -824,14 +988,7 @@
     [status : Status
       (cfg
         windows
-        (windows-status
-          (native.finish!
-            (&mut file.owner)
-            data
-            promised
-            executable
-            flush
-            cancel).status)
+        (windows-status (native.seal! (&mut file.owner) flush cancel))
         (let
           [linux-mode : native.FsLinuxRootedFileMode
             (match mode
@@ -839,22 +996,35 @@
               [(ExecutableFile) native.LinuxRootedExecutableFile]
               [(PrivateFile) native.LinuxRootedPrivateFile])]
           [result : native.FsLinuxRootedFinishResult
-            (native.linux-rooted-file-finish!
+            (native.linux-rooted-file-seal!
               (&mut file.owner)
-              data
-              promised
               linux-mode
               flush
               cancel)]
           [operation : Outcome (linux-outcome result.operation)]
           (when
             (match operation
-              [(WriteFailure) (!= promised (byte_buf.bytes-length data))]
+              [(WriteFailure)
+                (match file.local-error
+                  [(LengthMismatch) true]
+                  [_ false])]
               [_ false])
-            (set! file.local-error LengthMismatch)
             (set! operation LengthMismatch))
           (Status operation (linux-outcome result.close))))]
     (Finished status executable)))
+
+;: Write the exact promised bytes, apply the requested mode, optionally flush,
+;: and close. A failed operation still reports its independent close result.
+(define (finish!
+  [file : (&mut File)]
+  [data : (& bytes)]
+  [promised : i64]
+  [mode : FileMode]
+  [flush : bool]
+  [cancel : (-> bool)]) : Finished
+  (let
+    [_written : Outcome (write-chunk! file data promised cancel)]
+    (seal! file mode flush cancel)))
 
 (test
   cancelled-root-acquisition

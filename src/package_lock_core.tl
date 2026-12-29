@@ -880,9 +880,9 @@
   (and (>= c '0') (<= c '9')))
 
 ;; True exactly when `name` is spelled like a stage sibling of the package
-;; lock file as `package-lock-stage-path` builds it: the lock file name, the
-;; stage infix, then three nonempty dot-separated decimal runs and nothing
-;; else. Package source discovery never treats such a name as package content.
+;; lock file: the lock file name, the stage infix, then three nonempty
+;; dot-separated decimal runs and nothing else. Package source discovery never
+;; treats such a name as package content.
 (define (package-lock-stage-name? [name : (& name str)])
   (:cold) : bool
   (let
@@ -907,20 +907,6 @@
             (+= index 1)]
           [else (set! ok false)])))
     (and ok (= index len))))
-
-(define (package-lock-stage-path
-  [destination : String]
-  [sequence : i64]
-  [attempt : i64])
-  (:cold) : String
-  (str_cat.str-cat
-    destination
-    (package-lock-stage-infix)
-    (string.int->string (fs.process-id))
-    "."
-    (string.int->string sequence)
-    "."
-    (string.int->string attempt)))
 
 (define (package-lock-remove-stage [path : String])
   (:cold) : ResultPackageLockString
@@ -1463,35 +1449,6 @@
     (OkIoBool true)
     (package-edit-owned? root)))
 
-(define (package-edit-capture [manifest : String] [lock-path : String])
-  (:cold) : ResultPackageEditSnapshot
-  (let
-    [root : String (fs.dirname (& lock-path))]
-    [candidate : String (package-edit-guard-name (& root))]
-    (unless
-      (match (package-edit-enrolled? (& root) (& candidate))
-        [(OkIoBool present) present]
-        [(ErrIoBool error) (return (Err (io.error-message error)))])
-      (let
-        [first : ResultPackageEditSnapshot
-          (package-edit-read-pair
-            (string.copy (& manifest))
-            (string.copy (& lock-path)))]
-        (unless
-          (match (package-edit-enrolled? (& root) (& candidate))
-            [(OkIoBool present) present]
-            [(ErrIoBool error) (return (Err (io.error-message error)))])
-          (return first))))
-    (let
-      [guard (try (package-lock-transaction-lock-path (& lock-path)))]
-      [lock (try (package-edit-acquire (& guard)))]
-      [result : ResultPackageEditSnapshot
-        (match (package-edit-recover (& guard) (& root) true)
-          [(Err message) (Err message)]
-          [(Ok _) (package-edit-read-pair manifest lock-path)])]
-      [_ (try (package-edit-release lock))]
-      result)))
-
 (define (package-edit-check-idle [root : (& str)])
   (:cold) : ResultPackageLockString
   (match (package-edit-owned? root)
@@ -1511,12 +1468,6 @@
     [snapshot (package-edit-read-file path)]
     [_ (try (package-edit-check-idle (& root)))]
     snapshot))
-
-(define (package-lock-transaction-read [path : String])
-  (:cold) : ResultPackageEditSnapshot
-  (package-edit-capture
-    (fs.path-join (& (fs.dirname (& path))) "typelisp.pkg")
-    path))
 
 (define (package-edit-publish
   [controls : (& lock_controls.PackageLockTestControls)]
@@ -1745,56 +1696,6 @@
           (& desired)
           (& (PackageEditLockValidator.CanonicalLock))))]))
 
-;; Mutation clients validate the manifest in its compiler context. The lock
-;; parser stays canonical. Only the fixed package documents may be journaled.
-(define (package-edit-commit
-  [controls : (& lock_controls.PackageLockTestControls)]
-  [old : (& PackageEditSnapshot)]
-  [manifest : String]
-  [lock-source : String]
-  [has-lock : bool]
-  [validate-manifest : (-> String String ResultPackageLockString)]
-  [validate-lock : (-> String String ResultPackageLockString)])
-  (:cold) : ResultPackageLockCommit
-  (let
-    [root : String (fs.dirname (& old.lock.path))]
-    (unless
-      (and
-        old.manifest.existed
-        (string.eq (fs.basename (& old.manifest.path)) "typelisp.pkg")
-        (string.eq (fs.dirname (& old.manifest.path)) (& root))
-        (string.eq (fs.basename (& old.lock.path)) (package-lock-file-name)))
-      (return
-        (Err "package edit requires the package manifest and its sibling lock")))
-    (try
-      (validate-manifest
-        (string.copy (& old.manifest.path))
-        (string.copy (& manifest))))
-    (when
-      has-lock
-      (begin
-        (try
-          (validate-lock
-            (string.copy (& old.lock.path))
-            (string.copy (& lock-source))))
-        unit))
-    (let
-      [desired : PackageEditSnapshot
-        (PackageEditSnapshot
-          (PackageLockSnapshot
-            (string.copy (& old.manifest.path))
-            manifest
-            true)
-          (PackageLockSnapshot
-            (string.copy (& old.lock.path))
-            lock-source
-            has-lock))]
-      (package-edit-commit-validated
-        controls
-        old
-        (& desired)
-        (& (CallerLock validate-lock))))))
-
 (define (package-edit-guard-name [root : (& str)])
   (:cold) : String
   (fs.path-join root "target/typelisp/locks/package-lock.writer-lock"))
@@ -1890,31 +1791,3 @@
     [result : io.ResultIoString
       (package-edit-admit-read path source lock-input)]
     (package-edit-manifest-release-and-result lock result)))
-
-(define (package-lock-entry-matches?
-  [entry : PackageLockEntry]
-  [alias : String]
-  [url : String]
-  [kind : package_cache_core.PackageCachePinKind]
-  [pin-value : String]
-  [commit : String])
-  (:cold) : bool
-  (and
-    (string.eq entry.alias alias)
-    (string.eq entry.url url)
-    (package_cache_core.package-cache-pin-kind-eq? entry.pin-kind kind)
-    (string.eq entry.pin-value pin-value)
-    (string.eq entry.commit commit)))
-
-(define (package-lock-list-has-entry?
-  [entries : (& entries package_lock_entry_vec.Vec)]
-  [alias : String]
-  [url : String]
-  [kind : package_cache_core.PackageCachePinKind]
-  [pin-value : String]
-  [commit : String])
-  (:cold) : bool
-  (match (package-lock-entry-list-lookup entries alias)
-    [(No) false]
-    [(Some entry)
-      (package-lock-entry-matches? entry alias url kind pin-value commit)]))

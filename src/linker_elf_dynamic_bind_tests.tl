@@ -8,6 +8,7 @@
 (import linker_version_map as version_map)
 (import linker_gc_core as gc)
 (import linker_elf_dso_select as select)
+(import linker_elf_dso_select_tests as select_tests)
 (import linker_elf_dso_reader as dso)
 (import linker_elf_object_reader as elf)
 (import native_link_manifest_types as native)
@@ -972,7 +973,7 @@
   dynamic-binding-provider-adapter
   (let
     [request : select.SelectRequest (select.new-request)]
-    [object : select.ObjectView (select.new-object)]
+    [object : select.ObjectView (select_tests.new-object)]
     [data : (__tl_dyn-array u8) (__tl_make-array u8 (array-length gcc-sysv))]
     [read : dso.DsoReadRequest
       (dso.DsoReadRequest
@@ -980,17 +981,17 @@
         (dso.default-limits))]
     (for [i (iterator.range 0 (array-length data))]
       (set! (array-ref data i) (array-ref gcc-sysv i)))
-    (select.add-symbol!
+    (select_tests.add-symbol!
       (&mut object)
       (select.ObjectSymbol "protected_api" false false false))
-    (select.add-symbol!
+    (select_tests.add-symbol!
       (&mut object)
       (select.ObjectSymbol "tls_slot" false false false))
     ;; Two versions of one name keep their own sizes.
-    (select.add-symbol!
+    (select_tests.add-symbol!
       (&mut object)
       (select.ObjectSymbol "api@TL_1" false false false))
-    (select.add-symbol!
+    (select_tests.add-symbol!
       (&mut object)
       (select.ObjectSymbol "api" false false false))
     (match (dso.read-dso (& data) (& read))
@@ -1393,14 +1394,29 @@
     (when (> extra 0) (edge-at! (&mut g) text 44 tl extra))
     (plan-of (& g) (& pol) (& providers))))
 
+(define (form-name [form : i64]) : String
+  (match form
+    [0 "none"]
+    [1 "direct"]
+    [2 "got"]
+    [3 "plt"]
+    [4 "copy"]
+    [5 "relative"]
+    [6 "symbolic"]
+    [7 "tls-le"]
+    [8 "tls-ie"]
+    [9 "tls-gd"]
+    [10 "tls-ld"]
+    [_ "tls-dtpoff"]))
+
 (define (assert-forms
   [p : (& bind.Plan)]
   [forms : (& (Slice i64))]
   [label : (& str)]) : unit
   (for [e (iterator.range 0 (length forms))]
     (test.assert-owned-string-eq
-      (bind.form-name (bind.edge-form p e))
-      (bind.form-name (array-ref forms e))
+      (form-name (bind.edge-form p e))
+      (form-name (array-ref forms e))
       (cat.str-cat (string.copy label) " edge " (string.int->string e)))))
 
 ;; A PIE relaxes toward local-exec: its own variables' sequences to tls-le,

@@ -37,6 +37,14 @@ if [ ! -x "$COMPILER" ]; then
     exit 1
 fi
 
+case "${TYPELISP_OPT2_CLI_WORKERS-3}" in
+    1 | 2 | 3) OPT2_CLI_WORKERS=${TYPELISP_OPT2_CLI_WORKERS-3} ;;
+    *) echo "TYPELISP_OPT2_CLI_WORKERS must be an integer from 1 to 3: $TYPELISP_OPT2_CLI_WORKERS" >&2; exit 2 ;;
+esac
+if [ "${TYPELISP_OPT2_CLI_WORKERS+x}" != x ] && [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+    OPT2_CLI_WORKERS=1
+fi
+
 . "$ROOT/scripts/lib-native-link.sh"
 . "$ROOT/scripts/lib-native-kill.sh"
 native_link_detect_host
@@ -121,12 +129,19 @@ cleanup_bg_pids() {
 trap 'cleanup_bg_pids' EXIT
 trap 'trap "" HUP INT TERM; cleanup_bg_pids; exit 1' HUP INT TERM
 
-# Phase 1: build the release opt2 compiler concurrently with the independent
+wait_single_worker() {
+    [ "$OPT2_CLI_WORKERS" -eq 1 ] || return 0
+    _wsw_rc=0
+    wait "$1" || _wsw_rc=$?
+    ACTIVE_BG_PIDS=
+    return "$_wsw_rc"
+}
+
+# Phase 1: build the release opt2 compiler alongside the independent
 # optimizer inline tests (and, on Windows/standalone runs without a supplied
-# reference assembly, the converged reference @opt1 compile). All workers use
-# isolated outputs/workdirs; measured 3-way combined peak is ~4.3 GiB RSS
-# (well inside the 7680 MiB gate budget) because the smoke and @opt1 compile
-# finish before the opt2 build reaches its late backend/link peak.
+# reference assembly, the converged reference @opt1 compile). OPT2_CLI_WORKERS
+# caps concurrency; with 2 workers the reference compile waits for smoke.
+# All use isolated outputs/workdirs; 3-way peak ~4.3 GiB RSS (< 7680 MiB).
 echo "[opt2-cli-gate] build release opt2 compiler ($NL_BOOTSTRAP_TARGET) alongside optimizer inline tests at opt2"
 if [ "$REFERENCE_SUPPLIED" -eq 1 ]; then
     echo "[opt2-cli-gate] reference: reuse validated build-invariance stage4 src/main @ opt1 assembly"
@@ -134,6 +149,10 @@ if [ "$REFERENCE_SUPPLIED" -eq 1 ]; then
 else
     echo "[opt2-cli-gate] reference: converged compiler compiles src/main.tl at opt1 concurrently"
 fi
+
+_rc_build=0
+_rc_smoke=0
+_rc_ref=0
 
 scripts/run-memory-bounded.sh --limit-mib 8192 \
     --report "$WORKDIR/build.memory" -- \
@@ -146,6 +165,8 @@ scripts/run-memory-bounded.sh --limit-mib 8192 \
     --stdlib-root src \
     >"$BUILD_STDOUT" 2>"$BUILD_STDERR" &
 _pid_build=$!
+ACTIVE_BG_PIDS="$_pid_build"
+wait_single_worker "$_pid_build" || _rc_build=$?
 
 (
     cd "$WORKDIR/work-smoke" &&
@@ -155,10 +176,16 @@ _pid_build=$!
         --opt-level 2
 ) >"$OPTIMIZER_STDOUT" 2>"$OPTIMIZER_STDERR" &
 _pid_smoke=$!
-ACTIVE_BG_PIDS="$_pid_build $_pid_smoke"
+ACTIVE_BG_PIDS="$ACTIVE_BG_PIDS $_pid_smoke"
+wait_single_worker "$_pid_smoke" || _rc_smoke=$?
 
 _pid_ref=
 if [ "$REFERENCE_SUPPLIED" -eq 0 ]; then
+    if [ "$OPT2_CLI_WORKERS" -eq 2 ]; then
+        wait "$_pid_smoke" || _rc_smoke=$?
+        _pid_smoke=
+        ACTIVE_BG_PIDS="$_pid_build"
+    fi
     "$COMPILER" compile src/main.tl \
         -o "$REF_OPT1" \
         --target "$NL_BOOTSTRAP_TARGET" \
@@ -170,17 +197,19 @@ if [ "$REFERENCE_SUPPLIED" -eq 0 ]; then
         >"$REF_STDOUT" 2>"$REF_STDERR" &
     _pid_ref=$!
     ACTIVE_BG_PIDS="$ACTIVE_BG_PIDS $_pid_ref"
+    wait_single_worker "$_pid_ref" || _rc_ref=$?
 fi
 
-_rc_build=0
-_rc_smoke=0
-_rc_ref=0
-wait "$_pid_build" || _rc_build=$?
-wait "$_pid_smoke" || _rc_smoke=$?
-if [ -n "$_pid_ref" ]; then
-    wait "$_pid_ref" || _rc_ref=$?
+if [ "$OPT2_CLI_WORKERS" -ne 1 ]; then
+    wait "$_pid_build" || _rc_build=$?
+    if [ -n "$_pid_smoke" ]; then
+        wait "$_pid_smoke" || _rc_smoke=$?
+    fi
+    if [ -n "$_pid_ref" ]; then
+        wait "$_pid_ref" || _rc_ref=$?
+    fi
+    ACTIVE_BG_PIDS=
 fi
-ACTIVE_BG_PIDS=
 
 if [ "$_rc_smoke" -ne 0 ]; then
     print_log_pair \
@@ -212,8 +241,8 @@ if [ ! -x "$GENERATED" ]; then
 fi
 
 # Phase 2: run the crash gate ($GENERATED@opt2) and cross-fixpoint compile
-# ($GENERATED@opt1) concurrently. Both read the same immutable $GENERATED
-# binary and source tree while writing distinct output paths.
+# ($GENERATED@opt1), concurrently unless OPT2_CLI_WORKERS is 1. Both read the
+# same immutable $GENERATED binary and source tree; outputs are distinct.
 OPT2_EXTRA_ARGS=
 if [ "$NL_HOST_OS" = windows ]; then
     # Package build accepts --cfg, but its executable emitter leaves the
@@ -224,6 +253,9 @@ if [ "$NL_HOST_OS" = windows ]; then
 fi
 
 echo "[opt2-cli-gate] generated compiler compiles src/main.tl at opt2 and opt1 concurrently"
+_rc_opt2=0
+_rc_opt1=0
+
 "$GENERATED" compile src/main.tl \
     -o "$ASM" \
     --target "$NL_BOOTSTRAP_TARGET" \
@@ -234,6 +266,8 @@ echo "[opt2-cli-gate] generated compiler compiles src/main.tl at opt2 and opt1 c
     $OPT2_EXTRA_ARGS \
     >"$COMPILE_STDOUT" 2>"$COMPILE_STDERR" &
 _pid_opt2=$!
+ACTIVE_BG_PIDS="$_pid_opt2"
+wait_single_worker "$_pid_opt2" || _rc_opt2=$?
 
 "$GENERATED" compile src/main.tl \
     -o "$CROSS_OPT1" \
@@ -245,13 +279,14 @@ _pid_opt2=$!
     --no-prebuilt-stdlib \
     >"$CROSS_STDOUT" 2>"$CROSS_STDERR" &
 _pid_opt1=$!
-ACTIVE_BG_PIDS="$_pid_opt2 $_pid_opt1"
+ACTIVE_BG_PIDS="$ACTIVE_BG_PIDS $_pid_opt1"
+wait_single_worker "$_pid_opt1" || _rc_opt1=$?
 
-_rc_opt2=0
-_rc_opt1=0
-wait "$_pid_opt2" || _rc_opt2=$?
-wait "$_pid_opt1" || _rc_opt1=$?
-ACTIVE_BG_PIDS=
+if [ "$OPT2_CLI_WORKERS" -ne 1 ]; then
+    wait "$_pid_opt2" || _rc_opt2=$?
+    wait "$_pid_opt1" || _rc_opt1=$?
+    ACTIVE_BG_PIDS=
+fi
 
 if [ "$_rc_opt2" -ne 0 ]; then
     print_log_pair "opt2-cli-gate compile failed" "$COMPILE_STDOUT" "$COMPILE_STDERR"

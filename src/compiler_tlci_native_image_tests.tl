@@ -1,6 +1,7 @@
 ;; compiler_tlci_native_image_tests.tl - layout, emitter and rejection tests
 ;; for the native TLCI image builder, kept out of the production module.
 (import stdlib.str_cat_runtime as str_cat)
+(import stdlib.iterator)
 (import tlci_core)
 (import stdlib.byte_le)
 (import stdlib.string)
@@ -54,6 +55,20 @@
       (&mut assembly.image)
       (&mut assembly.values))))
 
+(define (compiler-tlci-native-test-emit-fixups
+  [layout : (& layout native_image.CompilerTlciNativeLayout)]) : (__tl_dyn-array
+    u8)
+  (let
+    [count : i64 layout.fixup-count]
+    [out : (__tl_dyn-array u8)
+      (__tl_make-array u8 (* count tlci_core.tlci-section-fixup-record-size))]
+    (for [index (iterator.range 0 count)]
+      (tlci_core.tlci-set-u64!
+        (&mut out)
+        (* index tlci_core.tlci-section-fixup-record-size)
+        (array-ref layout.fixup-offsets index)))
+    out))
+
 (define (compiler-tlci-native-test-host-import-names-ok?) : bool
   (let
     [question : String "_tl_comptime_host_operand_expr_call_question"]
@@ -78,7 +93,7 @@
       [(Ok layout)
         (let
           [fixups : (__tl_dyn-array u8)
-            (native_image.compiler-tlci-native-emit-fixups (& layout))]
+            (compiler-tlci-native-test-emit-fixups (& layout))]
           (and
             (= (array-length fixups) tlci_core.tlci-section-fixup-record-size)
             (= (tlci_core.tlci-read-u64 fixups 0) 32)
