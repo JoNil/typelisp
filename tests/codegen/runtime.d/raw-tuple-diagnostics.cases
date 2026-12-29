@@ -1,0 +1,156 @@
+target -
+opt -
+do none
+
+case raw-tuple-unwrap-invalid-index
+file unwrap.tl
+(defmacro (skip [_v : i64]) : i64
+  `(cast 1 : i64))
+
+(defmacro (unwrap [v : Expr]) : Expr
+  `(deref ,v))
+
+(defstruct Slot
+  (item (Ptr (Tuple (Box (Tuple i64 i64)) i64)))
+  (owner (Box i64)))
+
+(defstruct Slots
+  (items (Array Slot 1)))
+
+(define (read-slot [p : (Ptr Slots)]) : i64
+  (unsafe
+    (skip
+      (tuple-ref (unwrap
+        (tuple-ref (unwrap (array-ref (deref p).items (ann 0 : bool)).item) 0)) 0))))
+
+(define (main) : i64
+  0)
+end-file
+run check "{{dir}}/unwrap.tl"
+exit 1
+stdout empty
+stderr contains error[E0206]: typecheck: annotation type mismatch: expected bool, found i32
+stderr after ^error\[E0206\]:
+next-line .*unwrap.tl:18:9$
+stderr contains in expansion of macro `skip` invoked here
+
+case raw-tuple-project-invalid-index
+file precedence.tl
+(defmacro (skip [_v : i64]) : i64
+  `(cast 1 : i64))
+
+(defmacro (project [v : Expr]) : Expr
+  `(tuple-ref (deref ,v) 0))
+
+(defstruct Slot
+  (item (Ptr (Tuple (Box (Tuple i64 i64)) i64)))
+  (owner (Box i64)))
+
+(defstruct Slots
+  (items (Array Slot 1)))
+
+(define (read-slot [p : (Ptr Slots)]) : i64
+  (unsafe
+    (skip
+      (tuple-ref (deref
+        (project (array-ref (deref p).items (ann 0 : bool)).item)) 0))))
+
+(define (main) : i64
+  0)
+end-file
+run check "{{dir}}/precedence.tl"
+exit 1
+stdout empty
+stderr contains error[E0206]: typecheck: annotation type mismatch: expected bool, found i32
+stderr after ^error\[E0206\]:
+next-line .*precedence.tl:5:4$
+stderr order in expansion of macro `skip` invoked here || precedence.tl:18:9 || in expansion of macro `project` invoked here
+
+case raw-tuple-unwrap-invalid-reference-index
+file unwrap-ref.tl
+(defmacro (skip [_v : i64]) : i64
+  `(cast 1 : i64))
+
+(defmacro (unwrap [v : Expr]) : Expr
+  `(deref ,v))
+
+(defstruct Slot
+  (item (Ptr (Tuple (Box (Tuple i64 i64)) i64))))
+
+(defstruct Slots
+  (:lifetimes a)
+  (items (Array (&mut a Slot) 1)))
+
+(define (read-slot [p : (Ptr (Slots a))]) : i64
+  (unsafe
+    (skip
+      (tuple-ref (unwrap
+        (tuple-ref (unwrap (deref (array-ref (deref p).items (ann 0 : bool))).item) 0)) 0))))
+
+(define (main) : i64
+  0)
+end-file
+run check "{{dir}}/unwrap-ref.tl"
+exit 1
+stdout empty
+stderr contains error[E0206]: typecheck: annotation type mismatch: expected bool, found i32
+stderr after ^error\[E0206\]:
+next-line .*unwrap-ref.tl:18:9$
+stderr contains in expansion of macro `skip` invoked here
+
+case raw-tuple-project-invalid-reference-index
+file refslot.tl
+(defmacro (skip [_v : i64]) : i64
+  `(cast 1 : i64))
+
+(defmacro (project [v : Expr]) : Expr
+  `(tuple-ref (deref ,v) 0))
+
+(defstruct Slot
+  (item (Ptr (Tuple (Box (Tuple i64 i64)) i64))))
+
+(defstruct Slots
+  (:lifetimes a)
+  (items (Array (&mut a Slot) 1)))
+
+(define (read-slot [p : (Ptr (Slots a))]) : i64
+  (unsafe
+    (skip
+      (tuple-ref (deref
+        (project (deref (array-ref (deref p).items (ann 0 : bool))).item)) 0))))
+
+(define (main) : i64
+  0)
+end-file
+run check "{{dir}}/refslot.tl"
+exit 1
+stdout empty
+stderr contains error[E0206]: typecheck: annotation type mismatch: expected bool, found i32
+stderr after ^error\[E0206\]:
+next-line .*refslot.tl:5:4$
+stderr order in expansion of macro `skip` invoked here || refslot.tl:18:9 || in expansion of macro `project` invoked here
+
+case raw-pointer-from-boxed-tuple
+file nested.tl
+(defmacro (skip [_v : i64]) : i64
+  `(cast 1 : i64))
+
+(defmacro (unwrap [v : Expr]) : Expr
+  `(deref ,v))
+
+(defmacro (project [v : Expr]) : Expr
+  `(tuple-ref (deref ,v) 0))
+
+(define (read-slot [b : (Box (Tuple (Ptr (Tuple (Box (Tuple i64 i64)) i64)) i64))]) : i64
+  (skip (tuple-ref (unwrap (project (tuple-ref (unwrap b) 0))) 0)))
+
+(define (main) : i64
+  0)
+end-file
+run check "{{dir}}/nested.tl"
+exit 1
+stdout empty
+stderr contains error[E0206]: typecheck: deref of a raw pointer must be projected to a struct field
+stderr after ^error\[E0206\]:
+next-line .*nested.tl:8:4$
+stderr order in expansion of macro `skip` invoked here || nested.tl:11:28 || in expansion of macro `project` invoked here
