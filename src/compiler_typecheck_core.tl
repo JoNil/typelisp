@@ -132367,13 +132367,19 @@
             (macro-hygiene-symbols hygiene)
             declaration-id
             fallback)]
-        ;; A prior expansion can add a flat unqualified alias after a root
-        ;; macro declaration. It is output scope, not a definition-site capture.
+        ;; The root's bare keys also hold every other module's tentative
+        ;; declaration alias. Such an alias is a definition-site binding only
+        ;; when the root binds it itself or through an unqualified import
+        ;; (SPEC 4.4.3). A prior expansion's flat unqualified alias is output
+        ;; scope, not a capture.
         (if (and
           (csym.compiler-symbol-root-module-id? module-id)
-          (>= hygiene.declaration-id 0)
-          (> declaration-id hygiene.declaration-id)
-          (ci.intern-generated-id-active? owner-module-id))
+          (or
+            (not (macro-hygiene-definition-binds-bare? hygiene source-name-id))
+            (and
+              (>= hygiene.declaration-id 0)
+              (> declaration-id hygiene.declaration-id)
+              (ci.intern-generated-id-active? owner-module-id))))
           fallback
           owner-module-id)))))
 
