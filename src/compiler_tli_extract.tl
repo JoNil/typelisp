@@ -4319,7 +4319,9 @@
         (when
           (and
             (not (array-ref records slot).from-source)
-            (not (array-ref has-handwritten-decl slot))
+            (or
+              (not (array-ref has-handwritten-decl slot))
+              (> (array-ref records slot).generated.len 0))
             (>
               (string.string-length (& (array-ref sources slot).module-name))
               0)

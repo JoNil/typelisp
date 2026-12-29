@@ -29,6 +29,7 @@ done < "$dir/table"
 "$compiler" check --batch "$dir/inputs" "$@" > "$dir/out" 2>&1
 [ "$(grep -c '^CHECK_BATCH_ENTRY' "$dir/out")" = "$(grep -c '' "$dir/inputs")" ] || { tail -5 "$dir/out"; exit 1; }
 awk -F'|' '
+    { sub(/\r$/, "") }
     function done_with() {
         if (name == "") return
         if (name ~ /\.ab\.tl$/ ? text !~ /error\[E0503\].*has incompatible payload/ : text != "") { print name ": " text; bad = 1 }
@@ -37,7 +38,7 @@ awk -F'|' '
     /^error/ && text == "" { text = $0 }
     END { exit bad }' "$dir/out"
 end-file
-sh cp "{{root}}/tests/fixtures/generated-digest/parts.in" "{{dir}}/table"
+sh tr -d '\r' < "{{root}}/tests/fixtures/generated-digest/parts.in" > "{{dir}}/table"
 sh sh "{{dir}}/table.sh" "{{compiler}}" "{{dir}}"
 
 # An expression macro, `for` and `when` in a generated body, twice (#12787).
@@ -436,3 +437,133 @@ run run --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
 exit 42
 step test
 run test --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+
+# Lazy .tli hydration via a :Decls macro after app already generated the same
+# module must reject mismatched content with E0503 and deduplicate matching
+# content cleanly on both stdlib routes.
+case generated-digest-lazy-tli
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(defmacro (make-gen) : Module
+  `(begin
+    (module dep.gen_mod)
+    (define (base) : i64
+      (let [t (array 1 2)] (+ 19 (array-length (& t)))))))
+(import (make-gen) as gm)
+(define (get-base) : i64 (gm.base))
+end-file
+file app_bad/typelisp.pkg
+(package (name "app_bad") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app_bad/src/h.tl
+(defmacro (load-dep) : Decls
+  `(import dep.src.lib as d))
+(defmacro (bad-gen) : Module
+  `(begin
+    (module dep.gen_mod)
+    (define (array-length [a : (& (Array i32 2))]) : i64 9)
+    (define (extra) : i64 22)))
+end-file
+file app_bad/src/main.tl
+(import src.h as h)
+(import (h.bad-gen) as g)
+(h.load-dep)
+(define (main) : i64 (+ (d.get-base) (g.extra)))
+end-file
+file app_same/typelisp.pkg
+(package (name "app_same") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app_same/src/h.tl
+(defmacro (load-dep) : Decls
+  `(import dep.src.lib as d))
+(defmacro (same-gen) : Module
+  `(begin
+    (module dep.gen_mod)
+    (define (base) : i64
+      (let [t (array 1 2)] (+ 19 (array-length (& t)))))))
+end-file
+file app_same/src/main.tl
+(import src.h as h)
+(import (h.same-gen) as g)
+(h.load-dep)
+(define (main) : i64 (+ (d.get-base) (g.base)))
+end-file
+step bad-prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_bad/target"
+run check --manifest-path "{{dir}}/app_bad/typelisp.pkg"
+exit 1
+stderr contains error[E0503]: typecheck: Module macro output for generated module `dep.gen_mod` has incompatible payload
+step bad-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_bad/target"
+run check --manifest-path "{{dir}}/app_bad/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: Module macro output for generated module `dep.gen_mod` has incompatible payload
+step same-prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_same/target"
+run run --manifest-path "{{dir}}/app_same/typelisp.pkg"
+exit 42
+step same-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_same/target"
+run run --manifest-path "{{dir}}/app_same/typelisp.pkg" --no-prebuilt-stdlib
+exit 42
+
+# Entry-file types with the same spelling as a generated module's own function,
+# imported type (single-item or wildcard), or comptime type parameter must not
+# trigger a spurious E0503 between a library and an application.
+case generated-digest-entry-name-shadow
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/gen.tl
+(defmacro (mk) : Module
+  `(begin
+    (module made)
+    (import stdlib.byte_buf.ByteBuf)
+    (import stdlib.iterator.*)
+    (define (foo) : i64 20)
+    (define (id [comptime T : type] [v : T]) : T v)
+    (define (take-both [_b : (& ByteBuf)] [r : I64Range]) : i64 r.end)
+    (define (get) : i64 (+ (foo) (id (type i64) (let [r : I64Range (range 0 1)] r.end))))))
+end-file
+file dep/src/lib.tl
+(import src.gen as g)
+(import (g.mk) as m)
+(define (go) : i64 (m.get))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/app_gen.tl
+(defmacro (mk) : Module
+  `(begin
+    (module made)
+    (import stdlib.byte_buf.ByteBuf)
+    (import stdlib.iterator.*)
+    (define (foo) : i64 20)
+    (define (id [comptime T : type] [v : T]) : T v)
+    (define (take-both [_b : (& ByteBuf)] [r : I64Range]) : i64 r.end)
+    (define (get) : i64 (+ (foo) (id (type i64) (let [r : I64Range (range 0 1)] r.end))))))
+end-file
+file app/src/main.tl
+(import src.app_gen as g)
+(import dep.src.lib as d)
+(import (g.mk) as m)
+(defstruct foo (a i64))
+(defstruct ByteBuf (b i64))
+(defstruct I64Range (c i64))
+(defstruct T (d i64))
+(define (main) : i64 (+ (d.go) (m.get)))
+end-file
+step prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 42
+step source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 42

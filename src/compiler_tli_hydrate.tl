@@ -1304,10 +1304,19 @@
           (generated_vec.push-ref!
             (&mut facts.generated)
             (TliHydratedGenerated row.digest place-id)))
-        ;; Two libraries that disagree: nothing here is the same as both.
+        ;; Two libraries that disagree fail hydration immediately.
         (when
           (!= (array-ref facts.generated.slots slot).digest row.digest)
-          (set! (array-ref facts.generated.slots slot).digest 0))))))
+          (set!
+            facts.failure
+            (TliOptionalFailure.Some
+              (tli.TliDecodeFailure
+                (tli.TliDecodeError.DigestMismatch)
+                0
+                (str_cat.str-cat
+                  "incompatible generated module `"
+                  (& row.module-name)
+                  "` across interfaces")))))))))
 
 (define (tli-hydrated-facts-new [module-count : i64]) : TliHydratedFacts
   (TliHydratedFacts
