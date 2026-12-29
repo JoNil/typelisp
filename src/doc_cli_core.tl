@@ -205,7 +205,10 @@
     [seen : doc_path_map.Map (doc_path_map.with-capacity 64)]
     (for [index (iterator.range 0 (ast.ast-decl-path-list-len (& paths)))]
       (let
-        [path : String (ast.ast-decl-path-list-get (& paths) index "")]
+        [path : String
+          (tc.tc-diagnostic-path-for-provenance
+            (ast.ast-decl-path-list-get (& paths) index "")
+            (ast.ast-decl-path-list-provenance-id (& paths) index -1))]
         (when
           (doc_path_map.insert-if-absent-ref!
             (&mut seen)
@@ -216,7 +219,9 @@
               (try (doc-extract-loaded-file (& path)))]
             (doc_module_vec.push-ref!
               (&mut modules)
-              (doc_render.DocModule.Module path docs))))))
+              (doc_render.DocModule.Module
+                (cdiag.compiler-diagnostic-shown-path (& path))
+                docs))))))
     (Ok modules)))
 
 (define (doc-generated-modules-from-source-paths
@@ -231,7 +236,10 @@
     [modules : doc_module_vec.Vec (doc_module_vec.new)]
     (for [index (iterator.range 0 (ast.ast-decl-path-list-len (& paths)))]
       (let
-        [path : String (ast.ast-decl-path-list-get (& paths) index "")]
+        [path : String
+          (tc.tc-diagnostic-path-for-provenance
+            (ast.ast-decl-path-list-get (& paths) index "")
+            (ast.ast-decl-path-list-provenance-id (& paths) index -1))]
         (when
           (doc_path_map.insert-if-absent-ref!
             (&mut seen)
@@ -247,7 +255,7 @@
                 (doc_expand.doc-expanded-generated-modules-from-source-docs-with-state-and-pools
                   load-state
                   job-state
-                  path
+                  (cdiag.compiler-diagnostic-shown-path (& path))
                   docs
                   stdlib-roots
                   pools))]

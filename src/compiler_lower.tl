@@ -1942,7 +1942,8 @@
           ;; can retain the outer caller in the provenance's invocation path.
           [invocation : i64 origin.primary.path-id]
           [origin-path : i64
-            (tc_core.macro-expansion-origin-path-id provenance)]
+            (lower-shown-path-id
+              (tc_core.macro-expansion-origin-path-id provenance))]
           (when
             (>= name-id 0)
             (unless
@@ -3997,6 +3998,17 @@
       [(Some span) (Some span)]
       [(No) (No)])))
 
+(define (lower-shown-path-id [path-id : i64]) : i64
+  (if (< path-id 0)
+    path-id
+    (let
+      [raw : String (ci.intern-str path-id)]
+      (if (or
+        (string.is-string-prefix-at (& raw) "<embedded-stdlib>:" 0)
+        (string.is-string-prefix-at (& raw) "<tli-stdlib>:" 0))
+        (ci.intern (cdiag.compiler-diagnostic-shown-path (& raw)))
+        path-id))))
+
 (define (lower-macro-origin-path-or [provenance : i64] [fallback : i64]) : i64
   (if (or
     (ci.intern-composite-pair-id? provenance)
@@ -4004,7 +4016,7 @@
     (let
       [path : i64 (tc_core.macro-expansion-origin-path-id provenance)]
       (if (>= path 0)
-        path
+        (lower-shown-path-id path)
         fallback))
     fallback))
 
@@ -4027,7 +4039,8 @@
             (or
               (ci.intern-composite-pair-id? provenance)
               (ci.intern-composite-triple-id? provenance)))
-            (tc_core.macro-expansion-invocation-path-id provenance)
+            (lower-shown-path-id
+              (tc_core.macro-expansion-invocation-path-id provenance))
             -1)]
         [outer-path : i64
           (cond [(< name 0) source] [(>= invocation 0) invocation] [else path])]
@@ -10076,7 +10089,7 @@
   (tc_core.macro-hygiene-global-name-id
     (tc_core.tc-context-macro-state c)
     n
-    (tc_core.MacroHygieneContext -1 (tc_core.tc-context-module-id c) -1 c)
+    (tc_core.MacroHygieneContext -1 (tc_core.tc-context-module-id c) -1 c 0)
     false
     false))
 

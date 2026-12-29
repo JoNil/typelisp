@@ -323,7 +323,9 @@ for state in Built Fresh; do
     TYPELISP_SYSROOT=none PATH="$RUN/no-ld" "$TL" build --manifest-path "$RUN/pkg/typelisp.pkg" > "$RUN/pkg.log"
     grep -F "$state $RUN/pkg/target/dev/closed" "$RUN/pkg.log"
 done
-grep -Fxq "runtime artifact tool 22:typelisp-static-elf-v1" "$RUN/pkg/target/dev/closed.runtime-inputs"
+grep -Fxq "typelisp-package-runtime-inputs-v5" "$RUN/pkg/target/dev/closed.runtime-inputs"
+grep -Fxq "link-route 22:typelisp-static-elf-v1" "$RUN/pkg/target/dev/closed.runtime-inputs"
+grep -Fq "link-manifest-sha256 64:" "$RUN/pkg/target/dev/closed.runtime-inputs"
 capture "$RUN/pkg-run" "$RUN/pkg/target/dev/closed"
 test "$(cat "$RUN/pkg-run.status")" = 42
 verify_note "$RUN/pkg/target/dev/closed" "$RUN/direct.manifest" "$RUN/direct.profile"

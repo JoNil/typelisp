@@ -4026,8 +4026,12 @@
                           [(Some _ _ _ _)
                             (let
                               [source-path : String
-                                (hydrate.tli-hydrate-strip-stdlib-provenance-prefix
-                                  (& path))]
+                                (tc.tc-diagnostic-path-for-provenance
+                                  (string.copy (& path))
+                                  (symbols.compiler-symbols-provenance-id-at-index-or
+                                    table
+                                    index
+                                    -1))]
                               (match (load.compiler-load-canonical-source
                                 (& source-path))
                                 [(or (CanonicalDisk source)
@@ -4036,7 +4040,8 @@
                                     (&mut out)
                                     (TliSource
                                       name
-                                      source-path
+                                      (diag.compiler-diagnostic-shown-path
+                                        (& source-path))
                                       (tli-extract-sha256
                                         (byte_buf.str-as-bytes (& source)))))]
                                 [(CanonicalUnavailable _) unit]))]

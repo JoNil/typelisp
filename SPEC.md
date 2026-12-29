@@ -2035,6 +2035,18 @@ Rules:
   to the macro-introduced identifier through an intentional escape API.
 - Nested and recursive macro expansion compose by retaining all existing
   scopes and adding a new expansion scope for each expansion step.
+- Type names written in a macro template (both bare names such as `T` and
+  qualified names such as `alias.T`, in type annotations, `(type ...)`,
+  pointer/array forms, struct/enum fields, signatures, and operands forwarded
+  to another macro as a type) follow the same lexical scoping rule. In an
+  expression macro they resolve strictly as types in the macro's definition
+  module (including its own imports); in a `: Decls` or `: Module` output they
+  resolve against the output's own type declarations and imports first and
+  then the macro's definition module. Names bound only at the use site, in the
+  entry file, or in unrelated loaded modules, as well as non-type binders
+  (fields, parameters, lifetimes, value definitions, or module aliases used
+  bare), never capture a quoted type name; to refer to a caller's type, pass
+  it as an operand (for example `[t : Expr]` and `(type ,t)`).
 
 `quote` and `quasiquote` both produce scoped template syntax. `unquote`
 evaluates to an `Expr` and inserts that expression with its existing scope
@@ -5471,9 +5483,18 @@ Example:
   An executable package publishes its runtime outputs as one immutable
   generation below `target/<profile>/.generations`, bound by size and SHA-256
   and selected by the atomically replaced `<runtime-artifact>.generation`
-  record; the conventional outputs are copies written after that record. Each
-  build checks every generation file and copy against its SHA-256 binding, and
-  a missing, malformed, or mismatching record, generation, or copy rebuilds.
+  record; the conventional outputs are copies written after that record. The
+  record binds the SHA-256 of the versioned `typelisp-package-runtime-inputs-v5`
+  canonical freshness identity — derived from the one-shot validated canonical
+  native-link manifest, selected profile/tool identities, and typed
+  role/name/length/full-SHA-256 admitted content children (excluding host paths,
+  working directory, raw argv/env, inherited search variables, and sampled tool
+  digests) — so identical builds stay invariant across relocation, working
+  directory, and root spelling while invalidating on event-order, profile,
+  tool, input, debug, build-ID, or hardening changes. Each build checks every
+  generation file and copy against its SHA-256 binding, and any missing,
+  malformed, legacy v4, wrong-kind, or mismatching record, generation, or copy
+  rebuilds.
 - The optional top-level `(link ...)` section declares native link inputs for
   `bin` package builds, so a package that links system or vendored libraries
   does not need `(:link-lib ...)`/`(:link-search ...)`/`(:link-arg ...)`
@@ -5554,9 +5575,10 @@ Example:
     the other archive's member stays out, unless it is needed for another
     symbol: then the link fails with `duplicate symbol`. An object
     file is always part of the program, wherever it is named.
-  - On Linux, any non-empty link input switches the package link from the
-    freestanding `ld` path to the `cc` path so the program links against the C
-    runtime and the requested libraries.
+  - On Linux, any non-empty native link input (`libraries`, `search-paths`, or
+    `args`) classifies the link onto the internal dynamic ELF linker under a
+    selected sealed Linux `dyn-nonpie` toolchain profile rather than ambient
+    host discovery.
   - `link` is native metadata, not a TypeLisp package edge, so a dependency-free
     `staticlib` may declare it without violating the library dependency rule.
     A `staticlib`'s `link` section states what its consumers need: an
@@ -5576,11 +5598,13 @@ Example:
     across its inputs without a group.
   - When the linker reports a library it cannot find, the build names every
     manifest field that requested it and the quoted search paths. The
-    `<runtime-artifact>.runtime-inputs` sidecar records each link input's kind,
-    value and declaring package, manifest and field. A change to an active
-    input of any package relinks the executable; another target's inputs are
-    not runtime inputs. Dynamic/shared library output is out of scope for the
-    package layer.
+    `<runtime-artifact>.runtime-inputs` sidecar stores the v5 canonical
+    freshness identity (manifest digest, profile/tool identities, and typed
+    full-SHA-256 admitted content children) followed by each declared link
+    input's `native-link*` kind, value, and declaring package, manifest, and
+    field. A change to an active input of any package relinks the executable;
+    another target's inputs are not runtime inputs. Dynamic/shared library
+    output is out of scope for the package layer.
 - Dependency modules are imported by dotted identity: an import whose leading
   segment is a dependency alias declared in the manifest resolves from that
   dependency's package root, as specified in §4.4.1.
@@ -12794,8 +12818,13 @@ backtraces. Use `--no-prebuilt-stdlib` to step through their source and
 inspect their arguments in GDB.
 
 TypeLisp's native build/run assembles ELF objects for Linux and COFF objects
-for Windows. Linux links with `ld`. Windows links with a COFF linker,
-uses the freestanding `_tl_start` entry, and emits a console `.exe`.
+for Windows in process. Freestanding executables link in process with the
+internal static ELF and static PE linkers; Linux C-runtime executables link in
+process through the internal dynamic ELF linker under a selected sealed
+`dyn-nonpie` toolchain profile, and external routes use an explicitly selected
+sealed toolchain profile (`--toolchain-profile <id>` or `typelisp toolchain
+select`, controlled by `--link-mode auto|internal|external`). Windows
+executables use the freestanding `_tl_start` entry and emit a console `.exe`.
 
 `typelisp repl` supports `.help`, `.type <expr>`, `.load <file>`, and `.exit`.
 Top-level declarations are remembered for later commands. `.load` reads a
@@ -12958,7 +12987,9 @@ slots, with the fifth and later arguments on the stack after shadow space.
   callee). Platform calls (C/Win32 `extern` and C function pointers) retain the
   32-byte Win64 shadow space.
 - Windows executables define user `main` and use the compiler-owned freestanding
-  `_tl_start` image entry, linked with `/ENTRY:_tl_start` and `/NODEFAULTLIB`.
+  `_tl_start` image entry. Freestanding executables link in process with the
+  internal static PE linker; external links run only through a selected sealed
+  Windows toolchain profile (`/ENTRY:_tl_start` and `/NODEFAULTLIB`).
   The runtime's platform import libraries are `kernel32.lib` and `ntdll.lib`.
   Section 6.2 defines argv construction, the main fiber stack, and termination.
 

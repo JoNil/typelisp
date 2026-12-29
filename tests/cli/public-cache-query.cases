@@ -418,11 +418,13 @@ sh wait "{{publisher}}"
 test -f "{{entry}}/typelisp-cache-entry.txt"
 sh if [ "{{host-target}}" = linux-x86_64 ]; then for proof in .typelisp-cache-commit .typelisp-cache-inventory typelisp-cache-entry.txt .typelisp-cache-complete; do test "$(stat -c %a "{{entry}}/$proof")" = 600 || exit 1; done; fi
 sh jq -es 'all(.[]; .kind != "git-invocation") and any(.[]; .kind == "git-cache" and .outcome == "published") and .[-1].exit_code == 0' "{{dir}}/publish.out" >/dev/null
+in file {{dir}}/publish.err
+contains Built
 
 step locked-build
 cwd p
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" build --locked --opt-level 0 --message-format json > "{{dir}}/build"
-stderr contains Built
+stderr contains Fresh
 sh jq -es 'any(.[]; .kind == "git-cache" and .cache == "versioned" and .outcome == "hit" and .dependency == "remote") and all(.[]; .kind != "git-invocation") and .[-1].exit_code == 0' "{{dir}}/build" >/dev/null
 test ! -e "{{dir}}/git.log"
 test ! -e "{{dir}}/p/target/typelisp/cache"

@@ -8512,6 +8512,9 @@
             [source : String (cli_svec.get paths file "")]
             (when
               (and
+                (not
+                  (compiler_load.compiler-load-synthetic-provenance-path?
+                    (& source)))
                 (io.file-exists? (string.copy (& source)))
                 (tltest-source-inline-marks (& source)).direct)
               (return 1))))))

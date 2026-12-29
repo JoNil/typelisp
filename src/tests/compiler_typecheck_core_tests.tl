@@ -636,7 +636,8 @@
             -1
             -1
             -1
-            (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0))]
+            (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0)
+            0)]
         [_scratch : unit
           (unsafe
             (arena.set! scratch))]

@@ -15,15 +15,14 @@
 ;#
 ;# Record v1, text, at most 4096 bytes:
 ;#   typelisp package generation v1
-;#   inputs <sha256 of the runtime input transcript>
-;#   external <sha256 of the external fallback linker transcript, or ->
+;#   inputs <sha256 of the v5 canonical runtime input identity>
 ;#   runtime <generation> <count>      then <count> binding lines
 ;#   end <sha256 of every byte before this line>
 ;# A binding line is `<role> <name> <size> <sha256>`, with roles
 ;# `assembly object runtime [debug-symbols] runtime-inputs` in that order.
 ;# The generation name is the digest of its binding lines. Anything else,
-;# including trailing bytes, is malformed: never trusted, it only causes a
-;# full rebuild.
+;# including legacy records with an `external` field or trailing bytes, is
+;# malformed: never trusted, it only causes a full rebuild.
 (import package_archive as pa)
 (import build_artifact_generation as gen)
 (import compiler_archive as archive)
@@ -54,7 +53,6 @@
 
 (defstruct Record
   (inputs String)
-  (external String)
   (runtime (__tl_dyn-array gen.Binding)))
 
 (defenum Admission
@@ -96,8 +94,6 @@
         (string.copy (& record-magic))
         "inputs "
         (string.copy (& record.inputs))
-        "\nexternal "
-        (string.copy (& record.external))
         "\n"
         (section "runtime" (& record.runtime)))]
     (cat.str-cat
@@ -236,9 +232,6 @@
         (return none))
       out)))
 
-(define (hex-or-dash? [text : (& str)]) : bool
-  (or (string.eq text "-") (gen.hex-digest? text)))
-
 (define (decode [text : String]) : Admission
   (let
     [lines : Lines (Lines text 0 "")]
@@ -250,15 +243,11 @@
       (return (Malformed "unknown record version")))
     (let
       [inputs : svec.Vec (fields (& (next-line! (&mut lines))))]
-      [external : svec.Vec (fields (& (next-line! (&mut lines))))]
       (unless
         (and
           (= (svec.len (& inputs)) 2)
           (string.eq (& (svec.get (& inputs) 0 "")) "inputs")
-          (gen.hex-digest? (& (svec.get (& inputs) 1 "")))
-          (= (svec.len (& external)) 2)
-          (string.eq (& (svec.get (& external) 0 "")) "external")
-          (hex-or-dash? (& (svec.get (& external) 1 ""))))
+          (gen.hex-digest? (& (svec.get (& inputs) 1 ""))))
         (return (Malformed "malformed input identity")))
       (let
         [runtime : (__tl_dyn-array gen.Binding)
@@ -278,12 +267,7 @@
             (Malformed "record digest does not match")]
           [(!= lines.at (string.string-length (& lines.text)))
             (Malformed "trailing bytes after the record")]
-          [else
-            (Admitted
-              (Record
-                (svec.get (& inputs) 1 "")
-                (svec.get (& external) 1 "")
-                runtime))])))))
+          [else (Admitted (Record (svec.get (& inputs) 1 "") runtime))])))))
 
 ;: The record at `path`: absent, malformed (never trusted) or admitted.
 (define (read-record [path : (& str)]) : Admission
@@ -301,6 +285,7 @@
   [asm : (& str)]
   [views : (& (__tl_dyn-array String))]) : bool
   (and
+    (gen.hex-digest? inputs)
     (string.eq (& record.inputs) inputs)
     (= (array-length record.runtime) (array-length (deref views)))
     (= (array-ref record.runtime 0).size (string.string-length asm))
@@ -327,7 +312,6 @@
   ;; In role order.
   (runtime (__tl_dyn-array Component))
   (inputs String)
-  (external String)
   ;; A stale conventional copy to remove after the record, or "".
   (retired String))
 
@@ -468,11 +452,7 @@
       (match (publish-side! txn (& pub.output-dir) (& pub.runtime))
         [(SideFailed why) (return (CommitFailed why))]
         [(SideOk bindings) bindings])]
-    [record : Record
-      (Record
-        (string.copy (& pub.inputs))
-        (string.copy (& pub.external))
-        runtime)]
+    [record : Record (Record (string.copy (& pub.inputs)) runtime)]
     [why : String (gen.point! txn "record")]
     (unless (string.eq (& why) "") (return (CommitFailed why)))
     (set!
@@ -737,16 +717,15 @@
     (& (generation-dir output-dir bindings))
     (& (array-ref (deref bindings) i).name)))
 
-(define (selected-archive [path : (& str)] [root : (& str)] [lib : (& Library)]) : pa.Archive
+(define (selected-archive
+  [path : (& str)]
+  [_root : (& str)]
+  [lib : (& Library)]) : pa.Archive
   (if (has-runtime? lib)
     (pa.Archive
       (string.copy path)
       (library-head (& lib.metadata))
-      (cat.str-cat
-        (field "dependency" (string.copy root))
-        (field
-          "dep-tli-sha256"
-          (string.copy (& (array-ref lib.metadata 0).digest))))
+      (string.copy (& (array-ref lib.metadata 0).digest))
       (component-path (& (fs.dirname path)) (& lib.runtime) 1)
       (array-ref lib.runtime 1).size
       (archive-digest lib))

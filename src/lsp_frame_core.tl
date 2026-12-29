@@ -2037,7 +2037,8 @@
 (define (lsp-resolved-path-to-file-uri [path : (& path str)])
   (:cold) : String
   (let
-    [normalized : String (fs.path-normalize path)]
+    [shown : String (cdiag.compiler-diagnostic-shown-path path)]
+    [normalized : String (fs.path-normalize (& shown))]
     (lsp-path-to-file-uri
       (if (fs.path-absolute? (& normalized))
         normalized
@@ -4992,7 +4993,9 @@
     (compiler_load.compiler-load-dirname path)
     (& module-name)
     stdlib-roots)
-    [(Ok resolved) (compiler_load.compiler-load-normalize-path resolved)]
+    [(Ok resolved)
+      (compiler_load.compiler-load-normalize-path
+        (cdiag.compiler-diagnostic-shown-path (& resolved)))]
     [_ module-name]))
 
 (define (lsp-resolve-import-target-at-ref

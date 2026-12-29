@@ -110,12 +110,14 @@ cwd .
 step root
 run build
 in file {{dir}}/target/dev/unc_app.runtime-inputs
-contains :/{{dir}}/std
+contains typelisp-package-runtime-inputs-v5
+contains /std
+sh cp "{{dir}}/target/dev/unc_app.runtime-inputs" "{{dir}}/root.runtime-inputs"
 step subdirectory
 cwd src
 run build
-in file {{dir}}/target/dev/unc_app.runtime-inputs
-contains :/{{dir}}/std
+stdout contains Fresh
+same "{{dir}}/target/dev/unc_app.runtime-inputs" "{{dir}}/root.runtime-inputs"
 
 case archive-settings-paths
 file probe.tl

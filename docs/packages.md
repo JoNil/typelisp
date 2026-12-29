@@ -936,20 +936,26 @@ An executable (`bin`) package publishes those runtime outputs through one
 generation record, `<runtime-artifact>.generation`. The record names an
 immutable runtime generation directory below `target/<profile>/.generations`,
 holding the assembly, object, executable, optional debug symbols and
-`.runtime-inputs` file (only the input transcript: the record binds the
-outputs), each bound by size and SHA-256, plus the SHA-256 of the runtime input
-transcript. The record is replaced atomically only after its
-generation is complete and read back. The conventional files beside it are
-copies written after that replace: the build is `Fresh` only when the record
-matches the current inputs and every file of its generation and every copy
-matches its SHA-256 binding byte for byte, and any mismatch, a missing record,
-or a record that is not exactly one valid version 1 record rebuilds. On
-Windows a copy that is a running executable is renamed aside before its
-replacement is installed. A failure before the replace leaves the previous
-record and outputs in charge; a failure updating a copy afterwards fails the build and the
-next build repairs it. Writers hold the profile lock, remove stages a killed
-writer left, and remove generations that no readable record names.
-`typelisp clean` removes the record and the generations directory.
+`.runtime-inputs` sidecar, each bound by size and SHA-256, plus the SHA-256 of
+the versioned `typelisp-package-runtime-inputs-v5` canonical freshness identity.
+That canonical identity hashes the validated canonical native-link manifest,
+selected profile/tool identities, and typed role/name/length/full-SHA-256
+admitted content children (with zero host paths, working directory, raw
+argv/env, inherited search variables, or sampled tool digests), while the
+`.runtime-inputs` sidecar appends the declared `native-link*` origins for
+inspection and `typelisp metadata` parity. The record is replaced atomically
+only after its generation is complete and read back. The conventional files
+beside it are copies written after that replace: the build is `Fresh` only when
+the record matches the current canonical v5 inputs and every file of its
+generation and every copy matches its SHA-256 binding byte for byte; any
+mismatch, a missing or wrong-kind file, a legacy v4 record/sidecar, or a
+malformed record rebuilds. On Windows a copy that is a running executable is
+renamed aside before its replacement is installed. A failure before the replace
+leaves the previous record and outputs in charge; a failure updating a copy
+afterwards fails the build and the next build repairs it. Writers hold the
+profile lock, remove stages a killed writer left, and remove generations that
+no readable record names. `typelisp clean` removes the record and the
+generations directory.
 
 Self-host bootstrap builds the compiler's exact embedded stdlib source set into
 a source-bound `stdlib.tlci`, embeds it in the next compiler stage, and validates
@@ -1127,16 +1133,17 @@ dependencies with a non-default `windows-manifest` are rejected. Every `.res`
 file, manifest policy, and `(file ...)` manifest is validated (including
 duplicate resource leaves and `RT_MANIFEST` conflicts) before PE serialization
 and before any host linker runs, with no `mt.exe`, `rc.exe`, or `cvtres`
-invocation, and is hashed into the `.runtime-inputs` freshness sidecar. On Linux any non-empty active link input
-switches the package from the freestanding static link to the internal
-dynamic link: a dynamic executable linked against the C runtime of the
-toolchain profile sealed from the C driver (`TYPELISP_LINUX_CC`, `CC` or
-`cc`), which only answers the profile's probes. Libraries are found on the
-declared search paths, then on `LIBRARY_PATH` as it was when the build
-started, then on the driver's library directories; a library that is a GNU
-linker script finds the files and `-l` libraries it names the same way. A
-raw link argument must name an object, archive or shared object file. An
-interrupted build stops the driver probe that is running.
+invocation, and is hashed into the `.runtime-inputs` v5 canonical freshness
+identity. On Linux any non-empty active link input classifies the package from
+the freestanding static link to the internal dynamic ELF link under an
+explicitly selected sealed `dyn-nonpie` toolchain profile (`--toolchain-profile
+<id>` or `typelisp toolchain select`); ordinary builds never probe ambient
+`TYPELISP_LINUX_CC`, `CC`, `PATH`, or `LIBRARY_PATH`. Libraries are resolved on
+declared search paths and the selected sealed profile's library roots, and a
+GNU linker script resolves the files and `-l` libraries it names through the
+same sealed search list. Every admitted link input contributes its typed role,
+canonical name, exact byte length, and full SHA-256 digest to the v5 freshness
+identity.
 
 Test/dev-only and target-specific dependency contexts are future syntax. If
 added, library test dependencies must remain isolated from normal archives,

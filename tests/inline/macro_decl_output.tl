@@ -107,16 +107,21 @@
         (ci.intern "item")
         No
         0))
-    (tc.macro-decl-output-scope-enter!
-      state
-      scopes
-      keys
-      active
-      (& decls)
-      -1
-      module-id
-      0
-      0)))
+    (let
+      [_scope : i64
+        (tc.macro-decl-output-scope-enter!
+          state
+          scopes
+          keys
+          active
+          (& decls)
+          0
+          (ast.ast-decl-list-len (& decls))
+          -1
+          module-id
+          0
+          0)]
+      unit)))
 
 (test
   macro-decl-output-key-finds-its-newest-scope
@@ -126,21 +131,18 @@
     [scopes : effect_words.Vec (effect_words.new)]
     [keys : key_map.Map (key_map.new)]
     [active : effect_words.Vec (effect_words.new)]
+    [mod-a : i64 (ci.intern "module-a")]
+    [mod-b : i64 (ci.intern "module-b")]
+    [mod-c : i64 (ci.intern "module-c")]
     [first : i64 (ci.intern "key-first")]
     (effect_words.push-ref! (&mut active) 0)
     (test.assert-i64-eq
-      (tc.macro-decl-output-scope-of-key (& keys) first)
+      (tc.macro-decl-output-scope-of-key (& keys) mod-a first)
       -1
       "no output yet")
-    (enter!
-      state
-      (&mut scopes)
-      (&mut keys)
-      (&mut active)
-      "key-first"
-      (ci.intern "module-a"))
+    (enter! state (&mut scopes) (&mut keys) (&mut active) "key-first" mod-a)
     (test.assert-i64-eq
-      (tc.macro-decl-output-scope-of-key (& keys) first)
+      (tc.macro-decl-output-scope-of-key (& keys) mod-a first)
       0
       "first scope")
     ;; Outputs of another module open a second scope and join it.
@@ -151,31 +153,40 @@
         (&mut keys)
         (&mut active)
         (string.concat "key-later-" (string.int->string index))
-        (ci.intern "module-b")))
+        mod-b))
     (test.assert-i64-eq
-      (tc.macro-decl-output-scope-of-key (& keys) first)
+      (tc.macro-decl-output-scope-of-key (& keys) mod-a first)
       0
       "later keys keep the first")
     (test.assert-i64-eq
-      (tc.macro-decl-output-scope-of-key (& keys) (ci.intern "key-later-99"))
+      (tc.macro-decl-output-scope-of-key
+        (& keys)
+        mod-b
+        (ci.intern "key-later-99"))
       1
       "last key")
     (test.assert-i64-eq
-      (tc.macro-decl-output-scope-of-key (& keys) (ci.intern "key-missing"))
+      (tc.macro-decl-output-scope-of-key
+        (& keys)
+        mod-b
+        (ci.intern "key-missing"))
       -1
       "missing key")
     (test.assert-i64-eq
-      (tc.macro-decl-output-scope-of-key (& keys) -1)
+      (tc.macro-decl-output-scope-of-key (& keys) mod-a -1)
       -1
       "a declaration without a key")
-    (enter!
-      state
-      (&mut scopes)
-      (&mut keys)
-      (&mut active)
-      "key-first"
-      (ci.intern "module-c"))
+    (enter! state (&mut scopes) (&mut keys) (&mut active) "key-first" mod-c)
     (test.assert-i64-eq
-      (tc.macro-decl-output-scope-of-key (& keys) first)
+      (tc.macro-decl-output-scope-of-key (& keys) mod-c first)
       2
-      "a repeated key names its newest scope")))
+      "same key in another module gets its own scope")
+    (test.assert-i64-eq
+      (tc.macro-decl-output-scope-of-key (& keys) mod-a first)
+      0
+      "another module does not overwrite module-a")
+    (enter! state (&mut scopes) (&mut keys) (&mut active) "key-first" mod-a)
+    (test.assert-i64-eq
+      (tc.macro-decl-output-scope-of-key (& keys) mod-a first)
+      3
+      "a repeated key in the same module names its newest scope")))

@@ -123,10 +123,7 @@
     (set!
       (array-ref runtime (- count 1))
       (binding "runtime-inputs" "f.runtime-inputs" "in"))
-    (pg.Record
-      (gen.bytes-digest (byte_buf.str-as-bytes "inputs"))
-      (string.copy "-")
-      runtime)))
+    (pg.Record (gen.bytes-digest (byte_buf.str-as-bytes "inputs")) runtime)))
 
 ;: `text` with `old` replaced once by `new`, resealed.
 (define (mutate [text : (& str)] [old : (& str)] [new : (& str)]) : String
@@ -194,8 +191,8 @@
       (malformed? (mutate (& text) "object o.o 3" "object o.o 4"))
       "generation name no longer matches")
     (test.assert-true
-      (malformed? (mutate (& text) "external -" "external x"))
-      "bad external identity")
+      (malformed? (mutate (& text) "runtime " "external -\nruntime "))
+      "legacy external record line is malformed")
     (test.assert-true
       (malformed? (mutate (& text) "object o.o" "object  o.o"))
       "double space")
@@ -269,7 +266,6 @@
     (pg.record-path (& (fs.path-join out "app")))
     components
     (gen.bytes-digest (byte_buf.str-as-bytes "inputs"))
-    (string.copy "-")
     (string.copy "")))
 
 (define (commit-text [result : (& pg.Committed)]) : String
@@ -369,6 +365,48 @@
       (test.assert-false
         (fresh? (& out) (& first) "one")
         "same-size copy change is dirty")
+      (write-text (& (fs.path-join (& out) "app")) "runtime:one")
+      ;; Malformed/unknown/legacy-v4 input digests never admit freshness.
+      (let
+        [views : (__tl_dyn-array String) (__tl_make-array String 4)]
+        [names : (Array String 4)
+          (array "app.s" "app.o" "app" "app.runtime-inputs")]
+        [asm : String "assembly:one"]
+        (for [i (iterator.range 0 4)]
+          (set!
+            (array-ref views i)
+            (gen.join-child (& out) (& (array-ref names i)))))
+        (test.assert-false
+          (pg.runtime-fresh? (& out) (& first) "not-a-digest" (& asm) (& views))
+          "malformed inputs digest is dirty")
+        (test.assert-false
+          (pg.runtime-fresh?
+            (& out)
+            (& first)
+            (&
+              (gen.bytes-digest
+                (byte_buf.str-as-bytes "typelisp-package-runtime-inputs-v4\n")))
+            (& asm)
+            (& views))
+          "legacy v4 inputs digest is dirty")
+        ;; Missing or wrong-kind conventional output is dirty.
+        (test.assert-true
+          (gen.remove-file-at! (& out) "app")
+          "remove conventional copy")
+        (test.assert-false
+          (fresh? (& out) (& first) "one")
+          "missing copy is dirty")
+        (test.assert-true
+          (io.result-unit-ok? (fs.try-mkdir (& (fs.path-join (& out) "app"))))
+          "replace copy with directory")
+        (test.assert-false
+          (fresh? (& out) (& first) "one")
+          "wrong-kind copy is dirty")
+        (test.assert-true
+          (io.result-unit-ok?
+            (fs.try-remove-dir-if-exists (& (fs.path-join (& out) "app"))))
+          "remove wrong-kind directory")
+        (write-text (& (fs.path-join (& out) "app")) "runtime:one"))
       (expect
         (& (commit-text (& (commit (& out) "two" (gen.no-faults)))))
         "committed"

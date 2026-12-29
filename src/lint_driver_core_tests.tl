@@ -2833,21 +2833,19 @@ end
           (selfhost-lint-batch-run-count (& p-cfg) true (& inv) (&mut checks))]
         (when (or (!= st-on 1) (!= ck-on 1)) (return 7))
         (when (!= st-off 0) (return 8))))
-    ;; 8. Embedded/TLI stdlib shadowing: note-paths skips ResolvedEmbedded & <tli-stdlib>:
+    ;; 8. Embedded/TLI stdlib shadowing: note-paths skips <embedded-stdlib>: & <tli-stdlib>:
     (let
-      [st (compiler_load.compiler-load-serial-test-session-state)]
       [decl-paths (ast.ast-decl-path-list-new)]
       [noted (lint_str_i64_map.with-capacity 8)]
-      (compiler_load.compiler-load-session-state-embedded-provenance-reset!
-        (& st))
-      (compiler_load.compiler-load-session-state-note-resolved-source!
-        (& st)
-        "stdlib/string.tl"
-        true)
-      (ast.ast-decl-path-list-push-with-owner-id
+      (ast.ast-decl-path-list-push-with-owner-and-provenance-id
         (&mut decl-paths)
         "stdlib/string.tl"
-        (ci.intern "stdlib/string.tl"))
+        (ci.intern "stdlib/string.tl")
+        (ci.intern "<embedded-stdlib>:stdlib/string.tl"))
+      (ast.ast-decl-path-list-push-with-owner-id
+        (&mut decl-paths)
+        "<embedded-stdlib>:stdlib/math.tl"
+        (ci.intern "<embedded-stdlib>:stdlib/math.tl"))
       (ast.ast-decl-path-list-push-with-owner-and-provenance-id
         (&mut decl-paths)
         "stdlib/io.tl"
@@ -2858,11 +2856,12 @@ end
         "target/lint_batch_dag/a.tl"
         (ci.intern "target/lint_batch_dag/a.tl"))
       (lint_driver.selfhost-lint-batch-note-paths! (& decl-paths) (&mut noted))
-      (compiler_load.compiler-load-session-state-embedded-provenance-reset!
-        (& st))
       (when
         (or
           (lint_str_i64_map.contains-borrowed? (& noted) "stdlib/string.tl")
+          (lint_str_i64_map.contains-borrowed?
+            (& noted)
+            "<embedded-stdlib>:stdlib/math.tl")
           (lint_str_i64_map.contains-borrowed? (& noted) "stdlib/io.tl")
           (not
             (lint_str_i64_map.contains-borrowed?
