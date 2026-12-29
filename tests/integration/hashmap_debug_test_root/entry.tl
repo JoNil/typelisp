@@ -1,6 +1,3 @@
-;; #11204: a test that Debug-formats a hashmap reaches the generated `debug-Map`
-;; hook, whose expansion imports `stdlib.debug_unordered`; that module's use of
-;; `format.debug-map` must survive test-harness pruning.
 (import stdlib.format)
 (import stdlib.hashmap)
 (import stdlib.io)

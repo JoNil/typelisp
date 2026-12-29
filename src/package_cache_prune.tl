@@ -323,7 +323,7 @@
       (let
         [sorted : fs.FsStringVector entries]
         [report : Report (Report "" true)]
-        (name_sort.sort! (&mut sorted.items) sort.string-less?)
+        (name_sort.sort! (&mut sorted.items))
         (for [token (& sorted.items)]
           (when
             (token? token)
@@ -353,7 +353,7 @@
       [(OkIoStringVector entries)
         (let
           [sorted : fs.FsStringVector entries]
-          (name_sort.sort! (&mut sorted.items) sort.string-less?)
+          (name_sort.sort! (&mut sorted.items))
           (for [name (& sorted.items)]
             (when
               (and
@@ -664,7 +664,8 @@
         ([git
             (rooted.reopen-directory
               (& cache-root)
-              (& cache.package-cache-git-component))
+              (& cache.package-cache-git-component)
+              rooted.never-cancelled)
             rooted.drop-directory])
         (let
           [opened : String (open-status (& git))]

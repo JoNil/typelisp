@@ -1,0 +1,770 @@
+# A cleanup function that a struct field or a `with` names, seen through a package's
+# interface (.tli): what it allocates in an arena and stores is followed to that
+# arena's end (#12889). The programs of tests/safety/arena_cleanup_*.tl. `struct` names
+# the dependency's cleanup in the program, the others in the dependency. `c-*`,
+# `function-values` and `stdlib`: cleanups that store nothing stay valid in a library,
+# also where they can't be followed.
+do none
+target -
+opt -
+
+case field-cleanup-tli
+file dep_struct/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_struct/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String
+  "")
+(define home : arena.Arena
+  (arena.make))
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (closer [fd : i64]) : unit
+  (keep))
+
+(defstruct File
+  (:cleanup drop-file)
+  (fd i64 (:cleanup closer)))
+end-file
+file struct/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_struct")))
+end-file
+file struct/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([f (lib.File 1) lib.drop-file]) unit)))
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (feed (& a))
+    (arena.destroy-safe! a))
+  (with-arena
+    z
+    (let
+      [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb")
+        42
+        7))))
+end-file
+file dep_struct_ok/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_struct_ok/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String
+  "")
+(define home : arena.Arena
+  (arena.make))
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (closer [fd : i64]) : unit
+  (in-arena home (keep)))
+
+(defstruct File
+  (:cleanup drop-file)
+  (fd i64 (:cleanup closer)))
+end-file
+file struct_ok/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_struct_ok")))
+end-file
+file struct_ok/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([f (lib.File 1) lib.drop-file]) unit)))
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (feed (& a))
+    (arena.destroy-safe! a))
+  (with-arena
+    z
+    (let
+      [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb")
+        42
+        7))))
+end-file
+file dep_feed/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_feed/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String
+  "")
+(define home : arena.Arena
+  (arena.make))
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (closer [fd : i64]) : unit
+  (keep))
+
+(defstruct File
+  (:cleanup drop-file)
+  (fd i64 (:cleanup closer)))
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([f (File 1) drop-file]) unit)))
+end-file
+file feed/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_feed")))
+end-file
+file feed/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (lib.feed (& a))
+    (arena.destroy-safe! a))
+  (with-arena
+    z
+    (let
+      [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb")
+        42
+        7))))
+end-file
+file dep_feed_ok/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_feed_ok/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String
+  "")
+(define home : arena.Arena
+  (arena.make))
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (closer [fd : i64]) : unit
+  (in-arena home (keep)))
+
+(defstruct File
+  (:cleanup drop-file)
+  (fd i64 (:cleanup closer)))
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([f (File 1) drop-file]) unit)))
+end-file
+file feed_ok/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_feed_ok")))
+end-file
+file feed_ok/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (lib.feed (& a))
+    (arena.destroy-safe! a))
+  (with-arena
+    z
+    (let
+      [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb")
+        42
+        7))))
+end-file
+file dep_dispatch_ok/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_dispatch_ok/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String
+  "")
+(define home : arena.Arena
+  (arena.make))
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (narrow [fd : i64]) : unit
+  (in-arena home (keep)))
+
+(define (wide [fd : i64]) : unit
+  (in-arena home (keep)))
+
+(defdispatch closer (scalar narrow) (avx2 wide))
+end-file
+file dispatch_ok/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_dispatch_ok")))
+end-file
+file dispatch_ok/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([n 1 lib.closer]) unit)))
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (feed (& a))
+    (arena.destroy-safe! a))
+  (with-arena
+    z
+    (let
+      [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb")
+        42
+        7))))
+end-file
+file dep_dispatch_struct/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_dispatch_struct/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String
+  "")
+(define home : arena.Arena
+  (arena.make))
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (narrow [fd : i64]) : unit
+  (keep))
+
+(define (wide [fd : i64]) : unit
+  (keep))
+
+(defdispatch closer (scalar narrow) (avx2 wide))
+
+(defstruct File
+  (:cleanup drop-file)
+  (fd i64 (:cleanup closer)))
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([f (File 1) drop-file]) unit)))
+end-file
+file dispatch_struct/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_dispatch_struct")))
+end-file
+file dispatch_struct/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (lib.feed (& a))
+    (arena.destroy-safe! a))
+  (with-arena
+    z
+    (let
+      [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb")
+        42
+        7))))
+end-file
+file dep_dispatch_struct_ok/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_dispatch_struct_ok/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String
+  "")
+(define home : arena.Arena
+  (arena.make))
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (narrow [fd : i64]) : unit
+  (in-arena home (keep)))
+
+(define (wide [fd : i64]) : unit
+  (in-arena home (keep)))
+
+(defdispatch closer (scalar narrow) (avx2 wide))
+
+(defstruct File
+  (:cleanup drop-file)
+  (fd i64 (:cleanup closer)))
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([f (File 1) drop-file]) unit)))
+end-file
+file dispatch_struct_ok/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_dispatch_struct_ok")))
+end-file
+file dispatch_struct_ok/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (lib.feed (& a))
+    (arena.destroy-safe! a))
+  (with-arena
+    z
+    (let
+      [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb")
+        42
+        7))))
+end-file
+file dep_function_value/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_function_value/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String
+  "")
+(define home : arena.Arena
+  (arena.make))
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (store) : unit
+  (keep))
+
+(define hook : (-> unit)
+  store)
+
+(define (closer [fd : i64]) : unit
+  (hook))
+
+(defstruct File
+  (:cleanup drop-file)
+  (fd i64 (:cleanup closer)))
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([f (File 1) drop-file]) unit)))
+end-file
+file function_value/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_function_value")))
+end-file
+file function_value/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (lib.feed (& a))
+    (arena.destroy-safe! a))
+  (with-arena
+    z
+    (let
+      [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb")
+        42
+        7))))
+end-file
+file dep_function_value_ok/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_function_value_ok/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String
+  "")
+(define home : arena.Arena
+  (arena.make))
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (store) : unit
+  (in-arena home (keep)))
+
+(define hook : (-> unit)
+  store)
+
+(define (closer [fd : i64]) : unit
+  (hook))
+
+(defstruct File
+  (:cleanup drop-file)
+  (fd i64 (:cleanup closer)))
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([f (File 1) drop-file]) unit)))
+end-file
+file function_value_ok/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_function_value_ok")))
+end-file
+file function_value_ok/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (lib.feed (& a))
+    (arena.destroy-safe! a))
+  (with-arena
+    z
+    (let
+      [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb")
+        42
+        7))))
+end-file
+file dep_c_function/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_c_function/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.string)
+
+(extern (c-close [fd : i64]) : unit (:symbol "tl_arena_poison_enable"))
+
+(defstruct File
+  (:cleanup drop-file)
+  (fd i64 (:cleanup c-close)))
+
+(define (look [f : (& File)]) : i64
+  1)
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([n 1 c-close]) unit)))
+
+(define (use) : i64
+  (with ([n 1 c-close]) 40))
+
+(define (own-arena) : unit
+  (let
+    [a (arena.make)]
+    (feed (& a))
+    (arena.destroy-safe! a)))
+
+(define (temporary [h : (& arena.Arena)]) : i64
+  (in-arena (deref h) (look (& (File 1)))))
+end-file
+file c_function/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_c_function")))
+end-file
+file c_function/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (use [h : (& arena.Arena)]) : i64
+  (in-arena (deref h) (lib.use)))
+
+(define (main) : i64
+  (lib.own-arena)
+  (let
+    [a (arena.make)]
+    (lib.feed (& a))
+    (let
+      [n (use (& a))]
+      [m (lib.temporary (& a))]
+      (arena.destroy-safe! a)
+      (+ (+ n m) 1))))
+end-file
+file dep_c_callback/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_c_callback/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.string)
+
+(extern (c-each [f : (Ptr (-> unit))]) : unit (:symbol "tl_arena_poison_enable"))
+
+(define none : (Ptr (-> unit))
+  (unsafe
+    (int->ptr (cast 0 : u64) : (Ptr (-> unit)))))
+
+(define (feed [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([f none c-each]) unit)))
+end-file
+file c_callback/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_c_callback")))
+end-file
+file c_callback/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (lib.feed (& a))
+    (arena.destroy-safe! a))
+  42)
+end-file
+file dep_function_values/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_function_values/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.string)
+
+(define (none [fd : i64]) : unit
+  unit)
+
+(define hook : (-> i64 unit)
+  none)
+
+(defstruct File
+  (:cleanup drop-file)
+  (fd i64 (:cleanup hook)))
+
+(defenum Slot
+  (:cleanup drop-slot)
+  (Empty)
+  (Full i64 (:cleanup hook)))
+
+(define (field [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([f (File 1) drop-file]) unit)))
+
+(define (payload [h : (& arena.Arena)]) : unit
+  (in-arena (deref h) (with ([s (Full 1) drop-slot]) unit)))
+
+(define (parameter [h : (& arena.Arena)] [f : (-> i64 unit)]) : unit
+  (in-arena (deref h) (with ([n 1 f]) unit)))
+
+(define (local [h : (& arena.Arena)]) : unit
+  (let
+    [f none]
+    (in-arena (deref h) (with ([n 1 f]) unit))))
+
+(define (own-arena [f : (-> i64 unit)]) : unit
+  (let
+    [a (arena.make)]
+    (parameter (& a) f)
+    (arena.destroy-safe! a)))
+end-file
+file function_values/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_function_values")))
+end-file
+file function_values/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (none [n : i64]) : unit
+  unit)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (lib.parameter (& a) none)
+    (lib.local (& a))
+    (lib.field (& a))
+    (lib.payload (& a))
+    (arena.destroy-safe! a))
+  (lib.own-arena none)
+  42)
+end-file
+file dep_stdlib/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_stdlib/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+(import stdlib.io as io)
+(import stdlib.net as net)
+(import stdlib.process as process)
+
+(define (close-file [h : (& arena.Arena)] [x : io.FileHandle]) : unit
+  (in-arena (deref h) (with ([_y x io.cleanup-file-handle]) unit)))
+
+(define (close-socket [h : (& arena.Arena)] [x : net.UdpSocket]) : unit
+  (in-arena (deref h) (with ([_y x net.cleanup-udp-socket]) unit)))
+
+(define (close-process [h : (& arena.Arena)] [x : process.ProcessChild]) : unit
+  (in-arena (deref h) (with ([_y x process.cleanup-process-child]) unit)))
+end-file
+file stdlib/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_stdlib")))
+end-file
+file stdlib/src/main.tl
+(import stdlib.arena)
+(import stdlib.io as io)
+(import stdlib.net as net)
+(import stdlib.process as process)
+(import dep.src.lib as lib)
+
+(define (close-file [x : io.FileHandle]) : unit
+  (let
+    [a (arena.make)]
+    (lib.close-file (& a) x)
+    (arena.destroy-safe! a)))
+
+(define (close-socket [x : net.UdpSocket]) : unit
+  (let
+    [a (arena.make)]
+    (lib.close-socket (& a) x)
+    (arena.destroy-safe! a)))
+
+(define (close-process [x : process.ProcessChild]) : unit
+  (let
+    [a (arena.make)]
+    (lib.close-process (& a) x)
+    (arena.destroy-safe! a)))
+
+(define (main) : i64
+  42)
+end-file
+step struct
+run build --manifest-path "{{dir}}/struct/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step struct-src
+run build --manifest-path "{{dir}}/struct/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step struct-ok
+run run --manifest-path "{{dir}}/struct_ok/typelisp.pkg" --target {{host-target}}
+exit 42
+step struct-ok-src
+run run --manifest-path "{{dir}}/struct_ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step feed
+run build --manifest-path "{{dir}}/feed/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step feed-src
+run build --manifest-path "{{dir}}/feed/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step feed-ok
+run run --manifest-path "{{dir}}/feed_ok/typelisp.pkg" --target {{host-target}}
+exit 42
+step feed-ok-src
+run run --manifest-path "{{dir}}/feed_ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step dispatch-ok
+run run --manifest-path "{{dir}}/dispatch_ok/typelisp.pkg" --target {{host-target}}
+exit 42
+step dispatch-ok-src
+run run --manifest-path "{{dir}}/dispatch_ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step dispatch-struct
+run build --manifest-path "{{dir}}/dispatch_struct/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step dispatch-struct-src
+run build --manifest-path "{{dir}}/dispatch_struct/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step dispatch-struct-ok
+run run --manifest-path "{{dir}}/dispatch_struct_ok/typelisp.pkg" --target {{host-target}}
+exit 42
+step dispatch-struct-ok-src
+run run --manifest-path "{{dir}}/dispatch_struct_ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step function-value
+run build --manifest-path "{{dir}}/function_value/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step function-value-src
+run build --manifest-path "{{dir}}/function_value/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step function-value-ok
+run run --manifest-path "{{dir}}/function_value_ok/typelisp.pkg" --target {{host-target}}
+exit 42
+step function-value-ok-src
+run run --manifest-path "{{dir}}/function_value_ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step c-function
+run run --manifest-path "{{dir}}/c_function/typelisp.pkg" --target {{host-target}}
+exit 42
+step c-function-src
+run run --manifest-path "{{dir}}/c_function/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step c-callback
+run run --manifest-path "{{dir}}/c_callback/typelisp.pkg" --target {{host-target}}
+exit 42
+step c-callback-src
+run run --manifest-path "{{dir}}/c_callback/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step function-values
+run run --manifest-path "{{dir}}/function_values/typelisp.pkg" --target {{host-target}}
+exit 42
+step function-values-src
+run run --manifest-path "{{dir}}/function_values/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step stdlib
+run run --manifest-path "{{dir}}/stdlib/typelisp.pkg" --target {{host-target}}
+exit 42
+step stdlib-src
+run run --manifest-path "{{dir}}/stdlib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42

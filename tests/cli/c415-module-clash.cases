@@ -304,6 +304,7 @@ step absolute-run
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg"
 exit 1
 stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+sh native_kill "{{server}}"
 
 # An import under an alias that is never used is skipped and brings no source:
 # the program is accepted in both orders. Every use of the module, whichever

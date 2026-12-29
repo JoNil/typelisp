@@ -39,7 +39,8 @@
   (CloseFailure)
   (Closed)
   (SharingViolation)
-  (ReadOnly))
+  (ReadOnly)
+  (CrossDevice))
 
 ;: Operation and close results. Closed in the close slot means no close was attempted.
 (defstruct Status
@@ -118,6 +119,7 @@
       [(LinuxRootedFlushFailure) FlushFailure]
       [(LinuxRootedCloseFailure) CloseFailure]
       [(LinuxRootedClosed) Closed]
+      [(LinuxRootedCrossDevice) CrossDevice]
       [_ IoFailure])))
 
 ;: Translate Windows creation outcomes into the portable taxonomy.
@@ -146,7 +148,7 @@
       [(ReadOnly) ReadOnly]
       ;; These outcomes belong to the native staging and publication API.
       [(NotAttempted) IoFailure]
-      [(CrossVolume) IoFailure]
+      [(CrossVolume) CrossDevice]
       [(NotEmpty) IoFailure]
       [(DispositionMarked) IoFailure]
       ;; These belong to the native source-rewrite guard and snapshot API.
@@ -202,7 +204,7 @@
           (native.linux-rooted-open-root path cancel))
         Ok))))
 
-;: Extend the Linux leaf's byte-shape checks with the shared UTF-8 decoder and colon rejection.
+;: Extend the Linux leaf's byte-shape checks with the shared UTF-8 decoder.
 (cfg
   (not windows)
   (define (linux-component-outcome [name : (& str)]) : Outcome
@@ -211,10 +213,7 @@
           (string.string-length name)
           native.fs-linux-rooted-component-max-bytes)
         NameTooLong]
-      [(or
-          (not (native.linux-rooted-component-valid? name))
-          (>= (string.index-of-byte name 0 (cast ':' : u8)) 0))
-        InvalidComponent]
+      [(not (native.linux-rooted-component-valid? name)) InvalidComponent]
       [else
         (match (string_utf8.validate name)
           [(Valid) Ok]
@@ -416,8 +415,9 @@
 (define (continue-read [_step : fs.RootedReadStep]) : bool
   false)
 
-;: Open an existing physical directory relative to the retained parent.
-(define (reopen-directory [parent : (& Directory)] [name : (& str)]) : Directory
+;: Open an existing physical directory relative to the retained parent for a
+;: standalone read-only inventory step, without requiring a cancellation source.
+(define (inspect-directory [parent : (& Directory)] [name : (& str)]) : Directory
   (cfg
     windows
     (Directory (native.inspect-directory (& parent.owner) name 255))
@@ -426,6 +426,27 @@
       (Directory
         (if (ok? validation)
           (native.linux-rooted-inspect-directory (& parent.owner) name)
+          (native.linux-rooted-failed-directory
+            native.LinuxRootedInvalidComponent))
+        validation))))
+
+;: Open an existing physical directory relative to the retained parent without
+;: following links or crossing mounts, returning the same move-only authority
+;: as create-directory. Reuses component validation and preserves independent
+;: operation and close outcomes. On Linux, literal backslash is a single byte
+;: in one component name (no traversal); Windows rejects backslash and colon.
+(define (reopen-directory
+  [parent : (& Directory)]
+  [name : (& str)]
+  [cancel : (-> bool)]) : Directory
+  (cfg
+    windows
+    (Directory (native.reopen-directory (& parent.owner) name 255 cancel))
+    (let
+      [validation : Outcome (linux-component-outcome name)]
+      (Directory
+        (if (ok? validation)
+          (native.linux-rooted-reopen-directory (& parent.owner) name cancel)
           (native.linux-rooted-failed-directory
             native.LinuxRootedInvalidComponent))
         validation))))
@@ -596,6 +617,14 @@
     (directory-status dir).operation
     (linux-outcome (native.linux-rooted-directory-control (& dir.owner)))))
 
+;: Report whether `dir` is on a volume that admits rooted directory publication.
+;: Windows requires a local NTFS or ReFS volume; Linux checks directory control.
+(define (publication-volume [dir : (& Directory)]) : Outcome
+  (cfg
+    windows
+    (windows-outcome (native.publication-volume (& dir.owner)))
+    (directory-control dir)))
+
 ;: Closed means no flush or close was attempted, respectively.
 (defstruct Mutation
   (operation Outcome)
@@ -744,12 +773,42 @@
         name
         (+ fs.owned-tree-max-depth 1)))
     (with
-      ([dir (reopen-directory parent name) drop-directory])
+      ([dir (reopen-directory parent name never-cancelled) drop-directory])
       (let
         [opened : Status (directory-status (& dir))]
         (if (ok? opened.operation)
           (remove-owned-tree! parent name (&mut dir))
           opened)))))
+
+(define (remove-child-entry!
+  [d : (& Directory)]
+  [n : (& str)]
+  [dir? : bool]
+  [stop : (-> bool)]) : Status
+  (cfg
+    windows
+    (windows-status (native.remove-entry! (& d.owner) n dir? stop))
+    (let
+      [v : Outcome (linux-component-outcome n)]
+      (Status
+        (if (ok? v)
+          (linux-outcome
+            (if dir?
+              (native.linux-rooted-remove-empty-directory (& d.owner) n stop)
+              (native.linux-rooted-unlink-entry (& d.owner) n stop)))
+          v)
+        Closed))))
+
+;: Remove one non-directory entry (file, symlink, or Windows junction) without following links.
+(define (unlink-entry! [d : (& Directory)] [n : (& str)] [stop : (-> bool)]) : Status
+  (remove-child-entry! d n false stop))
+
+;: Remove one empty physical directory relative to `d` without traversing descendants.
+(define (remove-empty-directory!
+  [d : (& Directory)]
+  [n : (& str)]
+  [stop : (-> bool)]) : Status
+  (remove-child-entry! d n true stop))
 
 ;: Close a directory once. A second call returns Closed.
 (define (close-directory! [dir : (&mut Directory)]) : Outcome

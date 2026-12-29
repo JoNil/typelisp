@@ -207,7 +207,7 @@
         (lint-policy-test-decision-is?
           (& resolution)
           "noncanonical-boolean-expression"
-          (Warn)
+          (Allow)
           (Builtin)
           "registry")
         (lint-policy-test-decision-is?
@@ -222,7 +222,7 @@
           (Warn)
           (Builtin)
           "registry"))
-      "lint policy: staged boolean/if and covered-match-arm rules are last and default to warn")
+      "lint policy: staged boolean/if and covered-match-arm rules have expected defaults")
     (lint-policy-test-expect
       (and
         (string.eq
@@ -234,10 +234,10 @@
         (lint-policy-test-decision-is?
           (& resolution)
           "redundant-reborrow"
-          (Warn)
+          (Allow)
           (Builtin)
           "registry"))
-      "lint policy: redundant-reborrow follows covered-match-arm and defaults to warn")
+      "lint policy: redundant-reborrow follows covered-match-arm and defaults to allow")
     (lint-policy-test-expect
       (and
         (lint_core.lint-rule-in-built-in-group?
@@ -272,8 +272,134 @@
       (= (lint_core.lint-level-rank redundant-begin-default) 0)
       "lint policy: staged redundant-begin lint should default to allow")
     (lint-policy-test-expect
-      (= (lint_core.lint-level-rank nested-let-default) 1)
-      "lint policy: existing default lint should remain warn")
+      (= (lint_core.lint-level-rank nested-let-default) 0)
+      "lint policy: opt-in style lint nested-let should default to allow")
+    (lint-policy-test-expect
+      (and
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "nested-if-ladder"
+          (Allow)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "nested-let"
+          (Allow)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "single-begin"
+          (Allow)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "return-path-chain"
+          (Allow)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "unit-if-guard"
+          (Allow)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "nested-str-cat"
+          (Allow)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "cascading-and-or"
+          (Allow)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "redundant-import-alias"
+          (Allow)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "copy-on-update-struct"
+          (Allow)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "prefer-dynamic-array-literal"
+          (Allow)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "single-element-array-cell"
+          (Allow)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "raw-arena-op"
+          (Allow)
+          (Builtin)
+          "registry"))
+      "lint policy: all 14 opt-in style lints should default to allow")
+    (lint-policy-test-expect
+      (and
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "no-effect"
+          (Warn)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "unreachable-code"
+          (Warn)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "unused-import"
+          (Warn)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "dead-code"
+          (Warn)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "unused-assignment"
+          (Warn)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "unused-variable"
+          (Warn)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "unused-unsafe"
+          (Warn)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "unreachable-match-arm"
+          (Warn)
+          (Builtin)
+          "registry"))
+      "lint policy: core correctness and safety lints must remain default warn")
     (lint-policy-test-expect
       (and
         (= resolution.stats.registry-rules 36)
@@ -692,12 +818,13 @@
     (lint-policy-test-expect
       (and
         (policy.lint-policy-rule-enabled? (& legacy) "identical-if-branches")
-        (policy.lint-policy-rule-enabled?
-          (& legacy)
-          "noncanonical-boolean-expression")
+        (not
+          (policy.lint-policy-rule-enabled?
+            (& legacy)
+            "noncanonical-boolean-expression"))
         (policy.lint-policy-rule-enabled? (& legacy) "covered-match-arm")
-        (policy.lint-policy-rule-enabled? (& legacy) "redundant-reborrow"))
-      "lint policy: boolean/if, covered-match-arm and redundant-reborrow rules are on by default")))
+        (not (policy.lint-policy-rule-enabled? (& legacy) "redundant-reborrow")))
+      "lint policy: identical-if-branches and covered-match-arm stay default warn while noncanonical-boolean-expression and redundant-reborrow are opt-in")))
 
 (define (lint-policy-test-resolved-finding) : unit
   (let

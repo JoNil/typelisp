@@ -1,0 +1,88 @@
+# Typed MIR touches every page of a frame that could step over the guard page.
+# Linux does so above 4096 bytes, Win64 from 4096 bytes. A crypto function on
+# Linux does so only above 32768 bytes, the guard gap its callers leave.
+opt 2
+
+file frames.tl
+(extern (touch [p : (Ptr i64)]) : i64 (:symbol "touch"))
+
+(define (linux_below) (:cold) : i64
+  (let
+    [a : (Array i64 512) (make-array i64 512)]
+    (unsafe
+      (touch (ptr-cast (__tl_array-data a) : (Ptr i64))))))
+
+(define (linux_above) (:cold) : i64
+  (let
+    [a : (Array i64 513) (make-array i64 513)]
+    (unsafe
+      (touch (ptr-cast (__tl_array-data a) : (Ptr i64))))))
+
+(define (windows_below) (:cold) : i64
+  (let
+    [a : (Array i64 506) (make-array i64 506)]
+    (unsafe
+      (touch (ptr-cast (__tl_array-data a) : (Ptr i64))))))
+
+(define (windows_at) (:cold) : i64
+  (let
+    [a : (Array i64 508) (make-array i64 508)]
+    (unsafe
+      (touch (ptr-cast (__tl_array-data a) : (Ptr i64))))))
+
+(define (main) : i64
+  (+ (+ (linux_below) (linux_above)) (+ (windows_below) (windows_at))))
+end-file
+
+file crypto.tl
+(extern (touch [p : (Ptr i64)]) : i64 (:symbol "touch"))
+
+(define (below [k : i64]) (:cold) : i64
+  (let
+    [a : (Array i64 4094) (make-array i64 4094)]
+    (+
+      k
+      (unsafe
+        (touch (ptr-cast (__tl_array-data a) : (Ptr i64)))))))
+
+(define (above [k : i64]) (:cold) : i64
+  (let
+    [a : (Array i64 4095) (make-array i64 4095)]
+    (+
+      k
+      (unsafe
+        (touch (ptr-cast (__tl_array-data a) : (Ptr i64)))))))
+
+(define (main) : i64
+  (+ (below 1) (above 2)))
+end-file
+
+case stack-probe-limit-linux
+source {{work}}/frames.tl
+target linux-x86_64
+in fn _tl_frames_linux_below
+match ^[[:space:]]+subq \$4096, %rsp$
+not-match ^[[:space:]]+testb \$0, 0?\(%rsp\)$
+in fn _tl_frames_linux_above
+match ^[[:space:]]+leaq -4096\(%rsp\), %r11$
+count = 2 ^[[:space:]]+testb \$0, 0?\(%rsp\)$
+
+case stack-probe-limit-windows
+source {{work}}/frames.tl
+target windows-x86_64
+in fn _tl_frames_windows_below
+match ^[[:space:]]+subq \$4080, %rsp$
+not-contains __chkstk
+in fn _tl_frames_windows_at
+match ^[[:space:]]+movl \$4096, %eax$
+match ^[[:space:]]+call __chkstk$
+
+case stack-probe-limit-linux-crypto
+source {{work}}/crypto.tl
+target linux-x86_64
+in fn _tl_crypto_below
+match ^[[:space:]]+subq \$32768, %rsp$
+not-match ^[[:space:]]+testb \$0, 0?\(%rsp\)$
+in fn _tl_crypto_above
+match ^[[:space:]]+leaq -32768\(%rsp\), %r11$
+count = 2 ^[[:space:]]+testb \$0, 0?\(%rsp\)$

@@ -1,5 +1,6 @@
 ;; Private line-PDB binding. Reserve both wire records together before any
 ;; addresses are assigned. The GUID is filled after PDB section headers exist.
+(import linker_build_id as id_hash)
 (import linker_static_graph as graph)
 (import linker_pe_debug_directory as directory)
 (import linker_pe_layout as layout)
@@ -7,9 +8,7 @@
 (import linker_pe_imports as imp)
 (import linker_pe_pdb as pdb)
 (import linker_pdb_msf as msf)
-(import stdlib.byte_buf as buf)
 (import stdlib.byte_le as le)
-(import stdlib.crypto_sha256 as sha)
 (import stdlib.iterator)
 (import stdlib.string)
 
@@ -128,8 +127,7 @@
       [dbi (first-page (& dir) 3 64)]
       [count (le.read-u16 image (+ layout.pe 6))]
       [headers (first-page (& dir) pdb.sections-index (* count 40))]
-      [hash (sha.new)]
-      [word (__tl_make-array u8 4)]
+      [hash (pdb.identity-hash)]
       (unless
         (and
           (>= info 0)
@@ -144,13 +142,10 @@
         (unless
           (= (array-ref image (+ layout.table i)) (array-ref raw (+ headers i)))
           (return (Err "PDB section headers differ from image"))))
-      (try
-        (pdb.hash-bytes! (&mut hash) (buf.str-as-bytes (& pdb.identity-domain))))
       (for [i (iterator.range 2 (array-length dir.entries))]
         (let
           [e (& (array-ref dir.entries i))]
-          (le.set-u32! (&mut word) 0 e.size)
-          (try (pdb.hash-bytes! (&mut hash) (__tl_bytes-view word 0 4)))
+          (id_hash.update-le! (&mut hash) e.size 4)
           (unless
             (= e.size msf.absent-size)
             (for [j (iterator.range 0 (msf.block-count e.size))]
@@ -161,21 +156,19 @@
                   (if (< remaining msf.block-bytes)
                     remaining
                     msf.block-bytes)]
-                (try
-                  (pdb.hash-bytes!
-                    (&mut hash)
-                    (__tl_bytes-view (deref raw) (* page msf.block-bytes) n))))))))
-      (match (sha.finalize! (&mut hash))
-        [(Sha256FinalizeErr _) (Err "PDB identity hash failed")]
-        [(Sha256FinalizeOk digest)
-          (for [i (iterator.range 0 20)]
-            (let
-              [byte (sha.digest-byte (& digest) i)]
-              (unless
-                (if (< i 16)
-                  (and
-                    (= byte (array-ref image (+ at 4 i)))
-                    (= byte (array-ref raw (+ info 12 i))))
-                  (= byte (array-ref raw (+ info 4 (- i 16)))))
-                (return (Err "PE/PDB content identity mismatch")))))
-          (Ok)]))))
+                (id_hash.update!
+                  (&mut hash)
+                  (__tl_bytes-view (deref raw) (* page msf.block-bytes) n)))))))
+      (let
+        [digest (id_hash.finish! (&mut hash))]
+        (for [i (iterator.range 0 20)]
+          (let
+            [byte (array-ref digest i)]
+            (unless
+              (if (< i 16)
+                (and
+                  (= byte (array-ref image (+ at 4 i)))
+                  (= byte (array-ref raw (+ info 12 i))))
+                (= byte (array-ref raw (+ info 4 (- i 16)))))
+              (return (Err "PE/PDB content identity mismatch")))))
+        (Ok)))))

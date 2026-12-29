@@ -1,0 +1,26 @@
+# item modes targets levels reason: see tools/diff-fuzzer/README.md. Regenerate with
+# scripts/run-diff-fuzzer.sh --campaign vector --write-expected
+div_f32	avx2,avx512	linux,windows	-	E0711
+div_f32	sse2	linux,windows	0,2	no-vector-ir
+div_f64	avx2,avx512	linux,windows	-	E0711
+div_f64	sse2	linux,windows	0,2	no-vector-ir
+neg_f32	avx2,avx512	linux,windows	-	E0711
+neg_f32	sse2	linux,windows	0,2	no-vector-ir
+neg_f64	avx2,avx512	linux,windows	-	E0711
+neg_f64	sse2	linux,windows	0,2	no-vector-ir
+neg_i16	avx2,avx512	linux,windows	-	E0711
+neg_i16	sse2	linux,windows	0,2	no-vector-ir
+neg_i32	avx2,avx512	linux,windows	-	E0711
+neg_i32	sse2	linux,windows	0,2	no-vector-ir
+neg_i64	avx2,avx512	linux,windows	-	E0711
+neg_i64	sse2	linux,windows	0,2	no-vector-ir
+neg_i8	avx2,avx512	linux,windows	-	E0711
+neg_i8	sse2	linux,windows	0,2	no-vector-ir
+neg_u16	avx2,avx512	linux,windows	-	E0711
+neg_u16	sse2	linux,windows	0,2	no-vector-ir
+neg_u32	avx2,avx512	linux,windows	-	E0711
+neg_u32	sse2	linux,windows	0,2	no-vector-ir
+neg_u64	avx2,avx512	linux,windows	-	E0711
+neg_u64	sse2	linux,windows	0,2	no-vector-ir
+neg_u8	avx2,avx512	linux,windows	-	E0711
+neg_u8	sse2	linux,windows	0,2	no-vector-ir

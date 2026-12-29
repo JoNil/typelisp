@@ -5,8 +5,6 @@
 # operands into registers before `call tl_abort_thunk.o.at[...]`; a staging
 # run that sites share moves into the thunk (C392), which copies registers
 # only and jumps to the handler, so nothing reads the red zone after the call.
-# (The legacy text backend kept such stubs inline with a direct
-# `.L_tl_abort_tl_oob_abort_at` call; MIR's shape is equivalent or smaller.)
 
 args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
 

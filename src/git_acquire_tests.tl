@@ -354,8 +354,7 @@
     (with
       ([stage
           (rooted.create-directory (& root) "stage" rooted.never-cancelled)
-          rooted.drop-directory]
-        [pins (materialize.new-identities) materialize.drop-identities])
+          rooted.drop-directory])
       (fixture.require
         (rooted.ok? (rooted.directory-status (& stage)).operation)
         "create checkout stage")
@@ -366,7 +365,7 @@
             (acquire.new-report)
             (plan.v1-limits)
             (materialize.Options false)
-            (materialize.Target (& stage) (&mut pins))
+            (& stage)
             materialize.never-cancelled
             record)]
         (fixture.require

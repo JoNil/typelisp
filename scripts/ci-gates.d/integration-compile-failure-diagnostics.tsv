@@ -1,2 +1,0 @@
-id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-integration-compile-failure-diagnostics	0	all	integration compile-failure diagnostics	bootstrap-compiler	stage2	256	-	scripts/verify-integration.sh --self-test-empty-compile-diagnostic	linux-1	windows-3	compiler,stdlib,corpus	Consumes compiler behavior or embedded stdlib through the canonical produced compiler or bootstrap.

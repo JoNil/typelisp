@@ -8792,7 +8792,7 @@
             (set!
               stdlib-bindings
               (lsp_svec.clone-vec (& resolved.compiler.stdlib-bindings)))
-            (set! cfgs (lsp-begin-semantic-check! (& resolved.compiler.values)))]
+            (set! cfgs (lsp-begin-semantic-check! (& resolved.compiler)))]
           [(Rejected _) unit])
         (LspAnalysisConfig
           stdlib-bindings
@@ -8975,11 +8975,15 @@
     values.debug))
 
 (define (lsp-begin-semantic-check!
-  [values : (& compiler_load.ResolvedCompilerValues)]) : sym_i64_env.SymI64Env
+  [config : (& compiler_load.ResolvedCompilerConfig)]) : sym_i64_env.SymI64Env
   ;; Rewind names interned while expanding the previous document to the
   ;; loader's cached import floor. Bind cfg names in the new generation.
   (compiler_check_core.compiler-check-reset-interns!)
-  (lsp-resolved-cfgs values))
+  ;; The document is parsed before a prelude is loaded with these roots.
+  (compiler_load.compiler-load-session-state-note-configured-stdlib-roots!
+    (& compiler_load.compiler-load-active-session-state)
+    (& config.stdlib-bindings))
+  (lsp-resolved-cfgs (& config.values)))
 
 (define (lsp-resolve-uri-compiler-config
   [workspace : (& lvf.LspWorkspaceIndex)]
@@ -9068,7 +9072,7 @@
                   [(Ok resolved project _)
                     (match (let
                       [cfgs : sym_i64_env.SymI64Env
-                        (lsp-begin-semantic-check! (& resolved.values))]
+                        (lsp-begin-semantic-check! (& resolved))]
                       [error-limit : i64 workspace.options.paths.max-errors]
                       [parsed : parser.ResultAstProgramRecovery
                         (sem.compiler-check-source-index-parse
@@ -15596,6 +15600,12 @@
     [state : lvf.LspServerState (lsp-server-state-new)]
     [job : tc.TcJobState (tc.tc-job-state-new)]
     (set! state.workspace.options.paths.max-errors error-limit)
+    (set!
+      state.workspace.options.paths.comptime-fuel
+      (tc.tc-job-state-comptime-fuel (tc.tc-serial-job-state)))
+    (tc.tc-job-state-set-comptime-fuel!
+      job
+      state.workspace.options.paths.comptime-fuel)
     (set! lsp-hierarchical-symbols false)
     (lsp-position-encoding-use-utf16!)
     (lsp-frame-session-cache-enable!)
@@ -15924,7 +15934,7 @@
     [args : cli_option.CliArgs
       (cli_option.cli-args
         "lsp"
-        "--stdlib-root <dir> --max-errors <n> --prefix-cache-stats --transcript-batch <manifest>"
+        "--stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --prefix-cache-stats --transcript-batch <manifest>"
         idx
         count)]
     [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
@@ -15951,6 +15961,9 @@
       (set!
         options.paths.max-errors
         sem.compiler-semantic-index-parse-error-limit))
+    (tc.tc-job-state-set-comptime-fuel!
+      (tc.tc-serial-job-state)
+      options.paths.comptime-fuel)
     (cond
       [args.failed
         (io.print-error args.error)

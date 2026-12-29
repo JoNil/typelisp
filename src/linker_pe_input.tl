@@ -66,7 +66,18 @@
 (define (primary) : ObjectOrigin
   (ObjectOrigin (ar.ArchiveMemberId (ar.ArchiveIdentity 0 0) -1 -1) 0))
 
+(define runtime-ordinal : i64
+  -2)
+
+(define (embedded-runtime) : ObjectOrigin
+  (ObjectOrigin
+    (ar.ArchiveMemberId (ar.ArchiveIdentity 0 0) runtime-ordinal -1)
+    0))
+
 (define (object-label [origin : (& ObjectOrigin)] [at : i64]) : String
+  (when
+    (= origin.member.ordinal runtime-ordinal)
+    (return "embedded Win64 runtime"))
   (if (< origin.member.ordinal 0)
     "primary object"
     (cat.str-cat

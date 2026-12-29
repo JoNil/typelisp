@@ -867,8 +867,5 @@
 (define (emit-call-direct! [image : (&mut img Image)] [target-id : i64]) : Status
   (emit-rel32-direct! image 0xe8 target-id))
 
-(define (emit-jmp-sym-direct! [image : (&mut img Image)] [target-id : i64]) : Status
-  (emit-rel32-direct! image 0xe9 target-id))
-
 (define (current-position [image : (& Image)]) : sym.Position
   (position (& (array-ref image.items.slots image.current)) image.current))

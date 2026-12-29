@@ -19,13 +19,13 @@
 ;;             {a,b,c,d,v} (e is dead), so the 5th CSR that e vacates in its hole
 ;;             is exactly what v needs across its call.
 ;;
-;; With hole-aware (segmented) interference (compiler-reg-vars-interfere-
-;; segmented-index?, active for the precise-interval block tiers), e and v have
-;; DISJOINT live ranges, so they may share one CSR across their disjoint call
-;; instants -- the "5 CSRs shared across disjoint call-crossing instants" that
-;; LLVM's SplitKit achieves. If the allocator mis-models the hole (treats e as
-;; live-through phase2, or gives v a caller-saved reg clobbered by call2, or
-;; reconstructs the wrong sub-range), the accumulated sum is wrong -> exit 1.
+;; With hole-aware (segmented) interference (active for the precise-interval
+;; block tiers), e and v have DISJOINT live ranges, so they may share one CSR
+;; across their disjoint call instants -- the "5 CSRs shared across disjoint
+;; call-crossing instants" that LLVM's SplitKit achieves. If the allocator
+;; mis-models the hole (treats e as live-through phase2, or gives v a
+;; caller-saved reg clobbered by call2, or reconstructs the wrong sub-range),
+;; the accumulated sum is wrong -> exit 1.
 ;;
 ;; CORRECTNESS GUARD: `occ(n) = 18*n + 338` in closed form (each phase's
 ;; contribution summed by hand), a reconstruction guard the pointer-heavy

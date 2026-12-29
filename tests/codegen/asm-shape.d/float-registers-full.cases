@@ -1,0 +1,43 @@
+# A scalar function gives XMM14 and XMM15 to its values and on Win64 saves them
+# with an unwind record. A function with vectors keeps both for its lowering.
+# tests/integration/manifest.d/float-registers-full.manifest runs both hosts.
+source tests/integration/float_registers_full.tl
+args --stdlib-root {{root}}/stdlib
+
+case float-registers-full-linux
+target linux-x86_64
+opt 2 s
+in fn _tl_float_registers_full_turn
+match ^[[:space:]]+addsd .*%xmm14
+match ^[[:space:]]+addsd .*%xmm15
+
+case float-registers-full-win64
+target windows-x86_64
+opt 2 s
+in fn _tl_float_registers_full_turn
+capture unwind ^[[:space:]]+\.rva _tl_float_registers_full_turn, \.L_tl_seh_end_[0-9]+, (__tl_xdata_[0-9a-f]+)$
+capture slot14 ^[[:space:]]+movups %xmm14, ([0-9]+)\(%rsp\)$
+count = 1 ^[[:space:]]+movups {{slot14}}\(%rsp\), %xmm14$
+capture slot15 ^[[:space:]]+movups %xmm15, ([0-9]+)\(%rsp\)$
+count = 1 ^[[:space:]]+movups {{slot15}}\(%rsp\), %xmm15$
+in asm
+narrow ranges:^{{unwind}}:$~^[[:space:]]+\.popsection$
+match # UWOP_SAVE_XMM128 %xmm14, {{slot14}}$
+match # UWOP_SAVE_XMM128 %xmm15, {{slot15}}$
+
+# Beside vectors a scalar passes through XMM14 or XMM15 and has no home there.
+case float-registers-full-beside-vectors
+target linux-x86_64
+mode sse2 avx2 avx512
+in fn _tl_float_registers_full_beside
+not-match ^[[:space:]]+(add|mul)sd %xmm1[45], %xmm([0-9]|1[0-3])$
+
+case float-registers-full-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+sh cc -O1 -ffreestanding -fno-pie -c "{{root}}/benchmarks/float_registers_full/baseline.c" -o "{{dir}}/callee.o"
+exec "{{compiler}}" build "{{root}}/tests/integration/float_registers_full.tl" --target linux-x86_64 --backend-mode {{mode}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/callee.o" -o "{{dir}}/main"
+sh simd_execute {{mode}} "{{dir}}/main"; test "$?" = 42

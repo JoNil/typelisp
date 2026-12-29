@@ -1931,20 +1931,26 @@
         (string.contains (& rendered) (& second-version))
         (string.contains (& rendered) (& two-a-edits))))))
 
-;: Compose collector findings under built-in rule levels, as the LSP does
-;: for a loose file.
+;: Compose collector findings with `single-begin` opted in at `warn`.
 (define (lsp-lint-smoke-result [findings : lint_core.LintFindings]) : lint_result.LintResult
-  (lint_result.lint-result-compose
-    (& findings)
-    (& (lint_result.lint-result-unsuppressed))
-    (&
-      (lint_policy.lint-policy-legacy-resolution
-        false
-        false
-        false
-        false
-        false
-        false))))
+  (let
+    [slots : (__tl_dyn-array lint_policy.LintPolicyAssignment)
+      (__tl_make-array
+        (lint_policy.lint-policy-rule-assignment
+          (lint_core.lint-rule-single-begin-id)
+          Warn
+          Cli
+          Exact
+          true
+          (lint_policy.lint-policy-origin "smoke" "warn")))]
+    [policy : lint_policy.LintPolicyResolution
+      (lint_policy.lint-policy-resolve
+        (lint_policy.lint-policy-groups-empty)
+        (lint_policy.LintPolicyAssignments slots 1))]
+    (lint_result.lint-result-compose
+      (& findings)
+      (& (lint_result.lint-result-unsuppressed))
+      (& policy))))
 
 ;; Diagnostic tokens are version-checked and range-filtered. Repeated lint
 ;; findings for the same rule/form collapse to one suppression action, whose

@@ -316,24 +316,25 @@
     false))
 
 ;: The single interpretation of a manifest dependency location. The loader
-;: normalizes GitHub sources to `<remote>#<pin-kind>=<pin-value>`; every
+;: normalizes Git sources to `<remote>#<pin-kind>=<pin-value>`; every
 ;: other location is a package-relative path.
 (define (package-dep-source-from-location [location : (& str)]) : ResultPackageDepSource
   (unless
-    (string.is-string-prefix-at location git_remote.package-dep-github-prefix 0)
+    (git_remote.git-remote-location? location)
     (return (Ok (PackageDepPath (string.copy location)))))
   (let
     [n : i64 (string.string-length location)]
     [hash : i64 (string.index-of-byte location 0 (cast '#' : u8))]
     (when (<= hash 0) (return (Err "has invalid normalized path")))
     (let
-      [remote (git_remote.github-remote location hash)]
+      [remote : String
+        (match (git_remote.git-remote-from-location location hash)
+          [(Ok url) url]
+          [(Err message) (return (Err message))])]
       [pin : String (string.substring location (+ hash 1) (- n (+ hash 1)))]
       [pin-len : i64 (string.string-length pin)]
       [eq : i64 (string.index-of-byte (& pin) 0 (cast '=' : u8))]
       (cond
-        [(not (git_remote.github-remote? (& remote)))
-          (Err "has an invalid GitHub URL")]
         [(<= eq 0) (Err "has invalid pin")]
         [(= eq (- pin-len 1)) (Err "has empty pin")]
         [else

@@ -1,5 +1,5 @@
-;; A private helper receives the active mask and all five varying bool masks.
-;; Their independently allocated homes can require a nontrivial entry move.
+;; A private helper receives the active mask and five varying bool masks, each in
+;; a cell of its argument block.
 (define (heavy-store
   [out : (&mut out (__tl_dyn-array i64))]
   [i : i64]

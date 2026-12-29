@@ -225,10 +225,10 @@
     (rejects
       (&mut out)
       (& l)
-      (file-of (& out) (+ lookup 32))
+      (file-of (& out) (+ lookup 16))
       8
       1
-      "invalid PE import lookup table terminator at RVA 0x5060")
+      "invalid PE import lookup table terminator at RVA 0x5050")
     (rejects
       (&mut out)
       (& l)

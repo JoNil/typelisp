@@ -17,7 +17,7 @@ runtime_memory_str_view_safe_reject|check-fail|tests/safety/runtime_memory_str_v
 runtime_memory_os_write_safe_reject|check-fail|tests/safety/runtime_memory_os_write_safe_reject.tl|-|runtime/os-write requires unsafe context
 runtime_memory_abort_site_safe_reject|check-fail|tests/safety/runtime_memory_abort_site_safe_reject.tl|-|runtime/abort-site-word requires unsafe context
 runtime_memory_abort_forward_safe_reject|check-fail|tests/safety/runtime_memory_abort_forward_safe_reject.tl|-|runtime/oob-abort-at requires unsafe context
-runtime_memory_callable_launder_reject|check-fail|tests/safety/runtime_memory_callable_launder_reject.tl|-|runtime/mem-copy-fwd is an unsafe callable and cannot be used as a plain function value
+runtime_memory_callable_launder_reject|check-fail|tests/safety/runtime_memory_callable_launder_reject.tl|-|runtime/mem-copy-fwd requires unsafe context
 runtime_memory_unsafe_call_ok|check-ok|tests/safety/runtime_memory_unsafe_call_ok.tl|-|-
 runtime_type_literal_reject|check-fail|tests/safety/runtime_type_literal_reject.tl|-|type value i64 is compile-time only
 program_lifetime_return_ok|run-exit|tests/safety/program_lifetime_return_ok.tl|42|-

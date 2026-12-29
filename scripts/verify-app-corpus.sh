@@ -139,6 +139,14 @@ CODEGEN_CASES_RUNNER_BIN=$(sh scripts/verify-codegen-cases.sh --print-runner-bin
     fail "verify-codegen-cases.sh --print-runner-bin returned no executable"
 export CODEGEN_CASES_RUNNER_BIN
 
+# Pre-build the cached --cfg package-lock-test-controls compiler outside the
+# per-scenario memory limit so interruption scenarios reuse it directly.
+. "$ROOT/scripts/lib-package-lock-test-wait.sh"
+TYPELISP_PACKAGE_LOCK_CONTROLS_BIN=$(package_lock_controls_compiler "$ROOT" "$COMPILER")
+[ -n "$TYPELISP_PACKAGE_LOCK_CONTROLS_BIN" ] && [ -x "$TYPELISP_PACKAGE_LOCK_CONTROLS_BIN" ] ||
+    fail "package_lock_controls_compiler returned no executable"
+export TYPELISP_PACKAGE_LOCK_CONTROLS_BIN
+
 MANIFEST_ROWS="$WORK/manifest.rows"
 manifest_rows > "$MANIFEST_ROWS"
 POOL_DIR="$WORK/pool"

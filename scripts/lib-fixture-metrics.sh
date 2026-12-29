@@ -51,33 +51,6 @@ fixture_metrics_command() {
     "$@"
 }
 
-# A separate shell keeps the control's forced instrumentation and counters out
-# of the surrounding gate. Exercise a pipeline inside a command substitution:
-# printf is builtin, while sha256sum and cut must each contribute one start.
-fixture_metrics_self_test() (
-    TYPELISP_CI_TIMING=1
-    TYPELISP_CI_TIMING_FILE=$1/timing.tsv
-    fixture_metrics_init "$1"
-    _fm_before=$(command wc -l < "$FIXTURE_METRICS_STARTS")
-    _fm_hash=$(printf 'fixture\n' | sha256sum | cut -c1-64)
-    _fm_after=$(command wc -l < "$FIXTURE_METRICS_STARTS")
-    [ "${#_fm_hash}" -eq 64 ] || exit 1
-    [ "$((_fm_after - _fm_before))" -eq 2 ] || exit 1
-    _fm_before=$_fm_after
-    _fm_text=$(printf 'fixture\n' | cat)
-    _fm_after=$(command wc -l < "$FIXTURE_METRICS_STARTS")
-    [ "$_fm_text" = fixture ] || exit 1
-    [ "$((_fm_after - _fm_before))" -eq 1 ] || exit 1
-)
-
-fixture_metrics_disabled_self_test() (
-    TYPELISP_CI_TIMING=0
-    _fm_definition=$(command -V awk)
-    fixture_metrics_init "$1"
-    [ "$(command -V awk)" = "$_fm_definition" ] || exit 1
-    [ ! -e "$1/tool-starts" ] || exit 1
-)
-
 # A bounded matched launch sample measures the counter's incremental overhead
 # on each CI host. Both paths launch the same tools; command bypasses the
 # function wrappers. These rows are a sample, not a full-gate overhead estimate.

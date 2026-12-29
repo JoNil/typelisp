@@ -876,13 +876,24 @@
           (io-windows-open path (cast flags : i32) (cast mode : i32)))
         (linux-syscall-open path flags mode)))))
 
+;: Cap a Windows I/O count at 1 GiB so i32 counts and results never wrap.
+(define (windows-io-chunk-count [count : i64]) : i32
+  (cond
+    [(<= count 0) (cast 0 : i32)]
+    [(> count 1073741824) (cast 1073741824 : i32)]
+    [else (cast count : i32)]))
+
 ;: Dispatch a platform `read` call and return its byte count or negative status.
 (unsafe
   (define (platform-read [fd : i64] [buf : (MutPtr u8)] [count : i64]) : i64
     (unsafe
       (cfg
         windows
-        (cast (io-windows-read (cast fd : i32) buf (cast count : i32)) : i64)
+        (begin
+          (when (< count 0) (set-error-code 22) (return -1))
+          (cast
+            (io-windows-read (cast fd : i32) buf (windows-io-chunk-count count))
+            : i64))
         (linux-syscall-read fd buf count)))))
 
 ;: Dispatch a platform `write` call and return its byte count or negative status.
@@ -891,7 +902,14 @@
     (unsafe
       (cfg
         windows
-        (cast (io-windows-write (cast fd : i32) buf (cast count : i32)) : i64)
+        (begin
+          (when (< count 0) (set-error-code 22) (return -1))
+          (cast
+            (io-windows-write
+              (cast fd : i32)
+              buf
+              (windows-io-chunk-count count))
+            : i64))
         (linux-syscall-write fd buf count)))))
 
 ;: Dispatch a platform `close` call and return zero or negative status.
@@ -1595,7 +1613,6 @@
   (IoFloatNoF64)
   (IoFloatSomeF64 f64))
 
-;: Internal exact decimal components used by the f64 parser.
 (defenum IoFloatMaybeDecimal
   (IoFloatNoDecimal)
   (IoFloatSomeDecimal bool BigNum i64))
@@ -1633,141 +1650,83 @@
           (BigNum r.limbs (+ len 1)))
         r))))
 
-;: Parse decimal text into exact sign, significand, and decimal exponent.
+(define float-midpoint-digits : i64
+  768)
+
 (define (float-parse-decimal [text : String]) : IoFloatMaybeDecimal
   (let
     [n : i64 (string-length text)]
-    [index : i64 0]
-    [negative : bool false]
+    [negative : bool (and (> n 0) (= (string-ref text 0) '-'))]
+    [index : i64
+      (if negative
+        1
+        0)]
     [significand : BigNum (stdlib.io.bn-zero)]
-    [int-digits : i64 0]
-    [frac-digits : i64 0]
-    [exp-negative : bool false]
-    [exp-value : i64 0]
-    [exp-digits : i64 0]
-    (if (= n 0)
-      (IoFloatNoDecimal)
-      (begin
-        (if (= (string-ref text 0) '-')
-          (begin
-            (set! negative true)
-            (set! index 1))
-          unit)
-        (while (if (< index n)
-          (stdlib.io.float-decimal-digit? (string-ref text index))
-          false)
-          (let
-            [digit : i64
-              (stdlib.io.float-decimal-digit-value (string-ref text index))]
-            (begin
-              (set!
-                significand
-                (stdlib.io.float-bn-append-digit significand digit))
-              (set! int-digits (+ int-digits 1))
-              (set! index (+ index 1)))))
+    [kept : i64 0]
+    [sticky : bool false]
+    [fractional : bool false]
+    [digits : i64 0]
+    [decimal-exp : i64 0]
+    (while (< index n)
+      (let
+        [c : char (string-ref text index)]
         (cond
-          [(= (+ int-digits frac-digits) 0) (IoFloatNoDecimal)]
-          [(= index n) (IoFloatSomeDecimal negative significand 0)]
-          [(= (string-ref text index) '.')
-            (begin
-              (set! index (+ index 1))
-              (while (if (< index n)
-                (stdlib.io.float-decimal-digit? (string-ref text index))
-                false)
-                (let
-                  [digit : i64
-                    (stdlib.io.float-decimal-digit-value
-                      (string-ref text index))]
-                  (begin
-                    (set!
-                      significand
-                      (stdlib.io.float-bn-append-digit significand digit))
-                    (set! frac-digits (+ frac-digits 1))
-                    (set! index (+ index 1)))))
-              (if (= frac-digits 0)
-                (IoFloatNoDecimal)
-                (begin
-                  (if (if (< index n)
-                    (stdlib.io.float-exponent-char? (string-ref text index))
-                    false)
-                    (begin
-                      (set! index (+ index 1))
-                      (if (if (< index n)
-                        (= (string-ref text index) '-')
-                        false)
-                        (begin
-                          (set! exp-negative true)
-                          (set! index (+ index 1)))
-                        (if (if (< index n)
-                          (= (string-ref text index) '+')
-                          false)
-                          (set! index (+ index 1))
-                          unit))
-                      (while (if (< index n)
-                        (stdlib.io.float-decimal-digit? (string-ref text index))
-                        false)
-                        (let
-                          [digit : i64
-                            (stdlib.io.float-decimal-digit-value
-                              (string-ref text index))]
-                          (begin
-                            (if (< exp-value 4000)
-                              (set! exp-value (+ (* exp-value 10) digit))
-                              unit)
-                            (set! exp-digits (+ exp-digits 1))
-                            (set! index (+ index 1)))))
-                      (if (= exp-digits 0)
-                        (set! index (+ n 1))
-                        unit))
-                    unit)
-                  (if (!= index n)
-                    (IoFloatNoDecimal)
-                    (IoFloatSomeDecimal
-                      negative
-                      significand
-                      (-
-                        (if exp-negative
-                          (- 0 exp-value)
-                          exp-value)
-                        frac-digits))))))]
-          [(stdlib.io.float-exponent-char? (string-ref text index))
-            (begin
-              (set! index (+ index 1))
-              (if (if (< index n)
-                (= (string-ref text index) '-')
-                false)
-                (begin
-                  (set! exp-negative true)
-                  (set! index (+ index 1)))
-                (if (if (< index n)
-                  (= (string-ref text index) '+')
-                  false)
-                  (set! index (+ index 1))
-                  unit))
-              (while (if (< index n)
-                (stdlib.io.float-decimal-digit? (string-ref text index))
-                false)
-                (let
-                  [digit : i64
-                    (stdlib.io.float-decimal-digit-value
-                      (string-ref text index))]
-                  (begin
-                    (if (< exp-value 4000)
-                      (set! exp-value (+ (* exp-value 10) digit))
-                      unit)
-                    (set! exp-digits (+ exp-digits 1))
-                    (set! index (+ index 1)))))
-              (if (if (= exp-digits 0)
-                true
-                (!= index n))
-                (IoFloatNoDecimal)
-                (IoFloatSomeDecimal
-                  negative
-                  significand
-                  (if exp-negative
-                    (- 0 exp-value)
-                    exp-value))))]
-          [else (IoFloatNoDecimal)])))))
+          [(stdlib.io.float-decimal-digit? c)
+            (let
+              [digit : i64 (stdlib.io.float-decimal-digit-value c)]
+              (+= digits 1)
+              (when fractional (-= decimal-exp 1))
+              (cond
+                [(= kept stdlib.io.float-midpoint-digits)
+                  (+= decimal-exp 1)
+                  (when (!= digit 0) (set! sticky true))]
+                [(or (!= digit 0) (> kept 0))
+                  (set!
+                    significand
+                    (stdlib.io.float-bn-append-digit significand digit))
+                  (+= kept 1)]
+                [else unit]))]
+          [(and (= c '.') (not fractional) (> digits 0))
+            (set! fractional true)
+            (set! digits 0)]
+          [else (break)])
+        (+= index 1)))
+    (when (= digits 0) (return (IoFloatNoDecimal)))
+    (when
+      (< index n)
+      (unless
+        (stdlib.io.float-exponent-char? (string-ref text index))
+        (return (IoFloatNoDecimal)))
+      (+= index 1)
+      (let
+        [exp-negative : bool (and (< index n) (= (string-ref text index) '-'))]
+        [exp-value : i64 0]
+        (when
+          (and (< index n) (or exp-negative (= (string-ref text index) '+')))
+          (+= index 1))
+        (when (= index n) (return (IoFloatNoDecimal)))
+        (while (< index n)
+          (let
+            [c : char (string-ref text index)]
+            (unless
+              (stdlib.io.float-decimal-digit? c)
+              (return (IoFloatNoDecimal)))
+            (when
+              (<= exp-value (+ n 324))
+              (set!
+                exp-value
+                (+ (* exp-value 10) (stdlib.io.float-decimal-digit-value c))))
+            (+= index 1)))
+        (+=
+          decimal-exp
+          (if exp-negative
+            (neg exp-value)
+            exp-value))))
+    (when
+      sticky
+      (set! significand (stdlib.io.float-bn-append-digit significand 1))
+      (-= decimal-exp 1))
+    (IoFloatSomeDecimal negative significand decimal-exp)))
 
 ;: Index of the highest set bit of m.
 (define (ftoa-msb-index [m : u64]) : i64
@@ -1974,6 +1933,21 @@
           (set! i (+ i 1))))
       result)))
 
+(define (float-pow5 [power : i64]) : BigNum
+  (let
+    [value : BigNum (stdlib.io.bn-from-u64 (cast 1 : u64))]
+    [left : i64 power]
+    [tail : u64 (cast 1 : u64)]
+    (while (>= left 13)
+      (set! value (bn-mul-u32 value (cast 1220703125 : u64)))
+      (-= left 13))
+    (while (> left 0)
+      (set! tail (* tail (cast 5 : u64)))
+      (-= left 1))
+    (if (> tail (cast 1 : u64))
+      (bn-mul-u32 value tail)
+      value)))
+
 ;: Convert exact decimal components to an IEEE-754 binary64 value with exact
 ;: bignum arithmetic, rounding the ratio num/den once.
 (define (float-decimal-to-f64-exact
@@ -1986,48 +1960,43 @@
         (shl (cast 1 : u64) 63)
         (cast 0 : u64))]
     [num : BigNum significand]
-    [den : BigNum (stdlib.io.bn-from-u64 (cast 1 : u64))]
-    (if (= num.len 0)
-      (IoFloatSomeF64 (__tl_float_from_bits sign-bit))
-      (begin
-        (if (>= decimal-exp 0)
-          (set! num (stdlib.io.bn-mul-pow10 num decimal-exp))
-          (set! den (stdlib.io.bn-mul-pow10 den (- 0 decimal-exp))))
-        (let
-          [e : i64 (stdlib.io.float-ratio-floor-log2 num den)]
-          [two52 : u64 0x10000000000000]
-          [two53 : u64 0x20000000000000]
-          (if (> e 1023)
-            (IoFloatNoF64)
-            (if (>= e -1022)
-              (let
-                [m0 : u64 (stdlib.io.float-round-scaled-u64 num den (- 52 e))]
-                [m : u64 m0]
-                [exp : i64 e]
-                (begin
-                  (if (= m two53)
-                    (begin
-                      (set! m two52)
-                      (set! exp (+ exp 1)))
-                    unit)
-                  (if (> exp 1023)
-                    (IoFloatNoF64)
-                    (IoFloatSomeF64
-                      (__tl_float_from_bits
-                        (bit-or
-                          sign-bit
-                          (bit-or
-                            (shl (cast (+ exp 1023) : u64) 52)
-                            (- m two52))))))))
-              (let
-                [m : u64 (stdlib.io.float-round-scaled-u64 num den 1074)]
-                (if (= m (cast 0 : u64))
-                  (IoFloatSomeF64 (__tl_float_from_bits sign-bit))
-                  (if (>= m two52)
-                    (IoFloatSomeF64
-                      (__tl_float_from_bits
-                        (bit-or sign-bit (shl (cast 1 : u64) 52))))
-                    (IoFloatSomeF64 (__tl_float_from_bits (bit-or sign-bit m)))))))))))))
+    [binary-exp : i64
+      (if (< decimal-exp 0)
+        decimal-exp
+        0)]
+    (when
+      (or
+        (= num.len 0)
+        (< decimal-exp (- -324 stdlib.io.float-midpoint-digits)))
+      (return (IoFloatSomeF64 (__tl_float_from_bits sign-bit))))
+    (when
+      (or (> decimal-exp 308) (and (>= decimal-exp 0) (> num.len 32)))
+      (return (IoFloatNoF64)))
+    (when (> decimal-exp 0) (set! num (stdlib.io.bn-mul-pow10 num decimal-exp)))
+    (let
+      [den : BigNum (stdlib.io.float-pow5 (neg binary-exp))]
+      [e : i64 (+ (stdlib.io.float-ratio-floor-log2 num den) binary-exp)]
+      [two52 : u64 0x10000000000000]
+      [two53 : u64 0x20000000000000]
+      (when (> e 1023) (return (IoFloatNoF64)))
+      (let
+        [shift : i64
+          (if (< e -1022)
+            1074
+            (- 52 e))]
+        [m : u64
+          (stdlib.io.float-round-scaled-u64 num den (+ shift binary-exp))]
+        (when
+          (< e -1022)
+          (return (IoFloatSomeF64 (__tl_float_from_bits (bit-or sign-bit m)))))
+        (when (= m two53) (set! m two52) (+= e 1))
+        (if (> e 1023)
+          (IoFloatNoF64)
+          (IoFloatSomeF64
+            (__tl_float_from_bits
+              (bit-or
+                sign-bit
+                (bit-or (shl (cast (+ e 1023) : u64) 52) (- m two52))))))))))
 
 ;: Convert exact decimal components to an IEEE-754 binary64 value.
 ;: Clinger's fast path first: a significand below 2^53 and 10^|e| for
@@ -2835,6 +2804,28 @@
         (ErrIoUnit (IoUnsupported (file-handle-invalid-message)))
         (ErrIoUnit (error-from-label "file-close" status))))))
 
+(defstruct FileInput
+  (:cleanup cleanup-file-input)
+  (handle FileHandle (:opaque) (:owned)))
+
+(define (empty-file-input) : FileInput
+  (FileInput (FileHandle 0)))
+
+(define (file-input [handle : FileHandle]) : FileInput
+  (FileInput handle))
+
+(define (file-input-read [input : (& FileInput)] [count : i64]) : ResultIoRead
+  (file-read-chunk (& input.handle) count))
+
+(define (file-input-close! [input : (&mut FileInput)]) : ResultIoUnit
+  (let
+    [token input.handle.token]
+    (when
+      (= token 0)
+      (return (ErrIoUnit (IoUnsupported (file-handle-invalid-message)))))
+    (set! input.handle.token 0)
+    (file-close (FileHandle token))))
+
 ;: Set an open file's position to an absolute byte offset.
 ;:
 ;: Seeking is not yet part of the safe surface.
@@ -3242,6 +3233,59 @@
     (when (< available 0) (panic "tl: stdin failed\n"))
     (= available 0)))
 
+;: Read up to `limit` stdin bytes, or up to and past the next LF when `line?`,
+;: holding the shared stdin lock for the whole call. On read failure, captures
+;: `(last-error-code)` before releasing the lock and writes it to `status-out`
+;: (or `-1` if zero) instead of panicking. `eof` is true when EOF was observed.
+(unsafe
+  (define (stdin-read-until-status
+    [limit : i64]
+    [line? : bool]
+    [status-out : (MutPtr i64)]) : StdinRead
+    (let
+      [out : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 0))]
+      [status : i64 1]
+      [err : i64 0]
+      [done : bool false]
+      (unsafe
+        (stdin-hold! true)
+        (while (and (not done) (< out.len limit))
+          (set! status (stdin-fill-locked!))
+          (if (<= status 0)
+            (begin
+              (when
+                (< status 0)
+                (set! err (last-error-code))
+                (when (= err 0) (set! err -1)))
+              (set! done true))
+            (let
+              [want : i64 (- limit out.len)]
+              [size : i64
+                (if (< status want)
+                  status
+                  want)]
+              [newline : i64
+                (if line?
+                  (string.string-runtime-index-of-byte
+                    (ptr-offset
+                      (int->ptr stdin-buffer.data : (Ptr u8))
+                      stdin-buffer.start)
+                    size
+                    (cast 10 : u8))
+                  -1)]
+              (set! done (>= newline 0))
+              (set!
+                out
+                (stdin-take-locked!
+                  out
+                  (if done
+                    newline
+                    size)))
+              (when done (set! stdin-buffer.start (+ stdin-buffer.start 1))))))
+        (stdin-hold! false)
+        (ptr-write! status-out err))
+      (StdinRead out (= status 0)))))
+
 ;: Read one stdin line without the trailing newline and report post-read EOF.
 ;:
 ;: The returned buffer is allocated in the active arena. Blank lines return an
@@ -3249,35 +3293,12 @@
 ;: returns that line's bytes with `eof` true.
 (define (stdin-read-line) : StdinRead
   (let
-    [out : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 0))]
-    [status : i64 1]
-    [done : bool false]
-    (unsafe
-      (stdin-hold! true)
-      (while (not done)
-        (set! status (stdin-fill-locked!))
-        (if (<= status 0)
-          (set! done true)
-          (let
-            [newline : i64
-              (string.string-runtime-index-of-byte
-                (ptr-offset
-                  (int->ptr stdin-buffer.data : (Ptr u8))
-                  stdin-buffer.start)
-                status
-                (cast 10 : u8))]
-            (set! done (>= newline 0))
-            (set!
-              out
-              (stdin-take-locked!
-                out
-                (if done
-                  newline
-                  status)))
-            (when done (set! stdin-buffer.start (+ stdin-buffer.start 1))))))
-      (stdin-hold! false))
-    (when (< status 0) (panic "tl: stdin failed\n"))
-    (StdinRead out (= status 0))))
+    [err : i64 0]
+    [got : StdinRead
+      (unsafe
+        (stdin-read-until-status 9223372036854775807 true (ptr-addr-of err)))]
+    (when (!= err 0) (panic "tl: stdin failed\n"))
+    got))
 
 ;: Read up to `count` bytes from stdin and report post-read EOF. Blocks until
 ;: `count` bytes or the end of input arrive.
@@ -3338,7 +3359,10 @@
 (define (read-stdin-bytes [count : i64]) : byte_buf.ByteBuf
   (stdin-read-buffer (stdin-read-bytes count)))
 
-;: Write borrowed bytes to stdout without adding a newline.
+;: Write borrowed bytes to stdout without adding a newline. On Linux, stdout
+;: inherits `SIGPIPE` (normally terminates the process, exit `141` in a shell;
+;: if `SIGPIPE` is ignored by the parent, writes return an error and exit `134`;
+;: socket writes already use `MSG_NOSIGNAL`).
 (define (stdout-write [contents : (& contents bytes)]) : unit
   (let
     [status : i64

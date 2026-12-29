@@ -175,3 +175,29 @@
 (define (windows-system-imports) : (__tl_dyn-array n.SystemImport)
   (windows-system-imports-from-bindings
     (& runtime.compiler-runtime-bindings-text)))
+
+;; Exact 12-symbol freestanding Windows runtime import boundary (#7423):
+;; 11 kernel32.dll functions plus ntdll.dll NtCreateFile. No other ntdll or
+;; DLL symbol is admitted on the freestanding Windows external-link contract.
+(define freestanding-kernel32-allowlist : (Array String 11)
+  (array
+    "ConvertThreadToFiber"
+    "CreateFiberEx"
+    "ExitProcess"
+    "GetCommandLineA"
+    "GetStdHandle"
+    "SetThreadStackGuarantee"
+    "SetUnhandledExceptionFilter"
+    "SwitchToFiber"
+    "VirtualAlloc"
+    "VirtualFree"
+    "WriteFile"))
+
+(define (freestanding-core-import? [dll : (& str)] [symbol : (& str)]) : bool
+  (cond
+    [(string.eq dll "kernel32.dll")
+      (any? [i
+        (iterator.range 0 (array-length freestanding-kernel32-allowlist))]
+        (string.eq symbol (& (array-ref freestanding-kernel32-allowlist i))))]
+    [(string.eq dll "ntdll.dll") (string.eq symbol "NtCreateFile")]
+    [else false]))

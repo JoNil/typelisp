@@ -1,5 +1,6 @@
 (import stdlib.byte_buf)
 (import stdlib.io)
+(import stdlib.fs)
 (import stdlib.iterator)
 (import stdlib.net.http_body_decode as body)
 (import stdlib.net.http_body_encode as encode)
@@ -2139,7 +2140,145 @@
     0
     "abandonment performs no I/O"))
 
+(define (file-source
+  [path : (& str)]
+  [plan : (& input http.HttpRequestBodyPlan)]) : (source.HttpBodySource input)
+  (match (source.body-file
+    path
+    (source.body-descriptor
+      plan
+      (source.default-source-limits)
+      (http.HttpHeaderSensitive))
+    (& (encode.default-request-body-limits)))
+    [(HttpBodyFileReady attempt _) attempt]
+    [_ (io.panic "file rejected")]))
+
+(define (closed-file
+  [report : (& exchange.HttpExchangeSourceReport)]
+  [fills : i64]) : unit
+  (test.assert-i64-eq report.counts.fills fills "file reads")
+  (test.assert-i64-eq report.counts.closes 1 "one file close")
+  (test.assert-i64-eq report.counts.finalizes 0 "no finish on abort")
+  (match (& report.close)
+    [(HttpBodyClosed) unit]
+    [_ (io.panic "file close")]))
+
+(define (file-abort [path : (& str)] [mode : i64]) : unit
+  (reset-script "HTTP/1.1 204 No Content\r\n\r\n" 0)
+  (let
+    [length : i64
+      (if (= mode 4)
+        0
+        5)]
+    [plan (http.HttpRequestPlanFixed length)]
+    [intent (http.HttpRequestBodyFixed length)]
+    [head-size : i64
+      (string-length
+        "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\n")]
+    (set! script-final-after-bytes (+ length head-size))
+    (set! script-write-limit 1)
+    (when
+      (= mode 0)
+      (set! script-write-event-at (+ head-size 2))
+      (set!
+        script-write-event
+        (exchange.HttpExchangeTerminal (body.HttpBodyIoFailure))))
+    (match (drive-source
+      (source-started
+        (start-source
+          (file-source path (& plan))
+          (request-headers)
+          intent
+          (if (= mode 3)
+            0
+            2)))
+      mode
+      0
+      512)
+      [(HttpExchangeSourceFailed error report)
+        (test.assert-true
+          (match error.cause
+            [(HttpExchangeTransport (HttpBodyIoFailure)) (= mode 0)]
+            [(HttpExchangeTransport (HttpBodyCancelled)) (= mode 1)]
+            [(HttpExchangeTransport (HttpBodyTimeout)) (= mode 2)]
+            [(HttpExchangeRequestBodyError _) (= mode 3)]
+            [(HttpExchangeSourceError (HttpBodyOverproduced)) (>= mode 4)]
+            [_ false])
+          "file primary failure")
+        (test.assert-i64-eq
+          error.counts.request-payload-accepted
+          (if (< mode 3)
+            1
+            (if (= mode 3)
+              0
+              length))
+          "file wire progress")
+        (test.assert-i64-eq report.counts.produced length "file staged bytes")
+        (closed-file
+          (& report)
+          (if (= mode 5)
+            2
+            1))]
+      [_ (io.panic "file failure expected")])
+    (test.assert-i64-eq script-close-calls 1 "closed failed transport")))
+
+(define (file-fixtures) : unit
+  (match (fs.try-create-temp-dir "typelisp-file-exchange")
+    [(ErrIoString _) (io.panic "temp dir")]
+    [(OkIoString directory)
+      (let
+        [path (fs.path-join (& directory) "upload")]
+        [plan (http.HttpRequestPlanFixed 5)]
+        [intent (http.HttpRequestBodyFixed 5)]
+        (io.write-file (& path) (byte_buf.str-as-bytes "hello!"))
+        (for [mode (iterator.range 0 6)]
+          (file-abort (& path) mode))
+        (reset-script "" 0)
+        (match (start-source
+          (file-source (& path) (& plan))
+          (http.headers-append
+            (request-headers)
+            (header "Expect" "100-continue"))
+          intent
+          2)
+          [(HttpExchangeSourceRejected
+            (HttpExchangeUnsupportedExpect)
+            report
+            connection)
+            (closed-file (& report) 0)
+            (exchange.exchange-close connection)]
+          [_ (io.panic "file expect preflight")])
+        (test.assert-i64-eq script-written 0 "no Expect write")
+        (reset-script "" 0)
+        (closed-file
+          (&
+            (exchange.retire-pending-source
+              (source-started
+                (start-source
+                  (file-source (& path) (& plan))
+                  (request-headers)
+                  intent
+                  2))))
+          0)
+        (test.assert-i64-eq script-close-calls 1 "pending abandoned")
+        (source-wire-fixture
+          (file-source (& path) (& plan))
+          (request-headers)
+          intent
+          "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\nh"
+          2
+          1
+          (string-length
+            "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\nh")
+          5)
+        (test.assert-i64-eq (fs.remove-file-status (& path)) 0 "remove upload")
+        (test.assert-i64-eq
+          (fs.remove-dir-status (& directory))
+          0
+          "remove folder"))]))
+
 (define (source-upload-fixtures) : unit
+  (file-fixtures)
   (let
     [fixed-head : String
       "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\n"]

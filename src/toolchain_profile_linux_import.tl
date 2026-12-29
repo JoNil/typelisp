@@ -35,11 +35,12 @@
             [_ (t.ObservedSharedObject)])]
         [_ (t.ObservedOther)])]))
 
-;: Observe every request file beneath its bound root: no symlink or `..`
-;: escape, the acquired file's size and full SHA-256, and its kind from its
-;: leading bytes. Every default search root must also still be a real
-;: directory beneath its root. The first failing row rejects the whole
-;: binding.
+;: Observe every request file beneath its bound root: no lexical `..` escape,
+;: the acquired file's size and full SHA-256, and its kind from its leading
+;: bytes. On Linux symlinks are followed with bounded depth while dangling
+;: links, loops and non-regular nodes are rejected. Every default search root
+;: must also still be a directory beneath its root. The first failing row
+;: rejects the whole binding.
 (define (observe-linux-files
   [request : (& r t.LinuxImportRequest)]
   [roots : (& b (__tl_dyn-array n.NativeRootBinding))]) : LinuxObserveOutcome

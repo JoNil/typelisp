@@ -218,6 +218,7 @@
     [edges : (& all (__tl_dyn-array tree.TreeEdge)) (tree_edges.slots all)]
     [state : build.BuildPackageGraphState
       (build.build-package-graph-initial-state root-path)]
+    (set! state.check-names false)
     (for [pass (iterator.range 0 2)]
       (for [index (iterator.range 0 (tree_edges.len all))]
         (let
@@ -235,15 +236,20 @@
                 (return (build.ResultBuildPackageGraphState.Err failure))]
               [(Ok manifest)
                 (let
-                  [checkout : String
+                  [manifest-dir : String
                     (load.compiler-load-dirname
                       (string.copy (& edge.manifest-path)))]
+                  [checkout : String
+                    (build.build-package-checkout-root
+                      (& manifest-dir)
+                      (& edge.subdir))]
                   [provenance : build.BuildPackageSourceProvenance
                     (if (string.eq (& edge.remote) "")
                       (build.BuildPackageSourceProvenance.Local)
                       (build.BuildPackageSourceProvenance.Fetched
                         (string.copy (& dep.alias))
                         (string.copy (& checkout))
+                        (string.copy (& edge.subdir))
                         (build.build-package-cache-remote
                           (& dep.path)
                           (& checkout))))]
@@ -381,7 +387,7 @@
     [dep-inputs : build_run_core.SourceToolNativeLink
       (match (build.build-package-graph-link-inputs
         force-source?
-        true
+        (& (build.Report))
         (& graph.order)
         (pkg_profile.clone-package-profile (& profile))
         (be_state.clone-compiler-backend-target (& target)))

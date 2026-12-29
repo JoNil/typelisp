@@ -246,6 +246,30 @@
     (imap.grow! (&mut i))
     (+ (exercise-smap (&mut m)) (exercise-imap (&mut i)))))
 
+(define (set-forged-slots-ok?) : bool
+  (let
+    [minimum : i64 (- -9223372036854775807 1)]
+    [size : i64 0]
+    (while (< size 8)
+      (let
+        [s : iset.Set
+          (iset.Set (__tl_make-array iset.GeneratedHashmapSlot size) 0 0)]
+        (when (iset.contains? (& s) 0) (return false))
+        (iset.remove! s minimum)
+        (iset.insert! s minimum)
+        (iset.insert! s 0)
+        (iset.insert! s -1)
+        (iset.grow (&mut s))
+        (unless
+          (and
+            (= (iset.len (& s)) 3)
+            (iset.contains? (& s) minimum)
+            (iset.contains? (& s) 0)
+            (iset.contains? (& s) -1))
+          (return false)))
+      (+= size 1))
+    true))
+
 (define (main) : i64
   (let
     [acc : i64 0]
@@ -267,6 +291,6 @@
         (set! cases (+ cases 1)))
       (set! round (+ round 1)))
     (set! acc (+ acc (forged-slots-case)))
-    (if (= cases 12)
+    (if (and (= cases 12) (set-forged-slots-ok?))
       42
       (+ 1 (bit-and acc 0)))))

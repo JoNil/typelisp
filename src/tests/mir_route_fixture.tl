@@ -102,6 +102,7 @@
         (sym_i64_env.sym-i64-empty)
         (build.SourceToolLint.Disabled)
         false
+        false
         (&mut links))
         [(Err message)
           (io.print-error (& message))
@@ -184,6 +185,7 @@
       (be_state.CompilerBackendMode.Sse2)
       (sym_i64_env.sym-i64-empty)
       (build.SourceToolLint.Disabled)
+      false
       false
       (&mut links))
       [(Err message)

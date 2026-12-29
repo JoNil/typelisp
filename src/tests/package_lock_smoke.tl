@@ -201,7 +201,7 @@
     [source : String]
     [kind : i64]) : unit
     (match (package_lock_core.package-lock-transaction-commit
-      (& (lock_controls.capture (& (fs.current-dir))))
+      (& (lock_controls.empty))
       snapshot
       source)
       [(Err message) (package-lock-transaction-test-fail message)]
@@ -219,12 +219,13 @@
 
 (cfg
   test
-  (define (package-lock-transaction-test-expect-error
+  (define (package-lock-transaction-test-expect-error-with-controls
+    [controls : (& lock_controls.PackageLockTestControls)]
     [snapshot : package_lock_core.PackageEditSnapshot]
     [source : String]
     [needle : String]) : unit
     (match (package_lock_core.package-lock-transaction-commit
-      (& (lock_controls.capture (& (fs.current-dir))))
+      controls
       snapshot
       source)
       [(Ok _)
@@ -237,23 +238,33 @@
 
 (cfg
   test
-  (define (package-lock-transaction-test-set-fault [phase : String]) : unit
-    (let
-      [name : String "TYPELISP_PACKAGE_LOCK_TEST_FAULT"]
-      (if (env.set! (& name) (& phase))
-        unit
-        (package-lock-transaction-test-fail
-          "package-lock transaction: cannot set fault injection")))))
+  (define (package-lock-transaction-test-expect-error
+    [snapshot : package_lock_core.PackageEditSnapshot]
+    [source : String]
+    [needle : String]) : unit
+    (package-lock-transaction-test-expect-error-with-controls
+      (& (lock_controls.empty))
+      snapshot
+      source
+      needle)))
 
 (cfg
   test
-  (define (package-lock-transaction-test-clear-fault) : unit
+  (define (package-lock-transaction-test-expect-fault
+    [phase : String]
+    [snapshot : package_lock_core.PackageEditSnapshot]
+    [source : String]) : unit
     (let
-      [name : String "TYPELISP_PACKAGE_LOCK_TEST_FAULT"]
-      (if (env.unset! (& name))
-        unit
-        (package-lock-transaction-test-fail
-          "package-lock transaction: cannot clear fault injection")))))
+      [controls : lock_controls.PackageLockTestControls
+        (lock_controls.PackageLockTestControls
+          (string.copy (& phase))
+          ""
+          EnvNoString)]
+      (package-lock-transaction-test-expect-error-with-controls
+        (& controls)
+        snapshot
+        source
+        phase))))
 
 (cfg
   test
@@ -343,30 +354,24 @@
             unit
             (package-lock-transaction-test-fail
               "package-lock transaction: conflict overwrote winner"))
-          (package-lock-transaction-test-set-fault "before-stage")
-          (package-lock-transaction-test-expect-error
+          (package-lock-transaction-test-expect-fault
+            "before-stage"
             (package-lock-transaction-test-snapshot (string.copy path))
-            (string.copy source-c)
-            "before-stage")
-          (package-lock-transaction-test-clear-fault)
-          (package-lock-transaction-test-set-fault "during-stage")
-          (package-lock-transaction-test-expect-error
+            (string.copy source-c))
+          (package-lock-transaction-test-expect-fault
+            "during-stage"
             (package-lock-transaction-test-snapshot (string.copy path))
-            (string.copy source-c)
-            "during-stage")
-          (package-lock-transaction-test-clear-fault)
+            (string.copy source-c))
           (if (string.eq
             (package-lock-transaction-test-read (string.copy collision))
             collision-source)
             unit
             (package-lock-transaction-test-fail
               "package-lock transaction: removed another staging owner"))
-          (package-lock-transaction-test-set-fault "before-replace")
-          (package-lock-transaction-test-expect-error
+          (package-lock-transaction-test-expect-fault
+            "before-replace"
             (package-lock-transaction-test-snapshot (string.copy path))
-            source-c
-            "before-replace")
-          (package-lock-transaction-test-clear-fault)
+            source-c)
           (if (string.eq
             (package-lock-transaction-test-read (string.copy path))
             source-b)
@@ -374,6 +379,29 @@
             (package-lock-transaction-test-fail
               "package-lock transaction: injected failure changed lock"))
           (package-lock-transaction-test-cleanup root path collision))])))
+
+(test
+  package-lock-controls-capture-cfg-gate
+  (let
+    [name : String "TYPELISP_PACKAGE_LOCK_TEST_FAULT"]
+    [saved : env.EnvMaybeString (env.get (& name))]
+    (env.set! (& name) "before-replace")
+    (let
+      [captured : lock_controls.PackageLockTestControls
+        (lock_controls.capture (& (fs.current-dir)))]
+      (match saved
+        [(EnvNoString)
+          (env.unset! (& name))
+          unit]
+        [(EnvSomeString value)
+          (env.set! (& name) (& value))
+          unit])
+      (let
+        [expected : String (cfg package-lock-test-controls "before-replace" "")]
+        (unless
+          (string.eq (& captured.fault) (& expected))
+          (io.panic
+            "package-lock: capture must obey package-lock-test-controls cfg"))))))
 
 ;; Stage write failure with a failing stage removal: the write error wins,
 ;; and the removal is attempted (it removes a removable stage file).
@@ -537,3 +565,40 @@
 (test
   package-lock-stage-failure-keeps-first-error
   (package-lock-stage-failed-test))
+
+(test
+  package-lock-optional-subdir-and-general-url
+  (let
+    [source : String
+      "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"sub\") (url \"https://git.example.test:8443/team/mono.git\") (pin (branch \"main\")) (subdir \"packages/sublib\") (context normal) (targets all) (commit \"1111111111111111111111111111111111111111\"))))"]
+    [expected : String
+      "(typelisp-lock\n  (version \"v2\")\n  (dependencies\n    (dependency\n      (alias \"sub\")\n      (url \"https://git.example.test:8443/team/mono.git\")\n      (pin (branch \"main\"))\n      (subdir \"packages/sublib\")\n      (context normal)\n      (targets all)\n      (commit \"1111111111111111111111111111111111111111\"))\n  ))\n"]
+    (unless
+      (and
+        (match (package_lock_core.package-lock-parse (& source))
+          [(Err _) false]
+          [(Ok lock)
+            (and
+              (string.eq
+                (package_lock_core.package-lock-emit (& lock))
+                expected)
+              (match (package_lock_core.package-lock-entry-list-lookup
+                (& lock.entries)
+                "sub")
+                [(No) false]
+                [(Some entry)
+                  (and
+                    (string.eq
+                      (& entry.url)
+                      "https://git.example.test:8443/team/mono.git")
+                    (string.eq (& entry.subdir) "packages/sublib"))]))])
+        (package-lock-parse-rejects?
+          "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"sub\") (url \"https://git.example.test/team/mono.git\") (pin (branch \"main\")) (subdir \"../escape\") (context normal) (targets all) (commit \"1111111111111111111111111111111111111111\"))))"
+          "package-lock: dependency subdir must be a clean relative POSIX path")
+        (package-lock-parse-rejects?
+          "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"sub\") (url \"https://git.example.test/team/mono.git\") (pin (branch \"main\")) (subdir \"\") (context normal) (targets all) (commit \"1111111111111111111111111111111111111111\"))))"
+          "package-lock: dependency subdir must be a clean relative POSIX path")
+        (package-lock-parse-rejects?
+          "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"sub\") (url \"https://git.example.test/team/mono.git\") (pin (branch \"main\")) (subdir \"a\") (subdir \"b\") (context normal) (targets all) (commit \"1111111111111111111111111111111111111111\"))))"
+          "package-lock: duplicate dependency field `subdir`"))
+      (io.panic "package-lock: optional subdir round-trip or validation failed"))))

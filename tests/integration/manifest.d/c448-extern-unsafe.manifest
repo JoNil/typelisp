@@ -1,0 +1,5 @@
+# Unsafe externs used as values, data and static initializers inside `unsafe`.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+extern_unsafe_data|all|0,1,2|tests/integration/extern_unsafe_data.tl|42|-|-|benchmarks/extern_data_memory/baseline.c|stage-stdlib
+extern_unsafe_value|all|0,1,2|tests/integration/extern_unsafe_value.tl|42|-|-|benchmarks/c_abi_extern_value/baseline.c|-

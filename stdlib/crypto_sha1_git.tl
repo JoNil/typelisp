@@ -108,42 +108,6 @@
     (cast 0 : u64)
     true))
 
-;: Rotate one 32-bit word left by a checked nonzero count below 32.
-(define (rotate-left [value : u32] [count : i64]) : u32
-  (bit-or (shl value (cast count : u64)) (shr value (cast (- 32 count) : u64))))
-
-;: SHA-1 choose function used in rounds 0 through 19.
-(define (choose [x : u32] [y : u32] [z : u32]) : u32
-  (bit-xor (bit-and x y) (bit-and (bit-not x) z)))
-
-;: SHA-1 majority function used in rounds 40 through 59.
-(define (majority [x : u32] [y : u32] [z : u32]) : u32
-  (bit-xor (bit-and x y) (bit-and x z) (bit-and y z)))
-
-;: Select the fixed SHA-1 Boolean function for one public round number.
-(define (round-function [round : i64] [b : u32] [c : u32] [d : u32]) : u32
-  (cond
-    [(< round 20) (choose b c d)]
-    [(< round 40) (bit-xor b c d)]
-    [(< round 60) (majority b c d)]
-    [else (bit-xor b c d)]))
-
-;: Select the fixed SHA-1 additive constant for one public round number.
-(define (round-constant [round : i64]) : u32
-  (cond
-    [(< round 20) 0x5a827999]
-    [(< round 40) 0x6ed9eba1]
-    [(< round 60) 0x8f1bbcdc]
-    [else 0xca62c1d6]))
-
-;: Load one network-order 32-bit word from a validated block offset.
-(define (load-word-be [block : (& block (Array u8 64))] [offset : i64]) : u32
-  (bit-or
-    (shl (cast (array-ref block offset) : u32) (cast 24 : u64))
-    (shl (cast (array-ref block (+ offset 1)) : u32) (cast 16 : u64))
-    (shl (cast (array-ref block (+ offset 2)) : u32) (cast 8 : u64))
-    (cast (array-ref block (+ offset 3)) : u32)))
-
 ;: Store the final checked 64-bit bit count in network order.
 (define (write-bit-length!
   [block : (&mut block (Array u8 64))]
@@ -190,56 +154,126 @@
           (volatile-store! (ptr-offset data index) (cast 0 : u32)))
         (set! index (+ index 1))))))
 
-;: Compress the complete 64-byte block currently stored in `state`.
-(define (compress! [state : (&mut state GitSha1State)]) : unit
-  (let
-    [schedule : (Array u32 80) (make-array u32 80)]
-    [index : i64 0]
-    (while (< index 16)
-      (set!
-        (array-ref schedule index)
-        (load-word-be (& state.block) (* index 4)))
-      (set! index (+ index 1)))
-    (while (< index 80)
-      (set!
-        (array-ref schedule index)
-        (rotate-left
-          (bit-xor
-            (array-ref schedule (- index 3))
-            (array-ref schedule (- index 8))
-            (array-ref schedule (- index 14))
-            (array-ref schedule (- index 16)))
-          1))
-      (set! index (+ index 1)))
-    (let
-      [a : u32 (array-ref state.words 0)]
-      [b : u32 (array-ref state.words 1)]
-      [c : u32 (array-ref state.words 2)]
-      [d : u32 (array-ref state.words 3)]
-      [e : u32 (array-ref state.words 4)]
-      [round : i64 0]
-      (while (< round 80)
-        (let
-          [next : u32
-            (+
-              (rotate-left a 5)
-              (round-function round b c d)
-              e
-              (round-constant round)
-              (array-ref schedule round))]
-          (set! e d)
-          (set! d c)
-          (set! c (rotate-left b 30))
-          (set! b a)
-          (set! a next)
-          (set! round (+ round 1))))
-      (set! (array-ref state.words 0) (+ (array-ref state.words 0) a))
-      (set! (array-ref state.words 1) (+ (array-ref state.words 1) b))
-      (set! (array-ref state.words 2) (+ (array-ref state.words 2) c))
-      (set! (array-ref state.words 3) (+ (array-ref state.words 3) d))
-      (set! (array-ref state.words 4) (+ (array-ref state.words 4) e)))
+;: Compress `blocks` validated 64-byte blocks from `input` into `state.words`,
+;: volatile-wiping the 80-word schedule once after the final block.
+(unsafe
+  (define (compress!
+    [state : (&mut state GitSha1State)]
+    [input : (Ptr u8)]
+    [blocks : i64]) : unit
     (unsafe
-      (wipe-schedule-pointer! (ptr-cast (ptr-addr-of schedule) : (MutPtr u32))))))
+      (let
+        [schedule : (Array u32 80) (make-array u32 80)]
+        [w : (MutPtr u32) (ptr-cast (ptr-addr-of schedule) : (MutPtr u32))]
+        (while (> blocks 0)
+          (let
+            [words : (Ptr u32) (ptr-cast input : (Ptr u32))]
+            [index : i64 0]
+            [a : u32 (array-ref state.words 0)]
+            [b : u32 (array-ref state.words 1)]
+            [c : u32 (array-ref state.words 2)]
+            [d : u32 (array-ref state.words 3)]
+            [e : u32 (array-ref state.words 4)]
+            [round : i64 0]
+            (while (< index 16)
+              (let
+                [raw : u32 (ptr-read (ptr-offset words index))]
+                [sw : u32
+                  (bit-or (shr raw (cast 16 : u64)) (shl raw (cast 16 : u64)))]
+                (ptr-write!
+                  (ptr-offset w index)
+                  (bit-or
+                    (shr (bit-and sw (cast 0xff00ff00 : u32)) (cast 8 : u64))
+                    (shl (bit-and sw (cast 0x00ff00ff : u32)) (cast 8 : u64)))))
+              (+= index 1))
+            (while (< index 80)
+              (let
+                [x : u32
+                  (bit-xor
+                    (ptr-read (ptr-offset w (- index 3)))
+                    (ptr-read (ptr-offset w (- index 8)))
+                    (ptr-read (ptr-offset w (- index 14)))
+                    (ptr-read (ptr-offset w (- index 16))))]
+                (ptr-write!
+                  (ptr-offset w index)
+                  (bit-or (shr x (cast 31 : u64)) (shl x (cast 1 : u64)))))
+              (+= index 1))
+            (while (< round 20)
+              (let
+                [next : u32
+                  (+
+                    (bit-or (shr a (cast 27 : u64)) (shl a (cast 5 : u64)))
+                    (bit-xor d (bit-and b (bit-xor c d)))
+                    (+ e (cast 0x5a827999 : u32))
+                    (ptr-read (ptr-offset w round)))]
+                (set! e d)
+                (set! d c)
+                (set! c (bit-or (shr b (cast 2 : u64)) (shl b (cast 30 : u64))))
+                (set! b a)
+                (set! a next)
+                (+= round 1)))
+            (while (< round 40)
+              (let
+                [next : u32
+                  (+
+                    (bit-or (shr a (cast 27 : u64)) (shl a (cast 5 : u64)))
+                    (bit-xor b c d)
+                    (+ e (cast 0x6ed9eba1 : u32))
+                    (ptr-read (ptr-offset w round)))]
+                (set! e d)
+                (set! d c)
+                (set! c (bit-or (shr b (cast 2 : u64)) (shl b (cast 30 : u64))))
+                (set! b a)
+                (set! a next)
+                (+= round 1)))
+            (while (< round 60)
+              (let
+                [next : u32
+                  (+
+                    (bit-or (shr a (cast 27 : u64)) (shl a (cast 5 : u64)))
+                    (bit-or (bit-and b c) (bit-and d (bit-or b c)))
+                    (+ e (cast 0x8f1bbcdc : u32))
+                    (ptr-read (ptr-offset w round)))]
+                (set! e d)
+                (set! d c)
+                (set! c (bit-or (shr b (cast 2 : u64)) (shl b (cast 30 : u64))))
+                (set! b a)
+                (set! a next)
+                (+= round 1)))
+            (while (< round 80)
+              (let
+                [next : u32
+                  (+
+                    (bit-or (shr a (cast 27 : u64)) (shl a (cast 5 : u64)))
+                    (bit-xor b c d)
+                    (+ e (cast 0xca62c1d6 : u32))
+                    (ptr-read (ptr-offset w round)))]
+                (set! e d)
+                (set! d c)
+                (set! c (bit-or (shr b (cast 2 : u64)) (shl b (cast 30 : u64))))
+                (set! b a)
+                (set! a next)
+                (+= round 1)))
+            (set! (array-ref state.words 0) (+ (array-ref state.words 0) a))
+            (set! (array-ref state.words 1) (+ (array-ref state.words 1) b))
+            (set! (array-ref state.words 2) (+ (array-ref state.words 2) c))
+            (set! (array-ref state.words 3) (+ (array-ref state.words 3) d))
+            (set! (array-ref state.words 4) (+ (array-ref state.words 4) e)))
+          (set! input (ptr-offset input 64))
+          (-= blocks 1))
+        (wipe-schedule-pointer! w)))))
+
+;: Compress the staged 64-byte block in `state.block`, then volatile-wipe the copy.
+(define (compress-state-block! [state : (&mut state GitSha1State)]) : unit
+  (unsafe
+    (let
+      [block : (Array u8 64) state.block]
+      [data : (MutPtr u64) (ptr-cast (ptr-addr-of block) : (MutPtr u64))]
+      [index : i64 0]
+      (compress! state (ptr-cast data : (Ptr u8)) 1)
+      (while (< index 8)
+        (volatile-store! (ptr-offset data index) (cast 0 : u64))
+        (+= index 1)))))
 
 ;: True when public bookkeeping fields describe a live streaming state.
 (define (state-valid? [state : (& state GitSha1State)]) : bool
@@ -250,46 +284,6 @@
     (=
       state.block-length
       (cast (bit-and state.byte-length (cast 63 : u64)) : i64))))
-
-;: Extend `state` with every public compatibility byte in `input`.
-;:
-;: Length admission completes before the first state mutation. Finalized or
-;: invalid state returns a typed error and remains closed or unchanged.
-(define (update! [state : (&mut state GitSha1State)] [input : (& input bytes)]) : GitSha1UpdateResult
-  (cond
-    [(not state.open) (GitSha1UpdateErr (GitSha1Finalized))]
-    [(not (state-valid? state)) (GitSha1UpdateErr (GitSha1InvalidState))]
-    [else
-      (let
-        [input-length : i64 (byte_buf.bytes-length input)]
-        (match (length-add state.byte-length (cast input-length : u64))
-          [(GitSha1LengthErr error) (GitSha1UpdateErr error)]
-          [(GitSha1LengthOk length)
-            (let
-              [offset : i64 0]
-              (set! state.byte-length length)
-              (while (< offset input-length)
-                (let
-                  [available : i64 (- 64 state.block-length)]
-                  [remaining : i64 (- input-length offset)]
-                  [take : i64
-                    (if (< remaining available)
-                      remaining
-                      available)]
-                  [copy-index : i64 0]
-                  (while (< copy-index take)
-                    (set!
-                      (array-ref state.block (+ state.block-length copy-index))
-                      (byte_buf.bytes-ref input (+ offset copy-index)))
-                    (set! copy-index (+ copy-index 1)))
-                  (set! state.block-length (+ state.block-length take))
-                  (set! offset (+ offset take))
-                  (if (= state.block-length 64)
-                    (begin
-                      (compress! state)
-                      (set! state.block-length 0))
-                    unit)))
-              (GitSha1UpdateOk))]))]))
 
 ;: Extend `state` from a raw scoped source without an ordinary byte container.
 ;: The source must remain valid for `input-length` bytes and not alias state.
@@ -311,32 +305,46 @@
         (match (length-add state.byte-length (cast input-length : u64))
           [(GitSha1LengthErr error) (GitSha1UpdateErr error)]
           [(GitSha1LengthOk length)
-            (let
-              [offset : i64 0]
-              (set! state.byte-length length)
-              (while (< offset input-length)
-                (let
-                  [available : i64 (- 64 state.block-length)]
-                  [remaining : i64 (- input-length offset)]
-                  [take : i64
-                    (if (< remaining available)
-                      remaining
-                      available)]
-                  [copy-index : i64 0]
-                  (while (< copy-index take)
+            (unsafe
+              (let
+                [offset : i64 0]
+                (set! state.byte-length length)
+                (when
+                  (> state.block-length 0)
+                  (while (and (< state.block-length 64) (< offset input-length))
                     (set!
-                      (array-ref state.block (+ state.block-length copy-index))
-                      (unsafe
-                        (ptr-read (ptr-offset input (+ offset copy-index)))))
-                    (set! copy-index (+ copy-index 1)))
-                  (set! state.block-length (+ state.block-length take))
-                  (set! offset (+ offset take))
-                  (if (= state.block-length 64)
-                    (begin
-                      (compress! state)
-                      (set! state.block-length 0))
-                    unit)))
-              (GitSha1UpdateOk))])])))
+                      (array-ref state.block state.block-length)
+                      (ptr-read (ptr-offset input offset)))
+                    (+= state.block-length 1)
+                    (+= offset 1))
+                  (when
+                    (= state.block-length 64)
+                    (compress-state-block! state)
+                    (set! state.block-length 0)))
+                (let
+                  [blocks : i64 (/ (- input-length offset) 64)]
+                  (when
+                    (> blocks 0)
+                    (compress! state (ptr-offset input offset) blocks)
+                    (+= offset (* blocks 64))))
+                (while (< offset input-length)
+                  (set!
+                    (array-ref state.block state.block-length)
+                    (ptr-read (ptr-offset input offset)))
+                  (+= state.block-length 1)
+                  (+= offset 1))
+                (GitSha1UpdateOk)))])])))
+
+;: Extend `state` with every public compatibility byte in `input`.
+;:
+;: Length admission completes before the first state mutation. Finalized or
+;: invalid state returns a typed error and remains closed or unchanged.
+(define (update! [state : (&mut state GitSha1State)] [input : (& input bytes)]) : GitSha1UpdateResult
+  (unsafe
+    (update-from-pointer!
+      state
+      (byte_buf.bytes-data input)
+      (byte_buf.bytes-length input))))
 
 ;: Construct the closed all-zero replacement installed after consumption.
 (define (wiped-state) : GitSha1State
@@ -388,14 +396,14 @@
               (while (< cursor 64)
                 (set! (array-ref state.block cursor) (cast 0 : u8))
                 (set! cursor (+ cursor 1)))
-              (compress! state)
+              (compress-state-block! state)
               (set! cursor 0))
             unit)
           (while (< cursor 56)
             (set! (array-ref state.block cursor) (cast 0 : u8))
             (set! cursor (+ cursor 1)))
           (write-bit-length! (&mut state.block) state.byte-length)
-          (compress! state)
+          (compress-state-block! state)
           (let
             [word-index : i64 0]
             (while (< word-index 5)

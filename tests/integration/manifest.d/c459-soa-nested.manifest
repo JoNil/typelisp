@@ -1,0 +1,5 @@
+# Native integration cases for nested SoA flattening (#12940 Part 1).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c459_soa_nested|all|0,1,2|tests/integration/c459_soa_nested.tl|42|-|-|-|-
+c459_soa_nested_simd_plan|all|0,1,2|tests/integration/c459_soa_nested_simd_plan.tl|42|-|-|-|-

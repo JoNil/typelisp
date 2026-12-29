@@ -1023,7 +1023,11 @@
 ;: Report a source-located bounds failure with its index and length, then exit
 ;: with the legacy bounds-abort status.
 (unsafe
-  (define (oob-abort-at [site : (Ptr i64)] [index : i64] [length : i64])
+  (define (oob-abort-at
+    [site : (Ptr i64)]
+    [index : i64]
+    [length : i64]
+    [unsigned-index : i64])
     (:export-symbol "tl_oob_abort_at") : never
     (begin
       ;; "tl: "
@@ -1031,7 +1035,9 @@
       (unsafe
         (abort-write-site site))
       (abort-write "array index out of bounds: index=")
-      (abort-write-signed-decimal index)
+      (if (!= unsigned-index 0)
+        (abort-write-decimal (cast index : u64))
+        (abort-write-signed-decimal index))
       ;; " length="
       (abort-write-word 0x3d6874676e656c20 8)
       (abort-write-signed-decimal length)
@@ -1040,9 +1046,14 @@
       (cfg compiler-backtrace (abort-exit 134) (os-exit 134)))))
 
 ;: Report a source-located integer division or remainder failure with both
-;: operands, then exit with the legacy division-abort status.
+;: operands, then exit with the legacy division-abort status.  The fourth ABI
+;: flag selects unsigned decimal rendering for unsigned operand types.
 (unsafe
-  (define (div-abort-at [site : (Ptr i64)] [dividend : i64] [divisor : i64])
+  (define (div-abort-at
+    [site : (Ptr i64)]
+    [dividend : i64]
+    [divisor : i64]
+    [unsigned? : bool])
     (:export-symbol "tl_div_abort_at") : never
     (begin
       ;; "tl: "
@@ -1050,12 +1061,16 @@
       (unsafe
         (abort-write-site site))
       (abort-write "integer division or remainder error: dividend=")
-      (abort-write-signed-decimal dividend)
+      (if unsigned?
+        (abort-write-decimal (cast dividend : u64))
+        (abort-write-signed-decimal dividend))
       ;; " divisor"
       (abort-write-word 0x726f736976696420 8)
       ;; "="
       (abort-write-word 0x3d 1)
-      (abort-write-signed-decimal divisor)
+      (if unsigned?
+        (abort-write-decimal (cast divisor : u64))
+        (abort-write-signed-decimal divisor))
       ;; "\n"
       (abort-write-word 0xa 1)
       (cfg compiler-backtrace (abort-exit 135) (os-exit 135)))))

@@ -1,2 +1,0 @@
-owner	class	disposition	preconditions	postconditions	caller_obligations	issue
-macro:stdlib.io/print-dispatch	safe-wrapper	blocked	A literal line end for one write, or a callback that accepts each live piece.	Forward template and operands in caller scope to format dispatch. Exit with status 134 on a formatter error.	-	JoNil-Botta/typelisp#7468

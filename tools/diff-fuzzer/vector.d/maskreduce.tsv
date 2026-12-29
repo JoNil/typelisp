@@ -1,0 +1,10 @@
+# item modes targets levels reason: see tools/diff-fuzzer/README.md. Regenerate with
+# scripts/run-diff-fuzzer.sh --campaign vector --write-expected
+shift_if_i16	sse2	linux,windows	0,2	no-vector-ir
+shift_if_i32	sse2	linux,windows	0,2	no-vector-ir
+shift_if_i64	sse2	linux,windows	0,2	no-vector-ir
+shift_if_i8	sse2	linux,windows	0,2	no-vector-ir
+shift_if_u16	sse2	linux,windows	0,2	no-vector-ir
+shift_if_u32	sse2	linux,windows	0,2	no-vector-ir
+shift_if_u64	sse2	linux,windows	0,2	no-vector-ir
+shift_if_u8	sse2	linux,windows	0,2	no-vector-ir

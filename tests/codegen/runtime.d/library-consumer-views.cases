@@ -1,0 +1,74 @@
+do none
+target -
+opt -
+each prebuilt source
+
+case library-consumer-views
+file producer/typelisp.pkg
+(package (name "fixture") (version "1") (kind staticlib))
+end-file
+file producer/src/lib.tl
+(defmacro (add [v : Expr]) : Expr `(+ ,v 2))
+(define (answer) : i64 42)
+end-file
+file consumer/typelisp.pkg
+(package (name "consumer") (version "1") (kind bin) (dependencies (fixture "../producer")))
+end-file
+file consumer/src/main.tl
+(import fixture.src.lib as lib)
+(define (main) : i64 (lib.add 10))
+end-file
+sh if [ "{{each}}" = source ]; then CCV_route=--no-prebuilt-stdlib; else CCV_route=; fi
+sh CCV_out="{{dir}}/producer/target/dev"
+sh CCV_archive="{{out}}/deps/{{lib-prefix}}fixture{{lib-suffix}}"
+cwd consumer
+step initial
+exec "{{compiler}}" build --opt-level 2 {{route}}
+exit 0
+test -s "{{out}}/fixture.tli"
+test -s "{{out}}/fixture.tlci"
+sh stat -c '%i %y' "{{archive}}" > "{{dir}}/archive.id"
+sh stat -c '%i %y' "{{archive}}.generation" > "{{dir}}/record.id"
+exec "{{dir}}/consumer/target/dev/consumer{{exe}}"
+exit 12
+step edited-consumer
+sh rm "{{out}}/fixture.tli" "{{out}}/fixture.tlci"
+file consumer/src/main.tl
+(import fixture.src.lib as lib)
+(define (main) : i64 (lib.add 11))
+end-file
+exec "{{compiler}}" build --opt-level 2 {{route}} --message-format json-telemetry > "{{dir}}/events"
+exit 0
+sh jq -es '[.[] | select(.kind=="artifact" and .package=="fixture") | [.artifact_kind,.state]]==[["static-library","fresh"],["assembly","fresh"],["runtime-inputs","fresh"],["tli","fresh"],["tlci","fresh"]]' "{{dir}}/events" >/dev/null
+sh jq -es --arg route "{{each}}" '([.[] | select(.cache=="package-library") | .result]==["hit"]) and any(.[]; .cache=="prebuilt-stdlib" and .result==(if $route=="source" then "miss" else "hit" end))' "{{dir}}/events" >/dev/null
+test ! -e "{{out}}/fixture.tli"
+test ! -e "{{out}}/fixture.tlci"
+sh stat -c '%i %y' "{{archive}}.generation" | cmp "{{dir}}/record.id" -
+exec "{{dir}}/consumer/target/dev/consumer{{exe}}"
+exit 13
+step retire-macro
+file producer/src/lib.tl
+(define (answer) : i64 42)
+end-file
+file consumer/src/main.tl
+(import fixture.src.lib as lib)
+(define (main) : i64 (lib.answer))
+end-file
+exec "{{compiler}}" build --opt-level 2 {{route}}
+exit 0
+test ! -e "{{out}}/fixture.tlci"
+exec "{{dir}}/consumer/target/dev/consumer{{exe}}"
+exit 42
+step warm
+exec "{{compiler}}" build --opt-level 2 {{route}}
+exit 0
+stdout contains Fresh
+sh stat -c '%i %y' "{{archive}}" | cmp "{{dir}}/archive.id" -
+exec "{{dir}}/consumer/target/dev/consumer{{exe}}"
+exit 42
+step clean-dependency
+run clean --manifest-path "{{dir}}/producer/typelisp.pkg"
+exit 0
+test ! -e "{{out}}"
+exec "{{dir}}/consumer/target/dev/consumer{{exe}}"
+exit 42

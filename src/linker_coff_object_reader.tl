@@ -299,11 +299,15 @@
   [data : (& d (__tl_dyn-array u8))]
   [start : i64]
   [size : i64]) : String
-  (let
-    [out : bytes.ByteBufBuilder (bytes.byte-buf-builder-with-capacity size)]
-    (for [at (iterator.range start (+ start size))]
-      (bytes.byte-buf-builder-push (&mut out) (array-ref data at)))
-    (bytes.byte-buf-builder-to-string (& out))))
+  (bytes.byte-buf-builder-check-range (array-length data) start size)
+  (if (= size 0)
+    ""
+    (string.copy
+      (&
+        (unsafe
+          (string-from-bytes
+            (ptr-offset (__tl_array-data (deref data)) start)
+            size))))))
 
 (define (inline-name [data : (& d (__tl_dyn-array u8))] [at : i64]) : String
   (let
@@ -327,15 +331,24 @@
     (return (bad (InvalidName) field at section)))
   (let
     [start (+ strings offset)]
-    [end (+ strings string-size)]
-    [i start]
-    (while (and (< i end) (!= (le.byte-le-at data i) 0))
-      (when
-        (>= (- i start) limits.max-name-bytes)
-        (return (bad (NameLimit) field at section)))
-      (+= i 1))
-    (when (= i end) (return (bad (UnterminatedName) field at section)))
-    (Name (copy-name data start (- i start)))))
+    [available (- string-size offset)]
+    [scan
+      (if (> available limits.max-name-bytes)
+        (+ limits.max-name-bytes 1)
+        available)]
+    [_ (bytes.byte-buf-builder-check-range (array-length data) start scan)]
+    [size
+      (unsafe
+        (string.string-runtime-index-of-byte
+          (ptr-cast
+            (ptr-offset (__tl_array-data (deref data)) start)
+            : (Ptr u8))
+          scan
+          (cast 0 : u8)))]
+    (cond
+      [(>= size 0) (Name (copy-name data start size))]
+      [(> available limits.max-name-bytes) (bad (NameLimit) field at section)]
+      [else (bad (UnterminatedName) field at section)])))
 
 (define (base64-digit [c : i64]) : i64
   (cond

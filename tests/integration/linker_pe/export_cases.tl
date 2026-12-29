@@ -9,6 +9,7 @@
 ;; link-visible global no source names stays unexported, the bound table feeds
 ;; the import-library writer unchanged, a missing target names its origin, and
 ;; the bytes are identical across links and declaration order.
+(import package_archive as pa)
 (import linker_coff_directive_reader as drectve)
 (import linker_coff_import_library as implib)
 (import linker_pe_def_reader as def)
@@ -97,7 +98,9 @@
   [dll? : bool]
   [table : (&mut ex.ExportTable)]) : Outcome
   (match (linker.link-with-exports
+    (& (pa.empty))
     object
+    (__tl_make-array u8 0)
     (& (process.args-empty))
     (& (process.args-empty))
     (& (mf.none))

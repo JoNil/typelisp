@@ -1,0 +1,4 @@
+# C466 regression test for #12244: branded-arena `if` choosing owned arrays of copied strings.
+# Format: id|mode|source|expected-exit|-
+
+c466_12244_arena_if_copies_ok|run-exit|tests/safety/c466_12244_arena_if_copies_ok.tl|42|-

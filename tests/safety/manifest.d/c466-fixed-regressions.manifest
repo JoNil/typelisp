@@ -1,0 +1,4 @@
+# C466 negative control for #8290: mismatched branches inside a `with` body must still fail E0206.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c466_8290_with_if_branch_mismatch_reject|check-fail|tests/safety/c466_8290_with_if_branch_mismatch_reject.tl|tests/safety/c466_8290_with_if_branch_mismatch_reject.tl:9:3|error[E0206]: typecheck: if branches must match

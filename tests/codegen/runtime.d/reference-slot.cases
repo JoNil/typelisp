@@ -1,0 +1,124 @@
+# An array is read through a slot that holds a reference to it, and an ordinary
+# store puts another reference in that slot (#13036). The next read has to see it.
+target -
+opt 0 1 2 s
+
+# The elements are `(& str)`.
+file reference_slot_str.tl
+(import stdlib.io)
+(import stdlib.string)
+(define (keep [x : (& r str)]) (:cold) : (& program str)
+  (unsafe (ptr-read (ptr-cast (ptr-addr-of x) : (Ptr (& program str))))))
+;; Slot 0 first holds an array of 3 elements, after the first trip one of 1. Right answer: 11.
+(define (f [q : (__tl_dyn-array (& program str))] [d : (MutPtr i64)] [y : (& program str)] [k : (& z i64)]) (:cold) : i64
+  (let [i : i64 0] (while (< i (let [a : (& z (& program str)) (unsafe (ptr-read (ptr-cast (ptr-addr-of d) : (Ptr (& z (& program str))))))] (string.string-length (deref a)))) (set! i (+ i 1)) (set! (array-ref q 0) y)) (+ 10 i)))
+(define (main) : i64
+  (let [one : i64 1] [v3 : String "abc"] [v1 : String "a"]
+    (let [q (__tl_make-array (keep (& v3)) (keep (& v3)))]
+      (let [d : (MutPtr i64) (unsafe (ptr-cast (__tl_array-data q) : (MutPtr i64)))]
+        (io.println "{}" (f q d (keep (& v1)) (& one)))))
+    0))
+end-file
+
+# The elements are references to arrays of u8.
+file reference_slot_array.tl
+(import stdlib.io)
+(define (keep [x : (& r (__tl_dyn-array u8))]) (:cold) : (& program (__tl_dyn-array u8))
+  (unsafe (ptr-read (ptr-cast (ptr-addr-of x) : (Ptr (& program (__tl_dyn-array u8)))))))
+;; Slot 0 first holds an array of 3 elements, after the first trip one of 1. Right answer: 11.
+(define (f [q : (__tl_dyn-array (& program (__tl_dyn-array u8)))] [d : (MutPtr i64)] [y : (& program (__tl_dyn-array u8))] [k : (& z i64)]) (:cold) : i64
+  (let [i : i64 0] (while (< i (let [a : (& z (& program (__tl_dyn-array u8))) (unsafe (ptr-read (ptr-cast (ptr-addr-of d) : (Ptr (& z (& program (__tl_dyn-array u8)))))))] (array-length (deref a)))) (set! i (+ i 1)) (set! (array-ref q 0) y)) (+ 10 i)))
+(define (main) : i64
+  (let [one : i64 1] [v3 : (__tl_dyn-array u8) (__tl_make-array u8 3)] [v1 : (__tl_dyn-array u8) (__tl_make-array u8 1)]
+    (let [q (__tl_make-array (keep (& v3)) (keep (& v3)))]
+      (let [d : (MutPtr i64) (unsafe (ptr-cast (__tl_array-data q) : (MutPtr i64)))]
+        (io.println "{}" (f q d (keep (& v1)) (& one)))))
+    0))
+end-file
+
+# The elements are references to a struct that starts with an array.
+file reference_slot_struct.tl
+(import stdlib.io)
+(defstruct S (a (__tl_dyn-array i64)) (n i64))
+(define (mk [n : i64]) : S (S (__tl_make-array i64 n) n))
+(define (keep [x : (& r S)]) (:cold) : (& program S)
+  (unsafe (ptr-read (ptr-cast (ptr-addr-of x) : (Ptr (& program S))))))
+;; Slot 0 first holds an array of 3 elements, after the first trip one of 1. Right answer: 11.
+(define (f [q : (__tl_dyn-array (& program S))] [d : (MutPtr i64)] [y : (& program S)] [k : (& z i64)]) (:cold) : i64
+  (let [i : i64 0] (while (< i (let [a : (& z (& program S)) (unsafe (ptr-read (ptr-cast (ptr-addr-of d) : (Ptr (& z (& program S))))))] (let [b : (& program S) (deref a)] (array-length b.a)))) (set! i (+ i 1)) (set! (array-ref q 0) y)) (+ 10 i)))
+(define (main) : i64
+  (let [one : i64 1] [v3 : S (mk 3)] [v1 : S (mk 1)]
+    (let [q (__tl_make-array (keep (& v3)) (keep (& v3)))]
+      (let [d : (MutPtr i64) (unsafe (ptr-cast (__tl_array-data q) : (MutPtr i64)))]
+        (io.println "{}" (f q d (keep (& v1)) (& one)))))
+    0))
+end-file
+
+# The store is in a function that stays a call.
+file reference_slot_callee.tl
+(import stdlib.io)
+(define (keep [x : (& r (__tl_dyn-array i64))]) (:cold) : (& program (__tl_dyn-array i64))
+  (unsafe (ptr-read (ptr-cast (ptr-addr-of x) : (Ptr (& program (__tl_dyn-array i64)))))))
+(define (put! [h : (MutPtr i64)] [y : (& program (__tl_dyn-array i64))] [k : (& z i64)]) (:cold) : unit
+  (let [r : (&mut z (__tl_dyn-array (& program (__tl_dyn-array i64)))) (unsafe (ptr-read (ptr-cast (ptr-addr-of h) : (Ptr (&mut z (__tl_dyn-array (& program (__tl_dyn-array i64))))))))] (set! (array-ref (deref r) 0) y)))
+;; Slot 0 first holds an array of 3 elements, after the first trip one of 1. Right answer: 11.
+(define (f [h : (MutPtr i64)] [d : (MutPtr i64)] [y : (& program (__tl_dyn-array i64))] [k : (& z i64)]) (:cold) : i64
+  (let [i : i64 0] (while (< i (let [a : (& z (& program (__tl_dyn-array i64))) (unsafe (ptr-read (ptr-cast (ptr-addr-of d) : (Ptr (& z (& program (__tl_dyn-array i64)))))))] (array-length (deref a)))) (set! i (+ i 1)) (put! h y k)) (+ 10 i)))
+(define (main) : i64
+  (let [one : i64 1] [v3 : (__tl_dyn-array i64) (__tl_make-array i64 3)] [v1 : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    (let [q (__tl_make-array (keep (& v3)) (keep (& v3)))]
+      (let [h : (MutPtr i64) (unsafe (ptr-cast (ptr-addr-of q) : (MutPtr i64)))] [d : (MutPtr i64) (unsafe (ptr-cast (__tl_array-data q) : (MutPtr i64)))]
+        (put! h (keep (& v3)) (& one)) (io.println "{}" (f h d (keep (& v1)) (& one)))))
+    0))
+end-file
+
+# No loop: the slot is read, written and read again.
+file reference_slot_line.tl
+(import stdlib.io)
+(import stdlib.string)
+(defstruct H (a (__tl_dyn-array (& program str))))
+(define (keep [x : (& r str)]) (:cold) : (& program str)
+  (unsafe (ptr-read (ptr-cast (ptr-addr-of x) : (Ptr (& program str))))))
+;; Slot 0 first holds a string of 3 bytes, after the store one of 1. Right answer: 31.
+(define (f [q : (&mut H)] [d : (MutPtr i64)] [y : (& program str)] [k : (& z i64)]) (:cold) : i64
+  (let [a : (& z (& program str)) (unsafe (ptr-read (ptr-cast (ptr-addr-of d) : (Ptr (& z (& program str))))))]
+    (let [n : i64 (string.string-length (deref a))]
+      (set! (array-ref q.a 0) y)
+      (+ (* 10 n) (string.string-length (deref a))))))
+(define (main) : i64
+  (let [one : i64 1] [v3 : String "abc"] [v1 : String "a"]
+    (let [q (__tl_make-array (keep (& v3)) (keep (& v3)))]
+      (let [d : (MutPtr i64) (unsafe (ptr-cast (__tl_array-data q) : (MutPtr i64)))] [h (H q)]
+        (io.println "{}" (f (&mut h) d (keep (& v1)) (& one)))))
+    0))
+end-file
+
+case reference-slot-str
+source {{work}}/reference_slot_str.tl
+do build-run
+exit 0
+stdout match ^11$
+
+case reference-slot-array
+source {{work}}/reference_slot_array.tl
+do build-run
+exit 0
+stdout match ^11$
+
+case reference-slot-struct
+source {{work}}/reference_slot_struct.tl
+do build-run
+exit 0
+stdout match ^11$
+
+case reference-slot-callee
+source {{work}}/reference_slot_callee.tl
+do build-run
+exit 0
+stdout match ^11$
+
+case reference-slot-line
+source {{work}}/reference_slot_line.tl
+do build-run
+exit 0
+stdout match ^31$
