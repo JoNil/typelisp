@@ -15,7 +15,9 @@
 ;; surfaces and makes the second loader lose pages.ResultTlciPageUnit.
 (import compiler_embedded_stdlib_tlci)
 (import compiler_ctfe)
+(import compiler_ctfe_tests as ctfe_tests)
 (import compiler_ast_types as ast)
+(import compiler_ast_types_tests as ast_tests)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import compiler_owned_view as owned_view)
@@ -106,7 +108,7 @@
         [(Some sidecar-span)
           (and
             (ast.ast-source-span-eq? span sidecar-span)
-            (match (ast.ast-node-pool-context-expr-span-oracle pools node)
+            (match (ast_tests.ast-node-pool-context-expr-span-oracle pools node)
               [(CanonicalMatch) true]
               [(ReSpanMatch) true]
               [_ false]))]))))
@@ -1279,8 +1281,8 @@
     [idx : i64 0]
     [operands : (__tl_dyn-array compiler_ctfe.CompilerCtfeValue)
       (__tl_make-array compiler_ctfe.CompilerCtfeValue 3)]
-    (compiler_ctfe.ctfe-visible-macro-names-reset!)
-    (compiler_ctfe.ctfe-visible-macro-name-add! (ci.intern "foldlike"))
+    (ctfe_tests.ctfe-visible-macro-names-reset!)
+    (ctfe_tests.ctfe-visible-macro-name-add! (ci.intern "foldlike"))
     (ast.ast-expr-list-push (&mut items) first)
     (ast.ast-expr-list-push (&mut items) second)
     (set! carrier (producer-test-push-spanned (& pools) (Call head items)))
@@ -1336,7 +1338,7 @@
               (compiler_embedded_stdlib_tlci.compiler-comptime-host-result-ready?)
               (producer-test-foldlike-result-ok? pools check carrier acc first))])]
       (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-close!)
-      (compiler_ctfe.ctfe-visible-macro-names-reset!)
+      (ctfe_tests.ctfe-visible-macro-names-reset!)
       ok)))
 
 ;; The serialize nested-alias shape, which is the whole point of the `Expr.Var`
@@ -1921,8 +1923,8 @@
     (set!
       (array-ref operands 0)
       (compiler_ctfe.CompilerCtfeValue.String module module-id))
-    (compiler_ctfe.ctfe-module-macro-export-reset!)
-    (compiler_ctfe.ctfe-module-macro-export-add-id! module-id hook-id)
+    (ctfe_tests.ctfe-module-macro-export-reset!)
+    (ctfe_tests.ctfe-module-macro-export-add-id! module-id hook-id)
     (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
       pools
       operands
@@ -1953,7 +1955,7 @@
                     [_ false])]
                 [_ false]))])]
       (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-close!)
-      (compiler_ctfe.ctfe-module-macro-export-reset!)
+      (ctfe_tests.ctfe-module-macro-export-reset!)
       ok)))
 
 (define (producer-test-dispatch-module-hook-missing?
@@ -1970,7 +1972,7 @@
       (compiler_ctfe.CompilerCtfeValue.String
         (string.copy (& module))
         (ci.intern (string.copy (& module)))))
-    (compiler_ctfe.ctfe-module-macro-export-reset!)
+    (ctfe_tests.ctfe-module-macro-export-reset!)
     (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
       pools
       operands
@@ -1996,7 +1998,7 @@
                 (compiler_embedded_stdlib_tlci.compiler-comptime-host-diagnostic-text)
                 (compiler_ctfe.ctfe-module-hook-missing-message module hook)))])]
       (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-close!)
-      (compiler_ctfe.ctfe-module-macro-export-reset!)
+      (ctfe_tests.ctfe-module-macro-export-reset!)
       ok)))
 
 ;; `(marker ,(comptime.expr-type value))`: expr-type needs a *typechecked* Expr,
@@ -3252,10 +3254,10 @@
                 (compiler_ctfe.ctfe-name-value module-id))]
             [dot-status : i64
               (compiler_embedded_stdlib_tlci.compiler-comptime-host-push!
-                (compiler_ctfe.ctfe-source-string-value dot-id))]
+                (ctfe_tests.ctfe-source-string-value dot-id))]
             [member-status : i64
               (compiler_embedded_stdlib_tlci.compiler-comptime-host-push!
-                (compiler_ctfe.ctfe-source-string-value member-id))]
+                (ctfe_tests.ctfe-source-string-value member-id))]
             [suffix-status : i64
               (compiler_embedded_stdlib_tlci.compiler-comptime-host-callback-string-append
                 producer-test-cookie

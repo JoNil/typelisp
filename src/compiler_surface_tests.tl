@@ -7,6 +7,7 @@
 (cfg compiler-surface-selftest (import stdlib.iterator))
 (cfg compiler-surface-selftest (import stdlib.arena))
 (cfg compiler-surface-selftest (import compiler_ast_types as ast))
+(cfg compiler-surface-selftest (import compiler_ast_types_tests as ast_tests))
 (cfg compiler-surface-selftest (import stdlib.byte_buf_core))
 (cfg compiler-surface-selftest (import stdlib.byte_reader))
 (cfg compiler-surface-selftest (import stdlib.string))
@@ -638,7 +639,7 @@
         (and
           (codec.surface-ast-reader-valid? (& reader))
           (= (codec.surface-ast-reader-offset (& reader)) byte-count)
-          (ast.ast-extern-abi-eq? (& decoded) (& abi)))))))
+          (ast_tests.ast-extern-abi-eq? (& decoded) (& abi)))))))
 
 ;; A tag past the last ABI fails the reader rather than decoding as any ABI.
 (cfg
@@ -706,7 +707,7 @@
           (surface_ast.surface-ast-read-extern-link-list! (&mut bad-reader))]
         (and
           (codec.surface-ast-reader-valid? (& reader))
-          (ast.ast-extern-link-input-list-eq? (& decoded) (& links))
+          (ast_tests.ast-extern-link-input-list-eq? (& decoded) (& links))
           (not (codec.surface-ast-reader-valid? (& bad-reader))))))))
 
 ;; Source-like spelling of a pattern, for comparing a decoded pattern.
@@ -1543,7 +1544,7 @@
               0
               8)
             No
-            (ast.ast-field-def-cons
+            (ast_tests.ast-field-def-cons
               (& (Def (ci.intern-syntax-id-from-raw field-id) I64 No true))
               (& (ast.ast-field-def-list-new))))
           1))
@@ -1632,7 +1633,7 @@
                                 (ast.ast-node-pool-context-expr-len
                                   hydration.pools)
                                 19)
-                              (ast.ast-node-pool-context-expr-span-oracle-ok?
+                              (ast_tests.ast-node-pool-context-expr-span-oracle-ok?
                                 hydration.pools)
                               (= (ast.ast-decl-list-len (& hydration.decls)) 4)
                               (surface_identity.surface-identity-string-eq?
@@ -1742,7 +1743,7 @@
                                                       (ast.ast-source-span-start-line
                                                         hydrated-span)
                                                       4)
-                                                    (match (ast.ast-node-pool-context-expr-span-oracle
+                                                    (match (ast_tests.ast-node-pool-context-expr-span-oracle
                                                       hydration.pools
                                                       hydrated-sum)
                                                       [(CanonicalMatch) true]
@@ -1774,7 +1775,7 @@
                                       (ast.ast-macro-param-list-len
                                         (& hydrated-params))
                                       1)
-                                    (match (ast.ast-node-pool-context-expr-span-oracle
+                                    (match (ast_tests.ast-node-pool-context-expr-span-oracle
                                       hydration.pools
                                       hydrated-macro-body)
                                       [(ReSpanMatch) true]

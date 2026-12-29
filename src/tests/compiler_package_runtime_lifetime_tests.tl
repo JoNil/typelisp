@@ -7,6 +7,7 @@
 (import stdlib.profile)
 (import stdlib.io)
 (import compiler_intern as ci)
+(import compiler_intern_tests as intern_tests)
 (import compiler_load as load)
 (import compiler_load_tests as load_tests)
 (import stdlib.string)
@@ -428,8 +429,8 @@
     [parent-pair : i64 (ci.intern-composite-pair-id left right)]
     [warm : bool (runtime-owner-structural-growth-job 20000)]
     [before : i64 (profile.alloc-live)]
-    [live : i64 (ci.intern-structural-generations-live)]
-    [made : i64 (ci.intern-structural-generations-made-count)]
+    [live : i64 (intern_tests.intern-structural-generations-live)]
+    [made : i64 (intern_tests.intern-structural-generations-made-count)]
     [same? : bool warm]
     (for [index (iterator.range 0 4)]
       (set! same? (and same? (runtime-owner-structural-growth-job 20000))))
@@ -439,9 +440,9 @@
       (and
         same?
         (= table-id (ci.intern-active-table-id))
-        (= (ci.intern-structural-generations-live) live)
+        (= (intern_tests.intern-structural-generations-live) live)
         ;; Seven record and at least six map growths per job.
-        (>= (ci.intern-structural-generations-made-count) (+ made 52))
+        (>= (intern_tests.intern-structural-generations-made-count) (+ made 52))
         (= (ci.intern-composite-pair-id left right) parent-pair)
         (< (- (profile.alloc-live) before) 1048576))
       (io.panic "package runtime release retained structural generations"))))

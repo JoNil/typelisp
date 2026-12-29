@@ -34,7 +34,7 @@
 (test
   lexer-basic-tokens
   (let
-    [r : lex.ResultTokens (lex.result "(define x 42)")]
+    [r : reader_tests.ResultTokens (reader_tests.result "(define x 42)")]
     (match r
       [(Ok toks)
         (let
@@ -73,7 +73,7 @@
 (test
   lexer-arrow-type-tokens
   (let
-    [r : lex.ResultTokens (lex.result "(-> i64 i64)")]
+    [r : reader_tests.ResultTokens (reader_tests.result "(-> i64 i64)")]
     (match r
       [(Ok toks)
         (let
@@ -111,7 +111,7 @@
 (test
   lexer-duplicate-symbols-share-intern-id
   (let
-    [r : lex.ResultTokens (lex.result "(x x y)")]
+    [r : reader_tests.ResultTokens (reader_tests.result "(x x y)")]
     (match r
       [(Ok toks)
         (lexer-assert-true
@@ -131,7 +131,7 @@
 (test
   lexer-token-intern-ids-are-typed-and-compact
   (let
-    [r : lex.ResultTokens (lex.result "(x \"x\")")]
+    [r : reader_tests.ResultTokens (reader_tests.result "(x \"x\")")]
     (match r
       [(Ok toks)
         (lexer-assert-true
@@ -176,7 +176,7 @@
 (test
   lexer-lone-colon-without-compiler-builtin-initialization
   (let
-    [r : lex.ResultTokens (lex.result ":")]
+    [r : reader_tests.ResultTokens (reader_tests.result ":")]
     (match r
       [(Ok toks)
         (lexer-assert-true
@@ -190,7 +190,7 @@
 (test
   lexer-single-char-literal-a
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'a'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'a'")]
     (lexer-assert-char-eq
       (token.char (& (array-ref toks 0)))
       'a'
@@ -199,7 +199,7 @@
 (test
   lexer-single-char-literal-Z
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'Z'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'Z'")]
     (lexer-assert-char-eq
       (token.char (& (array-ref toks 0)))
       'Z'
@@ -208,7 +208,7 @@
 (test
   lexer-single-char-literal-zero
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'0'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'0'")]
     (lexer-assert-char-eq
       (token.char (& (array-ref toks 0)))
       '0'
@@ -217,7 +217,7 @@
 (test
   lexer-single-char-literal-lparen
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'('")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'('")]
     (lexer-assert-char-eq
       (token.char (& (array-ref toks 0)))
       '('
@@ -226,7 +226,7 @@
 (test
   lexer-single-char-literal-plus
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'+'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'+'")]
     (lexer-assert-char-eq
       (token.char (& (array-ref toks 0)))
       '+'
@@ -235,7 +235,7 @@
 (test
   lexer-single-char-literal-space
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "' '")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "' '")]
     (lexer-assert-char-eq
       (token.char (& (array-ref toks 0)))
       ' '
@@ -245,7 +245,7 @@
 (test
   lexer-legacy-escaped-char-literal-rejected
   (let
-    [r : lex.ResultTokens (lex.result "#\\a'")]
+    [r : reader_tests.ResultTokens (reader_tests.result "#\\a'")]
     (match r
       [(Ok _) (lexer-assert-true false "legacy escaped char should error")]
       [(Err msg)
@@ -260,7 +260,7 @@
 (test
   lexer-apostrophe-char-literal-a
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'a'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'a'")]
     (lexer-assert-char-eq
       (token.char (& (array-ref toks 0)))
       'a'
@@ -269,7 +269,7 @@
 (test
   lexer-apostrophe-char-literal-space
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "' '")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "' '")]
     (lexer-assert-char-eq
       (token.char (& (array-ref toks 0)))
       ' '
@@ -278,7 +278,7 @@
 (test
   lexer-apostrophe-char-literal-double-quote
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'\"'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'\"'")]
     (lexer-assert-bool-eq
       (= (cast (token.char (& (array-ref toks 0))) : i64) 34)
       true
@@ -287,7 +287,7 @@
 (test
   lexer-apostrophe-escaped-char-literal-newline
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'\\n'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'\\n'")]
     (lexer-assert-char-eq
       (token.char (& (array-ref toks 0)))
       '\n'
@@ -296,7 +296,7 @@
 (test
   lexer-apostrophe-invalid-escape-errors
   (let
-    [r : lex.ResultTokens (lex.result "'\\x'")]
+    [r : reader_tests.ResultTokens (reader_tests.result "'\\x'")]
     (match r
       [(Ok _) (lexer-assert-true false "should error")]
       [(Err msg)
@@ -310,7 +310,7 @@
 
 (test
   lexer-apostrophe-quote-vs-char
-  (match (lex.result "'form")
+  (match (reader_tests.result "'form")
     [(Ok toks)
       (lexer-assert-true
         (and
@@ -325,7 +325,7 @@
 (test
   lexer-char-literal-in-context
   (let
-    [r : lex.ResultTokens (lex.result "(= c ' ')")]
+    [r : reader_tests.ResultTokens (reader_tests.result "(= c ' ')")]
     (match r
       [(Ok toks)
         (let
@@ -498,7 +498,7 @@
 (test
   lexer-eof-singleton
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "")]
     (lexer-assert-bool-eq
       (= (token.tag-ref (& (array-ref toks 0))) (token.tag-end))
       true
@@ -508,7 +508,7 @@
 (test
   lexer-legacy-named-char-rejected
   (let
-    [r : lex.ResultTokens (lex.result "#\\spcae'")]
+    [r : reader_tests.ResultTokens (reader_tests.result "#\\spcae'")]
     (match r
       [(Ok _) (lexer-assert-true false "should error")]
       [(Err msg)
@@ -523,31 +523,31 @@
 (test
   lexer-control-char-literals
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "' '")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "' '")]
     (lexer-assert-char-eq
       (token.char (& (array-ref toks 0)))
       ' '
       "space char literal"))
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'\\n'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'\\n'")]
     (lexer-assert-char-eq
       (token.char (& (array-ref toks 0)))
       '\n'
       "newline char literal"))
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'\\t'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'\\t'")]
     (lexer-assert-char-eq
       (token.char (& (array-ref toks 0)))
       '\t'
       "tab char literal"))
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'\\r'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'\\r'")]
     (lexer-assert-char-eq
       (token.char (& (array-ref toks 0)))
       '\r'
       "return char literal"))
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'\\0'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'\\0'")]
     (lexer-assert-char-eq
       (token.char (& (array-ref toks 0)))
       '\0'
@@ -556,16 +556,16 @@
 (test
   lexer-apostrophe-escaped-char-literals
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'\\n'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'\\n'")]
     (lexer-assert-char-eq (token.char (& (array-ref toks 0))) '\n' "escape n"))
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'\\t'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'\\t'")]
     (lexer-assert-char-eq (token.char (& (array-ref toks 0))) '\t' "escape t"))
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'\\r'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'\\r'")]
     (lexer-assert-char-eq (token.char (& (array-ref toks 0))) '\r' "escape r"))
   (let
-    [toks : (__tl_dyn-array token.Token) (lex.lex "'\\0'")]
+    [toks : (__tl_dyn-array token.Token) (reader_tests.lex "'\\0'")]
     (lexer-assert-char-eq (token.char (& (array-ref toks 0))) '\0' "escape 0"))
   ;; ordinary letters are direct character payloads in the apostrophe syntax
   )
