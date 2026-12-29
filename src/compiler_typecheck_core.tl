@@ -157397,6 +157397,26 @@
         (cfg compile-profile (compiler-tc-walk-decl-sample-flush!))
         (cond
           [(macro-segmented-program-empty? walk-state)
+            (macro-decl-output-scopes-close!
+              (&mut output-scopes)
+              (&mut output-active)
+              0
+              (macro-segmented-program-prefix-len walk-state))
+            (when
+              (< (* output-published 3) (effect_words.len output-deferred))
+              (match (macro-decl-output-publish-types!
+                cur-ctx
+                (& output-scopes)
+                (& output-keys)
+                (& output-deferred)
+                (macro-segmented-program-view-data
+                  (tc-job-state-macro-program-view-address walk-state)).prefix-rev
+                (&mut output-published)
+                cur-top-env)
+                [(Ok env)
+                  (set! cur-top-env env)
+                  (tc-hygiene-reset-active-top-env! macro-state env)]
+                [(Err _) unit]))
             (let
               [final-view : MacroSegmentedProgramFlatView
                 (macro-segmented-program-prefix-reverse walk-state)]
@@ -157409,11 +157429,6 @@
                     macro-state
                     tc-profile-segment-final-flattens
                     1))
-                (macro-decl-output-scopes-close!
-                  (&mut output-scopes)
-                  (&mut output-active)
-                  0
-                  (ast.ast-decl-list-len (& final-decls)))
                 (when
                   (tc-macro-walk-field macro-state macro-caller-deferred-seen)
                   (set!

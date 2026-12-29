@@ -295,6 +295,19 @@ printf '%s\n' '(import g)' '(g.mk-w)' '(g.mk-t)' '(g.mk-u)' '(import (g.mk-mod) 
 "$TYPELISP_UNDER_TEST" test main.tl $1 < /dev/null > out.txt 2>&1
 got=$?
 [ "$got" = 0 ] && grep -q '4 passed; 0 failed' out.txt || { echo "generated tests after import/nested decls failed ($got):"; cat out.txt >&2; failed=1; }
+# Pending `: Decls` splice as the LAST declaration in the file flushes settled
+# struct reflections before deferred functions and tests expand (`run` and `test`).
+printf '%s\n' '(import stdlib.comptime)' \
+    '(defmacro (field-count-bytes [t : type]) : i64 (match (type-info t) [(Struct _ fields) (match (array-ref fields.items 0).ty [(Struct _ inner) (comptime.expr-int (* 8 inner.len))] [_ (comptime.expr-int 77)])] [_ (comptime.expr-int 88)]))' > reft.tl
+printf '%s\n' '(import stdlib.comptime)' '(import stdlib.test as t)' '(import reft)' '(defstruct T (a i64))' \
+    '(defmacro (mk) : Decls `(begin (import wide.T as T) (defstruct W (x T)) (define (f) : i64 (reft.field-count-bytes W)) (test last-decl-reflect (t.assert-i64-eq (f) 32 "f") (t.assert-i64-eq (reft.field-count-bytes (type W)) 32 "W"))))' > g.tl
+printf '%s\n' '(import g)' '(define (main) : i64 (f))' '(g.mk)' > main.tl
+got=$(sh run.sh $1)
+[ "$got" = 32 ] || { echo "trailing pending decls reflect run: $got, not 32" >&2; failed=1; }
+printf '%s\n' '(import g)' '(g.mk)' > main.tl
+"$TYPELISP_UNDER_TEST" test main.tl $1 < /dev/null > out.txt 2>&1
+got=$?
+[ "$got" = 0 ] && grep -q '1 passed; 0 failed' out.txt || { echo "trailing pending decls reflect test failed ($got):"; cat out.txt >&2; failed=1; }
 exit $failed
 end-file
 file held
