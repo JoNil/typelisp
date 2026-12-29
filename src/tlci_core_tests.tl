@@ -89,6 +89,15 @@
     (+ 7 (tlci-test-declared-callback-count))
     "expression contexts precede the shared callback rows"))
 
+(define (tlci-test-spmd-specializations-push
+  [items : tlci.TlciSpmdSpecializations]
+  [item : tlci.TlciSpmdSpecialization]) : tlci.TlciSpmdSpecializations
+  (let
+    [next : tlci.TlciSpmdSpecializations
+      (tlci.clone-tlci-spmd-specializations (& items))]
+    (tlci.tlci-spmd-specializations-push! (&mut next) item)
+    next))
+
 (define (tlci-test-metadata) : tlci.TlciMetadata
   (tlci.tlci-make-metadata "v1" "demo" "0.1.0"))
 
@@ -125,8 +134,8 @@
       (tlci.tlci-make-spmd-callable
         "demo.alpha"
         "(-> i64 i64)"
-        (tlci.tlci-spmd-specializations-push
-          (tlci.tlci-spmd-specializations-push
+        (tlci-test-spmd-specializations-push
+          (tlci-test-spmd-specializations-push
             (tlci.tlci-spmd-specializations-with-capacity 2)
             avx)
           scalar))]
@@ -134,7 +143,7 @@
       (tlci.tlci-make-spmd-callable
         "demo.beta"
         "(-> i64 i64)"
-        (tlci.tlci-spmd-specializations-push
+        (tlci-test-spmd-specializations-push
           (tlci.tlci-spmd-specializations-with-capacity 1)
           future))]
     (tlci.tlci-make-metadata-v2
