@@ -1566,7 +1566,13 @@ compiler reuses the existing declaration and does not create a second
 namespace item. Repeating the same identity with a different declaration
 kind, signature, field/variant shape, aggregate markers such as `:must-use`,
 body, or namespace effects is an
-incompatible-duplicate diagnostic. Different generated identities that bind
+incompatible-duplicate diagnostic. A module that a `: Module` macro made is one
+only with an expansion that gives the same declarations in the same order, each
+of its names standing for the same declaration; anything else, also an addition,
+is the diagnostic, which names both places. The same holds between packages, and
+the entry files of two packages are two modules. Additions remain possible to a
+`vector.vector` module by `sort.vec`, and to a module created only by `: Decls`
+macros (never to a hand-written module, as below). Different generated identities that bind
 the same visible value/type/constructor/variant name are ordinary duplicate
 namespace errors, with the generated keys included in the diagnostic.
 
@@ -1672,6 +1678,10 @@ macro body:
   string slicing, string length, `int->string`, layout/reflection queries, and the
   `Expr`/`ExprList`/`ExprClause` constructor and inspector surface are
   available.
+- A macro body may call these helpers and other macros, but no other function.
+  What the called name resolves to at the macro's definition decides, not how
+  it is spelled: a program's own function is refused even if it, its module or
+  its import alias has a helper's or helper module's name.
 - CTFE lexical `let` bindings may be updated with `set!` and used by `while`.
   This is compile-time-local mutation only: assignments store only CTFE values,
   cannot address runtime places, and every loop iteration shares the enclosing
@@ -2245,7 +2255,21 @@ A view keeps the references it was read through. Read
 through `&mut` references only, it is a *mutable view*: writing its elements
 or fields, `replace!` of its parts and lending it with `(&mut ...)` write the
 referent itself, and a view read through it, a copy of it, or a binding of a
-`match` on it (a view of the matched part) is mutable too.
+`match` on it (a view of the matched part) is mutable too. Three views are
+read-only whatever they were read through: a copy of a `match` binding; a view
+whose owner is not known, which is one that a call returned or that an `if` or
+`match` selected; and what a `match` binds of an enum's view that has no name, as
+in `(match (let [z x.e] z) ...)`. Neither such a view nor a part of it is written
+or lent with `(&mut ...)`: match the place, `(match x.e ...)`, or bind the view to
+a name first. A function that lends a part for writing returns a reference
+`(&mut r T)`, and a caller can lend the part itself, `(&mut x.field)`.
+No form that gives a view is lent whole, as in `(&mut (begin c x.field))`, since
+the write would not reach the owner.
+A `&mut` inside a view is held to the same rules, also when a `match`, a `let`
+or a join bound it to a name, and also when it is an arena handle
+`(in r (&mut r T))`: nothing is written through it if the view was read through
+a `&` or its owner is not known, and a write through it is a write of what lies
+behind the view, which a live borrow of that rejects.
 A name bound to a view, however it was bound, has no storage of its own and
 cannot be assigned: `(set! u value)` is rejected with `E0207` whatever the
 value, while a value allocated in an arena, or moved out of a box there, is not
@@ -2254,14 +2278,38 @@ tagged with an arena's region is also rejected when the checker cannot tell
 whether the name owns that value or views it.
 A `match` on a view, or through a reference, binds a move-only part as a view
 too, also a part that holds references: no form may take it out of its owner
-(`E0208`). A `match` on a temporary moves the parts out.
+(`E0208`). A `match` on a temporary moves the parts out. `try` always takes its
+operand apart, so a view is no operand for it.
+Not supported yet (`E0211`), and refused also where no view is behind it: a
+`match` that takes apart a view that has no name, unless its type is an enum; one
+on a value in an arena that the function knows only by a parameter,
+`[a : (& (arena.Arena r))]`, unless its type is an enum and the value has a name or
+holds references; and, for a value in an arena that a call or another form gives,
+moving a part out of a struct that holds references and using a handle
+`(in r (&mut r T))`: bind the value to a name first. Nor is anything written
+(`E0207`) through a `&mut` that a struct, enum or tuple in a parameter's arena
+holds, or into a box that an enum there holds, if what the box holds has
+references. In the last case, change the enum in a function that takes and returns
+it, as in `(set! x (in-arena a (change x)))`.
+A value that is not named by a plain place is owned only if the checker knows
+that it is. An `if`, `cond`, `match`, `begin`, `let` or `in-arena` form gives a
+view if any value it can give is one, and that view is used under the rules of
+this section in every position: projected, matched, bound, lent, passed, or
+owned by a `with`. Neither the view's type nor the kind of arena behind it, or
+whether an annotation names that arena, changes this.
+A copy of a `match` binding borrows all of the part that the binding stands for:
+writing any of that part before the copy's last use is rejected ("cannot ...
+borrowed place"). Bind a reference to what is read, `(& p.field)`, to write the
+rest.
 The declared signature decides whether a call's result is a view, before the
 caller's lifetimes are filled in; for a function value it is the function type's
 own. A result whose declared type has no region tag is a value of the caller's
 own, whatever references it holds. A declared result `(in r T)` is one too when
 a parameter is the arena `r`, as in `[a : (& (arena.Arena r))]`: the function's
 body is checked for it, and returning a view as such a result is rejected with
-`E0208`. Any other tagged result counts as a view, also when the caller's
+`E0208`. So is a result tagged with the region of an arena in the caller that no
+parameter mentions, which only a closure made there gives: its body is checked
+the same way. Any other tagged result counts as a view, also when the caller's
 lifetime for `r` is an arena.
 A mutable view that is written holds its path exclusively while it is used, as
 a `&mut` reborrow does: using the owner, or another view of the same storage,
@@ -2273,6 +2321,12 @@ behind a shared reference", or "mutable borrow through a shared reference"
 when the write reaches a `&mut` through that `&`). The non-escaping subtype
 rule above concerns
 arena regions; it does not make a view writable or owned.
+
+**Implementation note (non-normative).** The checker does not yet see every use
+of another view of the same storage: not where a form without a name gives it, as
+in `(match (begin x m) ...)` for a name `m` (#12909, #12910), nor in a second
+`match` on an enum in a parameter's arena (#12863), nor in a second call of a
+closure that stored a reborrow of what it captured (#12952).
 
 **Confinement rule:** A region-tagged value may cross a function boundary only
 when the signature explicitly preserves its input-tied lifetime. For example,
@@ -4418,9 +4472,22 @@ platform path separators and package-root spellings.
 The dotted identity is the canonical module identity for files without an
 explicit module declaration. An explicit `(module ident)` declaration overrides
 the inferred identity for following declarations until another module boundary
-appears. A program that uses files of two packages with one module identity is
-rejected, whatever the import order. An import whose alias is never used does
-not count.
+appears.
+
+One module identity belongs to one file. A program that loads a second file for
+an identity that another file holds, the entry file included, is rejected with
+E0305, whatever the import order. The error names both files. Rename one of the
+modules, give a file its own module declaration, or name the directory of an
+edited stdlib file with `--stdlib-root`. An entry file that has no module
+declaration and belongs to no package also holds its file name. An unchanged
+copy of a stdlib module counts as that module. An aliased import of a file with
+a module declaration loads no file and does not count when the importing file
+uses neither the alias nor a name that the module declares, unless another
+loaded module triggers reflection or macro materialization of lazy imports. Any
+other import, one of a stdlib module included, may load its file and then
+counts. A module that a `(module ident body...)` form or a macro declares belongs to no file. Its
+declarations join those of a file with the same identity, and a name that both
+declare is rejected.
 
 Identity resolution maps a dotted identity to a source file:
 
@@ -4548,6 +4615,22 @@ example, `data.value` projects `value` when `data` is a local binding, even if
 `data` is also an imported module alias. Otherwise an existing fully qualified
 value wins; if none exists, a visible ordinary global leading segment also
 selects projection. Remaining names follow the qualified lookup rules below.
+The entry file follows the same rule:
+
+```lisp test=run name=qualified-value-over-global-field exit=42 stdout=""
+(import stdlib.string)
+
+(defstruct Settings
+  (append i64)
+  (width i64))
+
+(define string : Settings
+  (Settings 1 40))
+
+(define (main) : i64
+  ;; `append` is a function of the module, `width` only a field of the global.
+  (+ (string.string-length (string.append "a" "b")) string.width))
+```
 
 Qualified lookup applies to:
 
@@ -8493,8 +8576,11 @@ interface (#12790), and a dependency's closure called under the application's
 own arena (#12044).
 
 The compiler reports the result once it has checked the whole program. The
-exemption for a call inside `unsafe` covers that call only. A function parameter
-passed in `(unsafe (scoped g))` is still followed, as in
+exemption for a call inside `unsafe` covers that call only, and does not apply
+when the call's resolved callee is a named `extern` function or a C function
+pointer (`CFunc`, including extern data of `CFunc` type): calling an ordinary
+TypeLisp helper inside `unsafe` remains the way to exempt the store. A function
+parameter passed in `(unsafe (scoped g))` is still followed, as in
 `(unsafe (with-arena z (g)))`. Part of a parameter, as in
 `(unsafe (scoped h.f))`, is not checked at the callers: whoever writes the
 `unsafe` answers for it. Function values forged via `unsafe` `ptr-read` and calls
@@ -8515,7 +8601,12 @@ known to be another's. That is so if
 
 Any other handle may be the caller's, such as one in a parameter, in a field of
 a local, in a capture, from a call or from an `if`. What the body allocates then
-counts as the caller's.
+counts as the caller's. Conversely, a `with-escape` over a handle other than a
+direct local non-escaping `arena.make` or `(arena.from-raw-handle ...)` may
+rewind an arena a global names, so calls inside it whose bodies store or call
+under a global's handle (or call an unknown function value across a library
+boundary) are rejected (E0205), and `arena.rewind-safe!` or `with-escape`
+rejects a local `arena.make` whose handle escaped past the body (#12870, #12967).
 
 Under a known handle, a stored value counts too unless it is known to be new in
 the form. New are:

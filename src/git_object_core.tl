@@ -898,11 +898,6 @@
   (Branch String)
   (Tag String))
 
-(defenum ResultGitCommitId
-  (:must-use)
-  (Ok GitObjectId)
-  (Err String))
-
 ;: Issued by commit resolution after verifying and decoding the same commit.
 (defstruct GitVerifiedCommit
   (commit GitObjectId (:opaque))
@@ -1130,20 +1125,3 @@
             [_
               (return (Err "git object: revision does not resolve to a commit"))])]))
     (Err "git object: unreachable peel state")))
-
-(define (git-object-resolve-commit
-  [format : GitObjectFormat]
-  [selector : GitRevSelector]
-  [refs : (& (__tl_dyn-array GitAdvertisedRef))]
-  [limits : (& GitObjectLimits)]
-  [lookup : (-> String ResultGitObjectRecord)]
-  [digest : (-> String String)]) : ResultGitCommitId
-  (match (git-object-resolve-verified-commit
-    format
-    selector
-    refs
-    limits
-    lookup
-    digest)
-    [(Ok verified) (Ok verified.commit)]
-    [(Err message) (Err message)]))

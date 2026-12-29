@@ -19,10 +19,10 @@
   c-function-pointer-higher-order-global-erasure
   (test.assert-true
     (c-function-pointer-erasure-rejected?
-      "(extern (resolve) : (-> i64 i64))
+      "(unsafe (extern (resolve) : (-> i64 i64)))
 (define (factory [resolver : (-> (-> i64 i64))]) : (-> i64 i64)
   (resolver))
-(define saved : (-> i64 i64) (factory resolve))
+(define saved : (-> i64 i64) (factory (unsafe resolve)))
 (define (main) : i64 (saved 41))")
     "a higher-order resolver cannot publish raw code as a closure descriptor"))
 
@@ -30,22 +30,22 @@
   c-function-pointer-higher-order-field-erasure
   (test.assert-true
     (c-function-pointer-erasure-rejected?
-      "(extern (resolve) : (-> i64 i64))
+      "(unsafe (extern (resolve) : (-> i64 i64)))
 (defstruct Table (entry (-> i64 i64)))
 (define (factory [resolver : (-> (-> i64 i64))]) : Table
   (Table (resolver)))
 (define (main) : i64
-  (let [table : Table (factory resolve)] (table.entry 41)))")
+  (let [table : Table (factory (unsafe resolve))] (table.entry 41)))")
     "an aggregate field cannot erase the result ABI of a C resolver"))
 
 (test
   c-function-pointer-resolver-alias-erasure
   (test.assert-true
     (c-function-pointer-erasure-rejected?
-      "(extern (resolve) : (-> i64 i64))
+      "(unsafe (extern (resolve) : (-> i64 i64)))
 (define (main) : i64
   (let
-    [resolver : (-> (-> i64 i64)) resolve]
+    [resolver : (-> (-> i64 i64)) (unsafe resolve)]
     [entry : (-> i64 i64) (resolver)]
     (entry 41)))")
     "aliasing the resolver cannot erase the ABI of its later result"))
@@ -54,10 +54,10 @@
   c-function-pointer-resolver-branch-erasure
   (test.assert-true
     (c-function-pointer-erasure-rejected?
-      "(extern (resolve-a) : (-> i64 i64))
-(extern (resolve-b) : (-> i64 i64))
+      "(unsafe (extern (resolve-a) : (-> i64 i64)))
+(unsafe (extern (resolve-b) : (-> i64 i64)))
 (define (select [first : bool]) : (-> (-> i64 i64))
-  (if first resolve-a resolve-b))
+  (if first (unsafe resolve-a) (unsafe resolve-b)))
 (define (main) : i64
   (let [resolver : (-> (-> i64 i64)) (select true)]
     (let [entry : (-> i64 i64) (resolver)] (entry 41))))")
@@ -67,8 +67,8 @@
   c-function-pointer-legacy-data-declaration
   (test.assert-true
     (c-function-pointer-erasure-rejected?
-      "(extern entry : (-> i64 i64))
-(define (main) : i64 (entry 41))")
+      "(unsafe (extern entry : (-> i64 i64)))
+(define (main) : i64 ((unsafe entry) 41))")
     "native code-pointer data requires an explicit CFunc type"))
 
 (test

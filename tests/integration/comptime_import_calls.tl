@@ -8,13 +8,16 @@
   (third i64))
 
 (defstruct Dispatch
-  (pick (-> i64)))
+  (pick (-> i64))
+  (own (-> i64)))
 
 (define (field-pick) : i64
   2)
 
+;; `shadow.pick` is still the imported function; `shadow.own` is a field, since
+;; the module has no `own` (SPEC 4.4.3).
 (define shadow : Dispatch
-  (Dispatch field-pick))
+  (Dispatch field-pick field-pick))
 
 (define (pick [comptime T : type] [value : T]) : T
   (+ value 1))
@@ -50,7 +53,7 @@
         0
         1)]
     [global-shadow-error : i64
-      (if (= (shadow.pick) 2)
+      (if (and (= (shadow.pick (type i64) 42) 42) (= (shadow.own) 2))
         0
         1)]
     [lexical-shadow-error : i64

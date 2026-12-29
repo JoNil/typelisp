@@ -1,0 +1,19 @@
+# Safety corpus cases: `unsafe` does not exempt a call whose resolved callee is
+# a named extern function or a C function pointer (`CFunc` / extern-data C
+# function pointer) from the arena store check (E0205), while calling an
+# ordinary TypeLisp wrapper inside `unsafe` keeps the exemption.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_store_unsafe_cfunc_site_callback_reject|check-fail|tests/safety/arena_store_unsafe_cfunc_site_callback_reject.tl|-|error[E0205]: typecheck: cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+arena_store_unsafe_cfunc_site_extern_data_reject|check-fail|tests/safety/arena_store_unsafe_cfunc_site_extern_data_reject.tl|-|error[E0205]: typecheck: cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+arena_store_unsafe_foreign_varargs_cb_reject|check-fail|tests/safety/arena_store_unsafe_foreign_varargs_cb_reject.tl|-|error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
+arena_store_unsafe_foreign_direct_extern_reject|check-fail|tests/safety/arena_store_unsafe_foreign_direct_extern_reject.tl|-|error[E0205]: typecheck: cannot call `apply-cb` here: it allocates in the active arena and may store an allocation into a global
+arena_store_unsafe_foreign_extern_arg_reject|check-fail|tests/safety/arena_store_unsafe_foreign_extern_arg_reject.tl|-|error[E0205]: typecheck: cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+arena_store_unsafe_foreign_register_helper_reject|check-fail|tests/safety/arena_store_unsafe_foreign_register_helper_reject.tl|-|error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
+arena_store_unsafe_foreign_param_samefn_reject|check-fail|tests/safety/arena_store_unsafe_foreign_param_samefn_reject.tl|-|error[E0205]: typecheck: cannot call `go2` here: it allocates in the active arena and may store an allocation into a global
+arena_store_unsafe_foreign_named_arg_reject|check-fail|tests/safety/arena_store_unsafe_foreign_named_arg_reject.tl|-|error[E0205]: typecheck: cannot call `go2` here: it allocates in the active arena and may store an allocation into a global
+arena_store_unsafe_safe_extern_reject|check-fail|tests/safety/arena_store_unsafe_safe_extern_reject.tl|-|error[E0205]: typecheck: cannot call `apply-cb` here: it allocates in the active arena and may store an allocation into a global
+arena_store_unsafe_cfunc_param_extern_reject|check-fail|tests/safety/arena_store_unsafe_cfunc_param_extern_reject.tl|-|error[E0205]: typecheck: cannot call `ext-run` here: it allocates in the active arena and may store an allocation into a global
+arena_store_unsafe_with_extern_cleanup_reject|check-fail|tests/safety/arena_store_unsafe_with_extern_cleanup_reject.tl|-|error[E0205]: typecheck: cannot call `ext-clean` here: it allocates in the active arena and may store an allocation into a global
+arena_store_unsafe_extern_wrapper_ok|check-ok|tests/safety/arena_store_unsafe_extern_wrapper_ok.tl|-|-
+arena_store_unsafe_extern_varargs_ok|check-ok|tests/safety/arena_store_unsafe_extern_varargs_ok.tl|-|-

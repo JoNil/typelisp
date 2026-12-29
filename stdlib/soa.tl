@@ -54,7 +54,8 @@
 (import stdlib.comptime.*)
 
 ;: Bounds trap shared by generated record and bulk-conversion checks.
-(extern (tl_oob_abort) : never)
+(unsafe
+  (extern (tl_oob_abort) : never (:safe)))
 
 ;: Emit a generated structure-of-arrays module for the Copy record `T`.
 ;:

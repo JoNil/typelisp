@@ -141,29 +141,42 @@
 
 (cfg
   compiler-arena-debug
-  (extern (tl_arena_debug_protect_never_reset [handle : i64]) : unit (:symbol "tl_arena_debug_protect_never_reset")))
+  (unsafe
+    (extern (tl_arena_debug_protect_never_reset [handle : i64]) : unit (:symbol "tl_arena_debug_protect_never_reset"))))
+
 (cfg
   compiler-arena-debug
-  (extern (tl_arena_debug_assert_pool_install [handle : i64]) : unit (:symbol "tl_arena_debug_assert_pool_install")))
+  (unsafe
+    (extern (tl_arena_debug_assert_pool_install [handle : i64]) : unit (:symbol "tl_arena_debug_assert_pool_install"))))
 
 (define (compiler-arena-debug-protect-never-reset! [_handle : i64]) : unit
-  (cfg compiler-arena-debug (tl_arena_debug_protect_never_reset _handle) unit))
+  (cfg
+    compiler-arena-debug
+    (unsafe
+      (tl_arena_debug_protect_never_reset _handle))
+    unit))
 
 (cfg
   compiler-arena-debug
-  (extern (tl_arena_debug_retire_protected [handle : i64]) : unit (:symbol "tl_arena_debug_retire_protected")))
+  (unsafe
+    (extern (tl_arena_debug_retire_protected [handle : i64]) : unit (:symbol "tl_arena_debug_retire_protected"))))
 
 ;; Only an explicit terminal owner boundary may call this after unpublishing
 ;; every retained view. Ordinary destroy/reset remains forbidden in debug mode.
 (define (compiler-arena-retire-protected-owner! [handle : i64]) : unit
   (cfg
     compiler-arena-debug
-    (tl_arena_debug_retire_protected handle)
+    (unsafe
+      (tl_arena_debug_retire_protected handle))
     (unsafe
       (arena.tl_arena_destroy handle))))
 
 (define (compiler-arena-debug-assert-pool-install! [_handle : i64]) : unit
-  (cfg compiler-arena-debug (tl_arena_debug_assert_pool_install _handle) unit))
+  (cfg
+    compiler-arena-debug
+    (unsafe
+      (tl_arena_debug_assert_pool_install _handle))
+    unit))
 
 ;; Compiler AST pool storage starts with 16 MiB instead of a general arena's
 ;; 64 MiB. Larger inputs append general chunks that pack multiple segments.
@@ -7136,26 +7149,6 @@
       (set! (array-ref kinds.slots index) kind)
       unit)))
 
-(define (ast-macro-type-kind-list-eq-at?
-  [a : (& a AstMacroTypeKindList)]
-  [b : (& b AstMacroTypeKindList)]
-  [index : i64]) : bool
-  (if (not
-    (= (ast-macro-type-kind-list-len a) (ast-macro-type-kind-list-len b)))
-    false
-    (if (>= index (ast-macro-type-kind-list-len a))
-      true
-      (and
-        (=
-          (ast-macro-type-kind-list-get a index 0)
-          (ast-macro-type-kind-list-get b index 0))
-        (ast-macro-type-kind-list-eq-at? a b (+ index 1))))))
-
-(define (ast-macro-type-kind-list-eq?
-  [a : (& a AstMacroTypeKindList)]
-  [b : (& b AstMacroTypeKindList)]) : bool
-  (ast-macro-type-kind-list-eq-at? a b 0))
-
 (define (ast-macro-type-kind-list-copy-from
   [source : (& source AstMacroTypeKindList)]
   [out : (&mut out AstMacroTypeKindList)]
@@ -13800,17 +13793,6 @@
   (match abi
     [(CVarargsTyped ty) ty]
     [_ (Unit)]))
-
-(define (ast-lifetime-list-eq-at?
-  [a : (& a AstLifetimeList)]
-  [b : (& b AstLifetimeList)]
-  [len : i64]) : bool
-  (for [index (iterator.range 0 len)]
-    (unless
-      (= (array-ref a.slots index) (array-ref b.slots index))
-      (return false))
-    unit)
-  true)
 
 (define (ast-type-eq? [a : AstType] [b : AstType]) : bool
   (ast-type-children-eq?

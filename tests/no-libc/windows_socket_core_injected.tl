@@ -668,43 +668,73 @@
           (set!
             table.startup
             (c-fn-check
-              (ws.winsock-lookup-startup image (ffi.cstr "core_test_startup"))))
+              (let
+                [name : (Ptr u8) (ffi.cstr "core_test_startup")]
+                (unsafe
+                  (ws.winsock-lookup-startup image name)))))
           (set!
             table.cleanup
             (c-fn-check
-              (ws.winsock-lookup-cleanup image (ffi.cstr "core_test_cleanup"))))
+              (let
+                [name : (Ptr u8) (ffi.cstr "core_test_cleanup")]
+                (unsafe
+                  (ws.winsock-lookup-cleanup image name)))))
           (set!
             table.socket
             (c-fn-check
-              (ws.winsock-lookup-socket image (ffi.cstr "core_test_socket"))))
+              (let
+                [name : (Ptr u8) (ffi.cstr "core_test_socket")]
+                (unsafe
+                  (ws.winsock-lookup-socket image name)))))
           (set!
             table.ioctl
             (c-fn-check
-              (ws.winsock-lookup-ioctl image (ffi.cstr "core_test_ioctl"))))
+              (let
+                [name : (Ptr u8) (ffi.cstr "core_test_ioctl")]
+                (unsafe
+                  (ws.winsock-lookup-ioctl image name)))))
           (set!
             table.last-error
             (c-fn-check
-              (ws.winsock-lookup-last-error image (ffi.cstr "core_test_error"))))
+              (let
+                [name : (Ptr u8) (ffi.cstr "core_test_error")]
+                (unsafe
+                  (ws.winsock-lookup-last-error image name)))))
           (set!
             table.close
             (c-fn-check
-              (ws.winsock-lookup-close image (ffi.cstr "core_test_close"))))
+              (let
+                [name : (Ptr u8) (ffi.cstr "core_test_close")]
+                (unsafe
+                  (ws.winsock-lookup-close image name)))))
           (set!
             table.bind
             (c-fn-check
-              (ws.winsock-lookup-bind image (ffi.cstr "core_test_bind"))))
+              (let
+                [name : (Ptr u8) (ffi.cstr "core_test_bind")]
+                (unsafe
+                  (ws.winsock-lookup-bind image name)))))
           (set!
             table.listen
             (c-fn-check
-              (ws.winsock-lookup-listen image (ffi.cstr "core_test_listen"))))
+              (let
+                [name : (Ptr u8) (ffi.cstr "core_test_listen")]
+                (unsafe
+                  (ws.winsock-lookup-listen image name)))))
           (set!
             table.accept
             (c-fn-check
-              (ws.winsock-lookup-accept image (ffi.cstr "core_test_accept"))))
+              (let
+                [name : (Ptr u8) (ffi.cstr "core_test_accept")]
+                (unsafe
+                  (ws.winsock-lookup-accept image name)))))
           (set!
             table.select
             (c-fn-check
-              (ws.winsock-lookup-select image (ffi.cstr "core_test_select"))))
+              (let
+                [name : (Ptr u8) (ffi.cstr "core_test_select")]
+                (unsafe
+                  (ws.winsock-lookup-select image name)))))
           (unsafe
             (ws.winsock-write-published-table! table))
           (setup-cases)

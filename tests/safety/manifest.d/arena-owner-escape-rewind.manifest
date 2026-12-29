@@ -1,0 +1,13 @@
+# Safety corpus cases: local `arena.make` owners whose handle escapes to a global cannot be rewound via `arena.rewind-safe!` or `with-escape` (#12967).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_owner_global_then_rewind_reject|check-fail|tests/safety/arena_owner_global_then_rewind_reject.tl|-|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+arena_owner_put_ref_then_escape_reject|check-fail|tests/safety/arena_owner_put_ref_then_escape_reject.tl|-|error[E0205]: typecheck: a scoped arena ends here while its handle or a value allocated in it is used later
+arena_owner_put_branded_then_escape_reject|check-fail|tests/safety/arena_owner_put_branded_then_escape_reject.tl|-|error[E0208]: typecheck: use of moved value `a`
+arena_owner_put_struct_then_escape_reject|check-fail|tests/safety/arena_owner_put_struct_then_escape_reject.tl|-|error[E0208]: typecheck: use of moved value `a`
+arena_owner_put_in_body_escape_reject|check-fail|tests/safety/arena_owner_put_in_body_escape_reject.tl|-|error[E0205]: typecheck: a scoped arena ends here while its handle or a value allocated in it is used later
+arena_owner_put_lambda_then_escape_reject|check-fail|tests/safety/arena_owner_put_lambda_then_escape_reject.tl|-|error[E0205]: typecheck: a scoped arena ends here while its handle or a value allocated in it is used later
+arena_owner_put_replace_then_escape_reject|check-fail|tests/safety/arena_owner_put_replace_then_escape_reject.tl|-|error[E0205]: typecheck: a scoped arena ends here while its handle or a value allocated in it is used later
+arena_owner_put_ref_then_phase_rewind_reject|check-fail|tests/safety/arena_owner_put_ref_then_phase_rewind_reject.tl|-|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+arena_owner_unescaped_phase_rewind_ok|run-exit|tests/safety/arena_owner_unescaped_phase_rewind_ok.tl|0|-
+arena_owner_unescaped_with_escape_ok|run-exit|tests/safety/arena_owner_unescaped_with_escape_ok.tl|16|-

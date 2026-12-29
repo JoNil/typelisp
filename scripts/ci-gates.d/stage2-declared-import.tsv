@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-declared-import	4	all	stage2 import of a file by its declared module	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/declared-import.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that an import finds the module its file declares when the alias is that name and the path another one, in calls, types, macros, generated modules and dependencies.

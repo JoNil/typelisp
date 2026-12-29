@@ -7857,6 +7857,60 @@
     unit
     (io.panic "typecheck: raw dotted-local ordering smoke failed")))
 
+;; `a.b` projects from a local `a`, unless a nearer local is itself named `a.b`,
+;; and never from a module-level `a`: that choice looks at the modules first.
+(test
+  tc-dotted-name-local-root
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [root : i64 (ci.intern "dotted-root-a")]
+    [name : i64 (ci.intern "dotted-root-a.b")]
+    [other : i64 (ci.intern "dotted-root-c")]
+    [first-dot : i64 (ci.intern-first-dot name)]
+    [globals : tc_core.TcTypeEnv
+      (tc_core.tc-bind-id
+        (tc_core.tc-bind-id (tc_core.tc-empty-env) name (I64))
+        root
+        (Bool))]
+    ;; As in a function body and as in the initializer of an inferred global.
+    [cached : tc_core.TcTypeEnv
+      (tc_core.tc-hygiene-global-env (tc_core.tc-env-with-cache globals))]
+    [bounded : tc_core.TcTypeEnv (tc_core.tc-hygiene-global-env globals)]
+    [local-above : tc_core.TcTypeEnv
+      (tc_core.tc-bind-id (tc_core.tc-bind-id cached root (Bool)) other (Unit))]
+    [exact-above : tc_core.TcTypeEnv
+      (tc_core.tc-bind-id (tc_core.tc-bind-id bounded root (Bool)) name (I64))]
+    [scoped : tc_core.TcTypeEnvScopedCarrier
+      (tc_core.tc-type-env-scoped-carrier-from-env cached)]
+    [local-scoped : tc_core.TcTypeEnvScopedCarrier
+      (tc_core.tc-type-env-scoped-carrier-bind-id
+        (tc_core.tc-type-env-scoped-carrier-from-env cached)
+        root
+        (Bool))]
+    (unless
+      (and
+        (not (tc_core.tc-dotted-name-local-root? cached name first-dot))
+        (not (tc_core.tc-dotted-name-local-root? bounded name first-dot))
+        (tc_core.tc-dotted-name-local-root? local-above name first-dot)
+        (not (tc_core.tc-dotted-name-local-root? exact-above name first-dot))
+        (not (tc-dotted-name-scoped-local-root? scoped name first-dot))
+        (tc-dotted-name-scoped-local-root? local-scoped name first-dot)
+        ;; Not a dotted name.
+        (not (tc_core.tc-dotted-name-local-root? local-above root -1)))
+      (io.panic "typecheck: local root of a dotted name"))))
+
+(define (tc-dotted-name-scoped-local-root?
+  [carrier : tc_core.TcTypeEnvScopedCarrier]
+  [name-id : i64]
+  [first-dot : i64]) : bool
+  (let
+    [env : tc_core.TcTypeEnv (tc_core.tc-type-env-scoped-carrier-env carrier)]
+    [saved : tc_core.TcTypeEnvScopedRuntimeSave
+      (tc_core.tc-type-env-scoped-runtime-enter! carrier)]
+    [found? : bool (tc_core.tc-dotted-name-local-root? env name-id first-dot)]
+    (tc_core.tc-type-env-scoped-runtime-restore! saved)
+    found?))
+
 (test
   tc-type-env-explicit-cache-layering
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -14263,18 +14317,8 @@
             [(Hit pos) (= pos -1)]
             [_ false])))
       ;; Interleave generated-declaration and generated-module memos.
-      (tc_core.macro-generated-decls-memo-put!
-        state-a
-        0
-        "tc-macro-state-isolation"
-        (& (ast.ast-decl-list-new))
-        0)
-      (tc_core.macro-generated-decls-memo-put!
-        state-b
-        0
-        "tc-macro-state-isolation"
-        (& (ast.ast-decl-list-new))
-        0)
+      (memo-test-put! state-a 0 "tc-macro-state-isolation" 0)
+      (memo-test-put! state-b 0 "tc-macro-state-isolation" 0)
       (tc_core.macro-generated-module-memo-put!
         state-a
         "tc-macro-state-isolation-module"
@@ -14315,18 +14359,8 @@
         ok
         (and
           ok
-          (=
-            (tc_core.macro-generated-decls-memo-decl-len
-              state-a
-              0
-              "tc-macro-state-isolation")
-            0)
-          (=
-            (tc_core.macro-generated-decls-memo-decl-len
-              state-b
-              0
-              "tc-macro-state-isolation")
-            0)
+          (= (memo-test-get state-a 0 "tc-macro-state-isolation") 0)
+          (= (memo-test-get state-b 0 "tc-macro-state-isolation") 0)
           (let
             [slot-a : i64
               (tc_core.macro-generated-module-memo-lookup-slot
@@ -14544,12 +14578,7 @@
           (match (tc_core.macro-surface-call-decl-cache-get state-b 501 601)
             [(Hit pos) (= pos -1)]
             [_ false])
-          (=
-            (tc_core.macro-generated-decls-memo-decl-len
-              state-b
-              0
-              "tc-macro-state-isolation")
-            0)
+          (= (memo-test-get state-b 0 "tc-macro-state-isolation") 0)
           (<
             (tc_core.macro-generated-module-memo-lookup-slot
               state-a
@@ -14970,93 +14999,59 @@
 ;; --- generated-declarations memo re-arm (#8158) ---------------------------------
 (cfg
   test
-  (define (memo-test-decls [count : i64]) : ast.AstDeclList
+  (define (memo-test-put!
+    [state : tc_core.TcMacroState]
+    [owner : i64]
+    [identity : (& str)]
+    [content : i64]) : unit
+    (tc_core.macro-generated-row-put!
+      state
+      (tc_core.TcMacroGeneratedRow
+        owner
+        (tc_core.tc-macro-identity-intern-for-state state identity)
+        content
+        0
+        -1
+        0))))
+
+;; The content memoized for `identity`, or -1 when it misses.
+(cfg
+  test
+  (define (memo-test-get
+    [state : tc_core.TcMacroState]
+    [owner : i64]
+    [identity : (& str)]) : i64
     (let
-      [out : ast.AstDeclList (ast.ast-decl-list-new)]
-      (for [index (iterator.range 0 count)]
-        (set!
-          out
-          (ast.ast-decl-list-prepend-builder
-            (ast.ast-decl-def-fn-id
-              (ci.intern-generated-name "memo-test-decl")
-              (ast.ast-param-list-new)
-              (Unit)
-              (ast.ast-node-push (Literal (Unit))))
-            out)))
-      out)))
+      [slot : i64
+        (tc_core.macro-generated-row-slot
+          state
+          owner
+          (tc_core.tc-macro-identity-intern-for-state state identity))]
+      (if (< slot 0)
+        -1
+        (tc_core.macro-generated-row-at state slot).digest))))
 
 (cfg
   test
   (define (memo-test-identity [index : i64]) : String
     (str_cat.str-cat "memo-test-identity-" (string.int->string index))))
 
-;; The number of decls memoized for `identity`, or -1 when it misses.
-(cfg
-  test
-  (define (memo-test-lookup
-    [state : tc_core.TcMacroState]
-    [module-id : i64]
-    [index : i64]) : i64
-    (tc_core.macro-generated-decls-memo-decl-len
-      state
-      module-id
-      (memo-test-identity index))))
-
-;; An identity index past 0 whose bucket is identity 0's, so it probes past it.
-(cfg
-  test
-  (define (memo-test-colliding-index
-    [state : tc_core.TcMacroState]
-    [module-id : i64]) : i64
-    (let
-      [home : i64
-        (tc_core.macro-generated-decls-memo-bucket
-          state
-          (tc_core.macro-generated-decls-identity-id
-            state
-            module-id
-            (memo-test-identity 0)))]
-      [index : i64 1]
-      (while (!=
-        (tc_core.macro-generated-decls-memo-bucket
-          state
-          (tc_core.macro-generated-decls-identity-id
-            state
-            module-id
-            (memo-test-identity index)))
-        home)
-        (+= index 1))
-      index)))
-
 (cfg
   test
   (test
-    macro-generated-decls-memo-rearm-clears-only-keys
+    macro-generated-decls-memo-keeps-every-row-and-rearms
     (let
       [module-id : i64 (ci.intern "decls.memo.rearm")]
       [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
       [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
-      [other : i64 (memo-test-colliding-index state module-id)]
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-id
-        (memo-test-identity 0)
-        (& (memo-test-decls 1))
-        0)
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-id
-        (memo-test-identity other)
-        (& (memo-test-decls 2))
-        0)
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id 0)
-        1
-        "home slot entry")
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id other)
-        2
-        "an entry that probes past the home slot")
+      ;; The memo once stopped recording at 512 rows and said nothing.
+      (for [index (iterator.range 0 2000)]
+        (memo-test-put! state module-id (memo-test-identity index) (+ index 1)))
+      (for [index (iterator.range 0 2000)]
+        (test.assert-i64-eq
+          (memo-test-get state module-id (memo-test-identity index))
+          (+ index 1)
+          "every row is kept"))
       (tc_core.macro-generated-decls-memo-reset! state)
       (let
         [before : i64 (profile.alloc-total)]
@@ -15066,40 +15061,16 @@
           0
           "re-arming the memo allocates nothing"))
       (test.assert-i64-eq
-        (memo-test-lookup state module-id 0)
+        (memo-test-get state module-id (memo-test-identity 7))
         -1
-        "no stale home entry")
+        "no stale row")
+      (memo-test-put! state module-id (memo-test-identity 7) 3)
+      (memo-test-put! state module-id (memo-test-identity 7) 4)
       (test.assert-i64-eq
-        (memo-test-lookup state module-id other)
-        -1
-        "no stale probed entry")
-      ;; After the re-arm `other` takes the empty home slot. Identity 0 then
-      ;; probes past it into the zeroed slot that still holds the old list,
-      ;; and must miss rather than return that list.
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-id
-        (memo-test-identity other)
-        (& (memo-test-decls 3))
-        0)
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id other)
-        3
-        "put/get round-trips after a re-arm")
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id 0)
-        -1
-        "a key probing past a zeroed slot misses")
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-id
-        (memo-test-identity 0)
-        (& (memo-test-decls 4))
-        0)
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id 0)
+        (memo-test-get state module-id (memo-test-identity 7))
         4
-        "the zeroed slot is reused"))))
+        "a row is replaced")
+      (tc_core.tc-job-state-retire-owned-storage! job))))
 
 (cfg
   test
@@ -20119,57 +20090,36 @@
       [module-a : i64 (ci.intern "decls.memo.scope.a")]
       [module-b : i64 (ci.intern "decls.memo.scope.b")]
       [key-a : i64
-        (tc_core.macro-generated-decls-identity-id
+        (tc_core.macro-decls-segment-scope
           state
           module-a
-          "same-expansion")]
+          (ci.intern "same-expansion"))]
       [key-b : i64
-        (tc_core.macro-generated-decls-identity-id
+        (tc_core.macro-decls-segment-scope
           state
           module-b
-          "same-expansion")]
+          (ci.intern "same-expansion"))]
       (test.assert-true
         (!= key-a key-b)
         "consumer module participates in memo identity")
       (test.assert-i64-eq
         key-a
-        (tc_core.macro-generated-decls-identity-id
+        (tc_core.macro-decls-segment-scope
           state
           module-a
-          "same-expansion")
+          (ci.intern "same-expansion"))
         "same module identity is stable")
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-a
-        "same-expansion"
-        (& (memo-test-decls 1))
-        0)
+      (memo-test-put! state module-a "same-expansion" 1)
       (test.assert-true
-        (<
-          (tc_core.macro-generated-decls-memo-decl-len
-            state
-            module-b
-            "same-expansion")
-          0)
+        (< (memo-test-get state module-b "same-expansion") 0)
         "other module has no admitted expansion")
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-b
-        "same-expansion"
-        (& (memo-test-decls 2))
-        0)
+      (memo-test-put! state module-b "same-expansion" 2)
       (test.assert-i64-eq
-        (tc_core.macro-generated-decls-memo-decl-len
-          state
-          module-a
-          "same-expansion")
+        (memo-test-get state module-a "same-expansion")
         1
         "first scope retains its own output")
       (test.assert-i64-eq
-        (tc_core.macro-generated-decls-memo-decl-len
-          state
-          module-b
-          "same-expansion")
+        (memo-test-get state module-b "same-expansion")
         2
         "second scope retains its own output")
       (test.assert-true
@@ -20181,15 +20131,14 @@
         (tc_core.macro-decls-segment-scope state module-a 1)
         (tc_core.macro-decls-segment-scope state module-a 1)
         "same segment scope is stable")
-      (tc_core.macro-generated-decls-memo-put!
+      (memo-test-put!
         state
         (tc_core.macro-decls-segment-scope state module-a 0)
         "segment-expansion"
-        (& (memo-test-decls 1))
-        0)
+        1)
       (test.assert-true
         (<
-          (tc_core.macro-generated-decls-memo-decl-len
+          (memo-test-get
             state
             (tc_core.macro-decls-segment-scope state module-a 1)
             "segment-expansion")
@@ -20197,12 +20146,7 @@
         "another segment of the same owner has no admitted output")
       (tc_core.macro-generated-decls-memo-reset! state)
       (test.assert-true
-        (<
-          (tc_core.macro-generated-decls-memo-decl-len
-            state
-            module-a
-            "same-expansion")
-          0)
+        (< (memo-test-get state module-a "same-expansion") 0)
         "reset invalidates all module admissions")
       (tc_core.tc-job-state-retire-owned-storage! job))))
 
@@ -23897,7 +23841,7 @@
           [buf : String
             (str_cat.str-cat
               "(defstruct TileBox (val String) (n i64))\n"
-              "(extern (tile-ext-id [x : i64]) : i64 (:symbol \"tl_tile_ext_id\"))\n"
+              "(unsafe (extern (tile-ext-id [x : i64]) : i64 (:symbol \"tl_tile_ext_id\")))\n"
               "(define (take-box [b : TileBox]) : i64 b.n)\n")]
           [i : i64 0]
           (while (< i 35)
@@ -23929,7 +23873,7 @@
             (set! i (+ i 1)))
           (str_cat.str-cat
             buf
-            "(define (main) : i64 (+ (tile-iscalar-0 (tile-ifn-0 (TileBox \"ok\" 1))) (tile-ext-id 0)))\n"))]
+            "(define (main) : i64 (+ (tile-iscalar-0 (tile-ifn-0 (TileBox \"ok\" 1))) (unsafe (tile-ext-id 0))))\n"))]
       (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
         "tile_interleave_base.tl"
         "(define (main) : i64 0)\n"
@@ -24139,7 +24083,9 @@
   (let
     [user-a : i64 (ci.intern "ordinary_user_fn_alpha")]
     [user-b : i64 (ci.intern "ordinary_user_fn_beta")]
-    [comptime-type-info-id : i64 (ci.intern "comptime/type-info")]
+    [comptime-type-info-id : i64 (ci.intern "stdlib.comptime/type-info")]
+    ;; A user's own module `comptime`, which is no stdlib helper (#12877).
+    [user-type-info-id : i64 (ci.intern "comptime/type-info")]
     [stdlib-string-len-id : i64 (ci.intern "stdlib.string/string-length")]
     [slice-id : i64 (ci.intern "slice-view")]
     [atomic-id : i64 (ci.intern "atomic-load")]
@@ -24221,24 +24167,30 @@
       [env : tc_core.TcTypeEnv (tc_core.tc-type-env-new)]
       [comptime-info : tc_core.TcCallBuiltinName
         (tc_core.tc-call-builtin-name ctx env comptime-type-info-id 1)]
+      [user-info : tc_core.TcCallBuiltinName
+        (tc_core.tc-call-builtin-name ctx env user-type-info-id 1)]
       [stdlib-len-info : tc_core.TcCallBuiltinName
         (tc_core.tc-call-builtin-name ctx env stdlib-string-len-id 1)]
       (test.assert-true
         (< comptime-type-info-id pool-len0)
-        "comptime/type-info is source-interned before filter build")
+        "stdlib.comptime/type-info is source-interned before filter build")
       (test.assert-true
         (< stdlib-string-len-id pool-len0)
         "stdlib.string/string-length is source-interned before filter build")
       (test.assert-true
         (ci.intern-qualified? comptime-type-info-id)
-        "comptime/type-info is slash-qualified")
+        "stdlib.comptime/type-info is slash-qualified")
       (test.assert-true
         (ci.intern-qualified? stdlib-string-len-id)
         "stdlib.string/string-length is slash-qualified")
       (test.assert-i64-eq
         comptime-info.arm
         18
-        "comptime/type-info bypasses bare-name bloom filter and resolves to arm 18")
+        "stdlib.comptime/type-info bypasses bare-name bloom filter and resolves to arm 18")
+      (test.assert-i64-eq
+        user-info.arm
+        0
+        "a user module's comptime/type-info is an ordinary function")
       (test.assert-i64-eq
         stdlib-len-info.arm
         2

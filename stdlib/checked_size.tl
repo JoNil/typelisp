@@ -4,7 +4,8 @@
 ;# `size: arithmetic overflow` before arithmetic or allocation. Callers retain
 ;# responsibility for the live-prefix and ownership invariants of their storage.
 ;: Existing runtime abort ABI; importing a collection here would create cycles.
-(extern (size-abort [message : String]) : never (:symbol "tl_abort_string"))
+(unsafe
+  (extern (size-abort [message : String]) : never (:symbol "tl_abort_string") (:safe)))
 
 ;: Add non-negative sizes after proving the sum is representable.
 (define (add [left : i64] [right : i64]) : i64
