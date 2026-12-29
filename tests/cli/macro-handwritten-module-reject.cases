@@ -360,12 +360,13 @@ file dep/typelisp.pkg
 (package (name "dep") (version "1") (kind lib))
 end-file
 file dep/src/lib.tl
-(defmacro (make-gen) : Module
-  `(begin
-    (module dep.gen_mod)
-    (define (base) : i64 20)))
-(import (make-gen) as gm)
-(define (get-base) : i64 (gm.base))
+(import stdlib.vector)
+(import (stdlib.vector.vector i16) as iv)
+(define (get-base) : i64
+  (let
+    [v : iv.Vec (iv.new)]
+    (iv.push-ref! (&mut v) (cast 20 : i16))
+    (cast (iv.get (& v) 0 (cast 0 : i16)) : i64)))
 end-file
 file app_load_first/typelisp.pkg
 (package (name "app_load_first") (version "1") (kind bin) (dependencies (dep "../dep")))
@@ -373,16 +374,21 @@ end-file
 file app_load_first/src/h.tl
 (defmacro (load-dep) : Decls
   `(import dep.src.lib as dep_lib))
-(defmacro (ext-gen) : Module
-  `(begin
-    (module dep.gen_mod)
-    (define (extra) : i64 22)))
 end-file
 file app_load_first/src/main.tl
+(import stdlib.vector)
+(import stdlib.sort)
 (import src.h as h)
 (h.load-dep)
-(import (h.ext-gen) as g)
-(define (main) : i64 (+ (dep_lib.get-base) (g.extra)))
+(import (stdlib.vector.vector i16) as iv)
+(import (stdlib.sort.vec i16) as isort)
+(define (main) : i64
+  (let
+    [v : iv.Vec (iv.new)]
+    (iv.push-ref! (&mut v) (cast 22 : i16))
+    (iv.push-ref! (&mut v) (cast 10 : i16))
+    (isort.sort! (&mut v))
+    (+ (dep_lib.get-base) (cast (iv.get (& v) 1 (cast 0 : i16)) : i64))))
 end-file
 file app_ext_first/typelisp.pkg
 (package (name "app_ext_first") (version "1") (kind bin) (dependencies (dep "../dep")))
@@ -390,16 +396,21 @@ end-file
 file app_ext_first/src/h.tl
 (defmacro (load-dep) : Decls
   `(import dep.src.lib as dep_lib))
-(defmacro (ext-gen) : Module
-  `(begin
-    (module dep.gen_mod)
-    (define (extra) : i64 22)))
 end-file
 file app_ext_first/src/main.tl
+(import stdlib.vector)
+(import stdlib.sort)
 (import src.h as h)
-(import (h.ext-gen) as g)
+(import (stdlib.vector.vector i16) as iv)
+(import (stdlib.sort.vec i16) as isort)
 (h.load-dep)
-(define (main) : i64 (+ (dep_lib.get-base) (g.extra)))
+(define (main) : i64
+  (let
+    [v : iv.Vec (iv.new)]
+    (iv.push-ref! (&mut v) (cast 22 : i16))
+    (iv.push-ref! (&mut v) (cast 10 : i16))
+    (isort.sort! (&mut v))
+    (+ (dep_lib.get-base) (cast (iv.get (& v) 1 (cast 0 : i16)) : i64))))
 end-file
 step load-first-prebuilt
 sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_load_first/target"
