@@ -108411,8 +108411,9 @@ i0.cont:
           "single load with no duplicate must be a GVN no-op")
         (test.assert-true
           (match (& analysis)
-            [(opt.OptMaybeGvnAnalysis.Some _ _) true]
-            [(opt.OptMaybeGvnAnalysis.No) false])
+            [(opt.OptMaybeGvnAnalysis.Some _ (opt.OptMaybeLoadHeaders.Some _))
+              true]
+            [_ false])
           "no-op GVN with load candidate must return reusable OptValueSources + OptLoadHeaderSet")
         (let
           [fresh-out : opt.OptMaybeBoundsDomResult
