@@ -8,8 +8,9 @@
 ;; - provider: the import library that resolves it. Windows source builds link
 ;;   exactly the providers of the Windows rows (build_run_core); a Linux row
 ;;   would name none, `-`.
-;; - feature: `always`; the runtime feature that adds it (`startup-profile`);
-;;   or `abi-fixture` for a binding only the native ABI fixtures call.
+;; - feature: `always`; the runtime feature that adds it (`profile`,
+;;   `startup-profile`); or `abi-fixture` for a binding only the native ABI
+;;   fixtures call.
 ;; A binding never names a compiler-owned runtime definition (`tl_`/`_tl_`):
 ;; the compiler owns their definitions and link names.
 ;; The Linux runtime text declares and calls no external symbol, so Linux has
@@ -35,6 +36,7 @@ windows-x86_64\tVirtualFree\tfunction\tkernel32.lib\talways
 windows-x86_64\tWriteFile\tfunction\tkernel32.lib\talways
 windows-x86_64\tGetLastError\tfunction\tkernel32.lib\talways
 windows-x86_64\tQueryPerformanceCounter\tfunction\tkernel32.lib\tstartup-profile
+windows-x86_64\tTlsAlloc\tfunction\tkernel32.lib\tprofile
 windows-x86_64\tNtCreateFile\tfunction\tntdll.lib\tabi-fixture
 ")
 

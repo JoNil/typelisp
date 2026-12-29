@@ -597,7 +597,7 @@
         (safe-component? child)
         (return (OpenFailed rooted.InvalidComponent)))
       (let
-        [d (rooted.reopen-directory (& p) child)]
+        [d (rooted.reopen-directory (& p) child rooted.never-cancelled)]
         [o
           (match (dir-outcome (& d))
             [(NotFound)
@@ -634,7 +634,9 @@
           [(OpenFailed e)
             (return (read-failure e "cannot open generations directory"))])
         rooted.drop-directory]
-      [e (rooted.reopen-directory (& r) name) rooted.drop-directory])
+      [e
+        (rooted.reopen-directory (& r) name rooted.never-cancelled)
+        rooted.drop-directory])
     (let
       [o (dir-outcome (& e))]
       [res
@@ -713,7 +715,9 @@
   (let
     [ok : bool false]
     (with
-      ([d (rooted.reopen-directory p n) rooted.drop-directory])
+      ([d
+          (rooted.reopen-directory p n rooted.never-cancelled)
+          rooted.drop-directory])
       (match (dir-outcome (& d))
         [(NotFound) (return true)]
         [(or (WrongKind) (UnsafeResolution)) (return (remove-file-in! p n))]
@@ -848,7 +852,9 @@
     (and (safe-component? n) (rooted.ok? (rooted.publication-volume r)))
     (return false))
   (with
-    ([d (rooted.reopen-directory r n) rooted.drop-directory])
+    ([d
+        (rooted.reopen-directory r n rooted.never-cancelled)
+        rooted.drop-directory])
     (match (dir-outcome (& d))
       [(UnsafeResolution) (remove-file-in! r n)]
       [_ false])))
@@ -933,7 +939,9 @@
     (when
       (safe-component? child)
       (with
-        ([p (rooted.reopen-directory (& r) child) rooted.drop-directory])
+        ([p
+            (rooted.reopen-directory (& r) child rooted.never-cancelled)
+            rooted.drop-directory])
         (when
           (rooted.ok? (dir-outcome (& p)))
           (match (list-names (& p))
@@ -961,7 +969,9 @@
     [ok : bool true]
     [empty? : bool false]
     (with
-      ([p (rooted.reopen-directory root child) rooted.drop-directory])
+      ([p
+          (rooted.reopen-directory root child rooted.never-cancelled)
+          rooted.drop-directory])
       (match (dir-outcome (& p))
         [(NotFound) (return true)]
         [(Ok)

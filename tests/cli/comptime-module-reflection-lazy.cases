@@ -1,0 +1,493 @@
+# Module-value reflection sees every imported module on both stdlib routes.
+# A lazily skipped import is materialized when reflection is observed anywhere
+# in the loaded program, including through an opaque dependency macro.
+do none
+target -
+opt -
+
+case module-reflection-lazy-routes
+cwd {{dir}}
+file k1.tl
+(import stdlib.comptime)
+(defmacro (mk) : Module
+  (if (module-value? "stdlib.debug_unordered" "record-order")
+    `(begin (module made) (define (get) : i64 2))
+    `(begin (module made) (define (get) : i64 1))))
+end-file
+file main.tl
+(import stdlib.debug_unordered)
+(import k1 as g)
+(import (g.mk) as m)
+(define (main) : i64 (m.get))
+end-file
+file k1_strict.tl
+(import stdlib.comptime)
+(defmacro (mk) : Module
+  (if (module-value? "stdlib.debug_unordered" "record-order")
+    `(begin (module made) (define (get) : i64 2))
+    (comptime.comptime-error "module-value? missed stdlib.debug_unordered")))
+end-file
+file main_strict.tl
+(import stdlib.debug_unordered)
+(import k1_strict as g)
+(import (g.mk) as m)
+(define (main) : i64 (m.get))
+end-file
+file k1_expr.tl
+(import stdlib.comptime)
+(defmacro (mk) : i64
+  (if (module-value? "stdlib.debug_unordered" "record-order")
+    (comptime.expr-int 2)
+    (comptime.expr-int 1)))
+end-file
+file main_expr.tl
+(import stdlib.debug_unordered)
+(import k1_expr as g)
+(define (main) : i64 (g.mk))
+end-file
+file k1_decls.tl
+(import stdlib.comptime)
+(defmacro (mk) : Decls
+  (if (module-value? "stdlib.debug_unordered" "record-order")
+    `(define (get) : i64 2)
+    `(define (get) : i64 1)))
+end-file
+file main_decls.tl
+(import stdlib.debug_unordered)
+(import k1_decls as g)
+(g.mk)
+(define (main) : i64 (get))
+end-file
+file u.tl
+(module u)
+(define (get) : i64 42)
+end-file
+file k1_type.tl
+(import stdlib.comptime)
+(defmacro (mk) : Module
+  (if (= (type-kind (module-value-type "u" "get")) "function")
+    `(begin (module made) (define (get) : i64 2))
+    `(begin (module made) (define (get) : i64 1))))
+end-file
+file main_type.tl
+(import u)
+(import k1_type as g)
+(import (g.mk) as m)
+(define (main) : i64 (m.get))
+end-file
+file k1_vexpr.tl
+(import stdlib.comptime)
+(defmacro (mk) : i64
+  (comptime.expr-call
+    (comptime.module-value-expr "u" "get")
+    (comptime.expr-list-empty)))
+end-file
+file main_vexpr.tl
+(import u)
+(import k1_vexpr as g)
+(define (main) : i64 (g.mk))
+end-file
+file k1_stdtype.tl
+(import stdlib.comptime)
+(defmacro (mk) : Module
+  (if (= (type-kind (module-value-type "stdlib.debug_unordered" "record-order"))
+        "function")
+    `(begin (module made) (define (get) : i64 2))
+    `(begin (module made) (define (get) : i64 1))))
+end-file
+file main_stdtype.tl
+(import stdlib.debug_unordered)
+(import k1_stdtype as g)
+(import (g.mk) as m)
+(define (main) : i64 (m.get))
+end-file
+file k1_stdexpr.tl
+(import stdlib.comptime)
+(defmacro (mk) : Module
+  (let
+    [v : Expr
+      (comptime.module-value-expr "stdlib.debug_unordered" "record-order")]
+    `(begin (module made) (define (get) : i64 2))))
+end-file
+file main_stdexpr.tl
+(import stdlib.debug_unordered)
+(import k1_stdexpr as g)
+(import (g.mk) as m)
+(define (main) : i64 (m.get))
+end-file
+file m.tl
+(module m)
+(import stdlib.comptime)
+(defmacro (hook [x : i64]) : i64 `(+ ,x 1))
+end-file
+file k1_export.tl
+(import stdlib.comptime)
+(defmacro (mk) : Module
+  (if (module-export-macro? "m" "hook")
+    (let
+      [hook : Expr (comptime.module-hook "m" "hook")]
+      `(begin (module made) (define (get) : i64 2)))
+    `(begin (module made) (define (get) : i64 1))))
+end-file
+file main_export.tl
+(import m)
+(import k1_export as g)
+(import (g.mk) as m2)
+(define (main) : i64 (m2.get))
+end-file
+file facade.tl
+(import k1 as g)
+(import (g.mk) as m)
+(define (val) : i64 (m.get))
+end-file
+file main_order.tl
+(import stdlib.debug_unordered)
+(import facade as f)
+(define (main) : i64 (f.val))
+end-file
+step default-run
+run run main.tl --target {{host-target}}
+exit 2
+step default-check
+run check main_strict.tl --target {{host-target}}
+stderr empty
+step source-run
+run run main.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 2
+step source-check
+run check main_strict.tl --target {{host-target}} --no-prebuilt-stdlib
+stderr empty
+step root-abs-run
+run run main.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 2
+step root-abs-check
+run check main_strict.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr empty
+cwd {{root}}
+step root-relative-run
+run run "{{dir}}/main.tl" --target {{host-target}} --stdlib-root stdlib
+exit 2
+step root-relative-check
+run check "{{dir}}/main_strict.tl" --target {{host-target}} --stdlib-root stdlib
+stderr empty
+cwd {{dir}}
+sh mkdir -p "{{dir}}/deep/x/y" && cp -R "{{root}}/stdlib" "{{dir}}/deep/stdlib" && cp "{{dir}}/main.tl" "{{dir}}/main_strict.tl" "{{dir}}/k1.tl" "{{dir}}/k1_strict.tl" "{{dir}}/deep/x/y/"
+cwd {{dir}}/deep/x/y
+step root-parent-run
+run run main.tl --target {{host-target}} --stdlib-root ../../stdlib
+exit 2
+step root-parent-check
+run check main_strict.tl --target {{host-target}} --stdlib-root ../../stdlib
+stderr empty
+cwd {{dir}}
+step expr-default
+run run main_expr.tl --target {{host-target}}
+exit 2
+step expr-source
+run run main_expr.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 2
+step decls-default
+run run main_decls.tl --target {{host-target}}
+exit 2
+step decls-source
+run run main_decls.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 2
+step order-default
+run run main_order.tl --target {{host-target}}
+exit 2
+step order-source
+run run main_order.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 2
+step user-type-default
+run run main_type.tl --target {{host-target}}
+exit 2
+step user-type-source
+run run main_type.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 2
+step user-expr-default
+run run main_vexpr.tl --target {{host-target}}
+exit 42
+step user-expr-source
+run run main_vexpr.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 42
+step stdlib-type-default
+run run main_stdtype.tl --target {{host-target}}
+exit 2
+step stdlib-type-source
+run run main_stdtype.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 2
+step stdlib-expr-default
+run run main_stdexpr.tl --target {{host-target}}
+exit 2
+step stdlib-expr-source
+run run main_stdexpr.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 2
+step export-default
+run run main_export.tl --target {{host-target}}
+exit 2
+step export-source
+run run main_export.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 2
+
+case deferred-import-dedup-and-ordering
+cwd {{dir}}
+file dedup/u.tl
+(module u)
+(define (v) : i64 7)
+end-file
+file dedup/a.tl
+(module a)
+(import u)
+(define (av) : i64 5)
+end-file
+file dedup/b.tl
+(module b)
+(import u)
+(define (bv) : i64 (u.v))
+end-file
+file dedup/c.tl
+(module c)
+(import stdlib.comptime)
+(defmacro (mk) : Expr
+  (if (module-value? "u" "v")
+    (comptime.expr-int 2)
+    (comptime.expr-int 1)))
+end-file
+file dedup/main.tl
+(module main)
+(import a)
+(import b)
+(import c as g)
+(define (main) : i64 (if (= (g.mk) 2) (b.bv) 0))
+end-file
+file decls/u.tl
+(module u)
+(define (value) : i64 9)
+end-file
+file decls/k.tl
+(module k)
+(import stdlib.comptime)
+(defmacro (mk) : Decls
+  (let
+    [v : Expr (comptime.module-value-expr "u" "value")]
+    `(define (main) : i64 ,(comptime.expr-call v (comptime.expr-list-empty)))))
+end-file
+file decls/main.tl
+(module main)
+(import u)
+(import k as g)
+(g.mk)
+end-file
+cwd {{dir}}/dedup
+step dedup-default
+run run main.tl --target {{host-target}}
+exit 7
+step dedup-source
+run run main.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 7
+cwd {{dir}}/decls
+step decls-default
+run run main.tl --target {{host-target}}
+exit 9
+step decls-source
+run run main.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 9
+
+case generated-import-reflection
+cwd {{dir}}
+file gen.tl
+(module gen)
+(defmacro (bring) : Decls
+  `(import querier as q))
+end-file
+file querier.tl
+(module querier)
+(import stdlib.comptime)
+(defmacro (ask) : Expr
+  (if (module-value? "stdlib.debug_unordered" "record-order")
+    (comptime.expr-int 42)
+    (comptime.expr-int 1)))
+end-file
+file unused_dbg.tl
+(import stdlib.debug_unordered)
+(define (unused-dbg) : i64 0)
+end-file
+file main.tl
+(import unused_dbg)
+(import gen as g)
+(g.bring)
+(define (main) : i64 (q.ask))
+end-file
+file gen_u.tl
+(module gen_u)
+(defmacro (bring) : Decls
+  `(import querier_u as q))
+end-file
+file querier_u.tl
+(module querier_u)
+(import stdlib.comptime)
+(defmacro (ask) : Expr
+  (if (module-value? "u" "value")
+    (comptime.expr-int 29)
+    (comptime.expr-int 1)))
+end-file
+file u.tl
+(module u)
+(define (value) : i64 7)
+end-file
+file unused_u.tl
+(import u as unused)
+(define (unused-u) : i64 0)
+end-file
+file main_u.tl
+(import unused_u)
+(import gen_u as g)
+(g.bring)
+(define (main) : i64 (q.ask))
+end-file
+step stdlib-default
+run run main.tl --target {{host-target}}
+exit 42
+step stdlib-source
+run run main.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 42
+step user-default
+run run main_u.tl --target {{host-target}}
+exit 29
+step user-source
+run run main_u.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 29
+
+case macro-call-arg-reflection
+cwd {{dir}}
+file g.tl
+(module g)
+(import stdlib.comptime)
+(defmacro (decl-mk [q : Expr]) : Decls
+  `(defmacro (answer) : Expr
+    (comptime.expr-int (if ,q 2 1))))
+(defmacro (mod-mk [q : Expr]) : Module
+  `(begin
+    (module made)
+    (defmacro (answer) : Expr
+      (comptime.expr-int (if ,q 2 1)))
+    (define (get) : i64 (answer))))
+end-file
+file unused_dbg.tl
+(import stdlib.debug_unordered)
+(define (unused-dbg) : i64 0)
+end-file
+file main_id.tl
+(import stdlib.comptime)
+(import unused_dbg)
+(import g as g)
+(g.decl-mk (module-value? "stdlib.debug_unordered" "record-order"))
+(define (main) : i64 (answer))
+end-file
+file main_mk.tl
+(import stdlib.comptime)
+(import unused_dbg)
+(import g as g)
+(import (g.mod-mk (module-value? "stdlib.debug_unordered" "record-order")) as m)
+(define (main) : i64 (m.get))
+end-file
+step id-default
+run run main_id.tl --target {{host-target}}
+exit 2
+step id-source
+run run main_id.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 2
+step mk-default
+run run main_mk.tl --target {{host-target}}
+exit 2
+step mk-source
+run run main_mk.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 2
+
+case combined-batch-reflection
+cwd {{dir}}
+file combined/dep.tl
+(module dep)
+(define (value) : i64 7)
+end-file
+file combined/unused_importer.tl
+(module unused_importer)
+(import dep as unused)
+(define (helper) : i64 1)
+end-file
+file combined/reflect.tl
+(module reflect)
+(import stdlib.comptime)
+(defmacro (ask) : Expr
+  (if (module-value? "dep" "value")
+    (comptime.expr-int 2)
+    (comptime.expr-int 1)))
+end-file
+file combined/main.tl
+(module main)
+(import stdlib.io)
+(import reflect as r)
+(test combined-reflection
+  (if (= (r.ask) 2)
+    unit
+    (io.panic "combined reflection missed dep")))
+end-file
+sh printf '%s\n' "{{dir}}/combined/main.tl" "{{dir}}/combined/unused_importer.tl" "{{dir}}/combined/reflect.tl" > "{{dir}}/combined/inputs.txt"
+step combined-default
+run test --batch "{{dir}}/combined/inputs.txt" --combined --target {{host-target}}
+stderr contains 1 passed; 0 failed
+step combined-source
+run test --batch "{{dir}}/combined/inputs.txt" --combined --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+stderr contains 1 passed; 0 failed
+
+case stdlib-macro-reflection-route
+cwd {{dir}}
+file main.tl
+(import stdlib.format)
+(import stdlib.hashmap)
+(import (hashmap.hashmap i64 i64) as m)
+(define (main) : i64
+  (let
+    [x : m.Map (m.new)]
+    (m.insert-ref! (&mut x) 5 7)
+    (+ 41 (m.len (& x)))))
+end-file
+step default
+run run main.tl --target {{host-target}}
+exit 42
+step source
+run run main.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 42
+
+case opaque-tli-module-reflection
+cwd {{dir}}
+file tli/lib/typelisp.pkg
+(package (name "probe") (version "0.1.0") (kind "lib"))
+end-file
+file tli/lib/src/lib.tl
+(import stdlib.comptime)
+(defmacro (mk) : Module
+  (if (module-value? "stdlib.debug_unordered" "record-order")
+    `(begin (module made) (define (get) : i64 2))
+    `(begin (module made) (define (get) : i64 1))))
+end-file
+file tli/app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin")
+  (dependencies (probe "../lib")))
+end-file
+file tli/app/src/main.tl
+(import stdlib.debug_unordered)
+(import probe.src.lib as g)
+(import (g.mk) as m)
+(define (main) : i64 (m.get))
+end-file
+step build-lib
+run build --manifest-path "{{dir}}/tli/lib/typelisp.pkg" --target {{host-target}} --opt-level 0
+stderr empty
+test -s "{{dir}}/tli/lib/target/dev/probe.tli"
+step default
+run run --manifest-path "{{dir}}/tli/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 2
+step source
+run run --manifest-path "{{dir}}/tli/app/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 2

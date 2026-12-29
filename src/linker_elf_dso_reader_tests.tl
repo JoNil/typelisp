@@ -2,11 +2,167 @@
 (import linker_elf_dso_reader_test_dump as dump)
 (import linker_elf_object_reader as elf)
 (import linker_elf_dynamic as dynamic)
+(import linker_elf_version_codec as versions)
 (import stdlib.byte_le as le)
 (import stdlib.byte_buf)
 (import stdlib.test)
 (import stdlib.string)
 (import stdlib.profile)
+
+(defenum DsoHashKind
+  (PreferGnu)
+  (SysvHash)
+  (GnuHash))
+
+(defstruct DsoLookupRequest
+  (:lifetimes name version)
+  (name (& name (__tl_dyn-array u8)))
+  (version (& version (__tl_dyn-array u8)))
+  (hash DsoHashKind)
+  (max-work i64))
+
+(defenum DsoLookupResult
+  (:must-use)
+  (Found elf.ElfSymbol)
+  (Absent)
+  (LookupFailed dso.DsoError))
+
+(define (equal-name?
+  [data : (& b (__tl_dyn-array u8))]
+  [span : (& s elf.ElfSpan)]
+  [name : (& n (__tl_dyn-array u8))]
+  [check : (&mut c dso.DsoCheck)]) : bool
+  (unless (= span.size (array-length name)) (return false))
+  (dso.charge! check span.size span.offset)
+  (unless check.ok (return false))
+  (let
+    [i : i64 0]
+    (while (< i span.size)
+      (unless
+        (= (array-ref data (+ span.offset i)) (array-ref name i))
+        (return false))
+      (set! i (+ i 1)))
+    true))
+
+(define (lookup-match?
+  [object : (& o (dso.DsoObject input))]
+  [index : i64]
+  [request : (& r (DsoLookupRequest name version))]
+  [check : (&mut c dso.DsoCheck)]) : bool
+  (let
+    [symbol : (& o elf.ElfSymbol) (& (array-ref object.symbols index))]
+    (unless
+      (and
+        (dso.exported? symbol)
+        (equal-name? object.bytes (& symbol.name) request.name check))
+      (return false))
+    (let
+      [raw : i64
+        (match object.versions
+          [(Unversioned) 1]
+          [(Versioned table) (cast (array-ref table.symbols index) : i64)])]
+      (if (= (array-length request.version) 0)
+        (and
+          (> (bit-and raw versions.index-mask) 0)
+          (= (bit-and raw versions.index-hidden) 0))
+        (let
+          [span : elf.ElfSpan (dso.version-name! object index check)]
+          (and
+            (> span.size 0)
+            (equal-name? object.bytes (& span) request.version check)))))))
+
+;; Lookup exposes definitions admitted by the DSO's own hash, including weak,
+;; TLS, IFUNC and protected records. It performs no provider/relocation policy.
+(define (lookup
+  [object : (& o (dso.DsoObject input))]
+  [request : (& r (DsoLookupRequest name version))]) : DsoLookupResult
+  (let
+    [limits : dso.DsoLimits (dso.default-limits)]
+    (set! limits.max-work request.max-work)
+    (let
+      [read-request : dso.DsoReadRequest
+        (dso.DsoReadRequest (elf.clone-elf-identity (& object.identity)) limits)]
+      [check : dso.DsoCheck (dso.new-check (& read-request))]
+      [gnu : bool
+        (match request.hash
+          [(PreferGnu) (> object.gnu.span.size 0)]
+          [(GnuHash) true]
+          [(SysvHash) false])]
+      [hash : (& o dynamic.HashTable)
+        (if gnu
+          (& object.gnu)
+          (& object.sysv))]
+      (dso.require!
+        (&mut check)
+        (> hash.span.size 0)
+        "lookup-hash-unavailable"
+        0)
+      (dso.charge!
+        (&mut check)
+        (+ (array-length request.name) (array-length request.version))
+        0)
+      (unless
+        check.ok
+        (return (LookupFailed (dso.clone-dso-error (& check.error)))))
+      (let
+        [name-hash : i64
+          (dynamic.name-hash
+            request.name
+            (& (elf.ElfSpan 0 (array-length request.name)))
+            gnu)]
+        [bucket : i64 (% name-hash hash.buckets)]
+        [index : i64
+          (le.read-u32 object.bytes (+ hash.bucket-offset (* bucket 4)))]
+        [steps : i64 0]
+        (when
+          gnu
+          (let
+            [bloom : u64
+              (elf.word
+                object.bytes
+                (+
+                  hash.span.offset
+                  16
+                  (* (dynamic.gnu-bloom-word name-hash hash.bloom-size) 8)))]
+            [mask : u64 (dynamic.gnu-bloom-mask name-hash hash.bloom-shift)]
+            (unless (= (bit-and bloom mask) mask) (return (Absent)))))
+        (while (and check.ok (> index 0) (< steps hash.symbol-count))
+          (dso.charge!
+            (&mut check)
+            1
+            (+ hash.chain-offset (* (- index hash.symbol-offset) 4)))
+          (dso.require!
+            (&mut check)
+            (and
+              (>= index hash.symbol-offset)
+              (< index (array-length object.symbols)))
+            "lookup-hash-index"
+            hash.bucket-offset)
+          (unless
+            check.ok
+            (return (LookupFailed (dso.clone-dso-error (& check.error)))))
+          (when
+            (lookup-match? object index request (&mut check))
+            (return
+              (Found
+                (match (array-ref object.symbols index)
+                  [symbol symbol]))))
+          (let
+            [next : i64
+              (le.read-u32
+                object.bytes
+                (+ hash.chain-offset (* (- index hash.symbol-offset) 4)))]
+            (set!
+              index
+              (if gnu
+                (if (= (bit-and next 1) 0)
+                  (+ index 1)
+                  0)
+                next)))
+          (set! steps (+ steps 1)))
+        (if check.ok
+          (Absent)
+          (LookupFailed (dso.clone-dso-error (& check.error))))))))
 
 (include-bin gcc-both "../tests/fixtures/elf-dso/gcc-both.in")
 
@@ -200,18 +356,18 @@
   [name : (& n (__tl_dyn-array u8))]
   [version : (& v (__tl_dyn-array u8))]
   [expected : i64]
-  [kind : (& k dso.DsoHashKind)]) : unit
+  [kind : (& k DsoHashKind)]) : unit
   (let
-    [query : (dso.DsoLookupRequest n v)
-      (dso.DsoLookupRequest
+    [query : (DsoLookupRequest n v)
+      (DsoLookupRequest
         name
         version
         (match kind
-          [(PreferGnu) (dso.PreferGnu)]
-          [(GnuHash) (dso.GnuHash)]
-          [(SysvHash) (dso.SysvHash)])
+          [(PreferGnu) (PreferGnu)]
+          [(GnuHash) (GnuHash)]
+          [(SysvHash) (SysvHash)])
         1048576)]
-    (match (dso.lookup object (& query))
+    (match (lookup object (& query))
       [(LookupFailed _) (test.assert-true false "bounded hash lookup")]
       [(Absent)
         (test.assert-i64-eq expected -1 "linear scan agrees with absence")]
@@ -269,7 +425,7 @@
                     (& name)
                     (& version-name)
                     expected
-                    (& (dso.SysvHash))))
+                    (& (SysvHash))))
                 (when
                   (> object.gnu.span.size 0)
                   (assert-lookup
@@ -277,33 +433,23 @@
                     (& name)
                     (& version-name)
                     expected
-                    (& (dso.GnuHash))))
+                    (& (GnuHash))))
                 (assert-lookup
                   (& object)
                   (& name)
                   (& empty)
                   (linear-index (& object) (& name) -1)
-                  (& (dso.PreferGnu)))))
+                  (& (PreferGnu)))))
             (set! i (+ i 1)))
-          (assert-lookup
-            (& object)
-            (& missing)
-            (& empty)
-            -1
-            (& (dso.PreferGnu)))
+          (assert-lookup (& object) (& missing) (& empty) -1 (& (PreferGnu)))
           (when
             (> object.sysv.span.size 0)
-            (assert-lookup
-              (& object)
-              (& missing)
-              (& empty)
-              -1
-              (& (dso.SysvHash))))
+            (assert-lookup (& object) (& missing) (& empty) -1 (& (SysvHash))))
           (let
-            [query : (dso.DsoLookupRequest missing empty)
-              (dso.DsoLookupRequest (& missing) (& empty) (dso.PreferGnu) 0)]
+            [query : (DsoLookupRequest missing empty)
+              (DsoLookupRequest (& missing) (& empty) (PreferGnu) 0)]
             (test.assert-true
-              (match (dso.lookup (& object) (& query))
+              (match (lookup (& object) (& query))
                 [(LookupFailed _) true]
                 [_ false])
               "lookup work limit")))]))
@@ -703,24 +849,20 @@
     (match (dso.read-dso (& gcc-both) (& req))
       [(ReadFailed _) (test.assert-true false "version boundary control")]
       [(ReadDso object)
-        (assert-lookup (& object) (& api) (& wrong) -1 (& (dso.PreferGnu)))
-        (assert-lookup (& object) (& embedded) (& empty) -1 (& (dso.PreferGnu)))
-        (assert-lookup (& object) (& embedded) (& empty) -1 (& (dso.SysvHash)))
+        (assert-lookup (& object) (& api) (& wrong) -1 (& (PreferGnu)))
+        (assert-lookup (& object) (& embedded) (& empty) -1 (& (PreferGnu)))
+        (assert-lookup (& object) (& embedded) (& empty) -1 (& (SysvHash)))
         ;; Exercise comparison independently of hashing: a hash mismatch must
         ;; not hide a matcher that incorrectly truncates the query at NUL.
         (let
           [index : i64 (linear-index (& object) (& api) -1)]
-          [query : (dso.DsoLookupRequest embedded empty)
-            (dso.DsoLookupRequest
-              (& embedded)
-              (& empty)
-              (dso.PreferGnu)
-              1048576)]
+          [query : (DsoLookupRequest embedded empty)
+            (DsoLookupRequest (& embedded) (& empty) (PreferGnu) 1048576)]
           [check : dso.DsoCheck (dso.new-check (& req))]
           (test.assert-true (>= index 0) "plain api lookup control")
-          (assert-lookup (& object) (& api) (& empty) index (& (dso.PreferGnu)))
+          (assert-lookup (& object) (& api) (& empty) index (& (PreferGnu)))
           (test.assert-true
-            (not (dso.lookup-match? (& object) index (& query) (&mut check)))
+            (not (lookup-match? (& object) index (& query) (&mut check)))
             "embedded NUL does not match its exported prefix")
           (test.assert-true check.ok "NUL comparison is within work budget"))
         (test.assert-true (= object.flags (cast 8 : u64)) "DT_FLAGS retained")
@@ -735,10 +877,10 @@
       [(ReadFailed _) (test.assert-true false "GNU-only control")]
       [(ReadDso object)
         (let
-          [query : (dso.DsoLookupRequest api empty)
-            (dso.DsoLookupRequest (& api) (& empty) (dso.SysvHash) 1048576)]
+          [query : (DsoLookupRequest api empty)
+            (DsoLookupRequest (& api) (& empty) (SysvHash) 1048576)]
           (test.assert-true
-            (match (dso.lookup (& object) (& query))
+            (match (lookup (& object) (& query))
               [(LookupFailed _) true]
               [_ false])
             "missing requested hash is explicit"))])))
