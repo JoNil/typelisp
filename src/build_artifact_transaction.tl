@@ -118,6 +118,27 @@
   (DurabilityNotSatisfied)
   (UnsupportedDurability)
   (SelectedIdentityMismatch)
+  (SupportNameCollidesWithStage)
+  (SupportDuplicateTargetName)
+  (SupportCaseInsensitiveTargetCollision)
+  (SupportTargetRoleMismatch)
+  (SupportMissingChild)
+  (SupportExtraChild)
+  (SupportChildKindMismatch)
+  (SupportVerifierTagMismatch)
+  (CrossVerifierRejected i64)
+  (SupportNotPublished)
+  (InvalidRecordSchema)
+  (InvalidRecordVersion)
+  (InvalidRecordBytes)
+  (RecordContainsForbiddenPath)
+  (RecordContainsStagePath)
+  (RecordUndeclaredRole)
+  (RecordDuplicateBinding)
+  (RecordUnsortedBindings)
+  (RecordIncompleteBindings)
+  (RecordBindingMismatch)
+  (RecordCollidesWithSupport)
   (RootedError rooted.Outcome))
 
 ;: Independent status of every exact private cleanup sub-step.
@@ -871,10 +892,22 @@
 ;:    directory only when identity matched and unlinks finished.
 ;: 3. Close the retained stage and parent directory handles once and record
 ;:    every sub-step outcome independently.
-(define (cleanup-state! [state : (&mut StageState)]) : CleanupReport
-  (when state.closed (return (no-cleanup-report)))
-  (set! state.closed true)
-  (set! state.phase (PhaseClosed))
+(define (cleanup-with-stage-dir!
+  [state : (&mut StageState)]
+  [has-stage : bool]
+  [stage-dir : rooted.Directory]
+  [close-parent? : bool]
+  [require-identity-for-unlink? : bool]) : CleanupReport
+  (when
+    state.closed
+    (let
+      [_ : rooted.Outcome
+        (if has-stage
+          (rooted.close-directory! (&mut stage-dir))
+          rooted.Closed)]
+      (rooted.drop-directory stage-dir))
+    (return (no-cleanup-report)))
+  (when close-parent? (set! state.closed true) (set! state.phase (PhaseClosed)))
   (let
     [writer-close : rooted.Outcome (close-active-writer! state)]
     [readers-close : rooted.Outcome (close-reader-table! (&mut state.readers))]
@@ -887,49 +920,70 @@
     [stage-close : rooted.Outcome rooted.Closed]
     [parent-close : rooted.Outcome rooted.Closed]
     (when
-      state.stage-created
+      (and state.stage-created has-stage)
       (let
         [id-status : rooted.Status
           (rooted.directory-at
             (state-parent state)
             (& state.stage-name)
-            (state-stage state))]
+            (& stage-dir))]
         (set! stage-identity id-status.operation)
         (set! stage-identity-close id-status.close))
       ;; Unlink ONLY known still-private component names created by this stage
-      ;; through our retained private `stage` handle (never recursive walk).
+      ;; through our retained private `stage-dir` handle (never recursive walk).
+      ;; When `require-identity-for-unlink?` is true (support-directory publish
+      ;; paths), require `directory-at` identity before unlinking so a directory
+      ;; already moved to another name can never lose published files.
       (let
+        [identity-ok : bool
+          (and
+            (rooted.ok? stage-identity)
+            (outcome-ok-or-closed? stage-identity-close))]
+        [allow-unlink : bool
+          (or (not require-identity-for-unlink?) identity-ok)]
         [n : i64 (array-length state.entries)]
         [unlinked-any : bool false]
         [all-unlinks-clean : bool true]
-        (for [i (iterator.range 0 n)]
-          (when
-            (array-ref state.entries i).created
-            (set! unlinked-any true)
-            (let
-              [name : String
-                (string.copy (& (array-ref state.plan.specs i).name))]
-              [u : rooted.Status
-                (rooted.unlink-entry!
-                  (state-stage state)
-                  (& name)
-                  rooted.never-cancelled)]
-              (when
-                (not (rooted.ok? u.operation))
+        (when
+          allow-unlink
+          (for [i (iterator.range 0 n)]
+            (when
+              (array-ref state.entries i).created
+              (set! unlinked-any true)
+              (let
+                [name : String
+                  (string.copy (& (array-ref state.plan.specs i).name))]
+                [u : rooted.Status
+                  (rooted.unlink-entry!
+                    (& stage-dir)
+                    (& name)
+                    rooted.never-cancelled)]
+                (if (rooted.ok? u.operation)
+                  (let
+                    [prev : StagedEntry (array-ref state.entries i)]
+                    (set!
+                      (array-ref state.entries i)
+                      (StagedEntry
+                        prev.state
+                        false
+                        prev.length
+                        prev.digest
+                        prev.has-digest)))
+                  (begin
+                    (when
+                      (outcome-ok-or-closed? unlink-op)
+                      (set! unlink-op u.operation))
+                    (unless
+                      (match u.operation
+                        [(NotFound) true]
+                        [_ false])
+                      (set! all-unlinks-clean false))))
                 (when
-                  (outcome-ok-or-closed? unlink-op)
-                  (set! unlink-op u.operation))
-                (unless
-                  (match u.operation
-                    [(NotFound) true]
-                    [_ false])
-                  (set! all-unlinks-clean false)))
-              (when
-                (and
-                  (not (outcome-ok-or-closed? u.close))
-                  (outcome-ok-or-closed? unlink-close))
-                (set! unlink-close u.close))
-              unit)))
+                  (and
+                    (not (outcome-ok-or-closed? u.close))
+                    (outcome-ok-or-closed? unlink-close))
+                  (set! unlink-close u.close))
+                unit))))
         (match state.fault
           [(FaultCleanupUnlinkFailure)
             (when
@@ -943,15 +997,12 @@
         ;; `remove-empty-directory!`, after verifying `directory-at` above.
         (cfg
           windows
-          (set! stage-close (close-dir-slot! (&mut state.dirs) 1))
+          (set! stage-close (rooted.close-directory! (&mut stage-dir)))
           unit)
         ;; Remove the empty stage directory ONLY when `directory-at` proved
         ;; `stage-name` still names our private stage and unlinks finished.
         (when
-          (and
-            (rooted.ok? stage-identity)
-            (outcome-ok-or-closed? stage-identity-close)
-            all-unlinks-clean)
+          (and identity-ok all-unlinks-clean)
           (let
             [rm : rooted.Status
               (rooted.remove-empty-directory!
@@ -964,13 +1015,21 @@
             [(FaultCleanupRmdirFailure)
               (when (rooted.ok? remove-op) (set! remove-op rooted.IoFailure))]
             [_ unit]))))
-    (cfg
-      windows
-      (when
-        (not state.stage-created)
-        (set! stage-close (close-dir-slot! (&mut state.dirs) 1)))
-      (set! stage-close (close-dir-slot! (&mut state.dirs) 1)))
-    (set! parent-close (close-dir-slot! (&mut state.dirs) 0))
+    (set! state.stage-created false)
+    (when
+      has-stage
+      (cfg
+        windows
+        (when
+          (outcome-ok-or-closed? stage-close)
+          (let
+            [sc : rooted.Outcome (rooted.close-directory! (&mut stage-dir))]
+            (unless (outcome-ok-or-closed? sc) (set! stage-close sc))))
+        (set! stage-close (rooted.close-directory! (&mut stage-dir)))))
+    (rooted.drop-directory stage-dir)
+    (when
+      close-parent?
+      (set! parent-close (close-dir-slot! (&mut state.dirs) 0)))
     (match state.fault
       [(FaultCleanupCloseFailure)
         (when
@@ -990,8 +1049,327 @@
       stage-close
       parent-close)))
 
+;: Close and drop a stage directory handle whose directory has already been
+;: published into the shared namespace. Never checks `stage-name`, never
+;: unlinks entries, and never removes any directory.
+(define (close-published-stage-dir!
+  [state : (&mut StageState)]
+  [stage-dir : rooted.Directory]) : CleanupReport
+  (let
+    [writer-close : rooted.Outcome (close-active-writer! state)]
+    [readers-close : rooted.Outcome (close-reader-table! (&mut state.readers))]
+    [stage-close : rooted.Outcome (rooted.close-directory! (&mut stage-dir))]
+    (rooted.drop-directory stage-dir)
+    (set! state.stage-created false)
+    (match state.fault
+      [(FaultCleanupCloseFailure)
+        (when
+          (outcome-ok-or-closed? stage-close)
+          (set! stage-close rooted.CloseFailure))]
+      [_ unit])
+    (CleanupReport
+      true
+      writer-close
+      readers-close
+      rooted.Closed
+      rooted.Closed
+      rooted.Closed
+      rooted.Closed
+      rooted.Closed
+      rooted.Closed
+      stage-close
+      rooted.Closed)))
+
+(define (cleanup-state-impl!
+  [state : (&mut StageState)]
+  [close-parent? : bool]
+  [require-identity-for-unlink? : bool]) : CleanupReport
+  (when state.closed (return (no-cleanup-report)))
+  (let
+    [has-slot1 : bool (< 1 (array-length state.dirs.live))]
+    (if has-slot1
+      (let
+        [taken : (Tuple bool rooted.Directory)
+          (__tl_array-take! state.dirs.slots state.dirs.live 1)]
+        (if (tuple-ref taken 0)
+          (cleanup-with-stage-dir!
+            state
+            true
+            (tuple-ref taken 1)
+            close-parent?
+            require-identity-for-unlink?)
+          (let
+            [dummy : rooted.Directory
+              (rooted.open-root
+                ""
+                (lambda () : bool
+                  true))]
+            (cleanup-with-stage-dir!
+              state
+              false
+              dummy
+              close-parent?
+              require-identity-for-unlink?))))
+      (let
+        [dummy : rooted.Directory
+          (rooted.open-root
+            ""
+            (lambda () : bool
+              true))]
+        (cleanup-with-stage-dir!
+          state
+          false
+          dummy
+          close-parent?
+          require-identity-for-unlink?)))))
+
+(define (cleanup-state! [state : (&mut StageState)]) : CleanupReport
+  (cleanup-state-impl! state true false))
+
+(define (cleanup-stage-keep-parent! [state : (&mut StageState)]) : CleanupReport
+  (cleanup-state-impl! state false false))
+
 (define (cleanup-inner! [inner : (&mut StageInner)]) : CleanupReport
   (cleanup-state! (&mut inner.state)))
+
+(define (cleanup-inner-requiring-stage-identity! [inner : (&mut StageInner)]) : CleanupReport
+  (cleanup-state-impl! (&mut inner.state) true true))
+
+(define (begin-stage-with-parent!
+  [parent : rooted.Directory]
+  [config : (& StageConfig)]
+  [plan : (& ComponentPlan)]
+  [cancel : (-> bool)]) : BeginStageResult
+  (let
+    [cfg-check : StageFailureKind (validate-stage-config config)]
+    (unless
+      (failure-ok? cfg-check)
+      (let
+        [pclose : rooted.Outcome (rooted.close-directory! (&mut parent))]
+        (rooted.drop-directory parent)
+        (return
+          (BeginStageErr
+            (error-report
+              cfg-check
+              -1
+              rooted.Closed
+              pclose
+              (Ok)
+              0
+              (CleanupReport
+                true
+                rooted.Closed
+                rooted.Closed
+                rooted.Closed
+                rooted.Closed
+                rooted.Closed
+                rooted.Closed
+                rooted.Closed
+                rooted.Closed
+                rooted.Closed
+                pclose)))))))
+  (when
+    (<= (plan-component-count plan) 0)
+    (let
+      [pclose : rooted.Outcome (rooted.close-directory! (&mut parent))]
+      (rooted.drop-directory parent)
+      (return
+        (BeginStageErr
+          (error-report
+            (EmptyPlan)
+            -1
+            rooted.Closed
+            pclose
+            (Ok)
+            0
+            (CleanupReport
+              true
+              rooted.Closed
+              rooted.Closed
+              rooted.Closed
+              rooted.Closed
+              rooted.Closed
+              rooted.Closed
+              rooted.Closed
+              rooted.Closed
+              rooted.Closed
+              pclose))))))
+  (let
+    [attempt : i64 0]
+    [retries : i64 config.max-create-retries]
+    (while (< attempt retries)
+      (when
+        (cancel)
+        (let
+          [pclose : rooted.Outcome (rooted.close-directory! (&mut parent))]
+          (rooted.drop-directory parent)
+          (return
+            (BeginStageErr
+              (error-report
+                (Cancelled)
+                -1
+                rooted.Closed
+                pclose
+                (Ok)
+                0
+                (CleanupReport
+                  true
+                  rooted.Closed
+                  rooted.Closed
+                  rooted.Closed
+                  rooted.Closed
+                  rooted.Closed
+                  rooted.Closed
+                  rooted.Closed
+                  rooted.Closed
+                  rooted.Closed
+                  pclose))))))
+      (match (next-stage-name config attempt)
+        [(CandidateNameErr why)
+          (let
+            [pclose : rooted.Outcome (rooted.close-directory! (&mut parent))]
+            (rooted.drop-directory parent)
+            (return
+              (BeginStageErr
+                (error-report
+                  why
+                  -1
+                  rooted.Closed
+                  pclose
+                  (Ok)
+                  0
+                  (CleanupReport
+                    true
+                    rooted.Closed
+                    rooted.Closed
+                    rooted.Closed
+                    rooted.Closed
+                    rooted.Closed
+                    rooted.Closed
+                    rooted.Closed
+                    rooted.Closed
+                    rooted.Closed
+                    pclose)))))]
+        [(CandidateNameOk candidate)
+          ;; Defer cancellation between exclusive creation and handle
+          ;; acquisition (matching package_cache_transaction.tl), then poll
+          ;; immediately once parent and stage are owned in `inner.state.dirs`.
+          (let
+            [stage : rooted.Directory
+              (rooted.create-directory
+                (& parent)
+                (& candidate)
+                rooted.never-cancelled)]
+            [sstatus : rooted.Status (rooted.directory-status (& stage))]
+            (cond
+              [(rooted.ok? sstatus.operation)
+                (let
+                  [plan-copy : ComponentPlan (copy-plan plan)]
+                  [count : i64 (plan-component-count (& plan-copy))]
+                  [inner : StageInner
+                    (StageInner
+                      (StageState
+                        (PhaseBegun)
+                        false
+                        false
+                        true
+                        (effective-max-bytes config)
+                        (copy-fault (& config.fault))
+                        candidate
+                        (empty-dir-table)
+                        (empty-writer-table)
+                        false
+                        -1
+                        -1
+                        (sha.new)
+                        0
+                        (empty-reader-table)
+                        plan-copy
+                        (make-initial-entries count)
+                        (__tl_make-array)
+                        (__tl_make-array)
+                        (byte_buf.new)))]
+                  (__tl_array-push! inner.state.dirs.slots parent)
+                  (__tl_array-push! inner.state.dirs.live true)
+                  (__tl_array-push! inner.state.dirs.slots stage)
+                  (__tl_array-push! inner.state.dirs.live true)
+                  (when
+                    (cancel)
+                    (let
+                      [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                      (drop-stage-inner inner)
+                      (return
+                        (BeginStageErr
+                          (error-report
+                            (Cancelled)
+                            -1
+                            rooted.Closed
+                            rooted.Closed
+                            (Ok)
+                            0
+                            clean)))))
+                  (return (BeginStageOk (BegunStage inner))))]
+              [(match sstatus.operation
+                [(AlreadyExists) true]
+                [_ false])
+                (rooted.drop-directory stage)
+                (+= attempt 1)]
+              [else
+                (let
+                  [sclose : rooted.Outcome
+                    (match sstatus.close
+                      [(Closed) (rooted.close-directory! (&mut stage))]
+                      [_ sstatus.close])]
+                  [pclose : rooted.Outcome
+                    (rooted.close-directory! (&mut parent))]
+                  (rooted.drop-directory stage)
+                  (rooted.drop-directory parent)
+                  (return
+                    (BeginStageErr
+                      (error-report
+                        (match sstatus.operation
+                          [(Cancelled) (Cancelled)]
+                          [_ (RootedError sstatus.operation)])
+                        -1
+                        rooted.Closed
+                        sclose
+                        (Ok)
+                        0
+                        (CleanupReport
+                          true
+                          rooted.Closed
+                          rooted.Closed
+                          rooted.Closed
+                          rooted.Closed
+                          rooted.Closed
+                          rooted.Closed
+                          rooted.Closed
+                          rooted.Closed
+                          sclose
+                          pclose)))))]))]))
+    (let
+      [pclose : rooted.Outcome (rooted.close-directory! (&mut parent))]
+      (rooted.drop-directory parent)
+      (BeginStageErr
+        (error-report
+          (StageNameCollisionExhausted)
+          -1
+          rooted.Closed
+          pclose
+          (Ok)
+          0
+          (CleanupReport
+            true
+            rooted.Closed
+            rooted.Closed
+            rooted.Closed
+            rooted.Closed
+            rooted.Closed
+            rooted.Closed
+            rooted.Closed
+            rooted.Closed
+            rooted.Closed
+            pclose))))))
 
 ;: Phase 1: open caller-selected output parent once and exclusively create a
 ;: unique private sibling stage directory with bounded collision retries.
@@ -1075,182 +1453,7 @@
               (Ok)
               0
               (no-cleanup-report))))))
-    (let
-      [attempt : i64 0]
-      [retries : i64 config.max-create-retries]
-      (while (< attempt retries)
-        (when
-          (cancel)
-          (let
-            [pclose : rooted.Outcome (rooted.close-directory! (&mut parent))]
-            (rooted.drop-directory parent)
-            (return
-              (BeginStageErr
-                (error-report
-                  (Cancelled)
-                  -1
-                  rooted.Closed
-                  pclose
-                  (Ok)
-                  0
-                  (CleanupReport
-                    true
-                    rooted.Closed
-                    rooted.Closed
-                    rooted.Closed
-                    rooted.Closed
-                    rooted.Closed
-                    rooted.Closed
-                    rooted.Closed
-                    rooted.Closed
-                    rooted.Closed
-                    pclose))))))
-        (match (next-stage-name config attempt)
-          [(CandidateNameErr why)
-            (let
-              [pclose : rooted.Outcome (rooted.close-directory! (&mut parent))]
-              (rooted.drop-directory parent)
-              (return
-                (BeginStageErr
-                  (error-report
-                    why
-                    -1
-                    rooted.Closed
-                    pclose
-                    (Ok)
-                    0
-                    (CleanupReport
-                      true
-                      rooted.Closed
-                      rooted.Closed
-                      rooted.Closed
-                      rooted.Closed
-                      rooted.Closed
-                      rooted.Closed
-                      rooted.Closed
-                      rooted.Closed
-                      rooted.Closed
-                      pclose)))))]
-          [(CandidateNameOk candidate)
-            ;; Defer cancellation between exclusive creation and handle
-            ;; acquisition (matching package_cache_transaction.tl), then poll
-            ;; immediately once parent and stage are owned in `inner.state.dirs`.
-            (let
-              [stage : rooted.Directory
-                (rooted.create-directory
-                  (& parent)
-                  (& candidate)
-                  rooted.never-cancelled)]
-              [sstatus : rooted.Status (rooted.directory-status (& stage))]
-              (cond
-                [(rooted.ok? sstatus.operation)
-                  (let
-                    [plan-copy : ComponentPlan (copy-plan plan)]
-                    [count : i64 (plan-component-count (& plan-copy))]
-                    [inner : StageInner
-                      (StageInner
-                        (StageState
-                          (PhaseBegun)
-                          false
-                          false
-                          true
-                          (effective-max-bytes config)
-                          (copy-fault (& config.fault))
-                          candidate
-                          (empty-dir-table)
-                          (empty-writer-table)
-                          false
-                          -1
-                          -1
-                          (sha.new)
-                          0
-                          (empty-reader-table)
-                          plan-copy
-                          (make-initial-entries count)
-                          (__tl_make-array)
-                          (__tl_make-array)
-                          (byte_buf.new)))]
-                    (__tl_array-push! inner.state.dirs.slots parent)
-                    (__tl_array-push! inner.state.dirs.live true)
-                    (__tl_array-push! inner.state.dirs.slots stage)
-                    (__tl_array-push! inner.state.dirs.live true)
-                    (when
-                      (cancel)
-                      (let
-                        [clean : CleanupReport (cleanup-inner! (&mut inner))]
-                        (drop-stage-inner inner)
-                        (return
-                          (BeginStageErr
-                            (error-report
-                              (Cancelled)
-                              -1
-                              rooted.Closed
-                              rooted.Closed
-                              (Ok)
-                              0
-                              clean)))))
-                    (return (BeginStageOk (BegunStage inner))))]
-                [(match sstatus.operation
-                  [(AlreadyExists) true]
-                  [_ false])
-                  (rooted.drop-directory stage)
-                  (+= attempt 1)]
-                [else
-                  (let
-                    [sclose : rooted.Outcome
-                      (match sstatus.close
-                        [(Closed) (rooted.close-directory! (&mut stage))]
-                        [_ sstatus.close])]
-                    [pclose : rooted.Outcome
-                      (rooted.close-directory! (&mut parent))]
-                    (rooted.drop-directory stage)
-                    (rooted.drop-directory parent)
-                    (return
-                      (BeginStageErr
-                        (error-report
-                          (match sstatus.operation
-                            [(Cancelled) (Cancelled)]
-                            [_ (RootedError sstatus.operation)])
-                          -1
-                          rooted.Closed
-                          sclose
-                          (Ok)
-                          0
-                          (CleanupReport
-                            true
-                            rooted.Closed
-                            rooted.Closed
-                            rooted.Closed
-                            rooted.Closed
-                            rooted.Closed
-                            rooted.Closed
-                            rooted.Closed
-                            rooted.Closed
-                            sclose
-                            pclose)))))]))]))
-      (let
-        [pclose : rooted.Outcome (rooted.close-directory! (&mut parent))]
-        (rooted.drop-directory parent)
-        (BeginStageErr
-          (error-report
-            (StageNameCollisionExhausted)
-            -1
-            rooted.Closed
-            pclose
-            (Ok)
-            0
-            (CleanupReport
-              true
-              rooted.Closed
-              rooted.Closed
-              rooted.Closed
-              rooted.Closed
-              rooted.Closed
-              rooted.Closed
-              rooted.Closed
-              rooted.Closed
-              rooted.Closed
-              pclose)))))))
+    (begin-stage-with-parent! parent config plan cancel)))
 
 ;: Borrow the unique one-component stage directory name of a begun stage.
 (define (begun-stage-name [stage : (& s BegunStage)]) : (& s str)
@@ -2450,7 +2653,7 @@
 ;: canonical bindings + parent/stage directories in `VerifiedStage`.
 (define (verify-stage
   [stage : SealedStage]
-  [verify : (-> (& VerifierInput) (&mut rooted.Reader) VerifierDecision)]
+  [verify : (-> (& vi VerifierInput) (&mut rd rooted.Reader) VerifierDecision)]
   [cancel : (-> bool)]) : VerifyStageResult
   (let
     [inner : StageInner stage.inner]
@@ -3254,7 +3457,7 @@
 (define (commit-single-primary!
   [stage : VerifiedStage]
   [request : (& req CommitRequest)]
-  [verify : (-> (& VerifierInput) (&mut rooted.Reader) VerifierDecision)]
+  [verify : (-> (& vi VerifierInput) (&mut rd rooted.Reader) VerifierDecision)]
   [cancel : (-> bool)]) : CommitReport
   (let
     [inner : StageInner stage.inner]
@@ -4105,3 +4308,3807 @@
                       binding
                       observed
                       clean)))))))))))
+
+;; ============================================================================
+;; #7616: Immutable Support-Generation Publication & Canonical Commit Record
+;; ============================================================================
+;: Target mapping for publishing one verified support component as a declared
+;: immutable file directly under the retained output parent.
+(defstruct SupportFileTarget
+  (role String)
+  (name String))
+
+;: How a verified support generation is published into the output parent.
+;: Both forms use rooted no-replace publication on the same filesystem.
+(defenum SupportRepresentation
+  (SupportDirectory String)
+  (SupportFiles (__tl_dyn-array SupportFileTarget)))
+
+;: Explicit ownership disposition of immutable support content.
+;: Once support leaves `OwnershipPrivate`, no subsequent failure, cancellation,
+;: or cleanup pass may unlink or remove the published support.
+(defenum SupportOwnership
+  (OwnershipPrivate)
+  (OwnershipSharedPublished)
+  (OwnershipSharedReused)
+  (OwnershipSharedMixed)
+  (OwnershipSharedPartial))
+
+;: Per-component publication disposition in deterministic canonical role order.
+(defenum SupportItemDisposition
+  (ItemPrivate)
+  (ItemPublished)
+  (ItemReused)
+  (ItemConflict)
+  (ItemFailed))
+
+;: High-level disposition of immutable support publication.
+(defenum SupportPublishStatus
+  (SupportInvalidStage)
+  (SupportPreFailure)
+  (SupportPublishedFresh)
+  (SupportReusedExisting)
+  (SupportPublishedMixed)
+  (SupportConflictCorruptWinner)
+  (SupportDurabilityFailed))
+
+;: Deterministic fault-injection selector for immutable support publication.
+;: Production callers always use `SupportFaultNone`.
+(defenum SupportPublishFault
+  (SupportFaultNone)
+  (SupportFaultUnsupportedVolume)
+  (SupportFaultUnsupportedNamespace)
+  (SupportFaultReadersCloseFailure)
+  (SupportFaultCrossVerifyReject)
+  (SupportFaultSupportDirFlushFailure)
+  (SupportFaultSupportDirFlushUnsupported)
+  (SupportFaultPublishAlreadyExists)
+  (SupportFaultPublishUnsupported)
+  (SupportFaultPublishCrossDevice)
+  (SupportFaultPublishPermissionDenied)
+  (SupportFaultPublishIoFailure)
+  (SupportFaultPublishCloseFailure)
+  (SupportFaultCollisionReopenFailure)
+  (SupportFaultCollisionListFailure)
+  (SupportFaultCollisionChildReopenFailure)
+  (SupportFaultCollisionChildReadFailure)
+  (SupportFaultCollisionChildDigestMismatch)
+  (SupportFaultCollisionChildModeMismatch)
+  (SupportFaultCollisionChildVerifierReject)
+  (SupportFaultCollisionCrossVerifyReject)
+  (SupportFaultCollisionCloseFailure)
+  (SupportFaultParentFlushFailure)
+  (SupportFaultParentFlushUnsupported)
+  (SupportFaultCleanupUnlinkFailure)
+  (SupportFaultCleanupRmdirFailure)
+  (SupportFaultCleanupCloseFailure))
+
+;: Request to publish a `VerifiedStage` as immutable supporting content.
+(defstruct SupportPublishRequest
+  (representation SupportRepresentation)
+  (durability Durability)
+  (fault SupportPublishFault))
+
+;: Read-only canonical context passed to the caller's cross-artifact verifier.
+;: Contains no absolute or scratch paths; `names[i]` is the exact one-component
+;: file name inside the borrowed `dir` corresponding to `bindings[i]`.
+(defstruct CrossVerifyInput
+  (is-directory bool)
+  (support-dir-name String)
+  (names (__tl_dyn-array String))
+  (bindings (__tl_dyn-array ComponentBinding)))
+
+;: Stable machine-readable report for immutable support publication.
+(defstruct SupportPublishReport
+  (status SupportPublishStatus)
+  (ownership SupportOwnership)
+  (primary StageFailureKind)
+  (component-index i64)
+  (readers-close rooted.Outcome)
+  (support-dir-flush rooted.Outcome)
+  (publish-operation rooted.Outcome)
+  (publish-close rooted.Outcome)
+  (collision-detail StageFailureKind)
+  (collision-close rooted.Outcome)
+  (verifier-code i64)
+  (parent-flush rooted.Outcome)
+  (durability-requested Durability)
+  (cross-verifier-tag i64)
+  (dispositions (__tl_dyn-array SupportItemDisposition))
+  (cleanup CleanupReport))
+
+;: Machine-readable report for rooted verification of an existing published
+;: support directory or declared support files.
+(defstruct SupportVerifyReport
+  (ok bool)
+  (failure StageFailureKind)
+  (component-index i64)
+  (verifier-code i64)
+  (close rooted.Outcome)
+  (cross-verifier-tag i64))
+
+;: Encoding hygiene mode for consumer-supplied canonical commit record bytes.
+(defenum RecordEncoding
+  (RecordUtf8Canonical)
+  (RecordBinaryCanonical))
+
+;: One canonical support reference declared by a consumer commit record.
+(defstruct RecordSupportRef
+  (role String)
+  (support-dir String)
+  (name String)
+  (length i64)
+  (digest sha.Sha256Digest)
+  (mode rooted.FileMode)
+  (verifier-tag i64))
+
+;: Consumer-supplied canonical versioned commit record payload.
+(defstruct CommitRecordPayload
+  (schema-id String)
+  (schema-version i64)
+  (encoding RecordEncoding)
+  (refs (__tl_dyn-array RecordSupportRef))
+  (bytes byte_buf.ByteBuf))
+
+;: Request to stage, verify, and atomically commit one canonical record
+;: referencing an already-published `PublishedSupport`.
+(defstruct RecordCommitRequest
+  (record-role String)
+  (record-stage-name String)
+  (record-final-name String)
+  (record-mode rooted.FileMode)
+  (durability Durability)
+  (record-verifier-context i64)
+  (record-stage-config StageConfig)
+  (commit-fault CommitFault))
+
+;: High-level disposition of canonical commit-record staging and cutover.
+(defenum RecordCommitStatus
+  (RecordInvalidInput)
+  (RecordStageFailed)
+  (RecordPreCutoverFailed)
+  (RecordCommittedCurrent)
+  (RecordCommittedThenSuperseded)
+  (RecordCommittedDurabilityFailed)
+  (RecordCommittedSelectedVerifyFailed)
+  (RecordCommittedCurrentVerifyFailed))
+
+;: Stable machine-readable report for commit-record cutover.
+;: Always preserves the immutable support's shared ownership disposition.
+(defstruct RecordCommitReport
+  (status RecordCommitStatus)
+  (committed bool)
+  (superseded bool)
+  (support-ownership SupportOwnership)
+  (primary StageFailureKind)
+  (stage-report StageReport)
+  (commit-report CommitReport)
+  (parent-close rooted.Outcome)
+  (cleanup CleanupReport))
+
+(defstruct PublishedSupportState
+  (closed bool (:opaque))
+  (is-directory bool (:opaque))
+  (support-dir-name String (:opaque))
+  (support-stage-name String (:opaque))
+  (ownership SupportOwnership (:opaque))
+  (durability Durability (:opaque))
+  (cross-verifier-tag i64 (:opaque))
+  (dirs StageDirTable (:opaque))
+  (bindings (__tl_dyn-array ComponentBinding) (:opaque))
+  (final-names (__tl_dyn-array String) (:opaque))
+  (dispositions (__tl_dyn-array SupportItemDisposition) (:opaque))
+  (report SupportPublishReport (:opaque)))
+
+(define (close-published-support-state! [state : (&mut PublishedSupportState)]) : rooted.Outcome
+  (when state.closed (return rooted.Closed))
+  (set! state.closed true)
+  ;; Only close our retained parent directory handle. Published immutable
+  ;; support content is in the shared namespace and is NEVER unlinked here.
+  (close-dir-slot! (&mut state.dirs) 0))
+
+(define (cleanup-published-support-state [state : PublishedSupportState]) : unit
+  (let
+    [mut-state : PublishedSupportState state]
+    [_ : rooted.Outcome (close-published-support-state! (&mut mut-state))]
+    unit))
+
+(defstruct PublishedSupportInner
+  (:cleanup drop-published-support-inner)
+  (state
+    PublishedSupportState
+    (:opaque)
+    (:cleanup cleanup-published-support-state)))
+
+;: Phase 5: globally complete, verified immutable support generation in the
+;: shared namespace. Move-only and cleanup-owning; holds ONLY the retained
+;: output parent directory handle and canonical metadata, with NO delete
+;: authority over published support.
+(defstruct PublishedSupport
+  (:cleanup drop-published-support)
+  (inner PublishedSupportInner (:opaque) (:owned)))
+
+;: Result of `publish-support!`.
+(defenum PublishSupportResult
+  (:must-use)
+  (:cleanup drop-publish-support-result)
+  (PublishSupportOk PublishedSupport (:owned))
+  (PublishSupportErr SupportPublishReport))
+
+;: Default cross-artifact verifier that accepts every verified support set.
+(define (accept-all-cross-verifier
+  [_input : (& CrossVerifyInput)]
+  [_dir : (& rooted.Directory)]) : VerifierDecision
+  (VerifierAccept 0))
+
+;: Production request to publish a verified stage as an immutable directory.
+(define (default-support-dir-request
+  [dir-name : (& str)]
+  [durability : Durability]) : SupportPublishRequest
+  (SupportPublishRequest
+    (SupportDirectory (string.copy dir-name))
+    durability
+    (SupportFaultNone)))
+
+;: Production request to publish a verified stage as declared immutable files.
+(define (default-support-files-request
+  [targets : (__tl_dyn-array SupportFileTarget)]
+  [durability : Durability]) : SupportPublishRequest
+  (SupportPublishRequest (SupportFiles targets) durability (SupportFaultNone)))
+
+;: Production request to stage, verify, and atomically replace one commit record.
+(define (default-record-commit-request
+  [record-final-name : (& str)]
+  [durability : Durability]) : RecordCommitRequest
+  (RecordCommitRequest
+    (string.copy "commit-record")
+    (string.copy "record.tmp")
+    (string.copy record-final-name)
+    rooted.RegularFile
+    durability
+    0
+    (default-stage-config)
+    (CommitFaultNone)))
+
+;: True when `ownership` represents complete shared immutable support (fresh,
+;: reused, or mixed) eligible to be referenced by a canonical commit record.
+(define (support-ownership-shared? [ownership : (& SupportOwnership)]) : bool
+  (match ownership
+    [(OwnershipSharedPublished) true]
+    [(OwnershipSharedReused) true]
+    [(OwnershipSharedMixed) true]
+    [_ false]))
+
+;: True when support publication succeeded (fresh, reused, or mixed) with
+;: clean close and cleanup outcomes.
+(define (support-publish-ok? [report : (& SupportPublishReport)]) : bool
+  (and
+    (match report.status
+      [(SupportPublishedFresh) true]
+      [(SupportReusedExisting) true]
+      [(SupportPublishedMixed) true]
+      [_ false])
+    (support-ownership-shared? (& report.ownership))
+    (failure-ref-ok? (& report.primary))))
+
+;: True when support publication succeeded AND every secondary close, flush,
+;: and private stage cleanup outcome was clean.
+(define (support-publish-fully-clean? [report : (& SupportPublishReport)]) : bool
+  (and
+    (support-publish-ok? report)
+    (outcome-ref-ok-or-closed? (& report.readers-close))
+    (outcome-ref-ok-or-closed? (& report.support-dir-flush))
+    (outcome-ref-ok-or-closed? (& report.publish-close))
+    (outcome-ref-ok-or-closed? (& report.collision-close))
+    (outcome-ref-ok-or-closed? (& report.parent-flush))
+    (cleanup-ok? (& report.cleanup))))
+
+;: True whenever the commit record's atomic replace linearization point succeeded.
+(define (record-committed? [report : (& RecordCommitReport)]) : bool
+  report.committed)
+
+;: True when the commit record committed as current destination.
+(define (record-current? [report : (& RecordCommitReport)]) : bool
+  (match report.status
+    [(RecordCommittedCurrent) true]
+    [_ false]))
+
+;: True when the commit record committed and was later superseded by a different
+;: complete verified writer.
+(define (record-superseded? [report : (& RecordCommitReport)]) : bool
+  (match report.status
+    [(RecordCommittedThenSuperseded) true]
+    [_ false]))
+
+;: True when the commit record committed cleanly as current or superseded with
+;: requested durability satisfied and clean close/cleanup outcomes.
+(define (record-fully-clean? [report : (& RecordCommitReport)]) : bool
+  (and
+    report.committed
+    (or (record-current? report) (record-superseded? report))
+    (commit-fully-clean? (& report.commit-report))))
+
+(define (durability-rank [d : (& Durability)]) : i64
+  (match d
+    [(Visible) 0]
+    [(FileData) 1]
+    [(Namespace) 2]))
+
+(define (durability-satisfies?
+  [achieved : (& Durability)]
+  [requested : (& Durability)]) : bool
+  (>= (durability-rank achieved) (durability-rank requested)))
+
+(define (copy-ownership [o : (& SupportOwnership)]) : SupportOwnership
+  (match o
+    [(OwnershipPrivate) (OwnershipPrivate)]
+    [(OwnershipSharedPublished) (OwnershipSharedPublished)]
+    [(OwnershipSharedReused) (OwnershipSharedReused)]
+    [(OwnershipSharedMixed) (OwnershipSharedMixed)]
+    [(OwnershipSharedPartial) (OwnershipSharedPartial)]))
+
+(define (copy-disposition [d : (& SupportItemDisposition)]) : SupportItemDisposition
+  (match d
+    [(ItemPrivate) (ItemPrivate)]
+    [(ItemPublished) (ItemPublished)]
+    [(ItemReused) (ItemReused)]
+    [(ItemConflict) (ItemConflict)]
+    [(ItemFailed) (ItemFailed)]))
+
+(define (copy-dispositions [arr : (& (__tl_dyn-array SupportItemDisposition))]) : (__tl_dyn-array
+    SupportItemDisposition)
+  (let
+    [n : i64 (array-length (deref arr))]
+    [out : (__tl_dyn-array SupportItemDisposition)
+      (__tl_make-array SupportItemDisposition n)]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref out i) (copy-disposition (& (array-ref (deref arr) i)))))
+    out))
+
+(define (make-initial-dispositions [n : i64]) : (__tl_dyn-array
+    SupportItemDisposition)
+  (let
+    [out : (__tl_dyn-array SupportItemDisposition)
+      (__tl_make-array SupportItemDisposition n)]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref out i) (ItemPrivate)))
+    out))
+
+(define (copy-bindings [arr : (& (__tl_dyn-array ComponentBinding))]) : (__tl_dyn-array
+    ComponentBinding)
+  (let
+    [n : i64 (array-length (deref arr))]
+    [out : (__tl_dyn-array ComponentBinding)
+      (__tl_make-array ComponentBinding n)]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref out i) (copy-binding (& (array-ref (deref arr) i)))))
+    out))
+
+(define (copy-strings [arr : (& (__tl_dyn-array String))]) : (__tl_dyn-array
+    String)
+  (let
+    [n : i64 (array-length (deref arr))]
+    [out : (__tl_dyn-array String) (__tl_make-array String n)]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref out i) (string.copy (& (array-ref (deref arr) i)))))
+    out))
+
+(define (copy-failure-kind [k : (& StageFailureKind)]) : StageFailureKind
+  (match k
+    [(Ok) (Ok)]
+    [(EmptyPlan) (EmptyPlan)]
+    [(TooManyComponents) (TooManyComponents)]
+    [(InvalidParentPath) (InvalidParentPath)]
+    [(InvalidStageConfig) (InvalidStageConfig)]
+    [(InvalidRole) (InvalidRole)]
+    [(DuplicateRole) (DuplicateRole)]
+    [(InvalidComponentName) (InvalidComponentName)]
+    [(InvalidComponentUtf8 off) (InvalidComponentUtf8 off)]
+    [(ComponentNameTooLong) (ComponentNameTooLong)]
+    [(DuplicateComponentName) (DuplicateComponentName)]
+    [(CaseInsensitiveNameCollision) (CaseInsensitiveNameCollision)]
+    [(UndeclaredRole) (UndeclaredRole)]
+    [(ComponentAlreadyStarted) (ComponentAlreadyStarted)]
+    [(ComponentAlreadyPopulated) (ComponentAlreadyPopulated)]
+    [(ActiveWriterOpen) (ActiveWriterOpen)]
+    [(NoActiveWriter) (NoActiveWriter)]
+    [(MissingComponent) (MissingComponent)]
+    [(InvalidScratchName) (InvalidScratchName)]
+    [(StageEntropyFailure) (StageEntropyFailure)]
+    [(StageNameCollisionExhausted) (StageNameCollisionExhausted)]
+    [(WrongPhase) (WrongPhase)]
+    [(StageClosed) (StageClosed)]
+    [(StageFailed) (StageFailed)]
+    [(Cancelled) (Cancelled)]
+    [(SizeOverflow) (SizeOverflow)]
+    [(ZeroProgress) (ZeroProgress)]
+    [(ShortInput) (ShortInput)]
+    [(InputChanged) (InputChanged)]
+    [(ModeMismatch) (ModeMismatch)]
+    [(LinkCountMismatch) (LinkCountMismatch)]
+    [(LengthMismatch) (LengthMismatch)]
+    [(DigestMismatch) (DigestMismatch)]
+    [(DigestError) (DigestError)]
+    [(VerifierRejected code) (VerifierRejected code)]
+    [(NotSinglePrimary) (NotSinglePrimary)]
+    [(PrimaryRoleMismatch) (PrimaryRoleMismatch)]
+    [(FinalNameCollidesWithStage) (FinalNameCollidesWithStage)]
+    [(MissingVerifiedReader) (MissingVerifiedReader)]
+    [(DurabilityNotSatisfied) (DurabilityNotSatisfied)]
+    [(UnsupportedDurability) (UnsupportedDurability)]
+    [(SelectedIdentityMismatch) (SelectedIdentityMismatch)]
+    [(SupportNameCollidesWithStage) (SupportNameCollidesWithStage)]
+    [(SupportDuplicateTargetName) (SupportDuplicateTargetName)]
+    [(SupportCaseInsensitiveTargetCollision)
+      (SupportCaseInsensitiveTargetCollision)]
+    [(SupportTargetRoleMismatch) (SupportTargetRoleMismatch)]
+    [(SupportMissingChild) (SupportMissingChild)]
+    [(SupportExtraChild) (SupportExtraChild)]
+    [(SupportChildKindMismatch) (SupportChildKindMismatch)]
+    [(SupportVerifierTagMismatch) (SupportVerifierTagMismatch)]
+    [(CrossVerifierRejected code) (CrossVerifierRejected code)]
+    [(SupportNotPublished) (SupportNotPublished)]
+    [(InvalidRecordSchema) (InvalidRecordSchema)]
+    [(InvalidRecordVersion) (InvalidRecordVersion)]
+    [(InvalidRecordBytes) (InvalidRecordBytes)]
+    [(RecordContainsForbiddenPath) (RecordContainsForbiddenPath)]
+    [(RecordContainsStagePath) (RecordContainsStagePath)]
+    [(RecordUndeclaredRole) (RecordUndeclaredRole)]
+    [(RecordDuplicateBinding) (RecordDuplicateBinding)]
+    [(RecordUnsortedBindings) (RecordUnsortedBindings)]
+    [(RecordIncompleteBindings) (RecordIncompleteBindings)]
+    [(RecordBindingMismatch) (RecordBindingMismatch)]
+    [(RecordCollidesWithSupport) (RecordCollidesWithSupport)]
+    [(RootedError out) (RootedError (copy-outcome (& out)))]))
+
+(define (merge-close-outcome [first : rooted.Outcome] [next : rooted.Outcome]) : rooted.Outcome
+  (cond
+    [(not (outcome-ok-or-closed? first)) first]
+    [(not (outcome-ok-or-closed? next)) next]
+    [(rooted.ok? next) rooted.Ok]
+    [else first]))
+
+(define (empty-commit-report [durability : Durability]) : CommitReport
+  (pre-cutover-report
+    (CommitInvalidStage)
+    (Ok)
+    rooted.Closed
+    rooted.Closed
+    durability
+    (empty-binding)
+    (no-cleanup-report)))
+
+;: Compute a deterministic content-addressed immutable support directory name
+;: `<prefix>-<64-hex-canonical-bindings-digest>` validated as a portable single
+;: path component.
+(define (canonical-support-dir-name
+  [verified : (& VerifiedStage)]
+  [prefix : (& str)]) : CandidateNameResult
+  (let
+    [pcheck : StageFailureKind (validate-component-name prefix)]
+    (unless (failure-ok? pcheck) (return (CandidateNameErr pcheck))))
+  (match (canonical-bindings-digest verified)
+    [(Sha256FinalizeErr _) (CandidateNameErr (DigestError))]
+    [(Sha256FinalizeOk digest)
+      (let
+        [candidate : String
+          (cat.str-cat (string.copy prefix) "-" (sha.to-hex (& digest)))]
+        [check : StageFailureKind (validate-component-name (& candidate))]
+        (if (failure-ok? check)
+          (CandidateNameOk candidate)
+          (CandidateNameErr check)))]))
+
+(define (collision-failure-is-conflict? [kind : (& StageFailureKind)]) : bool
+  (match kind
+    [(SupportMissingChild) true]
+    [(SupportExtraChild) true]
+    [(SupportChildKindMismatch) true]
+    [(SupportVerifierTagMismatch) true]
+    [(CrossVerifierRejected _) true]
+    [(VerifierRejected _) true]
+    [(LengthMismatch) true]
+    [(LinkCountMismatch) true]
+    [(ModeMismatch) true]
+    [(DigestMismatch) true]
+    [(InputChanged) true]
+    [(SizeOverflow) true]
+    [(RootedError (UnsafeResolution)) true]
+    [(RootedError (WrongKind)) true]
+    [_ false]))
+
+(defstruct FileVerifyOutcome
+  (ok bool)
+  (failure StageFailureKind)
+  (verifier-code i64)
+  (close rooted.Outcome))
+
+(define (verify-support-file-with-buf!
+  [dir : (& rooted.Directory)]
+  [file-name : (& str)]
+  [binding : (& ComponentBinding)]
+  [verifier-context : i64]
+  [buffer : (&mut byte_buf.ByteBuf)]
+  [component-verify
+    : (-> (& vi VerifierInput) (&mut rd rooted.Reader) VerifierDecision)]
+  [cancel : (-> bool)]
+  [fault-reopen : bool]
+  [fault-read : bool]
+  [fault-digest : bool]
+  [fault-mode : bool]
+  [fault-verifier : bool]
+  [fault-close : bool]) : FileVerifyOutcome
+  (when (cancel) (return (FileVerifyOutcome false (Cancelled) 0 rooted.Closed)))
+  (when
+    fault-reopen
+    (return
+      (FileVerifyOutcome false (RootedError rooted.IoFailure) 0 rooted.Closed)))
+  (let
+    [read-cancel
+      (lambda ([_step : fs.RootedReadStep]) : bool
+        (cancel))]
+    (with
+      ([reader
+          (rooted.open-reader dir file-name read-cancel)
+          rooted.drop-reader])
+      (let
+        [rstatus : rooted.Status (rooted.reader-status (& reader))]
+        (unless
+          (rooted.ok? rstatus.operation)
+          (let
+            [rclose : rooted.Outcome
+              (match rstatus.close
+                [(Closed) (rooted.close-reader! (&mut reader))]
+                [_ rstatus.close])]
+            [why : StageFailureKind
+              (match rstatus.operation
+                [(Cancelled) (Cancelled)]
+                [(WrongKind) (SupportChildKindMismatch)]
+                [_ (RootedError rstatus.operation)])]
+            (return (FileVerifyOutcome false why 0 rclose))))
+        (let
+          [snap1 : rooted.ReaderSnapshot
+            (rooted.reader-snapshot (& reader) read-cancel)]
+          [snap1-err : StageFailureKind
+            (if fault-mode
+              (ModeMismatch)
+              (snapshot-matches-spec?
+                (& snap1)
+                binding.length
+                (copy-mode (& binding.mode))))]
+          (unless
+            (failure-ok? snap1-err)
+            (let
+              [rclose : rooted.Outcome (rooted.close-reader! (&mut reader))]
+              (return (FileVerifyOutcome false snap1-err 0 rclose))))
+          (let
+            [rehashed : (Tuple StageFailureKind i64 sha.Sha256Digest)
+              (stream-rehash-reader!
+                (&mut reader)
+                buffer
+                binding.length
+                binding.length
+                cancel
+                fault-read)]
+            [rh-err : StageFailureKind (tuple-ref rehashed 0)]
+            [actual-digest : sha.Sha256Digest
+              (if fault-digest
+                (flip-first-digest-byte (& binding.digest))
+                (tuple-ref rehashed 2))]
+            (unless
+              (failure-ok? rh-err)
+              (let
+                [rclose : rooted.Outcome (rooted.close-reader! (&mut reader))]
+                (return (FileVerifyOutcome false rh-err 0 rclose))))
+            (unless
+              (sha.digest-eq? (& actual-digest) (& binding.digest))
+              (let
+                [rclose : rooted.Outcome (rooted.close-reader! (&mut reader))]
+                (return (FileVerifyOutcome false (DigestMismatch) 0 rclose))))
+            (let
+              [rw : rooted.Outcome
+                (rooted.rewind-reader! (&mut reader) read-cancel)]
+              (unless
+                (rooted.ok? rw)
+                (let
+                  [why : StageFailureKind
+                    (match rw
+                      [(Cancelled) (Cancelled)]
+                      [_ (RootedError rw)])]
+                  [rclose : rooted.Outcome (rooted.close-reader! (&mut reader))]
+                  (return (FileVerifyOutcome false why 0 rclose)))))
+            (let
+              [vinput : VerifierInput
+                (VerifierInput
+                  (string.copy (& binding.role))
+                  (string.copy file-name)
+                  binding.length
+                  (sha.Sha256Digest (sha.digest-bytes (& binding.digest)))
+                  (copy-mode (& binding.mode))
+                  verifier-context)]
+              [decision : VerifierDecision
+                (if fault-verifier
+                  (VerifierReject -7616)
+                  (component-verify (& vinput) (&mut reader)))]
+              (match decision
+                [(VerifierReject code)
+                  (let
+                    [rclose : rooted.Outcome
+                      (rooted.close-reader! (&mut reader))]
+                    (return
+                      (FileVerifyOutcome
+                        false
+                        (VerifierRejected code)
+                        code
+                        rclose)))]
+                [(VerifierAccept tag)
+                  (unless
+                    (= tag binding.verifier-tag)
+                    (let
+                      [rclose : rooted.Outcome
+                        (rooted.close-reader! (&mut reader))]
+                      (return
+                        (FileVerifyOutcome
+                          false
+                          (SupportVerifierTagMismatch)
+                          tag
+                          rclose))))
+                  (let
+                    [snap2 : rooted.ReaderSnapshot
+                      (rooted.reader-snapshot (& reader) read-cancel)]
+                    [snap2-err : StageFailureKind
+                      (snapshot-matches-spec?
+                        (& snap2)
+                        binding.length
+                        (copy-mode (& binding.mode)))]
+                    [rclose-raw : rooted.Outcome
+                      (rooted.close-reader! (&mut reader))]
+                    [rclose : rooted.Outcome
+                      (if (and fault-close (outcome-ok-or-closed? rclose-raw))
+                        rooted.CloseFailure
+                        rclose-raw)]
+                    (if (and
+                      (failure-ok? snap2-err)
+                      (rooted.same-file-identity? (& snap1) (& snap2)))
+                      (FileVerifyOutcome true (Ok) 0 rclose)
+                      (FileVerifyOutcome
+                        false
+                        (if (failure-ok? snap2-err)
+                          (InputChanged)
+                          snap2-err)
+                        0
+                        rclose)))]))))))))
+
+(define (find-binding-by-name
+  [bindings : (& (__tl_dyn-array ComponentBinding))]
+  [name : (& str)]) : i64
+  (let
+    [n : i64 (array-length (deref bindings))]
+    (for [i (iterator.range 0 n)]
+      (when (string.eq (& (array-ref (deref bindings) i).name) name) (return i)))
+    -1))
+
+(define (find-binding-by-role
+  [bindings : (& (__tl_dyn-array ComponentBinding))]
+  [role : (& str)]) : i64
+  (let
+    [n : i64 (array-length (deref bindings))]
+    (for [i (iterator.range 0 n)]
+      (when (string.eq (& (array-ref (deref bindings) i).role) role) (return i)))
+    -1))
+
+(define (verify-support-dir-with-buf!
+  [parent : (& rooted.Directory)]
+  [dir-name : (& str)]
+  [expected-bindings : (& (__tl_dyn-array ComponentBinding))]
+  [verifier-contexts : (& (__tl_dyn-array i64))]
+  [check-cross-tag? : bool]
+  [expected-cross-tag : i64]
+  [flush-dir? : bool]
+  [buffer : (&mut byte_buf.ByteBuf)]
+  [component-verify
+    : (-> (& vi VerifierInput) (&mut rd rooted.Reader) VerifierDecision)]
+  [cross-verify
+    : (-> (& ci CrossVerifyInput) (& dir rooted.Directory) VerifierDecision)]
+  [cancel : (-> bool)]
+  [fault : (& SupportPublishFault)]) : SupportVerifyReport
+  (let
+    [n : i64 (array-length (deref expected-bindings))]
+    (when
+      (<= n 0)
+      (return (SupportVerifyReport false (EmptyPlan) -1 0 rooted.Closed 0)))
+    (let
+      [name-check : StageFailureKind (validate-component-name dir-name)]
+      (unless
+        (failure-ok? name-check)
+        (return (SupportVerifyReport false name-check -1 0 rooted.Closed 0))))
+    (when
+      (cancel)
+      (return (SupportVerifyReport false (Cancelled) -1 0 rooted.Closed 0)))
+    (when
+      (match fault
+        [(SupportFaultCollisionReopenFailure) true]
+        [_ false])
+      (return
+        (SupportVerifyReport
+          false
+          (RootedError rooted.IoFailure)
+          -1
+          0
+          rooted.Closed
+          0)))
+    (with
+      ([reopened
+          (rooted.reopen-directory parent dir-name cancel)
+          rooted.drop-directory])
+      (let
+        [dstatus : rooted.Status (rooted.directory-status (& reopened))]
+        (unless
+          (rooted.ok? dstatus.operation)
+          (let
+            [dclose : rooted.Outcome
+              (match dstatus.close
+                [(Closed) (rooted.close-directory! (&mut reopened))]
+                [_ dstatus.close])]
+            [why : StageFailureKind
+              (match dstatus.operation
+                [(Cancelled) (Cancelled)]
+                [_ (RootedError dstatus.operation)])]
+            (return (SupportVerifyReport false why -1 0 dclose 0))))
+        (when
+          (cancel)
+          (let
+            [dclose : rooted.Outcome (rooted.close-directory! (&mut reopened))]
+            (return (SupportVerifyReport false (Cancelled) -1 0 dclose 0))))
+        (let
+          [list-fault : bool
+            (match fault
+              [(SupportFaultCollisionListFailure) true]
+              [_ false])]
+          [byte-limit : i64 (* (+ n 1) 256)]
+          ;; `list-directory` runs inside a scratch arena on both Linux and
+          ;; Windows; pre/post-poll `cancel` around the tightly bounded scan
+          ;; and pass `rooted.continue-read` so arbitrary caller cancel hooks
+          ;; cannot violate arena-escape checks in combined builds.
+          [listing : rooted.Listing
+            (if list-fault
+              (rooted.Listing
+                (rooted.Status rooted.IoFailure rooted.Closed)
+                ""
+                0)
+              (rooted.list-directory
+                (& reopened)
+                byte-limit
+                n
+                rooted.continue-read))]
+          [agg-close : rooted.Outcome listing.status.close]
+          (when
+            (cancel)
+            (let
+              [dclose : rooted.Outcome
+                (rooted.close-directory! (&mut reopened))]
+              (return
+                (SupportVerifyReport
+                  false
+                  (Cancelled)
+                  -1
+                  0
+                  (merge-close-outcome agg-close dclose)
+                  0))))
+          (unless
+            (rooted.ok? listing.status.operation)
+            (let
+              [why : StageFailureKind
+                (match listing.status.operation
+                  [(Cancelled) (Cancelled)]
+                  [(LengthMismatch) (SupportExtraChild)]
+                  [_ (RootedError listing.status.operation)])]
+              [dclose : rooted.Outcome
+                (rooted.close-directory! (&mut reopened))]
+              (return
+                (SupportVerifyReport
+                  false
+                  why
+                  -1
+                  0
+                  (merge-close-outcome agg-close dclose)
+                  0))))
+          (when
+            (> listing.count n)
+            (let
+              [dclose : rooted.Outcome
+                (rooted.close-directory! (&mut reopened))]
+              (return
+                (SupportVerifyReport
+                  false
+                  (SupportExtraChild)
+                  -1
+                  0
+                  (merge-close-outcome agg-close dclose)
+                  0))))
+          ;; Verify exact complete child set: no extra, duplicate, or missing
+          ;; entries in the reopened support directory.
+          (let
+            [seen : (__tl_dyn-array bool) (__tl_make-array bool n)]
+            [names-len : i64 (string.string-length (& listing.names))]
+            [pos : i64 0]
+            [parsed : i64 0]
+            (for [i (iterator.range 0 n)]
+              (set! (array-ref seen i) false))
+            (while (< pos names-len)
+              (let
+                [end : i64 pos]
+                (while (and
+                  (< end names-len)
+                  (!= (string.char-at (& listing.names) end) (cast 0 : char)))
+                  (+= end 1))
+                (let
+                  [child : String
+                    (string.substring (& listing.names) pos (- end pos))]
+                  [idx : i64 (find-binding-by-name expected-bindings (& child))]
+                  (when
+                    (or (< idx 0) (array-ref seen idx))
+                    (let
+                      [dclose : rooted.Outcome
+                        (rooted.close-directory! (&mut reopened))]
+                      (return
+                        (SupportVerifyReport
+                          false
+                          (SupportExtraChild)
+                          idx
+                          0
+                          (merge-close-outcome agg-close dclose)
+                          0))))
+                  (set! (array-ref seen idx) true)
+                  (+= parsed 1))
+                (set! pos (+ end 1))))
+            (when
+              (!= parsed listing.count)
+              (let
+                [dclose : rooted.Outcome
+                  (rooted.close-directory! (&mut reopened))]
+                (return
+                  (SupportVerifyReport
+                    false
+                    (if (< parsed n)
+                      (SupportMissingChild)
+                      (SupportExtraChild))
+                    -1
+                    0
+                    (merge-close-outcome agg-close dclose)
+                    0))))
+            (for [i (iterator.range 0 n)]
+              (unless
+                (array-ref seen i)
+                (let
+                  [dclose : rooted.Outcome
+                    (rooted.close-directory! (&mut reopened))]
+                  (return
+                    (SupportVerifyReport
+                      false
+                      (SupportMissingChild)
+                      i
+                      0
+                      (merge-close-outcome agg-close dclose)
+                      0))))))
+          ;; Independently verify every declared child file in canonical order.
+          (let
+            [child-names : (__tl_dyn-array String) (__tl_make-array String n)]
+            (for [i (iterator.range 0 n)]
+              (let
+                [b (& (array-ref (deref expected-bindings) i))]
+                [ctx : i64
+                  (if (< i (array-length (deref verifier-contexts)))
+                    (array-ref (deref verifier-contexts) i)
+                    0)]
+                [fv : FileVerifyOutcome
+                  (verify-support-file-with-buf!
+                    (& reopened)
+                    (& b.name)
+                    b
+                    ctx
+                    buffer
+                    component-verify
+                    cancel
+                    (and
+                      (= i 0)
+                      (match fault
+                        [(SupportFaultCollisionChildReopenFailure) true]
+                        [_ false]))
+                    (and
+                      (= i 0)
+                      (match fault
+                        [(SupportFaultCollisionChildReadFailure) true]
+                        [_ false]))
+                    (and
+                      (= i 0)
+                      (match fault
+                        [(SupportFaultCollisionChildDigestMismatch) true]
+                        [_ false]))
+                    (and
+                      (= i 0)
+                      (match fault
+                        [(SupportFaultCollisionChildModeMismatch) true]
+                        [_ false]))
+                    (and
+                      (= i 0)
+                      (match fault
+                        [(SupportFaultCollisionChildVerifierReject) true]
+                        [_ false]))
+                    (and
+                      (= i 0)
+                      (match fault
+                        [(SupportFaultCollisionCloseFailure) true]
+                        [_ false])))]
+                (set! agg-close (merge-close-outcome agg-close fv.close))
+                (unless
+                  fv.ok
+                  (let
+                    [dclose : rooted.Outcome
+                      (rooted.close-directory! (&mut reopened))]
+                    (return
+                      (SupportVerifyReport
+                        false
+                        fv.failure
+                        i
+                        fv.verifier-code
+                        (merge-close-outcome agg-close dclose)
+                        0))))
+                (set! (array-ref child-names i) (string.copy (& b.name)))))
+            ;; Caller cross-artifact check on the reopened support directory.
+            (let
+              [cinput : CrossVerifyInput
+                (CrossVerifyInput
+                  true
+                  (string.copy dir-name)
+                  child-names
+                  (copy-bindings expected-bindings))]
+              [cdec : VerifierDecision
+                (match fault
+                  [(SupportFaultCollisionCrossVerifyReject)
+                    (VerifierReject -7617)]
+                  [_ (cross-verify (& cinput) (& reopened))])]
+              (match cdec
+                [(VerifierReject code)
+                  (let
+                    [dclose : rooted.Outcome
+                      (rooted.close-directory! (&mut reopened))]
+                    (return
+                      (SupportVerifyReport
+                        false
+                        (CrossVerifierRejected code)
+                        -1
+                        code
+                        (merge-close-outcome agg-close dclose)
+                        0)))]
+                [(VerifierAccept ctag)
+                  (when
+                    (and check-cross-tag? (!= ctag expected-cross-tag))
+                    (let
+                      [dclose : rooted.Outcome
+                        (rooted.close-directory! (&mut reopened))]
+                      (return
+                        (SupportVerifyReport
+                          false
+                          (SupportVerifierTagMismatch)
+                          -1
+                          ctag
+                          (merge-close-outcome agg-close dclose)
+                          0))))
+                  ;; Re-confirm `dir-name` under `parent` still names `reopened`.
+                  (let
+                    [id-check : rooted.Status
+                      (rooted.directory-at parent dir-name (& reopened))]
+                    (set!
+                      agg-close
+                      (merge-close-outcome agg-close id-check.close))
+                    (unless
+                      (rooted.ok? id-check.operation)
+                      (let
+                        [dclose : rooted.Outcome
+                          (rooted.close-directory! (&mut reopened))]
+                        (return
+                          (SupportVerifyReport
+                            false
+                            (RootedError id-check.operation)
+                            -1
+                            0
+                            (merge-close-outcome agg-close dclose)
+                            0)))))
+                  ;; When Namespace durability is requested on collision reuse,
+                  ;; flush the reopened support directory before returning.
+                  (when
+                    flush-dir?
+                    (let
+                      [fl : rooted.Outcome
+                        (match fault
+                          [(SupportFaultSupportDirFlushFailure)
+                            rooted.FlushFailure]
+                          [(SupportFaultSupportDirFlushUnsupported)
+                            rooted.Unsupported]
+                          [_ (rooted.directory-flush! (& reopened) cancel)])]
+                      (unless
+                        (rooted.ok? fl)
+                        (let
+                          [why : StageFailureKind
+                            (match fl
+                              [(Cancelled) (Cancelled)]
+                              [(Unsupported) (UnsupportedDurability)]
+                              [_ (RootedError fl)])]
+                          [dclose : rooted.Outcome
+                            (rooted.close-directory! (&mut reopened))]
+                          (return
+                            (SupportVerifyReport
+                              false
+                              why
+                              -1
+                              0
+                              (merge-close-outcome agg-close dclose)
+                              0))))))
+                  (let
+                    [dclose-raw : rooted.Outcome
+                      (rooted.close-directory! (&mut reopened))]
+                    [dclose : rooted.Outcome
+                      (match fault
+                        [(SupportFaultCollisionCloseFailure)
+                          (if (outcome-ok-or-closed? dclose-raw)
+                            rooted.CloseFailure
+                            dclose-raw)]
+                        [_ dclose-raw])]
+                    (SupportVerifyReport
+                      true
+                      (Ok)
+                      -1
+                      0
+                      (merge-close-outcome agg-close dclose)
+                      ctag))]))))))))
+
+;: Independently reopen and verify an already-published immutable support
+;: directory relative to a retained output root `parent` via #7530 without
+;: reconstructing ambient paths.
+(define (verify-published-support-directory!
+  [parent : (& rooted.Directory)]
+  [dir-name : (& str)]
+  [expected-bindings : (& (__tl_dyn-array ComponentBinding))]
+  [expected-cross-tag : i64]
+  [component-verify
+    : (-> (& vi VerifierInput) (&mut rd rooted.Reader) VerifierDecision)]
+  [cross-verify
+    : (-> (& ci CrossVerifyInput) (& dir rooted.Directory) VerifierDecision)]
+  [cancel : (-> bool)]) : SupportVerifyReport
+  (let
+    [buf : byte_buf.ByteBuf
+      (byte_buf.from-array (__tl_make-array u8 stream-buffer-bytes))]
+    [ctxs : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [no-fault : SupportPublishFault (SupportFaultNone)]
+    (verify-support-dir-with-buf!
+      parent
+      dir-name
+      expected-bindings
+      (& ctxs)
+      true
+      expected-cross-tag
+      false
+      (&mut buf)
+      component-verify
+      cross-verify
+      cancel
+      (& no-fault))))
+
+;: Independently reopen and verify declared published immutable support files
+;: relative to a retained output root `parent`.
+(define (verify-published-support-files!
+  [parent : (& rooted.Directory)]
+  [targets : (& (__tl_dyn-array SupportFileTarget))]
+  [expected-bindings : (& (__tl_dyn-array ComponentBinding))]
+  [expected-cross-tag : i64]
+  [component-verify
+    : (-> (& vi VerifierInput) (&mut rd rooted.Reader) VerifierDecision)]
+  [cross-verify
+    : (-> (& ci CrossVerifyInput) (& dir rooted.Directory) VerifierDecision)]
+  [cancel : (-> bool)]) : SupportVerifyReport
+  (let
+    [n : i64 (array-length (deref expected-bindings))]
+    (when
+      (or (<= n 0) (!= (array-length (deref targets)) n))
+      (return
+        (SupportVerifyReport
+          false
+          (SupportTargetRoleMismatch)
+          -1
+          0
+          rooted.Closed
+          0)))
+    (let
+      [ordered-names : (__tl_dyn-array String) (__tl_make-array String n)]
+      [filled : (__tl_dyn-array bool) (__tl_make-array bool n)]
+      (for [i (iterator.range 0 n)]
+        (set! (array-ref filled i) false))
+      (for [i (iterator.range 0 n)]
+        (let
+          [t (& (array-ref (deref targets) i))]
+          [idx : i64 (find-binding-by-role expected-bindings (& t.role))]
+          (when
+            (or (< idx 0) (array-ref filled idx))
+            (return
+              (SupportVerifyReport
+                false
+                (SupportTargetRoleMismatch)
+                i
+                0
+                rooted.Closed
+                0)))
+          (let
+            [nc : StageFailureKind (validate-component-name (& t.name))]
+            (unless
+              (failure-ok? nc)
+              (return (SupportVerifyReport false nc idx 0 rooted.Closed 0))))
+          (set! (array-ref filled idx) true)
+          (set! (array-ref ordered-names idx) (string.copy (& t.name)))))
+      (let
+        [buf : byte_buf.ByteBuf
+          (byte_buf.from-array (__tl_make-array u8 stream-buffer-bytes))]
+        [agg-close : rooted.Outcome rooted.Closed]
+        (for [i (iterator.range 0 n)]
+          (let
+            [b (& (array-ref (deref expected-bindings) i))]
+            [fv : FileVerifyOutcome
+              (verify-support-file-with-buf!
+                parent
+                (& (array-ref ordered-names i))
+                b
+                0
+                (&mut buf)
+                component-verify
+                cancel
+                false
+                false
+                false
+                false
+                false
+                false)]
+            (set! agg-close (merge-close-outcome agg-close fv.close))
+            (unless
+              fv.ok
+              (return
+                (SupportVerifyReport
+                  false
+                  fv.failure
+                  i
+                  fv.verifier-code
+                  agg-close
+                  0)))))
+        (let
+          [cinput : CrossVerifyInput
+            (CrossVerifyInput
+              false
+              ""
+              ordered-names
+              (copy-bindings expected-bindings))]
+          (match (cross-verify (& cinput) parent)
+            [(VerifierReject code)
+              (SupportVerifyReport
+                false
+                (CrossVerifierRejected code)
+                -1
+                code
+                agg-close
+                0)]
+            [(VerifierAccept ctag)
+              (if (= ctag expected-cross-tag)
+                (SupportVerifyReport true (Ok) -1 0 agg-close ctag)
+                (SupportVerifyReport
+                  false
+                  (SupportVerifierTagMismatch)
+                  -1
+                  ctag
+                  agg-close
+                  0))]))))))
+
+(define (make-support-report
+  [status : SupportPublishStatus]
+  [ownership : SupportOwnership]
+  [primary : StageFailureKind]
+  [component-index : i64]
+  [readers-close : rooted.Outcome]
+  [support-dir-flush : rooted.Outcome]
+  [publish-op : rooted.Outcome]
+  [publish-close : rooted.Outcome]
+  [collision-detail : StageFailureKind]
+  [collision-close : rooted.Outcome]
+  [verifier-code : i64]
+  [parent-flush : rooted.Outcome]
+  [durability : Durability]
+  [cross-tag : i64]
+  [dispositions : (__tl_dyn-array SupportItemDisposition)]
+  [cleanup : CleanupReport]) : SupportPublishReport
+  (SupportPublishReport
+    status
+    ownership
+    primary
+    component-index
+    readers-close
+    support-dir-flush
+    publish-op
+    publish-close
+    collision-detail
+    collision-close
+    verifier-code
+    parent-flush
+    durability
+    cross-tag
+    dispositions
+    cleanup))
+
+(define (copy-support-report [r : (& SupportPublishReport)]) : SupportPublishReport
+  (SupportPublishReport
+    (match r.status
+      [(SupportInvalidStage) (SupportInvalidStage)]
+      [(SupportPreFailure) (SupportPreFailure)]
+      [(SupportPublishedFresh) (SupportPublishedFresh)]
+      [(SupportReusedExisting) (SupportReusedExisting)]
+      [(SupportPublishedMixed) (SupportPublishedMixed)]
+      [(SupportConflictCorruptWinner) (SupportConflictCorruptWinner)]
+      [(SupportDurabilityFailed) (SupportDurabilityFailed)])
+    (copy-ownership (& r.ownership))
+    (copy-failure-kind (& r.primary))
+    r.component-index
+    (copy-outcome (& r.readers-close))
+    (copy-outcome (& r.support-dir-flush))
+    (copy-outcome (& r.publish-operation))
+    (copy-outcome (& r.publish-close))
+    (copy-failure-kind (& r.collision-detail))
+    (copy-outcome (& r.collision-close))
+    r.verifier-code
+    (copy-outcome (& r.parent-flush))
+    (copy-durability (& r.durability-requested))
+    r.cross-verifier-tag
+    (copy-dispositions (& r.dispositions))
+    (CleanupReport
+      r.cleanup.attempted
+      (copy-outcome (& r.cleanup.writer-close))
+      (copy-outcome (& r.cleanup.readers-close))
+      (copy-outcome (& r.cleanup.stage-identity))
+      (copy-outcome (& r.cleanup.stage-identity-close))
+      (copy-outcome (& r.cleanup.unlink-components))
+      (copy-outcome (& r.cleanup.unlink-components-close))
+      (copy-outcome (& r.cleanup.remove-stage))
+      (copy-outcome (& r.cleanup.remove-stage-close))
+      (copy-outcome (& r.cleanup.stage-close))
+      (copy-outcome (& r.cleanup.parent-close)))))
+
+(define (apply-support-cleanup-fault!
+  [state : (&mut StageState)]
+  [fault : (& SupportPublishFault)]) : unit
+  (match fault
+    [(SupportFaultCleanupUnlinkFailure)
+      (set! state.fault (FaultCleanupUnlinkFailure))]
+    [(SupportFaultCleanupRmdirFailure)
+      (set! state.fault (FaultCleanupRmdirFailure))]
+    [(SupportFaultCleanupCloseFailure)
+      (set! state.fault (FaultCleanupCloseFailure))]
+    [_ unit]))
+
+;: Phase 4 -> Phase 5: consume a `VerifiedStage` and publish its immutable
+;: supporting content (either one complete support directory or declared
+;: immutable support files) using rooted no-replace operations.
+;:
+;: - Transfers ownership immediately upon no-replace success: no subsequent
+;:   durability, cancellation, record, or cleanup failure may ever unlink the
+;:   published support.
+;: - On no-replace collision (`AlreadyExists`), reopens via #7530 / rooted
+;:   reader, independently verifies kind, exact child set, lengths, digests,
+;:   mode intents, component verifiers, and cross-artifact checks before reuse.
+;: - Enforces durability ordering: support files (from #7614) -> support dir
+;:   flush (when directory mode + Namespace) -> no-replace publish -> parent
+;:   directory flush (when Namespace).
+(define (publish-support!
+  [stage : VerifiedStage]
+  [request : (& req SupportPublishRequest)]
+  [component-verify
+    : (-> (& vi VerifierInput) (&mut rd rooted.Reader) VerifierDecision)]
+  [cross-verify
+    : (-> (& ci CrossVerifyInput) (& dir rooted.Directory) VerifierDecision)]
+  [cancel : (-> bool)]) : PublishSupportResult
+  (let
+    [inner : StageInner stage.inner]
+    [req-durability : Durability (copy-durability (& request.durability))]
+    (when
+      (or
+        inner.state.closed
+        inner.state.failed
+        (match inner.state.phase
+          [(PhaseVerified) false]
+          [_ true]))
+      (let
+        [why : StageFailureKind
+          (cond
+            [inner.state.closed (StageClosed)]
+            [inner.state.failed (StageFailed)]
+            [else (WrongPhase)])]
+        [clean : CleanupReport (cleanup-inner! (&mut inner))]
+        (drop-stage-inner inner)
+        (return
+          (PublishSupportErr
+            (make-support-report
+              (SupportInvalidStage)
+              (OwnershipPrivate)
+              why
+              -1
+              rooted.Closed
+              rooted.Closed
+              rooted.Closed
+              rooted.Closed
+              (Ok)
+              rooted.Closed
+              0
+              rooted.Closed
+              req-durability
+              0
+              (__tl_make-array SupportItemDisposition 0)
+              clean)))))
+    (let
+      [n : i64 (array-length inner.state.bindings)]
+      (when
+        (or
+          (<= n 0)
+          (!= (array-length inner.state.plan.specs) n)
+          (!= (array-length inner.state.entries) n))
+        (let
+          [clean : CleanupReport (cleanup-inner! (&mut inner))]
+          (drop-stage-inner inner)
+          (return
+            (PublishSupportErr
+              (make-support-report
+                (SupportInvalidStage)
+                (OwnershipPrivate)
+                (EmptyPlan)
+                -1
+                rooted.Closed
+                rooted.Closed
+                rooted.Closed
+                rooted.Closed
+                (Ok)
+                rooted.Closed
+                0
+                rooted.Closed
+                req-durability
+                0
+                (__tl_make-array SupportItemDisposition 0)
+                clean)))))
+      (let
+        [disps : (__tl_dyn-array SupportItemDisposition)
+          (make-initial-dispositions n)]
+        [is-dir : bool false]
+        [dir-name : String ""]
+        [final-names : (__tl_dyn-array String) (__tl_make-array String n)]
+        [ctxs : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [stage-child-names : (__tl_dyn-array String) (__tl_make-array String n)]
+        (for [i (iterator.range 0 n)]
+          (set!
+            (array-ref ctxs i)
+            (array-ref inner.state.plan.specs i).verifier-context)
+          (set!
+            (array-ref stage-child-names i)
+            (string.copy (& (array-ref inner.state.bindings i).name))))
+        ;; Validate target representation & canonical target names pre-publish.
+        (match (& request.representation)
+          [(SupportDirectory dname)
+            (set! is-dir true)
+            (set! dir-name (string.copy dname))
+            (let
+              [nc : StageFailureKind (validate-component-name (& dir-name))]
+              (unless
+                (failure-ok? nc)
+                (let
+                  [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                  (drop-stage-inner inner)
+                  (return
+                    (PublishSupportErr
+                      (make-support-report
+                        (SupportInvalidStage)
+                        (OwnershipPrivate)
+                        nc
+                        -1
+                        rooted.Closed
+                        rooted.Closed
+                        rooted.Closed
+                        rooted.Closed
+                        (Ok)
+                        rooted.Closed
+                        0
+                        rooted.Closed
+                        req-durability
+                        0
+                        disps
+                        clean))))))
+            (when
+              (or
+                (string.eq (& dir-name) (& inner.state.stage-name))
+                (names-case-insensitive-eq?
+                  (& dir-name)
+                  (& inner.state.stage-name)))
+              (let
+                [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                (drop-stage-inner inner)
+                (return
+                  (PublishSupportErr
+                    (make-support-report
+                      (SupportInvalidStage)
+                      (OwnershipPrivate)
+                      (SupportNameCollidesWithStage)
+                      -1
+                      rooted.Closed
+                      rooted.Closed
+                      rooted.Closed
+                      rooted.Closed
+                      (Ok)
+                      rooted.Closed
+                      0
+                      rooted.Closed
+                      req-durability
+                      0
+                      disps
+                      clean)))))
+            (for [i (iterator.range 0 n)]
+              (set!
+                (array-ref final-names i)
+                (string.copy (& (array-ref inner.state.bindings i).name))))]
+          [(SupportFiles targets)
+            (set! is-dir false)
+            (when
+              (!= (array-length targets) n)
+              (let
+                [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                (drop-stage-inner inner)
+                (return
+                  (PublishSupportErr
+                    (make-support-report
+                      (SupportInvalidStage)
+                      (OwnershipPrivate)
+                      (SupportTargetRoleMismatch)
+                      -1
+                      rooted.Closed
+                      rooted.Closed
+                      rooted.Closed
+                      rooted.Closed
+                      (Ok)
+                      rooted.Closed
+                      0
+                      rooted.Closed
+                      req-durability
+                      0
+                      disps
+                      clean)))))
+            (let
+              [filled : (__tl_dyn-array bool) (__tl_make-array bool n)]
+              (for [i (iterator.range 0 n)]
+                (set! (array-ref filled i) false))
+              (for [i (iterator.range 0 n)]
+                (let
+                  [t (& (array-ref targets i))]
+                  [idx : i64
+                    (find-binding-by-role (& inner.state.bindings) (& t.role))]
+                  (when
+                    (or (< idx 0) (array-ref filled idx))
+                    (let
+                      [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                      (drop-stage-inner inner)
+                      (return
+                        (PublishSupportErr
+                          (make-support-report
+                            (SupportInvalidStage)
+                            (OwnershipPrivate)
+                            (SupportTargetRoleMismatch)
+                            i
+                            rooted.Closed
+                            rooted.Closed
+                            rooted.Closed
+                            rooted.Closed
+                            (Ok)
+                            rooted.Closed
+                            0
+                            rooted.Closed
+                            req-durability
+                            0
+                            disps
+                            clean)))))
+                  (let
+                    [nc : StageFailureKind (validate-component-name (& t.name))]
+                    (unless
+                      (failure-ok? nc)
+                      (let
+                        [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                        (drop-stage-inner inner)
+                        (return
+                          (PublishSupportErr
+                            (make-support-report
+                              (SupportInvalidStage)
+                              (OwnershipPrivate)
+                              nc
+                              idx
+                              rooted.Closed
+                              rooted.Closed
+                              rooted.Closed
+                              rooted.Closed
+                              (Ok)
+                              rooted.Closed
+                              0
+                              rooted.Closed
+                              req-durability
+                              0
+                              disps
+                              clean))))))
+                  (when
+                    (or
+                      (string.eq (& t.name) (& inner.state.stage-name))
+                      (names-case-insensitive-eq?
+                        (& t.name)
+                        (& inner.state.stage-name)))
+                    (let
+                      [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                      (drop-stage-inner inner)
+                      (return
+                        (PublishSupportErr
+                          (make-support-report
+                            (SupportInvalidStage)
+                            (OwnershipPrivate)
+                            (SupportNameCollidesWithStage)
+                            idx
+                            rooted.Closed
+                            rooted.Closed
+                            rooted.Closed
+                            rooted.Closed
+                            (Ok)
+                            rooted.Closed
+                            0
+                            rooted.Closed
+                            req-durability
+                            0
+                            disps
+                            clean)))))
+                  (set! (array-ref filled idx) true)
+                  (set! (array-ref final-names idx) (string.copy (& t.name)))))
+              (for [i (iterator.range 0 n)]
+                (for [j (iterator.range (+ i 1) n)]
+                  (let
+                    [ln (& (array-ref final-names i))]
+                    [rn (& (array-ref final-names j))]
+                    (when
+                      (string.eq ln rn)
+                      (let
+                        [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                        (drop-stage-inner inner)
+                        (return
+                          (PublishSupportErr
+                            (make-support-report
+                              (SupportInvalidStage)
+                              (OwnershipPrivate)
+                              (SupportDuplicateTargetName)
+                              j
+                              rooted.Closed
+                              rooted.Closed
+                              rooted.Closed
+                              rooted.Closed
+                              (Ok)
+                              rooted.Closed
+                              0
+                              rooted.Closed
+                              req-durability
+                              0
+                              disps
+                              clean)))))
+                    (when
+                      (names-case-insensitive-eq? ln rn)
+                      (let
+                        [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                        (drop-stage-inner inner)
+                        (return
+                          (PublishSupportErr
+                            (make-support-report
+                              (SupportInvalidStage)
+                              (OwnershipPrivate)
+                              (SupportCaseInsensitiveTargetCollision)
+                              j
+                              rooted.Closed
+                              rooted.Closed
+                              rooted.Closed
+                              rooted.Closed
+                              (Ok)
+                              rooted.Closed
+                              0
+                              rooted.Closed
+                              req-durability
+                              0
+                              disps
+                              clean)))))))))])
+        ;; Pre-publish durability checks (prevent silent downgrade):
+        ;; 1. FileData/Namespace requires every staged support file to have
+        ;;    flushed its data during #7614 sealing.
+        ;; 2. Namespace fails pre-publish where unsupported (e.g. Windows).
+        (when
+          (durability-flush? (copy-durability (& req-durability)))
+          (for [i (iterator.range 0 n)]
+            (unless
+              (durability-flush?
+                (copy-durability
+                  (& (array-ref inner.state.plan.specs i).durability)))
+              (let
+                [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                (drop-stage-inner inner)
+                (return
+                  (PublishSupportErr
+                    (make-support-report
+                      (SupportInvalidStage)
+                      (OwnershipPrivate)
+                      (DurabilityNotSatisfied)
+                      i
+                      rooted.Closed
+                      rooted.Closed
+                      rooted.Closed
+                      rooted.Closed
+                      (Ok)
+                      rooted.Closed
+                      0
+                      rooted.Closed
+                      req-durability
+                      0
+                      disps
+                      clean)))))))
+        (when
+          (namespace-durability? (& req-durability))
+          (when
+            (match request.fault
+              [(SupportFaultUnsupportedNamespace) true]
+              [_ false])
+            (let
+              [clean : CleanupReport (cleanup-inner! (&mut inner))]
+              (drop-stage-inner inner)
+              (return
+                (PublishSupportErr
+                  (make-support-report
+                    (SupportInvalidStage)
+                    (OwnershipPrivate)
+                    (UnsupportedDurability)
+                    -1
+                    rooted.Closed
+                    rooted.Closed
+                    rooted.Closed
+                    rooted.Closed
+                    (Ok)
+                    rooted.Closed
+                    0
+                    rooted.Closed
+                    req-durability
+                    0
+                    disps
+                    clean)))))
+          (cfg
+            windows
+            (let
+              [probe : rooted.Outcome
+                (rooted.directory-flush!
+                  (state-parent (& inner.state))
+                  rooted.never-cancelled)]
+              (unless
+                (rooted.ok? probe)
+                (let
+                  [status : SupportPublishStatus
+                    (match probe
+                      [(Unsupported) (SupportInvalidStage)]
+                      [_ (SupportPreFailure)])]
+                  [why : StageFailureKind
+                    (match probe
+                      [(Unsupported) (UnsupportedDurability)]
+                      [_ (RootedError probe)])]
+                  [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                  (drop-stage-inner inner)
+                  (return
+                    (PublishSupportErr
+                      (make-support-report
+                        status
+                        (OwnershipPrivate)
+                        why
+                        -1
+                        rooted.Closed
+                        rooted.Closed
+                        rooted.Closed
+                        rooted.Closed
+                        (Ok)
+                        rooted.Closed
+                        0
+                        rooted.Closed
+                        req-durability
+                        0
+                        disps
+                        clean))))))
+            unit))
+        (when
+          (cancel)
+          (let
+            [clean : CleanupReport (cleanup-inner! (&mut inner))]
+            (drop-stage-inner inner)
+            (return
+              (PublishSupportErr
+                (make-support-report
+                  (SupportPreFailure)
+                  (OwnershipPrivate)
+                  (Cancelled)
+                  -1
+                  rooted.Closed
+                  rooted.Closed
+                  rooted.Closed
+                  rooted.Closed
+                  (Ok)
+                  rooted.Closed
+                  0
+                  rooted.Closed
+                  req-durability
+                  0
+                  disps
+                  clean)))))
+        ;; Revalidate private stage identity under retained parent.
+        (let
+          [id-status : rooted.Status
+            (rooted.directory-at
+              (state-parent (& inner.state))
+              (& inner.state.stage-name)
+              (state-stage (& inner.state)))]
+          (unless
+            (and (rooted.ok? id-status.operation) (rooted.ok? id-status.close))
+            (let
+              [why : StageFailureKind
+                (if (rooted.ok? id-status.operation)
+                  (RootedError id-status.close)
+                  (RootedError id-status.operation))]
+              [clean : CleanupReport
+                (if is-dir
+                  (cleanup-inner-requiring-stage-identity! (&mut inner))
+                  (cleanup-inner! (&mut inner)))]
+              (drop-stage-inner inner)
+              (return
+                (PublishSupportErr
+                  (make-support-report
+                    (SupportPreFailure)
+                    (OwnershipPrivate)
+                    why
+                    -1
+                    rooted.Closed
+                    rooted.Closed
+                    rooted.Closed
+                    rooted.Closed
+                    (Ok)
+                    rooted.Closed
+                    0
+                    rooted.Closed
+                    req-durability
+                    0
+                    disps
+                    clean))))))
+        ;; Confirm both retained directories admit rooted publication.
+        (let
+          [parent-vol : rooted.Outcome
+            (match request.fault
+              [(SupportFaultUnsupportedVolume) rooted.Unsupported]
+              [_ (rooted.publication-volume (state-parent (& inner.state)))])]
+          [stage-vol : rooted.Outcome
+            (if (rooted.ok? parent-vol)
+              (rooted.publication-volume (state-stage (& inner.state)))
+              parent-vol)]
+          (unless
+            (and (rooted.ok? parent-vol) (rooted.ok? stage-vol))
+            (let
+              [why : StageFailureKind
+                (RootedError
+                  (if (rooted.ok? parent-vol)
+                    stage-vol
+                    parent-vol))]
+              [clean : CleanupReport
+                (if is-dir
+                  (cleanup-inner-requiring-stage-identity! (&mut inner))
+                  (cleanup-inner! (&mut inner)))]
+              (drop-stage-inner inner)
+              (return
+                (PublishSupportErr
+                  (make-support-report
+                    (SupportPreFailure)
+                    (OwnershipPrivate)
+                    why
+                    -1
+                    rooted.Closed
+                    rooted.Closed
+                    rooted.Closed
+                    rooted.Closed
+                    (Ok)
+                    rooted.Closed
+                    0
+                    rooted.Closed
+                    req-durability
+                    0
+                    disps
+                    clean))))))
+        ;; Close every live verified Reader inside `stage` BEFORE flushing or
+        ;; publishing (required on Windows NTFS so renaming the stage directory
+        ;; never fails with EACCES / PermissionDenied).
+        (let
+          [readers-close-raw : rooted.Outcome
+            (close-reader-table! (&mut inner.state.readers))]
+          [readers-close : rooted.Outcome
+            (match request.fault
+              [(SupportFaultReadersCloseFailure)
+                (if (outcome-ok-or-closed? readers-close-raw)
+                  rooted.CloseFailure
+                  readers-close-raw)]
+              [_ readers-close-raw])]
+          (unless
+            (outcome-ok-or-closed? readers-close)
+            (let
+              [clean : CleanupReport
+                (if is-dir
+                  (cleanup-inner-requiring-stage-identity! (&mut inner))
+                  (cleanup-inner! (&mut inner)))]
+              (drop-stage-inner inner)
+              (return
+                (PublishSupportErr
+                  (make-support-report
+                    (SupportPreFailure)
+                    (OwnershipPrivate)
+                    (RootedError readers-close)
+                    -1
+                    readers-close
+                    rooted.Closed
+                    rooted.Closed
+                    rooted.Closed
+                    (Ok)
+                    rooted.Closed
+                    0
+                    rooted.Closed
+                    req-durability
+                    0
+                    disps
+                    clean)))))
+          ;; Caller cross-artifact verification against the private stage.
+          (let
+            [pre-cross-input : CrossVerifyInput
+              (CrossVerifyInput
+                is-dir
+                (string.copy (& dir-name))
+                stage-child-names
+                (copy-bindings (& inner.state.bindings)))]
+            [pre-cross-dec : VerifierDecision
+              (match request.fault
+                [(SupportFaultCrossVerifyReject) (VerifierReject -7616)]
+                [_
+                  (cross-verify
+                    (& pre-cross-input)
+                    (state-stage (& inner.state)))])]
+            [expected-cross-tag : i64 0]
+            (match pre-cross-dec
+              [(VerifierReject code)
+                (let
+                  [clean : CleanupReport
+                    (if is-dir
+                      (cleanup-inner-requiring-stage-identity! (&mut inner))
+                      (cleanup-inner! (&mut inner)))]
+                  (drop-stage-inner inner)
+                  (return
+                    (PublishSupportErr
+                      (make-support-report
+                        (SupportPreFailure)
+                        (OwnershipPrivate)
+                        (CrossVerifierRejected code)
+                        -1
+                        readers-close
+                        rooted.Closed
+                        rooted.Closed
+                        rooted.Closed
+                        (Ok)
+                        rooted.Closed
+                        code
+                        rooted.Closed
+                        req-durability
+                        0
+                        disps
+                        clean))))]
+              [(VerifierAccept ctag) (set! expected-cross-tag ctag)])
+            (if is-dir
+              ;; ============================================================
+              ;; Mode A: Complete Immutable Support Directory (no-replace)
+              ;; ============================================================
+              (let
+                [support-dir-flush : rooted.Outcome rooted.Closed]
+                (when
+                  (namespace-durability? (& req-durability))
+                  (set!
+                    support-dir-flush
+                    (match request.fault
+                      [(SupportFaultSupportDirFlushFailure) rooted.FlushFailure]
+                      [(SupportFaultSupportDirFlushUnsupported)
+                        rooted.Unsupported]
+                      [_
+                        (rooted.directory-flush!
+                          (state-stage (& inner.state))
+                          cancel)]))
+                  (unless
+                    (rooted.ok? support-dir-flush)
+                    (let
+                      [why : StageFailureKind
+                        (match support-dir-flush
+                          [(Cancelled) (Cancelled)]
+                          [(Unsupported) (UnsupportedDurability)]
+                          [_ (RootedError support-dir-flush)])]
+                      [clean : CleanupReport
+                        (cleanup-inner-requiring-stage-identity! (&mut inner))]
+                      (drop-stage-inner inner)
+                      (return
+                        (PublishSupportErr
+                          (make-support-report
+                            (SupportPreFailure)
+                            (OwnershipPrivate)
+                            why
+                            -1
+                            readers-close
+                            support-dir-flush
+                            rooted.Closed
+                            rooted.Closed
+                            (Ok)
+                            rooted.Closed
+                            0
+                            rooted.Closed
+                            req-durability
+                            expected-cross-tag
+                            disps
+                            clean))))))
+                (when
+                  (cancel)
+                  (let
+                    [clean : CleanupReport
+                      (cleanup-inner-requiring-stage-identity! (&mut inner))]
+                    (drop-stage-inner inner)
+                    (return
+                      (PublishSupportErr
+                        (make-support-report
+                          (SupportPreFailure)
+                          (OwnershipPrivate)
+                          (Cancelled)
+                          -1
+                          readers-close
+                          support-dir-flush
+                          rooted.Closed
+                          rooted.Closed
+                          (Ok)
+                          rooted.Closed
+                          0
+                          rooted.Closed
+                          req-durability
+                          expected-cross-tag
+                          disps
+                          clean)))))
+                ;; Linearization point: rooted no-replace directory publish.
+                ;; On Linux, revalidate stage identity pre-publish and issue
+                ;; `publish-entry!` (`renameat2(RENAME_NOREPLACE)`) directly so
+                ;; publication is a single non-retracting linearization point
+                ;; with no post-rename observation open or move-back.
+                ;; On Windows, keep handle-based `publish-directory!` (which has
+                ;; no move-back).
+                (let
+                  [taken-stage : (Tuple bool rooted.Directory)
+                    (__tl_array-take!
+                      inner.state.dirs.slots
+                      inner.state.dirs.live
+                      1)]
+                  [stage-dir : rooted.Directory (tuple-ref taken-stage 1)]
+                  [stage-name-copy : String
+                    (string.copy (& inner.state.stage-name))]
+                  [pub : rooted.Mutation
+                    (match request.fault
+                      [(SupportFaultPublishAlreadyExists)
+                        (rooted.Mutation
+                          rooted.AlreadyExists
+                          rooted.Closed
+                          rooted.Closed)]
+                      [(SupportFaultPublishUnsupported)
+                        (rooted.Mutation
+                          rooted.Unsupported
+                          rooted.Closed
+                          rooted.Closed)]
+                      [(SupportFaultPublishCrossDevice)
+                        (rooted.Mutation
+                          rooted.CrossDevice
+                          rooted.Closed
+                          rooted.Closed)]
+                      [(SupportFaultPublishPermissionDenied)
+                        (rooted.Mutation
+                          rooted.PermissionDenied
+                          rooted.Closed
+                          rooted.Closed)]
+                      [(SupportFaultPublishIoFailure)
+                        (rooted.Mutation
+                          rooted.IoFailure
+                          rooted.Closed
+                          rooted.Closed)]
+                      [_
+                        (cfg
+                          windows
+                          (rooted.publish-directory!
+                            (state-parent (& inner.state))
+                            (& stage-name-copy)
+                            (&mut stage-dir)
+                            (state-parent (& inner.state))
+                            (& dir-name)
+                            cancel)
+                          (let
+                            [pre-id : rooted.Status
+                              (rooted.directory-at
+                                (state-parent (& inner.state))
+                                (& stage-name-copy)
+                                (& stage-dir))]
+                            (if (and
+                              (rooted.ok? pre-id.operation)
+                              (outcome-ok-or-closed? pre-id.close))
+                              (rooted.publish-entry!
+                                (state-parent (& inner.state))
+                                (& stage-name-copy)
+                                (state-parent (& inner.state))
+                                (& dir-name)
+                                cancel)
+                              (rooted.Mutation
+                                (if (rooted.ok? pre-id.operation)
+                                  pre-id.close
+                                  pre-id.operation)
+                                rooted.Closed
+                                pre-id.close))))])]
+                  [pub-close : rooted.Outcome
+                    (match request.fault
+                      [(SupportFaultPublishCloseFailure)
+                        (if (outcome-ok-or-closed? pub.close)
+                          rooted.CloseFailure
+                          pub.close)]
+                      [_ pub.close])]
+                  (cond
+                    ;; Fresh no-replace publication succeeded!
+                    [(rooted.ok? pub.operation)
+                      ;; IMMEDIATE PRIVATE-TO-SHARED OWNERSHIP TRANSFER:
+                      ;; Clear stage-created and every entry's created bit so
+                      ;; no later failure or cleanup pass can unlink support.
+                      (set! inner.state.stage-created false)
+                      (for [i (iterator.range 0 n)]
+                        (let
+                          [prev : StagedEntry (array-ref inner.state.entries i)]
+                          (set!
+                            (array-ref inner.state.entries i)
+                            (StagedEntry
+                              prev.state
+                              false
+                              prev.length
+                              prev.digest
+                              prev.has-digest))
+                          (set! (array-ref disps i) (ItemPublished))))
+                      (apply-support-cleanup-fault!
+                        (&mut inner.state)
+                        (& request.fault))
+                      ;; Release our handle to the now-shared support directory
+                      ;; cleanly without ever calling `cleanup-with-stage-dir!`,
+                      ;; keeping `parent` (slot 0) open.
+                      (let
+                        [clean : CleanupReport
+                          (close-published-stage-dir!
+                            (&mut inner.state)
+                            stage-dir)]
+                        [parent-flush : rooted.Outcome rooted.Closed]
+                        (when
+                          (namespace-durability? (& req-durability))
+                          (set!
+                            parent-flush
+                            (match request.fault
+                              [(SupportFaultParentFlushFailure)
+                                rooted.FlushFailure]
+                              [(SupportFaultParentFlushUnsupported)
+                                rooted.Unsupported]
+                              [_
+                                (rooted.directory-flush!
+                                  (state-parent (& inner.state))
+                                  cancel)]))
+                          (unless
+                            (rooted.ok? parent-flush)
+                            ;; Support is ALREADY published and shared! Close
+                            ;; parent only; NEVER unlink published support.
+                            (let
+                              [pclose : rooted.Outcome
+                                (close-dir-slot! (&mut inner.state.dirs) 0)]
+                              [full-clean : CleanupReport
+                                (CleanupReport
+                                  clean.attempted
+                                  clean.writer-close
+                                  clean.readers-close
+                                  clean.stage-identity
+                                  clean.stage-identity-close
+                                  clean.unlink-components
+                                  clean.unlink-components-close
+                                  clean.remove-stage
+                                  clean.remove-stage-close
+                                  clean.stage-close
+                                  pclose)]
+                              [why : StageFailureKind
+                                (match parent-flush
+                                  [(Cancelled) (Cancelled)]
+                                  [(Unsupported) (UnsupportedDurability)]
+                                  [_ (RootedError parent-flush)])]
+                              (drop-stage-inner inner)
+                              (return
+                                (PublishSupportErr
+                                  (make-support-report
+                                    (SupportDurabilityFailed)
+                                    (OwnershipSharedPublished)
+                                    why
+                                    -1
+                                    readers-close
+                                    support-dir-flush
+                                    pub.operation
+                                    pub-close
+                                    (Ok)
+                                    rooted.Closed
+                                    0
+                                    parent-flush
+                                    req-durability
+                                    expected-cross-tag
+                                    disps
+                                    full-clean))))))
+                        (let
+                          [taken-parent : (Tuple bool rooted.Directory)
+                            (__tl_array-take!
+                              inner.state.dirs.slots
+                              inner.state.dirs.live
+                              0)]
+                          [report : SupportPublishReport
+                            (make-support-report
+                              (SupportPublishedFresh)
+                              (OwnershipSharedPublished)
+                              (Ok)
+                              -1
+                              readers-close
+                              support-dir-flush
+                              pub.operation
+                              pub-close
+                              (Ok)
+                              rooted.Closed
+                              0
+                              parent-flush
+                              req-durability
+                              expected-cross-tag
+                              disps
+                              clean)]
+                          [pdirs : StageDirTable (empty-dir-table)]
+                          (when
+                            (tuple-ref taken-parent 0)
+                            (__tl_array-push!
+                              pdirs.slots
+                              (tuple-ref taken-parent 1))
+                            (__tl_array-push! pdirs.live true))
+                          (let
+                            [pub-state : PublishedSupportState
+                              (PublishedSupportState
+                                false
+                                true
+                                dir-name
+                                (string.copy (& inner.state.stage-name))
+                                (OwnershipSharedPublished)
+                                req-durability
+                                expected-cross-tag
+                                pdirs
+                                (copy-bindings (& inner.state.bindings))
+                                final-names
+                                (copy-dispositions (& report.dispositions))
+                                report)]
+                            (drop-stage-inner inner)
+                            (PublishSupportOk
+                              (PublishedSupport
+                                (PublishedSupportInner pub-state))))))]
+                    ;; No-replace collision: reopen existing directory via #7530
+                    ;; and independently verify every child + cross-artifact check.
+                    [(match pub.operation
+                        [(AlreadyExists) true]
+                        [_ false])
+                      (let
+                        [vrep : SupportVerifyReport
+                          (verify-support-dir-with-buf!
+                            (& (array-ref inner.state.dirs.slots 0))
+                            (& dir-name)
+                            (& inner.state.bindings)
+                            (& ctxs)
+                            true
+                            expected-cross-tag
+                            (namespace-durability? (& req-durability))
+                            (&mut inner.state.buffer)
+                            component-verify
+                            cross-verify
+                            cancel
+                            (& request.fault))]
+                        (unless
+                          vrep.ok
+                          (when
+                            (and
+                              (>= vrep.component-index 0)
+                              (< vrep.component-index n))
+                            (set!
+                              (array-ref disps vrep.component-index)
+                              (if (collision-failure-is-conflict?
+                                (& vrep.failure))
+                                (ItemConflict)
+                                (ItemFailed))))
+                          (apply-support-cleanup-fault!
+                            (&mut inner.state)
+                            (& request.fault))
+                          (let
+                            [status : SupportPublishStatus
+                              (if (collision-failure-is-conflict?
+                                (& vrep.failure))
+                                (SupportConflictCorruptWinner)
+                                (SupportPreFailure))]
+                            [clean : CleanupReport
+                              (cleanup-with-stage-dir!
+                                (&mut inner.state)
+                                true
+                                stage-dir
+                                true
+                                true)]
+                            (drop-stage-inner inner)
+                            (return
+                              (PublishSupportErr
+                                (make-support-report
+                                  status
+                                  (OwnershipPrivate)
+                                  (copy-failure-kind (& vrep.failure))
+                                  vrep.component-index
+                                  readers-close
+                                  support-dir-flush
+                                  pub.operation
+                                  pub-close
+                                  vrep.failure
+                                  vrep.close
+                                  vrep.verifier-code
+                                  rooted.Closed
+                                  req-durability
+                                  expected-cross-tag
+                                  disps
+                                  clean)))))
+                        ;; Exact verified match! Reuse existing immutable winner
+                        ;; and clean up ONLY our still-private stage directory.
+                        (for [i (iterator.range 0 n)]
+                          (set! (array-ref disps i) (ItemReused)))
+                        (apply-support-cleanup-fault!
+                          (&mut inner.state)
+                          (& request.fault))
+                        (let
+                          [clean : CleanupReport
+                            (cleanup-with-stage-dir!
+                              (&mut inner.state)
+                              true
+                              stage-dir
+                              false
+                              true)]
+                          [parent-flush : rooted.Outcome rooted.Closed]
+                          (when
+                            (namespace-durability? (& req-durability))
+                            (set!
+                              parent-flush
+                              (match request.fault
+                                [(SupportFaultParentFlushFailure)
+                                  rooted.FlushFailure]
+                                [(SupportFaultParentFlushUnsupported)
+                                  rooted.Unsupported]
+                                [_
+                                  (rooted.directory-flush!
+                                    (state-parent (& inner.state))
+                                    cancel)]))
+                            (unless
+                              (rooted.ok? parent-flush)
+                              (let
+                                [pclose : rooted.Outcome
+                                  (close-dir-slot! (&mut inner.state.dirs) 0)]
+                                [full-clean : CleanupReport
+                                  (CleanupReport
+                                    clean.attempted
+                                    clean.writer-close
+                                    clean.readers-close
+                                    clean.stage-identity
+                                    clean.stage-identity-close
+                                    clean.unlink-components
+                                    clean.unlink-components-close
+                                    clean.remove-stage
+                                    clean.remove-stage-close
+                                    clean.stage-close
+                                    pclose)]
+                                [why : StageFailureKind
+                                  (match parent-flush
+                                    [(Cancelled) (Cancelled)]
+                                    [(Unsupported) (UnsupportedDurability)]
+                                    [_ (RootedError parent-flush)])]
+                                (drop-stage-inner inner)
+                                (return
+                                  (PublishSupportErr
+                                    (make-support-report
+                                      (SupportDurabilityFailed)
+                                      (OwnershipSharedReused)
+                                      why
+                                      -1
+                                      readers-close
+                                      support-dir-flush
+                                      pub.operation
+                                      pub-close
+                                      (Ok)
+                                      vrep.close
+                                      0
+                                      parent-flush
+                                      req-durability
+                                      expected-cross-tag
+                                      disps
+                                      full-clean))))))
+                          (let
+                            [taken-parent : (Tuple bool rooted.Directory)
+                              (__tl_array-take!
+                                inner.state.dirs.slots
+                                inner.state.dirs.live
+                                0)]
+                            [report : SupportPublishReport
+                              (make-support-report
+                                (SupportReusedExisting)
+                                (OwnershipSharedReused)
+                                (Ok)
+                                -1
+                                readers-close
+                                support-dir-flush
+                                pub.operation
+                                pub-close
+                                (Ok)
+                                vrep.close
+                                0
+                                parent-flush
+                                req-durability
+                                expected-cross-tag
+                                disps
+                                clean)]
+                            [pdirs : StageDirTable (empty-dir-table)]
+                            (when
+                              (tuple-ref taken-parent 0)
+                              (__tl_array-push!
+                                pdirs.slots
+                                (tuple-ref taken-parent 1))
+                              (__tl_array-push! pdirs.live true))
+                            (let
+                              [pub-state : PublishedSupportState
+                                (PublishedSupportState
+                                  false
+                                  true
+                                  dir-name
+                                  (string.copy (& inner.state.stage-name))
+                                  (OwnershipSharedReused)
+                                  req-durability
+                                  expected-cross-tag
+                                  pdirs
+                                  (copy-bindings (& inner.state.bindings))
+                                  final-names
+                                  (copy-dispositions (& report.dispositions))
+                                  report)]
+                              (drop-stage-inner inner)
+                              (PublishSupportOk
+                                (PublishedSupport
+                                  (PublishedSupportInner pub-state)))))))]
+                    ;; Pre-publish error (support directory was never published).
+                    [else
+                      (let
+                        [why : StageFailureKind
+                          (match pub.operation
+                            [(Cancelled) (Cancelled)]
+                            [_ (RootedError pub.operation)])]
+                        [clean : CleanupReport
+                          (cleanup-with-stage-dir!
+                            (&mut inner.state)
+                            true
+                            stage-dir
+                            true
+                            true)]
+                        (drop-stage-inner inner)
+                        (PublishSupportErr
+                          (make-support-report
+                            (SupportPreFailure)
+                            (OwnershipPrivate)
+                            why
+                            -1
+                            readers-close
+                            support-dir-flush
+                            pub.operation
+                            pub-close
+                            (Ok)
+                            rooted.Closed
+                            0
+                            rooted.Closed
+                            req-durability
+                            expected-cross-tag
+                            disps
+                            clean)))])))
+              ;; ============================================================
+              ;; Mode B: Declared Immutable Support Files (no-replace)
+              ;; ============================================================
+              (let
+                [published-count : i64 0]
+                [reused-count : i64 0]
+                [fail-idx : i64 -1]
+                [fail-kind : StageFailureKind (Ok)]
+                [fail-status : SupportPublishStatus (SupportPreFailure)]
+                [fail-vcode : i64 0]
+                [last-pub-op : rooted.Outcome rooted.Closed]
+                [agg-pub-close : rooted.Outcome rooted.Closed]
+                [col-detail : StageFailureKind (Ok)]
+                [agg-col-close : rooted.Outcome rooted.Closed]
+                (for [i (iterator.range 0 n)]
+                  (when
+                    (cancel)
+                    (set! fail-idx i)
+                    (set! fail-kind (Cancelled))
+                    (set! fail-status (SupportPreFailure))
+                    (set! (array-ref disps i) (ItemFailed))
+                    (break))
+                  (let
+                    [spec-name : String
+                      (string.copy
+                        (& (array-ref inner.state.plan.specs i).name))]
+                    [target-name : String
+                      (string.copy (& (array-ref final-names i)))]
+                    [pub : rooted.Mutation
+                      (if (= i 0)
+                        (match request.fault
+                          [(SupportFaultPublishAlreadyExists)
+                            (rooted.Mutation
+                              rooted.AlreadyExists
+                              rooted.Closed
+                              rooted.Closed)]
+                          [(SupportFaultPublishUnsupported)
+                            (rooted.Mutation
+                              rooted.Unsupported
+                              rooted.Closed
+                              rooted.Closed)]
+                          [(SupportFaultPublishCrossDevice)
+                            (rooted.Mutation
+                              rooted.CrossDevice
+                              rooted.Closed
+                              rooted.Closed)]
+                          [(SupportFaultPublishPermissionDenied)
+                            (rooted.Mutation
+                              rooted.PermissionDenied
+                              rooted.Closed
+                              rooted.Closed)]
+                          [(SupportFaultPublishIoFailure)
+                            (rooted.Mutation
+                              rooted.IoFailure
+                              rooted.Closed
+                              rooted.Closed)]
+                          [_
+                            (rooted.publish-entry!
+                              (state-stage (& inner.state))
+                              (& spec-name)
+                              (state-parent (& inner.state))
+                              (& target-name)
+                              cancel)])
+                        (rooted.publish-entry!
+                          (state-stage (& inner.state))
+                          (& spec-name)
+                          (state-parent (& inner.state))
+                          (& target-name)
+                          cancel))]
+                    [pclose : rooted.Outcome
+                      (if (= i 0)
+                        (match request.fault
+                          [(SupportFaultPublishCloseFailure)
+                            (if (outcome-ok-or-closed? pub.close)
+                              rooted.CloseFailure
+                              pub.close)]
+                          [_ pub.close])
+                        pub.close)]
+                    (set! last-pub-op pub.operation)
+                    (set!
+                      agg-pub-close
+                      (merge-close-outcome agg-pub-close pclose))
+                    (cond
+                      [(rooted.ok? pub.operation)
+                        ;; IMMEDIATE PER-ITEM OWNERSHIP TRANSFER:
+                        ;; Never unlink `parent / target-name` on later failure!
+                        (let
+                          [prev : StagedEntry (array-ref inner.state.entries i)]
+                          (set!
+                            (array-ref inner.state.entries i)
+                            (StagedEntry
+                              prev.state
+                              false
+                              prev.length
+                              prev.digest
+                              prev.has-digest)))
+                        (set! (array-ref disps i) (ItemPublished))
+                        (+= published-count 1)]
+                      [(match pub.operation
+                          [(AlreadyExists) true]
+                          [_ false])
+                        ;; Collision: keep our staged copy private for cleanup,
+                        ;; reopen and independently verify `parent / target-name`.
+                        (let
+                          [b (& (array-ref inner.state.bindings i))]
+                          [ctx : i64 (array-ref ctxs i)]
+                          [fv : FileVerifyOutcome
+                            (verify-support-file-with-buf!
+                              (& (array-ref inner.state.dirs.slots 0))
+                              (& target-name)
+                              b
+                              ctx
+                              (&mut inner.state.buffer)
+                              component-verify
+                              cancel
+                              (match request.fault
+                                [(SupportFaultCollisionReopenFailure) true]
+                                [(SupportFaultCollisionChildReopenFailure) true]
+                                [_ false])
+                              (match request.fault
+                                [(SupportFaultCollisionChildReadFailure) true]
+                                [_ false])
+                              (match request.fault
+                                [(SupportFaultCollisionChildDigestMismatch)
+                                  true]
+                                [_ false])
+                              (match request.fault
+                                [(SupportFaultCollisionChildModeMismatch) true]
+                                [_ false])
+                              (match request.fault
+                                [(SupportFaultCollisionChildVerifierReject)
+                                  true]
+                                [_ false])
+                              (match request.fault
+                                [(SupportFaultCollisionCloseFailure) true]
+                                [_ false]))]
+                          (set!
+                            agg-col-close
+                            (merge-close-outcome agg-col-close fv.close))
+                          (if fv.ok
+                            (begin
+                              (set! (array-ref disps i) (ItemReused))
+                              (+= reused-count 1))
+                            (begin
+                              (set! fail-idx i)
+                              (set!
+                                fail-kind
+                                (copy-failure-kind (& fv.failure)))
+                              (set! col-detail fv.failure)
+                              (set! fail-vcode fv.verifier-code)
+                              (set!
+                                fail-status
+                                (if (collision-failure-is-conflict?
+                                  (& col-detail))
+                                  (SupportConflictCorruptWinner)
+                                  (SupportPreFailure)))
+                              (set!
+                                (array-ref disps i)
+                                (if (collision-failure-is-conflict?
+                                  (& col-detail))
+                                  (ItemConflict)
+                                  (ItemFailed)))
+                              (break))))]
+                      [else
+                        (set! fail-idx i)
+                        (set!
+                          fail-kind
+                          (match pub.operation
+                            [(Cancelled) (Cancelled)]
+                            [_ (RootedError pub.operation)]))
+                        (set! fail-status (SupportPreFailure))
+                        (set! (array-ref disps i) (ItemFailed))
+                        (break)])))
+                ;; If any component failed or conflicted, clean up ONLY still-
+                ;; private entries in `stage`; NEVER unlink published files!
+                (when
+                  (not (failure-ok? (copy-failure-kind (& fail-kind))))
+                  (apply-support-cleanup-fault!
+                    (&mut inner.state)
+                    (& request.fault))
+                  (let
+                    [own : SupportOwnership
+                      (if (> (+ published-count reused-count) 0)
+                        (OwnershipSharedPartial)
+                        (OwnershipPrivate))]
+                    [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                    (drop-stage-inner inner)
+                    (return
+                      (PublishSupportErr
+                        (make-support-report
+                          fail-status
+                          own
+                          fail-kind
+                          fail-idx
+                          readers-close
+                          rooted.Closed
+                          last-pub-op
+                          agg-pub-close
+                          col-detail
+                          agg-col-close
+                          fail-vcode
+                          rooted.Closed
+                          req-durability
+                          expected-cross-tag
+                          disps
+                          clean)))))
+                ;; All declared files are published or reused; if any collision
+                ;; was reused, run cross-artifact validation against `parent`.
+                (when
+                  (> reused-count 0)
+                  (let
+                    [post-cinput : CrossVerifyInput
+                      (CrossVerifyInput
+                        false
+                        ""
+                        (copy-strings (& final-names))
+                        (copy-bindings (& inner.state.bindings)))]
+                    [post-cdec : VerifierDecision
+                      (match request.fault
+                        [(SupportFaultCollisionCrossVerifyReject)
+                          (VerifierReject -7617)]
+                        [_
+                          (cross-verify
+                            (& post-cinput)
+                            (state-parent (& inner.state)))])]
+                    (match post-cdec
+                      [(VerifierReject code)
+                        (apply-support-cleanup-fault!
+                          (&mut inner.state)
+                          (& request.fault))
+                        (let
+                          [own : SupportOwnership
+                            (cond
+                              [(and (> published-count 0) (> reused-count 0))
+                                (OwnershipSharedMixed)]
+                              [(> reused-count 0) (OwnershipSharedReused)]
+                              [else (OwnershipSharedPublished)])]
+                          [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                          (drop-stage-inner inner)
+                          (return
+                            (PublishSupportErr
+                              (make-support-report
+                                (SupportConflictCorruptWinner)
+                                own
+                                (CrossVerifierRejected code)
+                                -1
+                                readers-close
+                                rooted.Closed
+                                last-pub-op
+                                agg-pub-close
+                                (CrossVerifierRejected code)
+                                agg-col-close
+                                code
+                                rooted.Closed
+                                req-durability
+                                expected-cross-tag
+                                disps
+                                clean))))]
+                      [(VerifierAccept ctag)
+                        (unless
+                          (= ctag expected-cross-tag)
+                          (apply-support-cleanup-fault!
+                            (&mut inner.state)
+                            (& request.fault))
+                          (let
+                            [own : SupportOwnership
+                              (cond
+                                [(and (> published-count 0) (> reused-count 0))
+                                  (OwnershipSharedMixed)]
+                                [(> reused-count 0) (OwnershipSharedReused)]
+                                [else (OwnershipSharedPublished)])]
+                            [clean : CleanupReport
+                              (cleanup-inner! (&mut inner))]
+                            (drop-stage-inner inner)
+                            (return
+                              (PublishSupportErr
+                                (make-support-report
+                                  (SupportConflictCorruptWinner)
+                                  own
+                                  (SupportVerifierTagMismatch)
+                                  -1
+                                  readers-close
+                                  rooted.Closed
+                                  last-pub-op
+                                  agg-pub-close
+                                  (SupportVerifierTagMismatch)
+                                  agg-col-close
+                                  ctag
+                                  rooted.Closed
+                                  req-durability
+                                  expected-cross-tag
+                                  disps
+                                  clean)))))])))
+                (let
+                  [own : SupportOwnership
+                    (cond
+                      [(and (> published-count 0) (= reused-count 0))
+                        (OwnershipSharedPublished)]
+                      [(and (= published-count 0) (> reused-count 0))
+                        (OwnershipSharedReused)]
+                      [else (OwnershipSharedMixed)])]
+                  [ok-status : SupportPublishStatus
+                    (cond
+                      [(and (> published-count 0) (= reused-count 0))
+                        (SupportPublishedFresh)]
+                      [(and (= published-count 0) (> reused-count 0))
+                        (SupportReusedExisting)]
+                      [else (SupportPublishedMixed)])]
+                  (apply-support-cleanup-fault!
+                    (&mut inner.state)
+                    (& request.fault))
+                  ;; Clean up ONLY our still-private stage (unlinks any reused
+                  ;; collision copies inside `stage`, removes empty `stage`,
+                  ;; keeps `parent` open).
+                  (let
+                    [clean : CleanupReport
+                      (cleanup-stage-keep-parent! (&mut inner.state))]
+                    [parent-flush : rooted.Outcome rooted.Closed]
+                    (when
+                      (namespace-durability? (& req-durability))
+                      (set!
+                        parent-flush
+                        (match request.fault
+                          [(SupportFaultParentFlushFailure) rooted.FlushFailure]
+                          [(SupportFaultParentFlushUnsupported)
+                            rooted.Unsupported]
+                          [_
+                            (rooted.directory-flush!
+                              (state-parent (& inner.state))
+                              cancel)]))
+                      (unless
+                        (rooted.ok? parent-flush)
+                        (let
+                          [pclose : rooted.Outcome
+                            (close-dir-slot! (&mut inner.state.dirs) 0)]
+                          [full-clean : CleanupReport
+                            (CleanupReport
+                              clean.attempted
+                              clean.writer-close
+                              clean.readers-close
+                              clean.stage-identity
+                              clean.stage-identity-close
+                              clean.unlink-components
+                              clean.unlink-components-close
+                              clean.remove-stage
+                              clean.remove-stage-close
+                              clean.stage-close
+                              pclose)]
+                          [why : StageFailureKind
+                            (match parent-flush
+                              [(Cancelled) (Cancelled)]
+                              [(Unsupported) (UnsupportedDurability)]
+                              [_ (RootedError parent-flush)])]
+                          (drop-stage-inner inner)
+                          (return
+                            (PublishSupportErr
+                              (make-support-report
+                                (SupportDurabilityFailed)
+                                own
+                                why
+                                -1
+                                readers-close
+                                rooted.Closed
+                                last-pub-op
+                                agg-pub-close
+                                (Ok)
+                                agg-col-close
+                                0
+                                parent-flush
+                                req-durability
+                                expected-cross-tag
+                                disps
+                                full-clean))))))
+                    (let
+                      [taken-parent : (Tuple bool rooted.Directory)
+                        (__tl_array-take!
+                          inner.state.dirs.slots
+                          inner.state.dirs.live
+                          0)]
+                      [report : SupportPublishReport
+                        (make-support-report
+                          ok-status
+                          (copy-ownership (& own))
+                          (Ok)
+                          -1
+                          readers-close
+                          rooted.Closed
+                          last-pub-op
+                          agg-pub-close
+                          (Ok)
+                          agg-col-close
+                          0
+                          parent-flush
+                          req-durability
+                          expected-cross-tag
+                          disps
+                          clean)]
+                      [pdirs : StageDirTable (empty-dir-table)]
+                      (when
+                        (tuple-ref taken-parent 0)
+                        (__tl_array-push!
+                          pdirs.slots
+                          (tuple-ref taken-parent 1))
+                        (__tl_array-push! pdirs.live true))
+                      (let
+                        [pub-state : PublishedSupportState
+                          (PublishedSupportState
+                            false
+                            false
+                            ""
+                            (string.copy (& inner.state.stage-name))
+                            own
+                            req-durability
+                            expected-cross-tag
+                            pdirs
+                            (copy-bindings (& inner.state.bindings))
+                            final-names
+                            (copy-dispositions (& report.dispositions))
+                            report)]
+                        (drop-stage-inner inner)
+                        (PublishSupportOk
+                          (PublishedSupport (PublishedSupportInner pub-state)))))))))))))))
+
+;: Borrow the support publication report retained inside `PublishedSupport`.
+(define (published-support-report [support : (& s PublishedSupport)]) : (&
+    s
+    SupportPublishReport)
+  (& support.inner.state.report))
+
+;: Ownership disposition of `PublishedSupport` (always shared).
+(define (published-support-ownership [support : (& PublishedSupport)]) : SupportOwnership
+  (copy-ownership (& support.inner.state.ownership)))
+
+;: True when `PublishedSupport` was published as one immutable support directory.
+(define (published-support-is-directory? [support : (& PublishedSupport)]) : bool
+  support.inner.state.is-directory)
+
+;: Borrow the immutable support directory name (empty for declared files mode).
+(define (published-support-dir-name [support : (& s PublishedSupport)]) : (&
+    s
+    str)
+  (& support.inner.state.support-dir-name))
+
+;: Durability tier achieved when publishing `PublishedSupport`.
+(define (published-support-durability [support : (& PublishedSupport)]) : Durability
+  (copy-durability (& support.inner.state.durability)))
+
+;: Number of globally verified support bindings in `PublishedSupport`.
+(define (published-support-component-count [support : (& PublishedSupport)]) : i64
+  (array-length support.inner.state.bindings))
+
+;: Borrow the `index`th verified `ComponentBinding` in canonical role order.
+(define (published-support-binding-at
+  [support : (& s PublishedSupport)]
+  [index : i64]) : (& s ComponentBinding)
+  (& (array-ref support.inner.state.bindings index)))
+
+;: Borrow the `index`th published one-component name (inside support dir for
+;: directory mode, or directly under output parent for files mode).
+(define (published-support-final-name-at
+  [support : (& s PublishedSupport)]
+  [index : i64]) : (& s str)
+  (& (array-ref support.inner.state.final-names index)))
+
+;: Disposition of the `index`th support component.
+(define (published-support-disposition-at
+  [support : (& PublishedSupport)]
+  [index : i64]) : SupportItemDisposition
+  (copy-disposition (& (array-ref support.inner.state.dispositions index))))
+
+;: Caller cross-artifact verifier tag recorded for `PublishedSupport`.
+(define (published-support-cross-verifier-tag [support : (& PublishedSupport)]) : i64
+  support.inner.state.cross-verifier-tag)
+
+;: Borrow the retained output parent directory handle of `PublishedSupport`.
+(define (published-support-parent-directory [support : (& s PublishedSupport)]) : (&
+    s
+    rooted.Directory)
+  (& (array-ref support.inner.state.dirs.slots 0)))
+
+;: Compute a deterministic, unambiguously length-prefixed SHA-256 over the
+;: published support representation, immutable name(s), canonical bindings, and
+;: cross-artifact verifier tag. Independent of parent path and stage names.
+(define (canonical-support-digest [support : (& PublishedSupport)]) : sha.Sha256FinalizeResult
+  (let
+    [state : sha.Sha256State (sha.new)]
+    [n : i64 (array-length support.inner.state.bindings)]
+    [kind-tag : String
+      (if support.inner.state.is-directory
+        "dir"
+        "files")]
+    [header : String
+      (cat.str-cat
+        kind-tag
+        "\n"
+        (string.int->string
+          (string.string-length (& support.inner.state.support-dir-name)))
+        ":"
+        (string.copy (& support.inner.state.support-dir-name))
+        "\n"
+        (string.int->string support.inner.state.cross-verifier-tag)
+        "\n"
+        (string.int->string n)
+        "\n")]
+    (match (sha.update! (&mut state) (byte_buf.str-as-bytes (& header)))
+      [(Sha256UpdateOk) unit]
+      [(Sha256UpdateErr err) (return (Sha256FinalizeErr err))])
+    (for [i (iterator.range 0 n)]
+      (let
+        [b (& (array-ref support.inner.state.bindings i))]
+        [fname (& (array-ref support.inner.state.final-names i))]
+        [line : String
+          (cat.str-cat
+            (string.int->string (string.string-length (& b.role)))
+            ":"
+            (string.copy (& b.role))
+            "\n"
+            (string.int->string (string.string-length fname))
+            ":"
+            (string.copy fname)
+            "\n"
+            (string.int->string b.length)
+            "\n"
+            (sha.to-hex (& b.digest))
+            "\n"
+            (mode-code (copy-mode (& b.mode)))
+            "\n"
+            (string.int->string b.verifier-tag)
+            "\n")]
+        (match (sha.update! (&mut state) (byte_buf.str-as-bytes (& line)))
+          [(Sha256UpdateOk) unit]
+          [(Sha256UpdateErr err) (return (Sha256FinalizeErr err))])))
+    (sha.finalize! (&mut state))))
+
+;: Build the exact canonical sorted `RecordSupportRef` array corresponding to
+;: `PublishedSupport`, suitable for embedding in a consumer `CommitRecordPayload`.
+(define (build-record-support-refs [support : (& PublishedSupport)]) : (__tl_dyn-array
+    RecordSupportRef)
+  (let
+    [n : i64 (array-length support.inner.state.bindings)]
+    [out : (__tl_dyn-array RecordSupportRef)
+      (__tl_make-array RecordSupportRef n)]
+    (for [i (iterator.range 0 n)]
+      (let
+        [b (& (array-ref support.inner.state.bindings i))]
+        [fname (& (array-ref support.inner.state.final-names i))]
+        (set!
+          (array-ref out i)
+          (RecordSupportRef
+            (string.copy (& b.role))
+            (string.copy (& support.inner.state.support-dir-name))
+            (string.copy fname)
+            b.length
+            (sha.Sha256Digest (sha.digest-bytes (& b.digest)))
+            (copy-mode (& b.mode))
+            b.verifier-tag))))
+    out))
+
+;: Explicitly release `PublishedSupport` without committing a record.
+;: Closes ONLY the retained output parent handle; NEVER unlinks or removes the
+;: shared immutable support directory or files.
+(define (abort-published-support! [support : PublishedSupport]) : rooted.Outcome
+  (let
+    [inner : PublishedSupportInner support.inner]
+    [pclose : rooted.Outcome
+      (close-published-support-state! (&mut inner.state))]
+    (drop-published-support-inner inner)
+    pclose))
+
+(define (bytes-contains-subbytes? [haystack : (& bytes)] [needle : (& bytes)]) : bool
+  (let
+    [hlen : i64 (byte_buf.bytes-length haystack)]
+    [nlen : i64 (byte_buf.bytes-length needle)]
+    (when (or (<= nlen 0) (> nlen hlen)) (return false))
+    (let
+      [limit : i64 (+ (- hlen nlen) 1)]
+      (for [i (iterator.range 0 limit)]
+        (let
+          [matched : bool true]
+          (for [j (iterator.range 0 nlen)]
+            (when
+              (!=
+                (byte_buf.bytes-ref haystack (+ i j))
+                (byte_buf.bytes-ref needle j))
+              (set! matched false)
+              (break)))
+          (when matched (return true))))
+      false)))
+
+(define (ascii-letter? [b : i64]) : bool
+  (or (and (>= b 65) (<= b 90)) (and (>= b 97) (<= b 122))))
+
+(define (token-boundary-byte? [b : i64]) : bool
+  (or
+    (= b 10)
+    (= b 9)
+    (= b 32)
+    (= b 61)
+    (= b 58)
+    (= b 34)
+    (= b 39)
+    (= b 40)
+    (= b 44)
+    (= b 59)
+    (= b 91)
+    (= b 123)))
+
+(define (token-end-boundary-byte? [b : i64]) : bool
+  (or
+    (= b 10)
+    (= b 9)
+    (= b 32)
+    (= b 61)
+    (= b 58)
+    (= b 34)
+    (= b 39)
+    (= b 41)
+    (= b 44)
+    (= b 59)
+    (= b 93)
+    (= b 125)))
+
+(define (validate-utf8-record-bytes [data : (& bytes)]) : StageFailureKind
+  (let
+    [n : i64 (byte_buf.bytes-length data)]
+    ;; Reject NUL, CR, DEL, and control characters other than LF (10) / TAB (9),
+    ;; as well as path traversal (`../`, `..\`, trailing `/..`, trailing `\..`,
+    ;; standalone `..` token/segment), UNC (`\\`), single leading `/` or `\`
+    ;; after token boundaries, and Windows drive-letter paths.
+    (for [i (iterator.range 0 n)]
+      (let
+        [b : i64 (cast (byte_buf.bytes-ref data i) : i64)]
+        (when
+          (or (= b 0) (= b 13) (= b 127) (and (< b 32) (!= b 10) (!= b 9)))
+          (return (InvalidRecordBytes)))
+        (when
+          (and
+            (= b 92)
+            (< (+ i 1) n)
+            (= (cast (byte_buf.bytes-ref data (+ i 1)) : i64) 92))
+          (return (RecordContainsForbiddenPath)))
+        (when
+          (and
+            (= b 46)
+            (< (+ i 1) n)
+            (= (cast (byte_buf.bytes-ref data (+ i 1)) : i64) 46))
+          (let
+            [next-is-sep : bool
+              (and
+                (< (+ i 2) n)
+                (let
+                  [c : i64 (cast (byte_buf.bytes-ref data (+ i 2)) : i64)]
+                  (or (= c 47) (= c 92))))]
+            [prev-is-sep-or-boundary : bool
+              (or
+                (= i 0)
+                (let
+                  [p : i64 (cast (byte_buf.bytes-ref data (- i 1)) : i64)]
+                  (or (= p 47) (= p 92) (token-boundary-byte? p))))]
+            [next-is-sep-or-boundary : bool
+              (or
+                (= (+ i 2) n)
+                (let
+                  [q : i64 (cast (byte_buf.bytes-ref data (+ i 2)) : i64)]
+                  (or (= q 47) (= q 92) (token-end-boundary-byte? q))))]
+            (when
+              (or
+                next-is-sep
+                (and prev-is-sep-or-boundary next-is-sep-or-boundary))
+              (return (RecordContainsForbiddenPath)))))
+        (when
+          (and
+            (or (= b 47) (= b 92))
+            (or
+              (= i 0)
+              (token-boundary-byte?
+                (cast (byte_buf.bytes-ref data (- i 1)) : i64))))
+          (return (RecordContainsForbiddenPath)))
+        (when
+          (and
+            (ascii-letter? b)
+            (< (+ i 2) n)
+            (= (cast (byte_buf.bytes-ref data (+ i 1)) : i64) 58)
+            (let
+              [c : i64 (cast (byte_buf.bytes-ref data (+ i 2)) : i64)]
+              (or (= c 47) (= c 92)))
+            (or
+              (= i 0)
+              (token-boundary-byte?
+                (cast (byte_buf.bytes-ref data (- i 1)) : i64))))
+          (return (RecordContainsForbiddenPath)))))
+    ;; Validate full UTF-8 well-formedness.
+    (let
+      [as-str : String (byte_buf.bytes-to-string data)]
+      (match (string_utf8.validate (& as-str))
+        [(Valid) (Ok)]
+        [(Invalid _) (InvalidRecordBytes)]))))
+
+(define (validate-record-payload
+  [state : (& PublishedSupportState)]
+  [payload : (& CommitRecordPayload)]
+  [max-bytes : i64]) : StageFailureKind
+  (when (<= payload.schema-version 0) (return (InvalidRecordVersion)))
+  (let
+    [sid-check : StageFailureKind (validate-role (& payload.schema-id))]
+    (unless (failure-ok? sid-check) (return (InvalidRecordSchema))))
+  (let
+    [blen : i64 (byte_buf.len (& payload.bytes))]
+    (when (<= blen 0) (return (InvalidRecordBytes)))
+    (when (> blen max-bytes) (return (SizeOverflow))))
+  ;; Validate declared support refs: every role declared, strictly sorted,
+  ;; no duplicates, no path/stage leaks, complete 1-to-1 coverage of bindings.
+  (let
+    [m : i64 (array-length payload.refs)]
+    [n : i64 (array-length state.bindings)]
+    (when (<= m 0) (return (RecordIncompleteBindings)))
+    (for [j (iterator.range 0 m)]
+      (let
+        [ref (& (array-ref payload.refs j))]
+        (unless
+          (failure-ok? (validate-role (& ref.role)))
+          (return (RecordUndeclaredRole)))
+        (when
+          (< (find-binding-by-role (& state.bindings) (& ref.role)) 0)
+          (return (RecordUndeclaredRole)))
+        (when
+          (> j 0)
+          (let
+            [prev-role : String
+              (string.copy (& (array-ref payload.refs (- j 1)).role))]
+            (when
+              (string.eq (& prev-role) (& ref.role))
+              (return (RecordDuplicateBinding)))
+            (unless
+              (str-byte-less? (& prev-role) (& ref.role))
+              (return (RecordUnsortedBindings)))
+            unit))
+        (unless
+          (failure-ok? (validate-component-name (& ref.name)))
+          (return (RecordContainsForbiddenPath)))
+        (when
+          (string.eq (& ref.name) (& state.support-stage-name))
+          (return (RecordContainsStagePath)))
+        (if state.is-directory
+          (begin
+            (unless
+              (failure-ok? (validate-component-name (& ref.support-dir)))
+              (return (RecordContainsForbiddenPath)))
+            (when
+              (string.eq (& ref.support-dir) (& state.support-stage-name))
+              (return (RecordContainsStagePath))))
+          (when
+            (!= (string.string-length (& ref.support-dir)) 0)
+            (return (RecordBindingMismatch))))))
+    (when (!= m n) (return (RecordIncompleteBindings)))
+    (for [i (iterator.range 0 n)]
+      (let
+        [ref (& (array-ref payload.refs i))]
+        [b (& (array-ref state.bindings i))]
+        [fname (& (array-ref state.final-names i))]
+        (unless
+          (and
+            (string.eq (& ref.role) (& b.role))
+            (string.eq (& ref.support-dir) (& state.support-dir-name))
+            (string.eq (& ref.name) fname)
+            (= ref.length b.length)
+            (sha.digest-eq? (& ref.digest) (& b.digest))
+            (file-mode-eq? (copy-mode (& ref.mode)) (copy-mode (& b.mode)))
+            (= ref.verifier-tag b.verifier-tag))
+          (return (RecordBindingMismatch))))))
+  ;; Reject any occurrence of the private support stage directory name in the
+  ;; raw record bytes.
+  (when
+    (bytes-contains-subbytes?
+      (byte_buf.as-bytes (& payload.bytes))
+      (byte_buf.str-as-bytes (& state.support-stage-name)))
+    (return (RecordContainsStagePath)))
+  (match payload.encoding
+    [(RecordUtf8Canonical)
+      (validate-utf8-record-bytes (byte_buf.as-bytes (& payload.bytes)))]
+    [(RecordBinaryCanonical) (Ok)]))
+
+(define (record-name-collides-with-support?
+  [state : (& PublishedSupportState)]
+  [record-final-name : (& str)]) : bool
+  (if state.is-directory
+    (or
+      (string.eq record-final-name (& state.support-dir-name))
+      (names-case-insensitive-eq? record-final-name (& state.support-dir-name)))
+    (let
+      [n : i64 (array-length state.final-names)]
+      (for [i (iterator.range 0 n)]
+        (let
+          [fname (& (array-ref state.final-names i))]
+          (when
+            (or
+              (string.eq record-final-name fname)
+              (names-case-insensitive-eq? record-final-name fname))
+            (return true))))
+      false)))
+
+(define (record-input-error-report
+  [ownership : SupportOwnership]
+  [primary : StageFailureKind]
+  [durability : Durability]
+  [pclose : rooted.Outcome]) : RecordCommitReport
+  (RecordCommitReport
+    (RecordInvalidInput)
+    false
+    false
+    ownership
+    primary
+    (error-report
+      (copy-failure-kind (& primary))
+      -1
+      rooted.Closed
+      pclose
+      (Ok)
+      0
+      (no-cleanup-report))
+    (empty-commit-report durability)
+    pclose
+    (no-cleanup-report)))
+
+;: Phase 5 -> Commit: consume `PublishedSupport`, validate the consumer's
+;: canonical versioned record payload against every globally verified support
+;: binding, stage/seal/verify the record via #7614 under the SAME retained
+;: output parent handle, and atomically replace `record-final-name` via #7615
+;: `commit-single-primary!`.
+;:
+;: Never unlinks published immutable support on any validation, staging,
+;: verification, cutover, durability, cancellation, or cleanup failure.
+(define (commit-support-record!
+  [support : PublishedSupport]
+  [payload : (& CommitRecordPayload)]
+  [request : (& RecordCommitRequest)]
+  [record-verify
+    : (-> (& vi VerifierInput) (&mut rd rooted.Reader) VerifierDecision)]
+  [cancel : (-> bool)]) : RecordCommitReport
+  (let
+    [inner : PublishedSupportInner support.inner]
+    [ownership : SupportOwnership (copy-ownership (& inner.state.ownership))]
+    [req-durability : Durability (copy-durability (& request.durability))]
+    ;; 1. Guard published-support runtime state and ownership disposition.
+    (when
+      (or
+        inner.state.closed
+        (not (support-ownership-shared? (& ownership)))
+        (<= (array-length inner.state.bindings) 0))
+      (let
+        [why : StageFailureKind
+          (if inner.state.closed
+            (StageClosed)
+            (SupportNotPublished))]
+        [pclose : rooted.Outcome
+          (close-published-support-state! (&mut inner.state))]
+        (drop-published-support-inner inner)
+        (return (record-input-error-report ownership why req-durability pclose))))
+    (for [i (iterator.range 0 (array-length inner.state.dispositions))]
+      (unless
+        (match (array-ref inner.state.dispositions i)
+          [(ItemPublished) true]
+          [(ItemReused) true]
+          [_ false])
+        (let
+          [pclose : rooted.Outcome
+            (close-published-support-state! (&mut inner.state))]
+          (drop-published-support-inner inner)
+          (return
+            (record-input-error-report
+              ownership
+              (SupportNotPublished)
+              req-durability
+              pclose)))))
+    ;; 2. Validate record request fields and prevent record/support name collision.
+    (let
+      [role-check : StageFailureKind (validate-role (& request.record-role))]
+      (unless
+        (failure-ok? role-check)
+        (let
+          [pclose : rooted.Outcome
+            (close-published-support-state! (&mut inner.state))]
+          (drop-published-support-inner inner)
+          (return
+            (record-input-error-report
+              ownership
+              role-check
+              req-durability
+              pclose)))))
+    (let
+      [sname-check : StageFailureKind
+        (validate-component-name (& request.record-stage-name))]
+      (unless
+        (failure-ok? sname-check)
+        (let
+          [pclose : rooted.Outcome
+            (close-published-support-state! (&mut inner.state))]
+          (drop-published-support-inner inner)
+          (return
+            (record-input-error-report
+              ownership
+              sname-check
+              req-durability
+              pclose)))))
+    (let
+      [fname-check : StageFailureKind
+        (validate-component-name (& request.record-final-name))]
+      (unless
+        (failure-ok? fname-check)
+        (let
+          [pclose : rooted.Outcome
+            (close-published-support-state! (&mut inner.state))]
+          (drop-published-support-inner inner)
+          (return
+            (record-input-error-report
+              ownership
+              fname-check
+              req-durability
+              pclose)))))
+    (when
+      (record-name-collides-with-support?
+        (& inner.state)
+        (& request.record-final-name))
+      (let
+        [pclose : rooted.Outcome
+          (close-published-support-state! (&mut inner.state))]
+        (drop-published-support-inner inner)
+        (return
+          (record-input-error-report
+            ownership
+            (RecordCollidesWithSupport)
+            req-durability
+            pclose))))
+    (let
+      [cfg-check : StageFailureKind
+        (validate-stage-config (& request.record-stage-config))]
+      (unless
+        (failure-ok? cfg-check)
+        (let
+          [pclose : rooted.Outcome
+            (close-published-support-state! (&mut inner.state))]
+          (drop-published-support-inner inner)
+          (return
+            (record-input-error-report
+              ownership
+              cfg-check
+              req-durability
+              pclose)))))
+    ;; 3. Durability tier ordering: never allow record to claim stronger
+    ;;    durability than the published support achieved.
+    (unless
+      (durability-satisfies? (& inner.state.durability) (& req-durability))
+      (let
+        [pclose : rooted.Outcome
+          (close-published-support-state! (&mut inner.state))]
+        (drop-published-support-inner inner)
+        (return
+          (record-input-error-report
+            ownership
+            (DurabilityNotSatisfied)
+            req-durability
+            pclose))))
+    ;; 4. Validate canonical versioned record payload against every published
+    ;;    support binding BEFORE staging any record bytes.
+    (let
+      [max-rec-bytes : i64
+        (effective-max-bytes (& request.record-stage-config))]
+      [pcheck : StageFailureKind
+        (validate-record-payload (& inner.state) payload max-rec-bytes)]
+      (unless
+        (failure-ok? pcheck)
+        (let
+          [pclose : rooted.Outcome
+            (close-published-support-state! (&mut inner.state))]
+          (drop-published-support-inner inner)
+          (return
+            (record-input-error-report ownership pcheck req-durability pclose)))))
+    (when
+      (cancel)
+      (let
+        [pclose : rooted.Outcome
+          (close-published-support-state! (&mut inner.state))]
+        (drop-published-support-inner inner)
+        (return
+          (RecordCommitReport
+            (RecordStageFailed)
+            false
+            false
+            ownership
+            (Cancelled)
+            (error-report
+              (Cancelled)
+              -1
+              rooted.Closed
+              pclose
+              (Ok)
+              0
+              (no-cleanup-report))
+            (empty-commit-report req-durability)
+            pclose
+            (no-cleanup-report)))))
+    ;; 5. Build canonical 1-component plan for the commit record and transfer
+    ;;    our retained output `parent` handle directly into #7614 `begin-stage`.
+    (let
+      [specs : (__tl_dyn-array ComponentSpec) (__tl_make-array ComponentSpec 1)]
+      (set!
+        (array-ref specs 0)
+        (ComponentSpec
+          (string.copy (& request.record-role))
+          (string.copy (& request.record-stage-name))
+          (copy-mode (& request.record-mode))
+          (copy-durability (& req-durability))
+          request.record-verifier-context))
+      (match (make-plan (& specs))
+        [(PlanErr why _)
+          (let
+            [pclose : rooted.Outcome
+              (close-published-support-state! (&mut inner.state))]
+            (drop-published-support-inner inner)
+            (return
+              (record-input-error-report ownership why req-durability pclose)))]
+        [(PlanOk record-plan)
+          (let
+            [taken-parent : (Tuple bool rooted.Directory)
+              (__tl_array-take! inner.state.dirs.slots inner.state.dirs.live 0)]
+            (set! inner.state.closed true)
+            (drop-published-support-inner inner)
+            (unless
+              (tuple-ref taken-parent 0)
+              (return
+                (record-input-error-report
+                  ownership
+                  (StageClosed)
+                  req-durability
+                  rooted.Closed)))
+            ;; Stage, stream-write, seal, and verify the record via #7614.
+            (match (begin-stage-with-parent!
+              (tuple-ref taken-parent 1)
+              (& request.record-stage-config)
+              (& record-plan)
+              cancel)
+              [(BeginStageErr srep)
+                (RecordCommitReport
+                  (RecordStageFailed)
+                  false
+                  false
+                  ownership
+                  (copy-failure-kind (& srep.primary))
+                  srep
+                  (empty-commit-report req-durability)
+                  rooted.Closed
+                  (CleanupReport
+                    srep.cleanup.attempted
+                    (copy-outcome (& srep.cleanup.writer-close))
+                    (copy-outcome (& srep.cleanup.readers-close))
+                    (copy-outcome (& srep.cleanup.stage-identity))
+                    (copy-outcome (& srep.cleanup.stage-identity-close))
+                    (copy-outcome (& srep.cleanup.unlink-components))
+                    (copy-outcome (& srep.cleanup.unlink-components-close))
+                    (copy-outcome (& srep.cleanup.remove-stage))
+                    (copy-outcome (& srep.cleanup.remove-stage-close))
+                    (copy-outcome (& srep.cleanup.stage-close))
+                    (copy-outcome (& srep.cleanup.parent-close))))]
+              [(BeginStageOk begun)
+                (match (begin-populating begun cancel)
+                  [(PopulatingErr srep)
+                    (RecordCommitReport
+                      (RecordStageFailed)
+                      false
+                      false
+                      ownership
+                      (copy-failure-kind (& srep.primary))
+                      srep
+                      (empty-commit-report req-durability)
+                      rooted.Closed
+                      (CleanupReport
+                        srep.cleanup.attempted
+                        (copy-outcome (& srep.cleanup.writer-close))
+                        (copy-outcome (& srep.cleanup.readers-close))
+                        (copy-outcome (& srep.cleanup.stage-identity))
+                        (copy-outcome (& srep.cleanup.stage-identity-close))
+                        (copy-outcome (& srep.cleanup.unlink-components))
+                        (copy-outcome (& srep.cleanup.unlink-components-close))
+                        (copy-outcome (& srep.cleanup.remove-stage))
+                        (copy-outcome (& srep.cleanup.remove-stage-close))
+                        (copy-outcome (& srep.cleanup.stage-close))
+                        (copy-outcome (& srep.cleanup.parent-close))))]
+                  [(PopulatingOk pop)
+                    (let
+                      [opened : StageReport
+                        (open-component-writer!
+                          (&mut pop)
+                          (& request.record-role)
+                          cancel)]
+                      (unless
+                        (report-ok? (& opened))
+                        (let
+                          [clean : CleanupReport (abort-populating! pop)]
+                          [srep : StageReport
+                            (error-report
+                              opened.primary
+                              opened.component-index
+                              opened.flush
+                              opened.close
+                              opened.verification
+                              opened.verifier-code
+                              (CleanupReport
+                                clean.attempted
+                                (copy-outcome (& clean.writer-close))
+                                (copy-outcome (& clean.readers-close))
+                                (copy-outcome (& clean.stage-identity))
+                                (copy-outcome (& clean.stage-identity-close))
+                                (copy-outcome (& clean.unlink-components))
+                                (copy-outcome (& clean.unlink-components-close))
+                                (copy-outcome (& clean.remove-stage))
+                                (copy-outcome (& clean.remove-stage-close))
+                                (copy-outcome (& clean.stage-close))
+                                (copy-outcome (& clean.parent-close))))]
+                          (return
+                            (RecordCommitReport
+                              (RecordStageFailed)
+                              false
+                              false
+                              ownership
+                              (copy-failure-kind (& srep.primary))
+                              srep
+                              (empty-commit-report req-durability)
+                              rooted.Closed
+                              clean))))
+                      ;; Stream record bytes in <= 64 KiB chunks.
+                      (let
+                        [total : i64 (byte_buf.len (& payload.bytes))]
+                        [off : i64 0]
+                        (while (< off total)
+                          (let
+                            [rem : i64 (- total off)]
+                            [chunk : i64
+                              (if (> rem stream-buffer-bytes)
+                                stream-buffer-bytes
+                                rem)]
+                            [view
+                              (byte_buf.bytes-slice-view
+                                (byte_buf.as-bytes (& payload.bytes))
+                                off
+                                chunk)]
+                            [wrep : StageReport
+                              (write-component-chunk! (&mut pop) view cancel)]
+                            (unless
+                              (report-ok? (& wrep))
+                              (let
+                                [clean : CleanupReport (abort-populating! pop)]
+                                [srep : StageReport
+                                  (error-report
+                                    wrep.primary
+                                    wrep.component-index
+                                    wrep.flush
+                                    wrep.close
+                                    wrep.verification
+                                    wrep.verifier-code
+                                    (CleanupReport
+                                      clean.attempted
+                                      (copy-outcome (& clean.writer-close))
+                                      (copy-outcome (& clean.readers-close))
+                                      (copy-outcome (& clean.stage-identity))
+                                      (copy-outcome
+                                        (& clean.stage-identity-close))
+                                      (copy-outcome (& clean.unlink-components))
+                                      (copy-outcome
+                                        (& clean.unlink-components-close))
+                                      (copy-outcome (& clean.remove-stage))
+                                      (copy-outcome
+                                        (& clean.remove-stage-close))
+                                      (copy-outcome (& clean.stage-close))
+                                      (copy-outcome (& clean.parent-close))))]
+                                (return
+                                  (RecordCommitReport
+                                    (RecordStageFailed)
+                                    false
+                                    false
+                                    ownership
+                                    (copy-failure-kind (& srep.primary))
+                                    srep
+                                    (empty-commit-report req-durability)
+                                    rooted.Closed
+                                    clean))))
+                            (+= off chunk))))
+                      (let
+                        [frep : StageReport
+                          (finish-component-write! (&mut pop) cancel)]
+                        (unless
+                          (report-ok? (& frep))
+                          (let
+                            [clean : CleanupReport (abort-populating! pop)]
+                            [srep : StageReport
+                              (error-report
+                                frep.primary
+                                frep.component-index
+                                frep.flush
+                                frep.close
+                                frep.verification
+                                frep.verifier-code
+                                (CleanupReport
+                                  clean.attempted
+                                  (copy-outcome (& clean.writer-close))
+                                  (copy-outcome (& clean.readers-close))
+                                  (copy-outcome (& clean.stage-identity))
+                                  (copy-outcome (& clean.stage-identity-close))
+                                  (copy-outcome (& clean.unlink-components))
+                                  (copy-outcome
+                                    (& clean.unlink-components-close))
+                                  (copy-outcome (& clean.remove-stage))
+                                  (copy-outcome (& clean.remove-stage-close))
+                                  (copy-outcome (& clean.stage-close))
+                                  (copy-outcome (& clean.parent-close))))]
+                            (return
+                              (RecordCommitReport
+                                (RecordStageFailed)
+                                false
+                                false
+                                ownership
+                                (copy-failure-kind (& srep.primary))
+                                srep
+                                (empty-commit-report req-durability)
+                                rooted.Closed
+                                clean)))))
+                      (match (seal-stage pop cancel)
+                        [(SealStageErr srep)
+                          (RecordCommitReport
+                            (RecordStageFailed)
+                            false
+                            false
+                            ownership
+                            (copy-failure-kind (& srep.primary))
+                            srep
+                            (empty-commit-report req-durability)
+                            rooted.Closed
+                            (CleanupReport
+                              srep.cleanup.attempted
+                              (copy-outcome (& srep.cleanup.writer-close))
+                              (copy-outcome (& srep.cleanup.readers-close))
+                              (copy-outcome (& srep.cleanup.stage-identity))
+                              (copy-outcome
+                                (& srep.cleanup.stage-identity-close))
+                              (copy-outcome (& srep.cleanup.unlink-components))
+                              (copy-outcome
+                                (& srep.cleanup.unlink-components-close))
+                              (copy-outcome (& srep.cleanup.remove-stage))
+                              (copy-outcome (& srep.cleanup.remove-stage-close))
+                              (copy-outcome (& srep.cleanup.stage-close))
+                              (copy-outcome (& srep.cleanup.parent-close))))]
+                        [(SealStageOk sealed)
+                          (match (verify-stage sealed record-verify cancel)
+                            [(VerifyStageErr srep)
+                              (RecordCommitReport
+                                (RecordStageFailed)
+                                false
+                                false
+                                ownership
+                                (copy-failure-kind (& srep.primary))
+                                srep
+                                (empty-commit-report req-durability)
+                                rooted.Closed
+                                (CleanupReport
+                                  srep.cleanup.attempted
+                                  (copy-outcome (& srep.cleanup.writer-close))
+                                  (copy-outcome (& srep.cleanup.readers-close))
+                                  (copy-outcome (& srep.cleanup.stage-identity))
+                                  (copy-outcome
+                                    (& srep.cleanup.stage-identity-close))
+                                  (copy-outcome
+                                    (& srep.cleanup.unlink-components))
+                                  (copy-outcome
+                                    (& srep.cleanup.unlink-components-close))
+                                  (copy-outcome (& srep.cleanup.remove-stage))
+                                  (copy-outcome
+                                    (& srep.cleanup.remove-stage-close))
+                                  (copy-outcome (& srep.cleanup.stage-close))
+                                  (copy-outcome (& srep.cleanup.parent-close))))]
+                            [(VerifyStageOk verified-record)
+                              ;; Delegate atomic record cutover, post-commit
+                              ;; verification, last-writer classification, and
+                              ;; final parent flush directly to #7615.
+                              (let
+                                [creq : CommitRequest
+                                  (CommitRequest
+                                    (string.copy (& request.record-role))
+                                    (string.copy (& request.record-final-name))
+                                    (copy-durability (& req-durability))
+                                    (match request.commit-fault
+                                      [(CommitFaultNone) (CommitFaultNone)]
+                                      [(CommitFaultUnsupportedVolume)
+                                        (CommitFaultUnsupportedVolume)]
+                                      [(CommitFaultUnsupportedNamespace)
+                                        (CommitFaultUnsupportedNamespace)]
+                                      [(CommitFaultRenameCrossDevice)
+                                        (CommitFaultRenameCrossDevice)]
+                                      [(CommitFaultRenamePermissionDenied)
+                                        (CommitFaultRenamePermissionDenied)]
+                                      [(CommitFaultRenameSharingViolation)
+                                        (CommitFaultRenameSharingViolation)]
+                                      [(CommitFaultRenameIoFailure)
+                                        (CommitFaultRenameIoFailure)]
+                                      [(CommitFaultRenameCloseFailure)
+                                        (CommitFaultRenameCloseFailure)]
+                                      [(CommitFaultSelectedSnapshotFailure)
+                                        (CommitFaultSelectedSnapshotFailure)]
+                                      [(CommitFaultSelectedRewindFailure)
+                                        (CommitFaultSelectedRewindFailure)]
+                                      [(CommitFaultSelectedReadFailure)
+                                        (CommitFaultSelectedReadFailure)]
+                                      [(CommitFaultSelectedDigestMismatch)
+                                        (CommitFaultSelectedDigestMismatch)]
+                                      [(CommitFaultCurrentReopenFailure)
+                                        (CommitFaultCurrentReopenFailure)]
+                                      [(CommitFaultCurrentSnapshotFailure)
+                                        (CommitFaultCurrentSnapshotFailure)]
+                                      [(CommitFaultCurrentReadFailure)
+                                        (CommitFaultCurrentReadFailure)]
+                                      [(CommitFaultCurrentDigestMismatch)
+                                        (CommitFaultCurrentDigestMismatch)]
+                                      [(CommitFaultCurrentVerifierReject)
+                                        (CommitFaultCurrentVerifierReject)]
+                                      [(CommitFaultCurrentCloseFailure)
+                                        (CommitFaultCurrentCloseFailure)]
+                                      [(CommitFaultParentFlushFailure)
+                                        (CommitFaultParentFlushFailure)]
+                                      [(CommitFaultParentFlushUnsupported)
+                                        (CommitFaultParentFlushUnsupported)]
+                                      [(CommitFaultCleanupRmdirFailure)
+                                        (CommitFaultCleanupRmdirFailure)]
+                                      [(CommitFaultCleanupCloseFailure)
+                                        (CommitFaultCleanupCloseFailure)]))]
+                                [crep : CommitReport
+                                  (commit-single-primary!
+                                    verified-record
+                                    (& creq)
+                                    record-verify
+                                    cancel)]
+                                [rstatus : RecordCommitStatus
+                                  (match crep.status
+                                    [(CommitInvalidStage) (RecordInvalidInput)]
+                                    [(CommitPreFailure)
+                                      (RecordPreCutoverFailed)]
+                                    [(CommittedCurrent)
+                                      (RecordCommittedCurrent)]
+                                    [(CommittedThenSuperseded)
+                                      (RecordCommittedThenSuperseded)]
+                                    [(CommittedDurabilityFailed)
+                                      (RecordCommittedDurabilityFailed)]
+                                    [(CommittedSelectedVerifyFailed)
+                                      (RecordCommittedSelectedVerifyFailed)]
+                                    [(CommittedCurrentVerifyFailed)
+                                      (RecordCommittedCurrentVerifyFailed)])]
+                                [rclean : CleanupReport
+                                  (CleanupReport
+                                    crep.cleanup.attempted
+                                    (copy-outcome (& crep.cleanup.writer-close))
+                                    (copy-outcome
+                                      (& crep.cleanup.readers-close))
+                                    (copy-outcome
+                                      (& crep.cleanup.stage-identity))
+                                    (copy-outcome
+                                      (& crep.cleanup.stage-identity-close))
+                                    (copy-outcome
+                                      (& crep.cleanup.unlink-components))
+                                    (copy-outcome
+                                      (& crep.cleanup.unlink-components-close))
+                                    (copy-outcome (& crep.cleanup.remove-stage))
+                                    (copy-outcome
+                                      (& crep.cleanup.remove-stage-close))
+                                    (copy-outcome (& crep.cleanup.stage-close))
+                                    (copy-outcome (& crep.cleanup.parent-close)))]
+                                [rprimary : StageFailureKind
+                                  (copy-failure-kind (& crep.primary))]
+                                [rcommitted : bool crep.committed]
+                                [rsuperseded : bool crep.superseded]
+                                (RecordCommitReport
+                                  rstatus
+                                  rcommitted
+                                  rsuperseded
+                                  ownership
+                                  rprimary
+                                  (ok-report 0 rooted.Closed rooted.Closed)
+                                  crep
+                                  rooted.Closed
+                                  rclean))])]))])]))]))))
