@@ -112005,6 +112005,18 @@
             -1)
           -1
           0)
+        ;; Buffer growth allocates in `in-arena` even for Copy/static `value` (#12870).
+        (when
+          (and
+            collector.arena
+            (>= collector.inarena 0)
+            (= collector.flowing 0)
+            (not collector.prefix-only)
+            (not collector.address-only))
+          (tc-global-effect-graph-add-write!
+            (&mut collector.graph)
+            node
+            tc-arena-store-hidden-key))
         (tc-global-effect-scan! ctx collector node place false)
         (tc-global-effect-scan! ctx collector node value false)]
       [(PtrAddrOf place)

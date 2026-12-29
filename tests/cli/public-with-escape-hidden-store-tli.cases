@@ -401,3 +401,120 @@ step pkg-noprebuilt-generic-ok
 run check --manifest-path "{{dir}}/app_ok/typelisp.pkg" --no-prebuilt-stdlib --target {{host-target}}
 exit 0
 stderr empty
+
+case array-push-hidden-store-tli
+file lib/ap.tl
+(import stdlib.arena)
+
+(define home : arena.Arena
+  (arena.make))
+
+(define gvec : (__tl_dyn-array i64)
+  (__tl_make-array i64 0))
+
+(define gstrs : (__tl_dyn-array String)
+  (__tl_make-array String 0))
+
+(define (push-i64) : unit
+  (in-arena home (__tl_array-push! gvec 11111111)))
+
+(define (push-lit) : unit
+  (in-arena home (__tl_array-push! gstrs "literal")))
+
+(define (push-ref [v : (&mut (__tl_dyn-array i64))]) : unit
+  (in-arena home (__tl_array-push! (deref v) 22222222)))
+end-file
+file lib/root.tl
+(import ap)
+
+(define (main) : i64
+  0)
+end-file
+file use/i64_reject.tl
+(import stdlib.arena)
+(import ap)
+
+(define (run-in [s : arena.Arena]) : i64
+  (with-escape s (begin (ap.push-i64) 0)))
+
+(define (main) : i64
+  (run-in ap.home))
+end-file
+file use/lit_reject.tl
+(import stdlib.arena)
+(import ap)
+
+(define (run-in [s : arena.Arena]) : i64
+  (with-escape s (begin (ap.push-lit) 0)))
+
+(define (main) : i64
+  (run-in ap.home))
+end-file
+file use/ref_reject.tl
+(import stdlib.arena)
+(import ap)
+
+(define local-g : (__tl_dyn-array i64)
+  (__tl_make-array i64 0))
+
+(define (run-in [s : arena.Arena]) : i64
+  (with-escape s (begin (ap.push-ref (&mut local-g)) 0)))
+
+(define (main) : i64
+  (run-in ap.home))
+end-file
+file use/safe_ok.tl
+(import stdlib.arena)
+(import ap)
+
+(define local-g : (__tl_dyn-array i64)
+  (__tl_make-array i64 0))
+
+(define (main) : i64
+  (let
+    [local (arena.make)]
+    (with-escape local (begin (ap.push-i64) (ap.push-lit) (ap.push-ref (&mut local-g))))
+    (with-scratch (begin (ap.push-i64) (ap.push-lit) (ap.push-ref (&mut local-g))))
+    (arena.destroy-safe! local)
+    0))
+end-file
+step emit-ap-prebuilt
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/ap.tli"
+exit 0
+stderr empty
+step prebuilt-push-i64-reject
+run compile "{{dir}}/use/i64_reject.tl" --extra-tli "{{dir}}/ap.tli" --target {{host-target}} -o "{{dir}}/i64.s"
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step prebuilt-push-lit-reject
+run compile "{{dir}}/use/lit_reject.tl" --extra-tli "{{dir}}/ap.tli" --target {{host-target}} -o "{{dir}}/lit.s"
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step prebuilt-push-ref-reject
+run compile "{{dir}}/use/ref_reject.tl" --extra-tli "{{dir}}/ap.tli" --target {{host-target}} -o "{{dir}}/ref.s"
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step prebuilt-push-safe-ok
+run compile "{{dir}}/use/safe_ok.tl" --extra-tli "{{dir}}/ap.tli" --target {{host-target}} -o "{{dir}}/safe.s"
+exit 0
+stderr empty
+step emit-ap-noprebuilt
+run compile "{{dir}}/lib/root.tl" --no-prebuilt-stdlib --emit-tli --target {{host-target}} -o "{{dir}}/ap_np.tli"
+exit 0
+stderr empty
+step noprebuilt-push-i64-reject
+run compile "{{dir}}/use/i64_reject.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/ap_np.tli" --target {{host-target}} -o "{{dir}}/i64_np.s"
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step noprebuilt-push-lit-reject
+run compile "{{dir}}/use/lit_reject.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/ap_np.tli" --target {{host-target}} -o "{{dir}}/lit_np.s"
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step noprebuilt-push-ref-reject
+run compile "{{dir}}/use/ref_reject.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/ap_np.tli" --target {{host-target}} -o "{{dir}}/ref_np.s"
+exit nonzero
+stderr contains use `with-scratch` or a local non-escaping `arena.make`; region value would escape
+step noprebuilt-push-safe-ok
+run compile "{{dir}}/use/safe_ok.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/ap_np.tli" --target {{host-target}} -o "{{dir}}/safe_np.s"
+exit 0
+stderr empty
