@@ -344,6 +344,67 @@ file builtins_in_operand.tl
       (+= total (measure-step true)))
     total))
 end-file
+file other_enum.tl
+(defenum Other (Red) (Blue))
+end-file
+file variant_nested_expr_name.tl
+(import stdlib.iterator)
+(import stdlib.option)
+(import (option.option i64) as opt_i64)
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+(defmacro (id [e : Expr]) : Expr e)
+(defmacro (mk-none) : opt_i64.Option
+  `(id None))
+(defmacro (mk-some [v : Expr]) : opt_i64.Option
+  `(id (Some ,v)))
+(define (main) : i64
+  (let [total : i64 0]
+    (when true
+      (let [o : opt_i64.Option (mk-some 3)]
+        (let [n : opt_i64.Option (mk-none)]
+          (match o
+            [(Some v) (+= total v)]
+            [(None) unit])
+          (match n
+            [(Some _) (+= total 100)]
+            [(None) (+= total 1)]))))
+    (each None 2
+      (let [o : opt_i64.Option (mk-some 1)]
+        (let [n : opt_i64.Option (mk-none)]
+          (match o
+            [(Some v) (+= total v)]
+            [(None) unit])
+          (match n
+            [(Some _) (+= total 100)]
+            [(None) (+= total 1)]))))
+    total))
+end-file
+file variant_retarget_other_enum.tl
+(import stdlib.iterator)
+(import other_enum as oe)
+(defenum Color (Red) (Green))
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+(defmacro (mk-red) : Expr `Red)
+(define (main) : i64
+  (let [total : i64 0]
+    (when true
+      (let [c (mk-red)]
+        (match c
+          [(Red) (+= total 1)]
+          [(Green) unit]))
+      (let [o : oe.Other (mk-red)]
+        (match o
+          [(oe.Red) (+= total 2)]
+          [(oe.Blue) unit])))
+    (each Red 2
+      (let [o : oe.Other (mk-red)]
+        (match o
+          [(oe.Red) (+= total 3)]
+          [(oe.Blue) unit])))
+    total))
+end-file
 step same-prebuilt
 run run variant_same.tl --opt-level {{opt}}
 exit 3
@@ -368,6 +429,18 @@ exit 6
 step imported-expected-source
 run run variant_imported_expected.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
 exit 6
+step nested-expr-name-prebuilt
+run run variant_nested_expr_name.tl --opt-level {{opt}}
+exit 8
+step nested-expr-name-source
+run run variant_nested_expr_name.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 8
+step retarget-other-prebuilt
+run run variant_retarget_other_enum.tl --opt-level {{opt}}
+exit 9
+step retarget-other-source
+run run variant_retarget_other_enum.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 9
 step builtins-prebuilt
 run run builtins_in_operand.tl --opt-level {{opt}}
 exit 42
@@ -377,6 +450,9 @@ exit 42
 
 case macro-operand-dotted-capture
 cwd {{dir}}
+file foo/p.tl
+(defmacro (ten) : i64 `10)
+end-file
 file dotted_capture.tl
 (import stdlib.comptime)
 (defstruct Pair (x i64))
@@ -390,6 +466,51 @@ file dotted_capture.tl
 (define (main) : i64
   (with-p p (read-p-x)))
 end-file
+file self_mod_dotted_mod.tl
+(import stdlib.comptime)
+(defstruct Pair (x i64))
+(defmacro (with-p [name : Expr] [body : Expr]) : i64
+  (match name
+    [(comptime.Expr.Var binder)
+      (comptime.expr-let-scope binder `(Pair 41) body)]
+    [_ (comptime.comptime-error "expected var")]))
+(defmacro (read-m-x) : i64
+  `(+ self_mod_dotted_mod.x 1))
+(define (run) : i64
+  (with-p self_mod_dotted_mod (read-m-x)))
+end-file
+file self_mod_dotted.tl
+(import self_mod_dotted_mod as m)
+(define (main) : i64 (m.run))
+end-file
+file imported_mod_dotted.tl
+(import stdlib.comptime)
+(import foo.p)
+(defstruct Inner (x i64))
+(defstruct Outer (p Inner))
+(defmacro (with-foo [name : Expr] [body : Expr]) : i64
+  (match name
+    [(comptime.Expr.Var binder)
+      (comptime.expr-let-scope binder `(Outer (Inner 41)) body)]
+    [_ (comptime.comptime-error "expected var")]))
+(defmacro (read-foo-p-x) : i64
+  `(+ foo.p.x 1))
+(define (main) : i64
+  (with-foo foo (read-foo-p-x)))
+end-file
+file qualified_macro_in_operand.tl
+(import stdlib.iterator)
+(import foo.p)
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+(defmacro (add-ten) : i64
+  `(+ (foo.p.ten) 1))
+(define (main) : i64
+  (let [total : i64 0]
+    (each i 3
+      (+= total (add-ten)))
+    total))
+end-file
 step dotted-prebuilt
 run check dotted_capture.tl --opt-level {{opt}}
 exit 1
@@ -400,6 +521,32 @@ run check dotted_capture.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-ro
 exit 1
 stderr contains error[E0201]: typecheck: unbound name p
 stderr contains --> dotted_capture.tl:9:7
+step self-mod-dotted-prebuilt
+run check self_mod_dotted.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name self_mod_dotted_mod
+stderr contains --> self_mod_dotted_mod.tl:9:7
+step self-mod-dotted-source
+run check self_mod_dotted.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name self_mod_dotted_mod
+stderr contains --> self_mod_dotted_mod.tl:9:7
+step imported-mod-dotted-prebuilt
+run check imported_mod_dotted.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name foo
+stderr contains --> imported_mod_dotted.tl:11:7
+step imported-mod-dotted-source
+run check imported_mod_dotted.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name foo
+stderr contains --> imported_mod_dotted.tl:11:7
+step qualified-macro-prebuilt
+run run qualified_macro_in_operand.tl --opt-level {{opt}}
+exit 33
+step qualified-macro-source
+run run qualified_macro_in_operand.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 33
 
 case macro-operand-existing-hygiene
 opt 0

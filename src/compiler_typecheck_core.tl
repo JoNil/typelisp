@@ -96469,27 +96469,90 @@
 ;; index resolve the same variant without the expected type. Typed
 ;; macro-operand checks journal the rewrite and restore the written name.
 ;; The plain spelling for expected-enum bare-variant resolution: a direct
-;; source name, or an unbound free template name kept out of caller capture.
+;; source name, an unbound free template name kept out of caller capture, or
+;; a pure definition-module bare-variant `MacroGlobal` (with no non-variant
+;; value or struct conflict there), unwrapping unsettled `ExpressionName`s.
 (define (tc-expected-bare-variant-source-id
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name-id : i64]) : i64
-  (cond
-    [(tc-bare-variant-name-id? name-id) name-id]
-    [(and
-        (>= name-id (ci.intern-structural-key-base))
-        (not (tc-name-lexically-bound-id? env name-id)))
-      (match (cis.intern-structural-session-macro-local-record-for-raw
-        (tc-context-structural-session ctx)
-        name-id)
-        [(Some record)
-          (if (and
-            (macro-hygiene-free-local-scope? record.scope-id)
-            (tc-bare-variant-name-id? record.source-name-id))
-            record.source-name-id
-            -1)]
-        [(No) -1])]
-    [else -1]))
+  (if (tc-bare-variant-name-id? name-id)
+    name-id
+    (let
+      [probe-id : i64 (macro-expression-probe-name-id ctx env name-id)]
+      (cond
+        [(or
+            (tc-name-lexically-bound-id? env name-id)
+            (tc-name-lexically-bound-id? env probe-id))
+          -1]
+        [(tc-bare-variant-name-id? probe-id) probe-id]
+        [(>= probe-id (ci.intern-structural-key-base))
+          (let
+            [session : cis.InternStructuralSessionHandle
+              (tc-context-structural-session ctx)]
+            (match (cis.intern-structural-session-macro-local-record-for-raw
+              session
+              probe-id)
+              [(Some record)
+                (if (and
+                  (macro-hygiene-free-local-scope? record.scope-id)
+                  (tc-bare-variant-name-id? record.source-name-id))
+                  record.source-name-id
+                  -1)]
+              [(No)
+                (match (cis.intern-structural-session-macro-global-record-for-raw
+                  session
+                  probe-id)
+                  [(Some record)
+                    (let
+                      [src : i64 record.source-name-id]
+                      [def-mod : i64
+                        (macro-source-module-id record.definition-module-id)]
+                      [symbols : (& ctx csym.CompilerSymbols)
+                        (tc-context-symbols ctx)]
+                      [val-sym : i64
+                        (csym.compiler-symbols-lookup-value-in-module-id-or
+                          symbols
+                          def-mod
+                          src
+                          (csym.compiler-symbols-missing-handle))]
+                      [ty-sym : i64
+                        (csym.compiler-symbols-lookup-type-in-module-id-or
+                          symbols
+                          def-mod
+                          src
+                          (csym.compiler-symbols-missing-handle))]
+                      (if (and
+                        (match record.role
+                          [(Context) true]
+                          [_ false])
+                        (tc-bare-variant-name-id? src)
+                        (tc-bare-variant-declared-name? ctx src)
+                        (>= (tc-bare-variant-module-entry def-mod src) 0)
+                        (or
+                          (not (csym.compiler-symbols-handle-found? val-sym))
+                          (=
+                            (csym.compiler-symbol-handle-kind val-sym)
+                            (csym.compiler-symbol-kind-enum-variant))
+                          (not
+                            (csym.compiler-symbols-handle-declared-in?
+                              symbols
+                              val-sym
+                              def-mod)))
+                        (not
+                          (and
+                            (csym.compiler-symbols-handle-found? ty-sym)
+                            (=
+                              (csym.compiler-symbol-handle-kind ty-sym)
+                              (csym.compiler-symbol-kind-defstruct))
+                            (csym.compiler-symbols-handle-declared-in?
+                              symbols
+                              ty-sym
+                              def-mod))))
+                        src
+                        -1))]
+                  [(No) -1])]))]
+        [else -1]))))
 
 (define (tc-expected-bare-variant-retarget!
   [ctx : TcContext]
@@ -133013,26 +133076,54 @@
                                               macro-expression-operand-depth)
                                             0)
                                           (let
+                                            [def-ctx : TcContext
+                                              (macro-hygiene-definition-context
+                                                ctx
+                                                macro-name.definition-module-id)]
                                             [def-mod : i64
                                               (macro-source-module-id
                                                 macro-name.definition-module-id)]
-                                            [module-path : i64
-                                              (ci.intern-dotted-prefix-id
-                                                source-id)]
-                                            (and
-                                              (not (= module-path def-mod))
-                                              (not
-                                                (tc-imported-module-identity-id?
-                                                  (macro-hygiene-definition-context
-                                                    ctx
-                                                    macro-name.definition-module-id)
-                                                  module-path))
-                                              (match (tc-lazy-import-stub-target-id-for-state
-                                                env.state
-                                                def-mod
-                                                leading-id)
-                                                [(Some _) false]
-                                                [(No) true]))))]
+                                            (not
+                                              (or
+                                                (and
+                                                  env.operand?
+                                                  (or
+                                                    (= source-id def-mod)
+                                                    (tc-imported-module-identity-id?
+                                                      def-ctx
+                                                      source-id)))
+                                                (and
+                                                  (or
+                                                    tc-macro-hygiene-call-head?
+                                                    env.operand?)
+                                                  (macro-call-callee-maybe-macro-ref?
+                                                    (tc-context-expr-bases ctx)
+                                                    env.state
+                                                    (&
+                                                      (ast.AstExpr.Var
+                                                        source-id)))
+                                                  (match (tc-context-program
+                                                    ctx)
+                                                    [(Program decls-box)
+                                                      (match (macro-call-decl
+                                                        def-ctx
+                                                        (&
+                                                          (ast.AstExpr.Var
+                                                            source-id))
+                                                        (& (deref decls-box))
+                                                        (&
+                                                          (ast.AstExpr.Var
+                                                            source-id)))
+                                                        [(Ok
+                                                            (MacroMaybeDecl.Some
+                                                              _
+                                                              _
+                                                              _
+                                                              _
+                                                              _
+                                                              _))
+                                                          true]
+                                                        [_ false])]))))))]
                                       (cond
                                         ;; A call through a qualifier only the use site supplies is looked up
                                         ;; in the definition context: the ordinary unknown qualified name.
