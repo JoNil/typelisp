@@ -18,6 +18,14 @@ gate_compiler
 gate_compiler_absolute
 gate_require_compiler
 
+case "${TYPELISP_COMPILE_PROFILE_WORKERS-6}" in
+    1 | 2 | 3 | 4 | 5 | 6) COMPILE_PROFILE_WORKERS=${TYPELISP_COMPILE_PROFILE_WORKERS-6} ;;
+    *) echo "TYPELISP_COMPILE_PROFILE_WORKERS must be an integer from 1 to 6: $TYPELISP_COMPILE_PROFILE_WORKERS" >&2; exit 2 ;;
+esac
+if [ "${TYPELISP_COMPILE_PROFILE_WORKERS+x}" != x ] && [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+    COMPILE_PROFILE_WORKERS=1
+fi
+
 WORKDIR="$ROOT/target/compile-profile-verify/$NL_HOST_OS"
 rm -rf "$WORKDIR"
 mkdir -p "$WORKDIR"
@@ -1474,15 +1482,38 @@ run_identity_differential() {
 
 # One main.tl compile runs at a time: the detail build, then the selfhost probe,
 # which builds the compact-summary CLI with it alongside the fixture workers.
-( lane profile-build run_profile_build ) > "$WORKDIR/lane-profile-build.log" 2>&1 &
-_pid_profile_build=$!
-( lane compiler run_compiler_lane ) > "$WORKDIR/lane-compiler.log" 2>&1 &
-_pid_compiler=$!
-ACTIVE_BG_PIDS="$_pid_profile_build $_pid_compiler"
+ACTIVE_LANES=
+_active_count=0
+wait_lane() {
+    _wl_id=$1
+    eval "_wl_pid=\$_pid_$_wl_id"
+    _wl_rc=0
+    wait "$_wl_pid" || _wl_rc=$?
+    eval "_rc_$_wl_id=\$_wl_rc"
+    _wl_next_lanes=
+    _wl_next_pids=
+    for _wl_other in $ACTIVE_LANES; do
+        [ "$_wl_other" != "$_wl_id" ] || continue
+        eval "_wl_opid=\$_pid_$_wl_other"
+        _wl_next_lanes="${_wl_next_lanes:+$_wl_next_lanes }$_wl_other"
+        _wl_next_pids="${_wl_next_pids:+$_wl_next_pids }$_wl_opid"
+    done
+    ACTIVE_LANES=$_wl_next_lanes
+    ACTIVE_BG_PIDS=$_wl_next_pids
+    _active_count=$((_active_count - 1))
+}
+start_lane() {
+    [ "$_active_count" -lt "$COMPILE_PROFILE_WORKERS" ] || wait_lane "${ACTIVE_LANES%% *}"
+    ( lane "$2" "$3" ) > "$WORKDIR/lane-$2.log" 2>&1 &
+    eval "_pid_$1=\$!"
+    ACTIVE_LANES="${ACTIVE_LANES:+$ACTIVE_LANES }$1"
+    ACTIVE_BG_PIDS="${ACTIVE_BG_PIDS:+$ACTIVE_BG_PIDS }$!"
+    _active_count=$((_active_count + 1))
+}
 
-_rc_profile_build=0
-wait "$_pid_profile_build" || _rc_profile_build=$?
-ACTIVE_BG_PIDS="$_pid_compiler"
+start_lane profile_build profile-build run_profile_build
+[ "$COMPILE_PROFILE_WORKERS" -eq 1 ] || start_lane compiler compiler run_compiler_lane
+wait_lane profile_build
 cat "$WORKDIR/lane-profile-build.log" || true
 if [ "$_rc_profile_build" -ne 0 ]; then
     cleanup_bg_pids
@@ -1497,31 +1528,15 @@ if [ -n "${TYPELISP_COMPILE_PROFILE_CLI_PATH_FILE:-}" ]; then
     printf '%s\n' "$PROFILE_BIN" > "$TYPELISP_COMPILE_PROFILE_CLI_PATH_FILE"
 fi
 
-( lane surface run_surface_lane ) > "$WORKDIR/lane-surface.log" 2>&1 &
-_pid_surface=$!
-( lane fixtures-a run_profile_fixtures_a ) > "$WORKDIR/lane-fixtures-a.log" 2>&1 &
-_pid_fixtures_a=$!
-( lane fixtures-b run_profile_fixtures_b ) > "$WORKDIR/lane-fixtures-b.log" 2>&1 &
-_pid_fixtures_b=$!
-( lane comptime-host run_comptime_host_smoke ) > "$WORKDIR/lane-comptime-host.log" 2>&1 &
-_pid_comptime_host=$!
-( lane identity run_identity_differential ) > "$WORKDIR/lane-identity.log" 2>&1 &
-_pid_identity=$!
-ACTIVE_BG_PIDS="$_pid_compiler $_pid_surface $_pid_fixtures_a $_pid_fixtures_b $_pid_comptime_host $_pid_identity"
-
-_rc_compiler=0
-_rc_surface=0
-_rc_fixtures_a=0
-_rc_fixtures_b=0
-_rc_comptime_host=0
-_rc_identity=0
-wait "$_pid_compiler" || _rc_compiler=$?
-wait "$_pid_surface" || _rc_surface=$?
-wait "$_pid_fixtures_a" || _rc_fixtures_a=$?
-wait "$_pid_fixtures_b" || _rc_fixtures_b=$?
-wait "$_pid_comptime_host" || _rc_comptime_host=$?
-wait "$_pid_identity" || _rc_identity=$?
-ACTIVE_BG_PIDS=
+[ "$COMPILE_PROFILE_WORKERS" -ne 1 ] || start_lane compiler compiler run_compiler_lane
+start_lane surface surface run_surface_lane
+start_lane fixtures_a fixtures-a run_profile_fixtures_a
+start_lane fixtures_b fixtures-b run_profile_fixtures_b
+start_lane comptime_host comptime-host run_comptime_host_smoke
+start_lane identity identity run_identity_differential
+for _wl_rem in $ACTIVE_LANES; do
+    wait_lane "$_wl_rem"
+done
 
 cat "$WORKDIR/lane-fixtures-a.log" || true
 cat "$WORKDIR/lane-surface.log" || true
