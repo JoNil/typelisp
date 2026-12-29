@@ -422,11 +422,25 @@
 ;; Cancel counters (pure arithmetic globals — zero syscalls/crypto_random!)
 (define test-cancel-countdown : i64
   0)
+(define test-cancel-polls : i64
+  0)
 
 (define (cancel-always) : bool
   true)
 
 (define (cancel-after-countdown) : bool
+  (if (<= test-cancel-countdown 0)
+    true
+    (begin
+      (-= test-cancel-countdown 1)
+      false)))
+
+(define (cancel-count-and-continue) : bool
+  (+= test-cancel-polls 1)
+  false)
+
+(define (cancel-count-after-countdown) : bool
+  (+= test-cancel-polls 1)
   (if (<= test-cancel-countdown 0)
     true
     (begin
@@ -2664,4 +2678,176 @@
       (dir-entry-count (& scratch-root))
       0
       "scratch root empty after streaming benchmark")
+    (cleanup-test-tree (& root))))
+
+;; ============================================================================
+;; 11. Iterative Multi-Poll Child Await: O(1) Stack, Bounded Heap & Cancel
+;; ============================================================================
+(test
+  iterative-await-multi-poll-bounded-memory-and-cancel
+  (let
+    [root (make-test-root "typelisp-snap-poll")]
+    [out-dir (join-path (& root) "out")]
+    [scratch-root (join-path (& root) "scratch")]
+    (make-dir-checked (& out-dir))
+    (make-dir-checked (& scratch-root))
+    (let
+      [wait-exe
+        (make-test-executable-bytes
+          "#!/bin/sh\nsleep 0.35\necho multi-poll-ok\nexit 0\n")]
+      [slow-exe (make-test-executable-bytes "#!/bin/sh\nsleep 20\nexit 0\n")]
+      [wait-name (test-exec-dest-name "wait-bin")]
+      [slow-name (test-exec-dest-name "slow-poll-bin")]
+      [refs-wait
+        (publish-one-component-dir!
+          (& out-dir)
+          "gen-wait"
+          "exe"
+          (& wait-name)
+          rooted.ExecutableFile
+          (byte_buf.as-bytes (& wait-exe)))]
+      [refs-slow
+        (publish-one-component-dir!
+          (& out-dir)
+          "gen-slow-poll"
+          "exe"
+          (& slow-name)
+          rooted.ExecutableFile
+          (byte_buf.as-bytes (& slow-exe)))]
+      [cfg (snap.default-snapshot-config)]
+      (with
+        ([gen-wait
+            (resolve-refs-checked (& out-dir) (& refs-wait))
+            txn.drop-verified-generation]
+          [gen-slow
+            (resolve-refs-checked (& out-dir) (& refs-slow))
+            txn.drop-verified-generation])
+        ;; (a) Natural completion across ~25-40 WaitTimedOut poll slices:
+        ;; verifies bounded live/peak heap and constant-stack iteration.
+        (match (snap.materialize-run-snapshot!
+          (& scratch-root)
+          (& cfg)
+          (&mut gen-wait)
+          "exe"
+          "exe"
+          (& wait-name)
+          rooted.never-cancelled)
+          [(SnapshotErr _) (test.assert-true false "mat multi-poll wait")]
+          [(SnapshotOkResult s)
+            (set! test-cancel-polls 0)
+            (profile.alloc-reset-peak)
+            (let
+              [alloc-before : i64 (profile.alloc-total)]
+              [live-before : i64 (profile.alloc-live)]
+              [argv
+                (cfg
+                  windows
+                  (process.args-cons
+                    "/C"
+                    (process.args-single
+                      "for /L %i in (1,1,30000) do @rem&& echo multi-poll-ok"))
+                  (process.args-empty))]
+              [rep
+                (snap.run-executable-snapshot!
+                  s
+                  argv
+                  (process.ProcessNoString)
+                  (process.env-empty)
+                  cancel-count-and-continue)]
+              [alloc-delta : i64 (- (profile.alloc-total) alloc-before)]
+              [peak-delta : i64 (- (profile.alloc-peak) live-before)]
+              (test.assert-true
+                (match rep.status
+                  [(ProcessSucceeded) true]
+                  [_ false])
+                "multi-poll child succeeded")
+              (test.assert-true rep.started "multi-poll child started")
+              (test.assert-true
+                (snap.process-report-fully-clean? (& rep))
+                "multi-poll child and snapshot cleanup fully clean")
+              (test.assert-true
+                (string.contains (& rep.stdout) "multi-poll-ok")
+                "multi-poll stdout preserved")
+              (test.assert-true
+                (>= test-cancel-polls 10)
+                "exercised many 10 ms WaitTimedOut poll iterations")
+              (test.assert-true
+                (< peak-delta 1048576)
+                "peak live heap stays bounded (< 1 MiB) across multi-poll wait")
+              (test.assert-true
+                (< alloc-delta 2097152)
+                "total allocs stay bounded (< 2 MiB) across multi-poll wait"))])
+        ;; (b) Cancellation after 20 WaitTimedOut poll slices:
+        ;; verifies cancel is polled once per iteration (2 pre-start + 21 loop
+        ;; checks = 23 total calls) and reaps child + cleans scratch cleanly.
+        (match (snap.materialize-run-snapshot!
+          (& scratch-root)
+          (& cfg)
+          (&mut gen-slow)
+          "exe"
+          "exe"
+          (& slow-name)
+          rooted.never-cancelled)
+          [(SnapshotErr _) (test.assert-true false "mat multi-poll cancel")]
+          [(SnapshotOkResult s)
+            (set! test-cancel-polls 0)
+            (set! test-cancel-countdown 22)
+            (profile.alloc-reset-peak)
+            (let
+              [alloc-before : i64 (profile.alloc-total)]
+              [live-before : i64 (profile.alloc-live)]
+              [t0 : i64
+                (match (time.monotonic-ms)
+                  [(OkTimeMs ms) ms]
+                  [(ErrTimeMs _) 0])]
+              [argv
+                (cfg
+                  windows
+                  (process.args-cons
+                    "/C"
+                    (process.args-single "for /L %i in (1,1,99999999) do @rem"))
+                  (process.args-empty))]
+              [rep
+                (snap.run-executable-snapshot!
+                  s
+                  argv
+                  (process.ProcessNoString)
+                  (process.env-empty)
+                  cancel-count-after-countdown)]
+              [t1 : i64
+                (match (time.monotonic-ms)
+                  [(OkTimeMs ms) ms]
+                  [(ErrTimeMs _) 0])]
+              [elapsed-ms : i64
+                (if (>= t1 t0)
+                  (- t1 t0)
+                  0)]
+              [alloc-delta : i64 (- (profile.alloc-total) alloc-before)]
+              [peak-delta : i64 (- (profile.alloc-peak) live-before)]
+              (test.assert-true
+                (match rep.status
+                  [(ProcessCancelled) true]
+                  [_ false])
+                "multi-poll cancel classified")
+              (test.assert-true rep.started "multi-poll cancel child started")
+              (test.assert-true
+                (snap.cleanup-ok? (& rep.cleanup))
+                "cleanup clean after multi-poll cancel")
+              (test.assert-i64-eq
+                test-cancel-polls
+                23
+                "exact poll count: 2 pre-start + 21 loop iterations")
+              (test.assert-true
+                (>= elapsed-ms 100)
+                "actually waited across 20 poll slices before cancel")
+              (test.assert-true
+                (< peak-delta 1048576)
+                "peak live heap bounded (< 1 MiB) during multi-poll cancel")
+              (test.assert-true
+                (< alloc-delta 2097152)
+                "total allocs bounded (< 2 MiB) during multi-poll cancel"))])))
+    (test.assert-i64-eq
+      (dir-entry-count (& scratch-root))
+      0
+      "scratch root empty after multi-poll tests")
     (cleanup-test-tree (& root))))

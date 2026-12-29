@@ -2450,24 +2450,23 @@
   (AwaitCancelled))
 
 (define (await-child-cancellable
-  [child : (&mut process.ProcessChild)]
+  [started : process.ProcessChild]
   [cancel : (-> bool)]) : AwaitOutcome
-  (when
-    (cancel)
-    (match (process.terminate-and-wait child)
-      [(OkProcessOutput _) (return (AwaitCancelled))]
-      [(ErrProcessOutput err) (return (AwaitWaitErr err))]))
-  (match (process.wait-for child snapshot-process-cancel-poll-ms)
-    [(ProcessWaitReady out) (AwaitFinished out)]
-    [(ProcessWaitErr err) (AwaitWaitErr err)]
-    [(ProcessWaitTimeout running)
-      (with
-        ([pending running process.cleanup-process-child])
-        (if (cancel)
-          (match (process.terminate-and-wait (&mut pending))
-            [(OkProcessOutput _) (AwaitCancelled)]
-            [(ErrProcessOutput err) (AwaitWaitErr err)])
-          (await-child-cancellable (&mut pending) cancel)))]))
+  (with
+    ([child started process.cleanup-process-child])
+    (while true
+      (when
+        (cancel)
+        (match (process.terminate-and-wait (&mut child))
+          [(OkProcessOutput _) (return (AwaitCancelled))]
+          [(ErrProcessOutput err) (return (AwaitWaitErr err))]))
+      (match (process.wait-for (&mut child) snapshot-process-cancel-poll-ms)
+        [(ProcessWaitReady out) (return (AwaitFinished out))]
+        [(ProcessWaitErr err) (return (AwaitWaitErr err))]
+        [(ProcessWaitTimeout running)
+          (process.cleanup-process-child child)
+          (set! child running)]))
+    (AwaitCancelled)))
 
 (define (exec-command-with-live-snapshot
   [snapshot : (& ConsumerSnapshot)]
@@ -2523,26 +2522,24 @@
         true
         (no-cleanup-report))]
     [(OkProcessChild started)
-      (with
-        ([child started process.cleanup-process-child])
-        (when
-          (match snapshot.inner.state.fault
-            [(SnapshotFaultProcessWaitFailure) true]
-            [_ false])
+      (if (match snapshot.inner.state.fault
+        [(SnapshotFaultProcessWaitFailure) true]
+        [_ false])
+        (with
+          ([child started process.cleanup-process-child])
           (let
             [_reaped : process.ResultProcessOutput
               (process.terminate-and-wait (&mut child))]
-            (return
-              (SnapshotProcessReport
-                (ProcessWaitFailed)
-                true
-                -1
-                ""
-                ""
-                (process.ProcessWaitFailed "injected process wait failure")
-                true
-                (no-cleanup-report)))))
-        (match (await-child-cancellable (&mut child) cancel)
+            (SnapshotProcessReport
+              (ProcessWaitFailed)
+              true
+              -1
+              ""
+              ""
+              (process.ProcessWaitFailed "injected process wait failure")
+              true
+              (no-cleanup-report))))
+        (match (await-child-cancellable started cancel)
           [(AwaitFinished out)
             (SnapshotProcessReport
               (if (= out.status 0)
