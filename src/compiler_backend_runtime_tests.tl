@@ -614,12 +614,12 @@
         (and
           (= (string.string-length (& linux-ordinary-alloc)) 7653)
           (= (hash.string-key (& linux-ordinary-alloc)) 2024673371)
-          (= (string.string-length (& linux-profile-ordinary-alloc)) 13653)
-          (= (hash.string-key (& linux-profile-ordinary-alloc)) 1263184419)
+          (= (string.string-length (& linux-profile-ordinary-alloc)) 14033)
+          (= (hash.string-key (& linux-profile-ordinary-alloc)) 359894728)
           (= (string.string-length (& windows-ordinary-alloc)) 13874)
           (= (hash.string-key (& windows-ordinary-alloc)) 1137779280)
-          (= (string.string-length (& windows-profile-ordinary-alloc)) 20547)
-          (= (hash.string-key (& windows-profile-ordinary-alloc)) 2137171928))
+          (= (string.string-length (& windows-profile-ordinary-alloc)) 21820)
+          (= (hash.string-key (& windows-profile-ordinary-alloc)) 1216622535))
         "ordinary tl_alloc assembly matches the reviewed base/profile payloads")
       (test.assert-true
         (and
@@ -891,4 +891,77 @@
         (compiler-backend-runtime-test-contains?
           (& windows-full-externs)
           ".extern QueryPerformanceCounter")
-        "full Windows externs include the entry clock dependency"))))
+        "full Windows externs include the entry clock dependency")
+      (test.assert-true
+        (and
+          (not
+            (compiler-backend-runtime-test-contains?
+              (& windows-min-externs)
+              ".extern TlsAlloc"))
+          (compiler-backend-runtime-test-contains?
+            (& windows-full-externs)
+            ".extern TlsAlloc")
+          (not
+            (compiler-backend-runtime-test-contains?
+              (& windows-min-data)
+              "tl_profile_tls_offset:"))
+          (compiler-backend-runtime-test-contains?
+            (& windows-full-data)
+            "tl_profile_tls_offset:\n    .zero 4\n    .balign 8\ntl_profile_main_counters:\n    .zero 24")
+          (not
+            (compiler-backend-runtime-test-contains?
+              (& windows-min-functions)
+              "call TlsAlloc"))
+          (compiler-backend-runtime-test-contains?
+            (& windows-full-functions)
+            "call TlsAlloc\n    cmpl $64, %eax\n    jae .L_tl_profile_tls_failed")
+          (compiler-backend-runtime-test-contains?
+            (& windows-full-functions)
+            "subq $72, %rsp\n    .seh_stackalloc 72")
+          (compiler-backend-runtime-test-contains?
+            (& windows-full-functions)
+            "movl tl_profile_tls_offset(%rip), %ecx")
+          (compiler-backend-runtime-test-contains?
+            (& linux-full-data)
+            "tl_backtrace_stack_high:\n    .zero 8\n    .globl tl_profile_alloc_total_bytes\ntl_profile_alloc_total_bytes:\n    .zero 8")
+          (compiler-backend-runtime-test-contains?
+            (& linux-full-functions)
+            "%fs:tl_profile_alloc_total_bytes@tpoff")
+          (not
+            (compiler-backend-runtime-test-contains?
+              (& linux-full-functions)
+              "tl_profile_alloc_total_bytes(%rip)")))
+        "profile counters use ELF TLS on Linux and TEB TLS slots on Windows, gated on profile"))))
+
+(test
+  compiler-backend-shared-object-profile-tls-rewrite
+  (match (be_data.compiler-backend-shared-object-tls-line
+    "    addq $8, %fs:tl_profile_alloc_total_bytes@tpoff"
+    "tl_alloc8")
+    [(Ok text)
+      (test.assert-true
+        (string.eq
+          (& text)
+          "    movq tl_profile_alloc_total_bytes@gottpoff(%rip), %r11\n    addq $8, %fs:(%r11)")
+        "shared-object rewriter lowers profile TLS addq with dead %r11")]
+    [(Err msg) (test.assert-true false msg)])
+  (match (be_data.compiler-backend-shared-object-tls-line
+    "    cmpq %fs:tl_profile_alloc_peak_bytes@tpoff, %r10"
+    "tl_alloc")
+    [(Ok text)
+      (test.assert-true
+        (string.eq
+          (& text)
+          "    movq tl_profile_alloc_peak_bytes@gottpoff(%rip), %r11\n    cmpq %fs:(%r11), %r10")
+        "shared-object rewriter lowers profile TLS cmpq with dead %r11")]
+    [(Err msg) (test.assert-true false msg)])
+  (match (be_data.compiler-backend-shared-object-tls-line
+    "    subq %r11, %fs:tl_profile_alloc_live_bytes@tpoff"
+    "tl_region_reset")
+    [(Ok text)
+      (test.assert-true
+        (string.eq
+          (& text)
+          "    movq tl_profile_alloc_live_bytes@gottpoff(%rip), %rax\n    subq %r11, %fs:(%rax)")
+        "shared-object rewriter lowers profile TLS subq in tl_region_reset with dead %rax")]
+    [(Err msg) (test.assert-true false msg)]))

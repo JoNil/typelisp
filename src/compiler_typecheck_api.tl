@@ -48,7 +48,8 @@
   (pools ast.AstNodePoolContext)
   (intern-state ci.InternCompatState)
   (semantic-observer tc_core.TcSemanticObserver)
-  (retain-global-call-effects bool))
+  (retain-global-call-effects bool)
+  (clear-source-caches bool))
 
 ;; One typecheck run borrowing caller-owned loader and prefix-cache state.
 (defstruct TypecheckBorrowedRequest
@@ -65,7 +66,8 @@
   (pools ast.AstNodePoolContext)
   (intern-state ci.InternCompatState)
   (semantic-observer tc_core.TcSemanticObserver)
-  (retain-global-call-effects bool))
+  (retain-global-call-effects bool)
+  (clear-source-caches bool))
 
 ;; A serial/test run: the serial loader, prefix-cache and job state, and the
 ;; active pools and intern state, captured in that order.
@@ -94,7 +96,8 @@
       pools
       (ci.intern-compat-state-capture-active)
       (tc_core.TcSemanticObserver 0)
-      false)))
+      false
+      true)))
 
 (define (typecheck-compiler-request [request : TypecheckRequest])
   (:cold) : tc_core.ResultCompilerTypecheck
@@ -150,6 +153,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
   [intern-state : (&mut ci.InternCompatState)]
+  [clear-source-caches : bool]
   [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)])
   (:cold) : tc_core.ResultMacroExpand
   (tc_core.tc-spmd-inline-helper-stack-reset-for-job! job-state)
@@ -172,6 +176,12 @@
     (ci.intern-compat-state-install! intern-state)
     (match generated-result
       [(Ok generated generated-paths)
+        ;; Expansion starts from the generated program alone, as in `build`.
+        (when
+          clear-source-caches
+          (tc_core.compiler-typecheck-clear-macro-expanded-source-caches-for-job!
+            job-state
+            (ci.intern-source-name-session-handle-from-state intern-state)))
         (let
           [expanded : tc_core.ResultMacroExpand
             (tc_core.macro-expand-program-with-paths-and-pools-roots-cfg-with-load-state-and-job-state-and-intern-state
@@ -275,7 +285,8 @@
             pools
             intern-state
             _semantic-observer
-            _retain-global-call-effects)
+            _retain-global-call-effects
+            clear-source-caches)
           (let
             [intern-state : ci.InternCompatState intern-state]
             (typecheck-compiler-generate-and-expand!
@@ -288,6 +299,7 @@
               cfgs
               pools
               (&mut intern-state)
+              clear-source-caches
               typecheck-post-expand-keep))])]
     (tc_core.tc-job-state-set-defer-interface-projection! job prev-defer)
     (tc_core.tc-module-decl-index-release!
@@ -323,6 +335,7 @@
         (typecheck-compiler-source-language-cfgs)
         pools
         (&mut intern-state)
+        true
         typecheck-post-expand-keep)
         [(Ok expanded expanded-paths) (Ok expanded expanded-paths)]
         [(Err diag) (Err diag)])]
@@ -370,7 +383,8 @@
             pools
             request-intern-state
             _semantic-observer
-            retain-global-call-effects)
+            retain-global-call-effects
+            clear-source-caches)
           (let
             [_pipeline-probe : unit
               (cfg test (+= compiler-typecheck-pipeline-runs 1) unit)]
@@ -387,6 +401,7 @@
                 cfgs
                 pools
                 (&mut intern-state)
+                clear-source-caches
                 post-expand)
                 [(Ok expanded expanded-paths)
                   (match (typecheck-compiler-specialize-expanded!
@@ -451,7 +466,8 @@
         pools
         intern-state
         semantic-observer
-        retain-global-call-effects)
+        retain-global-call-effects
+        clear-source-caches)
       (typecheck-compiler-borrowed-request-checked-with-post-expand
         (TypecheckBorrowedRequest
           (&mut load-state)
@@ -466,7 +482,8 @@
           pools
           intern-state
           semantic-observer
-          retain-global-call-effects)
+          retain-global-call-effects
+          clear-source-caches)
         post-expand)]))
 
 (define (typecheck-compiler-program-with-paths-checked-cache

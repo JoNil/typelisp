@@ -34,13 +34,18 @@
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList])
   (:cold) : tc_core.ResultCompilerTypecheckChecked
-  (tc_api.typecheck-compiler-program-with-paths-checked-cache
-    program
-    paths
-    (svec.new)
-    ""
-    (tc_api.typecheck-compiler-source-language-cfgs)
-    (tc_core.tc-prefix-default-cache-scope)))
+  (let
+    [request : tc_api.TypecheckRequest
+      (tc_api.typecheck-request-serial
+        program
+        paths
+        (svec.new)
+        ""
+        (tc_api.typecheck-compiler-source-language-cfgs)
+        (tc_core.tc-prefix-default-cache-scope))]
+    ;; Direct in-memory callers may seed surface summaries before this entry.
+    (set! request.clear-source-caches false)
+    (tc_api.typecheck-compiler-request-checked request)))
 
 (define (typecheck-compiler-program [program : ast.AstProgram])
   (:cold) : tc_core.ResultCompilerTypecheck

@@ -1558,7 +1558,7 @@
               (< r n)
               (or (>= r cnt) (!= (bit-and (array-ref facts.fnflow.ext r) 3) 0)))
             (set! (array-ref vis r) true))))
-      (tc.tc-arena-store-reach! (& qg) (&mut vis))
+      (tc.tc-arena-store-reach! (& qg) (&mut vis) (& (__tl_make-array bool 0)))
       (for [u (iterator.range cnt n)]
         (when
           (and (array-ref vis u) (not (array-ref lam u)))
@@ -5187,7 +5187,8 @@
           pools
           request-intern-state
           _semantic-observer
-          retain-global-call-effects)
+          retain-global-call-effects
+          _clear-source-caches)
         (let
           [intern-state : intern.InternCompatState request-intern-state]
           (tc.tc-spmd-inline-helper-stack-reset-for-job! job-state)
@@ -5306,7 +5307,8 @@
           pools
           intern-state
           semantic-observer
-          retain-global-call-effects)
+          retain-global-call-effects
+          clear-source-caches)
         (tli-typecheck-for-extract-and-lower-with-templates
           (api.TypecheckBorrowedRequest
             (&mut load-state)
@@ -5321,7 +5323,8 @@
             pools
             intern-state
             semantic-observer
-            retain-global-call-effects)
+            retain-global-call-effects
+            clear-source-caches)
           false
           (&mut templates))])))
 

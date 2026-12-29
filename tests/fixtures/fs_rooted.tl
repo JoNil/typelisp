@@ -690,6 +690,343 @@
       0
       82)))
 
+(define (streaming-tests [parent : (& rooted.Directory)]) : i64
+  (with
+    ([dir
+        (rooted.create-directory parent "stream" rooted.never-cancelled)
+        rooted.drop-directory])
+    (unless
+      (rooted.ok? (rooted.directory-status (& dir)).operation)
+      (return 110))
+    (let
+      [before (close-count)]
+      [part-a : String "pay"]
+      [part-b : String "load"]
+      [other-text : String "different"]
+      (with
+        ([file
+            (rooted.create-file (& dir) "streamed" rooted.never-cancelled)
+            rooted.drop-file])
+        (unless
+          (rooted.ok? (rooted.file-status (& file)).operation)
+          (return 111))
+        (cfg
+          windows
+          (native.inject! native.ShortWrite)
+          (native.linux-rooted-test-set-write-max! 2))
+        (let
+          [w1
+            (rooted.write-chunk!
+              (&mut file)
+              (byte_buf.str-as-bytes (& part-a))
+              3
+              rooted.never-cancelled)]
+          [w2
+            (rooted.write-chunk!
+              (&mut file)
+              (byte_buf.str-as-bytes (& part-b))
+              4
+              rooted.never-cancelled)]
+          (cfg
+            windows
+            (native.inject! native.Normal)
+            (native.linux-rooted-test-set-write-max! 0))
+          (unless
+            (and (rooted.ok? w1) (rooted.ok? w2) (= (close-count) before))
+            (return 112)))
+        (let
+          [sealed
+            (rooted.seal!
+              (&mut file)
+              rooted.ExecutableFile
+              true
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (rooted.finished? sealed)
+              sealed.executable
+              (= (close-count) (+ before 1))
+              (closed?
+                (rooted.write-chunk!
+                  (&mut file)
+                  (byte_buf.str-as-bytes (& part-a))
+                  3
+                  rooted.never-cancelled))
+              (closed?
+                (rooted.seal!
+                  (&mut file)
+                  rooted.RegularFile
+                  false
+                  rooted.never-cancelled).status.operation))
+            (return 113))))
+      ;; Sticky LengthMismatch on write-chunk! leaves handle open until seal!.
+      (with
+        ([sticky
+            (rooted.create-file (& dir) "sticky" rooted.never-cancelled)
+            rooted.drop-file])
+        (let
+          [bad
+            (rooted.write-chunk!
+              (&mut sticky)
+              (byte_buf.str-as-bytes (& part-a))
+              4
+              rooted.never-cancelled)]
+          [second
+            (rooted.write-chunk!
+              (&mut sticky)
+              (byte_buf.str-as-bytes (& part-a))
+              3
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (match bad
+                [(LengthMismatch) true]
+                [_ false])
+              (match second
+                [(LengthMismatch) true]
+                [_ false])
+              (= (close-count) (+ before 1)))
+            (return 114)))
+        (let
+          [sealed
+            (rooted.seal!
+              (&mut sticky)
+              rooted.RegularFile
+              true
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (match sealed.status.operation
+                [(LengthMismatch) true]
+                [_ false])
+              (rooted.ok? sealed.status.close)
+              (= (close-count) (+ before 2))
+              (closed?
+                (rooted.seal!
+                  (&mut sticky)
+                  rooted.RegularFile
+                  false
+                  rooted.never-cancelled).status.operation))
+            (return 115))))
+      ;; Cancelled write-chunk! sticks until seal!.
+      (with
+        ([cancelled-file
+            (rooted.create-file (& dir) "cancelled" rooted.never-cancelled)
+            rooted.drop-file])
+        (let
+          [w
+            (rooted.write-chunk!
+              (&mut cancelled-file)
+              (byte_buf.str-as-bytes (& part-a))
+              3
+              cancel)]
+          (unless
+            (and
+              (match w
+                [(Cancelled) true]
+                [_ false])
+              (= (close-count) (+ before 2)))
+            (return 116)))
+        (let
+          [sealed
+            (rooted.seal!
+              (&mut cancelled-file)
+              rooted.RegularFile
+              false
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (match sealed.status.operation
+                [(Cancelled) true]
+                [_ false])
+              (rooted.ok? sealed.status.close)
+              (= (close-count) (+ before 3)))
+            (return 117))))
+      ;; Sticky WriteFailure must not be overwritten by a subsequent mismatched
+      ;; write-chunk! call (Linux/Windows parity).
+      (with
+        ([wf-file
+            (rooted.create-file
+              (& dir)
+              "sticky-write-failure"
+              rooted.never-cancelled)
+            rooted.drop-file])
+        (cfg
+          windows
+          (native.inject! native.ZeroWrite)
+          (native.linux-rooted-test-fail-on!
+            native.fs-linux-rooted-syscall-kind-write
+            (+
+              (native.linux-rooted-test-call-count
+                native.fs-linux-rooted-syscall-kind-write)
+              1)
+            5))
+        (let
+          [w1
+            (rooted.write-chunk!
+              (&mut wf-file)
+              (byte_buf.str-as-bytes (& part-a))
+              3
+              rooted.never-cancelled)]
+          (cfg windows (native.inject! native.Normal))
+          (let
+            [w2
+              (rooted.write-chunk!
+                (&mut wf-file)
+                (byte_buf.str-as-bytes (& part-a))
+                4
+                rooted.never-cancelled)]
+            [st (rooted.file-status (& wf-file))]
+            (unless
+              (and
+                (match w1
+                  [(WriteFailure) true]
+                  [_ false])
+                (match w2
+                  [(WriteFailure) true]
+                  [_ false])
+                (match st.operation
+                  [(WriteFailure) true]
+                  [_ false])
+                (= (close-count) (+ before 3)))
+              (return 123))))
+        (let
+          [sealed
+            (rooted.seal!
+              (&mut wf-file)
+              rooted.RegularFile
+              true
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (match sealed.status.operation
+                [(WriteFailure) true]
+                [_ false])
+              (rooted.ok? sealed.status.close)
+              (= (close-count) (+ before 4)))
+            (return 124))))
+      ;; Create a distinct peer file to test negative identity comparison.
+      (with
+        ([peer
+            (rooted.create-file (& dir) "peer" rooted.never-cancelled)
+            rooted.drop-file])
+        (unless
+          (rooted.finished?
+            (rooted.finish!
+              (&mut peer)
+              (byte_buf.str-as-bytes (& other-text))
+              9
+              rooted.RegularFile
+              false
+              rooted.never-cancelled))
+          (return 118)))
+      ;; Snapshot, identity, and rewind checks across independent readers.
+      (with
+        ([r1
+            (rooted.open-reader (& dir) "streamed" rooted.continue-read)
+            rooted.drop-reader]
+          [r2
+            (rooted.open-reader (& dir) "streamed" rooted.continue-read)
+            rooted.drop-reader]
+          [r3
+            (rooted.open-reader (& dir) "peer" rooted.continue-read)
+            rooted.drop-reader])
+        (let
+          [s1 (rooted.reader-snapshot (& r1) rooted.continue-read)]
+          [s2 (rooted.reader-snapshot (& r2) rooted.continue-read)]
+          [s3 (rooted.reader-snapshot (& r3) rooted.continue-read)]
+          [sc
+            (rooted.reader-snapshot
+              (& r1)
+              (lambda ([_step : fs.RootedReadStep]) : bool
+                true))]
+          [storage (byte_buf.from-array (__tl_make-array u8 16))]
+          (unless
+            (and
+              (rooted.ok? s1.result)
+              (= s1.length 7)
+              (>= s1.links (cast 1 : u64))
+              (cfg
+                windows
+                (not s1.executable)
+                (and s1.executable (= s1.permissions 493)))
+              (rooted.ok? s2.result)
+              (rooted.ok? s3.result)
+              (= s3.length 9)
+              (rooted.same-file-identity? (& s1) (& s2))
+              (not (rooted.same-file-identity? (& s1) (& s3)))
+              (match sc.result
+                [(Cancelled) true]
+                [_ false])
+              (not (rooted.same-file-identity? (& sc) (& s1))))
+            (return 119))
+          (unless
+            (and
+              (match (rooted.read-into!
+                (&mut r1)
+                (byte_buf.as-mut-bytes (&mut storage))
+                16
+                rooted.continue-read)
+                [(Ok count) (= count 7)]
+                [_ false])
+              (string.eq
+                (&
+                  (byte_buf.bytes-to-string
+                    (byte_buf.bytes-slice-view
+                      (byte_buf.as-bytes (& storage))
+                      0
+                      7)))
+                "payload")
+              (match (rooted.read-into!
+                (&mut r1)
+                (byte_buf.as-mut-bytes (&mut storage))
+                16
+                rooted.continue-read)
+                [(Ok count) (= count 0)]
+                [_ false])
+              (match (rooted.rewind-reader!
+                (&mut r1)
+                (lambda ([_step : fs.RootedReadStep]) : bool
+                  true))
+                [(Cancelled) true]
+                [_ false])
+              (rooted.ok?
+                (rooted.rewind-reader! (&mut r1) rooted.continue-read))
+              (match (rooted.read-into!
+                (&mut r1)
+                (byte_buf.as-mut-bytes (&mut storage))
+                16
+                rooted.continue-read)
+                [(Ok count) (= count 7)]
+                [_ false])
+              (string.eq
+                (&
+                  (byte_buf.bytes-to-string
+                    (byte_buf.bytes-slice-view
+                      (byte_buf.as-bytes (& storage))
+                      0
+                      7)))
+                "payload"))
+            (return 120))
+          (unless
+            (and
+              (rooted.ok? (rooted.close-reader! (&mut r1)))
+              (closed? (rooted.rewind-reader! (&mut r1) rooted.continue-read))
+              (closed?
+                (rooted.reader-snapshot (& r1) rooted.continue-read).result)
+              (not
+                (rooted.same-file-identity?
+                  (& (rooted.reader-snapshot (& r1) rooted.continue-read))
+                  (& s2)))
+              (rooted.ok? (rooted.close-reader! (&mut r2)))
+              (rooted.ok? (rooted.close-reader! (&mut r3))))
+            (return 121)))))
+    (let
+      [removed (rooted.remove-owned-tree! parent "stream" (&mut dir))]
+      (if (and (rooted.ok? removed.operation) (rooted.ok? removed.close))
+        0
+        122))))
+
 (define (materialize
   [claim : (& rooted.Directory)]
   [dir : (& rooted.Directory)]) : i64
@@ -724,6 +1061,8 @@
     [_ (unless (= inspection-code 0) (return inspection-code))]
     [read-code (reader-tests dir)]
     [_ (unless (= read-code 0) (return read-code))]
+    [stream-code (streaming-tests dir)]
+    [_ (unless (= stream-code 0) (return stream-code))]
     [component-code : i64 (component-tests dir)]
     (unless (= component-code 0) (return component-code)))
   (finish-tests dir))
