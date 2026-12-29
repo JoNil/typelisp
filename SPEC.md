@@ -8515,7 +8515,12 @@ known to be another's. That is so if
 
 Any other handle may be the caller's, such as one in a parameter, in a field of
 a local, in a capture, from a call or from an `if`. What the body allocates then
-counts as the caller's.
+counts as the caller's. Conversely, a `with-escape` over a handle other than a
+direct local non-escaping `arena.make` or `(arena.from-raw-handle ...)` may
+rewind an arena a global names, so calls inside it whose bodies store or call
+under a global's handle (or call an unknown function value across a library
+boundary) are rejected (E0205), and `arena.rewind-safe!` or `with-escape`
+rejects a local `arena.make` whose handle escaped past the body (#12870, #12967).
 
 Under a known handle, a stored value counts too unless it is known to be new in
 the form. New are:

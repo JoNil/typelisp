@@ -1128,7 +1128,7 @@
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
     (test.assert-i64-eq (array-length wire) 431 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 27 "wire schema")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 30 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1141,7 +1141,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "b98c9f755a9fcf90cac97386edee2b69724bb3b92982910725e0c40eb8300adb"
+            "9456e0c834e7ec8e260a6f3d72a7b02bf7350eb5497becc473c9507a3a1cf775"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1151,7 +1151,7 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "464cc183338c5aec7a79a2be0b179beccc020831315bd5775d2313cef8513d93"
+              "673e410747b57e2060ac575034a83a92aa8c3b34779c625477d53f40817b9251"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))

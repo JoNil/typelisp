@@ -707,6 +707,7 @@
   (global-arena (__tl_dyn-array i64))
   (param-arena (__tl_dyn-array i64))
   (chosen-arena (__tl_dyn-array i64))
+  (hidden-arena (__tl_dyn-array i64))
   (impure (__tl_dyn-array i64))
   (arena-graph effects.Graph)
   (fnflow tc.TcFnflow)
@@ -988,6 +989,7 @@
                 (&mut arena-graph)
                 (tc.tc-arena-store-argument-key count))
               (effects.summary! (&mut arena-graph) tc.tc-arena-store-chosen-key)
+              (effects.summary! (&mut arena-graph) tc.tc-arena-store-hidden-key)
               (effects.summary! (&mut graph) impure-key)
               arena-graph
               (tc.tc-fnflow-export ctx count)
@@ -1681,6 +1683,9 @@
           (!= (array-ref facts.chosen-arena index) 0)
           tli.tli-fn-stores-chosen-arena)
         (tli-extract-flag
+          (!= (array-ref facts.hidden-arena index) 0)
+          tli.tli-fn-hides-arena-store)
+        (tli-extract-flag
           (!= (array-ref facts.arena-any index) 0)
           tli.tli-fn-arena-calls-any)
         (tli-extract-flag
@@ -1798,6 +1803,9 @@
         (tli-extract-flag
           (tli-extract-node-fact? facts.chosen-arena node)
           tli.tli-fn-stores-chosen-arena)
+        (tli-extract-flag
+          (tli-extract-node-fact? facts.hidden-arena node)
+          tli.tli-fn-hides-arena-store)
         (tli-extract-flag
           (tli-extract-node-fact? facts.param-arena node)
           tli.tli-fn-stores-ambient-arena-arg)
