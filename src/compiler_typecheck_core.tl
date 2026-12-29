@@ -115678,6 +115678,30 @@
         (tc-arena-store-record! cx u k a.cl a.idx true)]
       [_ unit])))
 
+(define (tc-arena-store-extern-callee?
+  [ctx : TcContext]
+  [direct : i64]
+  [indirect : i64]) : bool
+  (and
+    (>= direct 0)
+    (< direct indirect)
+    (let
+      [syms : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index syms direct)
+        [(Extern _ _ _ _ _)
+          (let
+            [mod-id : i64
+              (csym.compiler-symbols-owner-module-id-at-index-or
+                syms
+                direct
+                cbi.compiler-builtin-id-fix-empty)]
+            (if (tc-tli-hydrated-symbol? ctx mod-id direct)
+              (tc-tli-hydrated-fn-is-extern?
+                ctx
+                (tc-tli-hydrated-decl-canonical-id ctx direct))
+              true))]
+        [_ false]))))
+
 ;; A callee allocates in the arena active at its call (SPEC 3.9). Under a
 ;; scoped arena `region`, the call is rejected when the callee may store an
 ;; allocation into a global (kind 0) or, through argument `at` of type `arg`,
@@ -115689,8 +115713,9 @@
 ;; types `params`; a `foreign?` one is a C function pointer, which captures
 ;; nothing but may reach what foreign code reaches. The
 ;; summary answers once every body is checked; `arg` is No for the check made
-;; once per call. Calls in `unsafe` are exempt, and an exemption that matters
-;; uses the block.
+;; once per call. Calls in `unsafe` are exempt unless the callee is a named
+;; extern function or a C function pointer (`foreign?`), and an exemption that
+;; matters uses the block.
 (define (tc-call-arena-store-note!
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -115744,7 +115769,13 @@
             true)])]
     (when (< callee 0) (return unit))
     (let
-      [exempt : i64 (tc-arena-store-exempt ctx env)]
+      [exempt : i64
+        (if (or
+          (not (tc-in-unsafe? env))
+          foreign?
+          (tc-arena-store-extern-callee? ctx direct indirect))
+          -2
+          (tc-arena-store-exempt ctx env))]
       ;; An exemption only marks its block used, for unused-unsafe tracking.
       (when (= exempt -1) (return unit))
       (let
