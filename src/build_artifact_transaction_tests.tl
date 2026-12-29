@@ -3083,3 +3083,260 @@
         unit))
     (test.assert-i64-eq (dir-entry-count (& out)) 0 "sc out clean")
     (cleanup-test-tree (& root))))
+
+;; 10. Cancellation at every begin-stage poll boundary, including the
+;;     post-create boundary after exclusive stage creation, removes any
+;;     created stage directory and leaves the parent completely clean.
+(test
+  begin-stage-cancellation-at-every-poll-boundary
+  (let
+    [root (make-test-root "typelisp-txn-begin-cancel")]
+    [out (join-path (& root) "out")]
+    [plan (make-single-plan "blob" "b.bin" rooted.RegularFile (txn.Visible) 0)]
+    [cfg (txn.default-stage-config)]
+    [total-polls : i64 0]
+    (make-dir-checked (& out))
+    (set! test-poll-count 0)
+    (set! test-trigger-poll 0)
+    (match (txn.begin-stage (& out) (& cfg) (& plan) cancel-on-nth-poll)
+      [(BeginStageErr _) (test.assert-true false "bs-measure begin ok")]
+      [(BeginStageOk begun)
+        (set! total-polls test-poll-count)
+        (test.assert-true
+          (txn.cleanup-ok? (& (txn.abort-begun! begun)))
+          "bs-measure cleanup ok")])
+    (test.assert-true
+      (>= total-polls 5)
+      "begin-stage polls cancel before open-root, in open-root, before create, and after create")
+    (for [k (iterator.range 1 (+ total-polls 1))]
+      (set! test-poll-count 0)
+      (set! test-trigger-poll k)
+      (with
+        ([res
+            (txn.begin-stage (& out) (& cfg) (& plan) cancel-on-nth-poll)
+            txn.drop-begin-stage-result])
+        (test.assert-true
+          (match res
+            [(BeginStageErr rep)
+              (and
+                (txn.cleanup-ok? (& rep.cleanup))
+                (match rep.primary
+                  [(Cancelled) true]
+                  [_ false])
+                (if (= k total-polls)
+                  (and
+                    rep.cleanup.attempted
+                    (rooted.ok? rep.cleanup.remove-stage))
+                  true))]
+            [_ false])
+          "every begin-stage cancel boundary reports Cancelled and cleans up"))
+      (test.assert-i64-eq
+        (dir-entry-count (& out))
+        0
+        "begin-stage cancel leaves no stage directory"))
+    (set! test-trigger-poll 0)
+    (cleanup-test-tree (& root))))
+
+;; 11. seal-stage polls cancel even when no active writer is open (after
+;;     finish-component-write!, import-component-from-stream!, or
+;;     import-component-from-scratch!), and open-component-writer! cleans up
+;;     on every poll boundary including post-create cancel.
+(test
+  seal-stage-cancellation-without-active-writer
+  (let
+    [root (make-test-root "typelisp-txn-seal-cancel")]
+    [out (join-path (& root) "out")]
+    [scratch (join-path (& root) "scratch")]
+    [plan (make-single-plan "blob" "b.bin" rooted.RegularFile (txn.Visible) 0)]
+    [cfg (txn.default-stage-config)]
+    [src-path (join-path (& scratch) "src.bin")]
+    (make-dir-checked (& out))
+    (make-dir-checked (& scratch))
+    (write-raw-file (& src-path) "sealed-data")
+    ;; Route A: direct write + finish-component-write! -> seal-stage cancel.
+    (match (txn.begin-stage (& out) (& cfg) (& plan) rooted.never-cancelled)
+      [(BeginStageErr _) (test.assert-true false "seal-a begin")]
+      [(BeginStageOk begun)
+        (match (txn.begin-populating begun rooted.never-cancelled)
+          [(PopulatingErr _) (test.assert-true false "seal-a pop")]
+          [(PopulatingOk pop0)
+            (let
+              [pop : txn.PopulatingStage pop0]
+              [data : String "direct-bytes"]
+              (test.assert-true
+                (txn.report-ok?
+                  (&
+                    (txn.open-component-writer!
+                      (&mut pop)
+                      "blob"
+                      rooted.never-cancelled)))
+                "seal-a open")
+              (test.assert-true
+                (txn.report-ok?
+                  (&
+                    (txn.write-component-chunk!
+                      (&mut pop)
+                      (byte_buf.str-as-bytes (& data))
+                      rooted.never-cancelled)))
+                "seal-a write")
+              (test.assert-true
+                (txn.report-ok?
+                  (&
+                    (txn.finish-component-write!
+                      (&mut pop)
+                      rooted.never-cancelled)))
+                "seal-a finish")
+              (with
+                ([res
+                    (txn.seal-stage pop cancel-always)
+                    txn.drop-seal-stage-result])
+                (test.assert-true
+                  (match res
+                    [(SealStageErr rep)
+                      (and
+                        (txn.cleanup-ok? (& rep.cleanup))
+                        rep.cleanup.attempted
+                        (rooted.ok? rep.cleanup.remove-stage)
+                        (match rep.primary
+                          [(Cancelled) true]
+                          [_ false]))]
+                    [_ false])
+                  "seal-stage cancel after finish-component-write! cleans up")))])])
+    (test.assert-i64-eq (dir-entry-count (& out)) 0 "seal-a out clean")
+    ;; Route B: import-component-from-stream! -> seal-stage cancel.
+    (match (txn.begin-stage (& out) (& cfg) (& plan) rooted.never-cancelled)
+      [(BeginStageErr _) (test.assert-true false "seal-b begin")]
+      [(BeginStageOk begun)
+        (match (txn.begin-populating begun rooted.never-cancelled)
+          [(PopulatingErr _) (test.assert-true false "seal-b pop")]
+          [(PopulatingOk pop0)
+            (let
+              [pop : txn.PopulatingStage pop0]
+              (set! test-short-sent false)
+              (test.assert-true
+                (txn.report-ok?
+                  (&
+                    (txn.import-component-from-stream!
+                      (&mut pop)
+                      "blob"
+                      2
+                      short-stream-reader
+                      rooted.never-cancelled)))
+                "seal-b stream import")
+              (with
+                ([res
+                    (txn.seal-stage pop cancel-always)
+                    txn.drop-seal-stage-result])
+                (test.assert-true
+                  (match res
+                    [(SealStageErr rep)
+                      (and
+                        (txn.cleanup-ok? (& rep.cleanup))
+                        rep.cleanup.attempted
+                        (rooted.ok? rep.cleanup.remove-stage)
+                        (match rep.primary
+                          [(Cancelled) true]
+                          [_ false]))]
+                    [_ false])
+                  "seal-stage cancel after import-component-from-stream! cleans up")))])])
+    (test.assert-i64-eq (dir-entry-count (& out)) 0 "seal-b out clean")
+    ;; Route C: import-component-from-scratch! -> seal-stage cancel.
+    (with
+      ([sdir
+          (rooted.open-root (& scratch) rooted.never-cancelled)
+          rooted.drop-directory])
+      (match (txn.begin-stage (& out) (& cfg) (& plan) rooted.never-cancelled)
+        [(BeginStageErr _) (test.assert-true false "seal-c begin")]
+        [(BeginStageOk begun)
+          (match (txn.begin-populating begun rooted.never-cancelled)
+            [(PopulatingErr _) (test.assert-true false "seal-c pop")]
+            [(PopulatingOk pop0)
+              (let
+                [pop : txn.PopulatingStage pop0]
+                (test.assert-true
+                  (txn.report-ok?
+                    (&
+                      (txn.import-component-from-scratch!
+                        (&mut pop)
+                        "blob"
+                        (& sdir)
+                        "src.bin"
+                        rooted.never-cancelled)))
+                  "seal-c scratch import")
+                (with
+                  ([res
+                      (txn.seal-stage pop cancel-always)
+                      txn.drop-seal-stage-result])
+                  (test.assert-true
+                    (match res
+                      [(SealStageErr rep)
+                        (and
+                          (txn.cleanup-ok? (& rep.cleanup))
+                          rep.cleanup.attempted
+                          (rooted.ok? rep.cleanup.remove-stage)
+                          (match rep.primary
+                            [(Cancelled) true]
+                            [_ false]))]
+                      [_ false])
+                    "seal-stage cancel after import-component-from-scratch! cleans up")))])])
+      (let
+        [_ (rooted.close-directory! (&mut sdir))]
+        unit))
+    (test.assert-i64-eq (dir-entry-count (& out)) 0 "seal-c out clean")
+    ;; Sibling check: open-component-writer! at every poll boundary (including
+    ;; post-create inside rooted.create-file) leaves no leaked component file.
+    (let
+      [open-polls : i64 0]
+      (match (txn.begin-stage (& out) (& cfg) (& plan) rooted.never-cancelled)
+        [(BeginStageErr _) (test.assert-true false "ocw-measure begin")]
+        [(BeginStageOk begun)
+          (match (txn.begin-populating begun rooted.never-cancelled)
+            [(PopulatingErr _) (test.assert-true false "ocw-measure pop")]
+            [(PopulatingOk pop0)
+              (let
+                [pop : txn.PopulatingStage pop0]
+                (set! test-poll-count 0)
+                (set! test-trigger-poll 0)
+                (test.assert-true
+                  (txn.report-ok?
+                    (&
+                      (txn.open-component-writer!
+                        (&mut pop)
+                        "blob"
+                        cancel-on-nth-poll)))
+                  "ocw-measure open")
+                (set! open-polls test-poll-count)
+                (test.assert-true
+                  (txn.cleanup-ok? (& (txn.abort-populating! pop)))
+                  "ocw-measure cleanup ok"))])])
+      (test.assert-true
+        (>= open-polls 3)
+        "open-component-writer! polls before and after file creation")
+      (for [k (iterator.range 1 (+ open-polls 1))]
+        (match (txn.begin-stage (& out) (& cfg) (& plan) rooted.never-cancelled)
+          [(BeginStageErr _) (test.assert-true false "ocw-k begin")]
+          [(BeginStageOk begun)
+            (match (txn.begin-populating begun rooted.never-cancelled)
+              [(PopulatingErr _) (test.assert-true false "ocw-k pop")]
+              [(PopulatingOk pop0)
+                (let
+                  [pop : txn.PopulatingStage pop0]
+                  (set! test-poll-count 0)
+                  (set! test-trigger-poll k)
+                  (let
+                    [rep
+                      (txn.open-component-writer!
+                        (&mut pop)
+                        "blob"
+                        cancel-on-nth-poll)]
+                    (test.assert-true
+                      (match rep.primary
+                        [(Cancelled) true]
+                        [_ false])
+                      "open-component-writer! poll boundary reports Cancelled"))
+                  (test.assert-true
+                    (txn.cleanup-ok? (& (txn.abort-populating! pop)))
+                    "ocw-k cleanup ok"))])])
+        (test.assert-i64-eq (dir-entry-count (& out)) 0 "ocw-k out clean"))
+      (set! test-trigger-poll 0))
+    (cleanup-test-tree (& root))))

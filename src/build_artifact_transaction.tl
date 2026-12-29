@@ -1119,9 +1119,15 @@
                       rooted.Closed
                       pclose)))))]
           [(CandidateNameOk candidate)
+            ;; Defer cancellation between exclusive creation and handle
+            ;; acquisition (matching package_cache_transaction.tl), then poll
+            ;; immediately once parent and stage are owned in `inner.state.dirs`.
             (let
               [stage : rooted.Directory
-                (rooted.create-directory (& parent) (& candidate) cancel)]
+                (rooted.create-directory
+                  (& parent)
+                  (& candidate)
+                  rooted.never-cancelled)]
               [sstatus : rooted.Status (rooted.directory-status (& stage))]
               (cond
                 [(rooted.ok? sstatus.operation)
@@ -1155,6 +1161,21 @@
                     (__tl_array-push! inner.state.dirs.live true)
                     (__tl_array-push! inner.state.dirs.slots stage)
                     (__tl_array-push! inner.state.dirs.live true)
+                    (when
+                      (cancel)
+                      (let
+                        [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                        (drop-stage-inner inner)
+                        (return
+                          (BeginStageErr
+                            (error-report
+                              (Cancelled)
+                              -1
+                              rooted.Closed
+                              rooted.Closed
+                              (Ok)
+                              0
+                              clean)))))
                     (return (BeginStageOk (BegunStage inner))))]
                 [(match sstatus.operation
                   [(AlreadyExists) true]
@@ -2274,6 +2295,21 @@
           (SealStageErr
             (error-report guard -1 rooted.Closed rooted.Closed (Ok) 0 clean)))))
     (when
+      (cancel)
+      (let
+        [clean : CleanupReport (cleanup-inner! (&mut inner))]
+        (drop-stage-inner inner)
+        (return
+          (SealStageErr
+            (error-report
+              (Cancelled)
+              -1
+              rooted.Closed
+              rooted.Closed
+              (Ok)
+              0
+              clean)))))
+    (when
       (active-writer-open? (& inner.state))
       (let
         [sealed : StageReport (seal-active-writer! (&mut inner.state) cancel)]
@@ -2422,6 +2458,21 @@
         (return
           (VerifyStageErr
             (error-report why -1 rooted.Closed rooted.Closed why 0 clean)))))
+    (when
+      (cancel)
+      (let
+        [clean : CleanupReport (cleanup-inner! (&mut inner))]
+        (drop-stage-inner inner)
+        (return
+          (VerifyStageErr
+            (error-report
+              (Cancelled)
+              -1
+              rooted.Closed
+              rooted.Closed
+              (Cancelled)
+              0
+              clean)))))
     (let
       [id-status : rooted.Status
         (rooted.directory-at
