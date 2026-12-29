@@ -7859,33 +7859,46 @@
         (Some module-id)
         alias))))
 
-;; The dotted identity a normalized source PATH has below ROOT, or "" when it
-;; lies outside ROOT or a directory or file name holds a dot.
-(define (compiler-load-source-identity-below-root
+;; The dotted identity a source PATH has below ROOT when both compare as
+;; CWD-joined normalized paths, or "" when PATH lies outside ROOT or a
+;; directory or file name below ROOT holds a dot.
+(define (compiler-load-source-identity-below-root-at
+  [cwd : (& str)]
   [path : (& str)]
   [root : (& str)]) : String
   (let
+    [canonical-path : String (compiler-load-canonical-path-at cwd path)]
+    [canonical-root : String (compiler-load-canonical-path-at cwd root)]
     [prefix : String
-      (if (compiler-load-cwd-directory? root)
+      (if (compiler-load-cwd-directory? (& canonical-root))
         ""
-        (compiler-load-root-prefix root))]
-    [prefix-len : i64 (string.string-length prefix)]
-    [path-len : i64 (string.string-length path)]
+        (compiler-load-root-prefix (& canonical-root)))]
+    [prefix-len : i64 (string.string-length (& prefix))]
+    [path-len : i64 (string.string-length (& canonical-path))]
     [relative : String
       (cond
         [(> prefix-len 0)
-          (if (compiler-load-string-prefix-at? path prefix 0)
-            (string.substring path prefix-len (- path-len prefix-len))
+          (if (cfg
+            windows
+            (compiler-load-string-prefix-at?
+              (& (source_overlay.compiler-source-path-fold (& canonical-path)))
+              (& (source_overlay.compiler-source-path-fold (& prefix)))
+              0)
+            (compiler-load-string-prefix-at? (& canonical-path) (& prefix) 0))
+            (string.substring
+              (& canonical-path)
+              prefix-len
+              (- path-len prefix-len))
             "")]
         [(or
-            (compiler-load-absolute-path? path)
-            (fs.path-normalized-escapes? path))
+            (compiler-load-absolute-path? (& canonical-path))
+            (fs.path-normalized-escapes? (& canonical-path)))
           ""]
-        [else (string.copy path)])]
+        [else (string.copy (& canonical-path))])]
     (if (compiler-load-tl-path? (& relative))
       (let
         [stem : String
-          (compiler-load-strip-tl-extension (string.copy relative))]
+          (compiler-load-strip-tl-extension (string.copy (& relative)))]
         (if (>= (compiler-load-dotted-module-last-dot (& stem)) 0)
           ""
           (compiler-load-module-id-from-path-text (& relative))))
@@ -7926,7 +7939,10 @@
                   (- depth 1))
                 "")]
             [below : String
-              (compiler-load-source-identity-below-root path (& dep-root))]
+              (compiler-load-source-identity-below-root-at
+                (& (compiler-load-session-invocation-paths-ref state).cwd)
+                path
+                (& dep-root))]
             (cond
               [(> (string.string-length nested) 0) (return nested)]
               [(> (string.string-length below) 0)
@@ -7934,34 +7950,24 @@
               [else unit])))
         "")]))
 
-;; The identity PATH has below a stdlib root, in its absolute or its CLI
-;; spelling (`compiler-load-root-source-path`); "" when none holds it.
+;; The identity PATH has below a stdlib root when both compare as CWD-joined
+;; normalized paths; "" when none holds it.
 (define (compiler-load-source-identity-below-stdlib-root
   [state : (& state CompilerLoadSessionState)]
   [path : (& str)]
   [stdlib-roots : (& svec.Vec)]) : String
-  (for [i (iterator.range 0 (svec.len stdlib-roots))]
-    (let
-      [root : String (svec.get stdlib-roots i "")]
-      [spelled : String
-        (compiler-load-source-identity-below-root
-          path
-          (&
-            (compiler-load-normalize-path
-              (&
-                (compiler-load-root-source-path
-                  (& root)
-                  ""
-                  (string.copy (& root))
-                  (& (compiler-load-session-invocation-paths-ref state)))))))]
-      [below : String
-        (if (> (string.string-length spelled) 0)
-          spelled
-          (compiler-load-source-identity-below-root
-            path
-            (& (compiler-load-normalize-path (& root)))))]
-      (when (> (string.string-length below) 0) (return below))))
-  "")
+  (let
+    [cwd (& (compiler-load-session-invocation-paths-ref state).cwd)]
+    (for [i (iterator.range 0 (svec.len stdlib-roots))]
+      (let
+        [root : String (svec.get stdlib-roots i "")]
+        (when
+          (> (string.string-length (& root)) 0)
+          (let
+            [below : String
+              (compiler-load-source-identity-below-root-at cwd path (& root))]
+            (when (> (string.string-length (& below)) 0) (return below))))))
+    ""))
 
 ;; The module identity of a moduleless source at normalized PATH: its dotted
 ;; path below SOURCE-ROOT, the directory of the load's entry, or below a stdlib
@@ -7975,9 +7981,10 @@
   [source-root : (& str)]
   [stdlib-roots : (& svec.Vec)]) : String
   (let
+    [cwd (& (compiler-load-session-invocation-paths-ref state).cwd)]
     [below-root : String
-      (compiler-load-source-identity-below-root path source-root)]
-    (when (> (string.string-length below-root) 0) (return below-root))
+      (compiler-load-source-identity-below-root-at cwd path source-root)]
+    (when (> (string.string-length (& below-root)) 0) (return below-root))
     (let
       [below-stdlib-root : String
         (compiler-load-source-identity-below-stdlib-root
@@ -7985,7 +7992,7 @@
           path
           stdlib-roots)]
       (when
-        (> (string.string-length below-stdlib-root) 0)
+        (> (string.string-length (& below-stdlib-root)) 0)
         (return below-stdlib-root)))
     (match (compiler-load-discover-manifest-with-state
       state
@@ -7999,11 +8006,12 @@
               path
               (& manifest-path)
               8)]
-          (if (> (string.string-length below-dependency) 0)
+          (if (> (string.string-length (& below-dependency)) 0)
             below-dependency
-            (compiler-load-source-identity-below-root
+            (compiler-load-source-identity-below-root-at
+              cwd
               path
-              (& (compiler-load-dirname manifest-path)))))])))
+              (& (compiler-load-dirname (& manifest-path))))))])))
 
 ;; A dotted import resolves beside its importer before the load root, so its
 ;; spelling alone does not name the file: `helper` from `src/nested/user.tl`
