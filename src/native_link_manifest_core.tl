@@ -54,6 +54,36 @@
 
 (eq.gen NativeLinkReason)
 
+;: Stable machine-readable diagnostic reason code for a validation or
+;: classification rejection.
+(define (reason-name [reason : (& r NativeLinkReason)]) : String
+  (match reason
+    [(InvalidLimit) "invalid-limit"]
+    [(ResourceLimit) "resource-limit"]
+    [(InvalidVersion) "invalid-version"]
+    [(InvalidTarget) "invalid-target"]
+    [(InvalidOutput) "invalid-output"]
+    [(InvalidIdentity) "invalid-identity"]
+    [(InvalidName) "invalid-name"]
+    [(InvalidPath) "invalid-path"]
+    [(UnknownRoot) "unknown-root"]
+    [(DuplicateKey) "duplicate-key"]
+    [(InvalidEventIdentity) "invalid-event-identity"]
+    [(InvalidScope) "invalid-scope"]
+    [(MissingControl) "missing-control"]
+    [(ConflictingControl) "conflicting-control"]
+    [(InvalidControl) "invalid-control"]
+    [(ProfileMismatch) "profile-mismatch"]
+    [(MissingCapability) "missing-capability"]
+    [(UnsupportedCapability) "unsupported-capability"]
+    [(MissingHelper) "missing-helper"]
+    [(InvalidHardening) "invalid-hardening"]
+    [(InvalidRuntime) "invalid-runtime"]
+    [(InvalidImport) "invalid-import"]
+    [(ExternalOnly) "external-only"]
+    [(OpaqueDependencyClosure) "opaque-dependency-closure"]
+    [(AutoCannotPreserve) "auto-cannot-preserve"]))
+
 (defstruct NativeLinkDiagnostic
   (reason NativeLinkReason)
   (field String)
@@ -525,7 +555,10 @@
   [event : i64]) : unit
   (match origin
     [(n.CommandLineOrigin _) unit]
-    [(n.SourceOrigin module declaration span)
+    [(n.SourceOrigin package module declaration span)
+      (when
+        (> (string.string-length (& package)) 0)
+        (check-id! v (& package) "provenance.source.package" event))
       (check-id! v (& module) "provenance.source.module" event)
       (check-name! v (& declaration) "provenance.source.declaration" event)
       (when
@@ -1681,6 +1714,7 @@
     [(n.WindowsImageControl _) 7]
     [(n.DebugControl _) 8]
     [(n.HardeningControl row) (+ 9 (hardening-index (& row.feature)))]
+    [(n.WindowsManifestControl _) 18]
     [_ -1]))
 
 (define (control!
@@ -1844,6 +1878,30 @@
           event
           "Windows image policy on Linux"))
       (windows! v (& image) event)]
+    [(n.WindowsManifestControl policy)
+      (when
+        (!= (target-index (& m.target)) 1)
+        (diagnose!
+          v
+          (InvalidTarget)
+          "control.windows-manifest"
+          event
+          "Windows application manifest policy on Linux"))
+      (match (& policy)
+        [(n.FileWindowsManifest path)
+          (path! v roots path "control.windows-manifest.file" event)
+          (when
+            (not
+              (match path.kind
+                [(or (n.ResourceFile) (n.PackageManifestFile)) true]
+                [_ false]))
+            (diagnose!
+              v
+              (InvalidControl)
+              "control.windows-manifest.file.kind"
+              event
+              "Windows application manifest file requires resource or manifest file kind"))]
+        [_ unit])]
     [(n.DebugControl debug) (debug! v m p roots (& debug) event)]
     [(n.HardeningControl row)
       (hardening! v (& row) event)

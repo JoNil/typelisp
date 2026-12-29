@@ -391,9 +391,9 @@
         (tli.TliImport "dep" 2 "alias" "item" (make-array u8 32))))
     (when
       valid-pin
-      (test.assert-true
-        (extract.tli-extract-pin-imports! (&mut bundle))
-        "fixture import pins"))
+      (match (extract.tli-extract-pin-imports! (&mut bundle))
+        [(Ok) unit]
+        [(Err message) (test.assert-true false message)]))
     (codec.tli-encode-bundle (& bundle))))
 
 (define (tli-hydrate-open [wire : (& wire (__tl_dyn-array u8))]) : hydrate.TliCatalog
@@ -2867,7 +2867,7 @@
           mods
           (__tl_make-array tli.TliCompactGlobal 0)
           bodies)]
-      [_pin : bool (extract.tli-extract-pin-imports! (&mut bundle))]
+      [_pin (extract.tli-extract-pin-imports! (&mut bundle))]
       [wire : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bundle))]
       (tli-test-run-startup-init-case (& wire) (& cfg-digest) dispatch?))))
 

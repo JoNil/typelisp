@@ -141,19 +141,24 @@
                     target))]
               [hydrated
                 (build.source-tool-link-inputs-with-hydrated-archives links)]
-              [fallback : bool false]
               [dynamic : build.SourceToolDynamicLink
                 (build.SourceToolDynamicLink.Other)]
+              [classified
+                (build.source-tool-classify-link
+                  (& tools)
+                  target
+                  (& hydrated)
+                  false)]
               (match (build.source-tool-link
                 (& tools)
                 target
+                (& classified)
                 (string.copy (& object))
                 (string.copy (& link-exe))
                 hydrated
                 level
                 false
                 ""
-                (&mut fallback)
                 (& (build.SourceToolCancel.NoCancel))
                 (&mut dynamic))
                 [(Ok) unit]

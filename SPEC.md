@@ -4473,7 +4473,9 @@ follow-up specifies their shadowing and re-export rules.
 Each module loads once per program: different import spellings that resolve to
 the same module load one instance, and non-macro import cycles terminate
 through that load-once rule rather than being rejected. Cycles through macro
-tables are rejected; see §4.4.4.
+tables are rejected; see §4.4.4. The modules of a library package may not
+import each other in a cycle yet: building the library reports the two files
+(#12935).
 
 String-path imports from earlier revisions are rejected. Filesystem strings
 remain valid for include forms such as `include-str` and `include-bin`.
@@ -4495,8 +4497,11 @@ an identity that another file holds, the entry file included, is rejected with
 E0305, whatever the import order. The error names both files. Rename one of the
 modules, give a file its own module declaration, or name the directory of an
 edited stdlib file with `--stdlib-root`. An entry file that has no module
-declaration and belongs to no package also holds its file name. An unchanged
-copy of a stdlib module counts as that module. An aliased import of a file with
+declaration holds the identity that its path below the package directory gives,
+or its file name when it belongs to no package, also when no import names it. An
+import that reaches the entry file under any other spelling than a `stdlib.` one
+names that same module. An unchanged copy of a stdlib module counts as that
+module. An aliased import of a file with
 a module declaration loads no file and does not count when the importing file
 uses neither the alias nor a name that the module declares, unless another
 loaded module triggers reflection or macro materialization of lazy imports. Any
@@ -6781,10 +6786,16 @@ guards.
   including through imports. Function-valued storage remains assignable.
 - The place is evaluated first, left-to-right through its receiver and
   projections, retaining each receiver and index value before evaluating
-  `expr` once. Rebinding a receiver or changing an index does not retarget the
-  store: a reference, slice, or Box receiver keeps the storage it selected. A
-  by-value array, dynamic-array, struct or tuple receiver is its variable's own
-  storage, so assigning that variable in `expr` writes the same storage the
+  `expr` once. Changing an index variable does not retarget the store. While an
+  index or `expr` runs, every `Box`, reference, or `Slice` reference that the
+  store goes through (and any value containing it) is borrowed shallowly: an
+  index or `expr` that moves, swaps, assigns, or mutably borrows one is
+  rejected (`E0207`), and `let` can bind the index or `expr` before the `set!`.
+  The contents behind a `Box` or reference are not borrowed by this hold, so
+  `expr` may read, reborrow, mutate, or grow them (for example growing an array
+  inside a `Box` or taking and replacing a stored field). A by-value array,
+  dynamic-array, struct, or tuple receiver is its variable's own storage, so
+  assigning or growing that variable in `expr` writes the same storage the
   store then updates, and the two variables never share storage afterwards.
   An array-element place denotes that logical index in the selected
   array: after `expr`, the store checks the current length and uses the current

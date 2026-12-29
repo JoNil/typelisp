@@ -213,7 +213,7 @@ file worker-c-parent.pkg
   (kind "bin")
   (entry "src/main.tl")
   (dependencies (dep "dep"))
-  (link (linux-libraries "c" "dispatchmarker")))
+  (link (linux-search-paths "original-lib") (linux-libraries "c" "dispatchmarker")))
 end-file
 
 file wrong-ld.sh
@@ -326,17 +326,17 @@ sh chmod +x "{{dir}}/worker.sh" "{{dir}}/wrong-tool/ld"
 # A dependency manifest can exceed the maximum size of a single exec argument.
 sh awk 'BEGIN { for (i = 0; i < 8192; i++) print "; frozen manifest input" }' >> "{{dir}}/dep/typelisp.pkg"
 sh mkdir -p "{{dir}}/original-tools" && cp "{{work}}/inherited-ld.sh" "{{dir}}/original-tools/ld" && chmod +x "{{dir}}/original-tools/ld"
+sh if [ -n "${XDG_CONFIG_HOME:-}" ] && [ -d "$XDG_CONFIG_HOME/typelisp/toolchain-profiles" ]; then cp -R "$XDG_CONFIG_HOME/typelisp/toolchain-profiles" "{{dir}}/serial-config/typelisp/"; fi
 step serial-package
 exec env -u COMPILER_PATH XDG_CONFIG_HOME="{{dir}}/serial-config" LIBRARY_PATH=original-native-input PATH="{{dir}}/original-tools:$PATH" "{{compiler}}" build --manifest-path "{{dir}}/typelisp.pkg" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 stderr empty
-test -f "{{dir}}/original-tools/ld-ran"
-sh rm "{{dir}}/original-tools/ld-ran"
+test ! -e "{{dir}}/original-tools/ld-ran"
 sh mv "{{dir}}/dep/target/dev" "{{dir}}/serial"
 sh mv "{{dir}}/target/dev" "{{dir}}/serial-parent"
 step parallel-package-with-changed-worker-inputs
 exec env -u COMPILER_PATH LIBRARY_PATH=original-native-input PATH="{{dir}}/original-tools:$PATH" TEST_ROOT="{{dir}}" TEST_COMPILER="{{compiler}}" bash -c 'exec -a "$0" "$1" build --manifest-path "$2" --stdlib-root "$3" --no-prebuilt-stdlib' "{{dir}}/worker.sh" "{{compiler}}" "{{dir}}/typelisp.pkg" "{{root}}/stdlib"
 stderr empty
-test -f "{{dir}}/original-tools/ld-ran"
+test ! -e "{{dir}}/original-tools/ld-ran"
 sh mv "{{dir}}/dep/typelisp.pkg.saved" "{{dir}}/dep/typelisp.pkg"
 sh cmp "{{dir}}/serial-parent/worker_parent.runtime-inputs" "{{dir}}/target/dev/worker_parent.runtime-inputs"
 in file {{dir}}/worker.log
@@ -348,27 +348,22 @@ sh cmp "{{dir}}/dep/target/dev/deps/libworker_dep.a.runtime-inputs" "{{dir}}/ser
 sh ! grep -Fq original-native-input "{{dir}}/dep/target/dev/deps/libworker_dep.a.runtime-inputs" "{{dir}}/target/dev/worker_parent.runtime-inputs"
 end-if
 
-# A native link input switches the bin to the C-runtime link, which still
-# uses the dispatch-time environment inside the worker: the C driver frozen at
-# dispatch, and LIBRARY_PATH as dispatched, the only place `-ldispatchmarker`
-# is found. The worker changes LIBRARY_PATH, so a link that took the worker's
-# would fail.
+# A native link input selects the internal dynamic ELF route under the
+# selected sealed toolchain profile; the worker reloads that frozen profile
+# generation and ignores poisoned worker PATH / LIBRARY_PATH / CC.
 case resolved-config-frozen-c-runtime-worker
 if-host linux
-sh mkdir -p "{{dir}}/src" "{{dir}}/dep/src" "{{dir}}/wrong-tool" "{{dir}}/original-tools" "{{dir}}/original-lib"
+sh mkdir -p "{{dir}}/src" "{{dir}}/dep/src" "{{dir}}/wrong-tool" "{{dir}}/original-lib" "{{dir}}/config" "{{dir}}/probes"
 sh printf '%s\n' '!<arch>' > "{{dir}}/original-lib/libdispatchmarker.a"
 sh cp "{{work}}/worker-c-parent.pkg" "{{dir}}/typelisp.pkg" && cp "{{work}}/worker-dep.pkg" "{{dir}}/dep/typelisp.pkg"
 sh cp "{{work}}/worker-parent.tl" "{{dir}}/src/main.tl" && cp "{{work}}/worker-dep.tl" "{{dir}}/dep/src/lib.tl"
 sh cp "{{work}}/frozen-worker.sh" "{{dir}}/worker.sh" && cp "{{work}}/wrong-ld.sh" "{{dir}}/wrong-tool/cc"
-# The C driver frozen at dispatch links to the host one, with the tools
-# discovery resolves beside it: the internal dynamic link (C282) probes it for
-# its sealed profile, and discovery admits only a native driver image. The
-# worker's PATH puts a failing `cc` first, so a link that took the worker's
-# tools would fail.
-sh for tool in cc as ld ar; do ln -s "$(command -v $tool)" "{{dir}}/original-tools/$tool" || exit 1; done
 sh chmod +x "{{dir}}/worker.sh" "{{dir}}/wrong-tool/cc"
+sh CCV_drv=$(readlink -f "$(command -v gcc)")
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain discover-linux --driver "{{drv}}" --dialect gcc --scratch "{{dir}}/probes" --runtime-floor 2.17 --profile-id frozen-gcc --store --select dyn-nonpie
+exit 0
 step parallel-c-runtime-package-with-changed-worker-inputs
-exec env -u COMPILER_PATH LIBRARY_PATH="{{dir}}/original-lib" PATH="{{dir}}/original-tools:$PATH" TEST_ROOT="{{dir}}" TEST_COMPILER="{{compiler}}" bash -c 'exec -a "$0" "$1" build --manifest-path "$2" --stdlib-root "$3" --no-prebuilt-stdlib' "{{dir}}/worker.sh" "{{compiler}}" "{{dir}}/typelisp.pkg" "{{root}}/stdlib"
+exec env -u COMPILER_PATH XDG_CONFIG_HOME="{{dir}}/config" LIBRARY_PATH="{{dir}}/wrong-tool" CC="{{dir}}/wrong-tool/cc" TYPELISP_LINUX_CC="{{dir}}/wrong-tool/cc" TEST_ROOT="{{dir}}" TEST_COMPILER="{{compiler}}" bash -c 'exec -a "$0" "$1" build --manifest-path "$2" --stdlib-root "$3" --no-prebuilt-stdlib' "{{dir}}/worker.sh" "{{compiler}}" "{{dir}}/typelisp.pkg" "{{root}}/stdlib"
 stderr empty
 in file {{dir}}/worker.log
 contains worker intercepted

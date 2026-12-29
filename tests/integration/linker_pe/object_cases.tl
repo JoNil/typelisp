@@ -156,9 +156,6 @@
     [ledger (string.copy (& explained.explanation))]
     (match explained.result
       [(Linked image) (Linked (buf.to-string image.bytes) ledger)]
-      [(NeedsHost why)
-        (test.assert-true false why)
-        (Linked "" ledger)]
       [(Failed failure)
         (test.assert-true false failure.message)
         (Linked "" ledger)])))
@@ -540,7 +537,6 @@
         "primary.exe")]
     (match explained.result
       [(Linked _) (string.copy (& explained.explanation))]
-      [(NeedsHost why) why]
       [(Failed failure) (string.copy (& failure.message))])))
 
 ;; Only demanded members load, in the order the walk reaches their symbols:
@@ -635,7 +631,6 @@
                 (& explained.explanation)
                 "archive members: considered 3, loaded 3, skipped 0\n")
               (string.copy (& explained.explanation)))]
-          [(NeedsHost why) (test.assert-true false why)]
           [(Failed failure)
             (test.assert-true false (string.copy (& failure.message)))])))
     (fs.remove-file-status (& object))

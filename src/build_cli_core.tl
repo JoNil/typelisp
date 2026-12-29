@@ -55,6 +55,8 @@
 (import compiler_target_cfg_core as target_cfg)
 (import build_run_core)
 (import native_link_facts as nlf)
+(import native_link_lower as native_lower)
+(import native_link_classify as link_classify)
 (import linker_input_file as link_input)
 (import linker_pe_input as pe_input)
 (import build_artifact_generation as gen)
@@ -914,6 +916,7 @@
             --worker-tools <linker> <cc> <cwd> <as-origin> <link-origin> <cc-origin>
             --worker-tool-env <role> <name> <value> --worker-stdlib-env <root>
             --worker-toolchain-profile <id> <origin> <generation> <store>
+            --worker-link-mode <mode>
             --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git> <embedded-source-manifest> <package-policy>
             --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-stdlib-root-spelling <dir> --worker-entry-boundary <dir> --worker-edit-input <manifest-size> <presence> <lock-size> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --graph-source-stdlib --worker-sysroot-env <root> --worker-lint <package> <manifest> <remap-from> <remap-to> <mode> <logical> <bound> <remapped> --worker-lint-rule <rule> <level> "
           (cli_option.cli-package-options)
@@ -1220,13 +1223,24 @@
                 (cli_option.cli-args-value-at (& args) 2)
                 (process.args-empty))
               (cli_option.cli-args-value-at (& args) 3)
-              (process.env-empty)
               (native_tools.SourceToolOrigins
                 (cli_option.cli-args-value-at (& args) 4)
                 (cli_option.cli-args-value-at (& args) 5)
                 (cli_option.cli-args-value-at (& args) 6))
-              (native_tools.AmbientTools)))
+              (native_tools.NoProfileSelected)
+              (native_tools.clone-link-mode
+                (& options.paths.native-tools.link-mode))))
           (set! has-tools true)]
+        [(string.eq args.name "--worker-link-mode")
+          (match (native_tools.link-mode-parse
+            (& (cli_option.cli-args-value (& args))))
+            [(native_tools.OkLinkMode mode)
+              (native_tools.set-link-mode!
+                (&mut options.paths.native-tools)
+                (native_tools.clone-link-mode (& mode)))
+              (set! tools.link-mode mode)]
+            [(native_tools.ErrLinkMode why)
+              (cli_option.cli-args-fail! (&mut args) why)])]
         [(string.eq args.name "--worker-toolchain-profile")
           (set!
             selected
@@ -2545,9 +2559,10 @@
 ;; The link rows of a package's expanded program, and whether its fetched
 ;; dependencies may declare theirs.
 (defstruct BuildPackageObservedLinks
-  (:lifetimes p)
+  (:lifetimes p q)
   (home arena.Arena)
   (invocation (& p cli_option.CompilerInvocationPaths))
+  (package (& q str))
   (inputs build_run_core.SourceToolNativeLink)
   (admitted ResultBuildPackageString)
   (expanded-test-paths cli_svec.Vec))
@@ -2585,11 +2600,11 @@
   [paths : (& ast.AstDeclPathList)])
   (:cold) : unit
   (let
-    [slot : (MutPtr (BuildPackageObservedLinks decls))
+    [slot : (MutPtr (BuildPackageObservedLinks decls decls))
       (unsafe
         (int->ptr
           (cast context : u64)
-          : (MutPtr (BuildPackageObservedLinks decls))))]
+          : (MutPtr (BuildPackageObservedLinks decls decls))))]
     (unsafe
       (in-arena
         (deref slot).home
@@ -2601,7 +2616,10 @@
             paths))
         (set!
           (deref slot).inputs
-          (build_run_core.source-tool-link-inputs-from-decls decls paths))
+          (build_run_core.source-tool-link-inputs-from-decls-for-package
+            (deref slot).package
+            decls
+            paths))
         (set!
           (deref slot).expanded-test-paths
           (build-package-collect-expanded-test-paths decls paths))))))
@@ -5506,6 +5524,7 @@
 
 (define (build-package-link-assembly
   [tools : (& native_tools.SourceToolBindings)]
+  [classified : (& link_classify.ClassifiedLinkJob)]
   [opt-level : i64]
   [debug? : bool]
   [kind : load.CompilerPkgKind]
@@ -5516,7 +5535,6 @@
   [artifact-path : (& str)]
   [link-inputs : build_run_core.SourceToolNativeLink]
   [pdb-name : String]
-  [external-fallback : (&mut bool)]
   [cancel : (& build_run_core.SourceToolCancel)]
   [dynamic : (&mut build_run_core.SourceToolDynamicLink)])
   (:cold) : build_run_core.SourceToolCommandStatus
@@ -5525,6 +5543,7 @@
       (build_run_core.source-tool-assemble-and-link
         tools
         target
+        classified
         (string.copy asm-path)
         (string.copy obj-path)
         (string.copy artifact-path)
@@ -5532,7 +5551,6 @@
         opt-level
         debug?
         pdb-name
-        external-fallback
         cancel
         dynamic)]
     [(CompilerPkgKindLib)
@@ -6969,8 +6987,8 @@
       "working-directory"
       (string.copy (& tools.cwd)))
     (build-package-transcript-field
-      "inherited-env-sha256"
-      (build-package-environment-digest (& tools.inherited-env)))
+      "link-mode"
+      (native_tools.link-mode-name (& tools.link-mode)))
     ;; A selected profile's record generation pins its tools, files and roots.
     (match (& tools.selection)
       [(ProfileSealed sealed)
@@ -7223,6 +7241,7 @@
 
 (define (build-package-runtime-input-transcript-after-assembler
   [tools : (& native_tools.SourceToolBindings)]
+  [classified : (& link_classify.ClassifiedLinkJob)]
   [base : String]
   [kind : load.CompilerPkgKind]
   [target : be_state.CompilerBackendTarget]
@@ -7246,19 +7265,16 @@
     [(CompilerPkgKindBin)
       (let
         [command-text
-          (cond
-            [(build_run_core.source-tool-static-pe? target link-inputs)
+          (match (& classified.route)
+            [(link_classify.InternalStaticPe)
               (build-package-transcript-field
                 "runtime artifact tool"
                 "typelisp-static-pe-v1")]
-            [(build_run_core.source-tool-linux-crt-entry? target link-inputs)
+            [(link_classify.InternalDynamicElf)
               (build-package-transcript-field
                 "runtime artifact tool"
                 "typelisp-dynamic-elf-v1")]
-            [(build_run_core.source-tool-static-elf?
-                target
-                link-inputs
-                (& (build_run_core.source-tool-link-rows link-inputs)))
+            [(link_classify.InternalStaticElf)
               (str_cat.str-cat
                 (build-package-transcript-field
                   "runtime artifact tool"
@@ -7268,7 +7284,8 @@
                     "runtime debug profile"
                     (string.copy (& native_profiles.elf-dwarf-profile-id)))
                   ""))]
-            [else
+            [(or (link_classify.ExternalLinuxFreestanding)
+                 (link_classify.ExternalWindowsSealed))
               (let
                 [command-inputs
                   (build_run_core.clone-source-tool-link-inputs link-inputs)]
@@ -7298,7 +7315,9 @@
                 (try
                   (build-package-command-transcript
                     "runtime artifact tool"
-                    command)))])]
+                    command)))]
+            [(link_classify.RejectedLink)
+              (return (Err (string.copy (& classified.reject-message))))])]
         [link-file-text
           (try (build-package-link-file-transcript target link-inputs dynamic))]
         (Ok
@@ -8194,70 +8213,61 @@
     [txn : gen.Txn (gen.txn (gen.no-faults))]
     [old : pg.Admission (pg.read-record (& (pg.record-path (& artifact-path))))]
     [dynamic : build_run_core.SourceToolDynamicLink (Other)]
+    [classified : link_classify.ClassifiedLinkJob
+      (if (build-package-kind-entry? kind)
+        (begin
+          (match (build_run_core.source-tool-check-archives (& link-inputs))
+            [(Err message)
+              (events.report-error message)
+              (return 1)]
+            [(Ok) unit])
+          (let
+            [job : link_classify.ClassifiedLinkJob
+              (build_run_core.source-tool-classify-link
+                tools
+                target
+                (& link-inputs)
+                debug)]
+            (when
+              (match (& job.route)
+                [(link_classify.RejectedLink) true]
+                [_ false])
+              (build_run_core.source-tool-link-plan!
+                target
+                (& link-inputs.facts)
+                "")
+              (events.report-error (string.copy (& job.reject-message)))
+              (return 1))
+            job))
+        (link_classify.ClassifiedLinkJob
+          (link_classify.InternalStaticElf)
+          (native_tools.LinkModeAuto)
+          (__tl_make-array u8 0)
+          (link_classify.NoRejection)
+          ""
+          (__tl_make-array native_lower.LowerDiagnostic 0)
+          0))]
+    ;; Prepare selected sealed dynamic profile inputs once before freshness.
     (when
-      (build-package-kind-entry? kind)
-      (match (build_run_core.source-tool-check-archives (& link-inputs))
-        [(Err message)
-          (events.report-error message)
-          (return 1)]
-        [(Ok) unit])
-      (match (build_run_core.source-tool-check-link-inputs
+      (and
+        (build-package-kind-entry? kind)
+        (match (& classified.route)
+          [(link_classify.InternalDynamicElf) true]
+          [_ false]))
+      (match (build_run_core.source-tool-prepare-dynamic-link!
+        tools
         target
-        (& link-inputs))
+        (& classified)
+        (& link-inputs)
+        debug
+        (&mut dynamic))
         [(Err message)
           (events.report-error message)
           (return 1)]
         [(Ok) unit]))
-    ;; Discovery owns a private probe directory beside the eventual object.
-    ;; Leave its cancel scope before freshness lookup or stage creation.
-    (when
-      (and
-        (build-package-kind-entry? kind)
-        (build_run_core.source-tool-linux-crt-entry? target (& link-inputs)))
-      (let
-        [mask (build-package-publication-cancel-enter)]
-        [cancel : build_run_core.SourceToolCancel
-          (if (< mask 0)
-            (NoCancel)
-            (Cancel mask build-package-publication-cancelled?))]
-        [prepared
-          (build_run_core.source-tool-prepare-dynamic-link!
-            tools
-            target
-            (& obj-path)
-            (& link-inputs)
-            debug
-            (& cancel)
-            (&mut dynamic))]
-        (when
-          (>= mask 0)
-          (let
-            [interrupted (build-package-publication-cancelled? mask)]
-            ;; Unblocking delivers a pending signal immediately. Failed
-            ;; preparation (including an interrupted probe) already reported.
-            (when
-              interrupted
-              (match (& prepared)
-                [(Ok)
-                  (build_run_core.source-tool-dynamic-link-interrupted!
-                    target
-                    (& link-inputs))]
-                [(Err _) unit]))
-            (let
-              [status (build-package-publication-cancel-leave mask)]
-              (when
-                (= status 1)
-                (events.report-error
-                  "build: failed to restore cancellation delivery"))
-              (when (!= status 0) (return status))
-              (when interrupted (return 1)))))
-        (match prepared
-          [(Err message)
-            (events.report-error message)
-            (return 1)]
-          [(Ok) unit])))
     (match (build-package-runtime-input-transcript-after-assembler
       tools
+      (& classified)
       (build-package-runtime-compilation-transcript
         kind
         target
@@ -8342,7 +8352,6 @@
                 1]
               [(Ok stage)
                 (let
-                  [external-fallback : bool false]
                   ;; Defer SIGINT/SIGTERM (or console events) over the link so
                   ;; an interrupted build reaps the linker and its stage.
                   [cancel-mask : i64 (build-package-publication-cancel-enter)]
@@ -8361,6 +8370,7 @@
                       [(Ok)
                         (build-package-link-assembly
                           tools
+                          (& classified)
                           opt-level
                           debug
                           kind
@@ -8371,7 +8381,6 @@
                           (& stage.artifact)
                           link-inputs
                           (build-package-pdb-name (& artifact-path))
-                          (&mut external-fallback)
                           (& cancel)
                           (&mut dynamic))])]
                   (when
@@ -8404,23 +8413,6 @@
                       (events.report-error message)
                       1]
                     [(Ok)
-                      (when
-                        external-fallback
-                        (match (build-package-command-transcript
-                          "external fallback linker"
-                          (& tools.linker))
-                          [(Err reason)
-                            (build-package-clean-stage (& stage))
-                            (events.report-error reason)
-                            (return 1)]
-                          [(Ok external)
-                            (set!
-                              external-digest
-                              (gen.bytes-digest
-                                (byte_buf.str-as-bytes (& external))))
-                            (set!
-                              input-transcript
-                              (str_cat.str-cat external input-transcript))]))
                       (compiler_driver_core.compiler-driver-reset-file-state!)
                       (build-package-commit-generated-artifacts
                         (& identity)
@@ -8511,6 +8503,7 @@
             (BuildPackageObservedLinks
               scope.home
               paths
+              (& name)
               (build_run_core.source-tool-link-inputs-empty)
               (Ok "")
               (cli_svec.new))))]
@@ -8975,10 +8968,11 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-lib-encode-interface [bundle : (&mut tli.TliBundle)])
     (:cold) : ResultBuildPackageLibInterface
-    (if (tli_extract.tli-extract-pin-imports! bundle)
-      (ResultBuildPackageLibInterface.Ok (tli_codec.tli-encode-bundle bundle))
-      (ResultBuildPackageLibInterface.Err
-        "build: TLI import cycle cannot pin module record digests"))))
+    (match (tli_extract.tli-extract-pin-imports! bundle)
+      [(Ok)
+        (ResultBuildPackageLibInterface.Ok (tli_codec.tli-encode-bundle bundle))]
+      [(Err message)
+        (ResultBuildPackageLibInterface.Err (str_cat.str-cat "build: " message))])))
 
 ;; Stamp the companion digest into an encoded interface after the package
 ;; runtime is gone: decode the owned bytes, stamp, re-pin and re-encode.
@@ -13423,9 +13417,11 @@
       (string.eq sysroot-error "")
       (events.report-error sysroot-error)
       (return 1))
-    (let
-      [why : String (native_tools.selection-problem tools)]
-      (unless (string.eq (& why) "") (events.report-error why) (return 1)))
+    (match (& tools.selection)
+      [(native_tools.ProfileRejected _ why)
+        (events.report-error (string.copy why))
+        (return 1)]
+      [_ unit])
     (match (build-package-resolve-graph
       (&mut graph-options.paths)
       (string.copy (& normalized-path))

@@ -2667,29 +2667,30 @@
                             (& load-state))
                           (tc_core.tc-global-call-effects-finish! job)
                           (compiler_driver_core.compiler-driver-finish-tli-hydrated-serial-session!)
-                          (if (not
-                            (tli_extract.tli-extract-pin-imports! (&mut bundle)))
-                            (begin
+                          (match (tli_extract.tli-extract-pin-imports!
+                            (&mut bundle))
+                            [(Err message)
                               (events.report-error
-                                "compile: TLI import cycle cannot pin module record digests\n")
-                              1)
-                            (let
-                              [encoded : (__tl_dyn-array u8)
-                                (tli_codec.tli-encode-bundle (& bundle))]
-                              [buf : byte_buf.ByteBuf
-                                (byte_buf.from-array encoded)]
-                              (if (compiler_driver_core.compiler-driver-report-publish
-                                (& output-path)
-                                (compiler_driver_core.compiler-driver-publish-bytes
+                                (str_cat.str-cat "compile: " message "\n"))
+                              1]
+                            [(Ok)
+                              (let
+                                [encoded : (__tl_dyn-array u8)
+                                  (tli_codec.tli-encode-bundle (& bundle))]
+                                [buf : byte_buf.ByteBuf
+                                  (byte_buf.from-array encoded)]
+                                (if (compiler_driver_core.compiler-driver-report-publish
                                   (& output-path)
-                                  (byte_buf.as-bytes (& buf))))
-                                (begin
-                                  (compiler_driver_core.compiler-driver-report-compile-written
-                                    target
-                                    "tli"
-                                    (& output-path))
-                                  0)
-                                1))))]))])]))])))
+                                  (compiler_driver_core.compiler-driver-publish-bytes
+                                    (& output-path)
+                                    (byte_buf.as-bytes (& buf))))
+                                  (begin
+                                    (compiler_driver_core.compiler-driver-report-compile-written
+                                      target
+                                      "tli"
+                                      (& output-path))
+                                    0)
+                                  1))]))]))])]))])))
 
 (cfg
   (not

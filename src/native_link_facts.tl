@@ -31,15 +31,24 @@
 (defenum NativeLinkOrigin
   ;; Option name and its argv index.
   (Cli String i64)
-  ;; `extern` symbol, its file, the module's name ("" for the entry file) and
-  ;; the row's place in the file.
-  (Extern String String String n.SourceSpan)
+  ;; Package name ("" for standalone source files), `extern` symbol, its file,
+  ;; the module's name ("" for the entry file) and the row's place in the file.
+  (Extern String String String String n.SourceSpan)
   ;; Package name, manifest path, the field's scope and the element's index.
   (Package String String NativeLinkPlatform i64)
   ;; Package name and manifest path of a dependency's static archive.
   (DependencyArchive String String)
   ;; Linked but declared by nothing, so no report lists it.
   (Undeclared))
+
+;; Declared Windows application manifest policy carried on `NativeLinkFacts`
+;; so `native_link_lower` lowers it directly into a canonical manifest control.
+(defenum FactWindowsManifest
+  (UnsetManifest)
+  (DefaultManifest)
+  (NoManifest)
+  (StructuredManifest n.WindowsManifestExecutionLevel bool)
+  (FileManifest String n.ExpectedContent))
 
 (defstruct NativeLinkFact
   (kind NativeLinkKind)
@@ -55,6 +64,8 @@
 
 (clone_gen.gen-clone NativeLinkOrigin)
 
+(clone_gen.gen-clone FactWindowsManifest)
+
 (clone_gen.gen-clone NativeLinkFact)
 
 (import (vector.vector NativeLinkFact core) as fact_vec)
@@ -66,11 +77,14 @@
   (root-package String)
   ;; The root package's manifest, which tells its rows from a dependency's, or
   ;; a source build's entry file.
-  (root-path String))
+  (root-path String)
+  ;; Declared Windows application manifest policy (UnsetManifest => Default).
+  (windows-manifest FactWindowsManifest)
+  (windows-manifest-origin NativeLinkOrigin))
 
 (define (native-link-facts-empty)
   (:cold) : NativeLinkFacts
-  (NativeLinkFacts (fact_vec.new) (pa.empty) "" ""))
+  (NativeLinkFacts (fact_vec.new) (pa.empty) "" "" (UnsetManifest) (Undeclared)))
 
 (define (native-link-facts-len [facts : (& NativeLinkFacts)]) : i64
   (fact_vec.len (& facts.rows)))
@@ -96,6 +110,20 @@
   [rescope? : bool]
   [scope : (& str)]) : unit
   (pa.extend! (&mut out.archives) (& right.archives))
+  (when
+    (and
+      (match (& out.windows-manifest)
+        [(UnsetManifest) true]
+        [_ false])
+      (match (& right.windows-manifest)
+        [(UnsetManifest) false]
+        [_ true]))
+    (set!
+      out.windows-manifest
+      (clone-fact-windows-manifest (& right.windows-manifest)))
+    (set!
+      out.windows-manifest-origin
+      (clone-native-link-origin (& right.windows-manifest-origin))))
   (for [i (iterator.range 0 (fact_vec.len (& right.rows)))]
     (let
       [fact : NativeLinkFact
@@ -464,7 +492,7 @@
 (define (native-link-declared-by [fact : (& NativeLinkFact)]) : String
   (match (& fact.origin)
     [(Cli option _) (string.copy option)]
-    [(Extern symbol path _ _)
+    [(Extern _ symbol path _ _)
       (str_cat.str-cat
         "extern `"
         (string.copy symbol)
@@ -487,7 +515,7 @@
   (let
     [by : String (native-link-declared-by fact)]
     (match (& fact.origin)
-      [(Extern _ _ _ span)
+      [(Extern _ _ _ _ span)
         (if (= span.start-line (cast 0 : u64))
           by
           ;; Inside the closing parenthesis.

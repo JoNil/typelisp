@@ -2088,10 +2088,11 @@ See also:
 E0804: host linker failed
 
 Description:
-    A host linker ran and exited with a failure status. For a Windows
-    target, native libraries, search directories and raw linker arguments
-    select the host linker. Its own output precedes this diagnostic, and the
-    note names the tool and its status.
+    A host linker from the selected toolchain profile ran and exited with a
+    failure status. For a Windows target, native libraries, search
+    directories and raw linker arguments select the host linker. Its own
+    output precedes this diagnostic, and the note names the tool and its
+    status.
 
 Setup in an empty directory (shell):
     cat > main.tl <<'EOF'
@@ -2100,12 +2101,24 @@ Setup in an empty directory (shell):
     cat > linker.tl <<'EOF'
     (define (main) : i64 1)
     EOF
-    typelisp build linker.tl -o failing-linker.exe
+    typelisp build linker.tl -o lld-link.exe
+    cp lld-link.exe llvm-lib.exe
+    mkdir -p vc ucrt um
+    for f in vc/libcmt.lib vc/libvcruntime.lib vc/msvcrt.lib vc/vcruntime.lib ucrt/libucrt.lib ucrt/ucrt.lib um/kernel32.lib; do printf '!<arch>\nfixture\n' > "$f"; done
+    d=$(pwd)
+    if command -v cygpath >/dev/null 2>&1; then d=$(cygpath -m "$d"); fi
+    XDG_CONFIG_HOME="$d/config"
+    APPDATA="$d/config"
+    export XDG_CONFIG_HOME APPDATA
+    typelisp toolchain import-windows --vc-lib "$d/vc" --ucrt-lib "$d/ucrt" --um-lib "$d/um" --linker "$d/lld-link.exe" --archiver "$d/llvm-lib.exe" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id example --store --select md.console
 
 Minimal failing example:
-    TYPELISP_WINDOWS_LINK=./failing-linker.exe
-    export TYPELISP_WINDOWS_LINK
-    typelisp build main.tl --target windows-x86_64 -o main.exe --link-arg /DEBUG
+    d=$(pwd)
+    if command -v cygpath >/dev/null 2>&1; then d=$(cygpath -m "$d"); fi
+    XDG_CONFIG_HOME="$d/config"
+    APPDATA="$d/config"
+    export XDG_CONFIG_HOME APPDATA
+    typelisp build main.tl --target windows-x86_64 -o main.exe --link-lib kernel32
 
 Fix:
     Correct the host linker's input, or drop the native options so the
@@ -2115,35 +2128,50 @@ Corrected example:
     typelisp build main.tl --target windows-x86_64 -o main.exe
 
 See also:
-    E0805. TYPELISP_WINDOWS_LINK selects the Windows host linker; a Linux
-    native link is internal. Its exact output is never part of the
-    classification.
+    E0805. A Windows native link uses the linker of the selected toolchain
+    profile; a Linux native link is internal. Its exact output is never part
+    of the classification.
 E0805: host linker could not be started
 
 Description:
-    The link needs a host linker, and the selected program could not be
-    started. The note names the program and the operating system's reason.
+    The link needs a host linker from the selected toolchain profile, and
+    the selected program could not be started. The note names the program
+    and the operating system's reason.
 
 Setup in an empty directory (shell):
     cat > main.tl <<'EOF'
     (define (main) : i64 0)
     EOF
+    if command -v cygpath >/dev/null 2>&1; then printf 'MZ' > lld-link.exe; else printf '\177ELF' > lld-link.exe; fi
+    chmod +x lld-link.exe
+    cp lld-link.exe llvm-lib.exe
+    mkdir -p vc ucrt um
+    for f in vc/libcmt.lib vc/libvcruntime.lib vc/msvcrt.lib vc/vcruntime.lib ucrt/libucrt.lib ucrt/ucrt.lib um/kernel32.lib; do printf '!<arch>\nfixture\n' > "$f"; done
+    d=$(pwd)
+    if command -v cygpath >/dev/null 2>&1; then d=$(cygpath -m "$d"); fi
+    XDG_CONFIG_HOME="$d/config"
+    APPDATA="$d/config"
+    export XDG_CONFIG_HOME APPDATA
+    typelisp toolchain import-windows --vc-lib "$d/vc" --ucrt-lib "$d/ucrt" --um-lib "$d/um" --linker "$d/lld-link.exe" --archiver "$d/llvm-lib.exe" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id example --store --select md.console
 
 Minimal failing example:
-    TYPELISP_WINDOWS_LINK=./missing-linker.exe
-    export TYPELISP_WINDOWS_LINK
-    typelisp build main.tl --target windows-x86_64 -o main.exe --link-arg /DEBUG
+    d=$(pwd)
+    if command -v cygpath >/dev/null 2>&1; then d=$(cygpath -m "$d"); fi
+    XDG_CONFIG_HOME="$d/config"
+    APPDATA="$d/config"
+    export XDG_CONFIG_HOME APPDATA
+    typelisp build main.tl --target windows-x86_64 -o main.exe --link-lib kernel32
 
 Fix:
-    Install the host linker or point the selecting variable at it, or drop
+    Install or reselect a toolchain profile whose linker can run, or drop
     the native options so the in-process linker links the program.
 
 Corrected example:
     typelisp build main.tl --target windows-x86_64 -o main.exe
 
 See also:
-    E0804. TYPELISP_WINDOWS_LINK selects the Windows host linker; a Linux
-    native link is internal.
+    E0804. A Windows native link uses the linker of the selected toolchain
+    profile; a Linux native link is internal.
 E0900: error limit reached
 
 Description:

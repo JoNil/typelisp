@@ -825,6 +825,8 @@ sh CCV_escape_rev=$(git -C "{{dir}}/escape-repo" rev-parse HEAD)
 sh printf '%s\t%s\n' "a/n" "$(cc_native_path "{{dir}}/native-repo")" >> "{{dir}}/routes"
 sh printf '%s\t%s\n' "a/e" "$(cc_native_path "{{dir}}/escape-repo")" >> "{{dir}}/routes"
 sh mkdir -p "{{dir}}/config/typelisp"
+sh if [ -n "${XDG_CONFIG_HOME:-}" ] && [ -d "$XDG_CONFIG_HOME/typelisp/toolchain-profiles" ]; then cp -R "$XDG_CONFIG_HOME/typelisp/toolchain-profiles" "{{dir}}/config/typelisp/"; fi
+sh if [ -n "${APPDATA:-}" ] && [ -d "$APPDATA/typelisp/toolchain-profiles" ]; then cp -R "$APPDATA/typelisp/toolchain-profiles" "{{dir}}/config/typelisp/"; fi
 sh cp "{{git-refs-server}}" "{{dir}}/refs{{exe}}"
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"

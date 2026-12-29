@@ -585,6 +585,7 @@
       (set!
         (array-ref input.manifest.events 0).provenance
         (n.SourceOrigin
+          "app"
           "src.main"
           "foreign"
           (match case
