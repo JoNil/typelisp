@@ -1295,18 +1295,16 @@
           (tli-hydrate-name (& row.module-name))
           (tli-hydrate-name (& row.name)))]
       [slot : i64 (tli_i64_map.get-value-or (& facts.generated-slots) key -1)]
-      (if (< slot 0)
-        (begin
+      (cond
+        [(< slot 0)
           (tli_i64_map.insert-ref!
             (&mut facts.generated-slots)
             key
             facts.generated.len)
           (generated_vec.push-ref!
             (&mut facts.generated)
-            (TliHydratedGenerated row.digest place-id)))
-        ;; Two libraries that disagree fail hydration immediately.
-        (when
-          (!= (array-ref facts.generated.slots slot).digest row.digest)
+            (TliHydratedGenerated row.digest place-id))]
+        [(!= (array-ref facts.generated.slots slot).digest row.digest)
           (set!
             facts.failure
             (TliOptionalFailure.Some
@@ -1316,7 +1314,8 @@
                 (str_cat.str-cat
                   "incompatible generated module `"
                   (& row.module-name)
-                  "` across interfaces")))))))))
+                  "` across interfaces"))))]
+        [else unit]))))
 
 (define (tli-hydrated-facts-new [module-count : i64]) : TliHydratedFacts
   (TliHydratedFacts

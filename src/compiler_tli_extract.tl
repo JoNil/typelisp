@@ -3591,16 +3591,19 @@
     (for [i (iterator.range 0 memo.rows.len)]
       (let
         [row : tc.TcMacroGeneratedRow (array-ref memo.rows.slots i)]
-        [module : String (tli-extract-module-name row.owner)]
-        [slot : i64
-          (if (< row.generation 0)
-            (tli-extract-find-module sources (& module))
-            -1)]
         (when
-          (>= slot 0)
-          (generated_rows.push-ref!
-            (&mut (array-ref (deref records) slot).generated)
-            (tli.TliGeneratedRow module (tli-extract-name row.name) row.digest)))))))
+          (< row.generation 0)
+          (let
+            [module : String (tli-extract-module-name row.owner)]
+            [slot : i64 (tli-extract-find-module sources (& module))]
+            (when
+              (>= slot 0)
+              (generated_rows.push-ref!
+                (&mut (array-ref (deref records) slot).generated)
+                (tli.TliGeneratedRow
+                  module
+                  (tli-extract-name row.name)
+                  row.digest)))))))))
 
 ;; Give each record its `borrowed-calls`: the borrows of its globals, and of
 ;; those of no record, held across calls reaching a function value. They are
@@ -4061,21 +4064,14 @@
         (string.eq
           (& (array-ref (array-ref (deref modules) to).imports i).module-name)
           (& (array-ref (deref modules) from).name))))
-    (let
-      [own : i64 (array-length (array-ref (deref modules) to).generated)]
-      [count : i64
-        (+ own (array-length (array-ref (deref modules) from).generated))]
-      [rows : (__tl_dyn-array tli.TliGeneratedRow)
-        (__tl_make-array tli.TliGeneratedRow count)]
-      (for [i (iterator.range 0 count)]
-        (set!
-          (array-ref rows i)
-          (tli.tli-clone-generated
-            (if (< i own)
-              (& (array-ref (array-ref (deref modules) to).generated i))
-              (&
-                (array-ref (array-ref (deref modules) from).generated (- i own)))))))
-      (set! (array-ref (deref modules) to).generated rows))))
+    (for [i
+      (iterator.range
+        0
+        (array-length (array-ref (deref modules) from).generated))]
+      (__tl_array-push!
+        (array-ref (deref modules) to).generated
+        (tli.tli-clone-generated
+          (& (array-ref (array-ref (deref modules) from).generated i)))))))
 
 ;; A generated module already provided by an attached bundle (such as the
 ;; prebuilt stdlib) has that bundle as its single TLI owner. Drop its record

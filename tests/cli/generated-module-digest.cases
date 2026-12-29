@@ -497,11 +497,15 @@ sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_bad/target"
 run check --manifest-path "{{dir}}/app_bad/typelisp.pkg"
 exit 1
 stderr contains error[E0503]: typecheck: Module macro output for generated module `dep.gen_mod` has incompatible payload
+stderr contains differs from the one in the interface of 
+stderr not-contains the one in the interface of the one in the interface of
 step bad-source
 sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_bad/target"
 run check --manifest-path "{{dir}}/app_bad/typelisp.pkg" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0503]: typecheck: Module macro output for generated module `dep.gen_mod` has incompatible payload
+stderr contains differs from the one in the interface of 
+stderr not-contains the one in the interface of the one in the interface of
 step same-prebuilt
 sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_same/target"
 run run --manifest-path "{{dir}}/app_same/typelisp.pkg"
@@ -511,9 +515,81 @@ sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_same/target"
 run run --manifest-path "{{dir}}/app_same/typelisp.pkg" --no-prebuilt-stdlib
 exit 42
 
+# Transitive lazy .tli hydration via a local bridge module loaded by a :Decls
+# macro must also check and deduplicate generated modules on both routes.
+file app_bridge_bad/typelisp.pkg
+(package (name "app_bridge_bad") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app_bridge_bad/src/bridge.tl
+(import dep.src.lib as d)
+(define (val) : i64 (d.get-base))
+end-file
+file app_bridge_bad/src/h.tl
+(defmacro (load-bridge) : Decls
+  `(import bridge as b))
+(defmacro (bad-gen) : Module
+  `(begin
+    (module dep.gen_mod)
+    (define (array-length [a : (& (Array i32 2))]) : i64 9)
+    (define (extra) : i64 22)))
+end-file
+file app_bridge_bad/src/main.tl
+(import src.h as h)
+(import (h.bad-gen) as g)
+(h.load-bridge)
+(define (main) : i64 (+ (b.val) (g.extra)))
+end-file
+file app_bridge_same/typelisp.pkg
+(package (name "app_bridge_same") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app_bridge_same/src/bridge.tl
+(import dep.src.lib as d)
+(define (val) : i64 (d.get-base))
+end-file
+file app_bridge_same/src/h.tl
+(defmacro (load-bridge) : Decls
+  `(import bridge as b))
+(defmacro (same-gen) : Module
+  `(begin
+    (module dep.gen_mod)
+    (define (base) : i64
+      (let [t (array 1 2)] (+ 19 (array-length (& t)))))))
+end-file
+file app_bridge_same/src/main.tl
+(import src.h as h)
+(import (h.same-gen) as g)
+(h.load-bridge)
+(define (main) : i64 (+ (b.val) (g.base)))
+end-file
+step bridge-bad-prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_bridge_bad/target"
+run check --manifest-path "{{dir}}/app_bridge_bad/typelisp.pkg"
+exit 1
+stderr contains error[E0503]: typecheck: Module macro output for generated module `dep.gen_mod` has incompatible payload
+stderr contains differs from the one in the interface of 
+stderr not-contains the one in the interface of the one in the interface of
+step bridge-bad-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_bridge_bad/target"
+run check --manifest-path "{{dir}}/app_bridge_bad/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: Module macro output for generated module `dep.gen_mod` has incompatible payload
+stderr contains differs from the one in the interface of 
+stderr not-contains the one in the interface of the one in the interface of
+step bridge-same-prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_bridge_same/target"
+run run --manifest-path "{{dir}}/app_bridge_same/typelisp.pkg"
+exit 42
+step bridge-same-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_bridge_same/target"
+run run --manifest-path "{{dir}}/app_bridge_same/typelisp.pkg" --no-prebuilt-stdlib
+exit 42
+
 # Entry-file types with the same spelling as a generated module's own function,
-# imported type (single-item or wildcard), or comptime type parameter must not
-# trigger a spurious E0503 between a library and an application.
+# imported type (single-item or wildcard, even when the imported module is not
+# yet loaded), comptime type parameter, or nested macro non-type arg (`core`)
+# must not trigger a spurious E0503 between a library and an application.
 case generated-digest-entry-name-shadow
 file dep/typelisp.pkg
 (package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
@@ -522,17 +598,33 @@ file dep/src/gen.tl
 (defmacro (mk) : Module
   `(begin
     (module made)
-    (import stdlib.byte_buf.ByteBuf)
+    (import stdlib.byte_buf.*)
     (import stdlib.iterator.*)
     (define (foo) : i64 20)
     (define (id [comptime T : type] [v : T]) : T v)
     (define (take-both [_b : (& ByteBuf)] [r : I64Range]) : i64 r.end)
-    (define (get) : i64 (+ (foo) (id (type i64) (let [r : I64Range (range 0 1)] r.end))))))
+    (define (read-val) : i64 (+ (foo) (id (type i64) (let [r : I64Range (range 0 1)] r.end))))))
+end-file
+file dep/src/gen_vec.tl
+(import stdlib.vector)
+(defmacro (mk-vec) : Module
+  `(begin
+    (module made_vec)
+    (import stdlib.vector)
+    (import (vector.vector i64 core) as v)
+    (define (read-vec) : i64
+      (let [xs : v.Vec (v.new)] (v.push-ref! (&mut xs) 0) (v.get (& xs) 0 0)))))
 end-file
 file dep/src/lib.tl
 (import src.gen as g)
+(import src.gen_vec as gv)
+(import stdlib.vector)
+(defstruct ByteBuf (x i64))
 (import (g.mk) as m)
-(define (go) : i64 (m.get))
+(import (gv.mk-vec) as mv)
+(import (vector.vector i64 core) as cv)
+(define (go) : i64
+  (let [xs : cv.Vec (cv.new)] (cv.push-ref! (&mut xs) 0) (+ (m.read-val) (+ (mv.read-vec) (cv.get (& xs) 0 0)))))
 end-file
 file app/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
@@ -542,22 +634,27 @@ file app/src/app_gen.tl
 (defmacro (mk) : Module
   `(begin
     (module made)
-    (import stdlib.byte_buf.ByteBuf)
+    (import stdlib.byte_buf.*)
     (import stdlib.iterator.*)
     (define (foo) : i64 20)
     (define (id [comptime T : type] [v : T]) : T v)
     (define (take-both [_b : (& ByteBuf)] [r : I64Range]) : i64 r.end)
-    (define (get) : i64 (+ (foo) (id (type i64) (let [r : I64Range (range 0 1)] r.end))))))
+    (define (read-val) : i64 (+ (foo) (id (type i64) (let [r : I64Range (range 0 1)] r.end))))))
 end-file
 file app/src/main.tl
 (import src.app_gen as g)
+(import dep.src.gen_vec as gv)
+(import stdlib.vector)
 (import dep.src.lib as d)
 (import (g.mk) as m)
+(import (gv.mk-vec) as mv)
+(import (vector.vector i64 core) as cv)
 (defstruct foo (a i64))
-(defstruct ByteBuf (b i64))
 (defstruct I64Range (c i64))
 (defstruct T (d i64))
-(define (main) : i64 (+ (d.go) (m.get)))
+(defstruct core (e i64))
+(define (main) : i64
+  (let [xs : cv.Vec (cv.new)] (cv.push-ref! (&mut xs) 0) (+ (d.go) (+ (m.read-val) (+ (mv.read-vec) (cv.get (& xs) 0 0))))))
 end-file
 step prebuilt
 sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"

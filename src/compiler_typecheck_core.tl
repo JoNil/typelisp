@@ -148116,6 +148116,31 @@
             (ast.ast-decl-module-id owner-module-id)
             marker-decls))))))
 
+(define (macro-mod-has-type?
+  [s : (& csym.CompilerSymbols)]
+  [m : i64]
+  [id : i64]) : bool
+  (>= (csym.compiler-symbols-lookup-type-in-module-id-or s m id -1) 0))
+
+(define (macro-collect-bare-type-id!
+  [out : (&mut (__tl_dyn-array i64))]
+  [id : i64]) : unit
+  (macro-collect-bare-type! out (ast.ty-node-get id)))
+
+(define (macro-collect-bare-type!
+  [out : (&mut (__tl_dyn-array i64))]
+  [ty : ast.AstType]) : unit
+  (match (& ty)
+    [(or (Enum id) (Struct id) (Var id) (EnumArgs id _) (StructArgs id _)
+         (VarArgs id _))
+      (when (ci.intern-renderable-id? id) (__tl_array-push! out id))]
+    [_ unit])
+  (ast.ast-type-for-each-child
+    ty
+    ast.ty-node-pool-segment-bases
+    macro-collect-bare-type-id!
+    out))
+
 (define (macro-expand-module-materialized
   [ctx : TcContext]
   [top-env : TcTypeEnv]
@@ -148130,6 +148155,8 @@
   [origin-path-id : i64]
   [identity : (& str)]
   [memoize? : bool]
+  [params : (& ast.AstMacroParamList)]
+  [macro-env : (& ctfe_support.CtfeEnv)]
   [body-rest : ast.AstDeclList]
   [call-expr : ast.AstExpr]
   [replaying : bool]) : ResultMacroDeclExpansion
@@ -148181,12 +148208,31 @@
       (if (macro-segmented-program-active? (tc-context-job-state ctx))
         (tc-tli-hydrated-module-provenance-id ctx target-module-id)
         -1)]
-    [symbols : csym.CompilerSymbols (tc-context-symbols-view ctx)]
+    [entry-args : (__tl_dyn-array i64)
+      (let
+        [raw : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+        [out : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+        [s : csym.CompilerSymbols (tc-context-symbols-view ctx)]
+        (for [i (iterator.range 0 params.len)]
+          (match (& (array-ref params.slots i))
+            [(Param pid _ _ _)
+              (match (ctfe_support.ctfe-env-lookup-id macro-env pid)
+                [(Some (Type ty)) (macro-collect-bare-type! (&mut raw) ty)]
+                [_ unit])]))
+        (for [i (iterator.range 0 (array-length raw))]
+          (let
+            [id : i64 (array-ref raw i)]
+            (when
+              (and
+                (macro-mod-has-type? (& s) cbi.compiler-builtin-id-fix-empty id)
+                (not (macro-mod-has-type? (& s) target-module-id id)))
+              (__tl_array-push! out id))))
+        out)]
     [names
       (digest.Names
         target-module-id
         (tc-macro-walk-field (tc-context-macro-state ctx) macro-entry-module-id)
-        (Known (& symbols) (& generated-body-raw)))]
+        (Known (& entry-args) (& generated-body-raw)))]
     [result : ResultMacroDeclExpansion
       (match (if (macro-segmented-program-active? (tc-context-job-state ctx))
         (macro-segmented-module-body-scan
@@ -148248,6 +148294,7 @@
   [origin-path-id : i64]
   [identity : (& str)]
   [definition-module-id : i64]
+  [params : (& ast.AstMacroParamList)]
   [macro-env : ctfe_support.CtfeEnv]
   [rewrite-imports? : bool]
   [memoize? : bool]
@@ -148368,6 +148415,8 @@
               origin-path-id
               identity
               memoize?
+              params
+              (& macro-env)
               final-body
               call-expr
               replaying)))])))
@@ -148685,6 +148734,7 @@
                                           def-path-id
                                           identity
                                           definition-module
+                                          (& params)
                                           macro-env
                                           needs-ctx
                                           (not
@@ -154045,11 +154095,11 @@
   [job : TcJobState]
   [decl-path : (& str)]
   [span : ast.AstSourceSpan]
-  [imported-decls : ast.AstDeclList]
-  [imported-paths : ast.AstDeclPathList]) : ResultMacroDeclExpansion
+  [decls : ast.AstDeclList]
+  [paths : ast.AstDeclPathList]) : ResultMacroDeclExpansion
   (let
     [addr : i64 (tc-job-state-tli-facts-ptr job)]
-    (when (= addr 0) (return (Ok imported-decls imported-paths)))
+    (when (= addr 0) (return (Ok decls paths)))
     (let
       [state : TcMacroState (tc-job-state-macro-state job)]
       [_ (macro-generated-decls-memo-ensure! state)]
@@ -154060,54 +154110,52 @@
             (int->ptr (cast addr : u64) : (Ptr tli_hydrate.TliHydratedFacts))))]
       [whole-id : i64 (macro-whole-module-name)]
       [matched : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 4)]
-      [has-matched? : bool false]
       (for [i (iterator.range 0 memo.rows.len)]
         (let
           [row : TcMacroGeneratedRow (array-ref memo.rows.slots i)]
-          (when (>= row.generation 0) (continue))
-          (let
-            [at : i64
+          [at : i64
+            (if (< row.generation 0)
               (tli_hydrate.tli-hydrated-generated-slot
                 (& facts)
                 row.owner
-                row.name)]
-            (when (< at 0) (continue))
-            (let
-              [tli-row (array-ref facts.generated.slots at)]
-              (when
+                row.name)
+              -1)]
+          (when (< at 0) (continue))
+          (let
+            [tli-row (array-ref facts.generated.slots at)]
+            [module : String (tc-env-key-name-text row.owner)]
+            (when
+              (and
                 (!= tli-row.digest row.digest)
-                (let
-                  [module : String (tc-env-key-name-text row.owner)]
-                  (unless
-                    (and
-                      (= row.name whole-id)
-                      (tc-string-prefix? (& module) "stdlib.vector.generated."))
-                    (return
-                      (Err
-                        (box
-                          (cdiag.compiler-diagnostic-with-note
-                            (cdiag.compiler-diagnostic-with-path
-                              (&
-                                (ctfe_support.ctfe-diagnostic-at-span
-                                  (MacroOutput)
-                                  (& (ast.AstMaybeSourceSpan.Some span))
-                                  (str_cat.str-cat
-                                    "typecheck: Module macro output for generated module `"
-                                    (& module)
-                                    "` has incompatible payload")))
-                              decl-path)
+                (not
+                  (and
+                    (= row.name whole-id)
+                    (tc-string-prefix? (& module) "stdlib.vector.generated."))))
+              (return
+                (Err
+                  (box
+                    (cdiag.compiler-diagnostic-with-note
+                      (cdiag.compiler-diagnostic-with-path
+                        (&
+                          (ctfe_support.ctfe-diagnostic-at-span
+                            (MacroOutput)
+                            (& (ast.AstMaybeSourceSpan.Some span))
                             (str_cat.str-cat
-                              "the content of module `"
+                              "typecheck: Module macro output for generated module `"
                               (& module)
-                              "` differs from the one in the interface of "
-                              (macro-generated-place tli-row.place-id -1)))))))))
-              (when
-                (and (= tli-row.digest row.digest) (= row.name whole-id))
-                (tc_i64_i64_map.insert-ref! (&mut matched) row.owner 1)
-                (set! has-matched? true))))))
-      (unless has-matched? (return (Ok imported-decls imported-paths)))
+                              "` has incompatible payload")))
+                        decl-path)
+                      (str_cat.str-cat
+                        "the content of module `"
+                        (& module)
+                        "` differs from "
+                        (macro-generated-place tli-row.place-id -1)))))))
+            (when
+              (and (= tli-row.digest row.digest) (= row.name whole-id))
+              (tc_i64_i64_map.insert-ref! (&mut matched) row.owner 1)))))
+      (when (= (tc_i64_i64_map.len (& matched)) 0) (return (Ok decls paths)))
       (let
-        [n : i64 (ast.ast-decl-list-len (& imported-decls))]
+        [n : i64 (ast.ast-decl-list-len (& decls))]
         [out-decls : ast.AstDeclList (ast.ast-decl-list-with-capacity n)]
         [out-paths : ast.AstDeclPathList
           (ast.ast-decl-path-list-with-capacity n)]
@@ -154115,8 +154163,7 @@
         [skip? : bool false]
         (for [i (iterator.range 0 n)]
           (let
-            [mod-id : i64
-              (ast.ast-decl-list-module-id-at (& imported-decls) i -2)]
+            [mod-id : i64 (ast.ast-decl-list-module-id-at (& decls) i -2)]
             (when
               (!= mod-id -2)
               (set! skip? (tc_i64_i64_map.contains? (& matched) mod-id)))
@@ -154124,16 +154171,13 @@
               skip?
               (ast.ast-decl-list-push-from
                 (&mut out-decls)
-                (& imported-decls.slots)
-                (+ imported-decls.offset i))
+                (& decls.slots)
+                (+ decls.offset i))
               (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                 (&mut out-paths)
-                (ast.ast-decl-path-list-get (& imported-paths) i "")
-                (ast.ast-decl-path-list-owner-id (& imported-paths) i empty)
-                (ast.ast-decl-path-list-provenance-id
-                  (& imported-paths)
-                  i
-                  empty)))))
+                (ast.ast-decl-path-list-get (& paths) i "")
+                (ast.ast-decl-path-list-owner-id (& paths) i empty)
+                (ast.ast-decl-path-list-provenance-id (& paths) i empty)))))
         (Ok out-decls out-paths)))))
 
 (define (macro-materialize-generated-import-with-provenance
@@ -154275,9 +154319,7 @@
                               (macro-handwritten-module-target-diag-at-span
                                 (& decl-path)
                                 span
-                                (& (tc-env-key-name-text conflict)))))))))
-                  (when
-                    tli-hit
+                                (& (tc-env-key-name-text conflict))))))))
                     (match (macro-check-lazy-tli-generated!
                       job-state
                       (& decl-path)

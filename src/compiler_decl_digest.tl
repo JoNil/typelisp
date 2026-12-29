@@ -13,14 +13,13 @@
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import compiler_ownership_normalize as normalize)
-(import compiler_symbols as csym)
 (import stdlib.vector)
 (import (vector.vector i64) as ids)
 
 (defenum Types
   (:lifetimes a)
   (Unknown)
-  (Known (& a csym.CompilerSymbols) (& a ast.AstDeclList)))
+  (Known (& a (__tl_dyn-array i64)) (& a ast.AstDeclList)))
 
 (defstruct Names
   (:lifetimes a)
@@ -102,51 +101,34 @@
       w.names.entry
       id)))
 
-(define (has-type? [s : (& csym.CompilerSymbols)] [m : i64] [id : i64]) : bool
-  (>= (csym.compiler-symbols-lookup-type-in-module-id-or s m id -1) 0))
-
 (define (type-name! [w : (&mut (Out a))] [id : i64]) : unit
   (when
-    (entry-type? w id)
+    (match w.names.types
+      [(Unknown) false]
+      [(Known args together)
+        (and
+          (any? [i (iterator.range 0 (array-length args))]
+            (= (array-ref args i) id))
+          (not
+            (any? [i (iterator.range 0 w.type-params.len)]
+              (= (array-ref w.type-params.slots i) id)))
+          (not
+            (any? [i (iterator.range 0 (ast.ast-decl-list-len together))]
+              (match (ast.ast-decl-unwrapped-ref
+                (ast.ast-decl-list-ref-borrowed together i))
+                [(or (DefEnum _ own _ _) (DefEnumLifetimes _ own _ _ _)
+                     (DefStruct _ own _ _ _) (DefStructLifetimes _ own _ _ _ _))
+                  (= own id)]
+                [(Import _ (Spec (ModuleItem item) _ _ alias _))
+                  (=
+                    (match alias
+                      [(Some a) a]
+                      [(No) item])
+                    id)]
+                [_ false]))))])
     (num! w (ci.intern-structural-kind-pair))
     (owner! w cbi.compiler-builtin-id-fix-empty))
   (name! w id))
-
-(define (entry-type? [w : (& (Out a))] [id : i64]) : bool
-  (match w.names.types
-    [(Unknown) false]
-    [(Known symbols together)
-      (and
-        (ci.intern-renderable-id? id)
-        (has-type? symbols cbi.compiler-builtin-id-fix-empty id)
-        (not (has-type? symbols w.names.module id))
-        (not
-          (any? [i (iterator.range 0 w.type-params.len)]
-            (= (array-ref w.type-params.slots i) id)))
-        (not
-          (any? [i (iterator.range 0 (ast.ast-decl-list-len together))]
-            (match (ast.ast-decl-unwrapped-ref
-              (ast.ast-decl-list-ref-borrowed together i))
-              [(or (DefEnum _ own _ _) (DefEnumLifetimes _ own _ _ _)
-                   (DefStruct _ own _ _ _) (DefStructLifetimes _ own _ _ _ _))
-                (= own id)]
-              [(Import _ (Spec kind path module alias _))
-                (match kind
-                  [(ModuleItem item)
-                    (=
-                      (match alias
-                        [(Some a) a]
-                        [(No) item])
-                      id)]
-                  [(ModuleAll)
-                    (has-type?
-                      symbols
-                      (match module
-                        [(Some m) m]
-                        [(No) (ci.intern-borrowed path)])
-                      id)]
-                  [_ false])]
-              [_ false]))))]))
 
 (define (name! [w : (&mut (Out a))] [id : i64]) : unit
   (when (< id 0) (put! w (num! -1) (num! id)) (return unit))
@@ -407,15 +389,17 @@
   [layout : (& ast.AstStructRepr)]
   [hook : (& ast.AstStructCleanup)]
   [items : (& ast.AstFieldDefList)]) : unit
-  (match (ast.ast-struct-repr-value-ref layout)
-    [(Default align aligns)
-      (put! w (num! 0) (num! align) (num! (ast.ast-field-aligns-len aligns)))
-      (for [i (iterator.range 0 (ast.ast-field-aligns-len aligns))]
-        (num! w (ast.ast-field-aligns-ref aligns i)))]
-    [(C align aligns)
-      (put! w (num! 1) (num! align) (num! (ast.ast-field-aligns-len aligns)))
-      (for [i (iterator.range 0 (ast.ast-field-aligns-len aligns))]
-        (num! w (ast.ast-field-aligns-ref aligns i)))])
+  (let
+    [repr (ast.ast-struct-repr-value-ref layout)]
+    (match repr
+      [(or (Default align aligns) (C align aligns))
+        (put!
+          w
+          (num! (tag (deref repr)))
+          (num! align)
+          (num! (ast.ast-field-aligns-len aligns)))
+        (for [i (iterator.range 0 (ast.ast-field-aligns-len aligns))]
+          (num! w (ast.ast-field-aligns-ref aligns i)))]))
   (match hook
     [(No) (num! w 0)]
     [(Fn h) (put! w (num! 1) (name! (ci.intern-syntax-id-value h)))])
@@ -476,9 +460,19 @@
                 [(Some id)
                   (put! w (num! 1) (owner! id))
                   (when (= id w.names.module) (set! w.waiting id))])
-              (set! w.in-macro-import? true)
-              (expr! w call)
-              (set! w.in-macro-import? false)
+              (let
+                [e : ast.AstExpr
+                  (ast.ast-node-pool-context-expr-get-unspanned
+                    (& w.pools)
+                    call)]
+                (match (& e)
+                  [(Call callee args)
+                    (put! w (num! (tag e)) (num! args.len) (expr! callee))
+                    (set! w.in-macro-import? true)
+                    (for [i (iterator.range 0 args.len)]
+                      (expr! w (ast.ast-expr-list-get args i -1)))
+                    (set! w.in-macro-import? false)]
+                  [_ (expr! w call)]))
               (set! w.waiting -1)])])
       (match module
         [(No) (put! w (num! 0) (text! path))]
@@ -559,11 +553,10 @@
           (match row
             [(None) (num! w 0)]
             [(Metadata ignored slow? timeout should-fail)
-              (num! w 1)
+              (put! w (num! 1) (flag! slow?) (num! timeout) (text! should-fail))
               (match ignored
                 [(No) (num! w 0)]
-                [(Some reason) (put! w (num! 1) (text! reason))])
-              (put! w (flag! slow?) (num! timeout) (text! should-fail))])])]
+                [(Some reason) (put! w (num! 1) (text! reason))])])])]
     [(Unsafe inner) (write-decl! w inner)]))
 
 (define (marks! [w : (&mut (Out a))] [meta : (& ast.AstDeclMeta)]) : unit
