@@ -52,6 +52,10 @@
 (cfg test (import linker_input_file as link_file))
 (cfg test (import build_package_generation as pg))
 (cfg test (import build_package_generation_tests as pgt))
+(cfg test (import build_artifact_generation as gen))
+(cfg test (import native_link_classify as link_classify))
+(cfg test (import native_link_manifest_types as native_types))
+(cfg test (import external_link_plan_windows as win_plan))
 (cfg test (import compiler_build_identity as producer))
 (cfg test (import stdlib.test))
 
@@ -233,6 +237,10 @@
           "source 1:b\n")]
       (unless
         (and
+          (string.is-string-prefix-at
+            (& first)
+            "typelisp-package-runtime-inputs-v5\n"
+            0)
           (string.contains (& first) "source 1:a\n")
           (string.contains (& second) "source 1:b\n")
           (not (string.eq (& first) (& second))))
@@ -2145,26 +2153,351 @@
         (string.eq (& local) ""))
       (io.panic "build: fetched dependency raw link args were not rejected"))))
 
+(cfg
+  test
+  (define (build-v5-test-sealed-tools
+    [cwd : (& str)]
+    [profile-id : (& str)]
+    [gen-hex : (& str)]
+    [linker-byte : u8]
+    [flavor : win_plan.WindowsToolFlavor]
+    [mode : native_tools.LinkMode]
+    [dynamic? : bool]) : native_tools.SourceToolBindings
+    (let
+      [sha : (Array u8 32) (make-array u8 32)]
+      (set! (array-ref sha 0) linker-byte)
+      (native_tools.SourceToolBindings
+        (process.command "" (process.args-empty))
+        (process.command "" (process.args-empty))
+        (string.copy cwd)
+        (native_tools.SourceToolOrigins "" "" "")
+        (native_tools.ProfileSealed
+          (native_tools.SealedSelection
+            (native_tools.SelectionSource
+              (string.copy profile-id)
+              "--toolchain-profile"
+              (string.copy gen-hex)
+              "")
+            (__tl_make-array native_types.NativeRootBinding 0)
+            (__tl_make-array native_types.ProfileFile 0)
+            flavor
+            (native_types.ExactContent
+              (native_types.ContentIdentity (cast 1 : u32) sha))
+            dynamic?
+            true))
+        mode))))
+
+(cfg
+  test
+  (define (build-v5-test-link-with-archives
+    [root-dir : (& str)]
+    [a-path : (& str)]
+    [b-path : (& str)]
+    [extra-arg : (& str)]) : build_run_core.SourceToolNativeLink
+    (let
+      [inputs : build_run_core.SourceToolNativeLink
+        (build_run_core.source-tool-link-inputs-empty)]
+      [manifest : String (fs.path-join root-dir "typelisp.pkg")]
+      (set! inputs.facts.root-package "v5_pkg")
+      (set! inputs.facts.root-path (string.copy (& manifest)))
+      (nlf.native-link-facts-add!
+        (&mut inputs.facts)
+        (nlf.NativeLinkKind.Archive)
+        a-path
+        (nlf.NativeLinkOrigin.DependencyArchive
+          "dep_a"
+          (fs.path-join root-dir "dep_a/typelisp.pkg")))
+      (when
+        (not (string.eq b-path ""))
+        (nlf.native-link-facts-add!
+          (&mut inputs.facts)
+          (nlf.NativeLinkKind.Archive)
+          b-path
+          (nlf.NativeLinkOrigin.DependencyArchive
+            "dep_b"
+            (fs.path-join root-dir "dep_b/typelisp.pkg"))))
+      (when
+        (not (string.eq extra-arg ""))
+        (nlf.native-link-facts-add!
+          (&mut inputs.facts)
+          (nlf.NativeLinkKind.RawArg)
+          extra-arg
+          (nlf.NativeLinkOrigin.Package
+            "v5_pkg"
+            manifest
+            (nlf.NativeLinkPlatform.LinuxOnly)
+            0)))
+      inputs)))
+
+(cfg
+  test
+  (define (build-v5-test-identity
+    [tools : (& native_tools.SourceToolBindings)]
+    [target : be_state.CompilerBackendTarget]
+    [inputs : (& build_run_core.SourceToolNativeLink)]
+    [debug? : bool]) : build.BuildPackageRuntimeV5Inputs
+    (let
+      [job : link_classify.ClassifiedLinkJob
+        (build_run_core.source-tool-classify-link
+          tools
+          target
+          inputs
+          debug?
+          true)]
+      [base : String
+        (build.build-package-runtime-compilation-transcript
+          (CompilerPkgKindBin)
+          (be_state.clone-compiler-backend-target (& target))
+          (Dev)
+          Sse2
+          0
+          debug?
+          "producer-v5"
+          "")]
+      (match (build.build-package-v5-link-identity
+        tools
+        (& job)
+        base
+        (CompilerPkgKindBin)
+        target
+        inputs
+        debug?
+        (& (build_run_core.SourceToolDynamicLink.Other)))
+        [(Ok value) value]
+        [(Err message)
+          (io.panic
+            (str_cat.str-cat "v5 identity failed unexpectedly: " message))]))))
+
 (test
-  package-native-environment-fingerprint-is-private
+  build-package-v5-relocation-and-cwd-invariant
   (let
-    [absent : process.ProcessEnvList (process.env-empty)]
-    [empty : process.ProcessEnvList
-      (process.env-cons "LIBRARY_PATH" "" (process.env-empty))]
-    [literal : process.ProcessEnvList
-      (process.env-cons "LIBRARY_PATH" "<unset>" (process.env-empty))]
-    [absent-digest : String (build.build-package-environment-digest (& absent))]
-    [empty-digest : String (build.build-package-environment-digest (& empty))]
-    [literal-digest : String
-      (build.build-package-environment-digest (& literal))]
-    (unless
-      (and
-        (= (string.string-length (& literal-digest)) 64)
-        (not (string.eq (& absent-digest) (& empty-digest)))
-        (not (string.eq (& literal-digest) (& absent-digest)))
-        (not (string.eq (& literal-digest) (& empty-digest))))
-      (io.panic
-        "missing, empty and literal native inputs require distinct digests"))))
+    [root-a (pgt.temp-dir)]
+    [root-b (pgt.temp-dir)]
+    [dep-a1 (fs.path-join (& root-a) "dep_a")]
+    [dep-b1 (fs.path-join (& root-b) "dep_a")]
+    [arch-a (fs.path-join (& dep-a1) "libdep_a.a")]
+    [arch-b (fs.path-join (& dep-b1) "libdep_a.a")]
+    (test.assert-true (io.result-unit-ok? (fs.try-mkdir (& dep-a1))) "mkdir a")
+    (test.assert-true (io.result-unit-ok? (fs.try-mkdir (& dep-b1))) "mkdir b")
+    (pgt.write-text (& arch-a) "!<arch>\nsame-bytes-1234")
+    (pgt.write-text (& arch-b) "!<arch>\nsame-bytes-1234")
+    (let
+      [tools-a (native_tools.empty-bindings)]
+      [tools-b (native_tools.empty-bindings)]
+      (set! tools-a.cwd (str_cat.str-cat (string.copy (& root-a)) "/cwd-one"))
+      (set! tools-b.cwd (str_cat.str-cat (string.copy (& root-b)) "/cwd-two"))
+      (let
+        [in-a (build-v5-test-link-with-archives (& root-a) (& arch-a) "" "")]
+        [in-b (build-v5-test-link-with-archives (& root-b) (& arch-b) "" "")]
+        [v5-a (build-v5-test-identity (& tools-a) Linux (& in-a) false)]
+        [v5-b (build-v5-test-identity (& tools-b) Linux (& in-b) false)]
+        (test.assert-true
+          (string.is-string-prefix-at
+            (& v5-a.canonical)
+            "typelisp-package-runtime-inputs-v5\n"
+            0)
+          "v5 magic header required")
+        (test.assert-true
+          (string.eq (& v5-a.canonical) (& v5-b.canonical))
+          "relocation and cwd changes must keep canonical v5 identity identical")
+        (test.assert-true
+          (string.eq
+            (& (gen.bytes-digest (byte_buf.str-as-bytes (& v5-a.canonical))))
+            (& (gen.bytes-digest (byte_buf.str-as-bytes (& v5-b.canonical)))))
+          "canonical v5 digest must be relocation invariant")
+        (test.assert-true
+          (and
+            (not (string.contains (& v5-a.canonical) (& root-a)))
+            (not (string.contains (& v5-a.canonical) "cwd-one"))
+            (not (string.contains (& v5-a.canonical) "working-directory"))
+            (not (string.contains (& v5-a.canonical) "tool-path"))
+            (not (string.contains (& v5-a.canonical) "tool-digest"))
+            (not (string.contains (& v5-a.canonical) "command-env-sha256"))
+            (not (string.contains (& v5-a.canonical) "link-file-path"))
+            (not
+              (string.contains
+                (& v5-a.canonical)
+                "typelisp-package-runtime-inputs-v4")))
+          "v5 canonical identity must exclude host paths, cwd, argv/env, sampled digests, and v4")
+        (test.assert-true
+          (and
+            (string.contains
+              (& v5-a.canonical)
+              "link-route 22:typelisp-static-elf-v1\n")
+            (string.contains (& v5-a.canonical) "link-manifest-sha256 64:")
+            (string.contains (& v5-a.canonical) "content-child ")
+            (string.contains (& v5-a.canonical) "archive 23 ")
+            (string.contains (& v5-a.canonical) " libdep_a.a\n"))
+          "v5 canonical identity must contain route, manifest digest, and typed content child")
+        (test.assert-true
+          (and
+            (string.contains (& v5-a.sidecar) "native-link 7:archive\n")
+            (string.contains (& v5-a.sidecar) "native-link-declared-by "))
+          "v5 sidecar must preserve native-link* declaration origins")
+        (test.assert-true
+          (string.eq
+            (&
+              (build.build-package-relative-source-path
+                (& root-a)
+                (& (fs.path-join (& root-a) "src/main.tl"))))
+            "src/main.tl")
+          "relative source path strips host root")))
+    (pgt.remove-tree (& root-a))
+    (pgt.remove-tree (& root-b))))
+
+(test
+  build-package-v5-invalidation-matrix
+  (let
+    [root (pgt.temp-dir)]
+    [arch-a (fs.path-join (& root) "liba.a")]
+    [arch-b (fs.path-join (& root) "libb.a")]
+    [gen1 "1111111111111111111111111111111111111111111111111111111111111111"]
+    [gen2 "2222222222222222222222222222222222222222222222222222222222222222"]
+    (pgt.write-text (& arch-a) "!<arch>\narchive-AAAA")
+    (pgt.write-text (& arch-b) "!<arch>\narchive-BBBB")
+    (let
+      [tools (native_tools.empty-bindings)]
+      [in-ab
+        (build-v5-test-link-with-archives (& root) (& arch-a) (& arch-b) "")]
+      [in-ba
+        (build-v5-test-link-with-archives (& root) (& arch-b) (& arch-a) "")]
+      [in-free (build_run_core.source-tool-link-inputs-empty)]
+      [v5-ab (build-v5-test-identity (& tools) Linux (& in-ab) false)]
+      [v5-ba (build-v5-test-identity (& tools) Linux (& in-ba) false)]
+      [v5-free (build-v5-test-identity (& tools) Linux (& in-free) false)]
+      [v5-dbg (build-v5-test-identity (& tools) Linux (& in-free) true)]
+      (test.assert-false
+        (string.eq (& v5-ab.canonical) (& v5-ba.canonical))
+        "event order swap must invalidate v5 identity")
+      (test.assert-false
+        (string.eq (& v5-free.canonical) (& v5-dbg.canonical))
+        "debug toggle must invalidate v5 identity")
+      (test.assert-true
+        (string.contains
+          (& v5-dbg.canonical)
+          "typelisp-freestanding-linux-x86_64-dwarf-v1")
+        "debug link must bind dwarf profile id")
+      ;; Same-size mutation of an admitted archive must invalidate.
+      (pgt.write-text (& arch-a) "!<arch>\narchive-AAAX")
+      (let
+        [v5-mut (build-v5-test-identity (& tools) Linux (& in-ab) false)]
+        (test.assert-false
+          (string.eq (& v5-ab.canonical) (& v5-mut.canonical))
+          "same-size archive content mutation must invalidate v5 identity"))
+      ;; Build-ID and hardening raw args must invalidate.
+      (let
+        [dyn-tools
+          (build-v5-test-sealed-tools
+            (& root)
+            "host-gcc.dyn-nonpie"
+            gen1
+            (cast 1 : u8)
+            (win_plan.MsvcLink)
+            (native_tools.LinkModeAuto)
+            true)]
+        [in-bid1
+          (build-v5-test-link-with-archives
+            (& root)
+            (& arch-a)
+            ""
+            "-Wl,--build-id=sha1")]
+        [in-bid2
+          (build-v5-test-link-with-archives
+            (& root)
+            (& arch-a)
+            ""
+            "-Wl,--build-id=sha256")]
+        [in-relro
+          (build-v5-test-link-with-archives
+            (& root)
+            (& arch-a)
+            ""
+            "-Wl,-z,relro")]
+        [in-norelro
+          (build-v5-test-link-with-archives
+            (& root)
+            (& arch-a)
+            ""
+            "-Wl,-z,norelro")]
+        [v5-bid1 (build-v5-test-identity (& dyn-tools) Linux (& in-bid1) false)]
+        [v5-bid2 (build-v5-test-identity (& dyn-tools) Linux (& in-bid2) false)]
+        [v5-relro
+          (build-v5-test-identity (& dyn-tools) Linux (& in-relro) false)]
+        [v5-norelro
+          (build-v5-test-identity (& dyn-tools) Linux (& in-norelro) false)]
+        (test.assert-false
+          (string.eq (& v5-bid1.canonical) (& v5-bid2.canonical))
+          "build-ID change must invalidate v5 identity")
+        (test.assert-false
+          (string.eq (& v5-relro.canonical) (& v5-norelro.canonical))
+          "hardening change must invalidate v5 identity"))
+      ;; Sealed profile generation, linker SHA-256, and Windows flavor changes must invalidate.
+      (let
+        [ext-a
+          (build-v5-test-sealed-tools
+            (& root)
+            "xwin.md.console"
+            gen1
+            (cast 10 : u8)
+            (win_plan.MsvcLink)
+            (native_tools.LinkModeExternal)
+            false)]
+        [ext-gen
+          (build-v5-test-sealed-tools
+            (& root)
+            "xwin.md.console"
+            gen2
+            (cast 10 : u8)
+            (win_plan.MsvcLink)
+            (native_tools.LinkModeExternal)
+            false)]
+        [ext-tool
+          (build-v5-test-sealed-tools
+            (& root)
+            "xwin.md.console"
+            gen1
+            (cast 11 : u8)
+            (win_plan.MsvcLink)
+            (native_tools.LinkModeExternal)
+            false)]
+        [ext-flavor
+          (build-v5-test-sealed-tools
+            (& root)
+            "xwin.md.console"
+            gen1
+            (cast 10 : u8)
+            (win_plan.LldLink)
+            (native_tools.LinkModeExternal)
+            false)]
+        [win-in (build-v5-test-link-with-archives (& root) (& arch-a) "" "")]
+        [v5-a (build-v5-test-identity (& ext-a) Windows (& win-in) false)]
+        [v5-gen (build-v5-test-identity (& ext-gen) Windows (& win-in) false)]
+        [v5-tool (build-v5-test-identity (& ext-tool) Windows (& win-in) false)]
+        [v5-flavor
+          (build-v5-test-identity (& ext-flavor) Windows (& win-in) false)]
+        (test.assert-false
+          (string.eq (& v5-a.canonical) (& v5-gen.canonical))
+          "sealed profile generation change must invalidate v5 identity")
+        (test.assert-false
+          (string.eq (& v5-a.canonical) (& v5-tool.canonical))
+          "sealed linker SHA-256 change must invalidate v5 identity")
+        (test.assert-false
+          (string.eq (& v5-a.canonical) (& v5-flavor.canonical))
+          "sealed Windows tool flavor change must invalidate v5 identity")
+        (test.assert-true
+          (and
+            (string.contains
+              (& v5-a.canonical)
+              "link-route 26:external-windows-sealed-v1\n")
+            (string.contains (& v5-a.canonical) "link-tool-sha256 64:")
+            (string.contains
+              (& v5-a.canonical)
+              "link-tool-flavor 9:msvc-link\n")
+            (string.contains
+              (& v5-flavor.canonical)
+              "link-tool-flavor 8:lld-link\n"))
+          "external sealed Windows route must record typed tool digest and flavor")))
+    (pgt.remove-tree (& root))))
 
 (cfg
   test

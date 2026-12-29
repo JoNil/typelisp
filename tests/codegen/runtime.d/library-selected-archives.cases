@@ -64,7 +64,7 @@ exec "{{compiler}}" build --opt-level {{opt}} {{route}} --message-format json-te
 exit 0
 sh jq -es '([.[]|select(.artifact_kind=="static-library")|.state]==["fresh","fresh","fresh"]) and any(.[]; .artifact_kind=="executable" and .state=="rebuilt") and all(.[]; (tostring|contains(".generations/")|not))' "{{dir}}/events" >/dev/null
 same "{{base}}" "{{dir}}/old"
-sh awk -v expected="link-file-digest 64:{{digest}}" '/^link-file-path / && /unused/ {n++; getline; if ($0==expected) m++} END {exit !(n==1 && m==1)}' "{{bin}}.runtime-inputs"
+sh awk -v digest="{{digest}}" '/^content-child [0-9]+:archive [0-9]+ / && index($0, " " digest " ") && /unused/ {n++} END {exit !(n==1)}' "{{bin}}.runtime-inputs"
 exec "{{bin}}"
 exit 24
 step warm-old-copy
@@ -101,7 +101,7 @@ exit 0
 sh jq -es 'any(.[]; .kind=="native-tool" and .tool=="typelisp-dynamic-elf-v1" and .exit_code==0)' "{{dir}}/dynamic" >/dev/null
 exec "{{bin}}"
 exit 25
-sh awk -v expected="link-file-digest 64:{{digest}}" '/^link-file-path / && /unused/ {n++; getline; if ($0==expected) m++} END {exit !(n==1 && m==1)}' "{{bin}}.runtime-inputs"
+sh awk -v digest="{{digest}}" '/^content-child [0-9]+:group [0-9]+ / && index($0, " " digest " ") && /unused/ {n++} END {exit !(n==1)}' "{{bin}}.runtime-inputs"
 exec "{{compiler}}" build --opt-level {{opt}} {{route}} --message-format json-telemetry > "{{dir}}/dynamic-warm"
 exit 0
 sh jq -es '([.[]|select(.artifact_kind=="executable")|.state]==["fresh"]) and all(.[]; .kind!="native-tool")' "{{dir}}/dynamic-warm" >/dev/null
