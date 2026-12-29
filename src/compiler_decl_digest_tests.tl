@@ -77,8 +77,8 @@
         content)
       "a plain name is no fresh local")))
 
-;; A writer that knows no program. TIE stands for what it would borrow.
-(define (plain-writer [tie : (& a i64)]) : (digest.Out a)
+;; A writer that knows no program. `_tie` stands for what it would borrow.
+(define (plain-writer [_tie : (& a i64)]) : (digest.Out a)
   (digest.writer (digest.Names -1 -1 (Unknown))))
 
 (define tie : i64
