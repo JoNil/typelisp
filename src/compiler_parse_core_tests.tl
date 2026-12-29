@@ -20,6 +20,54 @@
 (import (option.option i64) as option_i64)
 (import compiler_parse_core as parser)
 
+;; Moved from compiler_parse_core.tl: test-only standalone parser adapters.
+(define (compiler-parse-semantic-origin-run
+  [decls : (& decls ast.AstDeclList)]
+  [slot : i64]) : parser.CompilerParseMaybeSemanticOriginRun
+  (parser.compiler-parse-semantic-origin-run-in-state
+    (parser.compiler-parse-control-from-cfg (sym_i64_env.sym-i64-empty))
+    decls
+    slot))
+
+(define (parse-ast-expr
+  [dispatch : sym_i64_env.SymI64Env]
+  [s : reader.SpannedSexpr]) : parser.ResultAstExpr
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [result : parser.ResultAstExpr
+      (parser.parse-ast-expr-with-pools dispatch pools s)]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (match result
+      [(Ok expr) (Ok expr)]
+      [(Err message) (Err (cdiag.compiler-diagnostic-untagged-message message))])))
+
+(define (parse-ast-decl-maybe
+  [dispatch : sym_i64_env.SymI64Env]
+  [s : reader.SpannedSexpr]) : parser.ResultAstMaybeDecl
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [result : parser.ResultAstMaybeDecl
+      (parser.parse-ast-decl-maybe-with-pools dispatch pools s)]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (match result
+      [(NoDecl) NoDecl]
+      [(SomeDecl decl) (SomeDecl decl)]
+      [(Decls decls) (Decls decls)]
+      [(Err message) (Err (cdiag.compiler-diagnostic-untagged-message message))])))
+
+(define (parse-ast-source-recovery-diagnostic-with-cfg
+  [path : String]
+  [src : (& str)]
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : parser.ResultAstProgramRecovery
+  (parser.parse-ast-source-recovery-diagnostic
+    path
+    src
+    cfgs
+    parser.parse-recovery-unlimited))
+
 (define (compiler-parse-origin-column-fixture [index : i64]) : parser.ParseSemanticOriginRecord
   (let
     [span : token.SourceSpan
@@ -217,7 +265,7 @@
 (define (parser-test-owns-text? [text : (& str)] [spelling : (& str)]) : bool
   (and
     (string.eq text spelling)
-    (not (ast.ast-string-same-storage? text spelling))))
+    (not (ast_tests.ast-string-same-storage? text spelling))))
 
 (define (parser-test-owns-parsed-strings?) : bool
   (let
@@ -535,7 +583,7 @@
   (parse-ast-program-with-cfg toks (parser.compiler-cfg-empty)))
 
 (define (parse-ast-source-recovery-diagnostic [path : String] [src : String]) : parser.ResultAstProgramRecovery
-  (parser.parse-ast-source-recovery-diagnostic-with-cfg
+  (parse-ast-source-recovery-diagnostic-with-cfg
     path
     (& src)
     (parser.compiler-cfg-empty)))
@@ -1571,11 +1619,11 @@
                 [dispatch : sym_i64_env.SymI64Env
                   (parser.compiler-parse-dispatch-env)]
                 (and
-                  (match (parser.parse-ast-expr dispatch form)
+                  (match (parse-ast-expr dispatch form)
                     [(Err message)
                       (string.eq message "parse: malformed binary expression")]
                     [(Ok _) false])
-                  (match (parser.parse-ast-decl-maybe dispatch form)
+                  (match (parse-ast-decl-maybe dispatch form)
                     [(Err message)
                       (string.eq message "parse: malformed binary expression")]
                     [_ false])
@@ -1794,7 +1842,7 @@
                     [(Metadata (C) _ _ _ _) true]
                     [_ false])
                   (compiler-parse-extern-link-inputs-ok?
-                    (ast.ast-extern-metadata-link-inputs metadata-view))
+                    (ast_tests.ast-extern-metadata-link-inputs metadata-view))
                   (match ty
                     [(Func args ret)
                       (let

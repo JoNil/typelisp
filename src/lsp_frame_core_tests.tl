@@ -434,7 +434,7 @@
         "(module lsp.semantic.snapshot.smoke)\n(import semantic.index.import_dep as dep)\n(define answer : i64 3)\n(define (use) : i64 (+ answer dep.imported-value))\n"]
       [roots : lsp_svec.Vec (lsp_svec.new)]
       [docs : lsp_document_vec.Vec (lsp_document_vec.new)]
-      (match (sem.compiler-check-source-index-with-roots-and-cfg
+      (match (sem_tests.compiler-check-source-index-with-roots-and-cfg
         (string.copy (& path))
         (string.copy (& source1))
         (lsp_svec.new)
@@ -482,7 +482,7 @@
                       (sem_tests.compiler-semantic-source-index-live-owner-count)
                       (+ baseline 1))))]
               [invalid-ok : bool
-                (match (sem.compiler-check-source-index-with-roots-and-cfg
+                (match (sem_tests.compiler-check-source-index-with-roots-and-cfg
                   (string.copy (& path))
                   invalid-source
                   (lsp_svec.new)
@@ -531,7 +531,7 @@
                     (sem.compiler-semantic-source-index-release!
                       (&mut unexpected))
                     false])]
-              (match (sem.compiler-check-source-index-with-roots-and-cfg
+              (match (sem_tests.compiler-check-source-index-with-roots-and-cfg
                 (string.copy (& path))
                 (string.copy (& source2))
                 (lsp_svec.new)
@@ -571,7 +571,7 @@
                           (=
                             (sem_tests.compiler-semantic-source-index-live-owner-count)
                             baseline))]
-                      (match (sem.compiler-check-source-index-with-roots-and-cfg
+                      (match (sem_tests.compiler-check-source-index-with-roots-and-cfg
                         (string.copy (& path))
                         (string.copy (& source3))
                         roots

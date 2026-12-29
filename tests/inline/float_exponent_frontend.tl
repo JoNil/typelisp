@@ -7,6 +7,7 @@
 (import reader_tests)
 (import token as tk)
 (import compiler_float as cf)
+(import compiler_optimize_tests as opt_tests)
 (import format_tokens as ft)
 (import format_cst as fcst)
 (import format_rules as fr)
@@ -23,7 +24,7 @@
     (io.panic message)))
 
 (define (fe-lex-float-token-ok? [src : String] [expected : String]) : bool
-  (match (lx.result src)
+  (match (reader_tests.result src)
     [(Ok toks)
       (and
         (= (tk.tag-ref (& (array-ref toks 0))) (tk.tag-float))
@@ -48,14 +49,14 @@
 
 (define (fe-lex-prefix-and-symbol-ok?) : bool
   (and
-    (match (lx.result "0x1e5")
+    (match (reader_tests.result "0x1e5")
       [(Ok toks)
         (and
           (= (tk.tag-ref (& (array-ref toks 0))) (tk.tag-int))
           (= (tk.int (& (array-ref toks 0))) 485)
           (= (tk.tag-ref (& (array-ref toks 1))) (tk.tag-end)))]
       [(Err _) false])
-    (match (lx.result "example value")
+    (match (reader_tests.result "example value")
       [(Ok toks)
         (and
           (= (tk.tag-ref (& (array-ref toks 0))) (tk.tag-sym))
@@ -125,7 +126,7 @@
         [bits : u64 (bit-or sign (bit-or (shl exp-field 52) mantissa))]
         [text : String
           (cf.compiler-float-format-f64 (cf.compiler-float-f64-from-bits bits))]
-        (if (cf.compiler-float-parse-bits-eq? text bits)
+        (if (opt_tests.compiler-float-parse-bits-eq? text bits)
           unit
           (set! ok false))
         (set! i (+ i 1))))
@@ -146,7 +147,7 @@
         [bits : u32 (bit-or sign (bit-or (shl exp-field 23) mantissa))]
         [value : f64 (cf.compiler-float-f32-bits-to-f64 (cast bits : u64))]
         [text : String (cf.compiler-float-format-f64 value)]
-        (if (cf.compiler-float-parse-f32-bits-eq? text (cast bits : u64))
+        (if (opt_tests.compiler-float-parse-f32-bits-eq? text (cast bits : u64))
           unit
           (set! ok false))
         (set! i (+ i 1))))

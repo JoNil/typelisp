@@ -298,7 +298,7 @@
   [set-ok-false : i64]) : unit
   (let
     [discarded-add : i64 (ast.ast-expr-binary (Add) one vx)]
-    [discarded-cast : i64 (ast.ast-expr-cast one (& (I64)))]
+    [discarded-cast : i64 (ast_tests.ast-expr-cast one (& (I64)))]
     [discarded-call : i64
       (ast.ast-expr-call (lint-test-var "side-effect?") (ast.ast-expr-list-new))]
     [no-effect-literal-begin : i64
@@ -1028,7 +1028,7 @@
   [return-one : i64]
   [set-ok-false : i64]) : unit
   (let
-    [not-vx : i64 (ast.ast-expr-unary (Not) vx)]
+    [not-vx : i64 (ast_tests.ast-expr-unary (Not) vx)]
     [unit-then-guard : i64 (ast.ast-expr-if vx unit-expr return-one)]
     [unit-else-guard : i64 (ast.ast-expr-if vx return-one unit-expr)]
     [unit-value-guard : i64 (ast.ast-expr-if vx one unit-expr)]
@@ -1212,7 +1212,7 @@
     [unit-expr : i64 (ast.ast-node-push (Literal Unit))]
     [return-one : i64 (ast.ast-expr-return one)]
     [set-ok-false : i64
-      (ast.ast-expr-set-id
+      (ast_tests.ast-expr-set-id
         (ci.intern-generated-name "ok")
         (ast.ast-node-push (Literal (Bool false))))]
     (unless

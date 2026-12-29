@@ -10,6 +10,7 @@
 (import (vector.vector String) as svec)
 (import compiler_abi)
 (import compiler_diagnostic as cdiag)
+(import compiler_diagnostic_tests as cdiag_tests)
 (import compiler_ffi_abi as abi)
 (import compiler_target_cfg_core as target_cfg)
 (import header_cli_core as header_cli)
@@ -469,7 +470,7 @@
   (cdiag.compiler-diagnostic-source-unavailable))
 
 (define (header-test-event-text [diag : (& cdiag.CompilerDiagnostic)]) : String
-  (cdiag.compiler-diagnostic-event-text
+  (cdiag_tests.compiler-diagnostic-event-text
     diag
     "typecheck"
     header-test-event-source))

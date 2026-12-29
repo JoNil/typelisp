@@ -99,9 +99,9 @@ check_hydrated() {
 (import stdlib.string)
 (define (main) : i64 (+ 38 (string.index-of-byte "hello" 0 (cast 111 : u8))))
 SRC
-    printf '%s|%s|%s\n' "$RUN/hydrated.tl" "$RUN/hydrated.obj" "$RUN/hydrated.s" > "$RUN/jobs"
-    "$TL" compile --batch "$RUN/jobs" --windows-coff-plan "$RUN/plan" --target windows-x86_64 --sysroot "$sysroot"
-    tr -d '\r' < "$RUN/plan" | grep -F '|none|stdlib-archive' >/dev/null
+    printf '%s|%s|%s\n' "$RUN/hydrated.tl" "$RUN/hydrated.obj" "$RUN/hydrated.s" > "$RUN/hydrated.jobs"
+    "$TL" compile --batch "$RUN/hydrated.jobs" --windows-coff-plan "$RUN/hydrated.plan" --target windows-x86_64 --sysroot "$sysroot"
+    tr -d '\r' < "$RUN/hydrated.plan" | grep -F '|none|stdlib-archive' >/dev/null
     llvm-nm -u "$RUN/hydrated.obj" | grep -F '_tl_stdlib_string_stdlib_string_index_of_byte' >/dev/null
     llvm-nm --defined-only "$RUN/hydrated.obj" | grep -F ' _tl_start' >/dev/null
     build hydrated "$RUN/hydrated.tl" --sysroot "$sysroot" -o "$RUN/hydrated.exe"
@@ -156,55 +156,36 @@ check_debug() {
     build "$dir" "$RUN/debug.tl" --no-prebuilt-stdlib --debug -o "$RUN/$dir/app.exe" "$@"
 }
 
-bounded_pool_run_job() {
-    {
-        case "$1" in
-            main | again) build "$1" tests/integration/hello.tl --no-prebuilt-stdlib -o "$RUN/$1.exe" ;;
-            package) check_package ;;
-            stdin) check_stdin ;;
-            debug-a | debug-b) check_debug "$1" ;;
-            debug-o2) check_debug "$1" --opt-level 2 ;;
-            debug-package)
-                write_package "$RUN/pkgd"
-                build "$1" --manifest-path "$RUN/pkgd/typelisp.pkg" --no-prebuilt-stdlib --release --debug
-                ;;
-            sysroot) scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target windows-x86_64 --jobs 4 ;;
-            hydrated) check_hydrated ;;
-            generations) check_generations ;;
-            oracle)
-                "$TL" build tools/pe-static-oracle/main.tl --no-prebuilt-stdlib \
-                    --stdlib-root stdlib --stdlib-root src -o "$RUN/oracle.exe"
-                ;;
-        esac
-    } > "$RUN/$1.log" 2>&1
+# Detect an LLVM archiver that writes a COFF second linker member once before
+# starting the pool so every worker inherits the same prefix.
+mkdir -p "$RUN/probe"
+printf '.text\n.globl p\np: retq\n' > "$RUN/probe/p.s"
+clang --target=x86_64-pc-windows-msvc -c "$RUN/probe/p.s" -o "$RUN/probe/p.obj"
+archive_prefix=
+if ! write_coff_archive "$archive_prefix" "$RUN/probe" p.lib p.obj; then
+    found=0
+    for suite in /usr/lib/llvm-*/bin; do
+        if [ -d "$suite" ] && write_coff_archive "$suite/" "$RUN/probe" p.lib p.obj; then
+            archive_prefix="$suite/"
+            found=1
+            break
+        fi
+    done
+    if [ "$found" = 0 ]; then
+        echo 'Win64 PE verification requires an LLVM archiver that writes a COFF second linker member.' >&2
+        exit 1
+    fi
+fi
+
+check_resource_pair() {
+    "$TL" build tools/pe-static-oracle/resource-pair.tl --opt-level 2 --no-prebuilt-stdlib \
+        --stdlib-root stdlib --stdlib-root src -o "$RUN/resource-pair.exe"
+    "$RUN/resource-pair.exe"
 }
 
-PE_QUEUE="$RUN/queue"
-: > "$PE_QUEUE"
-[ "$windows" = 0 ] || printf '%s\n' 'generations|4096' >> "$PE_QUEUE"
-if [ "$build_sysroot" = 1 ]; then
-    printf '%s\n' 'sysroot|2048' 'hydrated|512|sysroot' >> "$PE_QUEUE"
-elif [ -n "$sysroot" ]; then
-    printf '%s\n' 'hydrated|512' >> "$PE_QUEUE"
-fi
-printf '%s\n' 'oracle|1024' 'main|256' 'again|256' 'package|512' 'stdin|256' \
-    'debug-a|256' 'debug-b|256' 'debug-o2|256' 'debug-package|512' >> "$PE_QUEUE"
-bounded_pool_init "$RUN/pool" 6144 "$PE_QUEUE"
-bounded_pool_start "$RUN/pool" "${TYPELISP_WINDOWS_LINK_JOBS:-4}"
-pool_status=0
-bounded_pool_join "$RUN/pool" || pool_status=$?
-while IFS='|' read -r job rest; do
-    [ ! -f "$RUN/$job.log" ] || cat "$RUN/$job.log"
-    [ ! -f "$RUN/pool/results/$job" ] || [ "$(cat "$RUN/pool/results/$job")" = 0 ] ||
-        echo "[static-pe] $job failed" >&2
-done < "$PE_QUEUE"
-[ "$pool_status" = 0 ] || exit "$pool_status"
-
+check_debug_verify() {
 cmp "$RUN/main.exe" "$RUN/again.exe"
 execute "$RUN/main.exe"
-"$TL" build tools/pe-static-oracle/resource-pair.tl --opt-level 2 --no-prebuilt-stdlib \
-    --stdlib-root stdlib --stdlib-root src -o "$RUN/resource-pair.exe"
-"$RUN/resource-pair.exe"
 scripts/verify-pe-debug-build.sh "$ROOT/$RUN"
 # The PDB is replaced first. When the image cannot follow, the previous PDB
 # returns, or the new one goes when there was none.
@@ -244,8 +225,10 @@ if grep -E 'DYNAMIC_BASE|HIGH_ENTROPY_VA|GUARD_CF' "$RUN/readobj"; then
     echo 'main.exe sets a DLL characteristic the static image must not claim' >&2
     exit 1
 fi
+}
 
 # Root the process runtime through a bounded capture of a real contained child.
+check_process() {
 cat > "$RUN/process.tl" <<'SRC'
 (import stdlib.io)
 (import stdlib.process)
@@ -283,42 +266,46 @@ awk '
     }
 ' "$RUN/process.imports"
 execute "$RUN/process.exe"
+}
 
 # A host-native test access point admits the ordinary COFF wire format. The
 # public compiler still supplies the normal entry and source-route fixtures.
-printf '%s|%s|%s\n' tests/integration/hello.tl "$RUN/main.obj" "$RUN/main.s" > "$RUN/jobs"
-"$TL" compile --batch "$RUN/jobs" --windows-coff-plan "$RUN/plan" --no-prebuilt-stdlib --target windows-x86_64
-"$RUN/oracle.exe" --mutations "$RUN/main.obj"
-clang --target=x86_64-pc-windows-msvc -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls.obj"
-"$RUN/oracle.exe" "$RUN/tls.obj" "$RUN/tls.exe"
-"$RUN/oracle.exe" --mutations "$RUN/tls.obj"
-llvm-readobj --coff-tls-directory --unwind "$RUN/tls.exe" > "$RUN/tls.txt"
-grep -F 'SizeOfZeroFill: 0x0' "$RUN/tls.txt" >/dev/null
-tls_start=$(awk '/StartAddressOfRawData:/ { print $2 }' "$RUN/tls.txt")
-tls_end=$(awk '/EndAddressOfRawData:/ { print $2 }' "$RUN/tls.txt")
+check_tls() {
+TLS="$RUN/tls"
+mkdir -p "$TLS"
+printf '%s|%s|%s\n' tests/integration/hello.tl "$TLS/main.obj" "$TLS/main.s" > "$TLS/jobs"
+"$TL" compile --batch "$TLS/jobs" --windows-coff-plan "$TLS/plan" --no-prebuilt-stdlib --target windows-x86_64
+"$RUN/oracle.exe" --mutations "$TLS/main.obj"
+clang --target=x86_64-pc-windows-msvc -c tools/pe-static-oracle/static-tls.s -o "$TLS/tls.obj"
+"$RUN/oracle.exe" "$TLS/tls.obj" "$TLS/tls.exe"
+"$RUN/oracle.exe" --mutations "$TLS/tls.obj"
+llvm-readobj --coff-tls-directory --unwind "$TLS/tls.exe" > "$TLS/tls.txt"
+grep -F 'SizeOfZeroFill: 0x0' "$TLS/tls.txt" >/dev/null
+tls_start=$(awk '/StartAddressOfRawData:/ { print $2 }' "$TLS/tls.txt")
+tls_end=$(awk '/EndAddressOfRawData:/ { print $2 }' "$TLS/tls.txt")
 [ $((tls_end - tls_start)) -ge 8 ]
-execute "$RUN/tls.exe"
+execute "$TLS/tls.exe"
 
 # The MSVC tlssup convention: the image consumes the object's `_tls_used`
 # and fills in its alignment nibble. lld-link (always present on Windows)
 # links the same object; both directories agree on zero fill, alignment and
 # callbacks. The template lengths differ: lld moves the uninitialized
 # `.tls$Z` past `_tls_end`, while the internal linker keeps `$` order.
-clang --target=x86_64-pc-windows-msvc -Wa,-defsym,msvc_tls=1 -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-msvc.obj"
-"$RUN/oracle.exe" "$RUN/tls-msvc.obj" "$RUN/tls-msvc.exe"
-execute "$RUN/tls-msvc.exe"
+clang --target=x86_64-pc-windows-msvc -Wa,-defsym,msvc_tls=1 -c tools/pe-static-oracle/static-tls.s -o "$TLS/tls-msvc.obj"
+"$RUN/oracle.exe" "$TLS/tls-msvc.obj" "$TLS/tls-msvc.exe"
+execute "$TLS/tls-msvc.exe"
 tls_shape() {
     llvm-readobj --coff-tls-directory "$1" |
         awk '/SizeOfZeroFill:|IMAGE_SCN_ALIGN|AddressOfCallBacks: 0x0$/ { $1 = $1; print }'
 }
 if command -v lld-link >/dev/null 2>&1; then
     lld-link -nologo -entry:_tl_start -subsystem:console -nodefaultlib -dynamicbase:no \
-        -force:unresolved "$RUN/tls-msvc.obj" "-out:$RUN/tls-msvc-lld.exe" \
-        > "$RUN/tls-msvc-lld.log" 2>&1 || { cat "$RUN/tls-msvc-lld.log" >&2; exit 1; }
-    tls_shape "$RUN/tls-msvc.exe" > "$RUN/tls-msvc.shape"
-    tls_shape "$RUN/tls-msvc-lld.exe" > "$RUN/tls-msvc-lld.shape"
-    diff -u "$RUN/tls-msvc-lld.shape" "$RUN/tls-msvc.shape"
-    grep -F IMAGE_SCN_ALIGN_16BYTES "$RUN/tls-msvc.shape" >/dev/null
+        -force:unresolved "$TLS/tls-msvc.obj" "-out:$TLS/tls-msvc-lld.exe" \
+        > "$TLS/tls-msvc-lld.log" 2>&1 || { cat "$TLS/tls-msvc-lld.log" >&2; exit 1; }
+    tls_shape "$TLS/tls-msvc.exe" > "$TLS/tls-msvc.shape"
+    tls_shape "$TLS/tls-msvc-lld.exe" > "$TLS/tls-msvc-lld.shape"
+    diff -u "$TLS/tls-msvc-lld.shape" "$TLS/tls-msvc.shape"
+    grep -F IMAGE_SCN_ALIGN_16BYTES "$TLS/tls-msvc.shape" >/dev/null
 elif [ "$windows" = 1 ]; then
     echo 'Windows PE TLS verification requires lld-link.' >&2
     exit 127
@@ -327,17 +314,17 @@ fi
 # Dynamic-base builds of both conventions: the loader rebases every TLS
 # directory VA and callback row through `.reloc`.
 for tls in tls tls-msvc; do
-    "$RUN/oracle.exe" --dynamic "$RUN/$tls.obj" "$RUN/$tls-dynamic.exe"
-    llvm-readobj --file-headers --coff-basereloc "$RUN/$tls-dynamic.exe" > "$RUN/$tls-dynamic.txt"
-    grep -F IMAGE_DLL_CHARACTERISTICS_DYNAMIC_BASE "$RUN/$tls-dynamic.txt" >/dev/null
-    grep -F 'Type: DIR64' "$RUN/$tls-dynamic.txt" >/dev/null
-    execute "$RUN/$tls-dynamic.exe"
+    "$RUN/oracle.exe" --dynamic "$TLS/$tls.obj" "$TLS/$tls-dynamic.exe"
+    llvm-readobj --file-headers --coff-basereloc "$TLS/$tls-dynamic.exe" > "$TLS/$tls-dynamic.txt"
+    grep -F IMAGE_DLL_CHARACTERISTICS_DYNAMIC_BASE "$TLS/$tls-dynamic.txt" >/dev/null
+    grep -F 'Type: DIR64' "$TLS/$tls-dynamic.txt" >/dev/null
+    execute "$TLS/$tls-dynamic.exe"
 done
 
 # Only the entry reference extracts the TLS member. Its prevailing callback
 # slot must keep the separately discardable callback code alive. The other
 # member contains a callback slot too, but has no live archive demand.
-cat > "$RUN/tls-start.s" <<'ASM'
+cat > "$TLS/tls-start.s" <<'ASM'
 .text
 .globl _tl_start
 _tl_start: jmp tls_entry
@@ -346,109 +333,101 @@ noop: retq
 .globl competing_slot
 competing_slot: .quad noop
 ASM
-cat > "$RUN/unused-member.s" <<'ASM'
+cat > "$TLS/unused-member.s" <<'ASM'
 .section .CRT$XLC,"dr",discard,unused_slot
 .globl unused_slot
 unused_slot:
     .quad missing_callback
 ASM
-clang --target=x86_64-pc-windows-msvc -c "$RUN/unused-member.s" -o "$RUN/unused-member.obj"
-clang --target=x86_64-pc-windows-msvc -c "$RUN/tls-start.s" -o "$RUN/tls-start.obj"
+clang --target=x86_64-pc-windows-msvc -c "$TLS/unused-member.s" -o "$TLS/unused-member.obj"
+clang --target=x86_64-pc-windows-msvc -c "$TLS/tls-start.s" -o "$TLS/tls-start.obj"
 clang --target=x86_64-pc-windows-msvc -Wa,-defsym,archive_tls=1 \
-    -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-archive-member.obj"
-archive_prefix=
-if ! write_coff_archive "$archive_prefix" "$RUN" tls.lib tls-archive-member.obj unused-member.obj; then
-    found=0
-    for suite in /usr/lib/llvm-*/bin; do
-        if [ -d "$suite" ] && write_coff_archive "$suite/" "$RUN" tls.lib tls-archive-member.obj unused-member.obj; then
-            archive_prefix="$suite/"
-            found=1
-            break
-        fi
-    done
-    if [ "$found" = 0 ]; then
-        echo 'Win64 PE verification requires an LLVM archiver that writes a COFF second linker member.' >&2
-        exit 1
-    fi
-fi
-"$RUN/oracle.exe" --archive-padding "$RUN/tls.lib"
-if [ -n "$sysroot" ]; then
-    mkdir -p "$RUN/arena/src"
-    cat > "$RUN/reader.s" <<'ASM'
+    -c tools/pe-static-oracle/static-tls.s -o "$TLS/tls-archive-member.obj"
+write_coff_archive "$archive_prefix" "$TLS" tls.lib tls-archive-member.obj unused-member.obj
+"$RUN/oracle.exe" --archive-padding "$TLS/tls.lib"
+"$RUN/oracle.exe" "$TLS/tls-start.obj" "$TLS/tls-archive.exe" "$TLS/tls.lib"
+llvm-readobj --coff-tls-directory --sections "$TLS/tls-archive.exe" > "$TLS/tls-archive.txt"
+grep -E 'AddressOfCallBacks: 0x[1-9a-fA-F]' "$TLS/tls-archive.txt" >/dev/null
+# Three prevailing slots and the terminator occupy exactly 32 bytes.
+awk '/Name: \.CRT / { crt=1; next } crt && /VirtualSize:/ { ok=($2=="0x20"); crt=0 } END { exit !ok }' "$TLS/tls-archive.txt"
+execute "$TLS/tls-archive.exe"
+}
+
+check_sysroot_arena() {
+    SA="$RUN/sysroot-arena"
+    mkdir -p "$SA/arena/src"
+    cat > "$SA/reader.s" <<'ASM'
     .text
     .globl probe
 probe:
     movq __tl_global_aggregate_arena(%rip), %rax
     retq
 ASM
-    cat > "$RUN/data.s" <<'ASM'
+    cat > "$SA/data.s" <<'ASM'
     .data
     .globl __tl_global_aggregate_arena
 __tl_global_aggregate_arena:
     .quad 42
 ASM
     for part in reader data; do
-        clang --target=x86_64-pc-windows-msvc -c "$RUN/$part.s" -o "$RUN/$part.obj"
+        clang --target=x86_64-pc-windows-msvc -c "$SA/$part.s" -o "$SA/$part.obj"
     done
-    write_coff_archive "$archive_prefix" "$RUN" separate.lib reader.obj data.obj
-    cat > "$RUN/arena/typelisp.pkg" <<'PKG'
+    write_coff_archive "$archive_prefix" "$SA" separate.lib reader.obj data.obj
+    cat > "$SA/arena/typelisp.pkg" <<'PKG'
 (package (name "arenauser") (version "1") (kind staticlib) (entry "src/lib.tl"))
 PKG
-    cat > "$RUN/arena/src/lib.tl" <<'SRC'
+    cat > "$SA/arena/src/lib.tl" <<'SRC'
 (define (probe) (:export-symbol "probe") : i64 42)
 (define (other) (:export-symbol "__tl_global_aggregate_arena") : i64 7)
 SRC
-    cat > "$RUN/arena-user.tl" <<'SRC'
+    cat > "$SA/arena-user.tl" <<'SRC'
 (import stdlib.io)
 (extern (probe) : i64)
 (define (main) : i64 (if (= (io.arg-count) 1) (probe) 0))
 SRC
     for level in 1 s; do
-        "$TL" build --manifest-path "$RUN/arena/typelisp.pkg" --target windows-x86_64 --sysroot "$sysroot" --opt-level "$level"
+        "$TL" build --manifest-path "$SA/arena/typelisp.pkg" --target windows-x86_64 --sysroot "$sysroot" --opt-level "$level"
         for lib in separate arenauser; do
             name="$lib-$level"
-            build "$name" "$RUN/arena-user.tl" --sysroot "$sysroot" --opt-level "$level" \
-                --link-search "$ROOT/$RUN" --link-search "$ROOT/$RUN/arena/target/dev" --link-lib "$lib" \
-                --link-explain "$RUN/$name.map" -o "$RUN/$name.exe"
-            grep -F 'live .text in embedded Win64 runtime: root: entry point' "$RUN/$name.map" >/dev/null
-            grep -F 'live .pdata in embedded Win64 runtime: associated section' "$RUN/$name.map" >/dev/null
-            execute "$RUN/$name.exe"
+            build "$name" "$SA/arena-user.tl" --sysroot "$sysroot" --opt-level "$level" \
+                --link-search "$ROOT/$SA" --link-search "$ROOT/$SA/arena/target/dev" --link-lib "$lib" \
+                --link-explain "$SA/$name.map" -o "$SA/$name.exe"
+            grep -F 'live .text in embedded Win64 runtime: root: entry point' "$SA/$name.map" >/dev/null
+            grep -F 'live .pdata in embedded Win64 runtime: associated section' "$SA/$name.map" >/dev/null
+            execute "$SA/$name.exe"
         done
-        grep -F 'for `__tl_global_aggregate_arena`: loaded' "$RUN/separate-$level.map" >/dev/null
+        grep -F 'for `__tl_global_aggregate_arena`: loaded' "$SA/separate-$level.map" >/dev/null
         build "global-$level" tests/integration/global_aggregate_storage_threads.tl --sysroot "$sysroot" \
-            --opt-level "$level" --link-explain "$RUN/global-$level.map" -o "$RUN/global-$level.exe"
-        grep -F 'live .text in embedded Win64 runtime: root: entry point' "$RUN/global-$level.map" >/dev/null
-        execute "$RUN/global-$level.exe"
+            --opt-level "$level" --link-explain "$SA/global-$level.map" -o "$SA/global-$level.exe"
+        grep -F 'live .text in embedded Win64 runtime: root: entry point' "$SA/global-$level.map" >/dev/null
+        execute "$SA/global-$level.exe"
     done
-    cat > "$RUN/local.tl" <<'SRC'
+    cat > "$SA/local.tl" <<'SRC'
 (import stdlib.io)
 (extern used (:symbol "tl-boot-off") : i64)
 (define (main) : i64 (if (and (= (io.arg-count) 1) (> used 0)) 42 1))
 SRC
-    build local "$RUN/local.tl" --sysroot "$sysroot" -o "$RUN/local.exe"
-    execute "$RUN/local.exe"
-    cat > "$RUN/duplicate.tl" <<'SRC'
+    build local "$SA/local.tl" --sysroot "$sysroot" -o "$SA/local.exe"
+    execute "$SA/local.exe"
+    cat > "$SA/duplicate.tl" <<'SRC'
 (import stdlib.io)
 (define (probe) (:export-symbol "tl_boot_pool") : i64 42)
 (define (main) : i64 (if (= (io.arg-count) 1) (probe) 0))
 SRC
-    if "$TL" build "$RUN/duplicate.tl" --target windows-x86_64 --sysroot "$sysroot" \
-        -o "$RUN/duplicate.exe" > "$RUN/duplicate.log" 2>&1; then exit 1; fi
-    grep -F 'error[E0730]' "$RUN/duplicate.log" >/dev/null
-    grep -F 'duplicate assembly label: tl_boot_pool' "$RUN/duplicate.log" >/dev/null
-fi
-"$RUN/oracle.exe" "$RUN/tls-start.obj" "$RUN/tls-archive.exe" "$RUN/tls.lib"
-llvm-readobj --coff-tls-directory --sections "$RUN/tls-archive.exe" > "$RUN/tls-archive.txt"
-grep -E 'AddressOfCallBacks: 0x[1-9a-fA-F]' "$RUN/tls-archive.txt" >/dev/null
-# Three prevailing slots and the terminator occupy exactly 32 bytes.
-awk '/Name: \.CRT / { crt=1; next } crt && /VirtualSize:/ { ok=($2=="0x20"); crt=0 } END { exit !ok }' "$RUN/tls-archive.txt"
-execute "$RUN/tls-archive.exe"
+    if "$TL" build "$SA/duplicate.tl" --target windows-x86_64 --sysroot "$sysroot" \
+        -o "$SA/duplicate.exe" > "$SA/duplicate.log" 2>&1; then exit 1; fi
+    grep -F 'error[E0730]' "$SA/duplicate.log" >/dev/null
+    grep -F 'duplicate assembly label: tl_boot_pool' "$SA/duplicate.log" >/dev/null
+}
 
 # Both SDK members come from the same kernel32 import library. Only the
 # exclusive lock is used, once through its thunk and once through the IAT.
-llvm-ar rcs "$RUN/imports.lib" src/tests/fixtures/coff_import_amd64/sdk-acquire-exclusive.bin \
+check_imports() {
+IMP="$RUN/imports"
+mkdir -p "$IMP"
+llvm-ar rcs "$IMP/imports.lib" src/tests/fixtures/coff_import_amd64/sdk-acquire-exclusive.bin \
     src/tests/fixtures/coff_import_amd64/sdk-acquire-shared.bin
-cat > "$RUN/imports.s" <<'ASM'
+cat > "$IMP/imports.s" <<'ASM'
 .bss
 .p2align 3
 lock1: .space 8
@@ -472,21 +451,23 @@ _tl_start:
     int3
 .seh_endproc
 ASM
-clang --target=x86_64-pc-windows-msvc -c "$RUN/imports.s" -o "$RUN/imports.obj"
-"$RUN/oracle.exe" "$RUN/imports.obj" "$RUN/imports.exe" "$RUN/imports.lib"
-llvm-readobj --coff-imports "$RUN/imports.exe" > "$RUN/imports.txt"
-[ "$(grep -c 'Symbol: AcquireSRWLockExclusive' "$RUN/imports.txt")" = 1 ]
-if grep -F 'Symbol: AcquireSRWLockShared' "$RUN/imports.txt"; then exit 1; fi
-execute "$RUN/imports.exe"
+clang --target=x86_64-pc-windows-msvc -c "$IMP/imports.s" -o "$IMP/imports.obj"
+"$RUN/oracle.exe" "$IMP/imports.obj" "$IMP/imports.exe" "$IMP/imports.lib"
+llvm-readobj --coff-imports "$IMP/imports.exe" > "$IMP/imports.txt"
+[ "$(grep -c 'Symbol: AcquireSRWLockExclusive' "$IMP/imports.txt")" = 1 ]
+if grep -F 'Symbol: AcquireSRWLockShared' "$IMP/imports.txt"; then exit 1; fi
+execute "$IMP/imports.exe"
 
 # Visit the direct call while its symbol is still common. Extracting the
 # IAT for the independent call must activate the replacement import thunk.
-clang --target=x86_64-pc-windows-msvc -Wa,-defsym,common_import=1 -c "$RUN/imports.s" -o "$RUN/import-replace.obj"
-"$RUN/oracle.exe" "$RUN/import-replace.obj" "$RUN/import-replace.exe" "$RUN/imports.lib"
-execute "$RUN/import-replace.exe"
+clang --target=x86_64-pc-windows-msvc -Wa,-defsym,common_import=1 -c "$IMP/imports.s" -o "$IMP/import-replace.obj"
+"$RUN/oracle.exe" "$IMP/import-replace.obj" "$IMP/import-replace.exe" "$IMP/imports.lib"
+execute "$IMP/import-replace.exe"
+}
 
 # One archive member supplies a required function, a larger common, and
 # competing code. Check which unwind rows survived archive extraction.
+check_codeview() {
 clang --target=x86_64-pc-windows-msvc -c tools/pe-static-oracle/comdat.S -o "$RUN/root.obj"
 clang --target=x86_64-pc-windows-msvc -DARCHIVE_MEMBER -c tools/pe-static-oracle/comdat.S -o "$RUN/member.obj"
 llvm-ar rcsD "$RUN/comdat.lib" "$RUN/member.obj"
@@ -509,13 +490,15 @@ ASM
 clang --target=x86_64-pc-windows-msvc -c "$RUN/cv-unselected.s" -o "$RUN/cv-unselected.obj"
 write_coff_archive "$archive_prefix" "$RUN" cv-comdat.lib cv-member.obj cv-unselected.obj
 scripts/verify-pe-codeview-lines.sh "$TL" "$ROOT/$RUN"
-scripts/verify-pe-z7-debug.sh "$TL" "$ROOT/$RUN" "$archive_prefix"
-scripts/verify-coff-resolution-policy.sh "$ROOT/$RUN"
+}
 
 # Edges are visited in reverse relocation order. The load first selects a
 # common. The independent call then extracts its strong COMDAT replacement,
 # whose pointer requires a further library member.
-cat > "$RUN/replace-root.s" <<'ASM'
+check_replace() {
+REP="$RUN/replace"
+mkdir -p "$REP"
+cat > "$REP/replace-root.s" <<'ASM'
 .comm slot,8
 .text
 .globl _tl_start
@@ -527,7 +510,7 @@ _tl_start:
     addq $40, %rsp
     retq
 ASM
-cat > "$RUN/replace-member.s" <<'ASM'
+cat > "$REP/replace-member.s" <<'ASM'
 .text
 .globl pull
 pull: retq
@@ -535,17 +518,27 @@ pull: retq
 .globl slot
 slot: .quad payload
 ASM
-printf '%s\n' '.data' '.globl payload' 'payload: .long 42' > "$RUN/payload.s"
-for part in replace-root replace-member payload; do
-    clang --target=x86_64-pc-windows-msvc -c "$RUN/$part.s" -o "$RUN/$part.obj"
+printf '%s\n' '.data' '.globl payload' 'payload: .long 42' > "$REP/payload.s"
+cat > "$REP/unused-member.s" <<'ASM'
+.section .CRT$XLC,"dr",discard,unused_slot
+.globl unused_slot
+unused_slot:
+    .quad missing_callback
+ASM
+for part in replace-root replace-member payload unused-member; do
+    clang --target=x86_64-pc-windows-msvc -c "$REP/$part.s" -o "$REP/$part.obj"
 done
-llvm-ar rcsD "$RUN/replace.lib" "$RUN/replace-member.obj" "$RUN/payload.obj" "$RUN/unused-member.obj"
-"$RUN/oracle.exe" "$RUN/replace-root.obj" "$RUN/replace.exe" "$RUN/replace.lib"
-execute "$RUN/replace.exe"
+llvm-ar rcsD "$REP/replace.lib" "$REP/replace-member.obj" "$REP/payload.obj" "$REP/unused-member.obj"
+"$RUN/oracle.exe" "$REP/replace-root.obj" "$REP/replace.exe" "$REP/replace.lib"
+execute "$REP/replace.exe"
+}
 
 # Feed an unsorted runtime-function table with an ordinary section symbol
 # relocation. The linked rows must satisfy both the final verifier and LLVM.
-cat > "$RUN/reverse.s" <<'ASM'
+check_pdata() {
+PD="$RUN/pdata"
+mkdir -p "$PD"
+cat > "$PD/reverse.s" <<'ASM'
 .text
 .globl _tl_start
 _tl_start:
@@ -564,17 +557,20 @@ second_row:
     .rva second, second_end, leaf
     .rva _tl_start, first_end, leaf
 ASM
-clang --target=x86_64-pc-windows-msvc -c "$RUN/reverse.s" -o "$RUN/reverse.obj"
-"$RUN/oracle.exe" "$RUN/reverse.obj" "$RUN/sorted.exe"
-llvm-readobj --unwind "$RUN/sorted.exe" > "$RUN/sorted.txt"
-[ "$(grep -c 'RuntimeFunction {' "$RUN/sorted.txt")" = 2 ]
-execute "$RUN/sorted.exe"
+clang --target=x86_64-pc-windows-msvc -c "$PD/reverse.s" -o "$PD/reverse.obj"
+"$RUN/oracle.exe" "$PD/reverse.obj" "$PD/sorted.exe"
+llvm-readobj --unwind "$PD/sorted.exe" > "$PD/sorted.txt"
+[ "$(grep -c 'RuntimeFunction {' "$PD/sorted.txt")" = 2 ]
+execute "$PD/sorted.exe"
 
-cp "$RUN/reverse.s" "$RUN/row-pointer.s"
-printf '%s\n' '.data' '.quad second_row' >> "$RUN/row-pointer.s"
-clang --target=x86_64-pc-windows-msvc -c "$RUN/row-pointer.s" -o "$RUN/row-pointer.obj"
-if "$RUN/oracle.exe" "$RUN/row-pointer.obj" "$RUN/again.exe" 2>"$RUN/row-pointer.log"; then exit 1; fi
-grep -F 'address relocation into sorted .pdata' "$RUN/row-pointer.log" >/dev/null
+cp "$RUN/main.exe" "$PD/preserved.exe"
+cp "$PD/reverse.s" "$PD/row-pointer.s"
+printf '%s\n' '.data' '.quad second_row' >> "$PD/row-pointer.s"
+clang --target=x86_64-pc-windows-msvc -c "$PD/row-pointer.s" -o "$PD/row-pointer.obj"
+if "$RUN/oracle.exe" "$PD/row-pointer.obj" "$PD/preserved.exe" 2>"$PD/row-pointer.log"; then exit 1; fi
+grep -F 'address relocation into sorted .pdata' "$PD/row-pointer.log" >/dev/null
+cmp "$RUN/main.exe" "$PD/preserved.exe"
+}
 
 # Windows walks (RtlCaptureStackBackTrace) and dispatches an exception
 # (ud2 caught by an EHANDLER frame, also inside a TLS callback) through the
@@ -583,7 +579,10 @@ grep -F 'address relocation into sorted .pdata' "$RUN/row-pointer.log" >/dev/nul
 # traps from inside an epilog and unwinds epilog addresses with
 # RtlVirtualUnwind, which kernel32.lib supplies. The decoded unwind records
 # match lld-link's for the same inputs. C sources are written here.
-cat > "$RUN/unwind-c.c" <<'C'
+check_unwind() {
+UW="$RUN/unwind"
+mkdir -p "$UW"
+cat > "$UW/unwind-c.c" <<'C'
 typedef int (*step)(char *);
 int c_frame(step next) {
     char buf[64];
@@ -592,38 +591,39 @@ int c_frame(step next) {
     return r + buf[63] - 63;
 }
 C
-clang --target=x86_64-pc-windows-msvc -c tools/pe-static-oracle/unwind.s -o "$RUN/unwind.obj"
-clang-cl --target=x86_64-pc-windows-msvc -nologo -c -O2 -GS -Zl "$RUN/unwind-c.c" "-Fo$RUN/unwind-c.obj"
-llvm-ar rcsD "$RUN/unwind-c.lib" "$RUN/unwind-c.obj"
-printf 'LIBRARY kernel32.dll\nEXPORTS\nRtlLookupFunctionEntry\nRtlVirtualUnwind\n' > "$RUN/unwind-kernel32.def"
-llvm-lib -nologo -machine:x64 "-def:$RUN/unwind-kernel32.def" "-out:$RUN/unwind-kernel32.lib"
-"$RUN/oracle.exe" "$RUN/unwind.obj" "$RUN/unwind.exe" "$RUN/unwind-c.lib" "$RUN/unwind-kernel32.lib"
+clang --target=x86_64-pc-windows-msvc -c tools/pe-static-oracle/unwind.s -o "$UW/unwind.obj"
+clang-cl --target=x86_64-pc-windows-msvc -nologo -c -O2 -GS -Zl "$UW/unwind-c.c" "-Fo$UW/unwind-c.obj"
+llvm-ar rcsD "$UW/unwind-c.lib" "$UW/unwind-c.obj"
+printf 'LIBRARY kernel32.dll\nEXPORTS\nRtlLookupFunctionEntry\nRtlVirtualUnwind\n' > "$UW/unwind-kernel32.def"
+llvm-lib -nologo -machine:x64 "-def:$UW/unwind-kernel32.def" "-out:$UW/unwind-kernel32.lib"
+"$RUN/oracle.exe" "$UW/unwind.obj" "$UW/unwind.exe" "$UW/unwind-c.lib" "$UW/unwind-kernel32.lib"
 lld-link -nologo -entry:_tl_start -subsystem:console -nodefaultlib -dynamicbase:no -force:unresolved \
-    "$RUN/unwind.obj" "$RUN/unwind-c.lib" "$RUN/unwind-kernel32.lib" "-out:$RUN/unwind-lld.exe" > "$RUN/unwind-lld.log" 2>&1 ||
-    { cat "$RUN/unwind-lld.log" >&2; exit 1; }
+    "$UW/unwind.obj" "$UW/unwind-c.lib" "$UW/unwind-kernel32.lib" "-out:$UW/unwind-lld.exe" > "$UW/unwind-lld.log" 2>&1 ||
+    { cat "$UW/unwind-lld.log" >&2; exit 1; }
 unwind_records() {
     llvm-readobj --unwind "$1" | tr -d '\r' | grep -vE 'Address|Handler:|^File:|^Format:|^Arch:'
 }
-unwind_records "$RUN/unwind.exe" > "$RUN/unwind.records"
-unwind_records "$RUN/unwind-lld.exe" > "$RUN/unwind-lld.records"
-diff -u "$RUN/unwind-lld.records" "$RUN/unwind.records"
-[ "$(grep -c 'RuntimeFunction {' "$RUN/unwind.records")" = 10 ]
-grep -F 'Chained {' "$RUN/unwind.records" >/dev/null
-grep -F 'ExceptionHandler (0x1)' "$RUN/unwind.records" >/dev/null
-execute "$RUN/unwind.exe"
-cmp "$RUN/main.exe" "$RUN/again.exe"
+unwind_records "$UW/unwind.exe" > "$UW/unwind.records"
+unwind_records "$UW/unwind-lld.exe" > "$UW/unwind-lld.records"
+diff -u "$UW/unwind-lld.records" "$UW/unwind.records"
+[ "$(grep -c 'RuntimeFunction {' "$UW/unwind.records")" = 10 ]
+grep -F 'Chained {' "$UW/unwind.records" >/dev/null
+grep -F 'ExceptionHandler (0x1)' "$UW/unwind.records" >/dev/null
+execute "$UW/unwind.exe"
+}
 
 # Native libraries link in the order they are named (#7421, SPEC 4.6): the first
 # that defines a symbol supplies it, as in lld-link's link of the same inputs. A
 # later library's member that defines it again is a duplicate, which the
 # internal linker leaves to the host linker. A compiled `.res` file named as the
 # first library never shifts the archive that the explanation or error names.
+check_order() {
 ORDER="$RUN/order"
 mkdir -p "$ORDER"
 order_library() {
     printf '%s' "$2" > "$ORDER/$1.c"
     clang-cl --target=x86_64-pc-windows-msvc -nologo -c -O2 -GS- -Zl "$ORDER/$1.c" "-Fo$ORDER/$1.obj"
-    write_coff_archive "" "$ORDER" "$1.lib" "$1.obj"
+    write_coff_archive "$archive_prefix" "$ORDER" "$1.lib" "$1.obj"
 }
 order_library first 'int f(void) { return 42; }'
 order_library second 'int f(void) { return 7; }'
@@ -673,6 +673,7 @@ for case in fg fg-rev fg-multi; do
         grep -F "$text" "$ORDER/duplicate-$case.log" >/dev/null || { cat "$ORDER/duplicate-$case.log" >&2; exit 1; }
     done
 done
+}
 
 # Windows resources merge with no resource compiler, converter or manifest
 # tool in the link. llvm-rc compiles the `.res` inputs; the fixture object
@@ -688,6 +689,7 @@ done
 # source. On Windows every resource is found through FindResourceExW with its
 # exact bytes, and GetACP() is 65001 under the default manifest and not under
 # a supplied one without the UTF-8 code page.
+check_resources() {
 RES="$RUN/resources"
 mkdir "$RES"
 pe_resource_inputs "$RES"
@@ -737,6 +739,7 @@ expect_log dtd 'dtd.xml": supplied manifest declares a document type or entity'
 "$RUN/oracle.exe" --manifest "$RES/ansi.xml" "$RES/ansi.obj" "$RES/ansi.exe" "$RES/app.res" "$RES/kernel32.lib"
 execute "$RES/tree.exe"
 execute "$RES/ansi.exe"
+}
 
 # Package-level `(link (windows-resources ...) (windows-manifest ...))`
 # end-to-end checks: none, default, (file ...), (structured ...) (all 3
@@ -747,11 +750,13 @@ execute "$RES/ansi.exe"
 # when .res or .manifest bytes change. All run with external tools denied.
 check_package_windows_resources() {
     PKG_RES="$RUN/pkg-res"
-    mkdir -p "$PKG_RES/src" "$PKG_RES/dep/src"
-    cp "$RES/app.res" "$PKG_RES/app.res"
-    cp "$RES/tree.res" "$PKG_RES/dep/tree.res"
-    cp "$RES/manifest.res" "$PKG_RES/manifest.res"
-    cp "$RES/ansi.xml" "$PKG_RES/ansi.xml"
+    PKG_RES_IN="$RUN/pkg-res-inputs"
+    mkdir -p "$PKG_RES_IN" "$PKG_RES/src" "$PKG_RES/dep/src"
+    pe_resource_inputs "$PKG_RES_IN"
+    cp "$PKG_RES_IN/app.res" "$PKG_RES/app.res"
+    cp "$PKG_RES_IN/tree.res" "$PKG_RES/dep/tree.res"
+    cp "$PKG_RES_IN/manifest.res" "$PKG_RES/manifest.res"
+    cp "$PKG_RES_IN/ansi.xml" "$PKG_RES/ansi.xml"
     printf '%s\n' '(define (answer) : i64 42)' > "$PKG_RES/dep/src/lib.tl"
     printf '%s\n' '(import dep.src.lib as dep)' '(define (main) : i64 (dep.answer))' > "$PKG_RES/src/app.tl"
     cat > "$PKG_RES/dep/typelisp.pkg" <<'PKG'
@@ -839,7 +844,7 @@ PKG
     # Pre-serialization conflicts and diagnostics.
     pkg_res_expect_fail rt-manifest-conflict '(windows-manifest default)' '(windows-resources "app.res" "manifest.res")' 'duplicate resource 24/1/1033'
     pkg_res_expect_fail structured-rt-manifest-conflict '(windows-manifest (structured (execution-level as-invoker)))' '(windows-resources "app.res" "manifest.res")' 'structured manifest'
-    cp "$RES/tree.res" "$PKG_RES/dup-tree.res"
+    cp "$PKG_RES_IN/tree.res" "$PKG_RES/dup-tree.res"
     pkg_res_expect_fail dup-res-leaf '(windows-manifest none)' '(windows-resources "dup-tree.res")' 'duplicate resource "ASM"/5/1033'
     pkg_res_expect_fail missing-res '(windows-manifest none)' '(windows-resources "missing.res")' 'missing.res'
     printf 'not a res file' > "$PKG_RES/bad.res"
@@ -995,110 +1000,121 @@ PKG
     fi
     mv "$PKG_CAP/app.res.saved" "$PKG_CAP/app.res"
 }
-check_package_windows_resources
 
 # Bounded PE input checks: missing/malformed paths, sparse over-limit
 # rejection before allocation, and nonregular operands without hanging.
-if [ "$windows" = 0 ]; then
-    truncate -s 5G "$RUN/cap-sparse.obj"
-    truncate -s 5G "$RUN/cap-sparse.lib"
-    truncate -s 5G "$RUN/cap-sparse.res"
-    truncate -s 5G "$RUN/cap-sparse.pdb"
+check_input_caps() {
+    CAP="$RUN/cap"
+    TLS="$RUN/tls"
+    mkdir -p "$CAP"
+    truncate -s 5G "$CAP/cap-sparse.obj"
+    truncate -s 5G "$CAP/cap-sparse.lib"
+    truncate -s 5G "$CAP/cap-sparse.res"
+    truncate -s 5G "$CAP/cap-sparse.pdb"
     cap_status=0
     bash -c 'ulimit -v 4194304 && exec "$@"' _ "$RUN/oracle.exe" \
-        "$RUN/cap-sparse.obj" "$RUN/cap-out.exe" > "$RUN/cap-obj.log" 2>&1 || cap_status=$?
+        "$CAP/cap-sparse.obj" "$CAP/cap-out.exe" > "$CAP/cap-obj.log" 2>&1 || cap_status=$?
     test "$cap_status" = 1
-    grep -F 'COFF object exceeds input limit' "$RUN/cap-obj.log" >/dev/null
-    test ! -e "$RUN/cap-out.exe"
+    grep -F 'COFF object exceeds input limit' "$CAP/cap-obj.log" >/dev/null
+    test ! -e "$CAP/cap-out.exe"
     cap_status=0
     bash -c 'ulimit -v 4194304 && exec "$@"' _ "$RUN/oracle.exe" \
-        "$RUN/tls.obj" "$RUN/cap-out.exe" "$RUN/cap-sparse.lib" > "$RUN/cap-lib.log" 2>&1 || cap_status=$?
+        "$TLS/tls.obj" "$CAP/cap-out.exe" "$CAP/cap-sparse.lib" > "$CAP/cap-lib.log" 2>&1 || cap_status=$?
     test "$cap_status" = 1
-    grep -F 'COFF archive exceeds input limit' "$RUN/cap-lib.log" >/dev/null
-    test ! -e "$RUN/cap-out.exe"
+    grep -F 'COFF archive exceeds input limit' "$CAP/cap-lib.log" >/dev/null
+    test ! -e "$CAP/cap-out.exe"
     cap_status=0
     bash -c 'ulimit -v 4194304 && exec "$@"' _ "$RUN/oracle.exe" \
-        "$RUN/tls.obj" "$RUN/cap-out.exe" "$RUN/cap-sparse.res" > "$RUN/cap-res.log" 2>&1 || cap_status=$?
+        "$TLS/tls.obj" "$CAP/cap-out.exe" "$CAP/cap-sparse.res" > "$CAP/cap-res.log" 2>&1 || cap_status=$?
     test "$cap_status" = 1
-    grep -F 'COFF archive exceeds input limit' "$RUN/cap-res.log" >/dev/null
-    test ! -e "$RUN/cap-out.exe"
+    grep -F 'COFF archive exceeds input limit' "$CAP/cap-res.log" >/dev/null
+    test ! -e "$CAP/cap-out.exe"
     cap_status=0
     bash -c 'ulimit -v 4194304 && exec "$@"' _ "$RUN/oracle.exe" --check-pair \
-        "$RUN/tls.exe" "$RUN/cap-sparse.pdb" > "$RUN/cap-pair.log" 2>&1 || cap_status=$?
+        "$TLS/tls.exe" "$CAP/cap-sparse.pdb" > "$CAP/cap-pair.log" 2>&1 || cap_status=$?
     test "$cap_status" = 1
-    grep -F 'pair exceeds size limits' "$RUN/cap-pair.log" >/dev/null
+    grep -F 'pair exceeds size limits' "$CAP/cap-pair.log" >/dev/null
     cap_status=0
-    "$RUN/oracle.exe" "$RUN/cap-missing.obj" "$RUN/cap-missing-out.exe" \
-        > "$RUN/cap-missing.log" 2>&1 || cap_status=$?
+    "$RUN/oracle.exe" "$CAP/cap-missing.obj" "$CAP/cap-missing-out.exe" \
+        > "$CAP/cap-missing.log" 2>&1 || cap_status=$?
     test "$cap_status" = 1
-    grep -F 'cap-missing.obj' "$RUN/cap-missing.log" >/dev/null
-    test ! -e "$RUN/cap-missing-out.exe"
-    printf 'not an archive' > "$RUN/cap-bad.lib"
+    grep -F 'cap-missing.obj' "$CAP/cap-missing.log" >/dev/null
+    test ! -e "$CAP/cap-missing-out.exe"
+    printf 'not an archive' > "$CAP/cap-bad.lib"
     cap_status=0
-    "$RUN/oracle.exe" "$RUN/tls.obj" "$RUN/cap-bad-out.exe" "$RUN/cap-bad.lib" \
-        > "$RUN/cap-bad.log" 2>&1 || cap_status=$?
+    "$RUN/oracle.exe" "$TLS/tls.obj" "$CAP/cap-bad-out.exe" "$CAP/cap-bad.lib" \
+        > "$CAP/cap-bad.log" 2>&1 || cap_status=$?
     test "$cap_status" = 1
-    grep -F 'cap-bad.lib' "$RUN/cap-bad.log" >/dev/null
-    test ! -e "$RUN/cap-bad-out.exe"
-    mkfifo "$RUN/cap-fifo.obj" "$RUN/cap-fifo.lib" "$RUN/cap-fifo.res" "$RUN/cap-fifo.pdb"
+    grep -F 'cap-bad.lib' "$CAP/cap-bad.log" >/dev/null
+    test ! -e "$CAP/cap-bad-out.exe"
+    mkfifo "$CAP/cap-fifo.obj" "$CAP/cap-fifo.lib" "$CAP/cap-fifo.res" "$CAP/cap-fifo.pdb"
     for kind in obj lib res; do
         cap_status=0
         case "$kind" in
-            obj) timeout -k 2 15 "$RUN/oracle.exe" "$RUN/cap-fifo.obj" \
-                "$RUN/cap-fifo-out.exe" > "$RUN/cap-fifo-$kind.log" 2>&1 || cap_status=$? ;;
-            *) timeout -k 2 15 "$RUN/oracle.exe" "$RUN/tls.obj" \
-                "$RUN/cap-fifo-out.exe" "$RUN/cap-fifo.$kind" \
-                > "$RUN/cap-fifo-$kind.log" 2>&1 || cap_status=$? ;;
+            obj) timeout -k 2 15 "$RUN/oracle.exe" "$CAP/cap-fifo.obj" \
+                "$CAP/cap-fifo-out.exe" > "$CAP/cap-fifo-$kind.log" 2>&1 || cap_status=$? ;;
+            *) timeout -k 2 15 "$RUN/oracle.exe" "$TLS/tls.obj" \
+                "$CAP/cap-fifo-out.exe" "$CAP/cap-fifo.$kind" \
+                > "$CAP/cap-fifo-$kind.log" 2>&1 || cap_status=$? ;;
         esac
-        test "$cap_status" = 1 || { cat "$RUN/cap-fifo-$kind.log" >&2; exit 1; }
-        grep -F "cap-fifo.$kind" "$RUN/cap-fifo-$kind.log" >/dev/null
-        test ! -e "$RUN/cap-fifo-out.exe"
+        test "$cap_status" = 1 || { cat "$CAP/cap-fifo-$kind.log" >&2; exit 1; }
+        grep -F "cap-fifo.$kind" "$CAP/cap-fifo-$kind.log" >/dev/null
+        test ! -e "$CAP/cap-fifo-out.exe"
     done
     cap_status=0
-    timeout -k 2 15 "$RUN/oracle.exe" --check-pair "$RUN/tls.exe" "$RUN/cap-fifo.pdb" \
-        > "$RUN/cap-fifo-pair.log" 2>&1 || cap_status=$?
-    test "$cap_status" = 1 || { cat "$RUN/cap-fifo-pair.log" >&2; exit 1; }
-    grep -F 'cap-fifo.pdb' "$RUN/cap-fifo-pair.log" >/dev/null
-    rm -f "$RUN/cap-sparse.obj" "$RUN/cap-sparse.lib" "$RUN/cap-sparse.res" "$RUN/cap-sparse.pdb"
-fi
+    timeout -k 2 15 "$RUN/oracle.exe" --check-pair "$TLS/tls.exe" "$CAP/cap-fifo.pdb" \
+        > "$CAP/cap-fifo-pair.log" 2>&1 || cap_status=$?
+    test "$cap_status" = 1 || { cat "$CAP/cap-fifo-pair.log" >&2; exit 1; }
+    grep -F 'cap-fifo.pdb' "$CAP/cap-fifo-pair.log" >/dev/null
+    rm -f "$CAP/cap-sparse.obj" "$CAP/cap-sparse.lib" "$CAP/cap-sparse.res" "$CAP/cap-sparse.pdb"
+}
 
 # Discarded CodeView relocations cannot pull in another definition. A live
 # reference into that metadata or a corrupt debug section extent must fail.
-cp "$RUN/reverse.s" "$RUN/codeview.s"
-cat >> "$RUN/codeview.s" <<'ASM'
+check_codeview_discard() {
+PD="$RUN/pdata"
+DC="$RUN/pdata-discard"
+mkdir -p "$DC"
+cp "$PD/reverse.s" "$DC/codeview.s"
+cat >> "$DC/codeview.s" <<'ASM'
 .section .debug$S,"dr"
 cv_info:
     .long 4
     .secrel32 debug_only_symbol
 ASM
-clang --target=x86_64-pc-windows-msvc -c "$RUN/codeview.s" -o "$RUN/codeview.obj"
-"$RUN/oracle.exe" "$RUN/codeview.obj" "$RUN/codeview.exe"
-cmp "$RUN/sorted.exe" "$RUN/codeview.exe"
+clang --target=x86_64-pc-windows-msvc -c "$DC/codeview.s" -o "$DC/codeview.obj"
+"$RUN/oracle.exe" "$DC/codeview.obj" "$DC/codeview.exe"
+cmp "$PD/sorted.exe" "$DC/codeview.exe"
 
 # The first spelling of the short name is in the COFF section header.
-header=$(LC_ALL=C grep -aobF '.debug$S' "$RUN/codeview.obj" | head -1 | cut -d: -f1)
+header=$(LC_ALL=C grep -aobF '.debug$S' "$DC/codeview.obj" | head -1 | cut -d: -f1)
 test -n "$header"
-cp "$RUN/codeview.obj" "$RUN/bad-debug.obj"
-printf '\377\377\377\377' | dd of="$RUN/bad-debug.obj" bs=1 seek=$((header + 20)) conv=notrunc 2>/dev/null
-if "$RUN/oracle.exe" "$RUN/bad-debug.obj" "$RUN/codeview.exe" 2>"$RUN/bad-debug.log"; then exit 1; fi
-grep -F 'unsupported COFF section or invalid extent' "$RUN/bad-debug.log" >/dev/null
+cp "$DC/codeview.obj" "$DC/bad-debug.obj"
+printf '\377\377\377\377' | dd of="$DC/bad-debug.obj" bs=1 seek=$((header + 20)) conv=notrunc 2>/dev/null
+if "$RUN/oracle.exe" "$DC/bad-debug.obj" "$DC/codeview.exe" 2>"$DC/bad-debug.log"; then exit 1; fi
+grep -F 'unsupported COFF section or invalid extent' "$DC/bad-debug.log" >/dev/null
 
-printf '%s\n' '.data' '.quad cv_info' >> "$RUN/codeview.s"
-clang --target=x86_64-pc-windows-msvc -c "$RUN/codeview.s" -o "$RUN/live-debug.obj"
-if "$RUN/oracle.exe" "$RUN/live-debug.obj" "$RUN/codeview.exe" 2>"$RUN/live-debug.log"; then exit 1; fi
-grep -F 'reference to discarded COFF section' "$RUN/live-debug.log" >/dev/null
+printf '%s\n' '.data' '.quad cv_info' >> "$DC/codeview.s"
+clang --target=x86_64-pc-windows-msvc -c "$DC/codeview.s" -o "$DC/live-debug.obj"
+if "$RUN/oracle.exe" "$DC/live-debug.obj" "$DC/codeview.exe" 2>"$DC/live-debug.log"; then exit 1; fi
+grep -F 'reference to discarded COFF section' "$DC/live-debug.log" >/dev/null
 
 # ADDR32 cannot encode a process VA above 4 GiB. Preserve the destination
 # when an otherwise valid input fails its checked relocation.
-cp "$RUN/reverse.s" "$RUN/overflow.s"
-printf '%s\n' '.data' '.long _tl_start' >> "$RUN/overflow.s"
-clang --target=x86_64-pc-windows-msvc -c "$RUN/overflow.s" -o "$RUN/overflow.obj"
-if "$RUN/oracle.exe" "$RUN/overflow.obj" "$RUN/again.exe" 2>"$RUN/overflow.log"; then exit 1; fi
-grep -F 'AMD64 relocation overflow' "$RUN/overflow.log" >/dev/null
-cmp "$RUN/main.exe" "$RUN/again.exe"
+cp "$RUN/main.exe" "$DC/preserved.exe"
+cp "$PD/reverse.s" "$DC/overflow.s"
+printf '%s\n' '.data' '.long _tl_start' >> "$DC/overflow.s"
+clang --target=x86_64-pc-windows-msvc -c "$DC/overflow.s" -o "$DC/overflow.obj"
+if "$RUN/oracle.exe" "$DC/overflow.obj" "$DC/preserved.exe" 2>"$DC/overflow.log"; then exit 1; fi
+grep -F 'AMD64 relocation overflow' "$DC/overflow.log" >/dev/null
+cmp "$RUN/main.exe" "$DC/preserved.exe"
+}
 
 # The resolver's file and socket checks must link through the kernel32 profile.
-cat > "$RUN/resolver-handles.tl" <<'SRC'
+check_resolver() {
+RV="$RUN/resolver"
+mkdir -p "$RV"
+cat > "$RV/resolver-handles.tl" <<'SRC'
 (unsafe
   (extern (open-file
     [name : (Ptr u16)] [access : u32] [share : u32] [security : i64]
@@ -1124,49 +1140,146 @@ cat > "$RUN/resolver-handles.tl" <<'SRC'
           [closed : i32 (close-handle handle)]
           (if (and (= kind 2) (!= checked 0) (!= closed 0)) 42 1))))))
 SRC
-build resolver-handles "$RUN/resolver-handles.tl" --no-prebuilt-stdlib -o "$RUN/resolver-handles.exe"
-llvm-readobj --coff-imports "$RUN/resolver-handles.exe" > "$RUN/resolver-handles.imports"
+build resolver-handles "$RV/resolver-handles.tl" --no-prebuilt-stdlib -o "$RV/resolver-handles.exe"
+llvm-readobj --coff-imports "$RV/resolver-handles.exe" > "$RV/resolver-handles.imports"
 for symbol in CreateFileW GetFileType GetHandleInformation; do
     awk -v symbol="$symbol" '
         $1 == "Name:" { dll = tolower($2); sub(/\r$/, "", dll) }
         $1 == "Symbol:" && $2 == symbol && dll == "kernel32.dll" { found = 1 }
         END { exit !found }
-    ' "$RUN/resolver-handles.imports" || { echo "Missing kernel32 import $symbol" >&2; exit 1; }
+    ' "$RV/resolver-handles.imports" || { echo "Missing kernel32 import $symbol" >&2; exit 1; }
 done
-execute "$RUN/resolver-handles.exe"
+execute "$RV/resolver-handles.exe"
 
 # Exercise each unsupported neighbor separately so an earlier unresolved
 # symbol cannot hide a new static import. Once internal PE linking is selected
 # (#7424), unresolved symbols fail closed directly in typelisp-static-pe-v1
 # with zero host fallback.
 for symbol in GetSystemDirectoryA GetFileSize GetFileTypeEx ReadFileEx GetAdaptersAddresses; do
-    cat > "$RUN/neighbor.tl" <<SRC
+    cat > "$RV/neighbor.tl" <<SRC
 (extern (neighbor) : i64 (:symbol "$symbol"))
 (define (main) : i64 (neighbor))
 SRC
     if PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build \
-        "$RUN/neighbor.tl" --target windows-x86_64 --no-prebuilt-stdlib --message-format json \
-        -o "$RUN/neighbor.exe" > "$RUN/neighbor.events" 2>&1; then
+        "$RV/neighbor.tl" --target windows-x86_64 --no-prebuilt-stdlib --message-format json \
+        -o "$RV/neighbor.exe" > "$RV/neighbor.events" 2>&1; then
         echo "Unexpected built-in resolver import: $symbol" >&2
         exit 1
     fi
-    grep -F "unresolved external: $symbol" "$RUN/neighbor.events" >/dev/null &&
-        grep -F '"tool":"typelisp-static-pe-v1","exit_code":1' "$RUN/neighbor.events" >/dev/null ||
-        { cat "$RUN/neighbor.events" >&2; exit 1; }
-    test ! -e "$RUN/neighbor.exe"
+    grep -F "unresolved external: $symbol" "$RV/neighbor.events" >/dev/null &&
+        grep -F '"tool":"typelisp-static-pe-v1","exit_code":1' "$RV/neighbor.events" >/dev/null ||
+        { cat "$RV/neighbor.events" >&2; exit 1; }
+    test ! -e "$RV/neighbor.exe"
 done
 
 # A failed public link must preserve the last published bytes and never fall
 # back to a host linker.
-cat > "$RUN/missing.tl" <<'SRC'
+cp "$RUN/main.exe" "$RV/main.exe"
+cat > "$RV/missing.tl" <<'SRC'
 (extern (missing-native) : i64 (:symbol "intentionally_missing_pe_symbol"))
 (define (main) : i64 (missing-native))
 SRC
-if TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$RUN/missing.tl" --target windows-x86_64 \
-    --no-prebuilt-stdlib --message-format json -o "$RUN/main.exe" > "$RUN/failure" 2>&1; then exit 1; fi
-grep -F 'unresolved external: intentionally_missing_pe_symbol' "$RUN/failure" >/dev/null
-grep -F '"tool":"typelisp-static-pe-v1","exit_code":1' "$RUN/failure" >/dev/null
-cmp "$RUN/main.exe" "$RUN/again.exe"
+if TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$RV/missing.tl" --target windows-x86_64 \
+    --no-prebuilt-stdlib --message-format json -o "$RV/main.exe" > "$RV/failure" 2>&1; then exit 1; fi
+grep -F 'unresolved external: intentionally_missing_pe_symbol' "$RV/failure" >/dev/null
+grep -F '"tool":"typelisp-static-pe-v1","exit_code":1' "$RV/failure" >/dev/null
+cmp "$RUN/main.exe" "$RV/main.exe"
+}
+
+POOL_JOBS=${TYPELISP_WINDOWS_LINK_JOBS:-}
+if [ -z "$POOL_JOBS" ]; then
+    if [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+        POOL_JOBS=1
+    else
+        POOL_JOBS=4
+    fi
+fi
+
+bounded_pool_run_job() {
+    (
+        case "$1" in
+            main | again) build "$1" tests/integration/hello.tl --no-prebuilt-stdlib -o "$RUN/$1.exe" ;;
+            package) check_package ;;
+            stdin) check_stdin ;;
+            debug-a | debug-b) check_debug "$1" ;;
+            debug-o2) check_debug "$1" --opt-level 2 ;;
+            debug-package)
+                write_package "$RUN/pkgd"
+                build "$1" --manifest-path "$RUN/pkgd/typelisp.pkg" --no-prebuilt-stdlib --release --debug
+                ;;
+            sysroot) scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target windows-x86_64 --jobs "$POOL_JOBS" ;;
+            hydrated) check_hydrated ;;
+            sysroot-arena) check_sysroot_arena ;;
+            generations) check_generations ;;
+            oracle)
+                "$TL" build tools/pe-static-oracle/main.tl --no-prebuilt-stdlib \
+                    --stdlib-root stdlib --stdlib-root src -o "$RUN/oracle.exe"
+                ;;
+            resource-pair) check_resource_pair ;;
+            debug-verify) check_debug_verify ;;
+            process) check_process ;;
+            tls) check_tls ;;
+            input-caps) check_input_caps ;;
+            codeview) check_codeview ;;
+            z7) scripts/verify-pe-z7-debug.sh "$TL" "$ROOT/$RUN" "$archive_prefix" ;;
+            coff-policy) scripts/verify-coff-resolution-policy.sh "$ROOT/$RUN" ;;
+            coff-checks)
+                check_imports
+                check_replace
+                check_pdata
+                check_codeview_discard
+                ;;
+            unwind) check_unwind ;;
+            order) check_order ;;
+            resources) check_resources ;;
+            pkg-resources) check_package_windows_resources ;;
+            resolver) check_resolver ;;
+        esac
+    ) > "$RUN/$1.log" 2>&1
+}
+
+PE_QUEUE="$RUN/queue"
+: > "$PE_QUEUE"
+[ "$windows" = 0 ] || printf '%s\n' 'generations|4096' >> "$PE_QUEUE"
+if [ "$build_sysroot" = 1 ]; then
+    printf '%s\n' 'sysroot|2048' 'hydrated|512|sysroot' 'sysroot-arena|512|sysroot' >> "$PE_QUEUE"
+elif [ -n "$sysroot" ]; then
+    printf '%s\n' 'hydrated|512' 'sysroot-arena|512' >> "$PE_QUEUE"
+fi
+printf '%s\n' \
+    'oracle|1024' \
+    'codeview|1024|oracle' \
+    'coff-policy|512|oracle' \
+    'z7|512|oracle' \
+    'pkg-resources|512' \
+    'order|512' \
+    'resource-pair|512' \
+    'main|256' \
+    'again|256' \
+    'debug-a|256' \
+    'debug-b|256' \
+    'debug-o2|256' \
+    'debug-package|512' \
+    'debug-verify|512|oracle,main,again,debug-a,debug-b,debug-o2,debug-package' \
+    'tls|512|oracle' \
+    'resources|256|oracle' \
+    'unwind|256|oracle' \
+    'coff-checks|256|oracle,main' \
+    'resolver|256|main' \
+    'package|512' \
+    'stdin|256' \
+    'process|256' >> "$PE_QUEUE"
+[ "$windows" = 1 ] || printf '%s\n' 'input-caps|256|oracle,tls' >> "$PE_QUEUE"
+bounded_pool_init "$RUN/pool" 6144 "$PE_QUEUE"
+bounded_pool_start "$RUN/pool" "$POOL_JOBS"
+pool_status=0
+bounded_pool_join "$RUN/pool" || pool_status=$?
+while IFS='|' read -r job rest; do
+    [ ! -f "$RUN/$job.log" ] || cat "$RUN/$job.log"
+    [ ! -f "$RUN/pool/results/$job" ] || [ "$(cat "$RUN/pool/results/$job")" = 0 ] ||
+        echo "[static-pe] $job failed" >&2
+done < "$PE_QUEUE"
+[ "$pool_status" = 0 ] || exit "$pool_status"
 # The second generation must retain a working public build command.
 if [ "$windows" = 1 ]; then
     TL="$ROOT/$RUN/gen2.exe"

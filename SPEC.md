@@ -2850,6 +2850,12 @@ mutations, mutable borrows, and shared borrows that remain live at activation
 are rejected. Tracked sibling fields remain independent; runtime indexes from
 the same root are conservatively overlapping.
 
+While an index of a place borrowed by `&`, `&mut`, `+=`, `-=`, `replace!` or a
+call argument runs, the references, boxes and outer array elements the place
+goes through are borrowed shared: an index that writes, moves or rebinds one is
+rejected (E0207), and `let` can bind such an index before the borrow. The array
+a variable itself holds is not borrowed, so an index may write or grow it.
+
 ```lisp test=ignore name=auto-borrow-reject-temporary reason="negative example for immutable call-site auto-borrowing"
 (define (takes-ref [n : (& value i64)]) : i64
   (read-ref n))
@@ -4004,6 +4010,14 @@ later mutation of the original, and never holds the original's address. A
 function name used as a function value is the exception: it initializes the
 global statically with that function's closure descriptor. An `(unsafe ...)`
 around one static initializer keeps it static.
+
+A global without an annotation, written or declared by a macro, takes its type
+from its initializer, which sees the same functions, globals and constructors
+as an annotated one: those its module declares, in any order, and those it
+imports. Globals whose initializers only name each other have no type and are
+rejected. An initializer that calls a macro, or names an item a macro
+generates (such as one of a generated module, through an alias or a flat
+import), currently needs the annotation.
 
 Global initializers are typechecked like ordinary expressions but must be
 closed over top-level declarations that are safe to evaluate during global
