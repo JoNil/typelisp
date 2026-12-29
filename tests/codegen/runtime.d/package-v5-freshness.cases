@@ -1,0 +1,91 @@
+do none
+target -
+opt 0 2
+
+# Versioned v5 canonical freshness identities (#7424):
+# relocation/cwd/root-spelling invariance, zero host paths or legacy v4 markers,
+# same-size content mutation invalidation, and legacy-v4 record/sidecar rejection.
+case package-v5-freshness-invariants
+file loc-a/dep/typelisp.pkg
+(package (name "v5dep") (version "0.1.0") (kind staticlib))
+end-file
+file loc-a/dep/src/lib.tl
+(define (value) : i64 19)
+end-file
+file loc-a/app/typelisp.pkg
+(package
+  (name "v5app")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies (dep "../dep")))
+end-file
+file loc-a/app/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (+ (dep.value) 23))
+end-file
+sh cp -R "{{dir}}/loc-a" "{{dir}}/loc-b"
+sh CCV_bin_a="{{dir}}/loc-a/app/target/dev/v5app{{exe}}"
+sh CCV_bin_b="{{dir}}/loc-b/app/target/dev/v5app{{exe}}"
+step build-loc-a
+cwd loc-a/app
+exec "{{compiler}}" build --opt-level {{opt}}
+exit 0
+stdout contains Built
+exec "{{bin_a}}"
+exit 42
+in file {{bin_a}}.runtime-inputs
+contains typelisp-package-runtime-inputs-v5
+contains link-route
+contains link-manifest-sha256 64:
+contains content-child
+not-contains typelisp-package-runtime-inputs-v4
+not-contains working-directory
+not-contains tool-path
+not-contains tool-digest
+not-contains command-env-sha256
+not-contains link-file-path
+not-contains {{dir}}/loc-a/app/src/main.tl
+step cwd-and-root-spelling-invariant
+cwd loc-a/app/src
+exec "{{compiler}}" build --manifest-path ../typelisp.pkg --opt-level {{opt}}
+exit 0
+stdout contains Fresh ../target/dev/v5app{{exe}}
+stdout not-contains Built ../target/dev/v5app{{exe}}
+cwd .
+exec "{{compiler}}" build --manifest-path loc-a/app/typelisp.pkg --opt-level {{opt}}
+exit 0
+stdout contains Fresh loc-a/app/target/dev/v5app{{exe}}
+stdout not-contains Built loc-a/app/target/dev/v5app{{exe}}
+step relocation-invariant
+cwd loc-b/app
+exec "{{compiler}}" build --opt-level {{opt}}
+exit 0
+stdout contains Built
+exec "{{bin_b}}"
+exit 42
+sh grep '^inputs ' "{{bin_a}}.generation" > "{{dir}}/inputs-a" && grep '^inputs ' "{{bin_b}}.generation" > "{{dir}}/inputs-b"
+same "{{dir}}/inputs-a" "{{dir}}/inputs-b"
+step same-size-mutation-invalidates
+sh printf '(import dep.src.lib as dep)\n(define (main) : i64 (+ (dep.value) 24))\n' > "{{dir}}/loc-a/app/src/main.tl"
+cwd loc-a/app
+exec "{{compiler}}" build --opt-level {{opt}}
+exit 0
+stdout contains Built
+exec "{{bin_a}}"
+exit 43
+step legacy-v4-record-rejected
+sh CCV_body=$(sed -e '$d' -e '/^inputs /a\external -' "{{bin_a}}.generation")
+sh { printf '%s\n' "$CCV_body"; printf 'end %s\n' "$(printf '%s\n' "$CCV_body" | sha256sum | cut -d' ' -f1)"; } > "{{bin_a}}.generation"
+sh printf 'typelisp-package-runtime-inputs-v4\n' > "{{bin_a}}.runtime-inputs"
+cwd loc-a/app
+exec "{{compiler}}" build --opt-level {{opt}}
+exit 0
+stdout contains Built target/dev/v5app{{exe}}
+stdout not-contains Fresh target/dev/v5app{{exe}}
+in file {{bin_a}}.runtime-inputs
+contains typelisp-package-runtime-inputs-v5
+not-contains typelisp-package-runtime-inputs-v4
+sh ! grep -q '^external ' "{{bin_a}}.generation"
+exec "{{compiler}}" build --opt-level {{opt}}
+exit 0
+stdout contains Fresh target/dev/v5app{{exe}}
