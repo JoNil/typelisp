@@ -6,6 +6,7 @@
 (import compiler_intern as ci)
 (import compiler_builtin_ids as cbi)
 (import compiler_parse_core as parser)
+(import compiler_parse_core_tests as parse_tests)
 (import stdlib.test)
 
 (define (compiler-load-contextual-origin-check
@@ -26,7 +27,7 @@
           (ast.ast-decl-list-len (& decls))
           count
           "only a missing module gets a prefix")
-        (match (parser.compiler-parse-semantic-origin-run (& decls) slot)
+        (match (parse_tests.compiler-parse-semantic-origin-run (& decls) slot)
           [(Some run)
             (let
               [origin : parser.CompilerParseSemanticOrigin

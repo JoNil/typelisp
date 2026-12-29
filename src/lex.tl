@@ -3,10 +3,8 @@
 ;;
 ;; `spanned-result` scans source text into `token.SpannedToken` records, each
 ;; with the line and column of its first character; the reader (`read.tl`)
-;; consumes them. `result` and `lex` copy the same token stream without
-;; positions for the token-level tests; no compiler path reads it. The token
-;; model (`token.Token`, its accessors and tag constants) stays behind the
-;; `token.` qualifier.
+;; consumes them. The token model (`token.Token`, its accessors and tag
+;; constants) stays behind the `token.` qualifier.
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 
@@ -15,18 +13,12 @@
 (import compiler_intern as ci)
 (import compiler_builtin_ids as cbi)
 (import stdlib.arena)
-(import stdlib.io)
 (import token)
 (import stdlib.string)
 (import stdlib.string_utf8 as utf8)
 (import stdlib.result)
 (import source_text_core as source_text)
 (import (result.result i64 String) as result_lex_i64)
-
-(defenum ResultTokens
-  (:must-use)
-  (Ok (__tl_dyn-array token.Token))
-  (Err String))
 
 (defenum ResultSpannedTokens
   (:must-use)
@@ -1341,9 +1333,8 @@
 ;;
 ;;   - `spanned-result` is the ONLY entry point that hands out this buffer; it
 ;;     moves the global handle to the result and leaves an empty buffer, so the
-;;     returned handle is the sole owner. The plain `result`/`lex` entries copy
-;;     the tokens into a fresh `token.Token` array per call (see
-;;     `result-with-intern-owner` below).
+;;     returned handle is the sole owner. The token-level test adapters copy
+;;     the tokens into a fresh `token.Token` array per call.
 ;;   - No `(__tl_dyn-array token.SpannedToken)` is ever a struct field anywhere
 ;;     in the tree: every occurrence outside this module is a parameter or a
 ;;     `let` local of the reader/parser (`read.tl` `form-spanned-result` and
@@ -1413,34 +1404,3 @@
   [intern-state : (&mut intern-state ci.InternCompatState)]) : ResultSpannedTokens
   (ci.intern-compat-state-ensure-ready! intern-state)
   (spanned-result-with-intern-owner src (State (&mut (deref intern-state)))))
-
-;; The spanned token stream without positions, copied into a fresh array that
-;; ends in `token.Token.End`, for callers that compare token streams.
-(define (result-with-intern-owner
-  [src : (& str)]
-  [owner : (LexerInternOwner intern-state)]) : ResultTokens
-  (match (spanned-result-with-intern-owner src owner)
-    [(Err err) (Err (token.source-error-message err))]
-    [(Ok spanned)
-      (let
-        [toks : (__tl_dyn-array token.Token)
-          (__tl_make-array token.Token (array-length spanned))]
-        [index : i64 0]
-        [more : bool true]
-        (while more
-          (let
-            [tok : token.Token
-              (token.clone-token
-                (token.spanned-token-token-ref (& (array-ref spanned index))))]
-            (set! more (!= (token.tag-ref (& tok)) (token.tag-end)))
-            (set! (array-ref toks index) tok)
-            (+= index 1)))
-        (Ok toks))]))
-
-(define (result [src : String]) : ResultTokens
-  (result-with-intern-owner (& src) Active))
-
-(define (lex [src : String]) : (__tl_dyn-array token.Token)
-  (match (result src)
-    [(Ok toks) toks]
-    [(Err message) (io.panic message)]))

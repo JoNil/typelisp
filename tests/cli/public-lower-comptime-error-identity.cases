@@ -1,0 +1,261 @@
+# Lowering identifies `stdlib.comptime.error` and `stdlib.comptime.comptime-error`
+# by their resolved declaration, not by source spelling (#12899).
+do none
+target -
+opt 0 2
+
+case user-comptime-error-imports
+file lib/comptime.tl
+(define (error [a : i64]) : i64
+  (+ a 62))
+
+(define (comptime-error [a : i64]) : i64
+  (+ a 63))
+end-file
+file comptime.tl
+(module comptime)
+
+(define (error [a : i64]) : i64
+  (+ a 62))
+end-file
+file user_macro.tl
+(import lib.comptime)
+
+(defmacro (emit-user) : Expr
+  `(comptime.error 3))
+end-file
+file main_import.tl
+(import lib.comptime)
+(import stdlib.comptime as ct)
+
+(define (main) : i64
+  (let
+    [v : i64 (comptime.error 3)]
+    (if (= v 65)
+      (comptime.error 3)
+      1)))
+end-file
+file main_alias.tl
+(import lib.comptime as c)
+
+(define (main) : i64
+  (c.error 3))
+end-file
+file main_selected.tl
+(import lib.comptime.error)
+
+(define (main) : i64
+  (error 3))
+end-file
+file main_wildcard.tl
+(import lib.comptime.*)
+
+(define (main) : i64
+  (let
+    [x : i64 (error 3)]
+    [y : i64 (comptime-error 2)]
+    (if (= x y)
+      x
+      1)))
+end-file
+file main_entry.tl
+(define (comptime-error [a : i64]) : i64
+  (+ a 62))
+
+(define (main) : i64
+  (let
+    [x : i64 (comptime-error 3)]
+    (if (= x 65)
+      (comptime-error 3)
+      1)))
+end-file
+file main_module_comptime.tl
+(import comptime)
+
+(define (main) : i64
+  (comptime.error 3))
+end-file
+file main_inline_module_comptime.tl
+(module comptime)
+
+(define (error [a : i64]) : i64
+  (+ a 62))
+
+(define (main) : i64
+  (comptime.error 3))
+end-file
+file main_macro_user.tl
+(import user_macro)
+
+(define (main) : i64
+  (user_macro.emit-user))
+end-file
+cwd {{dir}}
+each main_import main_alias main_selected main_wildcard main_entry main_module_comptime main_inline_module_comptime main_macro_user
+step prebuilt-check
+run check "{{dir}}/{{each}}.tl" --target {{host-target}}
+exit 0
+step prebuilt-build
+run build "{{dir}}/{{each}}.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/{{each}}-prebuilt-{{opt}}{{exe}}"
+exit 0
+step prebuilt-run
+exec "{{dir}}/{{each}}-prebuilt-{{opt}}{{exe}}"
+exit 65
+step source-check
+run check "{{dir}}/{{each}}.tl" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 0
+step source-build
+run build "{{dir}}/{{each}}.tl" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level {{opt}} -o "{{dir}}/{{each}}-source-{{opt}}{{exe}}"
+exit 0
+step source-run
+exec "{{dir}}/{{each}}-source-{{opt}}{{exe}}"
+exit 65
+
+case user-comptime-error-tli-package
+file pkg_lib/typelisp.pkg
+(package
+  (name "pkg_lib")
+  (version "0.1.0")
+  (kind "staticlib"))
+end-file
+file pkg_lib/src/lib.tl
+(import src.comptime)
+
+(define (keep) : i64
+  (comptime.error 3))
+end-file
+file pkg_lib/src/comptime.tl
+(define (error [a : i64]) : i64
+  (+ a 62))
+end-file
+file pkg_app/typelisp.pkg
+(package
+  (name "pkg_app")
+  (version "0.1.0")
+  (kind "bin")
+  (dependencies (pkg_lib "../pkg_lib")))
+end-file
+file pkg_app/src/main.tl
+(import pkg_lib.src.comptime)
+
+(define (main) : i64
+  (comptime.error 3))
+end-file
+cwd {{dir}}
+step prebuilt-check
+run check --manifest-path "{{dir}}/pkg_app/typelisp.pkg" --target {{host-target}}
+exit 0
+step prebuilt-build
+run build --manifest-path "{{dir}}/pkg_app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 0
+step prebuilt-run
+exec "{{dir}}/pkg_app/target/dev/pkg_app{{exe}}"
+exit 65
+step source-check
+run check --manifest-path "{{dir}}/pkg_app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 0
+step source-build
+run build --manifest-path "{{dir}}/pkg_app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level {{opt}}
+exit 0
+step source-run
+exec "{{dir}}/pkg_app/target/dev/pkg_app{{exe}}"
+exit 65
+
+case stdlib-comptime-error-runtime-rejected
+file rt_macro_mod.tl
+(import stdlib.comptime as ct)
+
+(defmacro (emit-err) : Expr
+  `(ct.error "from-macro"))
+end-file
+file rt_direct_tail.tl
+(import stdlib.comptime)
+
+(define (main) : i64
+  (comptime.error "x"))
+end-file
+file rt_direct_nontail.tl
+(import stdlib.comptime)
+
+(define (main) : i64
+  (begin
+    (comptime.comptime-error "x")
+    0))
+end-file
+file rt_qual.tl
+(import stdlib.comptime)
+
+(define (main) : i64
+  (stdlib.comptime.error "x"))
+end-file
+file rt_alias_tail.tl
+(import stdlib.comptime as ct)
+
+(define (main) : i64
+  (ct.error "x"))
+end-file
+file rt_alias_nontail.tl
+(import stdlib.comptime as ct)
+
+(define (main) : i64
+  (begin
+    (ct.error "x")
+    0))
+end-file
+file rt_selected.tl
+(import stdlib.comptime.error)
+
+(define (main) : i64
+  (error "x"))
+end-file
+file rt_wildcard_error.tl
+(import stdlib.comptime.*)
+
+(define (main) : i64
+  (error "x"))
+end-file
+file rt_wildcard_ce.tl
+(import stdlib.comptime.*)
+
+(define (main) : i64
+  (comptime-error "x"))
+end-file
+file rt_macro_tail.tl
+(import rt_macro_mod)
+
+(define (main) : i64
+  (rt_macro_mod.emit-err))
+end-file
+file rt_macro_nontail.tl
+(import rt_macro_mod)
+
+(define (main) : i64
+  (begin
+    (rt_macro_mod.emit-err)
+    0))
+end-file
+cwd {{dir}}
+each rt_direct_tail rt_direct_nontail rt_qual rt_alias_tail rt_alias_nontail rt_selected rt_wildcard_error rt_wildcard_ce rt_macro_tail rt_macro_nontail
+step prebuilt-build
+run build "{{each}}.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/{{each}}-p-{{opt}}{{exe}}"
+exit nonzero
+stderr contains lower: comptime-error is compile-time only
+step source-build
+run build "{{each}}.tl" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level {{opt}} -o "{{dir}}/{{each}}-s-{{opt}}{{exe}}"
+exit nonzero
+stderr contains lower: comptime-error is compile-time only
+
+case bare-comptime-error-unbound
+file main.tl
+(define (main) : i64
+  (comptime-error "x"))
+end-file
+cwd {{dir}}
+step prebuilt-build
+run build main.tl --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/bare-p-{{opt}}{{exe}}"
+exit nonzero
+stderr contains unbound name comptime-error
+step source-build
+run build main.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level {{opt}} -o "{{dir}}/bare-s-{{opt}}{{exe}}"
+exit nonzero
+stderr contains unbound name comptime-error

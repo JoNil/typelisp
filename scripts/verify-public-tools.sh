@@ -114,11 +114,14 @@ cli_transcripts_files() {
                 tests/cli/public-for-owned-item-span.cases \
                 tests/cli/public-generated-decl-context.cases \
                 tests/cli/public-check-build-agree.cases \
+                tests/cli/public-lower-comptime-error-identity.cases \
                 tests/cli/public-generated-name-collision.cases \
                 tests/cli/public-for-callable-names.cases \
                 tests/cli/public-extern-value-types.cases \
                 tests/cli/public-extern-safe.cases \
                 tests/cli/public-qualified-helper-unimported.cases \
+                tests/cli/public-macro-helper-identity.cases \
+                tests/cli/public-runtime-prelude-unimported.cases \
                 tests/cli/public-constructor-function-value.cases \
                 tests/cli/public-function-value-objects.cases
             ;;
@@ -171,6 +174,7 @@ cli_transcripts_files() {
                 tests/cli/public-c292-untracked-arena-tli.cases \
                 tests/cli/public-c292-worker-rewind-tli.cases \
                 tests/cli/public-with-escape-hidden-store-tli.cases \
+                tests/cli/public-branded-pool-tli.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
                 tests/cli/public-stdin.cases \
@@ -201,6 +205,7 @@ cli_transcripts_files() {
                 tests/cli/public-extra-tli-replay-owner.cases \
                 tests/cli/public-extra-tli-macro-alias.cases \
                 tests/cli/public-extra-tli-macro-operands.cases \
+                tests/cli/public-inferred-globals.cases \
                 tests/cli/public-elem-ptr-tli.cases \
                 tests/cli/public-c285-ownership-validate-box.cases \
                 tests/cli/public-imported-holds-reference.cases \
@@ -237,16 +242,20 @@ verify_cli_transcripts() {
     cli_transcripts_inventory
     require_compiler
     if [ -z "${TYPELISP_CODEGEN_CASES_WORKERS:-}" ]; then
-        case "$(uname -s):$1" in
-            MINGW*:1 | MSYS*:1 | CYGWIN*:1 | \
-            MINGW*:3 | MSYS*:3 | CYGWIN*:3 | \
-            MINGW*:4 | MSYS*:4 | CYGWIN*:4)
-                export TYPELISP_CODEGEN_CASES_WORKERS=6
-                ;;
-            MINGW*:2 | MSYS*:2 | CYGWIN*:2)
-                export TYPELISP_CODEGEN_CASES_WORKERS=4
-                ;;
-        esac
+        if [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+            export TYPELISP_CODEGEN_CASES_WORKERS=1
+        else
+            case "$(uname -s):$1" in
+                MINGW*:1 | MSYS*:1 | CYGWIN*:1 | \
+                MINGW*:3 | MSYS*:3 | CYGWIN*:3 | \
+                MINGW*:4 | MSYS*:4 | CYGWIN*:4)
+                    export TYPELISP_CODEGEN_CASES_WORKERS=6
+                    ;;
+                MINGW*:2 | MSYS*:2 | CYGWIN*:2)
+                    export TYPELISP_CODEGEN_CASES_WORKERS=4
+                    ;;
+            esac
+        fi
     fi
     set -f
     # Each public fragment keeps mutable fixtures under its own work directory.
@@ -271,7 +280,11 @@ fi
 # its transcripts, unchanged and in the same order.
 . "$ROOT/scripts/lib-ci-timing.sh"
 
-SPEC_CORPUS_WORKERS=${TYPELISP_SPEC_CORPUS_WORKERS:-4}
+if [ "${TYPELISP_SPEC_CORPUS_WORKERS+x}" != x ] && [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+    SPEC_CORPUS_WORKERS=1
+else
+    SPEC_CORPUS_WORKERS=${TYPELISP_SPEC_CORPUS_WORKERS-4}
+fi
 case "$SPEC_CORPUS_WORKERS" in
     1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;;
     *)
@@ -618,15 +631,21 @@ run_spec_shard() {
 
 if [ "$spec_active_count" -gt 0 ]; then
     echo "[public-tools] running $spec_active_count SPEC example(s) ($spec_ignored_count ignored) with $SPEC_CORPUS_WORKERS worker(s)"
-    spec_pids=
-    for shard in "$SPEC_WORK"/shard-*; do
-        (run_spec_shard "$shard") &
-        spec_pids="$spec_pids $!"
-    done
     spec_worker_failed=0
-    for worker in $spec_pids; do
-        wait "$worker" || spec_worker_failed=1
-    done
+    if [ "$SPEC_CORPUS_WORKERS" -eq 1 ]; then
+        for shard in "$SPEC_WORK"/shard-*; do
+            run_spec_shard "$shard" || spec_worker_failed=1
+        done
+    else
+        spec_pids=
+        for shard in "$SPEC_WORK"/shard-*; do
+            (run_spec_shard "$shard") &
+            spec_pids="$spec_pids $!"
+        done
+        for worker in $spec_pids; do
+            wait "$worker" || spec_worker_failed=1
+        done
+    fi
 
     spec_passed=0
     while IFS='|' read -r spec_name spec_mode spec_value; do

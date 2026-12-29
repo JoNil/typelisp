@@ -7852,10 +7852,13 @@
 
 (cfg
   windows
-  (extern (build-package-console-code-page) : u32 (:symbol "GetConsoleCP")))
+  (unsafe
+    (extern (build-package-console-code-page) : u32 (:symbol "GetConsoleCP") (:safe))))
+
 (cfg
   windows
-  (extern build-package-console-cancel-entry (:symbol "tl_build_package_console_cancel") : u8))
+  (unsafe
+    (extern build-package-console-cancel-entry (:symbol "tl_build_package_console_cancel") : u8)))
 
 ;; Windows calls this on a system thread. Bit 1 marks an active publication
 ;; and bit 0 records cancellation. The upper bits identify the publication
@@ -9882,12 +9885,17 @@
                       (build-package-clean-stage (& stage))
                       (events.report-error message)
                       (return 1))])]
+              [native-context
+                (compiler_tlci_native_producer.tlci-native-source-context-new
+                  (tc_core.tc-context-pools ctx)
+                  (ci.intern-compat-state-capture-active))]
+              [_
+                (set!
+                  native-context.call-targets
+                  (tc_core.macro-call-targets! ctx))]
               [exports : ResultBuildPackageTlciExports
                 (build-package-tlci-capture-exports
-                  (&
-                    (compiler_tlci_native_producer.tlci-native-source-context-new
-                      (tc_core.tc-context-pools ctx)
-                      (ci.intern-compat-state-capture-active)))
+                  (& native-context)
                   (& request.manifest)
                   (& request.resolved.stdlib-bindings)
                   mode

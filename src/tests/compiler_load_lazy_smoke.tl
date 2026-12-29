@@ -13,6 +13,7 @@
 (import compiler_diagnostic as cdiag)
 (import compiler_intern as ci)
 (import compiler_parse_core as parser)
+(import compiler_parse_core_tests as parse_tests)
 (import read as reader)
 (import sym_i64_env)
 
@@ -311,7 +312,7 @@
       "target/cl_lazy_local_extern"
       "(module lazy.local.extern.entry)
 (import nested.dep as dep)
-(extern (read-byte [arg0 : (Ptr u8)]) : u8)
+(unsafe (extern (read-byte [arg0 : (Ptr u8)]) : u8))
 (define (main) : i64 42)"
       true)
     (lazy-local-decl-entry-ok?
@@ -360,14 +361,14 @@
       "target/cl_lazy_local_extern_type"
       "(module lazy.local.extern.type.entry)
 (import nested.dep as dep)
-(extern (read-box [arg0 : (Ptr dep.Box)]) : u8)
+(unsafe (extern (read-box [arg0 : (Ptr dep.Box)]) : u8))
 (define (main) : i64 42)"
       false)
     (lazy-local-decl-entry-ok?
       "target/cl_lazy_local_extern_varargs"
       "(module lazy.local.extern.varargs.entry)
 (import nested.dep as dep)
-(extern (sum-boxes [count : i64] [value : ...dep.Box]) : i32 (:symbol \"sum_boxes\"))
+(unsafe (extern (sum-boxes [count : i64] [value : ...dep.Box]) : i32 (:symbol \"sum_boxes\")))
 (define (main) : i64 42)"
       false)
     (lazy-local-decl-entry-ok?
@@ -929,7 +930,7 @@
 (define (lazy-semantic-origin-same-defstruct-ok?
   [decls : (& decls ast.AstDeclList)]
   [slot : i64]) : bool
-  (match (parser.compiler-parse-semantic-origin-run decls slot)
+  (match (parse_tests.compiler-parse-semantic-origin-run decls slot)
     [(Some run)
       (let
         [type-origin : parser.CompilerParseSemanticOrigin

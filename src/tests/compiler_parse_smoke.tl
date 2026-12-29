@@ -6,7 +6,7 @@
 (import read as reader)
 (import stdlib.string)
 (import compiler_diagnostic as diagnostic)
-(import compiler_diagnostic_tests)
+(import compiler_diagnostic_tests as cdiag_tests)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import stdlib.io)
@@ -115,7 +115,7 @@
   [start-col : i64]
   [end-line : i64]
   [end-col : i64]) : bool
-  (match (parser.compiler-parse-semantic-origin-run decls slot)
+  (match (parse_tests.compiler-parse-semantic-origin-run decls slot)
     [(Some run)
       (let
         [origin : parser.CompilerParseSemanticOrigin
@@ -167,7 +167,7 @@
         end-col)]
     (if ok
       unit
-      (match (parser.compiler-parse-semantic-origin-run decls slot)
+      (match (parse_tests.compiler-parse-semantic-origin-run decls slot)
         [(Some run)
           (let
             [origin : parser.CompilerParseSemanticOrigin
@@ -208,7 +208,7 @@
 (define (compiler-parse-test-semantic-origin-none?
   [decls : (& decls ast.AstDeclList)]
   [slot : i64]) : bool
-  (match (parser.compiler-parse-semantic-origin-run decls slot)
+  (match (parse_tests.compiler-parse-semantic-origin-run decls slot)
     [(Some _) false]
     [(None) true]))
 
@@ -1124,7 +1124,7 @@
   [edit : diagnostic.CompilerDiagnosticTextEdit]) : diagnostic.CompilerDiagnosticMaybeString
   (let
     [span : diagnostic.CompilerDiagnosticSpan
-      (diagnostic.compiler-diagnostic-text-edit-span
+      (cdiag_tests.compiler-diagnostic-text-edit-span
         (diagnostic.clone-compiler-diagnostic-text-edit (& edit)))]
     [start : i64
       (compiler-diagnostic-test-source-position-index
@@ -1142,7 +1142,7 @@
       (CompilerDiagnosticSomeString
         (str_cat.str-cat
           (string.substring (string.copy source) 0 start)
-          (diagnostic.compiler-diagnostic-text-edit-replacement edit)
+          (cdiag_tests.compiler-diagnostic-text-edit-replacement edit)
           (string.substring source end (- source-len end)))))))
 
 ;; The compiler itself never emits a multi-edit fix, so the shipped module keeps
@@ -1194,11 +1194,11 @@
           (diagnostic.clone-compiler-diagnostic-fix
             (& (array-ref fixes.slots 0)))]
         [edits : diagnostic.CompilerDiagnosticTextEditSeq
-          (diagnostic.compiler-diagnostic-fix-edits
+          (cdiag_tests.compiler-diagnostic-fix-edits
             (diagnostic.clone-compiler-diagnostic-fix (& copied-fix)))]
         (and
           (string.eq
-            (diagnostic.compiler-diagnostic-fix-title
+            (cdiag_tests.compiler-diagnostic-fix-title
               (diagnostic.clone-compiler-diagnostic-fix (& copied-fix)))
             "Apply both edits")
           (match (diagnostic.compiler-diagnostic-fix-applicability copied-fix)
@@ -1213,17 +1213,17 @@
               (diagnostic.clone-compiler-diagnostic-text-edit
                 (& (array-ref edits.slots 1)))]
             [first-span : diagnostic.CompilerDiagnosticSpan
-              (diagnostic.compiler-diagnostic-text-edit-span
+              (cdiag_tests.compiler-diagnostic-text-edit-span
                 (diagnostic.clone-compiler-diagnostic-text-edit (& first)))]
             [second-span : diagnostic.CompilerDiagnosticSpan
-              (diagnostic.compiler-diagnostic-text-edit-span
+              (cdiag_tests.compiler-diagnostic-text-edit-span
                 (diagnostic.clone-compiler-diagnostic-text-edit (& second)))]
             (and
               (string.eq
                 (diagnostic.compiler-diagnostic-span-path first-span)
                 "new.tl")
               (string.eq
-                (diagnostic.compiler-diagnostic-text-edit-replacement first)
+                (cdiag_tests.compiler-diagnostic-text-edit-replacement first)
                 "first")
               (string.eq
                 (diagnostic.compiler-diagnostic-span-path second-span)
@@ -1231,7 +1231,7 @@
               (= (diagnostic.compiler-diagnostic-span-start-line second-span) 2)
               (= (diagnostic.compiler-diagnostic-span-start-col second-span) 3)
               (string.eq
-                (diagnostic.compiler-diagnostic-text-edit-replacement second)
+                (cdiag_tests.compiler-diagnostic-text-edit-replacement second)
                 "λ"))))))))
 
 (define (compiler-diagnostic-invalid-fixes-rejected-ok?) : bool

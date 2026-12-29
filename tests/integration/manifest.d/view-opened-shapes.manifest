@@ -1,0 +1,4 @@
+# Integration cases: the five forms that the marks for views made possible, on the embedded and the staged stdlib route (#12730).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+view_opened_shapes|all|0,1,2|tests/integration/view_opened_shapes.tl|42|-|-|-|-
+view_opened_shapes_staged|all|0,1,2|tests/integration/view_opened_shapes.tl|42|-|-|-|stage-stdlib

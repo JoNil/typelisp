@@ -226,12 +226,16 @@
   (unsafe
     (extern (fs-win-delete-file [arg0 : (Ptr u16)]) : i32 (:symbol "DeleteFileW"))))
 
-(cfg windows (extern (fs-win-get-last-error) : i32 (:symbol "GetLastError")))
+(cfg
+  windows
+  (unsafe
+    (extern (fs-win-get-last-error) : i32 (:symbol "GetLastError") (:safe))))
 
 ;: Windows kernel32 blocking `Sleep` binding for transient-failure retries.
 (cfg
   windows
-  (extern (fs-win-sleep [milliseconds : u32]) : unit (:symbol "Sleep")))
+  (unsafe
+    (extern (fs-win-sleep [milliseconds : u32]) : unit (:symbol "Sleep") (:safe))))
 
 ;: Attempts a Windows rename makes before reporting a transient failure: at
 ;: most 100 ms of sleep. Windows refuses to move a directory while a descendant
@@ -466,7 +470,8 @@
         (fs-windows-delete-entry path true)))))
 
 ;: Windows `GetCurrentProcessId` binding for process ids.
-(extern (fs-windows-get-current-process-id) : u32 (:symbol "GetCurrentProcessId"))
+(unsafe
+  (extern (fs-windows-get-current-process-id) : u32 (:symbol "GetCurrentProcessId") (:safe)))
 
 ;: Windows `GetCurrentDirectoryA` binding for current-directory lookup.
 (unsafe
@@ -484,7 +489,8 @@
 
 (cfg
   windows
-  (extern (fs-win-are-file-apis-ansi) : i32 (:symbol "AreFileApisANSI")))
+  (unsafe
+    (extern (fs-win-are-file-apis-ansi) : i32 (:symbol "AreFileApisANSI") (:safe))))
 
 (cfg
   windows
@@ -2316,6 +2322,10 @@
 (define fs-temp-attempt-limit : i64
   100)
 
+;: Monotonic per-process sequence counter for `try-create-temp-dir` candidates.
+(define fs-temp-sequence : i64
+  0)
+
 ;: Portable coarse filesystem node kind.
 (defenum FsFileKind
   (FsFileRegular)
@@ -3183,15 +3193,15 @@
       (OkIoString (stdlib.fs.current-dir))
       (ErrIoString (io.error-from-label "current directory" status)))))
 
-;: Compose one candidate temporary directory basename from prefix, pid, and attempt.
-(define (temp-name [prefix : (& prefix str)] [pid : i64] [attempt : i64]) : String
+;: Compose one candidate temporary directory basename from prefix, pid, and sequence.
+(define (temp-name [prefix : (& prefix str)] [pid : i64] [sequence : i64]) : String
   (let
     [dash : String "-"]
     [prefix-dash : String (str_cat.str-cat prefix dash)]
     [pid-text : String (string.int->string pid)]
-    [attempt-text : String (string.int->string attempt)]
+    [sequence-text : String (string.int->string sequence)]
     [pid-dash : String (str_cat.str-cat pid-text dash)]
-    (str_cat.str-cat prefix-dash pid-dash attempt-text)))
+    (str_cat.str-cat prefix-dash pid-dash sequence-text)))
 
 ;: Retry temporary directory creation until an unused candidate is found.
 (define (create-temp-dir-loop
@@ -3203,7 +3213,10 @@
     (ErrIoString
       (IoSystemCode stdlib.fs.fs-status-already-exists (string.copy prefix)))
     (let
-      [name : String (stdlib.fs.temp-name prefix pid attempt)]
+      [sequence : i64
+        (unsafe
+          (atomic-fetch-add! (ptr-addr-of fs-temp-sequence) 1))]
+      [name : String (stdlib.fs.temp-name prefix pid sequence)]
       [path : String
         (cond
           [(= (string-length root) 0) name]
@@ -3235,7 +3248,7 @@
 ;: The directory is created below `$TMPDIR` on Linux (or `/tmp` when `TMPDIR` is
 ;: missing), and below `%TEMP%`/`%TMP%` (or `.`) on Windows. The unique name is
 ;: seeded by the process id (`GetCurrentProcessId` on Windows, `getpid` on
-;: Linux) and an attempt counter, retrying on collision.
+;: Linux) and a monotonic per-process sequence counter, retrying on collision.
 (define (try-create-temp-dir [prefix : (& prefix str)]) : io.ResultIoString
   (let
     [root : String (stdlib.fs.temp-root)]
@@ -3851,6 +3864,49 @@
 
 (cfg
   test
+  (test
+    fs-try-create-temp-dir-many-simultaneous
+    (let
+      [root : String
+        (fs-test-expect-ok-string
+          (try-create-temp-dir "typelisp-fs-many-root")
+          "create many-temp root: ")]
+      [prefix : String "same-prefix"]
+      [count : i64 160]
+      [dirs : svec.Vec (svec.new)]
+      [index : i64 0]
+      (while (< index count)
+        (let
+          [dir : String
+            (fs-test-expect-ok-string
+              (try-create-temp-dir-in (& root) (& prefix))
+              "create simultaneous temp dir: ")]
+          (fs-test-assert-exists (& dir) true "simultaneous temp dir exists")
+          (svec.push-ref! (&mut dirs) dir))
+        (set! index (+ index 1)))
+      (let
+        [entries : FsStringVector
+          (fs-test-expect-ok-string-vector
+            (try-read-dir (& root))
+            "read-dir on simultaneous temp root: ")]
+        (fs-test-assert-i64-eq
+          (string-vector-len (& entries))
+          count
+          "all simultaneous temp dirs are live and distinct"))
+      (set! index 0)
+      (while (< index count)
+        (let
+          [dir : String (svec.get (& dirs) index "")]
+          (fs-test-assert-ok-unit
+            (try-remove-dir (& dir))
+            "remove simultaneous temp dir: "))
+        (set! index (+ index 1)))
+      (fs-test-assert-ok-unit
+        (try-remove-dir (& root))
+        "remove simultaneous temp root: "))))
+
+(cfg
+  test
   (define (fs-test-assert-invalid-temp-dir) : unit
     (match (fs-api-test-try-create-temp-dir "")
       [(ErrIoString _) unit]
@@ -3970,7 +4026,8 @@
 
 (cfg
   (all test windows)
-  (extern (fs-test-win-tick-count) : u64 (:symbol "GetTickCount64")))
+  (unsafe
+    (extern (fs-test-win-tick-count) : u64 (:symbol "GetTickCount64") (:safe))))
 
 ;: Check the exact requested sleep separately from elapsed time on the host.
 (cfg

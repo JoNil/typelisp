@@ -19,6 +19,7 @@
 (import compiler_symbols)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
+(import compiler_intern_tests as intern_tests)
 (import compiler_intern_state as cis)
 (import compiler_intern_state_tests as cis_tests)
 (import stdlib.string)
@@ -4388,7 +4389,7 @@
 (define (get) : i64 value)
 (defstruct Item (n i64))
 (defenum Choice (Empty) (Full i64))
-(extern (foreign [x : i64]) : i64)
+(unsafe (extern (foreign [x : i64]) : i64))
 (module entry.module)
 (import helper.module as helper)
 (defstruct LocalHelper (value bool))
@@ -5026,23 +5027,23 @@
                 [_ false]))]
           [_ false])
         (=
-          (cis.intern-structural-session-kind-count
+          (cis_tests.intern-structural-session-kind-count
             session-a
             (ci.intern-structural-kind-macro-definition))
           2)
         (=
-          (cis.intern-structural-session-kind-count
+          (cis_tests.intern-structural-session-kind-count
             session-a
             (ci.intern-structural-kind-macro-global))
           4)
         (=
-          (cis.intern-structural-session-kind-count
+          (cis_tests.intern-structural-session-kind-count
             session-a
             (ci.intern-structural-kind-macro-local))
           4)
         (= (ci.intern-compat-state-structural-count intern-a) 10)
         (=
-          (ci.intern-structural-record-slot-bytes)
+          (intern_tests.intern-structural-record-slot-bytes)
           (+ 36 (comptime (size-of (type String))))))]
     (ci.intern-compat-state-reset-to! (&mut intern-a) 0)
     (let
@@ -5135,7 +5136,11 @@
           (when
             (string.eq (ci.intern-str name) "Generated")
             (return
-              (match (parser.compiler-parse-semantic-origin-run (& decls) index)
+              (match (parser.compiler-parse-semantic-origin-run-in-state
+                (parser.compiler-parse-control-from-cfg
+                  (sym_i64_env.sym-i64-empty))
+                (& decls)
+                index)
                 [(Some _) false]
                 [(None) true])))]
         [_ unit]))
@@ -5179,7 +5184,7 @@
             (let
               [decls : ast.AstDeclList (deref decls-box)]
               (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
-                (match (ast.ast-decl-list-ref-borrowed (& decls) index)
+                (match (ast.ast-decl-list-unwrapped-ref-at (& decls) index)
                   [(Extern _ _ _ metadata _)
                     (match (& (deref metadata))
                       [(Metadata _ _ links _ _)
@@ -5533,12 +5538,15 @@
           (= (ci.intern-compat-state-structural-count intern-a) 1407)
           (= (ci.intern-compat-state-structural-count intern-b) 2)
           (>=
-            (ci.intern-compat-state-structural-entries-capacity intern-a)
+            (intern_tests.intern-compat-state-structural-entries-capacity
+              intern-a)
             2048)
           (=
-            (ci.intern-structural-record-slot-bytes)
+            (intern_tests.intern-structural-record-slot-bytes)
             (+ 36 (comptime (size-of (type String)))))
-          (>= (ci.intern-compat-state-structural-map-capacity intern-a) 2048)
+          (>=
+            (intern_tests.intern-compat-state-structural-map-capacity intern-a)
+            2048)
           (=
             (ci.intern-active-table-id)
             (ci.intern-compat-state-table-id intern-b)))))
@@ -5887,19 +5895,19 @@
       (and
         (compiler-typecheck-smoke-generated-link-row-span-ok?
           "(defmacro (emit) : Decls
-  `(extern (f) : i64 (:link-lib \"m\") (:link-search \"dir\")))
+  `(unsafe (extern (f) : i64 (:link-lib \"m\") (:link-search \"dir\"))))
 (emit)"
           (ast.ast-source-span 3 1 3 6))
         (compiler-typecheck-smoke-generated-link-row-span-ok?
           "(defmacro (emit [name : Expr]) : Decls
-  `(extern (f) : i64 (:link-lib ,name)))
+  `(unsafe (extern (f) : i64 (:link-lib ,name))))
 (defmacro (outer) : Decls
   `(begin (emit \"m\")))
   (outer)"
           (ast.ast-source-span 5 3 5 9))
         (compiler-typecheck-smoke-generated-link-row-span-ok?
           "(defmacro (made) : Module
-  `(module gen (extern (f) : i64 (:link-lib \"m\"))))
+  `(module gen (unsafe (extern (f) : i64 (:link-lib \"m\")))))
 (import (made) as gen)"
           (ast.ast-source-span 3 1 3 22)))
       (io.panic "typecheck: a generated link row lacks the span of its call"))

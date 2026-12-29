@@ -842,6 +842,55 @@
       Closed)))
 
 ;: Atomically move one entry from `source-parent`/`source-name` to
+;: `dest-parent`/`dest-name` only when `dest-name` is absent.
+;: Fails with `AlreadyExists` on collision without replacing or following a
+;: destination symlink or reparse point. Cancellation is polled only before
+;: issuing the native rename; once rename succeeds, `operation` stays `Ok` and
+;: any handle close error is reported independently in `close`.
+(define (publish-entry!
+  [source-parent : (& Directory)]
+  [source-name : (& str)]
+  [dest-parent : (& Directory)]
+  [dest-name : (& str)]
+  [cancel : (-> bool)]) : Mutation
+  (cfg
+    windows
+    (match (native.wide-name source-name true 255)
+      [(Rejected reason) (Mutation (windows-outcome reason) Closed Closed)]
+      [(Encoded _)
+        (match (native.wide-name dest-name true 255)
+          [(Rejected reason) (Mutation (windows-outcome reason) Closed Closed)]
+          [(Encoded _)
+            (let
+              [result : (Tuple native.Publication native.Outcome)
+                (native.rename-entry
+                  (& source-parent.owner)
+                  source-name
+                  (& dest-parent.owner)
+                  dest-name
+                  native.NoReplace
+                  cancel)]
+              (windows-mutation
+                (tuple-ref result 0)
+                (windows-outcome (tuple-ref result 1))))])])
+    (let
+      [src-check : Outcome (linux-component-outcome source-name)]
+      (unless (ok? src-check) (return (Mutation src-check Closed Closed)))
+      (let
+        [dst-check : Outcome (linux-component-outcome dest-name)]
+        (unless (ok? dst-check) (return (Mutation dst-check Closed Closed)))
+        (Mutation
+          (linux-outcome
+            (native.linux-rooted-rename-no-replace
+              (& source-parent.owner)
+              source-name
+              (& dest-parent.owner)
+              dest-name
+              cancel))
+          Closed
+          Closed)))))
+
+;: Atomically move one entry from `source-parent`/`source-name` to
 ;: `dest-parent`/`dest-name`, replacing any existing entry current at cutover
 ;: time without following a destination symlink or reparse point.
 ;: Cancellation is polled only before issuing the native rename; once rename

@@ -96,7 +96,8 @@
 (import stdlib.checked_size)
 
 ;: Bounds trap for malformed public vector representations.
-(extern (tl_oob_abort) : never)
+(unsafe
+  (extern (tl_oob_abort) : never (:safe)))
 
 (unsafe
   (extern (vector-copy-bytes! [dst : (MutPtr u8)] [src : (Ptr u8)] [n : i64]) : unit (:symbol "tl_memcpy")))

@@ -63,6 +63,14 @@ if [ "$#" -ne 0 ]; then
     exit 2
 fi
 
+case "${TYPELISP_EMBEDDED_STDLIB_WORKERS-3}" in
+    1 | 2 | 3) EMBEDDED_STDLIB_WORKERS=${TYPELISP_EMBEDDED_STDLIB_WORKERS-3} ;;
+    *) echo "TYPELISP_EMBEDDED_STDLIB_WORKERS must be an integer from 1 to 3: $TYPELISP_EMBEDDED_STDLIB_WORKERS" >&2; exit 2 ;;
+esac
+if [ "${TYPELISP_EMBEDDED_STDLIB_WORKERS+x}" != x ] && [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+    EMBEDDED_STDLIB_WORKERS=1
+fi
+
 . "$ROOT/scripts/lib-gate.sh"
 . "$ROOT/scripts/lib-native-kill.sh"
 gate_compiler
@@ -105,6 +113,34 @@ cleanup_bg_pids() {
 }
 trap 'cleanup_bg_pids' EXIT
 trap 'trap "" HUP INT TERM; cleanup_bg_pids; exit 1' HUP INT TERM
+
+wait_phase_job() {
+    eval "_wpj_pid=\$_pid_$1"
+    [ -n "$_wpj_pid" ] || return 0
+    _wpj_rc=0; wait "$_wpj_pid" || _wpj_rc=$?
+    eval "_rc_$1=\$_wpj_rc _pid_$1="
+    _wpj_next=; _wpj_pids=
+    for _wpj_o in $ACTIVE_PHASE_JOBS; do
+        [ "$_wpj_o" != "$1" ] || continue
+        eval "_wpj_opid=\$_pid_$_wpj_o"
+        _wpj_next="${_wpj_next:+$_wpj_next }$_wpj_o"
+        _wpj_pids="${_wpj_pids:+$_wpj_pids }$_wpj_opid"
+    done
+    ACTIVE_PHASE_JOBS=$_wpj_next; ACTIVE_BG_PIDS=$_wpj_pids
+    _phase_active=$((_phase_active - 1))
+}
+ACTIVE_PHASE_JOBS=
+_phase_active=0
+track_phase_job() {
+    eval "_pid_$1=\$2 _rc_$1=0"
+    ACTIVE_PHASE_JOBS="${ACTIVE_PHASE_JOBS:+$ACTIVE_PHASE_JOBS }$1"
+    ACTIVE_BG_PIDS="${ACTIVE_BG_PIDS:+$ACTIVE_BG_PIDS }$2"
+    _phase_active=$((_phase_active + 1))
+    [ "$_phase_active" -lt "$EMBEDDED_STDLIB_WORKERS" ] || wait_phase_job "${ACTIVE_PHASE_JOBS%% *}"
+}
+wait_phase_jobs() {
+    for _wpj_j in $ACTIVE_PHASE_JOBS; do wait_phase_job "$_wpj_j"; done
+}
 
 if [ "$HOST_TARGET" = windows ]; then
     OTHER_HOST_TARGET=linux
@@ -163,9 +199,10 @@ rm -f "$WORKDIR"/*.status "$WORKDIR"/native-diagnostics.run.* "$WORKDIR"/native-
 DIAGNOSTIC_DRIVER=$WORKDIR/native-diagnostics
 [ "$HOST_TARGET" != windows ] || DIAGNOSTIC_DRIVER=$DIAGNOSTIC_DRIVER.exe
 
+_rc_tools=0 _rc_aux=0
 scripts/build-embedded-stdlib-tlci.sh --ensure-tools "$COMPILER" "$HOST_TARGET" \
     >"$WORKDIR/tools.env" 2>"$WORKDIR/tools.stderr" &
-_pid_tools=$!
+track_phase_job tools $!
 
 (
     _aux_child=
@@ -213,25 +250,22 @@ _pid_tools=$!
     printf '%s\n' "$diagnostic_status" > "$WORKDIR/native-diagnostics.status"
     [ "$diagnostic_status" -eq 42 ] || exit 1
 ) &
-_pid_aux=$!
-ACTIVE_BG_PIDS="$_pid_tools $_pid_aux"
+track_phase_job aux $!
 
-_rc_tools=0
-_rc_aux=0
-wait "$_pid_tools" || _rc_tools=$?
-ACTIVE_BG_PIDS=$_pid_aux
+wait_phase_job tools
 if [ "$_rc_tools" -eq 0 ] && [ -n "$_receipt_source" ]; then
     # The builder key binds both the tool cache inputs and the build script.
     if [ "$_receipt_builder" = "$(sed -n 's/^BUILDER_KEY=//p' "$WORKDIR/tools.env")" ]; then
-        # Overlap the single fresh build with the auxiliary checks.
-        start_determinism_b
-        ACTIVE_BG_PIDS="$_pid_aux $_pid_build_b"
+        if [ "$EMBEDDED_STDLIB_WORKERS" -ne 1 ]; then
+            # Overlap the single fresh build with the auxiliary checks.
+            start_determinism_b
+            track_phase_job build_b "$_pid_build_b"
+        fi
     else
         _receipt_source=
     fi
 fi
-wait "$_pid_aux" || _rc_aux=$?
-ACTIVE_BG_PIDS=$_pid_build_b
+wait_phase_job aux
 
 [ ! -f "$WORKDIR/tools.stderr" ] || cat "$WORKDIR/tools.stderr" >&2 || true
 if [ "$_rc_tools" -ne 0 ]; then
@@ -291,28 +325,20 @@ COVERAGE_LOG=$WORKDIR/coverage.txt
 # stage2 build if its producer, builder key and source hash match fresh B.
 # Without an eligible receipt the independent A and B builds run concurrently.
 : > "$WORKDIR/build-a.stderr"
-_pid_build_a=
+_rc_build_a=0 _rc_build_b=0
 
 build_determinism_a() {
     exec scripts/build-embedded-stdlib-tlci.sh "$COMPILER" "$EMBEDDED_IMAGE" "$HOST_TARGET"
 }
 if [ -z "$_receipt_source" ]; then
     build_determinism_a >"$COVERAGE_LOG" 2>"$WORKDIR/build-a.stderr" &
-    _pid_build_a=$!
+    track_phase_job build_a $!
 fi
 if [ -z "$_pid_build_b" ]; then
     start_determinism_b
+    track_phase_job build_b "$_pid_build_b"
 fi
-ACTIVE_BG_PIDS="$_pid_build_a $_pid_build_b"
-
-_rc_build_a=0
-_rc_build_b=0
-if [ -n "$_pid_build_a" ]; then
-    wait "$_pid_build_a" || _rc_build_a=$?
-    ACTIVE_BG_PIDS=$_pid_build_b
-fi
-wait "$_pid_build_b" || _rc_build_b=$?
-ACTIVE_BG_PIDS=
+wait_phase_jobs
 
 _reused_a=0
 if [ "$_rc_build_b" -eq 0 ] && [ -n "$_receipt_source" ]; then
@@ -437,13 +463,13 @@ rm -f -- "$MUTATED_PREIMAGE"
     "$MANIFEST" stdlib "$FULL_BLOCKER_IMAGE" "$HOST_TARGET" \
     "$PRODUCER_IDENTITY" "$SURFACE" --full-blockers \
     > "$FULL_BLOCKER_STDOUT" 2> "$FULL_BLOCKER_STDERR" &
-_pid_blockers=$!
+track_phase_job blockers $!
 
 "$BUILDER_TOOL" image \
     "$MANIFEST" stdlib "$IDENTITY_IMAGE" "$HOST_TARGET" \
     "$PRODUCER_IDENTITY" "$SURFACE" --identity-manifest \
     > "$IDENTITY_STDOUT" 2> "$IDENTITY_ACTUAL" &
-_pid_identity=$!
+track_phase_job identity $!
 
 (
     _mut_child=
@@ -469,16 +495,8 @@ _pid_identity=$!
         "$MANIFEST" "$MUTATED_ROOT" "$MUTATED_IMAGE" \
         "$HOST_TARGET" "$BUILD_HASH" "$MUTATED_SURFACE"
 ) > "$WORKDIR/mutated.stdout" 2> "$WORKDIR/mutated.stderr" &
-_pid_mutated=$!
-ACTIVE_BG_PIDS="$_pid_blockers $_pid_identity $_pid_mutated"
-
-_rc_blockers=0
-_rc_identity=0
-_rc_mutated=0
-wait "$_pid_blockers" || _rc_blockers=$?
-wait "$_pid_identity" || _rc_identity=$?
-wait "$_pid_mutated" || _rc_mutated=$?
-ACTIVE_BG_PIDS=
+track_phase_job mutated $!
+wait_phase_jobs
 
 if [ "$_rc_blockers" -ne 0 ]; then
     cat "$FULL_BLOCKER_STDERR" >&2 || true
@@ -708,27 +726,19 @@ STRESS_DRIVER=$WORKDIR/stress-driver
     --stdlib-root stdlib --stdlib-root src -- \
     "$IMAGE_A" "$ENVELOPE_A" \
     >"$WORKDIR/verify-envelope.stdout" 2>"$WORKDIR/verify-envelope.stderr" &
-_pid_envelope=$!
+track_phase_job envelope $!
 
 "$COMPILER" run tools/embedded-stdlib-tlci/verify.tl \
     --stdlib-root stdlib --stdlib-root src \
     --cfg embedded-stdlib-tlci \
     >"$WORKDIR/verify-loader.stdout" 2>"$WORKDIR/verify-loader.stderr" &
-_pid_loader=$!
+track_phase_job loader $!
 
 "$COMPILER" build tools/embedded-stdlib-tlci/stress.tl \
     --stdlib-root stdlib --stdlib-root src -o "$STRESS_DRIVER" \
     >"$WORKDIR/stress-build.stdout" 2>"$WORKDIR/stress-build.stderr" &
-_pid_stress_build=$!
-ACTIVE_BG_PIDS="$_pid_envelope $_pid_loader $_pid_stress_build"
-
-_rc_envelope=0
-_rc_loader=0
-_rc_stress_build=0
-wait "$_pid_envelope" || _rc_envelope=$?
-wait "$_pid_loader" || _rc_loader=$?
-wait "$_pid_stress_build" || _rc_stress_build=$?
-ACTIVE_BG_PIDS=
+track_phase_job stress_build $!
+wait_phase_jobs
 
 cat "$WORKDIR/verify-envelope.stdout" || true
 cat "$WORKDIR/verify-envelope.stderr" >&2 || true
@@ -770,17 +780,9 @@ for STRESS_TIER in 1 2 3; do
     "$STRESS_DRIVER" "$STRESS_TIER" "$STRESS_ITERATIONS" "$STRESS_PROGRESS" \
         >"$WORKDIR/stress-tier$STRESS_TIER.stdout" \
         2>"$WORKDIR/stress-tier$STRESS_TIER.stderr" &
-    eval "_pid_stress_$STRESS_TIER=\$!"
-    ACTIVE_BG_PIDS="$ACTIVE_BG_PIDS $!"
+    track_phase_job "stress_$STRESS_TIER" $!
 done
-
-for STRESS_TIER in 1 2 3; do
-    eval "_tier_pid=\$_pid_stress_$STRESS_TIER"
-    _tier_rc=0
-    wait "$_tier_pid" || _tier_rc=$?
-    eval "_rc_stress_$STRESS_TIER=\$_tier_rc"
-done
-ACTIVE_BG_PIDS=
+wait_phase_jobs
 
 for STRESS_TIER in 1 2 3; do
     STRESS_PROGRESS="$WORKDIR/stress-tier$STRESS_TIER.txt"

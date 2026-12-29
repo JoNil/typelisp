@@ -5,7 +5,9 @@
 
 (define (create-suspended [context : i64]) : i64
   (let
-    [entry : (CFunc unsafe-non-null (-> i64 i64)) thread.thread-windows-entry]
+    [entry : (CFunc unsafe-non-null (-> i64 i64))
+      (unsafe
+        thread.thread-windows-entry)]
     (unsafe
       (thread.thread-windows-create-thread 0 0 entry context (cast 4 : i32) 0))))
 

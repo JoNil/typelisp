@@ -1,0 +1,15 @@
+# Safety corpus cases: inferred global cycles, move checks, SPEC 4.4.3 alias
+# precedence, and error file/line reporting (#12280).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+inferred_global_cycle_reject|check-fail|tests/safety/inferred_globals/cycle_reject.tl|tests/safety/inferred_globals/cycle_reject.tl:5:3|error[E0206]: typecheck: cyclic inferred global `first` requires a type annotation
+inferred_global_cycle_deep_reject|check-fail|tests/safety/inferred_globals/cycle_deep_reject.tl|tests/safety/inferred_globals/cycle_deep_reject.tl:201:3|error[E0206]: typecheck: cyclic inferred global `c0` requires a type annotation
+inferred_global_cycle_field_reject|check-fail|tests/safety/inferred_globals/cycle_field_reject.tl|tests/safety/inferred_globals/cycle_field_reject.tl:13:3|error[E0206]: typecheck: cyclic inferred global `m` requires a type annotation
+inferred_global_cycle_cross_module|check-fail|tests/safety/inferred_globals/cycle_cross_module/main.tl|tests/safety/inferred_globals/cycle_cross_module/dep.tl:4:3|error[E0206]: typecheck: cyclic inferred global `a` requires a type annotation
+inferred_global_move_reject|check-fail|tests/safety/inferred_globals/move_reject.tl|tests/safety/inferred_globals/move_reject.tl:6:3|error[E0208]: typecheck: cannot move out of global `name`
+inferred_global_alias_mismatch|check-fail|tests/safety/inferred_globals/alias_global_mismatch/main.tl|tests/safety/inferred_globals/alias_global_mismatch/main.tl:9:3|error[E0206]: typecheck: value definition type mismatch: expected bool, found i64
+inferred_global_file_own|check-fail|tests/safety/inferred_globals/files/own/main.tl|tests/safety/inferred_globals/files/own/dep.tl:5:3|error[E0202]: typecheck: call arity mismatch: h expected 1 argument, got 2 arguments
+inferred_global_file_selected|check-fail|tests/safety/inferred_globals/files/selected/main.tl|tests/safety/inferred_globals/files/selected/dep.tl:4:6|error[E0206]: typecheck: call `h` argument 1 (parameter `n`) type mismatch: expected i64, found bool
+inferred_global_file_star|check-fail|tests/safety/inferred_globals/files/star/main.tl|tests/safety/inferred_globals/files/star/dep.tl:4:3|error[E0202]: typecheck: call arity mismatch: h expected 1 argument, got 2 arguments
+inferred_global_file_deep|check-fail|tests/safety/inferred_globals/files/deep/main.tl|tests/safety/inferred_globals/files/deep/dep.tl:6:3|error[E0202]: typecheck: call arity mismatch: renamed expected 1 argument, got 2 arguments
+inferred_global_file_made|check-fail|tests/safety/inferred_globals/files/made/main.tl|tests/safety/inferred_globals/files/made/dep.tl:7:10|error[E0206]: typecheck: call `h` argument 1 (parameter `n`) type mismatch: expected i64, found bool

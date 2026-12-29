@@ -1,5 +1,7 @@
 ;; #8890: lowering a function whose shadowed local binders carry distinct
 ;; lifetimes into a closure parameter type must match typecheck's shadowing.
+(import stdlib.string)
+
 (defstruct BoxedVal
   (value i64))
 
