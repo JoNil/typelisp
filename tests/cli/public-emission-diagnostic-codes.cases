@@ -49,8 +49,8 @@ file library.tl
 (define value : i64 7)
 end-file
 file external.tl
-(extern (foreign-call [n : i64]) : i64 (:abi c) (:symbol "foreign_exact"))
-(define (main) : i64 (foreign-call 1))
+(unsafe (extern (foreign-call [n : i64]) : i64 (:abi c) (:symbol "foreign_exact")))
+(define (main) : i64 (unsafe (foreign-call 1)))
 end-file
 file bad.s
 .text
@@ -147,15 +147,15 @@ case windows-unsupported-c-aggregate
 file outer.tl
 (defstruct InnerText (value (Box u8)))
 (defstruct OuterText (inner InnerText))
-(extern (outer-text-use [arg0 : OuterText]) : i64 (:symbol "tl_cabi_outer_text_use"))
+(unsafe (extern (outer-text-use [arg0 : OuterText]) : i64 (:symbol "tl_cabi_outer_text_use")))
 (define (main) : i64
-  (outer-text-use (OuterText (InnerText (box (cast 0 : u8))))))
+  (let [arg0 (OuterText (InnerText (box (cast 0 : u8))))] (unsafe (outer-text-use arg0))))
 end-file
 run compile "{{dir}}/outer.tl" --target windows-x86_64 --message-format json -o "{{dir}}/outer.s"
 exit 1
 stdout contains "code":"E0713"
 stdout contains "category":"lowering"
-stdout contains outer.tl","start":{"line":5,"column":19,
+stdout contains outer.tl","start":{"line":5,"column":83,
 stdout contains unsupported windows-x86_64 C aggregate ABI for OuterText
 stderr empty
 

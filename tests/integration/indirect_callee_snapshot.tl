@@ -1,7 +1,14 @@
-(extern (first) : (CFunc non-null (-> (Ptr u8) i64)) (:symbol "tl_callee_first"))
-(extern (second) : (CFunc non-null (-> (Ptr u8) i64)) (:symbol "tl_callee_second"))
-(extern (calls) : i64 (:symbol "tl_callee_calls"))
-(extern (gets) : i64 (:symbol "tl_callee_gets"))
+(unsafe
+  (extern (first) : (CFunc non-null (-> (Ptr u8) i64)) (:symbol "tl_callee_first")))
+
+(unsafe
+  (extern (second) : (CFunc non-null (-> (Ptr u8) i64)) (:symbol "tl_callee_second")))
+
+(unsafe
+  (extern (calls) : i64 (:symbol "tl_callee_calls")))
+
+(unsafe
+  (extern (gets) : i64 (:symbol "tl_callee_gets")))
 
 (define (inc [x : i64]) : i64
   (+ x 1))
@@ -23,10 +30,14 @@
   41)
 
 (define c-selected : (CFunc non-null (-> (Ptr u8) i64))
-  (first))
+  (unsafe
+    (first)))
 
 (define (change-c-global!) : (Ptr u8)
-  (set! c-selected (second))
+  (set!
+    c-selected
+    (unsafe
+      (second)))
   (unsafe
     (string-data "answer")))
 
@@ -45,7 +56,10 @@
 (define (c-parameter [callback : (CFunc non-null (-> (Ptr u8) i64))]) : i64
   (callback
     (begin
-      (set! callback (second))
+      (set!
+        callback
+        (unsafe
+          (second)))
       (unsafe
         (string-data "answer")))))
 
@@ -114,38 +128,57 @@
         (f 41))]
     [c-local : i64
       (let
-        [f (first)]
+        [f
+          (unsafe
+            (first))]
         (f
           (begin
-            (set! f (second))
+            (set!
+              f
+              (unsafe
+                (second)))
             (unsafe
               (string-data "answer")))))]
     [c-raw : i64
       (let
-        [f (first)]
+        [f
+          (unsafe
+            (first))]
         (f
           (begin
             (unsafe
               (ptr-write! (ptr-addr-of f) (second)))
             (unsafe
               (string-data "answer")))))]
-    [c-param : i64 (c-parameter (first))]
+    [c-param : i64
+      (c-parameter
+        (unsafe
+          (first)))]
     [c-global : i64 (c-selected (change-c-global!))]
     [c-field : i64
       (let
-        [holder (Foreign (first))]
+        [holder
+          (Foreign
+            (unsafe
+              (first)))]
         (holder.callback
           (begin
-            (set! holder.callback (second))
+            (set!
+              holder.callback
+              (unsafe
+                (second)))
             (unsafe
               (string-data "answer")))))]
     [c-made : i64
-      ((first)
+      ((unsafe
+          (first))
         (unsafe
           (string-data "answer")))]
     [c-stable : i64
       (let
-        [f (first)]
+        [f
+          (unsafe
+            (first))]
         (f
           (unsafe
             (string-data "answer"))))]
@@ -168,7 +201,13 @@
       (= c-made 42)
       (= c-stable 42)
       (= language-gets 1)
-      (= (calls) 7)
-      (= (gets) 12))
+      (=
+        (unsafe
+          (calls))
+        7)
+      (=
+        (unsafe
+          (gets))
+        12))
       42
       1)))

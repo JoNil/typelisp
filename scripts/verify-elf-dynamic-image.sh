@@ -481,8 +481,8 @@ libc_binding() {
         [ "$actual" = "$binding" ] || fail "$image: expected '$binding', got '$actual'"
     done
 }
-printf '%s\n' '(extern optind : i32)' '(define (main) : i64 (cast optind : i64))' > "$WORK/optind.tl"
-printf '%s\n' '(extern (labs [n : i64]) : i64)' '(define (main) : i64 (labs 7))' > "$WORK/labs.tl"
+printf '%s\n' '(unsafe (extern optind : i32))' '(define (main) : i64 (cast (unsafe optind) : i64))' > "$WORK/optind.tl"
+printf '%s\n' '(unsafe (extern (labs [n : i64]) : i64))' '(define (main) : i64 (unsafe (labs 7)))' > "$WORK/labs.tl"
 printf '%s\n' 'int optind = 23;' > "$WORK/optind.c"
 printf '%s\n' 'long labs(long n) { return n + 32; }' > "$WORK/labs.c"
 for sym in optind labs; do
@@ -590,11 +590,11 @@ printf '%s\n' '/* GNU ld script */' 'INPUT(libscriptdso.so.1 -lscripthelper)' \
     > "$WORK/script-lib/libscripted.so"
 printf '%s\n' 'INPUT(-lnosuchscriptlib)' > "$WORK/script-lib/libscriptmissing.so"
 cat > "$WORK/script-main.tl" <<'TL'
-(extern (script_dso_value) : i32)
-(extern (script_helper_value) : i32)
+(unsafe (extern (script_dso_value) : i32))
+(unsafe (extern (script_helper_value) : i32))
 
 (define (main) : i64
-  (+ (cast (script_dso_value) : i64) (cast (script_helper_value) : i64)))
+  (+ (cast (unsafe (script_dso_value)) : i64) (cast (unsafe (script_helper_value)) : i64)))
 TL
 TYPELISP_SYSROOT="$sysroot" "$TL" build "$WORK/script-main.tl" -o "$WORK/script-exec" \
     --link-search "$WORK/script-lib" --link-search "$WORK/script-dso" --link-lib scripted

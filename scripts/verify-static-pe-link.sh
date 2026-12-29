@@ -400,8 +400,8 @@ PKG
 SRC
     cat > "$RUN/arena-user.tl" <<'SRC'
 (import stdlib.io)
-(extern (probe) : i64)
-(define (main) : i64 (if (= (io.arg-count) 1) (probe) 0))
+(unsafe (extern (probe) : i64))
+(define (main) : i64 (if (= (io.arg-count) 1) (unsafe (probe)) 0))
 SRC
     for level in 1 s; do
         "$TL" build --manifest-path "$RUN/arena/typelisp.pkg" --target windows-x86_64 --sysroot "$sysroot" --opt-level "$level"
@@ -422,8 +422,8 @@ SRC
     done
     cat > "$RUN/local.tl" <<'SRC'
 (import stdlib.io)
-(extern used (:symbol "tl-boot-off") : i64)
-(define (main) : i64 (if (and (= (io.arg-count) 1) (> used 0)) 42 1))
+(unsafe (extern used (:symbol "tl-boot-off") : i64))
+(define (main) : i64 (if (and (= (io.arg-count) 1) (> (unsafe used) 0)) 42 1))
 SRC
     build local "$RUN/local.tl" --sysroot "$sysroot" -o "$RUN/local.exe"
     execute "$RUN/local.exe"
@@ -628,13 +628,13 @@ order_library() {
 order_library first 'int f(void) { return 42; }'
 order_library second 'int f(void) { return 7; }'
 order_library both 'int f(void) { return 42; } int g(void) { return 0; }'
-printf '%s\n' '(extern (f) : i32)' '(define (main) : i64 (cast (f) : i64))' > "$ORDER/f.tl"
-printf '%s\n' '(extern (f) : i32)' '(extern (g) : i32)' \
-    '(define (main) : i64 (cast (+ (g) (f)) : i64))' > "$ORDER/fg.tl"
-printf '%s\n' '(extern (f) : i32)' '(extern (g) : i32)' \
-    '(define (main) : i64 (cast (+ (f) (g)) : i64))' > "$ORDER/fg-rev.tl"
-printf '%s\n' '(extern (f) : i32)' '(extern (g) : i32)' \
-    '(define (f1) : i32 (g))' '(define (f2) : i32 (f))' \
+printf '%s\n' '(unsafe (extern (f) : i32))' '(define (main) : i64 (cast (unsafe (f)) : i64))' > "$ORDER/f.tl"
+printf '%s\n' '(unsafe (extern (f) : i32))' '(unsafe (extern (g) : i32))' \
+    '(define (main) : i64 (cast (+ (unsafe (g)) (unsafe (f))) : i64))' > "$ORDER/fg.tl"
+printf '%s\n' '(unsafe (extern (f) : i32))' '(unsafe (extern (g) : i32))' \
+    '(define (main) : i64 (cast (+ (unsafe (f)) (unsafe (g))) : i64))' > "$ORDER/fg-rev.tl"
+printf '%s\n' '(unsafe (extern (f) : i32))' '(unsafe (extern (g) : i32))' \
+    '(define (f1) : i32 (unsafe (g)))' '(define (f2) : i32 (unsafe (f)))' \
     '(define (main) : i64 (cast (+ (f1) (f2)) : i64))' > "$ORDER/fg-multi.tl"
 { printf '\0\0\0\0\040\0\0\0\377\377\0\0\377\377\0\0'; head -c 16 /dev/zero; } > "$ORDER/resource.lib"
 for libraries in 'first second' 'second first' 'both second'; do
@@ -1139,8 +1139,8 @@ execute "$RUN/resolver-handles.exe"
 # symbol cannot hide a new static import.
 for symbol in GetSystemDirectoryA GetFileSize GetFileTypeEx ReadFileEx GetAdaptersAddresses; do
     cat > "$RUN/neighbor.tl" <<SRC
-(extern (neighbor) : i64 (:symbol "$symbol"))
-(define (main) : i64 (neighbor))
+(unsafe (extern (neighbor) : i64 (:symbol "$symbol")))
+(define (main) : i64 (unsafe (neighbor)))
 SRC
     if PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build \
         "$RUN/neighbor.tl" --target windows-x86_64 --no-prebuilt-stdlib --message-format json \
@@ -1155,8 +1155,8 @@ done
 
 # A failed public link must preserve the last published bytes.
 cat > "$RUN/missing.tl" <<'SRC'
-(extern (missing-native) : i64 (:symbol "intentionally_missing_pe_symbol"))
-(define (main) : i64 (missing-native))
+(unsafe (extern (missing-native) : i64 (:symbol "intentionally_missing_pe_symbol")))
+(define (main) : i64 (unsafe (missing-native)))
 SRC
 if TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$RUN/missing.tl" --target windows-x86_64 \
     --no-prebuilt-stdlib --message-format json -o "$RUN/main.exe" > "$RUN/failure" 2>&1; then exit 1; fi

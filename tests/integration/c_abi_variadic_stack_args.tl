@@ -8,7 +8,8 @@
   (x i64)
   (y i64))
 
-(extern (fold [count : i64] ...) : i64 (:symbol "tl_cabi_variadic_fold"))
+(unsafe
+  (extern (fold [count : i64] ...) : i64 (:symbol "tl_cabi_variadic_fold")))
 
 (define (note [k : i64])
   (:cold) : i64
@@ -22,7 +23,9 @@
     [_b : f64 (+ a f)]
     [sum : i64 (+ 7 k)]
     [both : i64 (+ p.y p.x)]
-    [folded : i64 (fold 3 p.y both p.x f p.x m 7)]
+    [folded : i64
+      (unsafe
+        (fold 3 p.y both p.x f p.x m 7))]
     (note folded)
     (note k)
     (note sum)

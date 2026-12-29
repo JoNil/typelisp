@@ -1219,7 +1219,7 @@ file unused-enum.tl
 end-file
 file unused-extern.tl
 (import local_decl_lib as unused)
-(extern (read-byte [arg0 : (Ptr u8)]) : u8)
+(unsafe (extern (read-byte [arg0 : (Ptr u8)]) : u8))
 (define (main) : i64 0)
 end-file
 file cleanup-owner.tl
@@ -1267,7 +1267,7 @@ file payload-cleanup.tl
 end-file
 file extern-type.tl
 (import local_decl_lib as unused)
-(extern (read-t [arg0 : (Ptr unused.T)]) : u8)
+(unsafe (extern (read-t [arg0 : (Ptr unused.T)]) : u8))
 (define (main) : i64 0)
 end-file
 file local-macro.tl

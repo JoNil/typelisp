@@ -6,17 +6,23 @@
   (b u64)
   (c u64))
 
-(extern maker (:symbol "tl_cabi_sret_only_maker") : (CFunc
-  non-null
-  (-> u64 SretOnly)))
+(unsafe
+  (extern maker (:symbol "tl_cabi_sret_only_maker") : (CFunc
+    non-null
+    (-> u64 SretOnly))))
 
 (define (invoke [f : (CFunc non-null (-> u64 SretOnly))] [seed : u64]) : SretOnly
   (f seed))
 
 (define (main) : i64
   (let
-    [first : SretOnly (maker (cast 7 : u64))]
-    [alias : (CFunc non-null (-> u64 SretOnly)) maker]
+    [first : SretOnly
+      ((unsafe
+          maker)
+        (cast 7 : u64))]
+    [alias : (CFunc non-null (-> u64 SretOnly))
+      (unsafe
+        maker)]
     [second : SretOnly (invoke alias (cast 11 : u64))]
     (cond
       [(not (= first.a (cast 7 : u64))) 1]

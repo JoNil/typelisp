@@ -12,12 +12,16 @@
 (define (mkf) : (CFunc non-null (-> i32 i32))
   (c-fn-check (ptr-null : (CFunc nullable (-> i32 i32)))))
 
-(extern (probe-reg [cb : (MutPtr (-> i64 i64))]) : unit (:symbol "probe_reg"))
+(unsafe
+  (extern (probe-reg [cb : (MutPtr (-> i64 i64))]) : unit (:symbol "probe_reg")))
 
 (define (register [cb : (-> i64 i64)]) : unit
-  (probe-reg
+  (let
+    [cb-arg : (MutPtr (-> i64 i64))
+      (unsafe
+        (ptr-addr-of cb))]
     (unsafe
-      (ptr-addr-of cb))))
+      (probe-reg cb-arg))))
 
 (define (go [f : (CFunc non-null (-> i32 i32))]) : i32
   (f (cast 1 : i32)))

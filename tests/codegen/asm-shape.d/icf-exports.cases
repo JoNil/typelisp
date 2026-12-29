@@ -1,14 +1,14 @@
 args --stdlib-root {{root}}/stdlib --cfg closed-executable-image --no-prebuilt-stdlib
 
 file exports.tl
-(extern (observe) : i64)
+(unsafe (extern (observe) : i64))
 (define (left [n : i64]) (:export-symbol "_tl_icf_left") : i64 (+ n 5))
 (define (right [n : i64]) (:export-symbol "_tl_icf_right") : i64 (+ n 5))
 (defstruct First (x i64))
 (defstruct Second (x i64))
 (define (first [n : First]) (:cold) : i64 (+ n.x 5))
 (define (second [n : Second]) (:cold) : i64 (+ n.x 5))
-(define (main) : i64 (+ (observe) (+ (first (First 1)) (second (Second 2)))))
+(define (main) : i64 (+ (unsafe (observe)) (+ (first (First 1)) (second (Second 2)))))
 end-file
 
 # Load the addresses through volatile slots so the C compiler leaves the

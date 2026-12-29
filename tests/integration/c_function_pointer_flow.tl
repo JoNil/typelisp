@@ -2,9 +2,14 @@
 ;; higher-order return, global storage, imports, aggregates and closure capture.
 (import c_function_pointer_dep as dep)
 
-(extern (resolve) : (CFunc nullable (-> i64 i64)) (:symbol "tl_cfn_resolve"))
-(extern (resolve-count) : i64 (:symbol "tl_cfn_resolve_count"))
-(extern entry (:symbol "tl_cfn_entry") : (CFunc non-null (-> i64 i64)))
+(unsafe
+  (extern (resolve) : (CFunc nullable (-> i64 i64)) (:symbol "tl_cfn_resolve")))
+
+(unsafe
+  (extern (resolve-count) : i64 (:symbol "tl_cfn_resolve_count")))
+
+(unsafe
+  (extern entry (:symbol "tl_cfn_entry") : (CFunc non-null (-> i64 i64))))
 
 (defstruct Table
   (entry (CFunc non-null (-> i64 i64))))
@@ -13,7 +18,8 @@
   (Missing)
   (Ready (CFunc non-null (-> i64 i64))))
 
-(extern (table-score [table : Table]) : i64 (:symbol "tl_cfn_table_score") (:abi c))
+(unsafe
+  (extern (table-score [table : Table]) : i64 (:symbol "tl_cfn_table_score") (:abi c)))
 
 (define (factory [resolver : (-> (CFunc nullable (-> i64 i64)))]) : (CFunc
     nullable
@@ -21,7 +27,9 @@
   (resolver))
 
 (define saved : (CFunc nullable (-> i64 i64))
-  (factory resolve))
+  (factory
+    (unsafe
+      resolve)))
 
 (define (make-call [f : (CFunc non-null (-> i64 i64))]) : (-> i64 i64)
   (lambda ([x : i64]) : i64
@@ -32,17 +40,33 @@
     [f : (CFunc non-null (-> i64 i64)) (dep.relay (c-fn-check saved))]
     [table : Table (Table f)]
     [choice : Choice (Ready f)]
-    [call : (-> i64 i64) (make-call (c-fn-check (resolve)))]
+    [call : (-> i64 i64)
+      (make-call
+        (c-fn-check
+          (unsafe
+            (resolve))))]
     [enum-score : i64
       (match choice
         [(Missing) 0]
         [(Ready selected) (selected 41)])]
     (if (and
-      (= (resolve-count) 2)
+      (=
+        (unsafe
+          (resolve-count))
+        2)
       (=
         (+
-          (+ (+ (f 41) (table.entry 41)) (+ (entry 41) (call 41)))
-          (+ enum-score (table-score table)))
+          (+
+            (+ (f 41) (table.entry 41))
+            (+
+              ((unsafe
+                  entry)
+                41)
+              (call 41)))
+          (+
+            enum-score
+            (unsafe
+              (table-score table))))
         252))
       0
       1)))

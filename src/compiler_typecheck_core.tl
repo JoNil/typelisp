@@ -45738,11 +45738,23 @@
 (define (tc-foreign-value-key? [ctx : TcContext] [key : i64]) : bool
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    [missing : i64 (csym.compiler-symbols-missing-handle)]
+    [module-id : i64 (tc-context-module-id ctx)]
     [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        symbols
-        key
-        (csym.compiler-symbols-missing-handle))]
+      (if (or
+        (tc-name-qualified-id? (tc-context-structural-session ctx) key)
+        (csym.compiler-symbol-root-module-id? module-id))
+        (csym.compiler-symbols-lookup-value-id-or symbols key missing)
+        (let
+          [local : i64
+            (csym.compiler-symbols-lookup-value-in-module-id-or
+              symbols
+              module-id
+              key
+              missing)]
+          (if (csym.compiler-symbols-handle-found? local)
+            local
+            (csym.compiler-symbols-lookup-value-id-or symbols key missing))))]
     (and
       (csym.compiler-symbols-handle-found? handle)
       (=

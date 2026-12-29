@@ -1,7 +1,9 @@
-(extern (initialize) : unit (:symbol "tl_thread_init"))
+(unsafe
+  (extern (initialize) : unit (:symbol "tl_thread_init")))
 
 (define (start) : unit
-  (initialize))
+  (unsafe
+    (initialize)))
 
 (define (main) : i64
   (start)

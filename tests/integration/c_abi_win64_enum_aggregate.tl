@@ -15,22 +15,37 @@
   (ReturnNone)
   (ReturnPair u64 u64))
 
-(extern (status-pick [arg0 : Status] [arg1 : Status] [choose-second : i64]) : Status (:symbol "tl_win64_status_pick"))
-(extern status-pick-ptr (:symbol "tl_win64_status_pick_ptr") : (CFunc
-  non-null
-  (-> Status Status i64 Status)))
-(extern (small-score [arg : SmallChoice] [bias : i64]) : i64 (:symbol "tl_win64_small_score"))
-(extern small-scorer (:symbol "tl_win64_small_score_ptr") : (CFunc
-  non-null
-  (-> SmallChoice i64 i64)))
-(extern (wide-score [arg : WideChoice] [tag : u64]) : i64 (:symbol "tl_win64_wide_score"))
-(extern wide-scorer (:symbol "tl_win64_wide_score_ptr") : (CFunc
-  non-null
-  (-> WideChoice u64 i64)))
-(extern (return-choice-make [a : u32] [b : u32] [tag : u64]) : ReturnChoice (:symbol "tl_win64_return_choice_make"))
-(extern return-choice-maker (:symbol "tl_win64_return_choice_make_ptr") : (CFunc
-  non-null
-  (-> u32 u32 u64 ReturnChoice)))
+(unsafe
+  (extern (status-pick [arg0 : Status] [arg1 : Status] [choose-second : i64]) : Status (:symbol "tl_win64_status_pick")))
+
+(unsafe
+  (extern status-pick-ptr (:symbol "tl_win64_status_pick_ptr") : (CFunc
+    non-null
+    (-> Status Status i64 Status))))
+
+(unsafe
+  (extern (small-score [arg : SmallChoice] [bias : i64]) : i64 (:symbol "tl_win64_small_score")))
+
+(unsafe
+  (extern small-scorer (:symbol "tl_win64_small_score_ptr") : (CFunc
+    non-null
+    (-> SmallChoice i64 i64))))
+
+(unsafe
+  (extern (wide-score [arg : WideChoice] [tag : u64]) : i64 (:symbol "tl_win64_wide_score")))
+
+(unsafe
+  (extern wide-scorer (:symbol "tl_win64_wide_score_ptr") : (CFunc
+    non-null
+    (-> WideChoice u64 i64))))
+
+(unsafe
+  (extern (return-choice-make [a : u32] [b : u32] [tag : u64]) : ReturnChoice (:symbol "tl_win64_return_choice_make")))
+
+(unsafe
+  (extern return-choice-maker (:symbol "tl_win64_return_choice_make_ptr") : (CFunc
+    non-null
+    (-> u32 u32 u64 ReturnChoice))))
 
 (define (status-rank [s : Status]) : i64
   (match s
@@ -46,20 +61,44 @@
 (define (main) : i64
   (let
     [status-copy : (CFunc non-null (-> Status Status i64 Status))
-      status-pick-ptr]
-    [small-copy : (CFunc non-null (-> SmallChoice i64 i64)) small-scorer]
-    [wide-copy : (CFunc non-null (-> WideChoice u64 i64)) wide-scorer]
+      (unsafe
+        status-pick-ptr)]
+    [small-copy : (CFunc non-null (-> SmallChoice i64 i64))
+      (unsafe
+        small-scorer)]
+    [wide-copy : (CFunc non-null (-> WideChoice u64 i64))
+      (unsafe
+        wide-scorer)]
     [return-copy : (CFunc non-null (-> u32 u32 u64 ReturnChoice))
-      return-choice-maker]
-    [picked : Status (status-pick (Ready) (Done) 1)]
+      (unsafe
+        return-choice-maker)]
+    [picked : Status
+      (let
+        [arg0 (Ready)]
+        [arg1 (Done)]
+        (unsafe
+          (status-pick arg0 arg1 1)))]
     [picked-via-ptr : Status (status-copy (Ready) (Failed) 1)]
-    [small-direct : i64 (small-score (SmallSome 11) 5)]
+    [small-direct : i64
+      (let
+        [arg (SmallSome 11)]
+        (unsafe
+          (small-score arg 5)))]
     [small-via-ptr : i64 (small-copy (SmallNone) 7)]
     [wide-direct : i64
-      (wide-score (WideSome (cast 20 : u64) 2.5) (cast 3 : u64))]
+      (let
+        [arg (WideSome (cast 20 : u64) 2.5)]
+        [tag : u64 (cast 3 : u64)]
+        (unsafe
+          (wide-score arg tag)))]
     [wide-via-ptr : i64 (wide-copy (WideNone) (cast 4 : u64))]
     [made : ReturnChoice
-      (return-choice-make (cast 3 : u32) (cast 4 : u32) (cast 10 : u64))]
+      (let
+        [a : u32 (cast 3 : u32)]
+        [b : u32 (cast 4 : u32)]
+        [tag : u64 (cast 10 : u64)]
+        (unsafe
+          (return-choice-make a b tag)))]
     [made-via-ptr : ReturnChoice
       (return-copy (cast 5 : u32) (cast 6 : u32) (cast 2 : u64))]
     (cond

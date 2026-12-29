@@ -11,9 +11,9 @@ opt -
 
 case toolchain-select-real-host-gcc
 file labs.tl
-(extern (labs [x : i64]) : i64)
+(unsafe (extern (labs [x : i64]) : i64))
 (define (main) : i64
-  (labs -7))
+  (unsafe (labs -7)))
 end-file
 file app/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind bin) (dependencies (one "../one") (two "../two") (three "../three")))
@@ -45,8 +45,8 @@ file three/typelisp.pkg
 end-file
 file three/src/lib.tl
 (module threem)
-(extern (labs [x : i64]) : i64)
-(define (v) : i64 (labs -5))
+(unsafe (extern (labs [x : i64]) : i64))
+(define (v) : i64 (unsafe (labs -5)))
 end-file
 # `labs` comes from the profile's own libc. The C-runtime link also names
 # libm, which no profile runtime input provides.
@@ -84,8 +84,8 @@ file scripted/typelisp.pkg
   (link (linux-search-paths "vendor") (linux-libraries "wrap")))
 end-file
 file scripted/src/main.tl
-(extern (tl_hidden) : i64 (:symbol "tl_hidden"))
-(define (main) : i64 (tl_hidden))
+(unsafe (extern (tl_hidden) : i64 (:symbol "tl_hidden")))
+(define (main) : i64 (unsafe (tl_hidden)))
 end-file
 file hidden.s
     .text
@@ -359,9 +359,9 @@ stderr contains linker scripts nest too deeply
 
 case toolchain-select-real-host-clang
 file labs.tl
-(extern (labs [x : i64]) : i64)
+(unsafe (extern (labs [x : i64]) : i64))
 (define (main) : i64
-  (labs -9))
+  (unsafe (labs -9)))
 end-file
 sh mkdir "{{dir}}/probes"
 sh CCV_env="XDG_CONFIG_HOME={{dir}}/config CC={{dir}}/missing-cc TYPELISP_LINUX_CC={{dir}}/missing-cc LIBRARY_PATH={{dir}}/missing PATH={{dir}}/missing"

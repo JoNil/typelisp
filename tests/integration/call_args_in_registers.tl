@@ -19,13 +19,22 @@
   (a i64)
   (b f64))
 
-(extern (c-weigh [a : i64] [x : f64] [b : i32] [y : f32] [c : i64] [z : f64]) : i64 (:symbol "call_args_c_weigh"))
-(extern c-weigh-ptr (:symbol "call_args_c_weigh_ptr") : (CFunc
-  non-null
-  (-> i64 f64 i32 f32 i64 f64 i64)))
-(extern (c-struct [x : f64] [w : Words] [a : i64] [y : f64]) : i64 (:symbol "call_args_c_struct"))
-(extern (c-pair [x : f64] [a : i64] [y : f64] [b : i64]) : Mixed (:symbol "call_args_c_pair"))
-(extern (c-variadic [n : i64] ...) : i64 (:symbol "call_args_c_variadic"))
+(unsafe
+  (extern (c-weigh [a : i64] [x : f64] [b : i32] [y : f32] [c : i64] [z : f64]) : i64 (:symbol "call_args_c_weigh")))
+
+(unsafe
+  (extern c-weigh-ptr (:symbol "call_args_c_weigh_ptr") : (CFunc
+    non-null
+    (-> i64 f64 i32 f32 i64 f64 i64))))
+
+(unsafe
+  (extern (c-struct [x : f64] [w : Words] [a : i64] [y : f64]) : i64 (:symbol "call_args_c_struct")))
+
+(unsafe
+  (extern (c-pair [x : f64] [a : i64] [y : f64] [b : i64]) : Mixed (:symbol "call_args_c_pair")))
+
+(unsafe
+  (extern (c-variadic [n : i64] ...) : i64 (:symbol "call_args_c_variadic")))
 
 (define seen : i64
   0)
@@ -151,22 +160,45 @@
 (define (platform [z : f64] [c : i64] [x : f64] [a : i64] [y : f32] [b : i32])
   (:cold) : i64
   (let
-    [r : i64 (c-weigh a x b y c z)]
-    [s : i64 (c-weigh-ptr c z b y a x)]
-    [m : Mixed (c-pair z c x a)]
+    [r : i64
+      (unsafe
+        (c-weigh a x b y c z))]
+    [s : i64
+      ((unsafe
+          c-weigh-ptr)
+        c
+        z
+        b
+        y
+        a
+        x)]
+    [m : Mixed
+      (unsafe
+        (c-pair z c x a))]
     (+ r s m.a (int m.b) a c (int (+ x z)))))
 
 (define (structs [y : f64] [a : i64] [w : Words] [x : f64])
   (:cold) : i64
   (let
-    [r : i64 (c-struct x w a y)]
-    (+ r (c-struct y w w.b x) a (int (- x y)))))
+    [r : i64
+      (unsafe
+        (c-struct x w a y))]
+    (+
+      r
+      (unsafe
+        (c-struct y w w.b x))
+      a
+      (int (- x y)))))
 
 (define (variadic [x : f64] [a : i64] [y : f64] [b : i64])
   (:cold) : i64
   (let
-    [r : i64 (c-variadic 3 b y a)]
-    [s : i64 (c-variadic 9 a x b y a x b y a)]
+    [r : i64
+      (unsafe
+        (c-variadic 3 b y a))]
+    [s : i64
+      (unsafe
+        (c-variadic 9 a x b y a x b y a))]
     (+ r s a b (int (+ x y)))))
 
 (define (grouped-callee

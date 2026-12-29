@@ -32,42 +32,55 @@
   (b Bytes9)
   (c Bytes9))
 
-(extern (f3-w24 [a : f64] [b : f64] [c : f64] [t : Words24]) : i64 (:symbol "tl_cabi_stack_f3_w24"))
-(extern (f4-b27 [a : f32] [b : f64] [c : f32] [d : f64] [t : Bytes27]) : i64 (:symbol "tl_cabi_stack_f4_b27"))
-(extern (mixed
-  [a : i64]
-  [b : f64]
-  [t : Words40]
-  [c : f64]
-  [d : i64]
-  [e : f32]
-  [u : Words24]
-  [f : f64]
-  [g : i64]) : i64 (:symbol "tl_cabi_stack_mixed"))
-(extern (full
-  [a : f64]
-  [b : f64]
-  [c : f64]
-  [d : f64]
-  [e : f64]
-  [f : f64]
-  [g : f64]
-  [h : f64]
-  [i : i64]
-  [j : i64]
-  [k : i64]
-  [l : i64]
-  [m : i64]
-  [n : i64]
-  [t : Words24]
-  [u : Words40]) : i64 (:symbol "tl_cabi_stack_full"))
-(extern mixed-ptr (:symbol "tl_cabi_stack_mixed_ptr") : (CFunc
-  non-null
-  (-> i64 f64 Words40 f64 i64 f32 Words24 f64 i64 i64)))
-(extern (sret [a : f64] [b : f64] [c : f64] [t : Words24]) : Words24 (:symbol "tl_cabi_stack_sret"))
-(extern sret-ptr (:symbol "tl_cabi_stack_sret_ptr") : (CFunc
-  non-null
-  (-> f64 f64 f64 Words24 Words24)))
+(unsafe
+  (extern (f3-w24 [a : f64] [b : f64] [c : f64] [t : Words24]) : i64 (:symbol "tl_cabi_stack_f3_w24")))
+
+(unsafe
+  (extern (f4-b27 [a : f32] [b : f64] [c : f32] [d : f64] [t : Bytes27]) : i64 (:symbol "tl_cabi_stack_f4_b27")))
+
+(unsafe
+  (extern (mixed
+    [a : i64]
+    [b : f64]
+    [t : Words40]
+    [c : f64]
+    [d : i64]
+    [e : f32]
+    [u : Words24]
+    [f : f64]
+    [g : i64]) : i64 (:symbol "tl_cabi_stack_mixed")))
+
+(unsafe
+  (extern (full
+    [a : f64]
+    [b : f64]
+    [c : f64]
+    [d : f64]
+    [e : f64]
+    [f : f64]
+    [g : f64]
+    [h : f64]
+    [i : i64]
+    [j : i64]
+    [k : i64]
+    [l : i64]
+    [m : i64]
+    [n : i64]
+    [t : Words24]
+    [u : Words40]) : i64 (:symbol "tl_cabi_stack_full")))
+
+(unsafe
+  (extern mixed-ptr (:symbol "tl_cabi_stack_mixed_ptr") : (CFunc
+    non-null
+    (-> i64 f64 Words40 f64 i64 f32 Words24 f64 i64 i64))))
+
+(unsafe
+  (extern (sret [a : f64] [b : f64] [c : f64] [t : Words24]) : Words24 (:symbol "tl_cabi_stack_sret")))
+
+(unsafe
+  (extern sret-ptr (:symbol "tl_cabi_stack_sret_ptr") : (CFunc
+    non-null
+    (-> f64 f64 f64 Words24 Words24))))
 
 (define (bytes3 [first : i64]) : Bytes3
   (Bytes3 (cast first : u8) (cast (+ first 1) : u8) (cast (+ first 2) : u8)))
@@ -79,11 +92,13 @@
 ;; level can turn them into constants loaded after the copy.
 (define (call-f3 [a : f64] [b : f64] [c : f64] [t : Words24])
   (:cold) : i64
-  (f3-w24 a b c t))
+  (unsafe
+    (f3-w24 a b c t)))
 
 (define (call-f4 [a : f32] [b : f64] [c : f32] [d : f64] [t : Bytes27])
   (:cold) : i64
-  (f4-b27 a b c d t))
+  (unsafe
+    (f4-b27 a b c d t)))
 
 (define (call-mixed
   [a : i64]
@@ -96,7 +111,8 @@
   [t : Words24]
   [u : Words40])
   (:cold) : i64
-  (mixed a b u c d e t f g))
+  (unsafe
+    (mixed a b u c d e t f g)))
 
 (define (call-mixed-ptr
   [a : i64]
@@ -109,7 +125,17 @@
   [t : Words24]
   [u : Words40])
   (:cold) : i64
-  (mixed-ptr a b u c d e t f g))
+  ((unsafe
+      mixed-ptr)
+    a
+    b
+    u
+    c
+    d
+    e
+    t
+    f
+    g))
 
 (define (call-full
   [a : f64]
@@ -124,7 +150,14 @@
   [t : Words24]
   [u : Words40])
   (:cold) : i64
-  (full a b c d e f g h i (+ i 1) (+ i 2) (+ i 3) (+ i 4) (+ i 5) t u))
+  (let
+    [j : i64 (+ i 1)]
+    [k : i64 (+ i 2)]
+    [l : i64 (+ i 3)]
+    [m : i64 (+ i 4)]
+    [n : i64 (+ i 5)]
+    (unsafe
+      (full a b c d e f g h i j k l m n t u))))
 
 (define (sret-position [r : Words24]) : i64
   (if (and (= r.b 77) (= r.c 88))
@@ -133,11 +166,19 @@
 
 (define (call-sret [a : f64] [b : f64] [c : f64] [t : Words24])
   (:cold) : i64
-  (sret-position (sret a b c t)))
+  (sret-position
+    (unsafe
+      (sret a b c t))))
 
 (define (call-sret-ptr [a : f64] [b : f64] [c : f64] [t : Words24])
   (:cold) : i64
-  (sret-position (sret-ptr a b c t)))
+  (sret-position
+    ((unsafe
+        sret-ptr)
+      a
+      b
+      c
+      t)))
 
 ;; A large tuple travels on the stack through the internal convention as well,
 ;; in a direct call and in the adapter a function value is called through.

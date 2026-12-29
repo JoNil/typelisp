@@ -33,9 +33,9 @@ file template-data.tl
 (define (main) : i64 0)
 end-file
 file codes
-1 only
+1 bare
 2 only
-3 only
+3 bare
 4 only
 5 only
 6 once
@@ -44,7 +44,7 @@ file codes
 9 other
 end-file
 file codes.sh
-awk '/^error/ { kind = /is only for an extern function without varargs/ ? "only" : /takes no arguments and appears once/ ? "once" : "other" } sub(/.*main\.tl:/, "") { sub(/:.*/, ""); print $0, kind }' "$1" | diff codes - || exit 1
+awk '/^error/ { kind = /a foreign declaration must be/ ? "bare" : /is only for an extern function without varargs/ ? "only" : /takes no arguments and appears once/ ? "once" : "other" } sub(/.*main\.tl:/, "") { sub(/:.*/, ""); print $0, kind }' "$1" | diff codes - || exit 1
 grep '^error' "$1" | grep -v '^error\[E010[0-9]\]: parse: ' && exit 1 || exit 0
 end-file
 step source
@@ -54,7 +54,7 @@ sh cd "{{dir}}" && sh codes.sh main.err
 step template
 run check "{{dir}}/template.tl"
 exit 1
-stderr contains error[E0103]: parse: (:safe) is only for an extern function without varargs inside `(unsafe ...)`
+stderr contains error[E0107]: parse: a foreign declaration must be `(unsafe (extern ...))`; add `(:safe)` when every call is safe
 step template-data
 run check "{{dir}}/template-data.tl"
 exit 1

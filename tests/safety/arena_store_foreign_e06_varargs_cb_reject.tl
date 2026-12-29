@@ -14,15 +14,19 @@
 (define (mkf) : (CFunc non-null (-> i32 i32))
   (c-fn-check (ptr-null : (CFunc nullable (-> i32 i32)))))
 
-(extern (probe-printf [fmt : (Ptr u8)] ...) : i32 (:symbol "printf"))
+(unsafe
+  (extern (probe-printf [fmt : (Ptr u8)] ...) : i32 (:symbol "printf")))
 
 (define (stash) : unit
   (let
     [slot : (-> i64 i64) leak]
-    (probe-printf
-      (ptr-null : (Ptr u8))
+    (let
+      [fmt : (Ptr u8) (ptr-null : (Ptr u8))]
+      [arg
+        (unsafe
+          (ptr-addr-of slot))]
       (unsafe
-        (ptr-addr-of slot))))
+        (probe-printf fmt arg))))
   unit)
 
 (define (main) : i64

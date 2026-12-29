@@ -1,7 +1,8 @@
 ;; A nominal's lifetime argument that its declaration uses as a `&mut` region
 ;; is invariant in its arena region: a holder of a caller `&mut` neither joins
 ;; nor coerces into a holder of an arena `&mut` (#9089).
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (defstruct Holder
   (:lifetimes r)

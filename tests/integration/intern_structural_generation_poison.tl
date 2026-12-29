@@ -8,7 +8,8 @@
 (import compiler_intern_tests as intern_tests)
 (import compiler_intern_state as cis)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (session-for [state : (& state ci.InternCompatState)]) : cis.InternStructuralSessionHandle
   (cis.intern-structural-session-handle-from-source-names

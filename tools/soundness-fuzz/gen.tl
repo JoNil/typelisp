@@ -140,7 +140,7 @@
 ;; hook and the `report` line the driver reads back.
 (define (emit-report-prelude! [g : (&mut g GenState)]) : unit
   (emit! g "")
-  (emit! g "(extern (tl_arena_poison_enable) : unit)")
+  (emit! g "(unsafe (extern (tl_arena_poison_enable) : unit (:safe)))")
   (emit! g "")
   (emit! g "(define (write-str [s : (& s str)]) : unit")
   (emit! g "  (let [len : i64 (runtime.string-length s)]")

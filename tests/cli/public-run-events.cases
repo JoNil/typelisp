@@ -242,7 +242,7 @@ file main.tl
 (define (main) : i64 0)
 end-file
 file ffi.tl
-(extern (unused-native) : i64 (:link-search "native") (:link-search "native"))
+(unsafe (extern (unused-native) : i64 (:link-search "native") (:link-search "native")))
 end-file
 file typelisp.pkg
 (package (name "events-native") (version "0.1.0") (kind "bin") (entry "main.tl") (link (search-paths "package-native")))
@@ -291,8 +291,8 @@ sh cd "{{dir}}" && for stream in rebuilt fresh; do jq -e -s --arg target "{{host
 
 case extern-private-cache-path
 file git/ssh_x3a__x2f__x2f_EXTERN_FIXTURE_x40_host_x2f_repo/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ffi.tl
-(extern (first) : i64 (:link-search "native"))
-(extern (second) : i64 (:link-search "native"))
+(unsafe (extern (first) : i64 (:link-search "native")))
+(unsafe (extern (second) : i64 (:link-search "native")))
 (define (main) : i64 0)
 end-file
 file private-plan.jq

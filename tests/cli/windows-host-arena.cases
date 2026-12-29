@@ -25,8 +25,8 @@ file src/lib.tl
 (import stdlib.text_buf as buf)
 (cfg threads (import stdlib.thread))
 (cfg threads (import (thread.handle i64) as worker))
-(extern (tl_alloc_aligned [size : i64] [alignment : i64]) : i64)
-(extern (canary [install : i64]) : i64)
+(unsafe (extern (tl_alloc_aligned [size : i64] [alignment : i64]) : i64))
+(unsafe (extern (canary [install : i64]) : i64))
 (define (text [n : i64]) : i64
   (let [b (buf.append-int (buf.append (buf.empty) "value=") n)]
     (buf.append! b "!")
@@ -42,7 +42,7 @@ file src/lib.tl
       (unless (= (text n) 11) (return -5))
       (unsafe (arena.rewind m)))
     (unless (= home (tls-current-arena)) (return -6))
-    (unless (= (% (tl_alloc_aligned 137 64) 64) 0) (return -7))
+    (unless (= (% (unsafe (tl_alloc_aligned 137 64)) 64) 0) (return -7))
     (let [root (tls-current-arena)]
       (unsafe (tls-current-arena-set! 0))
       (unless (= (arena.raw-handle (arena.current)) 0) (return -8))
@@ -51,8 +51,8 @@ file src/lib.tl
       (tls-current-arena))))
 (cfg threads (define (start [n : i64]) (:export-symbol "host_spawn") : i64
   (match (worker.spawn (lambda () : i64
-    (canary 1)
-    (if (and (> (use n) 0) (= (canary 0) 1)) 42 0)))
+    (unsafe (canary 1))
+    (if (and (> (use n) 0) (= (unsafe (canary 0)) 1)) 42 0)))
     [(worker.I64SpawnErr _) -1]
     [(worker.I64SpawnOk h) (worker.join-value-or (worker.join h) -2)])))
 end-file

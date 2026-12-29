@@ -15,12 +15,14 @@
 (defstruct Hooks
   (on-step (-> i64 i64)))
 
-(extern reg (:symbol "probe_reg") : (CFunc
-  non-null
-  (-> (MutPtr (-> i64 i64)) i32)))
+(unsafe
+  (extern reg (:symbol "probe_reg") : (CFunc
+    non-null
+    (-> (MutPtr (-> i64 i64)) i32))))
 
 (define (go2 [f : (CFunc non-null (-> i32 i32))] [e : (-> i64 i64)]) : i32
-  (reg
+  ((unsafe
+      reg)
     (unsafe
       (ptr-addr-of e)))
   (f (cast 1 : i32)))

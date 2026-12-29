@@ -75,37 +75,37 @@ file types.tl
 end-file
 file extern-param.tl
 (import types)
-(extern (takes [p : types.Plain]) : i64)
+(unsafe (extern (takes [p : types.Plain]) : i64))
 end-file
 file extern-param-c.tl
 (import types)
-(extern (takes [p : types.Plain]) : i64 (:abi c))
+(unsafe (extern (takes [p : types.Plain]) : i64 (:abi c)))
 end-file
 file extern-result.tl
 (import types)
-(extern (makes) : types.Plain)
+(unsafe (extern (makes) : types.Plain))
 end-file
 file extern-data.tl
 (import types)
-(extern value (:symbol "plain_value") : types.Plain)
+(unsafe (extern value (:symbol "plain_value") : types.Plain))
 end-file
 file extern-nested.tl
 (import types)
-(extern (takes [n : types.Nested]) : i64)
+(unsafe (extern (takes [n : types.Nested]) : i64))
 end-file
 file extern-array.tl
 (import types)
-(extern (takes [a : types.WithArray]) : i64)
+(unsafe (extern (takes [a : types.WithArray]) : i64))
 end-file
 file varargs-call.tl
 (import types)
-(extern (ap [x : i64] ...) : i64)
-(define (call [p : types.Plain]) : i64 (ap 1 p))
+(unsafe (extern (ap [x : i64] ...) : i64))
+(define (call [p : types.Plain]) : i64 (unsafe (ap 1 p)))
 (define (main) : i64 0)
 end-file
 file varargs-typed.tl
 (defstruct Plain (f (-> i64 i64)))
-(extern (ap [x : i64] [rest : ...Plain]) : i64)
+(unsafe (extern (ap [x : i64] [rest : ...Plain]) : i64))
 end-file
 file cfunc-param.tl
 (defstruct Plain (f (-> i64 i64)))
@@ -148,7 +148,7 @@ file export-param.tl
 end-file
 file extern-data.tl
 (defenum E (Nn) (Cb (-> i64 i64)))
-(extern slot (:symbol "slot") : E)
+(unsafe (extern slot (:symbol "slot") : E))
 end-file
 file nested-struct.tl
 (defenum E (Nn) (Cb (-> i64 i64)))
@@ -191,10 +191,10 @@ file enum-accept.tl
 (define (export-cb [e : CbE]) (:export-symbol "export_cb") : CbE e)
 (define (export-ptr [e : PtrE]) (:export-symbol "export_ptr") : PtrE e)
 (define (export-box [e : BoxE]) (:export-symbol "export_box") : BoxE e)
-(extern cb-enum-data (:symbol "cb_enum_data") : CbE)
-(extern ptr-enum-data (:symbol "ptr_enum_data") : PtrE)
-(extern box-enum-data (:symbol "box_enum_data") : BoxE)
-(extern (takes-cb [e : CbE]) : CbE (:abi c))
+(unsafe (extern cb-enum-data (:symbol "cb_enum_data") : CbE))
+(unsafe (extern ptr-enum-data (:symbol "ptr_enum_data") : PtrE))
+(unsafe (extern box-enum-data (:symbol "box_enum_data") : BoxE))
+(unsafe (extern (takes-cb [e : CbE]) : CbE (:abi c)))
 (define (main) : i64 0)
 end-file
 run check "{{dir}}/enum-accept.tl"
@@ -205,16 +205,16 @@ stderr empty
 # plain function type.
 case extern-tuple-plain-func-message
 file param.tl
-(extern (f [x : (Tuple i64 (-> i64 i64))]) : i64)
+(unsafe (extern (f [x : (Tuple i64 (-> i64 i64))]) : i64))
 end-file
 file result.tl
-(extern (f) : (Tuple i64 (-> i64 i64)))
+(unsafe (extern (f) : (Tuple i64 (-> i64 i64))))
 end-file
 file param-c.tl
-(extern (f [x : (Tuple i64 (-> i64 i64))]) : i64 (:abi c))
+(unsafe (extern (f [x : (Tuple i64 (-> i64 i64))]) : i64 (:abi c)))
 end-file
 file result-c.tl
-(extern (f) : (Tuple i64 (-> i64 i64)) (:abi c))
+(unsafe (extern (f) : (Tuple i64 (-> i64 i64)) (:abi c)))
 end-file
 each param result param-c result-c
 run check "{{dir}}/{{each}}.tl"
@@ -227,10 +227,10 @@ stderr contains {{each}}.tl:
 
 case extern-array-plain-func-message
 file param.tl
-(extern (f [xs : (Array (-> i64 i64) 2)]) : i64)
+(unsafe (extern (f [xs : (Array (-> i64 i64) 2)]) : i64))
 end-file
 file result.tl
-(extern (f) : (Array (-> i64 i64) 2))
+(unsafe (extern (f) : (Array (-> i64 i64) 2)))
 end-file
 each param result
 run check "{{dir}}/{{each}}.tl"
@@ -261,14 +261,14 @@ file accept.tl
   (f x))
 (define (get-cb) (:export-symbol "get_cb") : (CFunc non-null (-> i64 i64))
   (c-fn-check (ptr-null : (CFunc nullable (-> i64 i64)))))
-(extern (ap [f : (CFunc non-null (-> i64 i64))] [x : i64]) : i64)
-(extern (ap-c [f : (CFunc non-null (-> i64 i64))] ...) : i64 (:abi c))
-(extern (slot [f : (Ptr (-> i64 i64))]) : i64 (:abi c))
-(extern (cb-struct [c : Cb]) : Cb (:abi c))
-(extern (ptr-plain [p : (MutPtr Plain)]) : i64 (:abi c))
-(extern (ptr-cb [p : (MutPtr Cb)]) : i64 (:abi c))
-(extern cb-data : (CFunc non-null (-> i64 i64)))
-(extern cb-struct-data (:symbol "cb_struct_data") : Cb)
+(unsafe (extern (ap [f : (CFunc non-null (-> i64 i64))] [x : i64]) : i64))
+(unsafe (extern (ap-c [f : (CFunc non-null (-> i64 i64))] ...) : i64 (:abi c)))
+(unsafe (extern (slot [f : (Ptr (-> i64 i64))]) : i64 (:abi c)))
+(unsafe (extern (cb-struct [c : Cb]) : Cb (:abi c)))
+(unsafe (extern (ptr-plain [p : (MutPtr Plain)]) : i64 (:abi c)))
+(unsafe (extern (ptr-cb [p : (MutPtr Cb)]) : i64 (:abi c)))
+(unsafe (extern cb-data : (CFunc non-null (-> i64 i64))))
+(unsafe (extern cb-struct-data (:symbol "cb_struct_data") : Cb))
 (define (internal [p : Plain] [x : i64]) : i64 (p.f x))
 (define (use-cb [c : Cb] [x : i64]) : i64 (c.f x))
 (define (main) : i64 0)
@@ -283,11 +283,11 @@ case c-export-function-types-link
 hosts linux
 opt 0 2
 file issue1.tl
-(extern (call-export [x : i64]) : i64 (:symbol "call_export"))
+(unsafe (extern (call-export [x : i64]) : i64 (:symbol "call_export")))
 (define (texp [f : (CFunc non-null (-> i64 i64))] [x : i64])
   (:export-symbol "texp") : i64
   (f x))
-(define (main) : i64 (call-export 21))
+(define (main) : i64 (unsafe (call-export 21)))
 end-file
 file issue1.c
 long texp(long (*f)(long), long x);
@@ -296,11 +296,11 @@ long call_export(long x) { return texp(twice, x); }
 end-file
 file issue2.tl
 (defstruct S (:repr c) (f (CFunc non-null (-> i64 i64))))
-(extern (get-twice) : (CFunc non-null (-> i64 i64)) (:symbol "get_twice"))
-(extern (call-field [s : (MutPtr S)] [x : i64]) : i64 (:symbol "call_field"))
+(unsafe (extern (get-twice) : (CFunc non-null (-> i64 i64)) (:symbol "get_twice")))
+(unsafe (extern (call-field [s : (MutPtr S)] [x : i64]) : i64 (:symbol "call_field")))
 (define (main) : i64
-  (let [s : S (S (get-twice))]
-    (call-field (unsafe (ptr-addr-of s)) 21)))
+  (let [s : S (S (unsafe (get-twice)))]
+    (let [s-arg (unsafe (ptr-addr-of s))] (unsafe (call-field s-arg 21)))))
 end-file
 file issue2.c
 typedef struct { long (*f)(long); } S;

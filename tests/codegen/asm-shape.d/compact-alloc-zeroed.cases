@@ -7,9 +7,9 @@ opt s
 
 file segments.tl
 (import stdlib.arena)
-(extern (alloc [bytes : i64]) : i64 (:symbol "tl_alloc"))
-(extern (zero [bytes : i64]) : i64 (:symbol "tl_alloc_zeroed"))
-(extern (poison) : unit (:symbol "tl_arena_poison_enable"))
+(unsafe (extern (alloc [bytes : i64]) : i64 (:symbol "tl_alloc")))
+(unsafe (extern (zero [bytes : i64]) : i64 (:symbol "tl_alloc_zeroed")))
+(unsafe (extern (poison) : unit (:symbol "tl_arena_poison_enable") (:safe)))
 
 (define (read-byte [address : i64]) : i64
   (unsafe
@@ -55,11 +55,11 @@ file segments.tl
 end-file
 
 file overflow.tl
-(extern (alloc [bytes : i64]) : i64 (:symbol "tl_alloc"))
-(extern (zero [bytes : i64]) : i64 (:symbol "tl_alloc_zeroed"))
+(unsafe (extern (alloc [bytes : i64]) : i64 (:symbol "tl_alloc")))
+(unsafe (extern (zero [bytes : i64]) : i64 (:symbol "tl_alloc_zeroed")))
 (define (main) : i64
-  (alloc 1)
-  (zero -1))
+  (unsafe (alloc 1))
+  (unsafe (zero -1)))
 end-file
 
 case compact-alloc-zeroed

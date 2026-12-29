@@ -14,9 +14,13 @@
   (unsafe
     (cast leak : u64)))
 
-(extern cb (:symbol "probe_cb") : (CFunc non-null (-> i32 i32)))
+(unsafe
+  (extern cb (:symbol "probe_cb") : (CFunc non-null (-> i32 i32))))
 
 (define (main) : i64
   (stash)
-  (with-scratch (cb (cast 1 : i32)))
+  (with-scratch
+    ((unsafe
+        cb)
+      (cast 1 : i32)))
   0)

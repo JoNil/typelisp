@@ -7,13 +7,20 @@
 (defstruct W8
   (a i64))
 
-(extern (w8-make [arg0 : i64]) : W8 (:symbol "tl_cabi_w8_make"))
-(extern (w8-use [arg0 : W8]) : i64 (:symbol "tl_cabi_w8_use"))
+(unsafe
+  (extern (w8-make [arg0 : i64]) : W8 (:symbol "tl_cabi_w8_make")))
+
+(unsafe
+  (extern (w8-use [arg0 : W8]) : i64 (:symbol "tl_cabi_w8_use")))
 
 (define (main) : i64
   (let
-    [w : W8 (w8-make 20)]
-    [used : i64 (w8-use w)]
+    [w : W8
+      (unsafe
+        (w8-make 20))]
+    [used : i64
+      (unsafe
+        (w8-use w))]
     [field : i64 w.a]
     (if (= used 140)
       (if (= field 40)

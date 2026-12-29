@@ -13,13 +13,17 @@
 (import stdlib.arena)
 (import stdlib.string)
 
-(extern (tl_alloc [arg0 : u64]) : u64)
+(unsafe
+  (extern (tl_alloc [arg0 : u64]) : u64))
 
 (define (overflow-bytes) : u64
   (cast 67108864 : u64))
 
 (define (force-overflow) : unit
-  (tl_alloc (overflow-bytes))
+  (let
+    [arg0 : u64 (overflow-bytes)]
+    (unsafe
+      (tl_alloc arg0)))
   unit)
 
 (define (payload [seed : i64] [idx : i64]) : String

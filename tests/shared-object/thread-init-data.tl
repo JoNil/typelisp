@@ -1,4 +1,6 @@
-(extern thread-cell (:symbol "tl_thread_init") : i64)
+(unsafe
+  (extern thread-cell (:symbol "tl_thread_init") : i64))
 
 (define (main) : i64
-  thread-cell)
+  (unsafe
+    thread-cell))

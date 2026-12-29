@@ -330,7 +330,8 @@
 
 (cfg
   windows
-  (extern (seh-c-probe [x : i64] [scale : f64]) : i64 (:symbol "tl_seh_c_probe")))
+  (unsafe
+    (extern (seh-c-probe [x : i64] [scale : f64]) : i64 (:symbol "tl_seh_c_probe"))))
 
 (cfg
   windows
@@ -359,7 +360,12 @@
   windows
   (define (seh-victim-extern-value [x : i64])
     (:export-symbol "tl_seh_victim_extern_value") : i64
-    (+ x (seh-call-extern seh-c-probe (+ x 1)))))
+    (+
+      x
+      (seh-call-extern
+        (unsafe
+          seh-c-probe)
+        (+ x 1)))))
 
 ;; The driver is the only caller; this table keeps every victim emitted.
 (cfg

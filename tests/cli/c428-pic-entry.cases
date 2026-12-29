@@ -34,8 +34,8 @@ not-match ^main:$
 case c428-pic-imports
 each linux-x86_64 windows-x86_64
 file dep.tl
-(extern (foreign-call [n : i64]) : i64 (:abi c) (:symbol "c428_foreign"))
-(define (needs [x : i64]) (:cold) : i64 (+ 1 (foreign-call x)))
+(unsafe (extern (foreign-call [n : i64]) : i64 (:abi c) (:symbol "c428_foreign")))
+(define (needs [x : i64]) (:cold) : i64 (+ 1 (unsafe (foreign-call x))))
 (define (triple [x : i64]) (:cold) : i64 (* x 3))
 (define (idle [x : i64]) (:cold) : i64 (* x 5))
 (define (exported) (:export-symbol "c428_exported") : i64 9)
@@ -77,8 +77,8 @@ not-contains dep_needs
 case c428-pic-external
 each linux-x86_64 windows-x86_64
 file dep.tl
-(extern (foreign-call [n : i64]) : i64 (:abi c) (:symbol "c428_foreign"))
-(define (even [x : i64]) (:cold) : i64 (if (= x 0) (foreign-call x) (odd (- x 1))))
+(unsafe (extern (foreign-call [n : i64]) : i64 (:abi c) (:symbol "c428_foreign")))
+(define (even [x : i64]) (:cold) : i64 (if (= x 0) (unsafe (foreign-call x)) (odd (- x 1))))
 (define (odd [x : i64]) (:cold) : i64 (if (= x 0) 0 (even (- x 1))))
 end-file
 file own.tl
@@ -114,8 +114,8 @@ case c428-pic-external-inlined
 each linux-x86_64 windows-x86_64
 opt 2 s
 file sys.tl
-(extern (getpid) : i32 (:abi c))
-(define (pid) : i64 (cast (getpid) : i64))
+(unsafe (extern (getpid) : i32 (:abi c)))
+(define (pid) : i64 (cast (unsafe (getpid)) : i64))
 end-file
 file app.tl
 (import sys as sys)
@@ -128,8 +128,8 @@ stderr contains the image needs `getpid`
 # Debug output for Windows also refers to the function from its unwind data.
 case c428-pic-external-debug
 file app.tl
-(extern (getpid) : i32 (:abi c))
-(define (pid) (:cold) : i64 (cast (getpid) : i64))
+(unsafe (extern (getpid) : i32 (:abi c)))
+(define (pid) (:cold) : i64 (cast (unsafe (getpid)) : i64))
 end-file
 run compile "{{dir}}/app.tl" --pic --debug --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/app.s"
 exit 1

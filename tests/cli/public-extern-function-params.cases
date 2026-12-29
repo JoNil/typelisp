@@ -7,37 +7,37 @@ opt -
 
 case extern-function-param-reject
 file plain.tl
-(extern (ap [f : (-> i64 i64)] [x : i64]) : i64)
+(unsafe (extern (ap [f : (-> i64 i64)] [x : i64]) : i64))
 end-file
 file second.tl
-(extern (ap [x : i64] [f : (-> i64)]) : i64)
+(unsafe (extern (ap [x : i64] [f : (-> i64)]) : i64))
 end-file
 file abi.tl
-(extern (ap [f : (-> i64 i64)] [x : i64]) : i64 (:abi c))
+(unsafe (extern (ap [f : (-> i64 i64)] [x : i64]) : i64 (:abi c)))
 end-file
 file unsafe.tl
 (unsafe (extern (ap [f : (-> i64 i64)] [x : i64]) : i64))
 end-file
 file before-varargs.tl
-(extern (ap [f : (-> i64 i64)] ...) : i64)
+(unsafe (extern (ap [f : (-> i64 i64)] ...) : i64))
 end-file
 file varargs-name.tl
-(extern (ap [x : i64] ...) : i64)
+(unsafe (extern (ap [x : i64] ...) : i64))
 (define (twice [x : i64]) : i64 (* x 2))
-(define (main) : i64 (ap 21 twice))
+(define (main) : i64 (unsafe (ap 21 twice)))
 end-file
 file varargs-lambda.tl
-(extern (ap [x : i64] ...) : i64)
-(define (call [y : i64]) : i64 (ap 21 1 (lambda ([x : i64]) : i64 (+ x y))))
+(unsafe (extern (ap [x : i64] ...) : i64))
+(define (call [y : i64]) : i64 (let [arg (lambda ([x : i64]) : i64 (+ x y))] (unsafe (ap 21 1 arg))))
 end-file
 file cfunc-param.tl
-(extern (get) : (CFunc non-null (-> (-> i64 i64) i64)))
+(unsafe (extern (get) : (CFunc non-null (-> (-> i64 i64) i64))))
 end-file
 file cfunc-result.tl
-(extern (get) : (CFunc non-null (-> i64 (-> i64 i64))))
+(unsafe (extern (get) : (CFunc non-null (-> i64 (-> i64 i64)))))
 end-file
 file cfunc-nested.tl
-(extern (ap [f : (CFunc nullable (-> (CFunc nullable (-> (-> i64 i64) i64)) i64))]) : i64)
+(unsafe (extern (ap [f : (CFunc nullable (-> (CFunc nullable (-> (-> i64 i64) i64)) i64))]) : i64))
 end-file
 file cfunc-local.tl
 (define (go [f : (CFunc non-null (-> (-> i64 i64) i64))] [g : (-> i64 i64)]) : i64 (f g))
@@ -46,10 +46,10 @@ file cfunc-field.tl
 (defstruct Api (register (CFunc non-null (-> (-> i64 i64) i32))))
 end-file
 file result.tl
-(extern (get) : (-> i64 i64))
+(unsafe (extern (get) : (-> i64 i64)))
 end-file
 file value.tl
-(extern get : (-> i64 i64))
+(unsafe (extern get : (-> i64 i64)))
 end-file
 step direct
 each plain second abi unsafe before-varargs varargs-name varargs-lambda cfunc-param cfunc-result cfunc-local cfunc-field result value
@@ -67,12 +67,12 @@ stderr contains typecheck: extern ABI c does not support parameter type (CFunc n
 # C code pointers and the address of a function value stay valid.
 case extern-function-param-accept
 file accept.tl
-(extern (ap [f : (CFunc non-null (-> i64 i64))] [x : i64]) : i64)
-(extern (ap-c [f : (CFunc non-null (-> i64 i64))] ...) : i64 (:abi c))
-(extern (slot [f : (Ptr (-> i64 i64))]) : i64 (:abi c))
-(extern (register [f : (CFunc non-null (-> (CFunc non-null (-> i64 i64)) i64))]) : i64)
+(unsafe (extern (ap [f : (CFunc non-null (-> i64 i64))] [x : i64]) : i64))
+(unsafe (extern (ap-c [f : (CFunc non-null (-> i64 i64))] ...) : i64 (:abi c)))
+(unsafe (extern (slot [f : (Ptr (-> i64 i64))]) : i64 (:abi c)))
+(unsafe (extern (register [f : (CFunc non-null (-> (CFunc non-null (-> i64 i64)) i64))]) : i64))
 (define (call [f : (CFunc non-null (-> i64 i64))] [g : (-> i64 i64)]) : i64
-  (+ (ap f 1) (ap-c f f) (slot (unsafe (ptr-cast (ptr-addr-of g) : (Ptr (-> i64 i64)))))))
+  (+ (unsafe (ap f 1)) (unsafe (ap-c f f)) (let [f-arg : (Ptr (-> i64 i64)) (unsafe (ptr-cast (ptr-addr-of g) : (Ptr (-> i64 i64))))] (unsafe (slot f-arg)))))
 (define (main) : i64 0)
 end-file
 run check "{{dir}}/accept.tl"
