@@ -723,7 +723,19 @@
   `(array-ref ,a (unsafe (deref ,p).x)))
 (defmacro (make-fn [p : Expr]) : Expr
   `(lambda () : i64
-                 (unsafe (deref ,p).x)))")
+                 (unsafe (deref ,p).x)))
+(defmacro (make-cap [r : Expr] [p : Expr]) : Expr
+  `(lambda () : i64
+    (begin (unsafe (deref ,p).x) (deref ,r))))
+(defmacro (make-task [a : Expr]) : Expr
+  `(lambda () : (Box i64)
+    (begin (unsafe (let [p (ptr-null : (Ptr i64))] (if (= ,a 0) 0 (ptr-read p)))) (box 1))))
+(defmacro (mut-box [r : Expr] [p : Expr]) : Expr
+  `(&mut (deref (deref
+    (begin (unsafe (deref ,p).x) ,r)))))
+(defmacro (deref-ref [r : Expr] [p : Expr]) : Expr
+  `(deref
+    (begin (unsafe (deref ,p).x) ,r)))")
   (let
     [imported
       (driver_tests.selfhost-lint-source-with-roots-and-options
@@ -868,6 +880,52 @@
 (define (main) : i64 0)"
         (lint_svec.new)
         false)]
+    [roots2 (lint_svec.new)]
+    [_stdlib2 : unit (lint_svec.push-ref! (&mut roots2) "stdlib")]
+    [direct-lambdas
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/directlambdas.tl"
+        "(import places)
+(import stdlib.thread)
+(defstruct Pair (x i64))
+(define (call-fn [p : (Ptr Pair)]) : i64 ((places.make-fn p)))
+(define (let-cap [r : (& i64)] [p : (Ptr Pair)]) : i64 (let [f (places.make-cap r p)] (f)))
+(define (let-plain [r : (& i64)] [p : (Ptr Pair)]) : i64 (let [f (places.make-cap r p)] (places.skip (f))))
+(define (s1 [bb : (Box Pair)]) : i64
+                 (unsafe (deref bb).x))
+(define (spawn-task [a : i64]) : i64 (let [_ (thread.spawn-box-i64 (places.make-task a))] 0))
+(define (s2 [bb : (Box Pair)]) : i64
+           (unsafe (deref bb).x))
+(define (main) : i64 0)
+(define (s3 [bb : (Box Pair)]) : i64
+           (unsafe                                                  (deref bb).x))"
+        roots2
+        false)]
+    [place-borrows
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/placeborrows.tl"
+        "(import places)
+(defstruct Pair (x i64))
+(define (id-mut [x : (&mut a i64)]) : (&mut a i64) x)
+(define (s1 [bb : (Box Pair)]) : i64
+                 (unsafe (deref bb).x))
+(define (r-rep [a : (&mut (Array Pair 3))] [p : (Ptr Pair)]) : i64
+  (replace! (places.idx a p).x 2))
+(define (r-push [a : (&mut (Array (__tl_dyn-array i64) 3))] [p : (Ptr Pair)]) : unit
+  (__tl_array-push! (places.idx a p) 1))
+(define (r-mut [r : (&mut (Box i64))] [p : (Ptr Pair)]) : i64
+  (deref (id-mut (places.mut-box r p))))
+(define (r-ref [r : (& Pair)] [p : (Ptr Pair)]) : i64
+  (deref (& (places.deref-ref r p).x)))
+(define (r-root [r : (&mut Pair)] [p : (Ptr Pair)]) : i64
+  (replace! (places.deref-ref r p).x 2))
+(define (s2 [bb : (Box Pair)]) : i64
+           (unsafe (deref bb).x))
+(define (main) : i64 0)
+(define (s3 [bb : (Box Pair)]) : i64
+           (unsafe (deref bb).x))"
+        (lint_svec.new)
+        false)]
     (let
       [lines : (Array i64 3) (array 4 6 12)]
       (unless (= imported.len (array-length lines)) (return 184))
@@ -945,7 +1003,30 @@
               (lint_core.lint-rule-unused-unsafe-id)
               8)))
         191]
-      [else 0])))
+      [else
+        (let
+          [dlines : (Array i64 3) (array 8 11 14)]
+          (unless (= direct-lambdas.len 3) (return 192))
+          (for [i (iterator.range 0 3)]
+            (unless
+              (lint-driver-smoke-finding-rule-line-ok?
+                direct-lambdas
+                i
+                (lint_core.lint-rule-unused-unsafe-id)
+                (array-ref dlines i))
+              (return 193))))
+        (let
+          [plines : (Array i64 3) (array 5 17 20)]
+          (unless (= place-borrows.len 3) (return 194))
+          (for [i (iterator.range 0 3)]
+            (unless
+              (lint-driver-smoke-finding-rule-line-ok?
+                place-borrows
+                i
+                (lint_core.lint-rule-unused-unsafe-id)
+                (array-ref plines i))
+              (return 195))))
+        0])))
 
 (define (lint-driver-smoke-unused-unsafe-self-test) : i64
   (let

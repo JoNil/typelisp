@@ -4109,6 +4109,14 @@
         (tc-scoped-state-set-semantic-observer! scoped-state scoped)
         result))))
 
+(defmacro (tc-unused-unsafe-suspended [ctx : Expr] [body : Expr]) : Expr
+  `(let
+    [u (tc-job-state-unused-unsafe (tc-context-job-state ,ctx))]
+    [was (tc-unused-unsafe-suspend! u)]
+    [res ,body]
+    (tc-unused-unsafe-resume-function! u was)
+    res))
+
 (defmacro (tc-selected-speculative-query [ctx : Expr] [body : Expr]) : Expr
   `(tc-semantic-unobserved
     ,ctx
@@ -8513,10 +8521,12 @@
                     [_ (break)]))
                 (when
                   (>= root 0)
-                  (match (tc-ptr-addr-of-place
+                  (match (tc-unused-unsafe-suspended
                     ctx
-                    env
-                    (& (tc-context-expr-get ctx root)))
+                    (tc-ptr-addr-of-place
+                      ctx
+                      env
+                      (& (tc-context-expr-get ctx root))))
                     [(Ok rty) (tc-fact! ctx root (& rty))]
                     [_ unit])))]
             [_ unit]))
@@ -17809,7 +17819,9 @@
                   ctx
                   (tc-context-semantic-id (& ctx) array-id))
                   [(or (ast.AstExpr.BoxTake p) (ast.AstExpr.BoxGet p))
-                    (match (tc-expr-id ctx env p)
+                    (match (tc-unused-unsafe-suspended
+                      ctx
+                      (tc-expr-id ctx env p))
                       [(ResultTcType.Ok t) (tc-fact! ctx p (& t))]
                       [_ unit])]
                   [_ unit]))
@@ -22393,15 +22405,11 @@
     (if (and
       (>= base 0)
       (tc-selected-read-spine-form? ctx (tc-context-expr-get ctx base))
-      (let
-        [u (tc-job-state-unused-unsafe (tc-context-job-state ctx))]
-        [was (tc-unused-unsafe-suspend! u)]
-        [noncopy?
-          (match (tc-expr-id ctx env base)
-            [(ResultTcType.Ok ty) (not (tc-type-copyable? ctx ty))]
-            [(ResultTcType.Err _) false])]
-        (tc-unused-unsafe-resume-function! u was)
-        noncopy?)
+      (tc-unused-unsafe-suspended
+        ctx
+        (match (tc-expr-id ctx env base)
+          [(ResultTcType.Ok ty) (not (tc-type-copyable? ctx ty))]
+          [(ResultTcType.Err _) false]))
       (not
         (let
           [roots : (__tl_dyn-array i64) (tc-selected-no-i64s)]
@@ -23202,28 +23210,22 @@
           (let
             [expr : ast.AstExpr (tc-effective-call-arg-expr ctx arg-id arg)]
             [expected : ast.AstType (deref want)]
-            [uview
-              (ast.ast-expr-unspan-view-with-segment-bases
-                (tc-context-expr-segment-bases ctx)
-                (& expr))]
-            (match (ast.ast-expr-unspan-view-ref (& uview))
-              [(Lambda lambda-box)
-                (match lambda-box
-                  [(Lambda params maybe-ret body-box)
-                    (tc-expr-result-with-expected-or-actual
-                      ctx
-                      env
-                      expected
-                      true
-                      (tc-lambda-expr-with-capture-check
-                        ctx
-                        env
-                        params
-                        maybe-ret
-                        (tc-context-expr-get ctx body-box)
-                        body-box
-                        false))])]
-              [_
+            (match (tc-direct-lambda-type ctx env (& expr) false)
+              [(TcDirectLambdaCheck.Ok ty)
+                (tc-expr-result-with-expected-or-actual
+                  ctx
+                  env
+                  expected
+                  true
+                  (ResultTcType.Ok ty))]
+              [(TcDirectLambdaCheck.Err msg)
+                (tc-expr-result-with-expected-or-actual
+                  ctx
+                  env
+                  expected
+                  true
+                  (ResultTcType.Err msg))]
+              [(TcDirectLambdaCheck.No)
                 (tc-expr-with-expected-or-actual-core
                   ctx
                   env
@@ -28564,7 +28566,7 @@
   [receiver : i64]) : ResultTcUnit
   (if (not (tc-job-state-opaque-program? (tc-context-job-state ctx)))
     ResultTcUnit.Ok
-    (match (tc-expr-id ctx env receiver)
+    (match (tc-unused-unsafe-suspended ctx (tc-expr-id ctx env receiver))
       [(ResultTcType.Err _) ResultTcUnit.Ok]
       [(ResultTcType.Ok receiver-ty)
         (match (tc-deref-result-type
@@ -71932,13 +71934,15 @@
                       params
                       index
                       lifetime))
-                  (match (tc-mut-borrow-non-call-place-ok
+                  (tc-unused-unsafe-suspended
                     ctx
-                    env
-                    (& (tc-context-expr-get ctx place-id))
-                    TcBorrowSource.No)
-                    [(ResultTcUnit.Ok) false]
-                    [(ResultTcUnit.Err _) true]))
+                    (match (tc-mut-borrow-non-call-place-ok
+                      ctx
+                      env
+                      (& (tc-context-expr-get ctx place-id))
+                      TcBorrowSource.No)
+                      [(ResultTcUnit.Ok) false]
+                      [(ResultTcUnit.Err _) true])))
                 (return
                   (ResultTcUnit.Err
                     (tc-ctx-locate-error
@@ -71956,14 +71960,12 @@
 ;; The place of a `(&mut place)` argument, also through a macro expansion, or
 ;; -1.
 (define (tc-mut-borrow-arg-place-id
-  [ctx : TcContext]
+  [_ctx : TcContext]
   [expr : (& expr ast.AstExpr)]) : i64
   (let
     [uview (ast.ast-expr-unspan-view expr)]
     (match (ast.ast-expr-unspan-view-ref (& uview))
       [(ast.AstExpr.Borrow true _ place-id) place-id]
-      [(ast.AstExpr.MacroExpansion expanded _ _)
-        (tc-mut-borrow-arg-place-id ctx (& (tc-context-expr-get ctx expanded)))]
       [_ -1])))
 
 (define (tc-call-invalidate-params? [params : (& params ast.AstTypeList)]) : bool
@@ -76726,29 +76728,55 @@
   (Ok ast.AstType)
   (Err String))
 
+(define (tc-direct-lambda-type
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr : (& expr ast.AstExpr)]
+  [allow-ref? : bool]) : TcDirectLambdaCheck
+  (match expr
+    [(ast.AstExpr.Spanned inner _)
+      (tc-direct-lambda-type
+        ctx
+        env
+        (& (tc-context-expr-get ctx inner))
+        allow-ref?)]
+    [(ast.AstExpr.MacroExpansion ex prov name)
+      (match (tc-macro-unsafe-enter-expansion! ctx env prov name)
+        [(TcMacroUnsafeEnterResult inner-env save)
+          (let
+            [res
+              (tc-direct-lambda-type
+                ctx
+                inner-env
+                (& (tc-context-expr-get ctx ex))
+                allow-ref?)]
+            (tc-macro-unsafe-leave! ctx save)
+            res)])]
+    [(ast.AstExpr.Lambda lambda-box)
+      (match lambda-box
+        [(ast.AstLambda.Lambda params maybe-ret body-box)
+          (match (tc-lambda-expr-with-capture-check
+            ctx
+            env
+            params
+            maybe-ret
+            (tc-context-expr-get ctx body-box)
+            body-box
+            allow-ref?)
+            [(ResultTcType.Ok ty) (TcDirectLambdaCheck.Ok ty)]
+            [(ResultTcType.Err msg) (TcDirectLambdaCheck.Err msg)])])]
+    [_ (TcDirectLambdaCheck.No)]))
+
 (define (tc-direct-lambda-check
   [ctx : TcContext]
   [env : TcTypeEnv]
   [expr : ast.AstExpr]) : TcDirectLambdaCheck
-  (match (ast.ast-expr-unspan-owned-with-segment-bases
-    (tc-context-expr-bases ctx)
-    expr)
-    [(Lambda lambda-box)
-      (match (deref lambda-box)
-        [(Lambda params maybe-ret body-box)
-          (match (tc-lambda-expr-with-capture-check
-            ctx
-            env
-            (& params)
-            (& maybe-ret)
-            (tc-context-expr-get ctx body-box)
-            body-box
-            true)
-            ;; The call only reads the closure, so its arena region (it tags
-            ;; the closure value) is not the callee's.
-            [(Ok fn-ty) (Ok (tc-type-strip-region fn-ty))]
-            [(Err message) (Err message)])])]
-    [_ (No)]))
+  (match (tc-direct-lambda-type ctx env (& expr) true)
+    ;; The call only reads the closure, so its arena region (it tags
+    ;; the closure value) is not the callee's.
+    [(Ok fn-ty) (Ok (tc-type-strip-region fn-ty))]
+    [(Err message) (Err message)]
+    [(No) (No)]))
 
 (define (tc-sync-direct-call-message) : String
   "typecheck: synchronization payload ownership must be checked at a direct call")
@@ -78622,27 +78650,13 @@
   ;; direct lambda here so a macro-produced reference-capturing closure can
   ;; survive long enough to reach that proof instead of being treated as an
   ;; already-escaping plain function value during the expansion walk.
-  (let
-    [uview
-      (ast.ast-expr-unspan-view-with-segment-bases
-        (tc-context-expr-bases ctx)
-        init)]
-    (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(Lambda lambda-box)
-        (match lambda-box
-          [(Lambda params maybe-ret body-box)
-            (tc-lambda-expr-with-capture-check
-              ctx
-              env
-              params
-              maybe-ret
-              (tc-context-expr-get ctx body-box)
-              body-box
-              true)])]
-      [_
-        (match maybe-ty
-          [(Some want) (tc-expr-with-expected-or-actual ctx env init want)]
-          [(No) (tc-expr ctx env init)])])))
+  (match (tc-direct-lambda-type ctx env init true)
+    [(TcDirectLambdaCheck.Ok ty) (ResultTcType.Ok ty)]
+    [(TcDirectLambdaCheck.Err msg) (ResultTcType.Err msg)]
+    [(TcDirectLambdaCheck.No)
+      (match maybe-ty
+        [(Some want) (tc-expr-with-expected-or-actual ctx env init want)]
+        [(No) (tc-expr ctx env init)])]))
 
 (define (tc-let-binding-plain-expected-ok
   [ctx : TcContext]
@@ -78852,19 +78866,21 @@
                             lease
                             (& (array-ref captures index).binder)))
                         (set! index (+ index 1))))
-                    (match (tc-semantic-unobserved
+                    (match (tc-unused-unsafe-suspended
                       ctx
-                      (tc-selected-check-lambda-body
+                      (tc-semantic-unobserved
                         ctx
-                        env
-                        (& params)
-                        (ast.AstMaybeType.Some ret)
-                        body-id
-                        (& captures)
-                        (& capture-types)
-                        (typed.typed-arena-regions-copy store)
-                        lease
-                        source))
+                        (tc-selected-check-lambda-body
+                          ctx
+                          env
+                          (& params)
+                          (ast.AstMaybeType.Some ret)
+                          body-id
+                          (& captures)
+                          (& capture-types)
+                          (typed.typed-arena-regions-copy store)
+                          lease
+                          source)))
                       [(TcSelectedLambdaBody.Checked
                           _
                           (TcMaybeNameId.Some capability)
@@ -79931,33 +79947,18 @@
                   (tc-capability-closure-escape-message)]
                 [else (tc-move-closure-escape-message)])))
             [(ResultTcUnit.Ok)
-              (let
-                [uview
-                  (ast.ast-expr-unspan-view-with-segment-bases expr-bases init)]
-                (match (ast.ast-expr-unspan-view-ref (& uview))
-                  [(ast.AstExpr.Lambda lambda-box)
-                    (match lambda-box
-                      [(ast.AstLambda.Lambda params maybe-ret lambda-body-box)
-                        (let
-                          [lambda-body : ast.AstExpr
-                            (tc-context-expr-get ctx lambda-body-box)]
-                          (tc-lambda-expr-with-capture-check
-                            ctx
-                            env
-                            params
-                            maybe-ret
-                            lambda-body
-                            lambda-body-box
-                            true))])]
-                  [_
-                    (match resolved-maybe-want
-                      [(ast.AstMaybeType.Some resolved-want)
-                        (tc-expr-with-expected-or-actual-id
-                          ctx
-                          env
-                          init-id
-                          resolved-want)]
-                      [(ast.AstMaybeType.No) (tc-expr-id ctx env init-id)])]))]
+              (match (tc-direct-lambda-type ctx env (& init) true)
+                [(TcDirectLambdaCheck.Ok ty) (ResultTcType.Ok ty)]
+                [(TcDirectLambdaCheck.Err msg) (ResultTcType.Err msg)]
+                [(TcDirectLambdaCheck.No)
+                  (match resolved-maybe-want
+                    [(ast.AstMaybeType.Some resolved-want)
+                      (tc-expr-with-expected-or-actual-id
+                        ctx
+                        env
+                        init-id
+                        resolved-want)]
+                    [(ast.AstMaybeType.No) (tc-expr-id ctx env init-id)])])]
             [(ResultTcUnit.Err message) (ResultTcType.Err message)])
           source
           sink)
@@ -80743,7 +80744,7 @@
             (if (< leading 0)
               root
               leading)))]
-      [_ (tc-expr-id ctx env root-id)])
+      [_ (tc-unused-unsafe-suspended ctx (tc-expr-id ctx env root-id))])
       [(ResultTcType.Ok root-ty)
         (let
           [kept : ast.AstType (tc-type-join-regions env joined (& root-ty))]
@@ -84199,7 +84200,9 @@
   [inner-at : i64]
   [expr : (& expr ast.AstExpr)]
   [acc : TcSpmdRowMajorTerms]) : TcSpmdRowMajorTerms
-  (match (tc-spmd-expr ctx expr-bases env spmd-env expr)
+  (match (tc-unused-unsafe-suspended
+    ctx
+    (tc-spmd-expr ctx expr-bases env spmd-env expr))
     [(Ok (TcSpmdExprInfo _ class _))
       (if (tc-spmd-varying? class)
         (tc-spmd-row-major-fail)
@@ -84551,10 +84554,9 @@
             (let
               [place-view
                 (ast.ast-expr-unspan-view-with-segment-bases expr-bases place)]
-              (match (tc-expr
+              (match (tc-unused-unsafe-suspended
                 ctx
-                env
-                (ast.ast-expr-unspan-view-ref (& place-view)))
+                (tc-expr ctx env (ast.ast-expr-unspan-view-ref (& place-view))))
                 [(Ok ty)
                   (if (tc-spmd-inline-aggregate-type? ctx ty)
                     root
@@ -92717,10 +92719,12 @@
         (let
           [inner : ast.AstExpr
             (ast.ast-expr-segment-bases-get expr-bases inner-box)]
-          (match (tc-expr
+          (match (tc-unused-unsafe-suspended
             ctx
-            env
-            (& (ast.ast-expr-segment-bases-get expr-bases inner-box)))
+            (tc-expr
+              ctx
+              env
+              (& (ast.ast-expr-segment-bases-get expr-bases inner-box))))
             [(ResultTcType.Ok inner-ty)
               (match (tc-type-strip-region
                 (tc-resolve-type ctx (deref (& inner-ty))))
@@ -101917,12 +101921,14 @@
                 (if (>= dotted-root 0)
                   (and
                     (tc-replace-owned-field-place? ctx env (& receiver))
-                    (match (tc-place-value-type-with-access
+                    (match (tc-unused-unsafe-suspended
                       ctx
-                      env
-                      true
-                      false
-                      receiver)
+                      (tc-place-value-type-with-access
+                        ctx
+                        env
+                        true
+                        false
+                        receiver))
                       [(ResultTcType.Ok receiver-ty)
                         (tc-struct-field-is-owned? ctx (& receiver-ty) field)]
                       [(ResultTcType.Err _) false]))
@@ -101933,12 +101939,9 @@
             [_
               (and
                 (tc-replace-owned-field-place? ctx env (& receiver))
-                (match (tc-place-value-type-with-access
+                (match (tc-unused-unsafe-suspended
                   ctx
-                  env
-                  true
-                  false
-                  receiver)
+                  (tc-place-value-type-with-access ctx env true false receiver))
                   [(ResultTcType.Ok receiver-ty)
                     (tc-struct-field-is-owned? ctx (& receiver-ty) field)]
                   [(ResultTcType.Err _) false]))]))]
@@ -102024,133 +102027,144 @@
   [mutable : bool]
   [push? : bool]
   [place : (& place ast.AstExpr)]) : ResultTcType
-  (let
-    [uview
-      (ast.ast-expr-unspan-view-with-segment-bases
-        (tc-context-expr-segment-bases ctx)
-        place)]
-    (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(ast.AstExpr.Var raw-name)
-        (let
-          [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
-          [root : i64 (tc-dotted-place-root-source-id ctx env name)]
-          (if (>= root 0)
-            (match (tc-dotted-place-expr-id
-              (tc-context-structural-session ctx)
-              name
-              root)
-              [(ResultTcExprId.Ok virtual-id)
-                (tc-place-value-type-with-access
-                  ctx
-                  env
-                  mutable
-                  push?
-                  (&
-                    (ast.ast-expr-segment-bases-get
-                      (tc-context-expr-bases ctx)
-                      virtual-id)))]
-              [(ResultTcExprId.Err message) (ResultTcType.Err message)])
-            (let
-              [ty : ast.AstType
-                (try
-                  (if (and
-                    (macro-hygiene-global-id?
-                      (tc-context-structural-session ctx)
-                      name)
-                    (not
-                      (macro-hygiene-global-legacy-id?
-                        (tc-context-structural-session ctx)
-                        name)))
-                    (tc-var-expr-after-local-field-check-mode
-                      ctx
-                      env
-                      name
-                      false)
-                    (tc-lookup-visible-id ctx env name)))]
-              (match (tc-type-strip-region (tc-resolve-type-ref ctx (& ty)))
-                [(ast.AstType.MutRef _ referent-id)
-                  (ResultTcType.Ok (tc-context-type-get ctx referent-id))]
-                [(ast.AstType.Ref _ _)
-                  (ResultTcType.Err
-                    (tc-kind-message
-                      (cdiag.CompilerTypecheckKind.BorrowViolation)
-                      (if push?
-                        "typecheck: __tl_array-push! requires mutable place access"
-                        "typecheck: replace! requires mutable place access")))]
-                [_ (ResultTcType.Ok (tc-resolve-type ctx ty))]))))]
-      [(ast.AstExpr.StructGet receiver-box field)
-        (let
-          [receiver-ty : ast.AstType
-            (try
-              (tc-place-projection-receiver-type
+  (match place
+    [(ast.AstExpr.Spanned inner _)
+      (tc-place-value-type-with-access
+        ctx
+        env
+        mutable
+        push?
+        (& (tc-context-expr-get ctx inner)))]
+    [(ast.AstExpr.MacroExpansion ex prov name)
+      (match (tc-macro-unsafe-enter-expansion! ctx env prov name)
+        [(TcMacroUnsafeEnterResult inner-env save)
+          (let
+            [res
+              (tc-place-value-type-with-access
+                ctx
+                inner-env
+                mutable
+                push?
+                (& (tc-context-expr-get ctx ex)))]
+            (tc-macro-unsafe-leave! ctx save)
+            res)])]
+    [(ast.AstExpr.Var raw-name)
+      (let
+        [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (if (>= root 0)
+          (match (tc-dotted-place-expr-id
+            (tc-context-structural-session ctx)
+            name
+            root)
+            [(ResultTcExprId.Ok virtual-id)
+              (tc-place-value-type-with-access
                 ctx
                 env
                 mutable
                 push?
-                receiver-box))]
-          (if mutable
-            (tc-struct-mutable-field-type-id
+                (&
+                  (ast.ast-expr-segment-bases-get
+                    (tc-context-expr-bases ctx)
+                    virtual-id)))]
+            [(ResultTcExprId.Err message) (ResultTcType.Err message)])
+          (let
+            [ty : ast.AstType
+              (try
+                (if (and
+                  (macro-hygiene-global-id?
+                    (tc-context-structural-session ctx)
+                    name)
+                  (not
+                    (macro-hygiene-global-legacy-id?
+                      (tc-context-structural-session ctx)
+                      name)))
+                  (tc-var-expr-after-local-field-check-mode ctx env name false)
+                  (tc-lookup-visible-id ctx env name)))]
+            (match (tc-type-strip-region (tc-resolve-type-ref ctx (& ty)))
+              [(ast.AstType.MutRef _ referent-id)
+                (ResultTcType.Ok (tc-context-type-get ctx referent-id))]
+              [(ast.AstType.Ref _ _)
+                (ResultTcType.Err
+                  (tc-kind-message
+                    (cdiag.CompilerTypecheckKind.BorrowViolation)
+                    (if push?
+                      "typecheck: __tl_array-push! requires mutable place access"
+                      "typecheck: replace! requires mutable place access")))]
+              [_ (ResultTcType.Ok (tc-resolve-type ctx ty))]))))]
+    [(ast.AstExpr.StructGet receiver-box field)
+      (let
+        [receiver-ty : ast.AstType
+          (try
+            (tc-place-projection-receiver-type
               ctx
               env
-              (deref (& receiver-ty))
-              field)
-            (tc-struct-set-field-type-id ctx receiver-ty field)))]
-      [(ast.AstExpr.TupleRef receiver-box index)
-        (let
-          [receiver-ty : ast.AstType
-            (try
-              (tc-place-projection-receiver-type
-                ctx
-                env
+              mutable
+              push?
+              receiver-box))]
+        (if mutable
+          (tc-struct-mutable-field-type-id
+            ctx
+            env
+            (deref (& receiver-ty))
+            field)
+          (tc-struct-set-field-type-id ctx receiver-ty field)))]
+    [(ast.AstExpr.TupleRef receiver-box index)
+      (let
+        [receiver-ty : ast.AstType
+          (try
+            (tc-place-projection-receiver-type
+              ctx
+              env
+              mutable
+              push?
+              receiver-box))]
+        (tc-tuple-set-element-type ctx receiver-ty index))]
+    [(ast.AstExpr.ArrayRef array-box index-box)
+      (let
+        [index-ty : ast.AstType
+          (try
+            (tc-expr-with-expected-or-actual-id
+              ctx
+              env
+              index-box
+              (ast.AstType.I64)))]
+        (if (tc-integer-type? index-ty)
+          (let
+            [array-ty : ast.AstType (try (tc-expr-id ctx env array-box))]
+            [_
+              (when
                 mutable
-                push?
-                receiver-box))]
-          (tc-tuple-set-element-type ctx receiver-ty index))]
-      [(ast.AstExpr.ArrayRef array-box index-box)
-        (let
-          [index-ty : ast.AstType
-            (try
-              (tc-expr-with-expected-or-actual-id
-                ctx
-                env
-                index-box
-                (ast.AstType.I64)))]
-          (if (tc-integer-type? index-ty)
-            (let
-              [array-ty : ast.AstType (try (tc-expr-id ctx env array-box))]
-              [_
-                (when
-                  mutable
-                  (match (tc-place-mutation-admission
-                    ctx
-                    env
-                    (& (tc-context-expr-get ctx array-box)))
-                    [(ResultTcUnit.Err message)
-                      (return (ResultTcType.Err message))]
-                    [(ResultTcUnit.Ok) unit]))]
-              [receiver : TcArrayReceiver
-                (try (tc-array-set-receiver ctx array-ty))]
-              (match receiver
-                [(TcArrayReceiver _ elem-ty) (ResultTcType.Ok elem-ty)]))
-            (ResultTcType.Err
-              (if push?
-                "typecheck: __tl_array-push! array index must be integer"
-                "typecheck: replace! array index must be integer"))))]
-      [(ast.AstExpr.BoxGet receiver-box)
-        (tc-box-set-inner-type
-          ctx
-          (try (tc-deref-place-receiver-type ctx env mutable receiver-box)))]
-      [(ast.AstExpr.BoxTake receiver-box)
-        (tc-box-set-inner-type
-          ctx
-          (try (tc-deref-place-receiver-type ctx env mutable receiver-box)))]
-      [_
-        (ResultTcType.Err
-          (if push?
-            (tc-kind-message
-              (cdiag.CompilerTypecheckKind.Place)
-              "typecheck: __tl_array-push! target must be a mutable place")
-            "typecheck: replace! target must be a mutable place"))])))
+                (match (tc-place-mutation-admission
+                  ctx
+                  env
+                  (& (tc-context-expr-get ctx array-box)))
+                  [(ResultTcUnit.Err message)
+                    (return (ResultTcType.Err message))]
+                  [(ResultTcUnit.Ok) unit]))]
+            [receiver : TcArrayReceiver
+              (try (tc-array-set-receiver ctx array-ty))]
+            (match receiver
+              [(TcArrayReceiver _ elem-ty) (ResultTcType.Ok elem-ty)]))
+          (ResultTcType.Err
+            (if push?
+              "typecheck: __tl_array-push! array index must be integer"
+              "typecheck: replace! array index must be integer"))))]
+    [(ast.AstExpr.BoxGet receiver-box)
+      (tc-box-set-inner-type
+        ctx
+        (try (tc-deref-place-receiver-type ctx env mutable receiver-box)))]
+    [(ast.AstExpr.BoxTake receiver-box)
+      (tc-box-set-inner-type
+        ctx
+        (try (tc-deref-place-receiver-type ctx env mutable receiver-box)))]
+    [_
+      (ResultTcType.Err
+        (if push?
+          (tc-kind-message
+            (cdiag.CompilerTypecheckKind.Place)
+            "typecheck: __tl_array-push! target must be a mutable place")
+          "typecheck: replace! target must be a mutable place"))]))
 
 ;; The type of the storage `(deref receiver)` dereferences, as a place's value
 ;; type follows its parent place's (`tc-selected-place-box`). A projection
@@ -102459,48 +102473,56 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [expr : (& expr ast.AstExpr)]) : ResultTcUnit
-  (let
-    [uview
-      (ast.ast-expr-unspan-view-with-segment-bases
-        (tc-context-expr-segment-bases ctx)
-        expr)]
-    (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(Var name)
-        (let
-          [root : i64 (tc-dotted-place-root-source-id ctx env name)]
-          (if (>= root 0)
-            (match (tc-dotted-place-expr-id
-              (tc-context-structural-session ctx)
-              name
-              root)
-              [(ResultTcExprId.Ok virtual-id)
-                (tc-place-mutation-admission
-                  ctx
-                  env
-                  (& (tc-context-expr-get ctx virtual-id)))]
-              [(ResultTcExprId.Err _) ResultTcUnit.Ok])
-            ResultTcUnit.Ok))]
-      [(StructGet receiver-box field-id)
-        (match (tc-expr-id ctx env receiver-box)
-          [(ResultTcType.Ok receiver-ty)
-            (match (tc-struct-field-mutation-admission
-              ctx
-              env
-              receiver-ty
-              field-id)
-              [(ResultTcUnit.Ok)
-                (tc-place-mutation-admission
-                  ctx
-                  env
-                  (& (tc-context-expr-get ctx receiver-box)))]
-              [(ResultTcUnit.Err message) (ResultTcUnit.Err message)])]
-          [(ResultTcType.Err _) ResultTcUnit.Ok])]
-      [(or (TupleRef inner-box _) (ArrayRef inner-box _) (BoxGet inner-box))
-        (tc-place-mutation-admission
-          ctx
-          env
-          (& (tc-context-expr-get ctx inner-box)))]
-      [_ ResultTcUnit.Ok])))
+  (match expr
+    [(Spanned inner _)
+      (tc-place-mutation-admission ctx env (& (tc-context-expr-get ctx inner)))]
+    [(MacroExpansion ex prov name)
+      (match (tc-macro-unsafe-enter-expansion! ctx env prov name)
+        [(TcMacroUnsafeEnterResult inner-env save)
+          (let
+            [res
+              (tc-place-mutation-admission
+                ctx
+                inner-env
+                (& (tc-context-expr-get ctx ex)))]
+            (tc-macro-unsafe-leave! ctx save)
+            res)])]
+    [(Var name)
+      (let
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (if (>= root 0)
+          (match (tc-dotted-place-expr-id
+            (tc-context-structural-session ctx)
+            name
+            root)
+            [(ResultTcExprId.Ok virtual-id)
+              (tc-place-mutation-admission
+                ctx
+                env
+                (& (tc-context-expr-get ctx virtual-id)))]
+            [(ResultTcExprId.Err _) ResultTcUnit.Ok])
+          ResultTcUnit.Ok))]
+    [(StructGet receiver-box field-id)
+      (match (tc-expr-id ctx env receiver-box)
+        [(ResultTcType.Ok receiver-ty)
+          (match (tc-struct-field-mutation-admission
+            ctx
+            env
+            receiver-ty
+            field-id)
+            [(ResultTcUnit.Ok)
+              (tc-place-mutation-admission
+                ctx
+                env
+                (& (tc-context-expr-get ctx receiver-box)))]
+            [(ResultTcUnit.Err message) (ResultTcUnit.Err message)])]
+        [(ResultTcType.Err _) ResultTcUnit.Ok])]
+    [(or (TupleRef inner-box _) (ArrayRef inner-box _) (BoxGet inner-box))
+      (tc-place-mutation-admission
+        ctx
+        env
+        (& (tc-context-expr-get ctx inner-box)))]
+    [_ ResultTcUnit.Ok]))
 
 (define (tc-struct-mutable-field-type-id
   [ctx : TcContext]
@@ -137997,26 +138019,19 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [expr : ast.AstExpr]) : ResultTcType
-  (let
-    [uview
-      (ast.ast-expr-unspan-view-with-segment-bases
-        (tc-context-expr-bases ctx)
-        (& expr))]
-    (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(ast.AstExpr.Borrow _ _ _)
-        (tc-infer-query-value ctx env -1 expr ast.AstMaybeType.No true)]
-      [(ast.AstExpr.Lambda lambda-box)
-        (match lambda-box
-          [(ast.AstLambda.Lambda params maybe-ret body-box)
-            (tc-lambda-expr-with-capture-check
-              ctx
-              env
-              params
-              maybe-ret
-              (tc-context-expr-get ctx body-box)
-              body-box
-              true)])]
-      [_ (tc-expr ctx env expr)])))
+  (match (tc-direct-lambda-type ctx env (& expr) true)
+    [(TcDirectLambdaCheck.Ok ty) (ResultTcType.Ok ty)]
+    [(TcDirectLambdaCheck.Err msg) (ResultTcType.Err msg)]
+    [(TcDirectLambdaCheck.No)
+      (let
+        [uview
+          (ast.ast-expr-unspan-view-with-segment-bases
+            (tc-context-expr-bases ctx)
+            (& expr))]
+        (match (ast.ast-expr-unspan-view-ref (& uview))
+          [(ast.AstExpr.Borrow _ _ _)
+            (tc-infer-query-value ctx env -1 expr ast.AstMaybeType.No true)]
+          [_ (tc-expr ctx env expr)]))]))
 
 ;; Open a check whose errors are dropped unseen: unbound-name suggestions are
 ;; suppressed and the semantic observer, returned for the exit, is suspended.
