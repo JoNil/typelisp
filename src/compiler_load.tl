@@ -17047,9 +17047,7 @@
             (match identity
               [(Ok module-id module-name-id)
                 (when
-                  (and
-                    (= entry-depth 0)
-                    (compiler-load-no-expected-module? expected-module))
+                  (compiler-load-no-expected-module? expected-module)
                   (when
                     (and
                       (= source-module-id cbi.compiler-builtin-id-fix-empty)
@@ -17170,7 +17168,7 @@
       (compiler-load-imported-entry
         source-path-id
         entry-name
-        (if (= entry-depth 0)
+        (if (or (= entry-depth 0) (>= entry-name 0))
           (let
             [deps : CompilerPkgDeps (compiler-pkg-deps-empty)]
             (compiler-load-drain-deferred-imports

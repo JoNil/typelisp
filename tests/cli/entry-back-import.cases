@@ -433,3 +433,44 @@ sh printf '%s\n' '(import src.direct as d)' '(import src.user as u)' > "{{dir}}/
 step direct-first
 exec sh "{{work}}/want.sh" 0 "" "{{compiler}}" check --manifest-path app/typelisp.pkg
 exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --manifest-path app/typelisp.pkg
+
+# In `test --batch --combined`, file-index 0 loads last at entry-depth 1: a
+# nameless back-imported entry paired with an unrelated file (including with
+# deferred imports) still shares one module and runs its test once.
+case entry-back-import-batch-combined-unrelated
+sh sh "{{work}}/program.sh" state "{{dir}}/x" main
+file x/dep.tl
+(define (two) : i64 2)
+end-file
+file x/other.tl
+(import dep as d)
+(cfg test (import stdlib.test))
+(test other-ok (test.assert-i64-eq (d.two) 2 "other"))
+end-file
+file y/dep.tl
+(define (two) : i64 2)
+end-file
+file y/other.tl
+(import dep as _d)
+(cfg test (import stdlib.test))
+(test other-lazy (test.assert-i64-eq 2 2 "other-lazy"))
+end-file
+file y/user.tl
+(import main as e)
+(define (seven) : i64 (e.seven))
+end-file
+file y/main.tl
+(import stdlib.comptime)
+(import user as _u)
+(cfg test (import stdlib.test))
+(define (seven) : i64 7)
+(defmacro (seen?) : bool (if (comptime.module-value? "user" "seven") `true `false))
+(test lazy-back (test.assert-i64-eq (if (seen?) (seven) 0) 7 "lazy-back"))
+end-file
+sh printf '%s\n' x/main.tl x/other.tl > "{{dir}}/ab.txt"
+sh printf '%s\n' y/main.tl y/other.tl > "{{dir}}/lazy.txt"
+cwd {{dir}}
+step unrelated
+exec sh "{{work}}/want.sh" 0 "TypeLisp test file: x/main.tl (1 test(s))" "{{compiler}}" test --batch ab.txt --combined
+step lazy
+exec sh "{{work}}/want.sh" 0 "TypeLisp test file: y/main.tl (1 test(s))" "{{compiler}}" test --batch lazy.txt --combined
