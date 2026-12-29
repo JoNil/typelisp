@@ -623,9 +623,10 @@
           -1
           (+ start offset))))))
 
-;; Every read lies inside [0, len) and satisfies SPEC 5.20 alignment. When both
-;; pointers are 8-byte aligned, compare whole 8-byte words first, then finish
-;; any remaining bytes (or all bytes for unaligned spans) with alignment-1 reads.
+;; Every read lies inside [0, len) and satisfies SPEC 5.20 alignment. Dispatch
+;; on length first so known-length comparisons fold to their width arm; each
+;; wide arm checks pointer alignment before typed loads and finishes remaining
+;; or unaligned bytes with alignment-1 reads.
 ;: Expand to whether the `len` bytes at the `(Ptr u8)` expressions `lp` and `rp`
 ;: are equal. The expansion belongs inside `unsafe` in a function returning
 ;: bool: both ranges must hold `len >= 0` readable bytes, and a mismatch returns
@@ -640,28 +641,28 @@
     (if (= eq-la eq-ra)
       true
       (let
+        [eq-or : u64 (bit-or eq-la eq-ra)]
         [eq-i : i64 0]
-        (when
-          (= (bit-and (bit-or eq-la eq-ra) (cast 7 : u64)) (cast 0 : u64))
-          (let
-            [eq-lw : (Ptr i64) (ptr-cast eq-lp : (Ptr i64))]
-            [eq-rw : (Ptr i64) (ptr-cast eq-rp : (Ptr i64))]
-            [eq-words : i64 (shr eq-len 3)]
-            (while (< eq-i eq-words)
-              (if (!=
-                (ptr-read (ptr-offset eq-lw eq-i))
-                (ptr-read (ptr-offset eq-rw eq-i)))
-                (return false)
-                (set! eq-i (+ eq-i 1))))
-            (set! eq-i (shl eq-words 3))
-            (when
-              (!= (bit-and eq-len 4) 0)
-              (when
-                (!=
-                  (ptr-read (ptr-cast (ptr-offset eq-lp eq-i) : (Ptr u32)))
-                  (ptr-read (ptr-cast (ptr-offset eq-rp eq-i) : (Ptr u32))))
-                (return false))
-              (set! eq-i (+ eq-i 4)))))
+        (cond
+          [(and (>= eq-len 8) (= (bit-and eq-or (cast 7 : u64)) (cast 0 : u64)))
+            (let
+              [eq-lw : (Ptr i64) (ptr-cast eq-lp : (Ptr i64))]
+              [eq-rw : (Ptr i64) (ptr-cast eq-rp : (Ptr i64))]
+              [eq-words : i64 (shr eq-len 3)]
+              (while (< eq-i eq-words)
+                (if (!=
+                  (ptr-read (ptr-offset eq-lw eq-i))
+                  (ptr-read (ptr-offset eq-rw eq-i)))
+                  (return false)
+                  (set! eq-i (+ eq-i 1))))
+              (set! eq-i (shl eq-words 3)))]
+          [(and (>= eq-len 4) (= (bit-and eq-or (cast 3 : u64)) (cast 0 : u64)))
+            (if (!=
+              (ptr-read (ptr-cast eq-lp : (Ptr u32)))
+              (ptr-read (ptr-cast eq-rp : (Ptr u32))))
+              (return false)
+              (set! eq-i 4))]
+          [else unit])
         (while (< eq-i eq-len)
           (if (!=
             (ptr-read (ptr-offset eq-lp eq-i))
