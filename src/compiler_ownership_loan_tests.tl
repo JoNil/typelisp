@@ -1311,6 +1311,7 @@
                             place
                             grant
                             (= access 1)
+                            false
                             (&mut fused-work)
                             limit)]
                         (unless

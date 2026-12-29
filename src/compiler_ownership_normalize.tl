@@ -2594,7 +2594,7 @@
             -1
             prefix)
           true
-          true)
+          (!= (normalize-reference-kind (& state) holder) 0))
         (own.ownership-source-copy source))
       (normalize-push! state.prefix-loans instant)
       (normalize-push! state.prefix-triggers loan)
@@ -7616,6 +7616,7 @@
           (normalize-emit-op! Read state state.form-block route.binder source)
           -1)
         route.loan)]
+    [sh? : bool (and (>= kind 2) (not route.indexed))]
     [via : i64
       (if opaque?
         -1
@@ -7628,7 +7629,7 @@
         (normalize-push! state.hold-kinds kind)
         (normalize-loan-append!
           state
-          (own.OwnershipLoan route.place parent false (>= kind 2))
+          (own.OwnershipLoan route.place parent false sh?)
           (try (normalize-source-copy! state source)))
         (try
           (normalize-borrow-emit! state state.form-block loan parent via source)))
