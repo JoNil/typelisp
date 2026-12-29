@@ -10830,6 +10830,16 @@
     (compiler-load-decl-list-prepend-module source-module-id decls)
     decls))
 
+(define (compiler-load-seen-prov
+  [s : (& sym_i64_env.SymI64Env)]
+  [m : i64]
+  [f : i64]) : i64
+  (let
+    [h (sym_i64_env.sym-i64-lookup-id-or s m f)]
+    (if (> h 1)
+      h
+      f)))
+
 (define (compiler-load-seen-module-with-paths
   [path : (& str)]
   [path-id : i64]
@@ -10840,9 +10850,10 @@
   (if (compiler-load-decl-list-has-module? decls)
     (Ok
       (ast.ast-decl-list-singleton (ast.ast-decl-module-id module-name-id))
-      (ast.ast-decl-path-list-prepend-builder-with-owner-id
+      (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
         (string.copy path)
         path-id
+        (compiler-load-seen-prov (& seen) module-name-id path-id)
         (ast.ast-decl-path-list-new))
       (ast.ast-decl-module-cons-id
         module-name-id
@@ -12452,9 +12463,10 @@
           [(No) false])
           (Ok
             (ast.ast-decl-list-singleton (ast.ast-decl-module-id module-id))
-            (ast.ast-decl-path-list-prepend-builder-with-owner-id
+            (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
               path
               source-path-id
+              (compiler-load-seen-prov (& seen) module-id source-path-id)
               (ast.ast-decl-path-list-new))
             (ast.ast-decl-module-cons-id
               module-id
@@ -18739,19 +18751,41 @@
         (compiler-load-decl-module-list-append (& out-modules) (& modules))
         out-seen))))
 
+(define (compiler-load-stdlib-equiv?
+  [st : (& CompilerLoadSessionState)]
+  [mp : (& str)]
+  [p : (& str)]) : bool
+  (let
+    [s (compiler-load-stdlib-suffix mp)]
+    (= (compiler-load-session-state-stdlib-equivalence-outcome st (& s) p) 1)))
+
+(define (compiler-load-entry-path
+  [st : (& CompilerLoadSessionState)]
+  [p : (& str)]) : String
+  (match (compiler-load-session-state-resolved-source st p)
+    [(ResolvedEmbedded)
+      (if (or
+        (compiler-load-source-absent? p)
+        (compiler-load-stdlib-equiv? st (& (compiler-load-normalize-path p)) p))
+        (string.copy p)
+        (compiler-load-canonical-path p))]
+    [_ (string.copy p)]))
+
 (define (compiler-load-entry-file-with-paths-and-roots-cfg
   [path : (& str)]
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
-  (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current
-    (string.copy path)
-    seen
-    stdlib-roots
-    No
-    (compiler-load-dirname path)
-    cfgs
-    false))
+  (let
+    [p (compiler-load-entry-path (& compiler-load-active-session-state) path)]
+    (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current
+      (string.copy (& p))
+      seen
+      stdlib-roots
+      No
+      (compiler-load-dirname (& p))
+      cfgs
+      false)))
 
 (define (compiler-load-entry-file-with-paths-and-roots-cfg-with-pools
   [load-state : (&mut CompilerLoadSessionState)]
@@ -18760,16 +18794,18 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
-  (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-with-pools
-    load-state
-    (& (string.copy path))
-    seen
-    stdlib-roots
-    No
-    (& (compiler-load-dirname path))
-    cfgs
-    false
-    pools))
+  (let
+    [p (compiler-load-entry-path load-state path)]
+    (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-with-pools
+      load-state
+      (& p)
+      seen
+      stdlib-roots
+      No
+      (& (compiler-load-dirname (& p)))
+      cfgs
+      false
+      pools)))
 
 (define (compiler-load-package-entry-main-normalized?
   [entry-path : (& str)]
@@ -19308,39 +19344,24 @@
       (compiler-load-source-settled? state source-id module-path)
       (and
         (< (compiler-load-session-state-stdlib-claimant state module-path) 0)
-        (=
-          (compiler-load-session-state-stdlib-equivalence-outcome
-            state
-            (& (compiler-load-stdlib-suffix module-path))
-            (& path))
-          1)))))
+        (compiler-load-stdlib-equiv? state module-path (& path))))))
 
 (define (compiler-load-stdlib-file-ok? [sid : i64] [mod : (& str)]) : bool
   (unless (and (> sid 1) (ci.intern-renderable-id? sid)) (return false))
   (let
-    [st (& compiler-load-active-session-state)]
     [p (ci.intern-str sid)]
     [mp (compiler-load-dotted-module-path-uncached mod)]
     [suf (compiler-load-stdlib-suffix (& mp))]
+    [np (compiler-load-normalize-path (& p))]
+    [r (compiler-load-session-stdlib-roots-snapshot)]
+    [st (& compiler-load-active-session-state)]
     (and
       (not (compiler-load-synthetic-provenance-path? (& p)))
       (compiler-load-stdlib-import? (& mp))
-      (compiler-load-path-suffix?
-        (& (compiler-load-normalize-path (& p)))
-        (& mp))
-      (or
-        (compiler-load-source-settled? st sid (& mp))
-        (match (compiler-load-resolve-stdlib-root
-          (& suf)
-          (& (compiler-load-session-stdlib-roots-snapshot)))
-          [(RootFound f) (= (compiler-load-same-disk-file (& p) (& f)) 1)]
-          [_
-            (=
-              (compiler-load-session-state-stdlib-equivalence-outcome
-                st
-                (& suf)
-                (& p))
-              1)])))))
+      (compiler-load-path-suffix? (& np) (& mp))
+      (match (compiler-load-resolve-stdlib-root (& suf) (& r))
+        [(RootFound f) (= (compiler-load-same-disk-file (& p) (& f)) 1)]
+        [_ (compiler-load-stdlib-equiv? st (& mp) (& p))]))))
 
 (define (compiler-load-source-label [source-id : i64] [module-id : i64])
   (:cold) : String

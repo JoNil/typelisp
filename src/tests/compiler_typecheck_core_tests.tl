@@ -14885,6 +14885,7 @@
     (string.copy decl-path)
     decl-owner-id
     decl-owner-id
+    decl-owner-id
     module
     module-id
     seen

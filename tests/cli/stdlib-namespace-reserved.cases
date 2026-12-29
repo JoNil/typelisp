@@ -300,6 +300,11 @@ run check stdlib/clone.tl --no-prebuilt-stdlib
 exit 0
 run check stdlib/eq.tl --no-prebuilt-stdlib
 exit 0
+step compile-tli
+run compile stdlib/clone.tl --emit-tli -o "{{dir}}/clone_p.tli"
+exit 0
+run compile stdlib/clone.tl --no-prebuilt-stdlib --emit-tli -o "{{dir}}/clone_s.tli"
+exit 0
 step test-check
 run test --check stdlib/eq.tl
 exit 0
@@ -324,7 +329,7 @@ stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for t
 run run stdlib/clone.tl
 exit 1
 stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
-run compile stdlib/clone.tl --emit-tli "{{dir}}/out_p.tli"
+run compile stdlib/clone.tl --emit-tli -o "{{dir}}/out_p.tli"
 exit 1
 stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
 step forged-source
@@ -337,7 +342,7 @@ stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for t
 run run stdlib/clone.tl --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
-run compile stdlib/clone.tl --no-prebuilt-stdlib --emit-tli "{{dir}}/out_s.tli"
+run compile stdlib/clone.tl --no-prebuilt-stdlib --emit-tli -o "{{dir}}/out_s.tli"
 exit 1
 stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
 
@@ -352,6 +357,10 @@ file piggyback.tl
 end-file
 file nested_debug_ok.tl
 (import stdlib.debug as debug)
+(import stdlib.vector as vector)
+(import (vector.vector i64) as ivec)
+(import stdlib.hashmap as hashmap)
+(import (hashmap.hashmap i64 i64) as imap)
 (defstruct Pair (a i64) (b i64))
 (import (debug.derive Pair) as pd)
 (define (main) : i64 0)
@@ -364,7 +373,7 @@ stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.vector/vec
 step piggyback-source
 run check piggyback.tl --no-prebuilt-stdlib
 exit 1
-stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.String`
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.vector.generated.String`
 step nested-debug-prebuilt
 run check nested_debug_ok.tl
 exit 0
