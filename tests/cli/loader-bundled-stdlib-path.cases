@@ -76,6 +76,7 @@ file stdlib/env.tl
 (define (mine) : i64 33)
 end-file
 file stdlib/app.tl
+(module my_app)
 (import env as mine)
 (import stdlib.env as real)
 (define (main) : i64 (+ (mine.mine) (if (real.var-exists? "PATH") 1 0)))
@@ -204,6 +205,7 @@ not-contains embedded-stdlib
 case local-file-beside-bundled-quotes-disk
 sh mkdir -p "{{dir}}/stdlib" && awk 'BEGIN { print "(module my_b64)"; for (i = 2; i <= 49; i++) print ";; pad"; print "(define (broken) : i64 \"wrong-type\")" }' > "{{dir}}/stdlib/base64.tl"
 file stdlib/app.tl
+(module my_app)
 (import stdlib.base64 as real)
 (import base64 as mine)
 (define (main) : i64 (+ (real.base64-value 67) (mine.broken)))
