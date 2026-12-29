@@ -432,10 +432,23 @@ mkdir "$WORK/archive-objects"
 (cd "$WORK/archive-objects" && ar x "$ARCHIVE")
 readelf -W -r "$WORK"/archive-objects/*.o > "$WORK/archive.relocs"
 expect "$WORK/archive.relocs" 'R_X86_64_32S '
+# Discover and select a sealed dyn-nonpie host toolchain profile once (#7424).
+mkdir -p "$WORK/config" "$WORK/probes"
+DYN_HOST_CC=$(readlink -f "$(command -v gcc || command -v clang)")
+DYN_HOST_DIALECT=gcc
+case "$(basename "$DYN_HOST_CC")" in
+    *clang*) DYN_HOST_DIALECT=clang ;;
+esac
+XDG_CONFIG_HOME="$WORK/config" "$TL" toolchain discover-linux \
+    --driver "$DYN_HOST_CC" --dialect "$DYN_HOST_DIALECT" \
+    --scratch "$WORK/probes" --runtime-floor 2.17 \
+    --profile-id dynamic-host --store --select dyn-nonpie >/dev/null
+export XDG_CONFIG_HOME="$WORK/config"
+
 # `typelisp build --link-lib m` is that link: the compiler's C-runtime
-# object and the archive under the C driver's sealed dyn-nonpie profile, with
-# libm found on the profile's search roots. The driver only answers probes;
-# no external linker runs. The gate-only TYPELISP_TEST_LINK_INPUTS keeps the
+# object and the archive under the selected sealed dyn-nonpie profile, with
+# libm found on the profile's search roots. No external linker runs. The
+# gate-only TYPELISP_TEST_LINK_INPUTS keeps the
 # object and writes the link's ordered inputs, which ld.lld links with full
 # RELRO: the build's hardening policy gives every native dynamic executable
 # RELRO (with BIND_NOW) unless its profile says norelro. Both images run alike
@@ -511,47 +524,54 @@ TYPELISP_SYSROOT="$sysroot" "$TL" build "$WORK/optind.tl" -o "$WORK/duplicate" \
 expect "$WORK/duplicate.err" 'duplicate symbol: optind'
 [ ! -e "$WORK/duplicate" ] || fail "duplicate definitions published an image"
 
-# The build reuses the sealed dyn-nonpie profile stored for the C driver's
-# identity (#11469): no probe runs until the driver's bytes or a file its
-# profile seals change. A copied clang driver, with copies of as, ld and ar
-# in its program directory, is a toolchain the gate may change. Its cache
-# root holds that driver's record alone.
-XDG_CACHE_HOME="$WORK/driver-cache"
-mkdir "$WORK/driver"
+# Selected stored profile lifecycle (#7368, #7424): `toolchain discover-linux
+# --store --select dyn-nonpie` seals a copied clang driver and its tools;
+# subsequent builds run 0 probes, reject any mutated sealed file before link,
+# reject a tampered/resealed profile whose input row names no sealed file, and
+# work through a symlinked config root.
+mkdir -p "$WORK/driver-cfg" "$WORK/driver-probes" "$WORK/driver"
 cp -L "$CLANG" "$WORK/driver/cc"
 for tool in as ld ar; do
     cp -L "$(command -v "$tool")" "$WORK/driver/$tool"
 done
+discover_driver() {
+    XDG_CONFIG_HOME="$1" "$TL" toolchain discover-linux \
+        --driver "$WORK/driver/cc" --dialect clang \
+        --scratch "$WORK/driver-probes" --runtime-floor 2.17 \
+        --profile-id driver-store --store --select dyn-nonpie >/dev/null
+}
 store_build() {
-    TYPELISP_LINUX_CC="$WORK/driver/cc" TYPELISP_SYSROOT="$sysroot" "$TL" build \
+    XDG_CONFIG_HOME="$1" TYPELISP_SYSROOT="$sysroot" "$TL" build \
         "$SRC/dynamic-exec-main.tl" --link-lib m -o "$WORK/store-exec" \
         --link-explain "$WORK/store.explain"
-    tail -n 1 "$WORK/store.explain" | grep -Eq -- "^toolchain profile: $1\$" \
+    tail -n 1 "$WORK/store.explain" | grep -Eq -- "^toolchain profile: selected driver-store\.dyn-nonpie, 0 probes\$" \
         || fail "profile store, $2: $(tail -n 1 "$WORK/store.explain")"
     status=0
     "$WORK/store-exec" one two > /dev/null || status=$?
     [ "$status" -eq 42 ] || fail "profile store, $2: program exited with $status"
 }
-store_build 'discovered, [1-9][0-9]* probes' "first build"
-store_build 'reused, 0 probes' "unchanged driver"
-printf '\0' >> "$WORK/driver/cc"
-store_build 'discovered, [1-9][0-9]* probes' "changed driver"
-store_build 'reused, 0 probes' "changed driver, stored again"
+discover_driver "$WORK/driver-cfg"
+store_build "$WORK/driver-cfg" "selected stored profile"
 printf '\0' >> "$WORK/driver/ld"
-store_build 'discovered, [1-9][0-9]* probes' "changed sealed linker"
-store_build 'reused, 0 probes' "changed sealed linker, stored again"
+if XDG_CONFIG_HOME="$WORK/driver-cfg" TYPELISP_SYSROOT="$sysroot" "$TL" build \
+    "$SRC/dynamic-exec-main.tl" --link-lib m -o "$WORK/store-stale" 2> "$WORK/store-stale.err"; then
+    fail "profile store: build accepted mutated sealed linker"
+fi
+[ ! -e "$WORK/store-stale" ] || fail "profile store: mutated sealed linker published an image"
+discover_driver "$WORK/driver-cfg"
+store_build "$WORK/driver-cfg" "re-imported after sealed linker change"
 # A generation whose digests all hold but whose first input row names no
-# sealed file is a miss: the row's `file-id` value starts 9 bytes after its
-# key. Reseal the profile record, the bindings record's copy of its digest
-# and the bindings record, then rename the generation and its head.
+# sealed file is rejected. Reseal the profile record, the bindings record's
+# copy of its digest and the bindings record, then rename the generation and
+# update the selection record.
 reseal() {
     head -c -32 "$1" > "$WORK/record.body"
     digest=$(sha256sum < "$WORK/record.body" | cut -c 1-64)
     { cat "$WORK/record.body"; env printf "$(printf '%s' "$digest" | sed 's/../\\x&/g')"; } > "$1"
 }
-store="$XDG_CACHE_HOME/typelisp/toolchain-profiles/v2"
-head_file=$(find "$store" -maxdepth 1 -name '*.head')
-generation=$(sed -n 2p "$head_file")
+store="$WORK/driver-cfg/typelisp/toolchain-profiles"
+sel_file="$store/selected-linux.selection"
+generation=$(sed -n '3p' "$sel_file")
 record="$store/generations/$generation/profile"
 bindings="$store/generations/$generation/bindings"
 row=$(LC_ALL=C grep -aob 'file-id' "$record" | head -n 1 | cut -d : -f 1)
@@ -562,17 +582,18 @@ key_length=$(od -An -tu4 -j16 -N4 "$bindings" | tr -d ' ')
 tail -c 32 "$record" | dd of="$bindings" bs=1 seek=$((24 + key_length)) conv=notrunc 2> /dev/null
 reseal "$bindings"
 mv "$store/generations/$generation" "$store/generations/$digest"
-printf 'typelisp toolchain head v2\n%s\n' "$digest" > "$head_file"
-store_build 'discovered, [1-9][0-9]* probes' "input row without its file"
-store_build 'reused, 0 probes' "input row without its file, stored again"
-# A cache root that is a symbolic link, as a relocated ~/.cache is, serves
-# the store as a directory does.
-mkdir "$WORK/cache-target"
-ln -s "$WORK/cache-target" "$WORK/cache-link"
-XDG_CACHE_HOME="$WORK/cache-link"
-store_build 'discovered, [1-9][0-9]* probes' "symlinked cache root"
-store_build 'reused, 0 probes' "symlinked cache root, stored"
-XDG_CACHE_HOME="$WORK/cache"
+sed -i "3s/.*/$digest/" "$sel_file"
+if XDG_CONFIG_HOME="$WORK/driver-cfg" TYPELISP_SYSROOT="$sysroot" "$TL" build \
+    "$SRC/dynamic-exec-main.tl" --link-lib m -o "$WORK/store-badrow" 2> "$WORK/store-badrow.err"; then
+    fail "profile store: build accepted input row without sealed file"
+fi
+[ ! -e "$WORK/store-badrow" ] || fail "profile store: bad input row published an image"
+discover_driver "$WORK/driver-cfg"
+# A config root that is a symbolic link serves the store as a directory does.
+mkdir "$WORK/cfg-target"
+ln -s "$WORK/cfg-target" "$WORK/cfg-link"
+discover_driver "$WORK/cfg-link"
+store_build "$WORK/cfg-link" "symlinked config root"
 
 # A library that is a linker script naming its inputs by bare name and by
 # `-l`, as ncurses' libncursesw.so does (`INPUT(libncursesw.so.6 -ltinfo)`):

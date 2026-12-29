@@ -685,8 +685,20 @@ printf '%s\n' \
     'exit 97' > "$DIRECT_SHIM/as"
 chmod +x "$DIRECT_SHIM/as"
 
+mkdir -p "$WORKDIR/config" "$WORKDIR/probes"
+FS_HOST_CC=$(readlink -f "$(command -v gcc || command -v clang)")
+FS_HOST_DIALECT=gcc
+case "$(basename "$FS_HOST_CC")" in
+    *clang*) FS_HOST_DIALECT=clang ;;
+esac
+XDG_CONFIG_HOME="$WORKDIR/config" "$COMPILER" toolchain discover-linux \
+    --driver "$FS_HOST_CC" --dialect "$FS_HOST_DIALECT" \
+    --scratch "$WORKDIR/probes" --runtime-floor 2.17 \
+    --profile-id fs-rooted-host --store --select dyn-nonpie >/dev/null
+
 set +e
 (cd "$WORKDIR/direct-run" && \
+    XDG_CONFIG_HOME="$WORKDIR/config" \
     PATH="$DIRECT_SHIM:$PATH" \
     "$COMPILER" run "$DIRECT_SOURCE" \
         --target linux-x86_64 --backend-mode scalar \

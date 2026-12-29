@@ -7592,7 +7592,6 @@ ok:
               false
               "imports.exe").result
               [(Linked _) unit]
-              [(NeedsHost why) (io.panic why)]
               [(Failed f) (io.panic f.message)])
             (begin
               (match (elf_link.link
@@ -23098,7 +23097,6 @@ _tl_start:
       (& bin-path)).result
       [(Linked image)
         (write-test-file (& bin-path) (buf.as-bytes (& image.bytes)))]
-      [(NeedsHost why) (io.panic why)]
       [(Failed f) (io.panic f.message)])
     (let
       [code : i64

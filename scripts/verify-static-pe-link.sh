@@ -1136,7 +1136,9 @@ done
 execute "$RUN/resolver-handles.exe"
 
 # Exercise each unsupported neighbor separately so an earlier unresolved
-# symbol cannot hide a new static import.
+# symbol cannot hide a new static import. Once internal PE linking is selected
+# (#7424), unresolved symbols fail closed directly in typelisp-static-pe-v1
+# with zero host fallback.
 for symbol in GetSystemDirectoryA GetFileSize GetFileTypeEx ReadFileEx GetAdaptersAddresses; do
     cat > "$RUN/neighbor.tl" <<SRC
 (extern (neighbor) : i64 (:symbol "$symbol"))
@@ -1148,21 +1150,22 @@ SRC
         echo "Unexpected built-in resolver import: $symbol" >&2
         exit 1
     fi
-    grep -F "\"external_reason\":\"unresolved external: $symbol\"" "$RUN/neighbor.events" >/dev/null ||
+    grep -F "unresolved external: $symbol" "$RUN/neighbor.events" >/dev/null &&
+        grep -F '"tool":"typelisp-static-pe-v1","exit_code":1' "$RUN/neighbor.events" >/dev/null ||
         { cat "$RUN/neighbor.events" >&2; exit 1; }
     test ! -e "$RUN/neighbor.exe"
 done
 
-# A failed public link must preserve the last published bytes.
+# A failed public link must preserve the last published bytes and never fall
+# back to a host linker.
 cat > "$RUN/missing.tl" <<'SRC'
 (extern (missing-native) : i64 (:symbol "intentionally_missing_pe_symbol"))
 (define (main) : i64 (missing-native))
 SRC
 if TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$RUN/missing.tl" --target windows-x86_64 \
     --no-prebuilt-stdlib --message-format json -o "$RUN/main.exe" > "$RUN/failure" 2>&1; then exit 1; fi
-grep -F '"external_reason":"unresolved external: intentionally_missing_pe_symbol"' "$RUN/failure" >/dev/null
-# The unresolved import selects the host linker; the denied one cannot start.
-grep -F 'error[E0805]: cannot start the host linker for target windows-x86_64' "$RUN/failure" >/dev/null
+grep -F 'unresolved external: intentionally_missing_pe_symbol' "$RUN/failure" >/dev/null
+grep -F '"tool":"typelisp-static-pe-v1","exit_code":1' "$RUN/failure" >/dev/null
 cmp "$RUN/main.exe" "$RUN/again.exe"
 # The second generation must retain a working public build command.
 if [ "$windows" = 1 ]; then

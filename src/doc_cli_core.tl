@@ -1441,6 +1441,12 @@
         (tli_cli.tli-sysroot-settle-archive!
           (&mut cli-options.paths.sysroot)
           (& resolved.values))
+        (let
+          [_why : String
+            (native_tools.resolve!
+              (&mut cli-options.paths.native-tools)
+              (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
+          unit)
         (set! cli-options.paths.debug-info resolved.values.debug)
         (set! cli-options.paths.force-stdlib-source resolved.values.debug)
         (compiler_load.compiler-command-session-finish
@@ -1721,9 +1727,15 @@
     [(Ok config)
       (match config
         [(File input-paths stdlib-roots paths prefix-stats)
-          (compiler_load.compiler-command-session-finish
-            (compiler_load.compiler-command-session-enter (& paths))
-            (doc-test-run-inputs input-paths stdlib-roots prefix-stats))]
+          (let
+            [resolved-paths paths]
+            [_why : String
+              (native_tools.resolve!
+                (&mut resolved-paths.native-tools)
+                (target_cfg.compiler-target-cfg-host))]
+            (compiler_load.compiler-command-session-finish
+              (compiler_load.compiler-command-session-enter (& resolved-paths))
+              (doc-test-run-inputs input-paths stdlib-roots prefix-stats)))]
         [(Package manifest-path has-manifest options)
           (doc-test-package manifest-path has-manifest options)])]
     [(Err message) (doc-usage-error (& message))]

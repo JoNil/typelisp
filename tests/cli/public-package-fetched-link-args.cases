@@ -99,6 +99,7 @@ sh printf '%s\t%s\n' "a/extern" "$(cc_native_path "{{dir}}/extern-repo")" >> "{{
 sh printf '%s\t%s\n' "a/search" "$(cc_native_path "{{dir}}/search-repo")" >> "{{dir}}/routes"
 sh for repo in near far out macarg macout; do printf '%s\t%s\n' "a/$repo" "$(cc_native_path "{{dir}}/$repo-repo")" >> "{{dir}}/routes"; done
 sh mkdir -p "{{dir}}/config/typelisp"
+sh if [ -n "${XDG_CONFIG_HOME:-}" ] && [ -d "$XDG_CONFIG_HOME/typelisp/toolchain-profiles" ]; then cp -R "$XDG_CONFIG_HOME/typelisp/toolchain-profiles" "{{dir}}/config/typelisp/"; fi
 sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
@@ -550,6 +551,7 @@ sh as "{{dir}}/evil.s" -o "{{dir}}/evil.o"
 sh mkdir -p "{{dir}}/native" && ar rcs "{{dir}}/native/libevil_s.a" "{{dir}}/evil.o"
 sh for repo in mac bare expr decls; do git -C "{{dir}}/$repo-repo" init -q && git -C "{{dir}}/$repo-repo" add . && git -C "{{dir}}/$repo-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "macro link fixture" && printf '%s\t%s\n' "a/$repo" "$(cc_native_path "{{dir}}/$repo-repo")" >> "{{dir}}/routes" || exit 1; done
 sh mkdir -p "{{dir}}/config/typelisp"
+sh if [ -n "${XDG_CONFIG_HOME:-}" ] && [ -d "$XDG_CONFIG_HOME/typelisp/toolchain-profiles" ]; then cp -R "$XDG_CONFIG_HOME/typelisp/toolchain-profiles" "{{dir}}/config/typelisp/"; fi
 sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"

@@ -636,6 +636,11 @@
           "rpath/runpath has no host-independent rendering")]
       [(n.WindowsImageControl _)
         (reject (UnsupportedEvent) ordinal "Windows image policy on ELF")]
+      [(n.WindowsManifestControl _)
+        (reject
+          (UnsupportedEvent)
+          ordinal
+          "Windows application manifest policy on ELF")]
       [(n.DebugControl debug) (debug! step debug ordinal)]
       [(n.HardeningControl row) (hardening! step row output ordinal)])))
 

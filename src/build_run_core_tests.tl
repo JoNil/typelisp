@@ -1041,8 +1041,8 @@
           "")]
       (unless
         (and
-          (build_run.source-tool-link-inputs-empty? (& inputs))
-          (build_run.source-tool-link-inputs-empty? (& none-inputs))
+          (build_run.source-tool-closed-executable? (& inputs))
+          (build_run.source-tool-closed-executable? (& none-inputs))
           (source-tool-string-list-contains? default-args "app.res")
           (source-tool-string-list-contains?
             default-args
@@ -1334,7 +1334,7 @@
                   (str_cat.str-cat "arg ./x.o" (& by))))
               "resolved rows")
             (match (& first.origin)
-              [(Extern _ _ module _)
+              [(Extern _ _ _ module _)
                 (test.assert-string-eq module "dep.lib" "module")]
               [_ (test.assert-true false "extern origin")]))]
         [_ (test.assert-true false "extern source")]))))
@@ -1385,7 +1385,7 @@
             [out : String ""]
             (for [fact (& inputs.facts.rows)]
               (match (& fact.origin)
-                [(Extern symbol path name _)
+                [(Extern _ symbol path name _)
                   (set!
                     out
                     (str_cat.str-cat
@@ -1675,7 +1675,6 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
             (process.env-empty))
           (process.command "" (process.args-empty))
           (string.copy (& work-dir))
-          (process.env-empty)
           (native_tools.SourceToolOrigins "" "toolchain profile test" "unused")
           (native_tools.ProfileSealed
             (native_tools.SealedSelection
@@ -1688,7 +1687,10 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
               pfiles
               (win_plan.MsvcLink)
               (native_types.ExactContent
-                (native_types.ContentIdentity (cast 1 : u32) sha)))))]
+                (native_types.ContentIdentity (cast 1 : u32) sha))
+              false
+              true))
+          (native_tools.LinkModeAuto))]
       [inputs-ok : build_run.SourceToolNativeLink
         (source-tool-link-test-add
           (build_run.source-tool-link-inputs-empty)
@@ -1841,7 +1843,6 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
             (process.env-empty))
           (process.command "" (process.args-empty))
           (string.copy (& work-dir))
-          (process.env-empty)
           (native_tools.SourceToolOrigins "" "toolchain profile test" "unused")
           (native_tools.ProfileSealed
             (native_tools.SealedSelection
@@ -1854,7 +1855,10 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
               pfiles
               (win_plan.MsvcLink)
               (native_types.ExactContent
-                (native_types.ContentIdentity (cast 1 : u32) sha)))))]
+                (native_types.ContentIdentity (cast 1 : u32) sha))
+              false
+              true))
+          (native_tools.LinkModeAuto))]
       [inputs : build_run.SourceToolNativeLink
         (source-tool-link-test-add
           (source-tool-link-test-add

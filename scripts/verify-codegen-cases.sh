@@ -725,6 +725,82 @@ fi
 
 cc_ensure_runner_bin
 
+# On Linux and Windows, select a sealed host toolchain profile once per
+# compiler binary into a cached test config directory unless the caller already
+# selected one. Ordinary builds never run ambient C-driver/MSVC discovery
+# (#7424); cases that test unselected or custom profile state override
+# XDG_CONFIG_HOME or APPDATA explicitly.
+cc_ensure_host_toolchain_profile() {
+    if [ "$CC_HOST" = linux ]; then
+        if [ -n "${XDG_CONFIG_HOME:-}" ] &&
+            [ -f "$XDG_CONFIG_HOME/typelisp/toolchain-profiles/selected-linux.selection" ]; then
+            return 0
+        fi
+        _hp_driver=
+        _hp_dialect=
+        if _hp_driver=$(command -v gcc 2>/dev/null); then
+            _hp_dialect=gcc
+        elif _hp_driver=$(command -v clang 2>/dev/null); then
+            _hp_dialect=clang
+        else
+            return 0
+        fi
+        _hp_driver=$(readlink -f "$_hp_driver" 2>/dev/null || printf '%s' "$_hp_driver")
+        _hp_key=$(printf '%s\n%s\n' "$COMPILER" "$_hp_driver" | cksum | awk '{ print $1 "-" $2 }')
+        _hp_root="$ROOT/target/codegen-cases-host-profile/linux-$_hp_key"
+        _hp_cfg="$_hp_root/config"
+        _hp_sel="$_hp_cfg/typelisp/toolchain-profiles/selected-linux.selection"
+        if [ ! -f "$_hp_sel" ]; then
+            _hp_probes="$_hp_root/probes.$$"
+            mkdir -p "$_hp_cfg" "$_hp_probes"
+            XDG_CONFIG_HOME="$_hp_cfg" "$COMPILER" toolchain discover-linux \
+                --driver "$_hp_driver" --dialect "$_hp_dialect" \
+                --scratch "$_hp_probes" --runtime-floor 2.17 \
+                --profile-id host-ci --store --select dyn-nonpie >/dev/null 2>&1 || true
+            rm -rf "$_hp_probes"
+        fi
+        if [ -f "$_hp_sel" ]; then
+            XDG_CONFIG_HOME=$_hp_cfg
+            export XDG_CONFIG_HOME
+        fi
+        return 0
+    fi
+    if [ "$CC_HOST" = windows ]; then
+        if [ -n "${APPDATA:-}" ] &&
+            [ -f "$APPDATA/typelisp/toolchain-profiles/selected-windows.selection" ]; then
+            return 0
+        fi
+        [ -x "$ROOT/scripts/ci-msvc-x64-link-env.sh" ] || [ -f "$ROOT/scripts/ci-msvc-x64-link-env.sh" ] || return 0
+        _hp_msvc=$(sh "$ROOT/scripts/ci-msvc-x64-link-env.sh" 2>/dev/null || true)
+        _hp_link=$(printf '%s\n' "$_hp_msvc" | sed -n 's/^TYPELISP_WINDOWS_LINK=//p')
+        _hp_ucrt=$(printf '%s\n' "$_hp_msvc" | sed -n 's/^LIB=//p' | tr ';' '\n' | tr '\\' '/' | sed 's:/*$::' | grep -i '/ucrt/x64$' | head -n 1)
+        [ -n "$_hp_link" ] && [ -n "$_hp_ucrt" ] || return 0
+        _hp_um=$(printf '%s' "$_hp_ucrt" | sed 's:/[Uu][Cc][Rr][Tt]/x64$:/um/x64:')
+        _hp_sdkver=$(basename "$(dirname "$(dirname "$_hp_ucrt")")")
+        _hp_tooldir=$(dirname "$_hp_link")
+        _hp_toolset=$(basename "$(dirname "$(dirname "$(dirname "$(dirname "$_hp_link")")")")")
+        _hp_vc="$(dirname "$(dirname "$(dirname "$(dirname "$_hp_link")")")")/lib/x64"
+        _hp_key=$(printf '%s\n%s\n%s\n' "$COMPILER" "$_hp_link" "$_hp_sdkver" | cksum | awk '{ print $1 "-" $2 }')
+        _hp_root="$ROOT/target/codegen-cases-host-profile/win-$_hp_key"
+        _hp_cfg="$_hp_root/config"
+        _hp_cfg_native=$(cc_native_path "$_hp_cfg")
+        _hp_sel="$_hp_cfg/typelisp/toolchain-profiles/selected-windows.selection"
+        if [ ! -f "$_hp_sel" ]; then
+            mkdir -p "$_hp_cfg"
+            APPDATA="$_hp_cfg_native" "$COMPILER" toolchain import-windows \
+                --vc-lib "$_hp_vc" --ucrt-lib "$_hp_ucrt" --um-lib "$_hp_um" \
+                --linker "$_hp_link" --archiver "$_hp_tooldir/lib.exe" \
+                --family msvc --toolset-version "$_hp_toolset" --sdk-version "$_hp_sdkver" \
+                --crt-modes md --profile-id host-ci --store --select md.console >/dev/null 2>&1 || true
+        fi
+        if [ -f "$_hp_sel" ]; then
+            APPDATA=$_hp_cfg_native
+            export APPDATA
+        fi
+    fi
+}
+cc_ensure_host_toolchain_profile
+
 CC_NATIVE_ROOT=$(cc_native_path "$ROOT")
 CC_RUNNER_ROOT=$ROOT
 CC_RUNNER_COMPILER=$COMPILER

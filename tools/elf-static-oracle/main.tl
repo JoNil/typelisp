@@ -44,7 +44,9 @@
     [closed
       (try
         (linker.admit-closed-input
-          (not (string.eq archive ""))
+          (if (string.eq archive "")
+            0
+            1)
           debug?
           origins
           (& limits)))]
