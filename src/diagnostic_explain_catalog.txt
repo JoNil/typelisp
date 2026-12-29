@@ -1777,8 +1777,8 @@ Setup in an empty directory (shell):
     cat > main.tl <<'EOF'
     (defstruct Inner (value (Box u8)))
     (defstruct Outer (inner Inner))
-    (extern (consume [value : Outer]) : i64)
-    (define (main) : i64 (consume (Outer (Inner (box (cast 0 : u8))))))
+    (unsafe (extern (consume [value : Outer]) : i64))
+    (define (main) : i64 (let [value (Outer (Inner (box (cast 0 : u8))))] (unsafe (consume value))))
     EOF
 
 Minimal failing example:
@@ -1790,8 +1790,8 @@ Fix:
 
 Corrected example:
     cat > main.tl <<'EOF'
-    (extern (consume [value : u8]) : i64)
-    (define (main) : i64 (consume (cast 0 : u8)))
+    (unsafe (extern (consume [value : u8]) : i64))
+    (define (main) : i64 (let [value : u8 (cast 0 : u8)] (unsafe (consume value))))
     EOF
     typelisp compile main.tl -o main.s --target windows-x86_64
 
@@ -1847,7 +1847,7 @@ Fix:
 
 Corrected example:
     cat > main.tl <<'EOF'
-    (extern (pid) : u32 (:abi c) (:symbol "GetCurrentProcessId"))
+    (unsafe (extern (pid) : u32 (:abi c) (:symbol "GetCurrentProcessId") (:safe)))
     (define (main) : i64 (cast (pid) : i64))
     EOF
     typelisp compile main.tl -o main.s --target windows-x86_64
@@ -1864,10 +1864,10 @@ Description:
 
 Setup in an empty directory (shell):
     cat > main.tl <<'EOF'
-    (extern (initialize) : unit (:symbol "tl_thread_init"))
+    (unsafe (extern (initialize) : unit (:symbol "tl_thread_init")))
 
     (define (start) : unit
-      (initialize))
+      (unsafe (initialize)))
 
     (define (main) : i64
       (start)
@@ -1926,8 +1926,8 @@ Description:
 
 Setup in an empty directory (shell):
     cat > main.tl <<'EOF'
-    (extern (foreign-call [n : i64]) : i64 (:abi c) (:symbol "foreign_exact"))
-    (define (main) : i64 (foreign-call 1))
+    (unsafe (extern (foreign-call [n : i64]) : i64 (:abi c) (:symbol "foreign_exact")))
+    (define (main) : i64 (unsafe (foreign-call 1)))
     EOF
 
 Minimal failing example:
@@ -2010,8 +2010,8 @@ Description:
 
 Setup in an empty directory (shell):
     cat > main.tl <<'EOF'
-    (extern (native-answer) : i64 (:symbol "typelisp_example_missing"))
-    (define (main) : i64 (native-answer))
+    (unsafe (extern (native-answer) : i64 (:symbol "typelisp_example_missing")))
+    (define (main) : i64 (unsafe (native-answer)))
     EOF
 
 Minimal failing example:

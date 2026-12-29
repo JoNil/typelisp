@@ -3,7 +3,8 @@
 (import stdlib.thread)
 
 (define saved : (CFunc unsafe-non-null (-> i64 i64))
-  thread.thread-windows-entry)
+  (unsafe
+    thread.thread-windows-entry))
 
 (define (main) : i64
   (saved 0))

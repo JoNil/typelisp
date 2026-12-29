@@ -9,18 +9,18 @@ file dep/typelisp.pkg
 end-file
 file dep/src/lib.tl
 (module dep.src.lib)
-(extern (each [n : i64] ...) : unit)
-(define (direct) : unit (each 1))
+(unsafe (extern (each [n : i64] ...) : unit))
+(define (direct) : unit (unsafe (each 1)))
 
-(extern (visit [cb : (CFunc nullable (-> unit))]) : unit)
-(define (fixed) : unit (visit (ptr-null : (CFunc nullable (-> unit)))))
+(unsafe (extern (visit [cb : (CFunc nullable (-> unit))]) : unit))
+(define (fixed) : unit (unsafe (visit (ptr-null : (CFunc nullable (-> unit))))))
 
 (defstruct Handler (:repr c) (cb (CFunc nullable (-> unit))))
-(extern (dispatch [n : i64] [rest : ...Handler]) : unit)
-(define (typed) : unit (dispatch 1))
+(unsafe (extern (dispatch [n : i64] [rest : ...Handler]) : unit))
+(define (typed) : unit (unsafe (dispatch 1)))
 
-(extern (numbers [n : i64] [rest : ...i64]) : unit)
-(define (scalars) : unit (numbers 1 2))
+(unsafe (extern (numbers [n : i64] [rest : ...i64]) : unit))
+(define (scalars) : unit (unsafe (numbers 1 2)))
 end-file
 file relay/typelisp.pkg
 (package (name "relay") (version "1") (kind lib) (entry "src/lib.tl") (dependencies (dep "../dep")))
@@ -88,18 +88,18 @@ file -x dep/src/lib.tl
 (module dep.src.lib)
 (import stdlib.arena)
 (import stdlib.string)
-(extern (each [n : i64] ...) : unit)
-(extern (visit [cb : (CFunc nullable (-> unit))]) : unit)
+(unsafe (extern (each [n : i64] ...) : unit))
+(unsafe (extern (visit [cb : (CFunc nullable (-> unit))]) : unit))
 (defstruct Handler (:repr c) (cb (CFunc nullable (-> unit))))
-(extern (dispatch [n : i64] [rest : ...Handler]) : unit)
+(unsafe (extern (dispatch [n : i64] [rest : ...Handler]) : unit))
 
-(define (direct) : unit (each 1))
-(define (fixed) : unit (visit (ptr-null : (CFunc nullable (-> unit)))))
-(define (typed) : unit (dispatch 1))
+(define (direct) : unit (unsafe (each 1)))
+(define (fixed) : unit (unsafe (visit (ptr-null : (CFunc nullable (-> unit))))))
+(define (typed) : unit (unsafe (dispatch 1)))
 
-(define (ignored [a : (& arena.Arena)]) : unit (each 1))
+(define (ignored [a : (& arena.Arena)]) : unit (unsafe (each 1)))
 (define (guarded [a : (& arena.Arena)]) : unit
-  (if (arena.eq? (deref a) (arena.current)) unit (each 1)))
+  (if (arena.eq? (deref a) (arena.current)) unit (unsafe (each 1))))
 (define (ambient [a : (& arena.Arena)]) : unit ({{each}}))
 (define (selected [a : (& arena.Arena)] [b : (& arena.Arena)]) : unit
   (in-arena (deref b) (ambient a)))
@@ -202,8 +202,8 @@ end-file
 file dep/src/lib.tl
 (module dep.src.lib)
 (import stdlib.arena)
-(extern (each [n : i64] ...) : unit)
-(define (direct) : unit (each 1))
+(unsafe (extern (each [n : i64] ...) : unit))
+(define (direct) : unit (unsafe (each 1)))
 (define (noop) : unit unit)
 (define (run-two [a : (& arena.Arena)] [inside : (-> unit)] [outside : (-> unit)]) : unit
   (in-arena (deref a) (inside))
@@ -277,23 +277,25 @@ exit 0
 
 case extern-callback-dispatch-and-cleanup
 each raw pick
-file dep/typelisp.pkg
-(package (name "dep") (version "1") (kind lib) (entry "src/lib.tl"))
+file -x dep/typelisp.pkg
+(package (name "dep") (version "1") (cfg "{{each}}") (kind lib) (entry "src/lib.tl"))
 end-file
 file -x dep/src/lib.tl
 (module dep.src.lib)
 (import stdlib.arena)
-(extern (raw [n : i64] ...) : unit)
-(define (forward [x : i64]) : unit (raw x))
+(unsafe (extern (raw [n : i64] ...) : unit))
+(define (forward [x : i64]) : unit (unsafe (raw x)))
 (defdispatch pick (scalar forward))
-(define (ambient [a : (& arena.Arena)]) : unit (with ([x 1 {{each}}]) unit))
+(define (ambient [a : (& arena.Arena)]) : unit
+  (cfg raw (unsafe (with ([x 1 raw]) unit)) (with ([x 1 {{each}}]) unit)))
 (define (invoke [a : (& arena.Arena)] [b : (& arena.Arena)]) : unit
-  (in-arena (deref b) ({{each}} 1)))
+  (in-arena (deref b) (cfg raw (unsafe (raw 1)) ({{each}} 1))))
 (define (clean [a : (& arena.Arena)] [b : (& arena.Arena)]) : unit
-  (in-arena (deref b) (with ([x 1 {{each}}]) unit)))
+  (in-arena (deref b)
+    (cfg raw (unsafe (with ([x 1 raw]) unit)) (with ([x 1 {{each}}]) unit))))
 end-file
-file relay/typelisp.pkg
-(package (name "relay") (version "1") (kind lib) (entry "src/lib.tl") (dependencies (dep "../dep")))
+file -x relay/typelisp.pkg
+(package (name "relay") (version "1") (cfg "{{each}}") (kind lib) (entry "src/lib.tl") (dependencies (dep "../dep")))
 end-file
 file -x relay/src/lib.tl
 (module relay.src.lib)
@@ -301,7 +303,8 @@ file -x relay/src/lib.tl
 (import dep.src.lib as dep)
 (define (swapped [a : (& arena.Arena)] [b : (& arena.Arena)]) : unit (dep.clean b a))
 (define (imported [a : (& arena.Arena)] [b : (& arena.Arena)]) : unit
-  (in-arena (deref a) (with ([x 1 dep.{{each}}]) unit)))
+  (in-arena (deref a)
+    (cfg raw (unsafe (with ([x 1 dep.raw]) unit)) (with ([x 1 dep.{{each}}]) unit))))
 end-file
 file app/typelisp.pkg
 (package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (relay "../relay")))
