@@ -2265,6 +2265,74 @@
                 (cast (ptr->int (ptr-addr-of holder)) : i64)))
             0))))))
 
+(define (compiler-load-plan-prelude-projection!
+  [state : (& CompilerLoadSessionState)]) : unit
+  (when
+    (compiler-load-session-state-tli-active? state)
+    (unsafe
+      (let
+        [holder (compiler-load-tli-catalog state)]
+        [multi (ptr-read holder).multi]
+        (when
+          (and
+            (= multi.bundles.len 1)
+            multi.has-stdlib-bundle
+            (array-ref multi.bundles.slots 0).owns-arena
+            (not
+              (tli_codec.tli-directory-verifies-records?
+                (& (array-ref multi.bundles.slots 0).directory)))
+            (tli_hydrate.tli-multi-catalog-has-module?
+              (& multi)
+              "stdlib.runtime")
+            (tli_hydrate.tli-multi-catalog-has-module?
+              (& multi)
+              "stdlib.core_macros"))
+          (set! (deref holder).facts.projection-end -3))))))
+
+(defenum CompilerLoadRestoredPrelude
+  (No)
+  (Yes ast.AstDeclList ast.AstDeclPathList ast.AstDeclModuleList))
+
+(define (compiler-load-restore-prelude!
+  [state : (& CompilerLoadSessionState)]
+  [pools : ast.AstNodePoolContext]
+  [restored : (&mut CompilerLoadRestoredPrelude)]) : ResultCompilerLoadAliasCheck
+  (unless (compiler-load-session-state-tli-active? state) (return (Ok)))
+  (unsafe
+    (let
+      [holder (compiler-load-tli-catalog state)]
+      (when
+        (or
+          (>= (deref holder).facts.projection-end 0)
+          (= (deref holder).facts.deferred.len 0))
+        (return (Ok)))
+      (let
+        [catalog (ptr-read holder)]
+        [saved (ast.ast-pool-selection-save)]
+        [_install : unit (ast.ast-node-pool-context-install! pools)]
+        [result
+          (tli_hydrate.tli-multi-restore-prelude!
+            (&mut catalog.multi)
+            (&mut catalog.facts)
+            pools)]
+        (ast.ast-node-pool-context-capture-writes! pools)
+        (ast.ast-pool-selection-restore! saved)
+        (ptr-write! holder catalog)
+        (match result
+          [(Ok decls paths modules _)
+            (set!
+              (deref restored)
+              (CompilerLoadRestoredPrelude.Yes decls paths modules))
+            (Ok)]
+          [(Err failure)
+            (Err
+              (box
+                (cdiag.compiler-diagnostic-at-start
+                  ""
+                  (str_cat.str-cat
+                    (string.copy (& compiler-load-tli-hydration-error-prefix))
+                    (string.copy (& failure.message))))))])))))
+
 ;; Only the executable file driver runs the matching post-expansion projection.
 ;; Arm the next parsed file after the implicit prelude, never a dependency.
 (define (compiler-load-plan-entry-projection!
@@ -16777,7 +16845,8 @@
     (compiler-load-canonical-module-id-from-path path)
     parse-identity
     ""
-    cbi.compiler-builtin-id-fix-empty))
+    cbi.compiler-builtin-id-fix-empty
+    (&mut (CompilerLoadRestoredPrelude.No))))
 
 (define (compiler-load-drain-deferred-imports-at
   [load-state : (&mut CompilerLoadSessionState)]
@@ -16945,7 +17014,8 @@
   [module-id-fallback : String]
   [parse-identity : CompilerLoadParseIdentity]
   [source-module-fallback : String]
-  [source-module-fallback-id : i64]) : ResultCompilerLoadWithPaths
+  [source-module-fallback-id : i64]
+  [restored : (&mut CompilerLoadRestoredPrelude)]) : ResultCompilerLoadWithPaths
   (let
     [entry-depth : i64
       (array-ref
@@ -17004,6 +17074,12 @@
             [scan-decls : ast.AstDeclList
               (compiler-load-importer-scan-decls (& load-decls))]
             (compiler-load-entry-projection! load-state (& load-decls))
+            (when
+              (= entry-depth 0)
+              (match (compiler-load-restore-prelude! load-state pools restored)
+                [(Ok) unit]
+                [(Err diag)
+                  (set! identity (ResultCompilerLoadModuleId.Err diag))]))
             (match identity
               [(Ok module-id module-name-id)
                 (set!
@@ -18119,7 +18195,8 @@
     import-root
     cfgs
     true
-    pools))
+    pools
+    (&mut (CompilerLoadRestoredPrelude.No))))
 
 ;; The classified import identity supplies the fallback and dedup policy.
 ;; Source imports adopt a declared module, while explicit expect APIs require
@@ -18170,7 +18247,8 @@
       (if (string.eq source-module context-module)
         context-module-id
         -1)
-      (compiler-load-decl-owner-id-from-root import-root path))))
+      (compiler-load-decl-owner-id-from-root import-root path)
+      (&mut (CompilerLoadRestoredPrelude.No)))))
 
 (define (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current
   [path : String]
@@ -18319,7 +18397,8 @@
   [import-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-current : bool]
-  [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
+  [pools : ast.AstNodePoolContext]
+  [restored : (&mut CompilerLoadRestoredPrelude)]) : ResultCompilerLoadWithPaths
   (let
     [fallback : String (compiler-load-canonical-module-id-from-path path)]
     (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-fallback-with-pools
@@ -18338,7 +18417,8 @@
       fallback
       ""
       cbi.compiler-builtin-id-fix-empty
-      cbi.compiler-builtin-id-fix-empty)))
+      cbi.compiler-builtin-id-fix-empty
+      restored)))
 
 (define (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-fallback-with-pools
   [load-state : (&mut CompilerLoadSessionState)]
@@ -18356,7 +18436,8 @@
   [module-id-fallback : String]
   [source-module-fallback : String]
   [source-module-fallback-id-hint : i64]
-  [decl-owner-id : i64]) : ResultCompilerLoadWithPaths
+  [decl-owner-id : i64]
+  [restored : (&mut CompilerLoadRestoredPrelude)]) : ResultCompilerLoadWithPaths
   (let
     [path-dedup : bool (compiler-load-no-expected-module? expected-module)]
     [path-key-id : i64
@@ -18481,7 +18562,8 @@
                     (string.copy module-id-fallback)
                     parse-identity
                     (string.copy source-module-fallback)
-                    source-module-fallback-id)
+                    source-module-fallback-id
+                    restored)
                   source-path-id
                   (& path)
                   (& verified-suffix))
@@ -18536,7 +18618,8 @@
                         (string.copy module-id-fallback)
                         parse-identity
                         (string.copy source-module-fallback)
-                        source-module-fallback-id)
+                        source-module-fallback-id
+                        restored)
                       source-path-id
                       (& path)
                       (&
@@ -18574,7 +18657,8 @@
     (if (= (string.string-length source-module-fallback) 0)
       cbi.compiler-builtin-id-fix-empty
       -1)
-    cbi.compiler-builtin-id-fix-empty))
+    cbi.compiler-builtin-id-fix-empty
+    (&mut (CompilerLoadRestoredPrelude.No))))
 
 (define (compiler-load-file-with-paths-and-roots-expect-cfg-fallback
   [path : (& str)]
@@ -18724,7 +18808,8 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
+  [pools : ast.AstNodePoolContext]
+  [restored : (&mut CompilerLoadRestoredPrelude)]) : ResultCompilerLoadWithPaths
   (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-with-pools
     load-state
     (& (string.copy path))
@@ -18734,7 +18819,8 @@
     (& (compiler-load-dirname path))
     cfgs
     false
-    pools))
+    pools
+    restored))
 
 (define (compiler-load-package-entry-main-normalized?
   [entry-path : (& str)]

@@ -3039,6 +3039,18 @@
               facts
               (& (array-ref variant.payloads k).cleanup)))))]))
 
+(define (tli-plain-function? [row : (& tli.TliFnDecl)]) : bool
+  (and
+    (not row.is-extern)
+    (= row.abi 0)
+    (= row.meta-kind 0)
+    (= (array-length row.extern-link-inputs) 0)
+    (=
+      (bit-and
+        row.summary.effect-flags
+        (bit-or tli.tli-fn-arena-callback tli.tli-fn-spawn-callback))
+      0)))
+
 (define (tli-hydrate-project-record-with-context!
   [facts : (&mut TliHydratedFacts)]
   [pools : ast.AstNodePoolContext]
@@ -3072,7 +3084,8 @@
     [prov-id : i64 (tli-hydrate-name (& prov-path))]
     [fn-count : i64 (tli.tli-record-fn-count record)]
     [deferred-start : i64 facts.deferred.len]
-    [defer-fns : bool (and defer (> (array-length record.skimmed-fns.rows) 0))]
+    [skimmed : bool (> (array-length record.skimmed-fns.rows) 0)]
+    [defer-fns : bool (and defer (or skimmed (= facts.projection-end -3)))]
     [val-count : i64 (array-length record.values)]
     [archive-symbols : (__tl_dyn-array i64)
       (in-arena
@@ -3127,10 +3140,17 @@
         mod-id
         prov-id))
     (for [i (iterator.range 0 fn-count)]
-      (if (and defer-fns (array-ref record.skimmed-fns.rows i).plain?)
-        (match (codec.tli-directory-text
-          directory
-          (array-ref record.skimmed-fns.rows i).name-id)
+      (if (and
+        defer-fns
+        (if skimmed
+          (array-ref record.skimmed-fns.rows i).plain?
+          (tli-plain-function? (& (array-ref record.functions i)))))
+        (match (if skimmed
+          (codec.tli-directory-text
+            directory
+            (array-ref record.skimmed-fns.rows i).name-id)
+          (codec.TliTextResult.Ok
+            (string.copy (& (array-ref record.functions i).name))))
           [(Err failure)
             (set! facts.failure (TliOptionalFailure.Some failure))
             (return unit)]
@@ -3148,7 +3168,9 @@
                   prov-id
                   (tli-hydrate-name (& name))
                   (- (ast.ast-decl-list-len decls) base)
-                  (array-ref record.skimmed-fns.rows i).effect-flags
+                  (if skimmed
+                    (array-ref record.skimmed-fns.rows i).effect-flags
+                    (array-ref record.functions i).summary.effect-flags)
                   facts.deferred-modules.len
                   i
                   -1)))])
@@ -3175,7 +3197,7 @@
                 slot-index
                 i))])))
     (when
-      defer-fns
+      (> facts.deferred.len deferred-start)
       (in-arena
         (unsafe
           (arena.from-raw-handle facts.owner-arena))
@@ -4204,9 +4226,13 @@
                 (array-ref live.deferred-modules.slots m).next-link
                 (+ index 1))
               (when (>= entry.slot 0) (continue))
-              (match (codec.tli-directory-text
-                (& bundle.directory)
-                (array-ref record.skimmed-fns.rows entry.fn-index).link-id)
+              (match (if (> (array-length record.skimmed-fns.rows) 0)
+                (codec.tli-directory-text
+                  (& bundle.directory)
+                  (array-ref record.skimmed-fns.rows entry.fn-index).link-id)
+                (codec.TliTextResult.Ok
+                  (string.copy
+                    (& (array-ref record.functions entry.fn-index).link-symbol))))
                 [(Err failure)
                   (set! live.failure (TliOptionalFailure.Some failure))]
                 [(Ok link)
@@ -4231,8 +4257,10 @@
 
 ;; All members of the admitted closure are available here. A later source
 ;; import, template or open edge would need the full declarations during load.
-(define (tli-multi-closed-imports? [multi : (& multi TliMultiCatalog)]) : bool
-  (for [pos (iterator.range multi.projected-cursor multi.startup-order.len)]
+(define (tli-multi-closed-imports?
+  [multi : (& multi TliMultiCatalog)]
+  [start : i64]) : bool
+  (for [pos (iterator.range start multi.startup-order.len)]
     (let
       [gid : i64 (array-ref multi.startup-order.slots pos)]
       [local : i64 (array-ref multi.gid-local.slots gid)]
@@ -4273,7 +4301,11 @@
             (set! (array-ref multi.states.slots gid) 0)))
         (return unit)]))
   (when
-    (tli-multi-closed-imports? multi)
+    (tli-multi-closed-imports?
+      multi
+      (if (> facts.deferred.len 0)
+        0
+        multi.projected-cursor))
     (set! facts.projection-end multi.startup-order.len)))
 
 (define (tli-multi-project-gids-closure!
@@ -4289,14 +4321,47 @@
       false)
       [(Err failure) (return (Err failure))]
       [(Ok _) unit]))
+  (tli-multi-project-ready! multi facts seen pools multi.startup-order.len))
+
+(define (tli-multi-restore-prelude!
+  [multi : (&mut TliMultiCatalog)]
+  [facts : (&mut TliHydratedFacts)]
+  [pools : ast.AstNodePoolContext]) : TliProjectClosureResult
+  (let
+    [end : i64 multi.projected-cursor]
+    [catalog : i64 facts.catalog-ptr]
+    [address : i64 facts.self-ptr]
+    (for [pos (iterator.range 0 end)]
+      (set!
+        (array-ref multi.states.slots (array-ref multi.startup-order.slots pos))
+        2))
+    (set! multi.projected-cursor 0)
+    (set!
+      (deref facts)
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle multi.root-arena))
+        (tli-hydrated-facts-new 0)))
+    (set! facts.catalog-ptr catalog)
+    (set! facts.self-ptr address)
+    (tli-multi-project-ready! multi facts (sym_i64_env.sym-i64-empty) pools end)))
+
+(define (tli-multi-project-ready!
+  [multi : (&mut TliMultiCatalog)]
+  [facts : (&mut TliHydratedFacts)]
+  [seen : sym_i64_env.SymI64Env]
+  [pools : ast.AstNodePoolContext]
+  [ready-count : i64]) : TliProjectClosureResult
   (let
     [decls : ast.AstDeclList (ast.ast-decl-list-new)]
     [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
     [modules : ast.AstDeclModuleList (ast.ast-decl-module-list-new)]
     [out-seen : sym_i64_env.SymI64Env seen]
     [dummy-body-id : i64 -1]
-    [ready-count : i64 (tli_i64_vec.len (& multi.startup-order))]
-    [defer : bool (< multi.projected-cursor facts.projection-end)]
+    [defer : bool
+      (or
+        (= facts.projection-end -3)
+        (< multi.projected-cursor facts.projection-end))]
     (for [pos (iterator.range multi.projected-cursor ready-count)]
       (let
         [gid : i64 (array-ref multi.startup-order.slots pos)]

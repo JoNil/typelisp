@@ -4408,6 +4408,9 @@
   [surface-arena : i64]
   [profile-state : profile_state.CompilerProfileState]) : compiler_load.ResultCompilerLoadWithPaths
   (let
+    [_plan : unit
+      (compiler_load.compiler-load-plan-prelude-projection! load-state)]
+    [restored : compiler_load.CompilerLoadRestoredPrelude (No)]
     [_prelude-begin : unit
       (cfg
         compile-startup-profile
@@ -4440,8 +4443,34 @@
             prelude-seen
             stdlib-roots
             cfgs
-            pools)
+            pools
+            (&mut restored))
             [(Ok entry-decls entry-paths entry-modules seen)
+              (try
+                (compiler_load.compiler-load-restore-prelude!
+                  load-state
+                  pools
+                  (&mut restored)))
+              (match restored
+                [(No) unit]
+                [(Yes decls paths modules)
+                  (let
+                    [marker : i64 (- prelude-decls.len 1)]
+                    (compiler_ast_types.ast-decl-list-append-from
+                      (&mut decls)
+                      (& prelude-decls)
+                      marker)
+                    (compiler_ast_types.ast-decl-path-list-append-from
+                      (&mut paths)
+                      (& prelude-paths)
+                      marker)
+                    (compiler_ast_types.ast-decl-module-list-append-from
+                      (&mut modules)
+                      (& prelude-modules)
+                      marker)
+                    (set! prelude-decls decls)
+                    (set! prelude-paths paths)
+                    (set! prelude-modules modules))])
               (Ok
                 (compiler_load.compiler-load-decl-list-append
                   (& prelude-decls)
@@ -4554,7 +4583,8 @@
         prelude-seen
         stdlib-roots
         cfgs
-        pools)
+        pools
+        (&mut (compiler_load.CompilerLoadRestoredPrelude.No)))
         [(Ok entry-decls entry-paths entry-modules seen)
           (Ok
             (compiler_load.compiler-load-decl-list-append
