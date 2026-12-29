@@ -155222,20 +155222,21 @@
 ;; output scope -- the defining module, the output's own imports and the
 ;; declarations it and its nested outputs generate -- never at the use site.
 ;; The expansion walk records one scope per output and module. `scopes` holds
-;; (module, start, rest, end, pending imports, call key) words per scope, `keys`
-;; maps each generated key to its newest scope, and `active` is a stack whose
-;; word 0 is its depth. Positions are logical positions of the walk's emitted rows.
+;; (module, start, rest, end, pending imports, call key, unsettled) words per
+;; scope, `keys` maps each generated key to its newest scope, and `active` is a
+;; stack whose word 0 is its depth. Positions are logical positions of the
+;; walk's emitted rows.
 (define (macro-decl-output-scope-word
   [scopes : (& scopes effect_words.Vec)]
   [scope : i64]
   [field : i64]) : i64
-  (effect_words.get scopes (+ (* scope 6) field) -1))
+  (effect_words.get scopes (+ (* scope 7) field) -1))
 
 (define (macro-decl-output-scopes-has-module?
   [scopes : (& scopes effect_words.Vec)]
   [module-id : i64]) : bool
   (let
-    [count : i64 (/ (effect_words.len scopes) 6)]
+    [count : i64 (/ (effect_words.len scopes) 7)]
     (for [scope (iterator.range 0 count)]
       (when
         (= (macro-decl-output-scope-word scopes scope 0) module-id)
@@ -155343,6 +155344,8 @@
           (effect_words.get active depth -1)
           -1)]
       [imports : i64 (macro-decls-import-count-range expanded start end)]
+      [call-pending? : bool
+        (macro-decl-output-key-pending? keys module-id call-key)]
       [scope : i64
         (if (and
           (>= top 0)
@@ -155350,17 +155353,25 @@
           (begin
             (effect_words.set-ref!
               scopes
-              (+ (* top 6) 4)
+              (+ (* top 7) 4)
               (+ (macro-decl-output-scope-word scopes top 4) imports))
+            (when
+              (or (> imports 0) call-pending?)
+              (effect_words.set-ref! scopes (+ (* top 7) 6) 1))
             top)
           (let
-            [fresh : i64 (/ (effect_words.len scopes) 6)]
+            [fresh : i64 (/ (effect_words.len scopes) 7)]
             (effect_words.push-ref! scopes module-id)
             (effect_words.push-ref! scopes position)
             (effect_words.push-ref! scopes rest)
             (effect_words.push-ref! scopes -1)
             (effect_words.push-ref! scopes imports)
             (effect_words.push-ref! scopes call-key)
+            (effect_words.push-ref!
+              scopes
+              (if (or (> imports 0) call-pending?)
+                1
+                0))
             (if (< (+ depth 1) (effect_words.len active))
               (effect_words.set-ref! active (+ depth 1) fresh)
               (effect_words.push-ref! active fresh))
@@ -155374,7 +155385,7 @@
           (macro-decl-output-module-key-id module-id key-id)
           (if (or
             (> (macro-decl-output-scope-word scopes scope 4) 0)
-            (macro-decl-output-key-pending? keys module-id call-key))
+            call-pending?)
             (- -2 scope)
             scope)))
       scope)))
@@ -155397,7 +155408,7 @@
         (and (>= scope 0) (> (macro-decl-output-scope-word scopes scope 4) 0))
         (effect_words.set-ref!
           scopes
-          (+ (* scope 6) 4)
+          (+ (* scope 7) 4)
           (- (macro-decl-output-scope-word scopes scope 4) 1))))))
 
 ;; Close every open scope whose rows the walk has passed.
@@ -155418,7 +155429,7 @@
           2)))
       (effect_words.set-ref!
         scopes
-        (+ (* (effect_words.get active depth -1) 6) 3)
+        (+ (* (effect_words.get active depth -1) 7) 3)
         position)
       (set! depth (- depth 1)))
     (effect_words.set-ref! active 0 depth)))
@@ -156578,8 +156589,14 @@
         (>= scope 0)
         (= (macro-decl-output-scope-word scopes scope 0) module-id)
         (= (macro-decl-output-scope-word scopes scope 4) 0)
-        (or
-          (< key-id 0)
+        (if (< key-id 0)
+          (and
+            (= (macro-decl-output-scope-word scopes scope 6) 0)
+            (not
+              (macro-decl-output-key-pending?
+                keys
+                module-id
+                (macro-decl-output-scope-word scopes scope 5))))
           (not (macro-decl-output-key-pending? keys module-id key-id))))
       (let
         [output-scope : (MacroDeclOutputScope keys)
@@ -156645,7 +156662,12 @@
             (if (and
               (>= top 0)
               (= (macro-decl-output-scope-word scopes top 0) module-id)
-              (> (macro-decl-output-scope-word scopes top 4) 0))
+              (or
+                (!= (macro-decl-output-scope-word scopes top 6) 0)
+                (macro-decl-output-key-pending?
+                  keys
+                  module-id
+                  (macro-decl-output-scope-word scopes top 5))))
               top
               -1))]
         [(and
@@ -156825,6 +156847,11 @@
         entered-scope)]
     (when
       (!= (bit-and flags 2) 0)
+      (when
+        (and
+          (>= entered-scope 0)
+          (= (macro-decl-output-scope-word scopes entered-scope 0) module-id))
+        (effect_words.set-ref! scopes (+ (* entered-scope 7) 6) 1))
       (let
         [key-id : i64 (macro-decl-list-first-key-id decls start end)]
         [scope : i64 (macro-decl-output-scope-of-key keys module-id key-id)]

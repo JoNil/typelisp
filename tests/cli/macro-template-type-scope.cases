@@ -267,6 +267,34 @@ printf '%s\n' '(import stdlib.comptime)' '(import eh)' '(defstruct T (a i64))' \
 printf '%s\n' '(import g)' '(g.mk)' '(define (main) : i64 (h))' > main.tl
 got=$(sh run.sh $1)
 [ "$got" = 32 ] || { echo "nested decls operand item import: $got, not 32" >&2; failed=1; }
+# Settled MacroGlobal struct fields and enum payloads resolve through CTFE reflection
+# for non-pending `: Decls`, pending `: Decls` post-settle, and `: Module` outputs.
+printf '%s\n' '(import stdlib.comptime)' \
+    '(defmacro (payload-size [t : type]) : i64 (match (type-info t) [(Enum _ vs) (match (array-ref (array-ref vs.items 0).payloads.items 0).ty [(Struct _ inner) (comptime.expr-int (* 8 inner.len))] [_ (comptime.expr-int 99)])] [_ (comptime.expr-int 88)]))' > refe.tl
+printf '%s\n' '(import stdlib.comptime)' '(defstruct T (a i64))' \
+    '(defmacro (mk-direct) : Decls `(defstruct W1 (x T)))' \
+    '(defmacro (mk-pending) : Decls `(begin (import wide.T as T) (defstruct W2 (x T)) (defenum E2 (V T))))' \
+    '(defmacro (mk-mod) : Module `(begin (module rmod) (defstruct W3 (x T))))' > g.tl
+printf '%s\n' '(import stdlib.comptime)' '(import refe)' '(import g)' '(g.mk-pending)' \
+    '(define (pend) : i64 (+ (cast (comptime (size-of (struct-field-type (type W2) 0))) : i64) (refe.payload-size E2)))' > user.tl
+printf '%s\n' '(import stdlib.comptime)' '(import g)' '(import user)' \
+    '(g.mk-direct)' '(import (g.mk-mod) as rm)' \
+    '(defstruct T (a i64) (b i64) (c i64))' \
+    '(define (main) : i64 (+ (cast (comptime (size-of (struct-field-type (type W1) 0))) : i64) (+ (user.pend) (cast (comptime (size-of (struct-field-type (type rm.W3) 0))) : i64))))' > main.tl
+got=$(sh run.sh $1)
+[ "$got" = 80 ] || { echo "settled MacroGlobal CTFE reflection: $got, not 80" >&2; failed=1; }
+# `AstDecl.Test` placed after `(import ...)` or nested `: Decls` settles cleanly
+# in both `: Decls` and `: Module` outputs under `tl test`.
+printf '%s\n' '(import stdlib.comptime)' '(import stdlib.test as t)' '(import q)' \
+    '(defstruct T (a i64))' \
+    '(defmacro (mk-w) : Decls `(begin (import wide.T as T) (defstruct W (x T)) (test after-import-w (t.assert-i64-eq (cast (comptime (size-of (type W))) : i64) 32 "W"))))' \
+    '(defmacro (mk-t) : Decls `(begin (import wide.T as T) (test after-import-t (t.assert-i64-eq (cast (comptime (size-of (type T))) : i64) 32 "T"))))' \
+    '(defmacro (mk-u) : Decls `(begin (q.declare U) (test after-nested-u (t.assert-i64-eq (cast (comptime (size-of (type U))) : i64) 16 "U"))))' \
+    '(defmacro (mk-mod) : Module `(begin (module tm) (import stdlib.test as t) (import wide.T as T) (test mod-after-import (t.assert-i64-eq (cast (comptime (size-of (type T))) : i64) 32 "mod T"))))' > g.tl
+printf '%s\n' '(import g)' '(g.mk-w)' '(g.mk-t)' '(g.mk-u)' '(import (g.mk-mod) as tm)' > main.tl
+"$TYPELISP_UNDER_TEST" test main.tl $1 < /dev/null > out.txt 2>&1
+got=$?
+[ "$got" = 0 ] && grep -q '4 passed; 0 failed' out.txt || { echo "generated tests after import/nested decls failed ($got):"; cat out.txt >&2; failed=1; }
 exit $failed
 end-file
 file held

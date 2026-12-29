@@ -5435,6 +5435,22 @@
   [alias-scope : i64]
   [name-id : i64]) : ast.AstMaybeType
   (when
+    (not (ci.intern-renderable-id? name-id))
+    (match (cis.intern-structural-session-macro-global-record-for-raw
+      (cis.intern-structural-session-handle-from-source-names
+        (ci.intern-source-name-session-capture-active-handle))
+      name-id)
+      [(Some rec)
+        (let
+          [key : i64
+            (if (csym.compiler-symbol-root-module-id? rec.definition-module-id)
+              rec.source-name-id
+              (ctfe-qualified-name-key-id
+                rec.definition-module-id
+                rec.source-name-id))]
+          (return (ctfe-reflect-info-canonical-type-for-key infos key)))]
+      [(No) unit]))
+  (when
     (and (>= alias-scope 0) (ci.intern-renderable-id? name-id))
     (let
       [scoped-key : i64
