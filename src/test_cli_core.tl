@@ -5357,10 +5357,15 @@
 (cfg
   windows
   (define (tltest-stage-remove-transient?
+    [path : (& str)]
     [error : (& io.IoError)]
     [dir? : bool]) : bool
     (match error
-      [(IoPermissionDenied _) true]
+      [(IoPermissionDenied _)
+        (not
+          (and
+            (not dir?)
+            (= (fs.file-kind-status path) fs.fs-file-kind-directory-code)))]
       [(IoSystemCode code _)
         (if dir?
           (or (= code 145) (= code 32) (= code 33))
@@ -5374,26 +5379,25 @@
     [dir? : bool]
     [deadline : i64]
     [error : io.IoError]) : bool
-    (let
-      [now : i64 (time.ms-or (time.monotonic-ms) deadline)]
-      (if (>= now deadline)
-        (begin
-          (tltest-stage-remove-report path error)
-          false)
-        (let
-          [remaining : i64 (- deadline now)]
-          [pause : i64
-            (if (< remaining tltest-stage-remove-pause-ms)
-              remaining
-              tltest-stage-remove-pause-ms)]
-          [_slept : unit
-            (match (time.sleep-ms pause)
-              [_ unit])]
-          [after : i64 (time.ms-or (time.monotonic-ms) deadline)]
-          (if (>= after deadline)
-            (begin
-              (tltest-stage-remove-report path error)
-              false)
+    (if (not (tltest-stage-remove-transient? path (& error) dir?))
+      (begin
+        (tltest-stage-remove-report path error)
+        false)
+      (let
+        [now : i64 (time.ms-or (time.monotonic-ms) deadline)]
+        (if (>= now deadline)
+          (begin
+            (tltest-stage-remove-report path error)
+            false)
+          (let
+            [remaining : i64 (- deadline now)]
+            [pause : i64
+              (if (< remaining tltest-stage-remove-pause-ms)
+                remaining
+                tltest-stage-remove-pause-ms)]
+            [_slept : unit
+              (match (time.sleep-ms pause)
+                [_ unit])]
             (match (tltest-stage-remove-attempt path dir?)
               [(OkIoUnit) true]
               [(ErrIoUnit next-error)
@@ -5412,20 +5416,16 @@
           false)
         (cfg
           windows
-          (if (tltest-stage-remove-transient? (& error) dir?)
-            (match (time.monotonic-ms)
-              [(OkTimeMs failed-at)
-                (tltest-stage-remove-retry
-                  path
-                  dir?
-                  (+ failed-at budget-ms)
-                  error)]
-              [(ErrTimeMs _)
-                (tltest-stage-remove-report path error)
-                false])
-            (begin
+          (match (time.monotonic-ms)
+            [(OkTimeMs failed-at)
+              (tltest-stage-remove-retry
+                path
+                dir?
+                (+ failed-at budget-ms)
+                error)]
+            [(ErrTimeMs _)
               (tltest-stage-remove-report path error)
-              false))
+              false])
           (begin
             (tltest-stage-remove-report path error)
             false)))]))
@@ -5468,7 +5468,12 @@
       (tltest-stage-remove-with-budget (& files.bin) false budget-ms)
       (set! clean? false))
     (unless
-      (tltest-stage-remove-with-budget (& files.dir) true budget-ms)
+      (tltest-stage-remove-with-budget
+        (& files.dir)
+        true
+        (if clean?
+          budget-ms
+          0))
       (set! clean? false))
     clean?))
 

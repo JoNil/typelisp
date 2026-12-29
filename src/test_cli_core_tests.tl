@@ -3219,6 +3219,63 @@
                   "test: Windows short cleanup budget did not fail once")))))))))
 
 (test
+  test-cli-clean-files-blocked-directory-fails-fast
+  (let
+    [files : build_run_core.SourceToolTempFiles
+      (tltest-stage-files-fixture "tltest-stage-fast-dir" "blocked")]
+    [child : String (fs.path-join (& files.bin) "child")]
+    [capture-dir : String (tltest-temp-dir "tltest-stage-fast-dir-stderr")]
+    [capture-file : String (fs.path-join (& capture-dir) "stderr.txt")]
+    [needle : String
+      (str_cat.str-cat "test: cleanup failed: " (string.copy (& files.bin)))]
+    (match (fs.try-mkdir-if-missing (& files.bin))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit error) (io.panic (io.error-message error))])
+    (tltest-write-text (& child) "blocked")
+    (let
+      [started : i64 (time.ms-or (time.monotonic-ms) 0)]
+      [saved : i64 (tltest-stderr-redirect-begin (& capture-file))]
+      [clean? : bool (tltest.tltest-stage-clean-files (& files))]
+      [_restore : unit (tltest-stderr-redirect-end saved)]
+      [elapsed : i64 (- (time.ms-or (time.monotonic-ms) 0) started)]
+      [captured : String (tltest-read-captured-stderr (& capture-file))]
+      [reports : i64 (tltest-count-substring (& captured) (& needle))]
+      (tltest-try-remove-file (& child))
+      (tltest-try-remove-dir (& files.bin))
+      (tltest-try-remove-dir (& files.dir))
+      (tltest-try-remove-file (& capture-file))
+      (tltest-try-remove-dir (& capture-dir))
+      (unless
+        (and (not clean?) (= reports 1) (< elapsed 15000))
+        (io.panic
+          "test: blocked staged directory or already-failed parent stalled")))))
+
+(test
+  test-cli-windows-cleanup-short-budget-retries
+  (cfg
+    windows
+    (let
+      [files : build_run_core.SourceToolTempFiles
+        (tltest-stage-files-fixture "tltest-win-short-retry" "retry")]
+      [now : i64 (time.ms-or (time.monotonic-ms) 0)]
+      [deadline : i64 (+ now 50)]
+      [error : io.IoError (IoSystemCode 32 (string.copy (& files.asm)))]
+      [retried? : bool
+        (tltest.tltest-stage-remove-retry (& files.asm) false deadline error)]
+      [stopped? : bool
+        (not
+          (tltest.tltest-stage-remove-retry
+            (& files.bin)
+            false
+            (+ now 30000)
+            (IoSystemCode 2 (string.copy (& files.bin)))))]
+      (tltest-try-remove-dir (& files.dir))
+      (unless
+        (and retried? stopped?)
+        (io.panic
+          "test: Windows cleanup retry skipped its last attempt or a non-transient error")))))
+
+(test
   test-cli-windows-repeated-combined-harness-cleanup
   (cfg
     windows
