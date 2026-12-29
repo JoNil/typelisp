@@ -120653,10 +120653,12 @@
                       [stores-global? : bool
                         (tc-arena-store-stores? state indirect index false)]
                       [is-lambda? : bool
-                        (string.is-string-prefix-at
-                          (& (tc-global-effect-node-name ctx index))
-                          "<lambda "
-                          0)]
+                        (and
+                          (not (tc-sync-stdlib-declaration? ctx index))
+                          (string.is-string-prefix-at
+                            (& (tc-global-effect-node-name ctx index))
+                            "<lambda "
+                            0))]
                       [fl : i64
                         (+
                           (if (!=
