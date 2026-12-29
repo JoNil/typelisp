@@ -1381,7 +1381,11 @@
           (when
             (and (> previous-width 0) (= i limit) (not allow-tie?))
             (return false))
-          (return (string.string-bytes-eq first name width)))
+          (for [j (iterator.range 0 width)]
+            (unless
+              (= (ptr-read (ptr-offset first j)) (ptr-read (ptr-offset name j)))
+              (return false)))
+          (return true))
         (let
           [last (- limit 8)]
           (while true

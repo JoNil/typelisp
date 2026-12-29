@@ -495,6 +495,42 @@
                     "general verifier diagnostic")])]))])))
 
 (test
+  coff-index-names-at-byte-offsets
+  (let
+    [nul (buf.to-string (buf.from-array (__tl_make-array u8 1)))]
+    (for [width (iterator.range 2 19)]
+      (let
+        [name
+          (cat.str-cat
+            (string.substring "aabcdefghijklmnop" 0 (- width 1))
+            (string.copy (& nul)))]
+        [data
+          (cat.str-cat
+            "x"
+            (string.copy (& name))
+            "AA"
+            (string.copy (& nul))
+            name)]
+        [at (+ 4 width)]
+        (for [previous (array (cast 0 : i64) 3)]
+          (test.assert-true
+            (archive.coff-index-name? (& data) 1 at width previous true)
+            "first row or short predecessor")
+          (test.assert-false
+            (archive.coff-index-name? (& data) 1 at (+ width 1) previous true)
+            "truncated name")
+          (for [i (iterator.range 0 width)]
+            (test.assert-false
+              (archive.coff-index-name?
+                (& (patch-bytes (& data) (+ at i) "X"))
+                1
+                at
+                width
+                previous
+                true)
+              "mismatch including terminator")))))))
+
+(test
   coff-ordered-word-boundaries
   (let
     [format (target.CompilerBackendTarget.Windows)]
