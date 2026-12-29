@@ -112664,6 +112664,20 @@
     -1
     (tli_hydrate.tli-hydrated-facts-module-provenance-id (& facts) module-id)))
 
+(define (tc-job-tli-hydrated-module-generated?
+  [job : TcJobState]
+  [module-id : i64]) : bool
+  (let
+    [ptr : i64 (tc-job-state-tli-facts-ptr job)]
+    (if (= ptr 0)
+      false
+      (let
+        [facts : tli_hydrate.TliHydratedFacts
+          (unsafe
+            (ptr-read
+              (int->ptr (cast ptr : u64) : (Ptr tli_hydrate.TliHydratedFacts))))]
+        (tli_hydrate.tli-hydrated-facts-module-generated? (& facts) module-id)))))
+
 (define (tc-tli-hydrated-row? [ctx : TcContext] [m : i64] [prov : i64]) : bool
   (let
     [h : i64 (tc-tli-hydrated-module-provenance-id ctx m)]
@@ -121829,7 +121843,11 @@
   ;; Child-id scratch of the uniform hygiene and expansion rebuild loops. Nested
   ;; walks extend and cut it back, and it grows only in the job's owner arena,
   ;; so it outlives every scratch scope a nested expansion opens.
-  (macro-walk-child-ids ast.AstExprList))
+  (macro-walk-child-ids ast.AstExprList)
+  ;; Loaded/hydrated hand-written modules and modules targeted by `: Module` or
+  ;; cross-module `: Decls` macros in the current expansion pass (#13047).
+  (macro-handwritten-modules tc_i64_i64_map.Map)
+  (macro-generated-target-modules tc_i64_i64_map.Map))
 
 ;; Cold compile-profile census of the five independently reclaimed macro owner
 ;; classes. Sample only at generation handoffs and the final detach boundary;
@@ -121977,7 +121995,9 @@
     0
     false
     false
-    (ast.ast-expr-list-with-capacity 0)))
+    (ast.ast-expr-list-with-capacity 0)
+    (tc_i64_i64_map.with-capacity 16)
+    (tc_i64_i64_map.with-capacity 16)))
 
 (defmacro (tc-macro-walk-field [state : Expr] [field : Expr]) : Expr
   `(unsafe
@@ -127947,6 +127967,21 @@
         [next : i64 (ast.ast-decl-list-module-id-at (& wrapped) i -2)]
         (if (!= next -2)
           (begin
+            (when
+              (and
+                (!= next module-id)
+                (!= next cbi.compiler-builtin-id-fix-empty))
+              (if (tc-macro-module-handwritten? state next)
+                (return
+                  (Err
+                    (box
+                      (macro-handwritten-module-target-diag
+                        (&
+                          (ast.ast-expr-segment-bases-get
+                            (ast.ast-node-pool-context-expr-segment-bases pools)
+                            call-id))
+                        (& (tc-env-key-name-text next))))))
+                (tc-macro-note-generated-target-module! state next)))
             (set! current next)
             (+= segment 1))
           (begin
@@ -139125,6 +139160,139 @@
       macro-opaque-module-providers-decls-data
       (cast 0 : u64))))
 
+(define (macro-handwritten-modules-reset! [state : TcMacroState]) : unit
+  (let
+    [handwritten : tc_i64_i64_map.Map
+      (tc-macro-walk-field state macro-handwritten-modules)]
+    [targets : tc_i64_i64_map.Map
+      (tc-macro-walk-field state macro-generated-target-modules)]
+    (tc-cache-map-clear! (&mut handwritten))
+    (tc-cache-map-clear! (&mut targets))
+    (tc-macro-walk-set! state macro-handwritten-modules handwritten)
+    (tc-macro-walk-set! state macro-generated-target-modules targets)))
+
+(define (tc-macro-module-handwritten? [state : TcMacroState] [module-id : i64]) : bool
+  (let
+    [handwritten : tc_i64_i64_map.Map
+      (tc-macro-walk-field state macro-handwritten-modules)]
+    (tc_i64_i64_map.contains? (& handwritten) module-id)))
+
+(define (tc-macro-note-handwritten-module!
+  [state : TcMacroState]
+  [module-id : i64]) : unit
+  (when
+    (!= module-id cbi.compiler-builtin-id-fix-empty)
+    (let
+      [handwritten : tc_i64_i64_map.Map
+        (tc-macro-walk-field state macro-handwritten-modules)]
+      (unless
+        (tc_i64_i64_map.contains? (& handwritten) module-id)
+        (when
+          (tc_i64_i64_map.needs-grow? (&mut handwritten))
+          (in-arena
+            (unsafe
+              (arena.from-raw-handle (tc-macro-state-owner-arena state)))
+            (tc_i64_i64_map.grow! (&mut handwritten))))
+        (tc_i64_i64_map.insert-ref! (&mut handwritten) module-id 1)
+        (tc-macro-walk-set! state macro-handwritten-modules handwritten)))))
+
+(define (tc-macro-module-generated-target?
+  [state : TcMacroState]
+  [module-id : i64]) : bool
+  (let
+    [targets : tc_i64_i64_map.Map
+      (tc-macro-walk-field state macro-generated-target-modules)]
+    (tc_i64_i64_map.contains? (& targets) module-id)))
+
+(define (tc-macro-note-generated-target-module!
+  [state : TcMacroState]
+  [module-id : i64]) : unit
+  (when
+    (!= module-id cbi.compiler-builtin-id-fix-empty)
+    (let
+      [targets : tc_i64_i64_map.Map
+        (tc-macro-walk-field state macro-generated-target-modules)]
+      (unless
+        (tc_i64_i64_map.contains? (& targets) module-id)
+        (when
+          (tc_i64_i64_map.needs-grow? (&mut targets))
+          (in-arena
+            (unsafe
+              (arena.from-raw-handle (tc-macro-state-owner-arena state)))
+            (tc_i64_i64_map.grow! (&mut targets))))
+        (tc_i64_i64_map.insert-ref! (&mut targets) module-id 1)
+        (tc-macro-walk-set! state macro-generated-target-modules targets)))))
+
+(define (macro-handwritten-module-target-message [target-module : (& str)]) : String
+  (str_cat.str-cat
+    "typecheck: macro cannot add declarations to hand-written module `"
+    target-module
+    "`"))
+
+(define (macro-handwritten-module-target-diag
+  [call-expr : (& ast.AstExpr)]
+  [target-module : (& str)]) : cdiag.CompilerDiagnostic
+  (ctfe_support.ctfe-diagnostic-at-expr
+    (MacroOutput)
+    call-expr
+    (macro-handwritten-module-target-message target-module)))
+
+(define (macro-handwritten-module-target-diag-at-span
+  [decl-path : (& str)]
+  [span : ast.AstSourceSpan]
+  [target-module : (& str)]) : cdiag.CompilerDiagnostic
+  (cdiag.compiler-diagnostic-with-path
+    (&
+      (ctfe_support.ctfe-diagnostic-at-span
+        (MacroOutput)
+        (& (ast.AstMaybeSourceSpan.Some span))
+        (macro-handwritten-module-target-message target-module)))
+    decl-path))
+
+;; Record every loaded/hydrated hand-written module in `decls`. Returns a
+;; conflicting module id if a macro already targeted that module earlier.
+(define (macro-seed-handwritten-module! [job : TcJobState] [module-id : i64]) : i64
+  (if (or
+    (= module-id cbi.compiler-builtin-id-fix-empty)
+    (tc-job-tli-hydrated-module-generated? job module-id))
+    -1
+    (let
+      [state : TcMacroState (tc-job-state-macro-state job)]
+      (if (tc-macro-module-generated-target? state module-id)
+        module-id
+        (begin
+          (tc-macro-note-handwritten-module! state module-id)
+          -1)))))
+
+(define (macro-seed-handwritten-decls!
+  [job : TcJobState]
+  [decls : (& ast.AstDeclList)]) : i64
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (let
+      [decl
+        (ast.ast-decl-unwrapped-ref
+          (ast.ast-decl-list-ref-borrowed decls index))]
+      (match decl
+        [(Module module-id)
+          (let
+            [conflict : i64 (macro-seed-handwritten-module! job module-id)]
+            (when (>= conflict 0) (return conflict)))]
+        [(ModuleBody module-id body-box)
+          (let
+            [conflict : i64 (macro-seed-handwritten-module! job module-id)]
+            (when (>= conflict 0) (return conflict)))
+          (let
+            [nested : i64 (macro-seed-handwritten-decls! job body-box)]
+            (when (>= nested 0) (return nested)))]
+        [(Import _ (Spec kind _ (Some target-id) _ _))
+          (unless
+            (macro-import-placeholder-kind? kind)
+            (let
+              [conflict : i64 (macro-seed-handwritten-module! job target-id)]
+              (when (>= conflict 0) (return conflict))))]
+        [_ unit])))
+  -1)
+
 ;; The provider (`compiler-load-provider-id-for-path`) of the source
 ;; PROVENANCE-ID names in CTX's source-name table, either lane included (#8733).
 (define (tc-provider-id-for-provenance [ctx : TcContext] [provenance-id : i64]) : i64
@@ -147717,6 +147885,17 @@
               (ast.ast-decl-module-id target-module-id)
               generated-body-raw)
             (ast.ast-decl-path-list-new))))]
+    [_handwritten : unit
+      (if (tc-macro-module-handwritten?
+        (tc-context-macro-state ctx)
+        target-module-id)
+        (return
+          (Err
+            (box
+              (macro-handwritten-module-target-diag (& call-expr) target-module))))
+        (tc-macro-note-generated-target-module!
+          (tc-context-macro-state ctx)
+          target-module-id))]
     [generated-body : ast.AstDeclList
       (macro-collapse-existing-module-imports
         ctx
@@ -148090,6 +148269,17 @@
                                         memo-slot)]
                                     [target-module : String
                                       (tc-env-key-name-text target-id)]
+                                    [_handwritten : unit
+                                      (when
+                                        (tc-macro-module-handwritten?
+                                          (tc-context-macro-state call-ctx)
+                                          target-id)
+                                        (return
+                                          (Err
+                                            (box
+                                              (macro-handwritten-module-target-diag
+                                                (& call-expr)
+                                                (& target-module))))))]
                                     [marker : ast.AstDeclList
                                       (macro-module-import-marker-decls
                                         target-id
@@ -152546,6 +152736,7 @@
                             (tc-context-capture-active-pools! cur-ctx)]
                           (match (macro-materialize-generated-import-with-provenance
                             load-state
+                            walk-state
                             decl
                             decl-path
                             decl-owner-id
@@ -153527,6 +153718,7 @@
 
 (define (macro-materialize-generated-import-with-provenance
   [load-state : (&mut cload.CompilerLoadSessionState)]
+  [job-state : TcJobState]
   [decl : ast.AstDecl]
   [decl-path : String]
   [decl-owner-id : i64]
@@ -153578,6 +153770,28 @@
               [alias : ast.AstMaybeImportAlias import.alias]
               [provided? : bool
                 (macro-materialize-provided-module? load-state expected seen)]
+              [_handwritten-provided : unit
+                (when
+                  provided?
+                  (match expected
+                    [(Some target-id)
+                      (when
+                        (and
+                          (tc-macro-module-generated-target?
+                            (tc-job-state-macro-state job-state)
+                            target-id)
+                          (cload.compiler-load-session-state-has-handwritten-source?
+                            load-state
+                            (& import-path)
+                            (& resolved)))
+                        (return
+                          (Err
+                            (box
+                              (macro-handwritten-module-target-diag-at-span
+                                (& decl-path)
+                                span
+                                (& (tc-env-key-name-text target-id)))))))]
+                    [(No) unit]))]
               ;; Use the same provider as an ordinary import. Loading source
               ;; here would let a later dependency hydrate the same module
               ;; from its prebuilt interface and register it twice.
@@ -153622,6 +153836,22 @@
                     module
                     module-id)])
                 [(Ok imported-decls imported-paths _ next-seen)
+                  (unless
+                    provided?
+                    (let
+                      [conflict : i64
+                        (macro-seed-handwritten-decls!
+                          job-state
+                          (& imported-decls))]
+                      (when
+                        (>= conflict 0)
+                        (return
+                          (Err
+                            (box
+                              (macro-handwritten-module-target-diag-at-span
+                                (& decl-path)
+                                span
+                                (& (tc-env-key-name-text conflict)))))))))
                   (let
                     [after-import-expected : ast.AstMaybeModuleName
                       (if tli-hit
@@ -153979,6 +154209,12 @@
         (macro-dependency-catalog-slot-cache-reset!
           (tc-job-state-macro-state job-state))
         (macro-provider-caches-reset! (tc-job-state-macro-state job-state))
+        (macro-handwritten-modules-reset! (tc-job-state-macro-state job-state))
+        (match (& program)
+          [(Program seed-decls)
+            (let
+              [_seed : i64 (macro-seed-handwritten-decls! job-state seed-decls)]
+              unit)])
         (tc-job-state-set-opaque-program! job-state 0)
         ;; Snapshot this load session's exact intern-owned module trust set before
         ;; macro dispatch. Another job may reset or replace its own provenance

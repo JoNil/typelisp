@@ -1574,6 +1574,13 @@ declarations that follow it, including those after the call. Within one owner,
 repeating an identity with an incompatible payload is still the
 incompatible-duplicate diagnostic.
 
+Neither a `: Module` macro nor an explicit `(module ...)` in a `: Decls` macro
+targeting another module may add declarations to an existing hand-written
+module (loaded from source or hydrated from a `.tli`, in any import order).
+That is rejected with E0503; a `: Decls` macro may still splice declarations
+into its own calling module, and a `: Module` macro may still extend a
+generated module (such as `sort.vec` extending `stdlib.vector.generated.*`).
+
 Generated declarations enter the same namespaces as hand-written
 declarations: `defstruct` binds the nominal type, struct constructor, and
 fields according to the ordinary struct rules; `defenum` binds the nominal

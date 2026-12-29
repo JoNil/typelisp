@@ -2327,6 +2327,20 @@
             (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox)))]
         (tli_hydrate.tli-multi-catalog-has-module? (& holder.multi) module-name)))))
 
+(define (compiler-load-tli-addr-has-handwritten-module?
+  [addr : i64]
+  [module-name : (& str)]) : bool
+  (if (= addr 0)
+    false
+    (unsafe
+      (let
+        [holder : CompilerLoadTliCatalogBox
+          (ptr-read
+            (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox)))]
+        (tli_hydrate.tli-multi-catalog-has-handwritten-module?
+          (& holder.multi)
+          module-name)))))
+
 (define (compiler-load-session-state-tli-module-sha256
   [state : (& CompilerLoadSessionState)]
   [module-name : (& str)]) : tli_hydrate.TliOptionalDigest
@@ -2521,6 +2535,24 @@
   (compiler-load-tli-addr-has-module?
     (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)
     module-name))
+
+(define (compiler-load-session-state-tli-has-handwritten-module?
+  [state : (& CompilerLoadSessionState)]
+  [module-name : (& str)]) : bool
+  (compiler-load-tli-addr-has-handwritten-module?
+    (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)
+    module-name))
+
+(define (compiler-load-session-state-has-handwritten-source?
+  [state : (& CompilerLoadSessionState)]
+  [import-path : (& str)]
+  [resolved : (& str)]) : bool
+  (or
+    (compiler-load-session-state-tli-has-handwritten-module? state import-path)
+    (compiler-load-module-source-on-disk? state resolved)
+    (match (compiler-load-embedded-stdlib-source-for-path resolved)
+      [(CompilerEmbeddedStdlibSomeSource _) true]
+      [(CompilerEmbeddedStdlibNoSource) false])))
 
 (define compiler-load-tli-hydration-error-prefix : String
   "compiler-load: TLI hydration failed: ")

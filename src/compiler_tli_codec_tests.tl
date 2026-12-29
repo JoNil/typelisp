@@ -490,6 +490,32 @@
                 (& reencoded))
               "canonical re-encode"))]))))
 
+(test
+  tli-module-is-generated-flag-roundtrip
+  (let
+    [bundle : tli.TliBundle (tli-test-bundle false)]
+    (set!
+      (array-ref bundle.modules 0).flags
+      (bit-or (array-ref bundle.modules 0).flags tli.tli-module-is-generated))
+    (let
+      [bytes : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bundle))]
+      (match (codec.tli-decode-bundle (& bytes))
+        [(Err failure) (io.panic failure.message)]
+        [(Ok decoded)
+          (test.assert-true
+            (!=
+              (bit-and
+                (array-ref decoded.modules 0).flags
+                tli.tli-module-is-generated)
+              0)
+            "generated module flag survives roundtrip")
+          (test.assert-i64-eq
+            (bit-and
+              (array-ref decoded.modules 1).flags
+              tli.tli-module-is-generated)
+            0
+            "handwritten module flag stays clear")]))))
+
 (define (tli-test-refresh-content! [bytes : (&mut bytes (__tl_dyn-array u8))]) : unit
   (let
     [index-end : i64 (+ (le.read-u64 bytes 40) (le.read-u64 bytes 48))]
