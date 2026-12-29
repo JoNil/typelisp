@@ -1688,8 +1688,16 @@
         [is-instr?
           `(rows
             (r 0 "Mov" tli.TliCompactInstr.Mov u32 val ty)
-            (r 1 "Alloc" tli.TliCompactInstr.Alloc u32 ty)
-            (r 2 "AddrOf" tli.TliCompactInstr.AddrOf u32 u32 u64)
+            (r
+              1
+              "TotalEnumSwitch"
+              tli.TliCompactInstr.TotalEnumSwitch
+              val
+              u64
+              cases
+              u32
+              u64)
+            (r 2 "AddrOf" tli.TliCompactInstr.AddrOf u32 u32 u64 ty)
             (r 3 "Gep" tli.TliCompactInstr.Gep u32 val val ty)
             (r 4 "Load" tli.TliCompactInstr.Load u32 val ty)
             (r 5 "StoreOwned" tli.TliCompactInstr.StoreOwned val val ty)
@@ -1734,16 +1742,7 @@
             (r 23 "Pack" tli.TliCompactInstr.Pack u32 vals ty)
             (r 24 "Word" tli.TliCompactInstr.Word u32 val u32 ty)
             (r 25 "Switch" tli.TliCompactInstr.Switch val u64 cases u32)
-            (r
-              26
-              "TotalEnumSwitch"
-              tli.TliCompactInstr.TotalEnumSwitch
-              val
-              u64
-              cases
-              u32
-              u64)
-            (r 27 "Lend" tli.TliCompactInstr.Lend u32 val ty))]
+            (r 26 "Lend" tli.TliCompactInstr.Lend u32 val ty))]
         [is-spmd?
           `(rows
             (r 0 "Literal" tli.TliSpmdExpr.Literal lit)

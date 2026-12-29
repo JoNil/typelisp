@@ -6,12 +6,12 @@
 ;;                                  -> sa-bind (the struct, by value)
 ;;
 ;; `sa-lookup-in` matches on a tag and builds a four-word `SynthValue`, which
-;; lowering spells as a RUN of `alloc` words closed by an `addr_of` of the
-;; run's last word, geps and `store_ptr`s that fill it, and a `copy_bytes` into
-;; the caller's `__sret` buffer. Before INL-3 the multiblock gate's whitelist
-;; refused `Alloc` and `AddrOf` outright, so every function shaped like this
-;; was refused by SHAPE: no band and no measured verdict ever priced one of its
-;; sites, and nothing in any trace said so.
+;; lowering spells as an `addr_of` of a four-word frame object, geps and
+;; `store_ptr`s that fill it, and a `copy_bytes` into the caller's `__sret`
+;; buffer. Before INL-3 the multiblock gate's whitelist refused `AddrOf`
+;; outright, so every function shaped like this was refused by SHAPE: no band
+;; and no measured verdict ever priced one of its sites, and nothing in any
+;; trace said so.
 ;;
 ;; The calibration is the INL-1/INL-2 one. The site is `sa-value`'s ENTRY
 ;; block, `sa-lookup-in` is call-free, and the chain hangs from a two-level
@@ -41,9 +41,9 @@
 ;; The accessor: a guarded table read that reads a four-word value out of the
 ;; table and hands it back through the caller's sret buffer. Reading an enum
 ;; element out of an array is a MATCH ON ITS TAG that rebuilds the value into a
-;; frame temp -- the `alloc` run, its closing `addr_of`, the arms' stores and
-;; the final `copy_bytes` into `__sret` -- which is the exact body shape the
-;; multiblock gate used to refuse.
+;; frame temp -- the object's `addr_of`, the arms' stores and the final
+;; `copy_bytes` into `__sret` -- which is the exact body shape the multiblock
+;; gate used to refuse.
 (define (sa-lookup-in [var : i64]) : SynthValue
   (if (and (>= var 0) (< var sa-len))
     (match (array-ref sa-slots var)

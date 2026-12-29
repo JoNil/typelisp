@@ -77,8 +77,6 @@
   (storage-invalid (__tl_dyn-array bool)))
 
 (defstruct DeclaredExtent
-  (block i64)
-  (pos i64)
   (dst i64)
   (source i64)
   (words i64))
@@ -161,7 +159,7 @@
                   (when
                     (>= dst 0)
                     (match instr
-                      [(ir.CompilerIrInstr.AddrOf addr-dst addr-source words)
+                      [(ir.CompilerIrInstr.AddrOf addr-dst addr-source words _)
                         (unless
                           (= words 0)
                           (when
@@ -180,7 +178,7 @@
                               (set! extents grown)))
                           (set!
                             (array-ref extents extent-count)
-                            (DeclaredExtent i p addr-dst addr-source words))
+                            (DeclaredExtent addr-dst addr-source words))
                           (set! extent-count (+ extent-count 1)))]
                       [_ unit]))
                   (when
@@ -202,12 +200,10 @@
       (storage-facts! (&mut out) (& extents) extent-count))
     out))
 
-;; A positive AddrOf extent declares the object `source`. The declaration must
-;; sit right behind the object's `alloc`. Returns true when it claimed the object.
+;; A positive AddrOf extent declares the object `source`, which nothing defines.
+;; Returns true when it claimed the object.
 (define (storage-declare!
   [facts : (&mut facts (StorageFacts blocks params))]
-  [block : i64]
-  [position : i64]
   [dst : i64]
   [source : i64]
   [words : i64]) : bool
@@ -219,27 +215,21 @@
         false
         (if (or
           (< words 0)
-          (not (single? facts source))
+          (< source 0)
+          (>= source (array-length facts.definition-count))
+          (!= (array-ref facts.definition-count source) 0)
           (> words 1152921504606846975))
           (begin
             (set! (array-ref facts.storage-invalid dst) true)
             false)
           (let
-            [instrs
-              (match (ir.compiler-ir-block-seq-borrow facts.blocks block)
-                [(ir.CompilerIrBlock.Block _ instrs) instrs])]
             [previous : i64 (array-ref facts.storage-owner source)]
-            (if (!= (ir.compiler-ir-object-words instrs position) words)
-              (begin
-                (set! (array-ref facts.storage-invalid dst) true)
-                false)
-              (begin
-                (when
-                  (and (> previous 0) (not (= previous (+ dst 1))))
-                  (set! (array-ref facts.storage-invalid (- previous 1)) true)
-                  (set! (array-ref facts.storage-invalid dst) true))
-                (set! (array-ref facts.storage-owner source) (+ dst 1))
-                true))))))))
+            (when
+              (and (> previous 0) (not (= previous (+ dst 1))))
+              (set! (array-ref facts.storage-invalid (- previous 1)) true)
+              (set! (array-ref facts.storage-invalid dst) true))
+            (set! (array-ref facts.storage-owner source) (+ dst 1))
+            true))))))
 
 ;; A claimed storage slot cannot simultaneously be an independent scalar
 ;; value. Ordinary aliases created with AddrOf are checked separately below.
@@ -266,13 +256,7 @@
       (let
         [ext (& (array-ref extents e))]
         (when
-          (storage-declare!
-            facts
-            ext.block
-            ext.pos
-            ext.dst
-            ext.source
-            ext.words)
+          (storage-declare! facts ext.dst ext.source ext.words)
           (set! claimed? true))
         (set! e (+ e 1))))
     ;; Pass 1 only reads `storage-owner`; if no extent claimed any slot,
@@ -292,7 +276,7 @@
                   (let
                     [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
                     (match instr
-                      [(ir.CompilerIrInstr.AddrOf dst source _)
+                      [(ir.CompilerIrInstr.AddrOf dst source _ _)
                         (when
                           (and
                             (>= source 0)
@@ -353,9 +337,8 @@
 
 (define (addressed-range
   [facts : (& facts (StorageFacts blocks params))]
-  [dst : i64]
-  [source : i64]) : StorageRange
-  (if (or (not (single? facts dst)) (not (single? facts source)))
+  [dst : i64]) : StorageRange
+  (if (not (single? facts dst))
     (StorageRange.Unknown)
     (if (>= dst (array-length facts.storage-words))
       (StorageRange.Unproven)
@@ -364,7 +347,7 @@
         (cond
           [(array-ref facts.storage-invalid dst) (StorageRange.Unknown)]
           [(= words 0) (StorageRange.Unproven)]
-          [(> words 0) (StorageRange.Range source (* words 8) 8)]
+          [(> words 0) (StorageRange.Range dst (* words 8) 8)]
           [else (StorageRange.Unknown)])))))
 
 ;; Power-of-two stack alignment `A` in `16..4096` for an alignment mask `-A`,
@@ -435,7 +418,7 @@
           (match (ir.compiler-ir-block-seq-borrow facts.blocks block)
             [(ir.CompilerIrBlock.Block _ instrs)
               (match (ir.compiler-ir-instr-seq-borrow instrs position)
-                [(ir.CompilerIrInstr.Alloc _ ty)
+                [(ir.CompilerIrInstr.AddrOf _ _ _ ty)
                   (ast.ast-type-abi-eq-with-seg-bases? facts.bases output ty)]
                 [_ false])]))))))
 
@@ -503,8 +486,8 @@
                 (match (ir.compiler-ir-block-seq-borrow facts.blocks block)
                   [(ir.CompilerIrBlock.Block _ instrs)
                     (match (ir.compiler-ir-instr-seq-borrow instrs position)
-                      [(ir.CompilerIrInstr.AddrOf dst source _storage-words)
-                        (addressed-range facts dst source)]
+                      [(ir.CompilerIrInstr.AddrOf dst _ _ _)
+                        (addressed-range facts dst)]
                       [(ir.CompilerIrInstr.Mov _ source _)
                         (range-with-globals facts globals source budget)]
                       [(ir.CompilerIrInstr.Cast _ source from to)

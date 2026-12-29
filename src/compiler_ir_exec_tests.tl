@@ -154,8 +154,7 @@
     "an undefined result may become anything"
     "function @f() -> i64 vars 20 {
      entry:
-       %0 = alloc i64
-       %1 = addr_of %0 storage 1
+       %1 = addr_of %0 storage 1 : i64
        %2 = load %1 : i64
        return %2
      }"
@@ -198,8 +197,7 @@
     "padding is copied, then dropped"
     "function @f(p=%0:(MutPtr u8), a=%1:i32) -> unit vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 1
+       %3 = addr_of %2 storage 1 : i64
        store_ptr %3, %1 : i32
        copy_bytes %0, %3, 8
        return
@@ -219,8 +217,7 @@
      }"
     "function @f(p=%0:(MutPtr u8), a=%1:i32) -> unit vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 1
+       %3 = addr_of %2 storage 1 : i64
        store_ptr %3, %1 : i32
        copy_bytes %0, %3, 8
        return
@@ -232,8 +229,7 @@
     "two small numbers in one word are no address"
     "function @f(p=%0:(MutPtr u8)) -> unit vars 20 {
      entry:
-       %1 = alloc i64
-       %2 = addr_of %1 storage 1
+       %2 = addr_of %1 storage 1 : i64
        store_ptr %0, 1 : i32
        %3 = gep %0, 4 : u8
        store_ptr %3, 65537 : i32
@@ -396,8 +392,7 @@
     "after an access outside its object anything goes"
     "function @f() -> i64 vars 20 {
      entry:
-       %0 = alloc i64
-       %1 = addr_of %0 storage 1
+       %1 = addr_of %0 storage 1 : i64
        %2 = gep %1, 1 : i64
        %3 = load %2 : i64
        return 1
@@ -415,8 +410,7 @@
      }"
     "function @f() -> i64 vars 20 {
      entry:
-       %0 = alloc i64
-       %1 = addr_of %0 storage 1
+       %1 = addr_of %0 storage 1 : i64
        %2 = gep %1, 1 : i64
        %3 = load %2 : i64
        return 2
@@ -519,8 +513,7 @@
     "function @f(p=%0:(MutPtr u8)) -> i64 vars 4 {
      entry:
        %1 = call fill(%0) : unit
-       %2 = alloc i64
-       %3 = addr_of %2 storage 1
+       %3 = addr_of %2 storage 1 : i64
        copy_bytes %0, %3, 8
        return 0
      }")
@@ -535,8 +528,7 @@
     "function @f(p=%0:(MutPtr (MutPtr i64))) -> i64 vars 20 {
      entry:
        %1 = load %0 : u64
-       %3 = alloc i64
-       %4 = addr_of %3 storage 1
+       %4 = addr_of %3 storage 1 : i64
        store_ptr %4, %1 : u64
        %5 = load %4 : (MutPtr i64)
        %2 = load %5 : i64
@@ -548,14 +540,14 @@
     "function @f() -> i64 vars 20 {
      entry:
        %0 = mov 5 : i64
-       %1 = addr_of %0 storage 1
+       %1 = addr_of %0 storage 1 : i64
        store_ptr %1, 6 : i64
        return %0
      }"
     "function @f() -> i64 vars 20 {
      entry:
        %0 = mov 5 : i64
-       %1 = addr_of %0 storage 1
+       %1 = addr_of %0 storage 1 : i64
        store_ptr %1, 6 : i64
        return 5
      }"))
@@ -726,8 +718,7 @@
     (with-callees
       "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 1
+       %3 = addr_of %2 storage 1 : i64
        store_ptr %3, %0 : i64
        %4 = call set(%3) : unit
        %5 = load %3 : i64
@@ -735,8 +726,7 @@
      }")
     "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 1
+       %3 = addr_of %2 storage 1 : i64
        store_ptr %3, %0 : i64
        %4 = call set(%3) : unit
        return %0
@@ -746,8 +736,7 @@
     (with-callees
       "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 1
+       %3 = addr_of %2 storage 1 : i64
        store_ptr %3, %0 : i64
        %4 = call get(%3) : i64
        %5 = load %3 : i64
@@ -755,8 +744,7 @@
      }")
     "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 1
+       %3 = addr_of %2 storage 1 : i64
        store_ptr %3, %0 : i64
        %4 = call get(%3) : i64
        return %0
@@ -782,8 +770,7 @@
     (with-callees
       "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 1
+       %3 = addr_of %2 storage 1 : i64
        copy_bytes %3, %0, 8
        %4 = call get(%3) : i64
        return %4
@@ -803,25 +790,20 @@
      }
      function @f(a=%0:i64) -> i64 vars 20 {
      entry:
-       %1 = alloc i64
-       %2 = addr_of %1 storage 1
+       %2 = addr_of %1 storage 1 : i64
        store_ptr %2, 1 : i64
-       %5 = alloc i64
-       %6 = addr_of %5 storage 1
+       %6 = addr_of %5 storage 1 : i64
        store_ptr %6, 3 : i64
-       %7 = alloc i64
-       %8 = addr_of %7 storage 1
+       %8 = addr_of %7 storage 1 : i64
        store_ptr %8, %6 : u64
        %9 = call deep(%8) : i64
        return %9
      }"
     "function @f(a=%0:i64) -> i64 vars 20 {
      entry:
-       %5 = alloc i64
-       %6 = addr_of %5 storage 1
+       %6 = addr_of %5 storage 1 : i64
        store_ptr %6, 3 : i64
-       %7 = alloc i64
-       %8 = addr_of %7 storage 1
+       %8 = addr_of %7 storage 1 : i64
        store_ptr %8, %6 : u64
        %9 = call deep(%8) : i64
        return %9
@@ -836,9 +818,7 @@
      }
      function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
      entry:
-       %2 = alloc i64
-       %5 = alloc i64
-       %3 = addr_of %5 storage 2
+       %3 = addr_of %5 storage 2 : i64
        copy_bytes %3, %0, 12
        %4 = call any(%3, %1) : i64
        return %4
@@ -859,9 +839,7 @@
      }
      function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
      entry:
-       %2 = alloc i64
-       %5 = alloc i64
-       %3 = addr_of %5 storage 2
+       %3 = addr_of %5 storage 2 : i64
        copy_bytes %3, %0, 16
        %6 = gep %3, 1 : i64
        store_ptr %6, 77 : i64
@@ -902,12 +880,11 @@
        return %1
      }"))
 
-;; One `alloc` makes the whole object: its words follow from `addr_of`'s extent.
+;; `addr_of` names the whole object: its extent says how many words there are.
 (define (last-word) : String
   "function @f(a=%0:i64) -> i64 vars 20 {
      entry:
-       %5 = alloc (Array i64 4)
-       %6 = addr_of %5 storage 4
+       %6 = addr_of %5 storage 4 : (Array i64 4)
        store_ptr %6, 1 : i64
        %7 = gep %6, 2 : i64
        store_ptr %7, 3 : i64
@@ -932,8 +909,7 @@
     (last-word)
     "function @f(a=%0:i64) -> i64 vars 20 {
      entry:
-       %5 = alloc (Array i64 4)
-       %6 = addr_of %5 storage 4
+       %6 = addr_of %5 storage 4 : (Array i64 4)
        store_ptr %6, 1 : i64
        %7 = gep %6, 2 : i64
        store_ptr %7, 3 : i64
@@ -946,8 +922,7 @@
     (last-word)
     "function @f(a=%0:i64) -> i64 vars 20 {
      entry:
-       %5 = alloc (Array i64 4)
-       %6 = addr_of %5 storage 4
+       %6 = addr_of %5 storage 4 : (Array i64 4)
        store_ptr %6, 1 : i64
        %8 = gep %6, 3 : i64
        %9 = load %8 : i64
@@ -959,8 +934,7 @@
     (last-word)
     "function @f(a=%0:i64) -> i64 vars 20 {
      entry:
-       %5 = alloc (Array i64 4)
-       %6 = addr_of %5 storage 2
+       %6 = addr_of %5 storage 2 : (Array i64 4)
        store_ptr %6, 1 : i64
        %8 = gep %6, 3 : i64
        store_ptr %8, 4 : i64
@@ -972,8 +946,7 @@
     "undefined"
     "function @f(a=%0:i64) -> i64 vars 20 {
      entry:
-       %5 = alloc (Array i64 4)
-       %6 = addr_of %5 storage 4
+       %6 = addr_of %5 storage 4 : (Array i64 4)
        %8 = gep %6, 3 : i64
        store_ptr %8, 4 : i64
        jump head
@@ -991,8 +964,7 @@
        jump head
      head:
        %1 = phi [0, entry], [%10, head] : i64
-       %5 = alloc (Array i64 4)
-       %6 = addr_of %5 storage 4
+       %6 = addr_of %5 storage 4 : (Array i64 4)
        %8 = gep %6, 3 : i64
        %9 = load %8 : i64
        %10 = add %1, 1 : i64
@@ -1009,8 +981,7 @@
     (with-long-fill
       "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 4688 align 8 output (Array i64 586) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 586)) {
      entry:
-       %2 = alloc (Array i64 585)
-       %3 = addr_of %2 storage 585
+       %3 = addr_of %2 storage 585 : (Array i64 585)
        %4 = call fill([sret arg 0] %3, %1) : u64
        %5 = gep %0, 8 : u8
        %6 = call tl_memcpy(%5, %3, 4680) : unit
@@ -1034,8 +1005,7 @@
      }")
     "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 4688 align 8 output (Array i64 586) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 586)) {
      entry:
-       %2 = alloc (Array i64 585)
-       %3 = addr_of %2 storage 585
+       %3 = addr_of %2 storage 585 : (Array i64 585)
        %4 = call fill([sret arg 0] %3, %1) : u64
        %5 = gep %0, 8 : u8
        %6 = call tl_memcpy(%5, %3, 4600) : unit
@@ -1046,8 +1016,7 @@
     (with-fill
       "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
      entry:
-       %2 = alloc (Array i64 4)
-       %3 = addr_of %2 storage 4
+       %3 = addr_of %2 storage 4 : (Array i64 4)
        %4 = call fill([sret arg 0] %3, %1) : u64
        %5 = call send(%3, 0) : unit
        copy_bytes %0, %3, 32
@@ -1065,8 +1034,7 @@
     (with-fill
       "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
      entry:
-       %2 = alloc (Array i64 4)
-       %3 = addr_of %2 storage 4
+       %3 = addr_of %2 storage 4 : (Array i64 4)
        %4 = call fill([sret arg 0] %3, %1) : u64
        %5 = call send(%3, 0) : unit
        copy_bytes %0, %3, 32
@@ -1088,8 +1056,7 @@
     (with-send
       "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 4
+       %3 = addr_of %2 storage 4 : i64
        store_ptr %3, %0 : i64
        %5 = gep %3, 2 : i64
        store_ptr %5, %0 : i64
@@ -1098,8 +1065,7 @@
      }")
     "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 4
+       %3 = addr_of %2 storage 4 : i64
        store_ptr %3, %0 : i64
        %4 = gep %3, 1 : i64
        store_ptr %4, 0 : i64
@@ -1114,8 +1080,7 @@
     (with-send
       "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 4
+       %3 = addr_of %2 storage 4 : i64
        store_ptr %3, %0 : i64
        %5 = gep %3, 2 : i64
        store_ptr %5, %0 : i64
@@ -1124,8 +1089,7 @@
      }")
     "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 4
+       %3 = addr_of %2 storage 4 : i64
        store_ptr %3, %0 : i64
        %5 = gep %3, 2 : i64
        store_ptr %5, 0 : i64
@@ -1138,8 +1102,7 @@
     (with-send
       "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 4
+       %3 = addr_of %2 storage 4 : i64
        store_ptr %3, %0 : i64
        %4 = gep %3, 1 : i64
        store_ptr %4, 0 : i64
@@ -1150,8 +1113,7 @@
      }")
     "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 4
+       %3 = addr_of %2 storage 4 : i64
        store_ptr %3, %0 : i64
        %5 = gep %3, 2 : i64
        store_ptr %5, %0 : i64
@@ -1299,8 +1261,7 @@
      }
      function @reset(n=%0:i64, p=%1:u64) -> unit vars 8 {
      entry:
-       %2 = alloc (__tl_dyn-array i64)
-       %3 = addr_of %2 storage 2
+       %3 = addr_of %2 storage 2 : (__tl_dyn-array i64)
        %4 = call make([sret arg 0] %3, %0) : u64
        copy_bytes &@ga, %3, 16
        store_ptr &@gb, %1 : u64
@@ -1341,8 +1302,7 @@
      }
      function @reset(n=%0:i64, p=%1:u64) -> unit vars 8 {
      entry:
-       %2 = alloc (__tl_dyn-array i64)
-       %3 = addr_of %2 storage 2
+       %3 = addr_of %2 storage 2 : (__tl_dyn-array i64)
        %4 = call make([sret arg 0] %3, %0) : u64
        copy_bytes &@ga, %3, 16
        store_ptr &@gb, %1 : u64
@@ -1656,10 +1616,8 @@
   (str_cat.str-cat
     "function @w(p=%0:(MutPtr i64), q=%1:(MutPtr (MutPtr i64)), c=%2:bool) -> unit vars 12 {
      entry:
-       %4 = alloc i64
-       %5 = addr_of %4 storage 1
-       %6 = alloc i64
-       %7 = addr_of %6 storage 1
+       %5 = addr_of %4 storage 1 : i64
+       %7 = addr_of %6 storage 1 : i64
        %8 = load %1 : (MutPtr i64)
        branch %2, yes, no
      yes:
@@ -1934,8 +1892,7 @@
     (alarm-with-layout
       "function @f() -> bool vars 20 {
      entry:
-       %0 = alloc Pair
-       %1 = addr_of %0 storage 5
+       %1 = addr_of %0 storage 5 : Pair
        %4 = call w([sret arg 0] %1) : u64
        %5 = gep %1, 32 : u8
        %2 = load %5 : i64
@@ -1944,8 +1901,7 @@
      }"
       "function @f() -> bool vars 20 {
      entry:
-       %0 = alloc Pair
-       %1 = addr_of %0 storage 5
+       %1 = addr_of %0 storage 5 : Pair
        %4 = call w([sret arg 0] %1) : u64
        return false
      }")
@@ -1955,8 +1911,7 @@
     (alarm-with-layout
       "function @f(p=%0:(MutPtr u8)) -> unit vars 20 {
      entry:
-       %2 = alloc Pair
-       %1 = addr_of %2 storage 5
+       %1 = addr_of %2 storage 5 : Pair
        %4 = call w([sret arg 0] %1) : u64
        %5 = gep %0, 576 : u8
        copy_bytes %5, %1, 40
@@ -2012,22 +1967,18 @@
     "extern @keep symbol \"keep\" : (-> (Ptr u8) unit) abi c
      function @f() -> unit vars 20 {
      entry:
-       %0 = alloc i64
-       %1 = addr_of %0 storage 1
+       %1 = addr_of %0 storage 1 : i64
        store_ptr %1, 5 : i64
-       %2 = alloc u64
-       %3 = addr_of %2 storage 1
+       %3 = addr_of %2 storage 1 : u64
        store_ptr %3, %1 : u64
        %4 = call keep(%3) : unit
        return
      }"
     "function @f() -> unit vars 20 {
      entry:
-       %0 = alloc i64
-       %1 = addr_of %0 storage 1
+       %1 = addr_of %0 storage 1 : i64
        store_ptr %1, 6 : i64
-       %2 = alloc u64
-       %3 = addr_of %2 storage 1
+       %3 = addr_of %2 storage 1 : u64
        store_ptr %3, %1 : u64
        %4 = call keep(%3) : unit
        return
@@ -2055,8 +2006,7 @@
     "extern @out symbol \"out\" : (-> i64 unit) abi c
      function @f() -> i64 vars 20 {
      entry:
-       %0 = alloc i64
-       %1 = addr_of %0 storage 1
+       %1 = addr_of %0 storage 1 : i64
        %2 = gep %1, 1 : i64
        %4 = call out(1) : unit
        %3 = load %2 : i64
@@ -2074,8 +2024,7 @@
     "extern @out symbol \"out\" : (-> i64 unit) abi c
      function @f() -> unit vars 20 {
      entry:
-       %0 = alloc i64
-       %1 = addr_of %0 storage 1
+       %1 = addr_of %0 storage 1 : i64
        %2 = gep %1, 1 : i64
        %4 = call out(1) : unit
        %3 = load %2 : i64
@@ -2265,8 +2214,7 @@
        branch %2, more, done
      more:
        %3 = sub %1, 1 : i64
-       %4 = alloc (Array i64 3)
-       %5 = addr_of %4 storage 3
+       %5 = addr_of %4 storage 3 : (Array i64 3)
        %6 = call f([sret arg 0] %5, %3) : u64
        copy_bytes %0, %5, 24
        return %0
@@ -2297,8 +2245,7 @@
        branch %2, more, done
      more:
        %3 = sub %1, 1 : i64
-       %4 = alloc (Array i64 3)
-       %5 = addr_of %4 storage 3
+       %5 = addr_of %4 storage 3 : (Array i64 3)
        %6 = call f([sret arg 0] %5, %3) : u64
        copy_bytes %0, %0, 24
        return %0
@@ -2386,11 +2333,9 @@
     "a pair with a local address, stored whole or in halves"
     "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 1
+       %3 = addr_of %2 storage 1 : i64
        store_ptr %3, 1 : i64
-       %4 = alloc i64
-       %5 = addr_of %4 storage 1
+       %5 = addr_of %4 storage 1 : i64
        store_ptr %5, 5 : i64
        %6 = pack [%5, %1] : String
        store_ptr %0, %6 : String
@@ -2398,8 +2343,7 @@
      }"
     "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
      entry:
-       %4 = alloc i64
-       %5 = addr_of %4 storage 1
+       %5 = addr_of %4 storage 1 : i64
        store_ptr %5, 5 : i64
        store_ptr %0, %5 : u64
        %7 = gep %0, 8 : u8
@@ -2412,11 +2356,9 @@
     "object"
     "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 1
+       %3 = addr_of %2 storage 1 : i64
        store_ptr %3, 1 : i64
-       %4 = alloc i64
-       %5 = addr_of %4 storage 1
+       %5 = addr_of %4 storage 1 : i64
        store_ptr %5, 5 : i64
        %6 = pack [%5, %1] : String
        store_ptr %0, %6 : String
@@ -2424,8 +2366,7 @@
      }"
     "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
      entry:
-       %4 = alloc i64
-       %5 = addr_of %4 storage 1
+       %5 = addr_of %4 storage 1 : i64
        store_ptr %5, 5 : i64
        store_ptr %0, %5 : u64
        %7 = gep %0, 8 : u8
@@ -2437,11 +2378,9 @@
     "a number computed from an address, a dead local gone"
     "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 1
+       %3 = addr_of %2 storage 1 : i64
        store_ptr %3, 1 : i64
-       %4 = alloc i64
-       %5 = addr_of %4 storage 1
+       %5 = addr_of %4 storage 1 : i64
        store_ptr %5, 5 : i64
        %6 = cast %5 : u64 to i64
        %7 = sub 7, %6 : i64
@@ -2450,8 +2389,7 @@
      }"
     "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
      entry:
-       %4 = alloc i64
-       %5 = addr_of %4 storage 1
+       %5 = addr_of %4 storage 1 : i64
        store_ptr %5, 5 : i64
        %6 = cast %5 : u64 to i64
        %7 = sub 7, %6 : i64
@@ -2463,11 +2401,9 @@
     "object"
     "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
      entry:
-       %2 = alloc i64
-       %3 = addr_of %2 storage 1
+       %3 = addr_of %2 storage 1 : i64
        store_ptr %3, 1 : i64
-       %4 = alloc i64
-       %5 = addr_of %4 storage 1
+       %5 = addr_of %4 storage 1 : i64
        store_ptr %5, 5 : i64
        %6 = cast %5 : u64 to i64
        %7 = sub 7, %6 : i64
@@ -2476,8 +2412,7 @@
      }"
     "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
      entry:
-       %4 = alloc i64
-       %5 = addr_of %4 storage 1
+       %5 = addr_of %4 storage 1 : i64
        store_ptr %5, 5 : i64
        %6 = cast %5 : u64 to i64
        %7 = sub 8, %6 : i64
@@ -2706,8 +2641,7 @@
   (str_cat.str-cat
     "function @f(n=%0:i64, b=%1:u8, c=%2:bool) -> i64 vars 20 {
      entry:
-       %3 = alloc bool
-       %4 = addr_of %3 storage 1
+       %4 = addr_of %3 storage 1 : bool
        store_ptr %4, true : bool
        %5 = "
     call
@@ -2724,8 +2658,7 @@
   (str_cat.str-cat
     "function @f(n=%0:i64, b=%1:u8, c=%2:bool) -> i64 vars 20 {
      entry:
-       %3 = alloc bool
-       %4 = addr_of %3 storage 1
+       %4 = addr_of %3 storage 1 : bool
        store_ptr %4, true : bool
        %5 = "
     call
@@ -2764,8 +2697,7 @@
     (with-setters (with-branch "call even(%4, %0)"))
     "function @f(n=%0:i64, b=%1:u8, c=%2:bool) -> i64 vars 20 {
      entry:
-       %3 = alloc bool
-       %4 = addr_of %3 storage 1
+       %4 = addr_of %3 storage 1 : bool
        store_ptr %4, true : bool
        %5 = call even(%4, %0) : unit
        return 1
@@ -2789,8 +2721,7 @@
       "come together"
       (str_cat.str-cat
         (string.copy head)
-        "%4 = alloc i64
-       %5 = addr_of %4 storage 1
+        "%5 = addr_of %4 storage 1 : i64
        store_ptr %5, %3 : i64
        %6 = load %5 : i64
        return %6
@@ -2829,8 +2760,7 @@
   (str_cat.str-cat
     "function @f(p=%0:(Ptr u8), i=%1:i64, j=%2:i64) -> i64 vars 20 {
      entry:
-       %3 = alloc i64
-       %4 = addr_of %3 storage 1
+       %4 = addr_of %3 storage 1 : i64
        copy_bytes %4, %0, "
     bytes
     "
@@ -2873,8 +2803,7 @@
        %5 = cast %4 : u8 to i64")
     "function @f(p=%0:(Ptr u8), i=%1:i64, j=%2:i64) -> i64 vars 20 {
      entry:
-       %3 = alloc i64
-       %4 = addr_of %3 storage 1
+       %4 = addr_of %3 storage 1 : i64
        copy_bytes %4, %0, 4
        %6 = gep %4, 3 : u8
        store_ptr %6, 7 : u8
@@ -2893,8 +2822,7 @@
   (same!
     "two of two bytes each, copied"
     (with-reader
-      "%6 = alloc i64
-       %7 = addr_of %6 storage 1
+      "%7 = addr_of %6 storage 1 : i64
        bounds_check %1, 2 message \"m\"
        %8 = mul %1, 2 : i64
        %9 = gep %0, %8 : u8
@@ -2905,8 +2833,7 @@
     (with-copy "4"))
   (reads-more!
     "two of three bytes each, copied"
-    "%6 = alloc i64
-       %7 = addr_of %6 storage 1
+    "%7 = addr_of %6 storage 1 : i64
        bounds_check %1, 2 message \"m\"
        %8 = mul %1, 3 : i64
        %3 = gep %0, %8 : u8
@@ -2930,7 +2857,7 @@
   (reads-more!
     "a copy that is stored to after the check"
     "%6 = mov %2 : i64
-       %7 = addr_of %6 storage 1
+       %7 = addr_of %6 storage 1 : i64
        bounds_check %2, 4 message \"m\"
        store_ptr %7, %1 : i64
        %3 = gep %0, %6 : u8

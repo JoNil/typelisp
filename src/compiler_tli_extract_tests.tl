@@ -2083,8 +2083,7 @@
       (&
         (irt.blocks
           "entry:
-             %13 = alloc (Array i64 13)
-             %14 = addr_of %13 storage 13
+             %14 = addr_of %13 storage 13 : (Array i64 13)
              store_ptr %14, %0 : i64
              return %0")))
     "a body of 16")
@@ -2093,8 +2092,7 @@
       (&
         (irt.blocks
           "entry:
-             %14 = alloc (Array i64 14)
-             %15 = addr_of %14 storage 14
+             %15 = addr_of %14 storage 14 : (Array i64 14)
              store_ptr %15, %0 : i64
              return %0")))
     "a body of 17"))

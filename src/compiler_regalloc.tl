@@ -1388,8 +1388,8 @@
 ;; or a fat-string descriptor pointer). Their VALUES are register-sized, so a var
 ;; of one of these types can live in a callee-saved register exactly like a raw
 ;; pointer — the backend already moves them with a plain movq. Values whose
-;; address is taken (AddrOf source) or that name a stack object (Alloc) stay on
-;; the stack via the memory rule, so register homing here is safe. Zero-sized
+;; address is taken (AddrOf and Lend sources) stay on the stack via the memory
+;; rule, so register homing here is safe. Zero-sized
 ;; AstType.Expr/AstType.ExprList are excluded.
 (define (compiler-reg-handle-type? [ty : (& ty ast.AstType)]) : bool
   (match ty
@@ -1516,7 +1516,7 @@
     (when
       (>= dst 0)
       (match instr
-        [(or (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _))
+        [(or (AddrOf _ _ _ _) (Lend _ _ _) (Gep _ _ _ _))
           (compiler-reg-var-type-array-set!
             present
             types
@@ -1880,7 +1880,7 @@
                   [d : i64 (ir.compiler-ir-instr-dst ins)]
                   [m : i64 (compiler-reg-ext-instr types ins)]
                   (match ins
-                    [(or (AddrOf _ s _) (Lend _ (Var s) _))
+                    [(or (AddrOf _ s _ _) (Lend _ (Var s) _))
                       (when (and (>= s 0) (< s vars)) (set! (array-ref e s) 1))]
                     [_ unit])
                   (when
@@ -7369,9 +7369,7 @@
                 [ic : i64 instrs.len]
                 (for [j (iterator.range 0 ic)]
                   (match (ir.compiler-ir-instr-seq-borrow instrs j)
-                    [(Alloc dst _)
-                      (compiler-reg-bit-builder-set! (&mut buf) 4 dst)]
-                    [(or (AddrOf _ src _) (Lend _ (Var src) _))
+                    [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
                       (compiler-reg-bit-builder-set! (&mut buf) 4 src)]
                     [_ unit])))]))
         (compiler-reg-bit-builder-freeze (& buf)))]))
@@ -12605,7 +12603,7 @@
   [addressed : (&mut addressed (__tl_dyn-array i64))]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (match (& instr)
-    [(AddrOf _ src storage-words)
+    [(AddrOf _ src storage-words _)
       (when
         (and (>= src 0) (< src (array-length marks)))
         (set! (array-ref marks src) true))
@@ -13069,7 +13067,7 @@
   [instr : (& ir.CompilerIrInstr)]
   [frozen? : bool]) : bool
   (match instr
-    [(or (Call _ _ _ _) (Alloc _ _)) false]
+    [(Call _ _ _ _) false]
     [(BoundsCheck _ _ _) true]
     [_
       (match (ir.compiler-ir-instr-effect instr)
@@ -13290,7 +13288,7 @@
             [_ unit])]
         ;; Taking a var's address needs its real storage; poison it so it is
         ;; never rematerialised (its slot must hold the value).
-        [(or (AddrOf _ src _) (Lend _ (Var src) _))
+        [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
           (when
             (if (>= src 0)
               (< src (array-length flags))
@@ -13515,7 +13513,7 @@
 ;; inline global (#12722).
 ;;
 ;; Anything else that may write memory -- a field/unclassified `StorePtr`, a
-;; `Store g`, `CopyBytes`, an `Alloc`, a call whose summary is not pure or
+;; `Store g`, `CopyBytes`, a call whose summary is not pure or
 ;; read-only, a vector/predicated store, a syscall, or an element store of the
 ;; byte/unknown class -- clears `cells-clean`: with no such instruction present,
 ;; the only writers left are element stores, so a read of a named global CELL is
@@ -24253,7 +24251,7 @@
   [edge-callee : (&mut reg_ids.Vec)]
   [edge-arg : (&mut reg_ids.Vec)]) : i64
   (match instr
-    [(or (Mov _ _ _) (Phi _ _ _) (Load _ _ _) (CopyBytes _ _ _) (Alloc _ _)
+    [(or (AddrOf _ _ _ _) (Mov _ _ _) (Phi _ _ _) (Load _ _ _) (CopyBytes _ _ _)
          (LaneId _ _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _) (Jump _))
       0]
     [(Gep _ _ idx _) (compiler-reg-nocapture-value-origin origin idx)]
@@ -24302,7 +24300,6 @@
         edge-bits
         edge-callee
         edge-arg)]
-    [(AddrOf _ src _) (compiler-reg-nocapture-var-origin origin src)]
     [(Return maybe-val)
       (match maybe-val
         [(Some v) (compiler-reg-nocapture-value-origin origin v)]
@@ -25378,7 +25375,7 @@
       (if (and
         (< v (array-length orig-starts))
         (>= (array-ref orig-starts v) 0)
-        ;; Storage-identity vars (`Alloc` destinations and `AddrOf`
+        ;; Storage-identity vars (`AddrOf` and `Lend`
         ;; sources) need their own formula slot to hold the bytes whose
         ;; address is exposed. If coalescing merged them into a register
         ;; root, do not inherit that home; the original copy remains and
@@ -28977,7 +28974,7 @@
                 (for [ii
                   (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
                   (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                    [(or (AddrOf _ src _) (Lend _ (Var src) _))
+                    [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
                       (when
                         (live.compiler-live-set-contains? group-vars src)
                         (set! out (live.compiler-live-set-insert out src)))]
@@ -29075,7 +29072,7 @@
                           (compiler-reg-const-pack-reject-value!
                             (&mut ok)
                             (& target))]
-                        [(AddrOf _ src _)
+                        [(AddrOf _ src _ _)
                           (when
                             (and (>= src 0) (< src vars))
                             (set! (array-ref ok src) 0))]
@@ -31246,12 +31243,7 @@
                         (let
                           [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
                           (match instr
-                            [(Alloc dst _)
-                              (compiler-reg-bit-builder-set!
-                                (&mut storage-buf)
-                                var-words
-                                dst)]
-                            [(or (AddrOf _ src _) (Lend _ (Var src) _))
+                            [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
                               (compiler-reg-bit-builder-set!
                                 (&mut storage-buf)
                                 var-words
@@ -33879,7 +33871,7 @@
       [(Block _ instrs)
         (for [index (iterator.range 0 instrs.len)]
           (match (ir.compiler-ir-instr-seq-borrow instrs index)
-            [(AddrOf _ src extent)
+            [(AddrOf _ src extent _)
               (when
                 (> extent (array-ref words src))
                 (set! (array-ref words src) extent))]
@@ -34366,7 +34358,7 @@
   [range-of-var : (&mut range-of-var (__tl_dyn-array i64))]
   [range-base : (&mut range-base (__tl_dyn-array i64))]
   [range-size : (&mut range-size (__tl_dyn-array i64))]
-  [range-alloc-pos : (&mut range-alloc-pos (__tl_dyn-array i64))]
+  [range-first-pos : (&mut range-first-pos (__tl_dyn-array i64))]
   [range-count : i64]) : i64
   (let
     [slots (& instrs.slots)]
@@ -34374,18 +34366,16 @@
     [ranges : i64 range-count]
     (for [i (iterator.range 0 len)]
       (match (& (array-ref slots i))
-        [(AddrOf _ src _)
-          (let
-            [words : i64 (ir.compiler-ir-object-words instrs i)]
-            (when
-              (and (> words 0) (< ranges (array-length range-base)))
-              (set! (array-ref range-base ranges) src)
-              (set! (array-ref range-size ranges) words)
-              (set!
-                (array-ref range-alloc-pos ranges)
-                (+ block-start-point (* 2 (- i 1))))
-              (set! (array-ref range-of-var src) ranges)
-              (+= ranges 1)))]
+        [(AddrOf _ src words _)
+          (when
+            (< (array-ref range-of-var src) 0)
+            (set! (array-ref range-base ranges) src)
+            (set! (array-ref range-size ranges) words)
+            (set!
+              (array-ref range-first-pos ranges)
+              (+ block-start-point (* 2 i)))
+            (set! (array-ref range-of-var src) ranges)
+            (+= ranges 1))]
         [_ unit]))
     ranges))
 
@@ -34394,7 +34384,7 @@
   [range-of-var : (&mut range-of-var (__tl_dyn-array i64))]
   [range-base : (&mut range-base (__tl_dyn-array i64))]
   [range-size : (&mut range-size (__tl_dyn-array i64))]
-  [range-alloc-pos : (&mut range-alloc-pos (__tl_dyn-array i64))]
+  [range-first-pos : (&mut range-first-pos (__tl_dyn-array i64))]
   [range-count : i64]) : i64
   (match blocks
     [(Array seq)
@@ -34412,7 +34402,7 @@
                   range-of-var
                   range-base
                   range-size
-                  range-alloc-pos
+                  range-first-pos
                   count))
               (+= point (* 2 (ir.compiler-ir-instr-seq-count (& instrs))))]))
         count)]))
@@ -34495,7 +34485,7 @@
   [roots : (&mut roots (__tl_dyn-array i64))]
   [invalid : (&mut invalid (__tl_dyn-array bool))]) : i64
   (match instr
-    [(or (AddrOf dst src _) (Lend dst (Var src) _))
+    [(or (AddrOf dst src _ _) (Lend dst (Var src) _))
       (compiler-reg-color-propagate-root-code
         (if (and (>= src 0) (< src (array-length range-of-var)))
           (compiler-reg-color-set-root!
@@ -34960,9 +34950,9 @@
         inputs)]
     ;; These read no operand that invalidates a colour. Pack is not exempt:
     ;; its words can retain a storage address after the tracked pointer dies.
-    [(or (Alloc _ _) (AddrOf _ _ _) (Load _ _ _) (CopyBytes _ _ _)
-         (LaneId _ _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _) (Jump _)
-         (Word _ _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
+    [(or (AddrOf _ _ _ _) (Load _ _ _) (CopyBytes _ _ _) (LaneId _ _ _)
+         (EntryArgc _) (EntryArgv _) (EntryEnvp _) (Jump _) (Word _ _ _ _)
+         (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
          (TotalEnumSwitch _ _ _ _ _))
       unit]
     [_
@@ -35027,9 +35017,9 @@
 ;; single-AddrOf rule so multiple AddrOfs of the same object can merge into
 ;; one live interval instead of dropping reuse.
 ;; Invalidates a range when:
-;;  - the object does not have exactly one definition;
+;;  - something defines the object;
 ;;  - the object is read directly as a non-AddrOf scalar value;
-;;  - another AddrOf of the object declares more words.
+;;  - another AddrOf of the object declares other words.
 (define (compiler-reg-color-validate-storage-instr!
   [instr : (& ir.CompilerIrInstr)]
   [range-of-var : (& (__tl_dyn-array i64))]
@@ -35039,7 +35029,7 @@
   [range-addr-of-count : (&mut range-addr-of-count (__tl_dyn-array i64))]
   [invalid : (&mut invalid (__tl_dyn-array bool))]) : unit
   (match instr
-    [(AddrOf _ src storage-words)
+    [(AddrOf _ src storage-words _)
       (when
         (and (>= src 0) (< src vars))
         (let
@@ -35048,7 +35038,7 @@
             (>= r 0)
             (+= (array-ref range-addr-of-count r) 1)
             (when
-              (> storage-words (array-ref range-size r))
+              (!= storage-words (array-ref range-size r))
               (set! (array-ref invalid r) true)))))]
     [_
       (let
@@ -35099,7 +35089,7 @@
             (< base 0)
             (>= base vars)
             (>= base (array-length defs))
-            (!= (array-ref defs base) 1))
+            (!= (array-ref defs base) 0))
           (set! (array-ref invalid r) true))))
     (match blocks
       [(Array seq)
@@ -35120,12 +35110,12 @@
 
 ;; When a storage range has multiple AddrOfs, its storage may carry state
 ;; between them across a loop backedge even when individual pointer intervals
-;; are disjoint inside the loop body. Extend such ranges from their Alloc point
+;; are disjoint inside the loop body. Extend such ranges from their first AddrOf
 ;; across every enclosing backward edge to a fixed point (and invalidate if the
-;; Alloc does not precede the range start in block layout order).
+;; first AddrOf does not precede the range start in block layout order).
 (define (compiler-reg-color-extend-multi-addr-of-ranges!
   [blocks : (& ir.CompilerIrBlockList)]
-  [range-alloc-pos : (& (__tl_dyn-array i64))]
+  [range-first-pos : (& (__tl_dyn-array i64))]
   [range-addr-of-count : (& (__tl_dyn-array i64))]
   [range-starts : (&mut (__tl_dyn-array i64))]
   [range-ends : (&mut (__tl_dyn-array i64))]
@@ -35142,10 +35132,10 @@
           (< (array-ref range-starts r) max-start))
         (set! any-multi? true)
         (let
-          [alloc-pos : i64 (array-ref range-alloc-pos r)]
-          (if (or (< alloc-pos 0) (> alloc-pos (array-ref range-starts r)))
+          [first-pos : i64 (array-ref range-first-pos r)]
+          (if (or (< first-pos 0) (> first-pos (array-ref range-starts r)))
             (set! (array-ref invalid r) true)
-            (set! (array-ref range-starts r) alloc-pos)))))
+            (set! (array-ref range-starts r) first-pos)))))
     (when
       any-multi?
       (match blocks
@@ -35427,7 +35417,7 @@
   [remap : (&mut remap (__tl_dyn-array i64))]
   [vars : i64]
   [from : i64]) : i64
-  ;; Detection writes `range-base`, `range-size`, and `range-alloc-pos` on
+  ;; Detection writes `range-base`, `range-size`, and `range-first-pos` on
   ;; `[0, range-count)` and no consumer reads past `range-count`. Most functions
   ;; have no storage range at all, so only those four arrays are allocated up
   ;; front and only `range-of-var` is seeded to `-1`.
@@ -35435,14 +35425,14 @@
     [range-of-var : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars -1)]
     [range-base : (__tl_dyn-array i64) (compiler-reg-make-i64-uninit vars)]
     [range-size : (__tl_dyn-array i64) (compiler-reg-make-i64-uninit vars)]
-    [range-alloc-pos : (__tl_dyn-array i64) (compiler-reg-make-i64-uninit vars)]
+    [range-first-pos : (__tl_dyn-array i64) (compiler-reg-make-i64-uninit vars)]
     [range-count : i64
       (compiler-reg-color-detect-storage-blocks
         blocks
         (&mut range-of-var)
         (&mut range-base)
         (&mut range-size)
-        (&mut range-alloc-pos)
+        (&mut range-first-pos)
         0)]
     (if (= range-count 0)
       from
@@ -35503,7 +35493,7 @@
           (& ends)
           (&mut range-starts)
           (&mut range-ends))
-        ;; Backedge and Alloc positions here come from the final blocks.
+        ;; Backedge and AddrOf positions here come from the final blocks.
         ;; After a rewrite they cannot extend a plan-coordinate interval.
         (if (> (array-length origins.sources) 0)
           (for [r (iterator.range 0 range-count)]
@@ -35512,7 +35502,7 @@
               (set! (array-ref invalid r) true)))
           (compiler-reg-color-extend-multi-addr-of-ranges!
             blocks
-            (& range-alloc-pos)
+            (& range-first-pos)
             (& range-addr-of-count)
             (&mut range-starts)
             (&mut range-ends)
@@ -36043,7 +36033,7 @@
   [var-uses : (&mut var-uses (__tl_dyn-array i64))]
   [uses : (&mut uses ir.CompilerIrUseList)]) : unit
   (match instr
-    [(or (AddrOf _ src _) (Lend _ (Var src) _))
+    [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
       (when
         (and (>= src 0) (< src vars))
         (set! (array-ref addr-taken src) true))]
@@ -36103,7 +36093,7 @@
                 [len : i64 (ir.compiler-ir-instr-seq-count instrs)]
                 (for [i (iterator.range 0 len)]
                   (match (ir.compiler-ir-instr-seq-borrow instrs i)
-                    [(or (AddrOf _ _ _) (Lend _ _ _))
+                    [(or (AddrOf _ _ _ _) (Lend _ _ _))
                       (set! has-addr-of? true)
                       (break)]
                     [_ unit])))]))])
@@ -36144,7 +36134,7 @@
                   [len : i64 (ir.compiler-ir-instr-seq-count instrs)]
                   (for [i (iterator.range 0 len)]
                     (match (ir.compiler-ir-instr-seq-borrow instrs i)
-                      [(or (AddrOf dst src _) (Lend dst (Var src) _))
+                      [(or (AddrOf dst src _ _) (Lend dst (Var src) _))
                         (when
                           (and
                             (>= dst 0)
@@ -38644,15 +38634,15 @@
         (compiler-reg-remap-value remap lhs)
         (compiler-reg-remap-value remap rhs)
         ty)]
-    [(Alloc dst ty) (Alloc (compiler-reg-remap-id remap dst) ty)]
     [(Branch condition true-label false-label)
       (Branch (compiler-reg-remap-value remap condition) true-label false-label)]
     ;; AddrOf's storage var is remapped with its dst.
-    [(AddrOf dst src storage-words)
+    [(AddrOf dst src storage-words ty)
       (AddrOf
         (compiler-reg-remap-id remap dst)
         (compiler-reg-remap-id remap src)
-        storage-words)]
+        storage-words
+        ty)]
     ;; Only the selector can change. Keep the existing case storage, as the
     ;; var remap leaves labels alone.
     [(Switch index base cases default-label ty)
@@ -40489,7 +40479,7 @@
           (compiler-reg-remat-load? src narrow-allow))
           (set! (array-ref candidates dst) 1)
           unit)]
-      [(or (AddrOf _ src _) (Lend _ (Var src) _))
+      [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
         ;; Address-taken values need stable storage. Mark the source as
         ;; poisoned so it is never treated as rematerialisable.
         (when

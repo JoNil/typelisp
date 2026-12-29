@@ -84,7 +84,7 @@
                   (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)]
                 [var : i64
                   (match ins
-                    [(or (AddrOf _ src _) (Lend _ (Var src) _)) src]
+                    [(or (AddrOf _ src _ _) (Lend _ (Var src) _)) src]
                     [_ (compiler_ir_types.compiler-ir-instr-dst-or ins -1)])]
                 (when
                   (and (>= var 0) (< var (array-length uncertain)))

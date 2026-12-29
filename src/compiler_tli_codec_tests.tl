@@ -866,6 +866,9 @@
     (le.set-u32! (&mut bytes) 0 tli.tli-magic)
     (le.set-u32! (&mut bytes) 4 1)
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.SchemaVersion))
+    ;; Schema 33 still had an `Alloc` instruction.
+    (le.set-u32! (&mut bytes) 4 33)
+    (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.SchemaVersion))
     (le.set-u32! (&mut bytes) 4 tli.tli-schema-version)
     (le.set-u32! (&mut bytes) 8 8)
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.Flags))
@@ -1135,7 +1138,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v33-wire-tags-and-digests
+  tli-v36-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -1145,7 +1148,7 @@
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
     (test.assert-i64-eq (array-length wire) 435 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 33 "wire schema")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 36 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1158,7 +1161,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "4e3243a6986d0a29abdb7a6bfcc56318d66627c62d9b5b7b808041dd1876d742"
+            "e83ac122b59dcd766457592b53c5374308ba19dd9e337eb4be7cf1568515ec68"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1168,7 +1171,7 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "7e9c3ae4bf2763faf4177c5dfccff9bd7af7a6063fdd1e1d73e0a06cd0412eac"
+              "fdf92809b7e0bf28d2dea291521974eaa1e31ac8744ccd9aefb30e64ce27aefb"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
@@ -1814,7 +1817,7 @@
     [at (tli-test-tag-at (& bytes) (& mov))]
     [decoded : tli.TliBundle (tli-test-round-trip (& bytes))]
     [summary (& (array-ref (array-ref decoded.modules 0).functions 0).summary)]
-    (test.assert-i64-eq (cast (array-ref bytes at) : i64) 27 "the last tag")
+    (test.assert-i64-eq (cast (array-ref bytes at) : i64) 26 "the last tag")
     (test.assert-true
       (match (&
         (array-ref
@@ -1823,7 +1826,7 @@
         [(tli.TliCompactInstr.Lend 2 (Var 0) (String)) true]
         [_ false])
       "a lend of a string reads back")
-    (set! (array-ref bytes at) (cast 28 : u8))
+    (set! (array-ref bytes at) (cast 27 : u8))
     (tli-test-body-tag-refused!
       (& bytes)
       summary.inline-ir-offset
