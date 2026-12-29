@@ -1571,8 +1571,8 @@ only with an expansion that gives the same declarations in the same order, each
 of its names standing for the same declaration; anything else, also an addition,
 is the diagnostic, which names both places. The same holds between packages, and
 the entry files of two packages are two modules. Additions remain possible to a
-`vector.vector` module by `sort.vec`, and to a module that no `: Module` macro
-made. Different generated identities that bind
+`vector.vector` module by `sort.vec`, and to a module created only by `: Decls`
+macros (never to a hand-written module, as below). Different generated identities that bind
 the same visible value/type/constructor/variant name are ordinary duplicate
 namespace errors, with the generated keys included in the diagnostic.
 

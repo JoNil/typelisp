@@ -384,7 +384,11 @@
     [(Unary op _) (num! w (tag op))]
     [(TupleRef _ index) (num! w index)]
     [(Borrow mutable? lifetime _) (put! w (flag! mutable?) (name! lifetime))]
-    [(BinaryData data) (text! w data)]
+    [(BinaryData data)
+      (match (& (deref data))
+        [(Stored bytes) (put! w (num! 0) (text! bytes))]
+        [(LzssSource text window)
+          (put! w (num! 1) (text! text) (text! window))])]
     [(WithRegion id items) (put! w (name! id) (num! items.len))]
     [(Let payload)
       (match payload
