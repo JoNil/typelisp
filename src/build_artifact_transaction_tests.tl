@@ -15,6 +15,7 @@
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.test)
 (import stdlib.thread)
+(import stdlib.time)
 
 (define (make-test-root [prefix : (& str)]) : String
   (match (fs.try-create-temp-dir prefix)
@@ -4497,20 +4498,19 @@
               (& test-interleave-final)
               (& test-interleave-second-payload))]
           [(= test-interleave-mode 2)
-            ;; Replace final-name with a symlink to outside sentinel post-cutover (Linux).
+            ;; Replace final-name with a pre-created symlink to outside sentinel
+            ;; post-cutover (Linux). Avoid raw `(syscall ...)` inside this cancel
+            ;; callback so `--combined` arena-escape analysis never treats it as
+            ;; an unconstrained indirect call.
             (cfg
               (not windows)
-              (begin
-                (let
-                  [_ (fs.try-remove-file-if-exists (& final-path))]
-                  unit)
-                (when
-                  (!=
-                    (linux-symlink-status
-                      (& test-interleave-symlink-target)
-                      (& final-path))
-                    0)
-                  (io.panic "post-cutover symlink swap failed")))
+              (when
+                (!=
+                  (fs.rename-status
+                    (& test-interleave-symlink-target)
+                    (& final-path))
+                  0)
+                (io.panic "post-cutover symlink swap failed"))
               unit)]
           [else unit]))))
   false)
@@ -5197,51 +5197,57 @@
               "outside sentinel completely untouched")))
         ;; B. Post-cutover symlink substitution detected without following link.
         (let
-          [v
-            (make-verified-primary
-              (& out)
-              "primary"
-              "s2.bin"
-              rooted.RegularFile
-              (txn.FileData)
-              "before-post-symlink"
-              txn.accept-all-verifier)]
-          [req
-            (txn.default-commit-request "primary" "target.bin" (txn.FileData))]
-          (set! test-interleave-out (string.copy (& out)))
-          (set! test-interleave-final (string.copy "target.bin"))
-          (set!
-            test-interleave-trigger-payload
-            (string.copy "before-post-symlink"))
-          (set! test-interleave-symlink-target (string.copy (& sentinel)))
-          (set! test-interleave-mode 2)
-          (set! test-interleave-done false)
-          (set! test-interleave-armed true)
+          [pre-sym (join-path (& root) "post-cutover-sym-swap")]
+          (test.assert-i64-eq
+            (linux-symlink-status (& sentinel) (& pre-sym))
+            0
+            "pre-create post-cutover replacement symlink")
           (let
-            [rep
-              (txn.commit-single-primary!
-                v
-                (& req)
-                txn.accept-all-verifier
-                post-cutover-interleave-hook)]
-            (set! test-interleave-armed false)
-            (test.assert-true
-              (and
-                test-interleave-done
-                rep.committed
-                (match rep.status
-                  [(CommittedCurrentVerifyFailed) true]
-                  [_ false])
-                (match rep.current-verify
-                  [(RootedError (UnsafeResolution)) true]
-                  [_ false])
-                (txn.cleanup-ok? (& rep.cleanup)))
-              "post-cutover symlink substitution refused with UnsafeResolution"))
-          (let
-            [_
-              (fs.try-remove-file-if-exists
-                (& (join-path (& out) "target.bin")))]
-            unit))
+            [v
+              (make-verified-primary
+                (& out)
+                "primary"
+                "s2.bin"
+                rooted.RegularFile
+                (txn.FileData)
+                "before-post-symlink"
+                txn.accept-all-verifier)]
+            [req
+              (txn.default-commit-request "primary" "target.bin" (txn.FileData))]
+            (set! test-interleave-out (string.copy (& out)))
+            (set! test-interleave-final (string.copy "target.bin"))
+            (set!
+              test-interleave-trigger-payload
+              (string.copy "before-post-symlink"))
+            (set! test-interleave-symlink-target (string.copy (& pre-sym)))
+            (set! test-interleave-mode 2)
+            (set! test-interleave-done false)
+            (set! test-interleave-armed true)
+            (let
+              [rep
+                (txn.commit-single-primary!
+                  v
+                  (& req)
+                  txn.accept-all-verifier
+                  post-cutover-interleave-hook)]
+              (set! test-interleave-armed false)
+              (test.assert-true
+                (and
+                  test-interleave-done
+                  rep.committed
+                  (match rep.status
+                    [(CommittedCurrentVerifyFailed) true]
+                    [_ false])
+                  (match rep.current-verify
+                    [(RootedError (UnsafeResolution)) true]
+                    [_ false])
+                  (txn.cleanup-ok? (& rep.cleanup)))
+                "post-cutover symlink substitution refused with UnsafeResolution"))
+            (let
+              [_
+                (fs.try-remove-file-if-exists
+                  (& (join-path (& out) "target.bin")))]
+              unit)))
         ;; C. Permission failure on read-only parent directory fails pre-cutover.
         (let
           [perm-dir (join-path (& root) "perm-out")]
@@ -5388,6 +5394,15 @@
 
 (cfg
   (not windows)
+  (define (linux-kill-pid-sigkill [pid : i64]) : unit
+    (let
+      [_ : i64
+        (unsafe
+          (syscall 62 pid 9))]
+      unit)))
+
+(cfg
+  (not windows)
   (define (linux-waitpid-status [pid : i64]) : i64
     (let
       [status : i32 (cast 0 : i32)]
@@ -5402,7 +5417,13 @@
   "")
 (define test-death-trigger : String
   "")
+(define test-death-ready : String
+  "")
 
+;; Signal readiness via a regular file and pause until parent sends SIGKILL,
+;; avoiding raw `(syscall ...)` inside this `(-> bool)` cancel callback so
+;; `--combined` arena-escape analysis never treats it as an unconstrained
+;; indirect call.
 (define (kill-self-after-cutover-hook) : bool
   (let
     [final-path (join-path (& test-death-out) (& test-death-final))]
@@ -5410,7 +5431,11 @@
       (and
         (entry-exists? (& final-path))
         (string.eq (& (read-raw-string (& final-path))) (& test-death-trigger)))
-      (cfg (not windows) (linux-kill-self-sigkill) unit)))
+      (write-raw-file (& test-death-ready) "ready")
+      (while true
+        (let
+          [_ (time.sleep-ms 1)]
+          unit))))
   false)
 
 ;; 19. Process-death visibility: sudden child process termination (SIGKILL on
@@ -5459,47 +5484,63 @@
                 "pre-cutover SIGKILL leaves complete old artifact authoritative"))))
         ;; Child 2: SIGKILL immediately after replace-entry! succeeds (before
         ;; post-commit verification, flush, and cleanup).
-        (set! test-death-out (string.copy (& out)))
-        (set! test-death-final (string.copy "prod.bin"))
-        (set! test-death-trigger (string.copy "complete-new-v2-artifact"))
         (let
-          [pid2 : i64 (linux-fork)]
-          (if (= pid2 0)
-            (begin
-              (let
-                [v2
-                  (make-verified-primary
-                    (& out)
-                    "primary"
-                    "p.bin"
-                    rooted.RegularFile
-                    (txn.Namespace)
-                    "complete-new-v2-artifact"
-                    txn.accept-all-verifier)]
-                [req
-                  (txn.default-commit-request
-                    "primary"
-                    "prod.bin"
-                    (txn.Namespace))]
-                [_rep
-                  (txn.commit-single-primary!
-                    v2
-                    (& req)
-                    txn.accept-all-verifier
-                    kill-self-after-cutover-hook)]
-                unit))
-            (begin
-              (let
-                [st2 : i64 (linux-waitpid-status pid2)]
-                (test.assert-i64-eq
-                  (bit-and st2 127)
-                  9
-                  "child2 died by SIGKILL"))
-              (test.assert-true
-                (string.eq
-                  (& (read-raw-string (& final-path)))
-                  "complete-new-v2-artifact")
-                "post-cutover SIGKILL leaves complete new artifact authoritative")))))
+          [ready-path (join-path (& root) "child2-cutover-ready")]
+          (set! test-death-out (string.copy (& out)))
+          (set! test-death-final (string.copy "prod.bin"))
+          (set! test-death-trigger (string.copy "complete-new-v2-artifact"))
+          (set! test-death-ready (string.copy (& ready-path)))
+          (let
+            [pid2 : i64 (linux-fork)]
+            (if (= pid2 0)
+              (begin
+                (let
+                  [v2
+                    (make-verified-primary
+                      (& out)
+                      "primary"
+                      "p.bin"
+                      rooted.RegularFile
+                      (txn.Namespace)
+                      "complete-new-v2-artifact"
+                      txn.accept-all-verifier)]
+                  [req
+                    (txn.default-commit-request
+                      "primary"
+                      "prod.bin"
+                      (txn.Namespace))]
+                  [_rep
+                    (txn.commit-single-primary!
+                      v2
+                      (& req)
+                      txn.accept-all-verifier
+                      kill-self-after-cutover-hook)]
+                  unit))
+              (begin
+                (let
+                  [waited : i64 0]
+                  (while (and
+                    (< waited 10000)
+                    (not (entry-exists? (& ready-path))))
+                    (let
+                      [_ (time.sleep-ms 1)]
+                      unit)
+                    (+= waited 1)))
+                (test.assert-true
+                  (entry-exists? (& ready-path))
+                  "child2 reached post-cutover hook before SIGKILL")
+                (linux-kill-pid-sigkill pid2)
+                (let
+                  [st2 : i64 (linux-waitpid-status pid2)]
+                  (test.assert-i64-eq
+                    (bit-and st2 127)
+                    9
+                    "child2 died by SIGKILL"))
+                (test.assert-true
+                  (string.eq
+                    (& (read-raw-string (& final-path)))
+                    "complete-new-v2-artifact")
+                  "post-cutover SIGKILL leaves complete new artifact authoritative"))))))
       ;; Windows: abrupt pre-cutover drop preserves complete old artifact, and
       ;; live cutover publishes complete new artifact with no partial window.
       (begin
