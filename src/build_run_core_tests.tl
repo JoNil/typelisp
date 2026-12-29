@@ -2359,7 +2359,9 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
       (match (fs.try-create-temp-dir "classify-digests")
         [(OkIoString d) d]
         [(ErrIoString _) ""])]
-    [arch-path : String (fs.path-join (& tmp) "libsample.a")]
+    ;; Normalize to '/' so the Linux target path split sees the leaf name on Windows hosts.
+    [arch-path : String
+      (fs.path-normalize (& (fs.path-join (& tmp) "libsample.a")))]
     [v1 : (__tl_dyn-array u8)
       (byte_buf.to-array
         (byte_buf.from-string "!<arch>\nversion-one-payload\n"))]
@@ -2472,7 +2474,11 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
       (match (fs.try-create-temp-dir "classify-fast")
         [(OkIoString d) d]
         [(ErrIoString _) ""])]
-    [uncached-path : String (fs.path-join (& tmp) "nonexistent-uncached.a")]
+    ;; Normalize to '/' so the Linux target path split sees the leaf name on Windows hosts.
+    [uncached-path : String
+      (fs.path-normalize (& (fs.path-join (& tmp) "nonexistent-uncached.a")))]
+    [win-norm-path : String
+      (fs.path-normalize "C:\\Users\\example\\nonexistent-uncached.a")]
     [linux-tools : native_tools.SourceToolBindings
       (native_tools.placeholder
         true
@@ -2496,6 +2502,11 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
         (build_run.source-tool-link-inputs-empty)
         (nlf.NativeLinkKind.Archive)
         (& uncached-path))]
+    [win-norm-inputs : build_run.SourceToolNativeLink
+      (source-tool-link-test-add
+        (build_run.source-tool-link-inputs-empty)
+        (nlf.NativeLinkKind.Archive)
+        (& win-norm-path))]
     [crt-inputs : build_run.SourceToolNativeLink
       (source-tool-link-test-add
         (build_run.source-tool-link-inputs-empty)
@@ -2511,6 +2522,13 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
         (& linux-tools)
         (be_state.Linux)
         (& arch-inputs)
+        false
+        false)]
+    [lin-win-norm : link_classify.ClassifiedLinkJob
+      (build_run.source-tool-classify-link
+        (& linux-tools)
+        (be_state.Linux)
+        (& win-norm-inputs)
         false
         false)]
     [win-fast : link_classify.ClassifiedLinkJob
@@ -2557,6 +2575,11 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
         (& (link_classify.route-name (& lin-fast.route)))
         "typelisp-static-elf-v1")
       "linux fast path preserves InternalStaticElf")
+    (test.assert-true
+      (string.eq
+        (& (link_classify.route-name (& lin-win-norm.route)))
+        "typelisp-static-elf-v1")
+      "normalized Windows-style archive path classifies as InternalStaticElf for Linux target")
     (test.assert-i64-eq
       (array-length (& lin-fast.manifest-bytes))
       0
