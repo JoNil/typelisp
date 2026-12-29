@@ -8742,8 +8742,17 @@
         [(Ordinary _) true]
         [(Package _ _) false]))
     (compiler-load-tli-addr-has-module? resolver.tli-catalog-addr module-name))
-    (Ok
-      (compiler-load-tli-addr-module-path resolver.tli-catalog-addr module-name))
+    (let
+      [resolved : String
+        (compiler-load-tli-addr-module-path
+          resolver.tli-catalog-addr
+          module-name)]
+      (if (compiler-load-string-prefix-at? module-name "stdlib." 0)
+        (compiler-load-resolve-stdlib-module-path-with-state
+          state
+          resolved
+          resolver.stdlib-roots)
+        (Ok resolved)))
     (match (& resolver.mode)
       [(Ordinary import-root)
         (compiler-load-resolve-dotted-import-spec-with-roots-with-state
@@ -10825,7 +10834,12 @@
   [source-module-id : i64]) : ast.AstDeclList
   (if (and
     (> (string.string-length source-module) 0)
-    (not (compiler-load-decl-list-has-module? decls)))
+    (not
+      (and
+        (> decls.len 0)
+        (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+          [(Module _) true]
+          [_ false]))))
     (compiler-load-decl-list-prepend-module source-module-id decls)
     decls))
 
@@ -16251,19 +16265,12 @@
                       (compiler-load-session-state-tli-has-module?
                         load-state
                         (& import-path))]
-                    ;; Skipping an already loaded module saves nothing.
                     [preload-candidate : bool
-                      (and
-                        (not tli-hit)
-                        (not
-                          (compiler-load-expected-module-seen?
-                            seen
-                            expected-module))
-                        (compiler-load-session-state-lazy-import-preload-candidate?
-                          load-state
-                          (& (string.copy importer-path))
-                          kind
-                          alias))]
+                      (compiler-load-session-state-lazy-import-preload-candidate?
+                        load-state
+                        (& (string.copy importer-path))
+                        kind
+                        alias)]
                     [preload-demand : CompilerLoadLazyAliasDemand
                       (compiler-load-session-state-lazy-import-preload-demand
                         load-state
@@ -16843,48 +16850,65 @@
           item.cfgs.store-address
           item.cfgs.head
           item.cfgs.key-bloom)]
+      [tli-hit : bool
+        (and
+          (or
+            (not item.package?)
+            (compiler-load-string-prefix-at? (& item.import-path) "stdlib." 0))
+          (compiler-load-session-state-tli-has-module?
+            load-state
+            (& item.import-path)))]
       [result : ResultCompilerLoadWithPaths
-        (if item.package?
-          (let
-            [manifest-dir : String (string.copy (& item.manifest-dir))]
-            [source-root : String (string.copy (& item.source-root))]
-            [fallback : String (string.copy (& item.fallback))]
-            [source-fallback : String (string.copy (& item.source-fallback))]
-            (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback
-              resolved
-              item.resolved-id
-              seen
-              stdlib-roots
-              expected-module
-              true
-              (& manifest-dir)
-              (& source-root)
-              deps
-              cfgs
-              true
-              fallback
-              source-fallback
-              item.source-fallback-id-hint))
-          (let
-            [import-path : String (string.copy (& item.import-path))]
-            [import-root : String (string.copy (& item.import-root))]
-            [importer-source-module : String
-              (string.copy (& item.importer-source-module))]
-            [kind : ast.AstImportKind (ast.AstImportKind.Module)]
-            (compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
+        (cond
+          [tli-hit
+            (compiler-load-session-state-tli-hydrate-module!
               load-state
-              (& resolved)
-              item.resolved-id
+              (& item.import-path)
               seen
               stdlib-roots
-              kind
-              import-path
-              expected-module
-              (& import-root)
-              cfgs
-              pools
-              (& importer-source-module)
-              item.importer-source-module-id)))]
+              pools)]
+          [item.package?
+            (let
+              [manifest-dir : String (string.copy (& item.manifest-dir))]
+              [source-root : String (string.copy (& item.source-root))]
+              [fallback : String (string.copy (& item.fallback))]
+              [source-fallback : String (string.copy (& item.source-fallback))]
+              (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback
+                resolved
+                item.resolved-id
+                seen
+                stdlib-roots
+                expected-module
+                true
+                (& manifest-dir)
+                (& source-root)
+                deps
+                cfgs
+                true
+                fallback
+                source-fallback
+                item.source-fallback-id-hint))]
+          [else
+            (let
+              [import-path : String (string.copy (& item.import-path))]
+              [import-root : String (string.copy (& item.import-root))]
+              [importer-source-module : String
+                (string.copy (& item.importer-source-module))]
+              [kind : ast.AstImportKind (ast.AstImportKind.Module)]
+              (compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
+                load-state
+                (& resolved)
+                item.resolved-id
+                seen
+                stdlib-roots
+                kind
+                import-path
+                expected-module
+                (& import-root)
+                cfgs
+                pools
+                (& importer-source-module)
+                item.importer-source-module-id))])]
       (match result
         [(Err diag) (Err diag)]
         [(Ok loaded-decls loaded-paths loaded-modules loaded-seen)
@@ -20056,7 +20080,6 @@
                         (compiler-load-tli-has-module? (& import-path)))]
                     [preload-candidate : bool
                       (and
-                        (not tli-hit)
                         (not package-externs)
                         (compiler-load-lazy-import-preload-candidate?
                           (& (string.copy importer-path))
