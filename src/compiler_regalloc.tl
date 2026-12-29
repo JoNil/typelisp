@@ -24285,7 +24285,7 @@
           (compiler-reg-nocapture-value-origin origin (& payload.mask))))]
     [(GatherLoad payload)
       (bit-or
-        (compiler-reg-nocapture-value-origin origin (& payload.index-base))
+        (compiler-reg-nocapture-value-origin origin (& payload.into))
         (compiler-reg-nocapture-value-origin origin (& payload.index)))]
     [(BinOp _ op lhs rhs _)
       (if (compiler-reg-nocapture-binop-compare? op)

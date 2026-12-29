@@ -13,11 +13,6 @@
   (metadata (Array i64 4))
   (payload String))
 
-(defenum ArchiveOutputResult
-  (:must-use)
-  (Output String)
-  (OutputFailed archive.ArchiveError))
-
 (define (number-fits?
   [value : i64]
   [width : i64]
@@ -203,95 +198,3 @@
             (!= (% size 2) 0)
             (set! output (buf.push output (cast 10 : u8))))))
       (Buffer output))))
-
-(define (encode
-  [members : (& m (Slice ArchiveEncodeMember))]
-  [identity : archive.ArchiveIdentity]
-  [profile : (& p archive.ArchiveProfile)]
-  [limits : archive.ArchiveLimits]) : ArchiveOutputResult
-  (match (encode-buffer members identity profile limits)
-    [(Buffer bytes) (Output (buf.to-string bytes))]
-    [(BufferFailed error) (OutputFailed error)]))
-
-(define (append-hex [output : buf.ByteBuf] [value : u64] [digits : i64]) : buf.ByteBuf
-  (let
-    [index : i64 digits]
-    (while (> index 0)
-      (let
-        [shift : i64 (* (- index 1) 4)]
-        [digit : i64 (cast (bit-and (shr value shift) (cast 15 : u64)) : i64)]
-        (set!
-          output
-          (buf.push
-            output
-            (cast
-              (if (< digit 10)
-                (+ digit 48)
-                (+ digit 87))
-              : u8)))
-        (-= index 1)))
-    output))
-
-;; Fixed-width hex is locale independent and makes the allocation bound exact.
-;; One archive row (42 bytes), then one physical-member row (103 bytes) each.
-;; Dumping shares the session work budget but does not claim/open any payload.
-(define (dump
-  [directory : (& d (archive.ArchiveDirectory input))]
-  [session : (&mut s archive.ArchiveSession)]) : ArchiveOutputResult
-  (let
-    [identity (archive.clone-archive-identity (& directory.identity))]
-    [count : i64 (array-length directory.members)]
-    (match (archive.check-session directory (& session))
-      [(InvalidId kind)
-        (return (OutputFailed (archive.ArchiveError kind identity -1 0)))]
-      [(ValidId) unit])
-    (when
-      (>= count session.limits.max-diagnostic-rows)
-      (return
-        (OutputFailed (archive.ArchiveError (DiagnosticLimit) identity -1 0))))
-    (when
-      (or (< session.work-left 126) (> count (/ (- session.work-left 126) 309)))
-      (return (OutputFailed (archive.ArchiveError (WorkLimit) identity -1 0))))
-    (let
-      [total : i64 (+ 42 (* count 103))]
-      [output : buf.ByteBuf (buf.with-capacity total)]
-      (-= session.work-left (* total 3))
-      (set! output (buf.append-bytes output (buf.str-as-bytes "archive ")))
-      (set! output (append-hex output identity.input 16))
-      (set! output (buf.push output (cast 58 : u8)))
-      (set! output (append-hex output identity.content 16))
-      (set! output (buf.push output (cast 10 : u8)))
-      (for [index (iterator.range 0 count)]
-        (let
-          [member : (& d archive.ArchiveMember)
-            (& (array-ref directory.members index))]
-          [values : (Array i64 4)
-            (array
-              member.id.ordinal
-              member.id.header-offset
-              member.payload-offset
-              member.payload-size)]
-          (for [field (iterator.range 0 4)]
-            (set!
-              output
-              (append-hex output (cast (array-ref values field) : u64) 16))
-            (set! output (buf.push output (cast 32 : u8))))
-          (for [byte (iterator.range 0 16)]
-            (set!
-              output
-              (append-hex
-                output
-                (cast (array-ref member.raw-name byte) : u64)
-                2)))
-          (set! output (buf.push output (cast 32 : u8)))
-          (set!
-            output
-            (buf.push
-              output
-              (cast
-                (if member.special
-                  83
-                  79)
-                : u8)))
-          (set! output (buf.push output (cast 10 : u8)))))
-      (Output (buf.to-string output)))))

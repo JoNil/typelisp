@@ -3555,8 +3555,7 @@
     (while (and rd.cursor.ok? (< index length))
       (let
         [name : String (tli-read-name! rd pool)]
-        [flags : i64
-          (tli-read-flags! rd (bit-or 31 tli.tli-module-has-templates))]
+        [flags : i64 (tli-read-flags! rd tli.tli-module-flags-mask)]
         [start : i64 (cursor.read-u64! (&mut rd.cursor))]
         [size : i64 (cursor.read-u64! (&mut rd.cursor))]
         [digest : (Array u8 32) (tli-read-digest! rd)]
@@ -3971,7 +3970,7 @@
     [source : String (tli-read-name! rd pool)]
     [source-hash : (Array u8 32) (tli-read-digest! rd)]
     [cfg-hash : (Array u8 32) (tli-read-digest! rd)]
-    [flags : i64 (tli-read-flags! rd (bit-or 31 tli.tli-module-has-templates))]
+    [flags : i64 (tli-read-flags! rd tli.tli-module-flags-mask)]
     (when
       (not (and (= flags entry.flags) (string.eq (& name) (& entry.name))))
       (tli-fail!

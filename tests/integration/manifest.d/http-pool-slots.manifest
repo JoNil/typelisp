@@ -1,0 +1,4 @@
+# The HTTP pool reuses an emptied idle slot instead of growing its table (#11384).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+http_pool_slots|all|0,1,2|tests/integration/http_pool_slots.tl|42|-|-|net_resolver.tl stdlib/net/http_pool.tl|stage-stdlib

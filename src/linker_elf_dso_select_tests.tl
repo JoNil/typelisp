@@ -12,7 +12,99 @@
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.string)
+(import stdlib.str_cat_runtime as cat)
+(import stdlib.vector)
+(import (vector.vector select.ObjectSymbol core) as object_symbols)
 (import stdlib.test)
+
+(define (new-object) : select.ObjectView
+  (select.ObjectView (object_symbols.new)))
+
+(define (add-symbol!
+  [view : (&mut select.ObjectView)]
+  [symbol : select.ObjectSymbol]) : unit
+  (object_symbols.push-ref! (&mut view.symbols) symbol))
+
+;: A deterministic text projection: providers with their versions, bindings,
+;: trace and diagnostics.
+(define (render
+  [selection : (& se select.DsoSelection)]
+  [request : (& r select.SelectRequest)]) : String
+  (let
+    [out : String ""]
+    (for [k (iterator.range 0 selection.needed.len)]
+      (let
+        [p : (& se select.NeededProvider)
+          (& (array-ref selection.needed.slots k))]
+        [f : (& r select.SelectFile) (select.file-at request p.file)]
+        (set! out (cat.str-cat out "needed " (& p.name) " " (& f.label) "\n"))
+        (for [j (iterator.range 0 p.versions.len)]
+          (let
+            [v : (& se select.NeededVersion) (& (array-ref p.versions.slots j))]
+            (set!
+              out
+              (cat.str-cat
+                out
+                "  version "
+                (& v.name)
+                " hash "
+                (string.int->string v.hash)
+                " index "
+                (string.int->string v.index)
+                "\n"))))))
+    (for [i (iterator.range 0 selection.bindings.len)]
+      (let
+        [b : (& se select.Binding) (& (array-ref selection.bindings.slots i))]
+        [target : String
+          (match b.target
+            [(Unbound)
+              (if b.weak
+                "unbound weak"
+                "unbound")]
+            [(BoundOutput) "output"]
+            [(BoundObject file)
+              (let
+                [f : (& r select.SelectFile) (select.file-at request file)]
+                (cat.str-cat "object " (& f.label)))]
+            [(BoundMember file member)
+              (let
+                [f : (& r select.SelectFile) (select.file-at request file)]
+                (cat.str-cat
+                  "member "
+                  (& f.label)
+                  "["
+                  (string.int->string member)
+                  "]"))]
+            [(BoundDso needed symbol version)
+              (let
+                [p : (& se select.NeededProvider)
+                  (& (array-ref selection.needed.slots needed))]
+                (cat.str-cat
+                  "dso "
+                  (& p.name)
+                  " symbol "
+                  (string.int->string symbol)
+                  " "
+                  (if (< version 0)
+                    "unversioned"
+                    (string.copy (& (array-ref p.versions.slots version).name)))))])]
+        (set!
+          out
+          (cat.str-cat out "binding " (& b.reference) " -> " target "\n"))))
+    (for [i (iterator.range 0 selection.trace.len)]
+      (set!
+        out
+        (cat.str-cat out "trace " (& (array-ref selection.trace.slots i)) "\n")))
+    (for [i (iterator.range 0 selection.diagnostics.len)]
+      (set!
+        out
+        (cat.str-cat
+          out
+          "error "
+          (select.diagnostic-message
+            (& (array-ref selection.diagnostics.slots i)))
+          "\n")))
+    out))
 
 (include-bin gcc-both "../tests/fixtures/elf-dso/gcc-both.in")
 
@@ -47,19 +139,13 @@
       [(Err error) (io.panic (& error.message))])))
 
 (define (strong! [o : (&mut select.ObjectView)] [name : (& str)]) : unit
-  (select.add-symbol!
-    o
-    (select.ObjectSymbol (string.copy name) false false false)))
+  (add-symbol! o (select.ObjectSymbol (string.copy name) false false false)))
 
 (define (weak! [o : (&mut select.ObjectView)] [name : (& str)]) : unit
-  (select.add-symbol!
-    o
-    (select.ObjectSymbol (string.copy name) false true false)))
+  (add-symbol! o (select.ObjectSymbol (string.copy name) false true false)))
 
 (define (def! [o : (&mut select.ObjectView)] [name : (& str)]) : unit
-  (select.add-symbol!
-    o
-    (select.ObjectSymbol (string.copy name) true false false)))
+  (add-symbol! o (select.ObjectSymbol (string.copy name) true false false)))
 
 (define (use! [request : (&mut select.SelectRequest)] [file : i64]) : unit
   (select.add-event! request (select.UseFile file)))
@@ -70,7 +156,7 @@
 (define (rendered [request : (& select.SelectRequest)]) : String
   (let
     [selection : select.DsoSelection (select.select request)]
-    (select.render (& selection) request)))
+    (render (& selection) request)))
 
 (define (expect
   [request : (& select.SelectRequest)]
@@ -81,7 +167,7 @@
 ;; main.o references api, api@TL_1, weak_api (weakly) and puts.
 (define (main-object) : select.ObjectView
   (let
-    [o : select.ObjectView (select.new-object)]
+    [o : select.ObjectView (new-object)]
     (def! (&mut o) "main")
     (strong! (&mut o) "api")
     (strong! (&mut o) "api@TL_1")
@@ -158,7 +244,7 @@ error libfixture.so needs libc.so.6, which no profile search root declares
 (define (puts-only [weak : bool] [fixture-as-needed : bool] [libc-region : i64]) : select.SelectRequest
   (let
     [r : select.SelectRequest (select.new-request)]
-    [o : select.ObjectView (select.new-object)]
+    [o : select.ObjectView (new-object)]
     (if weak
       (weak! (&mut o) "puts")
       (strong! (&mut o) "puts"))
@@ -213,8 +299,8 @@ trace kept libc.musl.so: linked outside AS_NEEDED
 (define (preference [static : bool]) : select.SelectRequest
   (let
     [r : select.SelectRequest (select.new-request)]
-    [o : select.ObjectView (select.new-object)]
-    [member : select.ObjectView (select.new-object)]
+    [o : select.ObjectView (new-object)]
+    [member : select.ObjectView (new-object)]
     [members (select.new-members)]
     (strong! (&mut o) "api")
     (def! (&mut member) "api")
@@ -305,7 +391,7 @@ error -lnone: no search root declares a candidate
   dso-select-missing-provider-and-missing-version
   (let
     [r : select.SelectRequest (select.new-request)]
-    [o : select.ObjectView (select.new-object)]
+    [o : select.ObjectView (new-object)]
     (strong! (&mut o) "nosuch")
     (strong! (&mut o) "api@TL_3")
     (strong! (&mut o) "api@@TL_1")
@@ -335,7 +421,7 @@ error `api@@TL_1`: libfixture.so lacks default version TL_1 (available: api@@TL_
   dso-select-script-alias-keeps-first-retained-provider
   (let
     [r : select.SelectRequest (select.new-request)]
-    [o : select.ObjectView (select.new-object)]
+    [o : select.ObjectView (new-object)]
     [profile : i64
       (select.add-file!
         (&mut r)
@@ -422,7 +508,7 @@ trace transitive libfixture.so needs libc.so.6: declared
   dso-select-ambiguous-provider
   (let
     [r : select.SelectRequest (select.new-request)]
-    [o : select.ObjectView (select.new-object)]
+    [o : select.ObjectView (new-object)]
     (strong! (&mut o) "api")
     (let
       [main : i64 (select.add-file! (&mut r) "main.o" (select.ObjectInput o))]
@@ -474,8 +560,8 @@ trace transitive libfixture.so needs libc.so.6: declared
 (define (glibc-script [needs-loader : bool]) : select.SelectRequest
   (let
     [r : select.SelectRequest (select.new-request)]
-    [o : select.ObjectView (select.new-object)]
-    [member : select.ObjectView (select.new-object)]
+    [o : select.ObjectView (new-object)]
+    [member : select.ObjectView (new-object)]
     [members (select.new-members)]
     (strong! (&mut o) "puts")
     (strong! (&mut o) "nonshared_helper")

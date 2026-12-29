@@ -11,7 +11,7 @@
           : (Ptr i64))))))
 
 (defenum CompilerX64ExecutableTemplateId
-  (CommonProfile)
+  (LinuxRuntimeProfile)
   (CommonStartupProfile)
   (LinuxRuntimeMemcpy)
   (LinuxRuntimeMemchr)
@@ -82,7 +82,13 @@
   (WindowsRuntimeRegionResetProfileDebugSanitize)
   (WindowsRuntimeLibcShimDebug)
   (WindowsRuntimeLibcShimStartupProfileDebug)
-  (LinuxRuntimeAllocSize))
+  (LinuxRuntimeAllocSize)
+  (WindowsRuntimeProfile)
+  (WindowsRuntimeThreadProfile)
+  (WindowsRuntimeLibcShimProfile)
+  (WindowsRuntimeLibcShimProfileDebug)
+  (WindowsRuntimeLibcShimProfileStartupProfile)
+  (WindowsRuntimeLibcShimProfileStartupProfileDebug))
 
 (defenum CompilerX64TemplateTarget
   (AnyX64)

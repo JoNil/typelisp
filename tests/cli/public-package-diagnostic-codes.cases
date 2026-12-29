@@ -214,13 +214,12 @@ stdout contains dependency
 test "$(cat "{{tli}}")" = CORRUPT
 sh mv -f "{{tli}}.saved" "{{tli}}"
 sh mv "{{record}}" "{{record}}.saved"
-step missing-selection
+step missing-selection-rebuilds
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr match ^error\[E0409\]:
-stderr contains cannot read
-stderr contains .generation
-sh mv "{{record}}.saved" "{{record}}"
+stderr empty
+stdout contains dependency
+test -s "{{record}}"
+sh rm "{{record}}.saved"
 sh CCV_selected="{{dir}}/helper/target/dev/deps/.generations/$(awk '$1 == "metadata" { print $2 }' "{{record}}")/i.tli"
 test -s "{{selected}}"
 sh mv "{{selected}}" "{{selected}}.saved"
