@@ -126550,10 +126550,18 @@
 
 (define (macro-invocation-path [ctx : TcContext]) : String
   (let
-    [path-id : i64 (macro-invocation-path-id ctx)]
-    (if (< path-id 0)
-      ""
-      (ci.intern-str path-id))))
+    [expansion : i64
+      (tc-macro-call-site-state-expansion-path-id
+        (tc-job-state-macro-call-sites (tc-context-job-state ctx)))]
+    (if (>= expansion 0)
+      (ci.intern-str expansion)
+      (let
+        [path-id : i64 (macro-active-decl-path-id ctx)]
+        (if (< path-id 0)
+          ""
+          (tc-diagnostic-path-for-provenance
+            (ci.intern-str path-id)
+            (tc-context-provider-provenance-id ctx)))))))
 
 ;; A spliced operand can already carry a path for its span when another
 ;; macro captures it. The current invocation path belongs to the surrounding
@@ -126600,10 +126608,11 @@
       (if (< active.generator-id 0)
         -1
         (macro-definition-path-id ctx active.generator-id))]
-    (ci.intern-str
-      (if (< p 0)
-        active.path-id
-        p))))
+    (if (< p 0)
+      (tc-diagnostic-path-for-provenance
+        (ci.intern-str active.path-id)
+        (tc-context-provider-provenance-id ctx))
+      (ci.intern-str p))))
 
 ;; DIAG from expanding the active import of a module macro's output, located in
 ;; the file of its call. SPAN in PATH is the source call that led to it, which
@@ -126753,6 +126762,22 @@
           path))]
     [_ unit]))
 
+;; Diagnostic path for a declaration: a bundled or hydrated stdlib file carries
+;; `<embedded-stdlib>:stdlib/...` so diagnostic quoting reads the bundled text
+;; without touching an unrelated `./stdlib/...` on disk.
+(define (tc-diagnostic-path-for-provenance [path : String] [prov-id : i64]) : String
+  (if (>= prov-id 0)
+    (let
+      [prov : String (ci.intern-str prov-id)]
+      (cond
+        [(cload.compiler-load-embedded-path? (& prov)) prov]
+        [(tli_hydrate.tli-hydrate-string-starts-with? (& prov) "<tli-stdlib>:")
+          (str_cat.str-cat
+            "<embedded-stdlib>:"
+            (tli_hydrate.tli-hydrate-strip-stdlib-provenance-prefix (& prov)))]
+        [else path]))
+    path))
+
 (define (macro-definition-paths-index!
   [ctx : TcContext]
   [decls : (& decls ast.AstDeclList)]
@@ -126772,7 +126797,10 @@
             ctx
             module-id
             (ast.ast-decl-list-ref-borrowed decls index)
-            (ast.ast-decl-path-list-get paths index ""))]))))
+            (&
+              (tc-diagnostic-path-for-provenance
+                (ast.ast-decl-path-list-get paths index "")
+                (ast.ast-decl-path-list-provenance-id paths index -1))))]))))
 
 (define (tc-string-literal-text [text : String])
   (:cold) : String
@@ -144366,10 +144394,13 @@
               (match (parser.parse-ast-source-diagnostic-with-cfg-and-pools
                 (string.copy (& path))
                 (& text)
-                (cload.compiler-load-source-parse-cfgs
-                  (& cload.compiler-load-active-session-state)
-                  (& path)
-                  (macro-tli-fallback-cfgs (& entry.source-cfg-names)))
+                (if (cload.compiler-load-stdlib-provider-path?
+                  (& provenance-path))
+                  (macro-tli-fallback-cfgs (& entry.source-cfg-names))
+                  (cload.compiler-load-source-parse-cfgs
+                    (& cload.compiler-load-active-session-state)
+                    (& path)
+                    (macro-tli-fallback-cfgs (& entry.source-cfg-names))))
                 pools)
                 [(Err _) (Unavailable unavailable)]
                 [(Ok prog)
@@ -150666,11 +150697,15 @@
         [decl (ast.ast-decl-list-ref-borrowed decls index)]
         [previous-active : TcMacroCallSiteActiveDecl
           (tc-macro-call-site-state-active-decl site-state)]
+        [diag-path : String
+          (tc-diagnostic-path-for-provenance
+            (string.copy decl-path)
+            (tc-context-provider-provenance-id ctx))]
         (tc-macro-call-site-state-set-active-decl!
           site-state
           decl-path
           (ast.ast-decl-generated-meta-ref decl))
-        (macro-definition-path-note-decl! ctx module-id decl decl-path)
+        (macro-definition-path-note-decl! ctx module-id decl (& diag-path))
         (match (match decl
           [(Import _ (Spec (Macro info) _ _ _ _))
             (macro-existing-module-import-target
@@ -152011,6 +152046,10 @@
       (tc-job-state-macro-call-sites (tc-context-job-state ctx))]
     [previous-active : TcMacroCallSiteActiveDecl
       (tc-macro-call-site-state-active-decl site-state)]
+    [diag-path : String
+      (tc-diagnostic-path-for-provenance
+        (string.copy decl-path)
+        (tc-context-provider-provenance-id ctx))]
     [_set-active : unit
       (tc-macro-call-site-state-set-active-decl!
         site-state
@@ -152123,13 +152162,13 @@
                 [(Some _)
                   (macro-import-diagnostic
                     ctx
-                    decl-path
+                    (& diag-path)
                     module-import-span
                     (deref diag))]
                 [(No)
                   (cdiag.compiler-diagnostic-with-fallback-path
                     (deref diag)
-                    (string.copy decl-path))])))])]
+                    (string.copy (& diag-path)))])))])]
     (tc-macro-call-site-state-restore-active-decl! site-state previous-active)
     located))
 

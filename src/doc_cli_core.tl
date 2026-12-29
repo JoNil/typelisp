@@ -216,7 +216,9 @@
               (try (doc-extract-loaded-file (& path)))]
             (doc_module_vec.push-ref!
               (&mut modules)
-              (doc_render.DocModule.Module path docs))))))
+              (doc_render.DocModule.Module
+                (cdiag.compiler-diagnostic-shown-path (& path))
+                docs))))))
     (Ok modules)))
 
 (define (doc-generated-modules-from-source-paths
@@ -247,7 +249,7 @@
                 (doc_expand.doc-expanded-generated-modules-from-source-docs-with-state-and-pools
                   load-state
                   job-state
-                  path
+                  (cdiag.compiler-diagnostic-shown-path (& path))
                   docs
                   stdlib-roots
                   pools))]

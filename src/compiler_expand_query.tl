@@ -161,10 +161,11 @@
       (ci.intern-str name-id)
       (if (< origin-path-id 0)
         ""
-        (ci.intern-str origin-path-id))
+        (cdiag.compiler-diagnostic-shown-path
+          (& (ci.intern-str origin-path-id))))
       (if (< call-path-id 0)
         ""
-        (ci.intern-str call-path-id))
+        (cdiag.compiler-diagnostic-shown-path (& (ci.intern-str call-path-id))))
       (cond
         [(comptime_diagnostics.compiler-comptime-route-native?
             name-id

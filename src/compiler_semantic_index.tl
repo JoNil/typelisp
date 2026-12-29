@@ -5971,7 +5971,7 @@
                   (ces.compiler-embedded-stdlib-inline-test-ranges
                     (& state.source))
                   (Unscannable)))
-              (set! state.path (string.copy (& path)))
+              (set! state.path (cdiag.compiler-diagnostic-shown-path (& path)))
               (set!
                 state.line-starts
                 (source_text.source-text-line-starts (& state.source))))
@@ -5992,7 +5992,7 @@
                 state.path-index
                 (path-index-ensure!
                   (&mut state)
-                  path
+                  (string.copy (& state.path))
                   (string.string-length state.source)
                   state.module-index))
               unit)

@@ -158,3 +158,82 @@ exit 1
 stderr contains error[E0302]
 stderr contains resolved stdlib/missing.txt
 stderr not-contains ./stdlib/missing.txt
+
+# A literal disk file named `<embedded-stdlib>:stdlib/...` on Linux gets no
+# stdlib rights (private steps are rejected with E0103 on both routes).
+case embedded-tag-disk-file-has-no-stdlib-rights
+hosts linux
+sh mkdir -p "{{dir}}/<embedded-stdlib>:stdlib" && cp "{{root}}/tests/safety/private_step_take_reject.tl" "{{dir}}/<embedded-stdlib>:stdlib/evil.tl"
+cwd {{dir}}
+step prebuilt
+exec "{{compiler}}" check "<embedded-stdlib>:stdlib/evil.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0103]
+stderr contains private to the standard library
+step source
+exec "{{compiler}}" check "<embedded-stdlib>:stdlib/evil.tl" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0103]
+stderr contains private to the standard library
+
+# `doc --load` reads bundled stdlib modules without leaking `<embedded-stdlib>:`.
+case doc-load-reads-bundled-stdlib
+file main.tl
+(import stdlib.base64)
+(define (main) : i64 (base64.base64-value 67))
+end-file
+cwd {{dir}}
+step prebuilt
+run doc --load main.tl out-pre.md
+exit 0
+stderr not-contains embedded-stdlib
+in file {{dir}}/out-pre.md
+contains main.tl
+not-contains embedded-stdlib
+step source
+exec env TYPELISP_SYSROOT=none "{{compiler}}" doc --load main.tl out-src.md
+exit 0
+stderr not-contains embedded-stdlib
+in file {{dir}}/out-src.md
+contains main.tl
+not-contains embedded-stdlib
+
+# A local disk file `./stdlib/base64.tl` with its own module imported alongside
+# the bundled `stdlib.base64` must quote the disk file (not the bundled file)
+# in both text and JSON diagnostics on both routes.
+case local-file-beside-bundled-quotes-disk
+sh mkdir -p "{{dir}}/stdlib" && awk 'BEGIN { print "(module my_b64)"; for (i = 2; i <= 49; i++) print ";; pad"; print "(define (broken) : i64 \"wrong-type\")" }' > "{{dir}}/stdlib/base64.tl"
+file stdlib/app.tl
+(import stdlib.base64 as real)
+(import base64 as mine)
+(define (main) : i64 (+ (real.base64-value 67) (mine.broken)))
+end-file
+cwd {{dir}}
+step prebuilt-text
+run check stdlib/app.tl --target {{host-target}}
+exit 1
+stderr contains --> stdlib/base64.tl:50:24
+stderr contains 50 | (define (broken) : i64 "wrong-type")
+stderr not-contains Base64InvalidLength
+stderr not-contains embedded-stdlib
+step source-text
+run check stdlib/app.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains --> stdlib/base64.tl:50:24
+stderr contains 50 | (define (broken) : i64 "wrong-type")
+stderr not-contains Base64InvalidLength
+stderr not-contains embedded-stdlib
+step prebuilt-json
+run check stdlib/app.tl --target {{host-target}} --message-format json
+exit 1
+stdout contains "path":"stdlib/base64.tl"
+stdout contains "line":50,"column":24,"byte_offset":375
+stdout not-contains "byte_offset":null
+stdout not-contains embedded-stdlib
+step source-json
+run check stdlib/app.tl --target {{host-target}} --no-prebuilt-stdlib --message-format json
+exit 1
+stdout contains "path":"stdlib/base64.tl"
+stdout contains "line":50,"column":24,"byte_offset":375
+stdout not-contains "byte_offset":null
+stdout not-contains embedded-stdlib

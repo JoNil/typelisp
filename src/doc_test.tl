@@ -1832,6 +1832,8 @@
         [package-local : bool
           (and
             (> (string.string-length path) 0)
+            (not
+              (compiler_load.compiler-load-synthetic-provenance-path? (& path)))
             (not (compiler_load.compiler-load-stdlib-import? stdlib-path))
             (not (doc-test-path-under-root? rooted manifest-stdlib-root))
             (not (doc-test-dep-list-path? rooted manifest-dir (& deps.ordered)))

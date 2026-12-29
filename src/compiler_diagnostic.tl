@@ -2527,9 +2527,11 @@
         [(CompilerDiagnosticNoString) "related location"])]
     (str_cat.str-cat
       "\nrelated: "
-      (if (string.eq path "")
-        (string.copy primary-path)
-        path)
+      (compiler-diagnostic-shown-path
+        (&
+          (if (string.eq path "")
+            (string.copy primary-path)
+            path)))
       ":"
       (string.int->string (compiler-diagnostic-span-start-line (& span)))
       ":"
@@ -2555,7 +2557,7 @@
 (define (compiler-diagnostic-render [diag : (& diag CompilerDiagnostic)])
   (:cold) : String
   (str_cat.str-cat
-    (compiler-diagnostic-path diag)
+    (compiler-diagnostic-shown-path (& (compiler-diagnostic-path diag)))
     ":"
     (string.int->string (compiler-diagnostic-line diag))
     ":"

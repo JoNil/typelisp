@@ -4036,7 +4036,8 @@
                                     (&mut out)
                                     (TliSource
                                       name
-                                      source-path
+                                      (diag.compiler-diagnostic-shown-path
+                                        (& source-path))
                                       (tli-extract-sha256
                                         (byte_buf.str-as-bytes (& source)))))]
                                 [(CanonicalUnavailable _) unit]))]

@@ -1045,7 +1045,7 @@
         ;; their imports Unknown and use the check.
         (if (and
           selfhost-lint-file-surface-parse
-          (io.file-exists? (string.copy (& normalized))))
+          (compiler_load.compiler-load-module-source-on-disk? (& normalized)))
           (match (parser.parse-ast-source-diagnostic-with-cfg
             (string.copy (& normalized))
             (& (cli_option.cli-tool-read-source (& normalized)))
