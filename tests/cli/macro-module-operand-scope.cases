@@ -445,6 +445,15 @@ file pkg/src/main.tl
 (wrap (test my_suite unit))
 (define (main) : i64 0)
 end-file
+file pkg_own/typelisp.pkg
+(package (name "test_own_fn_pkg") (version "1") (kind bin))
+end-file
+file pkg_own/src/main.tl
+(define (test [x : i64]) : i64 x)
+(defmacro (wrap [d : Expr]) : Decls d)
+(wrap (test my_own_suite unit))
+(define (main) : i64 (test 0))
+end-file
 step expr-prebuilt-o0
 run run "{{dir}}/expr_main.tl" --target {{host-target}} --opt-level 0
 exit 30
@@ -456,6 +465,55 @@ run test --manifest-path "{{dir}}/pkg/typelisp.pkg" --target {{host-target}} --s
 exit 0
 stderr contains ok my_suite
 stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+step decl-test-own-fn-run
+run test --manifest-path "{{dir}}/pkg_own/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr contains ok my_own_suite
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+
+# Later dotted `(import pkg.one)` where `pkg.one` flat-imports a `: Module`
+# macro keeps canonical paths (`pkg.one.helper`) and field projections
+# (`pkg.one.pt.x`) in caller scope.
+case module-operand-later-dotted-module-and-projection
+file subgen.tl
+(defmacro (mk) : Module
+  `(begin
+    (module subgen_made)
+    (defstruct Pt (x i64))
+    (define pt : Pt (Pt 13))
+    (define (helper) : i64 29)))
+end-file
+file pkg/one.tl
+(import subgen)
+(import (subgen.mk))
+end-file
+file pkg/two.tl
+(defstruct Pt (x i64))
+(define pt : Pt (Pt 99))
+(define (helper) : i64 99)
+end-file
+file g.tl
+(defmacro (mk-fn [v : Expr]) : Module
+  `(begin (module made_dfn) (import pkg.two as pkg) (define (get) : i64 ,v)))
+(defmacro (mk-proj [v : Expr]) : Module
+  `(begin (module made_dproj) (import pkg.two as pkg) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(import (g.mk-fn (pkg.one.helper)) as m1)
+(import (g.mk-proj pkg.one.pt.x) as m2)
+(import pkg.one)
+(define (main) : i64 (+ (m1.get) (m2.get)))
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 42
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 42
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 42
 
 # `AstDecl.Test` emitted by a `: Module` macro settles deferred caller operands
 # referencing later `: Decls` declarations.

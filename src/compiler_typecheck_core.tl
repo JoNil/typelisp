@@ -132019,6 +132019,15 @@
               [(Import _ (Spec kind path expected alias _))
                 (match kind
                   [(MacroDecls _) (return true)]
+                  [(Macro _)
+                    (match alias
+                      [(No) (return true)]
+                      [(Some a)
+                        (when
+                          (or
+                            (= a cbi.compiler-builtin-id-fix-empty)
+                            (and (= cur-mod target-module-id) (= a head-name)))
+                          (return true))])]
                   [_
                     (when
                       (= cur-mod target-module-id)
@@ -132032,15 +132041,6 @@
                                 [(No) item])
                               head-name)
                             (return true))]
-                        [(Macro _)
-                          (match alias
-                            [(No) (return true)]
-                            [(Some a)
-                              (when
-                                (or
-                                  (= a cbi.compiler-builtin-id-fix-empty)
-                                  (= a head-name))
-                                (return true))])]
                         [(Module)
                           (match alias
                             [(Some a)
@@ -132049,24 +132049,37 @@
                                   (= a cbi.compiler-builtin-id-fix-empty)
                                   (= a head-name))
                                 (return true))]
-                            [(No)
+                            [(No) unit])
+                          (let
+                            [target : i64
+                              (match expected
+                                [(Some t) t]
+                                [(No) (ci.intern-borrowed path)])]
+                            [tail : i64 (ci.intern-dotted-final-id target)]
+                            (when
+                              (or
+                                (= target head-name)
+                                (and
+                                  (match alias
+                                    [(No) true]
+                                    [(Some _) false])
+                                  (= tail head-name)))
+                              (return true))
+                            (when
+                              (>= leading 0)
                               (let
-                                [target : i64
-                                  (match expected
-                                    [(Some t) t]
-                                    [(No) (ci.intern-borrowed path)])]
-                                [tail : i64 (ci.intern-dotted-final-id target)]
-                                (when
-                                  (or
-                                    (= target head-name)
-                                    (= tail head-name)
-                                    (and
-                                      (>= leading 0)
-                                      (tc-module-identity-id-eq?
-                                        session
-                                        target
-                                        (ci.intern-dotted-prefix-id source-id))))
-                                  (return true)))])]
+                                [prefix : i64
+                                  (ci.intern-dotted-prefix-id source-id)]
+                                (while (>= prefix 0)
+                                  (when
+                                    (tc-module-identity-id-eq?
+                                      session
+                                      target
+                                      prefix)
+                                    (return true))
+                                  (set!
+                                    prefix
+                                    (ci.intern-dotted-prefix-id prefix))))))]
                         [_ unit]))])]
               [_ unit])
             (+= idx 1))
@@ -134042,12 +134055,19 @@
             [(!= macro-name.declaration-id -2) source-id]
             [(macro-hygiene-builtin-spelling? source-id) source-id]
             [(or tc-macro-hygiene-call-head? env.operand?)
-              (if (csym.compiler-symbols-handle-found?
-                (csym.compiler-symbols-lookup-macro-in-module-id-or
-                  (tc-context-symbols ctx)
-                  cbi.compiler-builtin-id-core-macros-module
-                  source-id
-                  (csym.compiler-symbols-missing-handle)))
+              (if (or
+                (csym.compiler-symbols-handle-found?
+                  (csym.compiler-symbols-lookup-macro-in-module-id-or
+                    (tc-context-symbols ctx)
+                    cbi.compiler-builtin-id-core-macros-module
+                    source-id
+                    (csym.compiler-symbols-missing-handle)))
+                (ctfe_support.ctfe-builtin-module-value-id? source-id)
+                (and
+                  (ctfe_support.ctfe-builtin-reflection-id? source-id)
+                  (!= source-id cbi.compiler-builtin-id-array-length))
+                (ctfe_support.ctfe-builtin-comptime-error-id? source-id)
+                (ctfe_support.ctfe-builtin-inspector-id? source-id))
                 source-id
                 (let
                   [b
@@ -153156,7 +153176,7 @@
               (tc-context-macro-state ctx)
               macro-caller-deferred-seen)
             (match (ast.ast-decl-unwrapped-ref decl)
-              [(or (Def _ _ _ _) (DefFn _ _ _ _ _ _) (Test _ _ _ _)) true]
+              [(or (Def _ _ _ _) (DefFn _ _ _ _ _ _)) true]
               [_ false]))
           -2]
         [else -1])]

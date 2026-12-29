@@ -11701,11 +11701,14 @@
                   (= tag (compiler-parse-tag-decl-test))
                   (and
                     (= tag (compiler-parse-tag-unknown))
-                    (=
-                      (ci.intern-active-structural-record-kind-or
-                        (ci.intern-syntax-id-value head)
-                        -1)
-                      (ci.intern-structural-kind-macro-local))
+                    (let
+                      [kind : i64
+                        (ci.intern-active-structural-record-kind-or
+                          (ci.intern-syntax-id-value head)
+                          -1)]
+                      (or
+                        (= kind (ci.intern-structural-kind-macro-local))
+                        (= kind (ci.intern-structural-kind-macro-global))))
                     (=
                       (compiler-parse-dispatch-tag
                         dispatch
