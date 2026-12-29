@@ -40,3 +40,7 @@ borrow_index_arena_swap_reject|check-fail|tests/safety/borrow_index/arena_swap_r
 borrow_index_reads_ok|run-exit|tests/safety/borrow_index/reads_ok.tl|42|-
 borrow_index_arena_read_ok|run-exit|tests/safety/borrow_index/arena_read_ok.tl|42|-
 borrow_index_own_array_ok|run-exit|tests/safety/borrow_index/own_array_ok.tl|42|-
+borrow_index_primitive_deref_set_reject|check-fail|tests/safety/borrow_index/primitive_deref_set_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_primitive_slice_set_reject|check-fail|tests/safety/borrow_index/primitive_slice_set_reject.tl|-|error[E0207]: typecheck: an index cannot change `s[0]`, which its own borrow goes through; bind the index with `let` first
+borrow_index_primitive_push_reject|check-fail|tests/safety/borrow_index/primitive_push_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_primitive_outer_push_reject|check-fail|tests/safety/borrow_index/primitive_outer_push_reject.tl|-|error[E0207]: typecheck: an index cannot change `m`, which its own borrow goes through; bind the index with `let` first

@@ -7533,7 +7533,7 @@
       source)))
 
 ;; Whether evaluating `id` may write or move a place: anything but reads,
-;; borrows and scalar operations on them.
+;; shared borrows and scalar operations on them.
 (define (normalize-effect?
   [store : (& store typed.TypedStore)]
   [id : (& id typed.TypedOccurrenceId)]) : bool
@@ -7544,9 +7544,9 @@
       (match (& row.operation)
         [(or (typed.TypedOperation.Literal _) (typed.TypedOperation.Read _)
              (typed.TypedOperation.FormPlace _)
-             (typed.TypedOperation.CopyPlace _) (typed.TypedOperation.Borrow _)
-             (typed.TypedOperation.Unary _) (typed.TypedOperation.Binary _)
-             (typed.TypedOperation.Primitive _))
+             (typed.TypedOperation.CopyPlace _)
+             (typed.TypedOperation.Borrow false) (typed.TypedOperation.Unary _)
+             (typed.TypedOperation.Binary _))
           false]
         [_ true])
       (any? [child
