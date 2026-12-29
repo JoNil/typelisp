@@ -8590,3 +8590,109 @@
   (unless
     (compiler-load-pkg-manifest-github-validation-ok?)
     (io.panic "manifest git/github validation test failed")))
+
+(test
+  compiler-load-source-identity-canonical-roots
+  (let
+    [cwd : String (load.compiler-load-invocation-cwd)]
+    [abs-src : String (load.compiler-load-join-root-path (& cwd) "src")]
+    [abs-encoder : String
+      (load.compiler-load-join-root-path
+        (& abs-src)
+        "native_link_manifest_encoder.tl")]
+    [abs-roots : svec.Vec
+      (compiler-load-string-vec-one (string.copy (& abs-src)))]
+    [rel-roots : svec.Vec (compiler-load-string-vec-one "src")]
+    (unless
+      (and
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "/w"
+            "src/native_link_manifest_encoder.tl"
+            "/w/src")
+          "native_link_manifest_encoder")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "/w"
+            "/w/src/nested/helper.tl"
+            "src")
+          "nested.helper")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "/w/v1.2"
+            "target/in-memory/sub/mod.tl"
+            "/w/v1.2/target/in-memory")
+          "sub.mod")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "/w"
+            "src/v1.2/helper.tl"
+            "/w/src")
+          "")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "/w"
+            "src_extra/helper.tl"
+            "/w/src")
+          "")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "/w/sub"
+            "../outside.tl"
+            ".")
+          "")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            ""
+            "src/helper.tl"
+            "")
+          "src.helper")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            ""
+            "../outside.tl"
+            ".")
+          "")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "C:\\w"
+            "src\\native_link_manifest_encoder.tl"
+            "C:\\w\\src")
+          "native_link_manifest_encoder")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "C:/w"
+            "C:\\w\\src\\nested\\helper.tl"
+            "src")
+          "nested.helper")
+        (cfg
+          windows
+          (and
+            (string.eq
+              (load.compiler-load-source-identity-below-root-at
+                "C:/w"
+                "src/native_link_manifest_encoder.tl"
+                "c:/w/src")
+              "native_link_manifest_encoder")
+            (string.eq
+              (load.compiler-load-source-identity-below-root-at
+                "C:\\w"
+                "src\\Nested\\Helper.tl"
+                "C:\\W\\SRC")
+              "Nested.Helper"))
+          true)
+        (string.eq
+          (load.compiler-load-source-identity
+            (& load.compiler-load-active-session-state)
+            "src/native_link_manifest_encoder.tl"
+            "src/tests"
+            (& abs-roots))
+          "native_link_manifest_encoder")
+        (string.eq
+          (load.compiler-load-source-identity
+            (& load.compiler-load-active-session-state)
+            (& abs-encoder)
+            "src/tests"
+            (& rel-roots))
+          "native_link_manifest_encoder"))
+      (io.panic "source identity canonical root test failed"))))

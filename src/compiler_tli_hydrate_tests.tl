@@ -85,6 +85,7 @@
       -1
       (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+      (__tl_make-array tli.TliGeneratedRow 0)
       (tli.tli-template-payload-empty))))
 
 (cfg
@@ -1566,6 +1567,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref bodies 0)
@@ -1787,6 +1789,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -2806,6 +2809,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref mods 1)
@@ -2828,6 +2832,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref ext-refs 0)
@@ -3143,3 +3148,36 @@
         (not (tli-test-open-selection? (& root) false))
         "directory as selector"))
     (pgt.remove-tree (& root))))
+
+(test
+  tli-hydrate-generated-conflict-fails-closed
+  (let
+    [a : tli.TliModuleRecord (tli-hydrate-fixture-module "mod.a" "" 0)]
+    [b : tli.TliModuleRecord (tli-hydrate-fixture-module "mod.b" "" 0)]
+    [facts : hydrate.TliHydratedFacts (hydrate.tli-hydrated-facts-new 2)]
+    (set!
+      a.generated
+      (__tl_make-array
+        (tli.TliGeneratedRow "stdlib.vector.generated.i64" "sort!" 111)))
+    (set!
+      b.generated
+      (__tl_make-array
+        (tli.TliGeneratedRow "stdlib.vector.generated.i64" "sort!" 111)))
+    (hydrate.tli-hydrate-generated! (&mut facts) (& a) (intern.intern "a.tl"))
+    (hydrate.tli-hydrate-generated! (&mut facts) (& b) (intern.intern "b.tl"))
+    (test.assert-true
+      (match (& facts.failure)
+        [(hydrate.TliOptionalFailure.No) true]
+        [_ false])
+      "matching hydrated generated rows succeed")
+    (set!
+      b.generated
+      (__tl_make-array
+        (tli.TliGeneratedRow "stdlib.vector.generated.i64" "sort!" 222)))
+    (hydrate.tli-hydrate-generated! (&mut facts) (& b) (intern.intern "b.tl"))
+    (test.assert-true
+      (match (& facts.failure)
+        [(hydrate.TliOptionalFailure.Some failure)
+          (string.contains (& failure.message) "incompatible generated module")]
+        [_ false])
+      "conflicting hydrated generated rows fail closed immediately")))

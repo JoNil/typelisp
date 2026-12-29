@@ -1802,6 +1802,17 @@
         "(defmacro (base [key : String]) : Module
   `(begin
     (module generated.shared)
+    (define (answer) : i64 21)))
+(import (base \"same\") as base)
+(import (base \"same\") as base2)
+(define (main) : i64
+  (+ (base.answer) (base2.answer)))")
+      "typecheck: module macro identity replay failed")
+    (compiler-typecheck-smoke-require
+      (tc_tests.compiler-typecheck-error-ok?
+        "(defmacro (base [key : String]) : Module
+  `(begin
+    (module generated.shared)
     (define (answer) : i64 40)))
 (defmacro (extra [key : String]) : Module
   `(begin
@@ -1809,10 +1820,10 @@
     (define (bonus) : i64 1)))
 (import (base \"same\") as base)
 (import (extra \"same\") as extra)
-(import (extra \"same\") as extra2)
 (define (main) : i64
-  (+ (base.answer) (+ (extra.bonus) (extra2.bonus))))")
-      "typecheck: module macro identity extension failed")
+  (+ (base.answer) (extra.bonus)))"
+        "typecheck: Module macro output for generated identity :extra(string_4_115_97_109_101) has incompatible payload")
+      "typecheck: module macro identity extension rejected failed")
     (compiler-typecheck-smoke-require
       (tc_tests.compiler-typecheck-error-ok?
         "(import stdlib.comptime)

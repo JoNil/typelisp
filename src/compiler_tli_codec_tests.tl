@@ -368,6 +368,9 @@
       ;; Borrows of row 1's global across a call of set 0, and across any.
       (__tl_make-array 1 0 1 -1)
       (tli-test-write-sets reversed?)
+      (__tl_make-array
+        (tli.TliGeneratedRow "fixture" "get" 7)
+        (tli.TliGeneratedRow "stdlib.eq.generated.i64" "import x" -5))
       (tli.tli-template-payload-empty))))
 
 ;; Row 0 is written in either order; row 1 is a single write.
@@ -424,6 +427,7 @@
       -1
       (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+      (__tl_make-array tli.TliGeneratedRow 0)
       (tli.tli-template-payload-empty))))
 
 (define (tli-test-bundle [reversed? : bool]) : tli.TliBundle
@@ -630,6 +634,19 @@
             [_ (test.assert-true false "arena call bucket struct")])]
         [_ (test.assert-true false "arena call bucket is a function type")])
       (test.assert-i64-eq fn.summary.global-write-set 0 "global write set row")
+      (test.assert-i64-eq (array-length module.generated) 2 "generated rows")
+      (test.assert-string-eq
+        (& (array-ref module.generated 1).module-name)
+        "stdlib.eq.generated.i64"
+        "generated row module")
+      (test.assert-string-eq
+        (& (array-ref module.generated 1).name)
+        "import x"
+        "generated row name")
+      (test.assert-i64-eq
+        (array-ref module.generated 1).digest
+        -5
+        "generated row digest")
       (test.assert-i64-eq
         dispatch.summary.global-write-set
         1
@@ -1158,7 +1175,7 @@
       (codec.tli-write-context-new
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
-    (test.assert-i64-eq (array-length wire) 431 "runtime-only exemplar length")
+    (test.assert-i64-eq (array-length wire) 435 "runtime-only exemplar length")
     (test.assert-i64-eq (le.read-u32 (& wire) 4) 34 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
@@ -1172,7 +1189,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "2161b46b0065f01d51bd544060735fee970e4752dd91e8ddd1f5aab069eab373"
+            "99ab5574c7b61c8e20d4d953b996e19cf9f5078fe960922301775a27da40292a"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1182,11 +1199,11 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "e4919369bb9fc993bf4adce9f59d2c3ecf886d2574e70cbc6b873d3b7246b3f1"
+              "c5051bb28950c754c024cf0c13c11902b9c6674c1de3f2d4cf318e47149df751"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
-            "fa452d45d447ee1269f36241ae17c06117c691345c4195c7d8d4759a3ec9500b"
+            "717b08a6fbcabc413e93b652631423dd24f2faed266e04a2ecf4918c38b091e3"
             "independently computed module digest"))])
     (for [tag (iterator.range 0 (array-length types))]
       (let
