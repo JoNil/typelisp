@@ -2071,17 +2071,19 @@
       15)
     (tli-read-tag! rd tli-last-type-tag)))
 
-(define (tli-u32-in-range [base : (Ptr u8)] [at : i64]) : i64
-  (let
-    [value : u32 0]
-    (unsafe
-      (ptr-write!
-        (ptr-cast (ptr-addr-of value) : (MutPtr (Array u8 4)))
-        (ptr-read (ptr-cast (ptr-offset base at) : (Ptr (Array u8 4))))))
-    (cast value : i64)))
+(unsafe
+  (define (tli-u32-in-range [base : (Ptr u8)] [at : i64]) : i64
+    (let
+      [value : u32 0]
+      (unsafe
+        (ptr-write!
+          (ptr-cast (ptr-addr-of value) : (MutPtr (Array u8 4)))
+          (ptr-read (ptr-cast (ptr-offset base at) : (Ptr (Array u8 4))))))
+      (cast value : i64))))
 
 (define (tli-pool-offset-at [pool : (& pool TliPool)] [id : i64]) : i64
-  (tli-u32-in-range pool.base (+ pool.table (* 4 id))))
+  (unsafe
+    (tli-u32-in-range pool.base (+ pool.table (* 4 id)))))
 
 (define (tli-pool-utf8-valid?
   [pool : (& TliPool)]
@@ -2827,44 +2829,62 @@
   [needed : (&mut needed i64)]) : unit
   (set! (deref needed) (math.i64-max (deref needed) (tli-read-u32! rd))))
 
-(define (tli-simple-fn-summary-at
-  [reader : (& cursor.ByteReader)]
-  [base : (Ptr u8)]
-  [names : i64]
-  [limit : i64]) : i64
-  (let
-    [params : i64 (tli-u32-in-range base (+ reader.offset 31))]
-    [pos : i64 (+ reader.offset 35)]
-    (when (> params tli-max-count) (return -1))
-    (while true
-      (when (> pos (- limit 129)) (return -1))
-      (when
-        (> params 0)
-        (when (>= (tli-u32-in-range base pos) names) (return -1))
-        (+= pos 4))
-      (let
-        [tag : i64 (cast (array-ref reader.bytes pos) : i64)]
-        (+= pos 1)
-        (cond
-          [(or (and (>= tag 24) (<= tag 26)) (= tag 37))
-            (when (>= (tli-u32-in-range base pos) names) (return -1))
-            (+= pos 4)
-            (set! tag (cast (array-ref reader.bytes pos) : i64))
-            (+= pos 1)]
-          [(or (= tag 22) (= tag 23) (and (>= tag 33) (<= tag 35)))
-            (set! tag (cast (array-ref reader.bytes pos) : i64))
-            (+= pos 1)]
-          [else unit])
+(unsafe
+  (define (tli-simple-fn-summary-at
+    [reader : (& cursor.ByteReader)]
+    [base : (Ptr u8)]
+    [names : i64]
+    [limit : i64]) : i64
+    (let
+      [params : i64
+        (unsafe
+          (tli-u32-in-range base (+ reader.offset 31)))]
+      [pos : i64 (+ reader.offset 35)]
+      (when (> params tli-max-count) (return -1))
+      (while true
+        (when (> pos (- limit 129)) (return -1))
         (when
-          (> tag 18)
-          (unless (or (= tag 27) (= tag 29) (= tag 31)) (return -1))
-          (when (>= (tli-u32-in-range base pos) names) (return -1))
-          (+= pos 4)))
-      (when (= params 0) (return pos))
-      (when (> (array-ref reader.bytes pos) (cast 1 : u8)) (return -1))
-      (+= pos 1)
-      (-= params 1))
-    -1))
+          (> params 0)
+          (when
+            (>=
+              (unsafe
+                (tli-u32-in-range base pos))
+              names)
+            (return -1))
+          (+= pos 4))
+        (let
+          [tag : i64 (cast (array-ref reader.bytes pos) : i64)]
+          (+= pos 1)
+          (cond
+            [(or (and (>= tag 24) (<= tag 26)) (= tag 37))
+              (when
+                (>=
+                  (unsafe
+                    (tli-u32-in-range base pos))
+                  names)
+                (return -1))
+              (+= pos 4)
+              (set! tag (cast (array-ref reader.bytes pos) : i64))
+              (+= pos 1)]
+            [(or (= tag 22) (= tag 23) (and (>= tag 33) (<= tag 35)))
+              (set! tag (cast (array-ref reader.bytes pos) : i64))
+              (+= pos 1)]
+            [else unit])
+          (when
+            (> tag 18)
+            (unless (or (= tag 27) (= tag 29) (= tag 31)) (return -1))
+            (when
+              (>=
+                (unsafe
+                  (tli-u32-in-range base pos))
+                names)
+              (return -1))
+            (+= pos 4)))
+        (when (= params 0) (return pos))
+        (when (> (array-ref reader.bytes pos) (cast 1 : u8)) (return -1))
+        (+= pos 1)
+        (-= params 1))
+      -1)))
 
 (define (tli-skim-fn-row!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
@@ -2884,8 +2904,12 @@
       [base : (Ptr u8)
         (unsafe
           (ptr-cast (__tl_array-data rd.cursor.bytes) : (Ptr u8)))]
-      [name : i64 (tli-u32-in-range base at)]
-      [link : i64 (tli-u32-in-range base (+ at 8))]
+      [name : i64
+        (unsafe
+          (tli-u32-in-range base at))]
+      [link : i64
+        (unsafe
+          (tli-u32-in-range base (+ at 8)))]
       [abi : i64 (cast (array-ref rd.cursor.bytes (+ at 12)) : i64)]
       [meta : i64 (cast (array-ref rd.cursor.bytes (+ at 13)) : i64)]
       [extern : i64 (cast (array-ref rd.cursor.bytes (+ at 18)) : i64)]
@@ -2893,22 +2917,34 @@
       (when
         (or
           (>= name pool.count)
-          (>= (tli-u32-in-range base (+ at 4)) pool.count)
+          (>=
+            (unsafe
+              (tli-u32-in-range base (+ at 4)))
+            pool.count)
           (>= link pool.count)
           (> abi 3)
           (> meta tli.tli-fn-meta-wrapped-export)
-          (>= (tli-u32-in-range base (+ at 14)) pool.count)
+          (>=
+            (unsafe
+              (tli-u32-in-range base (+ at 14)))
+            pool.count)
           (> extern 1)
-          (!= (tli-u32-in-range base (+ at 27)) 0))
+          (!=
+            (unsafe
+              (tli-u32-in-range base (+ at 27)))
+            0))
         (return (tli-skim-general-fn-row! rd pool rows)))
       (let
         [pos : i64
-          (tli-simple-fn-summary-at (& rd.cursor) base pool.count limit)]
+          (unsafe
+            (tli-simple-fn-summary-at (& rd.cursor) base pool.count limit))]
         (when
           (or (< pos 0) (> pos (- limit 129)))
           (return (tli-skim-general-fn-row! rd pool rows)))
         (let
-          [flags : i64 (tli-u32-in-range base pos)]
+          [flags : i64
+            (unsafe
+              (tli-u32-in-range base pos))]
           [indirect? : bool
             (!= (bit-and flags tli.tli-fn-has-indirect-effects) 0)]
           [end : i64
@@ -2923,7 +2959,10 @@
             (or
               (> end limit)
               (!= flags (bit-and flags tli.tli-fn-effect-flags-mask))
-              (!= (tli-u32-in-range base (+ pos 12)) 0)
+              (!=
+                (unsafe
+                  (tli-u32-in-range base (+ pos 12)))
+                0)
               (>
                 (string.string-length
                   (& (tli-fn-sync-error flags (!= extern 0))))
@@ -2937,19 +2976,25 @@
             (math.i64-max
               rows.call-sets
               (math.i64-max
-                (tli-u32-in-range base (+ pos 16))
-                (tli-u32-in-range base (+ pos 32)))))
+                (unsafe
+                  (tli-u32-in-range base (+ pos 16)))
+                (unsafe
+                  (tli-u32-in-range base (+ pos 32))))))
           (when
             indirect?
             (set!
               rows.call-sets
-              (math.i64-max rows.call-sets (tli-u32-in-range base (+ pos 36)))))
+              (math.i64-max
+                rows.call-sets
+                (unsafe
+                  (tli-u32-in-range base (+ pos 36))))))
           (for [offset (iterator.range 5 8)]
             (set!
               rows.write-sets
               (math.i64-max
                 rows.write-sets
-                (tli-u32-in-range base (+ pos (* offset 4))))))
+                (unsafe
+                  (tli-u32-in-range base (+ pos (* offset 4)))))))
           (tli.TliFnRowRef
             at
             name
