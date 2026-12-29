@@ -626,25 +626,23 @@ file two/typelisp.pkg
     (mm "../mm")))
 end-file
 file two/src/safe.tl
-(module two.src.safe)
 (import mb.src.lib as mb)
 
 (define (run-ok) : unit
   (mb.noop))
 end-file
 file two/src/evil.tl
-(module two.src.evil)
 (import mm.src.lib as mm)
 
 (define evil-cb : (-> unit)
   (mm.fn-keep))
 end-file
 file two/src/lib.tl
-(module two.src.lib)
-(import src.safe)
-(import src.evil)
+(import src.safe as safe)
+(import src.evil as evil)
 
 (define (touch) : i64
+  (safe.run-ok)
   0)
 end-file
 file app_evil/typelisp.pkg

@@ -120542,8 +120542,7 @@
                                       1)
                                     (effect_words.push-ref! (&mut queue) next)))]
                               [_ unit]))
-                          (+= j 1)))))))))]
-        [_ unit])
+                          (+= j 1)))))))))])
       out)))
 
 ;; A module interface names the buckets whose function values its arena checks
