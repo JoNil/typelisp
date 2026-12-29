@@ -12434,6 +12434,22 @@
         ;; arena-store summary does not count what its body allocates.
         [_explicit : unit
           (tc-arena-store-note! ctx arena-id 6 (tc-name-id-list-empty? regions))]
+        ;; A branded arena owner whose region was not rewound, phased, or
+        ;; elided from a bare `arena.Arena` parameter: allocations inside it
+        ;; belong to that brand, not the caller's active arena.
+        [_branded : unit
+          (tc-arena-store-note!
+            ctx
+            arena-id
+            8
+            (match (tc-arena-target ctx (& arena-ty))
+              [(TcArenaTarget.Target _ _ (TcMaybeNameId.Some brand))
+                (and
+                  (not (tc-scratch-region-id? brand))
+                  (not (tc-name-id-list-empty? regions))
+                  (tc-name-id-list-empty? (tc-name-id-list-rest regions))
+                  (= (tc-name-id-list-head regions) brand))]
+              [_ false]))]
         [next : (TcSelectedSink store lease intern bind)
           (if (tc-name-id-list-empty? regions)
             noted
@@ -21241,68 +21257,6 @@
     [(ast.AstType.EnumArgs _ _) true]
     [_ false]))
 
-(define (tc-selected-arena-lifetimes-only?
-  [env : TcTypeEnv]
-  [lifetimes : ast.AstLifetimeList]) : bool
-  (let
-    [count : i64 (ast.ast-lifetime-list-len (& lifetimes))]
-    [index : i64 0]
-    [all? : bool (> count 0)]
-    (while (and all? (< index count))
-      (unless
-        (tc-selected-arena-region?
-          env
-          (ast.ast-lifetime-list-get
-            (& lifetimes)
-            index
-            (ast.ast-lifetime-fallback)))
-        (set! all? false))
-      (set! index (+ index 1)))
-    all?))
-
-;; `ty` without the outer region tags that name a lifetime of `owner` (a
-;; constructed aggregate type).
-(define (tc-selected-strip-lifetime-tags
-  [ctx : TcContext]
-  [ty : ast.AstType]
-  [owner : ast.AstType]) : ast.AstType
-  (match (tc-resolve-type-ref ctx (& ty))
-    [(ast.AstType.Region region inner)
-      (if (let
-        [owner : ast.AstType owner]
-        [lifetime : i64 region]
-        (match owner
-          [(ast.AstType.StructArgs _ lifetimes)
-            (tc-selected-lifetime-member?
-              (ast.ty-node-lifetimes lifetimes)
-              lifetime)]
-          [(ast.AstType.EnumArgs _ lifetimes)
-            (tc-selected-lifetime-member?
-              (ast.ty-node-lifetimes lifetimes)
-              lifetime)]
-          [_ false]))
-        (tc-selected-strip-lifetime-tags ctx (ast.ty-node-get inner) owner)
-        ty)]
-    [_ ty]))
-
-(define (tc-selected-lifetime-member?
-  [lifetimes : ast.AstLifetimeList]
-  [lifetime : i64]) : bool
-  (let
-    [index : i64 0]
-    [found : bool false]
-    (while (and (not found) (< index (ast.ast-lifetime-list-len (& lifetimes))))
-      (when
-        (=
-          (ast.ast-lifetime-list-get
-            (& lifetimes)
-            index
-            (ast.ast-lifetime-fallback))
-          lifetime)
-        (set! found true))
-      (set! index (+ index 1)))
-    found))
-
 (define (tc-selected-publish-nullary-variant
   [ty : ast.AstType]
   [syntax : typed.TypedSyntax]
@@ -25160,32 +25114,65 @@
           TcSelectedSink.Query)))
     next))
 
+(define (tc-selected-sink-arena-region?
+  [sink : (& sink (TcSelectedSink store lease intern bind))]
+  [region : i64]) : bool
+  (match sink
+    [(TcSelectedSink.Capture cap)
+      (typed.typed-arena-region? (& (deref (deref (deref cap)).store)) region)]
+    [(TcSelectedSink.Query) false]))
+
 (define (tc-selected-constructor-signature-ok?
   [ctx : TcContext]
   [env : TcTypeEnv]
   [params : (& params ast.AstTypeList)]
   [ret : ast.AstType]
-  [result : ast.AstType]) : bool
+  [result : ast.AstType]
+  [sink : (& sink (TcSelectedSink store lease intern bind))]) : bool
   (let
     [holding? : bool (tc-selected-holding-type? ctx (& ret))]
-    [branded? : bool
-      (and
-        (tc-selected-lifetime-args-type? (deref (& ret)))
-        (let
-          [result : ResultTcType (Ok result)]
-          (match result
-            [(ResultTcType.Ok ty)
-              (match (tc-type-strip-region (tc-resolve-type ctx ty))
-                [(ast.AstType.StructArgs _ lifetimes)
-                  (tc-selected-arena-lifetimes-only?
-                    env
-                    (ast.ty-node-lifetimes lifetimes))]
-                [(ast.AstType.EnumArgs _ lifetimes)
-                  (tc-selected-arena-lifetimes-only?
-                    env
-                    (ast.ty-node-lifetimes lifetimes))]
-                [_ false])]
-            [(ResultTcType.Err _) false])))]
+    ;; Formal lifetimes of `ret` instantiated to arena regions in `result`:
+    ;; tags of those brands are allocation tags, not borrowed views.
+    [arena-formals : (__tl_dyn-array i64)
+      (let
+        [out : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+        (when
+          (tc-selected-lifetime-args-type? (deref (& ret)))
+          (let
+            [formal-lts : ast.AstLifetimeList
+              (match (tc-type-strip-region (deref (& ret)))
+                [(ast.AstType.StructArgs _ lts) (ast.ty-node-lifetimes lts)]
+                [(ast.AstType.EnumArgs _ lts) (ast.ty-node-lifetimes lts)]
+                [_ (ast.ast-lifetime-list-new)])]
+            [actual-lts : ast.AstLifetimeList
+              (match (tc-type-strip-region (tc-resolve-type ctx result))
+                [(ast.AstType.StructArgs _ lts) (ast.ty-node-lifetimes lts)]
+                [(ast.AstType.EnumArgs _ lts) (ast.ty-node-lifetimes lts)]
+                [_ (ast.ast-lifetime-list-new)])]
+            [count : i64 (ast.ast-lifetime-list-len (& formal-lts))]
+            [at : i64 0]
+            (when
+              (= count (ast.ast-lifetime-list-len (& actual-lts)))
+              (while (< at count)
+                (let
+                  [actual-lt : i64
+                    (ast.ast-lifetime-list-get
+                      (& actual-lts)
+                      at
+                      (ast.ast-lifetime-fallback))]
+                  (when
+                    (or
+                      (tc-selected-arena-region? env actual-lt)
+                      (tc-selected-sink-arena-region? sink actual-lt))
+                    (tc-selected-i64s-push!
+                      (&mut out)
+                      (ast.ast-lifetime-list-get
+                        (& formal-lts)
+                        at
+                        (ast.ast-lifetime-fallback)))))
+                (set! at (+ at 1))))))
+        out)]
+    [branded? : bool (> (array-length arena-formals) 0)]
     [ok? : bool (tc-selected-call-type-ok? ctx (& ret))]
     [index : i64 0]
     (while (and ok? (< index (ast.ast-type-list-len params)))
@@ -25195,7 +25182,10 @@
             (ast.ast-type-list-get params index (ast.ast-type-id-fallback)))]
         [param : ast.AstType
           (if branded?
-            (tc-selected-strip-lifetime-tags ctx param (deref (& ret)))
+            (tc-selected-arena-erase
+              ctx
+              (& arena-formals)
+              (tc-resolve-type ctx param))
             param)]
         (set!
           ok?
@@ -25520,7 +25510,8 @@
                 env
                 declared-params
                 (deref (& resolved-declared-ret))
-                (deref (& result)))]
+                (deref (& result))
+                (& sink))]
             [(not foreign?)
               (tc-selected-call-signature-ok?
                 ctx
@@ -61106,6 +61097,45 @@
             Nil))
         (try
           (typed.typed-arena-region-note! capture.store capture.lease region)))]
+    [(or (ast.AstType.StructArgs _ lifetimes)
+         (ast.AstType.EnumArgs _ lifetimes))
+      (let
+        [list : ast.AstLifetimeList (ast.ty-node-lifetimes lifetimes)]
+        [param-types : i64 -1]
+        [index : i64 0]
+        (while (< index (ast.ast-lifetime-list-len (& list)))
+          (let
+            [region : i64
+              (ast.ast-lifetime-list-get
+                (& list)
+                index
+                (ast.ast-lifetime-fallback))]
+            (when
+              (not (typed.typed-arena-region? (& capture.store) region))
+              (when
+                (< param-types 0)
+                (set! param-types (tc-selected-parameter-types ctx params)))
+              (when
+                (and
+                  (tc-type-list-lifetime-use?
+                    ctx
+                    param-types
+                    region
+                    TcLifetimeUse.Brand
+                    Nil)
+                  (not
+                    (tc-type-list-lifetime-use?
+                      ctx
+                      param-types
+                      region
+                      TcLifetimeUse.Reference
+                      Nil)))
+                (try
+                  (typed.typed-arena-region-note!
+                    capture.store
+                    capture.lease
+                    region)))))
+          (set! index (+ index 1))))]
     [_ unit])
   (tc-selected-bindings-pin! (&mut capture.bindings) capture.lease current))
 
@@ -109127,8 +109157,11 @@
 ;; local `id`. 4: stored value `id` is tagged with a region, so it is no
 ;; allocation of the caller's arena. 6: `in-arena` arena `id` has no region, so
 ;; it is an explicit arena, not the caller's.
+;; 8: `in-arena` arena `id` is a branded owner whose region was not rewound or
+;; phased. 10: mutable borrow argument `id` borrows storage proven to live in
+;; the active arena region (and reaching no external writable storage).
 (define (tc-arena-store-fact-key [id : i64] [fact : i64]) : i64
-  (+ tc-arena-store-foreign-key (+ (* 8 id) fact)))
+  (+ tc-arena-store-foreign-key (+ (* 16 id) fact)))
 
 (define (tc-arena-store-fact?
   [tagged : (& tagged tc_i64_i64_map.Map)]
@@ -110435,6 +110468,12 @@
             [(Borrow mutable _ place)
               (or
                 (tc-global-effect-global-place? ctx collector place true)
+                (and
+                  mutable
+                  (tc-arena-store-fact?
+                    (& collector.tagged)
+                    (tc-arena-store-node (deref ctx) arg)
+                    10))
                 (and
                   (not mutable)
                   (tc-arena-store-harmless?
@@ -111865,47 +111904,59 @@
         (let
           [entry : i64 collector.bindings.len]
           [selected : i64 collector.selected]
+          [outer : i64 collector.inarena]
+          (set! collector.inarena -1)
           (+= collector.scoped 1)
           (tc-flow-scope! collector)
           (tc-global-effect-bind-push! collector name (No) -1)
           (tc-global-effect-scan-list! ctx collector node items)
           (-= collector.scoped 1)
           (set! collector.selected selected)
+          (set! collector.inarena outer)
           (tc-global-effect-unbind-to! collector entry))]
       [(WithEscape scratch items)
         (tc-global-effect-scan! ctx collector node scratch false)
         (let
           [selected : i64 collector.selected]
+          [outer : i64 collector.inarena]
+          (set! collector.inarena -1)
           (+= collector.scoped 1)
           (tc-flow-scope! collector)
           (tc-global-effect-scan-list! ctx collector node items)
           (-= collector.scoped 1)
-          (set! collector.selected selected))]
+          (set! collector.selected selected)
+          (set! collector.inarena outer))]
       [(WithScratch items)
         (let
           [selected : i64 collector.selected]
+          [outer : i64 collector.inarena]
+          (set! collector.inarena -1)
           (+= collector.scoped 1)
           (tc-flow-scope! collector)
           (tc-global-effect-scan-list! ctx collector node items)
           (-= collector.scoped 1)
-          (set! collector.selected selected))]
+          (set! collector.selected selected)
+          (set! collector.inarena outer))]
       [(InArena arena items)
         (tc-global-effect-scan! ctx collector node arena false)
         (let
           [outer : i64 collector.inarena]
           [bare? : bool (tc-arena-store-fact? (& collector.tagged) arena 6)]
+          [branded? : bool (tc-arena-store-fact? (& collector.tagged) arena 8)]
           (set! collector.storer node)
           (set!
             collector.inarena
-            (if (and
-              bare?
-              (or
-                (> collector.flowing 0)
-                (tc-arena-store-other-arena?
-                  (deref ctx)
-                  collector
-                  arena
-                  collector.bindings.len)))
+            (if (or
+              branded?
+              (and
+                bare?
+                (or
+                  (> collector.flowing 0)
+                  (tc-arena-store-other-arena?
+                    (deref ctx)
+                    collector
+                    arena
+                    collector.bindings.len))))
               collector.bindings.len
               -1))
           (when
@@ -115980,6 +116031,191 @@
               true))]
         [_ false]))))
 
+;; Result of walking a borrowed place before `tc-borrow-referent-type` strips
+;; outer region tags: the stripped place type and whether its storage is proven
+;; to live in `region`.
+(defenum TcBorrowStorageInRegion
+  (Ok ast.AstType bool)
+  (No))
+
+(define (tc-type-outer-has-region? [ty : (& ast.AstType)] [region : i64]) : bool
+  (tc-name-id-list-contains (tc-type-outer-regions ty) region))
+
+(define (tc-borrow-storage-step-type
+  [ctx : TcContext]
+  [ty : ast.AstType]
+  [base-in? : bool]
+  [region : i64]) : TcBorrowStorageInRegion
+  (let
+    [resolved : ast.AstType (tc-resolve-type ctx ty)]
+    [in? : bool (or base-in? (tc-type-outer-has-region? (& resolved) region))]
+    [stripped : ast.AstType (tc-type-strip-region resolved)]
+    (match (& stripped)
+      ;; Stepping through a stored reference targets the referent's storage,
+      ;; never the container's region.
+      [(or (ast.AstType.Ref lt inner) (ast.AstType.MutRef lt inner))
+        (let
+          [ref-ty : ast.AstType (tc-resolve-type ctx (ast.ty-node-get inner))]
+          (TcBorrowStorageInRegion.Ok
+            (tc-type-strip-region (deref (& ref-ty)))
+            (or (= lt region) (tc-type-outer-has-region? (& ref-ty) region))))]
+      [_ (TcBorrowStorageInRegion.Ok stripped in?)])))
+
+(define (tc-borrow-place-storage-walk
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr : (& ast.AstExpr)]
+  [region : i64]) : TcBorrowStorageInRegion
+  (let
+    [bases : i64 (tc-context-expr-bases ctx)]
+    [spanned-inner : i64 (ast.ast-expr-ref-span-wrapper-inner expr)]
+    (if (>= spanned-inner 0)
+      (tc-borrow-place-storage-walk
+        ctx
+        env
+        (& (ast.ast-expr-segment-bases-get bases spanned-inner))
+        region)
+      (match expr
+        [(ast.AstExpr.MacroExpansion inner _ _)
+          (tc-borrow-place-storage-walk
+            ctx
+            env
+            (& (ast.ast-expr-segment-bases-get bases inner))
+            region)]
+        [(ast.AstExpr.Var raw-name)
+          (let
+            [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
+            [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+            (if (>= root 0)
+              (match (tc-dotted-place-expr-id
+                (tc-context-structural-session ctx)
+                name
+                root)
+                [(ResultTcExprId.Ok virtual-id)
+                  (tc-borrow-place-storage-walk
+                    ctx
+                    env
+                    (& (ast.ast-expr-segment-bases-get bases virtual-id))
+                    region)]
+                [(ResultTcExprId.Err _) TcBorrowStorageInRegion.No])
+              (match (tc-lookup-hygiene-var-id ctx env name)
+                [(ResultTcType.Ok ty)
+                  (tc-borrow-storage-step-type ctx ty false region)]
+                [(ResultTcType.Err _)
+                  (match (tc-var-expr-after-local-field-check ctx env name)
+                    [(ResultTcType.Ok ty)
+                      (tc-borrow-storage-step-type ctx ty false region)]
+                    [(ResultTcType.Err _) TcBorrowStorageInRegion.No])])))]
+        [(ast.AstExpr.StructGet receiver-box field)
+          (match (tc-borrow-place-storage-walk
+            ctx
+            env
+            (& (ast.ast-expr-segment-bases-get bases receiver-box))
+            region)
+            [(TcBorrowStorageInRegion.Ok base-ty base-in?)
+              (match (& base-ty)
+                [(ast.AstType.Struct struct-name)
+                  (match (tc-struct-field-type-id ctx struct-name field)
+                    [(ResultTcType.Ok field-ty)
+                      (tc-borrow-storage-step-type ctx field-ty base-in? region)]
+                    [(ResultTcType.Err _) TcBorrowStorageInRegion.No])]
+                [(ast.AstType.StructArgs struct-name lifetimes)
+                  (match (tc-struct-field-type-with-args-id
+                    ctx
+                    struct-name
+                    (ast.ty-node-lifetimes lifetimes)
+                    field)
+                    [(ResultTcType.Ok field-ty)
+                      (tc-borrow-storage-step-type ctx field-ty base-in? region)]
+                    [(ResultTcType.Err _) TcBorrowStorageInRegion.No])]
+                [_ TcBorrowStorageInRegion.No])]
+            [(TcBorrowStorageInRegion.No) TcBorrowStorageInRegion.No])]
+        [(ast.AstExpr.TupleRef tuple-box index)
+          (match (tc-borrow-place-storage-walk
+            ctx
+            env
+            (& (ast.ast-expr-segment-bases-get bases tuple-box))
+            region)
+            [(TcBorrowStorageInRegion.Ok base-ty base-in?)
+              (match (& base-ty)
+                [(ast.AstType.Tuple elems)
+                  (match (tc-type-list-ref (ast.ty-node-type-list elems) index)
+                    [(ResultTcType.Ok elem-ty)
+                      (tc-borrow-storage-step-type ctx elem-ty base-in? region)]
+                    [(ResultTcType.Err _) TcBorrowStorageInRegion.No])]
+                [_ TcBorrowStorageInRegion.No])]
+            [(TcBorrowStorageInRegion.No) TcBorrowStorageInRegion.No])]
+        [(ast.AstExpr.ArrayRef array-box _)
+          (match (tc-borrow-place-storage-walk
+            ctx
+            env
+            (& (ast.ast-expr-segment-bases-get bases array-box))
+            region)
+            [(TcBorrowStorageInRegion.Ok base-ty base-in?)
+              (match (& base-ty)
+                [(or (ast.AstType.Array elem _) (ast.AstType.DynArray elem)
+                     (ast.AstType.Slice elem))
+                  (tc-borrow-storage-step-type
+                    ctx
+                    (ast.ty-node-get elem)
+                    base-in?
+                    region)]
+                [_ TcBorrowStorageInRegion.No])]
+            [(TcBorrowStorageInRegion.No) TcBorrowStorageInRegion.No])]
+        [(or (ast.AstExpr.BoxGet box-box) (ast.AstExpr.BoxTake box-box))
+          (match (tc-borrow-place-storage-walk
+            ctx
+            env
+            (& (ast.ast-expr-segment-bases-get bases box-box))
+            region)
+            [(TcBorrowStorageInRegion.Ok base-ty base-in?)
+              (match (& base-ty)
+                [(ast.AstType.Box inner)
+                  (tc-borrow-storage-step-type
+                    ctx
+                    (ast.ty-node-get inner)
+                    base-in?
+                    region)]
+                [_ TcBorrowStorageInRegion.No])]
+            [(TcBorrowStorageInRegion.No) TcBorrowStorageInRegion.No])]
+        [_ TcBorrowStorageInRegion.No]))))
+
+;; Whether `at` is a mutable borrow whose borrowed place is proven to live in
+;; `region` and whose value reaches no writable storage outside `region`.
+(define (tc-borrow-place-storage-in-region?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [at : (& at ast.AstExpr)]
+  [region : i64]) : bool
+  (let
+    [uview
+      (ast.ast-expr-unspan-view-with-segment-bases
+        (tc-context-expr-bases ctx)
+        at)]
+    (match (ast.ast-expr-unspan-view-ref (& uview))
+      [(ast.AstExpr.Borrow mutable _ place)
+        (if (not mutable)
+          false
+          (match (tc-borrow-place-storage-walk
+            ctx
+            env
+            (&
+              (ast.ast-expr-segment-bases-get (tc-context-expr-bases ctx) place))
+            region)
+            [(TcBorrowStorageInRegion.Ok ty in?)
+              (and
+                in?
+                (not
+                  (tc-type-reaches-writable-storage?
+                    ctx
+                    (& ty)
+                    region
+                    false
+                    true
+                    Nil)))]
+            [(TcBorrowStorageInRegion.No) false]))]
+      [_ false])))
+
 ;; A callee allocates in the arena active at its call (SPEC 3.9). Under a
 ;; scoped arena `region`, the call is rejected when the callee may store an
 ;; allocation into a global (kind 0) or, through argument `at` of type `arg`,
@@ -116086,32 +116322,48 @@
                   tc-arena-store-captures-index
                   false)))]
           [(Some ty)
-            (when
-              (and
-                (>= region 0)
-                (tc-type-reaches-writable-storage?
-                  ctx
-                  (& ty)
-                  region
-                  false
-                  true
-                  Nil))
-              ;; Foreign code stores nothing through a function value: it
-              ;; reaches what the value stores through by calling it.
-              (tc-arena-store-record!
-                ctx
-                call
-                1
+            (let
+              [branded-storage? : bool
                 (if (and
-                  foreign?
-                  fnflow?
+                  (>= region 0)
                   (match (tc-type-strip-region-ref (& ty))
-                    [(Func _ _) true]
+                    [(ast.AstType.MutRef _ _) true]
                     [_ false]))
-                  (tc-arena-store-value-node ctx ctx env at (& ty) indirect)
-                  callee)
-                -1
-                false))
+                  (let
+                    [in-region? : bool
+                      (tc-borrow-place-storage-in-region? ctx env at region)]
+                    (when
+                      (>= call.argument 0)
+                      (tc-arena-store-note! ctx call.argument 10 in-region?))
+                    in-region?)
+                  false)]
+              (when
+                (and
+                  (>= region 0)
+                  (not branded-storage?)
+                  (tc-type-reaches-writable-storage?
+                    ctx
+                    (& ty)
+                    region
+                    false
+                    true
+                    Nil))
+                ;; Foreign code stores nothing through a function value: it
+                ;; reaches what the value stores through by calling it.
+                (tc-arena-store-record!
+                  ctx
+                  call
+                  1
+                  (if (and
+                    foreign?
+                    fnflow?
+                    (match (tc-type-strip-region-ref (& ty))
+                      [(Func _ _) true]
+                      [_ false]))
+                    (tc-arena-store-value-node ctx ctx env at (& ty) indirect)
+                    callee)
+                  -1
+                  false)))
             (when
               (and fnflow? (or (< callee indirect) (not foreign?)))
               (let

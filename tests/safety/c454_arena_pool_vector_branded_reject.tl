@@ -1,4 +1,4 @@
-;; #12869: a branded pool cannot grow a vector inside a scope yet; its fix makes this an accepted case.
+;; #12869: a branded pool grows its own vector inside nested arena scopes.
 (import stdlib.arena)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -50,8 +50,7 @@
             (store! pool n)))))))
 
 (define (main) : i64
-  (unsafe
-    (tl_arena_poison_enable))
+  (tl_arena_poison_enable)
   (let
     [a (arena.make)]
     [names (in-arena a (strings.new))]
