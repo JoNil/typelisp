@@ -4276,21 +4276,19 @@
             "only a full word load can identify a descriptor field")]
         [(No) (test.assert-true false "missing descriptor load")]))))
 
-(test
-  lftr-zero-storage-early-exit
+(define (smoke-lftr-early-exit
+  [setup : (& str)]
+  [stride : i64]
+  [retire? : bool]) : unit
   (let
     [func
       (irt.func
-        "function @early() -> i64 vars 14 {
+        (str_cat.str-cat
+          "function @early() -> i64 vars 15 {
            entry:
-             %13 = alloc (__tl_dyn-array unit)
-             %0 = addr_of %13 storage 2
-             %2 = gep %0, 0 : i64
-             store_ptr %2, 0 : i64
-             %3 = load %2 : i64
-             %4 = gep %0, 1 : i64
-             store_ptr %4, 281474976710656 : i64
-             %5 = load %4 : i64
+             "
+          setup
+          "
              %6 = lt 0, %5 : i64
              branch %6, pre, done
            pre:
@@ -4304,20 +4302,114 @@
              branch true, bailout, latch
            latch:
              %9 = add %7, 1 : i64
-             %10 = add %8, 65536 : i64
+             %10 = add %8, "
+          (string.int->string stride)
+          " : i64
              jump header
            bailout:
              return 1
            done:
              return 0
-         }")]
+         }"))]
     [out (smoke-lftr func true)]
+    (when
+      retire?
+      (test.assert-i64-eq
+        (opt.opt-function-frame (& out))
+        18
+        "a short literal length permits retirement")
+      (return unit))
     (test.assert-i64-eq
       (ot.opt-count-exact-instr-blocks
         (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& out)))
         (& (irt.instr "%11 = lt %7, %5 : i64")))
       1
       "the end wraps to the initial pointer before the first early exit")))
+
+(test
+  lftr-zero-storage-early-exit
+  (smoke-lftr-early-exit
+    "%13 = alloc (__tl_dyn-array unit)
+     %0 = addr_of %13 storage 2
+     %2 = gep %0, 0 : i64
+     store_ptr %2, 0 : i64
+     %3 = load %2 : i64
+     %4 = gep %0, 1 : i64
+     store_ptr %4, 281474976710656 : i64
+     %5 = load %4 : i64"
+    65536
+    false))
+
+(test
+  lftr-stored-short-length
+  (smoke-lftr-early-exit
+    "%13 = alloc (__tl_dyn-array unit)
+     %0 = addr_of %13 storage 2
+     %2 = gep %0, 0 : i64
+     store_ptr %2, 0 : i64
+     %3 = load %2 : i64
+     %4 = gep %0, 1 : i64
+     store_ptr %4, 1 : i64
+     %5 = load %4 : i64"
+    65536
+    true))
+
+(test
+  lftr-reused-descriptor-early-exit
+  (for [reads
+    (array
+      "%3 = load %2 : i64
+       store_ptr %4, 1152921504606846976 : i64
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64"
+      "%3 = load %2 : (ElemPtr 8)
+       store_ptr %1, 1152921504606846976 : i64
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64"
+      "store_ptr %1, 1152921504606846976 : i64
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64
+       %3 = load %2 : (ElemPtr 8)"
+      "store_ptr %1, 1152921504606846976 : i64
+       %3 = load %2 : i64
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64"
+      "store_ptr %1, 1152921504606846976 : i64
+       %3 = load %2 : (ElemPtr 0)
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64"
+      "%3 = load %2 : (ElemPtr 8)
+       jump reuse
+     reuse:
+       store_ptr %1, 1152921504606846976 : i64
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64"
+      "%3 = load %2 : (ElemPtr 8)
+       branch true, reuse, read
+     reuse:
+       store_ptr %1, 1152921504606846976 : i64
+       jump read
+     read:
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64"
+      "%3 = load %2 : (ElemPtr 8)
+       %14 = call reuse(%0) : unit
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64")]
+    (smoke-lftr-early-exit
+      (&
+        (str_cat.str-cat
+          "%13 = alloc (__tl_dyn-array i64)
+           %0 = addr_of %13 storage 2
+           %2 = gep %0, 0 : i64
+           store_ptr %2, 0 : i64
+           %1 = gep %0, 1 : i64
+           store_ptr %1, 0 : i64
+           %4 = gep %0, 1 : i64
+           "
+          reads))
+      16
+      false)))
 
 (define (smoke-lftr-storage? [owner : (& str)] [data : (& str)] [stride : i64]) : bool
   (let

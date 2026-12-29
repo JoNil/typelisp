@@ -41791,54 +41791,68 @@
               -1)]
           [_ -1])])))
 
-(define (opt-lftr-descriptor-type
-  [batch : (& (OptLftrBatch blocks index params reps))]
-  [owner : i64]) : ast.AstMaybeType
-  (let
-    [entry (& batch.entry)]
-    [at (counted.loop-def-position (& entry.defs) owner).param]
-    (when
-      (>= at 0)
-      (match (ir.compiler-ir-param-seq-borrow batch.params at)
-        [(Param _ ty _) (return (Some ty))]))
-    (match (opt-loop-original-def entry owner)
-      [(No) (No)]
-      [(Some _ instr)
-        (match instr
-          [(AddrOf _ src _)
-            (match (opt-loop-original-def entry src)
-              [(Some _ alloc)
-                (match alloc
-                  [(Alloc _ ty) (Some ty)]
-                  [_ (No)])]
-              [(No) (No)])]
-          [_ (ir.compiler-ir-instr-dst-type-borrowed instr)])])))
+(define (opt-lftr-no-write?
+  [entry : (& (OptLoopEntry blocks index))]
+  [first : counted.LoopDefPosition]
+  [last : counted.LoopDefPosition]) : bool
+  (match (& (array-ref entry.blocks first.block))
+    [(Block _ instrs)
+      (if (= first.block last.block)
+        (and
+          (< first.at last.at)
+          (<= (- last.at first.at) 64)
+          (opt-load-combine-barrier-free? instrs (+ first.at 1) last.at))
+        (and
+          (<= (+ (- instrs.len first.at) last.at) 64)
+          (= (opt-flag-facts-sole-pred entry.index last.block) first.block)
+          (opt-load-combine-barrier-free? instrs (+ first.at 1) instrs.len)
+          (match (& (array-ref entry.blocks last.block))
+            [(Block _ next) (opt-load-combine-barrier-free? next 0 last.at)])))]))
 
-(define (opt-lftr-element-bytes
+(define (opt-lftr-fits?
   [batch : (& (OptLftrBatch blocks index params reps))]
   [owner : i64]
-  [load : (& ast.AstType)]) : i64
+  [limit : (& ir.CompilerIrInstr)]
+  [data : i64]
+  [ty : (& ast.AstType)]
+  [need : i64]) : bool
   (let
+    [entry (& batch.entry)]
+    [defs (& entry.defs)]
     [bases batch.type-segment-bases]
-    [size
-      (match load
-        [(ElemPtr bytes) bytes]
-        [_ 0])]
-    [ty
-      (match (opt-lftr-descriptor-type batch owner)
-        [(Some ty) (opt-licm-addressed-type bases ty true)]
-        [(No) (return size)])]
-    [element
-      (match ty
-        [(or (DynArray id) (Slice id))
-          (ast.ast-type-segment-bases-get bases id)]
-        [_ (return size)])]
-    (match element
-      [(or (Unit) (Never) (Array _ 0)) 0]
+    [start (counted.loop-def-position defs owner)]
+    [ptr (counted.loop-def-position defs data)]
+    [length (counted.loop-def-position defs (ir.compiler-ir-instr-dst limit))]
+    (when (< start.block 0) (return false))
+    (match ty
+      [(ElemPtr bytes)
+        (when (< bytes need) (return false))
+        (when (opt-lftr-no-write? entry ptr length) (return true))
+        (when (opt-lftr-no-write? entry length ptr) (return true))]
       [_
-        (match load
-          [(ElemPtr _) size]
-          [_ (opt-slot-fwd-scalar-width (& element))])])))
+        (when
+          (and
+            (>= start.param 0)
+            (= (opt-i32-at entry.index.preds.offsets 1) 0)
+            (opt-lftr-no-write? entry start length))
+          (match (ir.compiler-ir-param-seq-borrow batch.params start.param)
+            [(Param _ param _)
+              (match (opt-licm-addressed-type bases param true)
+                [(DynArray id)
+                  (let
+                    [elem (ast.ast-type-segment-bases-get bases id)]
+                    (return (>= (opt-slot-fwd-scalar-width (& elem)) need)))]
+                [_ unit])]))])
+    (when (= length.at 0) (return false))
+    (match (& (array-ref entry.blocks length.block))
+      [(Block _ ins)
+        (match (ir.compiler-ir-instr-seq-borrow ins (- length.at 1))
+          [(StorePtr (Var slot) (I64 n) (I64))
+            (match limit
+              [(Load _ (Var addr) _)
+                (and (= slot addr) (opt-induction-small-const? n))]
+              [_ false])]
+          [_ false])])))
 
 (define (opt-lftr-walked-length?
   [batch : (&mut (OptLftrBatch blocks index params reps))]
@@ -41847,17 +41861,14 @@
   (let
     [entry (& batch.entry)]
     [length (opt-loop-resolve entry (opt-loop-call-value-var bound))]
-    [owner
+    [limit
       (match (opt-loop-original-def entry length)
-        [(Some _ load) (opt-lftr-load-owner entry load true)]
+        [(Some _ load) load]
         [(No) (return false)])]
+    [owner (opt-lftr-load-owner entry limit true)]
     [base pointer.seed]
-    [stride-factor (bit-and pointer.stride (neg pointer.stride))]
-    (when
-      (or
-        (< (counted.loop-def-position (& entry.defs) owner).block 0)
-        (!= (opt-loop-edit entry owner) 0))
-      (return false))
+    [need (shr (bit-and pointer.stride (neg pointer.stride)) 1)]
+    (when (or (< owner 0) (!= (opt-loop-edit entry owner) 0)) (return false))
     (when
       (= (array-length batch.headers.dense) 0)
       (set!
@@ -41875,13 +41886,11 @@
         [(Some _ instr)
           (match instr
             [(Gep _ (Var next) _ _) (set! base next)]
-            [(Load _ _ ty)
+            [(Load data _ ty)
               (return
                 (and
                   (= owner (opt-lftr-load-owner entry instr false))
-                  (<=
-                    (shr stride-factor 1)
-                    (opt-lftr-element-bytes batch owner (& ty)))))]
+                  (opt-lftr-fits? batch owner limit data ty need)))]
             [_ (return false)])]))
     false))
 
