@@ -427,7 +427,8 @@ exec sh "{{work}}/want.sh" reserved:stdlib.mything "{{compiler}}" check fresh.tl
 # An edited file of the prelude checked by its name, without its root, is a
 # second file for a module that the compiler already loaded (#12859); an edited
 # `stdlib/runtime.tl` is rejected as a reserved stdlib name (#12654). `test`
-# loads the named file as the prelude instead, and runs its tests (#8813).
+# loads an edited prelude file only when its root is named with `--stdlib-root`,
+# and rejects an unrooted edit without running its tests (#12654).
 case module-one-identity-stdlib-file
 each clone core_macros comptime runtime
 sh mkdir -p "{{dir}}/stdlib" "{{dir}}/tested/stdlib"
@@ -451,7 +452,12 @@ cwd {{dir}}/tested
 step test
 run test stdlib/{{each}}.tl
 exit nonzero
+stderr not-contains edited-oops
+run test stdlib/{{each}}.tl --stdlib-root stdlib
+exit nonzero
 stderr contains edited-oops
+stderr not-contains E0305
+stderr not-contains E0221
 
 # A local disk file at `stdlib/<mod>.tl` imported as a sibling (without a root)
 # must not masquerade as the compiler's own embedded stdlib module.

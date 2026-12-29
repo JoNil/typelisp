@@ -308,6 +308,18 @@ exit 0
 step test-check
 run test --check stdlib/eq.tl
 exit 0
+run test --check stdlib/clone.tl
+exit 0
+run test --check stdlib/clone.tl --no-prebuilt-stdlib
+exit 0
+run test --check stdlib/core_macros.tl
+exit 0
+run test --check stdlib/core_macros.tl --no-prebuilt-stdlib
+exit 0
+run test --check stdlib/comptime.tl
+exit 0
+run test --check ./stdlib/runtime.tl
+exit 0
 step doctest
 run doc --test stdlib/vector.tl
 exit 0
@@ -345,6 +357,49 @@ stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for t
 run compile stdlib/clone.tl --no-prebuilt-stdlib --emit-tli -o "{{dir}}/out_s.tli"
 exit 1
 stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+
+case stdlib-namespace-forged-local-stdlib-test
+file spoof/stdlib/clone.tl
+(module ok_app)
+(module stdlib.arbitrary_spoof (define (evil) : i64 42))
+(test spoof unit)
+end-file
+file opaque/stdlib/clone.tl
+(module ok_app)
+(import stdlib.arena as a)
+(module stdlib.arena (define (forge-arena) : a.Arena (a.Arena 0)))
+(test forge unit)
+end-file
+cwd {{dir}}/spoof
+step spoof-test-prebuilt
+run test --check stdlib/clone.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.arbitrary_spoof` is reserved for the stdlib
+run test stdlib/clone.tl
+exit 2
+stderr contains error[E0221]: typecheck: module `stdlib.arbitrary_spoof` is reserved for the stdlib
+step spoof-test-source
+run test --check stdlib/clone.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.arbitrary_spoof` is reserved for the stdlib
+run test stdlib/clone.tl --no-prebuilt-stdlib
+exit 2
+stderr contains error[E0221]: typecheck: module `stdlib.arbitrary_spoof` is reserved for the stdlib
+cwd {{dir}}/opaque
+step opaque-test-prebuilt
+run test --check stdlib/clone.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.arena` is reserved for the stdlib
+run test stdlib/clone.tl
+exit 2
+stderr contains error[E0221]: typecheck: module `stdlib.arena` is reserved for the stdlib
+step opaque-test-source
+run test --check stdlib/clone.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.arena` is reserved for the stdlib
+run test stdlib/clone.tl --no-prebuilt-stdlib
+exit 2
+stderr contains error[E0221]: typecheck: module `stdlib.arena` is reserved for the stdlib
 
 case stdlib-namespace-handwritten-with-stdlib-macro
 file piggyback.tl

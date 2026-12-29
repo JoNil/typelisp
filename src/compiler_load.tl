@@ -10010,20 +10010,21 @@
   [path : (& path str)]
   [roots : svec.Vec]) : svec.Vec
   (let
-    [normalized : String (compiler-load-normalize-path path)]
+    [n : String (compiler-load-normalize-path path)]
+    [st (& compiler-load-active-session-state)]
     (if (and
-      (compiler-load-implicit-prelude-module-path? (& normalized))
-      (io.file-exists? (string.copy path))
+      (compiler-load-implicit-prelude-module-path? (& n))
       (match (compiler-load-resolve-stdlib-root
-        (& (compiler-load-stdlib-suffix (& normalized)))
+        (& (compiler-load-stdlib-suffix (& n)))
         (& roots))
         [(RootAbsent) true]
-        [_ false]))
+        [_ false])
+      (compiler-load-stdlib-equiv? st (& n) path))
       ;; Copy first: callers share one `roots` across sources, and pushing
       ;; would publish this source's root (and its arena) to the next one.
       (compiler-load-string-vec-push-copy
         (svec.clone-vec (& roots))
-        (string.substring (& normalized) 0 7))
+        (string.substring (& n) 0 7))
       roots)))
 
 ;; Replace declarations' provenance-id matching FROM-PROVENANCE-ID or
