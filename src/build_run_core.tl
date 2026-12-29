@@ -1745,6 +1745,147 @@
     [(OkIoUnit) (Ok)]
     [(ErrIoUnit error) (Err (io.error-message error))]))
 
+;; Keep Windows external-linker archive arguments below MAX_PATH (260).
+;; TypeLisp's own file I/O and revalidation use extended-length/relative
+;; handles, whereas MSVC link.exe returns LNK1181 on overlong `.lib` paths.
+(define source-tool-windows-archive-max-path : i64
+  248)
+
+(define (source-tool-windows-archive-path-too-long?
+  [path : (& str)]
+  [limit : i64]) : bool
+  (and (> limit 0) (>= (string.string-length path) limit)))
+
+(define (source-tool-remove-link-files [paths : (& cli_svec.Vec)]) : unit
+  (for [i (iterator.range 0 (cli_svec.len paths))]
+    (source-tool-remove-link-file (cli_svec.get paths i "")))
+  unit)
+
+(define (source-tool-windows-stage-archive
+  [src : (& str)]
+  [dst : (& str)]
+  [expected-size : i64]
+  [expected-digest : (& str)]) : SourceToolCommandStatus
+  (match (io.try-read-file src)
+    [(ErrIoBytes error)
+      (Err
+        (str_cat.str-cat
+          "build: cannot read archive '"
+          (string.copy src)
+          "' for Windows link staging: "
+          (io.error-message error)))]
+    [(OkIoBytes contents)
+      (let
+        [view (byte_buf.as-bytes (& contents))]
+        [size : i64 (byte_buf.bytes-length view)]
+        (when
+          (not (string.eq expected-digest ""))
+          (unless
+            (= size expected-size)
+            (return
+              (Err
+                (str_cat.str-cat
+                  "build: missing or changed selected archive "
+                  (string.copy src)))))
+          (match (sha256.digest view)
+            [(sha256.Sha256FinalizeOk hash)
+              (let
+                [actual : String (sha256.to-hex (& hash))]
+                (unless
+                  (string.eq (& actual) expected-digest)
+                  (return
+                    (Err
+                      (str_cat.str-cat
+                        "build: missing or changed selected archive "
+                        (string.copy src))))))]
+            [_
+              (return
+                (Err
+                  (str_cat.str-cat
+                    "build: cannot digest archive "
+                    (string.copy src))))]))
+        (match (io.try-write-file dst view)
+          [(OkIoUnit) (Ok)]
+          [(ErrIoUnit error)
+            (Err
+              (str_cat.str-cat
+                "build: cannot stage archive '"
+                (string.copy dst)
+                "': "
+                (io.error-message error)))]))]))
+
+(define (source-tool-windows-stage-long-archives!
+  [tools : (& native_tools.SourceToolBindings)]
+  [obj-path : (& str)]
+  [plan-inputs : (&mut SourceToolNativeLink)]
+  [staged-paths : (&mut cli_svec.Vec)]
+  [limit : i64])
+  (:cold) : SourceToolCommandStatus
+  (when (<= limit 0) (return (Ok)))
+  (for [i (iterator.range 0 (nlf.native-link-facts-len (& plan-inputs.facts)))]
+    (when
+      (nlf.native-link-kind?
+        (& (array-ref plan-inputs.facts.rows.slots i))
+        (& (nlf.NativeLinkKind.Archive)))
+      (let
+        [row-val : String
+          (string.copy (& (array-ref plan-inputs.facts.rows.slots i).value))]
+        [idx : i64 (pa.find (& plan-inputs.facts.archives) (& row-val))]
+        [has-file? : bool
+          (and
+            (>= idx 0)
+            (not
+              (string.eq
+                (& (array-ref plan-inputs.facts.archives.items.slots idx).file)
+                "")))]
+        [raw-path : String
+          (if has-file?
+            (string.copy
+              (& (array-ref plan-inputs.facts.archives.items.slots idx).file))
+            (string.copy (& row-val)))]
+        [orig-path : String
+          (native_tools.compiler-invocation-path (& raw-path) (& tools.cwd))]
+        (when
+          (source-tool-windows-archive-path-too-long? (& orig-path) limit)
+          (let
+            [staged : String
+              (native_tools.compiler-invocation-path
+                (&
+                  (str_cat.str-cat
+                    (string.copy obj-path)
+                    ".a"
+                    (string.int->string i)
+                    ".lib"))
+                (& tools.cwd))]
+            (when
+              (<
+                (string.string-length (& staged))
+                (string.string-length (& orig-path)))
+              (let
+                [expected-size : i64
+                  (if (>= idx 0)
+                    (array-ref plan-inputs.facts.archives.items.slots idx).size
+                    0)]
+                [expected-digest : String
+                  (if (>= idx 0)
+                    (string.copy
+                      (&
+                        (array-ref plan-inputs.facts.archives.items.slots idx).digest))
+                    "")]
+                (try
+                  (source-tool-windows-stage-archive
+                    (& orig-path)
+                    (& staged)
+                    expected-size
+                    (& expected-digest)))
+                (cli_svec.push-ref! staged-paths (string.copy (& staged)))
+                (if (>= idx 0)
+                  (set!
+                    (array-ref plan-inputs.facts.archives.items.slots idx).file
+                    staged)
+                  (set! (array-ref plan-inputs.facts.rows.slots i).value staged)))))))))
+  (Ok))
+
 (define (source-tool-windows-linker-args
   [obj-path : String]
   [bin-path : String]
@@ -2044,11 +2185,21 @@
           [(nlf.NativeLinkKind.Archive)
             (let
               [idx : i64 (pa.find (& facts.archives) (& row.value))]
+              [has-file? : bool
+                (and
+                  (>= idx 0)
+                  (not
+                    (string.eq
+                      (& (array-ref facts.archives.items.slots idx).file)
+                      "")))]
+              [raw-path : String
+                (if has-file?
+                  (string.copy
+                    (& (array-ref facts.archives.items.slots idx).file))
+                  (string.copy (& row.value)))]
               [file-path : String
                 (native_tools.compiler-invocation-path
-                  (if (>= idx 0)
-                    (& (array-ref facts.archives.items.slots idx).file)
-                    (& row.value))
+                  (& raw-path)
                   (& tools.cwd))]
               [dir : String (fs.dirname (& file-path))]
               [rid : String (str_cat.str-cat "archive-" (string.int->string i))]
@@ -2064,7 +2215,10 @@
                     rid
                     (fs.basename (& file-path))
                     (native_types.StaticArchiveFile)
-                    (native_types.UnspecifiedContent)))))]
+                    (if (>= idx 0)
+                      (native_lower.archive-content
+                        (& (array-ref facts.archives.items.slots idx)))
+                      (native_types.UnspecifiedContent))))))]
           [(nlf.NativeLinkKind.WindowsResource)
             (let
               [file-path : String
@@ -3179,44 +3333,69 @@
                   (source-tool-windows-runtime true))))
             (try (source-tool-prepare-empty-dir (& link-cwd)))
             (let
-              [link-plan : WindowsSealedLinkPlan
-                (try
+              [plan-inputs : SourceToolNativeLink
+                (clone-source-tool-link-inputs (& link-inputs))]
+              [staged-paths : cli_svec.Vec (cli_svec.new)]
+              (match (source-tool-windows-stage-long-archives!
+                tools
+                (& obj-path)
+                (&mut plan-inputs)
+                (&mut staged-paths)
+                (cfg windows source-tool-windows-archive-max-path -1))
+                [(Err why)
+                  (source-tool-remove-link-files (& staged-paths))
+                  (return (Err why))]
+                [(Ok) unit])
+              (let
+                [link-plan-result : ResultWindowsSealedLinkPlan
                   (source-tool-windows-link-plan
                     tools
                     obj-path
                     bin-path
-                    (& link-inputs)
+                    (& plan-inputs)
                     debug?
                     pdb-name
-                    true))]
-              (match (source-tool-run-command-for
-                tools
-                target
-                link-plan.command
-                link-inputs
-                cancel)
-                [(Ok)
-                  (when
-                    (and link-plan.sealed? link-plan.artifacts.ilk-disabled)
-                    (source-tool-remove-link-file
-                      (source-tool-replace-extension
-                        (string.copy (& link-plan.artifacts.primary-out))
-                        ".ilk")))
-                  (Ok)]
-                [(Err message)
-                  (when
-                    link-plan.sealed?
-                    (source-tool-remove-link-file
-                      (string.copy (& link-plan.artifacts.pdb-path)))
-                    (source-tool-remove-link-file
-                      (string.copy (& link-plan.artifacts.implib-path)))
-                    (source-tool-remove-link-file
-                      (string.copy (& link-plan.artifacts.exp-path))))
-                  (Err
-                    (str_cat.str-cat
-                      message
-                      "\nnote: Windows external linker selected for "
-                      reason))])))))]))
+                    true)]
+                (match link-plan-result
+                  [(Err why)
+                    (source-tool-remove-link-files (& staged-paths))
+                    (Err why)]
+                  [(Ok link-plan)
+                    (let
+                      [run-result : SourceToolCommandStatus
+                        (source-tool-run-command-for
+                          tools
+                          target
+                          link-plan.command
+                          link-inputs
+                          cancel)]
+                      (source-tool-remove-link-files (& staged-paths))
+                      (match run-result
+                        [(Ok)
+                          (when
+                            (and
+                              link-plan.sealed?
+                              link-plan.artifacts.ilk-disabled)
+                            (source-tool-remove-link-file
+                              (source-tool-replace-extension
+                                (string.copy
+                                  (& link-plan.artifacts.primary-out))
+                                ".ilk")))
+                          (Ok)]
+                        [(Err message)
+                          (when
+                            link-plan.sealed?
+                            (source-tool-remove-link-file
+                              (string.copy (& link-plan.artifacts.pdb-path)))
+                            (source-tool-remove-link-file
+                              (string.copy (& link-plan.artifacts.implib-path)))
+                            (source-tool-remove-link-file
+                              (string.copy (& link-plan.artifacts.exp-path))))
+                          (Err
+                            (str_cat.str-cat
+                              message
+                              "\nnote: Windows external linker selected for "
+                              reason))]))]))))))]))
 
 (define (source-tool-assemble-and-link
   [tools : (& native_tools.SourceToolBindings)]
