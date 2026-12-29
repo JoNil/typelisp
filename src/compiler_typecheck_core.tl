@@ -27145,19 +27145,22 @@
   [ctx : TcContext]
   [tuple : i64]
   [sink : (& sink (TcSelectedSink store lease intern bind))]) : bool
-  (and
-    (tc-selected-query? sink)
-    (let
-      [bases : i64 (tc-context-expr-bases ctx)]
-      (match (ast.ast-expr-segment-bases-get-unspanned bases tuple)
-        [(ast.AstExpr.BoxTake operand)
-          (match (ast.ast-expr-segment-bases-get-unspanned bases operand)
-            [(ast.AstExpr.TupleRef inner _)
+  (unless (tc-selected-query? sink) (return false))
+  (let
+    [bases : i64 (tc-context-expr-bases ctx)]
+    [cur : i64 tuple]
+    (while (>= cur 0)
+      (match (ast.ast-expr-segment-bases-get-unspanned bases cur)
+        [(ast.AstExpr.BoxTake operand) (set! cur operand)]
+        [(ast.AstExpr.TupleRef inner _)
+          (return
+            (and
+              (!= cur tuple)
               (match (ast.ast-expr-segment-bases-get-unspanned bases inner)
                 [(ast.AstExpr.BoxTake _) true]
-                [_ false])]
-            [_ false])]
-        [_ false]))))
+                [_ false])))]
+        [_ (return false)]))
+    false))
 
 (define (tc-infer-selected-place-id
   [ctx : TcContext]
