@@ -57,3 +57,194 @@ exit 0
 step test
 run test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 stdout contains package tests passed: 1 test(s)
+
+# `test --list` builds a path dependency that was never built, as it does a
+# git dependency (#12886), and an inactive path dependency stays out of it.
+case test-list-unbuilt-path-dependency
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind bin) (dependencies (libd "../lib")))
+end-file
+file app/src/main.tl
+(import stdlib.test)
+(import libd.src.lib as l)
+(define (main) : i64 (l.lv))
+(test listed (test.assert-i64-eq (l.lv) 41 "lv"))
+end-file
+file lib/typelisp.pkg
+(package (name "libd") (version "0.1.0") (kind lib) (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(define (lv) : i64 41)
+end-file
+sh rm -rf "{{dir}}/lib/target" "{{dir}}/app/target"
+step cold-list
+run test --list --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains listed
+step warm-list
+run test --list --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains listed
+sh rm -rf "{{dir}}/lib/target"
+step source-list
+run test --list --no-prebuilt-stdlib --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains listed
+step test
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains package tests passed: 1 test(s)
+
+case test-list-inactive-path-dependency
+sh if [ -n "{{exe}}" ]; then CCV_other=linux-x86_64; else CCV_other=windows-x86_64; fi
+file -x app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind bin) (dependencies (libd "../lib" (targets {{other}}))))
+end-file
+file app/src/main.tl
+(import stdlib.test)
+(define (main) : i64 0)
+(test one (test.assert-true true "one"))
+end-file
+file lib/typelisp.pkg
+(package (name "libd") (version "0.1.0") (kind lib) (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(define (lv) : i64 41)
+end-file
+step inactive-list
+run test --list --offline --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains one
+test ! -e "{{dir}}/app/typelisp.lock"
+test ! -e "{{dir}}/lib/target"
+
+# A transitive path dependency that was never built is found through the
+# normal-context dependency graph, not only at the root.
+case test-list-transitive-unbuilt-path-dependency
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind bin) (dependencies (mid "../mid")))
+end-file
+file app/src/main.tl
+(import stdlib.test)
+(import mid.src.lib as m)
+(define (main) : i64 (m.mv))
+(test listed (test.assert-i64-eq (m.mv) 41 "mv"))
+end-file
+file mid/typelisp.pkg
+(package (name "mid") (version "0.1.0") (kind lib) (entry "src/lib.tl") (dependencies (leaf "../leaf")))
+end-file
+file mid/src/lib.tl
+(import leaf.src.lib as l)
+(define (mv) : i64 (l.lv))
+end-file
+file leaf/typelisp.pkg
+(package (name "leaf") (version "0.1.0") (kind lib) (entry "src/lib.tl"))
+end-file
+file leaf/src/lib.tl
+(define (lv) : i64 41)
+end-file
+step cold-list
+run test --list --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains listed
+sh CCV_mid_record="{{dir}}/mid/target/dev/deps/{{lib-prefix}}mid{{lib-suffix}}.generation"
+test -s "{{mid_record}}"
+sh rm -rf "{{dir}}/leaf/target"
+test ! -e "{{dir}}/leaf/target"
+step transitive-list
+run test --list --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains listed
+
+# With a generation selection present, a missing archive beside a corrupt
+# interface fails closed instead of being rebuilt or overwritten.
+case test-list-generation-present-fails-closed
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind bin) (dependencies (libd "../lib")))
+end-file
+file app/src/main.tl
+(import stdlib.test)
+(import libd.src.lib as l)
+(define (main) : i64 (l.lv))
+(test listed (test.assert-i64-eq (l.lv) 41 "lv"))
+end-file
+file lib/typelisp.pkg
+(package (name "libd") (version "0.1.0") (kind lib) (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(define (lv) : i64 41)
+end-file
+step cold-list
+run test --list --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains listed
+sh CCV_record="{{dir}}/lib/target/dev/deps/{{lib-prefix}}libd{{lib-suffix}}.generation"
+sh CCV_archive="${CCV_record%.generation}"
+sh CCV_selected="{{dir}}/lib/target/dev/deps/.generations/$(awk '$1 == "metadata" { print $2 }' "{{record}}")/i.tli"
+test -s "{{record}}"
+test -s "{{archive}}"
+test -s "{{selected}}"
+sh rm "{{archive}}"
+sh printf CORRUPT > "{{selected}}"
+step missing-archive-corrupt-interface
+run test --list --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0410]:
+stderr contains .generation
+test ! -e "{{archive}}"
+test "$(cat "{{selected}}")" = CORRUPT
+
+# A stale archive without a generation record is rebuilt by list.
+case test-list-rebuilds-archive-without-generation
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind bin) (dependencies (libd "../lib")))
+end-file
+file app/src/main.tl
+(import stdlib.test)
+(import libd.src.lib as l)
+(define (main) : i64 (l.lv))
+(test listed (test.assert-i64-eq (l.lv) 41 "lv"))
+end-file
+file lib/typelisp.pkg
+(package (name "libd") (version "0.1.0") (kind lib) (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(define (lv) : i64 41)
+end-file
+step cold-list
+run test --list --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains listed
+sh CCV_record="{{dir}}/lib/target/dev/deps/{{lib-prefix}}libd{{lib-suffix}}.generation"
+sh CCV_archive="${CCV_record%.generation}"
+test -s "{{archive}}"
+sh rm "{{record}}"
+test ! -e "{{record}}"
+step stale-archive-list
+run test --list --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains listed
+test -s "{{record}}"
+
+# Warm list applies the same lock policy as test under --locked.
+case test-list-warm-locked-malformed-lock
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind bin) (dependencies (libd "../lib")))
+end-file
+file app/src/main.tl
+(import stdlib.test)
+(import libd.src.lib as l)
+(define (main) : i64 (l.lv))
+(test listed (test.assert-i64-eq (l.lv) 41 "lv"))
+end-file
+file lib/typelisp.pkg
+(package (name "libd") (version "0.1.0") (kind lib) (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(define (lv) : i64 41)
+end-file
+step cold-list
+run test --list --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains listed
+file app/typelisp.lock
+broken
+end-file
+step locked-test
+run test --locked --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0406]:
+step locked-list
+run test --list --locked --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0406]:
+test "$(cat "{{dir}}/app/typelisp.lock")" = broken

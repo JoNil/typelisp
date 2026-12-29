@@ -126,7 +126,8 @@
         (ast.ast-node-pool-context-capture-active)
         (intern.intern-compat-state-capture-active)
         (tc.TcSemanticObserver 0)
-        false)]
+        false
+        true)]
     [surface-owner : i64
       (load.compiler-load-session-state-surface-summary-owner-arena-ensure!
         (& context.load-state))]

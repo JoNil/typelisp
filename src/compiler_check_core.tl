@@ -417,7 +417,8 @@
           (ast.ast-node-pool-context-capture-active)
           (ci.intern-compat-state-capture-active)
           (tc.tc-job-state-semantic-observer job-state)
-          false)))
+          false
+          true)))
       [(Ok summary ctx _ checked-paths)
         (begin
           (cfg compile-profile (compiler-check-profile-finish "typecheck"))

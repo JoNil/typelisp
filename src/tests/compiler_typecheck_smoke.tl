@@ -3147,6 +3147,7 @@
               pools
               (ci.intern-compat-state-capture-active)
               (tc_core.TcSemanticObserver 0)
+              false
               false))]
         [(Err diag) (Err (diagnostic.compiler-diagnostic-list-box-single diag))])]
     [_reset-before-controlled-failure : unit
@@ -3172,6 +3173,7 @@
               pools
               (ci.intern-compat-state-capture-active)
               (tc_core.TcSemanticObserver 0)
+              false
               false))]
         [(Err diag) (Err (diagnostic.compiler-diagnostic-list-box-single diag))])]
     [ok : bool
@@ -3338,7 +3340,8 @@
               pools
               (ci.intern-compat-state-capture-active)
               (tc_core.TcSemanticObserver 0)
-              false))]
+              false
+              true))]
         [(Err diag) (Err (diagnostic.compiler-diagnostic-list-box-single diag))])]
     [ok : bool
       (match result
@@ -4037,7 +4040,19 @@
           (core_tests.tc-source-dotted-full-path-key-cache-get
             module-id
             name-id)
-          -2)))))
+          -2)
+        ;; The reset between two programs of one session drops them too.
+        (begin
+          (core_tests.tc-source-dotted-full-path-key-cache-put!
+            module-id
+            name-id
+            lookup-id)
+          (tc_core.compiler-typecheck-reset-file-state!)
+          (=
+            (core_tests.tc-source-dotted-full-path-key-cache-get
+              module-id
+              name-id)
+            -2))))))
 
 (define (compiler-typecheck-smoke-source-name-caches-intern-reset-ok?) : bool
   (tc_core.tc-source-dotted-alias-key-cache-reset!)

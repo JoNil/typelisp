@@ -12,6 +12,65 @@
 (import stdlib.test)
 (import stdlib.io)
 
+(define (decode-dynsym
+  [data : (& b (__tl_dyn-array u8))]
+  [offset : i64]
+  [count : i64]
+  [check : (&mut c dynamic.DynamicCheck)]) : (__tl_dyn-array
+    dynamic.DynamicSymbol)
+  (dynamic.check-dynsym! data offset count check)
+  (unless check.ok (return (__tl_make-array dynamic.DynamicSymbol 0)))
+  (let
+    [out : (__tl_dyn-array dynamic.DynamicSymbol)
+      (__tl_make-array dynamic.DynamicSymbol count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref out i) (dynamic.symbol-at data (+ offset (* i 24)))))
+    out))
+
+;; SysV .hash over every dynsym row but the null one. Each name is pushed on
+;; the front of its bucket in row order, as lld does; GNU ld inserts in its
+;; symbol-table walk order, which dynsym does not record.
+(define (encode-sysv-hash
+  [strings : (& s (__tl_dyn-array u8))]
+  [names : (& n (__tl_dyn-array elf.ElfSpan))]
+  [buckets : i64]
+  [check : (&mut c dynamic.DynamicCheck)]) : (__tl_dyn-array u8)
+  (let
+    [count : i64 (array-length names)]
+    (dynamic.check-names! strings names check)
+    (dynamic.fail!
+      check
+      (and (> buckets 0) (<= buckets check.limits.max-symbols))
+      (BadHeader)
+      "DT_HASH"
+      0)
+    (dynamic.charge! check (* (+ 2 buckets count) 4) 0)
+    (unless check.ok (return (__tl_make-array u8 0)))
+    (let
+      [out : (__tl_dyn-array u8) (__tl_make-array u8 (* (+ 2 buckets count) 4))]
+      [chain-at : i64 (* (+ 2 buckets) 4)]
+      (le.set-u32! (&mut out) 0 buckets)
+      (le.set-u32! (&mut out) 4 count)
+      (for [i (iterator.range 1 count)]
+        (let
+          [bucket-at : i64
+            (+
+              8
+              (*
+                (%
+                  (dynamic.name-hash strings (& (array-ref names i)) false)
+                  buckets)
+                4))]
+          (le.set-u32!
+            (&mut out)
+            (+ chain-at (* i 4))
+            (le.read-u32 (& out) bucket-at))
+          (le.set-u32! (&mut out) bucket-at i)))
+      (dynamic.validate-encoded! (& out) strings names false check)
+      (if check.ok
+        out
+        (__tl_make-array u8 0)))))
+
 (include-bin gcc-both "../tests/fixtures/elf-dso/gcc-both.in")
 
 (include-bin gcc-sysv "../tests/fixtures/elf-dso/gcc-sysv.in")
@@ -216,7 +275,7 @@
         [wire : (__tl_dyn-array u8)
           (dynamic.encode-dynsym (& symbols) (&mut check))]
         [decoded : (__tl_dyn-array dynamic.DynamicSymbol)
-          (dynamic.decode-dynsym (& wire) 0 4 (&mut check))]
+          (decode-dynsym (& wire) 0 4 (&mut check))]
         (assert-ok (& check) "dynsym round trip")
         (for [i (iterator.range 0 4)]
           (let
@@ -266,7 +325,7 @@
     [names : (__tl_dyn-array elf.ElfSpan) (name-spans object hash.symbol-count)]
     [check : dynamic.DynamicCheck (fresh)]
     [wire : (__tl_dyn-array u8)
-      (dynamic.encode-sysv-hash data (& names) hash.buckets (&mut check))]
+      (encode-sysv-hash data (& names) hash.buckets (&mut check))]
     (assert-ok (& check) "encode .hash")
     (test.assert-i64-eq (array-length wire) hash.span.size "SysV size")
     (test.assert-true
@@ -330,11 +389,7 @@
       (name-spans object object.sysv.symbol-count)]
     [check : dynamic.DynamicCheck (fresh)]
     [wire : (__tl_dyn-array u8)
-      (dynamic.encode-sysv-hash
-        (& gcc-both)
-        (& names)
-        object.sysv.buckets
-        (&mut check))]
+      (encode-sysv-hash (& gcc-both) (& names) object.sysv.buckets (&mut check))]
     (assert-ok (& check) "canonical SysV order validates")
     (test.assert-i64-eq (array-length wire) object.sysv.span.size "SysV size"))
   unit)

@@ -116,13 +116,6 @@
   (SessionReady ArchiveSession)
   (SessionFailed ArchiveError))
 
-(defenum ArchiveClaimResult
-  (:lifetimes input)
-  (:must-use)
-  (Opened ArchiveMemberId (& input str))
-  (AlreadyOpened ArchiveMemberId)
-  (ClaimFailed ArchiveError))
-
 (defenum ArchiveIndexResult
   (:must-use)
   (IndexMapped ArchiveMemberId)
@@ -446,73 +439,6 @@
         (!= (array-length directory.members) (array-length session.claimed)))
       (InvalidId (InvalidProfile))]
     [else (ValidId)]))
-
-(define (check-id
-  [directory : (& d (ArchiveDirectory input))]
-  [id : ArchiveMemberId]) : ArchiveIdCheck
-  (cond
-    [(!= id.archive.input directory.identity.input) (InvalidId (WrongInput))]
-    [(!= id.archive.content directory.identity.content)
-      (InvalidId (StaleIdentity))]
-    [(or (< id.ordinal 0) (>= id.ordinal (array-length directory.members)))
-      (InvalidId (InvalidMember))]
-    [else
-      (let
-        [member : (& d ArchiveMember)
-          (& (array-ref directory.members id.ordinal))]
-        (if (= member.id.header-offset id.header-offset)
-          (ValidId)
-          (InvalidId (InvalidMember))))]))
-
-;; A valid ordinal is checked before indexing and its header offset must match
-;; the directory. Payload bounds come only from the completed immutable scan.
-(define (open!
-  [directory : (& d (ArchiveDirectory input))]
-  [session : (&mut s ArchiveSession)]
-  [id : ArchiveMemberId]) : (ArchiveClaimResult input)
-  (when
-    (< session.work-left 1)
-    (return
-      (ClaimFailed
-        (ArchiveError
-          (WorkLimit)
-          (clone-archive-identity (& session.identity))
-          id.ordinal
-          id.header-offset))))
-  (-= session.work-left 1)
-  (match (check-session directory (& session))
-    [(InvalidId kind)
-      (return
-        (ClaimFailed
-          (ArchiveError
-            kind
-            (clone-archive-identity (& session.identity))
-            id.ordinal
-            id.header-offset)))]
-    [(ValidId) unit])
-  (match (check-id directory id)
-    [(InvalidId kind)
-      (return
-        (ClaimFailed
-          (ArchiveError
-            kind
-            (clone-archive-identity (& session.identity))
-            id.ordinal
-            id.header-offset)))]
-    [(ValidId) unit])
-  (if (array-ref session.claimed id.ordinal)
-    (AlreadyOpened id)
-    (begin
-      (set! (array-ref session.claimed id.ordinal) true)
-      (let
-        [member : (& d ArchiveMember)
-          (& (array-ref directory.members id.ordinal))]
-        (Opened
-          id
-          (string.substring-view
-            directory.bytes
-            member.payload-offset
-            member.payload-size))))))
 
 ;; This is the dialect hook: an adapter submits each decoded index offset.
 ;; The hook returns only an existing ID, never a caller-manufactured span.

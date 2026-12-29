@@ -90,6 +90,7 @@ cli_transcripts_files() {
                 tests/cli/public-c358-fnflow.cases \
                 tests/cli/public-c379-fnflow-pr3.cases \
                 tests/cli/public-c410-strict-callbacks.cases \
+                tests/cli/public-deferred-callback-containers.cases \
                 tests/cli/public-c451-entry-name-buckets.cases \
                 tests/cli/public-c454-arena-handle.cases \
                 tests/cli/public-c454-callback-splits.cases \
@@ -111,6 +112,7 @@ cli_transcripts_files() {
                 tests/cli/public-macro-output-paths.cases \
                 tests/cli/public-for-owned-item-span.cases \
                 tests/cli/public-generated-decl-context.cases \
+                tests/cli/public-check-build-agree.cases \
                 tests/cli/public-generated-name-collision.cases \
                 tests/cli/public-for-callable-names.cases \
                 tests/cli/public-extern-value-types.cases \
@@ -132,6 +134,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-coverage-scale.cases \
                 tests/cli/public-fmt-doc.cases \
                 tests/cli/public-check.cases \
+                tests/cli/public-same-module-programs.cases \
                 tests/cli/public-extern-function-params.cases \
                 tests/cli/public-c-export-function-types.cases \
                 tests/cli/public-line-terminators.cases \

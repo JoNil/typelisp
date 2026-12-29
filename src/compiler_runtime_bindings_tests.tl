@@ -60,6 +60,7 @@
       [(not
           (or
             (string.eq feature "always")
+            (string.eq feature "profile")
             (string.eq feature "startup-profile")
             (string.eq feature "abi-fixture")))
         "unknown feature"]
@@ -477,6 +478,13 @@
           (& plain))
         "")
       "an `always` row is used without optional runtime features")
+    (test.assert-true
+      (string.eq
+        (runtime-bindings-test-first-missing
+          (& (runtime-bindings-test-rows "windows-x86_64" "profile"))
+          (& plain))
+        "TlsAlloc")
+      "a `profile` row is only used with that feature")
     (test.assert-true
       (string.eq
         (runtime-bindings-test-first-missing

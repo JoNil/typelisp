@@ -67,7 +67,9 @@ while IFS=$TAB read -r source primary; do
             --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) \
             --stdlib-root stdlib --stdlib-root src --opt-level "$opt" \
             --cfg compiler-arena-debug --cfg compile-profile --backtrace -o "$asm"
-        for symbol in tl_arena_debug_assert_pool_install: tl_profile_alloc_total_bytes: tl_backtrace_map_begin:; do
+        profile_sym=tl_profile_alloc_total_bytes:
+        [ "$HOST_OS" != windows ] || profile_sym=tl_profile_tls_offset:
+        for symbol in tl_arena_debug_assert_pool_install: "$profile_sym" tl_backtrace_map_begin:; do
             grep -F "$symbol" "$asm" >/dev/null ||
                 fail "global storage $source opt$opt omitted $symbol"
         done

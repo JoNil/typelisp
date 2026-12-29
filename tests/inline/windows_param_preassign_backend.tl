@@ -8,6 +8,7 @@
 (import tests.backend_mir_text as mir_text)
 (import compiler_profile_state as profile_state)
 (import compiler_abi as abi)
+(import compiler_abi_tests as abi_tests)
 (import compiler_ir_types as ir)
 (import compiler_ast_types as ast)
 (import compiler_regalloc as regalloc)
@@ -157,7 +158,7 @@
                 (and
                   (not (= r abi.compiler-reg-id-rax))
                   (not (= r abi.compiler-reg-id-rdx))
-                  (abi.compiler-abi-caller-saved-gp-register?
+                  (abi_tests.compiler-abi-caller-saved-gp-register?
                     Windows
                     (Internal)
                     r))]

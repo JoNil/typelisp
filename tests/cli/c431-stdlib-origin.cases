@@ -740,8 +740,8 @@ exit 1
 stderr contains error[E0201]: typecheck: unbound name plainmod/atomic-load
 stderr contains atomicc_lib.tl:3:42
 
-# A user macro that adds functions to the real stdlib.string, one of them under a
-# helper's name: another module's helpers stay the stdlib's.
+# A user macro that tries to add functions to the real hand-written stdlib.string
+# is rejected (E0503) in every import order and on both stdlib routes (#13047).
 case c431-origin-macro-adds-to-string
 file emit.tl
 (module emit)
@@ -789,36 +789,36 @@ file emit2_last.tl
 end-file
 step emit-first-prebuilt
 run run "{{dir}}/emit_first.tl" --opt-level {{opt}}
-exit 42
-stderr empty
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
 step emit-first-source
 run run "{{dir}}/emit_first.tl" --opt-level {{opt}} --no-prebuilt-stdlib
-exit 42
-stderr empty
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
 step emit-last-prebuilt
 run run "{{dir}}/emit_last.tl" --opt-level {{opt}}
-exit 42
-stderr empty
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
 step emit-last-source
 run run "{{dir}}/emit_last.tl" --opt-level {{opt}} --no-prebuilt-stdlib
-exit 42
-stderr empty
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
 step emit2-first-prebuilt
 run run "{{dir}}/emit2_first.tl" --opt-level {{opt}}
-exit 42
-stderr empty
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
 step emit2-first-source
 run run "{{dir}}/emit2_first.tl" --opt-level {{opt}} --no-prebuilt-stdlib
-exit 42
-stderr empty
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
 step emit2-last-prebuilt
 run run "{{dir}}/emit2_last.tl" --opt-level {{opt}}
-exit 42
-stderr empty
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
 step emit2-last-source
 run run "{{dir}}/emit2_last.tl" --opt-level {{opt}} --no-prebuilt-stdlib
-exit 42
-stderr empty
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
 
 case c431-origin-macro-adds-later
 file first.tl
@@ -872,12 +872,12 @@ file main_twin.tl
 end-file
 step later-prebuilt
 run run "{{dir}}/main.tl" --opt-level {{opt}}
-exit 42
-stderr empty
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
 step later-source
 run run "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib
-exit 42
-stderr empty
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
 step later-twin-prebuilt
 run run "{{dir}}/main_twin.tl" --opt-level {{opt}}
 exit 42

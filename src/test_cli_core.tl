@@ -34,6 +34,7 @@
 (import native_tool_config_core as native_tools)
 (import build_run_core)
 (import package_dep_core)
+(import package_policy_core as pkg_policy)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import lex as lexer)
@@ -5332,39 +5333,154 @@
     (>= size 0)
     (<= size (- limits.bytes used))))
 
-;; Remove a staged file or directory, reporting a failure. The stdlib retries
-;; Windows transient locks on files and directories (#11944, #12022).
-(define (tltest-stage-remove [path : (& str)] [dir? : bool]) : bool
-  (match (if dir?
+;; Remove a staged file or directory, reporting one failure. Windows can hold
+;; a just-run executable or a shared handle past the stdlib retry budget
+;; (#11944, #12022, #13206), so retry until a monotonic deadline there.
+(define tltest-stage-remove-budget-ms : i64
+  30000)
+(define tltest-stage-remove-pause-ms : i64
+  100)
+
+(define (tltest-stage-remove-attempt [path : (& str)] [dir? : bool]) : io.ResultIoUnit
+  (if dir?
     (fs.try-remove-dir-if-exists path)
-    (fs.try-remove-file-if-exists path))
+    (fs.try-remove-file-if-exists path)))
+
+(define (tltest-stage-remove-report [path : (& str)] [error : io.IoError]) : unit
+  (io.print-error
+    (str_cat.str-cat
+      "test: cleanup failed: "
+      (string.copy path)
+      ": "
+      (io.error-message error)
+      "\n")))
+
+(cfg
+  windows
+  (define (tltest-stage-remove-transient?
+    [path : (& str)]
+    [error : (& io.IoError)]
+    [dir? : bool]) : bool
+    (match error
+      [(IoPermissionDenied _)
+        (not
+          (and
+            (not dir?)
+            (= (fs.file-kind-status path) fs.fs-file-kind-directory-code)))]
+      [(IoSystemCode code _)
+        (if dir?
+          (or (= code 145) (= code 32) (= code 33))
+          (or (= code 32) (= code 33)))]
+      [_ false])))
+
+(cfg
+  windows
+  (define (tltest-stage-remove-retry
+    [path : (& str)]
+    [dir? : bool]
+    [deadline : i64]
+    [error : io.IoError]) : bool
+    (if (not (tltest-stage-remove-transient? path (& error) dir?))
+      (begin
+        (tltest-stage-remove-report path error)
+        false)
+      (let
+        [now : i64 (time.ms-or (time.monotonic-ms) deadline)]
+        (if (>= now deadline)
+          (begin
+            (tltest-stage-remove-report path error)
+            false)
+          (let
+            [remaining : i64 (- deadline now)]
+            [pause : i64
+              (if (< remaining tltest-stage-remove-pause-ms)
+                remaining
+                tltest-stage-remove-pause-ms)]
+            [_slept : unit
+              (match (time.sleep-ms pause)
+                [_ unit])]
+            (match (tltest-stage-remove-attempt path dir?)
+              [(OkIoUnit) true]
+              [(ErrIoUnit next-error)
+                (tltest-stage-remove-retry path dir? deadline next-error)])))))))
+
+(define (tltest-stage-remove-with-budget
+  [path : (& str)]
+  [dir? : bool]
+  [budget-ms : i64]) : bool
+  (match (tltest-stage-remove-attempt path dir?)
     [(OkIoUnit) true]
     [(ErrIoUnit error)
-      (io.print-error
-        (str_cat.str-cat
-          "test: cleanup failed: "
-          (string.copy path)
-          ": "
-          (io.error-message error)
-          "\n"))
-      false]))
+      (if (<= budget-ms 0)
+        (begin
+          (tltest-stage-remove-report path error)
+          false)
+        (cfg
+          windows
+          (match (time.monotonic-ms)
+            [(OkTimeMs failed-at)
+              (tltest-stage-remove-retry
+                path
+                dir?
+                (+ failed-at budget-ms)
+                error)]
+            [(ErrTimeMs _)
+              (tltest-stage-remove-report path error)
+              false])
+          (begin
+            (tltest-stage-remove-report path error)
+            false)))]))
 
-(define (tltest-stage-clean-files
-  [files : (& build_run_core.SourceToolTempFiles)]) : bool
+(define (tltest-stage-remove [path : (& str)] [dir? : bool]) : bool
+  (tltest-stage-remove-with-budget path dir? tltest-stage-remove-budget-ms))
+
+(define (tltest-stage-clean-files-with-budget
+  [files : (& build_run_core.SourceToolTempFiles)]
+  [budget-ms : i64]) : bool
   (let
-    [clean? : bool (tltest-stage-remove (& files.asm) false)]
-    (unless (tltest-stage-remove (& files.obj) false) (set! clean? false))
-    (unless (tltest-stage-remove (& files.bin) false) (set! clean? false))
+    [clean? : bool true]
+    [asm-name : String (fs.basename (& files.asm))]
+    [obj-name : String (fs.basename (& files.obj))]
+    [bin-name : String (fs.basename (& files.bin))]
+    (unless
+      (tltest-stage-remove-with-budget (& files.asm) false budget-ms)
+      (set! clean? false))
+    (unless
+      (tltest-stage-remove-with-budget (& files.obj) false budget-ms)
+      (set! clean? false))
     ;; Remove linker/debug sidecars (e.g. Windows .pdb/.ilk) inside the owned temp dir.
     (match (fs.try-read-dir (& files.dir))
       [(OkIoStringVector entries)
         (for [index (iterator.range 0 (fs.string-vector-len (& entries)))]
           (let
             [name : String (fs.string-vector-get (& entries) index "")]
-            [full : String (fs.path-join (& files.dir) (& name))]
-            (unless (tltest-stage-remove (& full) false) (set! clean? false))))]
+            (unless
+              (or
+                (string.eq (& name) (& asm-name))
+                (string.eq (& name) (& obj-name))
+                (string.eq (& name) (& bin-name)))
+              (let
+                [full : String (fs.path-join (& files.dir) (& name))]
+                (unless
+                  (tltest-stage-remove-with-budget (& full) false budget-ms)
+                  (set! clean? false))))))]
       [(ErrIoStringVector _) unit])
-    (and (tltest-stage-remove (& files.dir) true) clean?)))
+    (unless
+      (tltest-stage-remove-with-budget (& files.bin) false budget-ms)
+      (set! clean? false))
+    (unless
+      (tltest-stage-remove-with-budget
+        (& files.dir)
+        true
+        (if clean?
+          budget-ms
+          0))
+      (set! clean? false))
+    clean?))
+
+(define (tltest-stage-clean-files
+  [files : (& build_run_core.SourceToolTempFiles)]) : bool
+  (tltest-stage-clean-files-with-budget files tltest-stage-remove-budget-ms))
 
 (define (tltest-stage-clean! [stage : (& stage TlTestStaging)]) : bool
   (let
@@ -7386,11 +7502,23 @@
     (compiler_load.compiler-load-session-set-package-profile!
       (compiler_load.compiler-load-serial-test-session-state)
       profile)
-    ;; A list only reads the sources, but the worker fetches the remote ones.
     (when
       (or
         (not invocation.tool.list-only)
-        (build_run_core.source-tool-declares-remote? (& deps.ordered)))
+        (tli_cli.tli-transitive-deps-need-build?
+          manifest-dir
+          (& deps)
+          (pkg_profile.clone-package-profile (& profile))
+          (target_cfg.clone-compiler-target-cfg (& effective.target)))
+        (and
+          (pkg_policy.package-policy-lock-given?
+            (& cli-options.paths.package-policy))
+          (or
+            (build_run_core.source-tool-declares-remote?
+              (& manifest.deps.ordered))
+            (match (& manifest.lock-input)
+              [(Ok file) file.existed]
+              [(Err _) true]))))
       (match (build_run_core.source-tool-build-package-deps!
         (& source-set.manifest-path)
         (target_cfg.clone-compiler-target-cfg (& effective.target))
@@ -8294,6 +8422,29 @@
                 [(Err _)
                   (set! err-msg (str_cat.str-cat "load failed for " source))])
               (+= cursor 1))))
+        (when
+          (string.eq err-msg "")
+          (let
+            [pools : ast.AstNodePoolContext
+              (ast.ast-node-pool-context-capture-active)]
+            [drained : compiler_load.ResultCompilerLoadWithPaths
+              (compiler_load.compiler-load-drain-deferred-imports-for-state
+                (&mut (compiler_load.compiler-load-serial-test-session-state))
+                seen
+                effective-roots
+                pools)]
+            (unsafe
+              (ast.ast-node-pool-context-install! pools))
+            (match drained
+              [(Ok drained-decls drained-paths _ next-seen)
+                (set! seen next-seen)
+                (tltest-combined-push-decls!
+                  (&mut acc-decls)
+                  (&mut acc-paths)
+                  (&mut origins)
+                  drained-decls
+                  drained-paths)]
+              [(Err _) (set! err-msg "deferred import load failed")])))
         (compiler_load.compiler-load-surface-summary-load-exit!)
         (parser.compiler-parse-decl-origin-alias-vec-register!
           (& acc-decls)

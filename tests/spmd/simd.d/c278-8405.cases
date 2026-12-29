@@ -179,7 +179,7 @@ mode scalar avx2 avx512
 opt 0 1 2
 exit 134
 in stderr
-contains array index out of bounds
+contains c278_8405_computed_gather_oob.tl:14:48: array index out of bounds: index=99 length=16
 
 case c278-8405-computed-gather-oob32
 source tests/spmd/c278_8405_computed_gather_oob32.tl
@@ -188,7 +188,7 @@ mode scalar avx2 avx512
 opt 0 1 2
 exit 134
 in stderr
-contains array index out of bounds
+contains c278_8405_computed_gather_oob32.tl:29:48: array index out of bounds: index=77 length=16
 
 case c278-8405-unsupported-cast-index-reject
 source {{work}}/c278_8405_unsupported_cast_index.tl

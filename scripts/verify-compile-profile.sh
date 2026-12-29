@@ -92,6 +92,8 @@ VECTOR_FIVE_STDERR="$WORKDIR/profile-vector-five.stderr"
 VECTOR_STRUCT_ASM="$WORKDIR/profile-vector-struct-full.s"
 VECTOR_STRUCT_STDOUT="$WORKDIR/profile-vector-struct-full.stdout"
 VECTOR_STRUCT_STDERR="$WORKDIR/profile-vector-struct-full.stderr"
+VECTOR_STRUCT_CHECK_STDOUT="$WORKDIR/profile-vector-struct-full-check.stdout"
+VECTOR_STRUCT_CHECK_STDERR="$WORKDIR/profile-vector-struct-full-check.stderr"
 GEN_IMPORT_STDOUT="$WORKDIR/profile-generated-import.stdout"
 GEN_IMPORT_STDERR="$WORKDIR/profile-generated-import.stderr"
 CTFE_SPLICE_STDOUT="$WORKDIR/profile-ctfe-splice.stdout"
@@ -1428,6 +1430,9 @@ run_logged "$VECTOR_STRUCT_STDOUT" "$VECTOR_STRUCT_STDERR" "profiled struct-vect
     "$PROFILE_BIN" compile tests/integration/compile_profile_vector_struct_full.tl \
     -o "$VECTOR_STRUCT_ASM" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
     --stdlib-root . --stdlib-root stdlib --opt-level 1
+run_logged "$VECTOR_STRUCT_CHECK_STDOUT" "$VECTOR_STRUCT_CHECK_STDERR" "profiled struct-vector fixture check failed" \
+    "$PROFILE_BIN" check tests/integration/compile_profile_vector_struct_full.tl \
+    --stdlib-root . --stdlib-root stdlib
 run_logged "$GEN_IMPORT_STDOUT" "$GEN_IMPORT_STDERR" "profiled generated import fixture check failed" \
     "$PROFILE_BIN" check tests/integration/compile_profile_generated_import.tl \
     --stdlib-root . --stdlib-root stdlib

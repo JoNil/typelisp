@@ -395,22 +395,6 @@
     [(Linux) true]
     [(Windows) false]))
 
-(define (compiler-abi-caller-saved-gp-register?
-  [abi : CompilerRegTargetAbi]
-  [convention : CompilerCallConvention]
-  [reg-id : i64]) : bool
-  (or
-    (= reg-id compiler-reg-id-rax)
-    (= reg-id compiler-reg-id-rcx)
-    (= reg-id compiler-reg-id-rdx)
-    (= reg-id compiler-reg-id-r8)
-    (= reg-id compiler-reg-id-r9)
-    (= reg-id compiler-reg-id-r10)
-    (= reg-id compiler-reg-id-r11)
-    (and
-      (or (= reg-id compiler-reg-id-rsi) (= reg-id compiler-reg-id-rdi))
-      (or (not (compiler-abi-windows? abi)) (compiler-abi-internal? convention)))))
-
 (define (compiler-abi-stack-call-arg-for-banks?
   [abi : CompilerRegTargetAbi]
   [convention : CompilerCallConvention]
@@ -433,37 +417,6 @@
       (if (compiler-abi-internal? convention)
         9
         7)]))
-
-(define (compiler-abi-caller-saved-gp-register-id
-  [abi : CompilerRegTargetAbi]
-  [convention : CompilerCallConvention]
-  [idx : i64]) : i64
-  (match abi
-    [(Linux)
-      (cond
-        [(= idx 0) compiler-reg-id-rax]
-        [(= idx 1) compiler-reg-id-rcx]
-        [(= idx 2) compiler-reg-id-rdx]
-        [(= idx 3) compiler-reg-id-rsi]
-        [(= idx 4) compiler-reg-id-rdi]
-        [(= idx 5) compiler-reg-id-r8]
-        [(= idx 6) compiler-reg-id-r9]
-        [(= idx 7) compiler-reg-id-r10]
-        [(= idx 8) compiler-reg-id-r11]
-        [else compiler-reg-id-invalid])]
-    [(Windows)
-      (cond
-        [(= idx 0) compiler-reg-id-r9]
-        [(= idx 1) compiler-reg-id-rcx]
-        [(= idx 2) compiler-reg-id-rdx]
-        [(= idx 3) compiler-reg-id-rax]
-        [(= idx 4) compiler-reg-id-r8]
-        [(= idx 5) compiler-reg-id-r10]
-        [(= idx 6) compiler-reg-id-r11]
-        [(not (compiler-abi-internal? convention)) compiler-reg-id-invalid]
-        [(= idx 7) compiler-reg-id-rsi]
-        [(= idx 8) compiler-reg-id-rdi]
-        [else compiler-reg-id-invalid])]))
 
 (define (compiler-abi-callee-saved-gp-register-count
   [abi : CompilerRegTargetAbi]
