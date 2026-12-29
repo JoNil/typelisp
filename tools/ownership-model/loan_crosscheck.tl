@@ -196,7 +196,8 @@
               (if (< (array-ref loans i).parent 0)
                 -1
                 (array-ref loans i).parent)
-              (array-ref loans i).exclusive))
+              (array-ref loans i).exclusive
+              false))
           (set! (array-ref record-sources i) (loan-cross-source (+ i 3)))
           (+= i 1)))
       (set! i 0)

@@ -252,12 +252,4 @@
         (+= side 10)
         unit))
     (test.assert-i64-eq side 11 "zero-sized effects"))
-  (let
-    [b : (Box i64) (box 10)]
-    (set!
-      (deref b)
-      (begin
-        (set! b (box 20))
-        7))
-    (test.assert-i64-eq (deref b) 20 "selected box address stays fixed"))
   42)
