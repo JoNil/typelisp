@@ -22,6 +22,7 @@
 (import compiler_backend_program_data as be_data)
 (import compiler_lower as lower)
 (import compiler_abi as cabi)
+(import compiler_abi_tests as cabi_tests)
 (import compiler_regalloc as regalloc)
 (import compiler_ir_types as ir)
 (import compiler_ir_text as irt)
@@ -19102,14 +19103,20 @@ entry:
               (cabi.compiler-abi-float-arg-register-id abi (Internal) index)
               (cabi.compiler-abi-float-arg-register-id abi (Platform) index))
             (=
-              (cabi.compiler-abi-caller-saved-gp-register? abi (Internal) index)
-              (cabi.compiler-abi-caller-saved-gp-register? abi (Platform) index))
-            (=
-              (cabi.compiler-abi-caller-saved-gp-register-id
+              (cabi_tests.compiler-abi-caller-saved-gp-register?
                 abi
                 (Internal)
                 index)
-              (cabi.compiler-abi-caller-saved-gp-register-id
+              (cabi_tests.compiler-abi-caller-saved-gp-register?
+                abi
+                (Platform)
+                index))
+            (=
+              (cabi_tests.compiler-abi-caller-saved-gp-register-id
+                abi
+                (Internal)
+                index)
+              (cabi_tests.compiler-abi-caller-saved-gp-register-id
                 abi
                 (Platform)
                 index))
@@ -19282,7 +19289,7 @@ entry:
               (and
                 (not (= reg cabi.compiler-reg-id-invalid))
                 (not
-                  (cabi.compiler-abi-caller-saved-gp-register?
+                  (cabi_tests.compiler-abi-caller-saved-gp-register?
                     (Windows)
                     convention
                     reg)))
@@ -19290,7 +19297,7 @@ entry:
             "Windows GP preserved and volatile sets overlap or exceed their bounds"))
         (let
           [reg : i64
-            (cabi.compiler-abi-caller-saved-gp-register-id
+            (cabi_tests.compiler-abi-caller-saved-gp-register-id
               (Windows)
               convention
               index)]
@@ -19298,7 +19305,7 @@ entry:
             (if (and (>= index 0) (< index volatile))
               (and
                 (not (= reg cabi.compiler-reg-id-invalid))
-                (cabi.compiler-abi-caller-saved-gp-register?
+                (cabi_tests.compiler-abi-caller-saved-gp-register?
                   (Windows)
                   convention
                   reg))
@@ -19308,7 +19315,7 @@ entry:
         (iterator.range cabi.compiler-reg-id-rsi (+ cabi.compiler-reg-id-rdi 1))]
         (test.assert-true
           (=
-            (cabi.compiler-abi-caller-saved-gp-register?
+            (cabi_tests.compiler-abi-caller-saved-gp-register?
               (Windows)
               convention
               reg)
@@ -19338,7 +19345,7 @@ entry:
     (for [index (iterator.range 0 (regalloc.compiler-reg-id-seq-count pool))]
       (test.assert-true
         (=
-          (cabi.compiler-abi-caller-saved-gp-register?
+          (cabi_tests.compiler-abi-caller-saved-gp-register?
             (Windows)
             (Internal)
             (regalloc.compiler-reg-id-seq-ref pool index))
@@ -19372,14 +19379,14 @@ entry:
                 (when
                   (=
                     reg
-                    (cabi.compiler-abi-caller-saved-gp-register-id
+                    (cabi_tests.compiler-abi-caller-saved-gp-register-id
                       abi
                       convention
                       index))
                   (set! listed true)))
               (test.assert-true
                 (=
-                  (cabi.compiler-abi-caller-saved-gp-register?
+                  (cabi_tests.compiler-abi-caller-saved-gp-register?
                     abi
                     convention
                     reg)
@@ -19657,10 +19664,7 @@ entry:
     [out : byte_buf_core.ByteBufBuilder
       (byte_buf_core.byte-buf-builder-with-capacity maximum-bytes)]
     [size : i64
-      (layout.compiler-object-layout-render-data-records!
-        (&mut out)
-        (& records)
-        0)]
+      (compiler-object-layout-render-data-records! (&mut out) (& records) 0)]
     (when (or (> size maximum-bytes) (not (= size out.len))) (return false))
     (for [i (iterator.range 0 (array-length values))]
       (let
@@ -19668,10 +19672,7 @@ entry:
         [length : i64 (string.string-length value)]
         [data : String (be_facts.compiler-backend-string-data-label value)]
         [offset : i64
-          (layout.compiler-object-layout-data-label-offset-from
-            (& records)
-            (& data)
-            0)]
+          (compiler-object-layout-data-label-offset-from (& records) (& data) 0)]
         (when (or (< offset 0) (> (+ offset length) size)) (return false))
         (for [j (iterator.range 0 length)]
           (unless
@@ -19680,6 +19681,88 @@ entry:
               (cast (string.string-ref value j) : u8))
             (return false)))))
     true))
+
+(define (compiler-object-layout-data-label-offset-from
+  [records : (& records cobj.CompilerObjectDataRecordList)]
+  [label : (& str)]
+  [offset : i64]) : i64
+  (let
+    [count : i64 (cobj.compiler-object-data-record-list-count records)]
+    [index : i64 0]
+    [cur-offset : i64 offset]
+    [result : i64 -1]
+    [done : bool false]
+    (while (and (not done) (< index count))
+      (let
+        [record : (& records cobj.CompilerObjectDataRecord)
+          (cobj.compiler-object-data-record-list-ref records index)]
+        (match record
+          [(Label found)
+            (if (string.eq found label)
+              (begin
+                (set! result cur-offset)
+                (set! done true))
+              (+= index 1))]
+          [_
+            (set!
+              cur-offset
+              (cobj.compiler-object-data-record-end-offset record cur-offset))
+            (+= index 1)])))
+    result))
+
+(define (compiler-object-layout-render-data-record!
+  [out : (&mut out byte_buf_core.ByteBufBuilder)]
+  [record : (& record cobj.CompilerObjectDataRecord)]
+  [offset : i64]) : i64
+  (match record
+    [(Label _) offset]
+    [(Align align)
+      (let
+        [aligned : i64
+          (layout.compiler-object-layout-align-offset offset align)]
+        (layout.compiler-object-layout-push-zeroes! out (- aligned offset))
+        aligned)]
+    [(Bytes bytes)
+      (layout.compiler-object-layout-push-string-bytes! out bytes)
+      (+ offset (layout.compiler-object-layout-string-length bytes))]
+    [(String text)
+      (layout.compiler-object-layout-push-string-bytes! out text)
+      (layout.compiler-object-layout-push-u8! out 0)
+      (cobj.compiler-object-data-record-end-offset record offset)]
+    [(F64 bits)
+      (layout.compiler-object-layout-push-u64! out (cast bits : i64))
+      (+ offset 8)]
+    [(F32 bits)
+      (layout.compiler-object-layout-push-u32! out (cast bits : i64))
+      (+ offset 4)]
+    [(I64 value)
+      (layout.compiler-object-layout-push-u64! out value)
+      (+ offset 8)]
+    [(Zero count)
+      (layout.compiler-object-layout-push-zeroes! out count)
+      (+ offset count)]
+    [(SymbolAddress _)
+      (layout.compiler-object-layout-push-u64! out 0)
+      (+ offset 8)]
+    [(SymbolRva32 _)
+      (layout.compiler-object-layout-push-u32! out 0)
+      (+ offset 4)]))
+
+(define (compiler-object-layout-render-data-records!
+  [out : (&mut out byte_buf_core.ByteBufBuilder)]
+  [records : (& cobj.CompilerObjectDataRecordList)]
+  [offset : i64]) : i64
+  (let
+    [count : i64 (cobj.compiler-object-data-record-list-count records)]
+    [cur-offset : i64 offset]
+    (for [index (iterator.range 0 count)]
+      (set!
+        cur-offset
+        (compiler-object-layout-render-data-record!
+          out
+          (cobj.compiler-object-data-record-list-ref records index)
+          cur-offset)))
+    cur-offset))
 
 (define (compiler-backend-literal-pool-nul) : String
   (let

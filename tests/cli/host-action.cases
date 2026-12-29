@@ -1179,3 +1179,132 @@ step opt2-handoff-cross-mismatch
 exec env TYPELISP_OPT2_CLI_REFERENCE_ASM="{{dir}}/repo/validated-opt1.s" OPT2_HANDOFF_TEST_CROSS_MISMATCH=1 sh "{{dir}}/repo/check"
 exit nonzero
 stderr contains CROSS-FIXPOINT MISMATCH
+
+# Single-worker mode serializes both phases. The fake compilers append
+# start/end markers around a short sleep, so any overlap interleaves them and
+# fails the exact-order comparison. Two-worker mode allows overlap but caps it
+# at two concurrent compilers.
+case opt2-handoff-single-worker
+sh mkdir -p "{{dir}}/repo/scripts" && cp scripts/check-opt2-cli-regression.sh scripts/lib-native-kill.sh scripts/lib-native-link.sh scripts/lib-gate.sh scripts/lib-linux-entry.sh scripts/run-memory-bounded.sh scripts/lib-linux-memory-limit.sh "{{dir}}/repo/scripts/"
+sh printf '.text\nvalidated opt1 reference\n' > "{{dir}}/repo/validated-opt1.s"
+file repo/single.expected
+start build
+end build
+start smoke
+end smoke
+start ref
+end ref
+start opt2
+end opt2
+start opt1
+end opt1
+end-file
+file repo/fake-seed
+#!/usr/bin/env sh
+set -eu
+
+command=${1:-}
+case "$command" in
+    build) label=build ;;
+    test) label=smoke ;;
+    compile) label=ref ;;
+    *) exit 1 ;;
+esac
+printf 'start %s\n' "$label" >> "$OPT2_SINGLE_LOG"
+sleep 0.1
+case "$command" in
+    test)
+        ;;
+    build)
+        mkdir -p target/release
+        cp "$OPT2_SINGLE_GENERATED" target/release/typelisp
+        chmod +x target/release/typelisp
+        ;;
+    compile)
+        out=""
+        shift
+        while [ "$#" -gt 0 ]; do
+            if [ "$1" = -o ]; then
+                shift
+                out=$1
+            fi
+            shift
+        done
+        [ -n "$out" ] || exit 1
+        cp "$OPT2_SINGLE_REFERENCE" "$out"
+        ;;
+esac
+printf 'end %s\n' "$label" >> "$OPT2_SINGLE_LOG"
+end-file
+file repo/fake-generated
+#!/usr/bin/env sh
+set -eu
+
+[ "${1:-}" = compile ] || exit 1
+out=""
+opt_level=""
+shift
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o)
+            shift
+            out=$1
+            ;;
+        --opt-level)
+            shift
+            opt_level=$1
+            ;;
+    esac
+    shift
+done
+[ -n "$out" ] || exit 1
+case "$opt_level" in
+    1) label=opt1 ;;
+    2) label=opt2 ;;
+    *) exit 1 ;;
+esac
+printf 'start %s\n' "$label" >> "$OPT2_SINGLE_LOG"
+sleep 0.1
+cp "$OPT2_SINGLE_REFERENCE" "$out"
+printf 'end %s\n' "$label" >> "$OPT2_SINGLE_LOG"
+end-file
+sh chmod +x "{{dir}}/repo/fake-seed" "{{dir}}/repo/fake-generated" "{{dir}}/repo/scripts/check-opt2-cli-regression.sh"
+file -x repo/check-single
+#!/usr/bin/env sh
+export OPT2_SINGLE_LOG="{{dir}}/repo/overlap.log"
+export OPT2_SINGLE_GENERATED="{{dir}}/repo/fake-generated"
+export OPT2_SINGLE_REFERENCE="{{dir}}/repo/validated-opt1.s"
+export TYPELISP_BIN="{{dir}}/repo/fake-seed"
+exec "{{dir}}/repo/scripts/check-opt2-cli-regression.sh"
+end-file
+step opt2-single-bootstrap-jobs
+sh : > "{{dir}}/repo/overlap.log"
+exec env -u TYPELISP_OPT2_CLI_WORKERS -u TYPELISP_OPT2_CLI_REFERENCE_ASM BOOTSTRAP_JOBS=1 sh "{{dir}}/repo/check-single"
+stdout contains cross-fixpoint holds
+sh cmp -s "{{dir}}/repo/single.expected" "{{dir}}/repo/overlap.log"
+step opt2-single-workers
+sh : > "{{dir}}/repo/overlap.log"
+exec env -u BOOTSTRAP_JOBS -u TYPELISP_OPT2_CLI_REFERENCE_ASM TYPELISP_OPT2_CLI_WORKERS=1 sh "{{dir}}/repo/check-single"
+stdout contains cross-fixpoint holds
+sh cmp -s "{{dir}}/repo/single.expected" "{{dir}}/repo/overlap.log"
+step opt2-workers-two-accepted
+sh : > "{{dir}}/repo/overlap.log"
+exec env -u BOOTSTRAP_JOBS -u TYPELISP_OPT2_CLI_REFERENCE_ASM TYPELISP_OPT2_CLI_WORKERS=2 sh "{{dir}}/repo/check-single"
+stdout contains cross-fixpoint holds
+sh awk '$1 == "start" { active++; if (active > peak) peak = active } $1 == "end" { active-- } END { if (peak > 2) exit 1 }' "{{dir}}/repo/overlap.log"
+step opt2-workers-invalid-zero
+exec env TYPELISP_OPT2_CLI_WORKERS=0 sh "{{dir}}/repo/check-single"
+exit nonzero
+stderr contains TYPELISP_OPT2_CLI_WORKERS must be an integer from 1 to 3
+step opt2-workers-invalid-four
+exec env TYPELISP_OPT2_CLI_WORKERS=4 sh "{{dir}}/repo/check-single"
+exit nonzero
+stderr contains TYPELISP_OPT2_CLI_WORKERS must be an integer from 1 to 3
+step opt2-workers-invalid-text
+exec env TYPELISP_OPT2_CLI_WORKERS=two sh "{{dir}}/repo/check-single"
+exit nonzero
+stderr contains TYPELISP_OPT2_CLI_WORKERS must be an integer from 1 to 3
+step opt2-workers-invalid-empty
+exec env TYPELISP_OPT2_CLI_WORKERS= sh "{{dir}}/repo/check-single"
+exit nonzero
+stderr contains TYPELISP_OPT2_CLI_WORKERS must be an integer from 1 to 3

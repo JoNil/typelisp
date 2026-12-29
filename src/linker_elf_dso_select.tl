@@ -1196,85 +1196,6 @@
     [(MissingInput input reason) (cat.str-cat input ": " reason)]
     [(InvalidInput input reason) (cat.str-cat input ": " reason)]))
 
-;: A deterministic text projection: providers with their versions, bindings,
-;: trace and diagnostics.
-(define (render
-  [selection : (& se DsoSelection)]
-  [request : (& r SelectRequest)]) : String
-  (let
-    [out : String ""]
-    (for [k (iterator.range 0 selection.needed.len)]
-      (let
-        [p : (& se NeededProvider) (& (array-ref selection.needed.slots k))]
-        [f : (& r SelectFile) (file-at request p.file)]
-        (set! out (cat.str-cat out "needed " (& p.name) " " (& f.label) "\n"))
-        (for [j (iterator.range 0 p.versions.len)]
-          (let
-            [v : (& se NeededVersion) (& (array-ref p.versions.slots j))]
-            (set!
-              out
-              (cat.str-cat
-                out
-                "  version "
-                (& v.name)
-                " hash "
-                (string.int->string v.hash)
-                " index "
-                (string.int->string v.index)
-                "\n"))))))
-    (for [i (iterator.range 0 selection.bindings.len)]
-      (let
-        [b : (& se Binding) (& (array-ref selection.bindings.slots i))]
-        [target : String
-          (match b.target
-            [(Unbound)
-              (if b.weak
-                "unbound weak"
-                "unbound")]
-            [(BoundOutput) "output"]
-            [(BoundObject file)
-              (let
-                [f : (& r SelectFile) (file-at request file)]
-                (cat.str-cat "object " (& f.label)))]
-            [(BoundMember file member)
-              (let
-                [f : (& r SelectFile) (file-at request file)]
-                (cat.str-cat
-                  "member "
-                  (& f.label)
-                  "["
-                  (string.int->string member)
-                  "]"))]
-            [(BoundDso needed symbol version)
-              (let
-                [p : (& se NeededProvider)
-                  (& (array-ref selection.needed.slots needed))]
-                (cat.str-cat
-                  "dso "
-                  (& p.name)
-                  " symbol "
-                  (string.int->string symbol)
-                  " "
-                  (if (< version 0)
-                    "unversioned"
-                    (string.copy (& (array-ref p.versions.slots version).name)))))])]
-        (set!
-          out
-          (cat.str-cat out "binding " (& b.reference) " -> " target "\n"))))
-    (for [i (iterator.range 0 selection.trace.len)]
-      (set!
-        out
-        (cat.str-cat out "trace " (& (array-ref selection.trace.slots i)) "\n")))
-    (for [i (iterator.range 0 selection.diagnostics.len)]
-      (set!
-        out
-        (cat.str-cat
-          out
-          "error "
-          (diagnostic-message (& (array-ref selection.diagnostics.slots i)))
-          "\n")))
-    out))
-
 (define (new-request) : SelectRequest
   (SelectRequest
     (select_files.new)
@@ -1306,12 +1227,6 @@
 
 (define (define-output! [request : (&mut SelectRequest)] [name : String]) : unit
   (strings.push-ref! (&mut request.output-defined) name))
-
-(define (new-object) : ObjectView
-  (ObjectView (object_symbols.new)))
-
-(define (add-symbol! [view : (&mut ObjectView)] [symbol : ObjectSymbol]) : unit
-  (object_symbols.push-ref! (&mut view.symbols) symbol))
 
 (define (new-members) : object_views.Vec
   (object_views.new))

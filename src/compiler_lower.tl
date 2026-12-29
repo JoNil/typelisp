@@ -27,6 +27,7 @@
 (import compiler_pointer_proof_input as pointer_proof)
 (import (vector.vector pointer_proof.PointerProofRef core) as proof_refs)
 (import compiler_ast_types as ast)
+(import compiler_binary_data as binary_data)
 (import compiler_ctfe as ctfe)
 (import compiler_float as cfloat)
 (import compiler_intern as ci)
@@ -2434,6 +2435,9 @@
   ;; (`lower-state-home-pinned?`).
   (pinned-homes (__tl_dyn-array i64))
   (pinned-home-count i64)
+  ;; The places the arms of the branching store receiver being lowered selected
+  ;; so far (`lower-publish-store-place`).
+  (published-places LowerPlaceArms)
   (spmd-sites LowerMaybeSpmdSites)
   (serialized-index i64)
   (serialized-width i64)
@@ -2591,6 +2595,7 @@
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           0
+          (LowerPlaceArms.None)
           (No)
           -1
           1
@@ -21568,9 +21573,11 @@
 
 ;; Whether `id` is a variable or a projection of one that passes through no
 ;; reference, box or raw pointer. A `&mut` borrow or `replace!` of an element
-;; elsewhere reads its receiver after the index: the borrow checker reserves the
-;; element of what the receiver refers to by then, so an index that rebinds the
-;; reference must select from the new referent.
+;; elsewhere evaluates its receiver as a value before the index. A reference
+;; variable that is dereferenced implicitly is still read after the index: the
+;; borrow checker reserves the element of what it refers to by then, so an index
+;; that rebinds it must select from the new referent. An explicit `(deref s)` and
+;; a box are read before the index.
 (define (lower-owned-place?
   [scope : LowerExprScope]
   [state : LowerState]
@@ -33886,7 +33893,9 @@
       (lower-materialize-at-id
         scope.ctx
         state
-        (Bytes (ir.compiler-ir-payload (& bytes)))
+        (Bytes
+          (ir.compiler-ir-payload
+            (& (binary_data.binary-data-bytes (& (deref bytes))))))
         expr-ty
         origin)]
     [(SpmdProgramIndex)
@@ -44513,6 +44522,17 @@
   (None)
   (Some (Box LowerStorePlace)))
 
+;; The places selected by the arms that reach a join, latest first, each with
+;; the block it arrives from. None owes a bounds check.
+(defstruct LowerPlaceArm
+  (place LowerStorePlace)
+  (label i64)
+  (rest LowerPlaceArms))
+
+(defenum LowerPlaceArms
+  (None)
+  (Some (Box LowerPlaceArm)))
+
 (defenum ResultLowerStorePlace
   (:must-use)
   (Ok LowerState LowerStorePlace)
@@ -44521,35 +44541,26 @@
 (define (lower-store-place-unreachable [state : LowerState]) : ResultLowerStorePlace
   (ResultLowerStorePlace.Ok
     state
-    (LowerStorePlace
-      false
-      (ir.CompilerIrValue.Bool false)
-      (ir.CompilerIrValue.I64 0)
-      (ir.CompilerIrValue.I64 0)
-      (ir.CompilerIrValue.I64 0)
-      (ast.AstType.Never)
-      false
-      (LowerPendingBounds.None)
-      (LowerDescriptorHolder.None)
-      -1)))
+    (lower-store-place-at (ir.CompilerIrValue.I64 0) (ast.AstType.Never))))
+
+(define (lower-store-place-at [ptr : ir.CompilerIrValue] [ty : ast.AstType]) : LowerStorePlace
+  (LowerStorePlace
+    false
+    (ir.CompilerIrValue.Bool false)
+    ptr
+    (ir.CompilerIrValue.I64 0)
+    (ir.CompilerIrValue.I64 0)
+    ty
+    false
+    (LowerPendingBounds.None)
+    (LowerDescriptorHolder.None)
+    -1))
 
 (define (lower-store-place-fixed-direct
   [state : LowerState]
   [ptr : ir.CompilerIrValue]
   [ty : ast.AstType]) : ResultLowerStorePlace
-  (ResultLowerStorePlace.Ok
-    state
-    (LowerStorePlace
-      false
-      (ir.CompilerIrValue.Bool false)
-      ptr
-      (ir.CompilerIrValue.I64 0)
-      (ir.CompilerIrValue.I64 0)
-      ty
-      false
-      (LowerPendingBounds.None)
-      (LowerDescriptorHolder.None)
-      -1)))
+  (ResultLowerStorePlace.Ok state (lower-store-place-at ptr ty)))
 
 (define (lower-store-place-fixed
   [state : LowerState]
@@ -44780,22 +44791,6 @@
           (LowerPendingBounds.None)
           settled.holder
           settled.elem-size))]
-    [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]))
-
-;; Settles the place a branch arm publishes to its join, which takes one
-;; descriptor address: checks its element and resolves its descriptor now.
-(define (lower-store-place-settle
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [place : LowerStorePlace]
-  [origin : i64]) : ResultLowerStorePlace
-  (match (lower-store-place-check-now ctx state place origin)
-    [(ResultLowerStorePlace.Ok checked settled)
-      (match (lower-store-place-descriptor ctx checked (& settled) origin)
-        [(LowerExpr.Expr rooted descriptor _)
-          (set! settled.base descriptor)
-          (set! settled.holder (LowerDescriptorHolder.None))
-          (ResultLowerStorePlace.Ok rooted settled)])]
     [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]))
 
 (define (lower-store-place-resolve-address
@@ -45461,81 +45456,184 @@
                         (tc_core.tc-type-without-regions
                           (tc_core.tc-context-type-get scope.ctx elem)))])])])])]))
 
-(define (lower-store-place-merge
-  [state : LowerState]
-  [left : LowerStorePlace]
-  [left-label : i64]
-  [right : LowerStorePlace]
-  [right-label : i64]) : ResultLowerStorePlace
-  ;; All metadata is defined at the join. Neither a pointer nor an index from
-  ;; the unselected source branch is used outside its dominance region.
-  (if (or
-    (lower-store-place-pending? (& left))
-    (lower-store-place-pending? (& right)))
-    (ResultLowerStorePlace.Err
-      (lower-err "lower: a pending bounds check cannot be merged"))
-    (lower-store-place-merge-checked state left left-label right right-label)))
+;; The word of a place that a join merges.
+(defenum LowerPlaceWord
+  (Base)
+  (Index)
+  (Offset)
+  (Dynamic))
 
-(define (lower-store-place-merge-checked
+(define (lower-place-arm-inputs
+  [arms : (& LowerPlaceArms)]
+  [word : LowerPlaceWord]
+  [later : ir.CompilerIrPhiInputSeq]) : ir.CompilerIrPhiInputSeq
+  (match arms
+    [(LowerPlaceArms.None) later]
+    [(LowerPlaceArms.Some arm-box)
+      (let
+        [arm (& (deref arm-box))]
+        (lower-place-arm-inputs
+          (& arm.rest)
+          word
+          (ir.compiler-ir-phi-input-seq-prepend
+            (match word
+              [(LowerPlaceWord.Base) (deref (& arm.place.base))]
+              [(LowerPlaceWord.Index) (deref (& arm.place.index))]
+              [(LowerPlaceWord.Offset) (deref (& arm.place.offset))]
+              [(LowerPlaceWord.Dynamic) (deref (& arm.place.dynamic-when))])
+            arm.label
+            (& later))))]))
+
+(define (lower-place-arms-phi
   [state : LowerState]
-  [left : LowerStorePlace]
-  [left-label : i64]
-  [right : LowerStorePlace]
-  [right-label : i64]) : ResultLowerStorePlace
-  (match (lower-store-value-phi
-    state
-    left.base
-    left-label
-    right.base
-    right-label
-    (& (ast.AstType.U64)))
-    [(LowerExpr.Expr s1 base _)
-      (match (lower-store-value-phi
-        s1
-        left.index
-        left-label
-        right.index
-        right-label
-        (& (ast.AstType.I64)))
-        [(LowerExpr.Expr s2 index _)
-          (match (lower-store-value-phi
-            s2
-            left.offset
-            left-label
-            right.offset
-            right-label
-            (& (ast.AstType.I64)))
-            [(LowerExpr.Expr s3 offset _)
-              (match (lower-store-value-phi
-                s3
-                left.dynamic-when
-                left-label
-                right.dynamic-when
-                right-label
-                (& (ast.AstType.Bool)))
-                [(LowerExpr.Expr merged dynamic-when _)
-                  (ResultLowerStorePlace.Ok
-                    merged
-                    (LowerStorePlace
-                      (or left.dynamic? right.dynamic?)
-                      dynamic-when
-                      base
-                      index
-                      offset
-                      left.ty
-                      ;; Branches may select different element types or
-                      ;; projections; keep the byte offset after a merge.
-                      false
-                      (LowerPendingBounds.None)
-                      (LowerDescriptorHolder.None)
-                      ;; A side without a buffer is not read through one.
-                      (cond
-                        [(not right.dynamic?) left.elem-size]
-                        [(or
-                            (not left.dynamic?)
-                            (= left.elem-size right.elem-size))
-                          right.elem-size]
-                        [else -1])))])])])]))
+  [arms : (& LowerPlaceArms)]
+  [word : LowerPlaceWord]
+  [ty : ast.AstType]) : LowerExpr
+  (match (lower-state-alloc-var state)
+    [(LowerAlloc.Alloc allocated id)
+      (LowerExpr.Expr
+        (lower-state-emit
+          allocated
+          (ir.CompilerIrInstr.Phi
+            id
+            (lower-place-arm-inputs
+              arms
+              word
+              (ir.compiler-ir-phi-input-seq-empty))
+            ty))
+        (ir.CompilerIrValue.Var id)
+        ty)]))
+
+(define (lower-place-arms-held? [arms : (& LowerPlaceArms)]) : bool
+  (match arms
+    [(LowerPlaceArms.None) false]
+    [(LowerPlaceArms.Some arm-box)
+      (or
+        (match (& (deref arm-box).place.holder)
+          [(LowerDescriptorHolder.None) false]
+          [(LowerDescriptorHolder.Some _) true])
+        (lower-place-arms-held? (& (deref arm-box).rest)))]))
+
+;; The places that store the arms' descriptors. An arm whose descriptor has a
+;; fixed address gives that address as a fixed place. In an arm that selected no
+;; dynamic element the place is never read.
+(define (lower-place-arms-holders [arms : (& LowerPlaceArms)]) : LowerPlaceArms
+  (match arms
+    [(LowerPlaceArms.None) (LowerPlaceArms.None)]
+    [(LowerPlaceArms.Some arm-box)
+      (let
+        [arm (& (deref arm-box))]
+        (LowerPlaceArms.Some
+          (box
+            (LowerPlaceArm
+              (match (& arm.place.holder)
+                [(LowerDescriptorHolder.Some holder)
+                  (lower-store-place-copy (& (deref holder)))]
+                [(LowerDescriptorHolder.None)
+                  (lower-store-place-at
+                    (deref (& arm.place.base))
+                    (ast.AstType.U64))])
+              arm.label
+              (lower-place-arms-holders (& arm.rest))))))]))
+
+;; Element size shared by the dynamic arms, or -1 if none or they disagree.
+(define (lower-place-arms-elem-size [arms : (& LowerPlaceArms)] [seen : i64]) : i64
+  (match arms
+    [(LowerPlaceArms.None)
+      (if (= seen -2)
+        -1
+        seen)]
+    [(LowerPlaceArms.Some arm-box)
+      (let
+        [arm (& (deref arm-box))]
+        (if (not arm.place.dynamic?)
+          (lower-place-arms-elem-size (& arm.rest) seen)
+          (if (< arm.place.elem-size 0)
+            -1
+            (if (or (= seen -2) (= seen arm.place.elem-size))
+              (lower-place-arms-elem-size (& arm.rest) arm.place.elem-size)
+              -1))))]))
+
+;; The place selected by the arms that reach the current block, a join. All its
+;; words are defined here: no pointer or index of an unselected arm is used
+;; outside the region it dominates. A dynamic array stored in another dynamic
+;; element stays named by that element, level by level, so the store still finds
+;; it after the value (SPEC 5.10).
+(define (lower-store-place-join
+  [state : LowerState]
+  [arms : (& LowerPlaceArms)]) : ResultLowerStorePlace
+  (match arms
+    [(LowerPlaceArms.None) (lower-store-place-unreachable state)]
+    [(LowerPlaceArms.Some arm-box)
+      (match (& (deref arm-box).rest)
+        [(LowerPlaceArms.None)
+          (ResultLowerStorePlace.Ok
+            state
+            (lower-store-place-copy (& (deref arm-box).place)))]
+        [_
+          (match (lower-place-arms-phi
+            state
+            arms
+            (LowerPlaceWord.Base)
+            (ast.AstType.U64))
+            [(LowerExpr.Expr s1 base _)
+              (match (lower-place-arms-phi
+                s1
+                arms
+                (LowerPlaceWord.Index)
+                (ast.AstType.I64))
+                [(LowerExpr.Expr s2 index _)
+                  (match (lower-place-arms-phi
+                    s2
+                    arms
+                    (LowerPlaceWord.Offset)
+                    (ast.AstType.I64))
+                    [(LowerExpr.Expr s3 offset _)
+                      (match (lower-place-arms-phi
+                        s3
+                        arms
+                        (LowerPlaceWord.Dynamic)
+                        (ast.AstType.Bool))
+                        [(LowerExpr.Expr s4 dynamic-when _)
+                          (let
+                            [merged : LowerState s4]
+                            [holder : LowerDescriptorHolder
+                              (LowerDescriptorHolder.None)]
+                            (when
+                              (lower-place-arms-held? arms)
+                              (match (lower-store-place-join
+                                s4
+                                (& (lower-place-arms-holders arms)))
+                                [(ResultLowerStorePlace.Ok held place)
+                                  (set! merged held)
+                                  (set!
+                                    holder
+                                    (LowerDescriptorHolder.Some (box place)))]
+                                [(ResultLowerStorePlace.Err error)
+                                  (return (ResultLowerStorePlace.Err error))]))
+                            (ResultLowerStorePlace.Ok
+                              merged
+                              (LowerStorePlace
+                                (lower-place-arms-dynamic? arms)
+                                dynamic-when
+                                base
+                                index
+                                offset
+                                (deref (& (deref arm-box).place.ty))
+                                ;; Arms may select different element types or
+                                ;; projections; keep the byte offset.
+                                false
+                                (LowerPendingBounds.None)
+                                holder
+                                (lower-place-arms-elem-size arms -2))))])])])])])]))
+
+(define (lower-place-arms-dynamic? [arms : (& LowerPlaceArms)]) : bool
+  (match arms
+    [(LowerPlaceArms.None) false]
+    [(LowerPlaceArms.Some arm-box)
+      (or
+        (deref arm-box).place.dynamic?
+        (lower-place-arms-dynamic? (& (deref arm-box).rest)))]))
 
 (define (lower-capture-store-if-branches
   [scope : LowerExprScope]
@@ -45545,62 +45643,23 @@
   [right-label : i64]
   [merge-label : i64]
   [origin : i64]) : ResultLowerStorePlace
-  ;; Each branch checks its element and materializes its byte offset in its
-  ;; own block, before its jump: the merge phis join only defined addresses.
-  (match (lower-capture-store-place scope state left-id origin)
-    [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]
-    [(ResultLowerStorePlace.Ok left-captured left-element)
-      (match (lower-store-place-settle
-        scope.ctx
-        left-captured
-        left-element
-        origin)
-        [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]
-        [(ResultLowerStorePlace.Ok left-state left-place)
-          (let
-            [left-end : i64 (lower-state-current-label left-state)]
-            (match (lower-capture-store-place
-              scope
-              (lower-state-finish-block
-                (if (lower-never-type? (& left-place.ty))
-                  left-state
-                  (lower-state-emit
-                    left-state
-                    (ir.CompilerIrInstr.Jump merge-label)))
-                right-label)
-              right-id
-              origin)
-              [(ResultLowerStorePlace.Err error)
-                (ResultLowerStorePlace.Err error)]
-              [(ResultLowerStorePlace.Ok right-captured right-element)
-                (match (lower-store-place-settle
-                  scope.ctx
-                  right-captured
-                  right-element
-                  origin)
-                  [(ResultLowerStorePlace.Err error)
-                    (ResultLowerStorePlace.Err error)]
-                  [(ResultLowerStorePlace.Ok right-state right-place)
-                    (let
-                      [right-end : i64 (lower-state-current-label right-state)]
-                      [merged : LowerState
-                        (lower-state-finish-block
-                          (if (lower-never-type? (& right-place.ty))
-                            right-state
-                            (lower-state-emit
-                              right-state
-                              (ir.CompilerIrInstr.Jump merge-label)))
-                          merge-label)]
-                      (if (lower-never-type? (& left-place.ty))
-                        (ResultLowerStorePlace.Ok merged right-place)
-                        (if (lower-never-type? (& right-place.ty))
-                          (ResultLowerStorePlace.Ok merged left-place)
-                          (lower-store-place-merge
-                            merged
-                            left-place
-                            left-end
-                            right-place
-                            right-end))))])]))])]))
+  (let
+    [outer : LowerPlaceArms
+      (lower-state-swap-places! state (LowerPlaceArms.None))]
+    (match (try
+      (lower-publish-store-arm scope state left-id merge-label origin))
+      [(LowerExpr.Expr left-state _ _)
+        (match (try
+          (lower-publish-store-arm
+            scope
+            (lower-state-finish-block left-state right-label)
+            right-id
+            merge-label
+            origin))
+          [(LowerExpr.Expr right-state _ _)
+            (lower-store-place-join
+              (lower-state-finish-block right-state merge-label)
+              (& (lower-state-swap-places! right-state outer)))])])))
 
 (define (lower-capture-store-if
   [scope : LowerExprScope]
@@ -45662,58 +45721,66 @@
                 (+ index 1)
                 origin))])))))
 
-;; Branching/scoped receivers publish their selected logical place through
-;; ordinary pre-SSA variables. This is the same merge discipline as set! on a
-;; local: every reaching arm defines all four values; SSA construction inserts
-;; their phis. No backing address is resolved while joining the metadata.
-(defstruct LowerPlaceVars
-  (base i64)
-  (index i64)
-  (offset i64)
-  (dynamic i64))
-
 (defenum LowerResultMode
   (Value)
-  (Place LowerPlaceVars))
+  ;; Publish the selected place (`lower-publish-store-place`).
+  (Place))
 
-;; An arm publishes an address: it checks its element first, in its own block.
+;; Replaces the places published so far, returning them.
+(define (lower-state-swap-places!
+  [state : LowerState]
+  [places : LowerPlaceArms]) : LowerPlaceArms
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (replace! (deref data).published-places places)))
+
+;; Adds a place that an arm or scope selected to those of the receiver being
+;; lowered. Its element is checked first, in the arm's own block. A dynamic
+;; place keeps its descriptor chain, which the store resolves after the value.
 (define (lower-publish-store-place
   [ctx : tc_core.TcContext]
   [captured : LowerState]
   [element : LowerStorePlace]
-  [vars : LowerPlaceVars]
   [origin : i64]) : ResultLowerExpr
-  (match (lower-store-place-settle ctx captured element origin)
+  (match (lower-store-place-check-now ctx captured element origin)
     [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)]
     [(ResultLowerStorePlace.Ok state place)
-      (if (lower-never-type? (& place.ty))
-        (ResultLowerExpr.Ok
-          (LowerExpr.Expr state ir.CompilerIrValue.Unit (ast.AstType.Never)))
-        (ResultLowerExpr.Ok
-          (LowerExpr.Expr
-            (lower-state-emit
-              (lower-state-emit
+      (let
+        [ty : ast.AstType (deref (& place.ty))]
+        (unless
+          (lower-never-type? (& ty))
+          (let
+            [rest : LowerPlaceArms
+              (lower-state-swap-places! state (LowerPlaceArms.None))]
+            (lower-state-swap-places!
+              state
+              (LowerPlaceArms.Some
+                (box
+                  (LowerPlaceArm place (lower-state-current-label state) rest))))
+            unit))
+        (ResultLowerExpr.Ok (LowerExpr.Expr state ir.CompilerIrValue.Unit ty)))]))
+
+;; Lowers a branch arm as a place, publishes it and jumps to the join.
+(define (lower-publish-store-arm
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [arm-id : i64]
+  [merge-label : i64]
+  [origin : i64]) : ResultLowerExpr
+  (match (lower-capture-store-place scope state arm-id origin)
+    [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)]
+    [(ResultLowerStorePlace.Ok captured place)
+      (match (try (lower-publish-store-place scope.ctx captured place origin))
+        [(LowerExpr.Expr published value ty)
+          (ResultLowerExpr.Ok
+            (LowerExpr.Expr
+              (if (lower-never-type? (& ty))
+                published
                 (lower-state-emit
-                  (lower-state-emit
-                    state
-                    (ir.CompilerIrInstr.Mov
-                      vars.base
-                      place.base
-                      (ast.AstType.U64)))
-                  (ir.CompilerIrInstr.Mov
-                    vars.index
-                    place.index
-                    (ast.AstType.I64)))
-                (ir.CompilerIrInstr.Mov
-                  vars.offset
-                  place.offset
-                  (ast.AstType.I64)))
-              (ir.CompilerIrInstr.Mov
-                vars.dynamic
-                place.dynamic-when
-                (ast.AstType.Bool)))
-            ir.CompilerIrValue.Unit
-            place.ty)))]))
+                  published
+                  (ir.CompilerIrInstr.Jump merge-label)))
+              value
+              ty))])]))
 
 (define (lower-begin-mode
   [scope : LowerExprScope]
@@ -45724,7 +45791,7 @@
   (match mode
     [(LowerResultMode.Value)
       (lower-begin-sequence scope state (& body) expected)]
-    [(LowerResultMode.Place vars)
+    [(LowerResultMode.Place)
       (let
         [first-id : i64
           (if (> body.len 0)
@@ -45732,7 +45799,7 @@
             -1)]
         (match (lower-capture-store-begin scope state (& body) 0 first-id)
           [(ResultLowerStorePlace.Ok captured place)
-            (lower-publish-store-place scope.ctx captured place vars first-id)]
+            (lower-publish-store-place scope.ctx captured place first-id)]
           [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)]))]))
 
 (define (lower-capture-store-scoped-mode
@@ -45770,37 +45837,19 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [place-id : i64]) : ResultLowerStorePlace
-  (match (lower-state-alloc-var state)
-    [(LowerAlloc.Alloc s1 base)
-      (match (lower-state-alloc-var s1)
-        [(LowerAlloc.Alloc s2 index)
-          (match (lower-state-alloc-var s2)
-            [(LowerAlloc.Alloc s3 offset)
-              (match (lower-state-alloc-var s3)
-                [(LowerAlloc.Alloc s4 dynamic)
-                  (match (try
-                    (lower-capture-store-scoped-mode
-                      scope
-                      s4
-                      place-id
-                      (LowerResultMode.Place
-                        (LowerPlaceVars base index offset dynamic))))
-                    [(LowerExpr.Expr captured _ ty)
-                      (if (lower-never-type? (& ty))
-                        (lower-store-place-unreachable captured)
-                        (ResultLowerStorePlace.Ok
-                          captured
-                          (LowerStorePlace
-                            true
-                            (ir.CompilerIrValue.Var dynamic)
-                            (ir.CompilerIrValue.Var base)
-                            (ir.CompilerIrValue.Var index)
-                            (ir.CompilerIrValue.Var offset)
-                            ty
-                            false
-                            (LowerPendingBounds.None)
-                            (LowerDescriptorHolder.None)
-                            -1)))])])])])]))
+  (let
+    [outer : LowerPlaceArms
+      (lower-state-swap-places! state (LowerPlaceArms.None))]
+    (match (try
+      (lower-capture-store-scoped-mode
+        scope
+        state
+        place-id
+        (LowerResultMode.Place)))
+      [(LowerExpr.Expr captured _ _)
+        (lower-store-place-join
+          captured
+          (& (lower-state-swap-places! captured outer)))])))
 
 ;; Value-producing receivers (literal/call/escape/try) own the storage returned
 ;; by their evaluation. Unlike a projection of a live descriptor, that home
@@ -46904,17 +46953,7 @@
             (lower-store-place-inline-root
               scope.ctx
               addressed
-              (LowerStorePlace
-                false
-                (ir.CompilerIrValue.Bool false)
-                address
-                (ir.CompilerIrValue.I64 0)
-                (ir.CompilerIrValue.I64 0)
-                ty
-                false
-                (LowerPendingBounds.None)
-                (LowerDescriptorHolder.None)
-                -1)
+              (lower-store-place-at address ty)
               origin)])]
       [_
         (ResultLowerStorePlace.Err
@@ -48255,24 +48294,29 @@
   [state : LowerState]
   [expr-id : i64]
   [ty : (& ty ast.AstType)]) : ResultLowerExpr
-  (match (lower-capture-store-place scope state expr-id expr-id)
-    [(ResultLowerStorePlace.Err error) (Err error)]
-    [(ResultLowerStorePlace.Ok captured place)
-      (match (lower-store-place-address scope.ctx captured place expr-id)
-        [(LowerExpr.Expr addressed address _)
-          (match (lower-state-alloc-var addressed)
-            [(LowerAlloc.Alloc allocated var-id)
-              (Ok
-                (Expr
-                  (lower-state-pattern-place-mark
-                    (lower-state-emit
-                      allocated
-                      (ir.CompilerIrInstr.Mov var-id address (ast.AstType.U64)))
-                    var-id
-                    2)
-                  (ir.CompilerIrValue.Var var-id)
-                  (tc_core.tc-type-without-regions
-                    (tc_core.tc-resolve-type scope.ctx (deref ty)))))])])]))
+  (lower-releasing-home-pins
+    state
+    (match (lower-capture-store-place scope state expr-id expr-id)
+      [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)]
+      [(ResultLowerStorePlace.Ok captured place)
+        (match (lower-store-place-address scope.ctx captured place expr-id)
+          [(LowerExpr.Expr addressed address _)
+            (match (lower-state-alloc-var addressed)
+              [(LowerAlloc.Alloc allocated var-id)
+                (ResultLowerExpr.Ok
+                  (LowerExpr.Expr
+                    (lower-state-pattern-place-mark
+                      (lower-state-emit
+                        allocated
+                        (ir.CompilerIrInstr.Mov
+                          var-id
+                          address
+                          (ast.AstType.U64)))
+                      var-id
+                      2)
+                    (ir.CompilerIrValue.Var var-id)
+                    (tc_core.tc-type-without-regions
+                      (tc_core.tc-resolve-type scope.ctx (deref ty)))))])])])))
 
 (define (lower-let-init
   [ctx : tc_core.TcContext]
@@ -71827,7 +71871,7 @@
 ;; the function in every arm. One arm walker serves both.
 (defenum LowerMatchCont
   (Value i64 ast.AstType ir.CompilerIrPhiInputSeq)
-  (Place i64 ast.AstType LowerPlaceVars bool)
+  (Place i64 ast.AstType bool)
   (Tail ast.AstType i64))
 
 (define (lower-match-cont-new
@@ -71838,14 +71882,13 @@
   (match mode
     [(LowerResultMode.Value)
       (LowerMatchCont.Value merge ty (ir.compiler-ir-phi-input-seq-empty))]
-    [(LowerResultMode.Place vars)
+    [(LowerResultMode.Place)
       (LowerMatchCont.Place
         merge
         (match (tc_core.tc-type-strip-region
           (tc_core.tc-resolve-type ctx (deref (& ty))))
           [(ast.AstType.MutRef _ inner) (tc_core.tc-context-type-get ctx inner)]
           [_ ty])
-        vars
         false)]))
 
 (defenum ResultLowerMatchArm
@@ -71856,7 +71899,7 @@
 (define (lower-match-cont-tail? [cont : (& LowerMatchCont)]) : bool
   (match cont
     [(LowerMatchCont.Value _ _ _) false]
-    [(LowerMatchCont.Place _ _ _ _) false]
+    [(LowerMatchCont.Place _ _ _) false]
     [(LowerMatchCont.Tail _ _) true]))
 
 ;; Lower one arm body. A value arm that does not diverge jumps to the merge
@@ -71872,31 +71915,16 @@
     [view : i64 (lower-state-view-match state)]
     (lower-state-set-view-match! state 0)
     (match (match cont
-      [(LowerMatchCont.Place merge-label expr-ty vars reachable?)
-        (match (lower-capture-store-place scope state body-id body-id)
-          [(ResultLowerStorePlace.Ok captured place)
-            (match (lower-publish-store-place
-              scope.ctx
-              captured
-              place
-              vars
-              body-id)
-              [(Err error) (ResultLowerMatchArm.Err error)]
-              [(Ok (LowerExpr.Expr body-state _ ty))
-                (let
-                  [exits? : bool (tc_core.tc-never-type? ty)]
-                  (ResultLowerMatchArm.Ok
-                    (if exits?
-                      body-state
-                      (lower-state-emit
-                        body-state
-                        (ir.CompilerIrInstr.Jump merge-label)))
-                    (LowerMatchCont.Place
-                      merge-label
-                      expr-ty
-                      vars
-                      (or reachable? (not exits?)))))])]
-          [(ResultLowerStorePlace.Err error) (ResultLowerMatchArm.Err error)])]
+      [(LowerMatchCont.Place merge-label expr-ty reachable?)
+        (match (try
+          (lower-publish-store-arm scope state body-id merge-label body-id))
+          [(LowerExpr.Expr body-state _ ty)
+            (ResultLowerMatchArm.Ok
+              body-state
+              (LowerMatchCont.Place
+                merge-label
+                expr-ty
+                (or reachable? (not (lower-never-type? (& ty))))))])]
       [(Value merge-label expr-ty phi-inputs)
         (match (lower-expr-expected-id scope state body-id (& expr-ty) body-id)
           [(Err error) (ResultLowerMatchArm.Err error)]
@@ -71946,7 +71974,7 @@
   (match next-cont
     [(LowerMatchCont.Value merge-label expr-ty phi-inputs)
       (lower-match-finish ctx body-state merge-label expr-ty phi-inputs)]
-    [(LowerMatchCont.Place merge-label expr-ty _ reachable?)
+    [(LowerMatchCont.Place merge-label expr-ty reachable?)
       (ResultLowerExpr.Ok
         (LowerExpr.Expr
           (lower-state-finish-block body-state merge-label)
@@ -72467,7 +72495,7 @@
           (lower-state-mode state)
           (match cont
             [(Value merge-label _ _) merge-label]
-            [(Place merge-label _ _ _) merge-label]
+            [(Place merge-label _ _) merge-label]
             [(Tail _ _) (lower-state-current-label state)])
           false)
         (Err
@@ -73976,7 +74004,7 @@
                 8
                 (match (& cont)
                   [(Value merge-label _ _) merge-label]
-                  [(Place merge-label _ _ _) merge-label]
+                  [(Place merge-label _ _) merge-label]
                   [(Tail _ _) (lower-state-current-label state)])
                 layout.scrut-reg-group?
                 body-id)
@@ -77383,7 +77411,12 @@
               (tc_core.tc-context-source-names ctx)
               lit
               ty)))]
-      [(BinaryData bytes) (Ok (Const (Bytes (ir.compiler-ir-payload bytes))))]
+      [(BinaryData bytes)
+        (Ok
+          (Const
+            (Bytes
+              (ir.compiler-ir-payload
+                (& (binary_data.binary-data-bytes (& (deref bytes))))))))]
       [(SpmdProgramIndex) (Ok (Const (I64 0)))]
       [(SpmdProgramCount) (Ok (Const (I64 1)))]
       [(Var name)

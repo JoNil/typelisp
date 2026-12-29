@@ -16,6 +16,7 @@
 (import compiler_symbols as csym)
 (import compiler_load as cload)
 (import compiler_ast_types as ast)
+(import compiler_binary_data as binary_data)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
@@ -3557,19 +3558,13 @@
               : (MutPtr i64))]
           (ptr-write! generation (+ (ptr-read generation) 1)))))))
 
-;; The file state an import-index change invalidates. Unused-unsafe tracking
-;; is the caller's for one whole check, so an invalidation inside that check
-;; keeps it armed.
-(define (tc-job-state-reset-derived-file-state! [state : TcJobState]) : unit
+(define (tc-job-state-reset-file-state! [state : TcJobState]) : unit
   (tc-job-state-reset-advisories! state)
   (tc-job-state-reset-derived-caches! state)
   (tc-job-state-set-opaque-program! state 0)
   (tc-module-decl-index-reset! (tc-job-state-macro-state state))
   (tc-inlay-hints-reset-for-state! (tc-job-state-inlay-hints state))
-  (tc-spmd-inline-helper-stack-reset-for-job! state))
-
-(define (tc-job-state-reset-file-state! [state : TcJobState]) : unit
-  (tc-job-state-reset-derived-file-state! state)
+  (tc-spmd-inline-helper-stack-reset-for-job! state)
   (tc-unused-unsafe-tracking-clear! (tc-job-state-unused-unsafe state)))
 
 ;; Terminal job boundary. Every checked result and macro snapshot has already
@@ -61871,6 +61866,9 @@
               [(Ann _ ty-id) (Ok (tc-resolve-type ctx (ast.ty-node-get ty-id)))]
               [_ (Err "typecheck: top-level value requires annotation")])]))]
     [(DefFn decl-meta _ params ret _ _)
+      (unless
+        (spec.spec-signature-owned? (tc-context-pools ctx) params (& ret))
+        (return (Err "internal: a template's type parameter was not renamed")))
       (let
         [signature
           (try
@@ -65072,7 +65070,7 @@
         (ast.AstExpr.ArraySet 0 0 0)
         (ast.AstExpr.ArrayPush 0 0)
         (ast.AstExpr.PtrWrite 0 0)
-        (ast.AstExpr.BinaryData "")
+        (ast.ast-expr-stored-bytes "")
         (ast.AstExpr.StringData 0)
         (ast.AstExpr.SpmdProgramIndex)
         (ast.AstExpr.SpmdProgramCount)
@@ -76912,7 +76910,9 @@
               (tc-context-expr-bases ctx)
               (ast.ast-expr-list-get args index 0))
               [(TypeLiteral ty-id)
-                (set! (array-ref names len) name)
+                (set!
+                  (array-ref names len)
+                  (spec.spec-type-param-own-name name index))
                 (set!
                   (array-ref types len)
                   (tc-resolve-type ctx (tc-context-type-get ctx ty-id)))
@@ -91256,14 +91256,12 @@
         (tc-ctfe-env-sync-import-stubs! ctx)
         (tc-context-pools ctx)
         representation
-        ctx.shared
-        (tc-macro-walk-field state macro-template-type-params))
+        ctx.shared)
       (if (tc-macro-walk-field state ctfe-needs-metadata)
         (ctfe_support.ctfe-env-with-representation
           (tc-ctfe-env-unbound ctx)
           representation
-          ctx.shared
-          (tc-macro-walk-field state macro-template-type-params))
+          ctx.shared)
         (ctfe_support.ctfe-env-empty-with-representation-and-pools-and-source-names-and-macro-state
           (tc-context-pools ctx)
           (tc-context-source-names ctx)
@@ -123111,12 +123109,12 @@
 ;; soundness argument rather than a tuning knob.
 ;;
 ;; Every splice arm resets the whole per-splice cache family before it hands the
-;; walk on -- `macro-alias-derived-cache-reset!` (module/enum index, alias,
-;; unqualified-import, flat-import targets, surface call-decl, the three source
-;; key caches, imported-module identity), plus the job-owned nominal/type-name
-;; cache reset and `tc-job-state-reset-derived-caches!`. So anything splice
-;; N's expansion left in one of those caches is unreachable
-;; from splice N+1 onwards BY CONSTRUCTION. Retiring one splice behind puts the
+;; walk on -- `macro-alias-derived-cache-reset-for-state!` or one of its parts
+;; (module/enum index, alias, unqualified-import, flat-import targets, surface
+;; call-decl, imported-module identity), plus the job-owned nominal/type-name
+;; cache reset and `tc-job-state-reset-derived-caches!` (the three source key
+;; caches among them). So anything splice N's expansion left in one of those
+;; caches is unreachable from splice N+1 onwards BY CONSTRUCTION. Retiring one splice behind puts the
 ;; destroy at splice N+2 -- a full reset past the last instant any of it can be
 ;; read.
 ;;
@@ -129676,7 +129674,8 @@
           (cbi.compiler-builtin-ctfe "__typelisp internal binary data")
           (Str
             (ci.intern-id-from-renderable
-              (ci.intern-generated-canonical-name bytes))
+              (ci.intern-generated-canonical-name
+                (binary_data.binary-data-bytes (& (deref bytes)))))
             span)
           span))]
     [(WithRegion region body)
@@ -130206,12 +130205,17 @@
             (parser.parse-ast-decl-maybe-with-pools dispatch pools form)]
           (tc-install-pools! pools)
           (reader.sp-node-pool-truncate! mark)
-          (match result
-            [(SomeDecl decl) (Ok (ast.ast-decl-list-singleton decl))]
-            [(Decls decls) (Ok decls)]
-            [(NoDecl) (Ok (ast.ast-decl-list-new))]
-            [(Err message)
-              (Err (box (macro-output-syntax-diag origin message)))]))]
+          (let
+            [decls : ast.AstDeclList
+              (match result
+                [(SomeDecl decl) (ast.ast-decl-list-singleton decl)]
+                [(Decls decls) decls]
+                [(NoDecl) (ast.ast-decl-list-new)]
+                [(Err message)
+                  (return (Err (box (macro-output-syntax-diag origin message))))])]
+            (spec.spec-own-type-params! pools (&mut decls))
+            (tc-install-pools! pools)
+            (Ok decls)))]
       [(Err diag)
         (reader.sp-node-pool-truncate! mark)
         (Err diag)])))
@@ -133792,6 +133796,39 @@
             macro-name))))
     out))
 
+;; If NAME matches an enclosing template type parameter in STATE, its own name;
+;; otherwise NAME. With PLAIN-ONLY?, only plain source text matches (hygiene).
+(define (macro-template-type-param-own-name
+  [state : TcMacroState]
+  [name : i64]
+  [plain-only? : bool]) : i64
+  (let
+    [params : (__tl_dyn-array i64)
+      (tc-macro-walk-field state macro-template-type-params)]
+    [len : i64 (array-length params)]
+    (when
+      (and (> len 0) (or (not plain-only?) (ci.intern-renderable-id? name)))
+      (let
+        [at : i64 0]
+        (while (< (+ at 1) len)
+          (when
+            (= (array-ref params at) name)
+            (return (array-ref params (+ at 1))))
+          (+= at 2)))))
+  name)
+
+;; A type name in the output of MACRO-NAME. A plain one spelled like a type
+;; parameter of the enclosing template is text macro code made, and means it.
+(define (macro-hygiene-type-name
+  [env : MacroHygieneEnv]
+  [macro-name : MacroHygieneContext]
+  [name : i64]) : i64
+  (let
+    [own : i64 (macro-template-type-param-own-name env.state name true)]
+    (if (!= own name)
+      own
+      (macro-hygiene-rename-var-id env macro-name -1 name))))
+
 (define (macro-hygiene-type
   [ty : ast.AstType]
   [env : MacroHygieneEnv]
@@ -133851,7 +133888,7 @@
     ;; its binding: a macro parameter, a declaration's own generic parameter, or
     ;; a caller-spliced type, whose ids hygiene leaves as the caller spelled
     ;; them.
-    [(Var name) (Var (macro-hygiene-rename-var-id env macro-name -1 name))]
+    [(Var name) (Var (macro-hygiene-type-name env macro-name name))]
     [(Struct name)
       (Struct (macro-hygiene-rename-var-id env macro-name -1 name))]
     [(Enum name) (Enum (macro-hygiene-rename-var-id env macro-name -1 name))]
@@ -133933,6 +133970,26 @@
           depth
           out)])))
 
+;; A pattern's constructor. In a Decls output a name that the macro's module
+;; does not bind waits for the output's own imports, as a free name of an
+;; expression does.
+(define (macro-hygiene-rename-constructor-id
+  [env : MacroHygieneEnv]
+  [macro-name : MacroHygieneContext]
+  [name-id : i64]) : i64
+  (let
+    [renamed : i64 (macro-hygiene-rename-var-id env macro-name -1 name-id)]
+    (if (and
+      env.output?
+      (=
+        renamed
+        (tc-hygiene-template-source-id-or
+          (macro-hygiene-env-structural-session env)
+          name-id
+          -1)))
+      (macro-hygiene-free-local-id env macro-name 0 renamed)
+      renamed)))
+
 (define (macro-hygiene-pattern
   [pattern : ast.AstPattern]
   [env : MacroHygieneEnv]
@@ -133979,7 +134036,7 @@
           0)
           (Pattern
             (ast.ast-pat-binding-id
-              (macro-hygiene-rename-var-id env macro-name -1 name))
+              (macro-hygiene-rename-constructor-id env macro-name name))
             env)
           (match (macro-hygiene-env-lookup-kind
             env
@@ -134004,7 +134061,7 @@
             (< source-name-id (ci.intern-capacity))
             (> (ci.intern-qualified-last-slash source-name-id) 0))
             source-name-id
-            (macro-hygiene-rename-var-id env macro-name -1 name))]
+            (macro-hygiene-rename-constructor-id env macro-name name))]
         [args : ast.AstPatternList (deref args-box)]
         (match (macro-hygiene-pattern-list args env macro-name depth)
           [(PatternList nargs next-env)
@@ -135621,14 +135678,13 @@
 
 (define (macro-import-derived-cache-reset-except-alias! [state : TcMacroState]) : unit
   (macro-surface-call-decl-cache-reset! state)
-  ;; Drops the serial job's source key caches with its derived file state.
-  (tc-job-state-reset-derived-file-state! (tc-serial-job-state))
   (set! tc-imported-module-identity-cache-ready false))
 
 ;; Standalone callers and focused smoke tests use the serial compatibility job.
 (define (macro-alias-derived-cache-reset!) : unit
   (macro-alias-derived-cache-reset-for-state!
-    (tc-job-state-macro-state (tc-serial-job-state))))
+    (tc-job-state-macro-state (tc-serial-job-state)))
+  (tc-job-state-reset-derived-caches! (tc-serial-job-state)))
 
 (define (macro-alias-cache-reset!) : unit
   (macro-alias-derived-cache-reset!))
@@ -137059,40 +137115,42 @@
       (tc-module-name-id-by-id (tc-context-module-id ctx) name)
       name)))
 
-(define (macro-type-arg-module-qualify-list-ref [ctx : TcContext] [types : i64]) : ast.AstTypeList
-  (let
-    [len : i64 (ast.ty-node-list-len types)]
-    [out : ast.AstTypeList (ast.ast-type-list-with-capacity len)]
-    (for [index (iterator.range 0 len)]
-      (ast.ast-type-list-push
-        (&mut out)
-        (ast.ast-node-pool-reader-type-push
-          (&
-            (macro-type-arg-module-qualify
-              ctx
-              (ast.ty-node-get (ast.ty-node-list-get types index)))))))
-    out))
+(define (macro-type-arg-map-id [ctx : TcContext] [qualify? : bool] [id : i64]) : i64
+  (ast.ast-node-pool-reader-type-push
+    (& (macro-type-arg-map ctx qualify? (ast.ty-node-get id)))))
 
-(define (macro-type-arg-module-qualify [ctx : TcContext] [ty : ast.AstType]) : ast.AstType
+;; Rewrite bare type names in TY: module-qualify when QUALIFY?, otherwise map
+;; enclosing template type parameters (plain or hygienic) to their own names.
+(define (macro-type-arg-map
+  [ctx : TcContext]
+  [qualify? : bool]
+  [ty : ast.AstType]) : ast.AstType
   (match (& ty)
-    [(Func args ret)
-      (ast.ast-ty-func
-        (macro-type-arg-module-qualify-list-ref ctx args)
-        (& (macro-type-arg-module-qualify ctx (ast.ty-node-get ret))))]
-    [(Tuple elems)
-      (ast.ast-ty-tuple (macro-type-arg-module-qualify-list-ref ctx elems))]
-    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
-         (MutPtr elem) (Ref _ elem) (MutRef _ elem) (Region _ elem)
-         (Invalidate _ elem))
-      (tc-type-rebuild-1
-        (& ty)
-        (macro-type-arg-module-qualify ctx (ast.ty-node-get elem)))]
-    [(Var name) (Var (macro-type-arg-module-qualify-id ctx name))]
-    [(VarArgs name lifetimes)
-      (ast.ast-ty-var-args
-        (macro-type-arg-module-qualify-id ctx name)
-        (ast.ty-node-lifetimes lifetimes))]
-    [_ ty]))
+    [(Var id)
+      (Var
+        (if qualify?
+          (macro-type-arg-module-qualify-id ctx id)
+          (macro-template-type-param-own-name
+            (tc-context-macro-state ctx)
+            id
+            false)))]
+    [(VarArgs id lifetimes)
+      (VarArgs
+        (if qualify?
+          (macro-type-arg-module-qualify-id ctx id)
+          (macro-template-type-param-own-name
+            (tc-context-macro-state ctx)
+            id
+            false))
+        lifetimes)]
+    [_
+      (ast.ast-type-map-children
+        ty
+        ast.ty-node-pool-segment-bases
+        (ast.ast-type-pool-cell-cursor (tc-context-pools ctx).type-pool)
+        macro-type-arg-map-id
+        ctx
+        qualify?)]))
 
 (define (macro-type-arg-reflections-from-decls [decls : (& ast.AstDeclList)]) : ctfe_support.CtfeReflectInfoList
   (ctfe_support.ctfe-build-seen-reset!)
@@ -137123,7 +137181,7 @@
           (ctfe_support.ctfe-reflect-resolve-type-with-pools
             (tc-context-pools ctx)
             infos
-            (macro-type-arg-module-qualify ctx reflected))]
+            (macro-type-arg-map ctx true reflected))]
         (if (tc-type-needs-resolution-for-context? ctx (& qualified-reflected))
           reflected
           qualified-reflected))
@@ -137146,28 +137204,48 @@
 (define (macro-type-arg
   [ctx : TcContext]
   [decls : (& ast.AstDeclList)]
-  [arg : (& ast.AstExpr)]) : ResultMacroTypeArg
+  [arg : (& arg ast.AstExpr)]) : ResultMacroTypeArg
   (tc-context-capture-active-pools! ctx)
   (match (ctfe_support.ctfe-expr-to-type
     arg
     arg
     (ctfe_support.ctfe-env-empty-with-pools (tc-context-pools ctx))
     (tc-context-comptime-fuel ctx))
-    [(Ok ty _)
-      (match (macro-type-arg-source-policy-ok ctx (& ty))
-        [(Ok)
-          (Ok
-            (let
-              [resolved : ast.AstType (tc-resolve-type ctx ty)]
-              (if (tc-type-needs-resolution-for-context? ctx (& resolved))
-                (let
-                  [reflected : ast.AstType
-                    (macro-type-arg-reflect-resolve ctx decls resolved)]
-                  (if (tc-type-needs-resolution-for-context? ctx (& reflected))
-                    (macro-type-arg-module-qualify ctx reflected)
-                    reflected))
-                resolved)))]
-        [(Err message) (Err (macro-use-diag-box (& arg) message))])]
+    [(Ok raw-ty _)
+      (let
+        [uview
+          (ast.ast-expr-unspan-view-with-segment-bases
+            (tc-context-expr-bases ctx)
+            arg)]
+        [ty : ast.AstType
+          (if (and
+            (>
+              (array-length
+                (tc-macro-walk-field
+                  (tc-context-macro-state ctx)
+                  macro-template-type-params))
+              0)
+            (match (ast.ast-expr-unspan-view-ref (& uview))
+              [(TypeLiteral _) false]
+              [_ true]))
+            (macro-type-arg-map ctx false raw-ty)
+            raw-ty)]
+        (match (macro-type-arg-source-policy-ok ctx (& ty))
+          [(Ok)
+            (Ok
+              (let
+                [resolved : ast.AstType (tc-resolve-type ctx ty)]
+                (if (tc-type-needs-resolution-for-context? ctx (& resolved))
+                  (let
+                    [reflected : ast.AstType
+                      (macro-type-arg-reflect-resolve ctx decls resolved)]
+                    (if (tc-type-needs-resolution-for-context?
+                      ctx
+                      (& reflected))
+                      (macro-type-arg-map ctx true reflected)
+                      reflected))
+                  resolved)))]
+          [(Err message) (Err (macro-use-diag-box (& arg) message))]))]
     [(Err diag) (Err diag)]))
 
 (define (macro-type-kind-list-render-from
@@ -146878,19 +146956,29 @@
             (& call-expr)
             "typecheck: module-scope macro placeholder must be a call"))])))
 
+;; Flat (raw-param-id, own-id) pairs for PARAMS, or (-1, -1) for other params.
 (define (macro-type-param-names [params : (& ast.AstParamList)]) : (__tl_dyn-array
     i64)
   (let
     [count : i64 (ast.ast-param-list-len params)]
-    [names : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [names : (__tl_dyn-array i64) (__tl_make-array i64 (* count 2))]
     (for [index (iterator.range 0 count)]
-      (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
-        [(Param name ty comptime?)
-          (set!
-            (array-ref names index)
-            (if (and comptime? (tc-macro-type-param-kind? (& ty)))
-              name
-              -1))]))
+      (let
+        [slot : i64 (* index 2)]
+        (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
+          [(Param name ty comptime?)
+            (let
+              [type? : bool (and comptime? (tc-macro-type-param-kind? (& ty)))]
+              (set!
+                (array-ref names slot)
+                (if type?
+                  name
+                  -1))
+              (set!
+                (array-ref names (+ slot 1))
+                (if type?
+                  (spec.spec-type-param-own-name name index)
+                  -1)))])))
     names))
 
 (define (macro-expand-decl
@@ -151146,6 +151234,7 @@
               (if (>= leading 0)
                 leading
                 source)]
+            [flat : i64 -1]
             ;; The canonical path of the scope's own module names it.
             (when
               (and
@@ -151161,27 +151250,32 @@
                 [bound : i64 (effect_words.get imports (+ (* index 3) 1) -1)]
                 [target : i64 (effect_words.get imports (+ (* index 3) 2) -1)]
                 (cond
-                  [(>= leading 0)
-                    (when
+                  [(and
+                      (>= leading 0)
                       (or
-                        (and (= kind 0) (= bound leading))
+                        (= bound leading)
                         (tc-module-identity-id-eq?
                           session
                           target
-                          (ci.intern-dotted-prefix-id source)))
-                      (return source))]
+                          (ci.intern-dotted-prefix-id source))))
+                    (return source)]
                   [(= kind 1)
                     (when
                       (>=
                         (macro-hygiene-module-declaration-index
                           symbols
                           target
-                          source)
+                          name)
                         0)
-                      (return
-                        (macro-hygiene-global-id session target source false)))]
+                      (let
+                        [named : i64
+                          (macro-hygiene-global-id session target source false)]
+                        (when (< leading 0) (return named))
+                        ;; An alias or a module path of any import comes first.
+                        (when (< flat 0) (set! flat named))))]
                   [(and (= kind 2) (= bound source)) (return source)]
                   [else unit])))
+            (when (>= flat 0) (return flat))
             (let
               [index : i64
                 (macro-hygiene-module-declaration-index symbols module-id name)]
@@ -151266,6 +151360,23 @@
       settled)
     id))
 
+;; A constructor name that the scope does not bind stays the plain name.
+(define (macro-decl-output-settle-constructor
+  [ctx : TcContext]
+  [s : (& s (MacroDeclOutputScope k))]
+  [changed : (&mut bool)]
+  [id : i64]) : i64
+  (let
+    [settled : i64 (macro-decl-output-settle-name ctx s changed id)]
+    (if (macro-decl-output-free-name? ctx settled)
+      (begin
+        (set! (deref changed) true)
+        (macro-hygiene-source-name-id-or
+          (tc-context-structural-session ctx)
+          settled
+          settled))
+      settled)))
+
 (define (macro-decl-output-settle-type
   [ctx : TcContext]
   [s : (& s (MacroDeclOutputScope k))]
@@ -151336,7 +151447,7 @@
   (match pattern
     [(Var name maybe-ty)
       (Var
-        (macro-decl-output-settle-name ctx s changed name)
+        (macro-decl-output-settle-constructor ctx s changed name)
         (ast.ast-maybe-type-map
           maybe-ty
           macro-decl-output-settle-type
@@ -151344,10 +151455,10 @@
           s
           changed))]
     [(Binding name)
-      (Binding (macro-decl-output-settle-name ctx s changed name))]
+      (Binding (macro-decl-output-settle-constructor ctx s changed name))]
     [(Variant name items)
       (Variant
-        (macro-decl-output-settle-name ctx s changed name)
+        (macro-decl-output-settle-constructor ctx s changed name)
         (box (macro-decl-output-settle-patterns ctx s changed (deref items))))]
     [(Tuple items)
       (Tuple
@@ -152564,6 +152675,10 @@
                               (let
                                 [_install-after-load : unit
                                   (tc-context-install-pools! cur-ctx)]
+                                [_type-params : unit
+                                  (spec.spec-own-type-params!
+                                    (tc-context-pools cur-ctx)
+                                    (&mut materialized-decls))]
                                 [_segment-splice : unit
                                   (macro-segmented-program-splice-current!
                                     walk-state
@@ -154064,6 +154179,12 @@
         ;; pass setup and refreshed only when a generated file import loads new
         ;; declarations mid-walk.
         (macro-live-prescan-reset! (tc-job-state-macro-state job-state))
+        (match program
+          [(Program decls-box)
+            (let
+              [decls : ast.AstDeclList (deref decls-box)]
+              (spec.spec-own-type-params! pools (&mut decls))
+              (set! program (ast.ast-program decls)))])
         (let
           [macro-result : ResultMacroExpand
             (let
@@ -163467,13 +163588,6 @@
       (tc-checked-let-binding-facts-finish!
         (tc-job-state-checked-let-binding-facts job-state))
       (surface_facts.surface-typecheck-facts-clear!)
-      (cfg
-        (any
-          compiler-surface-producer
-          compiler-build-identity
-          embedded-stdlib-tlci)
-        (surface_facts.surface-typecheck-facts-recording-abort!)
-        unit)
       (tc-unbound-suggestion-snapshot-reset!)
       (tc-type-walk-table-release! job-state)
       (tc-job-state-release-scratch-arenas! job-state)
@@ -163504,7 +163618,8 @@
     true))
 
 (define (compiler-typecheck-reset-file-state!) : unit
-  (compiler-typecheck-reset-file-state-for-job! (tc-serial-job-state)))
+  (compiler-typecheck-reset-file-state-for-job! (tc-serial-job-state))
+  (tc-job-state-reset-derived-caches! (tc-serial-job-state)))
 
 (define (compiler-typecheck-reset-intern-owned-state!) : unit
   (tc-source-dotted-alias-key-cache-reset!)

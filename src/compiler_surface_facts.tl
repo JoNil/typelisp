@@ -33,25 +33,6 @@
   (Ok SurfaceTypecheckFacts)
   (Err String))
 
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (defstruct SurfaceCloneObservation
-    (decl-key i64)
-    (root-key i64)
-    (call-index i64)))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (defstruct SurfaceCloneObservationSeq
-    (slots (__tl_dyn-array SurfaceCloneObservation))
-    (len i64)))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-clone-observation-seq-empty)
-    (:cold) : SurfaceCloneObservationSeq
-    (SurfaceCloneObservationSeq (__tl_make-array SurfaceCloneObservation 0) 0)))
-
 (define surface-typecheck-facts-magic : i64
   6073461667468337970)
 (define surface-typecheck-facts-schema-version : i64
@@ -128,96 +109,6 @@
       (clone-surface-typecheck-facts
         (& (array-ref surface-typecheck-facts-installed-value 0))))
     unit))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define surface-typecheck-facts-recording-active : bool
-    false))
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define surface-typecheck-facts-recording-arena : i64
-    0))
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define surface-typecheck-facts-recording-decl-key : i64
-    -1))
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define surface-typecheck-facts-recording-observations : SurfaceCloneObservationSeq
-    (surface-clone-observation-seq-empty)))
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define surface-typecheck-facts-recording-next-call : i64
-    0))
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define surface-typecheck-facts-recording-current-call : i64
-    -1))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-typecheck-facts-recording-start! [arena-handle : i64])
-    (:cold) : unit
-    (set! surface-typecheck-facts-recording-arena arena-handle)
-    (set! surface-typecheck-facts-recording-decl-key -1)
-    (set!
-      surface-typecheck-facts-recording-observations
-      (surface-clone-observation-seq-empty))
-    (set! surface-typecheck-facts-recording-next-call 0)
-    (set! surface-typecheck-facts-recording-current-call -1)
-    (set! surface-typecheck-facts-recording-active true)))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-typecheck-facts-recording-finish
-    [macro-prefix-decl-count : i64]
-    [prefix-decl-count : i64]
-    [summary-values : i64]
-    [summary-functions : i64]
-    [summary-externs : i64])
-    (:cold) : SurfaceTypecheckFacts
-    (let
-      [observations (& surface-typecheck-facts-recording-observations)]
-      [count : i64 observations.len]
-      [decl-keys : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-      [root-keys : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-      [call-indices : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-      (for [index (iterator.range 0 count)]
-        (let
-          [observation : SurfaceCloneObservation
-            (array-ref observations.slots index)]
-          (set! (array-ref decl-keys index) observation.decl-key)
-          (set! (array-ref root-keys index) observation.root-key)
-          (set! (array-ref call-indices index) observation.call-index)))
-      (set! surface-typecheck-facts-recording-active false)
-      (set! surface-typecheck-facts-recording-arena 0)
-      (set! surface-typecheck-facts-recording-decl-key -1)
-      (set!
-        surface-typecheck-facts-recording-observations
-        (surface-clone-observation-seq-empty))
-      (set! surface-typecheck-facts-recording-next-call 0)
-      (set! surface-typecheck-facts-recording-current-call -1)
-      (SurfaceTypecheckFacts
-        macro-prefix-decl-count
-        prefix-decl-count
-        summary-values
-        summary-functions
-        summary-externs
-        decl-keys
-        root-keys
-        call-indices))))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-typecheck-facts-recording-abort!) : unit
-    (set! surface-typecheck-facts-recording-active false)
-    (set! surface-typecheck-facts-recording-arena 0)
-    (set! surface-typecheck-facts-recording-decl-key -1)
-    (set!
-      surface-typecheck-facts-recording-observations
-      (surface-clone-observation-seq-empty))
-    (set! surface-typecheck-facts-recording-next-call 0)
-    (set! surface-typecheck-facts-recording-current-call -1)))
 
 (define (surface-typecheck-facts-count-valid? [count : i64])
   (:cold) : bool

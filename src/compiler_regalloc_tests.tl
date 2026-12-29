@@ -7,6 +7,7 @@
 (import compiler_profile_state as profile_state)
 (cfg test (import compiler_diagnostic as cdiag))
 (import compiler_abi as cabi)
+(import compiler_abi_tests as cabi_tests)
 (import compiler_liveness as live)
 (import compiler_liveness_tests as live_tests)
 (import compiler_ir_types as ir)
@@ -6624,7 +6625,7 @@
             cabi.compiler-reg-id-rdx)
           (match (reg.compiler-reg-assignment-lookup assignments 2)
             [(Some (Register home))
-              (cabi.compiler-abi-caller-saved-gp-register?
+              (cabi_tests.compiler-abi-caller-saved-gp-register?
                 Windows
                 (Internal)
                 home)]
@@ -14046,11 +14047,11 @@
                                   (match call-home
                                     [(Register ch)
                                       (and
-                                        (cabi.compiler-abi-caller-saved-gp-register?
+                                        (cabi_tests.compiler-abi-caller-saved-gp-register?
                                           target
                                           (Internal)
                                           th)
-                                        (cabi.compiler-abi-caller-saved-gp-register?
+                                        (cabi_tests.compiler-abi-caller-saved-gp-register?
                                           target
                                           (Internal)
                                           ch))]
@@ -18647,7 +18648,7 @@
         out
         (reg.compiler-reg-id-seq-push
           out
-          (cabi.compiler-abi-caller-saved-gp-register-id
+          (cabi_tests.compiler-abi-caller-saved-gp-register-id
             target-abi
             (Internal)
             index))))
@@ -22120,7 +22121,7 @@
                 (match loc
                   [(Register rid)
                     (and
-                      (cabi.compiler-abi-caller-saved-gp-register?
+                      (cabi_tests.compiler-abi-caller-saved-gp-register?
                         target-abi
                         (Internal)
                         rid)
@@ -22147,7 +22148,7 @@
               (match loc
                 [(Register rid)
                   (not
-                    (cabi.compiler-abi-caller-saved-gp-register?
+                    (cabi_tests.compiler-abi-caller-saved-gp-register?
                       target-abi
                       (Internal)
                       rid))]
@@ -22292,7 +22293,7 @@
                 [(Some loc)
                   (match loc
                     [(Register rid)
-                      (if (cabi.compiler-abi-caller-saved-gp-register?
+                      (if (cabi_tests.compiler-abi-caller-saved-gp-register?
                         target-abi
                         (Internal)
                         rid)
