@@ -12684,6 +12684,32 @@
       (TcSelectedResult.Ok ty occ (TcSelectedSink.Capture cap))]
     [_ result]))
 
+;; The regions that `with-escape` over operand `id` of type `ty` rewinds, and
+;; the region marker's own name unless it is a direct local `arena.make` owner
+;; (whose non-escape is checked by the lender lane) or `arena.from-raw-handle`
+;; (#12870, #12967).
+(define (tc-escape-targets
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [id : i64]
+  [ty : (& ty ast.AstType)]) : TcNameIdList
+  (let
+    [targets : TcNameIdList
+      (tc-in-arena-target-regions ctx env (tc-context-expr-get ctx id) ty)]
+    (if (match (tc-context-expr-get ctx (tc-peel-wrapper-id ctx id))
+      [(Var name)
+        (or
+          (tc-ordinary-arena-owner-active-id? env name)
+          (tc-atomic-arena-owner-active-id? env name))]
+      [(Call func _)
+        (tc-sync-stdlib-function?
+          ctx
+          (tc-global-effect-callee ctx (& (tc-context-expr-get ctx func)) -1)
+          "stdlib.arena/from-raw-handle")]
+      [_ false])
+      targets
+      (tc-name-id-list-add targets (tc-region-marker-id)))))
+
 ;; `with-scratch` and `with-escape` (SPEC 5.16, #8223): the body is checked in
 ;; a scratch region, and `tc-clone-out-type` checks its clone-out step (or
 ;; plain Copy result when `step` is `-1` or identity) and enforces forbidden
@@ -12743,11 +12769,7 @@
         (let
           [escape-targets : TcNameIdList
             (if (>= scratch-id 0)
-              (tc-in-arena-target-regions
-                ctx
-                env
-                (tc-context-expr-get ctx scratch-id)
-                (& scratch-ty))
+              (tc-escape-targets ctx env scratch-id (& scratch-ty))
               Nil)]
           (match (let
             [source : ownership.OwnershipSource
@@ -20790,9 +20812,6 @@
   (cond
     [(= key -2) -2]
     [(< key 0) (csym.compiler-symbols-missing-handle)]
-    ;; An entry-module binding a named module cannot see resolves to KEY alone.
-    [(and (!= key name) (tc-entry-hidden-contains? name))
-      (tc-callee-symbol-handle ctx key)]
     [else (tc-declared-symbol-handle ctx name key)]))
 
 ;; The symbol index of the function definition or extern the declared-name key
@@ -51316,7 +51335,26 @@
 ;; wildcard or declaration-macro import always may, and so may any import
 ;; when the module is not indexed.
 (define (tc-context-imports-stdlib-string? [ctx : TcContext]) : bool
-  (tc-context-module-import-matches? ctx (tc-context-module-id ctx) -1))
+  (let
+    [module-id : i64 (tc-context-module-id ctx)]
+    [target : i64 cbi.compiler-builtin-id-fix-stdlib_dot_string]
+    (or
+      (tc-context-module-import-matches? ctx module-id -1)
+      ;; During expansion the context's program lacks the appended rows.
+      (and
+        (macro-segmented-program-active? (tc-context-job-state ctx))
+        (tc_i64_i64_map.contains?
+          (&
+            (tc-macro-walk-field
+              (tc-context-macro-state ctx)
+              macro-live-import-targets))
+          (csym.compiler-composite-pair-key-id module-id target))
+        (=
+          (tc-stdlib-module-state
+            ctx
+            target
+            cbi.compiler-builtin-id-string-length)
+          1)))))
 
 ;; `tc-decl-list-module-import-matches?` over the whole program.
 (define (tc-context-module-import-matches?
@@ -100856,7 +100894,8 @@
 ;; using `(Region target (Var scratch-region))` under `tc-region-marker-id`:
 ;; `tc-active-region-owned-by-arena-id?` sees it as active (#10930), and
 ;; `tc-in-arena-regions` remaps inner `in-arena` on the same owner to
-;; `scratch-region` (#10929).
+;; `scratch-region` (#10929). The marker's own name stands for an arena that a
+;; global may name (`tc-escape-targets`).
 (define (tc-push-escape-target-regions
   [env : TcTypeEnv]
   [targets : TcNameIdList]
@@ -108817,7 +108856,10 @@
                 (tc-arena-store-remap-node indirect remap edge.node)]
               ;; Other negative keys name expressions and lambdas for queries.
               (when
-                (or (>= key 0) (= key tc-arena-store-chosen-key))
+                (or
+                  (>= key 0)
+                  (= key tc-arena-store-chosen-key)
+                  (= key tc-arena-store-hidden-key))
                 (tc-global-effect-graph-add-write! out mapped-writer key))
               (set! head edge.next)))]
         [_ unit]))))
@@ -109085,6 +109127,12 @@
 ;; handle may be the caller's arena's, or a local that changed in one.
 (define tc-arena-store-handle-key : i64
   -4611686018427387905)
+
+;; The key a function writes whose `in-arena` over a global's handle keeps a store
+;; or a call out of the summary: the arena may be the one a `with-escape` around
+;; a call of it rewinds.
+(define tc-arena-store-hidden-key : i64
+  -4611686018427387909)
 
 ;; Expression `id` names local `name`: record for the queries about it what it
 ;; is here, a lambda's node or the union (macro copies of `id` may disagree).
@@ -110526,6 +110574,13 @@
             (csym.compiler-symbol-kind-value-define)))
           0
           1)]
+      [tagged? : bool
+        (and
+          (>= value 0)
+          (tc-arena-store-fact?
+            (& collector.tagged)
+            (tc-arena-store-node ctx value)
+            4))]
       ;; Where these values belong, their types say; whose content they hold,
       ;; call flow asks.
       [chosen? : bool
@@ -110533,10 +110588,7 @@
           (!= collector.outside 0)
           (>= value 0)
           (or
-            (tc-arena-store-fact?
-              (& collector.tagged)
-              (tc-arena-store-node ctx value)
-              4)
+            tagged?
             (tc-arena-store-explicit-result? ctx collector value)
             (and
               (>= collector.inarena 0)
@@ -110559,12 +110611,20 @@
             (&mut collector.graph)
             node
             (+ (tc-arena-store-global-key collector.graph.indirect) sink))]
-        [(= sink 0)
-          (tc-global-effect-graph-add-write!
-            (&mut collector.graph)
-            node
-            tc-arena-store-chosen-key)]
-        [else unit]))))
+        [else
+          ;; A region names no arena that a global's handle does.
+          (unless
+            tagged?
+            (tc-global-effect-graph-add-write!
+              (&mut collector.graph)
+              node
+              tc-arena-store-hidden-key))
+          (when
+            (= sink 0)
+            (tc-global-effect-graph-add-write!
+              (&mut collector.graph)
+              node
+              tc-arena-store-chosen-key))]))))
 
 ;; Whether stored value `value` is an `in-arena` over an arena with no region
 ;; whose result is allocated inside it (`tc-arena-store-fresh?`).
@@ -111962,6 +112022,18 @@
             -1)
           -1
           0)
+        ;; Buffer growth allocates in `in-arena` even for Copy/static `value` (#12870).
+        (when
+          (and
+            collector.arena
+            (>= collector.inarena 0)
+            (= collector.flowing 0)
+            (not collector.prefix-only)
+            (not collector.address-only))
+          (tc-global-effect-graph-add-write!
+            (&mut collector.graph)
+            node
+            tc-arena-store-hidden-key))
         (tc-global-effect-scan! ctx collector node place false)
         (tc-global-effect-scan! ctx collector node value false)]
       [(PtrAddrOf place)
@@ -112370,6 +112442,12 @@
           (when
             (or (< var-name 0) (= callee collector.graph.indirect))
             (set! collector.arena-pure false))
+          (when
+            (and explicit (>= callee 0) (= collector.flowing 0))
+            (tc-global-effect-graph-add-write!
+              (&mut collector.graph)
+              node
+              tc-arena-store-hidden-key))
           (tc-global-effect-call-edge!
             ctx
             collector
@@ -113837,6 +113915,12 @@
                   index
                   tc-arena-store-chosen-key))
               (when
+                (!= (bit-and row.effect-flags tli.tli-fn-hides-arena-store) 0)
+                (global_effects.add-write!
+                  (&mut collector.graph)
+                  index
+                  tc-arena-store-hidden-key))
+              (when
                 (!= (bit-and row.effect-flags 16) 0)
                 (global_effects.add-write!
                   (&mut collector.graph)
@@ -114151,6 +114235,11 @@
                     (&mut graph)
                     count
                     (tc-arena-store-wild-node count))
+                  ;; A function value of the importing program may hide a store.
+                  (global_effects.add-write!
+                    (&mut graph)
+                    (tc-arena-store-wild-node count)
+                    tc-arena-store-hidden-key)
                   graph)
                 (global_effects.new 0))
               (arena_store_nodes.with-capacity 0)
@@ -115392,6 +115481,25 @@
       0
       call.argument)))
 
+(define (tc-arena-store-record-rewound!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [call : TcArenaStoreCall]
+  [callee : i64]) : unit
+  (when
+    (and
+      (tc-env-has-escape-rewound-region? env)
+      (match (tc-escape-rewound-region env (tc-region-marker-id))
+        [(Some _) true]
+        [(No) false]))
+    (tc-arena-store-record!
+      ctx
+      call
+      0
+      callee
+      tc-arena-store-rewound-index
+      false)))
+
 (define (tc-arena-store-exempt [ctx : TcContext] [env : TcTypeEnv]) : i64
   (if (tc-in-unsafe? env)
     (let
@@ -115543,6 +115651,7 @@
             (when
               (>= reg 0)
               (tc-arena-store-record! ctx call 0 cl -1 false)
+              (tc-arena-store-record-rewound! ctx env call cl)
               (when w? (tc-arena-store-record! ctx call 1 cl -1 false)))
             (when
               (and fn? (< cl ind))
@@ -115781,6 +115890,7 @@
             (when
               (>= region 0)
               (tc-arena-store-record! ctx call 0 callee -1 false)
+              (tc-arena-store-record-rewound! ctx env call callee)
               ;; A C function pointer captures nothing.
               (when
                 (and (>= callee indirect) (not foreign?))
@@ -115831,6 +115941,11 @@
 (define tc-arena-store-captures-index : i64
   -2)
 
+;; The `index` of a kind 0 query inside a `with-escape` whose arena a global may
+;; name: it counts what an `in-arena` over such a handle hides.
+(define tc-arena-store-rewound-index : i64
+  -3)
+
 ;; The node `query` asks about: the lambda its `head` names, else its function
 ;; or callee; -1 when its callers answer it, or the lambda captures nothing an
 ;; allocation could be stored into.
@@ -115858,7 +115973,11 @@
           [else (set! named graph.indirect)])
         (set! cursor edge.next)))
     (cond
-      [(and (< named 0) parameter?) -1]
+      [(and
+          (< named 0)
+          parameter?
+          (!= query.index tc-arena-store-rewound-index))
+        -1]
       [(<= named graph.indirect) node]
       [(and
           (= query.index tc-arena-store-captures-index)
@@ -115962,6 +116081,27 @@
               "`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own")))))
     ""))
 
+;; The error for a call of `callee` along `path` in a `with-escape` body whose
+;; arena a global may name (`tc-arena-store-rewound-index`).
+(define (tc-arena-store-rewound-message
+  [ctx : TcContext]
+  [indirect : i64]
+  [callee : i64]
+  [path : (& path effect_words.Vec)])
+  (:cold) : String
+  (str_cat.str-cat
+    "typecheck: cannot call `"
+    (tc-global-effect-node-name ctx callee)
+    "` here: a global may name the arena that `with-escape` rewinds, and "
+    (if (=
+      (effect_words.get path (- (effect_words.len path) 1) -1)
+      (tc-arena-store-wild-node indirect))
+      "a function value of the importing program"
+      "an `in-arena` over a global's handle")
+    " may store an allocation of it (via "
+    (tc-arena-store-chain ctx path)
+    "); use `with-scratch` or a local non-escaping `arena.make`; region value would escape"))
+
 ;; --- function-value flow (#12001, #12005, #12076) ----------------------------
 ;; Track per-parameter calls (scoped or ordinary), stores and returns in 4-bit
 ;; lanes (1=called, 2=arena, 4=stored, 8=returned; 14 active slots, slot 14
@@ -116013,11 +116153,13 @@
 (define tc-ff-part : i64
   -3)
 
-;; `tc-fnflow-argument!`: the argument is judged at its call, and the callee is
-;; no function named there.
+;; `tc-fnflow-argument!`: the argument is judged at its call.
 (define tc-ff-here : i64
   16)
-(define tc-ff-local : i64
+
+;; No body checked in this program is known to take the argument over. Only
+;; without this bit may a question about it be put off.
+(define tc-ff-open : i64
   32)
 
 ;; The argument is part of a parameter (`tc-arena-store-parts!`).
@@ -116543,10 +116685,12 @@
             [stored : i64 0]
             ;; Walking the head left a lambda's effects here.
             [lambda w.lambda]
-            [local
-              (if (or (>= b 0) (< nm 0))
-                tc-ff-local
-                0)]
+            [local? (or (>= b 0) (< nm 0))]
+            [open
+              (cond
+                [(= known tc-ff-lambda) 0]
+                [(and (>= cl 0) (< cl cnt) (tc-fnflow-body? cx cl)) 0]
+                [else tc-ff-open])]
             (for [i (iterator.range 0 args.len)]
               (let
                 [arg (ast.ast-expr-list-get args i 0)]
@@ -116554,12 +116698,10 @@
                 [eff : i64 15]
                 (cond
                   [(!= known tc-ff-lambda)
-                    (when
-                      (or (!= m 0) (!= local 0))
-                      (set! eff (tc-ff-use! f w cl i)))]
+                    (when (or (!= m 0) local?) (set! eff (tc-ff-use! f w cl i)))]
                   [(< i 14) (set! eff (bit-and (shr lambda (* 4 i)) 15))]
                   [else unit])
-                (tc-ff-argument! cx w arg m (bit-or eff local))
+                (tc-ff-argument! cx w arg m (bit-or eff open))
                 (when
                   (!= m 0)
                   ;; That a callee is not known says nothing about the functions
@@ -117015,19 +117157,20 @@
       (arena_store_nodes.insert-ref! (&mut f.facts) key (bit-or old eff)))))
 
 ;; How kind 2 or 3 query `q` finds its argument used: what the callee does with
-;; it, and `tc-ff-here` unless the callers of the function around the call may
-;; answer, `tc-ff-from-part` when not all can. What is not known here counts as used in any way.
+;; it, `tc-ff-here` unless the callers of the function around the call may
+;; answer, `tc-ff-from-part` when not all can, and `tc-ff-open`. What is not known
+;; here counts as used in any way.
 (define (tc-fnflow-argument!
   [ctx : TcContext]
   [f : (&mut f TcFnflow)]
   [q : (& q TcArenaStoreQuery)]) : i64
   (let
     [named? (< q.callee f.graph.indirect)]
-    [eff : i64 (+ 15 tc-ff-here)]
+    [eff : i64 (+ 15 (+ tc-ff-here tc-ff-open))]
     (when
       named?
       (tc-fnflow-solve! ctx f q.callee)
-      (set! eff (bit-or (tc-ff-rd f q.callee q.index) tc-ff-here))
+      (set! eff (bit-or (tc-ff-rd f q.callee q.index) (- eff 15)))
       (when (= (bit-and eff 2) 0) (return eff)))
     (when (and (= q.owner -2) (not named?)) (return 0))
     (when (or (< q.owner 0) (< q.argument 0)) (return eff))
@@ -118902,11 +119045,12 @@
   (unsafe
     (ptr-read (int->ptr (cast address : u64) : (Ptr TcArenaStoreQuery)))))
 
-(define (tc-fnflow-defer? [ctx : TcContext] [d : i64]) : bool
+;; Whether declaration `d` is a function whose body this program checks.
+(define (tc-fnflow-body? [ctx : TcContext] [d : i64]) : bool
   (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
     (tc-context-symbols ctx)
     d)
-    [(Extern _ _ _ _ _) false]
+    [(DefFn _ _ _ _ _ _) true]
     [(DefDispatch _ _ vs)
       (let
         [ow (tc-context-with-nominal-owner-index-module ctx d)]
@@ -118914,9 +119058,9 @@
         (for [i (iterator.range 0 (array-length ids))]
           (let
             [v (array-ref ids i)]
-            (when (or (< v 0) (not (tc-fnflow-defer? ctx v))) (return false))))
+            (when (or (< v 0) (not (tc-fnflow-body? ctx v))) (return false))))
         true)]
-    [_ true]))
+    [_ false]))
 
 ;; Sort the queries `parts`, whose argument is part of a parameter. Callers
 ;; answer only if all are known, as a function value may come from code that
@@ -118967,11 +119111,7 @@
                   (set! here false))))
             (set! cursor edge.next)))
         (cond
-          ;; The body of an interface's function asks nothing here.
-          [(and
-              here
-              (= q.head -2)
-              (or (>= q.callee count) (tc-fnflow-defer? ctx q.callee)))
+          [(and (or here (>= q.callee count)) (= q.head -2))
             (effect_words.push-ref! deferred head)]
           [here (effect_words.push-ref! asked head)]
           [(!= q.head -2) (effect_words.push-ref! passed q.function)]
@@ -119080,28 +119220,42 @@
       (unsafe
         (deref state).plain-split)]
     ;; Collect every query's roots first: a collection after a witness would
-    ;; discard the witness caches. Defer local-callee container bucket queries
-    ;; (`head == -2`) until non-container arena roots are collected so unrelated
-    ;; sibling callbacks in a multi-callback struct are not falsely rejected.
+    ;; discard the witness caches. A query about a function in a container
+    ;; (`head == -2`) is deferred until the other arena roots are collected, so
+    ;; unrelated sibling callbacks in a struct are not falsely rejected, but only
+    ;; when a body checked here takes the container over (`tc-ff-open`).
     (while (!= head 0)
       (let
         [q (tc-arena-store-query-at head)]
         [fn? (>= q.kind 2)]
         [fl : i64 0]
         [b2 false]
+        [open? false]
         [rt q.callee]
         (when
           fn?
           (set! rt q.function)
           (set! fl (tc-fnflow-argument! ctx (&mut fnflow) (& q)))
           (set! b2 (!= (bit-and fl 2) 0))
+          (set!
+            open?
+            (and
+              (!= (bit-and fl tc-ff-open) 0)
+              (not
+                (and
+                  b2
+                  (= q.head -2)
+                  (>= q.callee indirect)
+                  (tc-arena-store-bodies? ctx state q.callee)))))
           (when
-            (and b2 (= (bit-and fl tc-ff-here) 0) (< q.exempt 0))
-            (cond
-              [(!= (bit-and fl tc-ff-from-part) 0)
-                (effect_words.push-ref! (&mut parts) head)]
-              [(!= q.head -2) (effect_words.push-ref! (&mut passed) rt)]
-              [else unit])
+            (and
+              b2
+              (= (bit-and fl tc-ff-here) 0)
+              (< q.exempt 0)
+              (not (and open? (= q.head -2))))
+            (if (!= (bit-and fl tc-ff-from-part) 0)
+              (effect_words.push-ref! (&mut parts) head)
+              (effect_words.push-ref! (&mut passed) rt))
             (tc-global-call-effects-collect! ctx state rt true)
             (set! head q.next)
             (continue)))
@@ -119113,11 +119267,8 @@
           (let
             [df? (and fn? (= q.head -2))]
             (when
-              (and
-                fn?
-                (< q.callee indirect)
-                (not (tc-fnflow-defer? ctx q.callee)))
-              (set! df? (not b2)))
+              open?
+              (set! df? (and (not b2) (or df? (< q.callee indirect)))))
             (if df?
               (effect_words.push-ref! (&mut deferred) head)
               (begin
@@ -119149,7 +119300,7 @@
           (let
             [nd (effect_words.get (& passed) i 0)]
             (when (and (>= nd 0) (< nd n)) (set! (array-ref vis nd) true))))
-        (tc-arena-store-reach! (& qg) (&mut vis))
+        (tc-arena-store-reach! (& qg) (&mut vis) (& (__tl_make-array bool 0)))
         (let
           [any? (and (< indirect n) (array-ref vis indirect))]
           (for [i (iterator.range 0 deferred.len)]
@@ -119180,13 +119331,19 @@
         (when
           (and (>= node 0) b2)
           (let
+            [rewound? : bool
+              (and
+                (= query.kind 0)
+                (= query.index tc-arena-store-rewound-index))]
             [global : effect_words.Vec
               (if (= query.kind 1)
                 (effect_words.new)
                 (tc-arena-store-witness!
                   state
                   node
-                  (tc-arena-store-global-key indirect)))]
+                  (if rewound?
+                    tc-arena-store-hidden-key
+                    (tc-arena-store-global-key indirect))))]
             [path : effect_words.Vec
               (if (or
                 (= query.kind 1)
@@ -119202,6 +119359,7 @@
                 ;; Copies of one macro's call report it once.
                 (!= (tc_i64_i64_map.get-value-or (& queued) key 0) -1)
                 (or
+                  rewound?
                   (>= query.exempt 0)
                   (begin
                     (when
@@ -119221,20 +119379,27 @@
                   [message : String
                     (tc-kind-message
                       (RegionEscape)
-                      (if (>= query.kind 2)
-                        ""
-                        (str_cat.str-cat
-                          "typecheck: cannot call `"
-                          (tc-global-effect-node-name ctx query.callee)
-                          "` here: it allocates in the active arena and may store an allocation "
-                          (if (= query.kind 0)
-                            "into a global"
-                            "through this argument")
-                          ", which would outlive the arena (via "
-                          (tc-arena-store-chain ctx (& path))
-                          ")"
-                          (tc-arena-store-handle-hint ctx state (& path))
-                          "; region value would escape")))]
+                      (cond
+                        [rewound?
+                          (tc-arena-store-rewound-message
+                            ctx
+                            indirect
+                            query.callee
+                            (& path))]
+                        [(>= query.kind 2) ""]
+                        [else
+                          (str_cat.str-cat
+                            "typecheck: cannot call `"
+                            (tc-global-effect-node-name ctx query.callee)
+                            "` here: it allocates in the active arena and may store an allocation "
+                            (if (= query.kind 0)
+                              "into a global"
+                              "through this argument")
+                            ", which would outlive the arena (via "
+                            (tc-arena-store-chain ctx (& path))
+                            ")"
+                            (tc-arena-store-handle-hint ctx state (& path))
+                            "; region value would escape")]))]
                   [located : String
                     (if (>= query.kind 2)
                       (tc-callback-arena-error
@@ -119254,7 +119419,9 @@
                       query.source-path)))))
             ;; A module interface names what passed (#11694).
             (unless
-              (= (tc_i64_i64_map.get-value-or (& queued) key 0) -1)
+              (or
+                rewound?
+                (= (tc_i64_i64_map.get-value-or (& queued) key 0) -1))
               (tc-arena-store-assume! state node))))))
     (tc-arena-store-assumed-diagnostics! ctx state (&mut out))
     ;; Each query is answered once, by the check that queued it.
@@ -119264,9 +119431,11 @@
       (set! (deref state).arena-queued queued))
     out))
 
+;; Mark in `v` what the nodes marked there call, but follow no node in `skip`.
 (define (tc-arena-store-reach!
   [g : (& g global_effects.Graph)]
-  [v : (&mut v (__tl_dyn-array bool))]) : unit
+  [v : (&mut v (__tl_dyn-array bool))]
+  [skip : (& skip (__tl_dyn-array bool))]) : unit
   (let
     [n (array-length v)]
     [ch true]
@@ -119281,11 +119450,53 @@
             (let
               [e (global_effects.link-at (& g.links) (- cur 1))]
               (when
-                (and (>= e.node 0) (< e.node n) (array-ref v e.node))
+                (and
+                  (>= e.node 0)
+                  (< e.node n)
+                  (array-ref v e.node)
+                  (or
+                    (>= e.node (array-length skip))
+                    (not (array-ref skip e.node))))
                 (set! (array-ref v cl) true)
                 (set! ch true)
                 (break))
               (set! cur e.next))))))))
+
+;; Whether each function that a call of bucket `root` may run is known and has a
+;; body checked here, which answers for what it is given. A library's callers may
+;; bring other functions.
+(define (tc-arena-store-bodies?
+  [ctx : TcContext]
+  [state : (MutPtr TcGlobalCallEffects)]
+  [root : i64]) : bool
+  (when
+    (unsafe
+      (deref state).plain-split)
+    (return false))
+  (tc-global-call-effects-collect! ctx state root true)
+  (let
+    [g (tc-arena-store-query-graph state)]
+    [n (array-length g.callers)]
+    [vis (__tl_make-array bool n)]
+    [skip (__tl_make-array bool n)]
+    [lambdas (effect_words.new)]
+    [found? false]
+    (when (>= root n) (return false))
+    (set! (array-ref vis root) true)
+    (for [i (iterator.range 0 g.indirect)]
+      (set! (array-ref skip i) true))
+    (tc-arena-store-lambda-nodes! state (&mut lambdas))
+    (for [i (iterator.range 0 lambdas.len)]
+      (set! (array-ref skip (effect_words.get (& lambdas) i 0)) true))
+    (tc-arena-store-reach! (& g) (&mut vis) (& skip))
+    (for [i (iterator.range 0 n)]
+      (when
+        (and (array-ref vis i) (array-ref skip i))
+        (when
+          (and (< i g.indirect) (not (tc-fnflow-body? ctx i)))
+          (return false))
+        (set! found? true)))
+    found?))
 
 (define (tc-arena-store-lambda-nodes!
   [s : (MutPtr TcGlobalCallEffects)]
@@ -121753,7 +121964,8 @@
   (macro-live-prescan-needs-expansion bool)
   (macro-live-prescan-summary-import bool)
   (macro-live-prescan-visible-names TcNameIdList)
-  ;; The modules that a wildcard or selected import names.
+  ;; The modules that a wildcard or selected import names, and a pair key of
+  ;; each module that imports `stdlib.string` in any form with that module.
   (macro-live-import-targets tc_i64_i64_map.Map)
   (macro-expand-scratch-enabled bool)
   (macro-expand-scratch-arena i64)
@@ -122928,6 +123140,12 @@
     ;; non-inert splice fallback (macro-live-symbols-fallback).
     (ctfe_support.ctfe-module-macro-export-reset-for-state!
       (tc-macro-ctfe-state state))
+    ;; A safeguard: no target of a reused job's last program can count here.
+    (let
+      [targets : tc_i64_i64_map.Map
+        (tc-macro-walk-field state macro-live-import-targets)]
+      (tc-cache-map-clear! (&mut targets))
+      (tc-macro-walk-set! state macro-live-import-targets targets))
     (tc-macro-walk-set!
       state
       macro-live-prescan-visible-names
@@ -130150,13 +130368,19 @@
           (match kind
             [(ModuleItem _) true]
             [_ false])]
-        (when
-          (or item? (= alias cbi.compiler-builtin-id-fix-empty))
-          (let
-            [targets : tc_i64_i64_map.Map
-              (tc-macro-walk-field state macro-live-import-targets)]
-            (macro-name-set-insert! state (&mut targets) target)
-            (tc-macro-walk-set! state macro-live-import-targets targets)))
+        (let
+          [targets : tc_i64_i64_map.Map
+            (tc-macro-walk-field state macro-live-import-targets)]
+          (when
+            (or item? (= alias cbi.compiler-builtin-id-fix-empty))
+            (macro-name-set-insert! state (&mut targets) target))
+          (when
+            (= target cbi.compiler-builtin-id-fix-stdlib_dot_string)
+            (macro-name-set-insert!
+              state
+              (&mut targets)
+              (csym.compiler-composite-pair-key-id module-id target)))
+          (tc-macro-walk-set! state macro-live-import-targets targets))
         ;; Selected imports can rename a macro. Include the local spelling in
         ;; the prescan so the call reaches normal symbol-table resolution; a
         ;; selected value/type is harmless here and resolves as a non-macro.
@@ -132104,13 +132328,19 @@
             (macro-hygiene-symbols hygiene)
             declaration-id
             fallback)]
-        ;; A prior expansion can add a flat unqualified alias after a root
-        ;; macro declaration. It is output scope, not a definition-site capture.
+        ;; The root's bare keys also hold every other module's tentative
+        ;; declaration alias. Such an alias is a definition-site binding only
+        ;; when the root binds it itself or through an unqualified import
+        ;; (SPEC 4.4.3). A prior expansion's flat unqualified alias is output
+        ;; scope, not a capture.
         (if (and
           (csym.compiler-symbol-root-module-id? module-id)
-          (>= hygiene.declaration-id 0)
-          (> declaration-id hygiene.declaration-id)
-          (ci.intern-generated-id-active? owner-module-id))
+          (or
+            (not (macro-hygiene-definition-binds-bare? hygiene source-name-id))
+            (and
+              (>= hygiene.declaration-id 0)
+              (> declaration-id hygiene.declaration-id)
+              (ci.intern-generated-id-active? owner-module-id))))
           fallback
           owner-module-id)))))
 
@@ -163913,12 +164143,16 @@
   (tc-macro-walk-set! macro-state ctfe-needs-metadata true))
 
 (define (compiler-typecheck-clear-macro-expanded-source-caches-for-job!
-  [job-state : TcJobState]) : unit
+  [job-state : TcJobState]
+  [source-names : ci.InternSourceNameSessionHandle]) : unit
   (let
     [macro-state : TcMacroState (tc-job-state-macro-state job-state)]
     ;; Surface summaries are about to be destroyed, but lazy macro bodies may
     ;; still need their definition-site import aliases. Distill those aliases
-    ;; into the id-only stub table while the summary strings are alive.
+    ;; into the id-only stub table while the summary strings are alive. A reused
+    ;; job is still bound to its last program's names; stubs stamped with those
+    ;; would be dropped once expansion binds SOURCE-NAMES.
+    (tc-macro-state-bind-source-names! macro-state source-names)
     (tc-lazy-import-surface-stubs-record-for-job! job-state)
     (tc-unbound-suggestion-snapshot-reset!)
     (tc-reset-shared-macro-and-job-caches! job-state macro-state)

@@ -2277,6 +2277,7 @@
     [converted : ir.CompilerIrFunction
       (match (opt.opt-join-select-final-pass
         type-segment-bases
+        (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& fixed))))
         (&mut (opt.opt-use-cache-new))
         fixed)
         [(Result next _) next])]
@@ -38577,6 +38578,7 @@ tailcall pos_other() : i64"))]
 (define (opt-cfg-straighten-run [blocks : ir.CompilerIrBlockList]) : opt.OptFunctionPassResult
   (opt.opt-cfg-straighten-final-pass
     (ast.ast-node-pool-reader-type-segment-bases)
+    (& (opt.opt-cfg-context-build (& blocks)))
     (&mut (opt.opt-use-cache-new))
     (opt-cfg-straighten-test-function blocks)))
 
@@ -38588,6 +38590,7 @@ tailcall pos_other() : i64"))]
 (define (opt-cfg-straighten-run-switch [blocks : ir.CompilerIrBlockList]) : opt.OptFunctionPassResult
   (opt.opt-cfg-straighten-final-pass
     (ast.ast-node-pool-reader-type-segment-bases)
+    (& (opt.opt-cfg-context-build (& blocks)))
     (&mut (opt.opt-use-cache-new))
     (Function
       (opt-test-symbol "straighten-switch")
@@ -43546,7 +43549,7 @@ tailcall pos_other() : i64"))]
     (&mut (opt.opt-clone-spans-empty))
     (ast.ast-node-pool-reader-type-segment-bases)
     true
-    false
+    (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& func))))
     func))
 
 ;; The same final pass as the frozen priced pipeline runs it.
@@ -43555,7 +43558,7 @@ tailcall pos_other() : i64"))]
     (&mut (opt.opt-clone-spans-empty))
     (ast.ast-node-pool-reader-type-segment-bases)
     false
-    false
+    (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& func))))
     func))
 
 (define (opt-licm-unswitch-one-successor?
@@ -90087,6 +90090,7 @@ exit:
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (match (opt.opt-join-select-final-pass
     type-segment-bases
+    (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& func))))
     (&mut (opt.opt-use-cache-new))
     func)
     [(Result next _) next]))
@@ -108478,8 +108482,9 @@ i0.cont:
           "single load with no duplicate must be a GVN no-op")
         (test.assert-true
           (match (& analysis)
-            [(opt.OptMaybeGvnAnalysis.Some _ _) true]
-            [(opt.OptMaybeGvnAnalysis.No) false])
+            [(opt.OptMaybeGvnAnalysis.Some _ (opt.OptMaybeLoadHeaders.Some _))
+              true]
+            [_ false])
           "no-op GVN with load candidate must return reusable OptValueSources + OptLoadHeaderSet")
         (let
           [fresh-out : opt.OptMaybeBoundsDomResult
@@ -109613,6 +109618,7 @@ other:
     [s-res
       (opt.opt-cfg-straighten-forwarding-blocks
         (& s-blocks)
+        (& (opt.opt-cfg-index-build (& s-blocks)))
         4
         (&mut (opt.opt-use-cache-new)))]
     [t-blocks
@@ -109842,7 +109848,7 @@ other:
   [frame : i64]
   [loops? : bool]
   [fuel : i64]) : opt.OptBlockListPassResult
-  (match (opt.opt-cfg-merge-blocks-try (& blocks) frame loops? fuel false)
+  (match (opt.opt-cfg-merge-blocks-try (& blocks) frame loops? fuel)
     [(Some next) (opt.OptBlockListPassResult.Result next true)]
     [(No) (opt.OptBlockListPassResult.Result blocks false)]))
 
