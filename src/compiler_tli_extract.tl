@@ -95,6 +95,7 @@
   (digest (Array u8 32)))
 
 (import (vector.vector TliSource core) as source_rows)
+(import (vector.vector tli.TliGeneratedRow core) as generated_rows)
 
 (defstruct TliExtractModule
   (flags i64)
@@ -120,7 +121,8 @@
   ;; lambda callback row, flattened; the id is -1 for an undeclared return.
   (lambda-rows indices.Vec)
   (borrowed-calls indices.Vec)
-  (from-source bool))
+  (from-source bool)
+  (generated generated_rows.Vec))
 
 (defenum TliExtractResult
   (Ok tli.TliBundle)
@@ -3575,6 +3577,33 @@
                         item-name)))])))]
         [_ unit]))))
 
+;; Give each record what the Module macros of this program generated into its
+;; module.
+(define (tli-extract-generated!
+  [records : (&mut records (__tl_dyn-array TliExtractModule))]
+  [ctx : tc.TcContext]
+  [sources : (& (__tl_dyn-array TliSource))])
+  (:cold) : unit
+  (let
+    [state : tc.TcMacroState (tc.tc-context-macro-state ctx)]
+    [memo (tc.tc-macro-generated-decls-state-ref (& state))]
+    (for [i (iterator.range 0 memo.rows.len)]
+      (let
+        [row : tc.TcMacroGeneratedRow (array-ref memo.rows.slots i)]
+        (when
+          (< row.generation 0)
+          (let
+            [module : String (tli-extract-module-name row.owner)]
+            [slot : i64 (tli-extract-find-module sources (& module))]
+            (when
+              (>= slot 0)
+              (generated_rows.push-ref!
+                (&mut (array-ref (deref records) slot).generated)
+                (tli.TliGeneratedRow
+                  module
+                  (tli-extract-name row.name)
+                  row.digest)))))))))
+
 ;; Give each record its `borrowed-calls`: the borrows of its globals, and of
 ;; those of no record, held across calls reaching a function value. They are
 ;; the check's queries, which found no conflict in the library (#12551).
@@ -3662,7 +3691,8 @@
         _
         _
         borrowed
-        _)
+        _
+        generated)
       (let
         [inits : (__tl_dyn-array String)
           (__tl_make-array String (bit-and flags 1))]
@@ -3690,6 +3720,7 @@
           assumed
           (tli-extract-finish-vector i64 borrowed)
           (tli-extract-finish-vector (__tl_dyn-array tli.TliGlobalWrite) wsets)
+          (tli-extract-finish-vector tli.TliGeneratedRow generated)
           (tli.tli-template-payload-empty)))]))
 
 (define (tli-extract-empty-module [path : (& str)] [from-source : bool])
@@ -3715,7 +3746,8 @@
     (i64_map.with-capacity 0)
     (indices.new)
     (indices.new)
-    from-source))
+    from-source
+    (generated_rows.new)))
 
 (define (tli-extract-open-modules-for-program
   [program : (& ast.AstProgram)]
@@ -4016,9 +4048,35 @@
     sources
     include-stdlib?))
 
+(define (tli-extract-inherit-generated!
+  [modules : (&mut (__tl_dyn-array tli.TliModuleRecord))]
+  [live : (& (__tl_dyn-array bool))]
+  [to : i64]
+  [from : i64])
+  (:cold) : unit
+  (when
+    (and
+      (array-ref (deref live) to)
+      (not (array-ref (deref live) from))
+      (any? [i
+        (iterator.range 0 (array-length (array-ref (deref modules) to).imports))]
+        (string.eq
+          (& (array-ref (array-ref (deref modules) to).imports i).module-name)
+          (& (array-ref (deref modules) from).name))))
+    (for [i
+      (iterator.range
+        0
+        (array-length (array-ref (deref modules) from).generated))]
+      (__tl_array-push!
+        (array-ref (deref modules) to).generated
+        (tli.tli-clone-generated
+          (& (array-ref (array-ref (deref modules) from).generated i)))))))
+
 ;; A generated module already provided by an attached bundle (such as the
 ;; prebuilt stdlib) has that bundle as its single TLI owner. Drop its record
-;; from this bundle; its local compiled objects stay in a package archive.
+;; from this bundle; its local compiled objects stay in a package archive. What
+;; this program generated into it moves to the records that import it: the owner
+;; knows nothing of an addition.
 (define (tli-extract-prune-attached-generated-modules!
   [bundle : (&mut tli.TliBundle)]
   [load-state : (& load.CompilerLoadSessionState)]
@@ -4052,6 +4110,12 @@
                   (string.copy (& (array-ref bundle.modules i).name))))]
             (set! (array-ref live i) ok)
             (when ok (+= kept 1))))
+        (for [at (iterator.range 0 (* total total))]
+          (tli-extract-inherit-generated!
+            (&mut bundle.modules)
+            (& live)
+            (/ at total)
+            (% at total)))
         (when
           (< kept total)
           (let
@@ -4253,11 +4317,14 @@
           (& root-type-slots)
           (& root-origins))]
       (tli-extract-borrowed! (&mut records) ctx (& roots) (& facts))
+      (tli-extract-generated! (&mut records) ctx sources)
       (for [slot (iterator.range 0 count)]
         (when
           (and
             (not (array-ref records slot).from-source)
-            (not (array-ref has-handwritten-decl slot))
+            (or
+              (not (array-ref has-handwritten-decl slot))
+              (> (array-ref records slot).generated.len 0))
             (>
               (string.string-length (& (array-ref sources slot).module-name))
               0)
