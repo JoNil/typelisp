@@ -4395,6 +4395,67 @@
 (define test-interleave-mode : i64
   0)
 
+(define (interleave-replace-primary-file!
+  [out-dir : (& str)]
+  [final-name : (& str)]
+  [payload : (& str)]) : unit
+  (with
+    ([parent
+        (rooted.open-root out-dir rooted.never-cancelled)
+        rooted.drop-directory])
+    (let
+      [pstatus : rooted.Status (rooted.directory-status (& parent))]
+      (unless
+        (rooted.ok? pstatus.operation)
+        (io.panic "interleaved writer open-root failed"))
+      (let
+        [tmp-name : String ".tl-interleave-second.tmp"]
+        [raw (byte_buf.str-as-bytes payload)]
+        (with
+          ([f
+              (rooted.create-file
+                (& parent)
+                (& tmp-name)
+                rooted.never-cancelled)
+              rooted.drop-file])
+          (let
+            [fstatus : rooted.Status (rooted.file-status (& f))]
+            (unless
+              (rooted.ok? fstatus.operation)
+              (io.panic "interleaved writer create-file failed"))
+            (let
+              [fin : rooted.Finished
+                (rooted.finish!
+                  (&mut f)
+                  raw
+                  (byte_buf.bytes-length raw)
+                  rooted.RegularFile
+                  true
+                  rooted.never-cancelled)]
+              (unless
+                (rooted.finished? fin)
+                (io.panic "interleaved writer finish! failed")))))
+        (let
+          [rep : rooted.Mutation
+            (rooted.replace-entry!
+              (& parent)
+              (& tmp-name)
+              (& parent)
+              final-name
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (rooted.ok? rep.operation)
+              (or
+                (rooted.ok? rep.close)
+                (match rep.close
+                  [(Closed) true]
+                  [_ false])))
+            (io.panic "interleaved writer replace-entry! failed"))))
+      (unless
+        (rooted.ok? (rooted.close-directory! (&mut parent)))
+        (io.panic "interleaved writer close-directory! failed")))))
+
 (define (post-cutover-interleave-hook) : bool
   (when
     (and test-interleave-armed (not test-interleave-done))
@@ -4409,32 +4470,15 @@
         (set! test-interleave-done true)
         (cond
           [(= test-interleave-mode 1)
-            ;; Commit a second verified writer onto the same final-name right
-            ;; after the first writer's rename succeeded!
-            (let
-              [v2
-                (make-verified-primary
-                  (& test-interleave-out)
-                  "primary"
-                  "second.bin"
-                  rooted.RegularFile
-                  (txn.FileData)
-                  (& test-interleave-second-payload)
-                  length-tag-verifier)]
-              [req
-                (txn.default-commit-request
-                  "primary"
-                  (& test-interleave-final)
-                  (txn.FileData))]
-              [rep2
-                (txn.commit-single-primary!
-                  v2
-                  (& req)
-                  length-tag-verifier
-                  rooted.never-cancelled)]
-              (unless
-                (txn.commit-fully-clean? (& rep2))
-                (io.panic "interleaved writer commit failed")))]
+            ;; Atomically replace final-name with a distinct physical file
+            ;; right after the first writer's rename succeeded. Avoid calling
+            ;; `begin-stage` (`fill-random!`) inside this cancel callback so
+            ;; Windows `BCryptGenRandom` `CFunc` dispatch stays out of the
+            ;; callback arena-escape graph in `--combined` test chunks.
+            (interleave-replace-primary-file!
+              (& test-interleave-out)
+              (& test-interleave-final)
+              (& test-interleave-second-payload))]
           [(= test-interleave-mode 2)
             ;; Replace final-name with a symlink to outside sentinel post-cutover (Linux).
             (cfg
