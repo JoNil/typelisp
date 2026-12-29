@@ -34,7 +34,11 @@
   (ci-timing-file String)
   (ci-timing-gate String)
   (ci-timing-host String)
-  (sh-bin String))
+  (sh-bin String)
+  (git-refs-server String)
+  (work-root String)
+  (seed-work-root String)
+  (cache-env-key String))
 
 ;; Per-variant execution result returned to the main thread for deterministic printing.
 (defstruct VariantResult
@@ -53,6 +57,8 @@
   (file-path String)
   (work-dir String)
   (native-work-dir String)
+  (seed-work-dir String)
+  (pre-files-hash String)
   (case-id String)
   (case-line i64)
   (variant-name String)
@@ -512,59 +518,138 @@
     (svec.push-ref! (&mut argv) (string.copy out-asm))
     argv))
 
+(define (seed-work-dir-for [cfg : (& cfg RunnerConfig)] [w : (& w str)]) : String
+  (let
+    [rl : i64 (string.string-length (& cfg.work-root))]
+    [sr : (& cfg str) (& cfg.seed-work-root)]
+    (unless
+      (and
+        (> (string.string-length sr) 0)
+        (> rl 0)
+        (util.starts-with? w (& cfg.work-root)))
+      (return ""))
+    (let
+      [wn : i64 (string.string-length w)]
+      [end : i64
+        (if (util.ends-with? w ".exec-only")
+          (- wn 10)
+          wn)]
+      [cand : String
+        (str_cat.str-cat (string.copy sr) (string.substring w rl (- end rl)))]
+      (if (string.eq (& cand) w)
+        ""
+        cand))))
+
+(define (cache-file [d : (& d str)] [k : (& k str)] [e : (& e str)]) : String
+  (str_cat.str-cat (string.copy d) "/.cache/" (string.copy k) (string.copy e)))
+
+(define (write-atomic! [dst : (& dst str)] [tag : (& tag str)] [t : (& t str)]) : unit
+  (let
+    [tmp : String (str_cat.str-cat (string.copy dst) ".tmp." (string.copy tag))]
+    (util.write-file! (& tmp) t)
+    (util.rename-ignore! (& tmp) dst)))
+
+(define (hash-mix [h : u64] [s : (& s str)]) : u64
+  (bit-xor (* h (cast 1099511628211 : u64)) (util.fnv1a-u64 s)))
+
+(define (artifact-cache-key
+  [cfg : (& cfg RunnerConfig)]
+  [st : (& st VariantState)]
+  [tag : (& tag str)]) : String
+  (when
+    (or
+      (= (string.string-length (& st.source-path)) 0)
+      (string.contains (& st.source-path) (& st.dir))
+      (string.contains (& st.flags-key) (& st.dir))
+      (string.contains (& st.flags-key) (& st.work-dir)))
+    (return ""))
+  (let
+    [rf : util.ReadFileResult (util.read-file-result (& st.source-path))]
+    (unless rf.ok (return ""))
+    (let
+      [w : i64 (string.string-length (& st.work-dir))]
+      [n : i64 (string.string-length (& st.source-path))]
+      [src : String
+        (if (and (> w 0) (util.starts-with? (& st.source-path) (& st.work-dir)))
+          (string.substring (& st.source-path) w (- n w))
+          (string.copy (& st.source-path)))]
+      [h : u64 (util.fnv1a-u64 tag)]
+      (set! h (hash-mix h (& src)))
+      (set! h (hash-mix h (& rf.text)))
+      (set! h (hash-mix h (& st.pre-files-hash)))
+      (set! h (hash-mix h (& st.flags-key)))
+      (set! h (hash-mix h (& cfg.compiler)))
+      (set! h (hash-mix h (& cfg.cache-env-key)))
+      (set! h (hash-mix h (& cfg.host)))
+      (util.fnv1a-hex (& (string.int->string (cast h : i64)))))))
+
+(define (store-cached-binary!
+  [cfg : (& cfg RunnerConfig)]
+  [st : (& st VariantState)]
+  [k : (& k str)]
+  [built : (& built str)]) : String
+  (when (= (string.string-length k) 0) (return (string.copy built)))
+  (let
+    [ext : String (str_cat.str-cat ".bin" (string.copy (& cfg.exe-ext)))]
+    [p : String (cache-file (& st.work-dir) k (& ext))]
+    [ok : bool false]
+    (cache-lock!)
+    (unless
+      (util.is-executable? (& p))
+      (util.ensure-dir!
+        (& (str_cat.str-cat (string.copy (& st.work-dir)) "/.cache")))
+      (util.rename-ignore! built (& p)))
+    (set! ok (util.is-executable? (& p)))
+    (cache-unlock!)
+    (if ok
+      p
+      (string.copy built))))
+
+(define (try-read-compile-cache!
+  [st : (&mut st VariantState)]
+  [seed : bool]
+  [k : (& k str)]
+  [asm-p : (& asm-p str)]) : bool
+  (let
+    [d : String
+      (if seed
+        (string.copy (& st.seed-work-dir))
+        (string.copy (& st.work-dir)))]
+    [s : String (cache-file (& d) k ".s")]
+    (unless (util.is-regular-file? (& s)) (return false))
+    (let
+      [rs : util.ReadFileResult (util.read-file-result (& s))]
+      [ro : util.ReadFileResult
+        (util.read-file-result (& (cache-file (& d) k ".stdout")))]
+      [re : util.ReadFileResult
+        (util.read-file-result (& (cache-file (& d) k ".stderr")))]
+      (unless (and rs.ok ro.ok re.ok) (return false))
+      (util.write-file! asm-p (& rs.text))
+      (set! st.asm-text rs.text)
+      (set! st.has-asm true)
+      (save-step-io! st "compile" (ProcResult 0 ro.text re.text))
+      true)))
+
 (define (do-compile!
   [cfg : (& cfg RunnerConfig)]
   [st : (&mut st VariantState)]
   [suffix : (& suffix str)]) : unit
   (let
     [asm-p : String (str_cat.str-cat (string.copy (& st.dir)) "/out.s")]
-    [key-input : String
-      (str_cat.str-cat
-        (string.copy (& st.source-path))
-        "|"
-        (string.copy (& st.flags-key))
-        "|"
-        (string.copy suffix))]
-    [key : String (util.fnv1a-hex (& key-input))]
-    [cache-dir : String
-      (str_cat.str-cat (string.copy (& st.work-dir)) "/.cache")]
-    [cache-s : String
-      (str_cat.str-cat
-        (string.copy (& cache-dir))
-        "/"
-        (string.copy (& key))
-        ".s")]
-    [cache-out : String
-      (str_cat.str-cat
-        (string.copy (& cache-dir))
-        "/"
-        (string.copy (& key))
-        ".stdout")]
-    [cache-err : String
-      (str_cat.str-cat
-        (string.copy (& cache-dir))
-        "/"
-        (string.copy (& key))
-        ".stderr")]
+    [key : String
+      (if (= (string.string-length suffix) 0)
+        (artifact-cache-key cfg st "compile")
+        "")]
     [hit : bool false]
     (set! st.asm-path (string.copy (& asm-p)))
     (when
-      (= (string.string-length suffix) 0)
+      (> (string.string-length (& key)) 0)
       (cache-lock!)
+      (set! hit (try-read-compile-cache! st false (& key) (& asm-p)))
+      (cache-unlock!)
       (when
-        (util.is-regular-file? (& cache-s))
-        (let
-          [rs : util.ReadFileResult (util.read-file-result (& cache-s))]
-          [ro : util.ReadFileResult (util.read-file-result (& cache-out))]
-          [re : util.ReadFileResult (util.read-file-result (& cache-err))]
-          (when
-            (and rs.ok ro.ok re.ok)
-            (util.write-file! (& asm-p) (& rs.text))
-            (set! st.asm-text rs.text)
-            (set! st.has-asm true)
-            (save-step-io! st "compile" (ProcResult 0 ro.text re.text))
-            (set! hit true))))
-      (cache-unlock!))
+        (and (not hit) (> (string.string-length (& st.seed-work-dir)) 0))
+        (set! hit (try-read-compile-cache! st true (& key) (& asm-p)))))
     (when
       (not hit)
       (log-err!
@@ -588,35 +673,22 @@
               (set! st.asm-text ra.text)
               (set! st.has-asm true)
               (when
-                (= (string.string-length suffix) 0)
-                (cache-lock!)
-                (when
-                  (not (util.is-regular-file? (& cache-s)))
-                  (util.ensure-dir! (& cache-dir))
-                  (let
-                    [tmp-s : String
-                      (str_cat.str-cat
-                        (string.copy (& cache-s))
-                        ".tmp."
-                        (string.copy (& st.case-id)))]
-                    [tmp-o : String
-                      (str_cat.str-cat
-                        (string.copy (& cache-out))
-                        ".tmp."
-                        (string.copy (& st.case-id)))]
-                    [tmp-e : String
-                      (str_cat.str-cat
-                        (string.copy (& cache-err))
-                        ".tmp."
-                        (string.copy (& st.case-id)))]
-                    (util.write-file! (& tmp-o) (& st.out-text))
-                    (util.write-file! (& tmp-e) (& st.err-text))
-                    (util.write-file! (& tmp-s) (& st.asm-text))
-                    (util.rename-ignore! (& tmp-o) (& cache-out))
-                    (util.rename-ignore! (& tmp-e) (& cache-err))
-                    (util.rename-ignore! (& tmp-s) (& cache-s))
-                    unit))
-                (cache-unlock!)))))))))
+                (> (string.string-length (& key)) 0)
+                (let
+                  [cache-s : String (cache-file (& st.work-dir) (& key) ".s")]
+                  (cache-lock!)
+                  (unless
+                    (util.is-regular-file? (& cache-s))
+                    (write-atomic!
+                      (& (cache-file (& st.work-dir) (& key) ".stdout"))
+                      (& st.case-id)
+                      (& st.out-text))
+                    (write-atomic!
+                      (& (cache-file (& st.work-dir) (& key) ".stderr"))
+                      (& st.case-id)
+                      (& st.err-text))
+                    (write-atomic! (& cache-s) (& st.case-id) (& st.asm-text)))
+                  (cache-unlock!))))))))))
 
 (define (linux-entry-symbol [asm-text : (& asm-text str)]) : String
   (let
@@ -778,14 +850,53 @@
         (run-action-cmd! st "run" (& cfg.sde-bin) (& argv)))
       (run-action-cmd! st "run" bin-path (& (svec.new))))))
 
-(define (do-compiler-run!
+(define (skip-unavailable!
   [cfg : (& cfg RunnerConfig)]
   [st : (&mut st VariantState)]) : bool
+  (unless
+    (string.eq (simd-execution-mode cfg (& st.mode)) "unavailable")
+    (return false))
+  (set! st.ran false)
+  (simd-record! cfg st)
+  true)
+
+(define (try-cached-bin!
+  [cfg : (& cfg RunnerConfig)]
+  [st : (&mut st VariantState)]
+  [k : (& k str)]) : bool
+  (when (= (string.string-length k) 0) (return false))
+  (let
+    [ext : String (str_cat.str-cat ".bin" (string.copy (& cfg.exe-ext)))]
+    [p : String (cache-file (& st.work-dir) k (& ext))]
+    [ok : bool false]
+    (cache-lock!)
+    (set! ok (util.is-executable? (& p)))
+    (cache-unlock!)
+    (when
+      (and (not ok) (> (string.string-length (& st.seed-work-dir)) 0))
+      (set! p (cache-file (& st.seed-work-dir) k (& ext)))
+      (set! ok (util.is-executable? (& p))))
+    (unless ok (return false))
+    (unless (skip-unavailable! cfg st) (execute-program! cfg st (& p)))
+    true))
+
+(define (do-compiler-run!
+  [cfg : (& cfg RunnerConfig)]
+  [st : (&mut st VariantState)]
+  [allow-bin-cache : bool]) : bool
   (let
     [exec-mode : String (simd-execution-mode cfg (& st.mode))]
-    (if (string.eq (& exec-mode) "unavailable")
-      false
-      (if (string.eq (& exec-mode) "sde")
+    (when (string.eq (& exec-mode) "unavailable") (return false))
+    (let
+      [bin-key : String
+        (if (and allow-bin-cache (string.eq (& st.mode) "avx512"))
+          (artifact-cache-key cfg st "win-run")
+          "")]
+      (when (try-cached-bin! cfg st (& bin-key)) (return true))
+      (when
+        (or
+          (string.eq (& exec-mode) "sde")
+          (> (string.string-length (& bin-key)) 0))
         (let
           [bin : String
             (str_cat.str-cat
@@ -796,17 +907,17 @@
           (svec.push-ref! (&mut argv) "-o")
           (svec.push-ref! (&mut argv) (string.copy (& bin)))
           (run-action-cmd! st "build" (& cfg.compiler) (& argv))
-          (if (not (require-step! st "build"))
-            false
-            (begin
-              (execute-program! cfg st (& bin))
-              true)))
-        (begin
-          (simd-record! cfg st)
-          (let
-            [argv : svec.Vec (source-argv "run" st (& st.flags))]
-            (run-action-cmd! st "run" (& cfg.compiler) (& argv))
-            true))))))
+          (unless (require-step! st "build") (return false))
+          (execute-program!
+            cfg
+            st
+            (& (store-cached-binary! cfg st (& bin-key) (& bin))))
+          (return true)))
+      (simd-record! cfg st)
+      (let
+        [argv : svec.Vec (source-argv "run" st (& st.flags))]
+        (run-action-cmd! st "run" (& cfg.compiler) (& argv))
+        true))))
 
 (define (do-case-action!
   [cfg : (& cfg RunnerConfig)]
@@ -865,131 +976,130 @@
         (run-action-cmd! st "check" (& cfg.compiler) (& argv))
         true)]
     [(string.eq (& cdef.do-action) "tl-run")
-      (if (string.eq (simd-execution-mode cfg (& st.mode)) "unavailable")
-        (begin
-          (set! st.ran false)
-          (simd-record! cfg st)
-          true)
-        (do-compiler-run! cfg st))]
+      (if (skip-unavailable! cfg st)
+        true
+        (do-compiler-run! cfg st (= (svec.len (& cdef.setups)) 0)))]
     [(or
         (string.eq (& cdef.do-action) "build")
         (string.eq (& cdef.do-action) "build-run"))
       (let
-        [bin : String
-          (str_cat.str-cat
-            (string.copy (& st.dir))
-            "/program"
-            (string.copy (& cfg.exe-ext)))]
-        [bin-exe : String
-          (str_cat.str-cat (string.copy (& st.dir)) "/program.exe")]
-        [argv : svec.Vec (source-argv "build" st (& st.flags))]
-        (log-err!
-          st
-          (str_cat.str-cat
-            "[codegen-cases] build "
-            (string.copy (& st.case-id))
-            " ["
-            (string.copy (& st.variant-name))
-            "]"))
-        (svec.push-ref! (&mut argv) "-o")
-        (svec.push-ref! (&mut argv) (string.copy (& bin)))
-        (run-action-cmd! st "build" (& cfg.compiler) (& argv))
-        (if (not (require-step! st "build"))
-          false
+        [is-build-run : bool (string.eq (& cdef.do-action) "build-run")]
+        [bin-key : String
+          (if (and is-build-run (= (svec.len (& cdef.setups)) 0))
+            (artifact-cache-key cfg st "build-run")
+            "")]
+        (when (try-cached-bin! cfg st (& bin-key)) (return true))
+        (let
+          [bin : String
+            (str_cat.str-cat
+              (string.copy (& st.dir))
+              "/program"
+              (string.copy (& cfg.exe-ext)))]
+          [bin-exe : String
+            (str_cat.str-cat (string.copy (& st.dir)) "/program.exe")]
+          [argv : svec.Vec (source-argv "build" st (& st.flags))]
+          (log-err!
+            st
+            (str_cat.str-cat
+              "[codegen-cases] build "
+              (string.copy (& st.case-id))
+              " ["
+              (string.copy (& st.variant-name))
+              "]"))
+          (svec.push-ref! (&mut argv) "-o")
+          (svec.push-ref! (&mut argv) (string.copy (& bin)))
+          (run-action-cmd! st "build" (& cfg.compiler) (& argv))
+          (if (not (require-step! st "build"))
+            false
+            (let
+              [has-bin : bool (util.is-executable? (& bin))]
+              [has-exe : bool (util.is-executable? (& bin-exe))]
+              (cond
+                [(not (or has-bin has-exe))
+                  (record-fail! st st.case-line "build produced no executable")
+                  false]
+                [(not is-build-run) true]
+                [(skip-unavailable! cfg st) true]
+                [else
+                  (let
+                    [built : String
+                      (if has-bin
+                        bin
+                        bin-exe)]
+                    (execute-program!
+                      cfg
+                      st
+                      (& (store-cached-binary! cfg st (& bin-key) (& built))))
+                    true)])))))]
+    [(string.eq (& cdef.do-action) "link-run")
+      (let
+        [allow-cache : bool (= (svec.len (& cdef.setups)) 0)]
+        (unless
+          (string.eq (& cfg.host) "linux")
+          (when
+            (or
+              (string.eq (simd-execution-mode cfg (& st.mode)) "unavailable")
+              (parser.case-needs-compile-step? cdef))
+            (do-compile! cfg st "")
+            (unless (require-step! st "compile") (return false))
+            (when (skip-unavailable! cfg st) (return true)))
+          (return (do-compiler-run! cfg st allow-cache)))
+        (let
+          [bin-key : String
+            (if allow-cache
+              (artifact-cache-key cfg st "link-run")
+              "")]
+          (when
+            (and
+              (not (parser.case-needs-compile-step? cdef))
+              (try-cached-bin! cfg st (& bin-key)))
+            (return true))
+          (do-compile! cfg st "")
+          (unless (require-step! st "compile") (return false))
+          (when (try-cached-bin! cfg st (& bin-key)) (return true))
+          (when (skip-unavailable! cfg st) (return true))
           (let
-            [has-bin : bool (util.is-executable? (& bin))]
-            [has-exe : bool (util.is-executable? (& bin-exe))]
-            (cond
-              [(not (or has-bin has-exe))
-                (record-fail! st st.case-line "build produced no executable")
-                false]
-              [(string.eq (& cdef.do-action) "build") true]
-              [(string.eq (simd-execution-mode cfg (& st.mode)) "unavailable")
-                (set! st.ran false)
-                (simd-record! cfg st)
-                true]
-              [else
+            [obj : String (str_cat.str-cat (string.copy (& st.dir)) "/out.o")]
+            [bin : String (str_cat.str-cat (string.copy (& st.dir)) "/program")]
+            [as-argv : svec.Vec (svec.new)]
+            (svec.push-ref! (&mut as-argv) (string.copy (& st.asm-path)))
+            (svec.push-ref! (&mut as-argv) "-o")
+            (svec.push-ref! (&mut as-argv) (string.copy (& obj)))
+            (run-action-cmd! st "assemble" "as" (& as-argv))
+            (unless (require-step! st "GNU as") (return false))
+            (let
+              [entry : String (linux-entry-symbol (& st.asm-text))]
+              [archive-res : StdlibArchiveResult
+                (linux-stdlib-archive cfg (& st.flags) (& st.asm-text))]
+              (unless
+                archive-res.ok
+                (record-fail! st st.case-line (& archive-res.error))
+                (return false))
+              (let
+                [ld-argv : svec.Vec (svec.new)]
+                (svec.push-ref! (&mut ld-argv) obj)
+                (svec.push-ref! (&mut ld-argv) "-o")
+                (svec.push-ref! (&mut ld-argv) (string.copy (& bin)))
+                (svec.push-ref! (&mut ld-argv) "-static")
+                (when
+                  (> (string.string-length (& archive-res.path)) 0)
+                  (svec.push-ref! (&mut ld-argv) "-z")
+                  (svec.push-ref! (&mut ld-argv) "noexecstack")
+                  (svec.push-ref! (&mut ld-argv) "--gc-sections")
+                  (svec.push-ref! (&mut ld-argv) "-z")
+                  (svec.push-ref! (&mut ld-argv) "start-stop-gc")
+                  (svec.push-ref! (&mut ld-argv) "--start-group")
+                  (svec.push-ref! (&mut ld-argv) archive-res.path)
+                  (svec.push-ref! (&mut ld-argv) "--end-group"))
+                (svec.push-ref! (&mut ld-argv) "-e")
+                (svec.push-ref! (&mut ld-argv) entry)
+                (run-action-cmd! st "link" "ld" (& ld-argv))
+                (unless (require-step! st "GNU ld") (return false))
                 (execute-program!
                   cfg
                   st
-                  (if has-bin
-                    (& bin)
-                    (& bin-exe)))
-                true]))))]
-    [(string.eq (& cdef.do-action) "link-run")
-      (if (string.eq (& cfg.host) "windows")
-        (let
-          [exec-mode : String (simd-execution-mode cfg (& st.mode))]
-          (if (and
-            (not (string.eq (& exec-mode) "unavailable"))
-            (not (parser.case-needs-compile-step? cdef)))
-            ;; Windows `link-run` cases that do not inspect assembly or compile
-            ;; artifacts go straight to `typelisp run` / `typelisp build` + SDE
-            ;; instead of compiling twice.
-            (do-compiler-run! cfg st)
-            (begin
-              (do-compile! cfg st "")
-              (cond
-                [(not (require-step! st "compile")) false]
-                [(string.eq (& exec-mode) "unavailable")
-                  (set! st.ran false)
-                  (simd-record! cfg st)
-                  true]
-                [else (do-compiler-run! cfg st)]))))
-        (begin
-          (do-compile! cfg st "")
-          (cond
-            [(not (require-step! st "compile")) false]
-            [(string.eq (simd-execution-mode cfg (& st.mode)) "unavailable")
-              (set! st.ran false)
-              (simd-record! cfg st)
-              true]
-            [(string.eq (& cfg.host) "linux")
-              (let
-                [obj : String
-                  (str_cat.str-cat (string.copy (& st.dir)) "/out.o")]
-                [bin : String
-                  (str_cat.str-cat (string.copy (& st.dir)) "/program")]
-                [as-argv : svec.Vec (svec.new)]
-                (svec.push-ref! (&mut as-argv) (string.copy (& st.asm-path)))
-                (svec.push-ref! (&mut as-argv) "-o")
-                (svec.push-ref! (&mut as-argv) (string.copy (& obj)))
-                (run-action-cmd! st "assemble" "as" (& as-argv))
-                (if (not (require-step! st "GNU as"))
-                  false
-                  (let
-                    [entry : String (linux-entry-symbol (& st.asm-text))]
-                    [archive-res : StdlibArchiveResult
-                      (linux-stdlib-archive cfg (& st.flags) (& st.asm-text))]
-                    (if (not archive-res.ok)
-                      (begin
-                        (record-fail! st st.case-line (& archive-res.error))
-                        false)
-                      (let
-                        [ld-argv : svec.Vec (svec.new)]
-                        (svec.push-ref! (&mut ld-argv) obj)
-                        (svec.push-ref! (&mut ld-argv) "-o")
-                        (svec.push-ref! (&mut ld-argv) (string.copy (& bin)))
-                        (svec.push-ref! (&mut ld-argv) "-static")
-                        (when
-                          (> (string.string-length (& archive-res.path)) 0)
-                          (svec.push-ref! (&mut ld-argv) "-z")
-                          (svec.push-ref! (&mut ld-argv) "noexecstack")
-                          (svec.push-ref! (&mut ld-argv) "--gc-sections")
-                          (svec.push-ref! (&mut ld-argv) "-z")
-                          (svec.push-ref! (&mut ld-argv) "start-stop-gc")
-                          (svec.push-ref! (&mut ld-argv) "--start-group")
-                          (svec.push-ref! (&mut ld-argv) archive-res.path)
-                          (svec.push-ref! (&mut ld-argv) "--end-group"))
-                        (svec.push-ref! (&mut ld-argv) "-e")
-                        (svec.push-ref! (&mut ld-argv) entry)
-                        (run-action-cmd! st "link" "ld" (& ld-argv))
-                        (if (not (require-step! st "GNU ld"))
-                          false
-                          (begin
-                            (execute-program! cfg st (& bin))
-                            true)))))))]
-            [else (do-compiler-run! cfg st)])))]
+                  (& (store-cached-binary! cfg st (& bin-key) (& bin))))
+                true)))))]
     [else
       (record-fail!
         st
@@ -4318,6 +4428,7 @@
   [file-path : (& file-path str)]
   [work-dir : (& work-dir str)]
   [native-work-dir : (& native-work-dir str)]
+  [pre-files-hash : (& pre-files-hash str)]
   [cdef : (& cdef parser.CaseDef)]
   [target : (& target str)]
   [opt : (& opt str)]
@@ -4342,6 +4453,8 @@
         (string.copy file-path)
         (string.copy work-dir)
         (string.copy native-work-dir)
+        (seed-work-dir-for cfg work-dir)
+        (string.copy pre-files-hash)
         (string.copy (& cdef.id))
         cdef.line
         (string.copy (& vname))
@@ -4402,6 +4515,14 @@
     (util.var-table-set! (&mut st.vars) "lib-prefix" (& cfg.lib-prefix))
     (util.var-table-set! (&mut st.vars) "lib-suffix" (& cfg.lib-suffix))
     (util.var-table-set! (&mut st.vars) "compiler" (& cfg.compiler))
+    (util.var-table-set!
+      (&mut st.vars)
+      "git-refs-server"
+      (& cfg.git-refs-server))
+    (util.var-table-set!
+      (&mut st.vars)
+      "native-git-refs-server"
+      (& cfg.git-refs-server))
     ;; Resolve source path
     (when
       (> (string.string-length (& cdef.source)) 0)

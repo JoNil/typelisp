@@ -388,7 +388,6 @@
       false
       (& (fs.basename (io.arg (+ first 1))))).result
       [(Failed e) (graph.Status.Err e.message)]
-      [(NeedsHost e) (graph.Status.Err e)]
       [(Linked image) (write-image (& image) (io.arg (+ first 1)))])))
 
 (define (main) : i64
@@ -426,7 +425,6 @@
           (string.eq (io.arg 1) "--dll")
           (&mut (ex.empty))).result
           [(Failed e) (graph.Status.Err e.message)]
-          [(NeedsHost e) (graph.Status.Err e)]
           [(Linked image) (write-image (& image) (io.arg 3))]))]
     [(string.eq (io.arg 1) "--no-manifest") (link-main 2 (mf.none))]
     ;; A supplied manifest file, then the ordinary operands.

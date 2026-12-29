@@ -1328,7 +1328,19 @@ native-link-v1 {
     "imports": [
       {
         "dll": "kernel32.dll",
+        "symbol": "AllocConsole"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "AreFileApisANSI"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "AssignProcessToJobObject"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "CancelIoEx"
       },
       {
         "dll": "kernel32.dll",
@@ -1337,6 +1349,10 @@ native-link-v1 {
       {
         "dll": "kernel32.dll",
         "symbol": "CompareStringOrdinal"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "ConnectNamedPipe"
       },
       {
         "dll": "kernel32.dll",
@@ -1349,6 +1365,14 @@ native-link-v1 {
       {
         "dll": "kernel32.dll",
         "symbol": "CreateDirectoryW"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "CreateEventA"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "CreateEventW"
       },
       {
         "dll": "kernel32.dll",
@@ -1372,6 +1396,14 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "CreateJobObjectW"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "CreateNamedPipeW"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "CreatePipe"
       },
       {
@@ -1380,7 +1412,15 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "CreateProcessW"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "CreateSemaphoreA"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "CreateSymbolicLinkA"
       },
       {
         "dll": "kernel32.dll",
@@ -1397,6 +1437,10 @@ native-link-v1 {
       {
         "dll": "kernel32.dll",
         "symbol": "DeleteProcThreadAttributeList"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "DeviceIoControl"
       },
       {
         "dll": "kernel32.dll",
@@ -1432,11 +1476,23 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "FreeConsole"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "FreeEnvironmentStringsA"
       },
       {
         "dll": "kernel32.dll",
         "symbol": "FreeLibrary"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "GenerateConsoleCtrlEvent"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "GetACP"
       },
       {
         "dll": "kernel32.dll",
@@ -1528,11 +1584,35 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "GetModuleHandleW"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "GetNamedPipeServerProcessId"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "GetNamedPipeServerSessionId"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "GetOverlappedResult"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "GetProcAddress"
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "GetProcessHandleCount"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "GetProcessHeap"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "GetProcessIoCounters"
       },
       {
         "dll": "kernel32.dll",
@@ -1640,6 +1720,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "ProcessIdToSessionId"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "QueryInformationJobObject"
       },
       {
@@ -1676,6 +1760,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "RtlCaptureContext"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "RtlCaptureStackBackTrace"
       },
       {
@@ -1688,11 +1776,35 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "RtlLookupFunctionEntry"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "RtlVirtualUnwind"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "SetConsoleCtrlHandler"
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "SetCurrentDirectoryA"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "SetEndOfFile"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "SetEnvironmentVariableA"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "SetEvent"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "SetFileAttributesA"
       },
       {
         "dll": "kernel32.dll",
@@ -1788,7 +1900,15 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "WaitForMultipleObjects"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "WaitForSingleObject"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "WaitNamedPipeW"
       },
       {
         "dll": "kernel32.dll",

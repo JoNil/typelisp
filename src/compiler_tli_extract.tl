@@ -3793,6 +3793,10 @@
     (when (string.eq name (& (array-ref modules index).name)) (return index)))
   -1)
 
+(defenum ResultTliPin
+  (Ok)
+  (Err String))
+
 ;; Hash a dependency with the same pool and record encoding the final bundle
 ;; uses. Visiting dependencies first makes every in-bundle import pin exact.
 ;; Imports outside the requested source set have no interface artifact here.
@@ -3802,10 +3806,9 @@
   [states : (&mut states (__tl_dyn-array i64))]
   [digests : (&mut digests (__tl_dyn-array sha.Sha256Digest))]
   [slot : i64])
-  (:cold) : bool
+  (:cold) : ResultTliPin
   (match (array-ref states slot)
-    [2 true]
-    [1 false]
+    [2 (Ok)]
     [_
       (set! (array-ref states slot) 1)
       (let
@@ -3819,9 +3822,17 @@
                   (array-ref (array-ref modules slot).imports index).module-name))]
             (when
               (>= target 0)
-              (unless
-                (tli-extract-pin-module! ctx modules states digests target)
-                (return false))
+              (when
+                (= (array-ref states target) 1)
+                (return
+                  (Err
+                    (str_cat.str-cat
+                      "modules of a library can't import each other yet, but "
+                      (& (array-ref modules slot).source-path)
+                      " and "
+                      (& (array-ref modules target).source-path)
+                      " are in an import cycle; move what both need into a third module"))))
+              (try (tli-extract-pin-module! ctx modules states digests target))
               (set!
                 (array-ref (array-ref modules slot).imports index).interface-sha256
                 (sha.digest-bytes (& (array-ref digests target))))))))
@@ -3832,10 +3843,10 @@
         (sha.Sha256Digest
           (codec.tli-module-digest (& ctx.out.slots) 0 ctx.out.len)))
       (set! (array-ref states slot) 2)
-      true]))
+      (Ok)]))
 
 (define (tli-extract-pin-imports! [bundle : (&mut bundle tli.TliBundle)])
-  (:cold) : bool
+  (:cold) : ResultTliPin
   (let
     [count : i64 (array-length bundle.modules)]
     [pool (codec.tli-collect-pool bundle)]
@@ -3847,15 +3858,14 @@
     [digests : (__tl_dyn-array sha.Sha256Digest)
       (__tl_make-array sha.Sha256Digest count)]
     (for [slot (iterator.range 0 count)]
-      (unless
+      (try
         (tli-extract-pin-module!
           (&mut ctx)
           (&mut bundle.modules)
           (&mut states)
           (&mut digests)
-          slot)
-        (return false)))
-    true))
+          slot)))
+    (Ok)))
 
 ;; The positional symbol table unwraps Unsafe declarations. Walk the
 ;; checked program in the same index order to retain the outer wrapper.
@@ -4458,9 +4468,9 @@
                   bundle-flags
                   build
                   target)]
-              (if (tli-extract-pin-imports! (&mut bundle))
-                (Ok bundle)
-                (Err "TLI import cycle cannot pin module record digests")))]
+              (match (tli-extract-pin-imports! (&mut bundle))
+                [(Ok) (Ok bundle)]
+                [(Err message) (Err message)]))]
           [(or (Partial diagnostics _ _ _) (Err diagnostics))
             (Err
               (diag.compiler-diagnostic-render
@@ -6095,10 +6105,7 @@
                 (& fn-skip)
                 (& fn-link-syms)
                 (& gl-link-syms))
-              (unless
-                (tli-extract-pin-imports! bundle)
-                (return
-                  (Err "TLI import cycle cannot pin module record digests")))
+              (try (tli-extract-pin-imports! bundle))
               (let
                 [encoded : (__tl_dyn-array u8) (codec.tli-encode-bundle bundle)]
                 (match (codec.tli-decode-directory-for

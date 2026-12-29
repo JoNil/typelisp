@@ -127,11 +127,13 @@
         [(= r.kind (ci.intern-structural-kind-macro-global))
           (put! w (num! r.left-id) (owner! r.middle-id) (name! r.right-id))]
         [(= r.kind (ci.intern-structural-kind-macro-local))
-          (put!
-            w
-            (ordinal! (- -1 r.left-id))
-            (scope! r.middle-id)
-            (name! r.right-id))]
+          (if (= r.middle-id 2048)
+            (put! w (name! r.left-id) (scope! r.middle-id) (name! r.right-id))
+            (put!
+              w
+              (ordinal! (- -1 r.left-id))
+              (scope! r.middle-id)
+              (name! r.right-id)))]
         [(= r.kind (ci.intern-structural-kind-expression-name))
           (put!
             w

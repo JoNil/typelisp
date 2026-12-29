@@ -153,7 +153,6 @@ tl_shift_abort_at:
         false
         "abort-rows.exe").result
         [(Failed e) (io.panic e.message)]
-        [(NeedsHost reason) (io.panic reason)]
         [(Linked image)
           (match (io.try-write-file (& bin) (buf.as-bytes (& image.bytes)))
             [(OkIoUnit) unit]

@@ -16243,6 +16243,11 @@
                 stdlib-roots)
                 [(Ok import)
                   (let
+                    [seen : sym_i64_env.SymI64Env
+                      (compiler-load-import-nameless-entry!
+                        load-state
+                        seen
+                        (&mut import))]
                     [resolved : String import.resolved]
                     [kind : ast.AstImportKind import.kind]
                     [import-path : String import.module-name]
@@ -17015,6 +17020,7 @@
         (ast.ast-node-pool-context-expr-segment-bases (& pools))
         (& program))]
     [source-path-id : i64 parse-identity.source-path-id]
+    [entry-name : i64 -1]
     [module-fallback : CompilerLoadModuleFallback
       (compiler-load-module-fallback-from-roots-at
         load-state
@@ -17053,15 +17059,29 @@
             (compiler-load-entry-projection! load-state (& load-decls))
             (match identity
               [(Ok module-id module-name-id)
-                (set!
-                  seen
-                  (compiler-load-seen-entry-bind
-                    seen
-                    entry-depth
-                    expected-module
-                    module-name-id
-                    (not explicit-module)
-                    source-path-id))
+                (when
+                  (compiler-load-no-expected-module? expected-module)
+                  (when
+                    (and
+                      (= source-module-id cbi.compiler-builtin-id-fix-empty)
+                      (not (compiler-load-stdlib-module-id? module-name-id)))
+                    (set!
+                      entry-name
+                      (compiler-load-source-name-id
+                        load-state
+                        (& source-path)
+                        (& import-root)))
+                    (set! module-name-id entry-name)
+                    (set! module-id (ci.intern-str entry-name)))
+                  ;; The entry holds its name. A load with an empty SEEN is a prelude.
+                  (when
+                    (or (>= entry-name 0) (>= seen.head 0))
+                    (set!
+                      seen
+                      (sym_i64_env.sym-i64-bind-id
+                        seen
+                        (compiler-load-entry-key-id module-name-id)
+                        source-path-id))))
                 (match (match (compiler-load-check-expected-module
                   (& (string.copy source-path))
                   (if adopt-declared-module
@@ -17138,10 +17158,16 @@
                                 module-name-id
                                 (& (string.copy source-module))
                                 source-module-id
+                                ;; An import gives an entry its name.
                                 (sym_i64_env.sym-i64-bind-id
                                   seen
-                                  module-name-id
-                                  source-path-id)
+                                  (if (>= entry-name 0)
+                                    (compiler-load-entry-key-id
+                                      cbi.compiler-builtin-id-fix-empty)
+                                    module-name-id)
+                                  (if (>= entry-name 0)
+                                    (- -2 entry-name)
+                                    source-path-id))
                                 stdlib-roots
                                 import-root
                                 cfgs
@@ -17152,16 +17178,19 @@
                   [(Err diag) (Err diag)])]
               [(Err diag) (Err diag)]))])]
     [final-loaded : ResultCompilerLoadWithPaths
-      (if (= entry-depth 0)
-        (let
-          [deps : CompilerPkgDeps (compiler-pkg-deps-empty)]
-          (compiler-load-drain-deferred-imports
-            load-state
-            loaded
-            stdlib-roots
-            (& deps)
-            pools))
-        loaded)]
+      (compiler-load-imported-entry
+        source-path-id
+        entry-name
+        (if (or (= entry-depth 0) (>= entry-name 0))
+          (let
+            [deps : CompilerPkgDeps (compiler-pkg-deps-empty)]
+            (compiler-load-drain-deferred-imports
+              load-state
+              loaded
+              stdlib-roots
+              (& deps)
+              pools))
+          loaded))]
     (compiler-load-session-state-surface-summary-load-exit! load-state)
     (if (= entry-depth 0)
       (match (compiler-load-session-state-partial-load-exit
@@ -19280,41 +19309,116 @@
               (compiler-load-canonical-path (& pb)))
             (= (compiler-load-same-disk-file (& pa) (& pb)) 1)))))))
 
+;; Identity of PATH below its package directory, or below ROOT (SPEC 4.4.1).
+(define (compiler-load-source-name-id
+  [state : (& state CompilerLoadSessionState)]
+  [path : (& str)]
+  [root : (& str)]) : i64
+  (let
+    [top : String
+      (match (compiler-load-source-package-dir state path)
+        [(CompilerLoadSomePath dir) dir]
+        [_ (compiler-load-canonical-path root)])]
+    (compiler-load-parse-context-name-id
+      (&
+        (compiler-load-canonical-module-id-from-path
+          (compiler-load-root-relative-path
+            (& top)
+            (& (compiler-load-canonical-path path))))))))
+
+;; An import of an entry file without a `(module ...)` line finds it loaded and
+;; names its module (#12907), whatever the import spells, except as a stdlib one.
+;; SEEN holds `-2 - name` (<= -2 so `holder > 1` walks skip it) under empty key.
+(define (compiler-load-import-nameless-entry!
+  [state : (& CompilerLoadSessionState)]
+  [seen : sym_i64_env.SymI64Env]
+  [import : (&mut CompilerLoadResolvedImport)]) : sym_i64_env.SymI64Env
+  (let
+    [raw : i64
+      (sym_i64_env.sym-i64-lookup-id-or
+        (& seen)
+        (compiler-load-entry-key-id cbi.compiler-builtin-id-fix-empty)
+        -1)]
+    [name : i64
+      (if (< raw -1)
+        (- -2 raw)
+        -1)]
+    [entry : i64
+      (if (or
+        (< name 0)
+        (compiler-load-string-prefix-at? (& import.module-name) "stdlib." 0))
+        -1
+        (sym_i64_env.sym-i64-lookup-id-or
+          (& seen)
+          (compiler-load-entry-key-id name)
+          -1))]
+    [summaries : CompilerLoadSurfaceSummaryList
+      (compiler-load-session-state-surface-summaries state)]
+    (when
+      (or
+        (< entry 0)
+        (not
+          (compiler-load-same-source-path-id?
+            entry
+            (compiler-load-source-path-id (& import.resolved)))))
+      (return seen))
+    (set! import.resolved (ci.intern-str entry))
+    (set! import.module-name (ci.intern-str name))
+    (for [index (iterator.range 0 summaries.len)]
+      (when
+        (= (array-ref summaries.slots index).source-path-id entry)
+        (set! (array-ref summaries.slots index).declaration-module-id name)))
+    (sym_i64_env.sym-i64-bind-id seen name entry)))
+
+;; Finish a nameless entry: drop its active key and move its rows into NAME if
+;; an import took it, or record NAME in SEEN.
+(define (compiler-load-imported-entry
+  [entry : i64]
+  [name : i64]
+  [loaded : ResultCompilerLoadWithPaths]) : ResultCompilerLoadWithPaths
+  (when (< name 0) (return loaded))
+  (match loaded
+    [(Ok decls paths modules seen)
+      (let
+        [seen : sym_i64_env.SymI64Env
+          (sym_i64_env.sym-i64-bind-id
+            seen
+            (compiler-load-entry-key-id cbi.compiler-builtin-id-fix-empty)
+            -1)]
+        (if (and
+          (> decls.len 0)
+          (= (sym_i64_env.sym-i64-lookup-id-or (& seen) name -1) entry))
+          (let
+            [decls (compiler-load-decl-list-prepend-module name decls)]
+            [modules (ast.ast-decl-module-list-prepend-builder-id name modules)]
+            [module-id : i64 name]
+            (for [index (iterator.range 0 decls.len)]
+              (match (ast.ast-decl-list-ref-borrowed (& decls) index)
+                [(Module id) (set! module-id id)]
+                [_ unit])
+              (when
+                (= module-id cbi.compiler-builtin-id-fix-empty)
+                (set! module-id name)
+                (set!
+                  (array-ref decls.slots (+ decls.offset index))
+                  (ast.ast-decl-module-id name)))
+              (when
+                (= module-id name)
+                (set! (array-ref modules.slots (+ modules.offset index)) name)))
+            (Ok
+              decls
+              (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
+                (ci.intern-str entry)
+                cbi.compiler-builtin-id-fix-empty
+                entry
+                paths)
+              modules
+              seen))
+          (Ok decls paths modules (sym_i64_env.sym-i64-bind-id seen name entry))))]
+    [(Err diag) (Err diag)]))
+
 (define (compiler-load-entry-key-id [name-id : i64]) : i64
   (ci.intern-composite-pair-id name-id name-id))
-
-;; SEEN with the entry file SOURCE-PATH-ID as the holder of its name: of its
-;; file name, however its path is spelled, if it has no `(module ...)` line and
-;; no package names it by its path. A load with an empty SEEN is a prelude.
-(define (compiler-load-seen-entry-bind
-  [seen : sym_i64_env.SymI64Env]
-  [entry-depth : i64]
-  [expected-module : ast.AstMaybeModuleName]
-  [module-id : i64]
-  [file-name? : bool]
-  [source-path-id : i64]) : sym_i64_env.SymI64Env
-  (if (and
-    (= entry-depth 0)
-    (compiler-load-no-expected-module? expected-module)
-    (>= seen.head 0))
-    (sym_i64_env.sym-i64-bind-id
-      seen
-      (compiler-load-entry-key-id
-        (if (and
-          file-name?
-          (not (compiler-load-stdlib-module-id? module-id))
-          (match (compiler-load-source-package-dir
-            (& compiler-load-active-session-state)
-            (& (ci.intern-str source-path-id)))
-            [(CompilerLoadNoPath) true]
-            [_ false]))
-          (compiler-load-parse-context-name-id
-            (&
-              (compiler-load-canonical-module-id-from-path
-                (& (fs.basename (& (ci.intern-str source-path-id)))))))
-          module-id))
-      source-path-id)
-    seen))
 
 ;; Whether the resolver settled MODULE-PATH on SOURCE-ID, not just a root above.
 (define (compiler-load-source-settled?
@@ -19932,6 +20036,11 @@
                 stdlib-roots)
                 [(Ok import)
                   (let
+                    [seen : sym_i64_env.SymI64Env
+                      (compiler-load-import-nameless-entry!
+                        (& compiler-load-active-session-state)
+                        seen
+                        (&mut import))]
                     [resolved : String import.resolved]
                     [kind : ast.AstImportKind import.kind]
                     [import-path : String import.module-name]
@@ -20484,6 +20593,7 @@
         (ast.ast-node-pool-active-expr-segment-bases)
         (& program))]
     [source-path-id : i64 parse-identity.source-path-id]
+    [entry-name : i64 -1]
     [module-fallback : CompilerLoadModuleFallback
       (compiler-load-module-fallback-from-roots-at
         (& compiler-load-active-session-state)
@@ -20519,15 +20629,30 @@
                 source-module-id)]
             (match identity
               [(Ok module-id module-name-id)
-                (set!
-                  seen
-                  (compiler-load-seen-entry-bind
-                    seen
-                    entry-depth
-                    expected-module
-                    module-name-id
-                    false
-                    source-path-id))
+                (when
+                  (and
+                    (= entry-depth 0)
+                    (compiler-load-no-expected-module? expected-module))
+                  (when
+                    (and
+                      (= source-module-id cbi.compiler-builtin-id-fix-empty)
+                      (not (compiler-load-stdlib-module-id? module-name-id)))
+                    (set!
+                      entry-name
+                      (compiler-load-source-name-id
+                        (& compiler-load-active-session-state)
+                        (& source-path)
+                        manifest-dir))
+                    (set! module-name-id entry-name)
+                    (set! module-id (ci.intern-str entry-name)))
+                  (when
+                    (or (>= entry-name 0) (>= seen.head 0))
+                    (set!
+                      seen
+                      (sym_i64_env.sym-i64-bind-id
+                        seen
+                        (compiler-load-entry-key-id module-name-id)
+                        source-path-id))))
                 (match (match (compiler-load-check-expected-module
                   (& (string.copy source-path))
                   (if adopt-declared-module
@@ -20604,8 +20729,13 @@
                                 source-module-id
                                 (sym_i64_env.sym-i64-bind-id
                                   seen
-                                  module-name-id
-                                  source-path-id)
+                                  (if (>= entry-name 0)
+                                    (compiler-load-entry-key-id
+                                      cbi.compiler-builtin-id-fix-empty)
+                                    module-name-id)
+                                  (if (>= entry-name 0)
+                                    (- -2 entry-name)
+                                    source-path-id))
                                 stdlib-roots
                                 (string.copy manifest-dir)
                                 source-root
@@ -20617,14 +20747,17 @@
                   [(Err diag) (Err diag)])]
               [(Err diag) (Err diag)]))])]
     [final-loaded : ResultCompilerLoadWithPaths
-      (if (= entry-depth 0)
-        (compiler-load-drain-deferred-imports
-          (&mut (compiler-load-serial-test-session-state))
-          loaded
-          stdlib-roots
-          deps
-          (ast.ast-node-pool-context-capture-active))
-        loaded)]
+      (compiler-load-imported-entry
+        source-path-id
+        entry-name
+        (if (= entry-depth 0)
+          (compiler-load-drain-deferred-imports
+            (&mut (compiler-load-serial-test-session-state))
+            loaded
+            stdlib-roots
+            deps
+            (ast.ast-node-pool-context-capture-active))
+          loaded))]
     (compiler-load-surface-summary-load-exit!)
     (if (= entry-depth 0)
       (match (compiler-load-session-state-partial-load-exit

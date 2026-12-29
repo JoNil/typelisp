@@ -76,7 +76,8 @@
 
 (defenum NativeLinkProvenance
   (CommandLineOrigin u64)
-  (SourceOrigin String String SourceSpan)
+  ;; Package name ("" for standalone source files), module id, declaration name, span.
+  (SourceOrigin String String String SourceSpan)
   (PackageOrigin NativePathRef String String u64)
   (DependencyOrigin String String NativePathRef String u64)
   (ArtifactOrigin String String u64)
@@ -253,6 +254,17 @@
   (schema-id String)
   (helper-id String))
 
+(defenum WindowsManifestExecutionLevel
+  (ManifestAsInvoker)
+  (ManifestHighestAvailable)
+  (ManifestRequireAdministrator))
+
+(defenum WindowsManifestPolicy
+  (DefaultWindowsManifest)
+  (NoWindowsManifest)
+  (StructuredWindowsManifest WindowsManifestExecutionLevel bool)
+  (FileWindowsManifest NativePathRef))
+
 (defenum NativeControl
   (EntryControl EntryPolicy)
   (StartupControl StartupPolicy)
@@ -264,6 +276,7 @@
   (RpathControl NativePathRef)
   (RunpathControl NativePathRef)
   (WindowsImageControl WindowsImagePolicy)
+  (WindowsManifestControl WindowsManifestPolicy)
   (DebugControl DebugPolicy)
   (HardeningControl HardeningRow))
 
@@ -479,6 +492,10 @@
 (clone.gen-clone DebugPolicy)
 
 (clone.gen-clone HardeningRow)
+
+(clone.gen-clone WindowsManifestExecutionLevel)
+
+(clone.gen-clone WindowsManifestPolicy)
 
 (clone.gen-clone NativeControl)
 

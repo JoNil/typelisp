@@ -1,0 +1,11 @@
+# Safety corpus cases: an enum in an arena matched twice cannot be written or moved through a second match while a borrow from the first is live (#12863), plus valid neighbours.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+view_12863_arena_enum_double_match_reject|check-fail|tests/safety/view_arena_enum_match_reject.tl|tests/safety/view_arena_enum_match_reject.tl:57:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `a`
+view_12863_arena_enum_box_double_match_reject|check-fail|tests/safety/view_arena_enum_match_reject.tl|tests/safety/view_arena_enum_match_reject.tl:72:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `a`
+view_12863_arena_enum_nested_double_match_reject|check-fail|tests/safety/view_arena_enum_match_reject.tl|tests/safety/view_arena_enum_match_reject.tl:87:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `a`
+view_12863_arena_enum_box_ref_double_match_reject|check-fail|tests/safety/view_arena_enum_match_reject.tl|tests/safety/view_arena_enum_match_reject.tl:103:22|error[E0207]: typecheck: cannot mutably borrow `k` behind a shared reference
+view_12863_arena_enum_box_ref_taken_begin_reject|check-fail|tests/safety/view_arena_enum_match_reject.tl|tests/safety/view_arena_enum_match_reject.tl:120:15|error[E0207]: typecheck: cannot move borrowed place `a`
+view_12863_mut_arena_box_ref_double_match_reject|check-fail|tests/safety/view_arena_enum_match_reject.tl|tests/safety/view_arena_enum_match_reject.tl:135:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+view_12863_mut_arena_box_ref_overwrite_reject|check-fail|tests/safety/view_arena_enum_match_reject.tl|tests/safety/view_arena_enum_match_reject.tl:150:19|error[E0207]: typecheck: cannot assign to borrowed place `g.e`
+view_12863_arena_enum_match_ok|run-exit|tests/safety/view_arena_enum_match_ok.tl|31|-
