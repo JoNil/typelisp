@@ -112,18 +112,18 @@ file app/src/main.tl
 (define (swap [x : c.TwoWords]) : c.TwoWords
   (c.TwoWords x.b x.a))
 (define (main) : i64
-  (c.fill 10)
+  (unsafe (c.fill 10))
   (let
-    [copy c.float-int]
-    [swapped (swap c.two-words)]
+    [copy (unsafe c.float-int)]
+    [swapped (swap (unsafe c.two-words))]
     [off c.off]
     [small c.small]
     (c.set-second (cast 77 : i32))
     (cond
       [(!= (cast copy.b : i64) 12) 1]
       [(!= (+ (* 100 swapped.a) swapped.b) 1211) 2]
-      [c.no 3]
-      [(!= (cast c.float-int.b : i64) 77) 4]
+      [(unsafe c.no) 3]
+      [(!= (cast (unsafe c.float-int.b) : i64) 77) 4]
       [(!= (c.second-plus 1) 90) 5]
       [off 6]
       [(!= (cast small : i64) -3) 7]

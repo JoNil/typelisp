@@ -73,7 +73,7 @@ step extern-main
 run test "{{dir}}/extern_main.tl" --target {{host-target}}
 exit 1
 stderr contains error[E0720]
-stderr contains extern_main.tl:1:1
+stderr contains extern_main.tl:1:9
 stderr contains typelisp test owns `main`
 stderr not-contains E0609
 stderr not-contains compiler invariant failure
@@ -81,7 +81,7 @@ step extern-other-main
 run test "{{dir}}/extern_other_main.tl" --target {{host-target}}
 exit 1
 stderr contains error[E0720]
-stderr contains extern_other_main.tl:1:1
+stderr contains extern_other_main.tl:1:9
 stderr contains typelisp test owns `main`
 stderr not-contains E0609
 step export-main
