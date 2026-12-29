@@ -4,7 +4,6 @@
 (import compiler_diagnostic as diagnostic)
 (import git_acquire_core as acquire)
 (import git_acquire_tests as suite)
-(import git_checkout_inventory_core as git_inventory)
 (import git_checkout_materialize_core as materialize)
 (import git_checkout_plan_core as plan)
 (import git_object_core as git)
@@ -102,7 +101,7 @@
     (let
       [report (acquire.new-report)]
       [fetched
-        (acquire.acquire
+        (suite.scripted-acquire
           (acquire.Request
             (git.Branch "refs/heads/main")
             (acquire.Any)
@@ -129,7 +128,7 @@
           (set! attempt.report acquired.report)
           (let
             [encoded
-              (match (git_inventory.git-inventory-encode (& acquired.inventory))
+              (match (suite.git-inventory-test-encode (& acquired.inventory))
                 [(Ok value) value]
                 [(Err message) (io.panic (& message))])]
             (Ok

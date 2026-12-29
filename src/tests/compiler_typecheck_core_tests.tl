@@ -7857,6 +7857,60 @@
     unit
     (io.panic "typecheck: raw dotted-local ordering smoke failed")))
 
+;; `a.b` projects from a local `a`, unless a nearer local is itself named `a.b`,
+;; and never from a module-level `a`: that choice looks at the modules first.
+(test
+  tc-dotted-name-local-root
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [root : i64 (ci.intern "dotted-root-a")]
+    [name : i64 (ci.intern "dotted-root-a.b")]
+    [other : i64 (ci.intern "dotted-root-c")]
+    [first-dot : i64 (ci.intern-first-dot name)]
+    [globals : tc_core.TcTypeEnv
+      (tc_core.tc-bind-id
+        (tc_core.tc-bind-id (tc_core.tc-empty-env) name (I64))
+        root
+        (Bool))]
+    ;; As in a function body and as in the initializer of an inferred global.
+    [cached : tc_core.TcTypeEnv
+      (tc_core.tc-hygiene-global-env (tc_core.tc-env-with-cache globals))]
+    [bounded : tc_core.TcTypeEnv (tc_core.tc-hygiene-global-env globals)]
+    [local-above : tc_core.TcTypeEnv
+      (tc_core.tc-bind-id (tc_core.tc-bind-id cached root (Bool)) other (Unit))]
+    [exact-above : tc_core.TcTypeEnv
+      (tc_core.tc-bind-id (tc_core.tc-bind-id bounded root (Bool)) name (I64))]
+    [scoped : tc_core.TcTypeEnvScopedCarrier
+      (tc_core.tc-type-env-scoped-carrier-from-env cached)]
+    [local-scoped : tc_core.TcTypeEnvScopedCarrier
+      (tc_core.tc-type-env-scoped-carrier-bind-id
+        (tc_core.tc-type-env-scoped-carrier-from-env cached)
+        root
+        (Bool))]
+    (unless
+      (and
+        (not (tc_core.tc-dotted-name-local-root? cached name first-dot))
+        (not (tc_core.tc-dotted-name-local-root? bounded name first-dot))
+        (tc_core.tc-dotted-name-local-root? local-above name first-dot)
+        (not (tc_core.tc-dotted-name-local-root? exact-above name first-dot))
+        (not (tc-dotted-name-scoped-local-root? scoped name first-dot))
+        (tc-dotted-name-scoped-local-root? local-scoped name first-dot)
+        ;; Not a dotted name.
+        (not (tc_core.tc-dotted-name-local-root? local-above root -1)))
+      (io.panic "typecheck: local root of a dotted name"))))
+
+(define (tc-dotted-name-scoped-local-root?
+  [carrier : tc_core.TcTypeEnvScopedCarrier]
+  [name-id : i64]
+  [first-dot : i64]) : bool
+  (let
+    [env : tc_core.TcTypeEnv (tc_core.tc-type-env-scoped-carrier-env carrier)]
+    [saved : tc_core.TcTypeEnvScopedRuntimeSave
+      (tc_core.tc-type-env-scoped-runtime-enter! carrier)]
+    [found? : bool (tc_core.tc-dotted-name-local-root? env name-id first-dot)]
+    (tc_core.tc-type-env-scoped-runtime-restore! saved)
+    found?))
+
 (test
   tc-type-env-explicit-cache-layering
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -12785,11 +12839,17 @@
   (let
     [state : tc_core.TcInlayHintState
       (tc_core.tc-job-state-inlay-hints (tc_core.tc-serial-job-state))]
+    [kept? : bool false]
     [readable? : bool false]
     [clean? : bool false]
     (tc_core.tc-inlay-hints-reset-for-state! state)
     (tc-inlay-hints-enable!)
     (tc-inlay-hint-record! 17 23 "serial-adapter")
+    ;; A splice resets the import caches of the job it works for. The serial
+    ;; job's file state, which `check` runs on, is not among them.
+    (tc_core.macro-import-derived-cache-reset-for-state!
+      (tc_core.tc-job-state-macro-state (tc_core.tc-serial-job-state)))
+    (set! kept? (tc-inlay-hint-state-enabled? state))
     (tc-inlay-hints-disable!)
     (set!
       readable?
@@ -12812,7 +12872,7 @@
             (tc_core.tc-inlay-hint-state-data state)
             string-arena)
           0)))
-    (and readable? clean?)))
+    (and kept? readable? clean?)))
 
 (define (tc-inlay-hint-state-isolation-ok?) : bool
   (let
@@ -14797,6 +14857,7 @@
   [pools : ast.AstNodePoolContext]) : tc_core.ResultMacroMaterializeImport
   (tc_core.macro-materialize-generated-import-with-provenance
     load-state
+    (tc_core.tc-job-state-new)
     (ast.clone-ast-decl decl)
     (string.copy decl-path)
     decl-owner-id

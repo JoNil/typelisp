@@ -2142,17 +2142,6 @@
     "end"
     (lsp-position line (+ col 1))))
 
-(define (lsp-source-for-compiler-span
-  [fallback-path : (& fallback-path str)]
-  [fallback-text : (& str)]
-  [span : (& span cdiag.CompilerDiagnosticSpan)])
-  (:cold) : String
-  (let
-    [path : String (cdiag.compiler-diagnostic-span-path span)]
-    (if (or (string.eq path "") (string.eq path fallback-path))
-      (string.copy fallback-text)
-      (lsp-read-file-text-or (& path) ""))))
-
 (define (lsp-position-from-byte-line-col
   [text : (& text str)]
   [line : i64]
@@ -15645,20 +15634,6 @@
     (unsafe
       (arena.tl_arena_destroy lsp-edit-arena))
     (set! lsp-edit-arena 0)))
-
-;; Run exact framed bytes through the production parser and request handlers.
-;; Input and captured results live in the enclosing arena; all transient
-;; parser, document, check, and transport state lives in a destroyable arena.
-(define (lsp-frame-run-transcript
-  [input : (& input str)]
-  [stdlib-roots : lsp_svec.Vec]
-  [prefix-cache-stats : bool])
-  (:cold) : LspTranscriptResult
-  (lsp-frame-run-transcript-ref
-    input
-    (& stdlib-roots)
-    prefix-cache-stats
-    sem.compiler-semantic-index-parse-error-limit))
 
 (define (lsp-frame-run-transcript-ref
   [input : (& input str)]

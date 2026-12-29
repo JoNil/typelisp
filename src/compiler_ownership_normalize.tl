@@ -6768,6 +6768,41 @@
     (= (normalize-reference-kind state route.place) 0)
     (= (array-ref state.body.places route.place).type type)))
 
+;; Whether such a dereference names a place that holds references without being
+;; a reference or a view itself (typed type `container`). It is reached through
+;; a deferred shared loan of the place itself, which refuses writes while a
+;; borrow of it or of a part still conflicts with moving the place (#12908).
+(define (normalize-held-deref?
+  [state : (& state NormalizeState)]
+  [store : (& store typed.TypedStore)]
+  [route : (& route NormalizePlaceRoute)]
+  [container : i64]
+  [type : i64]) : bool
+  (and
+    (>= route.place 0)
+    (< route.loan 0)
+    (>= state.form-block 0)
+    (> (normalize-reference-kind state route.place) 0)
+    (= (array-ref state.body.places route.place).type type)
+    (= (array-ref store.types container).view 0)
+    (not
+      (typed.typed-reference-type? (& (array-ref store.types container).value)))))
+
+(define (normalize-held-loan!
+  [state : (&mut state NormalizeState)]
+  [route : (& route NormalizePlaceRoute)]) : NormalizeRouteResult
+  (let
+    [source : own.OwnershipSource
+      (try (normalize-source-copy-at! state 0 route.place))]
+    [loan : i64 state.loan-count]
+    (try (normalize-charge! state 1 1 0))
+    (normalize-loan-append!
+      state
+      (own.OwnershipLoan route.place -1 false)
+      source)
+    (normalize-push! state.deferred-loans loan)
+    (Ok (NormalizePlaceRoute route.place loan route.place false route.boxed))))
+
 ;; The referent of a reference parameter, reached through its entry loan, or
 ;; of a local reference binder holding exactly one loan (`local-referents`),
 ;; reached through that loan. Any other reference's referent is outside the
@@ -7295,12 +7330,14 @@
                     -1)]
                 (unless route.boxed (set! w.state.walk-box route.place))
                 (if (>= contents 0)
-                  (NormalizePlaceRoute
-                    contents
-                    route.loan
-                    route.binder
-                    false
-                    true)
+                  (begin
+                    (try (normalize-narrow-view-loan! w (& route) contents))
+                    (NormalizePlaceRoute
+                      contents
+                      route.loan
+                      route.binder
+                      false
+                      true))
                   (NormalizePlaceRoute
                     route.place
                     route.loan
@@ -7317,6 +7354,8 @@
                   ;; payload) is reached as the whole box, as before the
                   ;; contents had places.
                   [(and route.boxed (< own 0))
+                    (try
+                      (normalize-narrow-view-loan! w (& route) w.state.walk-box))
                     (NormalizePlaceRoute
                       w.state.walk-box
                       route.loan
@@ -7447,6 +7486,16 @@
                   step.container
                   type))
               route]
+            [(and
+                (= step.ordinal -1)
+                (not arena-box-step?)
+                (normalize-held-deref?
+                  (& w.state)
+                  (& w.store)
+                  (& route)
+                  step.container
+                  type))
+              (try (normalize-held-loan! w.state (& route)))]
             ;; A reference whose loan holds a larger place (box contents, an
             ;; element) reaches a part of it.
             [(= step.ordinal -1)
@@ -8739,7 +8788,9 @@
       (>= route.binder 0)
       (normalize-deferred-loan? (& w.state) route.loan)
       (= (array-ref w.state.body.loans route.loan).place route.place)
-      (try (normalize-view-binder-route? w (& binder))))
+      (or
+        (own.ownership-descendant? (& w.state.body) route.place route.binder)
+        (try (normalize-view-binder-route? w (& binder)))))
       (let
         [_source : own.OwnershipSource
           (try (normalize-source-copy-at! w.state 1 route.loan))]
@@ -16413,50 +16464,78 @@
             nodes
             (array-ref edges.phases.items (+ (* phase 3) 2)))]
         [bit : i64 (shl 1 (bit-and lender 63))]
+        [escape? : bool (= taken -2)]
         [ended : i64 -1]
-        (for [end (iterator.range 0 (shr edges.ends.len 1))]
-          (let
-            [holders : (__tl_dyn-array i64)
-              (normalize-outer-nodes
-                state
-                shapes
-                nodes
-                (array-ref edges.ends.items (* end 2)))]
-            (for [at (iterator.range 0 (array-length holders))]
-              (when
-                (!=
-                  (bit-and
-                    (array-ref
-                      bits
-                      (+ (* (array-ref holders at) words) (shr lender 6)))
-                    bit)
-                  0)
-                (set! ended (array-ref edges.ends.items (+ (* end 2) 1)))))))
-        (for [at (iterator.range 0 edges.times.len)]
-          (when
-            (and
-              (> (array-ref edges.times.items at) taken)
-              (< (array-ref edges.times.items at) ended))
+        (unless
+          escape?
+          (for [end (iterator.range 0 (shr edges.ends.len 1))]
             (let
-              [from : i64 (array-ref edges.from.items (+ edges.timed at))]
-              [to : i64
-                (+
-                  (* (array-ref edges.to.items (+ edges.timed at)) words)
-                  (shr lender 6))]
-              (when
-                (= (bit-and (array-ref bits to) bit) 0)
-                (for [arena (iterator.range 0 (array-length arenas))]
-                  (when
-                    (>=
-                      (normalize-rows-meet
+              [holders : (__tl_dyn-array i64)
+                (normalize-outer-nodes
+                  state
+                  shapes
+                  nodes
+                  (array-ref edges.ends.items (* end 2)))]
+              (for [at (iterator.range 0 (array-length holders))]
+                (when
+                  (!=
+                    (bit-and
+                      (array-ref
                         bits
-                        (* from words)
-                        bits
-                        (* (array-ref arenas arena) words)
-                        words)
-                      0)
-                    (set! (array-ref bits to) (bit-or (array-ref bits to) bit))
-                    (set! grew? true)))))))))
+                        (+ (* (array-ref holders at) words) (shr lender 6)))
+                      bit)
+                    0)
+                  (set! ended (array-ref edges.ends.items (+ (* end 2) 1))))))))
+        ;; If a handle of the rewound arena escaped past this body (into a
+        ;; global or out-param), any later call may allocate in it through that
+        ;; handle before `rewind-safe!` or `with-escape` rewinds it (#12967).
+        (when
+          (and (or escape? (>= ended 0)) (>= nodes.program 0))
+          (let
+            [to : i64 (+ (* nodes.program words) (shr lender 6))]
+            (when
+              (= (bit-and (array-ref bits to) bit) 0)
+              (for [arena (iterator.range 0 (array-length arenas))]
+                (when
+                  (>=
+                    (normalize-rows-meet
+                      bits
+                      (* nodes.program words)
+                      bits
+                      (* (array-ref arenas arena) words)
+                      words)
+                    0)
+                  (set! (array-ref bits to) (bit-or (array-ref bits to) bit))
+                  (set! grew? true))))))
+        (unless
+          escape?
+          (for [at (iterator.range 0 edges.times.len)]
+            (when
+              (and
+                (> (array-ref edges.times.items at) taken)
+                (< (array-ref edges.times.items at) ended))
+              (let
+                [from : i64 (array-ref edges.from.items (+ edges.timed at))]
+                [to : i64
+                  (+
+                    (* (array-ref edges.to.items (+ edges.timed at)) words)
+                    (shr lender 6))]
+                (when
+                  (= (bit-and (array-ref bits to) bit) 0)
+                  (for [arena (iterator.range 0 (array-length arenas))]
+                    (when
+                      (>=
+                        (normalize-rows-meet
+                          bits
+                          (* from words)
+                          bits
+                          (* (array-ref arenas arena) words)
+                          words)
+                        0)
+                      (set!
+                        (array-ref bits to)
+                        (bit-or (array-ref bits to) bit))
+                      (set! grew? true))))))))))
     grew?))
 
 ;; The lowest set bit of `word` at or above bit `from` (0..63), or 64.
@@ -19076,6 +19155,35 @@
           lenders
           seeds
           loans)
+        ;; `with-escape` (form 128, or diverging Sequence under ArenaScope)
+        ;; rewinds its operand arena `first`: record it with sentinel -2 so
+        ;; `normalize-close-phases!` checks that `first` never escaped to a
+        ;; global or out-param (#12967).
+        (let
+          [parent : i64 (array-ref parents index)]
+          [scope : i64
+            (if (>= parent 0)
+              (array-ref scopes parent)
+              -1)]
+          (when
+            (and
+              (>= scope 0)
+              (>= first 0)
+              (or
+                (normalize-builtin-code?
+                  (& (array-ref w.state.nodes index))
+                  128)
+                (and
+                  (= children 2)
+                  (match (& (array-ref w.state.nodes index).operation)
+                    [(NormalizeOperation.Sequence) true]
+                    [_ false])
+                  (!=
+                    (bit-and (normalize-lender-flag (& w.state) input first) 4)
+                    0))))
+            (normalize-i64s-push! phases scope)
+            (normalize-i64s-push! phases -2)
+            (normalize-i64s-push! phases first)))
         (normalize-lender-call! w input index result moves)
         (normalize-lender-selected! w input (& parents) index result moves)
         (match (& (array-ref w.state.nodes index).operation)

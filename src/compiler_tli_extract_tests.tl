@@ -7,7 +7,6 @@
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_diagnostic as diag)
-(import compiler_incremental_binary as binary)
 (import compiler_intern as ci)
 (import compiler_ir_text as irt)
 (import compiler_symbols as csym)
@@ -20,6 +19,19 @@
 (import stdlib.test)
 (import stdlib.vector)
 (import (vector.vector String) as strings)
+
+(define (tli-test-bytes-eq?
+  [left : (& left (__tl_dyn-array u8))]
+  [right : (& right (__tl_dyn-array u8))]) : bool
+  (let
+    [equal? : bool (= (array-length left) (array-length right))]
+    [index : i64 0]
+    (while (and equal? (< index (array-length left)))
+      (if (= (array-ref left index) (array-ref right index))
+        unit
+        (set! equal? false))
+      (+= index 1))
+    equal?))
 
 (define (extract-fixture) : String
   "(module fixture)
@@ -107,7 +119,7 @@
     (match (codec.tli-decode-bundle (& encoded))
       [(Ok decoded)
         (test.assert-true
-          (binary.compiler-incremental-binary-bytes-eq?
+          (tli-test-bytes-eq?
             (& encoded)
             (& (codec.tli-encode-bundle (& decoded))))
           "extract, decode and re-encode agree byte-for-byte")
@@ -1756,6 +1768,10 @@
 (define (fresh [a : i64]) : String (string.int->string a))
 (define (call [f : (-> String unit)] [b : String]) : unit (f b))
 (define (hook [a : (& Hook)] [b : String]) : unit (a.run b))
+(define (runs [f : (-> unit)]) : unit (f))
+(defstruct Line (run (-> unit)) (n i64))
+(define (hand-on [a : (& Line)]) : unit (runs a.run))
+(defdispatch disp-runs (scalar runs))
 (defstruct Lend (run (-> arena.Arena unit)))
 (define (lend [a : (& Lend)] [b : arena.Arena]) : unit (a.run b))
 (extern (each [n : i64] ...) : unit)
@@ -1778,16 +1794,19 @@
       "fresh"
       (array 0 0 tli.tli-call-flow-own 0 0))
     (extract-assert-call-flow (& row) "call" (array 0 0 0 1 0))
-    ;; What the stored function keeps is up to the program that reads the row,
-    ;; but for one that takes a handle.
+    ;; What a stored function keeps is up to the program that reads the row.
     (extract-assert-call-flow
       (& row)
       "hook"
       (array tli.tli-call-flow-values 0 (+ tli.tli-call-flow-own 3) 0 0))
     (extract-assert-call-flow
       (& row)
+      "hand-on"
+      (array tli.tli-call-flow-values 0 0 0 0))
+    (extract-assert-call-flow
+      (& row)
       "lend"
-      (array (+ tli.tli-call-flow-own 3) 0 (+ tli.tli-call-flow-own 3) 0 0))
+      (array tli.tli-call-flow-values 0 (+ tli.tli-call-flow-own 3) 0 0))
     (extract-assert-call-flow
       (& row)
       "invoke"
@@ -1797,7 +1816,15 @@
     (extract-assert-call-flow
       (& row)
       "foreign"
-      (array unknown unknown unknown unknown unknown))))
+      (array unknown unknown unknown unknown unknown))
+    (test.assert-i64-eq
+      (array-length row.dispatches)
+      1
+      "fixture has one dispatch")
+    (test.assert-i64-eq
+      (array-ref (array-ref row.dispatches 0).summary.call-flow 3)
+      1
+      "dispatch call-flow records called parameter")))
 
 (test
   tli-fnflow-r1-regressions

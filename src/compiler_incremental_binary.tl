@@ -2,8 +2,8 @@
 ;; codec, the LSP and the COFF directive reader.
 ;;
 ;; Integers use stdlib.byte_le and the checked cursor is a stdlib.byte_reader;
-;; this leaf adds the owned-byte and string limits, exact byte comparisons, and
-;; canonical UTF-8 validation. It deliberately does not import compiler state,
+;; this leaf adds the owned-byte and string limits and canonical UTF-8
+;; validation. It deliberately does not import compiler state,
 ;; filesystem access, or cache storage.
 (import stdlib.iterator)
 (import stdlib.byte_buf_core)
@@ -93,16 +93,3 @@
             (+= k 1)))
         (+= index count)))
     ok?))
-
-(define (compiler-incremental-binary-bytes-eq?
-  [left : (& left (__tl_dyn-array u8))]
-  [right : (& right (__tl_dyn-array u8))]) : bool
-  (let
-    [equal? : bool (= (array-length left) (array-length right))]
-    [index : i64 0]
-    (while (and equal? (< index (array-length left)))
-      (if (= (array-ref left index) (array-ref right index))
-        unit
-        (set! equal? false))
-      (+= index 1))
-    equal?))

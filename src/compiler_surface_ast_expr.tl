@@ -12,6 +12,11 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import stdlib.byte_buf_core))
 
+;; Only the writer reads the bytes of a payload.
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_binary_data as binary_data))
+
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (surface-ast-write-optional-name!
@@ -680,7 +685,9 @@
         (codec.surface-ast-write-i64! out value)]
       [(BinaryData data)
         (codec.surface-ast-write-i64! out 69)
-        (codec.surface-ast-write-string! out data)]
+        (codec.surface-ast-write-string!
+          out
+          (& (binary_data.binary-data-bytes (& (deref data)))))]
       [(ProgramArgc) (codec.surface-ast-write-i64! out 70)]
       [(ProgramArgv) (codec.surface-ast-write-i64! out 71)]
       [(ProgramEnvp) (codec.surface-ast-write-i64! out 72)]
@@ -1016,7 +1023,8 @@
           (codec.surface-ast-read-i64! reader)
           (codec.surface-ast-read-i64! reader))]
       [(= tag 68) (ArrayData (codec.surface-ast-read-i64! reader))]
-      [(= tag 69) (BinaryData (codec.surface-ast-read-string! reader))]
+      [(= tag 69)
+        (ast.ast-expr-stored-bytes (codec.surface-ast-read-string! reader))]
       [(= tag 70) ProgramArgc]
       [(= tag 71) ProgramArgv]
       [(= tag 72) ProgramEnvp]

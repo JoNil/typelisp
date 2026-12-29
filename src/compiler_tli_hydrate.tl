@@ -1222,6 +1222,8 @@
   (any-fn-program-shadow bool)
   ;; Module id -> the provenance id of the rows its interface projected.
   (hydrated-modules tli_i64_map.Map)
+  ;; Module ids projected from records with `tli-module-is-generated`.
+  (hydrated-generated-modules tli_i64_map.Map)
   (fn-summary-slots tli_i64_map.Map)
   (fn-summary-by-link-slots tli_i64_map.Map)
   (fn-summaries fn_summary_vec.Vec)
@@ -1268,6 +1270,7 @@
     0
     false
     (tli_i64_map.with-capacity 32)
+    (tli_i64_map.with-capacity 8)
     (tli_i64_map.with-capacity 256)
     (tli_i64_map.with-capacity 256)
     (fn_summary_vec.new)
@@ -1309,6 +1312,11 @@
   [facts : (& TliHydratedFacts)]
   [module-id : i64]) : i64
   (tli_i64_map.get-value-or (& facts.hydrated-modules) module-id -1))
+
+(define (tli-hydrated-facts-module-generated?
+  [facts : (& TliHydratedFacts)]
+  [module-id : i64]) : bool
+  (tli_i64_map.contains? (& facts.hydrated-generated-modules) module-id))
 
 (define (tli-hydrated-facts-fn-summary-slot
   [facts : (& TliHydratedFacts)]
@@ -1538,7 +1546,7 @@
             [copy : (__tl_dyn-array u8) (__tl_make-array u8 n)]
             (for [i (iterator.range 0 n)]
               (set! (array-ref copy i) (array-ref raw i)))
-            (ast.AstExpr.BinaryData
+            (ast.ast-expr-stored-bytes
               (byte_buf.to-string (byte_buf.from-array copy))))]
         [_ (ast.AstExpr.Literal (ast.AstLiteral.Unit))])]
     (ast.ast-node-pool-context-expr-push pools node)))
@@ -3069,6 +3077,12 @@
       (unsafe
         (arena.from-raw-handle facts.owner-arena))
       (tli_i64_map.insert-ref! (&mut facts.hydrated-modules) mod-id prov-id)
+      (when
+        (!= (bit-and record.flags tli.tli-module-is-generated) 0)
+        (tli_i64_map.insert-ref!
+          (&mut facts.hydrated-generated-modules)
+          mod-id
+          1))
       (tli-hydrate-record-call-sets! facts record))
     (tli-hydrate-push-decl!
       decls
@@ -3617,6 +3631,27 @@
   [multi : (& TliMultiCatalog)]
   [module-name : (& str)]) : bool
   (>= (tli-multi-catalog-find-module multi module-name) 0))
+
+(define (tli-multi-catalog-has-handwritten-module?
+  [multi : (& TliMultiCatalog)]
+  [module-name : (& str)]) : bool
+  (let
+    [gid : i64 (tli-multi-catalog-find-module multi module-name)]
+    (if (< gid 0)
+      false
+      (let
+        [b-idx : i64 (tli_i64_vec.get (& multi.gid-bundle) gid -1)]
+        [local : i64 (tli_i64_vec.get (& multi.gid-local) gid -1)]
+        (and
+          (>= b-idx 0)
+          (>= local 0)
+          (=
+            (bit-and
+              (array-ref
+                (array-ref multi.bundles.slots b-idx).directory.entries
+                local).flags
+              tli.tli-module-is-generated)
+            0))))))
 
 ;; Module names of the attached `--extra-tli` bundles: neither the stdlib nor a
 ;; package dependency.
@@ -4273,7 +4308,12 @@
                     (array-ref
                       (array-ref multi.bundles.slots b-idx).records
                       local).source-path))]
-              [prov-id : i64 (tli-hydrate-name (& phys-path))]
+              [prov-id : i64
+                (tli-hydrate-name
+                  (&
+                    (tli-hydrate-provenance-path
+                      (array-ref multi.bundles.slots b-idx).is-stdlib
+                      (& phys-path))))]
               (when
                 (and
                   (< dummy-body-id 0)

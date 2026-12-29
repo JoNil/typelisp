@@ -10,6 +10,7 @@
 ;; printed, then its DT_NEEDED order and each provider's needed-version set
 ;; are compared with REFERENCE, the same link made by GNU ld.
 (import linker_elf_dso_select as select)
+(import linker_elf_dso_select_tests as select_tests)
 (import linker_elf_dynamic_link as driver)
 (import linker_elf_dso_reader as dso)
 (import linker_elf_object_reader as elf)
@@ -240,7 +241,7 @@
                   (select.add-event! (&mut request) (select.UseFile file))))]))))
     (let
       [selection : select.DsoSelection (select.select (& request))]
-      (io.print "{}" (select.render (& selection) (& request)))
+      (io.print "{}" (select_tests.render (& selection) (& request)))
       (unless
         (= selection.diagnostics.len 0)
         (return (Err "the selection has diagnostics")))

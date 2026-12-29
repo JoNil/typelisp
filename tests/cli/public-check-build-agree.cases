@@ -1,0 +1,391 @@
+# `check` and `build` expand macros from the same state, so they accept the same
+# programs and print the same errors, with the prebuilt stdlib and from source.
+# An import that a macro writes counts like one written by hand.
+do none
+target -
+opt -
+
+# `verdicts` lists each program with the code of its error or what it prints.
+case check-build-verdicts
+file verdicts
+hand ab
+plain ab
+aliased ab
+wildcard ab
+item ab
+nested ab
+repeated ab
+none E0201
+other-module E0201
+macro-module E0201
+twice ab
+later ab
+renamed ab
+reused ab
+reused-both ab
+app ab
+test-only E0201
+production-only E0201
+end-file
+file compare
+# compare: `check` and `build` of every program print the same errors, with the
+# listed code, and an accepted program prints the listed text.
+failed=0
+while read -r name expected; do
+    if [ "$name" = app ]; then set -- --manifest-path app/typelisp.pkg; else set -- "$name.tl"; fi
+    for route in "" --no-prebuilt-stdlib; do
+        "$TYPELISP_UNDER_TEST" check "$@" $route > check.txt 2>&1
+        "$TYPELISP_UNDER_TEST" build "$@" $route --opt-level 0 > build.txt 2>&1
+        grep '^error\|^ *-->' check.txt > check.errors
+        grep '^error\|^ *-->' build.txt > build.errors
+        got=$(sed -n '1s/^error\[\([^]]*\)\].*/\1/p' check.errors)
+        [ -n "$got" ] || got=$("$TYPELISP_UNDER_TEST" run "$@" $route 2>&1 | tail -n 1 | tr -d '\r')
+        # Only one of the two runs of `check` can fail for a cfg on `test`.
+        case $name in *-only) : > check.errors; : > build.errors ;; esac
+        cmp -s check.errors build.errors && [ "$got" = "$expected" ] && continue
+        echo "$name $route: expected $expected, got $got" >&2
+        cat check.txt build.txt >&2
+        failed=1
+    done
+done < verdicts
+exit $failed
+end-file
+file macros.tl
+(import stdlib.comptime)
+(import other)
+(import stdlib.string)
+
+(defmacro (same [e : Expr]) : Expr
+  (let [_ : Expr (comptime.expr-type e)] e))
+
+(defmacro (plain) : Decls `(import stdlib.string))
+(defmacro (aliased) : Decls `(import stdlib.string as text))
+(defmacro (wildcard) : Decls `(import stdlib.string.*))
+(defmacro (item) : Decls `(import stdlib.string.string-length))
+(defmacro (nested) : Decls `(begin (import other) (plain)))
+(defmacro (repeated) : Decls `(begin (import other) (import stdlib.string)))
+(defmacro (unrelated) : Decls `(import other))
+(defmacro (enum-twice) : Decls
+  `(begin (import renamed-file as a) (import renamed-file as b)))
+end-file
+file other.tl
+(define (foo) : i64 5)
+end-file
+file renamed-file.tl
+(module deep.g)
+(defenum E (Xa i64) (Xb))
+end-file
+file hand.tl
+(import macros)
+(import stdlib.io)
+(import stdlib.string)
+(define (main) : i64
+  (begin (io.print "{}" (macros.same (string-concat "a" "b"))) 0))
+end-file
+file plain.tl
+(import macros)
+(import stdlib.io)
+(macros.plain)
+(define (main) : i64
+  (begin (io.print "{}" (macros.same (string-concat "a" "b"))) 0))
+end-file
+file aliased.tl
+(import macros)
+(import stdlib.io)
+(macros.aliased)
+(define (main) : i64
+  (begin (io.print "{}" (macros.same (string-concat "a" "b"))) 0))
+end-file
+file wildcard.tl
+(import macros)
+(import stdlib.io)
+(macros.wildcard)
+(define (main) : i64
+  (begin (io.print "{}" (macros.same (string-concat "a" "b"))) 0))
+end-file
+file item.tl
+(import macros)
+(import stdlib.io)
+(macros.item)
+(define (main) : i64
+  (begin (io.print "{}" (macros.same (string-concat "a" "b"))) 0))
+end-file
+file nested.tl
+(import macros)
+(import stdlib.io)
+(macros.nested)
+(define (main) : i64
+  (begin (io.print "{}" (macros.same (string-concat "a" "b"))) 0))
+end-file
+file repeated.tl
+(import macros)
+(import stdlib.io)
+(macros.repeated)
+(define (main) : i64
+  (begin (io.print "{}" (macros.same (string-concat "a" "b"))) 0))
+end-file
+# An import that only another module or only the macro's module has does not count.
+file none.tl
+(import macros)
+(import stdlib.io)
+(define (main) : i64
+  (begin (io.print "{}" (macros.same (string-concat "a" "b"))) 0))
+end-file
+file importer.tl
+(import macros)
+(macros.plain)
+(define (length) : i64 (string.string-length "ab"))
+end-file
+file other-module.tl
+(import macros)
+(import stdlib.io)
+(import importer)
+(macros.unrelated)
+(define (main) : i64
+  (begin (io.print "{}" (macros.same (string-concat "a" "b"))) 0))
+end-file
+file macro-module.tl
+(import macros)
+(import stdlib.io)
+(macros.unrelated)
+(define (main) : i64
+  (begin (io.print "{}" (macros.same (string-concat "a" "b"))) 0))
+end-file
+# The declared module of the repeated file differs from the path that imports it.
+file twice.tl
+(import macros)
+(import stdlib.io)
+(macros.enum-twice)
+(define (main) : i64
+  (begin (io.print "{}" (match (macros.same (a.E.Xa 4)) [(Xa _) "ab"] [_ ""])) 0))
+end-file
+file later.tl
+(import macros)
+(import stdlib.io)
+(macros.enum-twice)
+(macros.repeated)
+(define (main) : i64
+  (begin (io.print "{}" (match (macros.same (a.E.Xa 4)) [(Xa _) "ab"] [_ ""])) 0))
+end-file
+file renamed.tl
+(import renamed-strings)
+(import stdlib.io)
+(renamed-strings.emit)
+(defmacro (typed [e : Expr]) : Expr (let [_ : Expr (comptime.expr-type e)] e))
+(import stdlib.comptime)
+(define (main) : i64 (begin (io.print "{}" (typed (string-concat "a" "b"))) 0))
+end-file
+file renamed-strings.tl
+(import stdlib.comptime)
+(import renamed-file)
+(import stdlib.string)
+(defmacro (emit) : Decls `(begin (import renamed-file) (import stdlib.string)))
+end-file
+# `check` runs these twice on one job, the second time with the inline test. That
+# run still knows an import written above its `(module ...)` line.
+file early-import.tl
+(import stdlib.iterator)
+(module early-import)
+(define (sum) : i64
+  (let
+    [total : i64 0]
+    (for [i (iterator.range 0 3)] (set! total (+ total i)))
+    total))
+end-file
+file early-user.tl
+(import stdlib.iterator)
+(import early-import)
+(import stdlib.vector)
+(import (vector.vector i64 core) as numbers)
+(defmacro (one) : Decls `(begin (define (generated) : i64 1)))
+(one)
+(define (value) : i64 (generated))
+end-file
+file reused.tl
+(import early-user)
+(import stdlib.io)
+(define (main) : i64
+  (begin (io.print "{}" (if (= (early-user.value) 1) "ab" "")) 0))
+(test inline unit)
+end-file
+file reused-both.tl
+(import early-user)
+(import early-import)
+(import stdlib.io)
+(define (main) : i64
+  (begin
+    (io.print "{}" (if (= (+ (early-user.value) (early-import.sum)) 4) "ab" ""))
+    0))
+(test inline unit)
+end-file
+# The run without the import does not see the one of the other run.
+file test-only.tl
+(import macros)
+(import stdlib.io)
+(cfg test (macros.plain))
+(define (main) : i64
+  (begin (io.print "{}" (macros.same (string-concat "a" "b"))) 0))
+(test inline unit)
+end-file
+file production-only.tl
+(import macros)
+(import stdlib.io)
+(cfg (not test) (macros.plain))
+(define (main) : i64
+  (begin (io.print "{}" (macros.same (string-concat "a" "b"))) 0))
+(test inline unit)
+end-file
+# A dependency whose inline test `build` checks first.
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.io)
+(define (main) : i64 (begin (io.print "{}" (dep.text)) 0))
+end-file
+file app/dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file app/dep/src/lib.tl
+(import macros)
+(macros.repeated)
+(define (text) : String (macros.typed (string-concat "a" "b")))
+(test inline unit)
+end-file
+file app/dep/src/macros.tl
+(import stdlib.comptime)
+(import other)
+(import stdlib.string)
+(defmacro (typed [e : Expr]) : Expr
+  (let [_ : Expr (comptime.expr-type e)] `"ab"))
+(defmacro (repeated) : Decls
+  `(begin (import other as a) (import stdlib.string)))
+end-file
+file app/dep/src/other.tl
+(define (foo) : i64 5)
+end-file
+step compare
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh compare
+
+# One process checks and compiles two programs whose module `user` has the same
+# name: only the one whose macro writes the import may use the helper.
+case generated-import-stays-in-its-program
+file macros.tl
+(import stdlib.comptime)
+(import stdlib.string)
+(defmacro (same [e : Expr]) : Expr
+  (let [_ : Expr (comptime.expr-type e)] e))
+(defmacro (plain) : Decls `(import stdlib.string))
+end-file
+file with/user.tl
+(module user)
+(import macros)
+(macros.plain)
+(define (text) : String (macros.same (string-concat "a" "b")))
+end-file
+file without/user.tl
+(module user)
+(import macros)
+(define (text) : String (macros.same (string-concat "a" "b")))
+end-file
+file with/main.tl
+(import user)
+(define (main) : i64 (begin (user.text) 0))
+(test inline unit)
+end-file
+file without/main.tl
+(import user)
+(define (main) : i64 (begin (user.text) 0))
+(test inline unit)
+end-file
+file both
+# both: each order of the two programs, checked and compiled in one process.
+failed=0
+expect() {
+    grep "$1" "$2" | cut -d'|' -f2,3 | tr '\n' ' ' | grep -qx "$3 " && return
+    echo "$4: expected $3" >&2
+    cat "$2" >&2
+    failed=1
+}
+for order in "with without with" "without with without"; do
+    want=
+    index=0
+    for name in $order; do
+        case $name in with) status=0 ;; *) status=1 ;; esac
+        want="$want${want:+ }$index|$status"
+        index=$((index + 1))
+        echo "$name/main.tl"
+    done > list.txt
+    "$TYPELISP_UNDER_TEST" check --batch list.txt --stdlib-root . > out.txt 2>&1
+    expect '^CHECK_BATCH_ENTRY' out.txt "$want" "check $order"
+done
+printf 'with/main.tl|with.s\nwithout/main.tl|without.s\n' > list.txt
+if "$TYPELISP_UNDER_TEST" compile --batch list.txt --stdlib-root . > out.txt 2>&1; then
+    echo "compile --batch accepted a program without the import" >&2
+    failed=1
+fi
+grep -q 'error\[E0201\]' out.txt || failed=1
+printf 'with/main.tl|with.s\nwith/main.tl|again.s\n' > list.txt
+"$TYPELISP_UNDER_TEST" compile --batch list.txt --stdlib-root . > out.txt 2>&1 || failed=1
+[ "$failed" -eq 0 ] || cat out.txt >&2
+exit $failed
+end-file
+step both
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh both
+
+# A generated macro can be used before its own definition. An error in its output
+# names the file the macro is written in, in the entry module and in another one.
+case generated-macro-error-file
+file macros.tl
+(defmacro (emit) : Decls
+  `(begin
+    (import (late) as z)
+    (defmacro (late) : Module
+      `(begin
+        (module generated.late)
+        (define (broken) : i64
+          (missing-late 1))))))
+end-file
+file entry.tl
+(import macros)
+(macros.emit)
+(define (main) : i64 (z.broken))
+end-file
+file host.tl
+(module actual.host)
+(import macros)
+(macros.emit)
+(define (answer) : i64 (z.broken))
+end-file
+file module.tl
+(import host)
+(define (main) : i64 (host.answer))
+end-file
+file entry.expected
+error[E0201]: typecheck: unbound name missing-late
+  --> macros.tl:8:12
+   |
+ 8 |           (missing-late 1))))))
+   |            ^
+  --> entry.tl:2:1
+   |
+ 2 | (macros.emit)
+   | ^^^^^^^^^^^^ in expansion of macro `late` invoked here
+end-file
+file module.expected
+error[E0201]: typecheck: unbound name missing-late
+  --> macros.tl:8:12
+   |
+ 8 |           (missing-late 1))))))
+   |            ^
+  --> host.tl:3:1
+   |
+ 3 | (macros.emit)
+   | ^^^^^^^^^^^^ in expansion of macro `actual.host/late` invoked here
+end-file
+step check
+sh cd "{{dir}}" && for name in entry module; do "{{compiler}}" check "$name.tl" 2>&1 | tr -d '\r' | diff "$name.expected" - >&2 || exit 1; done
+step build
+sh cd "{{dir}}" && for name in entry module; do "{{compiler}}" build "$name.tl" -o "$name{{exe}}" 2>&1 | tr -d '\r' | diff "$name.expected" - >&2 || exit 1; done

@@ -321,6 +321,51 @@ late_abort() {
 late_abort tl_oob_abort_at '1 2 3' '(array-ref xs i)]' 92 7 1
 late_abort tl_div_abort_at '1 2 3 4' '(/ (+ a 9) d)]' 0 0 1
 late_abort tl_shift_abort_at '1 2 3 4 5' '(shl b n)]' 0 7 64
+
+check_abort_line() {
+    line=$1
+    shift
+    out="$exe.$#.bt"
+    gdb -nx -q -batch -ex 'catch syscall exit exit_group' -ex run -ex bt --args "$exe" "$@" > "$out" 2>&1
+    grep -Eq "^tl: .*checks[.]tl:$line:[0-9]+: array index out of bounds" "$out" &&
+        grep -Eq "^#[0-9]+ .* $frame [(].*[)] at .*checks[.]tl:$line$" "$out" ||
+        fail_with "$out" "O$level $route expected the failing access at checks.tl:$line in $frame"
+    if [ "$frame" != main ]; then
+        grep -Eq '^#[0-9]+ .* main [(][)] at .*checks[.]tl:14$' "$out" ||
+            fail_with "$out" "O$level $route lost the caller at checks.tl:14"
+    fi
+}
+head -c 1048575 /dev/zero | tr '\000' '\n' > "$WORK/long.tl"
+cat "$FIXTURES/checks.tl" >> "$WORK/long.tl"
+for route in prebuilt source; do
+    set --
+    if [ "$route" = source ]; then set -- --no-prebuilt-stdlib; fi
+    for level in 0 1 2 s; do
+        exe="$WORK/checks-$route-$level"
+        "$COMPILER" build "$FIXTURES/checks.tl" --debug --opt-level "$level" "$@" -o "$exe"
+        case $level in
+            0) frame='checks[.]tl::read-four' ;;
+            1) frame=_tl_checks_read_four ;;
+            2|s) frame=main ;;
+        esac
+        check_abort_line 6
+        check_abort_line 8 1 2
+        check_abort_line 7 1 2 3
+        check_abort_line 5 1 2 3 4
+        check_abort_line 5 1 2 3 4 5
+        if [ "$level" = 2 ]; then
+            awk '/^#[0-9]+ .* main [(][)] at .*checks[.]tl:5$/ { pc[++n] = $2 }
+                 END { exit !(n == 2 && pc[1] == pc[2]) }' "$exe.4.bt" "$exe.5.bt" ||
+                fail "O2 $route lost the shared abort stub for checks.tl:5"
+        fi
+    done
+    exe="$WORK/long-$route"
+    "$COMPILER" build "$WORK/long.tl" --debug --opt-level 2 "$@" -o "$exe"
+    gdb -nx -q -batch -ex 'catch syscall exit exit_group' -ex run -ex bt --args "$exe" 1 2 3 > "$exe.bt" 2>&1
+    grep -Eq '^#[0-9]+ .* main [(][)] at .*long[.]tl:1048582$' "$exe.bt" ||
+        fail_with "$exe.bt" "$route lost the full line of the earlier check beyond the runtime line limit"
+done
+
 # The rows behind the body add no stops: when no check fails, each of its lines
 # is one breakpoint location, hit once, and next visits them in order.
 checks="$(line_of '(array-ref xs i)]') $(line_of '(/ (+ a 9) d)]') $(line_of '(shl b n)]')"

@@ -294,9 +294,6 @@
 (define (git-pkt-delim) : String
   "0001")
 
-(define (git-pkt-response-end) : String
-  "0002")
-
 ;: A text payload without its optional final LF. Senders should end text
 ;: packets with LF, and receivers must not require it.
 (define (git-pkt-text [payload : (& payload str)]) : String

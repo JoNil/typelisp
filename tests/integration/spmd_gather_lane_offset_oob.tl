@@ -5,8 +5,8 @@
 
 ;; Lane 0 overflows `i + offset` from i64::MAX to i64::MIN. Checked lowering
 ;; must preserve signed wrapping arithmetic, validate in logical lane order,
-;; and abort before issuing the hardware gather. The later negative lane also
-;; verifies that no gather runs after the first invalid active lane.
+;; and abort before loading lane 0. The later negative lane also verifies
+;; that no lane is loaded after the first invalid active one.
 (define (main) : i64
   (let
     [xs : i64v.Vec (i64z.make 8)]

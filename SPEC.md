@@ -1098,9 +1098,10 @@ take that type, such as `len` or `into-next`.
 #### 3.5.5 Sealed handle types
 
 A struct or enum is a **sealed handle type** when one of its fields or variant
-payloads names an `unsafe` cleanup hook (§4.3.1), holds a `Ptr` or `MutPtr` to
-an `(:opaque)` aggregate, or embeds a sealed handle type other than through an
-`(:owned)` field. Such a value owns a resource that safe code must not mint:
+payloads names an `unsafe` `define` cleanup hook of its own module family
+(§4.3.1, §4.7.1), holds a `Ptr` or `MutPtr` to an `(:opaque)` aggregate, or
+embeds a sealed handle type other than through an `(:owned)` field. Such a
+value owns a resource that safe code must not mint:
 outside the type's module family (§3.5.4), a constructor call, a constructor
 or nullary variant named as a value, `make-array` storage holding it by value,
 and a `set!`, `&mut` borrow or `replace!` of one of its fields or of storage
@@ -1108,7 +1109,9 @@ nested in one, such as a field of a struct it holds or an array or tuple
 element, require an `unsafe` context (E0209). Holding, passing, returning and moving a
 value, reading its fields, and its implicit cleanup stay safe. There is no
 marker: the rule follows from the declarations, so a module seals a handle by
-marking its storage `(:opaque)` or its cleanup hook `unsafe`.
+marking its storage `(:opaque)` or its cleanup `define` hook `unsafe` (an
+unsafe `extern` is never accepted directly as a `:cleanup` hook; wrap it in a
+`define` function).
 
 ### 3.6 Type aliases
 
@@ -1139,7 +1142,12 @@ modules are different templates; a bare call resolves the name in the calling
 module; and an instance is declared in its template's module in the template's
 place, so its body sees that module's own declarations, whichever module
 asked for the instance. An imported template can be called through the default
-or explicit module alias, including from a package dependency.
+or explicit module alias, including from a package dependency. Inside the
+template, a `[comptime T : type]` parameter shadows every declared, imported or
+generated type of that name, but no builtin type. A local value named `T` hides
+it where a value is meant, not where a type is. Macros in the body expand before
+the parameter has a value: `type-kind` answers `"type-var"` for it there, and a
+query that needs the type is an error.
 
 #### 3.7.1 Typed expression macros
 
@@ -1573,6 +1581,13 @@ declaration, so a replayed `(module ...)` still sets the owner of the
 declarations that follow it, including those after the call. Within one owner,
 repeating an identity with an incompatible payload is still the
 incompatible-duplicate diagnostic.
+
+Neither a `: Module` macro nor an explicit `(module ...)` in a `: Decls` macro
+targeting another module may add declarations to an existing hand-written
+module (loaded from source or hydrated from a `.tli`, in any import order).
+That is rejected with E0503; a `: Decls` macro may still splice declarations
+into its own calling module, and a `: Module` macro may still extend a
+generated module (such as `sort.vec` extending `stdlib.vector.generated.*`).
 
 Generated declarations enter the same namespaces as hand-written
 declarations: `defstruct` binds the nominal type, struct constructor, and
@@ -4274,7 +4289,11 @@ assigning the ordinary `(-> ...)` value would erase the checker-only unsafe-call
 effect. This fail-closed rule covers inferred and annotated locals and globals,
 branches, arguments and returns, assignment, aggregates, and captures. A
 field or payload `(:cleanup ...)` hook, which the compiler calls implicitly,
-cannot name an unsafe declaration either. Nor can a `defdispatch` variant
+cannot name an unsafe `extern` in any module (E0209) — it must wrap it in a
+function, or use a `(:safe)` extern — and cannot name an unsafe `define`
+outside the owning type's module family (E0209); an unsafe `define` of the
+owning type's own module family is allowed and makes the owning type a sealed
+handle type (§3.5.5, §4.7.1). Nor can a `defdispatch` variant
 (E0219), since calls through the dispatch are ordinary safe calls; it names a
 safe wrapper instead.
 
@@ -4399,9 +4418,22 @@ platform path separators and package-root spellings.
 The dotted identity is the canonical module identity for files without an
 explicit module declaration. An explicit `(module ident)` declaration overrides
 the inferred identity for following declarations until another module boundary
-appears. A program that uses files of two packages with one module identity is
-rejected, whatever the import order. An import whose alias is never used does
-not count.
+appears.
+
+One module identity belongs to one file. A program that loads a second file for
+an identity that another file holds, the entry file included, is rejected with
+E0305, whatever the import order. The error names both files. Rename one of the
+modules, give a file its own module declaration, or name the directory of an
+edited stdlib file with `--stdlib-root`. An entry file that has no module
+declaration and belongs to no package also holds its file name. An unchanged
+copy of a stdlib module counts as that module. An aliased import of a file with
+a module declaration loads no file and does not count when the importing file
+uses neither the alias nor a name that the module declares, unless another
+loaded module triggers reflection or macro materialization of lazy imports. Any
+other import, one of a stdlib module included, may load its file and then
+counts. A module that a `(module ident body...)` form or a macro declares belongs to no file. Its
+declarations join those of a file with the same identity, and a name that both
+declare is rejected.
 
 Identity resolution maps a dotted identity to a source file:
 
@@ -4529,6 +4561,22 @@ example, `data.value` projects `value` when `data` is a local binding, even if
 `data` is also an imported module alias. Otherwise an existing fully qualified
 value wins; if none exists, a visible ordinary global leading segment also
 selects projection. Remaining names follow the qualified lookup rules below.
+The entry file follows the same rule:
+
+```lisp test=run name=qualified-value-over-global-field exit=42 stdout=""
+(import stdlib.string)
+
+(defstruct Settings
+  (append i64)
+  (width i64))
+
+(define string : Settings
+  (Settings 1 40))
+
+(define (main) : i64
+  ;; `append` is a function of the module, `width` only a field of the global.
+  (+ (string.string-length (string.append "a" "b")) string.width))
+```
 
 Qualified lookup applies to:
 
@@ -5532,14 +5580,18 @@ type:
 
 - `(:cleanup field-cleanup-fn)` marks a direct resource field and names the
   cleanup function for that field. The function must have type `(-> F unit)`,
-  where `F` is the field type. It may be an unsafe declaration (§4.3.1) of the
-  owning type's own module family (§3.5.4), such as a hook that releases a raw
-  pointer or handle: the compiler still calls it implicitly where the owner's
-  scope ends, in safe code too, and the owning type is then a sealed handle
+  where `F` is the field type. It may be a safe function, a `(:safe)` extern,
+  or an unsafe `define` function (§4.3.1) of the owning type's own module
+  family (§3.5.4), such as a hook that releases a raw pointer or handle: the
+  compiler still calls it implicitly where the owner's scope ends, in safe
+  code too, and an unsafe `define` hook makes the owning type a sealed handle
   type (§3.5.5), so outside its module family only unsafe code can build a
-  value whose cleanup runs the hook. A hook naming another family's unsafe
-  declaration is rejected with E0209, since any module could then run it from
-  safe code. The same applies to an enum payload's `(:cleanup ...)` metadata.
+  value whose cleanup runs the hook. A hook naming an unsafe `extern` is
+  rejected with E0209 in every module (including its own family) and must be
+  wrapped in a `define` function; a hook naming another family's unsafe
+  declaration is also rejected with E0209 and requires a wrapper in the
+  owning type's family. The same applies to an enum payload's
+  `(:cleanup ...)` metadata.
 - `(:owned)` marks a field whose type is itself cleanup-owning. The field uses
   that type's declared cleanup function.
 
@@ -8450,8 +8502,11 @@ lambda, directly or through other such locals, stays that function until it is
 assigned or mutably borrowed. The cleanup function of a `with` binding counts as
 not known when a local names it. A function parameter that the enclosing function
 passes on is checked at each call of that function instead. A function inside
-a struct, tuple, enum or array passed to a callee that is not known is checked
-only when the program calls a function of its type inside an arena scope.
+a struct, tuple, enum or array passed to a callee that is not known is deferred
+(checked only when the program calls a function of its type inside an arena
+scope) only when every function that callee may reach has a body checked in this
+program; otherwise (including when compiling a library, or when a library
+function through `.tli` is a candidate) it is checked at the call.
 
 ```lisp test=ignore name=unknown-callee-callback reason="rejected with E0205; pinned by tests/cli/public-c410-strict-callbacks.cases"
 (define (keep) : unit (set! saved (string.append "a" "b")))
@@ -8461,27 +8516,23 @@ only when the program calls a function of its type inside an arena scope.
   [(Twice) (twice keep)])
 ```
 
-Through a dependency's interface, the check can miss a function inside a struct,
-tuple, enum or array:
-
-- when the application or the dependency passes it to a callee that is not known
-  (#12790)
-- when it is passed to a library function used as a value: one that a local,
-  global, parameter, field, element or `with` cleanup names, as in
-  `(let [r dep.run] (r (Hook keep) dep.scoped))`, also when an application
-  function passes on part of its own parameter that way (#12915)
-
-It can also miss a function value that a dependency holds but another one
-declares (#12790), and a dependency's closure called under the application's own
-arena (#12044).
+Through a dependency's interface, the check can still miss a function value that
+a dependency declares and another dependency or a container passes through an
+interface (#12790), and a dependency's closure called under the application's
+own arena (#12044).
 
 The compiler reports the result once it has checked the whole program. The
-exemption for a call inside `unsafe` covers that call only. A function parameter
-passed in `(unsafe (scoped g))` is still followed, as in
+exemption for a call inside `unsafe` covers that call only, and does not apply
+when the call's resolved callee is a named `extern` function or a C function
+pointer (`CFunc`, including extern data of `CFunc` type): calling an ordinary
+TypeLisp helper inside `unsafe` remains the way to exempt the store. A function
+parameter passed in `(unsafe (scoped g))` is still followed, as in
 `(unsafe (with-arena z (g)))`. Part of a parameter, as in
 `(unsafe (scoped h.f))`, is not checked at the callers: whoever writes the
-`unsafe` answers for it. Other calls outside every scoped arena are unaffected,
-so a helper that grows a caller's vector stays valid there.
+`unsafe` answers for it. Function values forged via `unsafe` `ptr-read` and calls
+inside `unsafe` bodies are likewise outside the safe candidate and body check:
+whoever writes the `unsafe` answers for them. Other calls outside every scoped
+arena are unaffected, so a helper that grows a caller's vector stays valid there.
 
 **Bare handles under a scoped arena (#12612, #12852):** a bare handle may be of
 any arena, also of the one active at the call. What the body of an `in-arena`
@@ -8496,7 +8547,12 @@ known to be another's. That is so if
 
 Any other handle may be the caller's, such as one in a parameter, in a field of
 a local, in a capture, from a call or from an `if`. What the body allocates then
-counts as the caller's.
+counts as the caller's. Conversely, a `with-escape` over a handle other than a
+direct local non-escaping `arena.make` or `(arena.from-raw-handle ...)` may
+rewind an arena a global names, so calls inside it whose bodies store or call
+under a global's handle (or call an unknown function value across a library
+boundary) are rejected (E0205), and `arena.rewind-safe!` or `with-escape`
+rejects a local `arena.make` whose handle escaped past the body (#12870, #12967).
 
 Under a known handle, a stored value counts too unless it is known to be new in
 the form. New are:

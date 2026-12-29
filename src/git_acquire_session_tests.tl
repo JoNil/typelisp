@@ -8,7 +8,6 @@
 (import git_acquire_http_core as http)
 (import git_acquire_ssh_core as ssh_session)
 (import git_acquire_tests as suite)
-(import git_checkout_inventory_core as inv)
 (import git_checkout_materialize_core as materialize)
 (import git_checkout_materialize_tests as fixture)
 (import git_checkout_plan_core as plan)
@@ -351,8 +350,8 @@
   (match transport
     [(Pkt)
       (if legacy-mode
-        (acquire.acquire request (& legacy-wire) report suite.record)
-        (acquire.acquire request (& suite.script) report suite.record))]
+        (suite.scripted-acquire request (& legacy-wire) report suite.record)
+        (suite.scripted-acquire request (& suite.script) report suite.record))]
     [(Http) (http.fetch (link) request report suite.record)]))
 
 (define (fetched
@@ -425,7 +424,7 @@
   true)
 
 (define (encoded [acquired : (& acquire.Acquired)]) : String
-  (match (inv.git-inventory-encode (& acquired.inventory))
+  (match (suite.git-inventory-test-encode (& acquired.inventory))
     [(Ok bytes) bytes]
     [(Err _) (io.panic "staged inventory does not encode")]))
 
@@ -1369,7 +1368,7 @@
     (suite.clear-events)
     (let
       [report (acquire.new-report)]
-      (match (acquire.acquire
+      (match (suite.scripted-acquire
         (request (& branch))
         (& cancel-wire)
         (&mut report)

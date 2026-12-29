@@ -23,6 +23,24 @@
 (import lint_match_coverage)
 (import lint_reborrow)
 
+(define (compiler-semantic-facts-function-count
+  [snapshot : (& snapshot facts.CompilerSemanticFacts)]) : i64
+  (let
+    [slot : (__tl_dyn-array facts.CompilerSemanticFactRecorderData)
+      (facts.compiler-semantic-facts-slot snapshot)]
+    (array-ref slot 0).facts.function-count))
+
+(define (compiler-semantic-facts-lookup
+  [snapshot : (& snapshot facts.CompilerSemanticFacts)]
+  [expression : i64]) : facts.CompilerSemanticFactLookup
+  (let
+    [slot : (__tl_dyn-array facts.CompilerSemanticFactRecorderData)
+      (facts.compiler-semantic-facts-slot snapshot)]
+    [storage (& (array-ref slot 0).facts)]
+    (facts.compiler-semantic-facts-expression-at
+      snapshot
+      (facts.compiler-semantic-facts-find-index storage expression))))
+
 (define semantic-facts-test-calls : i64
   0)
 (define semantic-facts-test-expression-count : i64
@@ -147,7 +165,7 @@
     (facts.compiler-semantic-facts-binding-count snapshot))
   (set!
     semantic-facts-test-function-count
-    (facts.compiler-semantic-facts-function-count snapshot))
+    (compiler-semantic-facts-function-count snapshot))
   (set! semantic-facts-test-local-uses 0)
   (set! semantic-facts-test-growth-uses 0)
   (set! semantic-facts-test-growth-mismatches 0)
@@ -293,7 +311,7 @@
             semantic-facts-test-owned-type
             (string.copy (& fact.resolved-type.text)))]
         [_ (+= semantic-facts-test-unreliable 1)])
-      (match (facts.compiler-semantic-facts-lookup snapshot fact.expression)
+      (match (compiler-semantic-facts-lookup snapshot fact.expression)
         [(facts.CompilerSemanticFactLookup.Found same)
           (test.assert-i64-eq
             same.expression
@@ -308,15 +326,12 @@
           (test.assert-true
             (and
               (>= row.function 0)
-              (<
-                row.function
-                (facts.compiler-semantic-facts-function-count snapshot)))
+              (< row.function (compiler-semantic-facts-function-count snapshot)))
             "binding retains its function owner")
           (= row.span.start-line 0)]
         [_ true])
       (+= semantic-facts-test-missing-binding-spans 1)))
-  (for [i
-    (iterator.range 0 (facts.compiler-semantic-facts-function-count snapshot))]
+  (for [i (iterator.range 0 (compiler-semantic-facts-function-count snapshot))]
     (match (facts.compiler-semantic-facts-function-at snapshot i)
       [(facts.CompilerSemanticFunctionLookup.Found row)
         (test.assert-true
@@ -326,7 +341,7 @@
           (> (string.string-length row.return-type.text) 0)
           "enclosing function has its resolved return type")]
       [_ (test.assert-true false "in-range function")]))
-  (match (facts.compiler-semantic-facts-lookup snapshot -1)
+  (match (compiler-semantic-facts-lookup snapshot -1)
     [(facts.CompilerSemanticFactLookup.Missing) unit]
     [_ (test.assert-true false "missing AST id must stay missing")])
   (match (facts.compiler-semantic-facts-expression-at
@@ -339,7 +354,7 @@
     [_ (test.assert-true false "negative binding index")])
   (match (facts.compiler-semantic-facts-function-at
     snapshot
-    (facts.compiler-semantic-facts-function-count snapshot))
+    (compiler-semantic-facts-function-count snapshot))
     [(facts.CompilerSemanticFunctionLookup.Missing) unit]
     [_ (test.assert-true false "past-end function index")])
   ;; Mutating a selected owned row cannot mutate the sealed snapshot.
@@ -2006,7 +2021,7 @@
       0
       "empty snapshot expression count")
     (test.assert-i64-eq
-      (facts.compiler-semantic-facts-function-count (& snapshot))
+      (compiler-semantic-facts-function-count (& snapshot))
       0
       "empty snapshot function count")
     (test.assert-i64-eq
@@ -2027,7 +2042,7 @@
         [_ false])
       "out-of-range expression returns Missing")
     (test.assert-true
-      (match (facts.compiler-semantic-facts-lookup (& snapshot) 42)
+      (match (compiler-semantic-facts-lookup (& snapshot) 42)
         [(facts.CompilerSemanticFactLookup.Missing) true]
         [_ false])
       "absent expression lookup returns Missing")

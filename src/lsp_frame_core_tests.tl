@@ -34,6 +34,17 @@
 (cfg test (import lint_baseline_core as lint_baseline))
 (import cli_option_core as cli_option)
 
+(define (lsp-source-for-compiler-span
+  [fallback-path : (& fallback-path str)]
+  [fallback-text : (& str)]
+  [span : (& span cdiag.CompilerDiagnosticSpan)])
+  (:cold) : String
+  (let
+    [path : String (cdiag.compiler-diagnostic-span-path span)]
+    (if (or (string.eq path "") (string.eq path fallback-path))
+      (string.copy fallback-text)
+      (lsp.lsp-read-file-text-or (& path) ""))))
+
 (cfg
   test
   (define (lsp-test-default-cfgs) : sym_i64_env.SymI64Env
@@ -608,7 +619,7 @@
       (cdiag.compiler-diagnostic-primary-span diag)]
     [path : String (cdiag.compiler-diagnostic-span-path span)]
     [text : String
-      (lsp.lsp-source-for-compiler-span fallback-path fallback-text span)]
+      (lsp-source-for-compiler-span fallback-path fallback-text span)]
     [labels : cdiag.CompilerDiagnosticLabelList
       (cdiag.compiler-diagnostic-secondary-spans diag)]
     [range : json.Json
@@ -4620,3 +4631,148 @@
         (unless
           (string.contains (& bad-diag) "has no C ABI form")
           (io.panic "LSP should diagnose invalid :c-export signature"))))))
+
+(cfg
+  test
+  (define (lsp-inlay-macro-test-deliver
+    [state : lvf.LspServerState]
+    [msg : json.Json]
+    [transport : arena.Arena]
+    [job : tc.TcJobState]) : lvf.LspServerState
+    (let
+      [roots : lsp_svec.Vec (lsp_svec.new)]
+      [status : i64 0]
+      [_push-root : unit (lsp_svec.push-ref! (&mut roots) "stdlib")]
+      (in-arena transport (lsp-test-install-message (& msg) transport))
+      (match (lsp.lsp-frame-next state (& roots) job (&mut status))
+        [(Continue next) next]
+        [(Exit _) (io.panic "unexpected end of LSP input")]))))
+
+(cfg
+  test
+  (define (lsp-inlay-response-items [wire : String]) : json.JsonSeq
+    (let
+      [n : i64 (string.string-length (& wire))]
+      [start : i64 -1]
+      [i : i64 0]
+      (while (and (< i (- n 3)) (< start 0))
+        (when
+          (and
+            (= (string.string-ref (& wire) i) '\r')
+            (= (string.string-ref (& wire) (+ i 1)) '\n')
+            (= (string.string-ref (& wire) (+ i 2)) '\r')
+            (= (string.string-ref (& wire) (+ i 3)) '\n'))
+          (set! start (+ i 4)))
+        (+= i 1))
+      (if (< start 0)
+        (io.panic "inlayHint response must carry a Content-Length frame")
+        (match (json.parse (string.substring (& wire) start (- n start)))
+          [(OkJson response)
+            (match (json.object-get-value-owned-ref (& response) "result")
+              [(JsonFound result)
+                (match result
+                  [(JsonArray items) (deref items)]
+                  [_ (io.panic "inlayHint result must be an array")])]
+              [(JsonMissing) (io.panic "inlayHint response must have result")])]
+          [(ErrJson _) (io.panic "inlayHint response must parse as JSON")])))))
+
+(cfg
+  test
+  (define (lsp-inlay-hint-once-at?
+    [items : (& json.JsonSeq)]
+    [line : i64]
+    [col : i64]
+    [label : String]) : bool
+    (let
+      [at-pos : i64 0]
+      [matching : i64 0]
+      (for [i (iterator.range 0 (json.list-count-ref items))]
+        (match (json.list-get-index-owned items i)
+          [(JsonFound hint)
+            (match (json.object-get-value-owned-ref (& hint) "position")
+              [(JsonFound pos)
+                (when
+                  (and
+                    (= (lsp.lsp-json-int-field-default (& pos) "line" -1) line)
+                    (=
+                      (lsp.lsp-json-int-field-default (& pos) "character" -1)
+                      col))
+                  (+= at-pos 1)
+                  (when
+                    (string.eq
+                      (lsp.lsp-json-string-field-default (& hint) "label" "")
+                      label)
+                    (+= matching 1)))]
+              [(JsonMissing) unit])]
+          [(JsonMissing) unit]))
+      (and (= at-pos 1) (= matching 1)))))
+
+(test
+  lsp-inlay-hints-expr-type-and-format-macros-record-once
+  (let
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+    [uri : String "file:///virtual/inlay_macro_operand.tl"]
+    ;; `one` is typed once by `typed`, `two` by two nested `typed` calls, and
+    ;; `three` by `format.format` and its nested `expr-type` probes. Each binding
+    ;; must still receive exactly one hint from the expanded program's check.
+    [source : String
+      "(import stdlib.comptime)\n(import stdlib.format)\n(defmacro (typed [e : Expr]) : Expr\n  (let [t : Expr (comptime.expr-type e)] e))\n(define (f [x : i64]) : i64\n  (typed (let [one (+ x 1)] one)))\n(define (g [x : i64]) : i64\n  (typed (typed (let [two (+ x 2)] two))))\n(define (h [x : i64]) : String\n  (format.format \"{}\" (let [three (+ x 3)] three)))\n(define (plain [x : i64]) : i64\n  (let [four (+ x 4)] four))\n(define (main) : i64\n  (f 1))\n"]
+    (set!
+      state
+      (lsp-inlay-macro-test-deliver
+        state
+        (lsp-test-document-event "textDocument/didOpen" uri source 1)
+        transport
+        job))
+    (for [_round (iterator.range 0 2)]
+      (set!
+        state
+        (lsp-inlay-macro-test-deliver
+          state
+          (lsp.lsp-json-obj
+            "jsonrpc"
+            (JsonString "2.0")
+            "id"
+            (lsp.lsp-json-number 2)
+            "method"
+            (JsonString "textDocument/inlayHint")
+            "params"
+            (lsp.lsp-json-obj
+              "textDocument"
+              (lsp.lsp-json-obj "uri" (JsonString (string.copy (& uri))))
+              "range"
+              (lsp.lsp-json-obj
+                "start"
+                (lsp.lsp-json-obj
+                  "line"
+                  (lsp.lsp-json-number 0)
+                  "character"
+                  (lsp.lsp-json-number 0))
+                "end"
+                (lsp.lsp-json-obj
+                  "line"
+                  (lsp.lsp-json-number 14)
+                  "character"
+                  (lsp.lsp-json-number 0)))))
+          transport
+          job))
+      (let
+        [items : json.JsonSeq
+          (lsp-inlay-response-items (lsp.lsp-frame-memory-copy-stdout))]
+        (unless
+          (and
+            (lsp-inlay-hint-once-at? (& items) 5 19 ": i64")
+            (lsp-inlay-hint-once-at? (& items) 7 26 ": i64")
+            (lsp-inlay-hint-once-at? (& items) 9 34 ": i64")
+            (lsp-inlay-hint-once-at? (& items) 11 13 ": i64"))
+          (io.panic
+            (string.concat
+              "macro operand inlay hints must be recorded once: "
+              (lsp.lsp-frame-memory-copy-stdout))))))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))

@@ -18,6 +18,7 @@
 (import stdlib.text_buf)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
+(import (vector.vector doc_test.DocTestRunFailure core) as doc_run_failure_vec)
 
 (define (entry-compile-and-run) : i64
   (build.source-tool-run-source
@@ -164,7 +165,7 @@
     [report : doc_test.DocTestRunReport
       (doc_test.DocTestRunReport.Report
         1
-        (doc_test.doc-test-run-failure-list-empty)
+        (doc_run_failure_vec.new)
         (doc_test.doc-test-join-advisories (& advisories-out)))]
     [outcome : check_cli.SelfhostCheckOutcome
       (check_cli.selfhost-check-outcome-from-doctest-report

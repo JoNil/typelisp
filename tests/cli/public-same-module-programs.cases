@@ -1,0 +1,163 @@
+# Two programs in a row in one process, in both orders. Each has a module named
+# `shared`, with other types, signatures, macros, generated functions and imports.
+# `err` uses the other one's API. Every program must get the answer of a fresh
+# process.
+# Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case same-module-programs
+each a-b b-a
+file a/shared.tl
+(module shared)
+(import stdlib.comptime)
+(import stdlib.string as s)
+(defstruct Point (x i64))
+(defenum Color (Red) (Green i64))
+(define (make [x : i64]) : Point (Point x))
+(defmacro (scale [e : Expr]) : Expr `(* 2 ,e))
+(defmacro (gen [name : Expr]) : Decls `(begin (define (,name [p : i64]) : i64 (+ p 1))))
+(define (size) : i64 (s.string-length "four"))
+(define (tag [c : Color]) : i64 (match c [(Red) 1] [(Green n) n]))
+(define (green) : Color (Green 7))
+(defenum R (:must-use) (Ok i64))
+(define (res [x : i64]) : R (Ok x))
+(test shared-a (unless (= (size) 4) (s.tl_oob_abort)))
+end-file
+file b/shared.tl
+(module shared)
+(import stdlib.comptime)
+(import stdlib.math as s)
+(import stdlib.string)
+(defstruct Point (x bool) (y i64))
+(defenum Color (Green) (Red bool i64) (Blue))
+(define (make [y : i64] [x : bool]) : Point (Point x y))
+(defmacro (scale [e : Expr]) : Expr `(+ 100 ,e))
+(defmacro (gen [name : Expr]) : Decls `(begin (define (,name [p : i64] [q : i64]) : i64 (- p q))))
+(define (size) : i64 (s.i64-max 9 3))
+(define (tag [c : Color]) : i64 (match c [(Green) 3] [(Red _ n) n] [(Blue) 5]))
+(define (green) : Color (Green))
+(defenum R (Ok i64))
+(define (res [x : i64]) : R (Ok x))
+(test shared-b (unless (= (size) 9) (string.tl_oob_abort)))
+end-file
+file a/ok.tl
+(import shared)
+(import stdlib.string)
+(shared.gen g)
+(define (point) : i64
+  (let [p : shared.Point (shared.make 1)] p.x))
+(define (sum) : i64
+  (+ (point) (+ (shared.scale 3) (+ (g 1) (+ (shared.size) (shared.tag (shared.green)))))))
+(define (drop) : unit
+  (let [unused_one 1]
+    (shared.res 1)
+    unit))
+(define (main) : i64
+  (sum))
+(test entry (unless (= (sum) 20) (string.tl_oob_abort)))
+end-file
+file b/ok.tl
+(import shared)
+(import stdlib.string)
+(shared.gen g)
+(define (point) : i64
+  (let [p : shared.Point (shared.make 5 true)] p.y))
+(define (sum) : i64
+  (+ (point) (+ (shared.scale 3) (+ (g 9 2) (+ (shared.size) (shared.tag (shared.green)))))))
+(define (drop) : unit
+  (let [unused_one 1]
+    (shared.res 1)
+    unit))
+(define (main) : i64
+  (sum))
+(test entry (unless (= (sum) 127) (string.tl_oob_abort)))
+end-file
+file a/err.tl
+(import shared)
+(import stdlib.string)
+(shared.gen g)
+(define (point) : i64
+  (let [p : shared.Point (shared.make 5 true)] p.y))
+(define (sum) : i64
+  (+ (point) (+ (shared.scale 3) (+ (g 9 2) (+ (shared.size) (shared.tag (shared.green)))))))
+(define (drop) : unit
+  (let [unused_one 1]
+    (shared.res 1)
+    unit))
+(define (main) : i64
+  (sum))
+(test entry (unless (= (sum) 127) (string.tl_oob_abort)))
+end-file
+file b/err.tl
+(import shared)
+(import stdlib.string)
+(shared.gen g)
+(define (point) : i64
+  (let [p : shared.Point (shared.make 1)] p.x))
+(define (sum) : i64
+  (+ (point) (+ (shared.scale 3) (+ (g 1) (+ (shared.size) (shared.tag (shared.green)))))))
+(define (drop) : unit
+  (let [unused_one 1]
+    (shared.res 1)
+    unit))
+(define (main) : i64
+  (sum))
+(test entry (unless (= (sum) 20) (string.tl_oob_abort)))
+end-file
+cwd {{dir}}
+sh CCV_x=$(printf %s "{{each}}" | cut -d- -f1); CCV_y=$(printf %s "{{each}}" | cut -d- -f2)
+step check
+sh printf '%s\n' {{x}}/ok.tl {{y}}/ok.tl {{x}}/err.tl {{y}}/ok.tl {{y}}/err.tl {{x}}/ok.tl > "{{dir}}/check.txt"
+run check --batch check.txt --stdlib-root "{{root}}/stdlib" --target {{host-target}}
+exit 0
+stdout count-fixed = 4 Type checking passed!
+stdout count-fixed = 1 call arity mismatch: shared.make expected 1 argument, got 2 arguments
+stdout count-fixed = 1 call arity mismatch: shared.make expected 2 arguments, got 1 argument
+step check-source
+run check --batch check.txt --stdlib-root "{{root}}/stdlib" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+stdout count-fixed = 4 Type checking passed!
+stdout count-fixed = 1 call arity mismatch: shared.make expected 1 argument, got 2 arguments
+stdout count-fixed = 1 call arity mismatch: shared.make expected 2 arguments, got 1 argument
+step compile
+sh printf '%s\n' "{{x}}/ok.tl|1.s" "{{y}}/ok.tl|2.s" "{{x}}/ok.tl|3.s" > "{{dir}}/compile.txt"
+run compile --batch compile.txt --stdlib-root "{{root}}/stdlib" --target {{host-target}}
+exit 0
+run compile {{x}}/ok.tl -o x.s --stdlib-root "{{root}}/stdlib" --target {{host-target}}
+exit 0
+run compile {{y}}/ok.tl -o y.s --stdlib-root "{{root}}/stdlib" --target {{host-target}}
+exit 0
+sh cd "{{dir}}" && cmp 1.s x.s && cmp 2.s y.s && cmp 3.s x.s && ! cmp -s x.s y.s
+step test
+sh printf '%s\n' {{x}}/ok.tl {{y}}/ok.tl {{x}}/shared.tl {{y}}/shared.tl > "{{dir}}/test.txt"
+run test --batch test.txt --stdlib-root "{{root}}/stdlib" --target {{host-target}}
+exit 0
+step lint
+run lint {{x}}/ok.tl {{y}}/ok.tl {{x}}/ok.tl --format flat --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains a/ok.tl:10:5: unused must-use value of type shared/R
+stdout not-contains b/ok.tl:10:5: unused must-use value
+
+# Nothing resets between two inputs of a REPL session: a declaration that was
+# rejected leaves nothing behind for the next one of the same name.
+case same-name-repl-inputs
+file repl.in
+(defstruct P (x Missing) (y i64))
+(defstruct P (y bool) (x i64) (z i64))
+.type (P true 1 2).x
+(defmacro (mks [n : Expr] [t : Expr]) : Decls `(begin (defstruct ,n (v ,t) (w i64))))
+(mks Box Missing)
+(mks Box bool)
+.type (Box true 3).v
+(+ (P true 5 2).x (Box true 3).w)
+.exit
+end-file
+run repl < "{{dir}}/repl.in"
+exit 0
+stdout contains i64
+stdout contains bool
+stdout contains 8
+stderr count-fixed = 2 unknown type Missing
+stderr not-contains mismatch
