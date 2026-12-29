@@ -338,6 +338,34 @@
   ;; The record is committed; a conventional copy could not be updated.
   (ViewsFailed String))
 
+(define (empty-dir? [d : (& rooted.Directory)]) : bool
+  (match (gen.list-names d)
+    [(Listed ns) (= (array-length ns) 0)]
+    [(Unlisted) false]))
+
+;: Remove a leftover package scratch stage. A killed sealed Windows external
+;: link leaves its empty private `o.obj.link-cwd` working directory inside the
+;: stage; remove it only when empty, never recursing into subdirectories.
+(define (remove-stage-in! [p : (& a rooted.Directory)] [n : (& b str)]) : bool
+  (gen.remove-entry-dir-in!
+    p
+    n
+    (lambda ([d : (& rooted.Directory)]) : bool
+      (match (gen.list-names d)
+        [(Unlisted) false]
+        [(Listed ns)
+          (let
+            [ok : bool true]
+            (for [e (& ns)]
+              (unless
+                (and
+                  (gen.safe-component? e)
+                  (if (string.eq e "o.obj.link-cwd")
+                    (gen.remove-entry-dir-in! d e empty-dir?)
+                    (gen.remove-file-in! d e)))
+                (set! ok false)))
+            ok)]))))
+
 ;: The scratch directory a dirty build links into: a fresh stage beneath the
 ;: generations directory, after removing every stage a killed writer left.
 (define (begin-scratch! [txn : (&mut gen.Txn)] [dir : (& str)]) : gen.Staged
@@ -346,7 +374,7 @@
     (& generations-child)
     (lambda ([n : (& str)]) : bool
       (gen.record-stage? n (& record-suffix)))
-    gen.remove-generation-in!)
+    remove-stage-in!)
   (gen.create-stage! txn dir (& generations-child)))
 
 (defenum Side

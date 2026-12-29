@@ -95,7 +95,7 @@ grep -F '/DEFAULTLIB:libcmt.lib names a library that is not on the link' "$DIR/c
     { cat "$DIR/c.events" >&2; fail 'missing /DEFAULTLIB diagnostic'; }
 grep -F '"tool":"typelisp-static-pe-v1","exit_code":1' "$DIR/c.events" >/dev/null ||
     { cat "$DIR/c.events" >&2; fail '/DEFAULTLIB did not fail directly in typelisp-static-pe-v1'; }
-if grep -F 'Windows host linker selected for' "$DIR/c.events" >/dev/null; then
+if grep -F 'Windows external linker selected for' "$DIR/c.events" >/dev/null; then
     cat "$DIR/c.events" >&2
     fail '/DEFAULTLIB unexpectedly fell back to the host linker'
 fi
@@ -106,7 +106,7 @@ if build n/app.exe inline.tl --debug; then fail 'an inlining /Z7 library linked 
 grep -F 'inlinee lines (C13 subsection 0xf6) are not supported yet' "$DIR/n.events" >/dev/null &&
     grep -F '"tool":"typelisp-static-pe-v1","exit_code":1' "$DIR/n.events" >/dev/null ||
     { cat "$DIR/n.events" >&2; fail 'the inlining library did not fail directly in typelisp-static-pe-v1'; }
-if grep -F 'Windows host linker selected for' "$DIR/n.events" >/dev/null; then
+if grep -F 'Windows external linker selected for' "$DIR/n.events" >/dev/null; then
     cat "$DIR/n.events" >&2
     fail 'the inlining library unexpectedly fell back to the host linker'
 fi
@@ -259,7 +259,7 @@ if build t/app.exe ts.tl --debug; then fail 'a type-server library linked withou
 grep -F '/Zi type server PDB `compiler.pdb` is not supported; compile with /Z7' "$DIR/t.events" >/dev/null &&
     grep -F '"tool":"typelisp-static-pe-v1","exit_code":1' "$DIR/t.events" >/dev/null ||
     { cat "$DIR/t.events" >&2; fail 'the type-server library did not fail directly in typelisp-static-pe-v1'; }
-if grep -F 'Windows host linker selected for' "$DIR/t.events" >/dev/null; then
+if grep -F 'Windows external linker selected for' "$DIR/t.events" >/dev/null; then
     cat "$DIR/t.events" >&2
     fail 'the type-server library unexpectedly fell back to the host linker'
 fi
