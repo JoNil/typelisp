@@ -10420,7 +10420,18 @@
                 (cond
                   [(tc-type-copyable-ref? ctx (& entry.ty))
                     (typed.typed-view-none)]
-                  [(tc-selected-type-loan-free? part) (typed.typed-view-loan)]
+                  ;; An arena's region is no loan the part holds (#12863).
+                  [(or
+                      (tc-selected-type-loan-free? part)
+                      (tc-selected-value-type-supported?
+                        ctx
+                        (&
+                          (tc-selected-arena-erase
+                            ctx
+                            (&
+                              (typed.typed-arena-regions-copy (& (deref store))))
+                            part))))
+                    (typed.typed-view-loan)]
                   [cursor.owned? (typed.typed-view-none)]
                   [else
                     (match (& part)
