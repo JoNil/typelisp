@@ -1,0 +1,476 @@
+# An entry file without a `(module ...)` line that another file imports is one
+# module, named by its path below the package or below its own directory (SPEC
+# 4.4.1): whatever path starts it, whatever name imports it, in every import
+# order. It used to be loaded twice (#12907), or kept no name, so that a
+# package lost its functions (#12897), a function value read code bytes
+# (#12929) and its types and macros could not be named (#12930).
+do none
+target -
+opt -
+
+file program.sh
+# program.sh FORM DIR NAME [PREFIX]: writes DIR/main.tl, which gives 7 through
+# DIR/user.tl, and that file, which imports the entry as NAME. PREFIX goes before
+# the entry's own imports.
+set -eu
+form=$1 d=$2 name=$3 p=${4-}
+mkdir -p "$d"
+import="(import $name as e)" top= use='(e.seven)' body='(u.use)'
+case $form in
+  call) ;;
+  value) use='(let [f e.seven] (f))' ;;
+  argument) use='(e.apply e.seven)' ;;
+  global) use='e.seventh' ;;
+  state) use='(begin (e.put 7) 0)' body='(begin (u.use) state)' ;;
+  struct) use='(let [s : e.S (e.S 7)] s.a)' ;;
+  variant) use='(match (e.V.B 7) [(e.V.A) 1] [(e.V.B n) n])' ;;
+  macro) use='(e.mac)' ;;
+  template) top='(import (e.copy i64) as c)' use='(c.same 7)' ;;
+  item) import="(import $name.seven)" use='(seven)' ;;
+  flat) import="(import $name.*)" use='(let [s : S (S 7)] (if (= s.a (mac)) (seven) 1))' ;;
+  full) import="(import $name)" use="(let [s : $name.S ($name.S 7)] (if (= s.a ($name.mac)) ($name.seven) 1))" ;;
+  second) import="(import ${p}third as t)" use='(t.use)' ;;
+  *) echo "unknown form $form" >&2; exit 2 ;;
+esac
+cat > "$d/main.tl" <<END
+(import stdlib.comptime)
+(import ${p}user as u)
+(cfg test (import stdlib.test))
+(define seventh : i64 7)
+(define state : i64 0)
+(define (put [v : i64]) : unit (set! state v))
+(define (seven) : i64 7)
+(define (apply [f : (-> i64)]) : i64 (f))
+(defstruct S (a i64))
+(defenum V (A) (B i64))
+(defmacro (mac) : i64 \`7)
+(defmacro (copy [T : type]) : Module \`(begin (module copy-i64) (define (same [x : ,T]) : ,T x)))
+(define (main) : i64 $body)
+(test value (test.assert-i64-eq (main) 7 "value"))
+END
+printf '%s\n' "$import" "$top" "(define (use) : i64 $use)" > "$d/user.tl"
+printf '%s\n' "(import $name as e)" '(define (use) : i64 (e.seven))' > "$d/third.tl"
+end-file
+
+file want.sh
+# want.sh STATUS TEXT COMMAND...: the command's exit status and a text it prints,
+# with the prebuilt and the source stdlib.
+set -eu
+want=$1 text=$2; shift 2
+for route in "" --no-prebuilt-stdlib; do
+  status=0
+  out=$("$@" $route 2>&1 < /dev/null) || status=$?
+  [ "$status" -eq "$want" ] || { echo "exit $status, want $want: $* $route" >&2; echo "$out" >&2; exit 1; }
+  case $out in *"$text"*) ;; *) echo "no \`$text\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+done
+end-file
+
+file lsp.sh
+# lsp.sh COMPILER DIR URI: opens DIR/main.tl, then DIR/user.tl without its import
+# of the entry, with it, without it and with it again.
+set -eu
+text() { sed 's/\\/\\\\/g; s/"/\\"/g' "$1" | awk '{ printf "%s\\n", $0 }'; }
+frame() { printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"; }
+open() { frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$1\",\"version\":1,\"text\":\"$2\"}}}"; }
+change() { frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$1\",\"version\":$2},\"contentChanges\":[{\"text\":\"$3\"}]}}"; }
+main=$(text "$2/main.tl") with=$(text "$2/user.tl") without='(define (use) : i64 7)'
+{
+  frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$3\"}}"
+  open "$3/user.tl" "$without"
+  open "$3/main.tl" "$main"
+  change "$3/user.tl" 2 "$with"
+  change "$3/main.tl" 2 "$main;"
+  change "$3/user.tl" 3 "$without"
+  change "$3/main.tl" 3 "$main;;"
+  change "$3/user.tl" 4 "$with"
+  change "$3/main.tl" 4 "$main;;;"
+  frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+} | "$1" lsp
+end-file
+
+case entry-back-import-program
+each call value argument global state struct variant macro template item flat full second
+sh sh "{{work}}/program.sh" {{each}} "{{dir}}/x" main
+cwd {{dir}}
+step run
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run x/main.tl
+step test
+exec sh "{{work}}/want.sh" 0 "1 passed; 0 failed" "{{compiler}}" test x/main.tl
+
+# Every spelling of the entry's path, from above its directory and from inside.
+case entry-back-import-spellings
+sh sh "{{work}}/program.sh" struct "{{dir}}/x" main
+cwd {{dir}}
+step above
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run ./x/main.tl --opt-level 0
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run "{{dir}}/x/main.tl"
+exec sh "{{work}}/want.sh" 0 "1 passed; 0 failed" "{{compiler}}" test ./x/main.tl
+cwd {{dir}}/x
+step inside
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run main.tl
+exec sh "{{work}}/want.sh" 0 "1 passed; 0 failed" "{{compiler}}" test main.tl
+
+# Only another module uses the entry's declarations.
+case entry-back-import-package
+each call value argument global state struct variant macro template item flat full second
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin))
+end-file
+sh sh "{{work}}/program.sh" {{each}} "{{dir}}/app/src" src.main src.
+cwd {{dir}}/app
+step relative
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run
+step absolute
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --manifest-path "{{dir}}/app/typelisp.pkg"
+
+# The other commands, and the entry's name without the directory.
+case entry-back-import-package-commands
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin))
+end-file
+sh sh "{{work}}/program.sh" struct "{{dir}}/app/src" src.main src.
+cwd {{dir}}/app
+step check
+exec sh "{{work}}/want.sh" 0 "" "{{compiler}}" check
+step test
+exec sh "{{work}}/want.sh" 0 "1 passed; 0 failed" "{{compiler}}" test
+sh sh "{{work}}/program.sh" struct "{{dir}}/app/src" main src.
+step short-name
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --manifest-path "{{dir}}/app/typelisp.pkg"
+
+# A dependency imported after the file that imports the entry back.
+case entry-back-import-before-dependency
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(define (one) : i64 1)
+end-file
+file app/src/h.tl
+(import src.main as e)
+(define (use) : i64 (e.six))
+end-file
+file app/src/main.tl
+(import src.h as h)
+(import dep.src.lib as d)
+(define (six) : i64 6)
+(define (main) : i64 (+ (h.use) (d.one)))
+end-file
+cwd {{dir}}
+step run
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --manifest-path app/typelisp.pkg
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --manifest-path "{{dir}}/app/typelisp.pkg"
+
+# Two names for the entry in one program: one copy in either import order.
+case entry-back-import-two-names
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin))
+end-file
+file app/src/long.tl
+(import src.main as e)
+(define (run) : unit (e.add 3))
+end-file
+file app/src/short.tl
+(import main as e)
+(define (run) : unit (e.add 4))
+end-file
+file app/src/main.tl
+(import src.long as a)
+(import src.short as b)
+(define total : i64 0)
+(define (add [v : i64]) : unit (+= total v))
+(define (main) : i64 (begin (a.run) (b.run) total))
+end-file
+cwd {{dir}}/app
+step long-first
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run
+sh printf '%s\n' '(import src.short as b)' '(import src.long as a)' > "{{dir}}/head"; sed 1,2d "{{dir}}/app/src/main.tl" >> "{{dir}}/head"; cp "{{dir}}/head" "{{dir}}/app/src/main.tl"
+step short-first
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run
+
+# One job reuses what another loaded: the entry as a root and as an import.
+case entry-back-import-batch
+sh sh "{{work}}/program.sh" struct "{{dir}}/x" main
+sh printf '%s\n' x/main.tl x/user.tl > "{{dir}}/ab.txt"; printf '%s\n' ./x/user.tl ./x/main.tl > "{{dir}}/ba.txt"
+cwd {{dir}}
+step check
+run check --batch ab.txt
+stdout not-contains error
+run check --batch ba.txt
+stdout not-contains error
+step test
+run test --batch ab.txt
+run test --batch ab.txt --combined
+run test --batch ba.txt --combined
+
+case entry-back-import-lsp
+sh sh "{{work}}/program.sh" struct "{{dir}}/x" main
+sh CCV_root_uri="file:///$(printf %s "{{dir}}" | sed 's|^/||')"
+step edits
+exec sh "{{work}}/lsp.sh" "{{compiler}}" "{{dir}}/x" "{{root-uri}}/x"
+stdout contains publishDiagnostics
+stdout not-contains "severity":1
+
+# The entry holds its name also before an import gives it: a second file of that
+# name is E0305 in either import order, from the package or a dependency. A file
+# that only shares the file name is another module. The right value is 71.
+case entry-back-import-name-taken
+each module-line dependency inside-dependency ok-module-main ok-folder ok-dependency-entry
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file app/src/h.tl
+(import src.main as e)
+(define (use) : i64 (e.seven))
+end-file
+file program.sh
+set -eu
+one='(define (seven) : i64 1)' other=src.other
+echo "$one" > dep/src/lib.tl
+echo '(import dep.src.lib as d) (define (use) : i64 (d.seven))' > app/src/uses.tl
+case $1 in
+  module-line) echo "(module src.main) $one" > app/src/other.tl ;;
+  dependency) echo "(module src.main) $one" > dep/src/lib.tl; other=dep.src.lib ;;
+  inside-dependency)
+    echo "(module src.main) $one" > dep/src/in.tl
+    echo '(import src.in as i) (define (seven) : i64 (i.seven))' > dep/src/lib.tl
+    other=dep.src.lib ;;
+  ok-module-main) echo "(module main) $one" > app/src/other.tl ;;
+  ok-folder) mkdir app/src/x; echo "$one" > app/src/x/main.tl; other=src.x.main ;;
+  ok-dependency-entry)
+    echo "$one" > dep/src/main.tl
+    sed 's/lib.tl/main.tl/' dep/typelisp.pkg > dep/new.pkg && mv dep/new.pkg dep/typelisp.pkg
+    other=dep.src.main ;;
+esac
+a='(import src.h as h)' b="(import $other as o)"
+[ "$2" = ab ] || { b=$a; a="(import $other as o)"; }
+printf '%s\n' "$a" "$b" '(define (seven) : i64 7)' '(define (main) : i64 (+ (* 10 (h.use)) (o.seven)))' > app/src/main.tl
+end-file
+sh mkdir -p "{{dir}}/dep/src"
+sh case {{each}} in ok-*) CCV_want=71; CCV_check=0; CCV_text= ;; *) CCV_want=1; CCV_check=1; CCV_text="error[E0305]: compiler-load: import gives module 'src.main' two sources" ;; esac
+cwd {{dir}}
+sh cd "{{dir}}" && sh program.sh {{each}} ab
+step ab
+exec sh "{{work}}/want.sh" {{check}} "{{text}}" "{{compiler}}" check --manifest-path app/typelisp.pkg
+exec sh "{{work}}/want.sh" {{want}} "{{text}}" "{{compiler}}" run --manifest-path app/typelisp.pkg
+exec sh "{{work}}/want.sh" {{want}} "{{text}}" "{{compiler}}" run --manifest-path "{{dir}}/app/typelisp.pkg"
+sh cd "{{dir}}" && rm -rf app/src/x && sh program.sh {{each}} ba
+step ba
+exec sh "{{work}}/want.sh" {{check}} "{{text}}" "{{compiler}}" check --manifest-path app/typelisp.pkg
+exec sh "{{work}}/want.sh" {{want}} "{{text}}" "{{compiler}}" run --manifest-path app/typelisp.pkg
+exec sh "{{work}}/want.sh" {{want}} "{{text}}" "{{compiler}}" run --manifest-path "{{dir}}/app/typelisp.pkg"
+
+# A file of a package run by its path is named below the package too: the example
+# is `examples.json`, so a dependency may hold `json`. A dot in a directory name
+# changes nothing.
+case entry-back-import-run-by-path
+each examples v1.2
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (json "../json")))
+end-file
+file app/src/main.tl
+(define (main) : i64 0)
+end-file
+file json/typelisp.pkg
+(package (name "json") (version "1") (kind lib) (entry "src/json.tl"))
+end-file
+file json/src/json.tl
+(module json)
+(define (two) : i64 2)
+end-file
+sh mkdir "{{dir}}/app/{{each}}"; printf '%s\n' '(import json as e)' '(define (use) : i64 (e.two))' > "{{dir}}/app/{{each}}/near.tl"
+sh printf '%s\n' '(define (two) : i64 7)' '(define (main) : i64 (+ (* 10 (n.use)) (j.two)))' > "{{dir}}/rest"
+sh printf '%s\n' '(import near as n)' '(import json.src.json as j)' | cat - "{{dir}}/rest" > "{{dir}}/app/{{each}}/json.tl"
+cwd {{dir}}/app
+step near-first
+exec sh "{{work}}/want.sh" 72 "" "{{compiler}}" run {{each}}/json.tl
+exec sh "{{work}}/want.sh" 72 "" "{{compiler}}" run "{{dir}}/app/{{each}}/json.tl"
+sh printf '%s\n' '(import json.src.json as j)' '(import near as n)' | cat - "{{dir}}/rest" > "{{dir}}/app/{{each}}/json.tl"
+step dependency-first
+exec sh "{{work}}/want.sh" 72 "" "{{compiler}}" run {{each}}/json.tl
+cwd {{dir}}/app/{{each}}
+step inside
+exec sh "{{work}}/want.sh" 72 "" "{{compiler}}" run json.tl
+
+# A file of the same name in the working directory has nothing to do with the
+# entry.
+case entry-back-import-name-elsewhere
+file lib.tl
+(define (seven) : i64 1)
+end-file
+file x/lib.tl
+(import own as o)
+(define (seven) : i64 7)
+(define (main) : i64 (o.use))
+end-file
+file x/own.tl
+(import lib as l)
+(define (use) : i64 (l.seven))
+end-file
+cwd {{dir}}
+step run
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run x/lib.tl
+
+# An entry in no package is named by its file name, from everywhere: the package
+# in the working directory is not its own. So a file that says `(module lib)` has
+# the entry's name. The checkout is a package, so this case runs outside it.
+case entry-back-import-foreign-package
+file outside.sh
+# outside.sh: a new folder with no typelisp.pkg above it. TMPDIR may be in one.
+for base in "${TMPDIR:-/tmp}" /tmp "${HOME:-/}" "${USERPROFILE:-/}"; do
+  up=$(cd "$base" 2>/dev/null && pwd -P) || continue
+  while [ ! -e "$up/typelisp.pkg" ] && [ "$up" != "$(dirname "$up")" ]; do up=$(dirname "$up"); done
+  [ -e "$up/typelisp.pkg" ] || { mktemp -d "$base/entry-outside.XXXXXX"; exit; }
+done
+echo "no folder outside every TypeLisp package: tried TMPDIR, /tmp and HOME" >&2
+exit 1
+end-file
+sh CCV_made=$(sh "{{dir}}/outside.sh") && CCV_out=$(cc_native_path "$CCV_made")
+sh mkdir -p "{{out}}/work/deep" "{{out}}/x"; echo '(package (name "app") (version "1") (kind bin))' > "{{out}}/work/typelisp.pkg"
+sh printf '%s\n' '(import own as o)' '(define (seven) : i64 7)' '(define (main) : i64 (o.use))' > "{{out}}/x/lib.tl"
+sh printf '%s\n' '(import lib as l)' '(define (use) : i64 (l.seven))' > "{{out}}/x/own.tl"
+sh printf '%s\n' '(import own as o)' '(import far as f)' '(define (seven) : i64 7)' '(define (main) : i64 (+ (o.use) (f.one)))' > "{{out}}/x/both.tl"
+sh mkdir "{{out}}/y"; cp "{{out}}/x/own.tl" "{{out}}/y/own.tl"; cp "{{out}}/x/both.tl" "{{out}}/y/lib.tl"; rm "{{out}}/x/both.tl"
+sh printf '%s\n' '(module lib)' '(define (one) : i64 1)' > "{{out}}/y/far.tl"
+cwd {{out}}/work
+step named
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run ../x/lib.tl
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run "{{out}}/x/lib.tl"
+step taken
+exec sh "{{work}}/want.sh" 1 "module 'lib' two sources" "{{compiler}}" run ../y/lib.tl
+exec sh "{{work}}/want.sh" 1 "module 'lib' two sources" "{{compiler}}" run "{{out}}/y/lib.tl"
+cwd {{out}}/work/deep
+step deeper
+exec sh "{{work}}/want.sh" 1 "module 'lib' two sources" "{{compiler}}" check ../../y/lib.tl
+cwd {{out}}
+step above
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run x/lib.tl
+exec sh "{{work}}/want.sh" 1 "module 'lib' two sources" "{{compiler}}" run ./y/lib.tl
+cwd {{dir}}
+sh rm -rf "{{out}}"
+
+# A program may import in a cycle. A library can't yet (#12935): the error names
+# the two files and the way out, with and without the module line.
+case entry-back-import-library-cycle
+each none line
+file lib/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file lib/src/own.tl
+(import src.lib as l)
+(define (use) : i64 (l.seven))
+end-file
+file bin.pkg
+(package (name "dep") (version "1") (kind bin) (entry "src/lib.tl"))
+end-file
+sh case {{each}} in line) echo '(module src.lib)' ;; none) ;; esac > "{{dir}}/lib/src/lib.tl"
+sh printf '%s\n' '(import src.own as o)' '(define (seven) : i64 7)' '(define (go) : i64 (o.use))' >> "{{dir}}/lib/src/lib.tl"
+cwd {{dir}}
+step library
+exec sh "{{work}}/want.sh" 1 "modules of a library can't import each other yet, but dep/src/own.tl and dep/src/lib.tl are in an import cycle; move what both need into a third module" "{{compiler}}" build --manifest-path lib/typelisp.pkg
+step program
+sh cp "{{dir}}/bin.pkg" "{{dir}}/lib/typelisp.pkg"; echo '(define (main) : i64 (go))' >> "{{dir}}/lib/src/lib.tl"
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --manifest-path lib/typelisp.pkg
+
+# Back-importing a nameless entry through a symlink or hardlink shares its one
+# module whether started by the real file or the link, and across import forms.
+case entry-back-import-links
+hosts linux
+each alias full flat hard
+file real.tl
+(import user as u)
+(define state : i64 0)
+(define (put [v : i64]) : unit (set! state v))
+(define (main) : i64 (begin (u.use) state))
+end-file
+sh ln -s real.tl "{{dir}}/link.tl" && ln "{{dir}}/real.tl" "{{dir}}/hard.tl"
+sh case {{each}} in alias) printf '%s\n' '(import link as e)' '(define (use) : unit (e.put 7))' ;; full) printf '%s\n' '(module user)' '(import link)' '(define (use) : unit (link.put 7))' ;; flat) printf '%s\n' '(import link.*)' '(define (use) : unit (put 7))' ;; hard) printf '%s\n' '(import hard as e)' '(define (use) : unit (e.put 7))' ;; esac > "{{dir}}/user.tl"
+cwd {{dir}}
+step real
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run real.tl
+step link
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run link.tl
+step hard
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run hard.tl
+
+# Back-importing a nameless package entry through a symlinked directory shares
+# the single entry module with direct imports in either import order.
+case entry-back-import-package-link
+hosts linux
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin))
+end-file
+file app/src/user.tl
+(module src.user)
+(import alt.main as e)
+(define (run) : unit (e.add 3))
+end-file
+file app/src/direct.tl
+(module src.direct)
+(import src.main as e)
+(define (run) : unit (e.add 4))
+end-file
+file app/src/main.tl
+(import src.user as u)
+(import src.direct as d)
+(define total : i64 0)
+(define (add [v : i64]) : unit (+= total v))
+(define (main) : i64 (begin (u.run) (d.run) total))
+end-file
+sh ln -s src "{{dir}}/app/alt"
+cwd {{dir}}
+step link-first
+exec sh "{{work}}/want.sh" 0 "" "{{compiler}}" check --manifest-path app/typelisp.pkg
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --manifest-path app/typelisp.pkg
+sh printf '%s\n' '(import src.direct as d)' '(import src.user as u)' > "{{dir}}/head"; sed 1,2d "{{dir}}/app/src/main.tl" >> "{{dir}}/head"; cp "{{dir}}/head" "{{dir}}/app/src/main.tl"
+step direct-first
+exec sh "{{work}}/want.sh" 0 "" "{{compiler}}" check --manifest-path app/typelisp.pkg
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --manifest-path app/typelisp.pkg
+
+# In `test --batch --combined`, file-index 0 loads last at entry-depth 1: a
+# nameless back-imported entry paired with an unrelated file (including with
+# deferred imports) still shares one module and runs its test once.
+case entry-back-import-batch-combined-unrelated
+sh sh "{{work}}/program.sh" state "{{dir}}/x" main
+file x/dep.tl
+(define (two) : i64 2)
+end-file
+file x/other.tl
+(import dep as d)
+(cfg test (import stdlib.test))
+(test other-ok (test.assert-i64-eq (d.two) 2 "other"))
+end-file
+file y/dep.tl
+(define (two) : i64 2)
+end-file
+file y/other.tl
+(import dep as _d)
+(cfg test (import stdlib.test))
+(test other-lazy (test.assert-i64-eq 2 2 "other-lazy"))
+end-file
+file y/user.tl
+(import main as e)
+(define (seven) : i64 (e.seven))
+end-file
+file y/main.tl
+(import stdlib.comptime)
+(import user as _u)
+(cfg test (import stdlib.test))
+(define (seven) : i64 7)
+(defmacro (seen?) : bool (if (comptime.module-value? "user" "seven") `true `false))
+(test lazy-back (test.assert-i64-eq (if (seen?) (seven) 0) 7 "lazy-back"))
+end-file
+sh printf '%s\n' x/main.tl x/other.tl > "{{dir}}/ab.txt"
+sh printf '%s\n' y/main.tl y/other.tl > "{{dir}}/lazy.txt"
+cwd {{dir}}
+step unrelated
+exec sh "{{work}}/want.sh" 0 "TypeLisp test file: x/main.tl (1 test(s))" "{{compiler}}" test --batch ab.txt --combined
+step lazy
+exec sh "{{work}}/want.sh" 0 "TypeLisp test file: y/main.tl (1 test(s))" "{{compiler}}" test --batch lazy.txt --combined
