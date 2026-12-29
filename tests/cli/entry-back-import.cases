@@ -378,3 +378,58 @@ exec sh "{{work}}/want.sh" 1 "modules of a library can't import each other yet, 
 step program
 sh cp "{{dir}}/bin.pkg" "{{dir}}/lib/typelisp.pkg"; echo '(define (main) : i64 (go))' >> "{{dir}}/lib/src/lib.tl"
 exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --manifest-path lib/typelisp.pkg
+
+# Back-importing a nameless entry through a symlink or hardlink shares its one
+# module whether started by the real file or the link, and across import forms.
+case entry-back-import-links
+hosts linux
+each alias full flat hard
+file real.tl
+(import user as u)
+(define state : i64 0)
+(define (put [v : i64]) : unit (set! state v))
+(define (main) : i64 (begin (u.use) state))
+end-file
+sh ln -s real.tl "{{dir}}/link.tl" && ln "{{dir}}/real.tl" "{{dir}}/hard.tl"
+sh case {{each}} in alias) printf '%s\n' '(import link as e)' '(define (use) : unit (e.put 7))' ;; full) printf '%s\n' '(module user)' '(import link)' '(define (use) : unit (link.put 7))' ;; flat) printf '%s\n' '(import link.*)' '(define (use) : unit (put 7))' ;; hard) printf '%s\n' '(import hard as e)' '(define (use) : unit (e.put 7))' ;; esac > "{{dir}}/user.tl"
+cwd {{dir}}
+step real
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run real.tl
+step link
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run link.tl
+step hard
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run hard.tl
+
+# Back-importing a nameless package entry through a symlinked directory shares
+# the single entry module with direct imports in either import order.
+case entry-back-import-package-link
+hosts linux
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin))
+end-file
+file app/src/user.tl
+(module src.user)
+(import alt.main as e)
+(define (run) : unit (e.add 3))
+end-file
+file app/src/direct.tl
+(module src.direct)
+(import src.main as e)
+(define (run) : unit (e.add 4))
+end-file
+file app/src/main.tl
+(import src.user as u)
+(import src.direct as d)
+(define total : i64 0)
+(define (add [v : i64]) : unit (+= total v))
+(define (main) : i64 (begin (u.run) (d.run) total))
+end-file
+sh ln -s src "{{dir}}/app/alt"
+cwd {{dir}}
+step link-first
+exec sh "{{work}}/want.sh" 0 "" "{{compiler}}" check --manifest-path app/typelisp.pkg
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --manifest-path app/typelisp.pkg
+sh printf '%s\n' '(import src.direct as d)' '(import src.user as u)' > "{{dir}}/head"; sed 1,2d "{{dir}}/app/src/main.tl" >> "{{dir}}/head"; cp "{{dir}}/head" "{{dir}}/app/src/main.tl"
+step direct-first
+exec sh "{{work}}/want.sh" 0 "" "{{compiler}}" check --manifest-path app/typelisp.pkg
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --manifest-path app/typelisp.pkg
