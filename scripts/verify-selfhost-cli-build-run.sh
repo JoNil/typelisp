@@ -22,4 +22,5 @@ CODEGEN_CASES_WORKDIR=${CODEGEN_CASES_WORKDIR:-$ROOT/target}
 export CODEGEN_CASES_WORKDIR
 exec scripts/run-memory-bounded.sh --limit-mib 8192 \
     --report "$ROOT/target/selfhost-build-run.memory" -- \
+    env TYPELISP_CODEGEN_CASES_SHARE_FRAGMENTS=1 \
     sh scripts/verify-codegen-cases.sh tests/cli/selfhost-surface.cases tests/cli/selfhost-build-run.cases tests/cli/nested-staticlib-deps.cases tests/cli/selfhost-defaults.cases tests/cli/selfhost-run-child-lifetime.cases
