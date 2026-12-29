@@ -95,24 +95,29 @@
 
 (cfg
   windows
-  (extern (tlci-pages-win-virtual-alloc
-    [address : i64]
-    [size : i64]
-    [allocation-type : i32]
-    [protect : i32]) : i64 (:symbol "VirtualAlloc")))
+  (unsafe
+    (extern (tlci-pages-win-virtual-alloc
+      [address : i64]
+      [size : i64]
+      [allocation-type : i32]
+      [protect : i32]) : i64 (:symbol "VirtualAlloc"))))
+
 (cfg
   windows
-  (extern (tlci-pages-win-virtual-protect
-    [address : i64]
-    [size : i64]
-    [new-protect : i32]
-    [old-protect : (MutPtr i32)]) : i32 (:symbol "VirtualProtect")))
+  (unsafe
+    (extern (tlci-pages-win-virtual-protect
+      [address : i64]
+      [size : i64]
+      [new-protect : i32]
+      [old-protect : (MutPtr i32)]) : i32 (:symbol "VirtualProtect"))))
+
 (cfg
   windows
-  (extern (tlci-pages-win-virtual-free
-    [address : i64]
-    [size : i64]
-    [free-type : i32]) : i32 (:symbol "VirtualFree")))
+  (unsafe
+    (extern (tlci-pages-win-virtual-free
+      [address : i64]
+      [size : i64]
+      [free-type : i32]) : i32 (:symbol "VirtualFree"))))
 
 (define (tlci-pages-round-size [byte-count : i64]) : i64
   (bit-and (+ byte-count (- tlci-pages-page-size 1)) (- 0 tlci-pages-page-size)))
@@ -182,11 +187,12 @@
 (cfg
   windows
   (define (tlci-pages-windows-allocate-rw [size : i64]) : i64
-    (tlci-pages-win-virtual-alloc
-      0
-      size
-      tlci-pages-windows-mem-commit-reserve
-      tlci-pages-windows-page-readwrite)))
+    (unsafe
+      (tlci-pages-win-virtual-alloc
+        0
+        size
+        tlci-pages-windows-mem-commit-reserve
+        tlci-pages-windows-page-readwrite))))
 
 (cfg
   windows
@@ -194,12 +200,16 @@
     (let
       [old : (__tl_dyn-array i32) (__tl_make-array i32 1)]
       [ok : i32
-        (tlci-pages-win-virtual-protect
-          region.addr
-          region.size
-          protect
+        (let
+          [old-protect : (MutPtr i32)
+            (unsafe
+              (ptr-cast (__tl_array-data old) : (MutPtr i32)))]
           (unsafe
-            (ptr-cast (__tl_array-data old) : (MutPtr i32))))]
+            (tlci-pages-win-virtual-protect
+              region.addr
+              region.size
+              protect
+              old-protect)))]
       (not (= ok (cast 0 : i32))))))
 
 (cfg
@@ -207,10 +217,11 @@
   (define (tlci-pages-windows-release [region : TlciPageRegion]) : bool
     (not
       (=
-        (tlci-pages-win-virtual-free
-          region.addr
-          0
-          tlci-pages-windows-mem-release)
+        (unsafe
+          (tlci-pages-win-virtual-free
+            region.addr
+            0
+            tlci-pages-windows-mem-release))
         (cast 0 : i32)))))
 
 (define (tlci-pages-platform-allocate-rw [size : i64]) : i64

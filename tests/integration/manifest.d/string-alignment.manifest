@@ -1,0 +1,4 @@
+# Native integration cases: aligned and unaligned byte spans in stdlib.string.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+string_alignment|all|0,1,2|tests/integration/string_alignment.tl|42|-|-|stdlib/string.tl|stage-stdlib

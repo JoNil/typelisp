@@ -55,11 +55,20 @@
 ;; renderable names.
 ;: Low-level arena hooks retain the explicit non-local reset/destroy protocols;
 ;: persistent allocation extents use the typed arena leaf above.
-(extern (tl_arena_make) : i64)
-(extern (tl_arena_current) : i64)
-(extern (tl_region_mark) : i64)
-(extern (tl_oob_abort) : never)
-(extern (intern-runtime-abort-string [message : String]) : never (:symbol "tl_abort_string"))
+(unsafe
+  (extern (tl_arena_make) : i64 (:safe)))
+
+(unsafe
+  (extern (tl_arena_current) : i64 (:safe)))
+
+(unsafe
+  (extern (tl_region_mark) : i64 (:safe)))
+
+(unsafe
+  (extern (tl_oob_abort) : never (:safe)))
+
+(unsafe
+  (extern (intern-runtime-abort-string [message : String]) : never (:symbol "tl_abort_string") (:safe)))
 
 (unsafe
   (extern (tl_arena_set [arg0 : i64]) : unit))

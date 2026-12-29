@@ -141,29 +141,42 @@
 
 (cfg
   compiler-arena-debug
-  (extern (tl_arena_debug_protect_never_reset [handle : i64]) : unit (:symbol "tl_arena_debug_protect_never_reset")))
+  (unsafe
+    (extern (tl_arena_debug_protect_never_reset [handle : i64]) : unit (:symbol "tl_arena_debug_protect_never_reset"))))
+
 (cfg
   compiler-arena-debug
-  (extern (tl_arena_debug_assert_pool_install [handle : i64]) : unit (:symbol "tl_arena_debug_assert_pool_install")))
+  (unsafe
+    (extern (tl_arena_debug_assert_pool_install [handle : i64]) : unit (:symbol "tl_arena_debug_assert_pool_install"))))
 
 (define (compiler-arena-debug-protect-never-reset! [_handle : i64]) : unit
-  (cfg compiler-arena-debug (tl_arena_debug_protect_never_reset _handle) unit))
+  (cfg
+    compiler-arena-debug
+    (unsafe
+      (tl_arena_debug_protect_never_reset _handle))
+    unit))
 
 (cfg
   compiler-arena-debug
-  (extern (tl_arena_debug_retire_protected [handle : i64]) : unit (:symbol "tl_arena_debug_retire_protected")))
+  (unsafe
+    (extern (tl_arena_debug_retire_protected [handle : i64]) : unit (:symbol "tl_arena_debug_retire_protected"))))
 
 ;; Only an explicit terminal owner boundary may call this after unpublishing
 ;; every retained view. Ordinary destroy/reset remains forbidden in debug mode.
 (define (compiler-arena-retire-protected-owner! [handle : i64]) : unit
   (cfg
     compiler-arena-debug
-    (tl_arena_debug_retire_protected handle)
+    (unsafe
+      (tl_arena_debug_retire_protected handle))
     (unsafe
       (arena.tl_arena_destroy handle))))
 
 (define (compiler-arena-debug-assert-pool-install! [_handle : i64]) : unit
-  (cfg compiler-arena-debug (tl_arena_debug_assert_pool_install _handle) unit))
+  (cfg
+    compiler-arena-debug
+    (unsafe
+      (tl_arena_debug_assert_pool_install _handle))
+    unit))
 
 ;; Compiler AST pool storage starts with 16 MiB instead of a general arena's
 ;; 64 MiB. Larger inputs append general chunks that pack multiple segments.

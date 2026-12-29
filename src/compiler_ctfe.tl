@@ -57,7 +57,9 @@
   ;; to this owning compiler-job arena before publishing a replacement array.
   (map-storage-arena i64)
   (expansion-module-id i64)
-  (shared-local-ordinal i64))
+  (shared-local-ordinal i64)
+  ;; What each call head of the running transformer calls, or 0.
+  (call-targets i64))
 
 (defstruct CompilerCtfeMacroState
   (address i64))
@@ -84,6 +86,7 @@
         (ci.InternSourceNameSessionHandle 0)
         (arena.tl_arena_current)
         -1
+        0
         0))
     (CompilerCtfeMacroState
       (cast
@@ -348,6 +351,14 @@
   (unsafe
     (deref (compiler-ctfe-macro-state-view state)).result-may-contain-macro))
 
+(define (ctfe-macro-call-targets [state : CompilerCtfeMacroState]) : i64
+  (unsafe
+    (deref (compiler-ctfe-macro-state-view state)).call-targets))
+
+(define (ctfe-macro-call-targets-set! [s : CompilerCtfeMacroState] [t : i64]) : unit
+  (unsafe
+    (set! (deref (compiler-ctfe-macro-state-ptr s)).call-targets t)))
+
 (define (ctfe-macro-provenance-callee-base-name-id
   [session : cis.InternStructuralSessionHandle]
   [name-id : i64]) : i64
@@ -543,6 +554,19 @@
     (ctfe-builtin "string-ref")
     (ctfe-builtin "char-at")))
 
+(define (ctfe-builtin-string-eq-id? [name-id : i64]) : bool
+  (ctfe-builtin-id-any3?
+    name-id
+    (ctfe-builtin "__tl_string_eq")
+    (ctfe-builtin "string-eq")
+    (ctfe-builtin "string=?")))
+
+(define (ctfe-builtin-string-to-int-id? [name-id : i64]) : bool
+  (ctfe-builtin-id-any2?
+    name-id
+    (ctfe-builtin "__tl_string_to_int")
+    (ctfe-builtin ">int")))
+
 (define (ctfe-builtin-string-build-id? [name-id : i64]) : bool
   (ctfe-builtin-id-any2?
     name-id
@@ -666,75 +690,6 @@
     (ctfe-builtin-sequence-length-id? name-id)
     (ctfe-builtin-sequence-nth-id? name-id)
     (ctfe-builtin-expr-binding-clause-inspector-id? name-id)))
-
-(define (ctfe-comptime-syntax-helper-id? [name-id : i64]) : bool
-  (ctfe-builtin-refresh!)
-  (or
-    (ctfe-builtin-id-any4?
-      name-id
-      (ctfe-builtin "string-append")
-      (ctfe-builtin "string-concat")
-      (ctfe-builtin "int->string")
-      (ctfe-builtin "comptime-error"))
-    (ctfe-builtin-id-any4?
-      name-id
-      (ctfe-builtin "expr-bool")
-      (ctfe-builtin "expr-int")
-      (ctfe-builtin "expr-string")
-      (ctfe-builtin "expr-var"))
-    (ctfe-builtin-id-any4?
-      name-id
-      (ctfe-builtin "expr-struct-get")
-      (ctfe-builtin "expr-tuple-ref")
-      (ctfe-builtin "expr-struct-set")
-      (ctfe-builtin "expr-splice"))
-    (ctfe-builtin-id-any4?
-      name-id
-      (ctfe-builtin "expr-if")
-      (ctfe-builtin "pattern-wildcard")
-      (ctfe-builtin "pattern-binding")
-      (ctfe-builtin "pattern-variant"))
-    (ctfe-builtin-id-any4?
-      name-id
-      (ctfe-builtin "pattern-list-empty")
-      (ctfe-builtin "pattern-list-cons")
-      (ctfe-builtin "match-arm")
-      (ctfe-builtin "match-arm-list-empty"))
-    (ctfe-builtin-id-any4?
-      name-id
-      (ctfe-builtin "match-arm-list-cons")
-      (ctfe-builtin "expr-match")
-      (ctfe-builtin "expr-type")
-      (ctfe-builtin "type-info"))
-    (ctfe-builtin-id-any4?
-      name-id
-      (ctfe-builtin "module-name")
-      (ctfe-builtin "module-export-macro?")
-      (ctfe-builtin "module-hook")
-      (ctfe-builtin "pattern-list-bindings"))
-    (ctfe-builtin-id-any2?
-      name-id
-      (ctfe-builtin "pattern-binding-typed")
-      (ctfe-builtin "expr-resource-scope"))
-    (ctfe-builtin-id-any2?
-      name-id
-      (ctfe-builtin "expr-let-scope")
-      (ctfe-builtin "expr-set-var"))
-    (ctfe-builtin-id-any3?
-      name-id
-      (ctfe-builtin "expr-begin-unit")
-      (ctfe-builtin "expr-not")
-      (ctfe-builtin "expr-while"))
-    (= name-id (ctfe-builtin "syntax-name-fresh"))
-    (= name-id (ctfe-builtin "type-expr"))
-    (ctfe-builtin-id-any3?
-      name-id
-      (ctfe-builtin "expr-borrow")
-      (ctfe-builtin "expr-array-ref")
-      (ctfe-builtin "expr-replace"))
-    (ctfe-builtin-inspector-id? name-id)
-    (ctfe-builtin-expr-clause-list-inspector-id? name-id)
-    (ctfe-builtin-expr-binding-clause-list-inspector-id? name-id)))
 
 (defmacro (ctfe-private-string-length [text : Expr]) : i64
   `(string.string-length ,text))
@@ -2700,42 +2655,6 @@
             (set! same false)))
         same))))
 
-(define (ctfe-string-has-module-separator? [name : String]) : bool
-  (let
-    [i : i64 0]
-    [n : i64 (ctfe-private-string-length name)]
-    [found : bool false]
-    (while (and (not found) (< i n))
-      (let
-        [c : i64 (cast (ctfe-private-string-ref name i) : i64)]
-        (if (or (= c 46) (= c 47))
-          (set! found true)
-          (+= i 1))))
-    found))
-
-(define (ctfe-string-contains-string-token? [name : (& str)]) : bool
-  (let
-    [i : i64 0]
-    [n : i64 (ctfe-private-string-length name)]
-    [found : bool false]
-    (while (and (not found) (<= (+ i 6) n))
-      (if (and
-        (= (cast (ctfe-private-string-ref name i) : i64) 115)
-        (= (cast (ctfe-private-string-ref name (+ i 1)) : i64) 116)
-        (= (cast (ctfe-private-string-ref name (+ i 2)) : i64) 114)
-        (= (cast (ctfe-private-string-ref name (+ i 3)) : i64) 105)
-        (= (cast (ctfe-private-string-ref name (+ i 4)) : i64) 110)
-        (= (cast (ctfe-private-string-ref name (+ i 5)) : i64) 103))
-        (set! found true)
-        (+= i 1)))
-    found))
-
-(define (ctfe-string-helper-candidate-name-id? [name : (& str)] [name-id : i64]) : bool
-  (or
-    (ctfe-string-contains-string-token? name)
-    (ctfe-builtin-string-ref-id? name-id)
-    (ctfe-builtin-string-length-id? name-id)))
-
 (define (ctfe-hygiene-enabled-id) : i64
   -2)
 
@@ -2803,21 +2722,6 @@
         (set! found i)
         (+= i 1)))
     found))
-
-(define (ctfe-hygiene-global-call-name [name : (& str)]) : String
-  (if (ctfe-string-prefix? name (ctfe-hygiene-global-prefix))
-    (let
-      [payload : String (ctfe-hygiene-global-base name)]
-      [sep : i64 (ctfe-hygiene-context-separator-index (& payload))]
-      (if (< sep 0)
-        payload
-        (let
-          [start : i64 (+ sep 1)]
-          (string.substring
-            payload
-            start
-            (- (ctfe-private-string-length payload) start)))))
-    (string.copy name)))
 
 (define (ctfe-symbol-module-key [module : String] [name : String]) : String
   (if (= (ctfe-private-string-length module) 0)
@@ -3622,6 +3526,15 @@
         [b (box (CtfeKinds owner (ctfe_key_map.with-capacity 8) undo 0 0))]
         (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))))))
 
+;; Empty KINDS, which nothing is probing, and keep its storage.
+(define (ctfe-kinds-clear! [kinds : i64]) : unit
+  (unsafe
+    (let
+      [cell (int->ptr (cast kinds : u64) : (MutPtr CtfeKinds))]
+      [s (ptr-read cell)]
+      (ctfe_key_map.clear-ref! (&mut s.map))
+      (ptr-write! cell s))))
+
 ;; The reserved writer slot and mask for each 25-bit endpoint of a run.
 (define ctfe-kinds-writer-occ : i64
   33554431)
@@ -3870,7 +3783,9 @@
 ;; occurrence (today the callee's expression id), next to the scalar kinds.
 ;; A fact is (+ (* payload 4) tag): a builtin or supported stdlib helper by its
 ;; canonical name id, a declaration (function or constructor) that is no
-;; compile-time helper, or a runtime local. A map the checker filled is marked,
+;; compile-time helper (one more than the id of an ordinary function's module,
+;; where a macro body calls it), a runtime local, or, with payload
+;; 1, a name its module does not bind. A map the checker filled is marked,
 ;; and in it a call without a fact is no helper either.
 (define (ctfe-call-target-builtin) : i64
   1)
@@ -3880,6 +3795,9 @@
 
 (define (ctfe-call-target-local) : i64
   3)
+
+(define (ctfe-call-target-unbound) : i64
+  0)
 
 (define (ctfe-call-target-key [occurrence : i64]) : i64
   (+ (shl 1 60) occurrence))
@@ -3902,6 +3820,14 @@
     (if (= fact 16)
       -1
       fact)))
+
+;; The helper that call head FUNC of the running transformer calls, or -1.
+(define (ctfe-macro-call-helper-id [s : CompilerCtfeMacroState] [func : i64]) : i64
+  (let
+    [fact (ctfe-call-target (ctfe-macro-call-targets s) func)]
+    (if (= (ctfe-call-target-tag fact) (ctfe-call-target-builtin))
+      (ctfe-call-target-payload fact)
+      -1)))
 
 (define (ctfe-call-targets-checked! [kinds : i64]) : unit
   (ctfe-kinds-put! kinds (ctfe-call-target-key -1) 1))
@@ -7666,83 +7592,6 @@
 ;; compiler-owned provenance/type metadata. Simple public inspectors are routed
 ;; through source-shaped match bodies below so their behavior follows the
 ;; ordinary stdlib.comptime definitions.
-;; Whether `name` is `base` qualified by a spelling of the `stdlib.string` module.
-;; It takes no string view: those are never freed.
-(define (ctfe-stdlib-string-helper-name? [name : (& name str)] [base : (& str)]) : bool
-  (let
-    [dot : i64
-      (- (string.string-length name) (+ (string.string-length base) 1))]
-    (and
-      (ctfe-string-slice-eq? name (+ dot 1) base)
-      (or
-        (ctfe-string-slice-eq? name dot ".")
-        (ctfe-string-slice-eq? name dot "/"))
-      (or
-        (and (= dot 6) (ctfe-string-slice-eq? name 0 "string"))
-        (and (= dot 13) (ctfe-string-slice-eq? name 0 "stdlib.string"))
-        (and (= dot 13) (ctfe-string-slice-eq? name 0 "stdlib/string"))
-        (and (= dot 16) (ctfe-string-slice-eq? name 0 "stdlib/string.tl"))
-        (ctfe-string-slice-eq? name (- dot 17) "/stdlib/string.tl")))))
-
-(define (ctfe-comptime-helper-base-after-prefix
-  [name : String]
-  [prefix : String]) : String
-  (string.substring
-    name
-    (ctfe-private-string-length prefix)
-    (- (ctfe-private-string-length name) (ctfe-private-string-length prefix))))
-
-(define (ctfe-comptime-helper-lookup-name [name : String]) : String
-  (cond
-    [(ctfe-string-prefix? (string.copy name) "comptime.")
-      (ctfe-comptime-helper-base-after-prefix name "comptime.")]
-    [(ctfe-string-prefix? (string.copy name) "comptime/")
-      (ctfe-comptime-helper-base-after-prefix name "comptime/")]
-    [(ctfe-string-prefix? (string.copy name) "stdlib.comptime.")
-      (ctfe-comptime-helper-base-after-prefix name "stdlib.comptime.")]
-    [(ctfe-string-prefix? (string.copy name) "stdlib.comptime/")
-      (ctfe-comptime-helper-base-after-prefix name "stdlib.comptime/")]
-    [(ctfe-string-prefix? (string.copy name) "stdlib/comptime.")
-      (ctfe-comptime-helper-base-after-prefix name "stdlib/comptime.")]
-    [(ctfe-string-prefix? (string.copy name) "stdlib/comptime/")
-      (ctfe-comptime-helper-base-after-prefix name "stdlib/comptime/")]
-    [else name]))
-
-(define (ctfe-comptime-error-helper-name? [name : String]) : bool
-  (and
-    (ctfe-string-has-module-separator? (string.copy name))
-    (string.eq (ctfe-comptime-helper-lookup-name name) "error")))
-
-(define (ctfe-string-eq-helper-name-id? [name : (& str)] [name-id : i64]) : bool
-  (or
-    (ctfe-builtin-id-any3?
-      name-id
-      (ctfe-builtin "__tl_string_eq")
-      (ctfe-builtin "string-eq")
-      (ctfe-builtin "string=?"))
-    (ctfe-stdlib-string-helper-name? name "eq")
-    (ctfe-stdlib-string-helper-name? name "string-eq")
-    (ctfe-stdlib-string-helper-name? name "string=?")))
-
-(define (ctfe-string-length-helper-name-id? [name : (& str)] [name-id : i64]) : bool
-  (or
-    (ctfe-builtin-string-length-id? name-id)
-    (ctfe-stdlib-string-helper-name? name "string-length")))
-
-(define (ctfe-string-ref-helper-name-id? [name : (& str)] [name-id : i64]) : bool
-  (or
-    (ctfe-builtin-string-ref-id? name-id)
-    (ctfe-stdlib-string-helper-name? name "string-ref")
-    (ctfe-stdlib-string-helper-name? name "char-at")))
-
-(define (ctfe-string-to-int-helper-name-id? [name : (& str)] [name-id : i64]) : bool
-  (or
-    (ctfe-builtin-id-any2?
-      name-id
-      (ctfe-builtin "__tl_string_to_int")
-      (ctfe-builtin ">int"))
-    (ctfe-stdlib-string-helper-name? name ">int")))
-
 ;; Names recognized as comptime helper/accessor calls. `expr-list-length` and
 ;; `expr-list-nth` (and their clause/binding-clause variants) are handled by the
 ;; direct builtins in `ctfe-eval-call`. They stay listed here so the typechecker
@@ -7761,22 +7610,62 @@
         dotted-id
         base-id))))
 
-(define (ctfe-comptime-helper-call-name-id [name-id : i64]) : i64
+;; Whether MODULE-ID is a module whose functions compile-time helpers implement.
+(define (ctfe-helper-module-id? [module-id : i64]) : bool
+  (or
+    (= module-id cbi.compiler-builtin-id-fix-stdlib_dot_string)
+    (= module-id cbi.compiler-builtin-id-fix-stdlib_dot_comptime)
+    (= module-id cbi.compiler-builtin-id-runtime-module)))
+
+;; The one name of the helper that implements NAME-ID of helper module
+;; MODULE-ID, or the builtin NAME-ID if that is -1. The checker records it as a
+;; call's target; the evaluator and the native producer read nothing else.
+(define (ctfe-helper-id [module-id : i64] [name-id : i64]) : i64
+  (cond
+    [(= name-id (ctfe-builtin "string=?")) (ctfe-builtin "string-eq")]
+    [(= name-id (ctfe-builtin "char-at")) (ctfe-builtin "string-ref")]
+    [(= module-id cbi.compiler-builtin-id-fix-stdlib_dot_string)
+      (cond
+        [(= name-id (ctfe-builtin "append")) (ctfe-builtin "string-append")]
+        [(= name-id (ctfe-builtin "concat")) (ctfe-builtin "string-concat")]
+        [(= name-id cbi.compiler-builtin-id-eq) (ctfe-builtin "string-eq")]
+        [else name-id])]
+    [(and
+        (= module-id cbi.compiler-builtin-id-fix-stdlib_dot_comptime)
+        (= name-id (ctfe-builtin "error")))
+      (ctfe-builtin "comptime-error")]
+    [else name-id]))
+
+;; Helper id for NAME-ID when unshadowed (`string.`/`comptime.` or bare).
+(define (ctfe-source-helper-id [name-id : i64]) : i64
   (ctfe-builtin-refresh!)
-  (let
-    [leaf-id : i64 (ctfe-comptime-helper-leaf-id name-id)]
-    (cond
-      [(= leaf-id (ctfe-builtin "append")) (ctfe-builtin "string-append")]
-      [(= leaf-id (ctfe-builtin "concat")) (ctfe-builtin "string-concat")]
-      [(= leaf-id (ctfe-builtin ">int")) (ctfe-builtin ">int")]
-      ;; Only comptime-qualified `error` aliases comptime-error. Keep this
-      ;; uncommon ambiguity on the spelling path instead of slowing every
-      ;; helper lookup.
-      [(= leaf-id (ctfe-builtin "error"))
-        (if (ctfe-comptime-error-helper-name? (ci.intern-str name-id))
-          (ctfe-builtin "comptime-error")
-          leaf-id)]
-      [else leaf-id])))
+  (cond
+    [(not (ci.intern-renderable-id? name-id)) name-id]
+    [(ci.intern-qualified? name-id)
+      (let
+        [m (ci.intern-qualified-module-id name-id)]
+        (if (ctfe-helper-module-id? m)
+          (ctfe-helper-id m (ci.intern-qualified-base-id name-id))
+          name-id))]
+    [(not (ci.intern-dotted? name-id)) (ctfe-helper-id -1 name-id)]
+    [else
+      (let
+        [p (ci.intern-dotted-prefix-id name-id)]
+        [f (ci.intern-dotted-final-id name-id)]
+        [m
+          (cond
+            [(or
+                (= p cbi.compiler-builtin-id-fix-string)
+                (= p cbi.compiler-builtin-id-fix-stdlib_dot_string))
+              cbi.compiler-builtin-id-fix-stdlib_dot_string]
+            [(or
+                (= p cbi.compiler-builtin-id-fix-comptime)
+                (= p cbi.compiler-builtin-id-fix-stdlib_dot_comptime))
+              cbi.compiler-builtin-id-fix-stdlib_dot_comptime]
+            [else -1])]
+        (if (< m 0)
+          name-id
+          (ctfe-helper-id m f)))]))
 
 (define (ctfe-eval-comptime-error-call
   [args : (& ast.AstExprList)]
@@ -11269,24 +11158,44 @@
 ;; Dispatch a comptime call. Layout and reflection queries are compile-time-only
 ;; compiler metadata; selected String and Expr helpers make that metadata usable
 ;; in generator decisions without lowering it as runtime values.
+;; Refuse a call of NAME, which FACT says is no helper.
 (define (ctfe-unsupported-call
   [expr : (& ast.AstExpr)]
-  [raw-name : String]
-  [raw-id : i64]
-  [call-name : String]
-  [call-id : i64])
+  [name : i64]
+  [fact : i64]
+  [env : CtfeEnv])
   (:cold) : ResultCtfe
-  (ctfe-eval-error
-    expr
-    (str_cat.str-cat
-      "unsupported compile-time call "
-      raw-name
-      "#"
-      (string.int->string raw-id)
-      " resolved as "
-      call-name
-      "#"
-      (string.int->string call-id))))
+  (let
+    [session (ctfe-env-structural-session env)]
+    [text (ctfe-name-text-for-session session name)]
+    [tag (ctfe-call-target-tag fact)]
+    [mod (- (ctfe-call-target-payload fact) 1)]
+    (when
+      (and (= tag (ctfe-call-target-unbound)) (= mod 0))
+      (return
+        (ctfe-eval-error
+          expr
+          (cdiag.compiler-diagnostic-typecheck-tagged
+            (UnboundName)
+            (str_cat.str-cat "typecheck: unbound name " text)))))
+    (ctfe-eval-error
+      expr
+      (str_cat.str-cat
+        "unsupported compile-time call "
+        text
+        (cond
+          [(= tag (ctfe-call-target-local)) ": it calls a runtime binding"]
+          [(!= tag (ctfe-call-target-declaration))
+            ": it calls no compile-time helper"]
+          [(< mod 0) ": it calls a declaration, not a compile-time helper"]
+          [else
+            (str_cat.str-cat
+              ": it calls a declaration, not a compile-time helper; a macro body can only call compile-time helpers, and this is an ordinary function of "
+              (if (= mod cbi.compiler-builtin-id-fix-empty)
+                "this file"
+                (str_cat.str-cat
+                  "module "
+                  (ctfe-name-text-for-session session mod))))])))))
 
 (define (ctfe-eval-call
   [func-id : i64]
@@ -11298,7 +11207,12 @@
   (let
     [view
       (ast.ast-expr-unspan-view-with-pools (& (ctfe-env-pools (& env))) func)]
-    [fact : i64 (ctfe-call-target env.int-kinds func-id)]
+    ;; A transformer's own map, unless the checker filled this body's.
+    [targets : i64
+      (if (ctfe-call-targets-checked? env.int-kinds)
+        env.int-kinds
+        (ctfe-macro-call-targets env.macro-state))]
+    [fact : i64 (ctfe-call-target targets func-id)]
     [tag : i64 (ctfe-call-target-tag fact)]
     (match (ast.ast-expr-unspan-view-ref (& view))
       [(Var candidate)
@@ -11307,36 +11221,19 @@
             (cis.intern-expression-name-fallback-id
               (ctfe-env-structural-session env)
               candidate)]
-          ;; A macro identity's spelling: a definition-site global, or a Decls
-          ;; output's free name that its output scope has yet to settle. A
-          ;; checked builtin call dispatches on the name the checker selected.
-          [raw-id : i64
-            (if (and
-              (= tag (ctfe-call-target-builtin))
-              (ci.intern-renderable-id? (ctfe-call-target-payload fact)))
+          ;; Without a checked target, fall back to the raw spelling.
+          [call-id
+            (if (= tag (ctfe-call-target-builtin))
               (ctfe-call-target-payload fact)
-              (ctfe-macro-raw-name-id (ctfe-env-structural-session env) name))]
-          [call-id : i64 (ctfe-comptime-helper-call-name-id raw-id)]
+              (ctfe-source-helper-id
+                (ctfe-macro-raw-name-id (ctfe-env-structural-session env) name)))]
           ;; In a checked body only a selected builtin or helper is called; a
           ;; declaration or runtime binding is not one, whatever its spelling.
           (when
             (and
               (!= tag (ctfe-call-target-builtin))
-              (ctfe-call-targets-checked? env.int-kinds))
-            (return
-              (ctfe-eval-error
-                expr
-                (str_cat.str-cat
-                  "unsupported compile-time call "
-                  (ctfe-name-text-for-session
-                    (ctfe-env-structural-session env)
-                    name)
-                  (cond
-                    [(= tag (ctfe-call-target-local))
-                      ": it calls a runtime binding"]
-                    [(= tag (ctfe-call-target-declaration))
-                      ": it calls a declaration, not a compile-time helper"]
-                    [else ": it calls no compile-time helper"])))))
+              (ctfe-call-targets-checked? targets))
+            (return (ctfe-unsupported-call expr name fact env)))
           (cond
             [(= call-id (ctfe-builtin "expr-bool"))
               (ctfe-eval-syntax-leaf-call (BoolLeaf) args expr env fuel)]
@@ -11508,28 +11405,13 @@
               (ctfe-eval-expr-list-type-nth-call args expr env fuel)]
             [else
               (let
-                [raw-name : String (ci.intern-str raw-id)]
-                [lookup-name : String
-                  (ctfe-hygiene-global-call-name (& raw-name))]
-                [lookup-id : i64 raw-id]
-                [call-name : String
-                  (if (= call-id lookup-id)
-                    (string.copy lookup-name)
-                    (ci.intern-str call-id))]
+                [call-name : String (ci.intern-str call-id)]
                 [private-admitted? : bool
                   (or
-                    (not (cbi.compiler-builtin-private-intrinsic-id? lookup-id))
+                    (not (cbi.compiler-builtin-private-intrinsic-id? call-id))
                     (ctfe-private-intrinsic-admitted? (& env) name))]
-                [string-helper-candidate : bool
-                  (and
-                    private-admitted?
-                    (ctfe-string-helper-candidate-name-id?
-                      (& lookup-name)
-                      lookup-id))]
                 (cond
-                  [(or
-                      (string.eq call-name "expr-for-owned-state")
-                      (string.eq lookup-name "expr-for-owned-state"))
+                  [(string.eq call-name "expr-for-owned-state")
                     (ctfe-eval-expr-for-owned-call
                       0
                       "expr-for-owned-state"
@@ -11537,9 +11419,7 @@
                       expr
                       env
                       fuel)]
-                  [(or
-                      (string.eq call-name "expr-for-owned-step")
-                      (string.eq lookup-name "expr-for-owned-step"))
+                  [(string.eq call-name "expr-for-owned-step")
                     (ctfe-eval-expr-for-owned-call
                       1
                       "expr-for-owned-step"
@@ -11547,9 +11427,7 @@
                       expr
                       env
                       fuel)]
-                  [(or
-                      (string.eq call-name "expr-for-owned-step-typed")
-                      (string.eq lookup-name "expr-for-owned-step-typed"))
+                  [(string.eq call-name "expr-for-owned-step-typed")
                     (ctfe-eval-expr-for-owned-call
                       2
                       "expr-for-owned-step-typed"
@@ -11557,9 +11435,9 @@
                       expr
                       env
                       fuel)]
-                  [(ctfe-builtin-size-align-id? lookup-id)
-                    (ctfe-eval-size-align-query lookup-name args expr env fuel)]
-                  [(ctfe-builtin-offset-of-id? lookup-id)
+                  [(ctfe-builtin-size-align-id? call-id)
+                    (ctfe-eval-size-align-query call-name args expr env fuel)]
+                  [(ctfe-builtin-offset-of-id? call-id)
                     (ctfe-eval-offset-query args expr env fuel)]
                   [(ctfe-builtin-reflection-id? call-id)
                     (ctfe-eval-reflection-query
@@ -11569,40 +11447,20 @@
                       expr
                       env
                       fuel)]
-                  [(and
-                      string-helper-candidate
-                      (ctfe-string-eq-helper-name-id? (& lookup-name) lookup-id))
-                    (ctfe-eval-string-eq-call lookup-name args expr env fuel)]
+                  [(and private-admitted? (ctfe-builtin-string-eq-id? call-id))
+                    (ctfe-eval-string-eq-call call-name args expr env fuel)]
                   [(ctfe-builtin-string-build-id? call-id)
                     (ctfe-eval-string-append-call call-name args expr env fuel)]
                   [(and
-                      string-helper-candidate
-                      (ctfe-string-length-helper-name-id?
-                        (& lookup-name)
-                        lookup-id))
-                    (ctfe-eval-string-length-call
-                      lookup-name
-                      args
-                      expr
-                      env
-                      fuel)]
+                      private-admitted?
+                      (ctfe-builtin-string-length-id? call-id))
+                    (ctfe-eval-string-length-call call-name args expr env fuel)]
+                  [(and private-admitted? (ctfe-builtin-string-ref-id? call-id))
+                    (ctfe-eval-string-ref-call call-name args expr env fuel)]
                   [(and
-                      string-helper-candidate
-                      (ctfe-string-ref-helper-name-id?
-                        (& lookup-name)
-                        lookup-id))
-                    (ctfe-eval-string-ref-call lookup-name args expr env fuel)]
-                  [(and
-                      string-helper-candidate
-                      (ctfe-string-to-int-helper-name-id?
-                        (& lookup-name)
-                        lookup-id))
-                    (ctfe-eval-string-to-int-call
-                      lookup-name
-                      args
-                      expr
-                      env
-                      fuel)]
+                      private-admitted?
+                      (ctfe-builtin-string-to-int-id? call-id))
+                    (ctfe-eval-string-to-int-call call-name args expr env fuel)]
                   [(ctfe-builtin-int-to-string-id? call-id)
                     (ctfe-eval-int-to-string-call args expr env fuel)]
                   [(ctfe-builtin-sequence-length-id? call-id)
@@ -11651,22 +11509,15 @@
                     (ctfe-eval-comptime-error-call args expr env fuel)]
                   [(and
                       private-admitted?
-                      (cbi.compiler-builtin-typecheck-float-sqrt-id? lookup-id))
+                      (cbi.compiler-builtin-typecheck-float-sqrt-id? call-id))
                     (ctfe-eval-error
                       expr
                       "compile-time square root is not supported; use __tl_float_sqrt at runtime")]
                   [(and
                       private-admitted?
-                      (cbi.compiler-builtin-typecheck-float-mul-add-id?
-                        lookup-id))
+                      (cbi.compiler-builtin-typecheck-float-mul-add-id? call-id))
                     (ctfe-eval-float-mul-add-call args expr env fuel)]
-                  [else
-                    (ctfe-unsupported-call
-                      expr
-                      raw-name
-                      raw-id
-                      call-name
-                      call-id)]))]))]
+                  [else (ctfe-unsupported-call expr name 0 env)]))]))]
       [_ (ctfe-unsupported-form expr)])))
 
 ;; Evaluate `__tl_float_mul_add` through the exact integer-arithmetic reference

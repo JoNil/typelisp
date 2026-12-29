@@ -1005,7 +1005,7 @@
 (emit-generated VecI64)
 (define value : i64 1)
 (define (pub [x : i64]) (:export-symbol \"pub\") : i64 x)
-(extern (foreign [x : i64]) : i64)
+(unsafe (extern (foreign [x : i64]) : i64 (:safe)))
 (unsafe (extern (danger [x : i64]) : i64))
 (defstruct Resource (:cleanup close-resource) (:must-use) (fd i64 (:cleanup close-fd)))
 (defenum Maybe (:cleanup close-maybe) (:must-use) (None) (Some i64 (:cleanup close-i64)))

@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-macro-root-hygiene-wildcard	2	all	stage2 macro root hygiene wildcard	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/macro-root-hygiene-wildcard.cases	linux-1	windows-2	compiler,stdlib,corpus	Checks that hygienic references to entry-module declarations in macro outputs resolve to the entry module inside generated modules that bring same-named bindings into scope via wildcard, selected, or generated flat imports (#12966).

@@ -7,16 +7,20 @@
 (import stdlib.byte_buf)
 
 ;: Runtime allocator binding used to allocate raw handle tables.
-(extern (io-runtime-alloc [arg0 : i64]) : (MutPtr u8) (:symbol "tl_alloc"))
+(unsafe
+  (extern (io-runtime-alloc [arg0 : i64]) : (MutPtr u8) (:symbol "tl_alloc")))
 
 ;: Runtime binding to create a fresh independent arena for the handle tables.
-(extern (io-arena-make) : i64 (:symbol "tl_arena_make"))
+(unsafe
+  (extern (io-arena-make) : i64 (:symbol "tl_arena_make") (:safe)))
 
 ;: Runtime binding for the current active arena handle.
-(extern (io-arena-current) : i64 (:symbol "tl_arena_current"))
+(unsafe
+  (extern (io-arena-current) : i64 (:symbol "tl_arena_current") (:safe)))
 
 ;: Runtime binding to switch the active arena.
-(extern (io-arena-set [arg0 : i64]) : unit (:symbol "tl_arena_set"))
+(unsafe
+  (extern (io-arena-set [arg0 : i64]) : unit (:symbol "tl_arena_set")))
 
 ;: Maximum number of stdlib file handles tracked by the raw handle table.
 (define io-file-handle-cap : i64
@@ -296,7 +300,9 @@
     (let
       [table-arena : i64 (io-arena-make)]
       [prev-arena : i64 (io-arena-current)]
-      [_switched : unit (io-arena-set table-arena)]
+      [_switched : unit
+        (unsafe
+          (io-arena-set table-arena))]
       [fds : (MutPtr i64)
         (unsafe
           (ptr-cast (io-runtime-alloc 8192) : (MutPtr i64)))]
@@ -318,7 +324,9 @@
       [last-bytes : (MutPtr byte_buf.ByteBuf)
         (unsafe
           (ptr-cast (io-runtime-alloc 16384) : (MutPtr byte_buf.ByteBuf)))]
-      [_restored : unit (io-arena-set prev-arena)]
+      [_restored : unit
+        (unsafe
+          (io-arena-set prev-arena))]
       [i : i64 0]
       (set!
         io-file-fds-addr

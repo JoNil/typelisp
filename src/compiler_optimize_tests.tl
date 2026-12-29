@@ -15,7 +15,8 @@
 ;; Poisoning stays enabled for the rest of the test process once a test turns
 ;; it on, so every test that runs later runs poisoned too: a read of IR left in
 ;; a reset or destroyed arena region fails instead of passing silently (#11212).
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (import compiler_owned_view as owned_view)
 (import compiler_ast_types as ast)

@@ -621,7 +621,9 @@
               (set! cursor (+ cursor 1)))))
         (set! index (+ index 1))))
     (let
-      [finished : (MutPtr u8) (string.string-runtime-alloc cursor)]
+      [finished : (MutPtr u8)
+        (unsafe
+          (string.string-runtime-alloc cursor))]
       [copy-index : i64 0]
       (while (< copy-index cursor)
         (unsafe
@@ -700,7 +702,9 @@
                   (set! shift (- shift 4)))))
             (set! segment-index (+ segment-index 1)))))
       (let
-        [finished : (MutPtr u8) (string.string-runtime-alloc cursor)]
+        [finished : (MutPtr u8)
+          (unsafe
+            (string.string-runtime-alloc cursor))]
         [copy-index : i64 0]
         (while (< copy-index cursor)
           (unsafe

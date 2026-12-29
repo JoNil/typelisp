@@ -193,7 +193,7 @@ file misuse.tl
     (secret.fixed-length (& owner))))
 
 (define (bad-extern-argument) : (MutPtr u8)
-  (secret.secret-runtime-alloc true))
+  (unsafe (secret.secret-runtime-alloc true)))
 
 (define (main) : i64 0)
 end-file

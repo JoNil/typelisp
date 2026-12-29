@@ -131,19 +131,24 @@
   (mark ArenaMark (:opaque)))
 
 ;: Runtime hook backing `make`.
-(extern (tl_arena_make) : i64)
+(unsafe
+  (extern (tl_arena_make) : i64 (:safe)))
 
 ;: Runtime hook for compiler-owned small-reservation arenas.
-(extern (tl_arena_make_small) : i64)
+(unsafe
+  (extern (tl_arena_make_small) : i64 (:safe)))
 
 ;: Runtime hook backing `make-atomic`.
-(extern (tl_arena_make_atomic) : i64)
+(unsafe
+  (extern (tl_arena_make_atomic) : i64 (:safe)))
 
 ;: Runtime hook backing `current`.
-(extern (tl_arena_current) : i64)
+(unsafe
+  (extern (tl_arena_current) : i64 (:safe)))
 
 ;: Runtime hook backing `mark`.
-(extern (tl_region_mark) : i64)
+(unsafe
+  (extern (tl_region_mark) : i64 (:safe)))
 
 ;: Runtime hook backing `set!`.
 (unsafe

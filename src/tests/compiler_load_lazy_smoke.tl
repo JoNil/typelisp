@@ -312,7 +312,7 @@
       "target/cl_lazy_local_extern"
       "(module lazy.local.extern.entry)
 (import nested.dep as dep)
-(extern (read-byte [arg0 : (Ptr u8)]) : u8)
+(unsafe (extern (read-byte [arg0 : (Ptr u8)]) : u8))
 (define (main) : i64 42)"
       true)
     (lazy-local-decl-entry-ok?
@@ -361,14 +361,14 @@
       "target/cl_lazy_local_extern_type"
       "(module lazy.local.extern.type.entry)
 (import nested.dep as dep)
-(extern (read-box [arg0 : (Ptr dep.Box)]) : u8)
+(unsafe (extern (read-box [arg0 : (Ptr dep.Box)]) : u8))
 (define (main) : i64 42)"
       false)
     (lazy-local-decl-entry-ok?
       "target/cl_lazy_local_extern_varargs"
       "(module lazy.local.extern.varargs.entry)
 (import nested.dep as dep)
-(extern (sum-boxes [count : i64] [value : ...dep.Box]) : i32 (:symbol \"sum_boxes\"))
+(unsafe (extern (sum-boxes [count : i64] [value : ...dep.Box]) : i32 (:symbol \"sum_boxes\")))
 (define (main) : i64 42)"
       false)
     (lazy-local-decl-entry-ok?

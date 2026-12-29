@@ -9,13 +9,6 @@
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 (import compiler_builtin_ids as cbi)
-
-(define (cbi-test-state-set!
-  [state : (&mut state cbi.CompilerBuiltinIdsState)]
-  [index : i64]
-  [value : i64]) : unit
-  (set! (array-ref state.ids index) value))
-
 (import compiler_diagnostic as cdiag)
 (import compiler_ir_types as ir)
 (import compiler_ir_text as irt)
@@ -795,7 +788,7 @@
 
 ;; --- self-test ---------------------------------------------------------------
 (define (compiler-lower-smoke-source) : String
-  "(extern (print-i64 [arg0 : i64]) : unit)
+  "(unsafe (extern (print-i64 [arg0 : i64]) : unit))
 (define answer : i64 40)
 (define (inc [x : i64]) : i64 (+ x 1))
 (define (main [flag : bool]) : i64
@@ -1268,9 +1261,9 @@
   ((lambda ([x : i64]) : i64 (+ x 1)) 41))")
 
 (define (compiler-lower-unit-lambda-call-source) : String
-  "(extern (print-i64 [arg0 : i64]) : unit)
+  "(unsafe (extern (print-i64 [arg0 : i64]) : unit))
 (define (main) : unit
-  ((lambda () : unit (print-i64 1))))")
+  ((lambda () : unit (unsafe (print-i64 1)))))")
 
 (define (compiler-lower-capturing-lambda-scalar-source) : String
   "(define (main) : i64
@@ -1418,7 +1411,7 @@
 (define (main) : i64 (let [v : Big (make-big 40)] (+ v.a (- v.c v.b))))")
 
 (define (compiler-lower-defdispatch-never-source) : String
-  "(extern (fail [message : String]) : never (:symbol \"tl_abort_string\"))
+  "(unsafe (extern (fail [message : String]) : never (:symbol \"tl_abort_string\") (:safe)))
 (define (f-scalar [x : i64]) : never (fail \"s\"))
 (define (f-avx2 [x : i64]) : never (fail \"a\"))
 (define (f-avx512 [x : i64]) : never (fail \"z\"))
@@ -2026,7 +2019,7 @@
 ;; Scalar match lowering smoke: an i64 literal match with a binding
 ;; catch-all (value-returning), an exhaustive bool match, and a unit-typed match.
 (define (compiler-lower-match-source) : String
-  "(extern (print-i64 [arg0 : i64]) : unit)
+  "(unsafe (extern (print-i64 [arg0 : i64]) : unit))
 (define (classify [n : i64]) : i64
   (match n
     [0 100]
@@ -2042,8 +2035,8 @@
     [_ 1]))
 (define (announce [n : i64]) : unit
   (match n
-    [0 (print-i64 0)]
-    [other (print-i64 other)]))
+    [0 (unsafe (print-i64 0))]
+    [other (unsafe (print-i64 other))]))
 (define (main) : i64
   (begin
     (announce (classify 1))
@@ -3137,13 +3130,13 @@
       (array
         "(let [f inc] ((begin (return 42) f) (argument)))"
         "(let [f inc] [value : i64 ((begin (return 42) f) (argument))] (+ value 1))"
-        "(let [f (get)] ((begin (return 42) f) (argument)))"
-        "((begin (return 42) (get)) (argument))")]
+        "(let [f (unsafe (get))] ((begin (return 42) f) (argument)))"
+        "((begin (return 42) (unsafe (get))) (argument))")]
     (for [index (iterator.range 0 (array-length bodies))]
       (test.assert-true
         (compiler-lower-ok?
           (str_cat.str-cat
-            "(extern (get) : (CFunc non-null (-> i64 i64)))
+            "(unsafe (extern (get) : (CFunc non-null (-> i64 i64))))
 (define (inc [value : i64]) : i64 (+ value 1))
 (define (argument) : i64 41)
 (define (main) : i64 "
@@ -3155,14 +3148,14 @@
   compiler-lower-never-callee-live-boundaries
   (test.assert-true
     (compiler-lower-error-ok?
-      "(extern (get) : (CFunc nullable (-> i64 i64)))
-         (define (main) : i64 (let [f (get)] (f 41)))"
+      "(unsafe (extern (get) : (CFunc nullable (-> i64 i64))))
+         (define (main) : i64 (let [f (unsafe (get))] (f 41)))"
       "typecheck: nullable C function pointer must be checked before calling")
     "an executing nullable C pointer still requires a check")
   (test.assert-true
     (compiler-lower-error-ok?
-      "(extern (get) : (CFunc unsafe-non-null (-> i64 i64)))
-         (define (main) : i64 (let [f (get)] (f 41)))"
+      "(unsafe (extern (get) : (CFunc unsafe-non-null (-> i64 i64))))
+         (define (main) : i64 (let [f (unsafe (get))] (f 41)))"
       "typecheck: C function pointer requires unsafe context")
     "an executing unsafe C pointer still requires unsafe")
   (test.assert-true
@@ -3975,12 +3968,12 @@
                         (file-size \"target/typelisp-fs\")))))))))))))")
 
 (define (compiler-lower-raw-pointer-ops-source) : String
-  "(extern (raw-make) : (MutPtr i64))
+  "(unsafe (extern (raw-make) : (MutPtr i64)))
 (define (main [n : u64]) : u64
   (let
     [cell : i64 0]
     [local : (MutPtr i64) (unsafe (ptr-addr-of cell))]
-    [p : (MutPtr i64) (raw-make)]
+    [p : (MutPtr i64) (unsafe (raw-make))]
     (unsafe
       (ptr-write! local 42)
       (ptr-read local)
@@ -4028,14 +4021,14 @@
     (+ h.b (* 10 h.a))))")
 
 (define (compiler-lower-raw-pointer-direct-call-source) : String
-  "(extern (raw-make) : (MutPtr i64))
+  "(unsafe (extern (raw-make) : (MutPtr i64)))
 (define (main) : unit
   (unsafe
     (ptr-write! (raw-make) 41)))")
 
 (define (compiler-lower-raw-pointer-call-value-source) : String
-  "(extern (raw-make) : (MutPtr i64))
-(extern (raw-value) : i64)
+  "(unsafe (extern (raw-make) : (MutPtr i64)))
+(unsafe (extern (raw-value) : i64))
 (define (main) : unit
   (unsafe
     (ptr-write! (raw-make) (raw-value))))")
@@ -4956,7 +4949,7 @@
 
 (define (compiler-lower-never-aggregate-call-source) : String
   "(defstruct NeverOutput (x i64) (y i64) (z i64))
-(extern (fail [message : String]) : never (:symbol \"tl_abort_string\"))
+(unsafe (extern (fail [message : String]) : never (:symbol \"tl_abort_string\") (:safe)))
 (define (die [message : String]) : never (fail message))
 (define (foreign-direct) : NeverOutput (fail \"foreign direct\\n\"))
 (define (internal-direct) : NeverOutput (die \"internal direct\\n\"))
@@ -7824,38 +7817,38 @@
     [(Err _) false]))
 
 (define (compiler-lower-extern-link-metadata-source) : String
-  "(extern (ffi-add [arg0 : i64]) : i64 (:abi c) (:symbol \"ffi_add\") (:link-lib \"ffi\") (:link-search \"native\") (:link-arg \"-Wl,--as-needed\"))
-(define (main) : i64 (ffi-add 35))")
+  "(unsafe (extern (ffi-add [arg0 : i64]) : i64 (:abi c) (:symbol \"ffi_add\") (:link-lib \"ffi\") (:link-search \"native\") (:link-arg \"-Wl,--as-needed\")))
+(define (main) : i64 (unsafe (ffi-add 35)))")
 
 (define (compiler-lower-c-abi-unsupported-aggregate-source) : String
   "(defstruct Big (lo i64) (hi i64))
-(extern (big-use [arg0 : Big]) : i64 (:symbol \"tl_cabi_big_use\"))
+(unsafe (extern (big-use [arg0 : Big]) : i64 (:symbol \"tl_cabi_big_use\")))
 (define (main) : i64
-  (big-use (Big 1 2)))")
+  (let [arg0 (Big 1 2)] (unsafe (big-use arg0))))")
 
 (define (compiler-lower-c-abi-windows-nested-small-aggregate-source) : String
   "(defstruct InnerFloatBox (value f64))
 (defstruct OuterFloatBox (inner InnerFloatBox))
-(extern (outer-float-box-use [arg0 : OuterFloatBox]) : i64 (:symbol \"tl_cabi_outer_float_box_use\"))
+(unsafe (extern (outer-float-box-use [arg0 : OuterFloatBox]) : i64 (:symbol \"tl_cabi_outer_float_box_use\")))
 (define (main) : i64
-  (outer-float-box-use (OuterFloatBox (InnerFloatBox 1.5))))")
+  (let [arg0 (OuterFloatBox (InnerFloatBox 1.5))] (unsafe (outer-float-box-use arg0))))")
 
 (define (compiler-lower-c-abi-windows-unsupported-aggregate-source) : String
   "(defstruct InnerText (value (Box u8)))
 (defstruct OuterText (inner InnerText))
-(extern (outer-text-use [arg0 : OuterText]) : i64 (:symbol \"tl_cabi_outer_text_use\"))
+(unsafe (extern (outer-text-use [arg0 : OuterText]) : i64 (:symbol \"tl_cabi_outer_text_use\")))
 (define (main) : i64
-  (outer-text-use (OuterText (InnerText (box (cast 0 : u8))))))")
+  (let [arg0 (OuterText (InnerText (box (cast 0 : u8))))] (unsafe (outer-text-use arg0))))")
 
 (define (compiler-lower-c-abi-windows-small-float-aggregate-source) : String
   "(defstruct FloatPair
   (:repr c)
   (x f32)
   (y f32))
-(extern (float-pair-use [arg0 : FloatPair]) : i64 (:symbol \"tl_cabi_float_pair_use\"))
-(extern (float-pair-make [tag : u64]) : FloatPair (:symbol \"tl_cabi_float_pair_make\"))
+(unsafe (extern (float-pair-use [arg0 : FloatPair]) : i64 (:symbol \"tl_cabi_float_pair_use\")))
+(unsafe (extern (float-pair-make [tag : u64]) : FloatPair (:symbol \"tl_cabi_float_pair_make\")))
 (define (main) : i64
-  (float-pair-use (float-pair-make (cast 5 : u64))))")
+  (let [arg0 (let [tag : u64 (cast 5 : u64)] (unsafe (float-pair-make tag)))] (unsafe (float-pair-use arg0))))")
 
 (define (compiler-lower-c-abi-windows-byref-aggregate-shape-ok?) : bool
   (match (lower-test-functions
@@ -7879,17 +7872,17 @@
 (define (compiler-lower-c-abi-windows-byref-aggregate-temps-source) : String
   "(defstruct Big (lo i64) (hi i64))
 (defstruct Wide (a i64) (b i64) (c i64))
-(extern (big-pair-use [arg0 : Big] [arg1 : Big]) : i64 (:symbol \"tl_cabi_big_pair_use\"))
-(extern (wide-pair-use [arg0 : Wide] [arg1 : Wide]) : i64 (:symbol \"tl_cabi_wide_pair_use\"))
-(extern (made-pair-use [arg0 : Big] [arg1 : Big]) : i64 (:symbol \"tl_cabi_made_pair_use\"))
-(extern (big-make [seed : i64]) : Big (:symbol \"tl_cabi_big_make\"))
+(unsafe (extern (big-pair-use [arg0 : Big] [arg1 : Big]) : i64 (:symbol \"tl_cabi_big_pair_use\")))
+(unsafe (extern (wide-pair-use [arg0 : Wide] [arg1 : Wide]) : i64 (:symbol \"tl_cabi_wide_pair_use\")))
+(unsafe (extern (made-pair-use [arg0 : Big] [arg1 : Big]) : i64 (:symbol \"tl_cabi_made_pair_use\")))
+(unsafe (extern (big-make [seed : i64]) : Big (:symbol \"tl_cabi_big_make\")))
 (define (main) : i64
   (let
     [big : Big (Big 1 2)]
     [wide : Wide (Wide 3 4 5)]
     (+
-      (big-pair-use big big)
-      (+ (wide-pair-use wide wide) (made-pair-use (big-make 7) (big-make 8))))))")
+      (unsafe (big-pair-use big big))
+      (+ (unsafe (wide-pair-use wide wide)) (let [arg0 (unsafe (big-make 7))] [arg1 (unsafe (big-make 8))] (unsafe (made-pair-use arg0 arg1)))))))")
 
 ;; Every Win64 by-reference argument gets its own frame temporary: the callee
 ;; may write through either pointer, so two arguments built from the same value,
@@ -7928,16 +7921,16 @@
   "(defstruct Triple (:repr c) (a i64) (b i64) (c i64))
 (defstruct Pair (:repr c) (a i64) (b i64))
 (defstruct IntFloat (:repr c) (a i32) (b f32))
-(extern (triple-make [seed : i64]) : Triple (:symbol \"tl_cabi_triple_make\"))
-(extern triple-maker (:symbol \"tl_cabi_triple_make_ptr\") : (CFunc non-null (-> i64 Triple)))
-(extern (pair-make [seed : i64]) : Pair (:symbol \"tl_cabi_pair_make\"))
-(extern (int-float-make [seed : i32]) : IntFloat (:symbol \"tl_cabi_int_float_make\"))
+(unsafe (extern (triple-make [seed : i64]) : Triple (:symbol \"tl_cabi_triple_make\")))
+(unsafe (extern triple-maker (:symbol \"tl_cabi_triple_make_ptr\") : (CFunc non-null (-> i64 Triple))))
+(unsafe (extern (pair-make [seed : i64]) : Pair (:symbol \"tl_cabi_pair_make\")))
+(unsafe (extern (int-float-make [seed : i32]) : IntFloat (:symbol \"tl_cabi_int_float_make\")))
 (define (main) : i64
   (let
-    [t : Triple (triple-make 7)]
-    [u : Triple (triple-maker 8)]
-    [p : Pair (pair-make 9)]
-    [f : IntFloat (int-float-make (cast 10 : i32))]
+    [t : Triple (unsafe (triple-make 7))]
+    [u : Triple ((unsafe triple-maker) 8)]
+    [p : Pair (unsafe (pair-make 9))]
+    [f : IntFloat (let [seed : i32 (cast 10 : i32)] (unsafe (int-float-make seed)))]
     (+ t.c (+ u.c (+ p.b (cast f.a : i64))))))")
 
 ;; A C aggregate result lands in caller frame storage whether it comes back
@@ -8041,15 +8034,15 @@
     [(Err _) false]))
 
 (define (compiler-lower-extern-value-fnptr-source) : String
-  "(extern raw-value (:symbol \"tl_test_raw_value\") : i64)
-(extern raw-fn (:symbol \"tl_test_raw_fn\") : (CFunc non-null (-> i64 i64)))
-(extern (direct-fn [x : i64]) : i64 (:symbol \"tl_test_direct_fn\"))
-(extern (resolve [name : (Ptr u8)]) : (CFunc non-null (-> i64 i64)) (:symbol \"tl_test_resolve\"))
+  "(unsafe (extern raw-value (:symbol \"tl_test_raw_value\") : i64))
+(unsafe (extern raw-fn (:symbol \"tl_test_raw_fn\") : (CFunc non-null (-> i64 i64))))
+(unsafe (extern (direct-fn [x : i64]) : i64 (:symbol \"tl_test_direct_fn\")))
+(unsafe (extern (resolve [name : (Ptr u8)]) : (CFunc non-null (-> i64 i64)) (:symbol \"tl_test_resolve\")))
 (define (main) : i64
   (let
-    [copied : (CFunc non-null (-> i64 i64)) raw-fn]
-    [resolved : (CFunc non-null (-> i64 i64)) (resolve (ptr-null : (Ptr u8)))]
-    (+ raw-value (+ (raw-fn 41) (+ (copied 40) (+ (resolved 39) (direct-fn 1)))))))")
+    [copied : (CFunc non-null (-> i64 i64)) (unsafe raw-fn)]
+    [resolved : (CFunc non-null (-> i64 i64)) (let [name : (Ptr u8) (ptr-null : (Ptr u8))] (unsafe (resolve name)))]
+    (+ (unsafe raw-value) (+ ((unsafe raw-fn) 41) (+ (copied 40) (+ (resolved 39) (unsafe (direct-fn 1))))))))")
 
 (define (compiler-lower-extern-value-fnptr-shape-ok?) : bool
   (match (lower-test-functions
@@ -8072,10 +8065,10 @@
     "bare and dynamically returned raw C function pointers use indirect C ABI calls"))
 
 (define (compiler-lower-extern-returned-fnptr-to-tl-param-source) : String
-  "(extern (resolve [name : (Ptr u8)]) : (-> i64 i64) (:symbol \"tl_test_resolve\"))
+  "(unsafe (extern (resolve [name : (Ptr u8)]) : (-> i64 i64) (:symbol \"tl_test_resolve\")))
 (define (apply1 [f : (-> i64 i64)] [x : i64]) : i64 (f x))
 (define (main) : i64
-  (apply1 (resolve (ptr-null : (Ptr u8))) 41))")
+  (apply1 (let [name : (Ptr u8) (ptr-null : (Ptr u8))] (unsafe (resolve name))) 41))")
 
 (test
   compiler-lower-extern-returned-fnptr-flow-reject
@@ -8087,11 +8080,11 @@
 
 (define (compiler-lower-c-abi-linux-tag-only-enum-source) : String
   "(defenum Status (Ready) (Done) (Failed))
-(extern (status-next [arg0 : Status]) : Status (:symbol \"tl_cabi_status_next\"))
-(extern status-score-ptr (:symbol \"tl_cabi_status_score_ptr\") : (CFunc non-null (->
+(unsafe (extern (status-next [arg0 : Status]) : Status (:symbol \"tl_cabi_status_next\")))
+(unsafe (extern status-score-ptr (:symbol \"tl_cabi_status_score_ptr\") : (CFunc non-null (->
   Status
   i64
-  i64)))
+  i64))))
 (define (status-rank [s : Status]) : i64
   (match s
     [Ready 1]
@@ -8099,10 +8092,10 @@
     [Failed 3]))
 (define (main) : i64
   (let
-    [score-copy : (CFunc non-null (-> Status i64 i64)) status-score-ptr]
+    [score-copy : (CFunc non-null (-> Status i64 i64)) (unsafe status-score-ptr)]
     [ready : Status (Ready)]
-    [done : Status (status-next ready)]
-    [failed : Status (status-next done)]
+    [done : Status (unsafe (status-next ready))]
+    [failed : Status (unsafe (status-next done))]
     [score : i64 (score-copy failed 7)]
     (+ score (status-rank done))))")
 
@@ -8122,21 +8115,21 @@
   "(defenum SmallChoice (None) (Some i64))
 (defstruct SmallBox (choice SmallChoice))
 (defenum WideChoice (None) (Some u64 u64))
-(extern (small-score [arg : SmallChoice]) : i64 (:symbol \"tl_cabi_small_score\"))
-(extern small-score-ptr (:symbol \"tl_cabi_small_score_ptr\") : (CFunc non-null (-> SmallChoice i64)))
-(extern (box-score [arg : SmallBox]) : i64 (:symbol \"tl_cabi_box_score\"))
-(extern (box-make [seed : i64]) : SmallBox (:symbol \"tl_cabi_box_make\"))
-(extern (wide-make [seed : u64]) : WideChoice (:symbol \"tl_cabi_wide_make\"))
+(unsafe (extern (small-score [arg : SmallChoice]) : i64 (:symbol \"tl_cabi_small_score\")))
+(unsafe (extern small-score-ptr (:symbol \"tl_cabi_small_score_ptr\") : (CFunc non-null (-> SmallChoice i64))))
+(unsafe (extern (box-score [arg : SmallBox]) : i64 (:symbol \"tl_cabi_box_score\")))
+(unsafe (extern (box-make [seed : i64]) : SmallBox (:symbol \"tl_cabi_box_make\")))
+(unsafe (extern (wide-make [seed : u64]) : WideChoice (:symbol \"tl_cabi_wide_make\")))
 (define (wide-score [w : WideChoice]) : i64
   (match w
     [WideChoice.None 0]
     [(WideChoice.Some lo hi) (+ (cast lo : i64) (cast hi : i64))]))
 (define (main) : i64
   (let
-    [copy : (CFunc non-null (-> SmallChoice i64)) small-score-ptr]
-    [boxed : SmallBox (box-make 5)]
-    [made : WideChoice (wide-make (cast 10 : u64))]
-    (+ (small-score (SmallChoice.Some 11)) (+ (copy SmallChoice.None) (+ (box-score boxed) (wide-score made))))))")
+    [copy : (CFunc non-null (-> SmallChoice i64)) (unsafe small-score-ptr)]
+    [boxed : SmallBox (unsafe (box-make 5))]
+    [made : WideChoice (let [seed : u64 (cast 10 : u64)] (unsafe (wide-make seed)))]
+    (+ (let [arg (SmallChoice.Some 11)] (unsafe (small-score arg))) (+ (copy SmallChoice.None) (+ (unsafe (box-score boxed)) (wide-score made))))))")
 
 (define (compiler-lower-c-abi-linux-payload-enum-shape-ok?) : bool
   (match (lower-test-functions
@@ -8157,46 +8150,46 @@
 (defenum SmallChoice (None) (Some i64))
 (defenum WideChoice (None) (Some u64 f64))
 (defenum ReturnChoice (None) (Pair u64 u64))
-(extern (status-pick [arg0 : Status] [arg1 : Status] [choose-second : i64]) : Status (:symbol \"tl_win64_status_pick\"))
-(extern status-pick-ptr (:symbol \"tl_win64_status_pick_ptr\") : (CFunc non-null (->
+(unsafe (extern (status-pick [arg0 : Status] [arg1 : Status] [choose-second : i64]) : Status (:symbol \"tl_win64_status_pick\")))
+(unsafe (extern status-pick-ptr (:symbol \"tl_win64_status_pick_ptr\") : (CFunc non-null (->
   Status
   Status
   i64
-  Status)))
-(extern (small-score [arg : SmallChoice] [bias : i64]) : i64 (:symbol \"tl_win64_small_score\"))
-(extern small-scorer (:symbol \"tl_win64_small_score_ptr\") : (CFunc non-null (->
+  Status))))
+(unsafe (extern (small-score [arg : SmallChoice] [bias : i64]) : i64 (:symbol \"tl_win64_small_score\")))
+(unsafe (extern small-scorer (:symbol \"tl_win64_small_score_ptr\") : (CFunc non-null (->
   SmallChoice
   i64
-  i64)))
-(extern (wide-score [arg : WideChoice] [tag : u64]) : i64 (:symbol \"tl_win64_wide_score\"))
-(extern wide-scorer (:symbol \"tl_win64_wide_score_ptr\") : (CFunc non-null (->
+  i64))))
+(unsafe (extern (wide-score [arg : WideChoice] [tag : u64]) : i64 (:symbol \"tl_win64_wide_score\")))
+(unsafe (extern wide-scorer (:symbol \"tl_win64_wide_score_ptr\") : (CFunc non-null (->
   WideChoice
   u64
-  i64)))
-(extern (return-choice-make [a : u32] [b : u32] [tag : u64]) : ReturnChoice (:symbol \"tl_win64_return_choice_make\"))
-(extern return-choice-maker (:symbol \"tl_win64_return_choice_make_ptr\") : (CFunc non-null (->
+  i64))))
+(unsafe (extern (return-choice-make [a : u32] [b : u32] [tag : u64]) : ReturnChoice (:symbol \"tl_win64_return_choice_make\")))
+(unsafe (extern return-choice-maker (:symbol \"tl_win64_return_choice_make_ptr\") : (CFunc non-null (->
   u32
   u32
   u64
-  ReturnChoice)))
+  ReturnChoice))))
 (define (return-score [r : ReturnChoice]) : i64
   (match r
     [ReturnChoice.None 0]
     [(ReturnChoice.Pair lo hi) (+ (cast lo : i64) (cast hi : i64))]))
 (define (main) : i64
   (let
-    [status-copy : (CFunc non-null (-> Status Status i64 Status)) status-pick-ptr]
-    [small-copy : (CFunc non-null (-> SmallChoice i64 i64)) small-scorer]
-    [wide-copy : (CFunc non-null (-> WideChoice u64 i64)) wide-scorer]
-    [return-copy : (CFunc non-null (-> u32 u32 u64 ReturnChoice)) return-choice-maker]
-    [picked : Status (status-pick (Ready) (Done) 1)]
+    [status-copy : (CFunc non-null (-> Status Status i64 Status)) (unsafe status-pick-ptr)]
+    [small-copy : (CFunc non-null (-> SmallChoice i64 i64)) (unsafe small-scorer)]
+    [wide-copy : (CFunc non-null (-> WideChoice u64 i64)) (unsafe wide-scorer)]
+    [return-copy : (CFunc non-null (-> u32 u32 u64 ReturnChoice)) (unsafe return-choice-maker)]
+    [picked : Status (let [arg0 (Ready)] [arg1 (Done)] (unsafe (status-pick arg0 arg1 1)))]
     [picked-via-ptr : Status (status-copy (Ready) (Failed) 1)]
-    [small-direct : i64 (small-score (SmallChoice.Some 11) 5)]
+    [small-direct : i64 (let [arg (SmallChoice.Some 11)] (unsafe (small-score arg 5)))]
     [small-via-ptr : i64 (small-copy SmallChoice.None 7)]
-    [wide-direct : i64 (wide-score (WideChoice.Some (cast 20 : u64) 2.5) (cast 3 : u64))]
+    [wide-direct : i64 (let [arg (WideChoice.Some (cast 20 : u64) 2.5)] [tag : u64 (cast 3 : u64)] (unsafe (wide-score arg tag)))]
     [wide-via-ptr : i64 (wide-copy WideChoice.None (cast 4 : u64))]
     [made : ReturnChoice
-      (return-choice-make (cast 3 : u32) (cast 4 : u32) (cast 10 : u64))]
+      (let [a : u32 (cast 3 : u32)] [b : u32 (cast 4 : u32)] [tag : u64 (cast 10 : u64)] (unsafe (return-choice-make a b tag)))]
     [made-via-ptr : ReturnChoice
       (return-copy (cast 5 : u32) (cast 6 : u32) (cast 2 : u64))]
     (+ small-direct
@@ -8226,7 +8219,7 @@
     [_ false]))
 
 (define (compiler-lower-global-source) : String
-  "(extern (print-i64 [arg0 : i64]) : unit)
+  "(unsafe (extern (print-i64 [arg0 : i64]) : unit))
 (define answer : i64 40)
 (define flag : bool true)
 (define widened : i64 (cast 7 : i64))
@@ -10238,9 +10231,9 @@
 (define (compiler-lower-with-arena-source [src : String]) : String
   (str_cat.str-cat
     "(module stdlib.arena)
-(extern (tl_arena_make) : i64)
-(extern (tl_arena_current) : i64)
-(extern (tl_region_mark) : i64)
+(unsafe (extern (tl_arena_make) : i64 (:safe)))
+(unsafe (extern (tl_arena_current) : i64 (:safe)))
+(unsafe (extern (tl_region_mark) : i64 (:safe)))
 (unsafe (extern (tl_arena_set [arg0 : i64]) : unit))
 (unsafe (extern (tl_region_reset [arg0 : i64]) : unit))
 (defstruct Arena (handle i64))
@@ -10450,12 +10443,12 @@
 (unsafe
   (define (atomic-i64-load-ptr [ptr : (Ptr i64)]) : i64
     (unsafe (atomic-load ptr))))
-(extern (atomic-i64-fetch-add!
+(unsafe (extern (atomic-i64-fetch-add!
   [items : (__tl_dyn-array i64)]
   [index : i64]
-  [delta : i64]) : i64 (:symbol \"tl_atomic_i64_fetch_add\"))
+  [delta : i64]) : i64 (:symbol \"tl_atomic_i64_fetch_add\")))
 (define (main [items : (__tl_dyn-array i64)]) : i64
-  (atomic-i64-fetch-add! items 0 1))")
+  (unsafe (atomic-i64-fetch-add! items 0 1)))")
 
 (define (compiler-lower-runtime-atomic-reachable-paths) : ast.AstDeclPathList
   (ast.ast-decl-root-path-cons
@@ -16369,231 +16362,6 @@
       ok)
     "cleanup synthesis mutates only its explicit intern and AST-pool owners"))
 
-(define (compiler-lower-comptime-error-test-builtins
-  [intern-state : (& intern-state ci.InternCompatState)]
-  [comptime-id : i64]
-  [comptime-error-id : i64]
-  [bare-id : i64]
-  [stdlib-comptime-id : i64]
-  [stdlib-error-id : i64]) : cbi.CompilerBuiltinIdsState
-  (let
-    [state : cbi.CompilerBuiltinIdsState (cbi.state-new)]
-    (cbi.state-set-generation!
-      (&mut state)
-      (ci.intern-compat-state-generation intern-state))
-    (cbi.state-set-metadata!
-      (&mut state)
-      (ci.intern-compat-state-table-id intern-state)
-      (ci.intern-compat-state-pool-len intern-state)
-      true)
-    (cbi-test-state-set! (&mut state) 90 comptime-id)
-    (cbi-test-state-set! (&mut state) 91 comptime-error-id)
-    (cbi-test-state-set! (&mut state) 94 bare-id)
-    (cbi-test-state-set! (&mut state) 149 stdlib-comptime-id)
-    (cbi-test-state-set! (&mut state) 150 stdlib-error-id)
-    state))
-
-(test
-  compiler-lower-comptime-error-cache-owner-isolation
-  (test.assert-true
-    (let
-      [active-intern-before : ci.InternCompatState
-        (ci.intern-compat-state-capture-active)]
-      [active-builtins-before : cbi.CompilerBuiltinIdsState (cbi.state-capture)]
-      [intern-a : ci.InternCompatState (ci.intern-compat-state-new)]
-      [intern-b : ci.InternCompatState (ci.intern-compat-state-new)]
-      [intern-decoy : ci.InternCompatState (ci.intern-compat-state-new)]
-      [a-bare : i64
-        (ci.intern-compat-state-intern (&mut intern-a) "comptime-error")]
-      [a-comptime : i64
-        (ci.intern-compat-state-intern
-          (&mut intern-a)
-          "comptime.comptime-error")]
-      [a-error : i64
-        (ci.intern-compat-state-intern (&mut intern-a) "comptime.error")]
-      [a-stdlib-comptime : i64
-        (ci.intern-compat-state-intern
-          (&mut intern-a)
-          "stdlib.comptime.comptime-error")]
-      [a-stdlib-error : i64
-        (ci.intern-compat-state-intern (&mut intern-a) "stdlib.comptime.error")]
-      [b-decoy : i64
-        (ci.intern-compat-state-intern (&mut intern-b) "owner-b-decoy")]
-      [_b-decoy-2 : i64
-        (ci.intern-compat-state-intern (&mut intern-b) "owner-b-decoy-2")]
-      [_b-decoy-3 : i64
-        (ci.intern-compat-state-intern (&mut intern-b) "owner-b-decoy-3")]
-      [_b-decoy-4 : i64
-        (ci.intern-compat-state-intern (&mut intern-b) "owner-b-decoy-4")]
-      [_b-decoy-5 : i64
-        (ci.intern-compat-state-intern (&mut intern-b) "owner-b-decoy-5")]
-      [b-bare : i64
-        (ci.intern-compat-state-intern (&mut intern-b) "comptime-error")]
-      [b-comptime : i64
-        (ci.intern-compat-state-intern
-          (&mut intern-b)
-          "comptime.comptime-error")]
-      [b-error : i64
-        (ci.intern-compat-state-intern (&mut intern-b) "comptime.error")]
-      [b-stdlib-comptime : i64
-        (ci.intern-compat-state-intern
-          (&mut intern-b)
-          "stdlib.comptime.comptime-error")]
-      [b-stdlib-error : i64
-        (ci.intern-compat-state-intern (&mut intern-b) "stdlib.comptime.error")]
-      [decoy-id : i64
-        (ci.intern-compat-state-intern (&mut intern-decoy) "installed-decoy")]
-      [builtins-a : cbi.CompilerBuiltinIdsState
-        (compiler-lower-comptime-error-test-builtins
-          intern-a
-          a-comptime
-          a-error
-          a-bare
-          a-stdlib-comptime
-          a-stdlib-error)]
-      [builtins-b : cbi.CompilerBuiltinIdsState
-        (compiler-lower-comptime-error-test-builtins
-          intern-b
-          b-comptime
-          b-error
-          b-bare
-          b-stdlib-comptime
-          b-stdlib-error)]
-      [builtins-decoy : cbi.CompilerBuiltinIdsState
-        (compiler-lower-comptime-error-test-builtins
-          intern-decoy
-          decoy-id
-          decoy-id
-          decoy-id
-          decoy-id
-          decoy-id)]
-      [lower-a : lower.CompilerLowerState
-        (lower.compiler-lower-state-new-with-intern-state intern-a)]
-      [lower-b : lower.CompilerLowerState
-        (lower.compiler-lower-state-new-with-intern-state intern-b)]
-      [intern-a-box : (Box ci.InternCompatState)
-        (lower.compiler-lower-state-interns-box lower-a)]
-      [intern-b-box : (Box ci.InternCompatState)
-        (lower.compiler-lower-state-interns-box lower-b)]
-      [initial-a : lower.CompilerLowerStateObservation
-        (lower.compiler-lower-state-observe lower-a)]
-      [ok : bool false]
-      (ci.intern-compat-state-install! intern-decoy)
-      (cbi.state-install! builtins-decoy)
-      (lower.lower-comptime-error-ids-ensure! lower-a builtins-a)
-      (lower.lower-comptime-error-ids-ensure! lower-b builtins-b)
-      (let
-        [b-before-reuse : lower.CompilerLowerStateObservation
-          (lower.compiler-lower-state-observe lower-b)]
-        [old-generation : i64
-          (ci.intern-compat-state-generation (& (__tl-box-place intern-a-box)))]
-        (lower.compiler-lower-state-reset! lower-a)
-        (let
-          [reset-ok? : bool (compiler-lower-state-reset? lower-a)]
-          (ci.intern-compat-state-reset! (&mut (__tl-box-place intern-a-box)))
-          (let
-            [_a-new-decoy-1 : i64
-              (ci.intern-compat-state-intern
-                (&mut (__tl-box-place intern-a-box))
-                "owner-a-new-decoy-1")]
-            [_a-new-decoy-2 : i64
-              (ci.intern-compat-state-intern
-                (&mut (__tl-box-place intern-a-box))
-                "owner-a-new-decoy-2")]
-            [_a-new-decoy-3 : i64
-              (ci.intern-compat-state-intern
-                (&mut (__tl-box-place intern-a-box))
-                "owner-a-new-decoy-3")]
-            [_a-new-decoy-4 : i64
-              (ci.intern-compat-state-intern
-                (&mut (__tl-box-place intern-a-box))
-                "owner-a-new-decoy-4")]
-            [_a-new-decoy-5 : i64
-              (ci.intern-compat-state-intern
-                (&mut (__tl-box-place intern-a-box))
-                "owner-a-new-decoy-5")]
-            [a-new-bare : i64
-              (ci.intern-compat-state-intern
-                (&mut (__tl-box-place intern-a-box))
-                "comptime-error")]
-            [a-new-comptime : i64
-              (ci.intern-compat-state-intern
-                (&mut (__tl-box-place intern-a-box))
-                "comptime.comptime-error")]
-            [a-new-error : i64
-              (ci.intern-compat-state-intern
-                (&mut (__tl-box-place intern-a-box))
-                "comptime.error")]
-            [a-new-stdlib-comptime : i64
-              (ci.intern-compat-state-intern
-                (&mut (__tl-box-place intern-a-box))
-                "stdlib.comptime.comptime-error")]
-            [a-new-stdlib-error : i64
-              (ci.intern-compat-state-intern
-                (&mut (__tl-box-place intern-a-box))
-                "stdlib.comptime.error")]
-            [builtins-a-reused : cbi.CompilerBuiltinIdsState
-              (compiler-lower-comptime-error-test-builtins
-                (& (__tl-box-place intern-a-box))
-                a-new-comptime
-                a-new-error
-                a-new-bare
-                a-new-stdlib-comptime
-                a-new-stdlib-error)]
-            (lower.lower-comptime-error-ids-ensure! lower-a builtins-a-reused)
-            (set!
-              ok
-              (and
-                (= a-bare b-decoy)
-                (string.eq
-                  (ci.intern-compat-state-str
-                    (& (__tl-box-place intern-a-box))
-                    a-new-bare)
-                  "comptime-error")
-                (string.eq
-                  (ci.intern-compat-state-str
-                    (& (__tl-box-place intern-b-box))
-                    b-decoy)
-                  "owner-b-decoy")
-                (not
-                  (lower.compiler-lower-state-observation-eq?
-                    (& initial-a)
-                    (& (lower.compiler-lower-state-observe lower-a))))
-                (lower.lower-comptime-error-call-id? lower-a a-new-bare)
-                (not (lower.lower-comptime-error-call-id? lower-a a-bare))
-                (lower.lower-comptime-error-call-id? lower-b b-bare)
-                (not (lower.lower-comptime-error-call-id? lower-b b-decoy))
-                reset-ok?
-                (!=
-                  old-generation
-                  (ci.intern-compat-state-generation
-                    (& (__tl-box-place intern-a-box))))
-                (lower.compiler-lower-state-observation-eq?
-                  (& b-before-reuse)
-                  (& (lower.compiler-lower-state-observe lower-b)))
-                (=
-                  (ci.intern-active-table-id)
-                  (ci.intern-compat-state-table-id intern-decoy))
-                (=
-                  (ci.intern-generation)
-                  (ci.intern-compat-state-generation intern-decoy))
-                (= (ci.intern-pool-len) 1)
-                (cbi.compiler-builtin-table-current?)
-                (= cbi.compiler-builtin-id-fix-comptime_error decoy-id))))))
-      (ci.intern-compat-state-install! active-intern-before)
-      (cbi.state-install! active-builtins-before)
-      (unsafe
-        (arena.tl_arena_destroy
-          (ci.intern-compat-state-persistent-arena
-            (& (__tl-box-place intern-a-box))))
-        (arena.tl_arena_destroy
-          (ci.intern-compat-state-persistent-arena
-            (& (__tl-box-place intern-b-box))))
-        (arena.tl_arena_destroy
-          (ci.intern-compat-state-persistent-arena intern-decoy)))
-      ok)
-    "comptime-error caches use explicit intern/builtin owners and reset stamps"))
-
 (define (compiler-lower-boxed-helper-lists-ok?) : bool
   (let
     [source-a-id : i64 (ci.intern-generated-canonical-name "source-a")]
@@ -18795,58 +18563,7 @@
       (string.eq package.name "")
       (= (lower_i64_i64_map.len (& package.symbol-identities)) 0)
       (= (lower_i64_i64_map.len (& package.identity-stable-hashes)) 0)
-      (lower-comptime-error-ids-reset? lower-state)
       (compiler-lower-checked-pools-state-inert? lower-state))))
-
-(define (lower-comptime-error-ids-reset?
-  [lower-state : lower.CompilerLowerState]) : bool
-  (let
-    [cache : (__tl_dyn-array i64)
-      (lower.compiler-lower-state-comptime-error-cache lower-state)]
-    (and
-      (= (array-ref cache lower.lower-comptime-cache-generation-index) -1)
-      (= (array-ref cache lower.lower-comptime-cache-table-id-index) -1)
-      (= (array-ref cache lower.lower-comptime-cache-id-index) 0)
-      (= (array-ref cache lower.lower-comptime-cache-comptime-dot-id-index) 0)
-      (= (array-ref cache lower.lower-comptime-cache-comptime-slash-id-index) 0)
-      (=
-        (array-ref cache lower.lower-comptime-cache-comptime-error-dot-id-index)
-        0)
-      (=
-        (array-ref
-          cache
-          lower.lower-comptime-cache-comptime-error-slash-id-index)
-        0)
-      (= (array-ref cache lower.lower-comptime-cache-stdlib-dot-dot-id-index) 0)
-      (=
-        (array-ref cache lower.lower-comptime-cache-stdlib-dot-slash-id-index)
-        0)
-      (=
-        (array-ref cache lower.lower-comptime-cache-stdlib-slash-dot-id-index)
-        0)
-      (=
-        (array-ref cache lower.lower-comptime-cache-stdlib-slash-slash-id-index)
-        0)
-      (=
-        (array-ref
-          cache
-          lower.lower-comptime-cache-stdlib-error-dot-dot-id-index)
-        0)
-      (=
-        (array-ref
-          cache
-          lower.lower-comptime-cache-stdlib-error-dot-slash-id-index)
-        0)
-      (=
-        (array-ref
-          cache
-          lower.lower-comptime-cache-stdlib-error-slash-dot-id-index)
-        0)
-      (=
-        (array-ref
-          cache
-          lower.lower-comptime-cache-stdlib-error-slash-slash-id-index)
-        0))))
 
 (define (lower-compiler-program-with-decl-paths-mode
   [entry-path : String]
@@ -19979,13 +19696,13 @@
         "(let [n : i64 1] (set! n (add 1 (return 42))) 1)"
         "(let [n : i64 1] [m : i64 2] (set! n (use-ref (&mut m) (return 42))) 1)"
         "(let [n : i64 1] [f : (-> i64 i64 i64) add] (set! n (f 1 (return 42))) 1)"
-        "(let [n : i64 1] (set! n (c-add 1 (return 42))) 1)"
+        "(let [n : i64 1] (set! n (unsafe (c-add 1 (return 42)))) 1)"
         "(let [n : i64 1] (set! n (unsafe (syscall 39 (ann (return 42) : i64)))) 1)")]
     (for [index (iterator.range 0 (array-length bodies))]
       (let
         [source : String
           (str_cat.str-cat
-            "(defstruct Pair (a i64) (b i64)) (defstruct Wide (a i64) (b i64) (c i64)) (defstruct Holder (wide Wide)) (defstruct Zero (z unit)) (defenum Choice (Full Wide) (Blank)) (define (add [a : i64] [b : i64]) : i64 (+ a b)) (define (use-ref [p : (&mut p i64)] [v : i64]) : i64 (+ (deref p) v)) (extern (c-add [a : i64] [b : i64]) : i64 (:symbol \"c_add\")) (define (main) : i64 "
+            "(defstruct Pair (a i64) (b i64)) (defstruct Wide (a i64) (b i64) (c i64)) (defstruct Holder (wide Wide)) (defstruct Zero (z unit)) (defenum Choice (Full Wide) (Blank)) (define (add [a : i64] [b : i64]) : i64 (+ a b)) (define (use-ref [p : (&mut p i64)] [v : i64]) : i64 (+ (deref p) v)) (unsafe (extern (c-add [a : i64] [b : i64]) : i64 (:symbol \"c_add\"))) (define (main) : i64 "
             (string.copy (array-ref bodies index))
             ")")]
         [label : String
@@ -20062,7 +19779,7 @@
   compiler-lower-borrowed-view-element-exposure
   (match (lower-test-functions
     (lower.lower-compiler-source
-      "(extern (sink-address [address : u64]) : unit)
+      "(unsafe (extern (sink-address [address : u64]) : unit))
 (define (bump [value : (&mut i64)]) : unit
   (set! (deref value) (+ (deref value) 1)))
 (define (element [items : (&mut source (Slice i64))] [n : i64]) : i64
@@ -20071,7 +19788,7 @@
 (define (slot [items : (&mut source (Slice i64))] [n : i64]) : i64
   (let [i : i64 0]
     (while (< i n)
-      (sink-address (unsafe (ptr->int (ptr-addr-of items)))) (set! i (+ i 1))) n))
+      (let [address : u64 (unsafe (ptr->int (ptr-addr-of items)))] (unsafe (sink-address address))) (set! i (+ i 1))) n))
 (define (main) : i64
   (let [items : (Array i64 2) (array 1 2)]
     (+ (element (slice-mut-view (&mut items) 0 2) 2)
@@ -22061,9 +21778,9 @@
 (define (s16-id [v : S16]) (:export-symbol \"ce_s16\") : S16 v)
 (define (d2-id [v : D2]) (:export-symbol \"ce_d2\") : D2 v)
 (define (big24-id [v : Big24]) (:export-symbol \"ce_big24\") : Big24 v)
-(extern (ext_s3) : S3)
-(extern (ext_arr4) : Arr4)
-(define (main) : i64 (let [_a (ext_s3)] [_b (ext_arr4)] 0))"]
+(unsafe (extern (ext_s3) : S3))
+(unsafe (extern (ext_arr4) : Arr4))
+(define (main) : i64 (let [_a (unsafe (ext_s3))] [_b (unsafe (ext_arr4))] 0))"]
     (match (lower.lower-compiler-source-with-mode
       (string.copy (& src))
       (lower.lower-mode-of

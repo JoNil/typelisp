@@ -54,7 +54,8 @@
 (import stdlib.byte_buf)
 
 ;: Active-arena allocation for owner storage.
-(extern (secret-runtime-alloc [arg0 : i64]) : (MutPtr u8) (:symbol "tl_alloc"))
+(unsafe
+  (extern (secret-runtime-alloc [arg0 : i64]) : (MutPtr u8) (:symbol "tl_alloc")))
 
 ;: Public secret-storage failures. They carry only lengths and offsets, never
 ;: secret bytes.

@@ -4,7 +4,8 @@
 
 (defmacro (emit-entry-alias) : Decls
   `(define (entry-alias) : (-> i64 i64)
-    thread.thread-windows-entry))
+    (unsafe
+      thread.thread-windows-entry)))
 
 (emit-entry-alias)
 
