@@ -345,7 +345,7 @@
         [(Program decls-box)
           (let
             [decls : ast.AstDeclList (deref decls-box)]
-            (match (ast.ast-decl-list-get (& decls) 0 (ast.ast-decl-fallback))
+            (match (ast.ast-decl-list-unwrapped-ref-at (& decls) 0)
               [(Extern _ _ _ metadata _)
                 (=
                   (ast.ast-extern-metadata-symbol-matches-source?
