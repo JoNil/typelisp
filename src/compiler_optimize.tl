@@ -110485,7 +110485,6 @@
   [cargs : (& cargs ir.CompilerIrCallArgs)]
   [np : i64]
   [captures : i64]
-  [vars : i64]
   [cblocks : (& cblocks ir.CompilerIrBlockList)]
   [callee-ret : (& ast.AstType)]
   [ctx : (&mut (OptInlineSpanSiteCtx caller walk budget))]) : bool
@@ -110697,7 +110696,6 @@
                     args
                     np
                     staging.count
-                    vars
                     blocks
                     callee-ret
                     ctx)

@@ -101846,7 +101846,7 @@ i0.cont:
                       (let
                         [callee (& (array-ref index.values slot))]
                         (match callee
-                          [(Function cname _ cret cvars cblocks _ _)
+                          [(Function cname _ cret _ cblocks _ _)
                             (set!
                               census.icache-scale
                               (opt.opt-inline-static-icache-scale 0))
@@ -101863,7 +101863,6 @@ i0.cont:
                                 (& const8-args)
                                 8
                                 0
-                                cvars
                                 cblocks
                                 cret
                                 (&mut site-ctx))
@@ -101885,7 +101884,6 @@ i0.cont:
                                   (& const8-args)
                                   8
                                   0
-                                  cvars
                                   cblocks
                                   cret
                                   (&mut site-ctx)))
@@ -101899,7 +101897,7 @@ i0.cont:
                       (let
                         [callee (& (array-ref index.values slot))]
                         (match callee
-                          [(Function cname _ cret cvars cblocks _ _)
+                          [(Function cname _ cret _ cblocks _ _)
                             (set!
                               census.icache-scale
                               (opt.opt-inline-static-icache-scale 0))
@@ -101916,7 +101914,6 @@ i0.cont:
                                 (& one-var-args)
                                 1
                                 0
-                                cvars
                                 cblocks
                                 cret
                                 (&mut site-ctx))
@@ -101938,7 +101935,6 @@ i0.cont:
                                   (& one-var-args)
                                   1
                                   0
-                                  cvars
                                   cblocks
                                   cret
                                   (&mut site-ctx)))
@@ -101952,7 +101948,7 @@ i0.cont:
                       (let
                         [callee (& (array-ref index.values slot))]
                         (match callee
-                          [(Function cname _ cret cvars cblocks _ _)
+                          [(Function cname _ cret _ cblocks _ _)
                             (set!
                               census.icache-scale
                               (opt.opt-inline-static-icache-scale 262144))
@@ -101969,7 +101965,6 @@ i0.cont:
                                 (& one-var-args)
                                 1
                                 0
-                                cvars
                                 cblocks
                                 cret
                                 (&mut site-ctx))
@@ -101983,7 +101978,7 @@ i0.cont:
                       (let
                         [callee (& (array-ref index.values slot))]
                         (match callee
-                          [(Function cname _ cret cvars cblocks _ _)
+                          [(Function cname _ cret _ cblocks _ _)
                             (set!
                               census.icache-scale
                               (opt.opt-inline-static-icache-scale 0))
@@ -102000,7 +101995,6 @@ i0.cont:
                                 (& two-var-args)
                                 2
                                 0
-                                cvars
                                 cblocks
                                 cret
                                 (&mut site-ctx))
@@ -102022,7 +102016,6 @@ i0.cont:
                                   (& two-var-args)
                                   2
                                   0
-                                  cvars
                                   cblocks
                                   cret
                                   (&mut site-ctx)))
@@ -102037,7 +102030,7 @@ i0.cont:
                       (let
                         [callee (& (array-ref index.values slot))]
                         (match callee
-                          [(Function cname _ cret cvars cblocks _ _)
+                          [(Function cname _ cret _ cblocks _ _)
                             (set!
                               census.icache-scale
                               (opt.opt-inline-static-icache-scale 262144))
@@ -102054,7 +102047,6 @@ i0.cont:
                                 (& one-var-args)
                                 1
                                 0
-                                cvars
                                 cblocks
                                 cret
                                 (&mut site-ctx))

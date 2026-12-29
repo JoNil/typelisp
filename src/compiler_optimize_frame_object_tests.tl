@@ -122,11 +122,11 @@
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq1
         (irt.func
-          "function @large(x=%0:i64) -> i64 vars 262147 {
+          "function @large(x=%0:i64) -> i64 vars 3 {
            entry:
-             %262145 = alloc (Array i64 262144)
-             %262146 = addr_of %262145 storage 262144
-             store_ptr %262146, %0 : i64
+             %1 = alloc (Array i64 262144)
+             %2 = addr_of %1 storage 262144
+             store_ptr %2, %0 : i64
              return %0
            }"))]
     [facts
@@ -151,30 +151,18 @@
 ;; A function with an object of `words` words. Its size is `words` + 3.
 (define (frame-object-holder [words : i64]) : ir.CompilerIrFunction
   (let
-    [object : String (string.int->string (+ words 1))]
-    [address : String (string.int->string (+ words 2))]
     [count : String (string.int->string words)]
     (irt.func
       (str_cat.str-cat
-        "function @large(x=%0:i64) -> i64 vars "
-        (string.int->string (+ words 3))
-        " {
+        "function @large(x=%0:i64) -> i64 vars 3 {
          entry:
-           %"
-        (& object)
-        " = alloc (Array i64 "
+           %1 = alloc (Array i64 "
         (& count)
         ")
-           %"
-        (& address)
-        " = addr_of %"
-        (& object)
-        " storage "
+           %2 = addr_of %1 storage "
         (& count)
         "
-           store_ptr %"
-        (& address)
-        ", %0 : i64
+           store_ptr %2, %0 : i64
            return %0
          }"))))
 
