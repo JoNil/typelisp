@@ -9,6 +9,31 @@
 (import stdlib.str_cat)
 (import stdlib.string)
 
+(defenum ResultGitCommitId
+  (:must-use)
+  (Ok git_object.GitObjectId)
+  (Err String))
+
+(define (git-object-resolve-commit
+  [format : git_object.GitObjectFormat]
+  [selector : git_object.GitRevSelector]
+  [refs : (& (__tl_dyn-array git_object.GitAdvertisedRef))]
+  [limits : (& git_object.GitObjectLimits)]
+  [lookup : (-> String git_object.ResultGitObjectRecord)]
+  [digest : (-> String String)]) : ResultGitCommitId
+  (match (git_object.git-object-resolve-verified-commit
+    format
+    selector
+    refs
+    limits
+    lookup
+    digest)
+    [(Ok verified)
+      (Ok
+        (git_object.clone-git-object-id
+          (git_object.git-verified-commit-id (& verified))))]
+    [(Err message) (Err message)]))
+
 (define (git-object-test-limits) : git_object.GitObjectLimits
   (git_object.GitObjectLimits 4096 32 32 512 32 8 16))
 
@@ -35,13 +60,13 @@
     [(Err _) true]
     [_ false]))
 
-(define (git-object-test-resolve-error? [result : git_object.ResultGitCommitId]) : bool
+(define (git-object-test-resolve-error? [result : ResultGitCommitId]) : bool
   (match result
     [(Err _) true]
     [_ false]))
 
 (define (git-object-test-resolve-error-is?
-  [result : git_object.ResultGitCommitId]
+  [result : ResultGitCommitId]
   [expected : (& expected str)]) : bool
   (match result
     [(Err message) (string.eq (& message) expected)]
@@ -662,7 +687,7 @@
       "")
       [(Err _) (return false)]
       [(Ok advert) (__tl_array-push! refs advert)])
-    (match (git_object.git-object-resolve-commit
+    (match (git-object-resolve-commit
       (Sha256)
       (Branch "refs/heads/main")
       (& refs)
@@ -721,7 +746,7 @@
       [(Err _) (return false)]
       [(Ok advert) (__tl_array-push! refs advert)])
     (and
-      (match (git_object.git-object-resolve-commit
+      (match (git-object-resolve-commit
         (Sha1)
         (Tag "refs/tags/v2")
         (& refs)
@@ -730,7 +755,7 @@
         git-object-test-sha1)
         [(Ok id) (string.eq (& id.hex) (& commit-id.hex))]
         [_ false])
-      (match (git_object.git-object-resolve-commit
+      (match (git-object-resolve-commit
         (Sha1)
         (Tag "refs/tags/light")
         (& refs)
@@ -739,7 +764,7 @@
         git-object-test-sha1)
         [(Ok id) (string.eq (& id.hex) (& commit-id.hex))]
         [_ false])
-      (match (git_object.git-object-resolve-commit
+      (match (git-object-resolve-commit
         (Sha1)
         (ExactId (string.substring (& commit-id.hex) 0 40))
         (& refs)
@@ -748,7 +773,7 @@
         git-object-test-sha1)
         [(Ok id) (string.eq (& id.hex) (& commit-id.hex))]
         [_ false])
-      (match (git_object.git-object-resolve-commit
+      (match (git-object-resolve-commit
         (Sha1)
         (Tag "refs/tags/v1")
         (& refs)
@@ -758,7 +783,7 @@
         [(Ok id) (string.eq (& id.hex) (& commit-id.hex))]
         [_ false])
       (git-object-test-resolve-error?
-        (git_object.git-object-resolve-commit
+        (git-object-resolve-commit
           (Sha1)
           (ExactId "1111111111111111111111111111111111111111")
           (& refs)
@@ -766,7 +791,7 @@
           git-object-test-lookup
           git-object-test-sha1))
       (git-object-test-resolve-error?
-        (git_object.git-object-resolve-commit
+        (git-object-resolve-commit
           (Sha1)
           (Tag "refs/tags/v1^{commit}")
           (& refs)
@@ -774,7 +799,7 @@
           git-object-test-lookup
           git-object-test-sha1))
       (git-object-test-resolve-error?
-        (git_object.git-object-resolve-commit
+        (git-object-resolve-commit
           (Sha1)
           (Tag "refs/tags/v1")
           (& refs)
@@ -845,16 +870,16 @@
       [(Err _) (return false)]
       [(Ok advert) (__tl_array-push! refs advert)])
     (let
-      [cycle : git_object.ResultGitCommitId
-        (git_object.git-object-resolve-commit
+      [cycle : ResultGitCommitId
+        (git-object-resolve-commit
           (Sha1)
           (Tag "refs/tags/cycle")
           (& refs)
           (& limits)
           git-object-test-cycle-lookup
           git-object-test-cycle-digest)]
-      [mismatch : git_object.ResultGitCommitId
-        (git_object.git-object-resolve-commit
+      [mismatch : ResultGitCommitId
+        (git-object-resolve-commit
           (Sha1)
           (Tag "refs/tags/cycle")
           (& refs)
@@ -868,7 +893,7 @@
           mismatch
           "git object: tag target type mismatch")
         (git-object-test-resolve-error-is?
-          (git_object.git-object-resolve-commit
+          (git-object-resolve-commit
             (Sha1)
             (Tag "refs/tags/cycle")
             (& refs)

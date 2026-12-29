@@ -110,8 +110,7 @@
 ;; A decoded FDE.  `cie` indexes the image's `cies`.  The initial location is
 ;; the `location-width`-byte field at `location-offset` in the input section;
 ;; `location-raw` is its signed stored value, so a relocatable input exposes
-;; the addend an R_X86_64_PC32 relocation at that offset combines with, and a
-;; linked input resolves through compiler-eh-frame-fde-initial-location.
+;; the addend an R_X86_64_PC32 relocation at that offset combines with.
 (defstruct CompilerEhFrameFde
   (input i64)
   (offset i64)
@@ -902,12 +901,6 @@
             data.value
             return-register
             (+ augmentation.next 1)))))))
-
-;; The final address an FDE of a linked section at `section-address` covers.
-(define (compiler-eh-frame-fde-initial-location
-  [fde : (& fde CompilerEhFrameFde)]
-  [section-address : i64]) : i64
-  (+ (+ section-address fde.location-offset) fde.location-raw))
 
 ;; --- canonical encoding ------------------------------------------------------
 (define (compiler-eh-frame-selected-fde

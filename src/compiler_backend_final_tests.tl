@@ -20,6 +20,19 @@
 (import stdlib.string)
 (import stdlib.test)
 
+(define compiler-object-elf-symbol-size : i64
+  24)
+
+(define (compiler-object-elf-section-field
+  [object : (& str)]
+  [index : i64]
+  [field : i64]) : i64
+  (layout.compiler-object-layout-u32-at
+    object
+    (+
+      (layout.compiler-object-layout-u32-at object 40)
+      (+ (* index elf.compiler-object-elf-section-header-size) field))))
+
 (define (coff-section [obj : (& str)] [name : (& str)]) : i64
   (for [i (iterator.range 0 (layout.compiler-object-layout-u16-at obj 2))]
     (let
@@ -30,14 +43,14 @@
 (define (elf-section [obj : (& str)] [name : (& str)]) : i64
   (let
     [names
-      (elf.compiler-object-elf-section-field
+      (compiler-object-elf-section-field
         obj
         (layout.compiler-object-layout-u16-at obj 62)
         24)]
     [name-len (string.string-length name)]
     (for [i (iterator.range 1 (layout.compiler-object-layout-u16-at obj 60))]
       (let
-        [at (+ names (elf.compiler-object-elf-section-field obj i 0))]
+        [at (+ names (compiler-object-elf-section-field obj i 0))]
         (when
           (and
             (string.is-string-prefix-at obj name at)
@@ -75,13 +88,12 @@
         [strings (elf-section obj ".strtab")]
         (when (or (< table 0) (< strings 0)) (return -1))
         (let
-          [start (elf.compiler-object-elf-section-field obj table 24)]
-          [size (elf.compiler-object-elf-section-field obj table 32)]
-          [strtab (elf.compiler-object-elf-section-field obj strings 24)]
-          (for [i
-            (iterator.range 0 (/ size elf.compiler-object-elf-symbol-size))]
+          [start (compiler-object-elf-section-field obj table 24)]
+          [size (compiler-object-elf-section-field obj table 32)]
+          [strtab (compiler-object-elf-section-field obj strings 24)]
+          (for [i (iterator.range 0 (/ size compiler-object-elf-symbol-size))]
             (let
-              [row (+ start (* i elf.compiler-object-elf-symbol-size))]
+              [row (+ start (* i compiler-object-elf-symbol-size))]
               [at (+ strtab (layout.compiler-object-layout-u32-at obj row))]
               (when
                 (and
@@ -194,8 +206,8 @@
               ""
               (string.substring
                 (& obj)
-                (elf.compiler-object-elf-section-field (& obj) section 24)
-                (elf.compiler-object-elf-section-field (& obj) section 32))))]
+                (compiler-object-elf-section-field (& obj) section 24)
+                (compiler-object-elf-section-field (& obj) section 32))))]
         [(Windows)
           (let
             [header (coff-section (& obj) ".text")]

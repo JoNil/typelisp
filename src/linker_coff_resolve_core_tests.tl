@@ -10,6 +10,13 @@
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.test)
 
+(define (next-include! [p : (&mut rc.Policy)]) : String
+  (if (< p.included p.includes.len)
+    (begin
+      (set! (deref p).included (+ p.included 1))
+      (string.copy (& (array-ref p.includes.slots (- p.included 1)).name)))
+    ""))
+
 (define (section! [g : (&mut graph.Graph)] [size : i64] [fill : u8]) : i64
   (let
     [bytes (__tl_make-array u8 size)]
@@ -179,9 +186,9 @@
       "conflicting alternate")
     (rc.include! (&mut p) "first" -1)
     (rc.include! (&mut p) "second" -1)
-    (row "first" (rc.next-include! (&mut p)) "includes in order")
-    (row "second" (rc.next-include! (&mut p)) "second include")
-    (row "" (rc.next-include! (&mut p)) "includes drained")))
+    (row "first" (next-include! (&mut p)) "includes in order")
+    (row "second" (next-include! (&mut p)) "second include")
+    (row "" (next-include! (&mut p)) "includes drained")))
 
 ;; Input text in a diagnostic is quoted, escaped and bounded.
 (define (quoting) : unit

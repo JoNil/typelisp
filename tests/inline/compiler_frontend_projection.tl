@@ -7,6 +7,8 @@
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
 
 (define (summary-snapshot [result : tc.ResultCompilerTypecheck]) : String
   (match result
@@ -43,9 +45,13 @@
       (let
         [before : i64 api.compiler-typecheck-pipeline-runs]
         [checked : tc.ResultCompilerTypecheckChecked
-          (api.typecheck-compiler-program-with-paths-checked
+          (api.typecheck-compiler-program-with-paths-checked-cache
             program
-            (ast.ast-decl-path-list-new))]
+            (ast.ast-decl-path-list-new)
+            (svec.new)
+            ""
+            (api.typecheck-compiler-source-language-cfgs)
+            (tc.tc-prefix-default-cache-scope))]
         [kind : i64
           (match (view.compiler-owned-shared-view checked)
             [(Ok _ _ _ _) 0]
@@ -69,7 +75,10 @@
             (let
               [before : i64 api.compiler-typecheck-pipeline-runs]
               [actual : String
-                (summary-snapshot (api.typecheck-compiler-program reparsed))]
+                (summary-snapshot
+                  (api.typecheck-compiler-program-with-paths
+                    reparsed
+                    (ast.ast-decl-path-list-new)))]
               (test.assert-i64-eq
                 (- api.compiler-typecheck-pipeline-runs before)
                 1

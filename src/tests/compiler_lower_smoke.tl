@@ -8,6 +8,9 @@
 (import (vector.vector String) as svec)
 (import compiler_builtin_ids as cbi)
 (import compiler_driver_core as driver)
+(import compiler_driver_smoke_tests as driver_smoke)
+(import compiler_allocation_profile as allocation_profile)
+(import compiler_profile_state as profile_state)
 (import compiler_lower_tests as lower_tests)
 (import compiler_lower as lower)
 (import compiler_diagnostic as diagnostic)
@@ -475,13 +478,17 @@
     (compiler-lower-smoke-write-text
       (string.copy path)
       (compiler-lower-smoke-module-macro-stdlib-vector-import-no-main-source))
-    (match (driver.compiler-driver-emit-ir-summary-file-with-target-roots-level-mode-and-cfg
-      path
-      (Linux)
-      roots
+    (match (driver.compiler-driver-emit-ir-lowered-result-with-level
+      (driver_smoke.driver-load-and-lower-pic-image-and-profile-state
+        path
+        (Linux)
+        roots
+        (Scalar)
+        (driver.compiler-driver-target-cfgs (Linux) (parser.compiler-cfg-empty))
+        (profile_state.compiler-profile-state-new))
       0
-      (Scalar)
-      (parser.compiler-cfg-empty))
+      false
+      "")
       [(Ok _ _) true]
       [(Err diag _)
         (io.panic
@@ -494,7 +501,9 @@
     [previous-load : load.CompilerLoadSessionState
       load.compiler-load-active-session-state]
     [state : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
+      (driver.compiler-driver-state-new-for-compile-with-load-session
+        (load.compiler-load-session-state-new)
+        (allocation_profile.compiler-allocation-profile-none))]
     [path : String "target/lower_direct_no_main_symbols.tl"]
     [roots : svec.Vec
       (let
