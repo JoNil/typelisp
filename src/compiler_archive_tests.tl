@@ -638,6 +638,129 @@
                     "general verifier diagnostic")])]))])))
 
 (test
+  coff-index-names-at-byte-offsets
+  (let
+    [nul (buf.to-string (buf.from-array (__tl_make-array u8 1)))]
+    (for [width (iterator.range 2 19)]
+      (let
+        [name
+          (cat.str-cat
+            (string.substring "aabcdefghijklmnop" 0 (- width 1))
+            (string.copy (& nul)))]
+        [data
+          (cat.str-cat
+            "x"
+            (string.copy (& name))
+            "AA"
+            (string.copy (& nul))
+            name)]
+        [at (+ 4 width)]
+        (for [previous (array (cast 0 : i64) 3)]
+          (test.assert-true
+            (archive.coff-index-name? (& data) 1 at width previous true)
+            "first row or short predecessor")
+          (test.assert-false
+            (archive.coff-index-name? (& data) 1 at (+ width 1) previous true)
+            "truncated name")
+          (for [i (iterator.range 0 width)]
+            (test.assert-false
+              (archive.coff-index-name?
+                (& (patch-bytes (& data) (+ at i) "X"))
+                1
+                at
+                width
+                previous
+                true)
+              "mismatch including terminator")))))))
+
+(test
+  coff-ordered-word-boundaries
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    [limits (archive.default-limits)]
+    [low (buf.to-string (buf.push (buf.with-capacity 1) (cast 127 : u8)))]
+    [high (buf.to-string (buf.push (buf.with-capacity 1) (cast 128 : u8)))]
+    [top (buf.to-string (buf.push (buf.with-capacity 1) (cast 255 : u8)))]
+    (for [i (iterator.range 0 17)]
+      (let
+        [prefix (string.substring "abcdefghijklmnop" 0 i)]
+        [left
+          (cat.str-cat
+            (string.copy (& prefix))
+            (string.copy (& low))
+            "zzzzzzzzzzzzzzzz")]
+        [right (cat.str-cat prefix (string.copy (& high)) "aaaaaaaaaaaaaaaa")]
+        [data
+          (encode
+            (__tl_make-array
+              (make-member format "a.obj" "" (& left) (& right))
+              (make-member format "b.obj" "" (& right) ""))
+            format)]
+        (check-coff-index (& data) limits true true)
+        (match (archive.decode
+          (& data)
+          format
+          (core.ArchiveIdentity 3 5)
+          limits)
+          [(DecodeFailed _) (test.assert-true false "word boundary fixture")]
+          [(Decoded decoded)
+            (let
+              [first (array-ref decoded.first 0).name-offset]
+              [second (array-ref decoded.second 0).name-offset]
+              [last (array-ref decoded.second 2).name-offset]
+              [end (+ last (string.string-length (& right)))]
+              (check-coff-index
+                (&
+                  (patch-bytes
+                    (& (patch-bytes (& data) (+ first i) (& top)))
+                    (+ second i)
+                    (& top)))
+                limits
+                false
+                false)
+              (check-coff-index
+                (&
+                  (patch-bytes
+                    (& (patch-bytes (& data) first (& right)))
+                    second
+                    (& right)))
+                limits
+                false
+                false)
+              (check-coff-index
+                (& (patch-bytes (& data) (- last 2) "x"))
+                limits
+                false
+                false)
+              (check-coff-index
+                (& (patch-bytes (& data) end "x"))
+                limits
+                false
+                false))])))))
+
+(test
+  coff-ordered-prefix-and-name-limit
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    [limits (archive.default-limits)]
+    [buffer (buf.with-capacity 4096)]
+    (for [_i (iterator.range 0 4096)]
+      (set! buffer (buf.push buffer (cast 120 : u8))))
+    (let
+      [name (buf.to-string buffer)]
+      (for [n (array (cast 1 : i64) 6 7 8 14 15 16 31 4095)]
+        (let
+          [prefix (string.substring-view (& name) 0 n)]
+          [longer (string.substring-view (& name) 0 (+ n 1))]
+          [data
+            (encode
+              (__tl_make-array
+                (make-member format "a.obj" "" prefix longer)
+                (make-member format "b.obj" "" prefix longer))
+              format)]
+          (check-coff-index (& data) limits true true))))))
+
+(test
   coff-ordered-and-permuted-directories
   (let
     [format (target.CompilerBackendTarget.Windows)]

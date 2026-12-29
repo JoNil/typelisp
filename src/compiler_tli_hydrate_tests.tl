@@ -85,6 +85,7 @@
       -1
       (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+      (__tl_make-array tli.TliGeneratedRow 0)
       (__tl_make-array tli.TliGlobalWrite 0)
       (tli.tli-template-payload-empty))))
 
@@ -1568,6 +1569,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (__tl_make-array tli.TliGlobalWrite 0)
         (tli.tli-template-payload-empty)))
     (set!
@@ -1790,6 +1792,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (__tl_make-array tli.TliGlobalWrite 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
@@ -2810,6 +2813,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (__tl_make-array tli.TliGlobalWrite 0)
         (tli.tli-template-payload-empty)))
     (set!
@@ -2833,6 +2837,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (__tl_make-array tli.TliGlobalWrite 0)
         (tli.tli-template-payload-empty)))
     (set!
@@ -3193,6 +3198,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (__tl_make-array (tli.TliGlobalWrite "m0/helper" (cast 3 : u8)))
         (tli.tli-template-payload-empty))]
     [m1-wire : (__tl_dyn-array u8)
@@ -3321,3 +3327,36 @@
               (not (array-ref reach m2-gid))
               "m1 does not reach sibling m2"))]
         [(Err f) (io.panic f.message)]))))
+
+(test
+  tli-hydrate-generated-conflict-fails-closed
+  (let
+    [a : tli.TliModuleRecord (tli-hydrate-fixture-module "mod.a" "" 0)]
+    [b : tli.TliModuleRecord (tli-hydrate-fixture-module "mod.b" "" 0)]
+    [facts : hydrate.TliHydratedFacts (hydrate.tli-hydrated-facts-new 2)]
+    (set!
+      a.generated
+      (__tl_make-array
+        (tli.TliGeneratedRow "stdlib.vector.generated.i64" "sort!" 111)))
+    (set!
+      b.generated
+      (__tl_make-array
+        (tli.TliGeneratedRow "stdlib.vector.generated.i64" "sort!" 111)))
+    (hydrate.tli-hydrate-generated! (&mut facts) (& a) (intern.intern "a.tl"))
+    (hydrate.tli-hydrate-generated! (&mut facts) (& b) (intern.intern "b.tl"))
+    (test.assert-true
+      (match (& facts.failure)
+        [(hydrate.TliOptionalFailure.No) true]
+        [_ false])
+      "matching hydrated generated rows succeed")
+    (set!
+      b.generated
+      (__tl_make-array
+        (tli.TliGeneratedRow "stdlib.vector.generated.i64" "sort!" 222)))
+    (hydrate.tli-hydrate-generated! (&mut facts) (& b) (intern.intern "b.tl"))
+    (test.assert-true
+      (match (& facts.failure)
+        [(hydrate.TliOptionalFailure.Some failure)
+          (string.contains (& failure.message) "incompatible generated module")]
+        [_ false])
+      "conflicting hydrated generated rows fail closed immediately")))

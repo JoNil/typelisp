@@ -1566,7 +1566,13 @@ compiler reuses the existing declaration and does not create a second
 namespace item. Repeating the same identity with a different declaration
 kind, signature, field/variant shape, aggregate markers such as `:must-use`,
 body, or namespace effects is an
-incompatible-duplicate diagnostic. Different generated identities that bind
+incompatible-duplicate diagnostic. A module that a `: Module` macro made is one
+only with an expansion that gives the same declarations in the same order, each
+of its names standing for the same declaration; anything else, also an addition,
+is the diagnostic, which names both places. The same holds between packages, and
+the entry files of two packages are two modules. Additions remain possible to a
+`vector.vector` module by `sort.vec`, and to a module created only by `: Decls`
+macros (never to a hand-written module, as below). Different generated identities that bind
 the same visible value/type/constructor/variant name are ordinary duplicate
 namespace errors, with the generated keys included in the diagnostic.
 
@@ -4418,9 +4424,22 @@ platform path separators and package-root spellings.
 The dotted identity is the canonical module identity for files without an
 explicit module declaration. An explicit `(module ident)` declaration overrides
 the inferred identity for following declarations until another module boundary
-appears. A program that uses files of two packages with one module identity is
-rejected, whatever the import order. An import whose alias is never used does
-not count.
+appears.
+
+One module identity belongs to one file. A program that loads a second file for
+an identity that another file holds, the entry file included, is rejected with
+E0305, whatever the import order. The error names both files. Rename one of the
+modules, give a file its own module declaration, or name the directory of an
+edited stdlib file with `--stdlib-root`. An entry file that has no module
+declaration and belongs to no package also holds its file name. An unchanged
+copy of a stdlib module counts as that module. An aliased import of a file with
+a module declaration loads no file and does not count when the importing file
+uses neither the alias nor a name that the module declares, unless another
+loaded module triggers reflection or macro materialization of lazy imports. Any
+other import, one of a stdlib module included, may load its file and then
+counts. A module that a `(module ident body...)` form or a macro declares belongs to no file. Its
+declarations join those of a file with the same identity, and a name that both
+declare is rejected.
 
 Identity resolution maps a dotted identity to a source file:
 

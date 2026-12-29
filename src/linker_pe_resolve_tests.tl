@@ -580,6 +580,32 @@ ret
 ;; /ALTERNATENAME chains rank in archive order behind direct hits and ahead of
 ;; unresolved symbols (so an extracted member can supply an alias for `missing`).
 (test
+  pe-archive-member-introduces-alternate-priorities
+  (let
+    [lib
+      (make-lib-three
+        "trigger.obj"
+        (make-drectve-obj "trig" " /alternatename:a=k /alternatename:b=h")
+        "k.obj"
+        (assemble (& u0-asm))
+        "hk.obj"
+        (assemble (& u1-asm)))]
+    (for [i (iterator.range 0 2)]
+      (let
+        [primary
+          (if (= i 0)
+            ".text\n.globl _tl_start\n_tl_start: call a\ncall b\ncall trig\nret\n"
+            ".text\n.globl _tl_start\n_tl_start: call b\ncall a\ncall trig\nret\n")]
+        [outcome
+          (run-one-lib (& primary) "same.lib" (string.copy (& lib)) "" "")]
+        (test.assert-true
+          outcome.duplicate
+          "new a=k precedes b=h in either reference order")
+        (test.assert-true
+          (string.contains (& outcome.status) "duplicate symbol: k")
+          (string.copy (& outcome.status)))))))
+
+(test
   pe-archive-order-alternatename
   (let
     [pair-asm ".text\n.globl _tl_start\n_tl_start: call a\ncall c\nret\n"]

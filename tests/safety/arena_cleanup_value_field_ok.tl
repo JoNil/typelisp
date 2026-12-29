@@ -1,4 +1,4 @@
-;; The cleanup function of a field is a function value, and a function that stores has its type.
+;; The cleanup function of a field is a function value; a storing function has a different type.
 (import stdlib.arena)
 (import stdlib.string)
 
@@ -13,12 +13,12 @@
 (define (none [fd : i64]) : unit
   unit)
 
-(define (store [fd : i64]) : unit
+(define (store) : unit
   (keep))
 
 (define hook : (-> i64 unit)
   none)
-(define other : (-> i64 unit)
+(define other : (-> unit)
   store)
 
 (defstruct File

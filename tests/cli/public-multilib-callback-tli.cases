@@ -1,10 +1,10 @@
-# Multi-library callback soundness through `.tli` (schema 31, #12790):
+# Multi-library callback soundness through `.tli` (schema 35, #12790):
 # - Shape 1: foreign functions used as values by another library (arena & spawn),
 #   including transitive 3-library chains and safe twins.
 # - Shape 3 & struct-passed extern callbacks: cross-dependency storing functions
 #   and storing lambdas checked against another dependency's assumed buckets,
 #   without false refusals on safe twins or dep-internal static-literal callbacks.
-# - Schema 30 artifacts fail loudly with an unsupported schema error.
+# - Schema 33 artifacts fail loudly with an unsupported schema error.
 # Run by scripts/verify-public-tools.sh on both prebuilt and --no-prebuilt-stdlib.
 do none
 target -
@@ -546,7 +546,7 @@ step safe-net-src
 run run --no-prebuilt-stdlib --manifest-path "{{dir}}/app_net_safe/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 42
 
-case old-schema-30-rejected
+case old-schema-33-rejected
 file lib/m.tl
 (define (id [x : i64]) : i64
   x)
@@ -563,17 +563,17 @@ file use/app.tl
 (define (main) : i64
   (m.id 1))
 end-file
-step emit-schema-31
-run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/m31.tli"
+step emit-schema-35
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/m35.tli"
 exit 0
 stderr empty
-step patch-to-schema-30
-sh { head -c 4 "{{dir}}/m31.tli"; printf '\036\000\000\000'; tail -c +9 "{{dir}}/m31.tli"; } > "{{dir}}/m30.tli"
-step prebuilt-old-schema-30-reject
-run compile "{{dir}}/use/app.tl" --extra-tli "{{dir}}/m30.tli" --target {{host-target}} -o "{{dir}}/app.s"
+step patch-to-schema-33
+sh { head -c 4 "{{dir}}/m35.tli"; printf '\041\000\000\000'; tail -c +9 "{{dir}}/m35.tli"; } > "{{dir}}/m33.tli"
+step prebuilt-old-schema-33-reject
+run compile "{{dir}}/use/app.tl" --extra-tli "{{dir}}/m33.tli" --target {{host-target}} -o "{{dir}}/app.s"
 exit nonzero
 stderr contains unsupported TLI schema version
-step noprebuilt-old-schema-30-reject
-run compile "{{dir}}/use/app.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/m30.tli" --target {{host-target}} -o "{{dir}}/app_np.s"
+step noprebuilt-old-schema-33-reject
+run compile "{{dir}}/use/app.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/m33.tli" --target {{host-target}} -o "{{dir}}/app_np.s"
 exit nonzero
 stderr contains unsupported TLI schema version
