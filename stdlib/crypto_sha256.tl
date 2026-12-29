@@ -741,7 +741,9 @@
 ;: Render a public digest as exactly 64 lowercase hexadecimal characters.
 (define (to-hex [digest : (& digest Sha256Digest)]) : String
   (let
-    [output : (MutPtr u8) (string.string-runtime-alloc 64)]
+    [output : (MutPtr u8)
+      (unsafe
+        (string.string-runtime-alloc 64))]
     [index : i64 0]
     (while (< index 32)
       (let

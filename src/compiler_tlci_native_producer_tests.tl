@@ -313,9 +313,9 @@
     [source
       (text_buf.append
         (text_buf.empty)
-        "(extern host-call (:symbol \"_tl_comptime_host_fuel-check\") : (CFunc non-null (-> i64 i64 i64 i64 i64 i64)))
+        "(unsafe (extern host-call (:symbol \"_tl_comptime_host_fuel-check\") : (CFunc non-null (-> i64 i64 i64 i64 i64 i64))))
 (define (macro-entry-0 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:export-symbol \"tlci_macro_entry_0\") : i64
-  (let [first (host-call (+ a f) b c d e)]\n")]
+  (let [sum (+ a f)] [first (unsafe (host-call sum b c d e))]\n")]
     ;; Keep >4 KiB of callback results live across calls without adding
     ;; runtime imports for aggregate initialization.
     (for [i (iterator.range 0 live-results)]
@@ -326,7 +326,7 @@
           (str_cat.str-cat
             "    [result-"
             (string.int->string i)
-            " (host-call a b c d e)]\n"))))
+            " (unsafe (host-call a b c d e))]\n"))))
     (set! source (text_buf.append source "    (+ first"))
     (for [i (iterator.range 0 live-results)]
       (set!
@@ -1104,10 +1104,10 @@
 
 (define (op-line [name : String] [args : String]) : String
   (str_cat.str-cat
-    "(comptime-host-"
+    "(unsafe (comptime-host-"
     (str_cat.str-cat
       name
-      (str_cat.str-cat " host session " (str_cat.str-cat args ")")))))
+      (str_cat.str-cat " host session " (str_cat.str-cat args "))")))))
 
 (test
   batch-op-constant-immediates

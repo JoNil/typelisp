@@ -2341,7 +2341,7 @@
     [source : String
       "(import stdlib.arena)
 (import stdlib.string)
-(extern raw-fn (:symbol \"semantic_index_raw_fn\") : (CFunc non-null (-> i64 i64)))
+(unsafe (extern raw-fn (:symbol \"semantic_index_raw_fn\") : (CFunc non-null (-> i64 i64))))
 (define (read-ref [value : (& owner i64)]) : i64 1)
 (define (read-owned [value : String]) : i64 1)
 (define (probe [n : i64]) : i64
@@ -2354,7 +2354,7 @@
     [consume-closure (lambda () : String once)]
     [owner (arena.make)]
     [phase (arena.phase owner)]
-    [raw-copy raw-fn]
+    [raw-copy (unsafe raw-fn)]
     [score (+ (ref-closure) (+ (move-closure) (raw-copy 39)))]
     [taken (consume-closure)]
     (begin

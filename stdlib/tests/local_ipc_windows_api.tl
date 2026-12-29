@@ -1310,7 +1310,8 @@
 
 (cfg
   (all test windows)
-  (extern (fixture-process-id) : u32 (:symbol "GetCurrentProcessId")))
+  (unsafe
+    (extern (fixture-process-id) : u32 (:symbol "GetCurrentProcessId") (:safe))))
 
 (cfg
   (all test windows)
@@ -1319,7 +1320,8 @@
 
 (cfg
   (all test windows)
-  (extern (fixture-last-error) : u32 (:symbol "GetLastError")))
+  (unsafe
+    (extern (fixture-last-error) : u32 (:symbol "GetLastError") (:safe))))
 
 ;; A per-process pipe name for one case.
 (cfg

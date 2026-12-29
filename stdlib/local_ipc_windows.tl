@@ -366,7 +366,10 @@
   (unsafe
     (extern (k32-virtual-free [address : i64] [size : i64] [kind : u32]) : i32 (:symbol "VirtualFree"))))
 
-(cfg windows (extern (k32-last-error) : u32 (:symbol "GetLastError")))
+(cfg
+  windows
+  (unsafe
+    (extern (k32-last-error) : u32 (:symbol "GetLastError") (:safe))))
 
 ;: One host call's return value and the `GetLastError` read right after it.
 (defstruct WinHostResult
