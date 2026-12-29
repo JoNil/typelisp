@@ -1,0 +1,1034 @@
+# A macro written by another macro takes quoted type and value names from its
+# enclosing output and the module where its template was written, never from
+# pre-existing declarations of the module it lands in (SPEC 3.7.2, #12979).
+do none
+target -
+opt 0 2
+
+case macro-written-macro-scope
+file lib.tl
+(defstruct S (a i64) (b i64))
+(define (val) : i64 5)
+end-file
+file run.sh
+# run.sh FLAGS: the exit code, or the first error code.
+"$TYPELISP_UNDER_TEST" run main.tl $1 < /dev/null > out.txt 2>&1
+got=$?
+error=$(tr -d '\r' < out.txt | sed -n 's/^error\[\(E[0-9]*\)\].*/\1/p' | head -1)
+echo "${error:-$got}"
+end-file
+file check.sh
+failed=0
+flags=$1
+
+check_case() {
+    label=$1
+    want=$2
+    got=$(sh run.sh "$flags")
+    if [ "$got" != "$want" ]; then
+        echo "$label ($flags): got $got, want $want" >&2
+        cat out.txt >&2
+        failed=1
+    fi
+}
+
+# 1. Value form: g has T=7, main has T=9 -> exits 7.
+cat > g.tl <<'EOF'
+(define T : i64 7)
+(defmacro (d) : Decls
+  `(defmacro (made) : i64 `T))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(g.d)
+(define T : i64 9)
+(define (main) : i64 (made))
+EOF
+check_case "value-bound" 7
+
+# 2. Value form absent in g, present in main -> E0201.
+cat > g.tl <<'EOF'
+(defmacro (d) : Decls
+  `(defmacro (made) : i64 `T))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(g.d)
+(define T : i64 9)
+(define (main) : i64 (made))
+EOF
+check_case "value-unbound" E0201
+
+# 3. Helper-call form: g.helper=7 vs main.helper=9 -> calls g.helper (7).
+cat > g.tl <<'EOF'
+(define (helper) : i64 7)
+(defmacro (d) : Decls
+  `(defmacro (made) : i64 `(helper)))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(g.d)
+(define (helper) : i64 9)
+(define (main) : i64 (made))
+EOF
+check_case "helper-bound" 7
+
+# 4. Helper-call form absent in g, present in main -> E0201.
+cat > g.tl <<'EOF'
+(defmacro (d) : Decls
+  `(defmacro (made) : i64 `(helper)))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(g.d)
+(define (helper) : i64 9)
+(define (main) : i64 (made))
+EOF
+check_case "helper-unbound" E0201
+
+# 5. Type form: g has 16B T, main has 24B T -> exits 16.
+cat > g.tl <<'EOF'
+(defstruct T (a i64) (b i64))
+(defmacro (d) : Decls
+  `(defmacro (made) : i64 `(cast (comptime (size-of (type T))) : i64)))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(g.d)
+(defstruct T (a i64) (b i64) (c i64))
+(define (main) : i64 (made))
+EOF
+check_case "type-bound" 16
+
+# 6. Type form absent in g, present in main -> E0201.
+cat > g.tl <<'EOF'
+(defmacro (d) : Decls
+  `(defmacro (made) : i64 `(cast (comptime (size-of (type T))) : i64)))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(g.d)
+(defstruct T (a i64) (b i64) (c i64))
+(define (main) : i64 (made))
+EOF
+check_case "type-unbound" E0201
+
+# 7. Unquote-generated macro name and caller-supplied syntax unquote boundaries.
+cat > g.tl <<'EOF'
+(import stdlib.comptime)
+(defstruct T (a i64) (b i64))
+(define (v) : i64 7)
+(define (add2 [a : i64] [b : i64]) : i64 (+ a b))
+(defmacro (dm [n : Expr]) : Decls
+  `(defmacro (,n [caller-expr : Expr]) : i64
+     (comptime.expr-call
+       `add2
+       (comptime.expr-list-cons
+         `(+ (v) (cast (comptime (size-of (type T))) : i64))
+         (comptime.expr-list-cons caller-expr (comptime.expr-list-empty))))))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(g.dm made)
+(defstruct T (a i64) (b i64) (c i64))
+(define (v) : i64 9)
+(define (add2 [a : i64] [b : i64]) : i64 99)
+(define (main) : i64
+  (made (+ (v) (cast (comptime (size-of (type T))) : i64))))
+EOF
+# g: 7 + 16 = 23 (and g.add2, NOT main.add2!); main caller-expr: 9 + 24 = 33; total = 56
+check_case "unquote-name-and-caller-args" 56
+
+# 8. Multi-level nesting: g1 generates macro in g2 which generates macro in main.
+cat > g1.tl <<'EOF'
+(defstruct T (a i64) (b i64))
+(define (val) : i64 11)
+(defmacro (d1) : Decls
+  `(defmacro (d2) : Decls
+     `(defmacro (made) : i64
+        `(+ (val) (cast (comptime (size-of (type T))) : i64)))))
+EOF
+cat > g2.tl <<'EOF'
+(import g1)
+(g1.d1)
+(defstruct T (a i64) (b i64) (c i64))
+(define (val) : i64 22)
+EOF
+cat > main.tl <<'EOF'
+(import g2)
+(g2.d2)
+(defstruct T (a i64) (b i64) (c i64) (d i64))
+(define (val) : i64 33)
+(define (main) : i64 (made))
+EOF
+# 11 + 16 = 27
+check_case "multi-level-bound" 27
+
+# 9. Multi-level nesting absent in g1, present in g2 and main -> E0201.
+cat > g1.tl <<'EOF'
+(defmacro (d1) : Decls
+  `(defmacro (d2) : Decls
+     `(defmacro (made) : i64
+        `(cast (comptime (size-of (type T))) : i64))))
+EOF
+check_case "multi-level-unbound" E0201
+
+# 10. Sibling declarations in same :Decls output stay visible alongside g's names.
+cat > g.tl <<'EOF'
+(defstruct T (a i64) (b i64))
+(defmacro (d) : Decls
+  `(begin
+     (defstruct Sib (x i64))
+     (define (sib-fn) : i64 13)
+     (defmacro (made) : i64
+       `(let [s : Sib (Sib (sib-fn))]
+          (+ s.x (cast (comptime (size-of (type T))) : i64))))))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(g.d)
+(defstruct T (a i64) (b i64) (c i64))
+(define (main) : i64 (made))
+EOF
+# 13 + 16 = 29
+check_case "decls-sibling-and-template" 29
+
+# 11. Generated :Decls macro emitting another :Decls macro settles in g, not main.
+cat > g.tl <<'EOF'
+(defstruct T (a i64) (b i64))
+(defmacro (d1) : Decls
+  `(defmacro (d2) : Decls
+     `(define (f) : i64 (cast (comptime (size-of (type T))) : i64))))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(g.d1)
+(d2)
+(defstruct T (a i64) (b i64) (c i64))
+(define (main) : i64 (f))
+EOF
+check_case "decls-writing-decls-bound" 16
+
+cat > g.tl <<'EOF'
+(defmacro (d1) : Decls
+  `(defmacro (d2) : Decls
+     `(define (f) : i64 (cast (comptime (size-of (type T))) : i64))))
+EOF
+check_case "decls-writing-decls-unbound" E0201
+
+# 12. :Module output defining a macro referencing generated types/fns AND g's names.
+cat > g.tl <<'EOF'
+(import lib as l)
+(defstruct GType (a i64) (b i64))
+(define (g-val) : i64 7)
+(defmacro (mkmod [mod-name : Expr]) : Module
+  `(begin
+     (module ,mod-name)
+     (defstruct OutType (x i64))
+     (define (out-val) : i64 11)
+     (defmacro (use-both) : i64
+       `(let [o : OutType (OutType (out-val))]
+          (+ (+ o.x (g-val))
+             (+ (cast (comptime (size-of (type GType))) : i64)
+                (+ (l.val) (cast (comptime (size-of (type l.S))) : i64))))))))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(import (g.mkmod gen_box) as gm)
+(defstruct GType (a i64) (b i64) (c i64))
+(defstruct OutType (x i64) (y i64))
+(define (g-val) : i64 99)
+(define (out-val) : i64 99)
+(define (main) : i64 (gm.use-both))
+EOF
+# 11 + 7 + 16 + 5 + 16 = 55
+check_case "module-output-macro-bound" 55
+
+# 13. :Module output macro must not capture main-only type/value names.
+cat > g.tl <<'EOF'
+(defmacro (mkmod [mod-name : Expr]) : Module
+  `(begin
+     (module ,mod-name)
+     (defmacro (bad) : i64
+       `(cast (comptime (size-of (type MainOnly))) : i64))))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(import (g.mkmod gen_bad) as gm)
+(defstruct MainOnly (a i64))
+(define (main) : i64 (gm.bad))
+EOF
+check_case "module-output-macro-unbound" E0201
+
+# 14. Import alias only in main must not capture dotted names in generated macro.
+cat > g.tl <<'EOF'
+(defmacro (d) : Decls
+  `(defmacro (made) : i64 `(cast (comptime (size-of (type l.S))) : i64)))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(import lib as l)
+(g.d)
+(define (main) : i64 (made))
+EOF
+check_case "dotted-alias-unbound" E0201
+
+# 15. Import alias in g resolves in g even when main aliases l differently.
+cat > g.tl <<'EOF'
+(import lib as l)
+(defmacro (d) : Decls
+  `(defmacro (made) : i64
+     `(+ (l.val) (cast (comptime (size-of (type l.S))) : i64))))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(import g as l)
+(g.d)
+(define (main) : i64 (made))
+EOF
+# 5 + 16 = 21
+check_case "dotted-alias-bound" 21
+
+# 16. :Decls -> :Decls sibling type resolves in enclosing :Decls output (not main).
+cat > g.tl <<'EOF'
+(defmacro (d1) : Decls
+  `(begin
+     (defstruct Sib (a i64) (b i64))
+     (defmacro (d2) : Decls
+       `(define (f) : i64 (cast (comptime (size-of (type Sib))) : i64)))))
+EOF
+cat > g2.tl <<'EOF'
+(import g)
+(g.d1)
+EOF
+cat > main.tl <<'EOF'
+(import g2)
+(defstruct Sib (a i64) (b i64) (c i64))
+(g2.d2)
+(define (main) : i64 (f))
+EOF
+check_case "decls-to-decls-sibling-type" 16
+
+# 17. Root-module :Module macro generating a :Decls macro calling generated module bare value.
+cat > main.tl <<'EOF'
+(defmacro (mkmod) : Module
+  `(begin
+     (module gen_root)
+     (define (out-val) : i64 11)
+     (defmacro (emit-it) : Decls
+       `(define (f) : i64 (out-val)))))
+(import (mkmod) as gm)
+(gm.emit-it)
+(define (main) : i64 (f))
+EOF
+check_case "root-module-macro-decls-bare-value" 11
+
+# 18. :Module internal import alias works for dotted values, types, and transformer helpers.
+cat > g.tl <<'EOF'
+(defmacro (mkmod [m : Expr]) : Module
+  `(begin
+     (module ,m)
+     (import lib as l)
+     (import stdlib.comptime as ct)
+     (define (add2 [a : i64] [b : i64]) : i64 (+ a b))
+     (defmacro (use-imp) : i64
+       (ct.expr-call
+         `add2
+         (ct.expr-list-cons
+           `(l.val)
+           (ct.expr-list-cons
+             `(cast (comptime (size-of (type l.S))) : i64)
+             (ct.expr-list-empty)))))))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(import (g.mkmod gen_imp) as gm)
+(define (main) : i64 (gm.use-imp))
+EOF
+# 5 + 16 = 21
+check_case "module-internal-imports-and-helper" 21
+
+# 19. 3-level :Module -> :Decls -> expr preserves intermediate :Module scope.
+cat > g.tl <<'EOF'
+(define (g-val) : i64 7)
+(defmacro (mk [m : Expr]) : Module
+  `(begin
+     (module ,m)
+     (defstruct GenT (a i64) (b i64))
+     (define (gen-val) : i64 11)
+     (defmacro (emit) : Decls
+       `(defmacro (made) : i64
+          `(+ (+ (g-val) (gen-val))
+              (cast (comptime (size-of (type GenT))) : i64))))))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(import (g.mk gen_mid) as gm)
+(gm.emit)
+(defstruct GenT (a i64) (b i64) (c i64))
+(define (g-val) : i64 99)
+(define (gen-val) : i64 99)
+(define (main) : i64 (made))
+EOF
+# 7 + 11 + 16 = 34
+check_case "three-level-module-decls-expr" 34
+
+# 20. 3-level :Decls -> :Decls -> expr preserves intermediate :Decls siblings, never pre-existing decls.
+cat > g1.tl <<'EOF'
+(define (g1-val) : i64 5)
+(defmacro (d1) : Decls
+  `(begin
+     (defstruct Sib (a i64) (b i64))
+     (define (sib-fn) : i64 13)
+     (defmacro (d2) : Decls
+       `(defmacro (made) : i64
+          `(+ (+ (g1-val) (sib-fn))
+              (cast (comptime (size-of (type Sib))) : i64))))))
+EOF
+cat > g2.tl <<'EOF'
+(import g1)
+(g1.d1)
+(define (g1-val) : i64 88)
+EOF
+cat > main.tl <<'EOF'
+(import g2)
+(g2.d2)
+(defstruct Sib (a i64) (b i64) (c i64))
+(define (sib-fn) : i64 99)
+(define (g1-val) : i64 99)
+(define (main) : i64 (made))
+EOF
+# 5 + 13 + 16 = 34
+check_case "three-level-decls-decls-expr" 34
+
+# 21. Sibling import in :Decls output works for both dotted value and dotted type.
+cat > g.tl <<'EOF'
+(defmacro (d) : Decls
+  `(begin
+     (import lib as l)
+     (defmacro (made) : i64
+       `(+ (l.val) (cast (comptime (size-of (type l.S))) : i64)))))
+EOF
+cat > g2.tl <<'EOF'
+(import g)
+(g.d)
+EOF
+cat > main.tl <<'EOF'
+(import g2)
+(import g as l)
+(define (main) : i64 (g2.made))
+EOF
+# 5 + 16 = 21
+check_case "decls-sibling-import-value-and-type" 21
+
+# 22. Transformer-body unquoted (type Sib) in :Decls-generated macro resolves sibling type.
+cat > g.tl <<'EOF'
+(import stdlib.comptime)
+(defmacro (d) : Decls
+  `(begin
+     (defstruct Sib (a i64) (b i64))
+     (defmacro (made) : i64
+       (comptime.expr-int (size-of (type Sib))))))
+EOF
+cat > main.tl <<'EOF'
+(import g)
+(g.d)
+(define (main) : i64 (made))
+EOF
+check_case "transformer-body-sibling-type" 16
+
+# 23. Sibling enum variant (dotted and bare) inside :Decls-generated macro.
+cat > g.tl <<'EOF'
+(defmacro (d) : Decls
+  `(begin
+     (defenum SibE (SA) (SB))
+     (defmacro (made) : i64
+       `(match SibE.SB [(SA) 1] [(SB) 13]))))
+EOF
+cat > g2.tl <<'EOF'
+(import g)
+(g.d)
+EOF
+cat > main.tl <<'EOF'
+(import g2)
+(defenum SibE (SA) (SB) (SC))
+(define (main) : i64 (g2.made))
+EOF
+check_case "decls-sibling-enum-variant" 13
+
+exit $failed
+end-file
+step prebuilt-stdlib
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh check.sh "--opt-level {{opt}}"
+step source-stdlib
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh check.sh "--opt-level {{opt}} --no-prebuilt-stdlib"
+
+case macro-written-macro-scope-package
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib"))
+end-file
+file dep/src/g.tl
+(defstruct T (a i64) (b i64))
+
+(define (helper) : i64
+  7)
+
+(defmacro (d) : Decls
+  `(defmacro (made) : i64
+     `(+ (helper) (cast (comptime (size-of (type T))) : i64))))
+end-file
+file dep/src/lib.tl
+(import src.g as g)
+
+(g.d)
+
+(defstruct T
+  (a i64)
+  (b i64)
+  (c i64))
+
+(define (helper) : i64
+  9)
+
+(defmacro (emit-local) : Decls
+  `(defmacro (app-made) : i64
+     `(+ (helper) (cast (comptime (size-of (type T))) : i64))))
+end-file
+file app/typelisp.pkg
+(package
+  (name "app")
+  (version "1.0.0")
+  (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+
+(dep.emit-local)
+
+(defstruct T
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64))
+
+(define (helper) : i64
+  99)
+
+(define (main) : i64
+  (+ (app-made) (dep.made)))
+end-file
+step package-prebuilt
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 56
+step package-source-stdlib
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib
+exit 56
+
+case macro-written-macro-scope-package-unbound
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib"))
+end-file
+file dep/src/g.tl
+(defmacro (d) : Decls
+  `(defmacro (made) : i64
+     `(cast (comptime (size-of (type T))) : i64)))
+end-file
+file dep/src/lib.tl
+(import src.g as g)
+
+(g.d)
+
+(defstruct T
+  (a i64)
+  (b i64)
+  (c i64))
+end-file
+file app/typelisp.pkg
+(package
+  (name "app")
+  (version "1.0.0")
+  (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+
+(defstruct T
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64))
+
+(define (main) : i64
+  (dep.made))
+end-file
+step package-unbound-prebuilt
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains E0201
+step package-unbound-source-stdlib
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains E0201
+
+case macro-written-macro-scope-package-siblings-and-module
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib"))
+end-file
+file dep/src/g.tl
+(defstruct T (a i64) (b i64))
+
+(defmacro (d) : Decls
+  `(begin
+     (defstruct Sib (x i64))
+     (define (sib-fn) : i64 13)
+     (defmacro (made) : i64
+       `(let [s : Sib (Sib (sib-fn))]
+          (+ s.x (cast (comptime (size-of (type T))) : i64))))))
+end-file
+file dep/src/lib.tl
+(import src.g as g)
+(import src.a.b as _ab)
+(import src.c.d as _cd)
+
+(g.d)
+
+(defstruct T
+  (a i64)
+  (b i64)
+  (c i64))
+end-file
+file dep/src/a/b.tl
+(defstruct BT (a i64) (b i64))
+
+(defmacro (mk) : Module
+  `(begin
+     (module gen_ab)
+     (define (out-val) : i64 11)
+     (defmacro (use-both) : i64
+       `(+ (out-val) (cast (comptime (size-of (type BT))) : i64)))))
+
+(import (mk))
+end-file
+file dep/src/c/d.tl
+(defstruct DT (a i64) (b i64))
+
+(defmacro (mk) : Module
+  `(begin
+     (module c.d)
+     (define (out-val) : i64 12)
+     (defmacro (use-both) : i64
+       `(+ (out-val) (cast (comptime (size-of (type DT))) : i64)))))
+
+(import (mk))
+end-file
+file app/typelisp.pkg
+(package
+  (name "app")
+  (version "1.0.0")
+  (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(import dep.src.a.b as ab)
+(import dep.src.c.d as cd)
+
+(defstruct T
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64))
+
+(defstruct BT
+  (a i64)
+  (b i64)
+  (c i64))
+
+(defstruct DT
+  (a i64)
+  (b i64)
+  (c i64))
+
+(define (main) : i64
+  (+ (dep.made) (+ (ab.use-both) (cd.use-both))))
+end-file
+step package-siblings-module-prebuilt
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 84
+step package-siblings-module-source-stdlib
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib
+exit 84
+
+case package-tli-three-level-module-decls-expr
+file dep/typelisp.pkg
+(package
+  (name "dep")
+  (version "1.0.0")
+  (kind "lib"))
+end-file
+file dep/src/lib.tl
+(defstruct T (a i64) (b i64))
+
+(defmacro (mk-flat) : Module
+  `(begin
+     (module gen_flat)
+     (define (flat-val) : i64 11)
+     (defmacro (emit-flat) : Decls
+       `(defmacro (made-flat) : i64
+          `(+ (flat-val) (cast (comptime (size-of (type T))) : i64))))))
+
+(defmacro (mk-alias) : Module
+  `(begin
+     (module gen_alias)
+     (define (alias-val) : i64 13)
+     (defmacro (emit-alias) : Decls
+       `(defmacro (made-alias) : i64
+          `(+ (alias-val) (cast (comptime (size-of (type T))) : i64))))))
+
+(import (mk-flat))
+(emit-flat)
+(import (mk-alias) as gm)
+(gm.emit-alias)
+end-file
+file app/typelisp.pkg
+(package
+  (name "app")
+  (version "1.0.0")
+  (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+
+(defstruct T
+  (a i64)
+  (b i64)
+  (c i64))
+
+(define (main) : i64
+  (+ (dep.made-flat) (dep.made-alias)))
+end-file
+step package-three-level-prebuilt
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 56
+step package-three-level-source-stdlib
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib
+exit 56
+
+case decls-sibling-selective-wildcard-dotted-variants
+file lib.tl
+(define (wval) : i64 7)
+(defstruct WS (a i64) (b i64))
+(defenum WE (WA) (WB))
+end-file
+file sub/lib.tl
+(defenum WE (WA) (WB))
+end-file
+file g.tl
+(defmacro (d-sel) : Decls
+  `(begin
+     (import lib.wval as myval)
+     (import lib.WS as MyWS)
+     (import lib.WE)
+     (defmacro (use-sel) : i64
+       `(let [v : i64 (myval)]
+          [s : i64 (cast (comptime (size-of (type MyWS))) : i64)]
+          [e : i64 (match WE.WB [WE.WA 1] [WE.WB 3])]
+          (+ v (+ s e))))))
+
+(defmacro (d-wild) : Decls
+  `(begin
+     (import lib.*)
+     (defmacro (use-wild) : i64
+       `(match WE.WB [WE.WA 1] [WE.WB 5]))))
+
+(defmacro (d-dot) : Decls
+  `(begin
+     (import sub.lib)
+     (defmacro (use-dot) : i64
+       `(match sub.lib.WE.WB [sub.lib.WE.WA 1] [sub.lib.WE.WB 9]))))
+end-file
+file host.tl
+(import g)
+
+(g.d-sel)
+(g.d-wild)
+(g.d-dot)
+end-file
+file main.tl
+(import host)
+
+(defenum WE (WA) (WB))
+(defstruct MyWS (a i64) (b i64) (c i64))
+(define (myval) : i64 99)
+
+(define (main) : i64
+  (+ (host.use-sel) (+ (host.use-wild) (host.use-dot))))
+end-file
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}}
+exit 40
+
+case decls-shadowed-alias-no-outer-leak
+file lib1.tl
+(define (only1) : i64 7)
+(defstruct Only1S (a i64) (b i64))
+end-file
+file lib2.tl
+(define (only2) : i64 9)
+end-file
+file g.tl
+(import lib1 as l)
+
+(defmacro (d) : Decls
+  `(begin
+     (import lib2 as l)
+     (defmacro (bad-val) : i64 `(l.only1))
+     (defmacro (bad-ty) : i64 `(cast (comptime (size-of (type l.Only1S))) : i64))))
+end-file
+file bad_val.tl
+(import g)
+(g.d)
+(define (main) : i64 (bad-val))
+end-file
+file bad_ty.tl
+(import g)
+(g.d)
+(define (main) : i64 (bad-ty))
+end-file
+step shadowed-alias-value-rejected
+run check "{{dir}}/bad_val.tl"
+exit 1
+stderr contains E020
+step shadowed-alias-type-rejected
+run check "{{dir}}/bad_ty.tl"
+exit 1
+stderr contains E0201
+
+case decls-cross-call-import-alias-isolated
+file lib2.tl
+(define (v2) : i64 42)
+end-file
+file g1.tl
+(defmacro (d1) : Decls
+  `(defmacro (m1) : i64 `(l2.v2)))
+end-file
+file g2.tl
+(defmacro (d2) : Decls
+  `(import lib2 as l2))
+end-file
+file main.tl
+(import g1)
+(import g2)
+(g1.d1)
+(g2.d2)
+(define (main) : i64 (m1))
+end-file
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains E020
+
+case decls-nested-module-defmacro-scope
+file g.tl
+(defstruct T (a i64) (b i64))
+(define (g-helper) : i64 7)
+
+(defmacro (d) : Decls
+  `(begin
+     (module sub)
+     (defmacro (m) : i64
+       `(+ (g-helper) (cast (comptime (size-of (type T))) : i64)))))
+end-file
+file g_unb.tl
+(defmacro (d) : Decls
+  `(begin
+     (module sub_unb)
+     (defmacro (m) : i64
+       `(+ (g-helper) (cast (comptime (size-of (type T))) : i64)))))
+end-file
+file main.tl
+(import g)
+(g.d)
+
+(defstruct T (a i64) (b i64) (c i64))
+(define (g-helper) : i64 99)
+
+(define (main) : i64 (m))
+end-file
+file bad.tl
+(import g_unb)
+(g_unb.d)
+
+(defstruct T (a i64) (b i64) (c i64))
+(define (g-helper) : i64 99)
+
+(define (main) : i64 (m))
+end-file
+step nested-module-defmacro-uses-template-scope
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}}
+exit 23
+step nested-module-defmacro-unbound-rejected
+run check "{{dir}}/bad.tl"
+exit 1
+stderr contains E0201
+
+case decls-sibling-module-macro-import
+file g.tl
+(defmacro (mk-a) : Module
+  `(begin
+     (module gen_a)
+     (define (val) : i64 11)
+     (defstruct S (a i64) (b i64))))
+
+(defmacro (mk-b) : Module
+  `(begin
+     (module gen_b)
+     (define (bval) : i64 13)
+     (defstruct BS (a i64) (b i64))))
+
+(defmacro (d-alias) : Decls
+  `(begin
+     (import (mk-a) as gm)
+     (defmacro (ma) : i64
+       `(+ (gm.val) (cast (comptime (size-of (type gm.S))) : i64)))))
+
+(defmacro (d-flat) : Decls
+  `(begin
+     (import (mk-b))
+     (defmacro (mb) : i64
+       `(+ (bval) (cast (comptime (size-of (type BS))) : i64)))))
+end-file
+file g1.tl
+(defmacro (d1) : Decls
+  `(defmacro (m1) : i64 `(gm2.val)))
+end-file
+file g2.tl
+(defmacro (mk2) : Module
+  `(begin
+     (module gen2)
+     (define (val) : i64 42)))
+
+(defmacro (d2) : Decls
+  `(import (mk2) as gm2))
+end-file
+file main_same.tl
+(import g)
+(g.d-alias)
+(g.d-flat)
+
+(define (main) : i64 (+ (ma) (mb)))
+end-file
+file host.tl
+(import g)
+(g.d-alias)
+(g.d-flat)
+end-file
+file main_cross.tl
+(import host)
+
+(define (bval) : i64 99)
+(defstruct BS (a i64) (b i64) (c i64))
+
+(define (main) : i64 (+ (host.ma) (host.mb)))
+end-file
+file bad_cross.tl
+(import g1)
+(import g2)
+(g1.d1)
+(g2.d2)
+
+(define (main) : i64 (m1))
+end-file
+step sibling-module-macro-import-same-file
+run run "{{dir}}/main_same.tl" --target {{host-target}} --opt-level {{opt}}
+exit 56
+step sibling-module-macro-import-cross-module
+run run "{{dir}}/main_cross.tl" --target {{host-target}} --opt-level {{opt}}
+exit 56
+step sibling-module-macro-import-cross-decls-isolated
+run check "{{dir}}/bad_cross.tl"
+exit 1
+stderr contains E020
+
+case package-tli-trailing-sibling-module-import
+file dep/typelisp.pkg
+(package
+  (name "dep")
+  (version "1.0.0")
+  (kind "lib"))
+end-file
+file dep/src/outer_m.tl
+(define (val) : i64 100)
+(defstruct S (a i64) (b i64) (c i64))
+end-file
+file dep/src/g.tl
+(import src.outer_m as gm)
+(import src.outer_m as gm3)
+
+(defmacro (mk-a) : Module
+  `(begin
+     (module gen_tail_a)
+     (define (val) : i64 11)
+     (defstruct S (a i64) (b i64))))
+
+(defmacro (mk-b) : Module
+  `(begin
+     (module gen_tail_b)
+     (define (bval) : i64 13)
+     (defstruct BS (a i64) (b i64))))
+
+(defmacro (d-alias-tail) : Decls
+  `(begin
+     (defmacro (ma) : i64
+       `(+ (gm.val) (cast (comptime (size-of (type gm.S))) : i64)))
+     (import (mk-a) as gm)))
+
+(defmacro (d-flat-tail) : Decls
+  `(begin
+     (defmacro (mb) : i64
+       `(+ (bval) (cast (comptime (size-of (type BS))) : i64)))
+     (import (mk-b))))
+
+(defmacro (d-three-level-tail) : Decls
+  `(begin
+     (defmacro (emit-inner) : Decls
+       `(defmacro (made3) : i64
+          `(+ (gm3.val) (cast (comptime (size-of (type gm3.S))) : i64))))
+     (emit-inner)
+     (import (mk-a) as gm3)))
+end-file
+file dep/src/lib.tl
+(import src.g as g)
+
+(g.d-alias-tail)
+(g.d-flat-tail)
+(g.d-three-level-tail)
+end-file
+file app/typelisp.pkg
+(package
+  (name "app")
+  (version "1.0.0")
+  (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+
+(define (bval) : i64 99)
+(defstruct BS (a i64) (b i64) (c i64))
+
+(define (main) : i64
+  (+ (dep.ma) (+ (dep.mb) (dep.made3))))
+end-file
+step package-trailing-sibling-prebuilt
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 83
+step package-trailing-sibling-source-stdlib
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib
+exit 83

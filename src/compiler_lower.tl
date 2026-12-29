@@ -10073,12 +10073,14 @@
   (outer LowerIdSet))
 
 (define (lower-spmd-declared-name [c : tc_core.TcContext] [n : i64]) : i64
-  (tc_core.macro-hygiene-global-name-id
-    (tc_core.tc-context-macro-state c)
-    n
-    (tc_core.MacroHygieneContext -1 (tc_core.tc-context-module-id c) -1 c 0)
-    false
-    false))
+  (let
+    [m : i64 (tc_core.tc-context-module-id c)]
+    (tc_core.macro-hygiene-global-name-id
+      (tc_core.tc-context-macro-state c)
+      n
+      (tc_core.MacroHygieneContext -1 m m -1 -1 c 0)
+      false
+      false)))
 
 ;; Free name N in spliced helper C: qualify when caller or enclosing arms bind
 ;; it, or caller resolves it differently or not at all (#11742).

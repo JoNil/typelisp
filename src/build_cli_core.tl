@@ -6288,8 +6288,14 @@
             (ci.intern-compat-state-str context.intern-state name))]
         (when
           (and
-            (build-package-tlci-push-macro-name! out (& identity))
-            (not (tc_core.macro-expr-fetched? (& context.pools) body true)))
+            (match (& decl-meta)
+              [(Rich value)
+                (match (& (deref value))
+                  [(Comptime (Some _ _ _ _) _) false]
+                  [_ true])]
+              [_ true])
+            (not (tc_core.macro-expr-fetched? (& context.pools) body true))
+            (build-package-tlci-push-macro-name! out (& identity)))
           (compiler_tlci_native_producer.tlci-native-macro-captures-push!
             captures
             (compiler_tlci_native_producer.TlciNativeMacroCapture

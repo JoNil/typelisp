@@ -15833,12 +15833,16 @@
       ;; Local ids never read the expanding context's symbols, so the hygiene
       ;; context carries no shared block.
       [hygiene-ctx : tc_core.MacroHygieneContext
-        (tc_core.MacroHygieneContext
-          (ci.intern "test-macro")
-          (ci.intern "test-module")
-          1360
-          (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0)
-          0)]
+        (let
+          [m : i64 (ci.intern "test-module")]
+          (tc_core.MacroHygieneContext
+            (ci.intern "test-macro")
+            m
+            m
+            -1
+            1360
+            (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0)
+            0))]
       [hyg-when-id : i64
         (tc_core.macro-hygiene-local-id session hygiene-ctx 1 when-id)]
       [hyg-x-id : i64

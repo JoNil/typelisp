@@ -19240,13 +19240,29 @@
 ;; its import root. Generated modules can share that path as provenance.
 (define (compiler-load-path-suffix? [path : (& str)] [suffix : (& str)]) : bool
   (let
-    [start : i64 (- (string.string-length path) (string.string-length suffix))]
-    (and
-      (>= start 0)
+    [plen : i64 (string.string-length path)]
+    [slen : i64 (string.string-length suffix)]
+    [start : i64 (- plen slen)]
+    (when
       (or
-        (= start 0)
-        (compiler-load-path-separator? (string.string-ref path (- start 1))))
-      (string.is-string-prefix-at path suffix start))))
+        (< start 0)
+        (and
+          (> start 0)
+          (not
+            (compiler-load-path-separator? (string.string-ref path (- start 1))))))
+      (return false))
+    (for [i (iterator.range 0 slen)]
+      (let
+        [pc : char (string.string-ref path (+ start i))]
+        [sc : char (string.string-ref suffix i)]
+        (unless
+          (or
+            (= pc sc)
+            (and
+              (compiler-load-path-separator? pc)
+              (compiler-load-path-separator? sc)))
+          (return false))))
+    true))
 
 (define (compiler-load-module-path-suffix?
   [path : (& str)]
