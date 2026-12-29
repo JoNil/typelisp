@@ -17,6 +17,7 @@
 (import compiler_tli_types as tli)
 (import tlci_core as tlci)
 (import package_source_core)
+(import package_dep_core)
 (import compiler_diagnostic as cdiag)
 (import sym_i64_env)
 (import stdlib.arena)
@@ -1663,6 +1664,107 @@
   (for [i (iterator.range 0 (svec.len items))]
     (when (string.eq (& (array-ref items.slots i)) target) (return true)))
   false)
+
+(define (tli-deps-active-for-build-check
+  [deps : (& compiler_load.CompilerPkgDeps)]
+  [context : package_dep_core.PackageDepContext]
+  [target : target_cfg.CompilerTargetCfg]) : compiler_load.CompilerPkgDeps
+  (let
+    [target-name : String (target_cfg.compiler-target-name target)]
+    [out : compiler_load.CompilerPkgDepList
+      (compiler_load.compiler-pkg-dep-list-empty)]
+    (for [index (iterator.range 0 (compiler_load.compiler-pkg-deps-count deps))]
+      (let
+        [dep : compiler_load.CompilerPkgDep
+          (compiler_load.compiler-pkg-dep-list-at (& deps.ordered) index)]
+        (when
+          (package_dep_core.package-dep-active?
+            (& dep.activation)
+            (package_dep_core.clone-package-dep-context (& context))
+            (& target-name))
+          (set! out (compiler_load.compiler-pkg-dep-list-push (& out) dep)))))
+    (compiler_load.compiler-pkg-deps-from-list out)))
+
+;; A `--list` builds a dependency that has never been built, as `test` does,
+;; but leaves an existing selection to fail closed when its artifact is invalid.
+(define (tli-transitive-deps-need-build-walk?
+  [manifest-dir : (& str)]
+  [deps : (& compiler_load.CompilerPkgDeps)]
+  [profile : pkg_profile.PackageProfile]
+  [target : target_cfg.CompilerTargetCfg]
+  [visited : (&mut svec.Vec)]) : bool
+  (for [index (iterator.range 0 (compiler_load.compiler-pkg-deps-count deps))]
+    (let
+      [dep : compiler_load.CompilerPkgDep
+        (compiler_load.compiler-pkg-dep-list-at (& deps.ordered) index)]
+      (when dep.remote (return true))
+      (let
+        [dep-dir : String
+          (compiler_load.compiler-load-normalize-path
+            (if (compiler_load.compiler-load-absolute-path? (& dep.path))
+              (string.copy (& dep.path))
+              (compiler_load.compiler-load-join-root-path
+                (string.copy manifest-dir)
+                (string.copy (& dep.path)))))]
+        [canonical : String
+          (compiler_load.compiler-load-canonical-path (& dep-dir))]
+        (unless
+          (tli-svec-contains? visited (& canonical))
+          (svec.push-ref! visited (string.copy (& canonical)))
+          (let
+            [mpath : String
+              (compiler_load.compiler-load-join-root-path
+                (string.copy (& dep-dir))
+                "typelisp.pkg")]
+            (match (compiler_load.compiler-load-read-manifest (& mpath))
+              [(Err _) (return true)]
+              [(Ok manifest)
+                (let
+                  [archive : String
+                    (tli-package-dependency-path
+                      (&
+                        (tli-package-archive-path
+                          (pkg_profile.clone-package-profile (& profile))
+                          (& dep-dir)
+                          (& manifest.name)
+                          (target_cfg.clone-compiler-target-cfg (& target)))))]
+                  (when
+                    (gen.absent? (& (pg.record-path (& archive))))
+                    (return true))
+                  (let
+                    [sub-deps : compiler_load.CompilerPkgDeps
+                      (tli-deps-active-for-build-check
+                        (& manifest.deps)
+                        (package_dep_core.PackageDepContext.NormalContext)
+                        (target_cfg.clone-compiler-target-cfg (& target)))]
+                    (when
+                      (tli-transitive-deps-need-build-walk?
+                        (& dep-dir)
+                        (& sub-deps)
+                        (pkg_profile.clone-package-profile (& profile))
+                        (target_cfg.clone-compiler-target-cfg (& target))
+                        visited)
+                      (return true))))]))))))
+  false)
+
+(define (tli-transitive-deps-need-build?
+  [manifest-dir : (& str)]
+  [deps : (& compiler_load.CompilerPkgDeps)]
+  [profile : pkg_profile.PackageProfile]
+  [target : target_cfg.CompilerTargetCfg]) : bool
+  (let
+    [visited : svec.Vec (svec.new)]
+    [root-deps : compiler_load.CompilerPkgDeps
+      (tli-deps-active-for-build-check
+        deps
+        (package_dep_core.PackageDepContext.TestContext)
+        (target_cfg.clone-compiler-target-cfg (& target)))]
+    (tli-transitive-deps-need-build-walk?
+      manifest-dir
+      (& root-deps)
+      profile
+      target
+      (&mut visited))))
 
 (define (tli-open-transitive-deps-walk!
   [load-state : (& compiler_load.CompilerLoadSessionState)]

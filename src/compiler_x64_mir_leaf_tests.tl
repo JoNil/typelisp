@@ -22367,13 +22367,13 @@ dead:
           1
           "the arm that cannot goes without")))))
 
-;; A gather by lane offsets whose first logical index waits in the frame, as it
-;; does at -O2 in a loop with enough other values: sixteen loaded words are read
-;; twice after the gather, the index once by it.
-(define (spilled-index-gather [lanes : i64]) : String
+;; A gather whose element pointer and indexes wait in the frame, as they do at
+;; -O2 in a loop with enough other values: sixteen loaded words are read more
+;; often after the gather than the pointer and the indexes are by it.
+(define (spilled-operands-gather [lanes : i64]) : String
   (let
     [text : String
-      "function @pick(a=%0:(Ptr i64), off=%1:(Ptr i64), at=%2:i64) -> i64 vars 80 cold {
+      "function @pick(a=%0:(Ptr i64), off=%1:(Ptr i64), from=%2:(Ptr i64)) -> i64 vars 280 cold {
 entry:
 "]
     [width (string.int->string lanes)]
@@ -22393,35 +22393,76 @@ entry:
             " = load %"
             (& ptr)
             " : i64\n"))))
-    (set!
-      text
-      (str_cat.str-cat
-        text
-        "%38 = gather_load %0, %1, %2 lane_offset true lanes "
-        (& width)
-        " : i64\n%39 = vector_reduce_sum %38 lanes "
-        (& width)
-        " : i64\n"))
-    (for [k (iterator.range 0 32)]
+    (for [k (iterator.range 0 lanes)]
+      (let
+        [at (string.int->string (+ k 80))]
+        [index (string.int->string (+ k 90))]
+        (set!
+          text
+          (str_cat.str-cat
+            text
+            "%"
+            (& at)
+            " = gep %1, "
+            (string.int->string k)
+            " : i64\n%"
+            (& index)
+            " = load %"
+            (& at)
+            " : i64\n"))))
+    (for [k (iterator.range 0 lanes)]
       (set!
         text
         (str_cat.str-cat
           text
           "%"
-          (string.int->string (+ k 40))
+          (string.int->string (+ k 100))
+          " = gather_load %2, "
+          (if (= k 0)
+            "unit"
+            (str_cat.str-cat "%" (string.int->string (+ k 99))))
+          ", %"
+          (string.int->string (+ k 90))
+          " lane "
+          (string.int->string k)
+          " lanes "
+          (& width)
+          " : i64\n")))
+    (set!
+      text
+      (str_cat.str-cat
+        text
+        "%39 = vector_reduce_sum %"
+        (string.int->string (+ lanes 99))
+        " lanes "
+        (& width)
+        " : i64\n"))
+    (for [k (iterator.range 0 (* 16 (+ lanes 2)))]
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          "%"
+          (string.int->string (+ k 120))
           " = add %"
-          (string.int->string (+ k 39))
+          (string.int->string
+            (if (= k 0)
+              39
+              (+ k 119)))
           ", %"
           (string.int->string (+ 20 (% k 16)))
           " : i64\n")))
-    (str_cat.str-cat text "return %71\n}")))
+    (str_cat.str-cat
+      text
+      "return %"
+      (string.int->string (+ 119 (* 16 (+ lanes 2))))
+      "\n}")))
 
 (test
-  mir-lane-offset-gather-adds-a-spilled-index
+  mir-gather-reads-a-spilled-pointer-and-index
   (cbi.compiler-builtin-initialize-for-parse!)
-  ;; Words 0 to 15 are the squares. At index 2 the offsets 3, 0, 5 and 1 of
-  ;; lanes 0 to 3 take words 5, 3, 9 and 6, which sum to 151, and twice the sum
-  ;; of all is 2480.
+  ;; Words 0 to 15 are the squares. The indexes 5, 3, 9 and 6 take words that sum
+  ;; to 151, and six times the sum of all is 7440.
   (let
     [stub
       ".text
@@ -22429,16 +22470,16 @@ entry:
 _tl_start:
     leaq words(%rip), %rdi
     leaq offsets(%rip), %rsi
-    movl $2, %edx
+    movq %rdi, %rdx
     call _tl_pick
-    leaq -2480(%rax), %rdi
+    leaq -7440(%rax), %rdi
     movl $60, %eax
     syscall
 .section .rodata
 words:
     .quad 0, 1, 4, 9, 16, 25, 36, 49, 64, 81, 100, 121, 144, 169, 196, 225
 offsets:
-    .quad 3, 0, 5, 1
+    .quad 5, 3, 9, 6
 "]
     [fns (__tl_make-array String 1)]
     (set! (array-ref fns 0) "_tl_pick")
@@ -22459,29 +22500,21 @@ offsets:
             (if avx2?
               4
               8)]
-          [text (spilled-index-gather lanes)]
-          ;; Lane 1: its offset, then the index.
-          [reload
-            (if (be_state.compiler-backend-target-coff? target)
-              "movq 8(%rdx), %rax\n    addq "
-              "movq 8(%rcx), %rax\n    addq ")]
+          [text (spilled-operands-gather lanes)]
           [u (ir-mode-unit (& text) target 2 true false mode)]
           [printed (mir_print.mir-object-unit-print-asm (& u))]
           (test.assert-i64-eq u.fn-fallbacks.len 0 "the gather lowers in MIR")
           (test.assert-true
-            (and
-              (string.contains (& printed) (& reload))
-              (not
-                (string.contains (& printed) (str_cat.str-cat (& reload) "%"))))
-            "the index is added from its slot")
+            (string.contains (& printed) "vpbroadcastq (%rcx,%rax,8), %ymm")
+            "the pointer and the index are read from their slots")
           (when
             (and avx2? (not (be_state.compiler-backend-target-coff? target)))
             (test.assert-i64-eq
-              (run-unit-linux "spilled_index_gather" u stub (& fns))
+              (run-unit-linux "spilled_operands_gather" u stub (& fns))
               (if (cfg linux true false)
                 151
                 42)
-              "each lane reads its word past the spilled index")))))))
+              "each lane reads the word its index names")))))))
 
 ;; The bits of the `i`-th source lane of `spilled-scan-program`; for `bool` 0 or 1,
 ;; and rarely the one that decides `op`.

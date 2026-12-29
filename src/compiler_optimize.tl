@@ -9160,7 +9160,7 @@
       (Select = value value value = type)
       (FloatMulAdd = value value value type)
       (PredicatedLoad = value value value = type)
-      (GatherLoad = value value value flag = type)
+      (GatherLoad = value value value = = type)
       (VectorShuffle = value value maybe-value value = type)
       (CallIndirect = value call-args type type)
       (CallIndirectC = value call-args type)
@@ -30405,10 +30405,11 @@
     [(Empty) 3]))
 
 ;; The loads of cells this loop does not write that its invariant arithmetic reads:
-;; with the load the arithmetic leaves too. A cell nothing in the program writes
-;; qualifies whatever the loop calls, any other one within the live-in budget
-;; (`room?`). A load with no such reader is left to opt-licm-global-promote: it folds
-;; into its use, and a register for it would live across the loop's calls.
+;; with the load the arithmetic leaves too. A loop that can write some cell pays for it
+;; within the live-in budget (`room?`), also when nothing in the program writes this
+;; one: the result lives across the loop's calls, and without a register for it every
+;; use reads the frame. A load with no such reader is left to opt-licm-global-promote:
+;; it folds into its use, and a register for it would live across the loop's calls.
 (define (opt-licm-arithmetic-loads
   [globals : (& globals (OptLicmGlobalFacts cells))]
   [room? : bool]
@@ -30437,7 +30438,7 @@
                       ;; two loads of one cell share the promotion's one load
                       (not (opt-label-contains names name))
                       (or
-                        (opt-licm-global-immutable? globals name)
+                        globals.clean?
                         (and
                           room?
                           (opt-licm-global-facts-invariant? globals name)))
@@ -128931,7 +128932,15 @@
   (let
     [len : i64 bases.len]
     (unless
-      (or (< var 0) (< global 0) (< off 0) (>= len opt-load-global-bases-cap))
+      (or (< var 0) (< global 0) (< off 0))
+      (when
+        (>= len opt-load-global-bases-cap)
+        ;; Full: forget the oldest base. The newest are the ones read next.
+        (-= len 1)
+        (for [index (iterator.range 0 len)]
+          (set!
+            (array-ref bases.slots index)
+            (array-ref bases.slots (+ index 1)))))
       (let
         [old-cap : i64 (array-length bases.slots)]
         (when

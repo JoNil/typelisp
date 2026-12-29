@@ -3,7 +3,6 @@
 (import stdlib.iterator)
 (import stdlib.byte_buf_core)
 (import stdlib.string)
-(import compiler_object as cobj)
 
 (define compiler-object-max-file-size : i64
   1073741824)
@@ -103,112 +102,6 @@
 (define (compiler-object-layout-bytes-string
   [out : (& out byte_buf_core.ByteBufBuilder)]) : String
   (byte_buf_core.byte-buf-builder-finish-string out))
-
-(define (compiler-object-layout-data-label-offset-from
-  [records : (& records cobj.CompilerObjectDataRecordList)]
-  [label : (& str)]
-  [offset : i64]) : i64
-  (let
-    [count : i64 (cobj.compiler-object-data-record-list-count records)]
-    [index : i64 0]
-    [cur-offset : i64 offset]
-    [result : i64 -1]
-    [done : bool false]
-    (while (and (not done) (< index count))
-      (let
-        [record : (& records cobj.CompilerObjectDataRecord)
-          (cobj.compiler-object-data-record-list-ref records index)]
-        (match record
-          [(Label found)
-            (if (string.eq found label)
-              (begin
-                (set! result cur-offset)
-                (set! done true))
-              (+= index 1))]
-          [_
-            (set!
-              cur-offset
-              (cobj.compiler-object-data-record-end-offset record cur-offset))
-            (+= index 1)])))
-    result))
-
-(define (compiler-object-layout-render-data-record!
-  [out : (&mut out byte_buf_core.ByteBufBuilder)]
-  [record : (& record cobj.CompilerObjectDataRecord)]
-  [offset : i64]) : i64
-  (match record
-    [(Label _) offset]
-    [(Align align)
-      (let
-        [aligned : i64 (compiler-object-layout-align-offset offset align)]
-        (compiler-object-layout-push-zeroes! out (- aligned offset))
-        aligned)]
-    [(Bytes bytes)
-      (compiler-object-layout-push-string-bytes! out bytes)
-      (+ offset (compiler-object-layout-string-length bytes))]
-    [(String text)
-      (compiler-object-layout-push-string-bytes! out text)
-      (compiler-object-layout-push-u8! out 0)
-      (cobj.compiler-object-data-record-end-offset record offset)]
-    [(F64 bits)
-      (compiler-object-layout-push-u64! out (cast bits : i64))
-      (+ offset 8)]
-    [(F32 bits)
-      (compiler-object-layout-push-u32! out (cast bits : i64))
-      (+ offset 4)]
-    [(I64 value)
-      (compiler-object-layout-push-u64! out value)
-      (+ offset 8)]
-    [(Zero count)
-      (compiler-object-layout-push-zeroes! out count)
-      (+ offset count)]
-    [(SymbolAddress _)
-      (compiler-object-layout-push-u64! out 0)
-      (+ offset 8)]
-    [(SymbolRva32 _)
-      (compiler-object-layout-push-u32! out 0)
-      (+ offset 4)]))
-
-(define (compiler-object-layout-render-data-records!
-  [out : (&mut out byte_buf_core.ByteBufBuilder)]
-  [records : (& cobj.CompilerObjectDataRecordList)]
-  [offset : i64]) : i64
-  (let
-    [count : i64 (cobj.compiler-object-data-record-list-count records)]
-    [cur-offset : i64 offset]
-    (for [index (iterator.range 0 count)]
-      (set!
-        cur-offset
-        (compiler-object-layout-render-data-record!
-          out
-          (cobj.compiler-object-data-record-list-ref records index)
-          cur-offset)))
-    cur-offset))
-
-;; Push the bytes HEX spells, two hex digits per byte.
-(define (compiler-object-layout-push-hex!
-  [out : (&mut out byte_buf_core.ByteBufBuilder)]
-  [hex : (& hex str)]) : unit
-  (let
-    [i : i64 0]
-    [n : i64 (compiler-object-layout-string-length hex)]
-    (while (< (+ i 1) n)
-      (compiler-object-layout-push-u8!
-        out
-        (+
-          (* 16 (compiler-object-layout-hex-digit hex i))
-          (compiler-object-layout-hex-digit hex (+ i 1))))
-      (+= i 2))
-    unit))
-
-(define (compiler-object-layout-hex-digit [hex : (& hex str)] [index : i64]) : i64
-  (let
-    [c : char (compiler-object-layout-string-ref hex index)]
-    (cond
-      [(and (>= c '0') (<= c '9')) (- (cast c : i64) (cast '0' : i64))]
-      [(and (>= c 'a') (<= c 'f')) (+ 10 (- (cast c : i64) (cast 'a' : i64)))]
-      [(and (>= c 'A') (<= c 'F')) (+ 10 (- (cast c : i64) (cast 'A' : i64)))]
-      [else 0])))
 
 (define (compiler-object-layout-u8-at [text : (& text str)] [offset : i64]) : i64
   (cast (compiler-object-layout-string-ref text offset) : i64))

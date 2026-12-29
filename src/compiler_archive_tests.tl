@@ -5,6 +5,7 @@
 (import compiler_object_archive as summary)
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as core)
+(import linker_archive_output as output)
 (import linker_coff_import_member_writer as short_import)
 (import linker_coff_library_reader as coff)
 (import linker_coff_object_reader_tests as coff_fixture)
@@ -19,6 +20,148 @@
 (import stdlib.test)
 (import stdlib.vector)
 (import (vector.vector pe.Library core) as libraries)
+
+(defenum RowCheck
+  (ValidRow)
+  (InvalidRow core.ArchiveErrorKind i64))
+
+(define (verify-row
+  [bytes : (& str)]
+  [member : (& core.ArchiveMember)]
+  [name : (& str)]
+  [metadata : (& (Array i64 4))]
+  [payload : (& str)]
+  [profile : (& core.ArchiveProfile)]
+  [kind : core.ArchiveErrorKind]) : RowCheck
+  (let
+    [header
+      (buf.to-string
+        (output.append-header
+          (buf.with-capacity 60)
+          name
+          metadata
+          (string.string-length payload)
+          profile))]
+    [start member.id.header-offset]
+    (unless
+      (string.is-string-prefix-at bytes (& header) start)
+      (let
+        [mismatch (archive.first-mismatch bytes (& header) start (+ start 60))]
+        (return
+          (InvalidRow
+            (if (< mismatch (+ start 16))
+              (BadName)
+              (BadNumeric))
+            mismatch))))
+    (unless
+      (string.is-string-prefix-at bytes payload member.payload-offset)
+      (return
+        (InvalidRow
+          kind
+          (archive.first-mismatch
+            bytes
+            payload
+            member.payload-offset
+            (+ member.payload-offset member.payload-size)))))
+    (ValidRow)))
+
+;; Verify a known producer plan. The scanner preserves stable physical IDs
+;; and borrowed payload spans. A matching envelope alone is not provenance.
+(define (verify-plan
+  [bytes : (& input str)]
+  [members : (& m (Slice summary.Member))]
+  [format : target.CompilerBackendTarget]
+  [identity : core.ArchiveIdentity]
+  [limits : core.ArchiveLimits]) : (core.ArchiveScanResult input)
+  (let
+    [windows?
+      (match format
+        [(Windows) true]
+        [(Linux) false])]
+    [prof (archive.profile windows?)]
+    [plan
+      (match (archive.layout members windows? false (& limits))
+        [(Ok plan) plan]
+        [(Err _)
+          (return
+            (ScanFailed (core.ArchiveError (InvalidEncoder) identity -1 0)))])]
+    [prefix (archive.special-count (& plan) windows?)]
+    [count (length members)]
+    (match (core.scan bytes identity (& prof) limits)
+      [(ScanFailed error) (ScanFailed error)]
+      [(Scanned directory)
+        (when
+          (or
+            (!= plan.total (string.string-length bytes))
+            (!= (+ prefix count) (array-length directory.members)))
+          (return
+            (ScanFailed
+              (core.ArchiveError
+                (PayloadRange)
+                identity
+                -1
+                (string.string-length bytes)))))
+        (let
+          [special : (Array i64 4) (array 0 0 0 0)]
+          [ordinary : (Array i64 4) (array 0 0 0 420)]
+          (for [i (iterator.range 0 prefix)]
+            (let
+              [member (& (array-ref directory.members i))]
+              [long? (and (> plan.long-size 0) (= i (- prefix 1)))]
+              [name
+                (if long?
+                  (string.copy (& archive.names-name))
+                  (string.copy (& archive.directory-name)))]
+              [payload
+                (cond
+                  [long? (archive.long-names members (& plan) windows?)]
+                  [(= i 0) (archive.first-directory members (& plan))]
+                  [else (archive.second-directory members (& plan))])]
+              (match (verify-row
+                bytes
+                member
+                (& name)
+                (&
+                  (if long?
+                    (archive.long-metadata windows?)
+                    special))
+                (& payload)
+                (& prof)
+                (InvalidIndexTarget))
+                [(ValidRow) unit]
+                [(InvalidRow kind offset)
+                  (return
+                    (ScanFailed (core.ArchiveError kind identity i offset)))])))
+          (for [i (iterator.range 0 count)]
+            (let
+              [ordinal (+ prefix i)]
+              [member (& (array-ref directory.members ordinal))]
+              [expected : (& m summary.Member) (& (array-ref members i))]
+              [name
+                (archive.raw-name (& expected.name) (array-ref plan.names i))]
+              (unless
+                (= member.id.header-offset (array-ref plan.headers i))
+                (return
+                  (ScanFailed
+                    (core.ArchiveError
+                      (InvalidMember)
+                      identity
+                      ordinal
+                      member.id.header-offset))))
+              (match (verify-row
+                bytes
+                member
+                (& name)
+                (& ordinary)
+                (& expected.object.bytes)
+                (& prof)
+                (PayloadRange))
+                [(ValidRow) unit]
+                [(InvalidRow kind offset)
+                  (return
+                    (ScanFailed
+                      (core.ArchiveError kind identity ordinal offset)))])))
+          (Scanned directory))])))
 
 (define (make-member
   [format : target.CompilerBackendTarget]
@@ -192,7 +335,7 @@
               b.target.ordinal
               4
               "second tie selects the long member")))])
-    (match (archive.verify-plan (& data) view format identity limits)
+    (match (verify-plan (& data) view format identity limits)
       [(ScanFailed _) (test.assert-true false "strict archive round trip")]
       [(Scanned directory)
         (let
@@ -238,7 +381,7 @@
     (for [i (iterator.range 0 (string.string-length (& data)))]
       (let
         [prefix (string.substring (& data) 0 i)]
-        (match (archive.verify-plan (& prefix) view format identity limits)
+        (match (verify-plan (& prefix) view format identity limits)
           [(ScanFailed _) unit]
           [(Scanned _)
             (test.assert-true false "every strict prefix is truncated")])))
@@ -275,7 +418,7 @@
             (test.assert-true
               false
               "standalone reader rejects an invalid index offset")])
-        (match (archive.verify-plan (& data) view format identity limits)
+        (match (verify-plan (& data) view format identity limits)
           [(ScanFailed failure)
             (test.assert-i64-eq
               failure.offset
@@ -448,7 +591,9 @@
         (let
           [check (archive.coff-index-check (& library))]
           (test.assert-bool-eq
-            (archive.ordered-coff-index? (& library) 2)
+            (match (archive.coff-order (& library) 2)
+              [(Ordered _) true]
+              [(Unordered) false])
             ordered?
             "ordered COFF directory eligibility")
           (archive.strict-index!
@@ -463,6 +608,16 @@
           (match (coff.attempt "a.lib" data id limits)
             [(Read result)
               (test.assert-true check.ok "reader accepted invalid index")
+              (test.assert-i64-eq
+                (array-length result.coff-order)
+                (if ordered?
+                  (array-length library.hints)
+                  0)
+                "only publish fully verified order")
+              (test.assert-i64-eq
+                result.retained-left
+                (- library.retained-left (* (array-length result.coff-order) 4))
+                "charge retained order once")
               (test.assert-i64-eq
                 result.session.work-left
                 library.session.work-left
@@ -535,6 +690,16 @@
               (- row.payload-offset 12)
               (& (string.int->string (+ row.payload-size 1))))]
           (check-coff-index (& permuted) limits false true)
+          (check-coff-index
+            (& (patch-u16-le (& data) (+ indices 8) 0))
+            limits
+            false
+            false)
+          (check-coff-index
+            (& (patch-u16-le (& data) (+ indices 8) 65535))
+            limits
+            false
+            false)
           (check-coff-index (& sdk) limits false true)
           (check-coff-index (& ties) limits false false)
           (check-coff-index (& duplicate) limits false false)
@@ -589,6 +754,65 @@
             limits
             false
             false))])))
+
+(define (assert-hint
+  [libs : (& pe.Libraries)]
+  [name : (& str)]
+  [member : i64]
+  [entry : i64]
+  [offset : i64]) : unit
+  (let
+    [hint (pe.find-hint libs name)]
+    (test.assert-i64-eq hint.member member "first matching archive and member")
+    (test.assert-i64-eq (cast hint.entry : i64) entry "first directory row")
+    (test.assert-i64-eq (cast hint.offset : i64) offset "first directory byte")))
+
+(test
+  coff-ordered-first-hint-and-hash-fallback
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    [data
+      (encode
+        (__tl_make-array
+          (make-member format "a.obj" "" "prefixxx" "prefixxxa")
+          (make-member format "b.obj" "" "prefixxx" "z")
+          (make-member format "c.obj" "" "!" "prefixxxa"))
+        format)]
+    [later
+      (encode
+        (__tl_make-array
+          (make-member format "d.obj" "" "z" "prefixxx")
+          (make-member format "e.obj" "" "zz" ""))
+        format)]
+    [libs (pe.new)]
+    (match (pe.add-archive! (&mut libs) "first.lib" data)
+      [(Err reason) (test.assert-true false reason)]
+      [(Ok) unit])
+    (test.assert-i64-eq
+      (array-length libs.first-order)
+      6
+      "verified permutation")
+    (test.assert-i64-eq libs.index.entries.len 0 "ordered hints need no hash")
+    (match (pe.add-archive! (&mut libs) "second.lib" later)
+      [(Err reason) (test.assert-true false reason)]
+      [(Ok) unit])
+    (assert-hint (& libs) "!" 4 4 126)
+    (assert-hint (& libs) "prefixxx" 2 0 96)
+    (assert-hint (& libs) "prefixxxa" 2 1 105)
+    (assert-hint (& libs) "z" 3 3 124)
+    (assert-hint (& libs) "zz" 8 2 95)
+    (assert-hint (& libs) "" -1 0 0)
+    (assert-hint (& libs) "prefixxxb" -1 0 0)
+    (assert-hint (& libs) "zzz" -1 0 0)
+    (match (pe.missing-definition
+      "first.lib"
+      (pe.find-hint (& libs) "prefixxxa"))
+      [(Err message)
+        (test.assert-string-eq
+          (& message)
+          "first.lib member 0 index entry 1 at byte 105: COFF archive index names missing definition"
+          "ordered duplicate diagnostic")]
+      [(Ok) (test.assert-true false "missing definition accepted")])))
 
 (test
   coff-ordered-directory-budget-boundaries

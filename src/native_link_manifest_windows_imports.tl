@@ -6,7 +6,7 @@
 
 ;; Additional kernel32 functions declared by the Windows stdlib, CLI, TLCI
 ;; runtime and native test fixtures.
-(define stdlib-kernel-functions : (Array String 126)
+(define stdlib-kernel-functions : (Array String 125)
   (array
     "AllocConsole"
     "AreFileApisANSI"
@@ -122,7 +122,6 @@
     "SwitchToThread"
     "TerminateJobObject"
     "TerminateProcess"
-    "TlsAlloc"
     "TlsGetValue"
     "TlsSetValue"
     "UnlockFileEx"

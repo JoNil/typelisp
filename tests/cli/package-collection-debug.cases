@@ -1,0 +1,79 @@
+do none
+target -
+opt 0 2
+each tli source
+
+case package-collection-debug
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.hashmap)
+(import stdlib.set)
+(import (hashmap.hashmap i64 i64) as numbers)
+(import (set.set i64) as markers)
+(import (set.set String) as words)
+
+(define (record-order) : numbers.Map
+  (numbers.new))
+
+(define (special-keys) : markers.Set
+  (let
+    [s : markers.Set (markers.new)]
+    (markers.insert-ref! (&mut s) 0)
+    (markers.insert-ref! (&mut s) (- -9223372036854775807 1))
+    s))
+
+(define (names) : words.Set
+  (let
+    [s : words.Set (words.new)]
+    (words.insert-ref! (&mut s) "z")
+    (words.insert-ref! (&mut s) "a")
+    s))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as debug_unordered)
+(import stdlib.hashmap)
+(import stdlib.format as fmt)
+(import stdlib.set)
+(import stdlib.string)
+(import (hashmap.hashmap i64 i64) as numbers)
+(import (set.set i64) as markers)
+(import (set.set String) as words)
+
+(define (main) : i64
+  (let
+    [m : numbers.Map (debug_unordered.record-order)]
+    [s : markers.Set (debug_unordered.special-keys)]
+    [w : words.Set (debug_unordered.names)]
+    (numbers.insert-ref! (&mut m) 5 7)
+    (let
+      [text (fmt.format "{:?}" m)]
+      (if (and
+        (string.eq text "{5: 7}")
+        (string.eq (fmt.format "{:?}" s) "{-9223372036854775808, 0}")
+        (string.eq (fmt.format "{:?}" w) "{\"a\", \"z\"}"))
+        (string-length text)
+        1))))
+end-file
+
+cwd .
+sh if [ "{{each}}" = source ]; then CCV_force=1; CCV_hits=0; else CCV_force=0; CCV_hits=1; fi
+step prebuilt-stdlib
+sh CCV_sysroot=${TYPELISP_BOOTSTRAP_WORKDIR:-"{{native-root}}/target/bootstrap-fixpoint"}
+exec env TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path app/typelisp.pkg --sysroot "{{sysroot}}" --target {{host-target}} --opt-level {{opt}} --message-format json-telemetry
+stdout contains "cache":"prebuilt-stdlib","path":"app/src/main.tl","result":"hit"
+stderr match dependency-tlci-verification[|]phase=runtime-finished[|]requests=-1[|]entries=1[|].*[|]tli-package-bundles={{hits}}[|]tli-hydrated-package-bundles={{hits}}[|].*[|]tli-package-hits={{hits}}[|]tli-force-source={{force}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 6
+
+step source-stdlib
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+exec env TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path app/typelisp.pkg --no-prebuilt-stdlib --stdlib-root "{{native-root}}/stdlib" --target {{host-target}} --opt-level {{opt}} --message-format json-telemetry
+stdout contains "cache":"prebuilt-stdlib","path":"app/src/main.tl","result":"miss"
+stderr match dependency-tlci-verification[|]phase=runtime-finished[|]requests=-1[|]entries=1[|].*[|]tli-package-bundles={{hits}}[|]tli-hydrated-package-bundles={{hits}}[|].*[|]tli-package-hits={{hits}}[|]tli-force-source={{force}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 6

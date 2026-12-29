@@ -119,7 +119,8 @@
   ;; The (arena-store union node, return type id) pairs that already have a
   ;; lambda callback row, flattened; the id is -1 for an undeclared return.
   (lambda-rows indices.Vec)
-  (borrowed-calls indices.Vec))
+  (borrowed-calls indices.Vec)
+  (from-source bool))
 
 (defenum TliExtractResult
   (Ok tli.TliBundle)
@@ -3653,7 +3654,8 @@
         wsets
         _
         _
-        borrowed)
+        borrowed
+        _)
       (let
         [inits : (__tl_dyn-array String)
           (__tl_make-array String (bit-and flags 1))]
@@ -3683,7 +3685,7 @@
           (tli-extract-finish-vector (__tl_dyn-array tli.TliGlobalWrite) wsets)
           (tli.tli-template-payload-empty)))]))
 
-(define (tli-extract-empty-module [path : (& str)])
+(define (tli-extract-empty-module [path : (& str)] [from-source : bool])
   (:cold) : TliExtractModule
   (TliExtractModule
     (tli-extract-flag
@@ -3705,7 +3707,8 @@
     (write_sets.new)
     (i64_map.with-capacity 0)
     (indices.new)
-    (indices.new)))
+    (indices.new)
+    from-source))
 
 (define (tli-extract-open-modules-for-program
   [program : (& ast.AstProgram)]
@@ -3720,7 +3723,7 @@
     (for [slot (iterator.range 0 count)]
       (let
         [path (& (array-ref sources slot).path)]
-        (set! (array-ref records slot) (tli-extract-empty-module path))))
+        (set! (array-ref records slot) (tli-extract-empty-module path true))))
     (match program
       [(Program decls)
         (tli-extract-imports!
@@ -4075,7 +4078,7 @@
     (for [index (iterator.range count (array-length sources))]
       (set!
         (array-ref records index)
-        (tli-extract-empty-module (& (array-ref sources index).path))))
+        (tli-extract-empty-module (& (array-ref sources index).path) false)))
     records))
 
 (define (tli-extract-checked-with-companion
@@ -4116,6 +4119,7 @@
         (& companion.template-modules))]
     [count : i64 (array-length sources)]
     [unsafe-decls : (__tl_dyn-array bool) (__tl_make-array bool decl-count)]
+    [has-handwritten-decl : (__tl_dyn-array bool) (__tl_make-array bool count)]
     [live : (__tl_dyn-array bool) (__tl_make-array bool count)]
     [paths-out : (__tl_dyn-array String) (__tl_make-array String count)]
     [modules : (__tl_dyn-array tli.TliModuleRecord)
@@ -4204,6 +4208,9 @@
             (tc.tc-context-symbols (& ctx))
             index)
             [(Ok decl)
+              (match (ast.ast-decl-generated-meta-ref (& decl))
+                [(No) (set! (array-ref has-handwritten-decl slot) true)]
+                [(Some _ _ _ _) unit])
               (let
                 [roots
                   (TliExtractRoots
@@ -4240,6 +4247,21 @@
           (& root-origins))]
       (tli-extract-borrowed! (&mut records) ctx (& roots) (& facts))
       (for [slot (iterator.range 0 count)]
+        (when
+          (and
+            (not (array-ref records slot).from-source)
+            (not (array-ref has-handwritten-decl slot))
+            (>
+              (string.string-length (& (array-ref sources slot).module-name))
+              0)
+            (not
+              (tc.tc-macro-module-handwritten?
+                (tc.tc-context-macro-state ctx)
+                (intern.intern-borrowed
+                  (& (array-ref sources slot).module-name)))))
+          (set!
+            (array-ref records slot).flags
+            (bit-or (array-ref records slot).flags tli.tli-module-is-generated)))
         (set!
           (array-ref modules slot)
           (tli-extract-finish-module

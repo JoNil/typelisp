@@ -107,6 +107,7 @@ cli_transcripts_files() {
                 tests/cli/public-macro-made-names.cases \
                 tests/cli/public-macro-fresh-names.cases \
                 tests/cli/public-macro-names.cases \
+                tests/cli/public-module-name-text-id.cases \
                 tests/cli/public-macro-output-paths.cases \
                 tests/cli/public-for-owned-item-span.cases \
                 tests/cli/public-generated-decl-context.cases \
@@ -130,6 +131,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-coverage-scale.cases \
                 tests/cli/public-fmt-doc.cases \
                 tests/cli/public-check.cases \
+                tests/cli/public-same-module-programs.cases \
                 tests/cli/public-extern-function-params.cases \
                 tests/cli/public-c-export-function-types.cases \
                 tests/cli/public-line-terminators.cases \

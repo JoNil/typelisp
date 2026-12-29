@@ -736,7 +736,13 @@ printf 'payload' > "$WORKDIR/portable.expected"
 for route in direct assembly; do
     for scenario in directory file; do
         tree="$WORKDIR/portable-$route-$scenario"
-        mkdir -m 700 "$tree"
+        outside="$WORKDIR/portable-outside-$route-$scenario"
+        mkdir -m 700 "$tree" "$outside"
+        printf 'outside sentinel\n' > "$outside/sentinel"
+        if [ "$scenario" = directory ]; then
+            ln -s "$outside" "$tree/reopen-symlink"
+            mkfifo "$tree/reopen-fifo"
+        fi
         (
             cd "$tree"
             "$WORKDIR/portable.$route" "$scenario" & first=$!
@@ -750,10 +756,14 @@ for route in direct assembly; do
                 *) fail "portable $route $scenario expected 42 and 43, got $a and $b" ;;
             esac
         )
+        printf 'outside sentinel\n' | cmp -s - "$outside/sentinel" ||
+            fail "portable $route $scenario modified the outside sentinel"
         if [ "$scenario" = file ]; then
             cmp "$WORKDIR/portable.expected" "$tree/claim"
             assert_mode "$tree/claim" 644
         else
+            [ -L "$tree/reopen-symlink" ] ||
+                fail "portable $route $scenario replaced reopen-symlink"
             [ -d "$tree/claim" ] && [ ! -e "$tree/claim/child" ] ||
                 fail "portable rename did not retain the expected directory"
             cmp "$WORKDIR/portable.expected" "$tree/claim/moved/é😀"

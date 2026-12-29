@@ -92,10 +92,14 @@
                       3
                       2)]
                   [check (archives.coff-index-check (& library))]
-                  (when
-                    (with-scratch
-                      (archives.ordered-coff-index? (& library) prefix))
-                    (return (Read library)))
+                  (match (with-scratch (archives.coff-order (& library) prefix))
+                    [(Ordered order)
+                      (-=
+                        library.retained-left
+                        (* (array-length order) (comptime (size-of (type i32)))))
+                      (set! library.coff-order order)
+                      (return (Read library))]
+                    [(Unordered) unit])
                   (archives.strict-index!
                     (&mut check)
                     (& library.directory)

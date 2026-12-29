@@ -1811,7 +1811,12 @@
     ;; Interpreted string arguments also accept inspected syntax names,
     ;; normalized to the public String result.
     (match (host-value-named-ref (host-stack-ref 1))
-      [(Some text id) (host-replace! 1 (String (string.copy text) id))]
+      [(Some text id)
+        (host-replace!
+          1
+          (String
+            (string.copy text)
+            (ctfe_support.ctfe-name-text-id (host-structural-session) text id)))]
       [(None) tlci.tlci-host-callback-status-bad-request])))
 
 ;; Resolve a named macro hook exactly like interpreted CTFE: the module and

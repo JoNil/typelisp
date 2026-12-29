@@ -1169,7 +1169,7 @@ EOF
     export PATH="$msvc_tools:$PATH" MSYS2_ARG_CONV_EXCL='*'
     . "$ROOT/scripts/lib-pe-resources.sh"
     pe_manifest_res "$DEBUG_WORKDIR" || fail "cannot write the default manifest"
-    if ! "$msvc_tools/link.exe" /NOLOGO /Brepro /OPT:REF /DEBUG \
+    if ! LIB="$MSVC_ARCHIVE_LIB" "$msvc_tools/link.exe" /NOLOGO /Brepro /OPT:REF /DEBUG \
         "$(to_windows_path "$DEBUG_OBJ")" \
         "$(to_windows_path "$DEBUG_WORKDIR/manifest.res")" \
         "/OUT:$(to_windows_path "$NATIVE_EXE")" \
