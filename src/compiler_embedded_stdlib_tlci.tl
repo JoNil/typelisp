@@ -2274,6 +2274,7 @@
             [pools : ast.AstNodePoolContext (host-session-pools)]
             [actual-ty : ast.AstType
               (ctfe_support.ctfe-captured-expr-type-inner-with-pools
+                (array-ref host-session-macro-state 0)
                 pools
                 (& ty))]
             (if (ctfe_support.ctfe-untyped-expr-type? actual-ty)

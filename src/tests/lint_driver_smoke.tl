@@ -1148,7 +1148,197 @@
                 (array-ref clines i))
               (return 201))))
         (unless (= opaque-scrut.len 0) (return 202))
-        0])))
+        (lint-driver-smoke-unused-unsafe-expr-type-self-test)])))
+
+(define (lint-driver-smoke-check-verdict-code [path : String] [source : String]) : String
+  (let
+    [roots (lint_svec.new)]
+    [_stdlib : unit (lint_svec.push-ref! (&mut roots) "stdlib")]
+    [code : String
+      (match (check.compiler-check-source-with-roots-and-cfg
+        (& path)
+        source
+        roots
+        (check.compiler-check-language-cfgs))
+        [(Ok _ _) "OK"]
+        [(Err diags _)
+          (let
+            [first : diag.CompilerDiagnostic
+              (diag.compiler-diagnostic-list-first (& (deref diags)))]
+            (diag.compiler-diagnostic-code-or-empty (& first)))])]
+    (lint_driver.selfhost-lint-reset-file-state!)
+    code))
+
+(define (lint-driver-smoke-unused-unsafe-expr-type-self-test) : i64
+  (lint-driver-smoke-write-text
+    "target/lint_unsafe_operands/reflect_ops.tl"
+    "(import stdlib.comptime)
+(defmacro (reflect [x : Expr]) : i64
+  (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
+(defmacro (own [p : Expr]) : Expr
+  `(unsafe (reflect (deref ,p).x)))
+(defmacro (surround [v : Expr]) : Expr `(unsafe (reflect ,v)))
+(defmacro (forward [v : Expr]) : Expr `(reflect ,v))")
+  (let
+    [repro-unsafe : String
+      "(import stdlib.comptime)
+(defmacro (reflect [x : Expr]) : i64
+  (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
+(defstruct Pair (x i64))
+(define (raw [p : (Ptr Pair)]) : i64
+  (unsafe (reflect (deref p).x)))
+(define (main) : i64 0)"]
+    [repro-safe : String
+      "(import stdlib.comptime)
+(defmacro (reflect [x : Expr]) : i64
+  (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
+(defstruct Pair (x i64))
+(define (raw [p : (Ptr Pair)]) : i64
+  (reflect (deref p).x))
+(define (main) : i64 0)"]
+    [roots1 (lint_svec.new)]
+    [_s1 : unit (lint_svec.push-ref! (&mut roots1) "stdlib")]
+    [repro-findings
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "lint_driver_expr_type_repro.tl"
+        (string.copy (& repro-unsafe))
+        roots1
+        false)]
+    [roots2 (lint_svec.new)]
+    [_s2 : unit (lint_svec.push-ref! (&mut roots2) "stdlib")]
+    [matrix
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "lint_driver_expr_type_matrix.tl"
+        "(import stdlib.comptime)
+(defmacro (reflect [x : Expr]) : i64
+  (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
+(defmacro (drop-macro [_x : Expr]) : i64 `(cast 1 : i64))
+(defmacro (is-str [x : Expr]) : i64
+  (if (comptime.expr-string? x) `(cast 1 : i64) `(cast 0 : i64)))
+(defmacro (maybe-reflect [flag : bool] [x : Expr]) : i64
+  (if (comptime.expr-bool-value flag)
+    (let [_ty (comptime.expr-type x)] `(cast 1 : i64))
+    `(cast 0 : i64)))
+(defmacro (reflect-clause [c : ExprBindingClause]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-binding-clause-init c))]
+    `(cast 1 : i64)))
+(defmacro (reflect-first [cs : ExprBindingClause ...]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-binding-clause-init (comptime.expr-binding-clause-list-nth cs 0)))]
+    `(cast 1 : i64)))
+(defmacro (forward [v : Expr]) : Expr `(reflect ,v))
+(defmacro (surround [v : Expr]) : Expr `(unsafe (reflect ,v)))
+(defmacro (own [p : Expr]) : Expr `(unsafe (reflect (deref ,p).x)))
+(defstruct Pair (x i64))
+(define (c-raw [p : (Ptr Pair)]) : i64 (unsafe (reflect (deref p).x)))
+(define (c-outer [p : (Ptr Pair)]) : i64 (unsafe (reflect (+ (unsafe (ann 1 : i64)) (deref p).x))))
+(define (c-maybe-t [p : (Ptr Pair)]) : i64 (unsafe (maybe-reflect true (deref p).x)))
+(define (c-clause [p : (Ptr Pair)]) : i64 (unsafe (reflect-clause [v (deref p).x])))
+(define (c-first [p : (Ptr Pair)]) : i64 (unsafe (reflect-first [a (deref p).x] [b 1])))
+(define (c-fwd [p : (Ptr Pair)]) : i64 (unsafe (forward (deref p).x)))
+(define (c-borrow [a : (Array i64 3)] [p : (Ptr Pair)]) : i64 (unsafe (reflect (& (array-ref a (deref p).x)))))
+(define (c-nested [p : (Ptr Pair)]) : i64 (unsafe (reflect (reflect (deref p).x))))
+(define (w-safe) : i64 (unsafe (reflect (+ 1 2))))
+(define (w-drop [p : (Ptr Pair)]) : i64 (unsafe (drop-macro (deref p).x)))
+(define (w-spec [p : (Ptr Pair)]) : i64 (unsafe (is-str (deref p).x)))
+(define (w-maybe-f [p : (Ptr Pair)]) : i64 (unsafe (maybe-reflect false (deref p).x)))
+(define (w-inner [p : (Ptr Pair)]) : i64 (unsafe (reflect (unsafe (deref p).x))))
+(define (w-nested [p : (Ptr Pair)]) : i64 (unsafe
+  (unsafe (reflect (deref p).x))))
+(define (w-first-u [p : (Ptr Pair)]) : i64 (unsafe (reflect-first [a 1] [b (deref p).x])))
+(define (w-surr [p : (Ptr Pair)]) : i64 (unsafe (surround (deref p).x)))
+(define (w-own [p : (Ptr Pair)]) : i64 (unsafe (own p)))
+(define (main) : i64 0)"
+        roots2
+        false)]
+    [roots3 (lint_svec.new)]
+    [_s3 : unit (lint_svec.push-ref! (&mut roots3) "stdlib")]
+    [imported
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/reflect_caller.tl"
+        "(import reflect_ops as ops)
+(defstruct Pair (x i64))
+(define (raw [p : (Ptr Pair)]) : i64 (unsafe (ops.reflect (deref p).x)))
+(define (colliding [bb : (Box Pair)]) : i64
+   (unsafe (deref bb).x))
+(define (safe [x : i64]) : i64 (unsafe (ops.reflect (+ x 1))))
+(define (forwarded [p : (Ptr Pair)]) : i64 (unsafe (ops.forward (deref p).x)))
+(define (surrounded [p : (Ptr Pair)]) : i64 (unsafe (ops.surround (deref p).x)))
+(define (owned [p : (Ptr Pair)]) : i64 (unsafe (ops.own p)))
+(define (main) : i64 0)"
+        roots3
+        false)]
+    (unless (= repro-findings.len 0) (return 203))
+    (unless
+      (string.eq
+        (lint-driver-smoke-check-verdict-code
+          "lint_driver_expr_type_repro.tl"
+          repro-unsafe)
+        "OK")
+      (return 204))
+    (unless
+      (string.eq
+        (lint-driver-smoke-check-verdict-code
+          "lint_driver_expr_type_repro_no_unsafe.tl"
+          repro-safe)
+        "E0209")
+      (return 205))
+    (unless
+      (string.eq
+        (lint-driver-smoke-check-verdict-code
+          "target/lint_unsafe_operands/reflect_no_unsafe.tl"
+          "(import reflect_ops as ops)
+(defstruct Pair (x i64))
+(define (raw [p : (Ptr Pair)]) : i64 (ops.reflect (deref p).x))
+(define (main) : i64 0)")
+        "E0209")
+      (return 206))
+    (unless
+      (string.eq
+        (lint-driver-smoke-check-verdict-code
+          "target/lint_unsafe_operands/reflect_surround_no_unsafe.tl"
+          "(import reflect_ops as ops)
+(defstruct Pair (x i64))
+(define (raw [p : (Ptr Pair)]) : i64 (ops.surround (deref p).x))
+(define (main) : i64 0)")
+        "E0209")
+      (return 207))
+    (unless
+      (string.eq
+        (lint-driver-smoke-check-verdict-code
+          "lint_driver_expr_type_safe_drop.tl"
+          "(import stdlib.comptime)
+(defmacro (reflect [x : Expr]) : i64
+  (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
+(defmacro (drop-macro [_x : Expr]) : i64 `(cast 1 : i64))
+(defstruct Pair (x i64))
+(define (safe-ok) : i64 (reflect (+ 1 2)))
+(define (drop-ok [p : (Ptr Pair)]) : i64 (drop-macro (deref p).x))
+(define (main) : i64 0)")
+        "OK")
+      (return 208))
+    (let
+      [mlines : (Array i64 9) (array 29 30 31 32 33 34 36 18 38)]
+      (unless (= matrix.len (array-length mlines)) (return 209))
+      (for [i (iterator.range 0 matrix.len)]
+        (unless
+          (lint-driver-smoke-finding-rule-line-ok?
+            matrix
+            i
+            (lint_core.lint-rule-unused-unsafe-id)
+            (array-ref mlines i))
+          (return 210))))
+    (let
+      [ilines : (Array i64 3) (array 5 6 9)]
+      (unless (= imported.len (array-length ilines)) (return 211))
+      (for [i (iterator.range 0 imported.len)]
+        (unless
+          (lint-driver-smoke-finding-rule-line-ok?
+            imported
+            i
+            (lint_core.lint-rule-unused-unsafe-id)
+            (array-ref ilines i))
+          (return 212))))
+    0))
 
 (define (lint-driver-smoke-unused-unsafe-self-test) : i64
   (let

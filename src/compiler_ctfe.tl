@@ -59,7 +59,9 @@
   (expansion-module-id i64)
   (shared-local-ordinal i64)
   ;; What each call head of the running transformer calls, or 0.
-  (call-targets i64))
+  (call-targets i64)
+  (expr-type-obs-ctx i64)
+  (expr-type-obs (-> i64 i64 unit)))
 
 (defstruct CompilerCtfeMacroState
   (address i64))
@@ -67,27 +69,28 @@
 (define (compiler-ctfe-macro-state-new) : CompilerCtfeMacroState
   (let
     [cell : (__tl_dyn-array CompilerCtfeMacroStateData)
-      (__tl_make-array CompilerCtfeMacroStateData 1)]
-    (set!
-      (array-ref cell 0)
-      (CompilerCtfeMacroStateData
-        -1
-        -1
-        (ast.AstNodePoolContext 0 0 0)
-        -1
-        false
-        (ctfe_key_map.with-capacity 1)
-        (__tl_make-array u64 0)
-        false
-        (ctfe_key_map.with-capacity 1)
-        (ctfe_key_map.with-capacity 1)
-        false
-        0
-        (ci.InternSourceNameSessionHandle 0)
-        (arena.tl_arena_current)
-        -1
-        0
-        0))
+      (__tl_make-array
+        (CompilerCtfeMacroStateData
+          -1
+          -1
+          (ast.AstNodePoolContext 0 0 0)
+          -1
+          false
+          (ctfe_key_map.with-capacity 1)
+          (__tl_make-array u64 0)
+          false
+          (ctfe_key_map.with-capacity 1)
+          (ctfe_key_map.with-capacity 1)
+          false
+          0
+          (ci.InternSourceNameSessionHandle 0)
+          (arena.tl_arena_current)
+          -1
+          0
+          0
+          0
+          (lambda ([_ : i64] [_ : i64]) : unit
+            unit)))]
     (CompilerCtfeMacroState
       (cast
         (unsafe
@@ -1354,7 +1357,18 @@
     [(Region name _) (= name (ctfe-captured-expr-type-id))]
     [_ false]))
 
+(define (ctfe-expr-type-obs!
+  [s : CompilerCtfeMacroState]
+  [ctx : i64]
+  [obs : (-> i64 i64 unit)]) : unit
+  (unsafe
+    (let
+      [d (compiler-ctfe-macro-state-ptr s)]
+      (set! (deref d).expr-type-obs-ctx ctx)
+      (set! (deref d).expr-type-obs obs))))
+
 (define (ctfe-captured-expr-type-inner-with-pools
+  [state : CompilerCtfeMacroState]
   [pools : ast.AstNodePoolContext]
   [ty : (& ast.AstType)]) : ast.AstType
   (let
@@ -1363,7 +1377,16 @@
     (match (deref (& inner))
       [(Region name captured)
         (if (= name (ctfe-captured-expr-type-id))
-          (ast.ast-node-pool-context-type-get pools captured)
+          (begin
+            (unsafe
+              (let
+                [d (compiler-ctfe-macro-state-view state)]
+                (when
+                  (!= (deref d).expr-type-obs-ctx 0)
+                  (let
+                    [obs (deref d).expr-type-obs]
+                    (obs (deref d).expr-type-obs-ctx captured)))))
+            (ast.ast-node-pool-context-type-get pools captured))
           inner)]
       [_ inner])))
 
@@ -9361,7 +9384,7 @@
   [ty : (& ast.AstType)]) : CtfeBuilt
   (let
     [actual-ty : ast.AstType
-      (ctfe-captured-expr-type-inner-with-pools pools ty)]
+      (ctfe-captured-expr-type-inner-with-pools state pools ty)]
     (if (ctfe-untyped-expr-type? actual-ty)
       (begin
         (when
