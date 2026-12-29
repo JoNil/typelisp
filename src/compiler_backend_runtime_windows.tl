@@ -26,7 +26,8 @@
     (& (compiler-backend-runtime-usable-end-offset))
     (& size-reg)
     (& next-reg)
-    profile))
+    profile
+    true))
 
 (define (compiler-backend-runtime-region-mark-functions) : String
   (runtime_common.compiler-backend-runtime-region-mark-functions
@@ -52,13 +53,28 @@
 .L_tl_stack_overflow_msg:
     .ascii \"typelisp runtime: stack overflow\\n\"
     .set .L_tl_stack_overflow_msg_len, . - .L_tl_stack_overflow_msg
-
+"
+    (if features.profile
+      ".L_tl_profile_tls_msg:
+    .ascii \"typelisp runtime: profile TLS slot allocation failed\\n\"
+    .set .L_tl_profile_tls_msg_len, . - .L_tl_profile_tls_msg
+"
+      "")
+    "
     .section .bss
     .balign 8
 .L_tl_main_stack_written:
     .zero 8
-
-"))
+"
+    (if features.profile
+      "tl_profile_tls_offset:
+    .zero 4
+    .balign 8
+tl_profile_main_counters:
+    .zero 24
+"
+      "")
+    "\n"))
 
 (define (compiler-backend-runtime-data
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
@@ -98,7 +114,8 @@ __chkstk:
 ;; bytes with write<=read and retains argv[0] pathname quoting separately.
 (define (compiler-backend-runtime-windows-libc-shim-functions
   [startup-profile : bool]
-  [init-null-arena : bool]) : String
+  [init-null-arena : bool]
+  [profile : bool]) : String
   (str_cat.str-cat
     (compiler-backend-runtime-windows-stack-probe)
     "    .globl tl_setup_argv
@@ -262,7 +279,19 @@ _tl_start:
       "")
     "    leaq .L_tl_null_arena(%rip), %rax
     movq %rax, %gs:0x28
-    leaq .L_tl_stack_overflow_filter(%rip), %rcx
+"
+    (if profile
+      "    call TlsAlloc
+    cmpl $64, %eax
+    jae .L_tl_profile_tls_failed
+    shll $3, %eax
+    addl $0x1480, %eax
+    movl %eax, tl_profile_tls_offset(%rip)
+    leaq tl_profile_main_counters(%rip), %rcx
+    movq %rcx, %gs:(%rax)
+"
+      "")
+    "    leaq .L_tl_stack_overflow_filter(%rip), %rcx
     call SetUnhandledExceptionFilter
     xorl %ecx, %ecx
     call ConvertThreadToFiber
@@ -291,7 +320,22 @@ _tl_start:
     call WriteFile
     movl $134, %ecx
     call ExitProcess
-    .seh_endproc
+"
+    (if profile
+      ".L_tl_profile_tls_failed:
+    movl $-12, %ecx
+    call GetStdHandle
+    movq %rax, %rcx
+    leaq .L_tl_profile_tls_msg(%rip), %rdx
+    movl $.L_tl_profile_tls_msg_len, %r8d
+    leaq .L_tl_main_stack_written(%rip), %r9
+    movq $0, 32(%rsp)
+    call WriteFile
+    movl $134, %ecx
+    call ExitProcess
+"
+      "")
+    "    .seh_endproc
 
     .seh_proc .L_tl_main_fiber
 .L_tl_main_fiber:
@@ -525,7 +569,9 @@ tl_arena_destroy:
     (runtime_common.compiler-backend-runtime-profile-live-sub
       "%rsi"
       "%r10"
-      profile)
+      profile
+      "%r11"
+      ".L_tl_arena_destroy_win_profile_done")
     "    movq %rsi, %rcx
     xorq %rdx, %rdx
     movq $0x8000, %r8
@@ -798,27 +844,32 @@ UNLOCK    movq $1, %rdx
       (runtime_common.compiler-backend-runtime-profile-alloc-account
         "%r11"
         ".L_tl_alloc_profile_win_fast_done"
-        profile)]
+        profile
+        "%r8")]
     [atomic-fast-profile : String
       (runtime_common.compiler-backend-runtime-profile-alloc-account
         "%r11"
         ".L_tl_alloc_profile_win_atomic_fast_done"
-        profile)]
+        profile
+        "%r8")]
     [atomic-locked-profile : String
       (runtime_common.compiler-backend-runtime-profile-alloc-account
         "%r11"
         ".L_tl_alloc_profile_win_atomic_locked_done"
-        profile)]
+        profile
+        "%r8")]
     [atomic-new-profile : String
       (runtime_common.compiler-backend-runtime-profile-alloc-account
         "%r11"
         ".L_tl_alloc_profile_win_atomic_new_done"
-        profile)]
+        profile
+        "%r8")]
     [new-profile : String
       (runtime_common.compiler-backend-runtime-profile-alloc-account
         "%r11"
         ".L_tl_alloc_profile_win_new_done"
-        profile)]
+        profile
+        "%r8")]
     (str_cat.str-cat
       (compiler-backend-runtime-fast-alloc-functions "%rcx" "%r10" profile)
       "# Commit through REQUIRED-END inside ARENA in 4 MiB increments.
@@ -1094,35 +1145,40 @@ tl_alloc:
         "%r10"
         ".L_tl_alloc_aligned_profile_win_fast_done"
         profile
-        "%r11")]
+        "%r11"
+        "%r8")]
     [atomic-profile : String
       (runtime_common.compiler-backend-runtime-profile-aligned-alloc-account
         "%rdx"
         "%r10"
         ".L_tl_alloc_aligned_profile_win_atomic_done"
         profile
-        "%r11")]
+        "%r11"
+        "%r8")]
     [atomic-locked-profile : String
       (runtime_common.compiler-backend-runtime-profile-aligned-alloc-account
         "%rdx"
         "%r10"
         ".L_tl_alloc_aligned_profile_win_atomic_locked_done"
         profile
-        "%r11")]
+        "%r11"
+        "%r8")]
     [atomic-new-profile : String
       (runtime_common.compiler-backend-runtime-profile-aligned-alloc-account
         "%rdx"
         "%r10"
         ".L_tl_alloc_aligned_profile_win_atomic_new_done"
         profile
-        "%r11")]
+        "%r11"
+        "%r8")]
     [new-profile : String
       (runtime_common.compiler-backend-runtime-profile-aligned-alloc-account
         "%rdx"
         "%r10"
         ".L_tl_alloc_aligned_profile_win_new_done"
         profile
-        "%r11")]
+        "%r11"
+        "%r8")]
     (str_cat.str-cat
       "    .globl tl_alloc_aligned
 tl_alloc_aligned:
@@ -1391,7 +1447,9 @@ tl_region_reset:
     (runtime_common.compiler-backend-runtime-profile-live-sub
       "%r14"
       "%rax"
-      profile)
+      profile
+      "%r10"
+      ".L_tl_region_reset_win_drop_profile_done")
     "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
     jne .L_tl_region_reset_win_retire
     movq %r14, %rcx
@@ -1418,7 +1476,9 @@ tl_region_reset:
       "%r13"
       "%r12"
       "%rax"
-      profile)
+      profile
+      "%r10"
+      ".L_tl_region_reset_win_restore_profile_done")
     "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
     jne .L_tl_region_reset_win_decommit_done
     movq %r12, %rbx
@@ -1497,7 +1557,9 @@ tl_region_reset:
     (runtime_common.compiler-backend-runtime-profile-live-sub
       "%r14"
       "%rax"
-      profile)
+      profile
+      "%r10"
+      ".L_tl_region_reset_win_all_profile_done")
     "    movq %r14, %rcx
     xorq %rdx, %rdx
     movq $0x8000, %r8
@@ -1530,8 +1592,9 @@ tl_region_reset:
 
 "))
 
-(define (compiler-backend-runtime-windows-thread-functions) : String
-  "    .data
+(define (compiler-backend-runtime-windows-thread-functions [profile : bool]) : String
+  (str_cat.str-cat
+    "    .data
     .globl tl_thread_entry_ptr
     .balign 8
 tl_thread_entry_ptr:
@@ -1548,12 +1611,27 @@ tl_thread_entry_ptr:
     .seh_pushreg %r12
     pushq %r13
     .seh_pushreg %r13
-    subq $40, %rsp
-    .seh_stackalloc 40
-    .seh_endprologue
+"
+    (if profile
+      "    subq $72, %rsp\n    .seh_stackalloc 72\n"
+      "    subq $40, %rsp\n    .seh_stackalloc 40\n")
+    "    .seh_endprologue
     leaq .L_tl_null_arena(%rip), %rax
     movq %rax, %gs:0x28
-    movq (%rcx), %r11
+"
+    (if profile
+      "    movl tl_profile_tls_offset(%rip), %eax
+    testl %eax, %eax
+    jz .L_tl_thread_entry_profile_ready
+    movq $0, 32(%rsp)
+    movq $0, 40(%rsp)
+    movq $0, 48(%rsp)
+    leaq 32(%rsp), %r10
+    movq %r10, %gs:(%rax)
+.L_tl_thread_entry_profile_ready:
+"
+      "")
+    "    movq (%rcx), %r11
     movq 8(%rcx), %rdx
     movq 16(%rcx), %r12
     movq 24(%rcx), %r13
@@ -1561,15 +1639,26 @@ tl_thread_entry_ptr:
     movq 8(%r11), %rcx
     call *(%r11)
     movq %rax, (%r12)
-    addq $40, %rsp
-    popq %r13
+"
+    (if profile
+      "    movl tl_profile_tls_offset(%rip), %edx
+    testl %edx, %edx
+    jz .L_tl_thread_entry_profile_clear_done
+    xorl %ecx, %ecx
+    movq %rcx, %gs:(%rdx)
+.L_tl_thread_entry_profile_clear_done:
+    addq $72, %rsp
+"
+      "    addq $40, %rsp
+")
+    "    popq %r13
     popq %r12
     popq %rdi
     popq %rsi
     ret
     .seh_endproc
 
-")
+"))
 
 (define (compiler-backend-runtime-windows-backtrace-functions) : String
   "    .globl tl_backtrace_map_begin
@@ -1916,6 +2005,7 @@ tl_tlci_call_macro_entry:
       (& "%rcx")
       true
       profile
+      true
       (& ".L_tl_alloc_zeroed_slow")
       (& ".L_tl_alloc_zeroed_slow")
       (& ".L_tl_alloc_zeroed_slow")
@@ -1946,7 +2036,8 @@ tl_tlci_call_macro_entry:
                (WindowsRuntimeArena) (WindowsRuntimeAlloc))
             (runtime_prune.optional-bundle body)]
           [(or (WindowsRuntimeMemchr) (WindowsRuntimeMemFill8)
-               (WindowsRuntimeTlciImage) (WindowsRuntimeThread))
+               (WindowsRuntimeTlciImage) (WindowsRuntimeThread)
+               (WindowsRuntimeThreadProfile))
             (runtime_prune.optional-fragment body)]
           [_ body])
         body))
@@ -2029,8 +2120,8 @@ tl_tlci_call_macro_entry:
       (compiler-backend-runtime-windows-render
         closed
         profile
-        (CommonProfile)
-        (runtime_common.compiler-backend-runtime-profile-functions))
+        (WindowsRuntimeProfile)
+        (runtime_common.compiler-backend-runtime-profile-functions true))
       (compiler-backend-runtime-windows-render
         closed
         features.startup-profile
@@ -2084,8 +2175,10 @@ tl_tlci_call_macro_entry:
       (compiler-backend-runtime-windows-render
         closed
         true
-        (WindowsRuntimeThread)
-        (compiler-backend-runtime-windows-thread-functions))
+        (if profile
+          (WindowsRuntimeThreadProfile)
+          (WindowsRuntimeThread))
+        (compiler-backend-runtime-windows-thread-functions profile))
       (compiler-backend-runtime-windows-render
         closed
         features.backtrace
@@ -2095,16 +2188,25 @@ tl_tlci_call_macro_entry:
         (compiler-backend-runtime-windows-render
           closed
           true
-          (x64_catalog.compiler-x64-template-select-four
-            (WindowsRuntimeLibcShim)
-            (WindowsRuntimeLibcShimDebug)
-            (WindowsRuntimeLibcShimStartupProfile)
-            (WindowsRuntimeLibcShimStartupProfileDebug)
-            features.startup-profile
-            arena-debug)
+          (if profile
+            (x64_catalog.compiler-x64-template-select-four
+              (WindowsRuntimeLibcShimProfile)
+              (WindowsRuntimeLibcShimProfileDebug)
+              (WindowsRuntimeLibcShimProfileStartupProfile)
+              (WindowsRuntimeLibcShimProfileStartupProfileDebug)
+              features.startup-profile
+              arena-debug)
+            (x64_catalog.compiler-x64-template-select-four
+              (WindowsRuntimeLibcShim)
+              (WindowsRuntimeLibcShimDebug)
+              (WindowsRuntimeLibcShimStartupProfile)
+              (WindowsRuntimeLibcShimStartupProfileDebug)
+              features.startup-profile
+              arena-debug))
           (compiler-backend-runtime-windows-libc-shim-functions
             features.startup-profile
-            init-null-arena))
+            init-null-arena
+            profile))
         (compiler-backend-runtime-windows-stack-probe)))))
 
 (define (compiler-backend-runtime-externs
@@ -2122,6 +2224,10 @@ tl_tlci_call_macro_entry:
     .extern GetStdHandle
     .extern WriteFile
 "
+    (if features.profile
+      "    .extern TlsAlloc
+"
+      "")
     (if features.startup-profile
       "    .extern QueryPerformanceCounter
 "

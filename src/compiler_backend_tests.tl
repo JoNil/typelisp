@@ -18018,11 +18018,21 @@ user_fn:
         (asm-has?
           rewritten
           "tl_backtrace_stack_set:\n    movq tl_backtrace_stack_low@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n    movq tl_backtrace_stack_high@gottpoff(%rip), %rax\n    movq %rsi, %fs:(%rax)\n    ret\n"))
+      (or
+        (not profile)
+        (asm-has?
+          rewritten
+          "tl_profile_alloc_reset_peak:\n    movq tl_profile_alloc_live_bytes@gottpoff(%rip), %rax\n    movq %fs:(%rax), %rax\n    movq tl_profile_alloc_peak_bytes@gottpoff(%rip), %r11\n    movq %rax, %fs:(%r11)\n"
+          "    movq tl_profile_alloc_live_bytes@gottpoff(%rip), %rax\n    subq %r11, %fs:(%rax)\n"))
       (=
         (test_support.compiler-backend-string-count rewritten ", %fs:(")
-        (if backtrace
-          8
-          6))
+        (+
+          (if backtrace
+            8
+            6)
+          (if profile
+            71
+            0)))
       (asm-lacks? rewritten "@tpoff" "ERR"))))
 
 (test
