@@ -24417,6 +24417,52 @@ _tl_start:
           [(Err msg) (io.panic msg)])))
     (assert-exit-code (& src) "54|")))
 
+(test
+  mir-plan-mul-add-out-of-range-const-shift
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src
+      "(define (shl-oob-hi [x : i64] [y : i64]) (:cold) : i64 (+ (shl x 64) y))
+(define (shl-oob-neg [x : i64] [y : i64]) (:cold) : i64 (+ (shl x -1) y))
+(define (shl-ok [x : i64] [y : i64]) (:cold) : i64 (+ (shl x 2) y))
+(define (main) : i64
+  (let
+    [ok : i64 (shl-ok 9 6)]
+    (if (= ok 0)
+      (+ (shl-oob-hi ok 1) (shl-oob-neg ok 2))
+      ok)))"]
+    (assert-all-mir (& src) "out-of-range const shift followed by add")
+    (for [k (iterator.range 0 2)]
+      (let
+        [tgt
+          (if (= k 0)
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendTarget.Windows))]
+        [u (src-unit (& src) tgt 2)]
+        [assembled
+          (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        [hi-fi : i64 (unit-find-fn (& u) "_tl_shl_oob_hi")]
+        [neg-fi : i64 (unit-find-fn (& u) "_tl_shl_oob_neg")]
+        (test.assert-true
+          (>= (unit-fn-op-count (& u) "shl_ok" mir_obj.mir-op-lea-idx) 1)
+          "in-range const shift + add still folds to lea")
+        (test.assert-true
+          (and
+            (>= hi-fi 0)
+            (unit-fn-has-sym? (& u) hi-fi ".L_tl_abort_tl_shift_abort_at"))
+          "shl x 64 lowers to shift abort without compiler trap")
+        (test.assert-true
+          (and
+            (>= neg-fi 0)
+            (unit-fn-has-sym? (& u) neg-fi ".L_tl_abort_tl_shift_abort_at"))
+          "shl x -1 lowers to shift abort without compiler trap")
+        (match (mir_print.mir-object-unit-verify-print-parity
+          (& u)
+          false
+          (& assembled.bytes))
+          [(Ok _) unit]
+          [(Err msg) (io.panic msg)])))))
+
 ;; As `run-unit-linux`, for a unit and startup code of the Windows target, which
 ;; runs only there.
 (define (run-unit-windows

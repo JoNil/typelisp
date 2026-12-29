@@ -10076,8 +10076,7 @@
           [rm (resolve-val ctx (& rhs))]
           [cid : i64 (ir.compiler-ir-value-var-or (copy-val rm) -1)]
           [cnt : i64
-            (pick
-              (>= cid 0)
+            (if (>= cid 0)
               (var-home ctx rm)
               (opt64.value-or (const-val rm) -1))]
           [ct : i64 (cty ctx pi (& (ir.compiler-ir-binop-shift-count-type op)))]
@@ -10201,8 +10200,12 @@
     [dt : i64 (array-ref ctx.tys dst)]
     [dx : i64
       (bit-or
-        (pick (= (group-ret-kind dt 0) 2) (shl 1 (group-ret-val dt 0)) 0)
-        (pick (= (group-ret-kind dt 1) 2) (shl 1 (group-ret-val dt 1)) 0))]
+        (if (= (group-ret-kind dt 0) 2)
+          (shl 1 (group-ret-val dt 0))
+          0)
+        (if (= (group-ret-kind dt 1) 2)
+          (shl 1 (group-ret-val dt 1))
+          0))]
     (for [k (it.range 0 2)]
       (let
         [v (resolve-val ctx (& (array-ref ws.slots k)))]
@@ -10349,7 +10352,9 @@
           (match op
             [(Mul) kv]
             [(or (ShlI64) (ShlU64))
-              (pick (and (>= kv 1) (<= kv 3)) (shl 1 kv) 0)]
+              (if (and (>= kv 1) (<= kv 3))
+                (shl 1 kv)
+                0)]
             [(Add) (pick (imm32? kv) 1 0)]
             [_ 0])]
         [c0 : i64
@@ -22314,12 +22319,20 @@
             (let
               [bgp : i64
                 (bit-or
-                  (pick (= dk0 0) (shl 1 dv0) 0)
-                  (pick (= dk1 0) (shl 1 dv1) 0))]
+                  (if (= dk0 0)
+                    (shl 1 dv0)
+                    0)
+                  (if (= dk1 0)
+                    (shl 1 dv1)
+                    0))]
               [bxmm : i64
                 (bit-or
-                  (pick (= dk0 2) (shl 1 dv0) 0)
-                  (pick (= dk1 2) (shl 1 dv1) 0))]
+                  (if (= dk0 2)
+                    (shl 1 dv0)
+                    0)
+                  (if (= dk1 2)
+                    (shl 1 dv1)
+                    0))]
               [fm : i64
                 (bit-or
                   (reg-bit s1)
