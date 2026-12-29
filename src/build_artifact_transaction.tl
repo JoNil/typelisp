@@ -4931,23 +4931,46 @@
                 [(Cancelled) (Cancelled)]
                 [_ (RootedError dstatus.operation)])]
             (return (SupportVerifyReport false why -1 0 dclose 0))))
+        (when
+          (cancel)
+          (let
+            [dclose : rooted.Outcome (rooted.close-directory! (&mut reopened))]
+            (return (SupportVerifyReport false (Cancelled) -1 0 dclose 0))))
         (let
-          [read-cancel
-            (lambda ([_step : fs.RootedReadStep]) : bool
-              (cancel))]
           [list-fault : bool
             (match fault
               [(SupportFaultCollisionListFailure) true]
               [_ false])]
           [byte-limit : i64 (* (+ n 1) 256)]
+          ;; `list-directory` runs inside a scratch arena on both Linux and
+          ;; Windows; pre/post-poll `cancel` around the tightly bounded scan
+          ;; and pass `rooted.continue-read` so arbitrary caller cancel hooks
+          ;; cannot violate arena-escape checks in combined builds.
           [listing : rooted.Listing
             (if list-fault
               (rooted.Listing
                 (rooted.Status rooted.IoFailure rooted.Closed)
                 ""
                 0)
-              (rooted.list-directory (& reopened) byte-limit n read-cancel))]
+              (rooted.list-directory
+                (& reopened)
+                byte-limit
+                n
+                rooted.continue-read))]
           [agg-close : rooted.Outcome listing.status.close]
+          (when
+            (cancel)
+            (let
+              [dclose : rooted.Outcome
+                (rooted.close-directory! (&mut reopened))]
+              (return
+                (SupportVerifyReport
+                  false
+                  (Cancelled)
+                  -1
+                  0
+                  (merge-close-outcome agg-close dclose)
+                  0))))
           (unless
             (rooted.ok? listing.status.operation)
             (let
