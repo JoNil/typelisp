@@ -3187,7 +3187,9 @@
         ""
         "(define (main) : i64 42)\n(import)"
         "(import stdlib.runtime.*)\n(define (main) : i64 (helper))"
-        "(define (main) : i64 42)")]
+        "(define (main) : i64 42)"
+        "(defstruct Handle (:cleanup close) (v i64 (:cleanup stdlib.runtime/helper)))"
+        "(defenum Slot (:cleanup close) (Full i64 (:cleanup stdlib.runtime/helper)))")]
     (for [i (iterator.range 0 (array-length entries))]
       (let
         [state (load.compiler-load-session-state-new)]

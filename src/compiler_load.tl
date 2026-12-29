@@ -2400,7 +2400,7 @@
                       (ast.ast-decl-list-ref-borrowed decls i))
                     (parser.ast-param-list-has-comptime? params))
                   (return unit))]
-              [(or (Def _ _ _ _) (DefStruct _ _ _ _ _) (DefEnum _ _ _ _))
+              [(or (Def _ _ _ _) (DefStruct _ _ _ (No) _) (DefEnum _ _ (No) _))
                 (when
                   (ast.ast-decl-comptime-only?
                     (ast.ast-decl-list-ref-borrowed decls i))

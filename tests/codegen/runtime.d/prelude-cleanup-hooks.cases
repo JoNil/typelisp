@@ -1,0 +1,41 @@
+do none
+target -
+opt 0 2
+
+case prelude-cleanup-hooks
+file field.tl
+(import stdlib.runtime as rt)
+
+(defstruct Handle
+  (:cleanup close-handle)
+  (v i64 (:cleanup stdlib.runtime/abort-write-signed-decimal)))
+
+(define (main) : i64
+  (let [h (Handle 3)]
+    (close-handle h)
+    42))
+end-file
+file payload.tl
+(import stdlib.runtime as rt)
+
+(defenum Slot
+  (:cleanup close-slot)
+  (Empty)
+  (Full i64 (:cleanup stdlib.runtime/abort-write-signed-decimal)))
+
+(define (main) : i64
+  (let [s (Full 3)]
+    (close-slot s)
+    42))
+end-file
+each field payload
+step prebuilt
+run run "{{dir}}/{{each}}.tl" --opt-level {{opt}}
+exit 42
+stdout empty
+stderr match ^3$
+step source
+run run "{{dir}}/{{each}}.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stdout empty
+stderr match ^3$
