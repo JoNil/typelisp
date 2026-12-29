@@ -111,6 +111,49 @@ run check "{{dir}}/impure.tl"
 exit 1
 stderr contains error[E0200]: typecheck: comptime purity rejects mutable global bad; reference path: fields -> bad
 
+# A region label in with-arena is not a lexical value binder and does not shadow
+# an imported comptime alias during constrained type-operand checking (E0200).
+case with-arena-does-not-shadow-comptime-alias
+file with_arena.tl
+(import stdlib.comptime as ct)
+
+(defmacro (bad [T : type (:kind struct enum)]) : i64
+  (with-arena ct
+    (ct.box-element-type T)
+    `42))
+
+(define (main) : i64
+  0)
+end-file
+file with_arena_called.tl
+(import stdlib.comptime as ct)
+
+(defstruct Pair
+  (x i64))
+
+(defmacro (bad [T : type (:kind struct enum)]) : i64
+  (if false
+    (with-arena ct
+      (ct.box-element-type T)
+      `42)
+    `42))
+
+(define (main) : i64
+  (bad Pair))
+end-file
+run check "{{dir}}/with_arena.tl"
+exit 1
+stderr contains error[E0200]: typecheck: macro bad constrained type operand T cannot use ct.box-element-type; requires box
+run check --no-prebuilt-stdlib "{{dir}}/with_arena.tl"
+exit 1
+stderr contains error[E0200]: typecheck: macro bad constrained type operand T cannot use ct.box-element-type; requires box
+run check "{{dir}}/with_arena_called.tl"
+exit 1
+stderr contains error[E0200]: typecheck: macro bad constrained type operand T cannot use ct.box-element-type; requires box
+run check --no-prebuilt-stdlib "{{dir}}/with_arena_called.tl"
+exit 1
+stderr contains error[E0200]: typecheck: macro bad constrained type operand T cannot use ct.box-element-type; requires box
+
 case user-helper-from-package
 file dep/typelisp.pkg
 (package (name "dep") (version "1.0.0") (kind "lib"))

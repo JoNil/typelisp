@@ -141266,7 +141266,7 @@
               (and (> off 0) (= (bit-and off 1) 0) (<= off (* 2 bs.len)))
               (match (array-ref bs.slots (- (shr off 1) 1))
                 [(Binding n _ _ _) (set! a n)]))])]
-      [(or (WithRegion n _) (ForeachActive n _)) (when (= off 0) (set! a n))]
+      [(ForeachActive n _) (when (= off 0) (set! a n))]
       [(SpmdScan s)
         (match s
           [(Scan _ i _ _ _ p _ _ _ _)
