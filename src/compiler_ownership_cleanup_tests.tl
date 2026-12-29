@@ -123,7 +123,7 @@
       places
       (cleanup-test-sources 3)
       (if (or retained-source? retained-dest?)
-        (__tl_make-array (own.OwnershipLoan 2 -1 false false))
+        (__tl_make-array (own.OwnershipLoan 2 -1 false false false))
         (__tl_make-array own.OwnershipLoan 0))
       (if (or retained-source? retained-dest?)
         (__tl_make-array (cleanup-test-source 0))

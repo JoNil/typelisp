@@ -102,6 +102,7 @@
               (cell-index (array-ref loans index).cell)
               -1
               (array-ref loans index).exclusive
+              false
               false))
           (set! (array-ref record-sources index) (source (+ 2 index)))
           (+= index 1)))

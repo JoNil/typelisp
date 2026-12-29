@@ -8767,123 +8767,24 @@
                             ctx
                             env
                             (tc-context-expr-get ctx place-id)))]
-                      (if (let
-                        [place-type : ast.AstType place-type]
-                        [ty : ast.AstType ty]
-                        [place : ast.AstType
-                          (tc-type-strip-region
-                            (tc-resolve-type ctx place-type))]
-                        [result : ast.AstType
-                          (tc-type-strip-region (tc-resolve-type ctx ty))]
-                        (match (& place)
-                          [(ast.AstType.Ref _ _)
-                            (tc-selected-borrow-of-referent?
-                              ctx
-                              (& place)
-                              result)]
-                          [(ast.AstType.MutRef _ _)
-                            (tc-selected-borrow-of-referent?
-                              ctx
-                              (& place)
-                              result)]
-                          [_ false]))
-                        ;; Borrowing a reference for its referent reborrows the
-                        ;; referent (`&*r`): the new loan is a child of the
-                        ;; reference's own, so a write through the reference
-                        ;; while the reborrow is live conflicts.
-                        (match (tc-selected-place-project
-                          (&
-                            (tc-selected-referent
-                              ctx
-                              (tc-resolve-type-ref ctx (& place-type))))
-                          (&
-                            (tc-selected-referent
-                              ctx
-                              (tc-resolve-type-ref ctx (& place-type))))
-                          (TcSelectedPlace.Selected id indices)
-                          typed.TypedProjectionKind.Deref
+                      [published : (TcSelectedResult store lease intern bind)
+                        (tc-selected-publish-borrow
+                          ty
+                          mutable
+                          id
+                          indices
+                          syntax
                           source
-                          next)
-                          [(TcSelectedPlaceResult.Err message after)
-                            (TcSelectedResult.Err message after)]
-                          [(TcSelectedPlaceResult.Ok _ derefed after)
-                            (match derefed
-                              [(TcSelectedPlace.Selected
-                                  referent-id
-                                  referent-indices)
-                                (let
-                                  [published : (TcSelectedResult
-                                    store
-                                    lease
-                                    intern
-                                    bind)
-                                    (tc-selected-publish-borrow
-                                      ty
-                                      mutable
-                                      referent-id
-                                      referent-indices
-                                      syntax
-                                      source
-                                      after)]
-                                  (if (and
-                                    tc-atomic-arena-owner-seen?
-                                    mark-borrow?)
-                                    (tc-selected-with-unjoined-thread-users
-                                      ctx
-                                      env
-                                      (tc-thread-user-atomic-owners
-                                        ctx
-                                        env
-                                        (& place-type))
-                                      syntax
-                                      source
-                                      published)
-                                    published))]
-                              [(TcSelectedPlace.Unrepresented)
-                                (tc-selected-unrepresented
-                                  (ResultTcType.Ok ty)
-                                  after)])])
-                        (let
-                          [published : (TcSelectedResult
-                            store
-                            lease
-                            intern
-                            bind)
-                            (tc-selected-publish-borrow
-                              ty
-                              mutable
-                              id
-                              indices
-                              syntax
-                              source
-                              next)]
-                          (if (and tc-atomic-arena-owner-seen? mark-borrow?)
-                            (tc-selected-with-unjoined-thread-users
-                              ctx
-                              env
-                              (tc-thread-user-atomic-owners
-                                ctx
-                                env
-                                (& place-type))
-                              syntax
-                              source
-                              published)
-                            published))))])])]))]))
-
-(define (tc-selected-borrow-of-referent?
-  [ctx : TcContext]
-  [place : (& place ast.AstType)]
-  [result : ast.AstType]) : bool
-  (let
-    [referent : ast.AstType
-      (tc-resolve-type ctx (tc-selected-referent-ref ctx place))]
-    [target : ast.AstType
-      (tc-resolve-type ctx (tc-selected-referent-ref ctx (& result)))]
-    (and
-      (not (tc-selected-same-type? target (deref place)))
-      (tc-selected-same-type?
-        (tc-type-strip-region target)
-        (tc-type-strip-region referent)))))
+                          next)]
+                      (if (and tc-atomic-arena-owner-seen? mark-borrow?)
+                        (tc-selected-with-unjoined-thread-users
+                          ctx
+                          env
+                          (tc-thread-user-atomic-owners ctx env (& place-type))
+                          syntax
+                          source
+                          published)
+                        published))])])]))]))
 
 ;; Forming a place evaluates its index operands in order. One that diverges is
 ;; an exit, as a diverging operand of any form (`tc-selected-flow-never!`): the

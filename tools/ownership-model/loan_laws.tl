@@ -373,7 +373,9 @@
         (begin
           (set! (array-ref locals slot) (core.OwnershipLocal 0 true))
           (set! (array-ref places slot) (core.OwnershipPlace slot 0 -1 -1))
-          (set! (array-ref loans slot) (core.OwnershipLoan slot -1 false false))
+          (set!
+            (array-ref loans slot)
+            (core.OwnershipLoan slot -1 false false false))
           (set! (array-ref instructions slot) (law-instruction 0 slot))
           (set! (array-ref sources slot) (law-source))
           (+= slot 1)))
