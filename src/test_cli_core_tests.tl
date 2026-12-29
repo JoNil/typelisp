@@ -3165,7 +3165,7 @@
             (tltest-windows-hold-release (& context))
             (tltest-windows-hold-join worker)
             (unless
-              (and clean? (not (> (fs.file-kind-status (& files.dir)) 0)))
+              (and clean? (> (fs.file-kind-status (& files.dir)) 0))
               (io.panic
                 "test: Windows cleanup did not wait out the stdlib lock retry"))))))))
 
@@ -3201,7 +3201,7 @@
             [_restore : unit (tltest-stderr-redirect-end saved)]
             [captured : String (tltest-read-captured-stderr (& capture-file))]
             [reports : i64 (tltest-count-substring (& captured) (& needle))]
-            [bin-exists? : bool (> (fs.file-kind-status (& files.bin)) 0)]
+            [bin-exists? : bool (not (> (fs.file-kind-status (& files.bin)) 0))]
             (tltest-windows-hold-release (& context))
             (tltest-windows-hold-join worker)
             (let
@@ -3214,7 +3214,7 @@
                   (= reports 1)
                   bin-exists?
                   recleaned?
-                  (not (> (fs.file-kind-status (& files.dir)) 0)))
+                  (> (fs.file-kind-status (& files.dir)) 0))
                 (io.panic
                   "test: Windows short cleanup budget did not fail once")))))))))
 
@@ -3280,7 +3280,7 @@
                         (set! ok false)))))
                 ok)]
             [clean? : bool (tltest.tltest-stage-clean! (& invocation.staging))]
-            [dir-gone? : bool (not (> (fs.file-kind-status (& files.dir)) 0))]
+            [dir-gone? : bool (> (fs.file-kind-status (& files.dir)) 0)]
             (tltest-try-remove-file (& src))
             (tltest-try-remove-dir (& out-dir))
             (tltest-try-remove-dir (& root))

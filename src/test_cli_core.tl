@@ -5360,6 +5360,7 @@
     [error : (& io.IoError)]
     [dir? : bool]) : bool
     (match error
+      [(IoPermissionDenied _) true]
       [(IoSystemCode code _)
         (if dir?
           (or (= code 145) (= code 32) (= code 33))
