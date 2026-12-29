@@ -10387,7 +10387,12 @@
   [source-module-id : i64]) : ast.AstDeclList
   (if (and
     (> (string.string-length source-module) 0)
-    (not (compiler-load-decl-list-has-module? decls)))
+    (not
+      (and
+        (> decls.len 0)
+        (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+          [(Module _) true]
+          [_ false]))))
     (compiler-load-decl-list-prepend-module source-module-id decls)
     decls))
 
@@ -14445,15 +14450,33 @@
       (if candidate
         (match alias
           [(Some alias-name)
-            (let
-              [bound-6 (compiler-load-lazy-empty-surface-summary)]
-              (compiler-load-session-state-lazy-decl-list-demand
-                state
-                rest
-                alias-name
-                cbi.compiler-builtin-id-fix-empty
-                bound-6
-                (sym_i64_env.sym-i64-empty)))]
+            (if (compiler-load-session-state-lazy-qualified-observer-active?
+              state)
+              (let
+                [bound-6 (compiler-load-lazy-empty-surface-summary)]
+                (compiler-load-session-state-lazy-decl-list-demand
+                  state
+                  rest
+                  alias-name
+                  cbi.compiler-builtin-id-fix-empty
+                  bound-6
+                  (sym_i64_env.sym-i64-empty)))
+              (with-scratch
+                (let
+                  [bound-6 (compiler-load-lazy-empty-surface-summary)]
+                  [d : CompilerLoadLazyAliasDemand
+                    (compiler-load-session-state-lazy-decl-list-demand
+                      state
+                      rest
+                      alias-name
+                      cbi.compiler-builtin-id-fix-empty
+                      bound-6
+                      (sym_i64_env.sym-i64-empty))]
+                  (CompilerLoadLazyAliasDemand
+                    d.qualified
+                    d.direct
+                    d.unknown
+                    (sym_i64_env.sym-i64-empty)))))]
           [(No) (compiler-load-lazy-alias-demand-none)])
         (compiler-load-lazy-alias-demand-none))]
     (unsafe
@@ -14500,6 +14523,19 @@
     importer-path
     kind
     alias))
+
+(define (compiler-load-lazy-preload-settled-path
+  [load-state : (&mut CompilerLoadSessionState)]
+  [tli-hit : bool]
+  [import-path : (& str)]
+  [resolved : (& str)]
+  [stdlib-roots : (& svec.Vec)]) : ResultPkgResolve
+  (if (and tli-hit (compiler-load-string-prefix-at? import-path "stdlib." 0))
+    (compiler-load-resolve-stdlib-module-path-with-state
+      load-state
+      (cdiag.compiler-diagnostic-shown-path resolved)
+      stdlib-roots)
+    (Ok (string.copy resolved))))
 
 (define (compiler-load-lazy-import-preload-summary-with-state-and-pools
   [load-state : (&mut CompilerLoadSessionState)]
@@ -14571,6 +14607,7 @@
   (and
     (not summary.explicit-module)
     (not (compiler-load-stdlib-import? summary.source-path))
+    (not (compiler-load-embedded-path? summary.source-path))
     (not
       (compiler-load-canonical-path-under-roots?
         cwd
@@ -14640,19 +14677,8 @@
                               [(CompilerLoadLazyImportEager) false]
                               [(CompilerLoadLazyImportQualified)
                                 (not
-                                  (compiler-load-lazy-alias-demand-requires-load?
-                                    policy
-                                    (compiler-load-session-state-lazy-decl-list-demand
-                                      load-state
-                                      rest
-                                      alias-name
-                                      canonical-id
-                                      summary
-                                      (sym_i64_env.sym-i64-empty))))]
-                              [(CompilerLoadLazyImportDirect)
-                                (if preload-demand.direct
-                                  false
-                                  (not
+                                  (if (compiler-load-session-state-lazy-qualified-observer-active?
+                                    load-state)
                                     (compiler-load-lazy-alias-demand-requires-load?
                                       policy
                                       (compiler-load-session-state-lazy-decl-list-demand
@@ -14661,7 +14687,42 @@
                                         alias-name
                                         canonical-id
                                         summary
-                                        (sym_i64_env.sym-i64-empty)))))])]
+                                        (sym_i64_env.sym-i64-empty)))
+                                    (with-scratch
+                                      (compiler-load-lazy-alias-demand-requires-load?
+                                        policy
+                                        (compiler-load-session-state-lazy-decl-list-demand
+                                          load-state
+                                          rest
+                                          alias-name
+                                          canonical-id
+                                          summary
+                                          (sym_i64_env.sym-i64-empty))))))]
+                              [(CompilerLoadLazyImportDirect)
+                                (if preload-demand.direct
+                                  false
+                                  (not
+                                    (if (compiler-load-session-state-lazy-qualified-observer-active?
+                                      load-state)
+                                      (compiler-load-lazy-alias-demand-requires-load?
+                                        policy
+                                        (compiler-load-session-state-lazy-decl-list-demand
+                                          load-state
+                                          rest
+                                          alias-name
+                                          canonical-id
+                                          summary
+                                          (sym_i64_env.sym-i64-empty)))
+                                      (with-scratch
+                                        (compiler-load-lazy-alias-demand-requires-load?
+                                          policy
+                                          (compiler-load-session-state-lazy-decl-list-demand
+                                            load-state
+                                            rest
+                                            alias-name
+                                            canonical-id
+                                            summary
+                                            (sym_i64_env.sym-i64-empty)))))))])]
                           [(No) false])))]
                   [_ false])))]))]
     (unsafe
@@ -15450,6 +15511,65 @@
     [(Some module-id) (sym_i64_env.sym-i64-contains-id seen module-id)]
     [(No) false]))
 
+;; True when SEEN already holds EXPECTED-MODULE for the same source as
+;; RESOLVED-ID, matching `compiler-load-check-module-holder`. Conflicting
+;; holders return false so an unused alias still scans for lazy skip.
+(define (compiler-load-expected-module-same-source-seen?
+  [state : (& CompilerLoadSessionState)]
+  [seen : sym_i64_env.SymI64Env]
+  [expected-module : ast.AstMaybeModuleName]
+  [resolved-id : i64]
+  [tli-hit : bool]) : bool
+  (match expected-module
+    [(Some module-id)
+      (let
+        [holder : i64 (sym_i64_env.sym-i64-lookup-id-or (& seen) module-id -1)]
+        (if (< holder 0)
+          false
+          (let
+            [stdlib? : bool (compiler-load-stdlib-module-id? module-id)]
+            (cond
+              [(and (not stdlib?) (or (< holder 2) (= holder resolved-id)))
+                true]
+              [(and stdlib? tli-hit)
+                (or
+                  (= holder 1)
+                  (compiler-load-synthetic-provenance-path?
+                    (& (ci.intern-str holder)))
+                  (let
+                    [path : String
+                      (compiler-load-dotted-module-path-uncached
+                        (& (ci.intern-str module-id)))]
+                    (compiler-load-source-from-stdlib? state holder (& path))))]
+              [stdlib?
+                (let
+                  [path : String
+                    (compiler-load-dotted-module-path-uncached
+                      (& (ci.intern-str module-id)))]
+                  [embedded : i64
+                    (compiler-load-source-path-id
+                      (&
+                        (compiler-load-embedded-stdlib-provenance-path (& path))))]
+                  [effective-holder : i64
+                    (if (= holder 1)
+                      embedded
+                      holder)]
+                  (or
+                    (compiler-load-same-source-path-id?
+                      effective-holder
+                      resolved-id)
+                    (and
+                      (compiler-load-source-from-stdlib?
+                        state
+                        effective-holder
+                        (& path))
+                      (compiler-load-source-from-stdlib?
+                        state
+                        resolved-id
+                        (& path)))))]
+              [else (compiler-load-same-source-path-id? holder resolved-id)]))))]
+    [(No) false]))
+
 (define (compiler-load-missing-selected-item-message
   [module-name : String]
   [kind : (& ast.AstImportKind)])
@@ -15841,14 +15961,15 @@
                       (compiler-load-session-state-tli-has-module?
                         load-state
                         (& import-path))]
-                    ;; Skipping an already loaded module saves nothing.
                     [preload-candidate : bool
                       (and
-                        (not tli-hit)
                         (not
-                          (compiler-load-expected-module-seen?
+                          (compiler-load-expected-module-same-source-seen?
+                            load-state
                             seen
-                            expected-module))
+                            expected-module
+                            resolved-id
+                            tli-hit))
                         (compiler-load-session-state-lazy-import-preload-candidate?
                           load-state
                           (& (string.copy importer-path))
@@ -15866,12 +15987,28 @@
                         preload-candidate
                         (not
                           (or preload-demand.qualified preload-demand.unknown)))]
+                    [preload-resolved : String
+                      (if preload-summary-needed
+                        (match (compiler-load-lazy-preload-settled-path
+                          load-state
+                          tli-hit
+                          (& import-path)
+                          (& resolved)
+                          stdlib-roots)
+                          [(Ok settled) settled]
+                          [(ManifestError diag) (return (Err diag))]
+                          [(Err _) (string.copy resolved)])
+                        "")]
+                    [preload-resolved-id : i64
+                      (if preload-summary-needed
+                        (compiler-load-source-path-id (& preload-resolved))
+                        resolved-id)]
                     [_preload-summary : unit
                       (if preload-summary-needed
                         (compiler-load-lazy-import-preload-summary-with-state-and-pools
                           load-state
-                          (& (string.copy resolved))
-                          resolved-id
+                          (& (string.copy preload-resolved))
+                          preload-resolved-id
                           stdlib-roots
                           expected-module
                           (& (string.copy import-root))
@@ -15884,8 +16021,8 @@
                           load-state
                           (& (string.copy importer-path))
                           kind
-                          (& (string.copy resolved))
-                          resolved-id
+                          (& (string.copy preload-resolved))
+                          preload-resolved-id
                           expected-module
                           alias
                           traversal.importer-scan-decls
@@ -16433,48 +16570,65 @@
           item.cfgs.store-address
           item.cfgs.head
           item.cfgs.key-bloom)]
+      [tli-hit : bool
+        (and
+          (or
+            (not item.package?)
+            (compiler-load-string-prefix-at? (& item.import-path) "stdlib." 0))
+          (compiler-load-session-state-tli-has-module?
+            load-state
+            (& item.import-path)))]
       [result : ResultCompilerLoadWithPaths
-        (if item.package?
-          (let
-            [manifest-dir : String (string.copy (& item.manifest-dir))]
-            [source-root : String (string.copy (& item.source-root))]
-            [fallback : String (string.copy (& item.fallback))]
-            [source-fallback : String (string.copy (& item.source-fallback))]
-            (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback
-              resolved
-              item.resolved-id
-              seen
-              stdlib-roots
-              expected-module
-              true
-              (& manifest-dir)
-              (& source-root)
-              deps
-              cfgs
-              true
-              fallback
-              source-fallback
-              item.source-fallback-id-hint))
-          (let
-            [import-path : String (string.copy (& item.import-path))]
-            [import-root : String (string.copy (& item.import-root))]
-            [importer-source-module : String
-              (string.copy (& item.importer-source-module))]
-            [kind : ast.AstImportKind (ast.AstImportKind.Module)]
-            (compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
+        (cond
+          [tli-hit
+            (compiler-load-session-state-tli-hydrate-module!
               load-state
-              (& resolved)
-              item.resolved-id
+              (& item.import-path)
               seen
               stdlib-roots
-              kind
-              import-path
-              expected-module
-              (& import-root)
-              cfgs
-              pools
-              (& importer-source-module)
-              item.importer-source-module-id)))]
+              pools)]
+          [item.package?
+            (let
+              [manifest-dir : String (string.copy (& item.manifest-dir))]
+              [source-root : String (string.copy (& item.source-root))]
+              [fallback : String (string.copy (& item.fallback))]
+              [source-fallback : String (string.copy (& item.source-fallback))]
+              (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback
+                resolved
+                item.resolved-id
+                seen
+                stdlib-roots
+                expected-module
+                true
+                (& manifest-dir)
+                (& source-root)
+                deps
+                cfgs
+                true
+                fallback
+                source-fallback
+                item.source-fallback-id-hint))]
+          [else
+            (let
+              [import-path : String (string.copy (& item.import-path))]
+              [import-root : String (string.copy (& item.import-root))]
+              [importer-source-module : String
+                (string.copy (& item.importer-source-module))]
+              [kind : ast.AstImportKind (ast.AstImportKind.Module)]
+              (compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
+                load-state
+                (& resolved)
+                item.resolved-id
+                seen
+                stdlib-roots
+                kind
+                import-path
+                expected-module
+                (& import-root)
+                cfgs
+                pools
+                (& importer-source-module)
+                item.importer-source-module-id))])]
       (match result
         [(Err diag) (Err diag)]
         [(Ok loaded-decls loaded-paths loaded-modules loaded-seen)
@@ -19553,8 +19707,14 @@
                         (compiler-load-tli-has-module? (& import-path)))]
                     [preload-candidate : bool
                       (and
-                        (not tli-hit)
                         (not package-externs)
+                        (not
+                          (compiler-load-expected-module-same-source-seen?
+                            (& compiler-load-active-session-state)
+                            seen
+                            expected-module
+                            resolved-id
+                            tli-hit))
                         (compiler-load-lazy-import-preload-candidate?
                           (& (string.copy importer-path))
                           kind
@@ -19574,15 +19734,33 @@
                         preload-candidate
                         (not
                           (or preload-demand.qualified preload-demand.unknown)))]
+                    [preload-resolved : String
+                      (if preload-summary-needed
+                        (match (compiler-load-lazy-preload-settled-path
+                          (&mut compiler-load-active-session-state)
+                          tli-hit
+                          (& import-path)
+                          (& resolved)
+                          stdlib-roots)
+                          [(Ok settled) settled]
+                          [(ManifestError diag) (return (Err diag))]
+                          [(Err _) (string.copy resolved)])
+                        "")]
+                    [preload-resolved-id : i64
+                      (if preload-summary-needed
+                        (compiler-load-source-path-id (& preload-resolved))
+                        resolved-id)]
                     [_preload-summary : unit
                       (if preload-summary-needed
                         (compiler-load-lazy-import-preload-summary-with-pools
-                          (& (string.copy resolved))
-                          resolved-id
+                          (& (string.copy preload-resolved))
+                          preload-resolved-id
                           stdlib-roots
                           expected-module
                           (& (string.copy manifest-dir))
-                          provider-cfgs
+                          (compiler-load-provider-cfgs
+                            (& preload-resolved)
+                            cfgs)
                           preload-pools)
                         unit)]
                     [preload-skip : bool
@@ -19590,8 +19768,8 @@
                         (compiler-load-lazy-import-skip?
                           (& (string.copy importer-path))
                           kind
-                          (& (string.copy resolved))
-                          resolved-id
+                          (& (string.copy preload-resolved))
+                          preload-resolved-id
                           expected-module
                           alias
                           importer-scan-decls

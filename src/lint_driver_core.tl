@@ -1043,29 +1043,45 @@
         ;; A linted file owns the session pools until its reset, so an
         ;; import's surface parse may share them. Pure source helpers leave
         ;; their imports Unknown and use the check.
-        (if (and
-          selfhost-lint-file-surface-parse
-          (compiler_load.compiler-load-module-source-on-disk? (& normalized)))
-          (match (parser.parse-ast-source-diagnostic-with-cfg
-            (string.copy (& normalized))
-            (& (cli_option.cli-tool-read-source (& normalized)))
-            cfgs)
-            [(Ok program)
-              (match (compiler_load.compiler-load-surface-summary-build
-                (& normalized)
-                0
-                ""
-                (& program)
-                0
-                true)
-                [(Ok summary)
-                  (selfhost-lint-unsafe-surface-cache-store-summary!
-                    normalized
-                    summary)]
-                [(Err _)
-                  (selfhost-lint-unsafe-surface-cache-store-invalid! normalized)])]
-            [(Err _)
-              (selfhost-lint-unsafe-surface-cache-store-invalid! normalized)])
+        (if selfhost-lint-file-surface-parse
+          (let
+            [maybe-source : io.ResultIoString
+              (if (compiler_load.compiler-load-embedded-path? (& normalized))
+                (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
+                  (& normalized))
+                  [(CompilerEmbeddedStdlibSomeSource text) (OkIoString text)]
+                  [(CompilerEmbeddedStdlibNoSource)
+                    (ErrIoString (IoNotFound (string.copy (& normalized))))])
+                (if (compiler_load.compiler-load-module-source-on-disk?
+                  (& normalized))
+                  (OkIoString (cli_option.cli-tool-read-source (& normalized)))
+                  (ErrIoString (IoNotFound (string.copy (& normalized))))))]
+            (match maybe-source
+              [(OkIoString text)
+                (match (parser.parse-ast-source-diagnostic-with-cfg
+                  (string.copy (& normalized))
+                  (& text)
+                  cfgs)
+                  [(Ok program)
+                    (match (compiler_load.compiler-load-surface-summary-build
+                      (& normalized)
+                      0
+                      ""
+                      (& program)
+                      0
+                      true)
+                      [(Ok summary)
+                        (selfhost-lint-unsafe-surface-cache-store-summary!
+                          normalized
+                          summary)]
+                      [(Err _)
+                        (selfhost-lint-unsafe-surface-cache-store-invalid!
+                          normalized)])]
+                  [(Err _)
+                    (selfhost-lint-unsafe-surface-cache-store-invalid!
+                      normalized)])]
+              [(ErrIoString _)
+                (selfhost-lint-unsafe-surface-cache-store-invalid! normalized)]))
           (selfhost-lint-unsafe-surface-cache-store-invalid! normalized))
         (selfhost-lint-unsafe-surface-cache-lookup normalized)])))
 

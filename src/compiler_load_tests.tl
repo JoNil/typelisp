@@ -1718,7 +1718,7 @@
       "src/"
       "stdlib.core_macros"
       (& (svec.new)))
-      [(Ok path) (string.eq path "stdlib/core_macros.tl")]
+      [(Ok path) (string.eq path "<embedded-stdlib>:stdlib/core_macros.tl")]
       [_ false])))
 
 ;; A candidate probe the host rejects (an overlong component or total path)
