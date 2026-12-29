@@ -195,6 +195,24 @@ fi
 ln -s real.tl "$d/link.tl"
 end-file
 
+file stdlib-gen.sh
+# stdlib-gen.sh DIR: a nameless entry named stdlib.tl and a macro that emits a
+# literal (import stdlib as q).
+set -eu
+d=$1
+mkdir -p "$d"
+cat > "$d/g.tl" <<'END'
+(defmacro (emit) : Module
+  `(begin (module gen.m) (import stdlib as q) (define (use) : i64 (q.seven))))
+END
+cat > "$d/stdlib.tl" <<'END'
+(import g)
+(import (g.emit) as m)
+(define (seven) : i64 7)
+(define (main) : i64 (m.use))
+END
+end-file
+
 case generated-import-nameless-entry-forms
 each as star template struct macro state
 sh case {{each}} in state) CCV_want=9 ;; *) CCV_want=7 ;; esac
@@ -340,6 +358,16 @@ exec sh "{{work}}/no-rename.sh" "{{compiler}}" "{{out}}/x"
 cwd {{dir}}
 sh rm -rf "{{out}}"
 
+case generated-import-nameless-entry-stdlib-file
+sh CCV_made=$(sh "{{work}}/outside.sh") && CCV_out=$(cc_native_path "$CCV_made")
+sh sh "{{work}}/stdlib-gen.sh" "{{out}}/x"
+cwd {{out}}/x
+step literal-stdlib
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run stdlib.tl --opt-level 0
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run stdlib.tl --opt-level 2
+cwd {{dir}}
+sh rm -rf "{{out}}"
+
 case generated-import-nameless-entry-combined
 file typelisp.pkg
 (package (name "app") (version "1") (kind bin))
@@ -385,8 +413,20 @@ file comp.txt
 comp/main.tl
 comp/other.tl
 end-file
+file lit-r.txt
+lit/other.tl
+lit/main.tl
+end-file
+file comp-r.txt
+comp/other.tl
+comp/main.tl
+end-file
 cwd {{dir}}
 step literal
 exec sh "{{work}}/want.sh" 0 "TypeLisp test file: lit/main.tl (1 test(s))" "{{compiler}}" test --batch lit.txt --combined
 step computed
 exec sh "{{work}}/err.sh" 1 "comp/main.tl" "(module comp.main)" "{{compiler}}" test --batch comp.txt --combined
+step literal-reversed
+exec sh "{{work}}/want.sh" 0 "TypeLisp test file: lit/main.tl (1 test(s))" "{{compiler}}" test --batch lit-r.txt --combined
+step computed-reversed
+exec sh "{{work}}/err.sh" 1 "comp/main.tl" "(module comp.main)" "{{compiler}}" test --batch comp-r.txt --combined

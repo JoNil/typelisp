@@ -1215,7 +1215,7 @@
   ;; Programs parsed by the top-level load in progress; see
   ;; CompilerLoadParsedProgramSlot. Slot storage lives in `owner-arena`.
   (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms))
-  (entry-source-path-id (__tl_dyn-array i64)))
+  (entry-sources (__tl_dyn-array i64)))
 
 ;; Process-lifetime arena (`0`) captured at module startup so persistent slot
 ;; tables and free lists never allocate inside transient compile/job arenas.
@@ -11627,7 +11627,7 @@
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-clear! state)
   (owned_view.compiler-owned-cell-set!
-    (compiler-load-session-data state).entry-source-path-id
+    (compiler-load-session-data state).entry-sources
     0
     0))
 
@@ -11682,7 +11682,6 @@
         (compiler-load-session-data state).surface-summary-load-depth
         0)]
     (if (= depth 0)
-      ;; Nested loads during expansion clear summaries, not the entry name.
       (compiler-load-clear! state)
       unit)
     (owned_view.compiler-owned-cell-set!
@@ -17061,16 +17060,19 @@
                   (compiler-load-no-expected-module? expected-module)
                   (when
                     (and
-                      (= source-module-id cbi.compiler-builtin-id-fix-empty)
+                      (not explicit-module)
                       (not (compiler-load-stdlib-module-id? module-name-id)))
-                    (set!
-                      entry-name
-                      (compiler-load-source-name-id
-                        load-state
-                        (& source-path)
-                        (& import-root)))
-                    (set! module-name-id entry-name)
-                    (set! module-id (ci.intern-str entry-name)))
+                    (when
+                      (= source-module-id cbi.compiler-builtin-id-fix-empty)
+                      (set!
+                        entry-name
+                        (compiler-load-source-name-id
+                          load-state
+                          (& source-path)
+                          (& import-root)))
+                      (set! module-name-id entry-name)
+                      (set! module-id (ci.intern-str entry-name)))
+                    (when (< entry-name 0) (set! entry-name module-name-id)))
                   ;; The entry holds its name. A load with an empty SEEN is a prelude.
                   (when
                     (or (>= entry-name 0) (>= seen.head 0))
@@ -18437,44 +18439,44 @@
     [path-dedup : bool (compiler-load-no-expected-module? expected-module)]
     [path-key-id : i64
       (compiler-load-seen-path-key-id source-path-id context-module-id)]
-    [entry-source-id : i64
-      (array-ref (compiler-load-session-data load-state).entry-source-path-id 0)]
-    [entry-path-id : i64
-      (if (< entry-source-id 0)
-        (- 0 entry-source-id)
-        entry-source-id)]
     [_reload : unit
-      (when
-        (compiler-load-same-source-path-id? entry-path-id source-path-id)
-        (let
-          [entry-name-id : i64
-            (compiler-load-source-name-id
-              load-state
-              (& (ci.intern-str entry-path-id))
-              (& (compiler-load-dirname (& (ci.intern-str entry-path-id)))))]
-          (return
-            (if (< entry-source-id 0)
-              (Err
-                (box
-                  (cdiag.compiler-diagnostic-load
-                    ModuleIdentity
-                    (cdiag.compiler-diagnostic-at-start
-                      (ci.intern-str entry-path-id)
-                      (str_cat.str-cat
-                        "compiler-load: an import reaches the nameless entry file "
-                        (ci.intern-str entry-path-id)
-                        "; add `(module "
-                        (ci.intern-str entry-name-id)
-                        ")` to that file")))))
-              (compiler-load-seen-module-with-paths
-                (& path)
-                source-path-id
-                ""
-                entry-name-id
-                (&
-                  (ast.ast-decl-list-singleton
-                    (ast.ast-decl-module-id entry-name-id)))
-                seen)))))]
+      (let
+        [entries (& (compiler-load-session-data load-state).entry-sources)]
+        [count : i64 (array-ref entries 0)]
+        (for [index (iterator.range 0 count)]
+          (let
+            [signed-id : i64 (array-ref entries (+ 1 (* 2 index)))]
+            [entry-path-id : i64
+              (if (< signed-id 0)
+                (- 0 signed-id)
+                signed-id)]
+            (when
+              (compiler-load-same-source-path-id? entry-path-id source-path-id)
+              (let
+                [module-id : i64 (array-ref entries (+ 2 (* 2 index)))]
+                (return
+                  (if (< signed-id 0)
+                    (Err
+                      (box
+                        (cdiag.compiler-diagnostic-load
+                          ModuleIdentity
+                          (cdiag.compiler-diagnostic-at-start
+                            (ci.intern-str entry-path-id)
+                            (str_cat.str-cat
+                              "compiler-load: an import reaches the nameless entry file "
+                              (ci.intern-str entry-path-id)
+                              "; add `(module "
+                              (ci.intern-str module-id)
+                              ")` to that file")))))
+                    (compiler-load-seen-module-with-paths
+                      (& path)
+                      source-path-id
+                      ""
+                      module-id
+                      (&
+                        (ast.ast-decl-list-singleton
+                          (ast.ast-decl-module-id module-id)))
+                      seen))))))))]
     (if (compiler-load-session-state-surface-summary-seen-expected-module?
       load-state
       source-path-id
@@ -19415,17 +19417,28 @@
                       (CompilerLoadResolvedImport
                         (ci.intern-str entry)
                         (ast.AstImportKind.Module)
-                        (string.copy (& prefix))
+                        ""
                         (No)
                         (No)))))
                 (break))]
             [_ unit])))
-      (owned_view.compiler-owned-cell-set!
-        (compiler-load-session-data state).entry-source-path-id
-        0
-        (if (= (sym_i64_env.sym-i64-lookup-id-or (& seen) name -1) entry)
-          entry
-          (- 0 entry)))
+      (let
+        [signed : i64
+          (if (= (sym_i64_env.sym-i64-lookup-id-or (& seen) name -1) entry)
+            entry
+            (- 0 entry))]
+        [s (&mut (compiler-load-session-data state))]
+        (in-arena
+          s.owner-arena-handle
+          (let
+            [index : i64 (+ 1 (* 2 (array-ref s.entry-sources 0)))]
+            (while (< (array-length s.entry-sources) (+ index 2))
+              (__tl_array-push! s.entry-sources 0))
+            (set! (array-ref s.entry-sources index) signed)
+            (set! (array-ref s.entry-sources (+ index 1)) name)
+            (set!
+              (array-ref s.entry-sources 0)
+              (+ 1 (array-ref s.entry-sources 0))))))
       (let
         [seen : sym_i64_env.SymI64Env
           (sym_i64_env.sym-i64-bind-id
@@ -19464,7 +19477,7 @@
           (Ok decls paths modules (sym_i64_env.sym-i64-bind-id seen name entry))))]
     [(Err diag)
       (owned_view.compiler-owned-cell-set!
-        (compiler-load-session-data state).entry-source-path-id
+        (compiler-load-session-data state).entry-sources
         0
         0)
       (Err diag)]))
@@ -19495,11 +19508,9 @@
         (match (& expr)
           [(Call callee args)
             (when
-              (and
-                (> (ast.ast-expr-list-len (& args)) 0)
-                (=
-                  (compiler-load-var-id pools callee)
-                  cbi.compiler-builtin-id-fix-import))
+              (=
+                (compiler-load-var-id pools callee)
+                cbi.compiler-builtin-id-fix-import)
               (let
                 [path-id : i64
                   (compiler-load-var-id
