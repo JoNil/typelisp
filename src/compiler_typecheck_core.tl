@@ -108037,7 +108037,10 @@
   ;; do not overwrite a wrapped parameter call head.
   (param-mutated i64)
   (param-calls effect_words.Vec)
-  (call-head-peeled i64))
+  (call-head-peeled i64)
+  ;; Flat (owner-decl, target-decl) pairs where `owner-decl` used `target-decl`
+  ;; as an arena callback value during this collector's scan (#12790).
+  (arena-callback-refs effect_words.Vec))
 
 ;; A collector that has scanned nothing.
 (define (tc-global-effect-collector
@@ -108103,7 +108106,8 @@
       1
       0
       (effect_words.new)
-      -1)))
+      -1
+      (effect_words.new))))
 
 ;; A runtime global initializer checked once every body has supplied its
 ;; inferred temporary cleanup edges (#7994).
@@ -108195,6 +108199,9 @@
   ;; values the checks took to store nothing where it would outlive an arena
   ;; (`tc-arena-store-assume!`).
   (arena-assumed effect_words.Vec)
+  ;; Flat (owner-decl, target-decl) pairs for every arena callback value use
+  ;; observed across collected declarations (#12790).
+  (arena-callback-refs effect_words.Vec)
   ;; The address of its `TcCallFlow`.
   (call-flow i64))
 
@@ -112192,6 +112199,14 @@
             (global_effects.reserve-node! (&mut collector.graph) bucket))
           (global_effects.add-call! (&mut collector.graph) bucket target)
           (when
+            (>= collector.declaration 0)
+            (effect_words.push-ref!
+              (&mut collector.arena-callback-refs)
+              collector.declaration)
+            (effect_words.push-ref!
+              (&mut collector.arena-callback-refs)
+              target))
+          (when
             (!= (array-ref collector.collected indirect) 0)
             (tc-global-effect-enqueue! collector target)))
         (let
@@ -112971,6 +112986,19 @@
       (if (< slot 0)
         -1
         (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot).effect-flags))))
+
+(define (tc-tli-hydrated-fn-own-callback-flags
+  [ctx : TcContext]
+  [symbol-id : i64]) : i64
+  (tc-with-tli-facts
+    [facts ctx]
+    -1
+    (let
+      [slot : i64
+        (tli_hydrate.tli-hydrated-facts-fn-summary-slot (& facts) symbol-id)]
+      (if (< slot 0)
+        -1
+        (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot).own-callback-flags))))
 
 (define (tc-tli-hydrated-fn-is-extern? [ctx : TcContext] [symbol-id : i64]) : bool
   (tc-with-tli-facts
@@ -114097,6 +114125,64 @@
                   (tc-arena-store-argument-key collector.graph.indirect)))))
           true)))))
 
+;; Apply `foreign-callbacks` bits hydrated from `.tli` dependencies onto a
+;; source-loaded declaration (`DefFn` / `DefDispatch`) so `--no-prebuilt-stdlib`
+;; keeps parity with prebuilt `.tli` hydration (#12790).
+(define (tc-tli-hydrated-seed-foreign-callback!
+  [owner : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [index : i64]
+  [module-id : i64]
+  [name : i64]
+  [decl-unsafe? : bool]) : unit
+  (when
+    (or (>= collector.foreign 0) (> collector.flowing 0))
+    (return unit))
+  (let
+    [cb-flags : i64
+      (tc-with-tli-facts
+        [facts owner]
+        0
+        (let
+          [canonical-id : i64
+            (if (= module-id cbi.compiler-builtin-id-fix-empty)
+              name
+              (tc-module-name-id-by-id module-id name))]
+          (tli_hydrate.tli-hydrated-facts-foreign-callback-flags
+            (& facts)
+            canonical-id)))]
+    (when (= cb-flags 0) (return unit))
+    (if (!= collector.spawn-state 0)
+      (when
+        (and
+          (!= (bit-and cb-flags tli.tli-fn-spawn-callback) 0)
+          (not decl-unsafe?))
+        (let
+          [bucket : i64
+            (tc-spawn-global-decl-bucket! owner collector index)]
+          (tc-spawn-global-mark-callback! collector.spawn-state index)
+          (global_effects.add-call! (&mut collector.graph) bucket index)))
+      (when
+        (!= (bit-and cb-flags tli.tli-fn-arena-callback) 0)
+        (set! collector.contributes true)
+        (set! collector.arena-pure false)
+        (if collector.arena
+          (let
+            [indirect : i64 collector.graph.indirect]
+            [bucket : i64 (tc-arena-store-decl-bucket! owner index indirect)]
+            (tc-global-effect-insert-call! collector bucket index)
+            (when
+              (!= (array-ref collector.collected indirect) 0)
+              (tc-global-effect-enqueue! collector index)))
+          (let
+            [bucket : i64
+              (tc-plain-effect-decl-bucket!
+                owner
+                index
+                collector.graph.indirect)]
+            (tc-global-effect-record! collector bucket 0 index)
+            (tc-global-effect-insert-call! collector bucket index)))))))
+
 (define (tc-global-effect-scan-declaration!
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -114147,7 +114233,7 @@
                 [(No) true]
                 [_ false])))
           (match (ast.ast-decl-unwrapped-ref decl)
-            [(DefFn _ _ params _ body metadata)
+            [(DefFn _ fn-name params _ body metadata)
               ;; Foreign code calls a C export (C277).
               (when
                 (and
@@ -114161,6 +114247,13 @@
               (set! collector.param-calls.len 0)
               (set! collector.scoped 0)
               (set! collector.arena-pure true)
+              (tc-tli-hydrated-seed-foreign-callback!
+                owner
+                collector
+                index
+                module-id
+                fn-name
+                (tc-spawn-global-decl-unsafe? decl))
               (tc-global-effect-bind-params! collector params)
               (if (> collector.flowing 0)
                 (tc-flow-function! (& owner) collector index params.len body)
@@ -114254,7 +114347,14 @@
                           collector
                           index
                           collector.graph.indirect))))))]
-            [(DefDispatch _ _ variants)
+            [(DefDispatch _ disp-name variants)
+              (tc-tli-hydrated-seed-foreign-callback!
+                owner
+                collector
+                index
+                module-id
+                disp-name
+                (tc-spawn-global-decl-unsafe? decl))
               (if (> collector.flowing 0)
                 (tc-flow-dispatch-scan! owner collector index variants)
                 (for [variant (iterator.range 0 variants.len)]
@@ -114420,6 +114520,7 @@
               1
               (tc_i64_i64_map.with-capacity 0)
               (__tl_make-array TcGlobalEffectScan count)
+              (effect_words.new)
               (effect_words.new)
               (effect_words.new)
               (tc-call-flow-new storage count)))
@@ -114801,6 +114902,18 @@
             [graph : global_effects.Graph (tc-arena-store-query-graph state)]
             (global_effects.append! (&mut graph) (& collector.graph))
             (tc-arena-store-set-query-graph! state graph)
+            (when
+              (> collector.arena-callback-refs.len 0)
+              (let
+                [refs : effect_words.Vec
+                  (unsafe
+                    (deref state).arena-callback-refs)]
+                (for [ri (iterator.range 0 collector.arena-callback-refs.len)]
+                  (effect_words.push-ref!
+                    (&mut refs)
+                    (effect_words.get (& collector.arena-callback-refs) ri 0)))
+                (unsafe
+                  (set! (deref state).arena-callback-refs refs))))
             (when
               (unsafe
                 (deref state).plain-split)
@@ -120006,11 +120119,87 @@
         (set! cursor edge.next)))
     false))
 
+;; Transitively reachable source-loaded `stdlib.*` module ids starting from
+;; `roots` (used under `--no-prebuilt-stdlib` when checking `own-cb?` stdlib
+;; callbacks against an assuming `.tli` dependency, #12790).
+(define (tc-arena-store-reachable-stdlib-modules
+  [ctx : TcContext]
+  [roots : (& (__tl_dyn-array i64))])
+  (:cold) : tc_i64_i64_map.Map
+  (let
+    [out : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 8)]
+    (when (= (array-length (deref roots)) 0) (return out))
+    (let
+      [queue : effect_words.Vec (effect_words.new)]
+      (for [i (iterator.range 0 (array-length (deref roots)))]
+        (let
+          [mid : i64 (array-ref (deref roots) i)]
+          (unless
+            (tc_i64_i64_map.contains? (& out) mid)
+            (tc_i64_i64_map.insert-ref! (&mut out) mid 1)
+            (effect_words.push-ref! (&mut queue) mid))))
+      (match (tc-context-program ctx)
+        [(Program decls-box)
+          (let
+            [decls : ast.AstDeclList (deref decls-box)]
+            [state : TcMacroState (tc-context-macro-state ctx)]
+            (unsafe
+              (let
+                [module-index : (MutPtr TcModuleDeclIndexStateData)
+                  (tc-module-decl-index-state-ptr state)]
+                [_ensure : unit (tc-module-decl-index-ensure! state (& decls))]
+                [decl-slots : (__tl_dyn-array ast.AstDecl) decls.slots]
+                [decl-offset : i64 decls.offset]
+                [cursor : i64 0]
+                (while (< cursor queue.len)
+                  (let
+                    [mid : i64 (effect_words.get (& queue) cursor 0)]
+                    [slot : i64
+                      (tc-module-decl-index-slot
+                        (ptr-cast
+                          module-index
+                          : (Ptr TcModuleDeclIndexStateData))
+                        mid)]
+                    (+= cursor 1)
+                    (when
+                      (>= slot 0)
+                      (let
+                        [j : i64
+                          (array-ref (deref module-index).import-starts slot)]
+                        [end : i64
+                          (array-ref (deref module-index).import-ends slot)]
+                        (while (< j end)
+                          (let
+                            [at : i64
+                              (+
+                                decl-offset
+                                (array-ref
+                                  (deref module-index).import-positions
+                                  j))]
+                            (match (owned_view.compiler-owned-element-view
+                              decl-slots
+                              at)
+                              [(Import _ (Spec _ _ (Some target) _ _))
+                                (let
+                                  [next : i64 target]
+                                  (unless
+                                    (tc_i64_i64_map.contains? (& out) next)
+                                    (tc_i64_i64_map.insert-ref!
+                                      (&mut out)
+                                      next
+                                      1)
+                                    (effect_words.push-ref! (&mut queue) next)))]
+                              [_ unit]))
+                          (+= j 1)))))))))]
+        [_ unit])
+      out)))
+
 ;; A module interface names the buckets whose function values its arena checks
 ;; took to store nothing where it would outlive an arena (`tc-arena-store-assume!`).
 ;; Which they are is up to the program, so this one checks its own functions
-;; and lambdas, plus any imported callback functions or lambdas that the
-;; assuming dependency did not already check as callbacks (#11694, #11953, #12790).
+;; and lambdas, plus any imported or source-loaded stdlib callback functions or
+;; lambdas that the assuming dependency did not already check as callbacks
+;; (#11694, #11953, #12790).
 (define (tc-arena-store-assumed-diagnostics!
   [ctx : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
@@ -120031,6 +120220,7 @@
       [ext-storing : effect_words.Vec (effect_words.new)]
       [ext-gids : effect_words.Vec (effect_words.new)]
       [ext-flags : effect_words.Vec (effect_words.new)]
+      [has-src-stdlib-own-cb? : bool false]
       (for [at (iterator.range 0 assumed-len)]
         (set! (array-ref bucket-starts at) (effect_words.len (& buckets)))
         (let
@@ -120056,6 +120246,21 @@
           true))
       (let
         [qgraph : global_effects.Graph (tc-arena-store-query-graph state)]
+        [stdlib-own-cb : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 0)]
+        [cb-refs : effect_words.Vec
+          (unsafe
+            (deref state).arena-callback-refs)]
+        [ri : i64 0]
+        (while (< (+ ri 1) cb-refs.len)
+          (let
+            [owner-decl : i64 (effect_words.get (& cb-refs) ri 0)]
+            [target-decl : i64 (effect_words.get (& cb-refs) (+ ri 1) 0)]
+            (when
+              (and
+                (tc-sync-stdlib-declaration? ctx owner-decl)
+                (tc-sync-stdlib-declaration? ctx target-decl))
+              (tc_i64_i64_map.insert-ref! (&mut stdlib-own-cb) target-decl 1)))
+          (+= ri 2))
         (for [index (iterator.range 0 indirect)]
           (match (csym.compiler-symbols-decl-at-index
             (tc-context-symbols ctx)
@@ -120081,20 +120286,41 @@
                           (& facts)
                           fn-slot)]
                       [fl : i64
-                        (+
-                          (if row.own-arena-callback
-                            1
-                            0)
-                          (if (tc-sync-stdlib-declaration? ctx index)
-                            2
-                            0))]
+                        (if (!=
+                          (bit-and
+                            row.own-callback-flags
+                            tli.tli-fn-arena-callback)
+                          0)
+                          1
+                          0)]
                       (effect_words.push-ref! (&mut ext-storing) index)
                       (effect_words.push-ref! (&mut ext-gids) row.record-index)
                       (effect_words.push-ref! (&mut ext-flags) fl)))))]
-            ;; The library was checked with the standard library's.
+            ;; Non-stdlib source declarations belong to this program; source-loaded
+            ;; stdlib declarations (`--no-prebuilt-stdlib`) are checked under the
+            ;; same callback + reachability rule as hydrated `stdlib.tli` externs.
             [(Ok _)
-              (unless
-                (tc-sync-stdlib-declaration? ctx index)
+              (if (tc-sync-stdlib-declaration? ctx index)
+                (when
+                  (and
+                    (tc-arena-store-is-callback? (& qgraph) index)
+                    (tc-arena-store-stores? state indirect index true))
+                  (let
+                    [own-cb? : bool
+                      (tc_i64_i64_map.contains? (& stdlib-own-cb) index)]
+                    [owner-mid : i64
+                      (csym.compiler-symbols-owner-module-id-at-index-or
+                        (tc-context-symbols ctx)
+                        index
+                        cbi.compiler-builtin-id-fix-empty)]
+                    (when own-cb? (set! has-src-stdlib-own-cb? true))
+                    (effect_words.push-ref! (&mut ext-storing) index)
+                    (effect_words.push-ref! (&mut ext-gids) owner-mid)
+                    (effect_words.push-ref!
+                      (&mut ext-flags)
+                      (if own-cb?
+                        5
+                        4))))
                 (effect_words.push-ref! (&mut own) index))]
             [(Err _) unit])))
       ;; Collecting the buckets makes the nodes of this program's lambdas.
@@ -120120,6 +120346,15 @@
                 (tli_hydrate.tli-hydrated-facts-gid-reachable
                   (& facts)
                   from-gid)]
+              [reachable-stdlib : tc_i64_i64_map.Map
+                (if has-src-stdlib-own-cb?
+                  (let
+                    [roots : (__tl_dyn-array i64)
+                      (tli_hydrate.tli-hydrated-facts-gid-reachable-stdlib-imports
+                        (& facts)
+                        (& seen))]
+                    (tc-arena-store-reachable-stdlib-modules ctx (& roots)))
+                  (tc_i64_i64_map.with-capacity 0))]
               [marker : i64 (- (- -1 (shl 1 50)) at)]
               [graph : global_effects.Graph (tc-arena-store-query-graph state)]
               [enclosing : i64 (arena.tl_arena_current)]
@@ -120134,13 +120369,13 @@
                 (let
                   [fl : i64 (effect_words.get (& ext-flags) k 0)]
                   [own-cb? : bool (!= (bit-and fl 1) 0)]
-                  [stdlib? : bool (!= (bit-and fl 2) 0)]
+                  [src-stdlib? : bool (!= (bit-and fl 4) 0)]
                   [fg : i64 (effect_words.get (& ext-gids) k -1)]
                   [already-checked? : bool
                     (and
                       own-cb?
-                      (or
-                        stdlib?
+                      (if src-stdlib?
+                        (tc_i64_i64_map.contains? (& reachable-stdlib) fg)
                         (and
                           (>= fg 0)
                           (< fg (array-length seen))
@@ -120335,7 +120570,10 @@
   (exempt-unsafes (__tl_dyn-array TcSpawnExemptUnsafe))
   ;; Per declaration: whether safe code or TLI hydration registered it as an
   ;; escaping spawn callback (not merely called directly from a lambda).
-  (callbacks (__tl_dyn-array bool)))
+  (callbacks (__tl_dyn-array bool))
+  ;; Flat (owner-decl, target-decl) pairs where safe code in `owner-decl`
+  ;; referenced `target-decl` as an escaping spawn callback (#12790).
+  (callback-refs effect_words.Vec))
 
 (define (tc-spawn-scan-ptr [addr : i64]) : (MutPtr TcSpawnScanState)
   (unsafe
@@ -120353,6 +120591,21 @@
     (when
       (and (>= target 0) (< target (array-length callbacks)))
       (set! (array-ref callbacks target) true))))
+
+(define (tc-spawn-global-record-callback-ref!
+  [addr : i64]
+  [owner-decl : i64]
+  [target : i64]) : unit
+  (when
+    (and (>= owner-decl 0) (>= target 0))
+    (let
+      [refs : effect_words.Vec
+        (unsafe
+          (deref (tc-spawn-scan-ptr addr)).callback-refs)]
+      (effect_words.push-ref! (&mut refs) owner-decl)
+      (effect_words.push-ref! (&mut refs) target)
+      (unsafe
+        (set! (deref (tc-spawn-scan-ptr addr)).callback-refs refs)))))
 
 (define (tc-spawn-query-read [addr : i64]) : TcSpawnGlobalQuery
   (unsafe
@@ -120921,6 +121174,10 @@
                   [bucket : i64
                     (tc-spawn-global-decl-bucket! (deref ctx) collector target)]
                   (tc-spawn-global-mark-callback! collector.spawn-state target)
+                  (tc-spawn-global-record-callback-ref!
+                    collector.spawn-state
+                    collector.declaration
+                    target)
                   (global_effects.add-call!
                     (&mut collector.graph)
                     bucket
@@ -121320,7 +121577,8 @@
           (+ (+ count 2) queries)
           track-unsafe
           (__tl_make-array TcSpawnExemptUnsafe 0)
-          (__tl_make-array bool count)))]
+          (__tl_make-array bool count)
+          (effect_words.new)))]
     [scan-addr : i64
       (cast
         (unsafe

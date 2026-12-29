@@ -3414,9 +3414,10 @@
                 (bit-and row.effect-flags tli.tli-fn-spawn-callback)
                 tli.tli-fn-spawn-callback
                 "m1 foreign-callbacks sets spawn-callback on m0/helper")
-              (test.assert-true
-                (not row.own-arena-callback)
-                "own-arena-callback stays false for foreign-added callback"))
+              (test.assert-i64-eq
+                row.own-callback-flags
+                0
+                "own-callback-flags stays 0 for foreign-added callback"))
             (test.assert-true (array-ref reach m1-gid) "m1 reaches itself")
             (test.assert-true (array-ref reach m0-gid) "m1 reaches imported m0")
             (test.assert-true

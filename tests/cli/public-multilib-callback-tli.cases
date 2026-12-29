@@ -577,3 +577,252 @@ step noprebuilt-old-schema-33-reject
 run compile "{{dir}}/use/app.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/m33.tli" --target {{host-target}} -o "{{dir}}/app_np.s"
 exit nonzero
 stderr contains unsupported TLI schema version
+
+case multimodule-macro-foreign-callback
+file mb/typelisp.pkg
+(package
+  (name "mb")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file mb/src/lib.tl
+(module mb.src.lib)
+(import stdlib.string)
+
+(define saved : String
+  "")
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (noop) : unit
+  unit)
+end-file
+file mm/typelisp.pkg
+(package
+  (name "mm")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl")
+  (dependencies
+    (mb (path "../mb"))))
+end-file
+file mm/src/lib.tl
+(module mm.src.lib)
+(import mb.src.lib as mb)
+
+(defmacro (fn-keep) : (-> unit)
+  `mb.keep)
+end-file
+file two/typelisp.pkg
+(package
+  (name "two")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl")
+  (dependencies
+    (mb (path "../mb"))
+    (mm (path "../mm"))))
+end-file
+file two/src/safe.tl
+(module two.src.safe)
+(import mb.src.lib as mb)
+
+(define (run-ok) : unit
+  (mb.noop))
+end-file
+file two/src/evil.tl
+(module two.src.evil)
+(import mm.src.lib as mm)
+
+(define evil-cb : (-> unit)
+  (mm.fn-keep))
+end-file
+file two/src/lib.tl
+(module two.src.lib)
+(import two.src.safe)
+(import two.src.evil)
+
+(define (touch) : i64
+  0)
+end-file
+file app_evil/typelisp.pkg
+(package
+  (name "app_evil")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (two (path "../two"))))
+end-file
+file app_evil/src/main.tl
+(import stdlib.arena)
+(import two.src.evil as evil)
+
+(define (main) : i64
+  (with-arena z (evil.evil-cb))
+  0)
+end-file
+file app_safe/typelisp.pkg
+(package
+  (name "app_safe")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (two (path "../two"))))
+end-file
+file app_safe/src/main.tl
+(import stdlib.arena)
+(import two.src.safe as s)
+
+(define (ok) : unit
+  unit)
+
+(define (run-cb [f : (-> unit)]) : unit
+  (with-arena z (s.run-ok) (f)))
+
+(define (main) : i64
+  (run-cb ok)
+  42)
+end-file
+step multimodule-evil-pre
+run check --manifest-path "{{dir}}/app_evil/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step multimodule-evil-src
+run check --no-prebuilt-stdlib --manifest-path "{{dir}}/app_evil/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step multimodule-safe-pre
+run run --manifest-path "{{dir}}/app_safe/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step multimodule-safe-src
+run run --no-prebuilt-stdlib --manifest-path "{{dir}}/app_safe/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+
+case stdlib-callback-foreign-and-assumed
+file hooks_std/typelisp.pkg
+(package
+  (name "hooks_std")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file hooks_std/src/lib.tl
+(module hooks_std.src.lib)
+(import stdlib.byte_buf_core as bbc)
+
+(define (get-grow) : (-> (&mut a bbc.ByteBufBuilder) unit)
+  bbc.byte-buf-builder-grow)
+end-file
+file app_hooks_std/typelisp.pkg
+(package
+  (name "app_hooks_std")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (hooks_std (path "../hooks_std"))))
+end-file
+file app_hooks_std/src/main.tl
+(import stdlib.arena)
+(import stdlib.byte_buf_core as bbc)
+(import hooks_std.src.lib as h)
+
+(define (main) : i64
+  (let
+    [b : bbc.ByteBufBuilder (bbc.byte-buf-builder-new)]
+    [f : (-> (&mut a bbc.ByteBufBuilder) unit) (h.get-grow)]
+    (with-arena z (f (&mut b)))
+    0))
+end-file
+file dep_mut/typelisp.pkg
+(package
+  (name "dep_mut")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file dep_mut/src/lib.tl
+(module dep_mut.src.lib)
+(import stdlib.arena)
+(import stdlib.byte_buf_core as bbc)
+
+(define (run-mut-made
+  [b : (&mut a bbc.ByteBufBuilder)]
+  [get : (-> (&mut a bbc.ByteBufBuilder) (-> (&mut a bbc.ByteBufBuilder) unit))]) : unit
+  (let
+    [f : (-> (&mut a bbc.ByteBufBuilder) unit) (get b)]
+    (with-arena z (f b))))
+end-file
+file app_dep_mut/typelisp.pkg
+(package
+  (name "app_dep_mut")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (dep_mut (path "../dep_mut"))))
+end-file
+file app_dep_mut/src/main.tl
+(import stdlib.byte_buf_core as bbc)
+(import dep_mut.src.lib as dep)
+
+(define (get-std [_b : (&mut a bbc.ByteBufBuilder)]) : (-> (&mut a bbc.ByteBufBuilder) unit)
+  bbc.byte-buf-builder-grow)
+
+(define (main) : i64
+  (let
+    [b : bbc.ByteBufBuilder (bbc.byte-buf-builder-new)]
+    (dep.run-mut-made (&mut b) get-std)
+    0))
+end-file
+file app_dep_mut_safe/typelisp.pkg
+(package
+  (name "app_dep_mut_safe")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (dep_mut (path "../dep_mut"))))
+end-file
+file app_dep_mut_safe/src/main.tl
+(import stdlib.byte_buf_core as bbc)
+(import dep_mut.src.lib as dep)
+
+(define (noop-mut [_b : (&mut a bbc.ByteBufBuilder)]) : unit
+  unit)
+
+(define (get-safe [_b : (&mut a bbc.ByteBufBuilder)]) : (-> (&mut a bbc.ByteBufBuilder) unit)
+  noop-mut)
+
+(define (main) : i64
+  (let
+    [b : bbc.ByteBufBuilder (bbc.byte-buf-builder-new)]
+    (dep.run-mut-made (&mut b) get-safe)
+    42))
+end-file
+step hooks-std-reject-pre
+run check --manifest-path "{{dir}}/app_hooks_std/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step hooks-std-reject-src
+run check --no-prebuilt-stdlib --manifest-path "{{dir}}/app_hooks_std/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step dep-mut-reject-pre
+run check --manifest-path "{{dir}}/app_dep_mut/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step dep-mut-reject-src
+run check --no-prebuilt-stdlib --manifest-path "{{dir}}/app_dep_mut/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step dep-mut-safe-pre
+run run --manifest-path "{{dir}}/app_dep_mut_safe/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step dep-mut-safe-src
+run run --no-prebuilt-stdlib --manifest-path "{{dir}}/app_dep_mut_safe/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42

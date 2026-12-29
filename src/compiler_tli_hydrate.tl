@@ -1092,7 +1092,7 @@
   (inline-ir-sha256 (Array u8 32))
   (is-extern bool)
   (program-shadowed bool)
-  (own-arena-callback bool)
+  (own-callback-flags i64)
   (record-index i64)
   (fn-index i64))
 
@@ -1368,6 +1368,11 @@
     (if (or (>= slot 0) (= facts.deferred.len 0))
       slot
       (tli-deferred-slot facts (tli-deferred-by-canonical facts symbol-id)))))
+
+(define (tli-hydrated-facts-foreign-callback-flags
+  [facts : (& TliHydratedFacts)]
+  [symbol-id : i64]) : i64
+  (tli_i64_map.get-value-or (& facts.foreign-callbacks) symbol-id 0))
 
 (define (tli-hydrated-facts-fn-summary-at
   [facts : (& facts TliHydratedFacts)]
@@ -2617,7 +2622,9 @@
       summary.inline-ir-sha256
       is-extern
       program-shadowed
-      (!= (bit-and summary.effect-flags tli.tli-fn-arena-callback) 0)
+      (bit-and
+        summary.effect-flags
+        (bit-or tli.tli-fn-arena-callback tli.tli-fn-spawn-callback))
       record-index
       fn-index)))
 
@@ -4168,6 +4175,54 @@
                       (set! (array-ref seen imp-gid) true)
                       (tli_i64_vec.push-ref! (&mut queue) imp-gid))))))))))
     seen))
+
+;; Interned module ids of source-loaded `stdlib.*` modules directly imported by
+;; any module gid marked reachable in `seen` (when `stdlib.tli` is not loaded).
+(define (tli-hydrated-facts-gid-reachable-stdlib-imports
+  [facts : (& facts TliHydratedFacts)]
+  [seen : (& (__tl_dyn-array bool))]) : (__tl_dyn-array i64)
+  (when
+    (or (= facts.catalog-ptr 0) (= (array-length (deref seen)) 0))
+    (return (__tl_make-array i64 0)))
+  (let
+    [multi : TliMultiCatalog (tli-facts-catalog facts)]
+    [n : i64 (array-length (deref seen))]
+    [added : tli_i64_map.Map (tli_i64_map.with-capacity 8)]
+    [tmp : tli_i64_vec.Vec (tli_i64_vec.new)]
+    (for [g (iterator.range 0 n)]
+      (when
+        (array-ref (deref seen) g)
+        (let
+          [b-idx : i64 (array-ref multi.gid-bundle.slots g)]
+          [local : i64 (array-ref multi.gid-local.slots g)]
+          [bundle (& (array-ref multi.bundles.slots b-idx))]
+          (when
+            (array-ref bundle.record-decoded local)
+            (let
+              [rec (& (array-ref bundle.records local))]
+              (for [i (iterator.range 0 (array-length rec.imports))]
+                (let
+                  [name (& (array-ref rec.imports i).module-name)]
+                  (when
+                    (and
+                      (tli-hydrate-string-starts-with? name "stdlib.")
+                      (<
+                        (tli_str_map.get-value-or
+                          (& multi.module-to-gid)
+                          (string.copy name)
+                          -1)
+                        0))
+                    (let
+                      [mid : i64 (tli-hydrate-name name)]
+                      (unless
+                        (tli_i64_map.contains? (& added) mid)
+                        (tli_i64_map.insert-ref! (&mut added) mid 1)
+                        (tli_i64_vec.push-ref! (&mut tmp) mid)))))))))))
+    (let
+      [out : (__tl_dyn-array i64) (__tl_make-array i64 tmp.len)]
+      (for [i (iterator.range 0 tmp.len)]
+        (set! (array-ref out i) (array-ref tmp.slots i)))
+      out)))
 
 (define (tli-deferred-unsafe? [entry : (& TliDeferredFn)]) : bool
   (!= (bit-and entry.effect-flags 1) 0))
