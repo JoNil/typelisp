@@ -1,0 +1,28 @@
+branded_pool_wrong_brand_push_reject|check-fail|tests/safety/branded_pool_wrong_brand_push_reject.tl|-|typecheck: cannot call `push-ref!` here: it allocates in the active arena and may store an allocation through this argument
+branded_pool_unbranded_field_push_reject|check-fail|tests/safety/branded_pool_unbranded_field_push_reject.tl|-|typecheck: cannot call `push-ref!` here: it allocates in the active arena and may store an allocation through this argument
+branded_pool_with_arena_push_reject|check-fail|tests/safety/branded_pool_with_arena_push_reject.tl|-|typecheck: cannot call `push-ref!` here: it allocates in the active arena and may store an allocation through this argument
+branded_pool_nested_with_arena_push_reject|check-fail|tests/safety/branded_pool_nested_with_arena_push_reject.tl|-|typecheck: cannot call `push-ref!` here: it allocates in the active arena and may store an allocation through this argument
+branded_pool_outer_local_str_reject|check-fail|tests/safety/branded_pool_outer_local_str_reject.tl|-|typecheck: cannot call `bad!` here: it allocates in the active arena and may store an allocation through this argument
+branded_pool_param_str_reject|check-fail|tests/safety/branded_pool_param_str_reject.tl|-|typecheck: cannot call `bad!` here: it allocates in the active arena and may store an allocation through this argument
+branded_pool_mutated_local_str_reject|check-fail|tests/safety/branded_pool_mutated_local_str_reject.tl|-|the ownership checker does not support a construct in this function body
+branded_pool_branch_outer_str_reject|check-fail|tests/safety/branded_pool_branch_outer_str_reject.tl|-|typecheck: cannot call `bad!` here: it allocates in the active arena and may store an allocation through this argument
+branded_pool_field_mutref_deref_reject|check-fail|tests/safety/branded_pool_field_mutref_deref_reject.tl|-|mutable reference referent type is invariant
+branded_pool_field_mutref_direct_reject|check-fail|tests/safety/branded_pool_field_mutref_direct_reject.tl|-|the ownership checker does not support a construct in this function body
+branded_pool_field_mutref_reborrow_reject|check-fail|tests/safety/branded_pool_field_mutref_reborrow_reject.tl|-|is not Copy
+branded_pool_holder_mutref_field_reject|check-fail|tests/safety/branded_pool_holder_mutref_field_reject.tl|-|typecheck: cannot call `fill!` here: it allocates in the active arena and may store an allocation through this argument
+branded_pool_tuple_unbranded_elem_reject|check-fail|tests/safety/branded_pool_tuple_unbranded_elem_reject.tl|-|typecheck: cannot call `push-ref!` here: it allocates in the active arena and may store an allocation through this argument
+branded_pool_with_escape_push_reject|check-fail|tests/safety/branded_pool_with_escape_push_reject.tl|-|typecheck: cannot call `push-ref!` here: it allocates in the active arena and may store an allocation through this argument
+branded_pool_phase_field_reject|check-fail|tests/safety/branded_pool_phase_field_reject.tl|-|arena.phase requires a direct arena owner
+branded_pool_phase_owner_push_reject|check-fail|tests/safety/branded_pool_phase_owner_push_reject.tl|-|typecheck: cannot call `push-ref!` here: it allocates in the active arena and may store an allocation through this argument
+branded_pool_global_store_in_arena_reject|check-fail|tests/safety/branded_pool_global_store_in_arena_reject.tl|-|typecheck: cannot call `save-g!` here: it allocates in the active arena and may store an allocation into a global
+branded_pool_closure_outer_capture_reject|check-fail|tests/safety/branded_pool_closure_outer_capture_reject.tl|-|typecheck: cannot call `bad!` here: it allocates in the active arena and may store an allocation through this argument
+branded_pool_builder_local_with_arena_reject|check-fail|tests/safety/branded_pool_builder_local_with_arena_reject.tl|-|region-tagged value cannot escape with-arena
+branded_pool_builder_wrong_brand_reject|check-fail|tests/safety/branded_pool_builder_wrong_brand_reject.tl|-|does not outlive required lifetime
+branded_pool_builder_ref_lifetime_reject|check-fail|tests/safety/branded_pool_builder_ref_lifetime_reject.tl|-|the ownership checker does not support a construct in this function body
+branded_pool_return_local_vec_ref_reject|check-fail|tests/safety/branded_pool_return_local_vec_ref_reject.tl|-|cannot return a reference to local
+branded_pool_return_ref_struct_string_reject|check-fail|tests/safety/branded_pool_return_ref_struct_string_reject.tl|-|type mismatch
+branded_pool_return_ref_struct_str_reject|check-fail|tests/safety/branded_pool_return_ref_struct_str_reject.tl|-|cannot return a reference to local
+branded_pool_return_ref_struct_i64_reject|check-fail|tests/safety/branded_pool_return_ref_struct_i64_reject.tl|-|reference value would escape lexical scope
+branded_pool_steal_shared_ref_same_brand_reject|check-fail|tests/safety/branded_pool_steal_shared_ref_same_brand_reject.tl|-|is not Copy
+branded_pool_forge_bare_arena_current_reject|check-fail|tests/safety/branded_pool_forge_bare_arena_current_reject.tl|-|type mismatch
+branded_pool_bare_arena_param_in_arena_reject|check-fail|tests/safety/branded_pool_bare_arena_param_in_arena_reject.tl|-|typecheck: cannot call `via-bare` here: it allocates in the active arena and may store an allocation into a global
