@@ -19371,9 +19371,14 @@
   [loaded : ResultCompilerLoadWithPaths]) : ResultCompilerLoadWithPaths
   (match loaded
     [(Ok decls paths modules seen)
-      (if (= (sym_i64_env.sym-i64-lookup-id-or (& seen) name -1) entry)
-        (compiler-load-name-entry-rows decls paths modules seen entry name)
-        (Ok decls paths modules seen))]
+      (cond
+        [(and
+            (> decls.len 0)
+            (= (sym_i64_env.sym-i64-lookup-id-or (& seen) name -1) entry))
+          (compiler-load-name-entry-rows decls paths modules seen entry name)]
+        [(>= name 0)
+          (Ok decls paths modules (sym_i64_env.sym-i64-bind-id seen name entry))]
+        [else (Ok decls paths modules seen)])]
     [(Err diag) (Err diag)]))
 
 (define (compiler-load-entry-key-id [name-id : i64]) : i64
