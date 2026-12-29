@@ -109086,6 +109086,11 @@
 (define tc-arena-store-handle-key : i64
   -4611686018427387905)
 
+;; The key a function writes when a non-Copy `PtrWrite` targets a pointer not
+;; rooted in a writable parameter, fresh local, or owned `ArrayData`.
+(define tc-arena-store-ptr-write-key : i64
+  -4611686018427387906)
+
 ;; Expression `id` names local `name`: record for the queries about it what it
 ;; is here, a lambda's node or the union (macro copies of `id` may disagree).
 ;; With `id` -1 the local is assigned or mutably borrowed instead, so a lambda
@@ -110236,7 +110241,13 @@
         (tc-global-effect-graph-add-write!
           (&mut collector.graph)
           collector.storer
-          key)))))
+          key)))
+    (when
+      (and (= collector.flowing 0) (= (bit-and known 20) 20))
+      (tc-global-effect-graph-add-write!
+        (&mut collector.graph)
+        collector.storer
+        tc-arena-store-ptr-write-key))))
 
 ;; `node` stores `value` in or through local `name`, or (-1) borrows it mutably.
 (define (tc-arena-store-name-change!
@@ -110493,6 +110504,131 @@
       (or
         (= kind (csym.compiler-symbol-kind-defstruct))
         (= kind (csym.compiler-symbol-kind-enum-variant))))))
+
+;; Whether `ty` is an owned (non-reference, non-pointer, lifetime-free) value
+;; whose backing array pointer from `(__tl_array-data ...)` cannot alias a
+;; global.
+(define (tc-arena-store-owned-array-root?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]) : bool
+  (let
+    [resolved : ast.AstType (tc-type-strip-region (tc-resolve-type-ref ctx ty))]
+    (match (& resolved)
+      [(or (StructArgs _ _) (EnumArgs _ _)) false]
+      [_
+        (and
+          (not (tc-type-contains-reference? (& resolved)))
+          (not
+            (tc-type-reaches-writable-storage?
+              ctx
+              (& resolved)
+              -1
+              false
+              true
+              Nil)))])))
+
+;; Whether raw-pointer write target `id` is rooted only in a writable parameter,
+;; a fresh unreassigned local array/place, or an owned backing array reached
+;; through `(__tl_array-data ...)` (so a `PtrWrite` through it cannot target a
+;; global). Any local binding traversed is guarded with fact 16 in
+;; `collector.locals`, so a mutation before or after marks a global store.
+(define (tc-arena-store-ptr-local?
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [node : i64]
+  [id : i64]
+  [limit : i64]
+  [depth : i64]
+  [in-array-data? : bool]) : bool
+  (when (or (< id 0) (> depth 8)) (return false))
+  (let
+    [peeled : i64 (tc-peel-wrapper-id ctx id)]
+    (when (< peeled 0) (return false))
+    (match (tc-context-expr-get ctx peeled)
+      [(or (MakeArray _ _) (MakeArrayUninit _ _) (FixedMakeArray _ _) (Array _)
+           (DynArray _) (Box _))
+        true]
+      [(ArrayData base)
+        (tc-arena-store-ptr-local?
+          ctx
+          collector
+          node
+          base
+          limit
+          (+ depth 1)
+          true)]
+      [(or (PtrOffset base _) (PtrCast base _) (StructGet base _)
+           (TupleRef base _) (BoxGet base) (BoxTake base) (ArrayRef base _))
+        (tc-arena-store-ptr-local?
+          ctx
+          collector
+          node
+          base
+          limit
+          (+ depth 1)
+          in-array-data?)]
+      [(PtrAddrOf place)
+        (let
+          [target : i64 (tc-peel-wrapper-id ctx place)]
+          (if (< target 0)
+            false
+            (match (tc-context-expr-get ctx target)
+              [(Var name)
+                (>= (tc-global-effect-binding-index collector name limit) 0)]
+              [_
+                (tc-arena-store-ptr-local?
+                  ctx
+                  collector
+                  node
+                  target
+                  limit
+                  (+ depth 1)
+                  in-array-data?)])))]
+      [(Var name)
+        (let
+          [idx : i64 (tc-global-effect-binding-index collector name limit)]
+          (if (< idx 0)
+            false
+            (match (tc-global-effect-binding collector idx)
+              [(Binding _ ty init)
+                (if (< idx collector.params)
+                  (match ty
+                    [(Some pty)
+                      (or
+                        (tc-type-reaches-writable-storage?
+                          ctx
+                          (& pty)
+                          -1
+                          false
+                          true
+                          Nil)
+                        (and
+                          in-array-data?
+                          (tc-arena-store-owned-array-root? ctx (& pty))))]
+                    [_ false])
+                  (if (and
+                    in-array-data?
+                    (match ty
+                      [(Some lty)
+                        (tc-arena-store-owned-array-root? ctx (& lty))]
+                      [_ false]))
+                    true
+                    (if (< init 0)
+                      false
+                      (begin
+                        (when
+                          (not in-array-data?)
+                          (set! collector.storer node)
+                          (tc-arena-store-note-local! collector init 16))
+                        (tc-arena-store-ptr-local?
+                          ctx
+                          collector
+                          node
+                          init
+                          idx
+                          (+ depth 1)
+                          in-array-data?)))))])))]
+      [_ false])))
 
 ;; `node` may store `value` (-1: a fresh allocation, as container growth
 ;; does) into a slot of type `slot` rooted at `root` (-1: through a pointer
@@ -111969,17 +112105,43 @@
         (tc-global-effect-raw-operand! collector place)
         (tc-global-effect-scan! ctx collector node place false)]
       [(PtrWrite ptr value)
-        (tc-arena-store-effect!
-          (deref ctx)
-          collector
-          node
-          -1
-          value
-          (tc-global-effect-ptr-referent-type
-            (deref ctx)
-            collector
-            ptr
-            collector.bindings.len))
+        (let
+          [slot : ast.AstMaybeType
+            (tc-global-effect-ptr-referent-type
+              (deref ctx)
+              collector
+              ptr
+              collector.bindings.len)]
+          (tc-arena-store-effect! (deref ctx) collector node -1 value slot)
+          (when
+            (and
+              collector.arena
+              (not collector.prefix-only)
+              (not collector.address-only)
+              (= collector.flowing 0)
+              (not (tc-arena-store-copy? (deref ctx) slot))
+              (not
+                (and
+                  (>= value 0)
+                  (=
+                    (tc-arena-store-origin!
+                      (deref ctx)
+                      collector
+                      (tc-arena-store-node (deref ctx) value))
+                    0)))
+              (not
+                (tc-arena-store-ptr-local?
+                  (deref ctx)
+                  collector
+                  node
+                  ptr
+                  collector.bindings.len
+                  0
+                  false)))
+            (tc-global-effect-graph-add-write!
+              (&mut collector.graph)
+              node
+              tc-arena-store-ptr-write-key)))
         (tc-global-effect-scan! ctx collector node ptr false)
         (tc-global-effect-scan! ctx collector node value false)]
       [(ArrayTake place live index)
@@ -115149,7 +115311,7 @@
                 ;; A handle it can hold is the arena itself (#11921).
                 (and
                   (tc-type-allocation-free? ctx referent stack)
-                  (not (tc-type-can-hold-arena-handle? ctx referent Nil))))))))]
+                  (not (tc-type-arena-handle? ctx referent Nil true))))))))]
     [(Ref _ inner)
       (tc-type-reaches-writable-storage?
         ctx
@@ -115161,7 +115323,7 @@
     [(or (Ptr inner) (MutPtr inner))
       (or
         (not (tc-type-allocation-free? ctx (ast.ty-node-get inner) stack))
-        (tc-type-can-hold-arena-handle? ctx (ast.ty-node-get inner) Nil)
+        (tc-type-arena-handle? ctx (ast.ty-node-get inner) Nil true)
         (and
           include-cfunc?
           (tc-type-reaches-writable-storage?
@@ -119327,6 +119489,42 @@
           false)]
       [_ true])))
 
+;; Propagate reachability from an assumed bucket strictly through bucket nodes
+;; and `Extern` interface summaries, never stepping through this program's own
+;; declarations or lambdas so non-bucket callees (like `push-ref!`) cannot
+;; bleed their own `through? = true` into callers without writable parameters.
+(define (tc-arena-store-assumed-reach!
+  [g : (& g global_effects.Graph)]
+  [indirect : i64]
+  [is-extern : (& is-extern (__tl_dyn-array bool))]
+  [is-lambda : (& is-lambda (__tl_dyn-array bool))]
+  [v : (&mut v (__tl_dyn-array bool))]) : unit
+  (let
+    [n (array-length v)]
+    [ch true]
+    (while ch
+      (set! ch false)
+      (for [i (iterator.range 0 g.callee-nodes.len)]
+        (let
+          [cl (effect_words.get (& g.callee-nodes) i 0)]
+          [cur (array-ref g.callers cl)]
+          (when (or (< cl 0) (>= cl n) (array-ref v cl)) (set! cur 0))
+          (while (!= cur 0)
+            (let
+              [e (global_effects.link-at (& g.links) (- cur 1))]
+              (when
+                (and
+                  (>= e.node 0)
+                  (< e.node n)
+                  (array-ref v e.node)
+                  (if (< e.node indirect)
+                    (array-ref is-extern e.node)
+                    (not (array-ref is-lambda e.node))))
+                (set! (array-ref v cl) true)
+                (set! ch true)
+                (break))
+              (set! cur e.next))))))))
+
 ;; A module interface names the buckets whose function values its arena checks
 ;; took to store nothing where it would outlive an arena (`tc-arena-store-assume!`).
 ;; Which they are is up to the program, so this one checks its own functions
@@ -119345,7 +119543,7 @@
           (deref state).count)]
       [buckets : effect_words.Vec (effect_words.new)]
       [own : effect_words.Vec (effect_words.new)]
-      [marker : i64 (- -1 (shl 1 50))]
+      [lambdas : effect_words.Vec (effect_words.new)]
       (for [at (iterator.range 0 facts.arena-assumed.len)]
         (let
           [slot : i64 (array-ref facts.arena-assumed.slots at)]
@@ -119367,67 +119565,96 @@
           state
           (effect_words.get (& buckets) at 0)
           true))
-      (for [index (iterator.range 0 indirect)]
-        (match (csym.compiler-symbols-decl-at-index
-          (tc-context-symbols ctx)
-          index)
-          [(Ok (Extern _ _ _ _ _)) unit]
-          [(Ok _) (effect_words.push-ref! (&mut own) index)]
-          [(Err _) unit]))
-      ;; Collecting the buckets makes the nodes of this program's lambdas.
-      (tc-arena-store-lambda-nodes! state (&mut own))
-      ;; Mark those of this program's own that may store.
-      (for [at (iterator.range 0 (effect_words.len (& own)))]
-        (let
-          [node : i64 (effect_words.get (& own) at 0)]
+      (let
+        [n : i64 (array-length (tc-arena-store-query-graph state).callers)]
+        [is-extern : (__tl_dyn-array bool) (__tl_make-array bool indirect)]
+        [is-lambda : (__tl_dyn-array bool) (__tl_make-array bool n)]
+        (for [index (iterator.range 0 indirect)]
           (when
-            (tc-arena-store-stores?
-              state
-              indirect
-              node
-              (tc-arena-store-assumed-through? ctx indirect node))
-            (let
-              [graph : global_effects.Graph (tc-arena-store-query-graph state)]
-              [enclosing : i64 (arena.tl_arena_current)]
-              (unsafe
-                (arena.tl_arena_set (deref state).arena))
-              (global_effects.add-write! (&mut graph) node marker)
-              (tc-arena-store-set-query-graph! state graph)
-              (unsafe
-                (arena.tl_arena_set enclosing))))))
-      (for [at (iterator.range 0 (effect_words.len (& buckets)))]
-        (let
-          [path : effect_words.Vec
-            (tc-arena-store-witness!
-              state
-              (effect_words.get (& buckets) at 0)
-              marker)]
-          [found : i64
-            (effect_words.get (& path) (- (effect_words.len (& path)) 1) -1)]
-          (if (< found 0)
-            (tc-arena-store-assume! state (effect_words.get (& buckets) at 0))
-            (let
-              [message : String
-                (tc-kind-message
-                  (RegionEscape)
-                  (str_cat.str-cat
-                    "typecheck: `"
-                    (tc-global-effect-node-name ctx found)
-                    "` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own (via "
-                    (tc-arena-store-chain ctx (& path))
-                    "); region value would escape"))]
-              (cdiag.compiler-diagnostic-list-push!
-                out
-                (match (csym.compiler-symbols-decl-at-index
-                  (tc-context-symbols ctx)
-                  found)
-                  [(Ok decl)
-                    (tc-decl-diag
-                      (tc-context-pools-ref (& ctx))
-                      (& decl)
-                      message)]
-                  [(Err _) (tc-diag-at-start message)]))
-              (return unit))))))))
+            (csym.compiler-symbols-decl-valid-index?
+              (tc-context-symbols ctx)
+              index)
+            (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+              (tc-context-symbols ctx)
+              index)
+              [(Extern _ _ _ _ _) (set! (array-ref is-extern index) true)]
+              [_ (effect_words.push-ref! (&mut own) index)])))
+        ;; Collecting the buckets makes the nodes of this program's lambdas.
+        (tc-arena-store-lambda-nodes! state (&mut lambdas))
+        (for [at (iterator.range 0 (effect_words.len (& lambdas)))]
+          (let
+            [node : i64 (effect_words.get (& lambdas) at 0)]
+            (when
+              (and (>= node 0) (< node n))
+              (set! (array-ref is-lambda node) true))
+            (effect_words.push-ref! (&mut own) node)))
+        (for [at (iterator.range 0 (effect_words.len (& buckets)))]
+          (let
+            [bucket : i64 (effect_words.get (& buckets) at 0)]
+            [graph : global_effects.Graph (tc-arena-store-query-graph state)]
+            [vis : (__tl_dyn-array bool) (__tl_make-array bool n)]
+            [found : i64 -1]
+            (when
+              (and (>= bucket 0) (< bucket n))
+              (set! (array-ref vis bucket) true)
+              (tc-arena-store-assumed-reach!
+                (& graph)
+                indirect
+                (& is-extern)
+                (& is-lambda)
+                (&mut vis)))
+            (for [i (iterator.range 0 (effect_words.len (& own)))]
+              (let
+                [node : i64 (effect_words.get (& own) i 0)]
+                (when
+                  (and
+                    (>= node 0)
+                    (< node n)
+                    (array-ref vis node)
+                    (or
+                      (tc-arena-store-stores?
+                        state
+                        indirect
+                        node
+                        (tc-arena-store-assumed-through? ctx indirect node))
+                      (>
+                        (effect_words.len
+                          (&
+                            (tc-arena-store-witness!
+                              state
+                              node
+                              tc-arena-store-ptr-write-key)))
+                        0)))
+                  (set! found node)
+                  (break))))
+            (if (< found 0)
+              (tc-arena-store-assume! state bucket)
+              (let
+                [path : effect_words.Vec (effect_words.new)]
+                (effect_words.push-ref! (&mut path) bucket)
+                (effect_words.push-ref! (&mut path) found)
+                (let
+                  [message : String
+                    (tc-kind-message
+                      (RegionEscape)
+                      (str_cat.str-cat
+                        "typecheck: `"
+                        (tc-global-effect-node-name ctx found)
+                        "` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own (via "
+                        (tc-arena-store-chain ctx (& path))
+                        "); region value would escape"))]
+                  (cdiag.compiler-diagnostic-list-push!
+                    out
+                    (match (csym.compiler-symbols-decl-at-index
+                      (tc-context-symbols ctx)
+                      found)
+                      [(Ok decl)
+                        (tc-decl-diag
+                          (tc-context-pools-ref (& ctx))
+                          (& decl)
+                          message)]
+                      [(Err _) (tc-diag-at-start message)]))
+                  (return unit))))))))))
 
 ;; Check queued runtime global initializers against same-module runtime globals
 ;; initialized at or after each root, using the shared effect graph and

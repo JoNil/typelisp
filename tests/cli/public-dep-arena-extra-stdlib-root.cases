@@ -14,15 +14,18 @@ end-file
 file dep/src/lib.tl
 (module dep.src.lib)
 (import stdlib.arena)
-(import stdlib.vector)
-(import (vector.vector String core) as svec)
 
 (define (run-made [get : (-> (-> i64 i64))]) : i64
   (let [g (get)] (with-arena z (g 1))))
 
 (define (run-write
-  [get : (-> (-> (&mut svec.Vec) i64))]
-  [out : (&mut svec.Vec)]) : i64
+  [get : (-> (-> (&mut (Slice String)) i64))]
+  [out : (&mut (Slice String))]) : i64
+  (let [g (get)] (with-arena z (g out))))
+
+(define (run-slice-arena
+  [get : (-> (-> (&mut (Slice arena.Arena)) i64))]
+  [out : (&mut (Slice arena.Arena))]) : i64
   (let [g (get)] (with-arena z (g out))))
 end-file
 file r-named/extra.tl
@@ -62,14 +65,12 @@ file r-safe/extra.tl
 end-file
 file r-arg-store/extra.tl
 (import stdlib.string)
-(import stdlib.vector)
-(import (vector.vector String core) as svec)
 
-(define (store-arg [dst : (&mut svec.Vec)]) : i64
-  (svec.push-ref! dst (string.append "aaaaaaaa" "bbbbbbbb"))
+(define (store-arg [dst : (&mut (Slice String))]) : i64
+  (set! (array-ref dst 0) (string.append "aaaaaaaa" "bbbbbbbb"))
   1)
 
-(define (make-writer) : (-> (&mut svec.Vec) i64) store-arg)
+(define (make-writer) : (-> (&mut (Slice String)) i64) store-arg)
 end-file
 file r-local-vec/extra.tl
 (import stdlib.string)
@@ -82,6 +83,38 @@ file r-local-vec/extra.tl
     (+ n (svec.len (& items)))))
 
 (define (make-function) : (-> i64 i64) build-local)
+end-file
+file r-slice-arena/extra.tl
+(import stdlib.arena)
+
+(define (capture-arena [dst : (&mut (Slice arena.Arena))]) : i64
+  (set! (array-ref dst 0) (arena.current))
+  1)
+
+(define (make-capturer) : (-> (&mut (Slice arena.Arena)) i64) capture-arena)
+end-file
+file r-global-ptr/extra.tl
+(import stdlib.string)
+
+(define slot-cell : (__tl_dyn-array String) (__tl_make-array String 1))
+(define g-ptr : (MutPtr String) (unsafe (__tl_array-data slot-cell)))
+
+(define (save-ptr [n : i64]) : i64
+  (unsafe (ptr-write! g-ptr (string.append "aaaaaaaa" "bbbbbbbb")))
+  n)
+
+(define (make-function) : (-> i64 i64) save-ptr)
+end-file
+file r-fs-dir/extra.tl
+(import stdlib.fs)
+
+(define (count-dir [n : i64]) : i64
+  (match (fs.try-read-dir ".")
+    [(OkIoStringVector names)
+      (+ n (if (>= (fs.string-vector-len (& names)) 0) 1 0))]
+    [(ErrIoStringVector _) n]))
+
+(define (make-function) : (-> i64 i64) count-dir)
 end-file
 file app-named/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
@@ -141,17 +174,15 @@ end-file
 file app-arg-store/src/main.tl
 (import stdlib.arena)
 (import stdlib.string)
-(import stdlib.vector)
-(import (vector.vector String core) as svec)
 (import dep.src.lib as dep)
 (import stdlib.extra as mine)
 
 (define (main) : i64
-  (let [saved : svec.Vec (svec.new)]
-    (let [r (dep.run-write mine.make-writer (&mut saved))] unit)
+  (let [saved : (Array String 1) (array "")]
+    (let [r (dep.run-write mine.make-writer (slice-mut-view saved 0 1))] unit)
     (with-arena y
       (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
-        (if (= (svec.len (& saved)) 1) 42 7)))))
+        (if (string.string=? (array-ref saved 0) "aaaaaaaabbbbbbbb") 42 7)))))
 end-file
 file app-local-vec/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
@@ -159,6 +190,49 @@ file app-local-vec/typelisp.pkg
 end-file
 file app-local-vec/src/main.tl
 (import stdlib.arena)
+(import dep.src.lib as dep)
+(import stdlib.extra as mine)
+
+(define (main) : i64
+  (if (= (dep.run-made mine.make-function) 2) 42 7))
+end-file
+file app-slice-arena/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app-slice-arena/src/main.tl
+(import stdlib.arena)
+(import dep.src.lib as dep)
+(import stdlib.extra as mine)
+
+(define (main) : i64
+  (let [slots : (Array arena.Arena 1) (array (arena.current))]
+    (let [r (dep.run-slice-arena mine.make-capturer (slice-mut-view slots 0 1))] unit)
+    42))
+end-file
+file app-global-ptr/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app-global-ptr/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as dep)
+(import stdlib.extra as mine)
+
+(define (main) : i64
+  (let [r (dep.run-made mine.make-function)] unit)
+  (with-arena y
+    (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? (unsafe (ptr-read mine.g-ptr)) "aaaaaaaabbbbbbbb")
+        42
+        7))))
+end-file
+file app-fs-dir/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app-fs-dir/src/main.tl
 (import dep.src.lib as dep)
 (import stdlib.extra as mine)
 
@@ -208,4 +282,26 @@ run run --manifest-path "{{dir}}/app-local-vec/typelisp.pkg" --target {{host-tar
 exit 42
 step local-vec-second-root-src
 run run --manifest-path "{{dir}}/app-local-vec/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/r-local-vec" --opt-level 0
+exit 42
+step slice-arena-second-root
+run check --manifest-path "{{dir}}/app-slice-arena/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/r-slice-arena"
+exit 1
+stderr contains error[E0205]: typecheck: `capture-arena` may store an allocation where it would outlive an arena
+step slice-arena-second-root-src
+run check --manifest-path "{{dir}}/app-slice-arena/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/r-slice-arena"
+exit 1
+stderr contains error[E0205]: typecheck: `capture-arena` may store an allocation where it would outlive an arena
+step global-ptr-second-root
+run check --manifest-path "{{dir}}/app-global-ptr/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/r-global-ptr"
+exit 1
+stderr contains error[E0205]: typecheck: `save-ptr` may store an allocation where it would outlive an arena
+step global-ptr-second-root-src
+run check --manifest-path "{{dir}}/app-global-ptr/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/r-global-ptr"
+exit 1
+stderr contains error[E0205]: typecheck: `save-ptr` may store an allocation where it would outlive an arena
+step fs-dir-second-root
+run run --manifest-path "{{dir}}/app-fs-dir/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/r-fs-dir" --opt-level 0
+exit 42
+step fs-dir-second-root-src
+run run --manifest-path "{{dir}}/app-fs-dir/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/r-fs-dir" --opt-level 0
 exit 42
