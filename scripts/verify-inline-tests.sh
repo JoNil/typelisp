@@ -888,7 +888,10 @@ inline_test_run_part() {
     if [ -f "$WORKDIR/$_pool_job.combined" ]; then
         _pool_phase=batch-run-combined
         set -- "$@" --combined
-        if [ "$INLINE_TEST_JOBS" -gt 1 ]; then
+        # Only the audited no-prebuilt stdlib cohort runs tests concurrently;
+        # other combined chunks contain tests with fixed relative paths.
+        if [ "$INLINE_TEST_JOBS" -gt 1 ] &&
+            [ -f "$WORKDIR/$_pool_job.no-prebuilt-stdlib" ]; then
             set -- "$@" --jobs "$INLINE_TEST_JOBS"
         fi
     fi
