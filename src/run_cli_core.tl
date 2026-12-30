@@ -1,11 +1,16 @@
-(import package_profile_core as pkg_profile)
-
 ;; run_cli_core.tl - Selfhost run command logic.
 ;;
 ;; Source-file runs build and execute in-process through stdlib fs/process
-;; helpers. Package runs reuse the package build path, then execute the emitted
-;; binary artifact. `--direct` remains accepted as a compatibility no-op.
+;; helpers. Package runs reuse the package build path, hand off the exact
+;; move-only verified `#7616` runtime generation, and execute through `#7664`
+;; `materialize-run-snapshot!` + `run-executable-snapshot!` (never launching
+;; conventional `target/<profile>` view copies). `--direct` remains accepted as
+;; a compatibility no-op.
 (import compiler_backend_state as be_state)
+(import build_artifact_transaction as txn)
+(import build_consumer_snapshot as snap)
+(import stdlib.byte_buf)
+(import stdlib.fs_rooted as rooted)
 (import stdlib.io)
 (import stdlib.process)
 (import cli_event_core as events)
@@ -227,48 +232,96 @@
           inline-test-status))
       doctest-status)))
 
-(define (run-cli-run-package-artifact
-  [bin-path : String]
+(define (run-cli-never-cancel) : bool
+  false)
+
+(define (run-cli-forward-output [stdout : (& str)] [stderr : (& str)])
+  (:cold) : unit
+  (when
+    (> (string.string-length stdout) 0)
+    (if (events.machine?)
+      (io.stderr-write (byte_buf.str-as-bytes stdout))
+      (io.stdout-write (byte_buf.str-as-bytes stdout))))
+  (when
+    (> (string.string-length stderr) 0)
+    (io.stderr-write (byte_buf.str-as-bytes stderr))))
+
+(define (run-cli-run-verified-generation
+  [gen : txn.VerifiedSupportGeneration]
+  [scratch-parent : (& str)]
+  [package-name : (& str)]
   [target : be_state.CompilerBackendTarget]
   [runtime-args : process.ProcessStringList])
   (:cold) : i64
-  (match (build_run_core.source-tool-run-executable-inherit
-    (string.copy (& bin-path))
-    target
-    runtime-args)
-    [(OkProcessOutput output)
-      (let
-        [status : i64 (process.output-status output)]
-        status)]
-    [(ErrProcessOutput error)
-      (events.report-error
-        (str_cat.str-cat
-          "Error: failed to run executable '"
-          bin-path
-          "' for target "
-          (build_run_core.source-tool-target-name target)
-          ": "
-          (process.error-message error)))
-      1]))
-
-(define (run-cli-package-artifact-path
-  [manifest-path : String]
-  [manifest : (& load.CompilerPkgManifest)]
-  [profile : pkg_profile.PackageProfile]
-  [target : be_state.CompilerBackendTarget])
-  (:cold) : String
   (let
-    [normalized-path : String
-      (build_cli_core.build-package-normalize-manifest-path manifest-path)]
-    [manifest-dir : String (load.compiler-load-dirname normalized-path)]
-    [artifacts : build_cli_core.BuildPackageArtifactPaths
-      (build_cli_core.build-package-artifact-paths
-        (& manifest-dir)
-        (& manifest.name)
-        (load.clone-compiler-pkg-kind (& manifest.kind))
-        profile
-        target)]
-    (build_cli_core.build-package-runtime-artifact-path artifacts)))
+    [mut-gen : txn.VerifiedSupportGeneration gen]
+    [dest-name : String
+      (match target
+        [(Windows) "r.exe"]
+        [(Linux) "r"])]
+    [cfg : snap.SnapshotConfig (snap.default-snapshot-config)]
+    [materialized : snap.SnapshotResult
+      (snap.materialize-run-snapshot!
+        scratch-parent
+        (& cfg)
+        (&mut mut-gen)
+        "executable"
+        "runtime"
+        (& dest-name)
+        run-cli-never-cancel)]
+    [_closed : rooted.Outcome (txn.close-verified-generation! mut-gen)]
+    (match materialized
+      [(SnapshotErr _)
+        (events.report-error
+          (str_cat.str-cat
+            "Error: failed to materialize verified executable for package '"
+            (string.copy package-name)
+            "' for target "
+            (build_run_core.source-tool-target-name target)))
+        1]
+      [(SnapshotOkResult snapshot)
+        (let
+          [report : snap.SnapshotProcessReport
+            (snap.run-executable-snapshot!
+              snapshot
+              runtime-args
+              (process.ProcessNoString)
+              (process.env-empty)
+              run-cli-never-cancel)]
+          (run-cli-forward-output (& report.stdout) (& report.stderr))
+          (match report.status
+            [(ProcessSucceeded)
+              (if (snap.cleanup-ok? (& report.cleanup))
+                0
+                (begin
+                  (events.report-error
+                    (str_cat.str-cat
+                      "Error: failed to clean run snapshot for package '"
+                      (string.copy package-name)
+                      "'"))
+                  1))]
+            [(ProcessNonZeroExit code) code]
+            [(ProcessCancelled)
+              (events.report-error
+                (str_cat.str-cat
+                  "Error: execution cancelled for package '"
+                  (string.copy package-name)
+                  "'"))
+              1]
+            [(or (ProcessStartFailed) (ProcessWaitFailed)
+                 (ProcessSnapshotClosed) (ProcessInvalidSnapshot))
+              (events.report-error
+                (str_cat.str-cat
+                  "Error: failed to run package '"
+                  (string.copy package-name)
+                  "' for target "
+                  (build_run_core.source-tool-target-name target)
+                  (if report.has-process-error
+                    (str_cat.str-cat
+                      ": "
+                      (process.error-message report.process-error))
+                    "")))
+              1]))])))
 
 (define (run-cli-run-package-from-path
   [manifest-path : String]
@@ -287,6 +340,7 @@
           "run: package manifest kind must be bin to execute")
         (return 1))
       (let
+        [package-name : String (string.copy (& manifest.name))]
         [graph-options : cli_option.CliCompileOptions
           (build_cli_core.build-package-graph-options
             (& manifest)
@@ -299,23 +353,21 @@
         [target : be_state.CompilerBackendTarget
           (build_run_core.source-tool-backend-target
             (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
-        [artifact-path : String
-          (run-cli-package-artifact-path
-            (string.copy (& manifest-path))
-            (& manifest)
-            (pkg_profile.clone-package-profile (& resolved.values.profile))
-            target)]
-        [build-status : i64
-          (build_cli_core.build-package-emit
-            (string.copy (& manifest-path))
-            manifest
-            graph-options
-            resolved
-            producer-identity
-            false)]
-        (if (= build-status 0)
-          (run-cli-run-package-artifact artifact-path target runtime-args)
-          build-status))]))
+        (match (build_cli_core.build-package-emit-for-run
+          (string.copy (& manifest-path))
+          manifest
+          graph-options
+          resolved
+          producer-identity
+          false)
+          [(BuildRunErr build-status) build-status]
+          [(BuildRunOk verified-gen scratch-parent)
+            (run-cli-run-verified-generation
+              verified-gen
+              (& scratch-parent)
+              (& package-name)
+              target
+              runtime-args)]))]))
 
 (define (run-cli-run-package
   [config : build_cli_core.BuildConfig]

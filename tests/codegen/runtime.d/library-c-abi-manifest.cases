@@ -128,23 +128,22 @@ sh ! cmp -s "{{dir}}/abi.2" "{{dir}}/abi.1"
 sh cp "{{out}}/calc.h" "{{dir}}/hdr.2"
 sh cp "{{out}}/calc.c-abi-manifest" "{{dir}}/man.2"
 
-step tamper-and-missing-views-rebuild
+step tamper-and-missing-views-stay-fresh-and-corrupt-gen-rebuilds
 sh rm "{{out}}/calc.h"
 run build --target {{host-target}}
-stdout contains Built
-same "{{out}}/calc.h" "{{dir}}/hdr.2"
+stdout contains Fresh
+test ! -e "{{out}}/calc.h"
 sh printf '/* tampered */\n' > "{{out}}/calc.h"
 run build --target {{host-target}}
-stdout contains Built
-same "{{out}}/calc.h" "{{dir}}/hdr.2"
+stdout contains Fresh
 sh printf 'typelisp-c-abi-manifest 2\nschema 2\n' > "{{out}}/calc.c-abi-manifest"
 run build --target {{host-target}}
-stdout contains Built
-same "{{out}}/calc.c-abi-manifest" "{{dir}}/man.2"
+stdout contains Fresh
 sh CCV_gen=$(find "{{out}}/.generations" -name m.c-abi-manifest | head -n 1)
 sh test -n "{{gen}}" && printf 'typelisp-c-abi-manifest 2\nschema 2\n' > "{{gen}}"
 run build --target {{host-target}}
 stdout contains Built
+same "{{out}}/calc.h" "{{dir}}/hdr.2"
 same "{{out}}/calc.c-abi-manifest" "{{dir}}/man.2"
 
 if-host linux
@@ -158,11 +157,9 @@ contains Target ABI: windows-x86_64 (Microsoft x64, LLP64)
 in file {{out}}/calc.c-abi-manifest
 contains target windows-x86_64
 contains archive calc.lib
-step host-after-cross-repairs-views
+step host-after-cross-stays-fresh
 run build --target linux-x86_64
-stdout contains Built
-same "{{out}}/calc.h" "{{dir}}/hdr.2"
-same "{{out}}/calc.c-abi-manifest" "{{dir}}/man.2"
+stdout contains Fresh
 end-if
 
 step retire-last-c-export

@@ -179,9 +179,9 @@ commands
   silent
   if !\$sent
     if (long) \$rax == -38
-      set \$at_publication_rename = \$_regex((char *) \$rsi, "^[.]stage-[0-9]+-[0-9]+\$") && \$_regex((char *) \$r10, "^[0-9a-f]{64}\$")
+      set \$at_publication_rename = \$_regex((char *) \$rsi, "^[.](tl-)?stage-[0-9]+-[0-9a-f]+(-[0-9]+)?\$") && \$_regex((char *) \$r10, "^[0-9a-f]{64}\$")
     else
-      if \$at_publication_rename && (long) \$rax == 0
+      if (long) \$rax == 0 && (\$at_publication_rename || (\$_regex((char *) \$rsi, "^[.](tl-)?stage-[0-9]+-[0-9a-f]+(-[0-9]+)?\$") && \$_regex((char *) \$r10, "^[0-9a-f]{64}\$")))
         set \$published = \$published + 1
       end
       if \$published == $generation_index
@@ -341,9 +341,9 @@ commands
   silent
   if !\$sent
     if (long) \$rax == -38
-      set \$at_publication_rename = \$_regex((char *) \$rsi, "^[.]stage-[0-9]+-[0-9]+\$") && \$_regex((char *) \$r10, "^[0-9a-f]{64}\$")
+      set \$at_publication_rename = \$_regex((char *) \$rsi, "^[.](tl-)?stage-[0-9]+-[0-9a-f]+(-[0-9]+)?\$") && \$_regex((char *) \$r10, "^[0-9a-f]{64}\$")
     else
-      if \$at_publication_rename && (long) \$rax == 0
+      if (long) \$rax == 0 && (\$at_publication_rename || (\$_regex((char *) \$rsi, "^[.](tl-)?stage-[0-9]+-[0-9a-f]+(-[0-9]+)?\$") && \$_regex((char *) \$r10, "^[0-9a-f]{64}\$")))
         set \$published = \$published + 1
       end
       if \$published == 2
