@@ -8870,14 +8870,27 @@
             [_ false]))]
       [(typed.TypedTypeValueResult.Err error) (Err (normalize-err-typed error))])))
 
+;; Whether `ty` is one or more `AstType.Region` tags wrapping an exclusive
+;; reference (`AstType.MutRef`).
+(define (normalize-region-mut-ref? [ty : (& ty ast.AstType)]) : bool
+  (match ty
+    [(ast.AstType.Region _ inner)
+      (let
+        [inner-ty : ast.AstType (ast.ty-node-get inner)]
+        (match (& inner-ty)
+          [(ast.AstType.MutRef _ _) true]
+          [(ast.AstType.Region _ _) (normalize-region-mut-ref? (& inner-ty))]
+          [_ false]))]
+    [_ false]))
+
 ;; Whether `place` is a binder that owns an arena-branded handle: it owns its
 ;; value (`typed.typed-binder-owns?`: a parameter, or a local typing noted) and
-;; is typed `(in r (&mut r T))` of an arena region `r`. This is the shape
-;; typing reads as the exclusive reference itself
-;; (`tc-selected-owned-handle-binder?` in compiler_typecheck_core.tl), so it is
-;; no view, where it is bound or when reassigned. A class erases only an
-;; arena's tag, so a region-tagged record of exclusive-reference class has an
-;; arena region.
+;; is a region-tagged exclusive reference whose arena tags were erased by its
+;; class (`reference == 2`). This is the shape typing reads as the exclusive
+;; reference itself (`tc-selected-owned-handle-binder?` in
+;; compiler_typecheck_core.tl), so it is no view, where it is bound or when
+;; reassigned. A class erases only arena tags, so a region-tagged record of
+;; exclusive-reference class has only arena regions outside its `&mut`.
 (define (normalize-owned-handle-binder!
   [w : (&mut w (NormalizeWalk s st l i))]
   [place : i64]) : NormalizeBool
@@ -8903,15 +8916,7 @@
               (return (Err (normalize-err-typed error)))])]
         (match (typed.typed-type-value-at! w.store w.lease type)
           [(typed.TypedTypeValueResult.Ok value)
-            (Ok
-              (and
-                owns?
-                (match value
-                  [(ast.AstType.Region region inner)
-                    (match (ast.ty-node-get inner)
-                      [(ast.AstType.MutRef lifetime _) (= lifetime region)]
-                      [_ false])]
-                  [_ false])))]
+            (Ok (and owns? (normalize-region-mut-ref? (& value))))]
           [(typed.TypedTypeValueResult.Err error)
             (Err (normalize-err-typed error))])))))
 
@@ -9346,13 +9351,13 @@
             (array-ref w.state.classes child-typed).referent
             (array-ref w.state.classes node.typed).referent)
           (match (typed.typed-type-value-at! w.store w.lease child-typed)
-            [(typed.TypedTypeValueResult.Ok (ast.AstType.Ref _ _)) true]
-            [(typed.TypedTypeValueResult.Ok (ast.AstType.MutRef _ _)) true]
-            [(typed.TypedTypeValueResult.Ok (ast.AstType.Region _ inner))
-              (match (ast.ty-node-get inner)
-                [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) true]
-                [_ false])]
-            [(typed.TypedTypeValueResult.Ok _) false]
+            [(typed.TypedTypeValueResult.Ok value)
+              (or
+                (match (& value)
+                  [(ast.AstType.MutRef _ _) true]
+                  [_ false])
+                (normalize-shared-reference-ast-type? (& value))
+                (normalize-region-mut-ref? (& value)))]
             [(typed.TypedTypeValueResult.Err error)
               (return (NormalizeRefPinResult.Err (normalize-err-typed error)))]))
         (return (NormalizeRefPinResult.Ok plain)))
