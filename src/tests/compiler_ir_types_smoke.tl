@@ -5920,18 +5920,18 @@
         (compiler_ir_types.clone-compiler-ir-instr (& (array-ref slots index)))))
     out))
 
-(define (compiler-ir-smoke-frame-copy-blocks [via : i64]) : compiler_ir_types.CompilerIrBlockList
+(define (compiler-ir-smoke-frame-copy-blocks [stored : i64]) : compiler_ir_types.CompilerIrBlockList
   (let
     [slots : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
       (__tl_make-array compiler_ir_types.CompilerIrBlock 1)]
     [instrs : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)
       (__tl_make-array
         (compiler_ir_types.CompilerIrInstr.AddrOf 2 1 1 (ast.AstType.I64))
-        (compiler_ir_types.CompilerIrInstr.Mov
-          3
-          (compiler_ir_types.CompilerIrValue.Var 2)
+        (compiler_ir_types.CompilerIrInstr.AddrOf 4 3 1 (ast.AstType.I64))
+        (compiler_ir_types.CompilerIrInstr.StorePtr
+          (compiler_ir_types.CompilerIrValue.Var 4)
+          (compiler_ir_types.CompilerIrValue.Var stored)
           (ast.AstType.I64))
-        (compiler_ir_types.CompilerIrInstr.AddrOf 4 via 1 (ast.AstType.I64))
         (compiler_ir_types.CompilerIrInstr.Load
           5
           (compiler_ir_types.CompilerIrValue.Var 4)
@@ -5947,15 +5947,14 @@
     (compiler_ir_types.CompilerIrBlockList.Array
       (compiler_ir_types.CompilerIrBlockSeq slots 1))))
 
-;; A frame address moved into an address-taken variable is in memory: loaded
-;; back through that variable's address it reaches the return (#11978 review).
-;; Through the address of the object itself the load reads no frame address.
+;; A frame address stored into another object is in memory: loaded back from
+;; there it reaches the return (#11978 review). A number stored there does not.
 (define (compiler-ir-smoke-frame-copy-failure) : i64
   (let
     [taken : compiler_ir_types.CompilerIrBlockList
-      (compiler-ir-smoke-frame-copy-blocks 3)]
+      (compiler-ir-smoke-frame-copy-blocks 2)]
     [plain : compiler_ir_types.CompilerIrBlockList
-      (compiler-ir-smoke-frame-copy-blocks 1)]
+      (compiler-ir-smoke-frame-copy-blocks 0)]
     (unless
       (compiler_ir_types.compiler-ir-blocks-frame-may-escape? (& taken))
       (return 1))
