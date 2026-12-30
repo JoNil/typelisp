@@ -5466,35 +5466,44 @@ Example:
   changes emitted compile-time metadata or code. A no-op reports both sides as
   `Fresh`, preserves bytes and modification times, and invokes no assembler,
   archiver, or linker.
-  A library publishes a target-specific `<runtime-artifact>.generation` record
-  beside its archive. Dependency builds use the profile's `deps` directory.
-  The record selects immutable metadata containing the interface and a
-  length-framed transcript of the build request, resolved inputs, providers,
-  outputs and any lint evidence. The transcript selects a native generation
-  for archive builds and a host generation when needed. Interface-only
-  checks can omit the native generation. Reuse requires a consistent selection
-  with verified sizes and SHA-256 digests for every selected component.
-  Conventional library outputs, including `.runtime-inputs`, are copies.
-  Library freshness, compile-time admission and dependency links use the
-  selected bytes. A package link uses the archive bound to the same selection
-  as its dependency interface and host image. The archive's SHA-256 digest
-  contributes to executable freshness even when its conventional copy is
-  absent. Metadata and artifact events retain the conventional paths.
-  An executable package publishes its runtime outputs as one immutable
-  generation below `target/<profile>/.generations`, bound by size and SHA-256
-  and selected by the atomically replaced `<runtime-artifact>.generation`
-  record; the conventional outputs are copies written after that record. The
-  record binds the SHA-256 of the versioned `typelisp-package-runtime-inputs-v5`
-  canonical freshness identity — derived from the one-shot validated canonical
-  native-link manifest, selected profile/tool identities, and typed
-  role/name/length/full-SHA-256 admitted content children (excluding host paths,
-  working directory, raw argv/env, inherited search variables, and sampled tool
-  digests) — so identical builds stay invariant across relocation, working
-  directory, and root spelling while invalidating on event-order, profile,
-  tool, input, debug, build-ID, or hardening changes. Each build checks every
-  generation file and copy against its SHA-256 binding, and any missing,
-  malformed, legacy v4, wrong-kind, or mismatching record, generation, or copy
-  rebuilds.
+  A library publishes one canonical UTF-8 v2 `<runtime-artifact>.generation`
+  record beside its archive (or in `target/<profile>/deps/` for dependency
+  builds), with zero absolute, conventional, stage, scratch, or
+  working-directory paths. The record selects immutable verified support
+  generations under the adjacent `.generations/<64-hex>/` directory: metadata
+  (the `.tli` interface and length-framed evidence transcript), an optional
+  native runtime generation (assembly, archive, and optional C-ABI header and
+  manifest; omitted by interface-only checks), and an optional host-TLCI
+  companion generation. Linux and Windows builds of one library under the same
+  profile coexist and share one unchanged immutable host-TLCI generation.
+  Freshness, compile-time admission, and dependency links verify and consume
+  strictly from the authoritative v2 record and immutable `.generations/`
+  bytes, never from conventional views; pathname-only external linkers
+  materialize verified archive bytes into private consumer snapshots
+  (`.generations/.tl-snap-*`) that auto-clean on exit and never leak into
+  records, freshness keys, or diagnostics.
+  An executable package publishes its runtime outputs (assembly, object,
+  executable, optional debug symbols, and `.runtime-inputs` sidecar) as one
+  immutable generation below `target/<profile>/.generations/<64-hex>/`, bound
+  by exact byte length, full SHA-256, and portable file mode, and selected by
+  an atomically replaced canonical UTF-8 v2 `<runtime-artifact>.generation`
+  record. The record binds the SHA-256 of the versioned
+  `typelisp-package-runtime-inputs-v5` canonical freshness identity — derived
+  from the one-shot validated canonical native-link manifest, selected
+  profile/tool identities, and typed role/name/length/full-SHA-256 admitted
+  content children (excluding host paths, working directory, raw argv/env,
+  inherited search variables, and sampled tool digests) — so identical builds
+  stay invariant across relocation, working directory, and root spelling while
+  invalidating on event-order, profile, tool, input, debug, build-ID, or
+  hardening changes. For both `bin` and `staticlib`, conventional
+  `target/<profile>` files are non-authoritative post-commit atomic copies
+  (never hard links) written only for changed sides: deleting or poisoning
+  conventional views never invalidates freshness, `run` (which executes the
+  verified generation via a private `.tl-snap-*` consumer snapshot), or
+  dependency consumption, and a post-commit view update failure is reported
+  separately without rolling back the committed record. Any missing, malformed,
+  legacy v1, wrong-kind, or damaged record or generation triggers a full
+  verified rebuild. Metadata and artifact events retain the conventional paths.
 - The optional top-level `(link ...)` section declares native link inputs for
   `bin` package builds, so a package that links system or vendored libraries
   does not need `(:link-lib ...)`/`(:link-search ...)`/`(:link-arg ...)`
@@ -7416,15 +7425,19 @@ runtime-sized buffers, reading through `array-ref` and writing through
   array at several offsets. Every backend mode keeps the scalar reference's
   result. A SIMD mode runs a body in scalar order when a gang, which performs
   each access for all of its lanes before the next access, could reorder two
-  accesses to one element. Distinct names cannot conflict, since a stored array
-  is owned or exclusively borrowed. This rule does not order two masked stores
-  that reach one array at different offsets: overlapping ordinary writes in
-  masked branches are rejected (see Masked varying control flow). A conflicting
+  accesses to one element. In safe code, distinct names cannot conflict, since a
+  stored array is owned or exclusively borrowed. This rule does not order two
+  masked stores that reach one array at different offsets: such overlapping
+  ordinary writes are rejected (see Masked varying control flow). A conflicting
   body that evaluates a lane identity or cross-lane form has no scalar order, so
   it keeps its gangs or is rejected. One that calls an imported SPMD helper is
   rejected, since the helper's package only provides its built specializations.
   AVX2 and AVX-512 reject a body of several stores that reads an array when a
   stored array has another access. Each diagnostic names both accesses.
+- Only `unsafe` code can make distinct names reach overlapping raw buffers. If
+  one lane then writes an element that another lane reads or writes through
+  another name, the result is unspecified and may differ between backend modes.
+  The programmer promises that this does not happen; it is not diagnosed.
 - The canonical destination index of a rank-1 `foreach` is the loop index or
   a simple uniform offset from it, such as `i`, `(+ base i)`, or `(- i base)`.
   Rank-2 domains use the row-major form above and `spmd-compact` the slot form
@@ -7739,7 +7752,8 @@ Masked varying control flow:
 - Varying `while` bodies follow the masked branch restrictions, including
   nested varying `if`/`match`/`while`. Uniform `while` inside masked
   branches, early exits, gather/scatter through index arrays inside masked
-  branches, overlapping ordinary writes, and general atomics are rejected.
+  branches, overlapping ordinary writes (stores to one array at different
+  offsets), and general atomics are rejected.
 - Unsupported constructs in masked branches are rejected at
   type-check/lowering time with diagnostics naming the SPMD
   masked-control-flow restriction. Scalar backend modes do not accept a
@@ -9580,11 +9594,15 @@ package metadata. Malformed images surface the tlci parse diagnostic.
 
 ##### 5.17.1.3 Package consumer admission and dispatch
 
-Package consumers open the selected images while walking the resolved
-dependency graph. They own their parsed images, keys, mappings, and status
-in one registry per compiler job. Normal source visibility, alias, and
-shadowing rules first resolve the macro declaration. Its physical
-defining-source provenance then identifies the
+Package consumers open the selected images strictly from each dependency's
+authoritative v2 `<runtime-artifact>.generation` record and verified immutable
+companion generation under `.generations/<64-hex>/` while walking the resolved
+dependency graph, keyed by immutable companion generation identity rather than
+conventional `.tlci` view paths (Linux and Windows builds of one library under
+the same profile share one unchanged host-TLCI generation). They own their
+parsed images, keys, mappings, and status in one registry per compiler job.
+Normal source visibility, alias, and shadowing rules first resolve the macro
+declaration. Its physical defining-source provenance then identifies the
 owning registry slot; a same-named declaration from another package cannot
 select that slot.
 
@@ -12796,7 +12814,17 @@ generation to the root package.
 `doc --test` checks TypeLisp fenced examples in documentation files, with
 `--batch <inputs.txt>` reading a newline-separated input list; `doc --html`
 renders HTML documentation. `clean` removes build artifacts for a source
-file or package; `--dry-run` lists artifacts without deleting them. `new`
+file or package; `--dry-run` lists artifacts without deleting them. In
+package mode, `clean` enumerates all profile directories under `target/`
+(skipping reserved `target/typelisp` and `target/doc` and never following
+symlinks or reparse points), removes only exact package-owned `.generation`
+records, conventional views across all targets (`bin` and `staticlib`,
+Linux and Windows, in root and `deps`), and non-active private stages, and
+reclaims `.generations/<64-hex>` only after proving unreachable from every
+surviving `.generation` record in that profile directory (failing closed on
+any malformed or unreadable surviving record, preserving sibling packages'
+records, views, and shared generations, and never reclaiming active writer
+or `.tl-snap-*` consumer snapshots). `new`
 and `init` scaffold a package, in a new directory and in the current
 directory respectively; `--lib` scaffolds a static library package. `check`
 type-checks a source file or package. `lsp` starts the stdio LSP

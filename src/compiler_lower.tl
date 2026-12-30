@@ -46452,12 +46452,11 @@
 ;;
 ;; Legality. The update reads the root's words as a value and assigns the
 ;; rebuilt value back to the root local, so it is right whenever the root's
-;; value holds the bytes the store through its address would change. By the IR
-;; rule for address-taken locals (docs/compiler-invariants.md), a local whose
-;; address is taken anywhere in the function is memory, not a value: reading
-;; `Var` loads its storage and assigning it stores there, so a write through an
-;; address, taken before the update or within the stored value, is seen by the
-;; read. The stored value is evaluated first and the root is read after it, so
+;; value holds the bytes the store through its address would change. Once the
+;; whole body is lowered, a local whose address was taken anywhere in it gets a
+;; home in memory (`lower-state-store-homes`): each read of the var becomes a load
+;; and each assignment a store, so a write through an address, taken before the
+;; update or within the stored value, is seen by the read. The stored value is evaluated first and the root is read after it, so
 ;; effects of the value on the root (a raw write through its address, a `&mut`
 ;; call borrow's write-back) are kept, as they are by the store through the
 ;; address. A root already marked address-taken, a view or a pattern place
@@ -51886,16 +51885,15 @@
   (lower-row-origin-close s (Jump join-label) next-label))
 
 (defenum LowerRowOriginViewPacked
-  (Packed LowerState i64 sym_i64_env.SymI64Env tc_core.TcTypeEnv))
+  (Packed LowerState sym_i64_env.SymI64Env tc_core.TcTypeEnv))
 
 (define (lower-row-origin-load-source!
   [scope : (& LowerSpmdScope)]
   [s : LowerState]
   [pools : ast.AstNodePoolContext]
   [name : i64]
-  [ptr-vars : (&mut (__tl_dyn-array i64))]
-  [len-vars : (&mut (__tl_dyn-array i64))]
-  [item-index : i64]) : ResultLowerState
+  [ptr-var : (&mut i64)]
+  [len-var : (&mut i64)]) : ResultLowerState
   (let
     [ctx : tc_core.TcContext (lower-spmd-scope-ctx scope)]
     (match (try
@@ -51909,21 +51907,21 @@
         (ast.ast-node-pool-context-expr-push pools (Var name))))
       [(Fields fields-state ptr len _)
         (set!
-          (array-ref ptr-vars item-index)
+          (deref ptr-var)
           (lower-spmd-hold-value fields-state ptr (& (U64))))
         (set!
-          (array-ref len-vars item-index)
+          (deref len-var)
           (lower-spmd-hold-value fields-state len (& (I64))))
         (Ok fields-state)])))
 
+;; Pack VIEW into a variable that VIEW-ID names, and record it in VIEWS.
 (define (lower-row-origin-pack-view
   [scope : (& LowerSpmdScope)]
   [s : LowerState]
   [pools : ast.AstNodePoolContext]
   [item : LowerRowOrigin]
-  [ptr-var : i64]
-  [origin-var : i64]
-  [view-len : ir.CompilerIrValue]
+  [view : checked.ArrayView]
+  [views : (&mut checked.RowViews)]
   [view-id : i64]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]) : LowerRowOriginViewPacked
@@ -51937,11 +51935,17 @@
         item.name)]
     [slice : i64 (ast.ast-node-pool-context-type-push pools (Slice elem-id))]
     [view-ty : ast.AstType (lower-row-origin-view-ty item.write slice)]
+    [data : (Box LowerStateData) (lower-state-box s)]
+    [view-len : ir.CompilerIrValue
+      (checked.array-view-length!
+        (& view)
+        (&mut (__tl-project-field (__tl-box-place data) current-instrs))
+        (&mut (__tl-project-field (__tl-box-place data) next-var)))]
     (match (lower-emit-elem-addr-gep
       ctx
       s
-      (& (Var ptr-var))
-      (& (Var origin-var))
+      (& (checked.array-view-data (& view)))
+      (& (checked.array-view-origin (& view)))
       (& (tc_core.tc-context-type-get ctx elem-id)))
       [(Expr ptr-state view-ptr _)
         (match (lower-slice-view-pack ptr-state view-ptr view-len (& view-ty))
@@ -51949,9 +51953,9 @@
             (let
               [view-var : i64
                 (lower-spmd-hold-value view-state view-value (& view-ty))]
+              (checked.row-views-add! views view-var (& view))
               (Packed
                 view-state
-                view-var
                 (sym_i64_env.sym-i64-bind-id env view-id view-var)
                 (tc_core.tc-bind-id type-env view-id view-ty)))])])))
 
@@ -51975,10 +51979,10 @@
     [pools : ast.AstNodePoolContext (tc_core.tc-context-pools scope.ctx)]
     [s : LowerState state]
     [count : i64 plan.count]
-    [ptr-vars : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [len-vars : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [first-rows : (__tl_dyn-array checked.ArrayView)
+      (__tl_make-array checked.ArrayView 0)]
+    [views : checked.RowViews (checked.row-views-empty)]
     [view-ids : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [view-vars : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     ;; Items sharing an origin share one group: its running row origin
     ;; (`group-cur`), its y-stride var (-1 when constant), and `req_len`.
     [group-of : (__tl_dyn-array i64) (__tl_make-array i64 count)]
@@ -52009,6 +52013,8 @@
     (for [item-index (iterator.range 0 count)]
       (let
         [item : LowerRowOrigin (array-ref plan.items item-index)]
+        [ptr-var : i64 0]
+        [len-var : i64 0]
         [matched-group : i64 -1]
         [prev : i64 0]
         (set!
@@ -52019,9 +52025,8 @@
               s
               pools
               item.name
-              (&mut ptr-vars)
-              (&mut len-vars)
-              item-index)))
+              (&mut ptr-var)
+              (&mut len-var))))
         (while (and (< matched-group 0) (< prev item-index))
           (let
             [prev-item : LowerRowOrigin (array-ref plan.items prev)]
@@ -52149,15 +52154,19 @@
             (__tl_array-push! group-cur first-var)
             (__tl_array-push! group-stride stride-var)))
         (set! (array-ref group-of item-index) matched-group)
-        ;; Single comparison per participating slice/array: `req_len <= len_i`.
-        (set!
-          rect-ok-var
-          (lower-row-origin-and
-            s
-            rect-ok-var
-            Le
-            (Var (array-ref group-req-len matched-group))
-            (Var (array-ref len-vars item-index))))
+        (let
+          [data : (Box LowerStateData) (lower-state-box s)]
+          (__tl_array-push!
+            first-rows
+            (checked.check-rectangle!
+              (&mut (__tl-project-field (__tl-box-place data) current-instrs))
+              (&mut (__tl-project-field (__tl-box-place data) next-var))
+              (&mut rect-ok-var)
+              ptr-var
+              (array-ref group-cur matched-group)
+              x-span-var
+              (array-ref group-req-len matched-group)
+              len-var)))
         (set!
           (array-ref view-ids item-index)
           (cis.intern-lower-private-identity-raw
@@ -52202,15 +52211,15 @@
           s
           pools
           (array-ref plan.items item-index)
-          (array-ref ptr-vars item-index)
-          (array-ref group-cur (array-ref group-of item-index))
-          (Var x-span-var)
+          (checked.array-view-at-row
+            (array-ref first-rows item-index)
+            (array-ref group-cur (array-ref group-of item-index)))
+          (&mut views)
           (array-ref view-ids item-index)
           rect-env
           rect-type-env)
-          [(Packed next-s view-var next-env next-type-env)
+          [(Packed next-s next-env next-type-env)
             (set! s next-s)
-            (set! (array-ref view-vars item-index) view-var)
             (set! rect-env next-env)
             (set! rect-type-env next-type-env)]))
       (let
@@ -52240,7 +52249,7 @@
             rewritten
             true
             false
-            (& view-vars)))
+            (& views)))
           [(Expr row-state _ _) (set! s row-state)]))
       (for [g (iterator.range 0 group-count)]
         (let
@@ -58842,8 +58851,7 @@
               s
               loop
               (& end-value)
-              (& arrays)
-              false)
+              (& arrays))
               [(Entry entry-state limit start-ok _)
                 (set! s entry-state)
                 (set! vector-limit limit)
@@ -59332,20 +59340,10 @@
   [state : LowerState]
   [loop : LowerSpmdVectorLoop]
   [end-value : (& ir.CompilerIrValue)]
-  [arrays : (& LowerArrayVarSet)]
-  [all-proven? : bool]) : LowerSpmdLoopEntry
+  [arrays : (& LowerArrayVarSet)]) : LowerSpmdLoopEntry
   (let
     [guards : checked.GuardedArrays
       (checked.guarded-arrays-empty loop.index-var loop.lanes)]
-    (when
-      all-proven?
-      ;; The rectangle guard holds every view in bounds up to the end of the row.
-      (for [index (iterator.range 0 arrays.count)]
-        (checked.guarded-arrays-add!
-          (&mut guards)
-          (lower-sequence-ir-value (array-ref arrays.vars index))
-          (array-ref arrays.offsets index)))
-      (return (Entry state (lower-ir-copy-value end-value) (Bool true) guards)))
     (match (lower-vector-loop-limit
       state
       end-value
@@ -59444,7 +59442,7 @@
         scaffold.header-label
         scaffold.body-label
         scaffold.tail-init-label)]
-    (match (lower-spmd-vector-loop-entry s loop (& end-value) (& arrays) false)
+    (match (lower-spmd-vector-loop-entry s loop (& end-value) (& arrays))
       [(Entry entry-state limit start-ok _)
         (set! s entry-state)
         (set! vector-limit limit)
@@ -66751,29 +66749,18 @@
         -1)]
     (lower-avx512-masked-expr (& m) state body-id)))
 
-(define (lower-array-var-set-all-proven?
-  [arrays : (& arrays LowerArrayVarSet)]
-  [proven-views : (& proven-views (__tl_dyn-array i64))]) : bool
-  (let
-    [pcount : i64 (array-length proven-views)]
-    (if (= pcount 0)
-      false
-      (let
-        [ok : bool true]
-        [idx : i64 0]
-        (while (and ok (< idx arrays.count))
-          (if (!= (array-ref arrays.offsets idx) 0)
-            (set! ok false)
-            (let
-              [target : i64 (lower-sequence-var-id (array-ref arrays.vars idx))]
-              [found : bool false]
-              [p : i64 0]
-              (while (and (not found) (< p pcount))
-                (when (= (array-ref proven-views p) target) (set! found true))
-                (+= p 1))
-              (when (not found) (set! ok false))))
-          (+= idx 1))
-        ok))))
+;; Whether GUARDS holds some array, and each of ARRAYS up to its last offset.
+(define (lower-array-var-set-guarded?
+  [arrays : (& LowerArrayVarSet)]
+  [guards : (& checked.GuardedArrays)]) : bool
+  (for [index (iterator.range 0 arrays.count)]
+    (unless
+      (checked.guard-covers?
+        guards
+        (& (lower-sequence-ir-value (array-ref arrays.vars index)))
+        (array-ref arrays.offsets index))
+      (return false)))
+  (checked.guards-any? guards))
 
 (defstruct LowerSpmdForeachLabels
   (header-label i64)
@@ -67116,7 +67103,7 @@
   [end-value : ir.CompilerIrValue]
   [body-id : i64]
   [strategy : LowerSpmdForeachStrategy]
-  [proven-views : (& proven-views (__tl_dyn-array i64))]) : ResultLowerExpr
+  [views : (& checked.RowViews)]) : ResultLowerExpr
   (let
     [masked? : bool
       (match (& strategy)
@@ -67163,10 +67150,18 @@
       [needs-scalar-tail? : bool (!= (bit-and plan-flags 1) 0)]
       [has-gather? : bool (!= (bit-and plan-flags 2) 0)]
       [staged-tail? : bool (= (bit-and plan-flags 24) 24)]
-      [all-proven? : bool
+      ;; A row over exactly its views needs no guard of its own.
+      [guards : checked.GuardedArrays
+        (checked.row-views-guards
+          views
+          index-var
+          lanes
+          (& start-value)
+          (& end-value))]
+      [in-views? : bool
         (and
           (not has-gather?)
-          (lower-array-var-set-all-proven? (& arrays) proven-views))]
+          (lower-array-var-set-guarded? (& arrays) (& guards)))]
       ;; SSE2 has no hardware masked vector load/store (`vmaskmov*`); direct-map
       ;; remainders skip software-emulated predicated tails and fall straight
       ;; into the exact scalar tail loop (`foreach_tail_body`). On AVX2 a plan
@@ -67182,18 +67177,16 @@
               (not needs-scalar-tail?)
               (and staged-tail? (= (bit-and plan-flags 32) 0)))
             (not (lower-mode-sse2? (lower-state-mode state)))))]
-      [proven-tail? : bool (and predicated-tail? all-proven?)]
+      [proven-tail? : bool (and predicated-tail? in-views?)]
       [preheader-label : i64 (ir.compiler-ir-label-none)]
       [preheader-block-index : i64 (- 0 1)]
       [preheader-cache : LowerVectorMapValueCache
         (lower-vector-map-value-cache-empty)]
-      [vector-limit : ir.CompilerIrValue Unit]
-      [vector-start-ok : ir.CompilerIrValue Unit]
+      [vector-limit : ir.CompilerIrValue (lower-ir-copy-value (& end-value))]
+      [vector-start-ok : ir.CompilerIrValue (Bool true)]
       [next-index : ir.CompilerIrValue Unit]
       [tail-cond : ir.CompilerIrValue Unit]
       [tail-safe : ir.CompilerIrValue Unit]
-      [guards : checked.GuardedArrays
-        (checked.guarded-arrays-empty index-var lanes)]
       [tail-guards : checked.GuardedArrays
         (checked.guarded-arrays-empty index-var lanes)]
       [labels : LowerSpmdForeachLabels
@@ -67215,17 +67208,14 @@
       (when
         masked?
         (set! preheader-label (lower-fresh-block-id s "foreach_mask_preheader")))
-      (match (lower-spmd-vector-loop-entry
-        s
-        loop
-        (& end-value)
-        (& arrays)
-        all-proven?)
-        [(Entry entry-state limit start-ok entry-guards)
-          (set! s entry-state)
-          (set! guards entry-guards)
-          (set! vector-limit limit)
-          (set! vector-start-ok start-ok)])
+      (unless
+        in-views?
+        (match (lower-spmd-vector-loop-entry s loop (& end-value) (& arrays))
+          [(Entry entry-state limit start-ok entry-guards)
+            (set! s entry-state)
+            (set! guards entry-guards)
+            (set! vector-limit limit)
+            (set! vector-start-ok start-ok)]))
       (match (& strategy)
         [(Masked _)
           (lower-masked-preheader-cache-set!
@@ -67753,7 +67743,7 @@
   [body-id : i64]
   [row? : bool]
   [packed-sqrt? : bool]
-  [proven-views : (& proven-views (__tl_dyn-array i64))]) : ResultLowerExpr
+  [views : (& checked.RowViews)]) : ResultLowerExpr
   (let
     [body : ast.AstExpr (lower-context-expr-get binding.scope.ctx body-id)]
     (when
@@ -67828,7 +67818,7 @@
           end-value
           body-id
           (DirectMap stores elem-ty lanes)
-          proven-views)]
+          views)]
       [(NativeMasked lanes)
         (lower-spmd-foreach-vector-loop
           binding
@@ -67839,7 +67829,7 @@
           end-value
           body-id
           (Masked lanes)
-          proven-views)]
+          views)]
       [(Scalar reason)
         (lower-spmd-select!
           state
@@ -68961,9 +68951,9 @@
     [pools : ast.AstNodePoolContext
       (tc_core.tc-context-pools binding.scope.ctx)]
     [s : LowerState state]
-    [origin-vars : (__tl_dyn-array i64) (__tl_make-array i64 plan.count)]
-    [ptr-vars : (__tl_dyn-array i64) (__tl_make-array i64 plan.count)]
-    [len-vars : (__tl_dyn-array i64) (__tl_make-array i64 plan.count)]
+    [rows : (__tl_dyn-array checked.ArrayView)
+      (__tl_make-array checked.ArrayView 0)]
+    [views : checked.RowViews (checked.row-views-empty)]
     [view-ids : (__tl_dyn-array i64) (__tl_make-array i64 plan.count)]
     [row-index : i64
       (cis.intern-lower-private-identity-raw
@@ -68988,6 +68978,9 @@
     (for [item-index (iterator.range 0 plan.count)]
       (let
         [item : LowerRowOrigin (array-ref plan.items item-index)]
+        [origin-var : i64 0]
+        [ptr-var : i64 0]
+        [len-var : i64 0]
         [origin
           (try
             (lower-expr-expected-id
@@ -69003,7 +68996,7 @@
           [(Expr origin-state origin-value _)
             (set! s origin-state)
             (set!
-              (array-ref origin-vars item-index)
+              origin-var
               (lower-row-origin-binop s Add origin-value (Var start-var) (I64)))])
         (set!
           s
@@ -69013,24 +69006,19 @@
               s
               pools
               item.name
-              (&mut ptr-vars)
-              (&mut len-vars)
-              item-index)))
+              (&mut ptr-var)
+              (&mut len-var))))
         (let
-          [origin-var : i64 (array-ref origin-vars item-index)]
-          [ge : i64
-            (lower-row-origin-binop s Ge (Var origin-var) (I64 0) (I64))]
-          [le : i64
-            (lower-row-origin-binop
-              s
-              Le
-              (Var origin-var)
-              (Var (array-ref len-vars item-index))
-              (I64))]
-          [within : i64 (lower-row-origin-binop s And (Var ge) (Var le) (Bool))]
-          (set!
-            ok-var
-            (lower-row-origin-binop s And (Var ok-var) (Var within) (Bool))))
+          [data : (Box LowerStateData) (lower-state-box s)]
+          (__tl_array-push!
+            rows
+            (checked.check-row-origin!
+              (&mut (__tl-project-field (__tl-box-place data) current-instrs))
+              (&mut (__tl-project-field (__tl-box-place data) next-var))
+              (&mut ok-var)
+              ptr-var
+              origin-var
+              len-var)))
         (set!
           (array-ref view-ids item-index)
           (cis.intern-lower-private-identity-raw
@@ -69046,30 +69034,20 @@
       ;; The native row: one view per plan item, then the rewritten body over the
       ;; row index from 0.
       (for [item-index (iterator.range 0 plan.count)]
-        (let
-          [origin-var : i64 (array-ref origin-vars item-index)]
-          [view-len : i64
-            (lower-row-origin-binop
-              s
-              Sub
-              (Var (array-ref len-vars item-index))
-              (Var origin-var)
-              (I64))]
-          (match (lower-row-origin-pack-view
-            (& binding.scope)
-            s
-            pools
-            (array-ref plan.items item-index)
-            (array-ref ptr-vars item-index)
-            origin-var
-            (Var view-len)
-            (array-ref view-ids item-index)
-            native-env
-            native-type-env)
-            [(Packed next-s _ next-env next-type-env)
-              (set! s next-s)
-              (set! native-env next-env)
-              (set! native-type-env next-type-env)])))
+        (match (lower-row-origin-pack-view
+          (& binding.scope)
+          s
+          pools
+          (array-ref plan.items item-index)
+          (array-ref rows item-index)
+          (&mut views)
+          (array-ref view-ids item-index)
+          native-env
+          native-type-env)
+          [(Packed next-s next-env next-type-env)
+            (set! s next-s)
+            (set! native-env next-env)
+            (set! native-type-env next-type-env)]))
       (let
         [rewritten : i64
           (lower-row-origin-rewrite
@@ -69080,7 +69058,6 @@
             row-index
             row-start
             inlined-body-id)]
-        [empty-proven : (__tl_dyn-array i64) (__tl_make-array i64 0)]
         (match (try
           (lower-foreach-lowered-inlined
             (LowerSpmdForeachBinding
@@ -69098,7 +69075,7 @@
             rewritten
             true
             packed-sqrt?
-            (& empty-proven)))
+            (& views)))
           [(Expr native-state _ _)
             (lower-row-origin-close native-state (Jump join-label) scalar-label)
             (set! s native-state)]))
@@ -69194,22 +69171,20 @@
               inlined-body-id
               plan
               packed-sqrt?)
-            (let
-              [empty-proven : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-              (lower-foreach-lowered-inlined
-                (LowerSpmdForeachBinding
-                  (LowerSpmdScope binding.scope.ctx view-env view-type-env)
-                  binding.index-id)
-                view-state
-                index
-                index-ty
-                start-value
-                end-value
-                body-id
-                inlined-body-id
-                row?
-                packed-sqrt?
-                (& empty-proven)))))])))
+            (lower-foreach-lowered-inlined
+              (LowerSpmdForeachBinding
+                (LowerSpmdScope binding.scope.ctx view-env view-type-env)
+                binding.index-id)
+              view-state
+              index
+              index-ty
+              start-value
+              end-value
+              body-id
+              inlined-body-id
+              row?
+              packed-sqrt?
+              (& (checked.row-views-empty)))))])))
 
 ;; The foreach contract gives lane-independent bodies scalar reference
 ;; semantics. A float intrinsic requires preserving ordinary call boundaries.

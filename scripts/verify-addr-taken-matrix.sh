@@ -5,10 +5,9 @@ set -eu
 # rule (#8190): every program of tests/addr-taken-matrix/ compiles and runs at
 # --opt-level 0, 1, 2 and s.
 #
-# A local whose address is taken is memory, not a value: a store or call
-# through the exposed address redefines it without naming it, so no pass may
-# forward a fact about it (docs/compiler-invariants.md, "Address-taken
-# locals"). Each program here reproduces one optimizer shape and declares its
+# A store or call through the address of a local changes it without naming it. So
+# lowering keeps such a local in a frame object that is only loaded and stored, and
+# lends a var only where nothing writes through the address. Each program here reproduces one optimizer shape and declares its
 # own result in a header comment:
 #
 #   ;; Expected exit 42 at --opt-level 0, 1, 2 and s.

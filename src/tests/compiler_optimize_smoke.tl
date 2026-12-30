@@ -3317,10 +3317,16 @@
            return %2
        }")]
     [blocks (opt.opt-function-blocks (& func))]
+    [index (opt.opt-cfg-index-build blocks)]
     (smoke-assert-verified (& func))
     (test.assert-true
       (opt.opt-bce-mb-entry-decides?
-        blocks
+        (&
+          (opt.opt-loop-entry
+            blocks
+            (& index)
+            (opt.opt-function-frame (& func))
+            (opt.opt-function-params (& func))))
         (ir.compiler-ir-label "done")
         (& (Ge))
         (& (I64 0))
@@ -3495,6 +3501,693 @@
     (ot.compiler-optimize-debug-verifier-self-test)
     42
     "IR verifier failures include function, block, and instruction identity"))
+
+(test
+  operand-types-allow-zero-sized-placeholders
+  (ot.opt-operand-type-expect "" "%0 = mov unit : Empty
+return 0" "")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = mov unit : (Array i64 0)
+%1 = mov unit : (Tuple unit unit)
+%2 = cast unit : (Array i64 0) to u64
+return 0"
+    "")
+  (ot.opt-operand-type-expect
+    "b=%0:bool, e=%1:Empty"
+    "branch %0, a, b
+a:
+jump done
+b:
+jump done
+done:
+%2 = phi [unit, a], [%1, b] : Empty
+return 0"
+    "")
+  (ot.opt-operand-type-expect
+    ""
+    "bounds_check 1, 2 message \"in bounds\"
+%0 = gep unit, 1 : unit
+%1 = mul 1, 0 : i64
+%2 = gep unit, %1 : u8
+return 0"
+    ""))
+
+(test
+  operand-types-still-check-variables-in-dead-code
+  (ot.opt-operand-type-expect
+    ""
+    "return 0
+dead:
+store_ptr 0, unit : i64
+return 0"
+    "")
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @t() -> i64 vars 1 {
+entry:
+  %0 = mov 0 : i32
+  return 0
+dead:
+  %0 = mov 0 : i32
+  store_ptr %0, unit : i64
+  return 0
+}")]
+    [got : String (ot.opt-operand-type-verdict (& func) true)]
+    (test.assert-true
+      (string.contains
+        (& got)
+        "operand %0 is defined as 1 x i32 but read as 1 x i64")
+      got)))
+
+(test
+  operand-types-after-empty-array-bounds-check
+  (ot.opt-operand-type-expect
+    "i=%0:i64"
+    "bounds_check %0, 0 message \"empty\"
+%1 = gep unit, %0 : i64
+%2 = load %1 : i64
+return %2"
+    "")
+  (ot.opt-operand-type-expect
+    "i=%0:i32"
+    "bounds_check 0, 0 message \"empty\"
+%1 = gep unit, %0 : i64
+return 0"
+    "operand %0 is defined as 1 x i32 but read as 1 x i64"))
+
+(test
+  operand-types-distinguish-an-absent-prefix-carry
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = splat 1 lanes 4 : i64
+%1 = vector_prefix_sum %0, carry unit lanes 4 : i64
+%2 = vector_prefix_splat_last %1, carry unit lanes 4 : i64
+%3 = vector_prefix_sum %0, carry %2 lanes 4 : i64
+return 0"
+    ""))
+
+(test
+  operand-types-reject-unit-literal-in-compare
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = lt unit, 0 : i64
+return 0"
+    "operand unit is read as 1 x i64")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = eq unit, 0 : u8
+return 0"
+    "operand unit is read as 1 x i8")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = ge 0, unit : (Region numbers (Invalidate owner u32))
+return 0"
+    "operand unit is read as 1 x i32")
+  (ot.opt-operand-type-expect
+    "p0=%0:i64"
+    "%1 = lt %0, unit : i64
+return 0"
+    "operand unit is read as 1 x i64"))
+
+(test
+  operand-types-reject-unit-variable-in-compare
+  (ot.opt-operand-type-expect
+    "p0=%0:unit"
+    "%1 = lt %0, 0 : i64
+return 0"
+    "operand %0 is defined as 1 x unit but read as 1 x i64")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = mov unit : unit
+%1 = bit_test_ne %0, 1 : u64
+return 0"
+    "operand %0 is defined as 1 x unit but read as 1 x i64")
+  (ot.opt-operand-type-expect
+    "p0=%0:(Region values unit)"
+    "%1 = ne %0, 0 : (Invalidate owner i16)
+return 0"
+    "operand %0 is defined as 1 x unit but read as 1 x i16")
+  (ot.opt-operand-type-expect
+    "v=%0:unit, b=%1:bool"
+    "branch %1, a, b
+a:
+jump done
+b:
+jump done
+done:
+%2 = phi [%0, a], [unit, b] : unit
+%3 = lt 0, %2 : i64
+return 0"
+    "operand %2 is defined as 1 x unit but read as 1 x i64")
+  (ot.opt-operand-type-expect
+    "p0=%0:unit"
+    "%1 = lt 0, %0 : i64
+return 0"
+    "operand %0 is defined as 1 x unit but read as 1 x i64"))
+
+(test
+  operand-types-check-unit-uses
+  (ot.opt-operand-type-expect
+    "p0=%0:i32"
+    "%1 = lt unit, %0 : i64
+return 0"
+    "operand %0 is defined as 1 x i32 but read as 1 x i64")
+  (ot.opt-operand-type-expect "p0=%0:i64" "%1 = lt 0, %0 : i64
+return 0" "")
+  (ot.opt-operand-type-expect
+    "p0=%0:i32"
+    "%1 = lt 0, %0 : i64
+return 0"
+    "operand %0 is defined as 1 x i32 but read as 1 x i64")
+  (ot.opt-operand-type-expect
+    "p0=%0:unit"
+    "%1 = eq unit, %0 : unit
+%2 = ne %0, unit : unit
+return 0"
+    "")
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @t(p0=%0:unit, p1=%1:bool, f=%2:(-> unit unit)) -> unit vars 7 {
+entry:
+  %3 = mov unit : unit
+  branch %1, a, b
+a:
+  %4 = call work(%0, %3) : unit
+  jump done
+b:
+  %5 = call* %2(unit) : unit
+  jump done
+done:
+  %6 = phi [%4, a], [unit, b] : unit
+  return %6
+}")]
+    [got : String (ot.opt-operand-type-verdict (& func) false)]
+    (test.assert-true (string.eq got "") got)))
+
+(test
+  operand-types-remember-unit-in-either-parameter-order
+  (for [params (array "a=%0:unit, b=%0:i64" "a=%0:i64, b=%0:unit")]
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          (str_cat.str-cat
+            "function @t("
+            (& params)
+            ") -> bool vars 2 {
+entry:
+  %1 = lt %0, 0 : i64
+  return %1
+}"))]
+      [got : String (ot.opt-operand-type-verdict (& func) true)]
+      (test.assert-true
+        (string.contains
+          (& got)
+          "operand %0 is defined as 1 x unit but read as 1 x i64")
+        (str_cat.str-cat params " gave: " (& got))))))
+
+(define (opt-operand-type-joined
+  [a : (& str)]
+  [b : (& str)]
+  [compare : (& str)]
+  [want : (& str)]) : unit
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        (str_cat.str-cat
+          "function @t(c=%0:bool) -> bool vars 3 {
+entry:
+  branch %0, a, b
+a:
+  %1 = mov "
+          a
+          "
+  jump done
+b:
+  %1 = mov "
+          b
+          "
+  jump done
+done:
+  %2 = "
+          compare
+          "
+  return %2
+}"))]
+    [got : String (ot.opt-operand-type-verdict (& func) true)]
+    (test.assert-true
+      (if (string.eq want "")
+        (string.eq got "")
+        (string.contains (& got) want))
+      (str_cat.str-cat a " / " b " in " compare " gave: " (& got)))))
+
+(test
+  operand-types-remember-unit-in-either-definition-order
+  (let
+    [want : String "operand %1 is defined as 1 x unit but read as 1 x i64"]
+    (opt-operand-type-joined "unit : unit" "0 : i64" "lt %1, 0 : i64" (& want))
+    (opt-operand-type-joined "0 : i64" "unit : unit" "lt %1, 0 : i64" (& want))
+    (opt-operand-type-joined "unit : unit" "0 : i64" "lt 0, %1 : i64" (& want))
+    (opt-operand-type-joined "0 : i64" "unit : unit" "lt 0, %1 : i64" (& want)))
+  (opt-operand-type-joined "1 : i64" "0 : i64" "lt %1, 0 : i64" "")
+  (opt-operand-type-joined "unit : unit" "unit : unit" "eq %1, unit : unit" "")
+  (opt-operand-type-joined
+    "unit : unit"
+    "0 : i32"
+    "lt %1, 0 : i32"
+    "operand %1 is defined as 1 x unit but read as 1 x i32")
+  (opt-operand-type-joined
+    "0 : i32"
+    "unit : unit"
+    "lt 0, %1 : i64"
+    "operand %1 is defined as 1 x i32 but read as 1 x i64"))
+
+(define (opt-operand-type-private
+  [lanes : i64]
+  [body : (& str)]
+  [want : (& str)]) : unit
+  (match (irt.func
+    (str_cat.str-cat
+      "function @h(mask=%0:bool, x=%1:unit) -> bool vars 5 {
+entry:
+"
+      body
+      (if (= lanes 1)
+        "
+  return %3"
+        "
+  %4 = mask_reduce_any %3 lanes 4
+  return %4")
+      "
+}"))
+    [(Function name params ret vars blocks _ cold?)
+      (let
+        [args : ir.CompilerIrSpmdPrivateParamSeq
+          (ir.compiler-ir-spmd-private-param-seq-with-capacity 2)]
+        (ir.compiler-ir-spmd-private-param-seq-push!
+          (&mut args)
+          (ir.CompilerIrSpmdPrivateParam.Param 0 (ActiveMask) (Bool)))
+        (ir.compiler-ir-spmd-private-param-seq-push!
+          (&mut args)
+          (ir.CompilerIrSpmdPrivateParam.Param
+            1
+            (Source
+              0
+              (if (= lanes 1)
+                (Uniform)
+                (Varying))
+              (Unit))
+            (Unit)))
+        (let
+          [abi : ir.CompilerIrSpmdPrivateAbi
+            (ir.CompilerIrSpmdPrivateAbi
+              (V1)
+              name
+              (if (= lanes 1)
+                (Scalar)
+                (Avx2))
+              lanes
+              args
+              (None)
+              (Value (Uniform) (Bool)))]
+          [err : String
+            (ir.compiler-ir-spmd-private-abi-signature-error-ref
+              name
+              (& params)
+              (& ret)
+              (& abi))]
+          [func : ir.CompilerIrFunction
+            (Function name params ret vars blocks (SpmdPrivate (box abi)) cold?)]
+          [got : String (ot.opt-operand-type-verdict (& func) true)]
+          (test.assert-true
+            (string.eq err "")
+            (str_cat.str-cat "ABI rejected " (& err)))
+          (test.assert-true
+            (if (string.eq want "")
+              (string.eq got "")
+              (string.contains (& got) want))
+            (str_cat.str-cat body " got [" (& got) "] expected [" want "]"))))]))
+
+(test
+  operand-types-reject-unit-in-private-comparisons
+  (let
+    [param : String "operand %1 is defined as 1 x unit but read as 1 x i64"]
+    [copy : String "operand %2 is defined as 1 x unit but read as 1 x i64"]
+    (opt-operand-type-private 1 "%3 = lt %1, 0 : i64" (& param))
+    (opt-operand-type-private 1 "%3 = ge 0, %1 : i64" (& param))
+    (opt-operand-type-private 1 "%3 = eq %1, unit : unit" "")
+    (opt-operand-type-private
+      1
+      "%3 = lt unit, 0 : i64"
+      "operand unit is read as 1 x i64")
+    (for [comparison (array "lt %2, 0 : i64" "lt 0, %2 : i64")]
+      (opt-operand-type-private
+        1
+        (str_cat.str-cat "%2 = mov %1 : unit
+  %3 = " (& comparison))
+        (& copy))
+      (for [first? (array true false)]
+        (opt-operand-type-private
+          1
+          (str_cat.str-cat
+            "branch %0, a, b
+a:
+  %2 = mov "
+            (if first?
+              "%1 : unit"
+              "0 : i64")
+            "
+  jump done
+b:
+  %2 = mov "
+            (if first?
+              "0 : i64"
+              "%1 : unit")
+            "
+  jump done
+done:
+  %3 = "
+            (& comparison))
+          (& copy))
+        (opt-operand-type-private
+          1
+          (str_cat.str-cat
+            "branch %0, a, b
+a:
+  jump done
+b:
+  jump done
+done:
+  %2 = phi "
+            (if first?
+              "[%1, a], [unit, b]"
+              "[unit, a], [%1, b]")
+            " : unit
+  %3 = "
+            (& comparison))
+          (& copy))))))
+
+(test
+  operand-types-check-integer-vector-comparisons
+  (for [operands (array "unit, %0" "%0, unit")]
+    (ot.opt-operand-type-expect
+      ""
+      (str_cat.str-cat
+        "%0 = splat 0 lanes 4 : i64
+%1 = vector_compare_lt "
+        (& operands)
+        " lanes 4 : i64
+return 0")
+      "operand unit is read as 4 x i64"))
+  (ot.opt-operand-type-expect
+    "x=%0:unit"
+    "%1 = vector_compare_eq 0, %0 lanes 1 : u8
+return 0"
+    "operand %0 is defined as 1 x unit but read as 1 x i8")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = splat unit lanes 4 : (Region values unit)
+%1 = mov %0 : unit
+%2 = vector_compare_ge %1, %0 lanes 4 : (Invalidate owner u64)
+return 0"
+    "operand %1 is defined as 4 x unit but read as 4 x i64")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = vector_lt unit, 0 lanes 1 : i32
+return 0"
+    "operand unit is read as 1 x i32")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = splat 1 lanes 4 : i32
+%1 = vector_compare_lt unit, %0 lanes 4 : i64
+return 0"
+    "operand %0 is defined as 4 x i32 but read as 4 x i64")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = splat 1 lanes 4 : i64
+%1 = vector_compare_lt %0, %0 lanes 4 : i64
+%2 = vector_compare_eq unit, unit lanes 4 : unit
+%3 = vector_compare_lt %0, %0 lanes 4 : f64
+return 0"
+    ""))
+
+(test
+  operand-types-check-private-vector-comparisons
+  (opt-operand-type-private
+    1
+    "%3 = vector_compare_lt %1, 0 lanes 1 : i64"
+    "operand %1 is defined as 1 x unit but read as 1 x i64")
+  (opt-operand-type-private
+    1
+    "%3 = vector_compare_lt 0, unit lanes 1 : i64"
+    "operand unit is read as 1 x i64")
+  (opt-operand-type-private
+    4
+    "%2 = splat 0 lanes 4 : i64
+  %3 = vector_compare_lt %2, %1 lanes 4 : i64"
+    "operand %1 is defined as 4 x unit but read as 4 x i64")
+  (opt-operand-type-private
+    4
+    "%2 = splat 0 lanes 4 : i64
+  %3 = vector_compare_lt unit, %2 lanes 4 : i64"
+    "operand unit is read as 4 x i64")
+  (opt-operand-type-private
+    4
+    "%2 = splat unit lanes 4 : unit
+  %3 = vector_compare_lt %2, %2 lanes 4 : i64"
+    "operand %2 is defined as 4 x unit but read as 4 x i64")
+  (opt-operand-type-private
+    4
+    "%2 = splat 0 lanes 4 : i32
+  %3 = vector_compare_lt %2, %2 lanes 4 : i64"
+    "operand %2 is defined as 4 x i32 but read as 4 x i64")
+  (opt-operand-type-private
+    4
+    "%2 = splat 0 lanes 4 : i64
+  %3 = vector_compare_lt %2, %2 lanes 4 : i64"
+    ""))
+
+(define (opt-operand-type-private-i64 [body : (& str)] [want : (& str)]) : unit
+  (match (irt.func
+    (str_cat.str-cat
+      "function @h(mask=%0:bool, x=%1:i64) -> bool vars 4 {
+entry:
+"
+      body
+      "
+  return %3
+}"))
+    [(Function name params ret vars blocks _ cold?)
+      (let
+        [args : ir.CompilerIrSpmdPrivateParamSeq
+          (ir.compiler-ir-spmd-private-param-seq-with-capacity 2)]
+        (ir.compiler-ir-spmd-private-param-seq-push!
+          (&mut args)
+          (ir.CompilerIrSpmdPrivateParam.Param 0 (ActiveMask) (Bool)))
+        (ir.compiler-ir-spmd-private-param-seq-push!
+          (&mut args)
+          (ir.CompilerIrSpmdPrivateParam.Param
+            1
+            (Source 0 (Uniform) (I64))
+            (I64)))
+        (let
+          [abi : ir.CompilerIrSpmdPrivateAbi
+            (ir.CompilerIrSpmdPrivateAbi
+              (V1)
+              name
+              (Scalar)
+              1
+              args
+              (None)
+              (Value (Uniform) (Bool)))]
+          [err : String
+            (ir.compiler-ir-spmd-private-abi-signature-error-ref
+              name
+              (& params)
+              (& ret)
+              (& abi))]
+          [func : ir.CompilerIrFunction
+            (Function name params ret vars blocks (SpmdPrivate (box abi)) cold?)]
+          [got : String (ot.opt-operand-type-verdict (& func) true)]
+          (test.assert-true
+            (string.eq err "")
+            (str_cat.str-cat "ABI rejected " (& err)))
+          (test.assert-true
+            (if (string.eq want "")
+              (string.eq got "")
+              (string.contains (& got) want))
+            (str_cat.str-cat body " got [" (& got) "] expected [" want "]"))))]))
+
+(test
+  operand-types-check-pack-unit-join-in-either-order
+  (let
+    [mov-i64 : String "mov %1 : i64"]
+    (for [rhs
+      (array
+        "pack [unit, unit] : unit"
+        "pack [0, 0] : (Region values unit)"
+        "pack [] : unit"
+        "pack [0, 0] : unit")]
+      (for [pack-first? (array true false)]
+        (opt-operand-type-private-i64
+          (str_cat.str-cat
+            "branch %0, a, b
+a:
+  %2 = "
+            (if pack-first?
+              (& rhs)
+              (& mov-i64))
+            "
+  jump done
+b:
+  %2 = "
+            (if pack-first?
+              (& mov-i64)
+              (& rhs))
+            "
+  jump done
+done:
+  %3 = lt 0, %2 : i64")
+          "operand %2 is defined as 1 x pair but read as 1 x i64"))))
+  (opt-operand-type-private-i64
+    "%2 = pack [0, 0] : unit
+  %3 = lt %2, 0 : i64"
+    "operand %2 is defined as 1 x pair but read as 1 x i64")
+  (opt-operand-type-private-i64
+    "branch %0, a, b
+a:
+  %2 = mov %1 : i64
+  jump done
+b:
+  %2 = mov unit : unit
+  jump done
+done:
+  %3 = lt %2, 0 : i64"
+    "operand %2 is defined as 1 x unit but read as 1 x i64")
+  (opt-operand-type-private-i64
+    "branch %0, a, b
+a:
+  %2 = mov %1 : i64
+  jump done
+b:
+  %2 = mov 0 : i64
+  jump done
+done:
+  %3 = lt 0, %2 : i64"
+    ""))
+
+(test
+  operand-types-report-unit-definition-lanes
+  (opt-operand-type-private
+    4
+    "%2 = splat 0 lanes 2 : i64
+  %3 = vector_compare_lt %1, %2 lanes 2 : i64"
+    "operand %1 is defined as 4 x unit but read as 2 x i64")
+  (opt-operand-type-private
+    4
+    "%2 = mov %1 : (Invalidate owner (Region arr unit))
+  %3 = vector_compare_lt %2, %2 lanes 2 : i64"
+    "operand %2 is defined as 4 x unit but read as 2 x i64")
+  (opt-operand-type-private
+    4
+    "branch true, a, b
+a:
+  jump done
+b:
+  jump done
+done:
+  %2 = phi [%1, a], [%1, b] : unit
+  %3 = vector_compare_ne 0, %2 lanes 2 : i64"
+    "operand %2 is defined as 4 x unit but read as 2 x i64")
+  (opt-operand-type-private
+    4
+    "%2 = mov %1 : unit
+  %3 = vector_compare_eq %2, unit lanes 4 : unit"
+    ""))
+
+(define (opt-operand-type-private-result
+  [signature : (& str)]
+  [value : (& str)]
+  [want : (& str)]) : unit
+  (match (irt.func
+    (str_cat.str-cat
+      "function @helper(mask=%0:bool) -> "
+      signature
+      " vars 1 {
+entry:
+  return "
+      value
+      "
+}"))
+    [(Function name params ret vars blocks _ cold?)
+      (let
+        [args : ir.CompilerIrSpmdCallArgSeq
+          (ir.compiler-ir-spmd-call-arg-seq-empty)]
+        [result : ir.CompilerIrSpmdCallResult
+          (Value 0 (Uniform) (deref (& ret)))]
+        [abi : ir.CompilerIrSpmdPrivateAbi
+          (ir.compiler-ir-test-spmd-private-abi
+            name
+            (Scalar)
+            1
+            (& args)
+            (& result))]
+        [call : ir.CompilerIrInstr
+          (ir.compiler-ir-test-spmd-private-call
+            name
+            (Scalar)
+            1
+            (& (Bool true))
+            (& args)
+            (& result))]
+        [helper : ir.CompilerIrFunction
+          (Function name params ret vars blocks (SpmdPrivate (box abi)) cold?)]
+        [caller : ir.CompilerIrFunction
+          (Function
+            (ir.compiler-ir-symbol "caller")
+            (ir.compiler-ir-param-seq-empty)
+            (Bool)
+            2
+            (ir.compiler-ir-blocks
+              (ir.CompilerIrBlock.Block
+                (ir.compiler-ir-label "entry")
+                (ir.compiler-ir-instr-seq3
+                  call
+                  (irt.instr "%1 = lt %0, 0 : i64")
+                  (irt.instr "return %1"))))
+            Ordinary
+            false)]
+        [functions : ir.CompilerIrFunctionSeq
+          (ir.compiler-ir-function-seq-prepend
+            helper
+            (ir.compiler-ir-function-seq1 caller))]
+        [err : String
+          (ir.compiler-ir-spmd-private-abi-program-error (& functions))]
+        [producer : String
+          (ot.opt-operand-type-verdict
+            (ir.compiler-ir-function-seq-borrow (& functions) 0)
+            true)]
+        [got : String
+          (ot.opt-operand-type-verdict
+            (ir.compiler-ir-function-seq-borrow (& functions) 1)
+            true)]
+        (test.assert-true (string.eq err "") err)
+        (test.assert-true (string.eq producer "") producer)
+        (test.assert-true
+          (if (string.eq want "")
+            (string.eq got "")
+            (string.contains (& got) want))
+          (str_cat.str-cat signature " gave: " (& got))))]))
+
+(test
+  operand-types-check-private-call-results
+  (opt-operand-type-private-result
+    "(Region values (Invalidate owner unit))"
+    "unit"
+    "operand %0 is defined as 1 x unit but read as 1 x i64")
+  (opt-operand-type-private-result "i64" "0" ""))
 
 (test
   gep-use-splitting
@@ -3857,6 +4550,911 @@
 (test
   induction-add-inv
   (smoke-require-42 (ot.compiler-optimize-induction-add-inv-self-test)))
+
+(define (smoke-lftr-verify [func : (& ir.CompilerIrFunction)] [valid? : bool]) : unit
+  (let
+    [scope (opt.compiler-opt-debug-enter! (irt.ir-text-session) false "" true)]
+    [result (opt.opt-verify-function func)]
+    (opt.compiler-opt-debug-leave! scope)
+    (match result
+      [(Ok)
+        (test.assert-true valid? "malformed LFTR fixture should be rejected")]
+      [(Err msg) (test.assert-true (not valid?) msg)])))
+
+(define (smoke-lftr [func : ir.CompilerIrFunction] [valid? : bool]) : ir.CompilerIrFunction
+  (smoke-lftr-with-representations
+    func
+    valid?
+    (& (ir.compiler-ir-representation-index-empty))))
+
+(define (smoke-lftr-with-representations
+  [func : ir.CompilerIrFunction]
+  [valid? : bool]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : ir.CompilerIrFunction
+  (smoke-lftr-verify (& func) valid?)
+  (match (opt.opt-lftr-function-with-context-result
+    (ast.ast-node-pool-reader-type-segment-bases)
+    (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& func))))
+    false
+    (&mut (opt.opt-use-cache-new))
+    (& func)
+    representations)
+    [(Result out _)
+      (smoke-lftr-verify (& out) valid?)
+      out]))
+
+(test
+  lftr-independent-exit-tests
+  (let
+    [func
+      (irt.func
+        "function @both(q=%0:i64, r=%1:i64) -> i64 vars 16 {
+         entry:
+           jump first
+         first:
+           %2 = phi [0, entry], [%4, first] : i64
+           %3 = phi [%0, entry], [%5, first] : i64
+           %4 = add 1, %2 : i64
+           %5 = add %3, 3 : i64
+           %6 = lt %4, 5 : i64
+           branch %6, first, pre
+         pre:
+           jump second
+         second:
+           %7 = phi [9, pre], [%9, body] : i64
+           %8 = phi [%1, pre], [%10, body] : i64
+           %11 = lt %7, 9 : i64
+           branch %11, body, done
+         body:
+           %9 = add %7, 1 : i64
+           %10 = add %8, 7 : i64
+           jump second
+         done:
+           %12 = add %8, %5 : i64
+           return %12
+       }")]
+    [out (smoke-lftr func true)]
+    [blocks (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& out)))]
+    (test.assert-i64-eq
+      (opt.opt-function-frame (& out))
+      22
+      "fresh slots follow loop order")
+    (test.assert-i64-eq
+      (ot.opt-count-exact-instr-blocks
+        blocks
+        (& (irt.instr "%6 = ne %5, %18 : i64")))
+      1
+      "latch compares the advanced sum")
+    (test.assert-i64-eq
+      (ot.opt-count-exact-instr-blocks
+        blocks
+        (& (irt.instr "%11 = ne %8, %21 : i64")))
+      1
+      "header compares the current sum even on zero trips")
+    (test.assert-i64-eq
+      (ot.opt-count-phi-blocks blocks)
+      2
+      "both counters retire")))
+
+(test
+  lftr-nested-dead-readers
+  (for [dependent? (array false true)]
+    (let
+      [func
+        (irt.func
+          (str_cat.str-cat
+            "function @nested(q=%0:i64, r=%1:i64) -> i64 vars 16 {
+         entry:
+           jump outer
+         outer:
+           %2 = phi [0, entry], [%4, latch] : i64
+           %3 = phi [%0, entry], [%5, latch] : i64
+           %12 = add %2, 2 : i64
+           jump inner
+         inner:
+           %7 = phi ["
+            (if dependent?
+              "%2"
+              "0")
+            ", outer], [%9, inner] : i64
+           %8 = phi [%1, outer], [%10, inner] : i64
+           %13 = add %12, %7 : i64
+           %14 = add %7, %7 : i64
+           %9 = add %7, 1 : i64
+           %10 = add %8, 7 : i64
+           %11 = lt %9, 5 : i64
+           branch %11, inner, latch
+         latch:
+           %4 = add %2, 1 : i64
+           %5 = add %3, 3 : i64
+           %6 = lt %4, 5 : i64
+           branch %6, outer, done
+         done:
+           %15 = add %8, %5 : i64
+           return %15
+       }"))]
+      [out (smoke-lftr func true)]
+      [blocks
+        (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& out)))]
+      (test.assert-i64-eq
+        (ot.opt-count-exact-instr-blocks
+          blocks
+          (& (irt.instr "%11 = ne %10, %18 : i64")))
+        1
+        "inner latch retires first")
+      (if dependent?
+        (begin
+          (test.assert-i64-eq
+            (ot.opt-count-exact-instr-blocks
+              blocks
+              (& (irt.instr "%16 = sub 5, %2 : i64")))
+            1
+            "the new end reads the outer counter")
+          (test.assert-i64-eq
+            (opt.opt-function-frame (& out))
+            19
+            "the new use keeps the outer counter live"))
+        (test.assert-i64-eq
+          (ot.opt-count-exact-instr-blocks
+            blocks
+            (& (irt.instr "%6 = ne %5, %21 : i64")))
+          1
+          "outer counter reader becomes dead"))
+      (for [dst (array 2 4 7 9 12 13 14)]
+        (test.assert-i64-eq
+          (ot.opt-lftr-def-count-blocks blocks (cast dst : i64))
+          (if (and dependent? (or (= dst 2) (= dst 4) (= dst 12)))
+            1
+            0)
+          "only readers of the retained counter survive")))))
+
+(test
+  lftr-entry-and-reader-refusals
+  (for [mode (iterator.range 0 7)]
+    (let
+      [func
+        (irt.func
+          (str_cat.str-cat
+            "function @guard(n=%0:i64, q=%1:i64) -> i64 vars 16 {
+             entry:
+               %2 = cast %0 : i64 to u64
+               %3 = cast %2 : u64 to i64
+               %4 = lt 0, "
+            (if (= mode 1)
+              "%2 : u64"
+              "%3 : i64")
+            "
+               branch %4, pre, bypass
+             bypass:
+            "
+            (cond
+              [(= mode 2) "switch %0 base 0 [0:pre] default done : i64"]
+              [(= mode 3) "%5 = mov %0 : i64"]
+              [else "jump done"])
+            "
+             pre:
+               jump loop
+             loop:
+               %6 = phi [0, pre], [%8, loop] : i64
+               %7 = phi [%1, pre], [%9, loop] : i64
+               %8 = add %6, 1 : i64
+               %9 = add %7, 3 : i64
+             "
+            (cond
+              [(= mode 4) "%11 = addr_of %6 storage 2 : i64"]
+              [(= mode 5) "%11 = div %0, %6 : i64"]
+              [(= mode 6) "%11 = mov %8 : i64\n%11 = mov %6 : i64"]
+              [else "%11 = add %8, %6 : i64"])
+            "
+               %10 = lt %8, %0 : i64
+               branch %10, loop, done
+             done:
+               return 0
+           }"))]
+      [out (smoke-lftr func (not (or (= mode 4) (= mode 6))))]
+      (test.assert-i64-eq
+        (opt.opt-function-frame (& out))
+        (if (= mode 0)
+          19
+          16)
+        "retirement needs signed proof on every edge and only removable readers"))))
+
+(test
+  lftr-merged-seed-and-partner-order
+  (for [mode (iterator.range 0 3)]
+    (let
+      [func
+        (irt.func
+          (str_cat.str-cat
+            "function @merge(left=%0:bool, q=%1:i64) -> i64 vars 16 {
+             entry:
+               branch %0, a, b
+             a:
+               jump pre
+             b:
+               jump pre
+             pre:
+               %2 = phi [0, a], ["
+            (if (= mode 2)
+              "9"
+              "1")
+            ", b] : i64
+               jump loop
+             loop:
+               %3 = phi [%2, pre], [%6, loop] : i64
+               %4 = phi [%1, pre], [%7, loop] : i64
+               %5 = phi [%1, pre], [%8, loop] : i64
+               %6 = add %3, 1 : i64
+               %8 = add %5, 5 : i64
+            "
+            (if (= mode 1)
+              "%9 = lt %6, 9 : i64\n%7 = add %4, 3 : i64"
+              "%7 = add %4, 3 : i64\n%9 = lt %6, 9 : i64")
+            "
+               branch %9, loop, done
+             done:
+               %10 = add %4, %5 : i64
+               return %10
+           }"))]
+      [out (smoke-lftr func true)]
+      [blocks
+        (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& out)))]
+      (test.assert-i64-eq
+        (ot.opt-count-exact-instr-blocks
+          blocks
+          (&
+            (irt.instr
+              (cond
+                [(= mode 0) "%9 = ne %7, %18 : i64"]
+                [(= mode 1) "%9 = ne %8, %18 : i64"]
+                [else "%9 = lt %6, 9 : i64"]))))
+        1
+        "all seeds must be below the bound and the first available partner wins"))))
+
+(test
+  lftr-partner-latch-definition
+  (for [in-latch? (array true false)]
+    (let
+      [func
+        (irt.func
+          (str_cat.str-cat
+            "function @partner(q=%0:i64) -> i64 vars 8 {
+             entry:
+               jump header
+             header:
+               %1 = phi [0, entry], [%3, latch] : i64
+               %2 = phi [%0, entry], ["
+            (if in-latch?
+              "%5"
+              "%4")
+            ", latch] : i64
+               %4 = add %2, 5 : i64
+               jump latch
+             latch:
+               %3 = add %1, 1 : i64
+               %6 = mov %0 : i64
+               %5 = add %2, 3 : i64
+               %7 = lt %3, 5 : i64
+               branch %7, header, done
+             done:
+               return %2
+           }"))]
+      [out (smoke-lftr func true)]
+      (test.assert-i64-eq
+        (opt.opt-function-frame (& out))
+        (if in-latch?
+          11
+          8)
+        "the update must be in the latch even at matching instruction positions"))))
+
+(define (smoke-lftr-descriptor? [bound : (& str)] [seed : (& str)]) : bool
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @walk(xs=%0:(__tl_dyn-array i64), ys=%15:(__tl_dyn-array i64)) -> i64 vars 20 {
+           guard:
+             %16 = gep %15, 1 : i64
+             %17 = gep %15, 0 : i64
+             %18 = gep %0, 2 : i64
+             %1 = gep %0, 8 : u8
+             %2 = mov %1 : i64
+             %3 = load %2 : u64
+             "
+          bound
+          "
+             %5 = gep %0, 0 : i64
+             %6 = load %5 : (ElemPtr 8)
+             "
+          seed
+          "
+             %8 = gep %7, 2 : i64
+             %9 = lt 0, %4 : i64
+             branch %9, entry, skip
+           skip:
+             return 0
+           entry:
+             jump loop
+           loop:
+             %10 = phi [0, entry], [%12, loop] : i64
+             %11 = phi [%8, entry], [%13, loop] : i64
+             %12 = add %10, 1 : i64
+             %13 = gep %11, 1 : i64
+             %14 = lt %12, %4 : i64
+             branch %14, loop, done
+           done:
+             return %11
+         }"))]
+    [out (smoke-lftr func true)]
+    (= (opt.opt-function-frame (& out)) 23)))
+
+(test
+  lftr-descriptor-loads
+  (test.assert-true
+    (smoke-lftr-descriptor? "%4 = cast %3 : u64 to i64" "%7 = mov %6 : i64")
+    "copies and casts preserve the length and data pointer")
+  (test.assert-false
+    (smoke-lftr-descriptor? "%4 = load %3 : i64" "%7 = mov %6 : i64")
+    "loading through the length does not yield the length")
+  (test.assert-false
+    (smoke-lftr-descriptor? "%4 = cast %3 : u64 to i64" "%7 = load %6 : i64")
+    "an array element is not its data pointer")
+  (test.assert-false
+    (smoke-lftr-descriptor?
+      "%19 = load %2 : u8\n%4 = cast %19 : u8 to i64"
+      "%7 = mov %6 : i64")
+    "one byte of the length cannot prove the bound")
+  (test.assert-false
+    (smoke-lftr-descriptor?
+      "%4 = cast %3 : u64 to i64"
+      "%19 = load %5 : u8\n%7 = cast %19 : u8 to i64")
+    "one byte of the data pointer cannot prove the stride")
+  (test.assert-false
+    (smoke-lftr-descriptor? "%4 = mov %1 : i64" "%7 = mov %6 : i64")
+    "the length slot address is not its value")
+  (test.assert-false
+    (smoke-lftr-descriptor? "%4 = load %16 : i64" "%7 = mov %6 : i64")
+    "another descriptor cannot bound the walk")
+  (test.assert-false
+    (smoke-lftr-descriptor? "%4 = cast %3 : u64 to i64" "%7 = load %17 : i64")
+    "another descriptor cannot supply the pointer")
+  (test.assert-false
+    (smoke-lftr-descriptor? "%4 = load %18 : i64" "%7 = mov %6 : i64")
+    "the word after the length is not the length")
+  (test.assert-false
+    (smoke-lftr-descriptor? "%4 = cast %3 : u64 to i64" "%7 = mov %5 : i64")
+    "the data slot address is not the data pointer")
+  (test.assert-false
+    (smoke-lftr-descriptor?
+      "%19 = mov %3 : u32\n%4 = cast %19 : u32 to i64"
+      "%7 = mov %6 : i64")
+    "a truncating copy is not transparent"))
+
+(test
+  lftr-descriptor-load-width
+  (let
+    [func
+      (irt.func
+        "function @width(xs=%0:(__tl_dyn-array i64)) -> i64 vars 7 {
+           entry:
+             %1 = gep %0, 0 : i64
+             %2 = gep %0, 1 : i64
+             %3 = load %1 : u64
+             %4 = load %2 : i64
+             %5 = load %1 : u8
+             %6 = load %2 : u8
+             return %4
+         }")]
+    [_ (smoke-lftr-verify (& func) true)]
+    [blocks (opt.opt-function-blocks (& func))]
+    [index (opt.opt-cfg-index-build blocks)]
+    [entry
+      (opt.opt-loop-entry
+        blocks
+        (& index)
+        (opt.opt-function-frame (& func))
+        (opt.opt-function-params (& func)))]
+    (for [var (iterator.range 3 7)]
+      (match (opt.opt-loop-original-def (& entry) var)
+        [(Some _ instr)
+          (test.assert-i64-eq
+            (opt.opt-lftr-load-owner (& entry) instr (or (= var 4) (= var 6)))
+            (if (< var 5)
+              0
+              -1)
+            "only a full word load can identify a descriptor field")]
+        [(No) (test.assert-true false "missing descriptor load")]))))
+
+(define (smoke-lftr-early-exit
+  [setup : (& str)]
+  [stride : i64]
+  [retire? : bool]) : unit
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @early() -> i64 vars 15 {
+           entry:
+             "
+          setup
+          "
+             %6 = lt 0, %5 : i64
+             branch %6, pre, done
+           pre:
+             jump header
+           header:
+             %7 = phi [0, pre], [%9, latch] : i64
+             %8 = phi [%3, pre], [%10, latch] : i64
+             %11 = lt %7, %5 : i64
+             branch %11, body, done
+           body:
+             branch true, bailout, latch
+           latch:
+             %9 = add %7, 1 : i64
+             %10 = add %8, "
+          (string.int->string stride)
+          " : i64
+             jump header
+           bailout:
+             return 1
+           done:
+             return 0
+         }"))]
+    [out (smoke-lftr func true)]
+    (when
+      retire?
+      (test.assert-i64-eq
+        (opt.opt-function-frame (& out))
+        18
+        "a short literal length permits retirement")
+      (return unit))
+    (test.assert-i64-eq
+      (ot.opt-count-exact-instr-blocks
+        (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& out)))
+        (& (irt.instr "%11 = lt %7, %5 : i64")))
+      1
+      "the end wraps to the initial pointer before the first early exit")))
+
+(test
+  lftr-zero-storage-early-exit
+  (smoke-lftr-early-exit
+    "%0 = addr_of %13 storage 2 : (__tl_dyn-array unit)
+     %2 = gep %0, 0 : i64
+     store_ptr %2, 0 : i64
+     %3 = load %2 : i64
+     %4 = gep %0, 1 : i64
+     store_ptr %4, 281474976710656 : i64
+     %5 = load %4 : i64"
+    65536
+    false))
+
+(test
+  lftr-stored-short-length
+  (smoke-lftr-early-exit
+    "%0 = addr_of %13 storage 2 : (__tl_dyn-array unit)
+     %2 = gep %0, 0 : i64
+     store_ptr %2, 0 : i64
+     %3 = load %2 : i64
+     %4 = gep %0, 1 : i64
+     store_ptr %4, 1 : i64
+     %5 = load %4 : i64"
+    65536
+    true))
+
+(test
+  lftr-reused-descriptor-early-exit
+  (for [reads
+    (array
+      "%3 = load %2 : i64
+       store_ptr %4, 1152921504606846976 : i64
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64"
+      "%3 = load %2 : (ElemPtr 8)
+       store_ptr %1, 1152921504606846976 : i64
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64"
+      "store_ptr %1, 1152921504606846976 : i64
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64
+       %3 = load %2 : (ElemPtr 8)"
+      "store_ptr %1, 1152921504606846976 : i64
+       %3 = load %2 : i64
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64"
+      "store_ptr %1, 1152921504606846976 : i64
+       %3 = load %2 : (ElemPtr 0)
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64"
+      "%3 = load %2 : (ElemPtr 8)
+       jump reuse
+     reuse:
+       store_ptr %1, 1152921504606846976 : i64
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64"
+      "%3 = load %2 : (ElemPtr 8)
+       branch true, reuse, read
+     reuse:
+       store_ptr %1, 1152921504606846976 : i64
+       jump read
+     read:
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64"
+      "%3 = load %2 : (ElemPtr 8)
+       %12 = call reuse(%0) : unit
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64"
+      "%3 = load %2 : (ElemPtr 8)
+       %12 = addr_of %14 storage 2 : (__tl_dyn-array i64)
+       %5 = load %4 : i64
+       store_ptr %1, 0 : i64")]
+    (smoke-lftr-early-exit
+      (&
+        (str_cat.str-cat
+          "%0 = addr_of %13 storage 2 : (__tl_dyn-array i64)
+           %2 = gep %0, 0 : i64
+           store_ptr %2, 0 : i64
+           %1 = gep %0, 1 : i64
+           store_ptr %1, 0 : i64
+           %4 = gep %0, 1 : i64
+           "
+          reads))
+      16
+      false)))
+
+(define (smoke-lftr-storage? [owner : (& str)] [data : (& str)] [stride : i64]) : bool
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @early(leave=%1:bool, xs=%0:"
+          owner
+          ") -> i64 vars 15 {
+           entry:
+             %2 = gep %0, 0 : i64
+             %3 = load %2 : "
+          data
+          "
+             %12 = mov %3 : u64
+             %4 = gep %0, 1 : i64
+             %5 = load %4 : i64
+             %13 = cast %5 : i64 to u64
+             %14 = cast %13 : u64 to i64
+             %6 = lt 0, %14 : i64
+             branch %6, pre, done
+           pre:
+             jump header
+           header:
+             %7 = phi [0, pre], [%9, latch] : i64
+             %8 = phi [%12, pre], [%10, latch] : i64
+             %11 = lt %7, %14 : i64
+             branch %11, body, done
+           body:
+             branch %1, bailout, latch
+           latch:
+             %9 = add %7, 1 : i64
+             %10 = add %8, "
+          (string.int->string stride)
+          " : i64
+             jump header
+           bailout:
+             return 1
+           done:
+             return 0
+         }"))]
+    [out
+      (smoke-lftr-with-representations
+        func
+        true
+        (& (ot.opt-licm-element-representations)))]
+    (= (opt.opt-function-frame (& out)) 18)))
+
+(test
+  lftr-descriptor-storage
+  (test.assert-false
+    (smoke-lftr-storage? "(__tl_dyn-array unit)" "i64" 65536)
+    "unit needs no storage")
+  (test.assert-false
+    (smoke-lftr-storage? "(& r (__tl_dyn-array unit))" "(ElemPtr 0)" 4)
+    "zero-sized elements have no storage bound")
+  (test.assert-false
+    (smoke-lftr-storage? "(Region r (__tl_dyn-array (Array unit 3)))" "u64" 4)
+    "nested zero-sized elements have no storage bound")
+  (test.assert-false
+    (smoke-lftr-storage? "(__tl_dyn-array (Array i64 0))" "(ElemPtr 0)" 8)
+    "an array of zero elements occupies no bytes")
+  (test.assert-false
+    (smoke-lftr-storage? "(__tl_dyn-array Opaque)" "i64" 8)
+    "a nominal type alone does not establish a size")
+  (test.assert-false
+    (smoke-lftr-storage? "(& r ElemSeq)" "u64" 8)
+    "a header mask does not establish an element size")
+  (test.assert-false
+    (smoke-lftr-storage? "(& r ElemPlain)" "(ElemPtr 8)" 8)
+    "a data load alone does not establish a descriptor")
+  (test.assert-false
+    (smoke-lftr-storage? "(& r (& s (__tl_dyn-array i64)))" "u64" 8)
+    "a reference slot is not the descriptor")
+  (test.assert-false
+    (smoke-lftr-storage? "(__tl_dyn-array u8)" "i64" 4)
+    "a byte buffer does not exclude a full period")
+  (test.assert-false
+    (smoke-lftr-storage? "(__tl_dyn-array i64)" "(ElemPtr 8)" 32)
+    "the period must exceed every possible length")
+  (test.assert-true
+    (smoke-lftr-storage? "(& r (__tl_dyn-array i64))" "u64" 16)
+    "the signed byte limit excludes a full period")
+  (test.assert-true
+    (smoke-lftr-storage? "(&mut r (__tl_dyn-array i64))" "(ElemPtr 8)" 48)
+    "only the power of two in the stride shortens the period")
+  (test.assert-true
+    (smoke-lftr-storage? "(__tl_dyn-array Opaque)" "(ElemPtr 24)" 24)
+    "the data load can supply a nominal element's size")
+  (test.assert-true
+    (smoke-lftr-storage? "(& r ElemSeq)" "(ElemPtr 8)" 8)
+    "a sized data load from the inline descriptor supplies its element size")
+  (test.assert-true
+    (smoke-lftr-storage? "(Region r (__tl_dyn-array i64))" "i64" 8)
+    "a region preserves the underlying descriptor")
+  (test.assert-true
+    (smoke-lftr-storage? "(__tl_dyn-array unit)" "(ElemPtr 0)" 6)
+    "a nonnegative seed suffices for twice an odd stride")
+  (test.assert-true
+    (smoke-lftr-storage? "(__tl_dyn-array unit)" "i64" 3)
+    "an odd stride needs no storage proof"))
+
+(test
+  lftr-seed-edges
+  (for [mode (iterator.range 0 7)]
+    (let
+      [func
+        (irt.func
+          (str_cat.str-cat
+            "function @seeds(c=%0:bool, q=%1:i64) -> i64 vars 8 {
+             entry:
+               branch %0, a, b
+             a:
+               jump pre
+             b:
+               jump pre
+             pre:
+               %2 = phi "
+            (cond
+              [(= mode 0) "[8, b], [-2, a]"]
+              [(= mode 1) "[8, b], [9, a]"]
+              [(= mode 2) "[8, b]"]
+              [(= mode 3) "[8, b], [0, b]"]
+              [(= mode 4) "[8, b], [0, entry]"]
+              [(= mode 5) "[8, b], [0, a], [1, entry]"]
+              [else "[8, b], [0, a], [1, a]"])
+            " : i64
+               jump loop
+             loop:
+               %3 = phi [%2, pre], [%5, loop] : i64
+               %4 = phi [%1, pre], [%6, loop] : i64
+               %5 = add %3, 1 : i64
+               %6 = add %4, 3 : i64
+               %7 = lt %5, 9 : i64
+               branch %7, loop, done
+             done:
+               return %6
+           }"))]
+      [out (smoke-lftr func (< mode 2))]
+      (test.assert-i64-eq
+        (opt.opt-function-frame (& out))
+        (if (= mode 0)
+          11
+          8)
+        "a reordered seed needs one input on every incoming edge and no others"))))
+
+(test
+  lftr-entry-dependencies
+  (for [limit (array 8 9)]
+    (let
+      [func
+        (irt.func
+          (str_cat.str-cat
+            "function @proof(x=%0:i64, y=%1:i64, n=%2:i64, c=%3:bool) -> i64 vars 13 {
+             entry:
+               branch %3, left, right
+             left:
+               %4 = lt %0, %2 : i64
+               branch %4, merge, exit
+             right:
+               %5 = lt %1, %2 : i64
+               branch %5, merge, exit
+             merge:
+               %6 = phi [%1, right], [%0, left] : i64
+               %7 = phi [0, left], ["
+            (string.int->string (cast limit : i64))
+            ", right] : i64
+               %8 = mov %6 : i64
+               %9 = mov %2 : i64
+               %10 = cast %7 : i64 to u64
+               %11 = cast %10 : u64 to i64
+               %12 = lt %6, 6 : i64
+               branch %12, taken, exit
+             taken:
+               return %11
+             exit:
+               return 0
+           }"))]
+      [_ (smoke-lftr-verify (& func) true)]
+      [blocks (opt.opt-function-blocks (& func))]
+      [index (opt.opt-cfg-index-build blocks)]
+      [entry
+        (opt.opt-loop-entry
+          blocks
+          (& index)
+          13
+          (opt.opt-function-params (& func)))]
+      [merge (ir.compiler-ir-label "merge")]
+      [taken (ir.compiler-ir-label "taken")]
+      (set! entry.edits (__tl_make-array i64 13))
+      (for [op (array (ir.CompilerIrBinOp.Le) (ir.CompilerIrBinOp.Lt))]
+        (for [bound (array 9 8 10)]
+          (test.assert-true
+            (=
+              (opt.opt-loop-entry-proves?
+                (&mut entry)
+                merge
+                (& op)
+                (& (Var 11))
+                (& (I64 (cast bound : i64))))
+              (if (opt.opt-binop-eq (& op) (& (Lt)))
+                (< limit bound)
+                (<= limit bound)))
+            "the maximum is independent of the bound and comparison")))
+      (for [label (array taken merge)]
+        (test.assert-true
+          (=
+            (opt.opt-loop-entry-proves?
+              (&mut entry)
+              label
+              (& (Lt))
+              (& (Var 8))
+              (& (I64 6)))
+            (= label taken))
+          "a branch only proves the comparison on its own edge"))
+      (for [edited (array 3 4 5 6 8 9)]
+        (let
+          [var (cast edited : i64)]
+          (set! (array-ref entry.edits var) 1)
+          (test.assert-true
+            (=
+              (opt.opt-loop-entry-proves?
+                (&mut entry)
+                merge
+                (& (Lt))
+                (& (Var 8))
+                (& (Var 9)))
+              (= edited 3))
+            "both incoming comparisons and both copies must still hold")
+          (set! (array-ref entry.edits var) 0)))
+      (for [edited (array 7 10 11)]
+        (let
+          [var (cast edited : i64)]
+          (set! (array-ref entry.edits var) -1)
+          (test.assert-false
+            (opt.opt-loop-entry-proves?
+              (&mut entry)
+              merge
+              (& (Lt))
+              (& (Var 11))
+              (& (I64 10)))
+            "a retired seed or reinterpret invalidates the proof")
+          (set! (array-ref entry.edits var) 0))))))
+
+(test
+  lftr-nested-entry-proofs
+  (for [guard-first? (array true false)]
+    (let
+      [func
+        (irt.func
+          (str_cat.str-cat
+            "function @nested(x=%0:i64, left=%1:bool, check=%2:bool) -> i64 vars 7 {
+             entry:
+               branch %1, a, b
+             a:
+               %3 = le %0, 9 : i64
+               branch %3, inner, exit
+             b:
+               jump inner
+             inner:
+               %4 = phi [%0, a], [9, b] : i64
+               branch %2, guard, split
+             guard:
+               %5 = lt %4, 9 : i64
+               branch %5, pre, exit
+             split:
+               branch %1, c, d
+             c:
+               jump pre
+             d:
+               jump pre
+             pre:
+               %6 = phi "
+            (if guard-first?
+              "[%4, guard], [%4, c], [%4, d]"
+              "[%4, d], [%4, c], [%4, guard]")
+            " : i64
+               return %6
+             exit:
+               return 0
+           }"))]
+      [_ (smoke-lftr-verify (& func) true)]
+      [blocks (opt.opt-function-blocks (& func))]
+      [index (opt.opt-cfg-index-build blocks)]
+      [frame (opt.opt-function-frame (& func))]
+      [entry
+        (opt.opt-loop-entry
+          blocks
+          (& index)
+          frame
+          (opt.opt-function-params (& func)))]
+      [pre (ir.compiler-ir-label "pre")]
+      (set! entry.edits (__tl_make-array i64 frame))
+      (for [edit (array 0 1 0)]
+        (set! (array-ref entry.edits 3) (cast edit : i64))
+        (for [op (array (ir.CompilerIrBinOp.Le) (ir.CompilerIrBinOp.Lt))]
+          (for [limit (array 9 8 9)]
+            (test.assert-true
+              (=
+                (opt.opt-loop-entry-proves?
+                  (&mut entry)
+                  pre
+                  (& op)
+                  (& (Var 6))
+                  (& (I64 (cast limit : i64))))
+                (and (= edit 0) (= limit 9) (opt.opt-binop-eq (& op) (& (Le)))))
+              "the guarded edge cannot decide its siblings or a later query")))))))
+
+(test
+  lftr-unreachable-predecessors
+  (for [mode (iterator.range 0 3)]
+    (let
+      [func
+        (irt.func
+          (str_cat.str-cat
+            "function @preds(xs=%0:(__tl_dyn-array i64), take=%4:bool) -> i64 vars 14 {
+             entry:
+               %1 = gep %0, 0 : i64
+               %2 = load %1 : (ElemPtr 8)
+               %3 = gep %0, 1 : i64
+             "
+            (cond
+              [(= mode 0) "jump read"]
+              [(= mode 1) "branch %4, read, alt"]
+              [else "%12 = call effect() : unit\njump read"])
+            "
+             dead0:
+               jump read
+             dead1:
+               jump read
+             alt:
+               jump read
+             read:
+               %5 = load %3 : i64
+               %6 = lt 0, %5 : i64
+               branch %6, pre, done
+             pre:
+               jump loop
+             loop:
+               %7 = phi [0, pre], [%8, loop] : i64
+               %10 = phi [%2, pre], [%11, loop] : i64
+               %8 = add %7, 1 : i64
+               %11 = add %10, 16 : i64
+               %9 = lt %8, %5 : i64
+               branch %9, loop, done
+             done:
+               return 0
+           }"))]
+      [out (smoke-lftr func true)]
+      (test.assert-i64-eq
+        (opt.opt-function-frame (& out))
+        (if (= mode 0)
+          17
+          14)
+        "unreachable predecessors do not hide a sole reachable predecessor or mask a join or call"))))
 
 (test lftr (smoke-require-42 (ot.compiler-optimize-lftr-self-test)))
 

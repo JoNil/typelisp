@@ -6258,7 +6258,7 @@
     ;; pin rule would pay an entry copy plus a callee-saved save for every
     ;; handle param of a zero-clobber leaf. Floats keep the XMM exclusion;
     ;; two-word register groups occupy two ABI slots and keep a stack home; genuinely
-    ;; by-reference/address-taken params are excluded upstream by
+    ;; by-reference params and lent ones are excluded upstream by
     ;; base-ineligible (compiler-reg-param-pin-safe?).
     (compiler-reg-register-eligible-type? ty)
     (not (compiler-reg-float-type? ty))
@@ -7465,7 +7465,7 @@
         out)]))
 
 ;; Ineligible variables are computed structurally (non-scalar/non-handle types,
-;; register-group call arguments, address-taken/memory targets). A value live across a call
+;; register-group call arguments, frame objects and lent vars). A value live across a call
 ;; is NOT structurally ineligible: the primary integer pool admits only
 ;; callee-saved registers (%r12-%r15/%rbx) which the callee (TypeLisp function
 ;; prologue/epilogue, or a runtime helper that push/pops them) preserves across
@@ -13252,7 +13252,7 @@
     (for [index (iterator.range 0 count)]
       (match (ir.compiler-ir-instr-seq-borrow instrs index)
         [(Mov dst value ty)
-          ;; flags[dst]: 0 = not remat, 1 = remat, 2 = poisoned (address-taken,
+          ;; flags[dst]: 0 = not remat, 1 = remat, 2 = poisoned (lent,
           ;; must keep a real slot). A poisoned var never becomes remat.
           (when
             (if (if (compiler-reg-remat-recompute-value? (& value) (& ty))
@@ -28933,7 +28933,7 @@
 ;;    stages both source words before writing either destination, so this is
 ;;    safe and admits phi-adjacent group values.
 ;;  * NOT tail-call args (restore-order analysis kept out of v1), NOT params
-;;    (entry marshalling), NOT address-taken/memory-targeted vars.
+;;    (entry marshalling), NOT frame objects or lent vars.
 ;;  * Call results, returns, Pack/Word and switch dispatch all read through
 ;;    the backend's group words, which know pairs. Group arguments to ordinary
 ;;    direct and indirect calls may use a CSR pair, but not r8:r9, until their
@@ -36029,14 +36029,12 @@
   [instr : (& ir.CompilerIrInstr)]
   [vars : i64]
   [empty-assignments? : bool]
-  [addr-taken : (&mut addr-taken (__tl_dyn-array bool))]
+  [lent : (&mut lent (__tl_dyn-array bool))]
   [var-uses : (&mut var-uses (__tl_dyn-array i64))]
   [uses : (&mut uses ir.CompilerIrUseList)]) : unit
   (match instr
-    [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
-      (when
-        (and (>= src 0) (< src vars))
-        (set! (array-ref addr-taken src) true))]
+    [(Lend _ (Var src) _)
+      (when (and (>= src 0) (< src vars)) (set! (array-ref lent src) true))]
     [_ unit])
   (when
     empty-assignments?
@@ -36101,7 +36099,7 @@
     (let
       [out : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars (- 0 1))]
       [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-      [addr-taken : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+      [lent : (__tl_dyn-array bool) (__tl_make-array bool vars)]
       [var-uses : (__tl_dyn-array i64)
         (if empty-assignments?
           (__tl_make-array i64 vars)
@@ -36122,7 +36120,7 @@
                       (ir.compiler-ir-instr-seq-borrow instrs i)
                       vars
                       empty-assignments?
-                      (&mut addr-taken)
+                      (&mut lent)
                       (&mut var-uses)
                       (&mut uses))))]))])
       (match blocks
@@ -36143,7 +36141,7 @@
                             (>= src 0)
                             (< src vars)
                             (= (array-ref defs dst) 1)
-                            (not (array-ref addr-taken dst))
+                            (not (array-ref lent dst))
                             (not
                               (live.compiler-live-set-contains?
                                 identity-pinned
