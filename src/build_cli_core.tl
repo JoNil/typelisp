@@ -6291,7 +6291,10 @@
             (match (& decl-meta)
               [(Rich value)
                 (match (& (deref value))
-                  [(Comptime (Some _ _ _ _) _) false]
+                  [(Comptime (Some generator _ _ _) _)
+                    (and
+                      (string.is-string-prefix-at (& generator) "stdlib." 0)
+                      (string.is-string-prefix-at (& identity) "stdlib." 0))]
                   [_ true])]
               [_ true])
             (not (tc_core.macro-expr-fetched? (& context.pools) body true))
