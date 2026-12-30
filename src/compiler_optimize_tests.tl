@@ -46754,8 +46754,136 @@ exit:
        return %11"
       true)))
 
+(define (opt-test-literal-counter
+  [ty : (& str)]
+  [body : (& str)]
+  [result : (& str)]
+  [trips : i64]) : unit
+  (let
+    [input
+      (irt.func
+        (str_cat.str-cat
+          "function @literal_counter() -> "
+          ty
+          " vars 8 {
+           entry:
+             jump body
+           body:
+             "
+          body
+          "
+             branch %7, body, exit
+           exit:
+             return "
+          result
+          "
+           }"))]
+    [actual : i64
+      (let
+        [blocks (opt.opt-function-blocks (& input))]
+        [view (ir.compiler-ir-block-list-view blocks)]
+        (match (opt.opt-unroll-const-block-shape
+          blocks
+          (ir.compiler-ir-label "entry")
+          (& (array-ref view 1)))
+          [(Some shape) shape.trips]
+          [(No) 0]))]
+    [out (opt-test-guarded-unroll input false)]
+    [instrs (opt-unroll-done-test-instrs (& out) "body")]
+    (test.assert-i64-eq actual trips (string.copy body))
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))
+        [(Jump label) (and (> trips 0) (= label (ir.compiler-ir-label "exit")))]
+        [(Branch _ _ _) (= trips 0)]
+        [_ false])
+      (string.copy body))))
+
 (test
   unroll-literal-latch-order
+  (opt-test-literal-counter
+    "i64"
+    "%0 = phi [2, entry], [%3, body] : i64
+     %1 = mov %0 : u64
+     %2 = add 3, %1 : i64
+     %3 = mov %2 : i64
+     %7 = gt 10, %1 : i64"
+    "%2"
+    4)
+  (opt-test-literal-counter
+    "i64"
+    "%0 = phi [%3, body], [2, entry] : i64
+     %1 = mov %0 : u64
+     %2 = add 3, %1 : i64
+     %3 = mov %2 : i64
+     %7 = gt 10, %3 : i64"
+    "%2"
+    3)
+  (opt-test-literal-counter
+    "i64"
+    "%0 = phi [1, entry], [%2, body] : i64
+     %1 = phi [10, entry], [%3, body] : i64
+     %2 = add %0, 5 : i64
+     %3 = sub %1, 3 : i64
+     %7 = le 0, %3 : i64"
+    "%2"
+    4)
+  (opt-test-literal-counter
+    "u8"
+    "%0 = phi [254, entry], [%1, body] : u8
+     %1 = add %0, 2 : u8
+     %7 = lt %1, 4 : u8"
+    "%1"
+    3)
+  (opt-test-literal-counter
+    "i8"
+    "%0 = phi [127, entry], [%1, body] : i8
+     %1 = add %0, 2 : i8
+     %7 = lt %1, -123 : i8"
+    "%1"
+    3)
+  (opt-test-literal-counter
+    "i64"
+    "%0 = phi [0, entry], [%1, body] : i64
+     %1 = sub %0, -9223372036854775808 : i64
+     %7 = lt %1, 0 : i64"
+    "%1"
+    2)
+  (opt-test-literal-counter
+    "i64"
+    "%0 = phi [2, entry], [%1, body] : i64
+     %1 = add %0, 3 : i64
+     %2 = add %0, 2 : i64
+     %7 = lt %2, 10 : i64"
+    "%1"
+    0)
+  (opt-test-literal-counter
+    "i64"
+    "%0 = phi [2, entry], [%1, body] : i64
+     %1 = add %0, 3 : u64
+     %7 = lt %1, 10 : i64"
+    "%1"
+    0)
+  (opt-test-literal-counter
+    "i64"
+    "%0 = phi [2, entry], [%1, body] : i64
+     %1 = add %0, 3 : i64
+     %7 = lt %1, 10 : i64"
+    "%0"
+    0)
+  (opt-test-literal-counter
+    "i64"
+    "%0 = phi [2, entry], [%1, body] : i64
+     %1 = sub 3, %0 : i64
+     %7 = lt %1, 2 : i64"
+    "%1"
+    0)
+  (opt-test-literal-counter
+    "i64"
+    "%0 = phi [0, entry], [%1, body] : i64
+     %1 = add %0, 2 : i64
+     %7 = lt %1, 34 : i64"
+    "%1"
+    0)
   (let
     [orders (array "lt %1, 3" "le %1, 3" "gt 3, %1" "ge 3, %1")]
     [types (array "i64" "u64")]
@@ -68510,13 +68638,6 @@ done:
 ;;     store value -> code 20 (F3 wrongly rewrites).
 ;;   * `opt-loop-call-pred-in-version-namespace?` forced true -> code 30 (F4
 ;;     wrongly rewrites).
-;;   * `opt-loop-call-shape-step`'s `(= step 1)` dropped -> code 50 (F6).
-;;   * `opt-loop-call-shape-cond`'s `opt-var-set-invariant-bound?` forced true
-;;     -> code 60 (F7).
-;;   * `opt-loop-call-shape-scan` given the unroller's extra "the compare's only
-;;     in-block use is the terminator" gate -> code 41 (F5 stops rewriting)
-;;     while F1 still passes: that gate, and nothing else, is what made
-;;     `opt-unroll-block-shape` reject the real clone.
 (define (opt-fc-test-label [name : String]) : i64
   (ir.compiler-ir-label (& name)))
 
@@ -77879,6 +78000,94 @@ return 0" true)
           (opt-fc-test-loop-has-call? (& out) 3)
           (opt-cc-test-loop-has-call8? (& out) 6))))))
 
+(define (opt-test-call-counter
+  [seed : (& str)]
+  [update : (& str)]
+  [latch : (& str)]
+  [exit : (& str)]
+  [shape? : bool]
+  [accepted? : bool]) : unit
+  (for [fill? (array true false)]
+    (let
+      [input
+        (irt.func
+          (str_cat.str-cat
+            "function @call_counter(src=%0:(Ptr i64), n=%1:i64, dst=%2:(MutPtr i64)) -> i64 vars 12 {
+             entry:
+               jump loop__bce_guard
+             loop__bce_guard:
+               %3 = lt 0, %1 : i64
+               branch %3, loop__bce_fast, empty
+             loop__bce_fast:
+               %4 = phi ["
+            seed
+            ", loop__bce_guard], [%10, loop__bce_fast] : i64
+               %7 = gep %2, %4 : i64
+               "
+            (if fill?
+              "store_ptr %7, 17 : i64"
+              "%5 = gep %0, %4 : i64
+               %6 = load %5 : i64
+               store_ptr %7, %6 : i64")
+            "
+               %8 = "
+            update
+            "
+               %10 = mov %8 : u64
+               %9 = "
+            latch
+            "
+               branch %9, loop__bce_fast, done
+             empty:
+               return 0
+             done:
+               return "
+            exit
+            "
+             }"))]
+      [recognized? : bool
+        (let
+          [blocks (opt.opt-function-blocks (& input))]
+          [view (ir.compiler-ir-block-list-view blocks)]
+          (match (opt.opt-loop-call-shape
+            (ir.compiler-ir-label "entry")
+            (& (array-ref view 2)))
+            [(Some _) true]
+            [(No) false]))]
+      [debug
+        (opt.compiler-opt-debug-enter!
+          (cis.InternStructuralSessionHandle 0)
+          false
+          ""
+          true)]
+      (match (opt.opt-verify-function (& input))
+        [(Err message) (test.assert-true false message)]
+        [(Ok) unit])
+      (let
+        [out
+          (if fill?
+            (opt-fill-call-function (& input))
+            (opt-copy-call-function (& input)))]
+        (match (opt.opt-verify-function (& out))
+          [(Err message) (test.assert-true false message)]
+          [(Ok) unit])
+        (opt.compiler-opt-debug-leave! debug)
+        (test.assert-true
+          (and
+            (= recognized? shape?)
+            (= (opt-cc-test-loop-ends-in-jump? (& out)) accepted?))
+          (str_cat.str-cat
+            (if fill?
+              "fill "
+              "copy ")
+            seed
+            " "
+            update
+            " "
+            latch
+            " "
+            exit))))))
+
 (test
   fill-call-moved-base-pointer
   (test.assert-true
@@ -77905,6 +78114,62 @@ return 0" true)
 
 (test
   fill-call-constant-fill
+  (opt-test-call-counter
+    "0"
+    "add %4, 1 : i64"
+    "lt %10, %1 : i64"
+    "%10"
+    true
+    true)
+  (opt-test-call-counter
+    "0"
+    "add %4, 1 : u64"
+    "lt %10, %1 : i64"
+    "%10"
+    true
+    false)
+  (opt-test-call-counter
+    "1"
+    "add %4, 1 : i64"
+    "lt %10, %1 : i64"
+    "%10"
+    false
+    false)
+  (opt-test-call-counter
+    "0"
+    "add 1, %4 : i64"
+    "lt %10, %1 : i64"
+    "%10"
+    false
+    false)
+  (opt-test-call-counter
+    "0"
+    "sub %4, -1 : i64"
+    "lt %10, %1 : i64"
+    "%10"
+    false
+    false)
+  (opt-test-call-counter
+    "0"
+    "add %4, 1 : i64"
+    "gt %1, %10 : i64"
+    "%10"
+    false
+    false)
+  (opt-test-call-counter
+    "0"
+    "add %4, 1 : i64"
+    "lt %10, %1 : u64"
+    "%10"
+    false
+    false)
+  (opt-test-call-counter
+    "0"
+    "add %4, 1 : i64"
+    "lt %10, %1 : i64"
+    "%4"
+    true
+    false)
   (test.assert-i64-eq
     (compiler-optimize-fill-call-self-test)
     42
@@ -87339,7 +87604,6 @@ exit:
     [(Block label instrs)
       (let
         [next : i64 (opt.opt-loop-call-alloc-var state)]
-        (set! state.changed? true)
         (opt.OptMaybeBlock.Some
           (Block
             label
@@ -87354,7 +87618,6 @@ exit:
   [state : (&mut state opt.OptLoopCallRewriteState)]) : opt.OptMaybeBlock
   (match block
     [(Block label _)
-      (set! state.changed? true)
       (+= state.next-frame 1)
       (opt.OptMaybeBlock.Some
         (Block label (irt.instrs "jump loop-call.missing")))]))
