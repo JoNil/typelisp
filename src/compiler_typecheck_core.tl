@@ -157630,6 +157630,7 @@
                                       (set!
                                         cur-materialize-seen
                                         (macro-materialize-seen-from
+                                          load-state
                                           (& expanded)
                                           (& expanded-paths)
                                           cur-materialize-seen
@@ -157745,6 +157746,7 @@
                                       (set!
                                         cur-materialize-seen
                                         (macro-materialize-seen-from
+                                          load-state
                                           (& expanded)
                                           (& expanded-paths)
                                           cur-materialize-seen
@@ -158293,15 +158295,12 @@
   (name String)
   (name-id i64))
 
-(defenum MacroSurfacePrefixPlan
-  (Cold)
-  (Hydrated
-    String
-    i64
-    sym_i64_env.SymI64Env
-    ast.AstDeclList
-    ast.AstDeclPathList
-    i64))
+(defstruct MacroSurfacePrefixPlan
+  (module String)
+  (module-id i64)
+  (prefix-rev ast.AstDeclList)
+  (prefix-paths-rev ast.AstDeclPathList)
+  (count i64))
 
 (define (macro-surface-prefix-module
   [decls : (& ast.AstDeclList)]
@@ -158335,34 +158334,33 @@
 (define (macro-surface-prefix-plan
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]) : MacroSurfacePrefixPlan
-  (if (surface_facts.surface-typecheck-facts-active?)
+  (when
+    (surface_facts.surface-typecheck-facts-active?)
     (let
       [facts : surface_facts.SurfaceTypecheckFacts
         (surface_facts.surface-typecheck-facts-current)]
       [count : i64 facts.macro-prefix-decl-count]
       [decl-count : i64 (ast.ast-decl-list-len decls)]
       [path-count : i64 (ast.ast-decl-path-list-len paths)]
-      (if (and (> count 0) (< count decl-count) (<= count path-count))
+      (when
+        (and (> count 0) (< count decl-count) (<= count path-count))
         (let
           [module : MacroSurfacePrefixModule
             (macro-surface-prefix-module decls count)]
-          [materialize-seen : sym_i64_env.SymI64Env
-            (macro-materialize-seen-from
-              decls
-              paths
-              (sym_i64_env.sym-i64-empty)
-              cbi.compiler-builtin-id-fix-empty)]
-          (begin
-            (cfg compile-profile (macro-profile-surface-prefix-hit))
-            (Hydrated
+          (cfg compile-profile (macro-profile-surface-prefix-hit))
+          (return
+            (MacroSurfacePrefixPlan
               module.name
               module.name-id
-              materialize-seen
               (macro-decl-list-reverse-prefix decls count)
               (macro-decl-path-list-reverse-prefix paths count)
-              count)))
-        (Cold)))
-    (Cold)))
+              count))))))
+  (MacroSurfacePrefixPlan
+    ""
+    cbi.compiler-builtin-id-fix-empty
+    (ast.ast-decl-list-new)
+    (ast.ast-decl-path-list-new)
+    0))
 
 ;; Target module of a plain import at `index`, or -1. Generator calls parse as
 ;; imports too (`macro-import-placeholder-kind?`) and are not plain imports.
@@ -158706,54 +158704,33 @@
                             (cfg
                               compile-profile
                               (compiler-tc-profile-start macro-state))
-                            (match (match (macro-surface-prefix-plan
-                              (& active-decls)
-                              (& active-paths))
-                              [(Cold)
-                                (let
-                                  [materialize-seen : sym_i64_env.SymI64Env
-                                    (macro-materialize-seen-from
-                                      (& active-decls)
-                                      (& active-paths)
-                                      (sym_i64_env.sym-i64-empty)
-                                      cbi.compiler-builtin-id-fix-empty)]
-                                  (macro-expand-decls
-                                    load-state
-                                    ctx
-                                    top-env
-                                    active-decls
-                                    active-paths
-                                    ""
-                                    cbi.compiler-builtin-id-fix-empty
-                                    true
-                                    stdlib-roots
-                                    source-root
-                                    cfgs
-                                    materialize-seen
-                                    (ast.ast-decl-list-new)
-                                    (ast.ast-decl-path-list-new)))]
-                              [(Hydrated
-                                  module
-                                  module-id
-                                  materialize-seen
-                                  prefix-rev
-                                  prefix-paths-rev
-                                  count)
-                                (macro-expand-decls
+                            (match (let
+                              [plan : MacroSurfacePrefixPlan
+                                (macro-surface-prefix-plan
+                                  (& active-decls)
+                                  (& active-paths))]
+                              [materialize-seen : sym_i64_env.SymI64Env
+                                (macro-materialize-seen-from
                                   load-state
-                                  ctx
-                                  top-env
-                                  (tc-decl-list-drop active-decls count)
-                                  (tc-decl-path-list-drop active-paths count)
-                                  module
-                                  module-id
-                                  true
-                                  stdlib-roots
-                                  source-root
-                                  cfgs
-                                  materialize-seen
-                                  prefix-rev
-                                  prefix-paths-rev)])
+                                  (& active-decls)
+                                  (& active-paths)
+                                  (sym_i64_env.sym-i64-empty)
+                                  cbi.compiler-builtin-id-fix-empty)]
+                              (macro-expand-decls
+                                load-state
+                                ctx
+                                top-env
+                                (tc-decl-list-drop active-decls plan.count)
+                                (tc-decl-path-list-drop active-paths plan.count)
+                                plan.module
+                                plan.module-id
+                                true
+                                stdlib-roots
+                                source-root
+                                cfgs
+                                materialize-seen
+                                plan.prefix-rev
+                                plan.prefix-paths-rev))
                               [(Ok ndecls npaths)
                                 (tc-context-capture-active-pools! ctx)
                                 (cfg
@@ -158830,6 +158807,7 @@
     [(No) (No)]))
 
 (define (macro-materialize-seen-from
+  [load-state : (& load-state cload.CompilerLoadSessionState)]
   [decls : (& decls ast.AstDeclList)]
   [paths : (& paths ast.AstDeclPathList)]
   [seen : sym_i64_env.SymI64Env]
@@ -158860,15 +158838,19 @@
         (match (ast.ast-decl-list-ref-borrowed decls index)
           [(Module name)
             (unless
-              (or (= name empty) (sym_i64_env.sym-i64-contains-id out name))
+              (or (= name empty) (cload.compiler-load-seen-file? (& out) name))
               (let
                 [p (ast.ast-decl-path-list-provenance-id paths index 1)]
                 [v
                   (if (and
                     (> p 1)
                     (!= p empty)
-                    (cload.compiler-load-synthetic-provenance-path?
-                      (& (ci.intern-str p))))
+                    (or
+                      (cload.compiler-load-synthetic-provenance-path?
+                        (& (ci.intern-str p)))
+                      (and
+                        (< seen.head 0)
+                        (= (cload.compiler-load-file-module load-state p) name))))
                     p
                     1)]
                 (set! out (sym_i64_env.sym-i64-bind-id out name v))))
@@ -158884,6 +158866,20 @@
   (:cold) : cdiag.CompilerDiagnostic
   (tc-canonical-diagnostic
     (cdiag.compiler-diagnostic-from-ast-span path span message)))
+
+(define (macro-materialize-imported-here
+  [diag : (Box cdiag.CompilerDiagnostic)]
+  [path : (& str)]
+  [span : ast.AstSourceSpan])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (cdiag.compiler-diagnostic-with-secondary-if-new
+      (__tl-box-place diag)
+      (&
+        (cdiag.compiler-diagnostic-primary-span
+          (&
+            (cdiag.compiler-diagnostic-from-ast-span (string.copy path) span ""))))
+      (& (CompilerDiagnosticSomeString "generated import requested here")))))
 
 ;; The macro walk also handles complete in-memory programs and generated
 ;; modules. Their module markers are authoritative members of this job's seen
@@ -159067,7 +159063,12 @@
           (cload.compiler-load-generated-import-source-path
             (string.copy (& decl-path))
             decl-provenance-id)]
-        [import-root : String (cload.compiler-load-dirname source-path)]
+        [import-root : String
+          (if (and
+            (> (string.string-length source-root) 0)
+            (<= (cload.compiler-load-file-module load-state -1) 0))
+            (string.copy source-root)
+            (cload.compiler-load-dirname source-path))]
         (match (cload.compiler-load-resolved-import-beside-importer
           (macro-resolve-generated-import
             load-state
@@ -159090,29 +159091,44 @@
               [expected : ast.AstMaybeModuleName import.expected-module]
               [alias : ast.AstMaybeImportAlias import.alias]
               [provided? : bool
-                (macro-materialize-provided-module? load-state expected seen)]
-              [_handwritten-provided : unit
-                (when
-                  provided?
+                (and
+                  (macro-materialize-provided-module? load-state expected seen)
                   (match expected
-                    [(Some target-id)
-                      (when
-                        (and
+                    [(Some id)
+                      (let
+                        [gen? : bool
                           (tc-macro-module-generated-target?
                             (tc-job-state-macro-state job-state)
-                            target-id)
-                          (cload.compiler-load-session-state-has-handwritten-source?
+                            id)]
+                        [disk? : bool
+                          (and
+                            (or
+                              gen?
+                              (not (cload.compiler-load-seen-file? (& seen) id)))
+                            (cload.compiler-load-session-state-has-handwritten-source?
+                              load-state
+                              (& import-path)
+                              (& resolved)))]
+                        (when
+                          (and gen? disk?)
+                          (return
+                            (Err
+                              (box
+                                (macro-handwritten-module-target-diag-at-span
+                                  (& decl-path)
+                                  span
+                                  (& (tc-env-key-name-text id)))))))
+                        (and
+                          (not disk?)
+                          (match (cload.compiler-load-check-module-holder
                             load-state
-                            (& import-path)
-                            (& resolved)))
-                        (return
-                          (Err
-                            (box
-                              (macro-handwritten-module-target-diag-at-span
-                                (& decl-path)
-                                span
-                                (& (tc-env-key-name-text target-id)))))))]
-                    [(No) unit]))]
+                            id
+                            (cload.compiler-load-source-path-id resolved)
+                            seen
+                            false)
+                            [(Ok) true]
+                            [_ false])))]
+                    [_ true]))]
               ;; Use the same provider as an ordinary import. Loading source
               ;; here would let a later dependency hydrate the same module
               ;; from its prebuilt interface and register it twice.
@@ -159233,34 +159249,9 @@
                   ;; Keep the dependency's primary error and attach the actual
                   ;; generated import site, including for a nonexistent file.
                   (Err
-                    (box
-                      (cdiag.compiler-diagnostic-with-secondary-if-new
-                        (deref diag)
-                        (&
-                          (cdiag.CompilerDiagnosticSpan
-                            decl-path
-                            (ast.ast-source-span-start-line span)
-                            (ast.ast-source-span-start-col span)
-                            (ast.ast-source-span-end-line span)
-                            (ast.ast-source-span-end-col span)))
-                        (&
-                          (CompilerDiagnosticSomeString
-                            "generated import requested here")))))]))]
+                    (macro-materialize-imported-here diag (& decl-path) span))]))]
           [(ManifestError diag)
-            (Err
-              (box
-                (cdiag.compiler-diagnostic-with-secondary-if-new
-                  (__tl-box-place diag)
-                  (&
-                    (cdiag.CompilerDiagnosticSpan
-                      decl-path
-                      (ast.ast-source-span-start-line span)
-                      (ast.ast-source-span-start-col span)
-                      (ast.ast-source-span-end-line span)
-                      (ast.ast-source-span-end-col span)))
-                  (&
-                    (CompilerDiagnosticSomeString
-                      "generated import requested here")))))]
+            (Err (macro-materialize-imported-here diag (& decl-path) span))]
           [(Err message)
             (Err
               (box (macro-materialize-import-diagnostic decl-path span message)))]))]))
