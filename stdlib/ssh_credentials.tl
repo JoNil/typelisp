@@ -6,6 +6,7 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.comptime)
 (import stdlib.crypto_operation_poll as operation)
+(import stdlib.crypto_secret as secret)
 (import stdlib.io)
 (import stdlib.ssh_key_blob as key)
 (import stdlib.ssh_wire_core as wire)
@@ -474,26 +475,12 @@
 
 ;: Consume an encoded SSH signature and overwrite its live bytes.
 (define (wipe-encoded-signature [buffer : buf.ByteBuf]) : unit
-  ;; Encoded signatures include two SSH string lengths and a nonempty name.
   (let
     [length buffer.len]
-    [out (buf.as-mut-bytes (&mut buffer))]
-    [index : i64 0]
-    (when
-      (>= length 4)
-      (unsafe
-        (let
-          [data (buf.bytes-mut-data out)]
-          (while (<= index (- length 4))
-            (volatile-store!
-              (ptr-cast (ptr-offset data index) : (MutPtr u32))
-              (cast 0 : u32))
-            (set! index (+ index 4)))
-          (when
-            (< index length)
-            (volatile-store!
-              (ptr-cast (ptr-offset data (- length 4)) : (MutPtr u32))
-              (cast 0 : u32))))))))
+    (unsafe
+      (secret.wipe-bytes!
+        (buf.bytes-mut-data (buf.as-mut-bytes (&mut buffer)))
+        length))))
 
 ;: Owned, validated SSH signature. Release it after framing to wipe its bytes.
 (defstruct Signature

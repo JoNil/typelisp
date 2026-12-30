@@ -10,6 +10,10 @@
 ;; its guard is asked about. What it takes on trust from compiler_lower.tl:
 ;; - `guarded-arrays-add!` and `check-gang!`: the caller has emitted the comparison
 ;;   that they record, and it dominates every access made from the result.
+;;   `check-gang!` has two callers: `lower-emit-gang-bounds-check`, and
+;;   `lower-spmd-gang-tail-staged-stores`, whose lanes an earlier loop checked.
+;;   Its one-lane stores on SSE2 carry no mask: each holds only behind the branch on
+;;   `index + lane < end`, and lane 0 from the entry of the tail.
 ;; - `guarded-arrays-empty`: the gang is LANES consecutive indexes from INDEX.
 ;; - `guarded-arrays-widen`: the caller has compared the end of the wider gang with the
 ;;   limit of the guard. Its one caller is `lower-avx2-reduce-groups`.
@@ -25,10 +29,11 @@
 ;;   (`match`) and `lower-avx512-masked-while` narrow it with `And`, and a 64-bit piece
 ;;   (`lower-avx512-masked-i64-piece-bool-expr`) reads its own lanes of it.
 ;; - `buffer-access`: the buffer at DATA has COUNT elements. The range is not trusted.
-;; - Whoever calls a raw load or store helper (`lower-emit-predicated-load-data` and
-;;   the like) with an address of its own: `lower-emit-vector-sequence-for-mode` (lane
-;;   tables), a `LaneOffsets` gather table and `lower-spmd-gang-tail-staged-stores`.
-;; - `lower-avx2-masked-enum-source`, which passes on an element's address.
+;; - `lane-access`: CONDITION is true only if the lane is active. It is the lane's bit of
+;;   a mask that `match` narrowed from the access's own (`lower-avx2-enum-read-lane`).
+;; - Whoever calls a raw load helper (`lower-emit-predicated-load-data` and the like)
+;;   with an address of its own: `lower-emit-vector-sequence-for-mode` (lane tables) and
+;;   a `LaneOffsets` gather table.
 ;; - `check-row-origin!`, `check-rectangle!`: DATA and LENGTH come from one read of an
 ;;   array that nothing replaces while the view is used, which is only where OK holds.
 ;; - `check-rectangle!`: REQUIRED is the end of the last row, without overflow. FIRST
@@ -38,6 +43,9 @@
 ;;   it once per row and binds only a private name to it, which no source can `set!`.
 ;; - `row-views-guards`: the views' length is never assigned again. The span is computed
 ;;   once in `lower-foreach2-rect-domain`, and no name is bound to it.
+;;   It records no comparison: the loop starts at START, steps by LANES, runs a full gang
+;;   only if `index + lanes <= END`, and else uses the guard only under the tail mask
+;;   (`lower-spmd-foreach-vector-loop`).
 ;; Do not add callers of these without cause.
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
@@ -55,6 +63,17 @@
 (defenum MaybeCheckedAccess
   (No)
   (Some CheckedAccess))
+
+;; One field of one lane of a wider access. The lane may be inactive, and then nothing
+;; has checked it: the field is only there behind a branch on `condition`.
+(defstruct LaneAccess
+  (base ir.CompilerIrValue (:opaque))
+  (offset i64 (:opaque))
+  (condition ir.CompilerIrValue (:opaque)))
+
+(defenum MaybeLaneAccess
+  (No)
+  (Some LaneAccess))
 
 ;; One array of a guard: element `gang index + offset + lane` of BASE is in bounds for
 ;; every offset in `0..=OFFSET`. PARENT is the address of the entry before this one,
@@ -447,3 +466,68 @@
 
 (define (access-elem-size [access : (& CheckedAccess)]) : i64
   access.elem-size)
+
+;; ACCESS from the address of its lane 0, which is computed here, so that each lane is
+;; at a constant offset.
+(define (access-rebase!
+  [access : (& CheckedAccess)]
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]) : CheckedAccess
+  (let
+    [offset : i64 (deref next-var)]
+    [data : i64 (+ offset 1)]
+    (set! (deref next-var) (+ data 1))
+    (ir.compiler-ir-instr-builder-push!
+      instrs
+      (ir.ir-binop
+        offset
+        (Mul)
+        (deref (& access.first))
+        (I64 access.elem-size)
+        (I64)))
+    (ir.compiler-ir-instr-builder-push!
+      instrs
+      (ir.ir-gep data (deref (& access.data)) (Var offset) (U8)))
+    (CheckedAccess
+      (Var data)
+      (I64 0)
+      access.lanes
+      (deref (& access.active))
+      access.elem-size)))
+
+;; The SIZE bytes at FIELD-OFFSET in lane LANE of ACCESS, or `No` if they are not all in
+;; that lane's element or ACCESS starts at an index that is no constant. Valid only if
+;; the lane is active, so the result carries CONDITION, the lane's mask bit, and whoever
+;; loads from it branches on that.
+(define (lane-access
+  [access : (& CheckedAccess)]
+  [lane : i64]
+  [field-offset : i64]
+  [size : i64]
+  [condition : ir.CompilerIrValue]) : MaybeLaneAccess
+  (match (& access.first)
+    [(I64 first)
+      (if (and
+        (and (>= lane 0) (< lane access.lanes))
+        (and
+          (and (>= field-offset 0) (> size 0))
+          (<= size (- access.elem-size field-offset))))
+        (Some
+          (LaneAccess
+            (deref (& access.data))
+            (+ (* (+ first lane) access.elem-size) field-offset)
+            condition))
+        (No))]
+    [_ (No)]))
+
+(define (lane-base [lane : (& lane LaneAccess)]) : (& lane ir.CompilerIrValue)
+  (& lane.base))
+
+(define (lane-offset [lane : (& LaneAccess)]) : i64
+  lane.offset)
+
+;; Only behind a branch on this may the lane be accessed.
+(define (lane-condition [lane : (& lane LaneAccess)]) : (&
+    lane
+    ir.CompilerIrValue)
+  (& lane.condition))
