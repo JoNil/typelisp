@@ -255,7 +255,7 @@ GDB
         fail "retry kept the old archive"
     fi
     [ ! -e "$out/archive_cancel.tlci" ] || fail "retry failed to retire the TLCI"
-    [ -z "$(find "$out" -name '*.stage-*')" ] || fail "retry left a staging directory"
+    [ -z "$(find "$out" -name '*.stage-*' -o -name '.tl-stage-*' -o -name '.tl-scratch-*')" ] || fail "retry left a staging directory"
     "$@" > "$case_dir/fresh.ndjson"
     grep '"artifact_kind":"static-library".*"state":"fresh"' "$case_dir/fresh.ndjson"
 }
@@ -390,7 +390,7 @@ GDB
     cmp -s "$concurrent/old.a" "$out/libarchive_cancel.a" &&
         fail "concurrent successful build left the old archive"
     diff -r "$concurrent/committed" "$out"
-    [ -z "$(find "$out" -name '*.stage-*')" ] || fail "concurrent build left a stage"
+    [ -z "$(find "$out" -name '*.stage-*' -o -name '.tl-stage-*' -o -name '.tl-scratch-*')" ] || fail "concurrent build left a stage"
     cp "$concurrent/success.tl" "$source"
     "$@" > "$concurrent/fresh.ndjson"
     grep '"artifact_kind":"static-library".*"state":"fresh"' "$concurrent/fresh.ndjson"

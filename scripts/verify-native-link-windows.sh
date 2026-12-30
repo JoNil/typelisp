@@ -941,7 +941,7 @@ EOF
         fail "post-commit fixture expected status 130, got $cancel_status ($work)"
     fi
     diff -r "$replacement" "$work/post-commit"
-    [ -z "$(find "$work" -name '*.stage-*' -o -name typelisp.lock)" ] ||
+    [ -z "$(find "$work" -name '*.stage-*' -o -name '.tl-stage-*' -o -name '.tl-scratch-*' -o -name typelisp.lock)" ] ||
         fail "found a leftover stage or lockfile ($work)"
 
     echo "[windows-native-archive] retire a read-only macro sidecar"
@@ -953,7 +953,7 @@ EOF
         fail "retry kept the old archive ($work)"
     fi
     [ ! -e "$out/archive_cancel.tlci" ] || fail "retry failed to retire the TLCI ($work)"
-    [ -z "$(find "$work/target" -name '*.stage-*')" ] || fail "found a leftover stage ($work)"
+    [ -z "$(find "$work/target" -name '*.stage-*' -o -name '.tl-stage-*' -o -name '.tl-scratch-*')" ] || fail "found a leftover stage ($work)"
     "$probe" detached "$compiler_win" "$manifest_win" < /dev/null > "$work/fresh.ndjson"
     grep '"artifact_kind":"static-library".*"state":"fresh"' "$work/fresh.ndjson"
     "$COMPILER" clean --manifest-path "$manifest_win"
@@ -1041,7 +1041,7 @@ TL
     [ ! -e "$out/link_cancel.exe" ] || fail "terminated build published an image ($work)"
     link_build > "$work/retry.log"
     cmp "$work/reference.exe" "$out/link_cancel.exe" || fail "retry linked a different image ($work)"
-    [ -z "$(find "$out" -name '*.stage-*')" ] ||
+    [ -z "$(find "$out" -name '*.stage-*' -o -name '.tl-stage-*' -o -name '.tl-scratch-*')" ] ||
         fail "retry left a stage ($work)"
 }
 

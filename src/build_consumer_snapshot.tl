@@ -2709,6 +2709,119 @@
         run-rep.has-process-error
         clean))))
 
+;: Scoped single-executable inherit launch consuming a run `ConsumerSnapshot`.
+;: Verifies the snapshot is live and holds exactly one `ExecutableCandidate`
+;: entry before executing with inherited caller stdin/stdout/stderr (optionally
+;: redirecting child stdout to stderr and binding kill-on-parent-exit); always
+;: removes exact owned scratch entries via `close-snapshot!`, preserving both
+;: primary process and secondary cleanup outcomes independently.
+(define (run-executable-snapshot-inherit!
+  [snapshot : ConsumerSnapshot]
+  [argv : process.ProcessStringList]
+  [cwd : process.ProcessMaybeString]
+  [env : process.ProcessEnvList]
+  [stdout-to-stderr : bool]
+  [kill-on-parent-exit : bool]) : SnapshotProcessReport
+  (when
+    (snapshot-closed? (& snapshot))
+    (let
+      [clean : SnapshotCleanupReport (close-snapshot! snapshot)]
+      (return
+        (SnapshotProcessReport
+          (ProcessSnapshotClosed)
+          false
+          -1
+          ""
+          ""
+          (process.ProcessInvalidCommand "snapshot closed")
+          false
+          clean))))
+  (let
+    [valid-run : bool
+      (and
+        (= (snapshot-entry-count (& snapshot)) 1)
+        (match (snapshot-intent-at (& snapshot) 0)
+          [(ExecutableCandidate) true]
+          [_ false]))]
+    (unless
+      valid-run
+      (let
+        [clean : SnapshotCleanupReport (close-snapshot! snapshot)]
+        (return
+          (SnapshotProcessReport
+            (ProcessInvalidSnapshot)
+            false
+            -1
+            ""
+            ""
+            (process.ProcessInvalidCommand "not a single-executable snapshot")
+            false
+            clean))))
+    (when
+      (match snapshot.inner.state.fault
+        [(SnapshotFaultProcessStartFailure) true]
+        [_ false])
+      (let
+        [clean : SnapshotCleanupReport (close-snapshot! snapshot)]
+        (return
+          (SnapshotProcessReport
+            (ProcessStartFailed)
+            false
+            -1
+            ""
+            ""
+            (process.ProcessSpawnFailed "injected process start failure")
+            true
+            clean))))
+    (let
+      [exe : String (string.copy (snapshot-path-at (& snapshot) 0))]
+      [cmd0 : process.ProcessCommand (process.command exe argv)]
+      [cmd1 : process.ProcessCommand
+        (match cwd
+          [(ProcessSomeString dir) (process.command-with-cwd cmd0 dir)]
+          [(ProcessNoString) cmd0])]
+      [cmd2 : process.ProcessCommand (process.command-with-env-list cmd1 env)]
+      [cmd3 : process.ProcessCommand
+        (if kill-on-parent-exit
+          (process.command-with-kill-on-parent-exit cmd2)
+          cmd2)]
+      [cmd : process.ProcessCommand
+        (if stdout-to-stderr
+          (process.command-with-stdout-to-stderr cmd3)
+          cmd3)]
+      [res : process.ResultProcessOutput (process.inherit cmd)]
+      [clean : SnapshotCleanupReport (close-snapshot! snapshot)]
+      (match res
+        [(OkProcessOutput out)
+          (SnapshotProcessReport
+            (if (= out.status 0)
+              (ProcessSucceeded)
+              (ProcessNonZeroExit out.status))
+            true
+            out.status
+            ""
+            ""
+            (process.ProcessInvalidCommand "")
+            false
+            clean)]
+        [(ErrProcessOutput err)
+          (let
+            [wait-failed? : bool
+              (match (& err)
+                [(ProcessWaitFailed _) true]
+                [_ false])]
+            (SnapshotProcessReport
+              (if wait-failed?
+                (ProcessWaitFailed)
+                (ProcessStartFailed))
+              wait-failed?
+              -1
+              ""
+              ""
+              err
+              true
+              clean))]))))
+
 ;: Materialize from one resolved generation and run a child process ONLY if the
 ;: entire snapshot succeeds and verifies. Never starts a child on a partial
 ;: snapshot.

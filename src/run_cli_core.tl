@@ -3,13 +3,12 @@
 ;; Source-file runs build and execute in-process through stdlib fs/process
 ;; helpers. Package runs reuse the package build path, hand off the exact
 ;; move-only verified `#7616` runtime generation, and execute through `#7664`
-;; `materialize-run-snapshot!` + `run-executable-snapshot!` (never launching
-;; conventional `target/<profile>` view copies). `--direct` remains accepted as
-;; a compatibility no-op.
+;; `materialize-run-snapshot!` + `run-executable-snapshot-inherit!` (never
+;; launching conventional `target/<profile>` view copies). `--direct` remains
+;; accepted as a compatibility no-op.
 (import compiler_backend_state as be_state)
 (import build_artifact_transaction as txn)
 (import build_consumer_snapshot as snap)
-(import stdlib.byte_buf)
 (import stdlib.fs_rooted as rooted)
 (import stdlib.io)
 (import stdlib.process)
@@ -235,17 +234,6 @@
 (define (run-cli-never-cancel) : bool
   false)
 
-(define (run-cli-forward-output [stdout : (& str)] [stderr : (& str)])
-  (:cold) : unit
-  (when
-    (> (string.string-length stdout) 0)
-    (if (events.machine?)
-      (io.stderr-write (byte_buf.str-as-bytes stdout))
-      (io.stdout-write (byte_buf.str-as-bytes stdout))))
-  (when
-    (> (string.string-length stderr) 0)
-    (io.stderr-write (byte_buf.str-as-bytes stderr))))
-
 (define (run-cli-run-verified-generation
   [gen : txn.VerifiedSupportGeneration]
   [scratch-parent : (& str)]
@@ -282,13 +270,13 @@
       [(SnapshotOkResult snapshot)
         (let
           [report : snap.SnapshotProcessReport
-            (snap.run-executable-snapshot!
+            (snap.run-executable-snapshot-inherit!
               snapshot
               runtime-args
               (process.ProcessNoString)
               (process.env-empty)
-              run-cli-never-cancel)]
-          (run-cli-forward-output (& report.stdout) (& report.stderr))
+              (events.machine?)
+              true)]
           (match report.status
             [(ProcessSucceeded)
               (if (snap.cleanup-ok? (& report.cleanup))
