@@ -1,0 +1,537 @@
+# A library that holds another library's function as a value: running it inside an
+# arena, or in a spawned task, gets the same verdict through .tli interfaces as from
+# source (#12790). `texts` owns the functions, `hooks` and `calm` hold them, and
+# `relay` hands on what `hooks` holds; `std` holds the standard library's.
+# Run by stage2-public-tool-cli-transcripts-4.
+do none
+target -
+opt -
+
+case foreign-callback-values
+file texts/texts.tl
+(import stdlib.string)
+
+(define saved : String
+  "")
+
+(define count : i64
+  0)
+
+(define (keep) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (idle) : unit
+  unit)
+
+(define (bump) : i64
+  (set! count (+ count 1))
+  count)
+
+(define (still) : i64
+  42)
+
+(defdispatch keep-any (scalar keep))
+(defdispatch idle-any (scalar idle))
+end-file
+file hooks/hooks.tl
+(import texts)
+
+(define on-line : (-> unit)
+  texts.keep)
+
+(define on-any : (-> unit)
+  texts.keep-any)
+
+(define next : (-> i64)
+  texts.bump)
+
+(define (give) : (-> unit)
+  texts.keep)
+end-file
+file calm/calm.tl
+(import texts)
+
+(define on-line : (-> unit)
+  texts.idle)
+
+(define on-any : (-> unit)
+  texts.idle-any)
+
+(define next : (-> i64)
+  texts.still)
+end-file
+file relay/relay.tl
+(import hooks)
+
+(define on-line : (-> unit)
+  (hooks.give))
+end-file
+file std/std.tl
+(import stdlib.byte_buf_core as core)
+(import stdlib.runtime as runtime)
+
+(define (grow) : (-> (&mut core.ByteBufBuilder) i64 unit)
+  core.byte-buf-builder-grow-to)
+
+(define begin-case : (-> unit)
+  runtime.runtime-test-case-begin!)
+end-file
+file texts/root.tl
+(import texts)
+
+(define (main) : i64
+  0)
+end-file
+file hooks/root.tl
+(import hooks)
+
+(define (main) : i64
+  0)
+end-file
+file calm/root.tl
+(import calm)
+
+(define (main) : i64
+  0)
+end-file
+file relay/root.tl
+(import relay)
+
+(define (main) : i64
+  0)
+end-file
+file std/root.tl
+(import std)
+
+(define (main) : i64
+  0)
+end-file
+file app/value.tl
+(import stdlib.arena)
+(import hooks)
+
+(define (run [f : (-> unit)]) : unit
+  (f))
+
+(define (main) : i64
+  (with-arena z (run hooks.on-line))
+  0)
+end-file
+file app/texts_first.tl
+(import stdlib.arena)
+(import texts)
+(import hooks)
+
+(define (run [f : (-> unit)]) : unit
+  (f))
+
+(define (main) : i64
+  (texts.idle)
+  (with-arena z (run hooks.on-line))
+  0)
+end-file
+file app/hooks_first.tl
+(import stdlib.arena)
+(import hooks)
+(import texts)
+
+(define (run [f : (-> unit)]) : unit
+  (f))
+
+(define (main) : i64
+  (texts.idle)
+  (with-arena z (run hooks.on-line))
+  0)
+end-file
+file app/dispatch.tl
+(import stdlib.arena)
+(import hooks)
+
+(define (run [f : (-> unit)]) : unit
+  (f))
+
+(define (main) : i64
+  (with-arena z (run hooks.on-any))
+  0)
+end-file
+file app/chain.tl
+(import stdlib.arena)
+(import relay)
+
+(define (run [f : (-> unit)]) : unit
+  (f))
+
+(define (main) : i64
+  (with-arena z (run relay.on-line))
+  0)
+end-file
+file app/spawn.tl
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import hooks)
+
+(define (main) : i64
+  (match (t.spawn (lambda () : i64 (hooks.next)))
+    [(t.I64SpawnOk h) (t.join-value-or (t.join h) 0)]
+    [(t.I64SpawnErr _) 0]))
+end-file
+file app/calm_value.tl
+(import stdlib.arena)
+(import calm)
+
+(define (run [f : (-> unit)]) : unit
+  (f))
+
+(define (main) : i64
+  (with-arena z (run calm.on-line))
+  0)
+end-file
+file app/calm_dispatch.tl
+(import stdlib.arena)
+(import calm)
+
+(define (run [f : (-> unit)]) : unit
+  (f))
+
+(define (main) : i64
+  (with-arena z (run calm.on-any))
+  0)
+end-file
+file app/calm_spawn.tl
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import calm)
+
+(define (main) : i64
+  (match (t.spawn (lambda () : i64 (calm.next)))
+    [(t.I64SpawnOk h) (t.join-value-or (t.join h) 0)]
+    [(t.I64SpawnErr _) 0]))
+end-file
+file app/std_value.tl
+(import stdlib.arena)
+(import stdlib.byte_buf_core as core)
+(import std)
+
+(define (run
+  [f : (-> (&mut core.ByteBufBuilder) i64 unit)]
+  [buf : (&mut core.ByteBufBuilder)]) : unit
+  (with-arena z (f buf 64)))
+
+(define (main) : i64
+  (let
+    [buf (core.byte-buf-builder-with-capacity 1)]
+    (run (std.grow) (&mut buf))
+    0))
+end-file
+file app/std_spawn.tl
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import std)
+
+(define (main) : i64
+  (match (t.spawn (lambda () : i64 (begin (std.begin-case) 0)))
+    [(t.I64SpawnOk h) (t.join-value-or (t.join h) 0)]
+    [(t.I64SpawnErr _) 0]))
+end-file
+file app/std_no_arena.tl
+(import stdlib.arena)
+(import stdlib.byte_buf_core as core)
+(import std)
+
+(define (run
+  [f : (-> (&mut core.ByteBufBuilder) i64 unit)]
+  [buf : (&mut core.ByteBufBuilder)]) : unit
+  (f buf 64))
+
+(define (main) : i64
+  (let
+    [buf (core.byte-buf-builder-with-capacity 1)]
+    (run (std.grow) (&mut buf))
+    0))
+end-file
+file app/idle_direct.tl
+(import stdlib.arena)
+(import texts)
+(import hooks)
+
+(define (run [f : (-> unit)]) : unit
+  (f))
+
+(define (main) : i64
+  (with-arena z (run texts.idle))
+  0)
+end-file
+file app/no_arena.tl
+(import hooks)
+
+(define (run [f : (-> unit)]) : unit
+  (f))
+
+(define (main) : i64
+  (run hooks.on-line)
+  0)
+end-file
+step emit-texts-pre
+run compile "{{dir}}/texts/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/texts_pre.tli"
+exit 0
+stderr empty
+step emit-hooks-pre
+run compile "{{dir}}/hooks/root.tl" --emit-tli --extra-tli "{{dir}}/texts_pre.tli" --target {{host-target}} -o "{{dir}}/hooks_pre.tli"
+exit 0
+stderr empty
+step emit-calm-pre
+run compile "{{dir}}/calm/root.tl" --emit-tli --extra-tli "{{dir}}/texts_pre.tli" --target {{host-target}} -o "{{dir}}/calm_pre.tli"
+exit 0
+stderr empty
+step emit-relay-pre
+run compile "{{dir}}/relay/root.tl" --emit-tli --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --target {{host-target}} -o "{{dir}}/relay_pre.tli"
+exit 0
+stderr empty
+step emit-std-pre
+run compile "{{dir}}/std/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/std_pre.tli"
+exit 0
+stderr empty
+step value-pre
+run compile "{{dir}}/app/value.tl" --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --extra-tli "{{dir}}/relay_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step texts-first-pre
+run compile "{{dir}}/app/texts_first.tl" --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --extra-tli "{{dir}}/relay_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step hooks-first-pre
+run compile "{{dir}}/app/hooks_first.tl" --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --extra-tli "{{dir}}/relay_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step dispatch-pre
+run compile "{{dir}}/app/dispatch.tl" --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --extra-tli "{{dir}}/relay_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step chain-pre
+run compile "{{dir}}/app/chain.tl" --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --extra-tli "{{dir}}/relay_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step spawn-pre
+run compile "{{dir}}/app/spawn.tl" --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --extra-tli "{{dir}}/relay_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0217]
+step calm-value-pre
+run compile "{{dir}}/app/calm_value.tl" --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --extra-tli "{{dir}}/calm_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step calm-dispatch-pre
+run compile "{{dir}}/app/calm_dispatch.tl" --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --extra-tli "{{dir}}/calm_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step calm-spawn-pre
+run compile "{{dir}}/app/calm_spawn.tl" --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --extra-tli "{{dir}}/calm_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step idle-direct-pre
+run compile "{{dir}}/app/idle_direct.tl" --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --extra-tli "{{dir}}/calm_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step no-arena-pre
+run compile "{{dir}}/app/no_arena.tl" --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --extra-tli "{{dir}}/calm_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step std-value-pre
+run compile "{{dir}}/app/std_value.tl" --extra-tli "{{dir}}/std_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step std-spawn-pre
+run compile "{{dir}}/app/std_spawn.tl" --extra-tli "{{dir}}/std_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0217]
+step std-no-arena-pre
+run compile "{{dir}}/app/std_no_arena.tl" --extra-tli "{{dir}}/std_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step value-all-source-pre
+run compile "{{dir}}/app/value.tl" --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step texts-first-all-source-pre
+run compile "{{dir}}/app/texts_first.tl" --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step hooks-first-all-source-pre
+run compile "{{dir}}/app/hooks_first.tl" --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step dispatch-all-source-pre
+run compile "{{dir}}/app/dispatch.tl" --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step chain-all-source-pre
+run compile "{{dir}}/app/chain.tl" --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step spawn-all-source-pre
+run compile "{{dir}}/app/spawn.tl" --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0217]
+step std-value-all-source-pre
+run compile "{{dir}}/app/std_value.tl" --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step std-spawn-all-source-pre
+run compile "{{dir}}/app/std_spawn.tl" --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0217]
+step calm-value-all-source-pre
+run compile "{{dir}}/app/calm_value.tl" --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step calm-dispatch-all-source-pre
+run compile "{{dir}}/app/calm_dispatch.tl" --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step calm-spawn-all-source-pre
+run compile "{{dir}}/app/calm_spawn.tl" --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step idle-direct-all-source-pre
+run compile "{{dir}}/app/idle_direct.tl" --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step no-arena-all-source-pre
+run compile "{{dir}}/app/no_arena.tl" --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step std-no-arena-all-source-pre
+run compile "{{dir}}/app/std_no_arena.tl" --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step emit-texts-src
+run compile "{{dir}}/texts/root.tl" --no-prebuilt-stdlib --emit-tli --target {{host-target}} -o "{{dir}}/texts_src.tli"
+exit 0
+stderr empty
+step emit-hooks-src
+run compile "{{dir}}/hooks/root.tl" --no-prebuilt-stdlib --emit-tli --extra-tli "{{dir}}/texts_src.tli" --target {{host-target}} -o "{{dir}}/hooks_src.tli"
+exit 0
+stderr empty
+step emit-calm-src
+run compile "{{dir}}/calm/root.tl" --no-prebuilt-stdlib --emit-tli --extra-tli "{{dir}}/texts_src.tli" --target {{host-target}} -o "{{dir}}/calm_src.tli"
+exit 0
+stderr empty
+step emit-relay-src
+run compile "{{dir}}/relay/root.tl" --no-prebuilt-stdlib --emit-tli --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --target {{host-target}} -o "{{dir}}/relay_src.tli"
+exit 0
+stderr empty
+step emit-std-src
+run compile "{{dir}}/std/root.tl" --no-prebuilt-stdlib --emit-tli --target {{host-target}} -o "{{dir}}/std_src.tli"
+exit 0
+stderr empty
+step value-src
+run compile "{{dir}}/app/value.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --extra-tli "{{dir}}/relay_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step texts-first-src
+run compile "{{dir}}/app/texts_first.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --extra-tli "{{dir}}/relay_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step hooks-first-src
+run compile "{{dir}}/app/hooks_first.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --extra-tli "{{dir}}/relay_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step dispatch-src
+run compile "{{dir}}/app/dispatch.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --extra-tli "{{dir}}/relay_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step chain-src
+run compile "{{dir}}/app/chain.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --extra-tli "{{dir}}/relay_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step spawn-src
+run compile "{{dir}}/app/spawn.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --extra-tli "{{dir}}/relay_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0217]
+step calm-value-src
+run compile "{{dir}}/app/calm_value.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --extra-tli "{{dir}}/calm_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step calm-dispatch-src
+run compile "{{dir}}/app/calm_dispatch.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --extra-tli "{{dir}}/calm_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step calm-spawn-src
+run compile "{{dir}}/app/calm_spawn.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --extra-tli "{{dir}}/calm_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step idle-direct-src
+run compile "{{dir}}/app/idle_direct.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --extra-tli "{{dir}}/calm_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step no-arena-src
+run compile "{{dir}}/app/no_arena.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --extra-tli "{{dir}}/calm_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step std-value-src
+run compile "{{dir}}/app/std_value.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/std_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step std-spawn-src
+run compile "{{dir}}/app/std_spawn.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/std_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0217]
+step std-no-arena-src
+run compile "{{dir}}/app/std_no_arena.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/std_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step value-all-source-src
+run compile "{{dir}}/app/value.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step texts-first-all-source-src
+run compile "{{dir}}/app/texts_first.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step hooks-first-all-source-src
+run compile "{{dir}}/app/hooks_first.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step dispatch-all-source-src
+run compile "{{dir}}/app/dispatch.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step chain-all-source-src
+run compile "{{dir}}/app/chain.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step spawn-all-source-src
+run compile "{{dir}}/app/spawn.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0217]
+step std-value-all-source-src
+run compile "{{dir}}/app/std_value.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step std-spawn-all-source-src
+run compile "{{dir}}/app/std_spawn.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0217]
+step calm-value-all-source-src
+run compile "{{dir}}/app/calm_value.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step calm-dispatch-all-source-src
+run compile "{{dir}}/app/calm_dispatch.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step calm-spawn-all-source-src
+run compile "{{dir}}/app/calm_spawn.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step idle-direct-all-source-src
+run compile "{{dir}}/app/idle_direct.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step no-arena-all-source-src
+run compile "{{dir}}/app/no_arena.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step std-no-arena-all-source-src
+run compile "{{dir}}/app/std_no_arena.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/texts" --stdlib-root "{{dir}}/hooks" --stdlib-root "{{dir}}/calm" --stdlib-root "{{dir}}/relay" --stdlib-root "{{dir}}/std" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
