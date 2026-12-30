@@ -12,7 +12,6 @@
 (import compiler_diagnostic)
 (import compiler_ir_types as ir_types)
 (import compiler_linux_asm_layout as asm)
-(import compiler_linux_asm_reader as reader)
 (import compiler_object_archive as archive)
 (import compiler_x64_encode_bytes as enc)
 (import compiler_x64_encode_vector_forms as forms)
@@ -1152,85 +1151,68 @@
     [next-xdata-id : i64 0]
     [next-abort-site : i64 1]
     [next-fn-id : i64 0]
-    (when
-      (> (string.string-length (& object-unit.legacy-asm)) 0)
-      (let
-        [parser (mir_obj.mir-object-new-reader object-unit)]
-        [pre-ok : bool
-          (match (if parser.image.coff
-            (mir_dbg.apply-pre-parse-windows!
-              (&mut parser.image)
-              (&mut parser.codeview)
-              (& object-unit.debug))
-            (mir_dbg.apply-pre-parse-linux!
-              (&mut parser.debug)
-              (& object-unit.debug)))
-            [(Ok _) true]
-            [(Err _) false])]
-        [parse-ok : bool
-          (and
-            pre-ok
-            (match (reader.parse-final!
-              (&mut parser)
-              (& object-unit.legacy-asm))
-              [(Ok _) true]
-              [(Err _) false]))]
-        (when
-          parse-ok
-          (set! cv-fn-count parser.codeview.functions.len)
-          (for [mi (iterator.range 0 parser.definitions.len)]
-            (when
-              (string.eq
-                (& (array-ref parser.definitions.slots mi).name)
-                ".tl_abort_row")
-              (set! has-abort-macro true)))
-          (let
-            [entries (& parser.image.table.entries)]
-            [count : i64 entries.len]
-            (for [id (iterator.range 0 count)]
-              (let
-                [entry (& (array-ref entries.slots id))]
-                [nm (& entry.name)]
+    (let
+      [parser (mir_obj.mir-object-new-reader object-unit)]
+      [parse-ok : bool
+        (match (mir_obj.mir-object-populate-leading! (&mut parser) object-unit)
+          [(Ok _) true]
+          [(Err _) false])]
+      (when
+        parse-ok
+        (set! cv-fn-count parser.codeview.functions.len)
+        (for [mi (iterator.range 0 parser.definitions.len)]
+          (when
+            (string.eq
+              (& (array-ref parser.definitions.slots mi).name)
+              ".tl_abort_row")
+            (set! has-abort-macro true)))
+        (let
+          [entries (& parser.image.table.entries)]
+          [count : i64 entries.len]
+          (for [id (iterator.range 0 count)]
+            (let
+              [entry (& (array-ref entries.slots id))]
+              [nm (& entry.name)]
+              (when
+                (> (string.string-length nm) 0)
+                (name-map-mark! (&mut interned) nm)
+                (let
+                  [ab-n : i64
+                    (parse-prefix-int-before nm ".L_tl_abort_site_" '_')]
+                  [fn-n : i64 (parse-prefix-int-before nm ".Lf" '_')]
+                  (when
+                    (>= ab-n next-abort-site)
+                    (set! next-abort-site (+ ab-n 1)))
+                  (when (>= fn-n next-fn-id) (set! next-fn-id (+ fn-n 1))))
                 (when
-                  (> (string.string-length nm) 0)
-                  (name-map-mark! (&mut interned) nm)
-                  (let
-                    [ab-n : i64
-                      (parse-prefix-int-before nm ".L_tl_abort_site_" '_')]
-                    [fn-n : i64 (parse-prefix-int-before nm ".Lf" '_')]
-                    (when
-                      (>= ab-n next-abort-site)
-                      (set! next-abort-site (+ ab-n 1)))
-                    (when (>= fn-n next-fn-id) (set! next-fn-id (+ fn-n 1))))
-                  (when
-                    (and
-                      object-unit.coff
-                      (>= entry.position.section 0)
-                      (string.is-string-prefix-at nm "__tl_xdata_" 0))
-                    (name-map-mark! (&mut defined-xdata) nm))
-                  (when
+                  (and
                     object-unit.coff
-                    (let
-                      [end-n : i64 (parse-suffix-nonneg nm ".L_tl_seh_end_")]
-                      [xd-n : i64 (parse-suffix-nonneg nm ".L_tl_xdata_")]
-                      (when
-                        (>= end-n next-seh-end)
-                        (set! next-seh-end (+ end-n 1)))
-                      (when
-                        (>= xd-n next-xdata-id)
-                        (set! next-xdata-id (+ xd-n 1))))))))
-            (when
-              (> object-unit.fn-fold.len 0)
-              (let
-                [taken-ids (mir_obj.mir-address-taken-ids (& parser.image))]
-                (for [id (iterator.range 0 count)]
-                  (when
-                    (array-ref taken-ids id)
-                    (let
-                      [nm (& (array-ref entries.slots id).name)]
-                      (when
-                        (> (string.string-length nm) 0)
-                        (name-map-mark! (&mut taken) nm)))))))))))
+                    (>= entry.position.section 0)
+                    (string.is-string-prefix-at nm "__tl_xdata_" 0))
+                  (name-map-mark! (&mut defined-xdata) nm))
+                (when
+                  object-unit.coff
+                  (let
+                    [end-n : i64 (parse-suffix-nonneg nm ".L_tl_seh_end_")]
+                    [xd-n : i64 (parse-suffix-nonneg nm ".L_tl_xdata_")]
+                    (when
+                      (>= end-n next-seh-end)
+                      (set! next-seh-end (+ end-n 1)))
+                    (when
+                      (>= xd-n next-xdata-id)
+                      (set! next-xdata-id (+ xd-n 1))))))))
+          (when
+            (> object-unit.fn-fold.len 0)
+            (let
+              [taken-ids (mir_obj.mir-address-taken-ids (& parser.image))]
+              (for [id (iterator.range 0 count)]
+                (when
+                  (array-ref taken-ids id)
+                  (let
+                    [nm (& (array-ref entries.slots id).name)]
+                    (when
+                      (> (string.string-length nm) 0)
+                      (name-map-mark! (&mut taken) nm))))))))))
     (LegacyFacts
       interned
       taken
@@ -2488,6 +2470,7 @@
   [interned : (&mut name_map.Map)]) : unit
   (match section
     [(NoSection) unit]
+    [(Text) (push-str! out ".text\n")]
     [(Data) (push-str! out ".data\n")]
     [(Bss)
       (if coff
@@ -2497,6 +2480,10 @@
       (if coff
         (push-str! out ".section .rdata,\"dr\"\n")
         (push-str! out ".section .rodata\n"))]
+    [(ElfSectionedText symbol)
+      (push-str! out ".section \".text.")
+      (push-unquoted-sym! out symbol)
+      (push-str! out "\",\"ax\",@progbits\n")]
     [(ElfSectionedRodata symbol)
       (push-str! out ".section \".rodata.")
       (push-unquoted-sym! out symbol)
@@ -2523,6 +2510,32 @@
       (mark-symbol-name! interned key)
       (push-str! out ".section .bss,\"bw\",one_only,")
       (push-str! out key)
+      (push-nl! out)]
+    [(CoffComdatText key)
+      (mark-symbol-name! interned key)
+      (push-str! out ".section .text,\"xr\",one_only,")
+      (push-str! out key)
+      (push-nl! out)]
+    [(Named name flags link)
+      (push-str! out ".section ")
+      (push-str! out name)
+      (push-str! out ",\"")
+      (if coff
+        (push-str!
+          out
+          (if (= flags 0)
+            "dr"
+            "dw"))
+        (begin
+          (push-char! out 'a')
+          (when (!= (bit-and flags 1) 0) (push-char! out 'w'))
+          (when (!= (bit-and flags 128) 0) (push-char! out 'o'))))
+      (push-char! out '"')
+      (unless coff (push-str! out ",@progbits"))
+      (when
+        (> (string.string-length link) 0)
+        (push-char! out ',')
+        (push-str! out link))
       (push-nl! out)]))
 
 (define (data-unit-referenced?
@@ -2569,6 +2582,15 @@
         [(Global name)
           (mark-symbol-name! interned name)
           (push-str! out ".globl ")
+          (push-str! out name)
+          (push-nl! out)]
+        [(Hidden name)
+          (mark-symbol-name! interned name)
+          (push-str! out ".hidden ")
+          (push-str! out name)
+          (push-nl! out)]
+        [(Extern name)
+          (push-str! out ".extern ")
           (push-str! out name)
           (push-nl! out)]
         [(Common name size alignment)
@@ -2620,6 +2642,14 @@
           (mark-symbol-name! interned name)
           (push-str! out (& (word-directive width)))
           (push-sym-offset! out name addend)
+          (push-nl! out)]
+        [(WordDiff name base width)
+          (mark-symbol-name! interned name)
+          (mark-symbol-name! interned base)
+          (push-str! out (& (word-directive width)))
+          (push-str! out name)
+          (push-str! out " - ")
+          (push-str! out base)
           (push-nl! out)]))))
 
 (define (print-all-data!
@@ -2633,13 +2663,15 @@
     [coff : bool object-unit.coff]
     (if (not object-unit.prune-optional-literals)
       (for [i (iterator.range 0 count)]
-        (print-data-unit!
-          out
-          coff
-          object-unit
-          (& (array-ref object-unit.units.slots i))
-          interned)
-        (maybe-flush-chunk! out chunks out-arena))
+        (when
+          (>= (array-ref object-unit.units.slots i).optional-tier 0)
+          (print-data-unit!
+            out
+            coff
+            object-unit
+            (& (array-ref object-unit.units.slots i))
+            interned)
+          (maybe-flush-chunk! out chunks out-arena)))
       (begin
         ;; Tier 0: root static data (always emitted).
         (for [i (iterator.range 0 count)]
@@ -2672,13 +2704,15 @@
 
 ;; ---- Top-level entry point ------------------------------------------------
 ;; Print `object-unit` to deterministic AT&T assembly chunks mirroring
-;; `mir-object-populate-reader!`: pre-debug -> legacy-asm -> MIR functions
-;; (warm, cold, helpers) -> post-debug -> 3-tier pruned data units.
+;; `mir-object-populate-reader!`: pre-debug -> leading data -> legacy-asm ->
+;; MIR functions (warm, cold, helpers) -> post-debug -> 3-tier pruned data
+;; units. `trailers`, a shared object's abort tables, follow the functions.
 ;; Printer temporaries live in a short-lived scratch arena; only flushed
 ;; 512 KiB chunks and the returned `TextBuf` enter the caller arena.
 (define (mir-object-unit-print-asm-buf-with-mode
   [object-unit : (& u mir_obj.MirObjectUnit)]
-  [shared-object? : bool]) : text_buf.TextBuf
+  [shared-object? : bool]
+  [trailers : (& str)]) : text_buf.TextBuf
   (let
     [caller-arena : arena.Arena (arena.current)]
     [chunks : str_vec.Vec (str_vec.new)]
@@ -2692,31 +2726,39 @@
       [legacy (analyze-legacy object-unit)]
       [interned (name_map.new)]
       ;; Seed `interned` from `legacy.interned` for 3-tier pruning & blk-label.
-      (when
-        (> legacy-len 0)
-        (for [i (iterator.range 0 object-unit.items.len)]
-          (match (& (array-ref object-unit.items.slots i))
-            [(Label name)
-              (when
-                (has-symbol-name? (& legacy.interned) name)
-                (mark-symbol-name! (&mut interned) name))]
-            [(Alias alias-name _ _)
-              (when
-                (has-symbol-name? (& legacy.interned) alias-name)
-                (mark-symbol-name! (&mut interned) alias-name))]
-            [_ unit]))
-        (for [i (iterator.range 0 object-unit.fn-syms.len)]
-          (let
-            [nm : (& u str) (& (array-ref object-unit.fn-syms.slots i))]
+      (for [i (iterator.range 0 object-unit.items.len)]
+        (match (& (array-ref object-unit.items.slots i))
+          [(Label name)
             (when
-              (has-symbol-name? (& legacy.interned) nm)
-              (mark-symbol-name! (&mut interned) nm))
-            unit)))
+              (has-symbol-name? (& legacy.interned) name)
+              (mark-symbol-name! (&mut interned) name))]
+          [(Alias alias-name _ _)
+            (when
+              (has-symbol-name? (& legacy.interned) alias-name)
+              (mark-symbol-name! (&mut interned) alias-name))]
+          [_ unit]))
+      (for [i (iterator.range 0 object-unit.fn-syms.len)]
+        (let
+          [nm : (& u str) (& (array-ref object-unit.fn-syms.slots i))]
+          (when
+            (has-symbol-name? (& legacy.interned) nm)
+            (mark-symbol-name! (&mut interned) nm))
+          unit))
       ;; 1. Pre-debug directives.
       (if object-unit.coff
         (print-pre-debug-windows! (&mut out) (& object-unit.debug))
         (print-pre-debug-linux! (&mut out) (& object-unit.debug)))
-      ;; 2. Verbatim legacy assembly prefix.
+      ;; 2. Leading data units, then the verbatim legacy assembly.
+      (for [i (iterator.range 0 object-unit.units.len)]
+        (when
+          (< (array-ref object-unit.units.slots i).optional-tier 0)
+          (print-data-unit!
+            (&mut out)
+            object-unit.coff
+            object-unit
+            (& (array-ref object-unit.units.slots i))
+            (&mut interned))
+          (maybe-flush-chunk! (&mut out) (&mut chunks) caller-arena)))
       (when
         (> legacy-len 0)
         (flush-chunk! (&mut out) (&mut chunks) caller-arena)
@@ -2747,6 +2789,7 @@
       (when
         object-unit.coff
         (print-post-debug-windows! (&mut out) (& object-unit.debug)))
+      (push-str! (&mut out) trailers)
       ;; 5. Static data units (with optional 3-tier pruning).
       (print-all-data!
         (&mut out)
@@ -2767,7 +2810,7 @@
 
 (define (mir-object-unit-print-asm-buf
   [object-unit : (& u mir_obj.MirObjectUnit)]) : text_buf.TextBuf
-  (mir-object-unit-print-asm-buf-with-mode object-unit false))
+  (mir-object-unit-print-asm-buf-with-mode object-unit false ""))
 
 (define (mir-object-unit-print-asm-with-mode
   [object-unit : (& u mir_obj.MirObjectUnit)]
@@ -2783,7 +2826,8 @@
             (text_buf.render
               (mir-object-unit-print-asm-buf-with-mode
                 object-unit
-                shared-object?)))]
+                shared-object?
+                "")))]
         (in-arena caller-arena (string.copy (& rendered)))))))
 
 (define (mir-object-unit-print-asm [object-unit : (& u mir_obj.MirObjectUnit)]) : String

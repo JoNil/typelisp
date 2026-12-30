@@ -1,5 +1,6 @@
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_state as be_state)
+(import compiler_x64_mir_object as mir_obj)
 (import stdlib.iterator)
 (import stdlib.io)
 (import compiler_ir_types)
@@ -27,144 +28,67 @@
 (define (compiler-backend-tail-mask-table-label) : String
   ".L_tl_tail_mask_bytes")
 
-;; A vector each of qword, dword, word and byte lane numbers.
-(define (compiler-backend-avx512-i64-lane-id-data) : String
-  "    .quad 0
-    .quad 1
-    .quad 2
-    .quad 3
-    .quad 4
-    .quad 5
-    .quad 6
-    .quad 7
-    .quad 0x0000000100000000
-    .quad 0x0000000300000002
-    .quad 0x0000000500000004
-    .quad 0x0000000700000006
-    .quad 0x0000000900000008
-    .quad 0x0000000b0000000a
-    .quad 0x0000000d0000000c
-    .quad 0x0000000f0000000e
-    .quad 0x0003000200010000
-    .quad 0x0007000600050004
-    .quad 0x000b000a00090008
-    .quad 0x000f000e000d000c
-    .quad 0x0013001200110010
-    .quad 0x0017001600150014
-    .quad 0x001b001a00190018
-    .quad 0x001f001e001d001c
-    .quad 0x0706050403020100
-    .quad 0x0f0e0d0c0b0a0908
-    .quad 0x1716151413121110
-    .quad 0x1f1e1d1c1b1a1918
-    .quad 0x2726252423222120
-    .quad 0x2f2e2d2c2b2a2928
-    .quad 0x3736353433323130
-    .quad 0x3f3e3d3c3b3a3938
-")
+;; A vector each of qword, dword, word and byte lane numbers, `bytes` long.
+(define (compiler-backend-emit-lane-ids!
+  [sink : mir_obj.MirDataSinkHandle]
+  [label : (& str)]
+  [bytes : i64]) : unit
+  (let
+    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    [width : i64 8]
+    (mir_obj.mir-data-sink-push-align! sink bytes)
+    (mir_obj.mir-data-sink-push-label! sink label)
+    (while (> width 0)
+      (for [lane (iterator.range 0 (/ bytes width))]
+        (mir_obj.mir-data-sink-push-word-const! sink lane width))
+      (set! width (/ width 2)))
+    (mir_obj.mir-data-sink-end-unit!
+      sink
+      (& (mir_obj.MirSectionSpec.Rodata))
+      -1
+      start)))
 
-(define (compiler-backend-avx2-i64-lane-id-data) : String
-  "    .quad 0
-    .quad 1
-    .quad 2
-    .quad 3
-    .quad 0x0000000100000000
-    .quad 0x0000000300000002
-    .quad 0x0000000500000004
-    .quad 0x0000000700000006
-    .quad 0x0003000200010000
-    .quad 0x0007000600050004
-    .quad 0x000b000a00090008
-    .quad 0x000f000e000d000c
-    .quad 0x0706050403020100
-    .quad 0x0f0e0d0c0b0a0908
-    .quad 0x1716151413121110
-    .quad 0x1f1e1d1c1b1a1918
-")
-
-(define (compiler-backend-tail-mask-table-data) : String
-  "    .quad 0xffffffffffffffff
-    .quad 0xffffffffffffffff
-    .quad 0xffffffffffffffff
-    .quad 0xffffffffffffffff
-    .quad 0
-    .quad 0
-    .quad 0
-    .quad 0
-    .quad 0
-    .quad 0
-    .quad 0
-    .quad 0
-")
-
-(define (compiler-backend-emit-avx2-i64-lane-id-rodata-into
-  [target : be_state.CompilerBackendTarget]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
-  (text_buf.append
-    (text_buf.append
-      (text_buf.append
-        (text_buf.append
-          (text_buf.append
-            buf
-            (be_operand.compiler-backend-rodata-section target))
-          "    .balign 32\n")
-        (compiler-backend-avx2-i64-lane-id-label))
-      ":\n")
-    (compiler-backend-avx2-i64-lane-id-data)))
-
-(define (compiler-backend-emit-avx512-i64-lane-id-rodata-into
-  [target : be_state.CompilerBackendTarget]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
-  (text_buf.append
-    (text_buf.append
-      (text_buf.append
-        (text_buf.append
-          (text_buf.append
-            buf
-            (be_operand.compiler-backend-rodata-section target))
-          "    .balign 64\n")
-        (compiler-backend-avx512-i64-lane-id-label))
-      ":\n")
-    (compiler-backend-avx512-i64-lane-id-data)))
-
-(define (compiler-backend-emit-tail-mask-table-rodata-into
-  [target : be_state.CompilerBackendTarget]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
-  (text_buf.append
-    (text_buf.append
-      (text_buf.append
-        (text_buf.append
-          (text_buf.append
-            buf
-            (be_operand.compiler-backend-rodata-section target))
-          "    .balign 32
-    .quad 0xffffffffffffffff
-    .quad 0xffffffffffffffff
-    .quad 0xffffffffffffffff
-    .quad 0xffffffffffffffff
-")
-        (compiler-backend-tail-mask-table-label))
-      ":\n")
-    (compiler-backend-tail-mask-table-data)))
-
-(define (compiler-backend-emit-lane-id-rodata-into
+(define (compiler-backend-emit-lane-id-rodata!
+  [sink : mir_obj.MirDataSinkHandle]
   [uses-avx2-i64-lane-id : bool]
   [uses-avx512-i64-lane-id : bool]
-  [uses-tail-mask-table : bool]
-  [target : be_state.CompilerBackendTarget]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
-  (let
-    [avx2-buf : text_buf.TextBuf
-      (if uses-avx2-i64-lane-id
-        (compiler-backend-emit-avx2-i64-lane-id-rodata-into target buf)
-        buf)]
-    [avx512-buf : text_buf.TextBuf
-      (if uses-avx512-i64-lane-id
-        (compiler-backend-emit-avx512-i64-lane-id-rodata-into target avx2-buf)
-        avx2-buf)]
-    (if uses-tail-mask-table
-      (compiler-backend-emit-tail-mask-table-rodata-into target avx512-buf)
-      avx512-buf)))
+  [uses-tail-mask-table : bool]) : unit
+  (when
+    uses-avx2-i64-lane-id
+    (compiler-backend-emit-lane-ids!
+      sink
+      (& (compiler-backend-avx2-i64-lane-id-label))
+      32))
+  (when
+    uses-avx512-i64-lane-id
+    (compiler-backend-emit-lane-ids!
+      sink
+      (& (compiler-backend-avx512-i64-lane-id-label))
+      64))
+  ;; Eight all-ones words, then eight zeros; the label is between the first
+  ;; four and the rest.
+  (when
+    uses-tail-mask-table
+    (let
+      [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 32)
+      (for [word (iterator.range 0 16)]
+        (when
+          (= word 4)
+          (mir_obj.mir-data-sink-push-label!
+            sink
+            (& (compiler-backend-tail-mask-table-label))))
+        (mir_obj.mir-data-sink-push-word-const!
+          sink
+          (if (< word 8)
+            -1
+            0)
+          8))
+      (mir_obj.mir-data-sink-end-unit!
+        sink
+        (& (mir_obj.MirSectionSpec.Rodata))
+        -1
+        start))))
 
 ;; Physical words of the lowered signature, including sret and both words of
 ;; register groups. Platform and Internal share positions; only positions 4/5
@@ -2116,290 +2040,194 @@
           "_switch_base"
           "")))))
 
-(define (compiler-backend-emit-switch-table-cases-into
-  [function : (& f str)]
-  [current-label : i64]
-  [retarget-phi-edges : bool]
-  [targets : (& t be_state.BackendSymbolSeq)]
-  [cases : (& c compiler_ir_types.CompilerIrSwitchCaseSeq)]
-  [absolute : bool]
-  [compact : bool]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
-  (let
-    [out : text_buf.TextBuf buf]
-    [rel-base : String
-      (if compact
-        (compiler-backend-switch-base-label
-          (string.copy function)
-          current-label)
-        (compiler-backend-switch-table-label
-          (string.copy function)
-          current-label))]
-    [entry-prefix : String
-      (if compact
-        "    .word "
-        "    .long ")]
-    [use-relative : bool (or compact (not absolute))]
-    (for [index (iterator.range 0 cases.len)]
-      (match (compiler_ir_types.compiler-ir-switch-case-seq-borrow cases index)
-        [(Case tag label)
-          (set!
-            out
-            (text_buf.append
-              (text_buf.append
-                (text_buf.append
-                  (text_buf.append
-                    (text_buf.append out (string.copy (& entry-prefix)))
-                    (be_operand.compiler-backend-asm-label
-                      (string.copy function)
-                      (if (and
-                        retarget-phi-edges
-                        (be_state.compiler-backend-symbol-list-contains-id?
-                          targets
-                          label))
-                        (compiler-backend-switch-case-edge-label
-                          current-label
-                          tag)
-                        label)))
-                  (if use-relative
-                    " - "
-                    ""))
-                (if use-relative
-                  (string.copy (& rel-base))
-                  ""))
-              "\n"))]))
-    out))
-
 ;; One switch table: `cases.len` entries. At `-Os` for functions safely within
 ;; signed 16-bit range, emit 2-byte signed offsets relative to the intra-function
 ;; `.L_*_switch_base` label in `.text` (assembler-resolved constant, 0 relocs).
 ;; Otherwise emit 4-byte entries: absolute case addresses for non-PIC ELF, or
 ;; case-minus-table differences for every other code model.
-(define (compiler-backend-emit-switch-table
-  [function : (& f str)]
+(define (compiler-backend-emit-switch-table!
+  [sink : mir_obj.MirDataSinkHandle]
+  [function : (& str)]
   [current-label : i64]
-  [cases : (& c compiler_ir_types.CompilerIrSwitchCaseSeq)]
+  [cases : (& compiler_ir_types.CompilerIrSwitchCaseSeq)]
   [retarget-phi-edges : bool]
-  [targets : (& t be_state.BackendSymbolSeq)]
+  [targets : (& be_state.BackendSymbolSeq)]
   [absolute : bool]
-  [compact : bool]) : String
-  (text_buf.render
-    (compiler-backend-emit-switch-table-cases-into
-      function
-      current-label
-      retarget-phi-edges
-      targets
-      cases
-      absolute
-      compact
-      (text_buf.append
-        (text_buf.append
-          (text_buf.append
-            (text_buf.empty)
-            (if compact
-              "    .balign 2\n"
-              "    .balign 4\n"))
-          (compiler-backend-switch-table-label
-            (string.copy function)
-            current-label))
-        ":\n"))))
-
-(define (compiler-backend-emit-switch-tables-seq-into
-  [function : (& f str)]
-  [targets : (& t be_state.BackendSymbolSeq)]
-  [absolute : bool]
-  [compact : bool]
-  [blocks : (& compiler_ir_types.CompilerIrBlockSeq)]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
+  [compact : bool]) : unit
   (let
-    [out : text_buf.TextBuf buf]
-    (for [bi
-      (iterator.range 0 (compiler_ir_types.compiler-ir-block-seq-count blocks))]
-      (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks bi)
-        [(Block label instrs)
-          (for [ii
-            (iterator.range
-              0
-              (compiler_ir_types.compiler-ir-instr-seq-count instrs))]
-            (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs ii)
-              [(or (Switch _ _ cases default-label _)
-                   (TotalEnumSwitch _ _ cases default-label _))
-                (set!
-                  out
-                  (text_buf.append
-                    out
-                    (compiler-backend-emit-switch-table
-                      function
-                      label
-                      cases
-                      (compiler-backend-switch-target-phi-borrowed?
-                        targets
-                        cases
-                        default-label)
-                      targets
-                      absolute
-                      compact)))]
-              [_ unit]))]))
-    out))
+    [width : i64
+      (if compact
+        2
+        4)]
+    [table : String
+      (compiler-backend-switch-table-label function current-label)]
+    [base : String
+      (if compact
+        (compiler-backend-switch-base-label function current-label)
+        (string.copy (& table)))]
+    (mir_obj.mir-data-sink-push-align! sink width)
+    (mir_obj.mir-data-sink-push-label! sink (& table))
+    (for [index (iterator.range 0 cases.len)]
+      (match (compiler_ir_types.compiler-ir-switch-case-seq-borrow cases index)
+        [(Case tag label)
+          (let
+            [target : String
+              (be_operand.compiler-backend-asm-label
+                function
+                (if (and
+                  retarget-phi-edges
+                  (be_state.compiler-backend-symbol-list-contains-id?
+                    targets
+                    label))
+                  (compiler-backend-switch-case-edge-label current-label tag)
+                  label))]
+            (if (or compact (not absolute))
+              (mir_obj.mir-data-sink-push-word-diff!
+                sink
+                (& target)
+                (& base)
+                width)
+              (mir_obj.mir-data-sink-push-word-symbol! sink (& target) 0 width)))]))))
+
+(define (compiler-backend-switch-table-section
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [target : be_state.CompilerBackendTarget]
+  [name : i64]
+  [sectioned? : bool]
+  [rodata? : bool]) : mir_obj.MirSectionSpec
+  (let
+    [elf? : bool (be_state.compiler-backend-target-elf? target)]
+    [symbol : String
+      (if sectioned?
+        (be_operand.compiler-backend-function-symbol-index program-index name)
+        "")]
+    (cond
+      [(not sectioned?)
+        (cond
+          [(not rodata?) (Text)]
+          [elf? (Rodata)]
+          [else (Named ".rodata" 1 "")])]
+      [(and rodata? elf?) (ElfSectionedRodata symbol)]
+      [elf? (ElfSectionedText symbol)]
+      ;; COFF case-minus-base / table expressions stay inside the same COMDAT
+      ;; as the function body.
+      [else (CoffComdatText symbol)])))
 
 ;; Executables share a section for their switch tables. Library objects
 ;; split the tables so a linker can collect each function independently.
-(define (compiler-backend-emit-switch-tables-functions-into
+(define (compiler-backend-emit-switch-tables!
+  [sink : mir_obj.MirDataSinkHandle]
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [switch-functions : (& (__tl_dyn-array i64))]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [absolute : bool]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
+  [program-index : be_state.CompilerBackendProgramIndex]) : unit
   (let
+    [absolute : bool
+      (be_state.compiler-backend-state-absolute-switch-ok?
+        program-index.backend-state)]
     [sectioned? : bool
       (be_state.compiler-backend-state-function-sections?
         program-index.backend-state
         target)]
-    [current-rodata? : bool absolute]
-    [out : text_buf.TextBuf
-      (if sectioned?
-        buf
-        (text_buf.append
-          buf
-          (if absolute
-            "    .section .rodata\n"
-            "    .text\n")))]
-    [n : i64 (array-length switch-functions)]
-    (for [si (iterator.range 0 n)]
-      (let
-        [index : i64 (array-ref switch-functions si)]
-        (match (compiler_ir_types.compiler-ir-function-seq-borrow
-          functions
-          index)
-          [(Function name _ _ _ blocks _ cold?)
-            (let
-              [targets
-                (compiler-backend-phi-target-labels
-                  blocks
-                  (be_state.compiler-backend-empty-label-seq))]
-              (match blocks
-                [(Array seq)
-                  (let
-                    [scope
-                      (compiler-backend-function-label-scope program-index name)]
-                    [compact? : bool
-                      (compiler-backend-compact-switch-blocks?
-                        type-segment-bases
-                        program-index
-                        name
-                        seq
-                        cold?)]
-                    [want-rodata? : bool (or absolute compact?)]
-                    (if (and (not sectioned?) (= want-rodata? current-rodata?))
-                      (set!
-                        out
-                        (compiler-backend-emit-switch-tables-seq-into
-                          (& scope)
-                          (& targets)
-                          absolute
-                          compact?
-                          seq
-                          out))
-                      (let
-                        [tables
-                          (compiler-backend-emit-switch-tables-seq-into
-                            (& scope)
-                            (& targets)
-                            absolute
-                            compact?
-                            seq
-                            (text_buf.empty))]
-                        (unless
-                          (text_buf.empty? (& tables))
-                          (let
-                            [section : String
-                              (if sectioned?
-                                (let
-                                  [symbol
-                                    (be_operand.compiler-backend-function-symbol-index
-                                      program-index
-                                      name)]
-                                  (if (and
-                                    want-rodata?
-                                    (be_state.compiler-backend-target-elf?
-                                      target))
-                                    (be_operand.compiler-backend-elf-symbol-section
-                                      ".rodata"
-                                      (& symbol)
-                                      "\"a\",@progbits")
-                                    ;; COFF case-minus-base / table expressions stay
-                                    ;; inside the same COMDAT as the function body.
-                                    (be_operand.compiler-backend-function-section
-                                      target
-                                      (& symbol))))
-                                (begin
-                                  (set! current-rodata? want-rodata?)
-                                  (if want-rodata?
-                                    "    .section .rodata\n"
-                                    "    .text\n")))]
-                            (set!
-                              out
-                              (text_buf.append
-                                (text_buf.append out section)
-                                (text_buf.render tables))))))))]))])))
-    out))
+    (for [si (iterator.range 0 (array-length switch-functions))]
+      (match (compiler_ir_types.compiler-ir-function-seq-borrow
+        functions
+        (array-ref switch-functions si))
+        [(Function name _ _ _ blocks _ cold?)
+          (match blocks
+            [(Array seq)
+              (let
+                [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+                [targets
+                  (compiler-backend-phi-target-labels
+                    blocks
+                    (be_state.compiler-backend-empty-label-seq))]
+                [scope
+                  (compiler-backend-function-label-scope program-index name)]
+                [compact? : bool
+                  (compiler-backend-compact-switch-blocks?
+                    type-segment-bases
+                    program-index
+                    name
+                    seq
+                    cold?)]
+                (for [bi
+                  (iterator.range
+                    0
+                    (compiler_ir_types.compiler-ir-block-seq-count seq))]
+                  (match (compiler_ir_types.compiler-ir-block-seq-borrow seq bi)
+                    [(Block label instrs)
+                      (for [ii
+                        (iterator.range
+                          0
+                          (compiler_ir_types.compiler-ir-instr-seq-count instrs))]
+                        (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                          instrs
+                          ii)
+                          [(or (Switch _ _ cases default-label _)
+                               (TotalEnumSwitch _ _ cases default-label _))
+                            (compiler-backend-emit-switch-table!
+                              sink
+                              (& scope)
+                              label
+                              cases
+                              (compiler-backend-switch-target-phi-borrowed?
+                                (& targets)
+                                cases
+                                default-label)
+                              (& targets)
+                              absolute
+                              compact?)]
+                          [_ unit]))]))
+                (mir_obj.mir-data-sink-end-unit!
+                  sink
+                  (&
+                    (compiler-backend-switch-table-section
+                      program-index
+                      target
+                      name
+                      sectioned?
+                      (or absolute compact?)))
+                  -1
+                  start))])]))))
 
-(define (compiler-backend-emit-closure-descriptor-entry [name : String]) : String
-  (str_cat.str-cat
-    (be_operand.compiler-backend-closure-descriptor-label-ref (& name))
-    ":\n    .quad "
-    (compiler-backend-closure-entry-label name)
-    "\n    .quad 0\n"
-    ""))
-
-(define (compiler-backend-emit-closure-descriptor-entry-into
-  [name : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
-  (match (compiler-backend-index-signature program-index name)
-    [(Some _ _)
-      (text_buf.append
-        buf
-        (compiler-backend-emit-closure-descriptor-entry
-          (be_state.compiler-backend-symbol-text-index program-index name)))]
-    [(No) buf]))
-
-(define (compiler-backend-emit-closure-descriptor-entries-into
-  [names : (& names be_state.BackendSymbolSeq)]
-  [index : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
-  (if (>= index names.len)
-    buf
-    (compiler-backend-emit-closure-descriptor-entries-into
-      names
-      (+ index 1)
-      program-index
-      (compiler-backend-emit-closure-descriptor-entry-into
-        (array-ref names.slots index)
-        program-index
-        buf))))
-
-(define (compiler-backend-emit-closure-descriptors-into
+(define (compiler-backend-emit-closure-descriptors!
+  [sink : mir_obj.MirDataSinkHandle]
   [names : (& be_state.BackendSymbolSeq)]
-  [_functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
-  [_externs : (& compiler_ir_types.CompilerIrExternSeq)]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [target : be_state.CompilerBackendTarget]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
-  (if (= names.len 0)
-    buf
-    (compiler-backend-emit-closure-descriptor-entries-into
-      names
-      0
-      program-index
-      (text_buf.append
-        (text_buf.append
-          buf
-          (be_operand.compiler-backend-rodata-section target))
-        "    .balign 8\n"))))
+  [program-index : be_state.CompilerBackendProgramIndex]) : unit
+  (when
+    (> names.len 0)
+    (let
+      [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (for [index (iterator.range 0 names.len)]
+        (match (compiler-backend-index-signature
+          program-index
+          (array-ref names.slots index))
+          [(Some _ _)
+            (let
+              [name : String
+                (be_state.compiler-backend-symbol-text-index
+                  program-index
+                  (array-ref names.slots index))]
+              (mir_obj.mir-data-sink-push-label!
+                sink
+                (&
+                  (be_operand.compiler-backend-closure-descriptor-label-ref
+                    (& name))))
+              (mir_obj.mir-data-sink-push-word-symbol!
+                sink
+                (& (compiler-backend-closure-entry-label name))
+                0
+                8)
+              (mir_obj.mir-data-sink-push-word-const! sink 0 8))]
+          [(No) unit]))
+      (mir_obj.mir-data-sink-end-unit!
+        sink
+        (& (mir_obj.MirSectionSpec.Rodata))
+        -1
+        start))))
 
 (define (compiler-backend-collect-float-both-collections!
   [collections : (&mut be_state.CompilerBackendProgramCollections)]

@@ -16015,8 +16015,18 @@ done:
         (cfg linux true false)
         (test.assert-true (string.eq (& mir-out) "162|") "program exit code")))))
 
+;; The `width`-byte label differences of the unit's data: switch table entries.
+(define (table-entry-count [u : (& mir_obj.MirObjectUnit)] [width : i64]) : i64
+  (let
+    [count : i64 0]
+    (for [i (iterator.range 0 u.items.len)]
+      (match (& (array-ref u.items.slots i))
+        [(WordDiff _ _ entry-width) (when (= entry-width width) (+= count 1))]
+        [_ unit]))
+    count))
+
 ;; Win64 regression: compact 16-bit vs 32-bit switch table selection must use
-;; the raw IR blocks (matching `compiler-backend-emit-switch-tables-functions-into`),
+;; the raw IR blocks (matching `compiler-backend-emit-switch-tables!`),
 ;; not the post-`fuse-alloc-zero-blocks` blocks whose lower byte bound could
 ;; flip `compact?` from false to true and emit `movswq` against a `.long` table.
 (test
@@ -16076,12 +16086,14 @@ join:
       (test.assert-true
         (>= (unit-fn-frame (& u) "sw_win64_az") 0)
         "sw_win64_az emits via MIR on Win64")
-      (test.assert-true
-        (string.contains (& u.legacy-asm) ".long ")
-        "raw-block bound exceeds compact threshold, emitting 32-bit .long table")
-      (test.assert-true
-        (not (string.contains (& u.legacy-asm) ".word "))
-        "prefix must not emit compact 16-bit .word table")
+      (test.assert-i64-eq
+        (table-entry-count (& u) 4)
+        4
+        "raw-block bound exceeds compact threshold, emitting a 32-bit table")
+      (test.assert-i64-eq
+        (table-entry-count (& u) 2)
+        0
+        "prefix must not emit a compact 16-bit table")
       (test.assert-i64-eq
         (unit-fn-op-count (& u) "sw_win64_az" mir_obj.mir-op-label)
         0
@@ -21451,6 +21463,7 @@ _tl_start:
           (copy40-extra w40)))))"]
     [u (src-unit (& src) (be_state.CompilerBackendTarget.Windows) 2)]
     [assembled (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+    [printed (mir_print.mir-object-unit-print-asm (& u))]
     [names (array "%xmm2" "%xmm3" "%xmm4" "%xmm5")]
     [seen : i64 0]
     (for [fi (iterator.range 0 u.fn-units.len)]
@@ -21512,7 +21525,7 @@ _tl_start:
                     (str_cat.str-cat
                       (& (array-ref u.fn-syms.slots ins.imm))
                       ":\n")]
-                  [body (text-between (& u.legacy-asm) (& hdr) "    ret\n")]
+                  [body (text-between (& printed) (& hdr) "    ret\n")]
                   (test.assert-true
                     (> (string.string-length (& body)) 0)
                     "the copy thunk body is emitted")

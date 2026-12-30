@@ -19068,7 +19068,7 @@
 ;;
 ;;   * A switch CASE edge. The backend renders every jump table into the
 ;;     assembly prefix from the function's IR BEFORE this rewrite runs
-;;     (`compiler-backend-emit-switch-tables-functions-into`), so a table entry
+;;     (`compiler-backend-emit-switch-tables!`), so a table entry
 ;;     keeps naming the case's original target. A redirected case would leave
 ;;     the table jumping past the reloads into the unspliced target, or, when
 ;;     that target opens with a phi, naming a `_switch_case_N` edge block that
