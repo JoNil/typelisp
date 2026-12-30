@@ -1215,7 +1215,8 @@
   ;; Programs parsed by the top-level load in progress; see
   ;; CompilerLoadParsedProgramSlot. Slot storage lives in `owner-arena`.
   (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms))
-  (entry-sources (__tl_dyn-array i64)))
+  (entry-sources (__tl_dyn-array i64))
+  (file-modules (__tl_dyn-array i64)))
 
 ;; Process-lifetime arena (`0`) captured at module startup so persistent slot
 ;; tables and free lists never allocate inside transient compile/job arenas.
@@ -1287,6 +1288,7 @@
     (__tl_make-array cdiag.CompilerDiagnosticList 0)
     (__tl_make-array cdiag.CompilerDiagnosticList 0)
     (__tl_make-array CompilerLoadParsedPrograms 0)
+    (__tl_make-array i64 0)
     (__tl_make-array i64 0)))
 
 (define (compiler-load-session-slots-make [cap : i64]) : (__tl_dyn-array
@@ -1712,6 +1714,7 @@
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
         (__tl_make-array (compiler-load-parsed-programs-empty))
+        (compiler-load-session-state-i64-cell 0)
         (compiler-load-session-state-i64-cell 0))]
     (compiler-load-session-slot-alloc! initial)))
 
@@ -11644,7 +11647,8 @@
 (define (compiler-load-session-state-surface-summaries-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-clear! state)
-  (set! (array-ref (compiler-load-session-data state).entry-sources 0) 0))
+  (set! (array-ref (compiler-load-session-data state).entry-sources 0) 0)
+  (set! (array-ref (compiler-load-session-data state).file-modules 0) 0))
 
 (define (compiler-load-clear! [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-surface-summaries-epoch-bump!)
@@ -12340,7 +12344,15 @@
             0
             (compiler-load-surface-summary-list-record
               (compiler-load-session-state-surface-summaries state)
-              owned)))))))
+              owned))))
+      (let
+        [s (&mut (compiler-load-session-data state))]
+        (in-arena
+          s.owner-arena-handle
+          (compiler-load-pair-push!
+            (&mut s.file-modules)
+            summary.source-path-id
+            summary.module-id))))))
 
 (define (compiler-load-record-surface-summary!
   [summary : (& CompilerLoadSurfaceSummary)]) : unit
@@ -16181,8 +16193,7 @@
 (define (compiler-load-imported-here
   [diag : (Box cdiag.CompilerDiagnostic)]
   [importer-path : (& str)]
-  [span : (& ast.AstSourceSpan)]
-  [label : (& str)])
+  [span : (& ast.AstSourceSpan)])
   (:cold) : (Box cdiag.CompilerDiagnostic)
   (box
     (cdiag.compiler-diagnostic-with-secondary-if-new
@@ -16194,7 +16205,7 @@
               (string.copy importer-path)
               (ast.clone-ast-source-span span)
               ""))))
-      (& (cdiag.CompilerDiagnosticSomeString (string.copy label))))))
+      (& (cdiag.CompilerDiagnosticSomeString "imported here")))))
 
 ;; The declaration walk for a list whose head is NOT an ordinary declaration.
 ;; Every arm recurses through
@@ -16688,15 +16699,10 @@
                             (compiler-load-imported-here
                               diag
                               (& importer-path)
-                              span
-                              "imported here")))]))]
+                              span)))]))]
                 [(ManifestError diag)
                   (Err
-                    (compiler-load-imported-here
-                      diag
-                      (& importer-path)
-                      span
-                      "imported here"))]
+                    (compiler-load-imported-here diag (& importer-path) span))]
                 [(Err message)
                   (compiler-load-session-state-partial-report-import!
                     load-state
@@ -19638,15 +19644,11 @@
         [s (&mut (compiler-load-session-data state))]
         (in-arena
           s.owner-arena-handle
-          (let
-            [index : i64 (+ 1 (* 2 (array-ref s.entry-sources 0)))]
-            (while (< (array-length s.entry-sources) (+ index 2))
-              (__tl_array-push! s.entry-sources 0))
-            (set! (array-ref s.entry-sources index) signed)
-            (set! (array-ref s.entry-sources (+ index 1)) name)
-            (set!
-              (array-ref s.entry-sources 0)
-              (+ 1 (array-ref s.entry-sources 0))))))
+          (compiler-load-pair-push! (&mut s.entry-sources) signed name)
+          (compiler-load-pair-push!
+            (&mut s.file-modules)
+            (compiler-load-entry-key-id name)
+            entry)))
       (let
         [seen : sym_i64_env.SymI64Env
           (sym_i64_env.sym-i64-bind-id
@@ -19795,6 +19797,32 @@
       1
       2)))
 
+(define (compiler-load-pair-push!
+  [pairs : (&mut (__tl_dyn-array i64))]
+  [a : i64]
+  [b : i64]) : unit
+  (let
+    [n : i64 (array-ref pairs 0)]
+    [index : i64 (+ 1 (* 2 n))]
+    (while (< (array-length pairs) (+ index 2))
+      (__tl_array-push! pairs 0))
+    (set! (array-ref pairs index) a)
+    (set! (array-ref pairs (+ index 1)) b)
+    (set! (array-ref pairs 0) (+ 1 n))))
+
+(define (compiler-load-file-module
+  [state : (& CompilerLoadSessionState)]
+  [key : i64]) : i64
+  (let
+    [pairs (& (compiler-load-session-data state).file-modules)]
+    [i : i64 (array-ref pairs 0)]
+    (while (> i 0)
+      (set! i (- i 1))
+      (when
+        (= (array-ref pairs (+ 1 (* 2 i))) key)
+        (return (array-ref pairs (+ 2 (* 2 i))))))
+    -1))
+
 ;; One module identity, one file: a second file's declarations would be lost and
 ;; its importers would use the first one's. Reject the file SOURCE-PATH-ID if
 ;; another one holds its module. Holder 1 names a prebuilt interface.
@@ -19806,24 +19834,15 @@
   [package-externs : bool]) : ResultCompilerLoadAliasCheck
   (let
     [stdlib? : bool (compiler-load-stdlib-module-id? module-id)]
+    [entry-key : i64 (compiler-load-entry-key-id module-id)]
     [entry : i64
       (sym_i64_env.sym-i64-lookup-id-or
         (& seen)
-        (compiler-load-entry-key-id module-id)
-        -1)]
+        entry-key
+        (compiler-load-file-module state entry-key))]
     [holder : i64 (sym_i64_env.sym-i64-lookup-id-or (& seen) module-id -1)]
     [source : i64 source-path-id]
     [path : String ""]
-    (when
-      (< entry 0)
-      (let
-        [entries (& (compiler-load-session-data state).entry-sources)]
-        (for [i (iterator.range 0 (array-ref entries 0))]
-          (when
-            (= (array-ref entries (+ 2 (* 2 i))) module-id)
-            (set! entry (array-ref entries (+ 1 (* 2 i))))
-            (when (< entry 0) (set! entry (- 0 entry)))
-            (break)))))
     (when (and (< holder 2) (not stdlib?) (>= entry 2)) (set! holder entry))
     (when
       (or
@@ -19851,7 +19870,9 @@
         (when
           (and
             (or (!= source entry) (= holder source))
-            (= source (compiler-load-source-path-id (& path)))
+            (compiler-load-same-source-path-id?
+              source
+              (compiler-load-source-path-id (& path)))
             (match (compiler-load-session-state-resolved-source state (& path))
               [(ResolvedEmbedded) true]
               [_ false]))
@@ -20576,8 +20597,7 @@
                                     (compiler-load-imported-here
                                       diag
                                       (& importer-path)
-                                      span
-                                      "imported here")))]
+                                      span)))]
                               [_ unit]))
                           (when
                             (not
@@ -20752,15 +20772,10 @@
                             (compiler-load-imported-here
                               diag
                               (& importer-path)
-                              span
-                              "imported here")))]))]
+                              span)))]))]
                 [(ManifestError diag)
                   (Err
-                    (compiler-load-imported-here
-                      diag
-                      (& importer-path)
-                      span
-                      "imported here"))]
+                    (compiler-load-imported-here diag (& importer-path) span))]
                 [(Err message)
                   (compiler-load-session-state-partial-report-import!
                     (& compiler-load-active-session-state)

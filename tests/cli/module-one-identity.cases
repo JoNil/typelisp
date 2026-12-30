@@ -1175,3 +1175,214 @@ cwd {{dir}}/one
 step single-generated
 exec sh "{{work}}/want.sh" 0 "{{compiler}}" check one.tl
 exec sh "{{work}}/want.sh" 2 "{{compiler}}" run one.tl
+
+# An in-file `(module util ...)` body belongs to no file, so a macro-generated
+# `(import util)` still loads a real `util.tl` on disk (joining it, catching
+# duplicate declarations, and rejecting a second file with E0305), while a
+# body-only module with no file on disk stays provided and a macro-made module
+# colliding with `util.tl` still hits E0503.
+case module-one-identity-body-generated-stem
+file joined.tl
+(module other)
+(define (three) : i64 3)
+(module util (define (inner) : i64 4))
+end-file
+file twice.tl
+(module other)
+(define (three) : i64 3)
+(module util (define (two) : i64 4))
+end-file
+file body_only.tl
+(module other)
+(module only (define (inner) : i64 4))
+end-file
+file util.tl
+(module util)
+(define (two) : i64 2)
+end-file
+file a.tl
+(module util)
+(define (two) : i64 9)
+end-file
+file mk_util.tl
+(defmacro (mk [T : type]) : Module
+  `(begin (module madeu) (import util) (define (get) : i64 (util.two))))
+end-file
+file mk_a.tl
+(defmacro (mk [T : type]) : Module
+  `(begin (module madea) (import a) (define (get) : i64 (a.two))))
+end-file
+file mk_only.tl
+(defmacro (mk [T : type]) : Module
+  `(begin (module madeo) (import only) (define (get) : i64 (only.inner))))
+end-file
+file mk_collide.tl
+(defmacro (emit [T : type]) : Module
+  `(begin (module util) (define (inner) : i64 4)))
+end-file
+file joined_main.tl
+(import joined) (import mk_util) (import (mk_util.mk i64) as g)
+(define (main) : i64 (+ (* 10 (g.get)) (joined.three)))
+end-file
+file twice_main.tl
+(import twice) (import mk_util) (import (mk_util.mk i64) as g)
+(define (main) : i64 (+ (* 10 (g.get)) (twice.three)))
+end-file
+file clash_ab.tl
+(import joined) (import mk_util) (import (mk_util.mk i64) as g) (import mk_a) (import (mk_a.mk i64) as h)
+(define (main) : i64 (+ (* 10 (g.get)) (h.get)))
+end-file
+file clash_ba.tl
+(import joined) (import mk_a) (import (mk_a.mk i64) as h) (import mk_util) (import (mk_util.mk i64) as g)
+(define (main) : i64 (+ (* 10 (g.get)) (h.get)))
+end-file
+file body_only_main.tl
+(import body_only) (import mk_only) (import (mk_only.mk i64) as g)
+(define (main) : i64 (g.get))
+end-file
+file collide_main.tl
+(import mk_collide) (import (mk_collide.emit i64) as e) (import mk_util) (import (mk_util.mk i64) as g)
+(define (main) : i64 (+ (e.inner) (g.get)))
+end-file
+cwd {{dir}}
+step joined
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check joined_main.tl
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run joined_main.tl
+step twice-prebuilt
+run check twice_main.tl
+exit 1
+stderr contains duplicate value declaration util/two
+step twice-source
+run check twice_main.tl --no-prebuilt-stdlib
+exit 1
+stderr contains duplicate value declaration util/two
+step clash
+exec sh "{{work}}/want.sh" util:util.tl:a.tl "{{compiler}}" check clash_ab.tl
+exec sh "{{work}}/want.sh" util:util.tl:a.tl "{{compiler}}" run clash_ab.tl
+exec sh "{{work}}/want.sh" util:a.tl:util.tl "{{compiler}}" check clash_ba.tl
+exec sh "{{work}}/want.sh" util:a.tl:util.tl "{{compiler}}" run clash_ba.tl
+step body-only
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check body_only_main.tl
+exec sh "{{work}}/want.sh" 4 "{{compiler}}" run body_only_main.tl
+step macro-collide
+exec sh "{{work}}/want.sh" err:E0503 "{{compiler}}" check collide_main.tl
+
+# A nameless entry file starting with an in-file `(module util ...)` body does
+# not claim `util` as its file identity, so a macro-generated import of a file
+# declaring `(module util)` joins cleanly in both plain files and packages.
+case module-one-identity-generated-entry-body
+file plain/b.tl
+(module util)
+(define (two) : i64 2)
+end-file
+file plain/mk.tl
+(defmacro (mk [T : type]) : Module
+  `(begin (module made) (import b) (define (get) : i64 (b.two))))
+end-file
+file plain/gen_main.tl
+(module util (define (inner) : i64 4))
+(import mk) (import (mk.mk i64) as g)
+(define (main) : i64 (+ (* 10 (g.get)) (util.inner)))
+end-file
+file pkg/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/gen_main.tl"))
+end-file
+file pkg/src/b.tl
+(module util)
+(define (two) : i64 2)
+end-file
+file pkg/src/mk.tl
+(defmacro (mk [T : type]) : Module
+  `(begin (module made) (import b) (define (get) : i64 (b.two))))
+end-file
+file pkg/src/gen_main.tl
+(module util (define (inner) : i64 4))
+(import src.mk as mk) (import (mk.mk i64) as g)
+(define (main) : i64 (+ (* 10 (g.get)) (util.inner)))
+end-file
+cwd {{dir}}/plain
+step plain
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check gen_main.tl
+exec sh "{{work}}/want.sh" 24 "{{compiler}}" run gen_main.tl
+cwd {{dir}}/pkg
+step package
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check
+exec sh "{{work}}/want.sh" 24 "{{compiler}}" run
+
+# A forged `(module stdlib.base64)` followed by a macro-generated import of
+# `stdlib.base64` reports E0305 naming `fake.tl` and `the compiler's own
+# stdlib.base64` at `fake.tl:1:1` on both prebuilt and source stdlib routes.
+case module-one-identity-generated-forged-stdlib
+file fake.tl
+(module stdlib.base64)
+(define (base64-value [_byte : u8]) : i64 3)
+end-file
+file mk.tl
+(defmacro (mk [T : type]) : Module
+  `(begin (module made) (import stdlib.base64 as b) (define (get) : i64 (b.base64-value 67))))
+end-file
+file main.tl
+(import fake as mine)
+(import mk) (import (mk.mk i64) as g)
+(define (main) : i64 (+ (* 10 (mine.base64-value 67)) (g.get)))
+end-file
+cwd {{dir}}
+step prebuilt
+run check main.tl
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'stdlib.base64' two sources, fake.tl and the compiler's own stdlib.base64
+stderr contains fake.tl:1:1
+step source
+run check main.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'stdlib.base64' two sources, fake.tl and the compiler's own stdlib.base64
+stderr contains fake.tl:1:1
+step run-both
+exec sh "{{work}}/want.sh" "stdlib.base64:fake.tl:the compiler's own stdlib.base64" "{{compiler}}" run main.tl
+
+# A helper loaded through `--stdlib-root` whose ordinary and macro-generated
+# imports both name a module present at the entry's source root resolves both
+# to the entry-root copy, while a genuine second file of that module is E0305.
+case module-one-identity-generated-stdlib-root-shadow
+file entry/types.tl
+(define (val) : i64 23)
+end-file
+file lib/types.tl
+(define (val) : i64 99)
+end-file
+file lib/mk.tl
+(defmacro (gen [T : type]) : Module
+  `(begin (module made) (import types) (define (two) : i64 (types.val))))
+end-file
+file lib/rec.tl
+(import types as t)
+(import mk)
+(import (mk.gen i64) as g)
+(define (get) : i64 (if (= (g.two) (t.val)) 2 0))
+end-file
+file entry/main.tl
+(import types as t)
+(import rec as r)
+(define (main) : i64 (+ (* 10 (r.get)) (- (t.val) 20)))
+end-file
+file lib/other.tl
+(module types)
+(define (val) : i64 9)
+end-file
+file lib/mk_clash.tl
+(defmacro (gen [T : type]) : Module
+  `(begin (module madec) (import other as o) (define (two) : i64 (o.val))))
+end-file
+file entry/clash.tl
+(import types as t)
+(import mk_clash as mc)
+(import (mc.gen i64) as g)
+(define (main) : i64 (+ (t.val) (g.two)))
+end-file
+cwd {{dir}}/entry
+step entry-root-wins
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check main.tl --stdlib-root ../lib
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run main.tl --stdlib-root ../lib
+step genuine-clash
+exec sh "{{work}}/want.sh" types:types.tl:other.tl "{{compiler}}" check clash.tl --stdlib-root ../lib
+exec sh "{{work}}/want.sh" types:types.tl:other.tl "{{compiler}}" run clash.tl --stdlib-root ../lib
