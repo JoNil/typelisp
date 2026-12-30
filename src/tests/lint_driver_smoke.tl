@@ -1148,7 +1148,394 @@
                 (array-ref clines i))
               (return 201))))
         (unless (= opaque-scrut.len 0) (return 202))
-        0])))
+        (lint-driver-smoke-unused-unsafe-expr-type-self-test)])))
+
+(define (lint-driver-smoke-check-verdict-code [path : String] [source : String]) : String
+  (let
+    [roots (lint_svec.new)]
+    [_stdlib : unit (lint_svec.push-ref! (&mut roots) "stdlib")]
+    [code : String
+      (match (check.compiler-check-source-with-roots-and-cfg
+        (& path)
+        source
+        roots
+        (check.compiler-check-language-cfgs))
+        [(Ok _ _) "OK"]
+        [(Err diags _)
+          (let
+            [first : diag.CompilerDiagnostic
+              (diag.compiler-diagnostic-list-first (& (deref diags)))]
+            (diag.compiler-diagnostic-code-or-empty (& first)))])]
+    (lint_driver.selfhost-lint-reset-file-state!)
+    code))
+
+(define (lint-driver-smoke-unused-unsafe-expr-type-self-test) : i64
+  (lint-driver-smoke-write-text
+    "target/lint_unsafe_operands/reflect_ops.tl"
+    "(import stdlib.comptime)
+(defmacro (reflect [x : Expr]) : i64
+  (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
+(defmacro (own [p : Expr]) : Expr
+  `(unsafe (reflect (deref ,p).x)))
+(defmacro (surround [v : Expr]) : Expr `(unsafe (reflect ,v)))
+(defmacro (forward [v : Expr]) : Expr `(reflect ,v))")
+  (let
+    [repro-unsafe : String
+      "(import stdlib.comptime)
+(defmacro (reflect [x : Expr]) : i64
+  (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
+(defstruct Pair (x i64))
+(define (raw [p : (Ptr Pair)]) : i64
+  (unsafe (reflect (deref p).x)))
+(define (main) : i64 0)"]
+    [repro-safe : String
+      "(import stdlib.comptime)
+(defmacro (reflect [x : Expr]) : i64
+  (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
+(defstruct Pair (x i64))
+(define (raw [p : (Ptr Pair)]) : i64
+  (reflect (deref p).x))
+(define (main) : i64 0)"]
+    [roots1 (lint_svec.new)]
+    [_s1 : unit (lint_svec.push-ref! (&mut roots1) "stdlib")]
+    [repro-findings
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "lint_driver_expr_type_repro.tl"
+        (string.copy (& repro-unsafe))
+        roots1
+        false)]
+    [roots2 (lint_svec.new)]
+    [_s2 : unit (lint_svec.push-ref! (&mut roots2) "stdlib")]
+    [matrix
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "lint_driver_expr_type_matrix.tl"
+        "(import stdlib.comptime)
+(defmacro (reflect [x : Expr]) : i64
+  (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
+(defmacro (drop-macro [_x : Expr]) : i64 `(cast 1 : i64))
+(defmacro (is-str [x : Expr]) : i64
+  (if (comptime.expr-string? x) `(cast 1 : i64) `(cast 0 : i64)))
+(defmacro (maybe-reflect [flag : bool] [x : Expr]) : i64
+  (if (comptime.expr-bool-value flag)
+    (let [_ty (comptime.expr-type x)] `(cast 1 : i64))
+    `(cast 0 : i64)))
+(defmacro (reflect-clause [c : ExprBindingClause]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-binding-clause-init c))]
+    `(cast 1 : i64)))
+(defmacro (reflect-first [cs : ExprBindingClause ...]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-binding-clause-init (comptime.expr-binding-clause-list-nth cs 0)))]
+    `(cast 1 : i64)))
+(defmacro (forward [v : Expr]) : Expr `(reflect ,v))
+(defmacro (surround [v : Expr]) : Expr `(unsafe (reflect ,v)))
+(defmacro (own [p : Expr]) : Expr `(unsafe (reflect (deref ,p).x)))
+(defstruct Pair (x i64))
+(define (c-raw [p : (Ptr Pair)]) : i64 (unsafe (reflect (deref p).x)))
+(define (c-outer [p : (Ptr Pair)]) : i64 (unsafe (reflect (+ (unsafe (ann 1 : i64)) (deref p).x))))
+(define (c-maybe-t [p : (Ptr Pair)]) : i64 (unsafe (maybe-reflect true (deref p).x)))
+(define (c-clause [p : (Ptr Pair)]) : i64 (unsafe (reflect-clause [v (deref p).x])))
+(define (c-first [p : (Ptr Pair)]) : i64 (unsafe (reflect-first [a (deref p).x] [b 1])))
+(define (c-fwd [p : (Ptr Pair)]) : i64 (unsafe (forward (deref p).x)))
+(define (c-borrow [a : (Array i64 3)] [p : (Ptr Pair)]) : i64 (unsafe (reflect (& (array-ref a (deref p).x)))))
+(define (c-nested [p : (Ptr Pair)]) : i64 (unsafe (reflect (reflect (deref p).x))))
+(define (w-safe) : i64 (unsafe (reflect (+ 1 2))))
+(define (w-drop [p : (Ptr Pair)]) : i64 (unsafe (drop-macro (deref p).x)))
+(define (w-spec [p : (Ptr Pair)]) : i64 (unsafe (is-str (deref p).x)))
+(define (w-maybe-f [p : (Ptr Pair)]) : i64 (unsafe (maybe-reflect false (deref p).x)))
+(define (w-inner [p : (Ptr Pair)]) : i64 (unsafe (reflect (unsafe (deref p).x))))
+(define (w-nested [p : (Ptr Pair)]) : i64 (unsafe
+  (unsafe (reflect (deref p).x))))
+(define (w-first-u [p : (Ptr Pair)]) : i64 (unsafe (reflect-first [a 1] [b (deref p).x])))
+(define (w-surr [p : (Ptr Pair)]) : i64 (unsafe (surround (deref p).x)))
+(define (w-own [p : (Ptr Pair)]) : i64 (unsafe (own p)))
+(define (main) : i64 0)"
+        roots2
+        false)]
+    [roots3 (lint_svec.new)]
+    [_s3 : unit (lint_svec.push-ref! (&mut roots3) "stdlib")]
+    [imported
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/reflect_caller.tl"
+        "(import reflect_ops as ops)
+(defstruct Pair (x i64))
+(define (raw [p : (Ptr Pair)]) : i64 (unsafe (ops.reflect (deref p).x)))
+(define (colliding [bb : (Box Pair)]) : i64
+   (unsafe (deref bb).x))
+(define (safe [x : i64]) : i64 (unsafe (ops.reflect (+ x 1))))
+(define (forwarded [p : (Ptr Pair)]) : i64 (unsafe (ops.forward (deref p).x)))
+(define (surrounded [p : (Ptr Pair)]) : i64 (unsafe (ops.surround (deref p).x)))
+(define (owned [p : (Ptr Pair)]) : i64 (unsafe (ops.own p)))
+(define (main) : i64 0)"
+        roots3
+        false)]
+    [roots4 (lint_svec.new)]
+    [_s4 : unit (lint_svec.push-ref! (&mut roots4) "stdlib")]
+    [same-and-decls
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "lint_driver_expr_type_same_and_decls.tl"
+        "(import stdlib.comptime)
+(defmacro (reflect [x : Expr]) : i64
+  (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
+(defmacro (drop-macro [_x : Expr]) : i64 `(cast 1 : i64))
+(defmacro (reflect-first-expr [a : Expr] [_b : Expr]) : i64
+  (let [_ty (comptime.expr-type a)] `(cast 1 : i64)))
+(defmacro (reflect-second-expr [_a : Expr] [b : Expr]) : i64
+  (let [_ty (comptime.expr-type b)] `(cast 1 : i64)))
+(defmacro (reflect-first-clause [cs : ExprBindingClause ...]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-binding-clause-init (comptime.expr-binding-clause-list-nth cs 0)))]
+    `(cast 1 : i64)))
+(defmacro (reflect-second-clause [cs : ExprBindingClause ...]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-binding-clause-init (comptime.expr-binding-clause-list-nth cs 1)))]
+    `(cast 1 : i64)))
+(defmacro (fwd-first [a : Expr] [b : Expr]) : Expr `(reflect-first-expr ,a ,b))
+(defmacro (outer-first-drop [a : Expr] [b : Expr]) : Expr
+  (let [_ty (comptime.expr-type a)] `(drop-macro ,b)))
+(defmacro (outer-first-fwd [a : Expr] [b : Expr]) : Expr
+  (let [_ty (comptime.expr-type a)] `(reflect ,b)))
+(defmacro (if-same [a : Expr] [b : Expr]) : Expr
+  (let [_ty (comptime.expr-type a)] (comptime.expr-if `true a b)))
+(defmacro (decl-probe [flag : Expr] [x : Expr]) : Decls
+  (if (comptime.expr-bool-value flag)
+    (let [_ty (comptime.expr-type x)] `(define (from-probe-1) : i64 0))
+    `(define (from-probe-0) : i64 0)))
+(defmacro (decl-first-emit [a : Expr] [_b : Expr]) : Decls
+  (let [_ty (comptime.expr-type a)] `(define (from-decl) : i64 ,a)))
+(defstruct Pair (x i64))
+(decl-probe false (unsafe (ptr-read (int->ptr 0 : (Ptr i64)))))
+(decl-probe true (unsafe (ptr-read (int->ptr 0 : (Ptr i64)))))
+(decl-first-emit (unsafe (ann 1 : i64)) (unsafe (ptr-read (int->ptr 0 : (Ptr i64)))))
+(define (c-fe [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-first-expr (deref p).x x)))
+(define (c-se [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-second-expr x (deref p).x)))
+(define (c-fc [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-first-clause [a (deref p).x] [b x])))
+(define (c-sc [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-second-clause [a x] [b (deref p).x])))
+(define (c-ff [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (fwd-first (deref p).x x)))
+(define (c-of [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (outer-first-fwd x (deref p).x)))
+(define (c-if [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (if-same x (deref p).x)))
+(define (w-fe [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-first-expr x (deref p).x)))
+(define (w-se [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-second-expr (deref p).x x)))
+(define (w-fc [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-first-clause [a x] [b (deref p).x])))
+(define (w-sc [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-second-clause [a (deref p).x] [b x])))
+(define (w-two [p : (Ptr Pair)]) : i64 (unsafe (reflect-first-expr (unsafe (deref p).x) (deref p).x)))
+(define (w-ff [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (fwd-first x (deref p).x)))
+(define (w-od [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (outer-first-drop x (deref p).x)))
+(define (main) : i64 0)"
+        roots4
+        false)]
+    (unless (= repro-findings.len 0) (return 203))
+    (unless
+      (string.eq
+        (lint-driver-smoke-check-verdict-code
+          "lint_driver_expr_type_repro.tl"
+          repro-unsafe)
+        "OK")
+      (return 204))
+    (unless
+      (string.eq
+        (lint-driver-smoke-check-verdict-code
+          "lint_driver_expr_type_repro_no_unsafe.tl"
+          repro-safe)
+        "E0209")
+      (return 205))
+    (unless
+      (string.eq
+        (lint-driver-smoke-check-verdict-code
+          "target/lint_unsafe_operands/reflect_no_unsafe.tl"
+          "(import reflect_ops as ops)
+(defstruct Pair (x i64))
+(define (raw [p : (Ptr Pair)]) : i64 (ops.reflect (deref p).x))
+(define (main) : i64 0)")
+        "E0209")
+      (return 206))
+    (unless
+      (string.eq
+        (lint-driver-smoke-check-verdict-code
+          "target/lint_unsafe_operands/reflect_surround_no_unsafe.tl"
+          "(import reflect_ops as ops)
+(defstruct Pair (x i64))
+(define (raw [p : (Ptr Pair)]) : i64 (ops.surround (deref p).x))
+(define (main) : i64 0)")
+        "E0209")
+      (return 207))
+    (unless
+      (string.eq
+        (lint-driver-smoke-check-verdict-code
+          "lint_driver_expr_type_safe_drop.tl"
+          "(import stdlib.comptime)
+(defmacro (reflect [x : Expr]) : i64
+  (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
+(defmacro (drop-macro [_x : Expr]) : i64 `(cast 1 : i64))
+(defmacro (reflect-first-expr [a : Expr] [_b : Expr]) : i64
+  (let [_ty (comptime.expr-type a)] `(cast 1 : i64)))
+(defmacro (reflect-second-expr [_a : Expr] [b : Expr]) : i64
+  (let [_ty (comptime.expr-type b)] `(cast 1 : i64)))
+(defmacro (reflect-first-clause [cs : ExprBindingClause ...]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-binding-clause-init (comptime.expr-binding-clause-list-nth cs 0)))]
+    `(cast 1 : i64)))
+(defmacro (reflect-second-clause [cs : ExprBindingClause ...]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-binding-clause-init (comptime.expr-binding-clause-list-nth cs 1)))]
+    `(cast 1 : i64)))
+(defstruct Pair (x i64))
+(define (safe-ok) : i64 (reflect (+ 1 2)))
+(define (drop-ok [p : (Ptr Pair)]) : i64 (drop-macro (deref p).x))
+(define (fe-ok [x : i64] [p : (Ptr Pair)]) : i64 (reflect-first-expr x (deref p).x))
+(define (se-ok [x : i64] [p : (Ptr Pair)]) : i64 (reflect-second-expr (deref p).x x))
+(define (fc-ok [x : i64] [p : (Ptr Pair)]) : i64 (reflect-first-clause [a x] [b (deref p).x]))
+(define (sc-ok [x : i64] [p : (Ptr Pair)]) : i64 (reflect-second-clause [a (deref p).x] [b x]))
+(define (main) : i64 0)")
+        "OK")
+      (return 208))
+    (let
+      [mlines : (Array i64 9) (array 29 30 31 32 33 34 36 18 38)]
+      (unless (= matrix.len (array-length mlines)) (return 209))
+      (for [i (iterator.range 0 matrix.len)]
+        (unless
+          (lint-driver-smoke-finding-rule-line-ok?
+            matrix
+            i
+            (lint_core.lint-rule-unused-unsafe-id)
+            (array-ref mlines i))
+          (return 210))))
+    (let
+      [ilines : (Array i64 3) (array 5 6 9)]
+      (unless (= imported.len (array-length ilines)) (return 211))
+      (for [i (iterator.range 0 imported.len)]
+        (unless
+          (lint-driver-smoke-finding-rule-line-ok?
+            imported
+            i
+            (lint_core.lint-rule-unused-unsafe-id)
+            (array-ref ilines i))
+          (return 212))))
+    (let
+      [slines : (Array i64 8) (array 31 39 40 41 42 43 44 45)]
+      (unless (= same-and-decls.len (array-length slines)) (return 213))
+      (for [i (iterator.range 0 same-and-decls.len)]
+        (unless
+          (lint-driver-smoke-finding-rule-line-ok?
+            same-and-decls
+            i
+            (lint_core.lint-rule-unused-unsafe-id)
+            (array-ref slines i))
+          (return 214))))
+    (let
+      [roots5 (lint_svec.new)]
+      [_s5 : unit (lint_svec.push-ref! (&mut roots5) "stdlib")]
+      [branch-hdr : String
+        "(import stdlib.comptime)
+(defmacro (reflect-if [a : Expr] [b : Expr]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-if `true a b))] `(cast 1 : i64)))
+(defmacro (reflect-if3 [a : Expr] [b : Expr] [c : Expr]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-if `true a (comptime.expr-if `true b c)))] `(cast 1 : i64)))
+(defmacro (drop-if [a : Expr] [b : Expr]) : i64
+  (let [_e (comptime.expr-if `true a b)] `(cast 1 : i64)))
+(defmacro (reflect-fold-if [a : Expr] [b : Expr] [cs : Expr ...]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-list-fold-if cs a b true))] `(cast 1 : i64)))
+(defmacro (drop-fold-if [a : Expr] [b : Expr] [cs : Expr ...]) : i64
+  (let [_e (comptime.expr-list-fold-if cs a b true)] `(cast 1 : i64)))
+(defmacro (reflect-qif [a : Expr] [b : Expr]) : i64
+  (let [t (comptime.expr-type `(if true ,a ,b))] `(cast 1 : ,t)))
+(defmacro (drop-qif [a : Expr] [b : Expr]) : i64
+  (let [_e `(if true ,a ,b)] `(cast 1 : i64)))
+(defstruct Pair (x i64))
+"]
+      [branches
+        (driver_tests.selfhost-lint-source-with-roots-and-options
+          "lint_driver_expr_type_branches.tl"
+          (string.concat
+            (& branch-hdr)
+            "(define (c-if-t [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-if (deref p).x x)))
+(define (c-if-e [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-if x (deref p).x)))
+(define (c-if-b [p : (Ptr Pair)]) : i64 (unsafe (reflect-if (unsafe (deref p).x) (deref p).x)))
+(define (c-if-s [p : (Ptr Pair)]) : i64 (unsafe (reflect-if (deref p).x (deref p).x)))
+(define (c-if3 [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-if3 (unsafe (deref p).x) x (deref p).x)))
+(define (c-fold-t [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-fold-if (deref p).x x true)))
+(define (c-fold-e [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-fold-if x (deref p).x true)))
+(define (c-fold-b [p : (Ptr Pair)]) : i64 (unsafe (reflect-fold-if (unsafe (deref p).x) (deref p).x true)))
+(define (c-qif-t [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-qif (deref p).x x)))
+(define (c-qif-e [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-qif x (deref p).x)))
+(define (c-qif-b [p : (Ptr Pair)]) : i64 (unsafe (reflect-qif (unsafe (deref p).x) (deref p).x)))
+(define (w-drop-if-e [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (drop-if x (deref p).x)))
+(define (w-drop-if-b [p : (Ptr Pair)]) : i64 (unsafe (drop-if (unsafe (deref p).x) (deref p).x)))
+(define (w-drop-fold [p : (Ptr Pair)]) : i64 (unsafe (drop-fold-if (unsafe (deref p).x) (deref p).x true)))
+(define (w-drop-qif-e [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (drop-qif x (deref p).x)))
+(define (w-drop-qif-b [p : (Ptr Pair)]) : i64 (unsafe (drop-qif (unsafe (deref p).x) (deref p).x)))
+(define (main) : i64 0)")
+          roots5
+          false)]
+      [blines : (Array i64 5) (array 28 29 30 31 32)]
+      (unless (= branches.len (array-length blines)) (return 215))
+      (for [i (iterator.range 0 branches.len)]
+        (unless
+          (lint-driver-smoke-finding-rule-line-ok?
+            branches
+            i
+            (lint_core.lint-rule-unused-unsafe-id)
+            (array-ref blines i))
+          (return 216)))
+      (unless
+        (string.eq
+          (lint-driver-smoke-check-verdict-code
+            "lint_driver_expr_type_if_e_err.tl"
+            (string.concat
+              (& branch-hdr)
+              "(define (f [x : i64] [p : (Ptr Pair)]) : i64 (reflect-if x (deref p).x))
+(define (main) : i64 0)"))
+          "E0506")
+        (return 217))
+      (unless
+        (string.eq
+          (lint-driver-smoke-check-verdict-code
+            "lint_driver_expr_type_if_b_err.tl"
+            (string.concat
+              (& branch-hdr)
+              "(define (f [p : (Ptr Pair)]) : i64 (reflect-if (unsafe (deref p).x) (deref p).x))
+(define (main) : i64 0)"))
+          "E0506")
+        (return 218))
+      (unless
+        (string.eq
+          (lint-driver-smoke-check-verdict-code
+            "lint_driver_expr_type_fold_err.tl"
+            (string.concat
+              (& branch-hdr)
+              "(define (f [x : i64] [p : (Ptr Pair)]) : i64 (reflect-fold-if x (deref p).x true))
+(define (main) : i64 0)"))
+          "E0506")
+        (return 219))
+      (unless
+        (string.eq
+          (lint-driver-smoke-check-verdict-code
+            "lint_driver_expr_type_qif_e_err.tl"
+            (string.concat
+              (& branch-hdr)
+              "(define (f [x : i64] [p : (Ptr Pair)]) : i64 (reflect-qif x (deref p).x))
+(define (main) : i64 0)"))
+          "E0206")
+        (return 220))
+      (unless
+        (string.eq
+          (lint-driver-smoke-check-verdict-code
+            "lint_driver_expr_type_qif_b_err.tl"
+            (string.concat
+              (& branch-hdr)
+              "(define (f [p : (Ptr Pair)]) : i64 (reflect-qif (unsafe (deref p).x) (deref p).x))
+(define (main) : i64 0)"))
+          "E0206")
+        (return 221))
+      (unless
+        (string.eq
+          (lint-driver-smoke-check-verdict-code
+            "lint_driver_expr_type_drops_ok.tl"
+            (string.concat
+              (& branch-hdr)
+              "(define (f1 [x : i64] [p : (Ptr Pair)]) : i64 (drop-if x (deref p).x))
+(define (f2 [p : (Ptr Pair)]) : i64 (drop-if (unsafe (deref p).x) (deref p).x))
+(define (f3 [p : (Ptr Pair)]) : i64 (drop-fold-if (unsafe (deref p).x) (deref p).x true))
+(define (f4 [x : i64] [p : (Ptr Pair)]) : i64 (drop-qif x (deref p).x))
+(define (f5 [p : (Ptr Pair)]) : i64 (drop-qif (unsafe (deref p).x) (deref p).x))
+(define (main) : i64 0)"))
+          "OK")
+        (return 222)))
+    0))
 
 (define (lint-driver-smoke-unused-unsafe-self-test) : i64
   (let
