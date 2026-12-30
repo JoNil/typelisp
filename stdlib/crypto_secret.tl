@@ -52,6 +52,7 @@
 ;#       [(crypto_secret.SecretFixedErr _) 1])))
 ;# ```
 (import stdlib.byte_buf)
+(import stdlib.string)
 
 ;: Active-arena allocation for owner storage.
 (unsafe
@@ -298,6 +299,32 @@
         (unsafe
           (volatile-store! (ptr-offset data index) (cast 0 : u64)))
         (set! index (+ index 1))))))
+
+;: Overwrite `length` bytes at `data`, which may have any alignment. Aligned
+;: 32-bit words use volatile stores. Volatile bytes don't exist, so the up to
+;: three bytes before and after them use the opaque runtime copy.
+(unsafe
+  (define (wipe-bytes! [data : (MutPtr u8)] [length : i64]) : unit
+    (let
+      [zeros : (Array u8 4) (make-array u8 4)]
+      [source : (Ptr u8)
+        (unsafe
+          (ptr-cast (ptr-addr-of zeros) : (Ptr u8)))]
+      [skew : i64
+        (unsafe
+          (cast (bit-and (ptr->int data) 3) : i64))]
+      [index : i64 (bit-and (- 4 skew) 3)]
+      (when (> index length) (set! index length))
+      (unsafe
+        (string.str-copy-bytes-into source data 0 index))
+      (while (<= index (- length 4))
+        (unsafe
+          (volatile-store!
+            (ptr-cast (ptr-offset data index) : (MutPtr u32))
+            (cast 0 : u32)))
+        (+= index 4))
+      (unsafe
+        (string.str-copy-bytes-into source data index (- length index))))))
 
 ;: Field cleanup of both owners: poison, wipe the whole capacity and the
 ;: length, then mark closed. Null, non-live or mismatched-generation handles

@@ -412,40 +412,12 @@
     (cast (shr length 8) : u8)
     (cast length : u8)))
 
-;: Overwrite scratch with volatile whole words. A short tail overlaps the
-;: last word. Sub-word buffers use the runtime raw-copy primitive.
-(unsafe
-  (define (wipe-bytes! [data : (MutPtr u8)] [length : i64]) : unit
-    (if (< length 4)
-      (let
-        [zeros : (Array u8 4) (make-array u8 4)]
-        (unsafe
-          (string.str-copy-bytes-into
-            (ptr-cast (ptr-addr-of zeros) : (Ptr u8))
-            data
-            0
-            length)))
-      (let
-        [index : i64 0]
-        (while (<= index (- length 4))
-          (unsafe
-            (volatile-store!
-              (ptr-cast (ptr-offset data index) : (MutPtr u32))
-              (cast 0 : u32)))
-          (set! index (+ index 4)))
-        (when
-          (< index length)
-          (unsafe
-            (volatile-store!
-              (ptr-cast (ptr-offset data (- length 4)) : (MutPtr u32))
-              (cast 0 : u32))))))))
-
 ;: Retire every plaintext byte written into the reusable receive buffer.
 (define (clear-plaintext! [plaintext : (&mut buf.ByteBuf)]) : unit
   (when
     (> plaintext.len 0)
     (unsafe
-      (wipe-bytes!
+      (secret.wipe-bytes!
         (buf.bytes-mut-data (buf.as-mut-bytes plaintext))
         plaintext.len))
     (set! plaintext.len 0)))
@@ -516,8 +488,8 @@
             [sealed : gcm.GcmSealResult
               (gcm.seal (& epoch.key) (& nonce) aad (buf.as-bytes (& inner)))]
             (unsafe
-              (wipe-bytes! (__tl_array-data inner.slots) length)
-              (wipe-bytes!
+              (secret.wipe-bytes! (__tl_array-data inner.slots) length)
+              (secret.wipe-bytes!
                 (ptr-cast (ptr-addr-of nonce.octets) : (MutPtr u8))
                 12))
             (match sealed
@@ -691,11 +663,13 @@
                     (__tl_array-data output.slots)
                     0
                     length)
-                  (wipe-bytes! (__tl_array-data plaintext.slots) length))
+                  (secret.wipe-bytes! (__tl_array-data plaintext.slots) length))
                 (set! output.len length)
                 0]))]
         (unsafe
-          (wipe-bytes! (ptr-cast (ptr-addr-of nonce.octets) : (MutPtr u8)) 12))
+          (secret.wipe-bytes!
+            (ptr-cast (ptr-addr-of nonce.octets) : (MutPtr u8))
+            12))
         alert))))
 
 ;: Framing result before the authenticated epoch is published.
