@@ -2355,6 +2355,10 @@
   (masked-load-cache LowerMaybeMaskedLoadCache)
   ;; Attached only while lowering one masked vector loop and its vector tail.
   (masked-preheader-cache LowerMaybeMaskedPreheaderCache)
+  ;; The varying enum lanes read so far, each from the address of its lane 0. That
+  ;; variable is all a masked local or expression value holds of them
+  ;; (`lower-enum-lanes-get`).
+  (enum-lanes (__tl_dyn-array checked.CheckedAccess))
   ;; Variables that hold the address of a pattern binding: 1 for deferred
   ;; Copy reads, 2 for a view whose reads, writes and loans use the address.
   (pattern-places (__tl_dyn-array i64))
@@ -2528,6 +2532,7 @@
           (lower-id-set-empty)
           (No)
           (No)
+          (__tl_make-array checked.CheckedAccess 0)
           (__tl_make-array i64 0)
           -1
           0
@@ -2768,7 +2773,7 @@
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum LowerMaskedEnumSource
-  (Source LowerState ir.CompilerIrValue ast.AstType))
+  (Source LowerState checked.CheckedAccess ast.AstType))
 
 (defenum ResultLowerMaskedEnumSource
   (:must-use)
@@ -61630,10 +61635,13 @@
     s))
 
 ;; Store the staged lanes `index-var .. end-var` of one gang, if the plan has a
-;; `scratch`. Their destination elements are already checked. SSE2 has no masked
-;; store in the typed backend, so it copies lane by lane, without a loop that
-;; would become a memory copy call.
+;; `scratch`. `lower-spmd-gang-tail-lane` has checked exactly these lanes of every
+;; destination, one by one. No length can have changed since: the lanes only wrote to
+;; the scratch, and a loop with an effectful call has no gangs (`lower-spmd-log-call!`).
+;; SSE2 has no masked store in the typed backend, so it copies lane by lane, each after
+;; the first behind its own branch, without a loop that would become a memory copy call.
 (define (lower-spmd-gang-tail-staged-stores
+  [ctx : tc_core.TcContext]
   [state : LowerState]
   [index-var : i64]
   [end-var : i64]
@@ -61649,7 +61657,9 @@
         [(No) (return state)])]
     [sse2? : bool (lower-mode-sse2? (lower-state-mode state))]
     [done-label : i64 (lower-fresh-block-id s "foreach_gang_tail_stored")]
-    [index : ir.CompilerIrValue (Var index-var)]
+    [gang : checked.GuardedArrays
+      (checked.guarded-arrays-empty index-var lanes)]
+    [elem-size : i64 (lower-vector-map-elem-size elem-ty)]
     [data : ir.CompilerIrValue Unit]
     [ptr : ir.CompilerIrValue Unit]
     [value : ir.CompilerIrValue Unit]
@@ -61657,53 +61667,59 @@
     [more : ir.CompilerIrValue Unit]
     (if sse2?
       (for [lane (iterator.range 0 lanes)]
-        (when
-          (> lane 0)
-          (lower-spmd-bind-value!
-            s
-            index
-            (lower-emit-binop s Add (Var index-var) (I64 lane) (I64)))
-          (lower-spmd-bind-value!
-            s
-            more
-            (lower-vector-loop-i64-compare s (Lt) (& index) (& (Var end-var))))
-          (set!
-            s
-            (lower-spmd-branch-to-body
+        (let
+          [one-lane : checked.GuardedArrays
+            (checked.guarded-arrays-part
+              (& (lower-gang-element s (& gang) lane))
+              1)]
+          [element : checked.GangElement (lower-gang-element s (& one-lane) 0)]
+          (when
+            (> lane 0)
+            (lower-spmd-bind-value!
               s
               more
-              (lower-fresh-block-id s "foreach_gang_tail_store")
-              done-label)))
-        (for [store-index (iterator.range 0 stores.count)]
-          (match (lower-vector-map-store-list-ref stores store-index)
-            [(LowerVectorMapStore dst-array _)
-              (lower-spmd-bind-value!
+              (lower-vector-loop-i64-compare
                 s
-                ptr
-                (lower-emit-gep
+                (Lt)
+                (& (checked.element-first (& element)))
+                (& (Var end-var))))
+            (set!
+              s
+              (lower-spmd-branch-to-body
+                s
+                more
+                (lower-fresh-block-id s "foreach_gang_tail_store")
+                done-label)))
+          (for [store-index (iterator.range 0 stores.count)]
+            (match (lower-vector-map-store-list-ref stores store-index)
+              [(LowerVectorMapStore dst-array _)
+                (lower-spmd-bind-value!
                   s
-                  (& scratch)
-                  (I64 (+ (* store-index lanes) lane))
-                  elem-ty))
-              (lower-spmd-bind-value! s value (lower-emit-load s ptr elem-ty))
-              (lower-spmd-bind-value!
-                s
-                data
-                (lower-sequence-data-pointer-value
+                  ptr
+                  (lower-emit-gep
+                    s
+                    (& scratch)
+                    (I64 (+ (* store-index lanes) lane))
+                    elem-ty))
+                (lower-spmd-bind-value! s value (lower-emit-load s ptr elem-ty))
+                (lower-spmd-bind-value!
                   s
-                  dst-array
-                  (lower-vector-map-elem-size elem-ty)))
-              (lower-spmd-bind-value!
-                s
-                ptr
-                (lower-emit-gep s (& data) index elem-ty))
-              (set! s (lower-state-emit s (StorePtr ptr value (deref elem-ty))))
-              unit])))
+                  data
+                  (lower-sequence-data-pointer-value s dst-array elem-size))
+                (set!
+                  s
+                  (lower-emit-active-store
+                    ctx
+                    s
+                    (& (checked.check-gang! (& element) data (No) elem-size))
+                    value
+                    (deref elem-ty)))
+                unit]))))
       (begin
         (lower-spmd-bind-value!
           s
           mask
-          (lower-emit-tail-mask s (& index) (& (Var end-var)) lanes))
+          (lower-emit-tail-mask s (& (Var index-var)) (& (Var end-var)) lanes))
         (for [store-index (iterator.range 0 stores.count)]
           (match (lower-vector-map-store-list-ref stores store-index)
             [(LowerVectorMapStore dst-array _)
@@ -61716,16 +61732,23 @@
                   (I64 (* store-index lanes))
                   lanes
                   elem-ty))
+              (lower-spmd-bind-value!
+                s
+                data
+                (lower-sequence-data-pointer-value s dst-array elem-size))
               (set!
                 s
-                (lower-emit-sequence-predicated-store
+                (lower-emit-active-store
+                  ctx
                   s
-                  dst-array
-                  index
+                  (&
+                    (checked.check-gang!
+                      (& (lower-gang-element s (& gang) 0))
+                      data
+                      (Some mask)
+                      elem-size))
                   value
-                  (& mask)
-                  lanes
-                  elem-ty))
+                  (deref elem-ty)))
               unit]))))
     (lower-spmd-jump-to s done-label)))
 
@@ -61835,6 +61858,7 @@
     (set!
       s
       (lower-spmd-gang-tail-staged-stores
+        ctx
         s
         index-var
         cur-var
@@ -61864,6 +61888,7 @@
     (set!
       s
       (lower-spmd-gang-tail-staged-stores
+        ctx
         s
         index-var
         cur-var
@@ -62174,14 +62199,14 @@
     (abort.compiler-abort
       "tl: compiler_lower.lower-access-check-elem-size: access to elements of another size\n")))
 
-;; The mask an access runs under. A bool array has no full-width load or store.
+;; The mask an access runs under. A gang of a bool array has no full-width load or store.
 (define (lower-access-active!
   [s : LowerState]
   [access : (& checked.CheckedAccess)]
   [elem-ty : (& ast.AstType)]) : ir.CompilerIrMaybeValue
   (let
     [active : ir.CompilerIrMaybeValue (deref (checked.access-active access))]
-    (if (lower-type-bool? elem-ty)
+    (if (and (lower-type-bool? elem-ty) (> (checked.access-lanes access) 1))
       (Some
         (lower-built-value
           (lower-masked-active-mask-value
@@ -62228,7 +62253,16 @@
       (lower-access-active! state access (& elem-ty))]
     (match active
       [(No)
-        (lower-emit-vector-store-data state data first value lanes (& elem-ty))]
+        (if (= lanes 1)
+          (match (lower-emit-gep state (& data) first (& elem-ty))
+            [(Expr s ptr _) (lower-state-emit s (StorePtr ptr value elem-ty))])
+          (lower-emit-vector-store-data
+            state
+            data
+            first
+            value
+            lanes
+            (& elem-ty)))]
       [(Some mask)
         (lower-emit-predicated-store-data
           state
@@ -62622,8 +62656,43 @@
           expr-id
           "non-contiguous sequence writes inside masked branches")])))
 
-;; Keep a varying enum lane as the address of the gang's first contiguous
-;; element. Tag and payload vectors are assembled below from active-lane-only
+;; ACCESS from the address of its lane 0, noted so that `lower-enum-lanes-get` finds it.
+(define (lower-enum-lanes!
+  [state : LowerState]
+  [access : (& checked.CheckedAccess)]) : checked.CheckedAccess
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (when
+      (__tl-project-field (__tl-box-place data) terminated?)
+      (lower-state-leave-terminated-block! state))
+    (let
+      [lanes : checked.CheckedAccess
+        (checked.access-rebase!
+          access
+          (&mut (__tl-project-field (__tl-box-place data) current-instrs))
+          (&mut (__tl-project-field (__tl-box-place data) next-var)))]
+      (match (checked.access-data (& lanes))
+        [(Var var)
+          (lower-state-storage-derive! state var (checked.access-data access))]
+        [_ unit])
+      (__tl_array-push!
+        (__tl-project-field (__tl-box-place data) enum-lanes)
+        lanes)
+      lanes)))
+
+;; The enum lanes whose lane 0 is at the address in VAR.
+(define (lower-enum-lanes-get [state : LowerState] [var : i64]) : checked.MaybeCheckedAccess
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    [items (& (__tl-project-field (__tl-box-place data) enum-lanes))]
+    (for [index (iterator.range 0 (array-length items))]
+      (match (checked.access-data (& (array-ref items index)))
+        [(Var at) (when (= at var) (return (Some (array-ref items index))))]
+        [_ unit]))
+    (No)))
+
+;; Keep varying enum lanes as their access, from the address of the gang's first
+;; contiguous element. Tag and payload vectors are assembled below from active-lane-only
 ;; scalar loads, avoiding a dedicated enum gather representation in both SIMD
 ;; backends.
 (define (lower-avx2-masked-enum-source
@@ -62656,13 +62725,14 @@
                         env
                         name
                         (csym.compiler-symbols-missing-handle))]
-                    (if (csym.compiler-symbols-handle-found? base-var)
-                      (Ok (Source state (Var base-var) resolved))
-                      (Err
-                        (lower-err-at-id
-                          (& ctx)
-                          expr-id
-                          "lower: varying enum source has no storage binding"))))
+                    (match (lower-enum-lanes-get state base-var)
+                      [(Some access) (Ok (Source state access resolved))]
+                      [(No)
+                        (Err
+                          (lower-err-at-id
+                            (& ctx)
+                            expr-id
+                            "lower: varying enum source has no storage binding"))]))
                   No))]
             [(Err message) (Err (lower-err-at-id (& ctx) expr-id message))])
           No)]
@@ -62690,14 +62760,11 @@
                             ctx
                             (& access)
                             (& resolved))
-                          (match (lower-emit-elem-addr-gep
-                            ctx
-                            access-state
-                            (checked.access-data (& access))
-                            (checked.access-first (& access))
-                            (& resolved))
-                            [(Expr base-state base _)
-                              (Ok (Source base-state base resolved))])])]
+                          (Ok
+                            (Source
+                              access-state
+                              (lower-enum-lanes! access-state (& access))
+                              resolved))])]
                     [(Err message) (Err message)])
                   No))]
             [(No) No]))]
@@ -62737,8 +62804,11 @@
                 [_ "lower: masked let init did not produce an IR variable"])]
             [lowered : LowerExpr
               (match enum-src
-                [(Ok (Source init-state init-value init-ty))
-                  (Expr init-state init-value init-ty)]
+                [(Ok (Source init-state access init-ty))
+                  (Expr
+                    init-state
+                    (deref (checked.access-data (& access)))
+                    init-ty)]
                 [(Err message) (return (Err message))]
                 [(No)
                   (match (match (& maybe-ty)
@@ -63377,9 +63447,7 @@
 ;; and the final partial gang: inactive lanes must not touch enum storage.
 (define (lower-avx2-enum-load-active-lane
   [state : LowerState]
-  [base : (& ir.CompilerIrValue)]
-  [offset : i64]
-  [active : ir.CompilerIrValue]
+  [lane : (& checked.LaneAccess)]
   [ty : (& ty ast.AstType)]) : LowerExpr
   (let
     [slot-var : i64 (lower-fresh-var-id state)]
@@ -63390,9 +63458,13 @@
     [load-label : i64 (lower-fresh-block-id s "spmd_match_lane_load")]
     [join-label : i64 (lower-fresh-block-id s "spmd_match_lane_join")]
     (match (lower-load-at-offset
-      (lower-spmd-branch-to-body s active load-label join-label)
-      base
-      offset
+      (lower-spmd-branch-to-body
+        s
+        (deref (checked.lane-condition lane))
+        load-label
+        join-label)
+      (checked.lane-base lane)
+      (checked.lane-offset lane)
       ty)
       [(Expr loaded-state loaded _)
         (Expr
@@ -63445,9 +63517,10 @@
   (Lane LowerState ir.CompilerIrValue ir.CompilerIrValue))
 
 (define (lower-avx2-enum-read-lane
+  [ctx : tc_core.TcContext]
   [state : LowerState]
-  [base : (& ir.CompilerIrValue)]
-  [offset : i64]
+  [access : (& checked.CheckedAccess)]
+  [field-offset : i64]
   [active-mask : (& ir.CompilerIrValue)]
   [lane-id : (& ir.CompilerIrValue)]
   [lane : i64]
@@ -63460,18 +63533,23 @@
         [(Expr s mask _)
           (match (lower-emit-mask-reduce s (Any) (& mask) lanes)
             [(Expr s active _)
-              (match (lower-avx2-enum-load-active-lane
-                s
-                base
-                offset
-                active
-                field-ty)
-                [(Expr s loaded _) (Lane s one-lane loaded)])])])]))
+              (match (checked.lane-access
+                access
+                lane
+                field-offset
+                (lower-type-size ctx field-ty)
+                active)
+                [(Some field)
+                  (match (lower-avx2-enum-load-active-lane s (& field) field-ty)
+                    [(Expr s loaded _) (Lane s one-lane loaded)])]
+                [(No)
+                  (abort.compiler-abort
+                    "tl: compiler_lower.lower-avx2-enum-read-lane: field outside its lane\n")])])])]))
 
 (define (lower-avx2-enum-field-vector
+  [ctx : tc_core.TcContext]
   [state : LowerState]
-  [base : (& ir.CompilerIrValue)]
-  [stride : i64]
+  [access : (& checked.CheckedAccess)]
   [field-offset : i64]
   [active-mask : (& active-mask ir.CompilerIrValue)]
   [lanes : i64]
@@ -63495,9 +63573,10 @@
           field-ty)))
     (for [lane (iterator.range 0 lanes)]
       (match (lower-avx2-enum-read-lane
+        ctx
         s
-        base
-        (+ field-offset (* lane stride))
+        access
+        field-offset
         active-mask
         (& lane-id)
         lane
@@ -63567,9 +63646,9 @@
               (Ok (Masks rest-state arm-mask rest-mask))])])]))
 
 (define (lower-avx2-enum-tag-arm-masks
+  [ctx : tc_core.TcContext]
   [state : LowerState]
-  [base : (& ir.CompilerIrValue)]
-  [stride : i64]
+  [access : (& checked.CheckedAccess)]
   [active-mask : (& ir.CompilerIrValue)]
   [lane-id : (& ir.CompilerIrValue)]
   [lanes : i64]
@@ -63584,9 +63663,10 @@
       (lower-avx2-enum-zero-mask s lane-id lanes lane-ty))
     (for [lane (iterator.range 0 lanes)]
       (match (lower-avx2-enum-read-lane
+        ctx
         s
-        base
-        (* lane stride)
+        access
+        0
         active-mask
         lane-id
         lane
@@ -63622,7 +63702,7 @@
 (define (lower-avx2-enum-pattern-arm-masks
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [base : (& ir.CompilerIrValue)]
+  [access : (& checked.CheckedAccess)]
   [enum-ty : (& ast.AstType)]
   [active-mask : (& ir.CompilerIrValue)]
   [lane-id : (& ir.CompilerIrValue)]
@@ -63646,9 +63726,9 @@
               (csym.compiler-symbols-missing-handle))]
           (if (csym.compiler-symbols-handle-found? handle)
             (lower-avx2-enum-tag-arm-masks
+              ctx
               state
-              base
-              (lower-type-size ctx enum-ty)
+              access
               active-mask
               lane-id
               lanes
@@ -63688,7 +63768,7 @@
 (define (lower-avx2-enum-bind-pattern
   [m : (& LowerMaskedEmitCtx)]
   [state : LowerState]
-  [base : (& ir.CompilerIrValue)]
+  [access : (& checked.CheckedAccess)]
   [enum-ty : (& ast.AstType)]
   [pattern : (& ast.AstPattern)]
   [active-mask : (& ir.CompilerIrValue)]
@@ -63742,7 +63822,6 @@
                 (let
                   [enum-id : i64 (lower-enum-type-name-id-or enum-ty -1)]
                   [enum-name : String (lower-enum-type-name-or-empty enum-ty)]
-                  [stride : i64 (lower-type-size ctx enum-ty)]
                   [s : LowerState state]
                   [cur : LowerMaskedEmitCtx (lower-mctx-clone m)]
                   [cursor : i64 8]
@@ -63797,9 +63876,9 @@
                               body-id
                               bind-name)
                             (match (lower-avx2-enum-field-vector
+                              ctx
                               s
-                              base
-                              stride
+                              access
                               field-offset
                               active-mask
                               (lower-mctx-lanes m)
@@ -63875,7 +63954,7 @@
                 (& clean-ty)))])])))
 
 (defenum LowerMaskedMatchScrutinee
-  (EnumBase ir.CompilerIrValue ast.AstType ir.CompilerIrValue ast.AstType)
+  (EnumLanes checked.CheckedAccess ast.AstType ir.CompilerIrValue ast.AstType)
   (ScalarValue ir.CompilerIrValue ast.AstType))
 
 (define (lower-masked-match-fold-arms
@@ -63893,7 +63972,7 @@
     [arm-count : i64 (ast.ast-match-arm-list-len arms)]
     [enum? : bool
       (match scrut
-        [(EnumBase _ _ _ _) true]
+        [(EnumLanes _ _ _ _) true]
         [_ false])]
     (when
       (>= arm-index arm-count)
@@ -63917,12 +63996,12 @@
           [rest-mask : ir.CompilerIrValue Unit]
           [has-rest? : bool false]
           (match scrut
-            [(EnumBase base enum-ty lane-id lane-ty)
+            [(EnumLanes access enum-ty lane-id lane-ty)
               (match (try
                 (lower-avx2-enum-pattern-arm-masks
                   ctx
                   state
-                  base
+                  access
                   enum-ty
                   active-mask
                   lane-id
@@ -63938,7 +64017,7 @@
                     (match (lower-avx2-enum-bind-pattern
                       (& masked-m)
                       mask-state
-                      base
+                      access
                       enum-ty
                       (& pattern)
                       (& next-arm-mask)
@@ -64071,7 +64150,7 @@
       (match (lower-masked-active-mask-value state (lower-mctx-mask m) lanes)
         [(Expr mask-state mask _)
           (match (lower-avx2-masked-enum-source m mask-state scrutinee-id)
-            [(Ok (Source source-state base enum-ty))
+            [(Ok (Source source-state access enum-ty))
               (let
                 [lane-ty : ast.AstType
                   (lower-enum-mask-lane-type
@@ -64081,7 +64160,7 @@
                   [(Expr lane-state lane-id _)
                     (let
                       [scrut : LowerMaskedMatchScrutinee
-                        (EnumBase base enum-ty lane-id lane-ty)]
+                        (EnumLanes access enum-ty lane-id lane-ty)]
                       (lower-masked-match-fold-arms
                         m
                         lane-state
