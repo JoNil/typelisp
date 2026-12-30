@@ -78,18 +78,47 @@
         (set! (array-ref table i) v)))
     table))
 
-(define (checksum [table : (& (Array i64 256))] [raw : (& buf.ByteBufBuilder)]) : i64
+(define (checksum
+  [table : (& (Array i64 256))]
+  [raw : (& (__tl_dyn-array u8))]
+  [start : i64]
+  [count : i64]) : i64
   (let
     [v : i64 0]
-    (for [j (iterator.range 0 raw.len)]
+    (for [j (iterator.range start (+ start count))]
       (set!
         v
         (bit-xor
           (shr v 8)
           (array-ref
             (deref table)
-            (bit-and (bit-xor v (cast (array-ref raw.slots j) : i64)) 255)))))
+            (bit-and (bit-xor v (cast (array-ref raw j) : i64)) 255)))))
     v))
+
+;; Recompute the checksum of the section that holds byte AT of a serialized
+;; object, after its raw data changed in place.
+(define (refresh-checksum! [bytes : (&mut (__tl_dyn-array u8))] [at : i64])
+  (:cold) : unit
+  (for [i (iterator.range 0 (byte_le.read-u16 bytes 2))]
+    (let
+      [row (+ 20 (* i 40))]
+      [size (byte_le.read-u32 bytes (+ row 16))]
+      [start (byte_le.read-u32 bytes (+ row 20))]
+      (when
+        (and (>= at start) (< at (+ start size)))
+        (let
+          [symbol (byte_le.read-u32 bytes 8)]
+          ;; The section's own symbol: static, with one auxiliary record.
+          (while (not
+            (and
+              (= (byte_le.read-u16 bytes (+ symbol 12)) (+ i 1))
+              (= (byte_le.read-u16 bytes (+ symbol 16)) 0x103)))
+            (+= symbol 18))
+          (byte_le.set-u32!
+            bytes
+            (+ symbol 26)
+            (checksum (& (checksum-table)) bytes start size))
+          (return unit))))))
 
 (defstruct SymbolIndex
   (sections (__tl_dyn-array i64))
@@ -235,7 +264,9 @@
             65535
             s.relocations.len))
         (byte_le.push-u16! (&mut symbols) 0)
-        (byte_le.push-u32! (&mut symbols) (checksum (& crc) data))
+        (byte_le.push-u32!
+          (&mut symbols)
+          (checksum (& crc) (& data.slots) 0 data.len))
         (byte_le.push-u16! (&mut symbols) parent)
         (asm.emit-le! (&mut symbols) s.entry-size 1)
         (asm.emit-le! (&mut symbols) 0 3)

@@ -4078,40 +4078,6 @@
     "_"
     digest))
 
-(define (source-tool-find-bytes
-  [bytes : (& str)]
-  [needle : (& str)]
-  [start : i64])
-  (:cold) : i64
-  (let
-    [first (cast (string.string-ref needle 0) : u8)]
-    [at (string.index-of-byte bytes start first)]
-    (while (and (>= at 0) (not (string.is-string-prefix-at bytes needle at)))
-      (set! at (string.index-of-byte bytes (+ at 1) first)))
-    at))
-
-;; Put the now known build symbol SYMBOL in place of PENDING, of equal length,
-;; at its one occurrence in an object: the ELF string table or `.drectve`.
-(define (source-tool-stamp-object
-  [bytes : String]
-  [pending : (& str)]
-  [symbol : (& str)])
-  (:cold) : ResultSourceToolString
-  (let
-    [at (source-tool-find-bytes (& bytes) pending 0)]
-    [rest (+ at (string.string-length pending))]
-    (when
-      (or (< at 0) (>= (source-tool-find-bytes (& bytes) pending rest) 0))
-      (return (Err "Error: archive member does not have one package identity")))
-    (Ok
-      (str_cat.str-cat
-        (string.substring-view (& bytes) 0 at)
-        symbol
-        (string.substring-view
-          (& bytes)
-          rest
-          (- (string.string-length (& bytes)) rest))))))
-
 (defenum ResultSourceToolArchiveMembers
   (:must-use)
   (Ok cli_svec.Vec)
@@ -4224,13 +4190,12 @@
           [object (archive_object.clone-object (& module.object))]
           (when
             (> id-count 0)
-            (set!
-              object.bytes
-              (try
-                (source-tool-stamp-object
-                  object.bytes
-                  (& pending)
-                  (& package-build)))))
+            (try
+              (object_identity.stamp!
+                (&mut object)
+                target
+                (& pending)
+                (& package-build))))
           (set!
             (array-ref members i)
             (try

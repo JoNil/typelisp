@@ -3,11 +3,13 @@
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_backend_state as be_state)
+(import compiler_coff_asm_object as coff_object)
 (import compiler_linux_asm_layout as asm)
 (import compiler_linux_asm_reader as reader)
 (import compiler_linux_asm_symbols as sym)
 (import compiler_object_archive as archive)
 (import stdlib.byte_buf_core as buf)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector String) as strings)
@@ -81,3 +83,44 @@
             true)
           (linux_asm.assemble-image (&mut parser.image) (& parser.debug) true)))
       max-bytes)))
+
+(define (find-bytes [bytes : (& str)] [needle : (& str)] [start : i64])
+  (:cold) : i64
+  (let
+    [first (cast (string.string-ref needle 0) : u8)]
+    [at (string.index-of-byte bytes start first)]
+    (while (and (>= at 0) (not (string.is-string-prefix-at bytes needle at)))
+      (set! at (string.index-of-byte bytes (+ at 1) first)))
+    at))
+
+;; Put the now known build symbol SYMBOL in place of PENDING, of equal length,
+;; at its one occurrence in OBJECT: the ELF string table or `.drectve`.
+(define (stamp!
+  [object : (&mut archive.Object)]
+  [target : be_state.CompilerBackendTarget]
+  [pending : (& str)]
+  [symbol : (& str)])
+  (:cold) : asm.Status
+  (let
+    [size (string.string-length pending)]
+    [at (find-bytes (& object.bytes) pending 0)]
+    (when
+      (or
+        (< at 0)
+        (!= (string.string-length symbol) size)
+        (>= (find-bytes (& object.bytes) pending (+ at size)) 0))
+      (return (Err "Error: archive member does not have one package identity")))
+    (let
+      [out (buf.byte-buf-builder-new)]
+      (buf.byte-buf-builder-append-string
+        (&mut out)
+        (string.copy (& object.bytes)))
+      (for [i (iterator.range 0 size)]
+        (set!
+          (array-ref out.slots (+ at i))
+          (cast (string.string-ref symbol i) : u8)))
+      (when
+        (be_state.compiler-backend-target-coff? target)
+        (coff_object.refresh-checksum! (&mut out.slots) at))
+      (set! object.bytes (buf.byte-buf-builder-finish-string (& out))))
+    (Ok unit)))

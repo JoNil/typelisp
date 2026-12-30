@@ -622,7 +622,7 @@
           why)])))
 
 ;; Both targets archive module objects in process: the pending digest gives way
-;; to the package's, which is the only difference between two builds.
+;; to the package's, which is all that differs between two builds.
 (test
   source-tool-module-archive-identity
   (let
@@ -706,15 +706,22 @@
               (& first)
               (& build_run.source-tool-identity-pending)))
           "no pending digest is left")
-        (test.assert-true
-          (string.eq
-            (& first)
-            (&
-              (source-tool-archive-test-replace
-                other
-                "fedcba9876543210"
-                "0123456789abcdef")))
-          "only the digest differs between two builds")
+        ;; COFF section checksums follow the digest.
+        (if windows?
+          (test.assert-true
+            (=
+              (string.string-length (& first))
+              (string.string-length (& other)))
+            "the digest does not change the archive's size")
+          (test.assert-true
+            (string.eq
+              (& first)
+              (&
+                (source-tool-archive-test-replace
+                  other
+                  "fedcba9876543210"
+                  "0123456789abcdef")))
+            "only the digest differs between two builds"))
         (test.assert-true
           (not (string.contains (& empty) "__tl_"))
           "an empty archive has no identity")))
@@ -725,20 +732,54 @@
       (fs.try-remove-dir-if-exists (& root))
       "remove archive root")))
 
-;; A module that lost its build reference, or whose own data repeats it, must
-;; not be archived with a wrong identity.
+;; A stamped object is the object assembled with the final name, the COFF
+;; section checksum included. A module that lost its build reference, or whose
+;; own data repeats it, must not be archived with a wrong identity.
+(define (source-tool-stamp-test-object
+  [target : be_state.CompilerBackendTarget]
+  [symbols : (& cli_svec.Vec)]) : archive_object.Object
+  (match (object_identity.member
+    target
+    "module.o"
+    (& (cli_svec.new))
+    symbols
+    archive.max-archive-bytes)
+    [(Ok member) member.object]
+    [(Err message) (io.panic message)]))
+
 (test
-  source-tool-stamp-object-needs-one-pending-name
-  (match (build_run.source-tool-stamp-object "a_name.b" "_name." "_name1")
-    [(Ok bytes) (test.assert-string-eq (& bytes) "a_name1b" "stamped object")]
-    [(Err why) (test.assert-true false why)])
-  (for [bytes (array "" "a_name" "_name._name.")]
-    (match (build_run.source-tool-stamp-object
-      (string.copy bytes)
-      "_name."
-      "_name1")
-      [(Ok _) (test.assert-true false "accepted an ambiguous identity")]
-      [(Err _) unit])))
+  source-tool-stamped-object-identity
+  (for [windows? (array false true)]
+    (let
+      [target : be_state.CompilerBackendTarget
+        (if windows?
+          Windows
+          Linux)]
+      [pending : cli_svec.Vec (cli_svec.new)]
+      [final : cli_svec.Vec (cli_svec.new)]
+      [_push (cli_svec.push-ref! (&mut pending) "__tl_pkg_build_a_....")]
+      [_push-final (cli_svec.push-ref! (&mut final) "__tl_pkg_build_a_0123")]
+      [object (source-tool-stamp-test-object target (& pending))]
+      [expected (source-tool-stamp-test-object target (& final))]
+      (match (object_identity.stamp!
+        (&mut object)
+        target
+        "__tl_pkg_build_a_...."
+        "__tl_pkg_build_a_0123")
+        [(Ok _) unit]
+        [(Err why) (test.assert-true false why)])
+      (test.assert-true
+        (string.eq (& object.bytes) (& expected.bytes))
+        "a stamped object equals one assembled with the final name")
+      (for [bytes (array "" "a_name" "_name._name.")]
+        (let
+          [bad
+            (archive_object.Object
+              (string.copy bytes)
+              (archive_object.empty-summary))]
+          (match (object_identity.stamp! (&mut bad) target "_name." "_name1")
+            [(Ok _) (test.assert-true false "accepted an ambiguous identity")]
+            [(Err _) unit]))))))
 
 (define (assert-archive-member-errors [target : be_state.CompilerBackendTarget]) : unit
   (match (build_run.source-tool-assemble-archive-member-text
