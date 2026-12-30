@@ -10697,7 +10697,9 @@ Allocator/arena page acquisition and release are backend-owned core runtime:
 Linux emits `mmap`/`munmap` in `tl_alloc`, `tl_arena_make`,
 `tl_arena_make_atomic`, `tl_arena_destroy`, and `tl_region_reset(0)` (plus
 the `tl_arena_make` fatal-exit syscall); Windows emits kernel32
-`VirtualAlloc`/`VirtualFree` for the same page paths. Nonzero
+`VirtualAlloc`/`VirtualFree` for the same page paths. One destroyed
+single-segment ordinary arena per process stays mapped, its used bytes cleared,
+and the next `tl_arena_make` takes it instead of mapping. Nonzero
 `tl_region_reset(mark)` restores the bump cursor and retires overflow chunks
 on the arena root, so stale scratch pointers cannot observe later unrelated
 allocations at reused virtual addresses; retained chunks are released by

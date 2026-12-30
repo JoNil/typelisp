@@ -1,0 +1,10 @@
+# Native integration cases: the one destroyed arena that the runtime keeps.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+scratch_arena_reuse|all|0,2|tests/integration/scratch_arena_reuse.tl|42|-|-|stdlib/arena.tl stdlib/thread.tl|-
+scratch_arena_profile|all|0,2|tests/integration/scratch_arena_profile.tl|42|-|-|stdlib/arena.tl stdlib/profile.tl|-
+scratch_arena_stale_set|linux|0,2|tests/integration/scratch_arena_stale.tl|139|-|1|stdlib/arena.tl|-
+scratch_arena_stale_destroy_twice|linux|0,2|tests/integration/scratch_arena_stale.tl|139|-|2|stdlib/arena.tl|-
+scratch_arena_stale_current|linux|0,2|tests/integration/scratch_arena_stale.tl|139|-|3|stdlib/arena.tl|-
+scratch_arena_stale_mark|linux|0,2|tests/integration/scratch_arena_stale.tl|139|-|4|stdlib/arena.tl|-
+scratch_arena_stale_none|all|0,2|tests/integration/scratch_arena_stale.tl|42|-|0|stdlib/arena.tl|-

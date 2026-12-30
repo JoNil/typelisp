@@ -285,11 +285,11 @@
         "all Linux and Windows region reset variants")
       (test.assert-i64-eq
         event-count
-        5140
+        5220
         "reviewed ordered control/frame event count")
       (test.assert-i64-eq
         event-bytes
-        29958
+        30190
         "reviewed event-transcript byte count")
       (test.assert-i64-eq
         pinned-payloads

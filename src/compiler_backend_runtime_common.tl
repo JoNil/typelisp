@@ -56,6 +56,8 @@
     .balign 8
 .L_tl_arena_poison_enabled:
     .zero 8
+.L_tl_arena_spare:
+    .zero 8
 
 "
     (if arena-debug
@@ -65,6 +67,59 @@
 
 "
       "")))
+
+;; The process keeps one destroyed arena mapped in `.L_tl_arena_spare` for the
+;; next `tl_arena_make`. Only an arena of one segment that never outgrew its
+;; first `limit` usable bytes is kept, and no shared, rewound, protected or
+;; poisoned one: the bytes up to the cursor are then all it ever wrote. They
+;; are cleared here, so a spare reads like a fresh mapping except for two header
+;; words, and a stale handle to it still faults: its root and segment words are
+;; 0. The slot is swapped atomically, so any thread may fill or take it. `seg`
+;; becomes 0 when the slot takes the segment, or a spare another thread stored
+;; meanwhile, which is released: its end word (24) gives the length to unmap,
+;; and its data-start word (8), equal to it, leaves nothing to poison.
+(define (compiler-backend-runtime-arena-keep-spare
+  [seg : (& str)]
+  [usable-end-offset : (& str)]
+  [limit : (& str)]
+  [loop : (& str)]) : String
+  (compiler-backend-runtime-sub2
+    (compiler-backend-runtime-sub2
+      "    cmpq SEG, 56(SEG)
+    jne LOOP_release
+    movq 48(SEG), %rax
+    orq %r12, %rax
+    orq .L_tl_arena_poison_enabled(%rip), %rax
+    orq .L_tl_arena_spare(%rip), %rax
+    jnz LOOP_release
+    movq USABLE(SEG), %rcx
+    subq SEG, %rcx
+    cmpq $LIMIT, %rcx
+    jne LOOP_release
+    movq 24(SEG), %rdx
+    movq 16(SEG), %rcx
+    subq SEG, %rcx
+    addq $7, %rcx
+    shrq $3, %rcx
+    movq %rdi, %r9
+    movq SEG, %rdi
+    rep stosq
+    movq %r9, %rdi
+    movq %rdx, 24(SEG)
+    movq %rdx, 8(SEG)
+    xchgq SEG, .L_tl_arena_spare(%rip)
+    testq SEG, SEG
+    jz LOOP
+LOOP_release:
+"
+      "USABLE"
+      usable-end-offset
+      "LIMIT"
+      limit)
+    "SEG"
+    seg
+    "LOOP"
+    loop))
 
 ;; Replace every OLD in TEXT; NEW must not contain OLD.
 (define (compiler-backend-runtime-replace-ref
