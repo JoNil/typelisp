@@ -3418,7 +3418,7 @@
      }"))
 
 (test
-  join-select-empty-fallthrough
+  join-select-jump-only-join
   (let
     [func
       (irt.func
@@ -3428,6 +3428,7 @@
          arm:
            jump join
          join:
+           jump dispatch
          dispatch:
            %2 = lt %0, 0 : i64
            branch %2, a, b
@@ -3451,7 +3452,7 @@
           (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& out)))
           1)
         1
-        "an empty join is skipped and the independent diamond becomes a cast"))))
+        "a jump-only join is skipped and the independent diamond becomes a cast"))))
 
 (test
   pure-call-dedupe
@@ -4729,7 +4730,7 @@ entry:
             "
             (cond
               [(= mode 2) "switch %0 base 0 [0:pre] default done : i64"]
-              [(= mode 3) "%5 = mov %0 : i64"]
+              [(= mode 3) "%5 = mov %0 : i64\njump pre"]
               [else "jump done"])
             "
              pre:

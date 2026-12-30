@@ -2481,76 +2481,6 @@
             cabi.compiler-reg-id-r13))]
       (and blk-ok? free-ok? cu-ok? mm-ok?))))
 
-;; Regression test for Finding #2: a block-ending non-Never fall-through call
-;; (`idx == last`) is unsplit by `reg-ch-plan-blk!`; `reg-ch-pick!` must still
-;; guard both the ABI-home fast path and the general `reg-ch-fmask` path against
-;; `clobber-points` so neither a param (%0) nor a local (%6) moves into a
-;; caller-saved register across the unsplit call.
-(cfg
-  test
-  (define (compiler-reg-call-hole-block-ending-fallthrough-call-ok?) : bool
-    (let
-      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-      [func : ir.CompilerIrFunction
-        (irt.func
-          "function @p7_fallthrough_call(a=%0:i64, b=%1:i64) -> i64 vars 8 {
-           entry:
-             %6 = add %0, %1 : i64
-             %2 = lt %0, %1 : i64
-             branch %2, cold, fall
-           cold:
-             %3 = call f() : i64
-             jump done
-           fall:
-             %4 = call g() : i64
-           done:
-             %5 = add %0, %4 : i64
-             %7 = add %5, %6 : i64
-             return %7
-           }")]
-      [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
-      [init : reg.CompilerRegScalarInitial
-        (reg.compiler-reg-plan-scalar-core-with-defer
-          tsb
-          Linux
-          (& func)
-          (- 0 1)
-          (- 0 1)
-          false
-          ti
-          (& (ir.compiler-ir-representation-index-empty))
-          (reg.compiler-reg-assignment-table-empty)
-          true
-          false)]
-      [init-a : reg.CompilerRegAssignmentTable
-        (reg.compiler-reg-plan-assignments (& init.plan))]
-      [init-ok? : bool
-        (and
-          (test-ch-csr-home? Linux init-a 0)
-          (test-ch-csr-home? Linux init-a 6))]
-      ;; Model live-through across fall's block-ending fall-through call (pt 10):
-      ;; segments [0, 16] span both cold's interior call (pt 6) and fall's
-      ;; unsplit idx==last call (pt 10).
-      [_s0 : unit
-        (set!
-          (array-ref init.base.interval-index.segments 0)
-          (compiler-reg-interval-seq-append
-            (& (reg.compiler-reg-interval-seq-empty))
-            (reg.CompilerRegInterval 0 0 16)))]
-      [_s6 : unit
-        (set!
-          (array-ref init.base.interval-index.segments 6)
-          (compiler-reg-interval-seq-append
-            (& (reg.compiler-reg-interval-seq-empty))
-            (reg.CompilerRegInterval 6 0 16)))]
-      [ev : reg.CompilerRegCallEvictSeq
-        (test-ch-run-occ-with-init Linux (& func) (&mut init))]
-      (and
-        init-ok?
-        (= ev.len 0)
-        (test-ch-csr-home? Linux init-a 0)
-        (test-ch-csr-home? Linux init-a 6)))))
-
 ;; Regression test for Finding #3: when a coalesced param splits via `rrep` so
 ;; `c-root[param] != parents[param]`, `reg-ch-init!` must fold
 ;; `param-entry-forbidden[parents[param]]` into `ch.pf-mask[c-root[param]]` so
@@ -17221,38 +17151,6 @@
       (= (compiler-reg-loop-nest-depth-at depths 4) 1)
       (= (compiler-reg-loop-nest-depth-at depths 5) 0))))
 
-;; entry / header / body / tail / latch / exit, where `body` ends without a
-;; terminator. The ONLY edge into `tail` is the unnamed fall-through, so a nest
-;; built from named successors alone would leave `body` outside its own loop.
-(define (compiler-reg-loop-nest-fallthrough-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       jump header
-     header:
-       branch false, body, exit
-     body:
-       %0 = mov 1 : i64
-     tail:
-       jump latch
-     latch:
-       jump header
-     exit:
-       return"))
-
-(define (compiler-reg-loop-nest-fallthrough-ok?) : bool
-  (let
-    [depths : (__tl_dyn-array i64)
-      (reg.compiler-reg-function-loop-depths
-        (& (compiler-reg-loop-nest-fallthrough-blocks)))]
-    (and
-      (= (array-length depths) 6)
-      (= (compiler-reg-loop-nest-depth-at depths 0) 0)
-      (= (compiler-reg-loop-nest-depth-at depths 1) 1)
-      (= (compiler-reg-loop-nest-depth-at depths 2) 1)
-      (= (compiler-reg-loop-nest-depth-at depths 3) 1)
-      (= (compiler-reg-loop-nest-depth-at depths 4) 1)
-      (= (compiler-reg-loop-nest-depth-at depths 5) 0))))
-
 ;; A loop among blocks the entry cannot reach is still emitted and still
 ;; allocated, so the DFS is a forest and ranks it. Parity with the range
 ;; encoding, which never asked about reachability at all.
@@ -17483,9 +17381,7 @@
     (compiler-reg-loop-nest-producer-agrees?
       (compiler-reg-loop-nest-early-exit-blocks))
     (compiler-reg-loop-nest-producer-agrees?
-      (compiler-reg-loop-nest-rotated-blocks))
-    (compiler-reg-loop-nest-producer-agrees?
-      (compiler-reg-loop-nest-fallthrough-blocks))))
+      (compiler-reg-loop-nest-rotated-blocks))))
 
 ;; The producer keeps nothing a later question could inherit: the same header,
 ;; asked twice under two generations, answers with the same set, and the inner
@@ -17581,7 +17477,6 @@
     (compiler-reg-loop-nest-sunk-cold-ok?)
     (compiler-reg-loop-nest-two-latch-ok?)
     (compiler-reg-loop-nest-nested-ok?)
-    (compiler-reg-loop-nest-fallthrough-ok?)
     (compiler-reg-loop-nest-unreachable-ok?)
     (compiler-reg-loop-nest-deterministic-ok?)
     (compiler-reg-loop-nest-rotated-ok?)
@@ -17641,7 +17536,6 @@
     (cfg test (compiler-reg-call-hole-p7-atomic-rollback-ok?) true)
     (cfg test (compiler-reg-call-hole-p7-param-pin-reloc-ok?) true)
     (cfg test (compiler-reg-call-hole-p7-pair-pool-and-safety-ok?) true)
-    (cfg test (compiler-reg-call-hole-block-ending-fallthrough-call-ok?) true)
     (cfg
       test
       (compiler-reg-call-hole-param-entry-forbidden-split-root-ok?)
