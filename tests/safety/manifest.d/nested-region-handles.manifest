@@ -1,4 +1,4 @@
-# Safety corpus cases: nested arena-region-tagged exclusive reference handles (#12864).
+# Safety corpus cases: nested arena-region-tagged exclusive reference handles and loans (#12864).
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
 nested_region_arena_box_move_while_borrowed_reject|check-fail|tests/safety/nested_region_arena_box_move_while_borrowed_reject.tl|tests/safety/nested_region_arena_box_move_while_borrowed_reject.tl:20:16|error[E0207]: typecheck: cannot move borrowed place `a`
@@ -20,3 +20,15 @@ nested_region_handle_three_layer_reject|check-fail|tests/safety/nested_region_ha
 nested_region_handle_twice_tagged_reject|check-fail|tests/safety/nested_region_handle_twice_tagged_reject.tl|tests/safety/nested_region_handle_twice_tagged_reject.tl:25:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `a`
 nested_region_handle_view_move_reject|check-fail|tests/safety/nested_region_handle_view_move_reject.tl|tests/safety/nested_region_handle_view_move_reject.tl:19:31|error[E0208]: typecheck: cannot move a `(&mut r i64)` out of a shared reference; `(&mut r i64)` is not Copy
 nested_region_handle_view_set_reject|check-fail|tests/safety/nested_region_handle_view_set_reject.tl|tests/safety/nested_region_handle_view_set_reject.tl:21:28|error[E0207]: typecheck: mutable borrow through a shared reference; borrow the owner mutably or pass a (&mut T)
+nested_region_loan_bare_return_reject|check-fail|tests/safety/nested_region_loan_bare_return_reject.tl|tests/safety/nested_region_loan_bare_return_reject.tl:11:3|error[E0208]: typecheck: cannot move a `(Box i64)` out of a shared reference; `(Box i64)` is not Copy
+nested_region_loan_destroy_reject|check-fail|tests/safety/nested_region_loan_destroy_reject.tl|tests/safety/nested_region_loan_destroy_reject.tl:22:5|error[E0208]: typecheck: use of moved value `v`
+nested_region_loan_owned_return_reject|check-fail|tests/safety/nested_region_loan_owned_return_reject.tl|tests/safety/nested_region_loan_owned_return_reject.tl:11:3|error[E0208]: typecheck: cannot move a `(Box i64)` out of a shared reference; `(Box i64)` is not Copy
+nested_region_loan_owned_return_stmt_reject|check-fail|tests/safety/nested_region_loan_owned_return_stmt_reject.tl|tests/safety/nested_region_loan_owned_return_stmt_reject.tl:12:11|error[E0208]: typecheck: cannot move a `(Box i64)` out of a shared reference; `(Box i64)` is not Copy
+nested_region_loan_owner_move_reject|check-fail|tests/safety/nested_region_loan_owner_move_reject.tl|tests/safety/nested_region_loan_owner_move_reject.tl:24:11|error[E0207]: typecheck: cannot move borrowed place `h`
+nested_region_loan_owner_mut_reject|check-fail|tests/safety/nested_region_loan_owner_mut_reject.tl|tests/safety/nested_region_loan_owner_mut_reject.tl:24:11|error[E0207]: typecheck: cannot mutably borrow borrowed place `h`
+nested_region_loan_return_ok|run-exit|tests/safety/nested_region_loan_return_ok.tl|42|-
+nested_region_loan_rewind_indirect_reject|check-fail|tests/safety/nested_region_loan_rewind_indirect_reject.tl|tests/safety/nested_region_loan_rewind_indirect_reject.tl:23:5|error[E0205]: typecheck: arena `ph` ends here while a value allocated in it is used later
+nested_region_loan_rewind_other_arena_reject|check-fail|tests/safety/nested_region_loan_rewind_other_arena_reject.tl|tests/safety/nested_region_loan_rewind_other_arena_reject.tl:26:5|error[E0205]: typecheck: arena `ph` ends here while a value allocated in it is used later
+nested_region_loan_rewind_storage_reject|check-fail|tests/safety/nested_region_loan_rewind_storage_reject.tl|tests/safety/nested_region_loan_rewind_storage_reject.tl:24:5|error[E0205]: typecheck: arena `ph` ends here while a value allocated in it is used later
+nested_region_loan_wrong_arena_reject|check-fail|tests/safety/nested_region_loan_wrong_arena_reject.tl|tests/safety/nested_region_loan_wrong_arena_reject.tl:12:3|error[E0205]: typecheck: cannot store region-tagged value into return value; region value would escape
+nested_region_loan_wrong_loan_reject|check-fail|tests/safety/nested_region_loan_wrong_loan_reject.tl|tests/safety/nested_region_loan_wrong_loan_reject.tl:12:3|error[E0205]: typecheck: cannot store region-tagged value into return value; region value would escape

@@ -18368,10 +18368,12 @@
                           (TcSelectedLambdaInferred.Done
                             (TcSelectedLambdaBody.Err message))]
                         [(TcMaybeString.No)
-                          (match (typed.typed-type-add!
+                          (match (tc-selected-return-type-id!
+                            ctx
                             capture.store
                             capture.lease
-                            return-ty)
+                            params
+                            (& return-ty))
                             [(typed.TypedTypeIdResult.Ok return-id)
                               (TcSelectedLambdaInferred.Root
                                 (tc-selected-occ-id occ)
@@ -61421,6 +61423,36 @@
     [types (tc-param-type-list ctx params)]
     (ast.ast-id-list-intern (& types.slots) types.len)))
 
+;; Which kind of view a parameter or the result of declared type `ty` is, by
+;; the signature's `params`: the two slots of one type have one class. `types`
+;; is their interned list once a tagged slot asked for it, -1 before.
+(define (tc-selected-slot-view
+  [ctx : TcContext]
+  [params : (& params ast.AstParamList)]
+  [types : (&mut types i64)]
+  [ty : (& ty ast.AstType)]) : i64
+  (match ty
+    [(ast.AstType.Region _ _)
+      (when
+        (< (deref types) 0)
+        (set! (deref types) (tc-selected-parameter-types ctx params)))
+      (if (tc-selected-loan-type? ctx (deref types) ty)
+        (typed.typed-view-loan)
+        (typed.typed-view-none))]
+    [_ (typed.typed-view-none)]))
+
+;; The type record of a body's result slot (`tc-selected-slot-view`).
+(define (tc-selected-return-type-id!
+  [ctx : TcContext]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [params : (& params ast.AstParamList)]
+  [ret : (& ret ast.AstType)]) : typed.TypedTypeIdResult
+  (let
+    [types : i64 -1]
+    [view : i64 (tc-selected-slot-view ctx params (&mut types) ret)]
+    (typed.typed-type-record! store lease (deref ret) view)))
+
 ;; A nominal parameter can carry both an arena and a loan of the same
 ;; lifetime. As for a direct arena parameter, enforce a declared allocation
 ;; result even when the body has no in-arena form of its own.
@@ -61685,15 +61717,7 @@
               bindings
               (& next)
               resolved
-              (match (& resolved)
-                [(ast.AstType.Region _ _)
-                  (when
-                    (< types 0)
-                    (set! types (tc-selected-parameter-types ctx params)))
-                  (if (tc-selected-loan-type? ctx types (& resolved))
-                    1
-                    0)]
-                [_ 0])
+              (tc-selected-slot-view ctx params (&mut types) (& resolved))
               kind
               (& source))
               [(TcSelectedBinderLookup.Ok _) unit]
@@ -164789,21 +164813,16 @@
                 (tc-resolve-type-ref ctx (& ty))))
             ;; Erasing allocation regions must not erase a view of that
             ;; storage. The original type remains available to the lender
-            ;; graph, which relates the loan to the signature and place. A tag
-            ;; that erasing leaves already makes the class a view's.
+            ;; graph, which relates the loan to the signature and place.
             (when
               (= (array-ref store.types index).view (typed.typed-view-loan))
               (match (& ty)
                 [(ast.AstType.Region lifetime _)
                   (when
-                    (and
-                      (tc-selected-arena-region-in?
-                        ctx
-                        (& table.arena-regions)
-                        lifetime)
-                      (match (& resolved)
-                        [(ast.AstType.Region _ _) false]
-                        [_ true]))
+                    (tc-selected-arena-region-in?
+                      ctx
+                      (& table.arena-regions)
+                      lifetime)
                     (set! resolved (ast.ast-ty-region lifetime (& resolved))))]
                 [_ unit]))
             (set!
@@ -168371,7 +168390,7 @@
                   view-move-out?
                   (not (tc-selected-occ-selected? selected-root)))
                   (tc-selected-unrepresented-body ctx env tr got body)
-                  (match (typed.typed-type-add! st ls (deref tr))
+                  (match (tc-selected-return-type-id! ctx st ls (& params) tr)
                     [(typed.TypedTypeIdResult.Err err)
                       (ResultTcUnit.Err (tc-selected-error err))]
                     [(typed.TypedTypeIdResult.Ok rty)
