@@ -7,7 +7,7 @@
 ;; The description states what the instructions say and nothing more. The step has
 ;; either sign, any order comparison is reported, and the first trip runs whatever the
 ;; limit is. A caller must still prove that the limit and the seed read the same value
-;; on every trip (`opt-loop-value-fixed?`), that the counter does not wrap, and that
+;; on every trip (`opt-counted-operand-ok?`), that the counter does not wrap, and that
 ;; the loop is entered as it needs.
 (module compiler_opt_counted_loop)
 

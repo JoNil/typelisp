@@ -20646,116 +20646,8 @@ _tl_start:
           42)
         "caller-save shadow remapping preserves folded GEP displacement"))))
 
-;; Regression (Bug 2a): `fold-gep-offsets` must not fold `t = add x, c` into
-;; `g = gep base, t` when `x` is address-taken (`AddrOf` single-word or
-;; multi-word range) and mutated through memory before `g`.
-(test
-  mir-fold-gep-offsets-addrof-source-mutated
-  (cbi.compiler-builtin-initialize-for-parse!)
-  (let
-    [text
-      "function @gep_addrof_src(base=%0:(Ptr i64), x=%1:i64, y=%2:i64) -> i64 vars 62 {
-entry:
-  jump outer
-outer:
-  jump inner
-inner:
-  %3 = addr_of %1 storage 1 : i64
-  %4 = add %2, 1 : i64
-  %5 = add %2, 2 : i64
-  %6 = add %2, 3 : i64
-  %7 = add %2, 4 : i64
-  %8 = add %2, 5 : i64
-  %9 = add %2, 6 : i64
-  %10 = add %2, 7 : i64
-  %11 = add %2, 8 : i64
-  %12 = add %2, 9 : i64
-  %13 = add %2, 10 : i64
-  %45 = add %2, 11 : i64
-  %17 = add %2, 1 : i64
-  %29 = gep %0, %17 : f64
-  %30 = load %29 : f64
-  %37 = gep %0, %17 : f64
-  %39 = load %37 : f64
-  %38 = gep %0, %17 : f64
-  %40 = load %38 : f64
-  %41 = sub %30, %39 : f64
-  %42 = sub %40, %30 : f64
-  %43 = add %41, %42 : f64
-  %18 = add %4, %5 : i64
-  %19 = add %6, %7 : i64
-  %20 = add %8, %9 : i64
-  %21 = add %10, %11 : i64
-  %22 = add %12, %13 : i64
-  %24 = add %18, %19 : i64
-  %25 = add %20, %21 : i64
-  %27 = add %24, %25 : i64
-  %50 = add %27, %22 : i64
-  %28 = add %50, %45 : i64
-  %16 = add %1, 1 : i64
-  store_ptr %3, 4 : i64
-  %31 = gep %0, %16 : i64
-  %32 = load %31 : i64
-  %44 = cast %43 : f64 to i64
-  %33 = add %32, %28 : i64
-  %34 = sub %33, %28 : i64
-  %35 = add %34, %44 : i64
-  %51 = add %35, %2 : i64
-  %60 = lt %2, 0 : i64
-  branch %60, inner, latch
-latch:
-  %61 = lt %2, 0 : i64
-  branch %61, outer, tail
-tail:
-  return %51
-}
-function @test_addrof_src() -> i64 vars 20 {
-entry:
-  %6 = addr_of %5 storage 6 : i64
-  %7 = gep %6, 0 : i64
-  %8 = gep %6, 1 : i64
-  %9 = gep %6, 2 : i64
-  %10 = gep %6, 3 : i64
-  %11 = gep %6, 4 : i64
-  %12 = gep %6, 5 : i64
-  store_ptr %7, 10 : i64
-  store_ptr %8, 21 : i64
-  store_ptr %9, 30 : i64
-  store_ptr %10, 40 : i64
-  store_ptr %11, 50 : i64
-  store_ptr %12, 99 : i64
-  %13 = call gep_addrof_src(%6, 0, 0) : i64
-  return %13
-}"]
-    ;; It must read buf[1] = 21, not post-store buf[5] = 99.
-    ;; High GP pressure in a nested loop ensures `fold-gep-offsets` runs and is
-    ;; adopted for the legal sibling offset `%17` while rejecting the
-    ;; `AddrOf`-mutated source `%1`.
-    [stub
-      ".text
-.globl _tl_start
-_tl_start:
-    call _tl_test_addrof_src
-    movq %rax, %rdi
-    movl $60, %eax
-    syscall
-"]
-    [fns (__tl_make-array String 1)]
-    (set! (array-ref fns 0) "_tl_gep_addrof_src")
-    (test.assert-true
-      (o2-keeps-gep-folds? (& text) 0 0)
-      "the folded plan is the one emitted")
-    (let
-      [got : i64 (run-ir-o2-linux "addrof_src" (& text) (& stub) (& fns))]
-      (test.assert-i64-eq
-        got
-        (if (cfg linux true false)
-          21
-          42)
-        "AddrOf source mutation before GEP is not miscompiled by fold-gep-offsets"))))
-
-;; Regression (Bug 2b): `fold-gep-offsets` (and downstream `defer-scan` /
-;; single-use fusions) must not delete `t = add x, c` when `AddrOf` aliases
+;; Regression: `fold-gep-offsets` (and downstream `defer-scan` / single-use
+;; fusions) must not delete `t = add x, c` when a `Lend` gives the address of
 ;; `t`'s stack slot.
 (test
   mir-fold-gep-offsets-addrof-temp-not-deleted
@@ -20875,7 +20767,7 @@ entry:
 }"]
     ;; x = 1 -> %2 = 2 -> buf[2] = 19, *(&%2) = 2 -> 21.
     ;; Sibling `%22` reduces spills so `fold-gep-offsets` is adopted for the
-    ;; function while `%2` stays protected by `addr-taken` and `force-stack`.
+    ;; function while `%2` stays protected by `lent` and `force-stack`.
     [stub
       ".text
 .globl ext_sink

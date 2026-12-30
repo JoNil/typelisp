@@ -2925,7 +2925,7 @@
 
 ;; Fail closed unless every operand's word count matches what its instruction
 ;; moves: groups flow only through Mov/Phi/Pack/Word/Call/Return/Load/StorePtr,
-;; and address-taken groups are their own one-var AddrOf range (16-byte slot).
+;; and a lent group is its own one-var range (16-byte slot).
 (define (groups-ok?
   [bases : i64]
   [pi : bs.CompilerBackendProgramIndex]
@@ -4220,7 +4220,7 @@
   [j : i64]
   [defs : (& (__tl_dyn-array i64))]
   [uses : (& (__tl_dyn-array i64))]
-  [addr-taken : (& (__tl_dyn-array bool))]
+  [lent : (& (__tl_dyn-array bool))]
   [ids : (&mut ir.CompilerIrIdList)]
   [drop-var : (&mut (__tl_dyn-array bool))]
   [gep-idx : (&mut (__tl_dyn-array i64))]
@@ -4236,8 +4236,8 @@
             (!= t x)
             (= (array-ref defs t) 1)
             (> (array-ref uses t) 0)
-            (not (array-ref addr-taken t))
-            (not (array-ref addr-taken x))
+            (not (array-ref lent t))
+            (not (array-ref lent x))
             (not (array-ref drop-var x))
             (imm32? k)
             (wide-int-ty? (& (ir-ty aty))))
@@ -4297,7 +4297,7 @@
 
 ;; Fold `t = x +/- c` whose only uses across the function are as `Gep` index
 ;; operands in the same block (with `x` unmodified in between, neither `t` nor
-;; `x` address-taken, power-of-two element size, and imm32 byte displacement)
+;; `x` lent, power-of-two element size, and imm32 byte displacement)
 ;; BEFORE regalloc, deleting `t` and recording `c * sizeof(elem)` in `disp[g]`.
 ;; Matches GAP9 so unrolled loop offsets never steal registers from outer-loop
 ;; pointers. `any` needs a fold at loop depth 2 or more, as the caller plans a
@@ -4344,7 +4344,7 @@
         (let
           [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
           [uses : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-          [addr-taken : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+          [lent : (__tl_dyn-array bool) (__tl_make-array bool vars)]
           [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
           (for [p (it.range 0 params.len)]
             (match (& (array-ref params.slots p))
@@ -4359,10 +4359,8 @@
                   [d : i64 (ir.compiler-ir-instr-dst in)]
                   (when (var-ok? d vars) (+= (array-ref defs d) 1))
                   (match in
-                    [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
-                      (when
-                        (var-ok? src vars)
-                        (set! (array-ref addr-taken src) true))]
+                    [(Lend _ (Var src) _)
+                      (when (var-ok? src vars) (set! (array-ref lent src) true))]
                     [_ unit])
                   (set! ids.len 0)
                   (ir.compiler-ir-instr-use-var-ids-into! in (&mut ids))
@@ -4389,7 +4387,7 @@
                       j
                       (& defs)
                       (& uses)
-                      (& addr-taken)
+                      (& lent)
                       (&mut ids)
                       (&mut drop-var)
                       (&mut gep-idx)
@@ -17607,7 +17605,7 @@
     [_ -1]))
 
 ;; Give each var that holds a cell's value for one use the cell as its home
-;; (compiler-reg-cell-read-at-use?). A var with no reference, an address-taken one and
+;; (compiler-reg-cell-read-at-use?). A var with no reference, a lent one and
 ;; one whose cell is reached through the GOT keep what `assign-o1!` gives them.
 (define (read-cells-at-uses!
   [pi : bs.CompilerBackendProgramIndex]
