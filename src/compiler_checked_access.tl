@@ -27,7 +27,17 @@
 ;; - Whoever calls a raw load or store helper (`lower-emit-predicated-load-data` and
 ;;   the like) with an address of its own, as unmasked bodies do, and
 ;;   `lower-avx2-masked-enum-source`, which passes on an element's address.
+;; - `check-row-origin!`, `check-rectangle!`: DATA and LENGTH come from one read of an
+;;   array that nothing replaces while the view is used, which is only where OK holds.
+;; - `check-rectangle!`: REQUIRED is the end of the last row, without overflow. FIRST
+;;   and the stride are not negative, and SPAN leaves room for `index + lanes`.
+;; - `array-view-at-row`: ORIGIN is FIRST plus at most (rows - 1) strides.
+;; - `row-views-add!`: BASE holds VIEW until the row's gang loop ends. Lowering assigns
+;;   it once per row and binds only a private name to it, which no source can `set!`.
+;; - `row-views-guards`: the views' length is never assigned again. The span is computed
+;;   once in `lower-foreach2-rect-domain`, and no name is bound to it.
 ;; Do not add callers of these without cause.
+(import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
 
 (defstruct CheckedAccess
@@ -72,6 +82,19 @@
   (shift i64 (:opaque))
   (offset i64 (:opaque))
   (first i64 (:opaque)))
+
+;; Elements `origin .. origin + length` of the array at DATA, all of them in the array.
+;; With `to-end`, LENGTH is still the array's own and `array-view-length!` subtracts.
+(defstruct ArrayView
+  (data i64 (:opaque))
+  (origin i64 (:opaque))
+  (length i64 (:opaque))
+  (to-end bool (:opaque)))
+
+;; The variables that hold a view of `length` elements each.
+(defstruct RowViews
+  (length i64 (:opaque))
+  (entries u64 (:opaque)))
 
 (define (guard-entry-address [entry : (Box GuardEntry)]) : u64
   (unsafe
@@ -134,6 +157,114 @@
 (define (gang-active [guards : (& GuardedArrays)]) : ir.CompilerIrMaybeValue
   (deref (& guards.tail)))
 
+;; `left op right` in a new variable.
+(define (push-binop!
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]
+  [op : ir.CompilerIrBinOp]
+  [left : i64]
+  [right : ir.CompilerIrValue]
+  [ty : ast.AstType]) : i64
+  (let
+    [var : i64 (deref next-var)]
+    (set! (deref next-var) (+ var 1))
+    (ir.compiler-ir-instr-builder-push!
+      instrs
+      (ir.ir-binop var op (Var left) right ty))
+    var))
+
+;; The array's elements from ORIGIN on, where OK holds: it now also asks that ORIGIN
+;; lies in `0..=LENGTH`.
+(define (check-row-origin!
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]
+  [ok : (&mut i64)]
+  [data : i64]
+  [origin : i64]
+  [length : i64]) : ArrayView
+  (let
+    [ge : i64 (push-binop! instrs next-var (Ge) origin (I64 0) (I64))]
+    [le : i64 (push-binop! instrs next-var (Le) origin (Var length) (I64))]
+    [within : i64 (push-binop! instrs next-var (And) ge (Var le) (Bool))]
+    (set!
+      (deref ok)
+      (push-binop! instrs next-var (And) (deref ok) (Var within) (Bool)))
+    (ArrayView data origin length true)))
+
+;; The first row of a rectangle, SPAN elements from FIRST on, where OK holds: it now
+;; also asks that the array has the REQUIRED elements.
+(define (check-rectangle!
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]
+  [ok : (&mut i64)]
+  [data : i64]
+  [first : i64]
+  [span : i64]
+  [required : i64]
+  [length : i64]) : ArrayView
+  (let
+    [fits : i64 (push-binop! instrs next-var (Le) required (Var length) (I64))]
+    (set!
+      (deref ok)
+      (push-binop! instrs next-var (And) (deref ok) (Var fits) (Bool)))
+    (ArrayView data first span false)))
+
+;; The view of a rectangle's first row, moved to the row at ORIGIN.
+(define (array-view-at-row [view : ArrayView] [origin : i64]) : ArrayView
+  (ArrayView view.data origin view.length view.to-end))
+
+(define (array-view-data [view : (& ArrayView)]) : ir.CompilerIrValue
+  (Var view.data))
+
+(define (array-view-origin [view : (& ArrayView)]) : ir.CompilerIrValue
+  (Var view.origin))
+
+(define (array-view-length!
+  [view : (& ArrayView)]
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]) : ir.CompilerIrValue
+  (Var
+    (if view.to-end
+      (push-binop! instrs next-var (Sub) view.length (Var view.origin) (I64))
+      view.length)))
+
+(define (row-views-empty) : RowViews
+  (RowViews 0 0))
+
+;; Record that variable BASE holds VIEW. A view of another length drops the earlier
+;; ones, and one up to its array's end is left out: no loop ends at its length.
+(define (row-views-add!
+  [views : (&mut RowViews)]
+  [base : i64]
+  [view : (& ArrayView)]) : unit
+  (unless
+    view.to-end
+    (when
+      (!= views.length view.length)
+      (set! (deref views) (RowViews view.length 0)))
+    (set!
+      views.entries
+      (guard-entry-address
+        (box (GuardEntry (Var base) (No) -1 0 0 views.entries))))))
+
+;; The guard of a loop from START to END whose gang is LANES indexes from INDEX. It
+;; holds VIEWS if the loop runs over exactly their elements, and else no array.
+(define (row-views-guards
+  [views : (& RowViews)]
+  [index : i64]
+  [lanes : i64]
+  [start : (& ir.CompilerIrValue)]
+  [end : (& ir.CompilerIrValue)]) : GuardedArrays
+  (match start
+    [(I64 first)
+      (if (and (= first 0) (same-base? end (& (Var views.length))))
+        (GuardedArrays index lanes (No) views.entries)
+        (guarded-arrays-empty index lanes))]
+    [_ (guarded-arrays-empty index lanes)]))
+
+(define (guards-any? [guards : (& GuardedArrays)]) : bool
+  (!= guards.entries 0))
+
 ;; The element at OFFSET from the gang of GUARDS. Its index is pushed to INSTRS, but
 ;; at 0 it is the gang's own.
 (define (gang-element!
@@ -145,11 +276,7 @@
     [first : i64 guards.index]
     (when
       (!= offset 0)
-      (set! first (deref next-var))
-      (set! (deref next-var) (+ first 1))
-      (ir.compiler-ir-instr-builder-push!
-        instrs
-        (ir.ir-binop first (Add) (Var guards.index) (I64 offset) (I64))))
+      (set! first (push-binop! instrs next-var (Add) first (I64 offset) (I64))))
     (GangElement (deref guards) -1 offset first)))
 
 ;; The element at SHIFT + OFFSET from the gang of GUARDS.
@@ -161,18 +288,11 @@
   [offset : i64]) : GangElement
   (when (< shift 0) (return (gang-element! guards instrs next-var offset)))
   (let
-    [first : i64 (deref next-var)]
-    (set! (deref next-var) (+ first 1))
-    (ir.compiler-ir-instr-builder-push!
-      instrs
-      (ir.ir-binop first (Add) (Var guards.index) (Var shift) (I64)))
+    [first : i64
+      (push-binop! instrs next-var (Add) guards.index (Var shift) (I64))]
     (when
       (!= offset 0)
-      (ir.compiler-ir-instr-builder-push!
-        instrs
-        (ir.ir-binop (+ first 1) (Add) (Var first) (I64 offset) (I64)))
-      (set! first (+ first 1))
-      (set! (deref next-var) (+ first 1)))
+      (set! first (push-binop! instrs next-var (Add) first (I64 offset) (I64))))
     (GangElement (deref guards) shift offset first)))
 
 (define (element-first [element : (& GangElement)]) : ir.CompilerIrValue
@@ -224,19 +344,15 @@
         [_ false])]
     [_ (same-base? left right)]))
 
-;; The access of the gang at ELEMENT of BASE, or `No` if the gang's guard does not
-;; cover it.
-(define (guard-access
-  [element : (& GangElement)]
-  [base : ir.CompilerIrValue]
-  [data : ir.CompilerIrValue]
-  [active : ir.CompilerIrMaybeValue]
-  [elem-size : i64]) : MaybeCheckedAccess
+;; Whether the guard holds element `gang index + SHIFT + OFFSET` of BASE in bounds, in
+;; every lane it runs. SHIFT is -1 for none.
+(define (guard-holds?
+  [guards : (& GuardedArrays)]
+  [base : (& ir.CompilerIrValue)]
+  [shift : i64]
+  [offset : i64]) : bool
   (let
-    [address : u64
-      (if (mask-allowed? (& element.guards) (& active))
-        element.guards.entries
-        0)]
+    [address : u64 guards.entries]
     (while (!= address 0)
       (let
         [entry : GuardEntry (guard-entry-at address)]
@@ -245,19 +361,32 @@
             (match (& entry.one)
               [(No) true]
               [(Some _) false])
-            (= element.shift entry.shift)
-            (>= element.offset entry.low)
-            (<= element.offset entry.offset)
-            (same-base? (& base) (& entry.base)))
-          (return
-            (Some
-              (CheckedAccess
-                data
-                (element-first element)
-                element.guards.lanes
-                active
-                elem-size))))
+            (= shift entry.shift)
+            (>= offset entry.low)
+            (<= offset entry.offset)
+            (same-base? base (& entry.base)))
+          (return true))
         (set! address entry.parent)))
+    false))
+
+(define (guard-covers?
+  [guards : (& GuardedArrays)]
+  [base : (& ir.CompilerIrValue)]
+  [offset : i64]) : bool
+  (guard-holds? guards base -1 offset))
+
+;; The access of the gang at ELEMENT of BASE, or `No` if the gang's guard does not
+;; cover it.
+(define (guard-access
+  [element : (& GangElement)]
+  [base : ir.CompilerIrValue]
+  [data : ir.CompilerIrValue]
+  [active : ir.CompilerIrMaybeValue]
+  [elem-size : i64]) : MaybeCheckedAccess
+  (if (and
+    (mask-allowed? (& element.guards) (& active))
+    (guard-holds? (& element.guards) (& base) element.shift element.offset))
+    (Some (check-gang! element data active elem-size))
     (No)))
 
 ;; The access of element INDEX of BASE for all lanes at once, or `No` if the guard does

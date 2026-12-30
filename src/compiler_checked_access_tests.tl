@@ -176,3 +176,108 @@
     (test.assert-i64-eq (one (& guards) (Var 4) (Var 8)) 0 "another array")
     (test.assert-i64-eq (one (& guards) (Var 1) (Var 5)) 0 "the gang's array")
     (test.assert-i64-eq (lanes (& guards) (Var 3) 0 (No)) 0 "a gang")))
+
+;; A view of the array at %40 with length %41: the row of span %7 that a rectangle
+;; checks, or all elements from %42 on.
+(define (view [span : i64] [to-end : bool]) : checked.ArrayView
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 50]
+    [ok : i64 43]
+    (if to-end
+      (checked.check-row-origin!
+        (&mut instrs)
+        (&mut next-var)
+        (&mut ok)
+        40
+        42
+        span)
+      (checked.check-rectangle!
+        (&mut instrs)
+        (&mut next-var)
+        (&mut ok)
+        40
+        42
+        span
+        44
+        41))))
+
+;; Whether a loop from START to END over VIEWS holds variable BASE.
+(define (held?
+  [views : (& checked.RowViews)]
+  [start : ir.CompilerIrValue]
+  [end : ir.CompilerIrValue]
+  [base : i64]) : bool
+  (checked.guard-covers?
+    (& (checked.row-views-guards views 5 16 (& start) (& end)))
+    (& (Var base))
+    0))
+
+(test
+  row-views-guard-only-a-loop-over-their-length
+  (let
+    [views : checked.RowViews (checked.row-views-empty)]
+    (checked.row-views-add! (&mut views) 1 (& (view 7 false)))
+    (checked.row-views-add! (&mut views) 2 (& (view 7 false)))
+    (test.assert-true (held? (& views) (I64 0) (Var 7) 1) "first view")
+    (test.assert-true (held? (& views) (I64 0) (Var 7) 2) "second view")
+    (test.assert-false (held? (& views) (I64 0) (Var 7) 3) "another array")
+    (test.assert-false (held? (& views) (I64 1) (Var 7) 1) "another start")
+    (test.assert-false (held? (& views) (Var 7) (Var 7) 1) "a variable start")
+    (test.assert-false (held? (& views) (I64 0) (Var 8) 1) "another end")
+    (test.assert-false (held? (& views) (I64 0) (I64 7) 1) "a constant end")
+    (checked.row-views-add! (&mut views) 3 (& (view 9 true)))
+    (test.assert-false
+      (held? (& views) (I64 0) (Var 9) 3)
+      "view to the array's end")
+    (test.assert-true
+      (held? (& views) (I64 0) (Var 7) 1)
+      "after a view to the end")
+    (checked.row-views-add! (&mut views) 4 (& (view 8 false)))
+    (test.assert-true
+      (held? (& views) (I64 0) (Var 8) 4)
+      "view of another length")
+    (test.assert-false
+      (held? (& views) (I64 0) (Var 8) 1)
+      "earlier view, new length")
+    (test.assert-false
+      (held? (& views) (I64 0) (Var 7) 1)
+      "earlier view, old length")))
+
+(test
+  view-checks-update-the-condition
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 50]
+    [ok : i64 43]
+    [row
+      (checked.check-row-origin!
+        (&mut instrs)
+        (&mut next-var)
+        (&mut ok)
+        40
+        42
+        41)]
+    (test.assert-i64-eq ok 53 "origin check")
+    (test.assert-i64-eq
+      (var-of
+        (checked.array-view-length! (& row) (&mut instrs) (&mut next-var)))
+      54
+      "length from the origin")
+    (let
+      [rect
+        (checked.check-rectangle!
+          (&mut instrs)
+          (&mut next-var)
+          (&mut ok)
+          40
+          42
+          7
+          44
+          41)]
+      (test.assert-i64-eq ok 56 "rectangle check")
+      (test.assert-i64-eq
+        (var-of
+          (checked.array-view-length! (& rect) (&mut instrs) (&mut next-var)))
+        7
+        "span"))))
