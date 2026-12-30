@@ -6984,6 +6984,9 @@
   [sym : (& ir.CompilerIrValue)]) : MirAddr
   (when
     (or (!= a.base mo.mir-rip-reg) (!= (shr a.disp 32) 0))
+    (match sym
+      [(I64 n) (mov! b mo.mir-op-mov-ri 8 a.base 0 0 n)]
+      [_ unit])
     (return (MirAddr a.ok a.extern? a.base a.idx a.scale a.disp)))
   (let
     [sid : i64
@@ -8517,6 +8520,18 @@
         (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-add dr idx 0)])
     (mem! b mo.mir-op-lea-idx 8 dr brg idx sh 0 0)))
 
+(define (const-gep [base : (& ir.CompilerIrValue)] [disp : i64]) : opt64.Option
+  (unless (imm32? disp) (return (None)))
+  (match (const-val base)
+    [(Some n) (Some (+ n disp))]
+    [(None)
+      (match base
+        [(String id)
+          (if (= (str.string-length (& (ir.compiler-ir-payload-text id))) 0)
+            (Some disp)
+            (None))]
+        [_ (None)])]))
+
 (define (emit-gep!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -8541,25 +8556,12 @@
       [(I64 n)
         (let
           [disp : i64 (* n esz)]
-          [rvb : (& c ir.CompilerIrValue) (resolve-val ctx rb)]
           [_const : unit
-            (when
-              (imm32? disp)
-              (match (const-val rvb)
-                [(Some c)
-                  (mov! b mo.mir-op-mov-ri 8 dr 0 0 (+ c disp))
-                  (return true)]
-                [(None)
-                  (match rvb
-                    [(String id)
-                      (when
-                        (=
-                          (str.string-length
-                            (& (ir.compiler-ir-payload-text id)))
-                          0)
-                        (mov! b mo.mir-op-mov-ri 8 dr 0 0 disp)
-                        (return true))]
-                    [_ unit])]))]
+            (match (const-gep (resolve-val ctx rb) disp)
+              [(Some addr)
+                (mov! b mo.mir-op-mov-ri 8 dr 0 0 addr)
+                (return true)]
+              [(None) unit])]
           ;; Off an address in a register or deferred: one `lea` of the sum.
           [a : MirAddr (var-addr ctx rb)]
           [_ : unit
@@ -15618,10 +15620,25 @@
   [ins : (& c ir.CompilerIrInstr)]) : bool
   (match ins
     [(VectorLoad _ base idx _ ty)
-      (plan-gep-addr! g ctx pi base idx (elem-bytes (elem-of (& (ir-ty ty)))))
+      (let
+        [sz : i64 (elem-bytes (elem-of (& (ir-ty ty))))]
+        (plan-gep-addr! g ctx pi base idx sz)
+        (unless
+          g.addr.ok
+          (let
+            [n : i64
+              (match (resolve-val ctx idx)
+                [(I64 i) i]
+                [_ (return false)])]
+            (match (const-gep (resolve-val ctx base) (* n sz))
+              [(Some addr)
+                (set! g.addr (MirAddr true false reg-spill no-reg 0 0))
+                (set! g.symbol (ir.CompilerIrValue.I64 addr))
+                (need-gp! g 1)
+                (return true)]
+              [(None) (return false)]))))
       (unless
         (and
-          g.addr.ok
           (or
             (gp-reg? g.addr.base)
             (= g.addr.base mo.mir-rip-reg)

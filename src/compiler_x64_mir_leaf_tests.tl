@@ -10003,6 +10003,121 @@ symbol:
               "reload the second index")))])))
 
 (test
+  mir-vector-plan-constant-addresses
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [blocks
+      (irt.blocks
+        "entry:
+  %1 = vector_load 4294967328, -4 lanes 4 : i64
+  %2 = vector_load -4611686018427387936, 4 lanes 4 : i64
+  %3 = vector_add %1, %2 lanes 4 : i64
+  %4 = vector_add %0, %3 lanes 4 : i64
+  %5 = vector_load 0, 268435456 lanes 4 : i64
+  %6 = vector_add %4, %5 lanes 4 : i64
+  return")]
+    [pi
+      (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (ir.compiler-ir-global-seq-empty))
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
+        (profile_state.compiler-profile-state-new))]
+    [ctx (division-ctx 0 0)]
+    [g (mir_leaf.scalar-group 0)]
+    [tramps (phi_tramps.new)]
+    [busy (mir_leaf.busy-none)]
+    (set! ctx.regs (__tl_make-array i64 7))
+    (set! ctx.uses (__tl_make-array i64 7))
+    (set! ctx.tys (__tl_make-array i64 7))
+    (set! ctx.s2 -1)
+    (for [i (iterator.range 0 7)]
+      (set! (array-ref ctx.uses i) 1)
+      (set! (array-ref ctx.regs i) (+ 38 i))
+      (set! (array-ref ctx.tys i) (bit-or mir_leaf.ty-vi mir_leaf.ty-vy)))
+    (match (& blocks)
+      [(Array seq)
+        (let
+          [ins (mir_leaf.blk-instrs seq 0)]
+          (for [start (iterator.range 0 2)]
+            (let
+              [b (mir_obj.mir-fn-builder-new)]
+              [count : i64 (- 2 start)]
+              (set! ctx.s1 -1)
+              (test.assert-true
+                (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi ins start)
+                "match constant vector addresses")
+              (test.assert-i64-eq g.scratch 1 "reuse one address register")
+              (test.assert-false
+                (mir_leaf.reserve-scalar!
+                  (&mut g)
+                  (& ctx)
+                  pi
+                  seq
+                  (& busy)
+                  0
+                  false)
+                "no free register for the address")
+              (test.assert-i64-eq
+                b.instrs.len
+                0
+                "no speculative materialization")
+              (set! ctx.s1 mir_leaf.r-r9)
+              (test.assert-true
+                (mir_leaf.reserve-scalar!
+                  (&mut g)
+                  (& ctx)
+                  pi
+                  seq
+                  (& busy)
+                  0
+                  false)
+                "one register suffices")
+              (mir_leaf.emit-scalar!
+                (&mut b)
+                (& ctx)
+                pi
+                seq
+                (&mut tramps)
+                0
+                0
+                (& g))
+              (test.assert-i64-eq b.syms.len 0 "constants are not symbols")
+              (test.assert-i64-eq b.instrs.len (* 2 count) "one move per add")
+              (for [i (iterator.range 0 count)]
+                (let
+                  [mov (& (array-ref b.instrs.slots (* 2 i)))]
+                  [add (& (array-ref b.instrs.slots (+ (* 2 i) 1)))]
+                  (test.assert-i64-eq
+                    (cast mov.op : i64)
+                    mir_obj.mir-op-mov-ri
+                    "literal")
+                  (test.assert-i64-eq
+                    (cast mov.dst : i64)
+                    ctx.s1
+                    "reserved scratch")
+                  (test.assert-i64-eq
+                    mov.imm
+                    (if (= (+ start i) 0)
+                      4294967296
+                      mir_leaf.addr-slot-base)
+                    "the full address includes the scaled displacement")
+                  (test.assert-i64-eq
+                    (mir_obj.mir-vec-row add)
+                    vf.vpaddq
+                    "folded add")
+                  (test.assert-i64-eq
+                    (cast add.src1 : i64)
+                    ctx.s1
+                    "address base")
+                  (test.assert-i64-eq add.imm 0 "no remaining displacement")))
+              (test.assert-false
+                (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi ins 4)
+                "an oversized displacement stays standalone"))))])))
+
+(test
   mir-vector-plan-emits-memory-operands
   (cbi.compiler-builtin-initialize-for-parse!)
   (for [lanes (array (cast 2 : i64) 4 8)]
