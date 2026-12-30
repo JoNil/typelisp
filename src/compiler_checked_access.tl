@@ -14,7 +14,9 @@
 ;; - `guarded-arrays-empty`: the gang is LANES consecutive indexes from INDEX.
 ;; - `guarded-arrays-tail`: MASK is the tail mask of that index and the guard's end.
 ;; - `guard-access` and `check-gang!`: DATA is the element pointer that belongs to the
-;;   length compared, so nothing may replace the array between guard and access.
+;;   length compared, so nothing may replace the array between guard and access. In a
+;;   masked tail, `gang-data!` of compiler_spmd_vectorize.tl reads it from the slice
+;;   again.
 ;;   `lower-spmd-log-accesses!` / `lower-spmd-log-call!` sends loops with effectful
 ;;   calls to scalar order (#12959), so no gang body can replace an array.
 ;; - `guard-access` under a tail guard: ACTIVE is a part of the tail mask. It starts as

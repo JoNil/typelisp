@@ -79,7 +79,9 @@
   (var i64)
   (always bool)
   (used bool)
-  (emitted bool))
+  (emitted bool)
+  ;; The variable that has the value again in the masked tail, or -1.
+  (tail i64))
 
 ;; Element SHIFT + OFFSET from the index is compared with LENGTH. If UNIFORM, the
 ;; variable or constant INDEX is, instead.
@@ -317,7 +319,7 @@
         (return (Var (array-ref g.uniforms.slots i).var))))
     (uniform_vec.push-ref!
       (&mut g.uniforms)
-      (UniformDef instr var always false false))
+      (UniformDef instr var always false false -1))
     (Var var)))
 
 ;; The definition of VAR in the uniforms, which are in the order of their variables.
@@ -784,6 +786,30 @@
         (return true))))
   false)
 
+;; The data pointer DATA for the open gang. The masked tail reads a slice's again, since
+;; one kept from before the loop would take a register all through it.
+(define (gang-data! [g : (&mut Gangs)] [data : i64]) : ir.CompilerIrValue
+  (let
+    [at : i64 (uniform-at g data)]
+    (when
+      (and
+        (>= at 0)
+        (match (checked.gang-active (& g.guards))
+          [(Some _) true]
+          [(No) false]))
+      (match (& (array-ref g.uniforms.slots at).instr)
+        [(Word _ group index ty)
+          (let
+            [var : i64 (array-ref g.uniforms.slots at).tail]
+            (when
+              (< var 0)
+              (set! var (fresh-var! g))
+              (emit! g (Word var group index ty))
+              (set! (array-ref g.uniforms.slots at).tail var))
+            (return (Var var)))]
+        [_ unit]))
+    (Var data)))
+
 ;; The elements that the open gang loads or stores.
 (define (gang-access!
   [g : (&mut Gangs)]
@@ -799,6 +825,7 @@
   (mark-used! g data)
   (let
     [active : ir.CompilerIrMaybeValue (block-mask g)]
+    [pointer : ir.CompilerIrValue (gang-data! g data)]
     [element : checked.GangElement
       (checked.gang-element-at!
         (& g.guards)
@@ -806,7 +833,7 @@
         (&mut g.next-var)
         shift
         offset)]
-    (checked.guard-access (& element) (Var data) (Var data) active g.bytes)))
+    (checked.guard-access (& element) (Var data) pointer active g.bytes)))
 
 ;; Load the elements of ACCESS.
 (define (load-lanes!
