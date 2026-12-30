@@ -2850,7 +2850,6 @@
       mir_leaf.no-slot
       false
       false
-      false
       0
       (make-array i64 10)
       0
@@ -9845,6 +9844,262 @@ symbol:
           (test.assert-i64-eq b.syms.len 0 "planning interns no symbols"))])))
 
 (test
+  mir-vector-plan-preflights-both-addresses
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [blocks
+      (irt.blocks
+        "entry:
+  %3 = vector_load &@data_a, 2 lanes 4 : i64
+  %4 = vector_load %0, %1 lanes 4 : i64
+  %5 = vector_add %4, %3 lanes 4 : i64
+  %6 = vector_add %2, %5 lanes 4 : i64
+  %7 = vector_load &@data_b, %1 lanes 4 : i64
+  %8 = vector_add %7, %6 lanes 4 : i64
+  return")]
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [pi
+      (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        st
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (ir.compiler-ir-global-seq-empty))
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
+        (profile_state.compiler-profile-state-new))]
+    [ctx (division-ctx 0 0)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [g (mir_leaf.scalar-group 0)]
+    [tramps (phi_tramps.new)]
+    [busy (mir_leaf.Busy (__tl_make-array (__tl_dyn-array i64) 1) 0)]
+    (set! ctx.regs (__tl_make-array i64 9))
+    (set! ctx.slots (__tl_make-array i64 9))
+    (set! ctx.uses (__tl_make-array i64 9))
+    (set! ctx.tys (__tl_make-array i64 9))
+    (set! ctx.daddr (__tl_make-array mir_leaf.MirAddr 9))
+    (set! ctx.s1 -1)
+    (set! ctx.s2 -1)
+    (set! ctx.emerg-off 64)
+    (for [i (iterator.range 0 9)]
+      (set! (array-ref ctx.uses i) 1)
+      (set!
+        (array-ref ctx.regs i)
+        (if (< i 2)
+          mir_leaf.reg-spill
+          (+ 32 i)))
+      (set! (array-ref ctx.slots i) (+ 16 (* i 8)))
+      (set! (array-ref ctx.tys i) (bit-or mir_leaf.ty-vi mir_leaf.ty-vy)))
+    (match (& blocks)
+      [(Array seq)
+        (let
+          [ins (mir_leaf.blk-instrs seq 0)]
+          (set! (array-ref busy.regs 0) (__tl_make-array i64 ins.len))
+          (set! (array-ref (array-ref busy.regs 0) 3) 0xfffe)
+          (set! (array-ref (array-ref busy.regs 0) 6) 0xffff)
+          (test.assert-true
+            (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi ins 0)
+            "reassociate both single-use loads")
+          (test.assert-i64-eq g.end 4 "both adds belong to the group")
+          (test.assert-i64-eq
+            g.scratch
+            2
+            "the second address needs two reloads")
+          (test.assert-i64-eq g.addr.disp 16 "symbol is still unbound")
+          (test.assert-false
+            (mir_leaf.reserve-scalar! (&mut g) (& ctx) pi seq (& busy) 0 true)
+            "the last add leaves only one free register")
+          (test.assert-false
+            (mir_leaf.reserve-scalar!
+              (&mut g)
+              (& ctx)
+              pi
+              seq
+              (& (mir_leaf.busy-none))
+              0
+              false)
+            "the group cannot borrow live registers")
+          (set! (array-ref ctx.regs 0) mir_leaf.reg-remat-load)
+          (test.assert-false
+            (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi ins 0)
+            "a materialized second base requires standalone lowering")
+          (set! (array-ref ctx.regs 0) mir_leaf.reg-spill)
+          (test.assert-true
+            (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi ins 4)
+            "a global with a spilled index needs a base register")
+          (test.assert-i64-eq g.end 6 "load and commuted add only")
+          (test.assert-i64-eq g.scratch 2 "one global address and one index")
+          (test.assert-true
+            (mir_leaf.reserve-scalar! (&mut g) (& ctx) pi seq (& busy) 0 true)
+            "ignore the busy instruction after the group")
+          (test.assert-i64-eq ctx.s1 -1 "no first scratch leaked")
+          (test.assert-i64-eq ctx.s2 -1 "no second scratch leaked")
+          (test.assert-i64-eq ctx.used 0 "the caller still owns its homes")
+          (set! (array-ref ctx.regs 8) mir_leaf.reg-spill)
+          (test.assert-false
+            (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi ins 4)
+            "a spilled result needs the standalone store")
+          (set! (array-ref ctx.regs 8) mir_leaf.reg-dead)
+          (test.assert-true
+            (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi ins 4)
+            "drop the dead pair")
+          (test.assert-false g.addr.ok "no stale address")
+          (mir_leaf.emit-scalar!
+            (&mut b)
+            (& ctx)
+            pi
+            seq
+            (&mut tramps)
+            0
+            0
+            (& g))
+          (test.assert-i64-eq
+            b.instrs.len
+            0
+            "no stale reload or speculative code")
+          (test.assert-i64-eq b.syms.len 0 "no speculative symbols")
+          (set! (array-ref (array-ref busy.regs 0) 3) 0xfffc)
+          (test.assert-true
+            (and
+              (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi ins 0)
+              (mir_leaf.reserve-scalar! (&mut g) (& ctx) pi seq (& busy) 0 true))
+            "two free registers suffice")
+          (mir_leaf.emit-scalar!
+            (&mut b)
+            (& ctx)
+            pi
+            seq
+            (&mut tramps)
+            0
+            0
+            (& g))
+          (test.assert-i64-eq b.syms.len 1 "bind the first symbol once")
+          (test.assert-i64-eq
+            b.instrs.len
+            4
+            "two memory adds around two reloads")
+          (let
+            [a (& (array-ref b.instrs.slots 0))]
+            [z (& (array-ref b.instrs.slots 3))]
+            (test.assert-i64-eq
+              (cast a.src1 : i64)
+              mir_obj.mir-rip-reg
+              "first base")
+            (test.assert-i64-eq
+              (mir_obj.mir-vec-operand a 1 3)
+              2
+              "start with the accumulator")
+            (test.assert-i64-eq
+              (mir_obj.mir-vec-operand z 1 3)
+              6
+              "continue with the first sum")
+            (test.assert-i64-eq
+              (cast z.src1 : i64)
+              g.s1
+              "reload the second base")
+            (test.assert-i64-eq
+              (cast z.src2 : i64)
+              g.s2
+              "reload the second index")))])))
+
+(test
+  mir-vector-plan-emits-memory-operands
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [lanes (array (cast 2 : i64) 4 8)]
+    (let
+      [tail (str_cat.str-cat " lanes " (string.int->string lanes) " : i64\n")]
+      [text
+        (str_cat.str-cat
+          "function @adds(p=%0:u64, out=%1:u64) -> unit vars 9 {\nentry:\n"
+          "  %2 = splat 3"
+          (& tail)
+          "  %3 = vector_load %0, 1"
+          (& tail)
+          "  %4 = vector_add %2, %3"
+          (& tail)
+          "  %5 = vector_load %0, 2"
+          (& tail)
+          "  %6 = vector_load %0, 3"
+          (& tail)
+          "  %7 = vector_add %5, %6"
+          (& tail)
+          "  %8 = vector_add %7, %4"
+          (& tail)
+          "  vector_store %1, 0, %8"
+          (& tail)
+          "  return\n}\nfunction @roots(p=%0:u64, out=%1:u64) -> unit vars 4 {\nentry:\n"
+          "  %2 = vector_load %0, 0 lanes "
+          (string.int->string lanes)
+          " : f64\n"
+          "  %3 = vector_sqrt %2 lanes "
+          (string.int->string lanes)
+          " : f64\n"
+          "  vector_store %1, 0, %3 lanes "
+          (string.int->string lanes)
+          " : f64\n  return\n}")]
+      (for [target
+        (array
+          (be_state.CompilerBackendTarget.Linux)
+          (be_state.CompilerBackendTarget.Windows))]
+        (for [level (iterator.range 0 4)]
+          (let
+            [u (ir-unit (& text) target level true)]
+            [adds : i64 0]
+            [roots : i64 0]
+            [loads : i64 0]
+            (for [i (iterator.range 0 u.fn-instrs.len)]
+              (let
+                [ins (& (array-ref u.fn-instrs.slots i))]
+                [cc (cast ins.cc : i64)]
+                (when
+                  (= (cast ins.op : i64) mir_obj.mir-op-fp)
+                  (cond
+                    [(and
+                        (= lanes 2)
+                        (= cc mir_obj.mir-fp-load)
+                        (= (cast ins.flags : i64) mir_obj.mir-fp-vec-flag))
+                      (+= loads 1)]
+                    [(and
+                        (= cc mir_obj.mir-fp-vec-mem)
+                        (=
+                          (mir_obj.mir-vec-row ins)
+                          (if (= lanes 4)
+                            vf.vsqrtpd
+                            vf.vsqrtpd-z)))
+                      (+= roots 1)]
+                    [(and
+                      (= cc mir_obj.mir-fp-vec-mem)
+                      (=
+                        (mir_obj.mir-vec-row ins)
+                        (if (= lanes 4)
+                          vf.vpaddq
+                          vf.vpaddq-z)))
+                      (+= adds 1)
+                      (test.assert-i64-eq
+                        ins.imm
+                        (* 8 adds)
+                        "each folded address appears once, in order")]
+                    [else unit]))))
+            (test.assert-i64-eq
+              adds
+              (if (= lanes 2)
+                0
+                3)
+              "wide adds fold one load then two")
+            (test.assert-i64-eq
+              roots
+              (if (= lanes 2)
+                0
+                1)
+              "wide sqrt folds its load")
+            (test.assert-i64-eq
+              loads
+              (if (= lanes 2)
+                4
+                0)
+              "SSE2 keeps its unaligned loads")))))))
+
+(test
   mir-reserve-scalar-scopes-borrowed-scratch
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
@@ -10035,7 +10290,7 @@ mixed:
                 0x555
                 "ctx.used unchanged after mixed borrow"))))])))
 
-(define (wide-borrow-ir [n : i64] [two-borrows? : bool]) : String
+(define (wide-borrow-ir [n : i64] [two-borrows? : bool] [vector? : bool]) : String
   (let
     [tb : text_buf.TextBuf (text_buf.empty)]
     [mvars : i64 (- (* 2 n) 1)]
@@ -10051,7 +10306,10 @@ mixed:
     [pcell-id : i64 (+ n 10)]
     [cp0-id : i64 (+ n 11)]
     [cp1-id : i64 (+ n 12)]
-    [wvars : i64 (+ n 13)]
+    [wvars : i64
+      (if vector?
+        96
+        (+ n 13))]
     ;; Helper `many` summing `n` i64 parameters (64 keeps per-ins liveness, 65 disables it).
     (text_buf.append! tb "function @many(")
     (for [i (iterator.range 0 n)]
@@ -10080,7 +10338,9 @@ mixed:
         (text_buf.append! tb " : i64\n")))
     (text_buf.append! tb "  return %")
     (text_buf.append-int! tb (- mvars 1))
-    (text_buf.append! tb "\n}\n\nfunction @wide(x=%0:i64) -> i64 vars ")
+    (text_buf.append! tb "\n}\n\nfunction @wide(x=%0:i64")
+    (when vector? (text_buf.append! tb ", p=%90:u64, i=%91:i64"))
+    (text_buf.append! tb ") -> i64 vars ")
     (text_buf.append-int! tb wvars)
     (text_buf.append! tb " {\nentry:\n")
     (for [i (iterator.range 1 (+ n 1))]
@@ -10140,11 +10400,31 @@ mixed:
         (text_buf.append! tb " = load %")
         (text_buf.append-int! tb p1-id)
         (text_buf.append! tb " : i64\n")))
+    (when
+      vector?
+      (text_buf.append!
+        tb
+        "  %92 = splat 7 lanes 4 : i64\n  %93 = vector_load %90, ")
+      (text_buf.append!
+        tb
+        (if two-borrows?
+          "%91"
+          "0"))
+      (text_buf.append!
+        tb
+        " lanes 4 : i64
+  %94 = vector_add %93, %92 lanes 4 : i64
+  %95 = vector_reduce_sum %94 lanes 4 : i64
+"))
     (text_buf.append! tb "  %")
     (text_buf.append-int! tb mul-id)
     (text_buf.append! tb " = mul %")
     (text_buf.append-int! tb ld-id)
-    (text_buf.append! tb ", 73 : i64\n  %")
+    (text_buf.append!
+      tb
+      (if vector?
+        ", %95 : i64\n  %"
+        ", 73 : i64\n  %"))
     (text_buf.append-int! tb call-id)
     (text_buf.append! tb " = call many(")
     (for [i (iterator.range 1 (+ n 1))]
@@ -10182,7 +10462,7 @@ mixed:
   return %2")]
       (for [two-borrows? (array false true)]
         (let
-          [text (wide-borrow-ir n two-borrows?)]
+          [text (wide-borrow-ir n two-borrows? false)]
           (for [target
             (array
               (be_state.CompilerBackendTarget.Linux)
@@ -10198,6 +10478,81 @@ mixed:
               (ir-build-run (& text) (string.copy (& driver)))
               "42|"
               "live registers and rax survive borrowed scratch at 64 and 65 operands")))))))
+
+(test
+  mir-vector-plan-standalone-borrows-under-pressure
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [n (array (cast 64 : i64) (cast 65 : i64))]
+    (for [two? (array false true)]
+      (let
+        [text (wide-borrow-ir n two? true)]
+        [expected
+          (+
+            (/ (* n (+ 101 n)) 2)
+            (*
+              4294967299
+              (if two?
+                48
+                36)))]
+        [driver
+          (str_cat.str-cat
+            "entry:
+  %1 = addr_of %0 storage 8 : (Array i64 8)
+  %2 = splat 2 lanes 4 : i64
+  %3 = splat 5 lanes 4 : i64
+  vector_store %1, 0, %2 lanes 4 : i64
+  vector_store %1, 4, %3 lanes 4 : i64
+  %4 = call wide(1, %1, 4) : i64
+  %5 = eq %4, "
+            (string.int->string expected)
+            " : i64
+  %6 = select %5, 42, 1 lanes 0 : i64
+  return %6")]
+        (for [target
+          (array
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendTarget.Windows))]
+          (let
+            [u (ir-unit (& text) target 2 true)]
+            [restores : i64 0]
+            (for [i (iterator.range 0 u.fn-instrs.len)]
+              (let
+                [ld (& (array-ref u.fn-instrs.slots i))]
+                (when
+                  (and
+                    (= (cast ld.op : i64) mir_obj.mir-op-fp)
+                    (= (cast ld.cc : i64) mir_obj.mir-fp-vec-mem)
+                    (= (mir_obj.mir-vec-row ld) vf.vmovdqu-load))
+                  (for [j
+                    (iterator.range
+                      1
+                      (if two?
+                        3
+                        2))]
+                    (let
+                      [r (& (array-ref u.fn-instrs.slots (+ i j)))]
+                      (when
+                        (and
+                          (= (cast r.op : i64) mir_obj.mir-op-load)
+                          (= (cast r.src1 : i64) mir_leaf.r-rsp)
+                          (=
+                            r.dst
+                            (if (and two? (= j 1))
+                              ld.src2
+                              ld.src1)))
+                        (+= restores 1)))))))
+            (test.assert-i64-eq
+              restores
+              (if two?
+                2
+                1)
+              "the load restores its borrowed address registers")))
+        (when
+          (and (cfg linux true false) (cpu.runs-avx2?))
+          (test.assert-string-eq
+            (ir-build-run (& text) (& driver))
+            "42|"
+            "the vector sum and every live operand survive borrowing"))))))
 
 (test
   mir-scratch-span-phi-copies-and-cycles
@@ -17404,7 +17759,6 @@ exit:
           mir_leaf.no-slot
           false
           false
-          false
           0
           (make-array i64 10)
           0
@@ -17544,7 +17898,6 @@ exit:
           false
           mir_leaf.no-slot
           mir_leaf.no-slot
-          false
           false
           false
           0
@@ -17939,7 +18292,6 @@ b:
           false
           mir_leaf.no-slot
           mir_leaf.no-slot
-          false
           false
           false
           0
