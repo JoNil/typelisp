@@ -6399,8 +6399,11 @@
 
 ;; A `U64` load of a word that an `ElemPtr` store wrote is a raw read of a safe
 ;; array's data pointer. As a value it would lead back to the `ElemPtr`, and an
-;; access through it would pass for a checked one. So an object with a word that is
-;; an `ElemPtr` of one SIZE here and anything else there stays in memory.
+;; access through it would pass for a checked one. So an object stays in memory when a
+;; word is stored as an `ElemPtr` of one SIZE here and there loaded or stored as `U64`
+;; or stored with another SIZE. A load as an integer or a raw pointer of another type
+;; is a `cast` of the word, and no pass takes the result of a `cast` for a checked
+;; pointer.
 (define (opt-split-mark-word!
   [plan : (&mut plan OptSplitPlan)]
   [c : i64]
@@ -14928,12 +14931,13 @@
       (opt-aggregate-split-value-var-or (& payload.base) -1)]
     [_ -1]))
 
-;; An operand never reads memory a store can change (docs/compiler-invariants.md).
-;; So the var an `AddrOf` names is an object and has no value: nothing defines it,
-;; nothing but `AddrOf` names it, and every `AddrOf` of it says the same words, at
-;; least one, and the same type. And the operand of a `Lend` is a var with a
-;; value: it has one definition, which dominates the `Lend`, and nothing stores
-;; through the address or a pointer derived from it.
+;; An operand never reads memory a store can change. So the var an `AddrOf` names is
+;; an object and has no value: nothing defines it, nothing but `AddrOf` names it, and
+;; every `AddrOf` of it says the same words, at least one and enough for its type, and
+;; the same type. And the operand of a `Lend` is a var with a value: it has one
+;; definition, which dominates the `Lend`, and nothing stores through the address or a
+;; pointer computed from it. A store through an address that was itself kept in memory
+;; and loaded again is not found.
 (define (opt-verify-address-taken [func : (& func ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
   (match func
     [(Function _ params _ vars blocks _ _)
@@ -14989,6 +14993,16 @@
                               "is addressed without an extent"
                               src)))
                         (when
+                          (<
+                            (* words 8)
+                            (opt-alloc-type-size
+                              (ast.ast-node-pool-reader-type-segment-bases)
+                              (& ty)))
+                          (return
+                            (opt-verify-address-taken-error
+                              "has fewer words than its type"
+                              src)))
+                        (when
                           (and
                             (> before 0)
                             (or
@@ -15030,6 +15044,7 @@
                   (when
                     (opt-verify-lent-step!
                       (&mut lent)
+                      (&mut uses)
                       (ir.compiler-ir-instr-seq-borrow instrs at))
                     (set! changed? true)))])))
         (for [block (& view)]
@@ -15088,10 +15103,11 @@
     (array-ref lent var)
     -1))
 
-;; Marks what `instr` defines as lent when an operand it can pass on is. Whether
-;; that is a change.
+;; Marks what `instr` defines as lent when it computes a value from an operand that
+;; is. Whether that is a change.
 (define (opt-verify-lent-step!
   [lent : (&mut (__tl_dyn-array i64))]
+  [uses : (&mut uses ir.CompilerIrIdList)]
   [instr : (& instr ir.CompilerIrInstr)]) : bool
   (let
     [dst : i64 (ir.compiler-ir-instr-dst instr)]
@@ -15103,37 +15119,17 @@
         (>= (array-ref (deref lent) dst) 0))
       (return false))
     (match instr
-      [(or (Mov _ base _) (Gep _ base _ _) (Cast _ base _ _)
-           (Bitcast _ base _ _))
-        (set!
-          from
-          (opt-verify-lent-var
-            (& (deref lent))
-            (opt-aggregate-split-value-var-or base -1)))]
-      [(Phi _ inputs _)
-        (for [at (iterator.range 0 (cast inputs.len : i64))]
-          (match (ir.compiler-ir-phi-input-seq-borrow inputs at)
-            [(ir.CompilerIrPhiInput value _)
-              (when
-                (< from 0)
-                (set!
-                  from
-                  (opt-verify-lent-var
-                    (& (deref lent))
-                    (opt-aggregate-split-value-var-or value -1))))]))]
-      [(Select payload)
-        (set!
-          from
-          (opt-verify-lent-var
-            (& (deref lent))
-            (opt-aggregate-split-value-var-or (& payload.on-true) -1)))
-        (when
-          (< from 0)
-          (set!
-            from
-            (opt-verify-lent-var
-              (& (deref lent))
-              (opt-aggregate-split-value-var-or (& payload.on-false) -1))))]
+      [(or (Mov _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
+           (Phi _ _ _) (Select _) (Pack _ _ _) (Word _ _ _ _)
+           (BinOp _ (or (Add) (Sub)) _ _ _))
+        (set! uses.len 0)
+        (ir.compiler-ir-instr-use-var-ids-into! instr uses)
+        (for [at (iterator.range 0 uses.len)]
+          (when
+            (< from 0)
+            (set!
+              from
+              (opt-verify-lent-var (& (deref lent)) (array-ref uses.slots at)))))]
       [_ unit])
     (when (>= from 0) (set! (array-ref (deref lent) dst) from))
     (>= from 0)))
@@ -16768,7 +16764,7 @@
     [(No) 0]))
 
 ;; Accept the joins among `candidates` -- phi-defined vars whose inputs are all
-;; vars -- that are defined once, have no address taken, are a known register
+;; vars -- that are defined once, are not lent, are a known register
 ;; group of at most opt-aggregate-split-word-limit words, and are read by
 ;; `word` and nothing else. Use counts are taken only when a candidate gets
 ;; that far. Returns the next free var.
@@ -26156,9 +26152,8 @@
 ;; `frame-store?` (e.g. a call to `array-push!` on `(&mut a)`) can write? Yes,
 ;; unless the address is known to be something else: element storage, a global's
 ;; storage, or an object that a parameter pointed at when the function was
-;; entered. A missing fact proves nothing: a joined pointer, a loaded one and an
-;; address-taken one can all point into the frame, whatever header their type
-;; names.
+;; entered. A missing fact proves nothing: a joined pointer and a loaded one can
+;; both point into the frame, whatever header their type names.
 (define (opt-licm-load-may-read-frame?
   [provenance : (& OptLicmProvenance)]
   [src : (& ir.CompilerIrValue)]) : bool
@@ -26557,7 +26552,7 @@
 ;; This table answers the question from the CALLEE's own IR rather than from
 ;; the calling convention: a function qualifies only when EVERY `Return` in it
 ;; returns the same parameter var, verbatim -- no phi, no copy chain, no
-;; aggregate rebuild -- and that parameter is neither redefined nor address-taken.
+;; aggregate rebuild -- and that parameter is neither redefined nor lent.
 ;; These bodies may precede SSA, so a returned variable alone proves no identity.
 ;; The function also contains no tail call (whose result is the tail callee's,
 ;; not a parameter of this one). The call's dst is then definitionally the
@@ -35328,27 +35323,15 @@
             [(None) (No)])]
         [_ (No)])]))
 
-;; Whether an operand is the same on every trip of a loop. DEFINED? says that the
-;; loop defines it, which only a var can be: a value read from a global is the var
-;; of its load. Every other operand is a literal or a link-time address.
-;;
-;; No store changes a var either: `opt-verify-address-taken`. And `GlobalAddr` fixes the address only, not what the memory
+;; Whether an operand is the same on every trip of a loop. Only a var the loop
+;; defines is not: a value read from a global is the var of its load, no store
+;; changes a var (`opt-verify-address-taken`), and every other operand is a literal
+;; or a link-time address. `GlobalAddr` fixes the address only, not what the memory
 ;; there holds.
-(define (opt-loop-value-fixed?
-  [value : (& value ir.CompilerIrValue)]
-  [defined? : bool]) : bool
-  (match value
-    [(Var _) (not defined?)]
-    [(or (GlobalAddr _) (Function _) (I64 _) (F64 _) (Bool _) (Char _)
-         (String _) (StrDesc _) (Bytes _) (Unit))
-      true]))
-
 (define (opt-induction-value-base-invariant?
   [loop-defs : (& loop-defs opt_i64_i64_map.Map)]
   [value : (& value ir.CompilerIrValue)]) : bool
-  (opt-loop-value-fixed?
-    value
-    (opt-used-contains loop-defs (opt-loop-call-value-var value))))
+  (not (opt-used-contains loop-defs (opt-loop-call-value-var value))))
 
 ;; IND-BASE. The (invariant, var) split of an i64 `add` or `sub`: one operand
 ;; a var defined outside the loop, the other a var; `No` otherwise.
@@ -70559,11 +70542,9 @@
                 (if (and
                   (= offset-var iphi)
                   (opt-affine-64bit-type? (& (ir-ty elem-ty)))
-                  (opt-loop-value-fixed?
-                    base
-                    (let
-                      [set (opt-unroll-block-defs (& instrs.slots) 0 last)]
-                      (opt-var-set-contains? (& set) resolved-base))))
+                  (let
+                    [set (opt-unroll-block-defs (& instrs.slots) 0 last)]
+                    (not (opt-var-set-contains? (& set) resolved-base))))
                   (return
                     (Some
                       (OptFillCallSite
@@ -70585,13 +70566,12 @@
     [(Var id) id]
     [_ (- 0 1)]))
 
-;; `opt-loop-value-fixed?` for a loop of one block, whose definitions are DEFS.
+;; `opt-induction-value-base-invariant?` for a loop of one block, whose definitions
+;; are DEFS.
 (define (opt-loop-call-value-fixed?
   [defs : (& defs OptVarSet)]
   [value : (& value ir.CompilerIrValue)]) : bool
-  (opt-loop-value-fixed?
-    value
-    (opt-var-set-contains? defs (opt-loop-call-value-var value))))
+  (not (opt-var-set-contains? defs (opt-loop-call-value-var value))))
 
 ;; Only `inext` (whose exit value the rewrite materialises as `bound`) and the
 ;; loop compare (which keeps computing `bound < bound` = false) may be observed
@@ -71149,9 +71129,7 @@
               [resolved-base : i64 (opt-loop-call-base-var instrs last base)]
               (and
                 (= (opt-copy-call-elem-width (& (ir-ty elem-ty))) width)
-                (opt-loop-value-fixed?
-                  base
-                  (opt-var-set-contains? (& defs) resolved-base))
+                (not (opt-var-set-contains? (& defs) resolved-base))
                 (opt-copy-call-index-tracks?
                   instrs
                   0
@@ -76780,10 +76758,7 @@
     [(Var var)
       (when
         (or
-          (not
-            (opt-loop-value-fixed?
-              value
-              (counted.loop-defines? (& scan.body) var)))
+          (counted.loop-defines? (& scan.body) var)
           (not
             (opt-dom-info-dominates-id?
               scan.doms
@@ -115045,13 +115020,13 @@
         (match instr
           ;; SRET-SITE: `addr_of` always names storage of this function's own
           ;; frame, and so does `lend`.
-          ;; Without this arm every address-taken local was unrooted here, so a
+          ;; Without this arm every frame object was unrooted here, so a
           ;; callee's stores into its OWN frame -- the temporaries every
           ;; aggregate-building function fills before copying them out -- were
           ;; unknown writes in its row, and the row made the callee a full
           ;; barrier at every call site. A write into the callee's frame is
           ;; invisible to the caller. It says nothing about the object a
-          ;; pointer in such a home points at.
+          ;; pointer kept in that frame points at.
           [(AddrOf _ src _ _) (opt-licm-root-env-bind! roots dst (Fresh src))]
           [(Lend _ _ _) (opt-licm-root-env-bind! roots dst (Fresh dst))]
           [(or (Gep _ base _ _) (Mov _ base _) (Cast _ base _ _)
@@ -127511,8 +127486,7 @@
 ;; while the representative still holds the same kind on this path, which is
 ;; what proves it is defined on every path here and has not been redefined.
 ;; Both vars must be single-definition: the slice is then one value for the
-;; whole function, and opt-load-slice-var? already excludes an address-taken
-;; slice, whose words a store could change.
+;; whole function.
 (define (opt-load-canon-note-slice-word!
   [canon : (&mut canon (__tl_dyn-array i64))]
   [sources : (& sources OptValueSources)]

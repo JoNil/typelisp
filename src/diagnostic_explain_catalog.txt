@@ -47,7 +47,7 @@ Corrected example:
       (string.string-length "hello"))
 
 See also:
-    CONTRIBUTING.md; docs/compiler-architecture.md, "Diagnostics".
+    docs/diagnostic-codes.md.
 E0201: unbound name
 
 Description:
@@ -1889,8 +1889,8 @@ Corrected example:
     TYPELISP_BACKEND_CODE_MODEL=shared-object typelisp compile main.tl -o main.s --target linux-x86_64 --no-entry
 
 See also:
-    docs/compiler-architecture.md, Linux shared objects. This restriction belongs
-    to the Linux shared-object code model.
+    docs/diagnostic-codes.md. This restriction belongs to the Linux shared-object
+    code model.
 E0724: executable requires main
 
 Description:

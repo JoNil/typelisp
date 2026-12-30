@@ -357,7 +357,7 @@
 ;; so `compiler-backend-target-policy-new` stays the one place a target is
 ;; mapped to its ABI, unwind, object format and runtime choices.
 ;; `scripts/check-codegen-target-dispatch.sh` keeps every other shared scope
-;; free of Linux/Windows tests (src/TESTING.md, Cross-Target Codegen Parity).
+;; free of Linux/Windows tests.
 (define (compiler-backend-target-object-format [target : CompilerBackendTarget]) : CompilerBackendObjectFormatPolicy
   (compiler-backend-target-policy-new target).object-format)
 

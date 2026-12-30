@@ -46447,12 +46447,11 @@
 ;;
 ;; Legality. The update reads the root's words as a value and assigns the
 ;; rebuilt value back to the root local, so it is right whenever the root's
-;; value holds the bytes the store through its address would change. By the IR
-;; rule for address-taken locals (docs/compiler-invariants.md), a local whose
-;; address is taken anywhere in the function is memory, not a value: reading
-;; `Var` loads its storage and assigning it stores there, so a write through an
-;; address, taken before the update or within the stored value, is seen by the
-;; read. The stored value is evaluated first and the root is read after it, so
+;; value holds the bytes the store through its address would change. Once the
+;; whole body is lowered, a local whose address was taken anywhere in it gets a
+;; home in memory (`lower-state-store-homes`): each read of the var becomes a load
+;; and each assignment a store, so a write through an address, taken before the
+;; update or within the stored value, is seen by the read. The stored value is evaluated first and the root is read after it, so
 ;; effects of the value on the root (a raw write through its address, a `&mut`
 ;; call borrow's write-back) are kept, as they are by the store through the
 ;; address. A root already marked address-taken, a view or a pattern place
