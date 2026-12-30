@@ -881,7 +881,7 @@
   (canonical-root String)
   (package-name String)
   (package-version String)
-  (artifact-path String)
+  (component-identity String)
   (source-digest i64)
   (image-content-hash i64)
   (host-platform i64)
@@ -961,7 +961,7 @@
   ;; key whose mapping owner has already been retired.
   (package-name-id i64)
   (package-version-id i64)
-  (artifact-path-id i64)
+  (component-identity-id i64)
   (catalog-sha256 (Array u8 32))
   (resolved tlci_loader_support.TlciResolvedMacroEntry))
 
@@ -2977,7 +2977,7 @@
     (string.copy (& key.canonical-root))
     (string.copy (& key.package-name))
     (string.copy (& key.package-version))
-    (string.copy (& key.artifact-path))
+    (string.copy (& key.component-identity))
     key.source-digest
     key.image-content-hash
     key.host-platform
@@ -2999,7 +2999,7 @@
     (string.eq left.canonical-root right.canonical-root)
     (string.eq left.package-name right.package-name)
     (string.eq left.package-version right.package-version)
-    (string.eq left.artifact-path right.artifact-path)
+    (string.eq left.component-identity right.component-identity)
     (= left.source-digest right.source-digest)
     (= left.image-content-hash right.image-content-hash)
     (= left.host-platform right.host-platform)
@@ -3286,11 +3286,11 @@
                   (& entry.key.package-version)
                   0
                   (string.string-length entry.key.package-version))]
-              [artifact-path-id : i64
+              [component-identity-id : i64
                 (ci.intern-slice
-                  (& entry.key.artifact-path)
+                  (& entry.key.component-identity)
                   0
-                  (string.string-length entry.key.artifact-path))]
+                  (string.string-length entry.key.component-identity))]
               (match (tlci_loader_support.tlci-loader-resolve-macro-entry
                 (& loaded)
                 identity)
@@ -3303,7 +3303,7 @@
                       generation
                       package-name-id
                       package-version-id
-                      artifact-path-id
+                      component-identity-id
                       entry.catalog-sha256
                       resolved))]
                 [(Shell resolved)
@@ -3315,7 +3315,7 @@
                       generation
                       package-name-id
                       package-version-id
-                      artifact-path-id
+                      component-identity-id
                       entry.catalog-sha256
                       resolved))]
                 [(Missing) Missing]
@@ -3332,7 +3332,7 @@
     "@"
     (ci.intern-str capability.package-version-id)
     ", image "
-    (ci.intern-str capability.artifact-path-id)
+    (ci.intern-str capability.component-identity-id)
     ", macro "
     identity
     ": "
@@ -18859,13 +18859,29 @@
 ;; its import root. Generated modules can share that path as provenance.
 (define (compiler-load-path-suffix? [path : (& str)] [suffix : (& str)]) : bool
   (let
-    [start : i64 (- (string.string-length path) (string.string-length suffix))]
-    (and
-      (>= start 0)
+    [plen : i64 (string.string-length path)]
+    [slen : i64 (string.string-length suffix)]
+    [start : i64 (- plen slen)]
+    (when
       (or
-        (= start 0)
-        (compiler-load-path-separator? (string.string-ref path (- start 1))))
-      (string.is-string-prefix-at path suffix start))))
+        (< start 0)
+        (and
+          (> start 0)
+          (not
+            (compiler-load-path-separator? (string.string-ref path (- start 1))))))
+      (return false))
+    (for [i (iterator.range 0 slen)]
+      (let
+        [pc : char (string.string-ref path (+ start i))]
+        [sc : char (string.string-ref suffix i)]
+        (unless
+          (or
+            (= pc sc)
+            (and
+              (compiler-load-path-separator? pc)
+              (compiler-load-path-separator? sc)))
+          (return false))))
+    true))
 
 (define (compiler-load-module-path-suffix?
   [path : (& str)]
@@ -18964,16 +18980,6 @@
         [owned-id : i64 (ci.intern-generated-canonical-name owned)]
         (load_i64_i64_map.insert-ref! cache path-id owned-id)
         owned-id)]))
-
-(define (compiler-load-package-tlci-path
-  [profile : pkg_profile.PackageProfile]
-  [manifest-dir : String]
-  [package-name : String]) : String
-  (compiler-load-join-root-path
-    (compiler-load-join-root-path
-      (compiler-load-join-root-path manifest-dir "target")
-      (pkg_profile.package-profile-name profile))
-    (str_cat.str-cat package-name ".tlci")))
 
 (define (compiler-load-package-owned-decl-entry-main-normalized?
   [normalized-entry-path : (& str)]

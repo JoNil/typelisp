@@ -61,6 +61,17 @@
     (string.eq (& from.conflict) "")
     (set! out.conflict (string.copy (& from.conflict)))))
 
+(define (under-path-dir? [item : (& Archive)]) : bool
+  (let
+    [dir (fs.dirname (& item.path))]
+    [dir-len (string.string-length (& dir))]
+    (and
+      (> (string.string-length (& item.file)) (+ dir-len 1))
+      (string.is-string-prefix-at (& item.file) (& dir) 0)
+      (let
+        [sep (string.string-ref (& item.file) dir-len)]
+        (or (= sep '/') (= sep '\\'))))))
+
 (define (relative [item : (& Archive)]) : String
   (let
     [offset (+ 1 (string.string-length (& (fs.dirname (& item.path)))))]

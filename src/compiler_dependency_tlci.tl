@@ -1,5 +1,3 @@
-(import package_profile_core as pkg_profile)
-
 ;; compiler_dependency_tlci.tl - Package TLCI discovery and admission.
 ;;
 ;; This module sits above compiler_load and package_source_core so the loader
@@ -107,7 +105,7 @@
   [canonical-root : (& str)]
   [package-name : (& str)]
   [package-version : (& str)]
-  [artifact-path : (& str)]
+  [component-identity : (& str)]
   [source-digest : i64]
   [image-content-hash : i64]
   [host-platform : i64]
@@ -117,7 +115,7 @@
     (compiler-dependency-tlci-own-text canonical-root)
     (compiler-dependency-tlci-own-text package-name)
     (compiler-dependency-tlci-own-text package-version)
-    (compiler-dependency-tlci-own-text artifact-path)
+    (compiler-dependency-tlci-own-text component-identity)
     source-digest
     image-content-hash
     host-platform
@@ -157,13 +155,13 @@
 
 (define (compiler-dependency-tlci-base-key
   [source-set : (& package_source.PackageSourceSet)]
-  [artifact-path : (& str)]
+  [component-identity : (& str)]
   [source-digest : i64]) : load.CompilerLoadDependencyCatalogKey
   (compiler-dependency-tlci-key
     (load.compiler-load-canonical-path (& source-set.manifest-dir))
     source-set.manifest.name
     source-set.manifest.version
-    (load.compiler-load-canonical-path artifact-path)
+    component-identity
     source-digest
     -1
     -1
@@ -172,7 +170,7 @@
 
 (define (compiler-dependency-tlci-image-key
   [source-set : (& package_source.PackageSourceSet)]
-  [artifact-path : (& str)]
+  [component-identity : (& str)]
   [source-digest : i64]
   [image-content-hash : i64]
   [image : (& tlci.TlciImage)]) : load.CompilerLoadDependencyCatalogKey
@@ -180,7 +178,7 @@
     (load.compiler-load-canonical-path (& source-set.manifest-dir))
     source-set.manifest.name
     source-set.manifest.version
-    (load.compiler-load-canonical-path artifact-path)
+    component-identity
     source-digest
     image-content-hash
     image.host-platform
@@ -231,7 +229,7 @@
   [state : (& load.CompilerLoadSessionState)]
   [owner : i64]
   [source-set : (& source-set package_source.PackageSourceSet)]
-  [artifact-path : (& str)]
+  [component-identity : (& str)]
   [source-digest : i64]
   [bytes : (__tl_dyn-array u8)]
   [image : tlci.TlciImage]) : i64
@@ -239,7 +237,7 @@
     [key : load.CompilerLoadDependencyCatalogKey
       (compiler-dependency-tlci-image-key
         source-set
-        artifact-path
+        component-identity
         source-digest
         (tlci.tlci-content-hash bytes)
         (& image))]
@@ -314,7 +312,7 @@
 (define (compiler-dependency-tlci-prepare-selected!
   [state : (& load.CompilerLoadSessionState)]
   [source-set : (& package_source.PackageSourceSet)]
-  [artifact : (& str)]
+  [component-identity : (& str)]
   [selected : (& (__tl_dyn-array u8))]) : i64
   (let
     [owner (load.compiler-load-dependency-catalog-owner-arena-ensure! state)]
@@ -329,7 +327,10 @@
               (return
                 (compiler-dependency-tlci-record-unavailable!
                   state
-                  (compiler-dependency-tlci-base-key source-set artifact -1)
+                  (compiler-dependency-tlci-base-key
+                    source-set
+                    component-identity
+                    -1)
                   (match failure
                     [(SourceReadFailure path message)
                       (UnreadableSource path message)]
@@ -342,22 +343,31 @@
           (return
             (compiler-dependency-tlci-record-unavailable!
               state
-              (compiler-dependency-tlci-base-key source-set artifact source)
-              (Missing (compiler-dependency-tlci-own-text artifact)))))
+              (compiler-dependency-tlci-base-key
+                source-set
+                component-identity
+                source)
+              (Missing
+                (if (string.eq component-identity "")
+                  "dependency tlci disabled by verification source control"
+                  (compiler-dependency-tlci-own-text component-identity))))))
         (let
           [bytes (tlci.tlci-copy-bytes selected)]
           (match (tlci.tlci-parse-image (& bytes) true)
             [(Err message)
               (compiler-dependency-tlci-record-unavailable!
                 state
-                (compiler-dependency-tlci-base-key source-set artifact source)
+                (compiler-dependency-tlci-base-key
+                  source-set
+                  component-identity
+                  source)
                 (Malformed (compiler-dependency-tlci-own-text message)))]
             [(Ok image)
               (compiler-dependency-tlci-admit-parsed!
                 state
                 owner
                 source-set
-                artifact
+                component-identity
                 source
                 bytes
                 image)]))))))
@@ -413,12 +423,10 @@
           (compiler-dependency-tlci-prepare-selected!
             state
             (& source-set)
-            "dependency tlci disabled by verification source control"
+            ""
             (& (tlci.tlci-empty-bytes))))]
       [(Err message)
         (let
-          [profile : pkg_profile.PackageProfile
-            (load.compiler-load-session-package-profile state)]
           [owner : i64
             (load.compiler-load-dependency-catalog-owner-arena-ensure! state)]
           (in-arena
@@ -430,12 +438,7 @@
                 (load.compiler-load-canonical-path (& root))
                 (& dep.alias)
                 ""
-                (load.compiler-load-canonical-path
-                  (&
-                    (load.compiler-load-package-tlci-path
-                      profile
-                      root
-                      (string.copy (& dep.alias)))))
+                ""
                 -1
                 -1
                 -1
@@ -615,23 +618,42 @@
 
 (cfg
   test
+  (define (compiler-dependency-tlci-test-fixture-path
+    [source-set : (& package_source.PackageSourceSet)]) : String
+    (load.compiler-load-join-root-path
+      (load.compiler-load-join-root-path
+        (load.compiler-load-join-root-path
+          (string.copy (& source-set.manifest-dir))
+          "target")
+        "dev")
+      "fixture.tlci")))
+
+(cfg
+  test
+  (define (compiler-dependency-tlci-test-component-id
+    [bytes : (& (__tl_dyn-array u8))]) : String
+    (if (= (array-length (deref bytes)) 0)
+      "missing:tlci:t.tlci"
+      (str_cat.str-cat
+        "gen:tlci:t.tlci:"
+        (string.int->string (tlci.tlci-content-hash bytes))))))
+
+(cfg
+  test
   (define (compiler-dependency-tlci-test-prepare-source-set!
     [state : (&mut load.CompilerLoadSessionState)]
     [source-set : (& package_source.PackageSourceSet)]) : i64
     (let
-      [path
-        (load.compiler-load-package-tlci-path
-          (pkg_profile.package-default-profile)
-          (string.copy (& source-set.manifest-dir))
-          (string.copy (& source-set.manifest.name)))]
+      [path (compiler-dependency-tlci-test-fixture-path source-set)]
       [bytes
         (match (io.try-read-file (& path))
           [(OkIoBytes content) (byte_buf.to-array content)]
           [_ (tlci.tlci-empty-bytes)])]
+      [component-id (compiler-dependency-tlci-test-component-id (& bytes))]
       (compiler-dependency-tlci-prepare-selected!
         state
         source-set
-        (& path)
+        (& component-id)
         (& bytes)))))
 
 (cfg
@@ -666,10 +688,7 @@
             0
             (+ digest 1))]
         [artifact : String
-          (load.compiler-load-package-tlci-path
-            (pkg_profile.package-default-profile)
-            (string.copy (& source-set.manifest-dir))
-            (string.copy (& source-set.manifest.name)))]
+          (compiler-dependency-tlci-test-fixture-path (& source-set))]
         [good-image : tlci.TlciImage
           (compiler-dependency-tlci-test-image
             "metadata_dep"
@@ -712,10 +731,22 @@
               (& source-set))]
           [observed : load.CompilerLoadDependencyCatalogObservation
             (load.compiler-load-dependency-catalog-observe state)]
+          [stored-key
+            (load.compiler-load-dependency-catalog-key-copy
+              (&
+                (array-ref
+                  (array-ref
+                    (load.compiler-load-session-catalog-data (& state)).entries
+                    0).slots
+                  first).key))]
           (unless
             (and
               (= first 0)
               (= second first)
+              (not (string.contains (& stored-key.component-identity) "/"))
+              (not (string.contains (& stored-key.component-identity) "\\"))
+              (not
+                (string.contains (& stored-key.component-identity) ".tl-snap"))
               (= observed.entries 1)
               (= observed.generation 1)
               (= observed.unavailable 0)
@@ -851,7 +882,7 @@
           (match (compiler-dependency-tlci-test-prepare-admitted-image!
             (&mut missing-state)
             (& source-set))
-            [(Unavailable (Missing path)) (string.eq path artifact)]
+            [(Unavailable (Missing id)) (string.eq id "missing:tlci:t.tlci")]
             [_ false])
           (return
             (io.panic "dependency tlci: missing image was not classified")))

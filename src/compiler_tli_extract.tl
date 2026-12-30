@@ -3460,14 +3460,19 @@
           (when
             (and
               (= current owner)
-              (match kind
-                [(or (Module) (ModuleAll) (ModuleItem _)) true]
-                [_ false])
               (string.eq qualifier (tli-extract-name alias)))
-            (return
-              (match expected
-                [(Some id) (tli-extract-name id)]
-                [(No) (string.copy path)])))]
+            (match kind
+              [(or (Module) (ModuleAll) (ModuleItem _))
+                (return
+                  (match expected
+                    [(Some id) (tli-extract-name id)]
+                    [(No) (string.copy path)]))]
+              [(Macro _)
+                ;; A generated-module alias `(import (mk) as gm)` has no target
+                ;; module before expansion; its resolved `Module` import is
+                ;; recorded from the expanded declarations.
+                (return "")]
+              [_ unit]))]
         [_ unit]))
     (string.copy qualifier)))
 

@@ -1,3 +1,4 @@
+(cfg test (import build_package_generation as pg))
 (import build_package_generation_tests as pgt)
 (import build_artifact_generation as gen)
 (import cli_option_core as cli_option)
@@ -3214,7 +3215,8 @@
     (pgt.expect
       (&
         (pgt.commit-text
-          (& (pgt.commit-interface (& dir) "inputs" (gen.no-faults) 0))))
+          (&
+            (pgt.commit-interface (& dir) "inputs" (& (pg.no-publish-faults)) 0))))
       "committed"
       "publish interface")
     (test.assert-true

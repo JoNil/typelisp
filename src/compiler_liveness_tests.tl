@@ -251,12 +251,12 @@
 ;; Instruction shapes that exercise the parts of the decode a straight
 ;; one-operand arm does not: a repeated operand (the set de-duplicates, so the
 ;; id list must too), a two-arg call, a phi input list, a packed value list, a
-;; raw-var AddrOf operand, and a def-less terminator.
+;; stack object that is no use, and a def-less terminator.
 (define (compiler-live-ids-sample-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%0 = mov %10 : i64
      %1 = add %7, %7 : i64
-     %2 = addr_of %33 storage 1
+     %2 = addr_of %33 storage 1 : i64
      %3 = gep %40, 8 : i64
      %4 = call f(%41, %41) : i64
      %5 = pack [%42, %43] : i64
@@ -432,20 +432,20 @@
       (live.compiler-live-set-contains? use-def.defs 2)
       (live.compiler-live-set-contains? use-def.defs 5))))
 
+;; The object `%0` is neither used nor defined: it holds no value.
 (define (compiler-live-memory-use-def-ok?) : bool
   (let
     [use-def : live.CompilerLiveUseDef
       (compiler-live-block-use-def
         (irt.instrs
-          "%0 = alloc i64
-           %1 = addr_of %0 storage 1
+          "%1 = addr_of %0 storage 1 : i64
            %2 = gep %1, %10 : i64
            %3 = load %2 : i64
            store_ptr %2, %11 : i64
            %4 = cast %3 : i64 to i32"))]
     (and
       (live.compiler-live-set-eq? use-def.uses (compiler-live-set2 10 11))
-      (live.compiler-live-set-eq? use-def.defs (compiler-live-set5 0 1 2 3 4)))))
+      (live.compiler-live-set-eq? use-def.defs (compiler-live-set4 1 2 3 4)))))
 
 ;; StoreOwned defines nothing and reads both its address and its value.
 (define (compiler-live-store-owned-use-def-ok?) : bool

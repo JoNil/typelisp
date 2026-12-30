@@ -3310,7 +3310,7 @@
         (string.copy (& name))
         "tl_alloc")
       0)
-    (> (lower-test-count functions name (Alloc)) 0)))
+    (> (lower-test-count functions name (AddrOf)) 0)))
 
 (define (compiler-lower-tuple-inline-storage-mode-ok?
   [mode : lower.CompilerLowerMode]) : bool
@@ -5741,14 +5741,9 @@
     [(CopyBytes _ _ _) 1]
     [_ 0]))
 
-(define (lower-test-instr-alloc-count [instr : (& ir.CompilerIrInstr)]) : i64
-  (match instr
-    [(Alloc _ _) 1]
-    [_ 0]))
-
 (define (lower-test-instr-addr-of-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
-    [(AddrOf _ _ _storage-words) 1]
+    [(AddrOf _ _ _ _) 1]
     [_ 0]))
 
 (define (lower-test-instr-vector-load-count [instr : (& ir.CompilerIrInstr)]) : i64
@@ -6110,7 +6105,6 @@
   (AddrOf)
   ;; The words of the frame objects, not the instructions.
   (ObjectWords)
-  (Alloc)
   (Binop)
   (Bitcast)
   (Bounds)
@@ -6153,9 +6147,8 @@
     [(AddrOf) (lower-test-instr-addr-of-count instr)]
     [(ObjectWords)
       (match instr
-        [(AddrOf _ _ words) words]
+        [(AddrOf _ _ words _) words]
         [_ 0])]
-    [(Alloc) (lower-test-instr-alloc-count instr)]
     [(Binop) (lower-test-instr-binop-count instr)]
     [(Bitcast) (lower-test-instr-bitcast-count instr)]
     [(Bounds) (lower-test-instr-bounds-count instr)]
@@ -15833,12 +15826,16 @@
       ;; Local ids never read the expanding context's symbols, so the hygiene
       ;; context carries no shared block.
       [hygiene-ctx : tc_core.MacroHygieneContext
-        (tc_core.MacroHygieneContext
-          (ci.intern "test-macro")
-          (ci.intern "test-module")
-          1360
-          (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0)
-          0)]
+        (let
+          [m : i64 (ci.intern "test-module")]
+          (tc_core.MacroHygieneContext
+            (ci.intern "test-macro")
+            m
+            m
+            -1
+            1360
+            (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0)
+            0))]
       [hyg-when-id : i64
         (tc_core.macro-hygiene-local-id session hygiene-ctx 1 when-id)]
       [hyg-x-id : i64
@@ -22086,7 +22083,7 @@
                     [_ unit]))]))])
       false]))
 
-(define (lower-test-fn-has-alloc? [func : (& ir.CompilerIrFunction)]) : bool
+(define (lower-test-fn-has-object? [func : (& ir.CompilerIrFunction)]) : bool
   (match func
     [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
       (match blocks
@@ -22096,7 +22093,7 @@
               [(ir.CompilerIrBlock.Block _ instructions)
                 (for [i (iterator.range 0 instructions.len)]
                   (match (& (array-ref instructions.slots i))
-                    [(ir.CompilerIrInstr.Alloc _ _) (return true)]
+                    [(ir.CompilerIrInstr.AddrOf _ _ _ _) (return true)]
                     [_ unit]))]))])
       false]))
 
@@ -22235,11 +22232,11 @@
                         (ir.compiler-ir-function-seq-borrow functions idx-big)))
                     "u64")
                   (not
-                    (lower-test-fn-has-alloc?
+                    (lower-test-fn-has-object?
                       (ir.compiler-ir-function-seq-borrow functions idx-big)))
                   (lower-test-fn-forwards-sret0?
                     (ir.compiler-ir-function-seq-borrow functions idx-big)))
-                "Linux [bool] -> BigNonC forwards caller sret Var 0 without local alloc")
+                "Linux [bool] -> BigNonC forwards caller sret Var 0 without a local object")
               (test.assert-true
                 (and
                   (>= idx-tup-ret 0)
@@ -22255,7 +22252,7 @@
                           idx-tup-ret)))
                     "__tl_internal_abi_group_m0__")
                   (not
-                    (lower-test-fn-has-alloc?
+                    (lower-test-fn-has-object?
                       (ir.compiler-ir-function-seq-borrow functions idx-tup-ret)))
                   (lower-test-fn-returns-call-var?
                     (ir.compiler-ir-function-seq-borrow functions idx-tup-ret)))
@@ -22360,7 +22357,7 @@
                       (ir.compiler-ir-function-seq-borrow functions idx-big))
                     2)
                   (not
-                    (lower-test-fn-has-alloc?
+                    (lower-test-fn-has-object?
                       (ir.compiler-ir-function-seq-borrow functions idx-big)))
                   (lower-test-fn-forwards-sret0?
                     (ir.compiler-ir-function-seq-borrow functions idx-big)))
@@ -22380,7 +22377,7 @@
                           idx-tup-ret)))
                     "u64")
                   (not
-                    (lower-test-fn-has-alloc?
+                    (lower-test-fn-has-object?
                       (ir.compiler-ir-function-seq-borrow functions idx-tup-ret)))
                   (lower-test-fn-forwards-sret0?
                     (ir.compiler-ir-function-seq-borrow functions idx-tup-ret)))
@@ -22865,7 +22862,7 @@
                               wrap-ok
                               (and
                                 (lower-test-fn-has-tailcall? func)
-                                (not (lower-test-fn-has-alloc? func)))))])))
+                                (not (lower-test-fn-has-object? func)))))])))
                   (and found-wrap wrap-ok))])]
           (lower.compiler-lower-arena-state-release!
             (lower.compiler-lower-state-arenas lower-owner))

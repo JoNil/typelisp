@@ -3294,7 +3294,7 @@
       [else 0])))
 
 (define compiler-ir-smoke-operand-sample-count : i64
-  57)
+  56)
 
 ;; 0, or 100 * the sample index plus the failed check.
 (define (compiler-ir-smoke-operand-api-failure) : i64
@@ -3315,9 +3315,8 @@
 (define (compiler-ir-smoke-operand-sample [index : i64]) : compiler_ir_types.CompilerIrInstr
   (cond
     [(= index 1) (Mov 1 (operand-var 10) (I64))]
-    [(= index 2) (Alloc 1 (I64))]
-    [(= index 3) (AddrOf 1 50 1)]
-    [(= index 57) (Lend 1 (operand-var 10) (I64))]
+    [(= index 2) (Lend 1 (operand-var 10) (I64))]
+    [(= index 3) (AddrOf 1 50 1 (I64))]
     [(= index 4)
       (compiler_ir_types.ir-gep 1 (operand-var 10) (operand-var 11) (I64))]
     [(= index 5) (Load 1 (operand-var 10) (I64))]
@@ -3561,7 +3560,7 @@
 (define (compiler-ir-smoke-operand-expect [index : i64]) : String
   (cond
     [(= index 1) " S10 | dst 1 | succ | typed"]
-    [(= index 2) " | dst 1 | succ"]
+    [(= index 2) " S10 | dst 1 | succ"]
     [(= index 3) " | dst 1 | succ"]
     [(= index 4) " A10 S11 | dst 1 | succ"]
     [(= index 5) " A10 | dst 1 | succ | typed"]
@@ -3616,7 +3615,6 @@
     [(= index 54) " D10 | dst -1 | succ 72 73 70 71"]
     [(= index 55) " V10 M11 | dst 1 | succ"]
     [(= index 56) " S10 S11 S12 | dst 1 | succ | typed"]
-    [(= index 57) " S10 | dst 1 | succ"]
     [else ""]))
 
 ;; Exhaustive variant-to-sample table: a new `CompilerIrInstr` case does not
@@ -3625,8 +3623,8 @@
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : i64
   (match instr
     [(compiler_ir_types.CompilerIrInstr.Mov _ _ _) 1]
-    [(compiler_ir_types.CompilerIrInstr.Alloc _ _) 2]
-    [(compiler_ir_types.CompilerIrInstr.AddrOf _ _ _) 3]
+    [(compiler_ir_types.CompilerIrInstr.Lend _ _ _) 2]
+    [(compiler_ir_types.CompilerIrInstr.AddrOf _ _ _ _) 3]
     [(compiler_ir_types.CompilerIrInstr.Gep _ _ _ _) 4]
     [(compiler_ir_types.CompilerIrInstr.Load _ _ _) 5]
     [(compiler_ir_types.CompilerIrInstr.Cast _ _ _ _) 10]
@@ -3679,8 +3677,7 @@
     [(compiler_ir_types.CompilerIrInstr.VectorShuffle _) 29]
     [(compiler_ir_types.CompilerIrInstr.CallIndirect _) 38]
     [(compiler_ir_types.CompilerIrInstr.CallIndirectC _) 39]
-    [(compiler_ir_types.CompilerIrInstr.SpmdCall _) 42]
-    [(compiler_ir_types.CompilerIrInstr.Lend _ _ _) 57]))
+    [(compiler_ir_types.CompilerIrInstr.SpmdCall _) 42]))
 
 ;; Hand-written complex-variant list: these are exactly the variants whose
 ;; short decoder reports the -3 "not short" marker.
@@ -3688,8 +3685,7 @@
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
   (match instr
     [(compiler_ir_types.CompilerIrInstr.Mov _ _ _) false]
-    [(compiler_ir_types.CompilerIrInstr.Alloc _ _) false]
-    [(compiler_ir_types.CompilerIrInstr.AddrOf _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.AddrOf _ _ _ _) false]
     [(compiler_ir_types.CompilerIrInstr.Lend _ _ _) false]
     [(compiler_ir_types.CompilerIrInstr.Gep _ _ _ _) false]
     [(compiler_ir_types.CompilerIrInstr.Load _ _ _) false]
@@ -3870,7 +3866,7 @@
       (compiler_ir_types.ir-binop 1 (Add) (GlobalAddr 306) (I64 4) (I64))]
     [(= index 16) (StoreOwned (GlobalAddr 307) (Function 308) (I64))]
     [(= index 17) (compiler_ir_types.ir-gep 1 (Function 309) (I64 3) (I64))]
-    [(= index 18) (AddrOf 1 65 2)]
+    [(= index 18) (AddrOf 1 65 2 (I64))]
     [else (Jump 0)]))
 
 (define (compiler-ir-smoke-operand-extra-uses-expect [index : i64]) : String
@@ -4182,7 +4178,7 @@
     (let
       [text : String (compiler-ir-smoke-operand-id-list-text (& ids))]
       (match instr
-        [(AddrOf _ src _) (str_cat.str-cat text " " (string.int->string src))]
+        [(AddrOf _ src _ _) (str_cat.str-cat text " " (string.int->string src))]
         [_ text]))))
 
 (define (compiler-ir-smoke-operand-optimizer-ok?
@@ -4203,12 +4199,6 @@
           expected-var)
         (string.eq (compiler-ir-smoke-operand-id-list-text (& rare)) "")))))
 
-(define (compiler-ir-smoke-operand-addrof-storage
-  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : i64
-  (match instr
-    [(AddrOf _ src _) src]
-    [_ -1]))
-
 (define (compiler-ir-smoke-operand-push-distinct!
   [ids : (&mut ids compiler_ir_types.CompilerIrIdList)]
   [id : i64]) : unit
@@ -4225,7 +4215,6 @@
       (compiler_ir_types.compiler-ir-id-list-new)]
     [src-ids : compiler_ir_types.CompilerIrIdList
       (compiler_ir_types.compiler-ir-id-list-new)]
-    [storage : i64 (compiler-ir-smoke-operand-addrof-storage instr)]
     (compiler_ir_types.compiler-ir-instr-use-var-ids-into! instr (&mut src-ids))
     (for [index (iterator.range 0 src-ids.len)]
       (let
@@ -4233,9 +4222,6 @@
         (when
           (>= id 0)
           (compiler-ir-smoke-operand-push-distinct! (&mut ids) id))))
-    (when
-      (>= storage 0)
-      (compiler-ir-smoke-operand-push-distinct! (&mut ids) storage))
     ids))
 
 (define (compiler-ir-smoke-operand-live-set
@@ -4534,7 +4520,7 @@
 (define (compiler-ir-instruction-effects-ok?) : bool
   (and
     (compiler-ir-effect-is? (Mov 0 (I64 1) (I64)) Pure)
-    (compiler-ir-effect-is? (AddrOf 1 0 1) Pure)
+    (compiler-ir-effect-is? (AddrOf 1 0 1 (I64)) Pure)
     (compiler-ir-effect-is? (Lend 1 (Var 0) (I64)) Pure)
     (compiler-ir-effect-is?
       (compiler_ir_types.ir-gep 2 (Var 1) (I64 0) (I64))
@@ -4556,7 +4542,6 @@
         (I64))
       Pure)
     (compiler-ir-effect-is? (Load 7 (Var 1) (I64)) MemoryRead)
-    (compiler-ir-effect-is? (Alloc 8 (I64)) MemoryWrite)
     (compiler-ir-effect-is? (StorePtr (Var 1) (I64 2) (I64)) MemoryWrite)
     (compiler-ir-effect-is? (CopyBytes (Var 1) (Var 2) 16) MemoryWrite)
     (compiler-ir-effect-is?
@@ -4738,7 +4723,7 @@
   (and
     (string.eq
       (compiler-ir-smoke-instr-fault-rows)
-      "NNNNNNNNKNNNNNNNNNNNNNNNNNNNKNNNNNNCCCCCCCCNNNNNNNNCNNNNN")
+      "NNNNNNNNKNNNNNNNNNNNNNNNNNNNKNNNNNNCCCCCCCCNNNNNNNNCNNNN")
     (string.eq (compiler-ir-smoke-binop-fault-rows) "NNNOOOONNNNNNNNNNNNNOO")
     ;; A vector operator carries the scalar operator's row.
     (string.eq
@@ -5214,14 +5199,14 @@
   [instr : compiler_ir_types.CompilerIrInstr]) : compiler_ir_types.CompilerIrInstr
   (match (compiler_ir_types.clone-compiler-ir-instr (& instr))
     [(Mov dst value ty) (Mov (+ dst 10) value ty)]
-    [(Alloc dst ty) (Alloc dst ty)]
+    [(AddrOf dst object words ty) (AddrOf dst object words ty)]
     [(Return value) (Return value)]
     [_ instr]))
 
-(define (compiler-ir-instr-seq-test-keep-non-alloc?
+(define (compiler-ir-instr-seq-test-keep-non-address?
   [instr : compiler_ir_types.CompilerIrInstr]) : bool
   (match instr
-    [(Alloc _ _) false]
+    [(AddrOf _ _ _ _) false]
     [_ true]))
 
 (define (compiler-ir-instr-seq-mutable-rewrite-ok?) : bool
@@ -5245,12 +5230,12 @@
     [seq : compiler_ir_types.CompilerIrInstrSeq
       (compiler_ir_types.compiler-ir-instr-seq4
         (Mov 1 (I64 10) (I64))
-        (Alloc 9 (I64))
+        (AddrOf 9 10 1 (I64))
         (Mov 2 (I64 20) (I64))
         (Return (Some (Var 2))))]
     (compiler-ir-instr-seq-compact!
       (&mut seq)
-      compiler-ir-instr-seq-test-keep-non-alloc?)
+      compiler-ir-instr-seq-test-keep-non-address?)
     (and
       (= (compiler_ir_types.compiler-ir-instr-seq-count seq) 3)
       (compiler-ir-instr-seq-mov-dst? seq 0 1)
@@ -5876,14 +5861,14 @@
           ;; Storing the slot's address through an incoming pointer lets it
           ;; outlive the activation.
           (compiler_ir_types.compiler-ir-instr-seq3
-            (compiler_ir_types.CompilerIrInstr.Alloc 1 (ast.AstType.I64))
+            (compiler_ir_types.CompilerIrInstr.AddrOf 1 3 1 (ast.AstType.I64))
             (compiler_ir_types.CompilerIrInstr.StorePtr
               (compiler_ir_types.CompilerIrValue.Var 2)
               (compiler_ir_types.CompilerIrValue.Var 1)
               (ast.AstType.I64))
             (compiler_ir_types.CompilerIrInstr.Jump after))
           (compiler_ir_types.compiler-ir-instr-seq2
-            (compiler_ir_types.CompilerIrInstr.Alloc 1 (ast.AstType.I64))
+            (compiler_ir_types.CompilerIrInstr.AddrOf 1 3 1 (ast.AstType.I64))
             (compiler_ir_types.CompilerIrInstr.Jump after)))))
     (set!
       (array-ref slots 2)
@@ -5935,19 +5920,18 @@
         (compiler_ir_types.clone-compiler-ir-instr (& (array-ref slots index)))))
     out))
 
-(define (compiler-ir-smoke-frame-copy-blocks [via : i64]) : compiler_ir_types.CompilerIrBlockList
+(define (compiler-ir-smoke-frame-copy-blocks [stored : i64]) : compiler_ir_types.CompilerIrBlockList
   (let
     [slots : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
       (__tl_make-array compiler_ir_types.CompilerIrBlock 1)]
     [instrs : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)
       (__tl_make-array
-        (compiler_ir_types.CompilerIrInstr.Alloc 1 (ast.AstType.I64))
-        (compiler_ir_types.CompilerIrInstr.AddrOf 2 1 1)
-        (compiler_ir_types.CompilerIrInstr.Mov
-          3
-          (compiler_ir_types.CompilerIrValue.Var 2)
+        (compiler_ir_types.CompilerIrInstr.AddrOf 2 1 1 (ast.AstType.I64))
+        (compiler_ir_types.CompilerIrInstr.AddrOf 4 3 1 (ast.AstType.I64))
+        (compiler_ir_types.CompilerIrInstr.StorePtr
+          (compiler_ir_types.CompilerIrValue.Var 4)
+          (compiler_ir_types.CompilerIrValue.Var stored)
           (ast.AstType.I64))
-        (compiler_ir_types.CompilerIrInstr.AddrOf 4 via 1)
         (compiler_ir_types.CompilerIrInstr.Load
           5
           (compiler_ir_types.CompilerIrValue.Var 4)
@@ -5959,19 +5943,18 @@
       (array-ref slots 0)
       (compiler_ir_types.CompilerIrBlock.Block
         (compiler_ir_types.compiler-ir-label "frame.copy.entry")
-        (compiler_ir_types.CompilerIrInstrSeq instrs 6)))
+        (compiler_ir_types.CompilerIrInstrSeq instrs 5)))
     (compiler_ir_types.CompilerIrBlockList.Array
       (compiler_ir_types.CompilerIrBlockSeq slots 1))))
 
-;; A frame address moved into an address-taken variable is in memory: loaded
-;; back through that variable's address it reaches the return (#11978 review).
-;; Through the address of the alloc itself the load reads no frame address.
+;; A frame address stored into another object is in memory: loaded back from
+;; there it reaches the return (#11978 review). A number stored there does not.
 (define (compiler-ir-smoke-frame-copy-failure) : i64
   (let
     [taken : compiler_ir_types.CompilerIrBlockList
-      (compiler-ir-smoke-frame-copy-blocks 3)]
+      (compiler-ir-smoke-frame-copy-blocks 2)]
     [plain : compiler_ir_types.CompilerIrBlockList
-      (compiler-ir-smoke-frame-copy-blocks 1)]
+      (compiler-ir-smoke-frame-copy-blocks 0)]
     (unless
       (compiler_ir_types.compiler-ir-blocks-frame-may-escape? (& taken))
       (return 1))
@@ -6040,10 +6023,10 @@
           1
           (compiler_ir_types.CompilerIrValue.Var 0)
           (ast.AstType.I64))
-        (compiler_ir_types.CompilerIrInstr.AddrOf 2 1 1))]
+        (compiler_ir_types.CompilerIrInstr.AddrOf 2 1 1 (ast.AstType.I64)))]
     [allocation : compiler_ir_types.CompilerIrInstrSeq
       (compiler_ir_types.compiler-ir-instr-seq1
-        (compiler_ir_types.CompilerIrInstr.Alloc 0 (ast.AstType.I64)))]
+        (compiler_ir_types.CompilerIrInstr.AddrOf 0 1 1 (ast.AstType.I64)))]
     [plain-block : compiler_ir_types.CompilerIrBlock
       (compiler_ir_types.CompilerIrBlock.Block
         0
@@ -6549,9 +6532,9 @@
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]
   [none : i64]) : i64
   (match instr
-    [(or (Mov dst _ _) (Alloc dst _) (AddrOf dst _ _) (Lend dst _ _)
-         (Gep dst _ _ _) (Load dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _)
-         (BinOp dst _ _ _ _) (UnOp dst _ _ _) (LaneId dst _ _) (Splat dst _ _ _)
+    [(or (Mov dst _ _) (AddrOf dst _ _ _) (Lend dst _ _) (Gep dst _ _ _)
+         (Load dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _) (BinOp dst _ _ _ _)
+         (UnOp dst _ _ _) (LaneId dst _ _) (Splat dst _ _ _)
          (VectorReduce dst _ _ _ _) (MaskBinOp dst _ _ _ _) (MaskNot dst _ _)
          (MaskReduce dst _ _ _) (VectorLoad dst _ _ _ _) (TailMask dst _ _ _)
          (EntryArgc dst) (EntryArgv dst) (EntryEnvp dst) (CpuId dst _ _ _)
@@ -6624,11 +6607,7 @@
         100
         100)
       (compiler-ir-smoke-dst-or-check
-        (compiler_ir_types.CompilerIrInstr.Alloc 101 t0)
-        101
-        101)
-      (compiler-ir-smoke-dst-or-check
-        (compiler_ir_types.CompilerIrInstr.AddrOf 102 0 1)
+        (compiler_ir_types.CompilerIrInstr.AddrOf 102 0 1 t0)
         102
         102)
       (compiler-ir-smoke-dst-or-check

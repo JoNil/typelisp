@@ -729,7 +729,6 @@
         (let
           [value : ir.CompilerIrValue (ir-text-value! cur)]
           (Mov dst value (ir-text-typed! cur)))]
-      [(string.eq op "alloc") (Alloc dst (ir-text-type! cur))]
       [(string.eq op "addr_of")
         (let
           [source : i64 (ir-text-var! cur)]
@@ -737,7 +736,7 @@
             (begin
               (ir-text-expect! cur "storage")
               (ir-text-int! cur))]
-          (AddrOf dst source words))]
+          (AddrOf dst source words (ir-text-typed! cur)))]
       [(string.eq op "lend")
         (let
           [value : ir.CompilerIrValue (ir-text-value! cur)]
@@ -1467,8 +1466,7 @@
   (define (ir-text-every-form) : String
     "entry:
   %1 = mov 5 : i64
-  %2 = alloc (Array i64 4)
-  %3 = addr_of %2 storage 1
+  %3 = addr_of %2 storage 4 : (Array i64 4)
   %99 = lend %0 : i64
   %4 = gep %3, 8 : i64
   %5 = load %4 : i64

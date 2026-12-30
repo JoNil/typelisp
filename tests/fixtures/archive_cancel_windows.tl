@@ -132,9 +132,9 @@
     [prefix (string.copy (& lib.request))]
     [txn (gen.txn (gen.no-faults))]
     [dir
-      (match (pg.begin-scratch! (&mut txn) root)
-        [(StageDir path) path]
-        [(StageFailed why) (io.panic why)])]
+      (match (pg.create-build-scratch! root)
+        [(ScratchOk path) path]
+        [(ScratchErr why) (io.panic why)])]
     [pub
       (pg.LibraryPublication
         (stage! root (& dir) "a.s" "assembly" "archive_cancel.s")
@@ -155,6 +155,8 @@
           "archive_cancel.lib.runtime-inputs")
         (stage! root (& dir) "t.tlci" "tlci" "archive_cancel.tlci")
         (stage! root (& dir) "l" "lint" "archive_cancel.lib.lint")
+        (string.copy (& lib.meta.opt))
+        (string.copy (& lib.meta.debug))
         false
         true
         true
@@ -163,13 +165,25 @@
     (test.assert-true
       (pg.verify-library! (&mut lib) (& replacement) (& prefix) true)
       "replacement selection")
-    (stage-file!
-      (&mut txn)
-      (& pub.assembly)
-      (pg.component-path (& replacement) (& lib.runtime) 0))
+    (test.assert-string-eq
+      (& (array-ref lib.runtime 0).role)
+      "archive"
+      "replacement archive role")
+    (test.assert-string-eq
+      (& (array-ref lib.runtime 1).role)
+      "assembly"
+      "replacement assembly role")
+    (test.assert-string-eq
+      (& (array-ref lib.metadata 0).role)
+      "interface"
+      "replacement interface role")
     (stage-file!
       (&mut txn)
       (& pub.archive)
+      (pg.component-path (& replacement) (& lib.runtime) 0))
+    (stage-file!
+      (&mut txn)
+      (& pub.assembly)
       (pg.component-path (& replacement) (& lib.runtime) 1))
     (stage-file!
       (&mut txn)
@@ -191,7 +205,6 @@
     (set! registration (build.build-package-publication-cancel-enter))
     (test.assert-true (> registration 0) "register production console handler")
     (match (pg.commit-library!
-      (&mut txn)
       (&mut lib)
       (&mut pub)
       (& prefix)

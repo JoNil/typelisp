@@ -179,9 +179,9 @@ commands
   silent
   if !\$sent
     if (long) \$rax == -38
-      set \$at_publication_rename = \$_regex((char *) \$rsi, "^[.]stage-[0-9]+-[0-9]+\$") && \$_regex((char *) \$r10, "^[0-9a-f]{64}\$")
+      set \$at_publication_rename = \$_regex((char *) \$rsi, "^[.](tl-)?stage-[0-9]+-[0-9a-f]+(-[0-9]+)?\$") && \$_regex((char *) \$r10, "^[0-9a-f]{64}\$")
     else
-      if \$at_publication_rename && (long) \$rax == 0
+      if (long) \$rax == 0 && (\$at_publication_rename || (\$_regex((char *) \$rsi, "^[.](tl-)?stage-[0-9]+-[0-9a-f]+(-[0-9]+)?\$") && \$_regex((char *) \$r10, "^[0-9a-f]{64}\$")))
         set \$published = \$published + 1
       end
       if \$published == $generation_index
@@ -255,7 +255,7 @@ GDB
         fail "retry kept the old archive"
     fi
     [ ! -e "$out/archive_cancel.tlci" ] || fail "retry failed to retire the TLCI"
-    [ -z "$(find "$out" -name '*.stage-*')" ] || fail "retry left a staging directory"
+    [ -z "$(find "$out" -name '*.stage-*' -o -name '.tl-stage-*' -o -name '.tl-scratch-*')" ] || fail "retry left a staging directory"
     "$@" > "$case_dir/fresh.ndjson"
     grep '"artifact_kind":"static-library".*"state":"fresh"' "$case_dir/fresh.ndjson"
 }
@@ -341,9 +341,9 @@ commands
   silent
   if !\$sent
     if (long) \$rax == -38
-      set \$at_publication_rename = \$_regex((char *) \$rsi, "^[.]stage-[0-9]+-[0-9]+\$") && \$_regex((char *) \$r10, "^[0-9a-f]{64}\$")
+      set \$at_publication_rename = \$_regex((char *) \$rsi, "^[.](tl-)?stage-[0-9]+-[0-9a-f]+(-[0-9]+)?\$") && \$_regex((char *) \$r10, "^[0-9a-f]{64}\$")
     else
-      if \$at_publication_rename && (long) \$rax == 0
+      if (long) \$rax == 0 && (\$at_publication_rename || (\$_regex((char *) \$rsi, "^[.](tl-)?stage-[0-9]+-[0-9a-f]+(-[0-9]+)?\$") && \$_regex((char *) \$r10, "^[0-9a-f]{64}\$")))
         set \$published = \$published + 1
       end
       if \$published == 2
@@ -390,7 +390,7 @@ GDB
     cmp -s "$concurrent/old.a" "$out/libarchive_cancel.a" &&
         fail "concurrent successful build left the old archive"
     diff -r "$concurrent/committed" "$out"
-    [ -z "$(find "$out" -name '*.stage-*')" ] || fail "concurrent build left a stage"
+    [ -z "$(find "$out" -name '*.stage-*' -o -name '.tl-stage-*' -o -name '.tl-scratch-*')" ] || fail "concurrent build left a stage"
     cp "$concurrent/success.tl" "$source"
     "$@" > "$concurrent/fresh.ndjson"
     grep '"artifact_kind":"static-library".*"state":"fresh"' "$concurrent/fresh.ndjson"

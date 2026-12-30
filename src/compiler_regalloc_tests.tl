@@ -7491,7 +7491,7 @@
           (ir.compiler-ir-label "entry")
           (ir.compiler-ir-instr-seq3
             (irt.instr "%0 = mov 7 : i64")
-            (AddrOf 1 0 1)
+            (AddrOf 1 0 1 (I64))
             (Return No))))
       Ordinary
       false)))
@@ -11275,7 +11275,7 @@
                 (compiler-reg-test-instr-seq-prepend
                   (Mov 5 (I64 5) (compiler-reg-i64-ty))
                   (compiler-reg-test-instr-seq-prepend
-                    (AddrOf 6 3 1)
+                    (AddrOf 6 3 1 (I64))
                     (compiler-reg-test-instr-seq-prepend
                       (TailMask 7 (Var 5) (Var 5) 4)
                       (compiler-reg-test-instr-seq-prepend
@@ -14993,11 +14993,9 @@
   (irt.func
     "function @storage_ranges() -> unit vars 6 {
      entry:
-       %1 = alloc BigStorage
-       %2 = addr_of %1 storage 2
+       %2 = addr_of %1 storage 2 : BigStorage
        store_ptr %2, 11 : i64
-       %4 = alloc BigStorage
-       %5 = addr_of %4 storage 2
+       %5 = addr_of %4 storage 2 : BigStorage
        store_ptr %5, 22 : i64
        return
      }"))
@@ -15013,14 +15011,12 @@
      entry:
        branch %0, left, right
      left:
-       %2 = alloc StackOnlyStorage
-       %3 = addr_of %2 storage 2
+       %3 = addr_of %2 storage 2 : StackOnlyStorage
        %4 = add 10, 1 : i64
        store_ptr %3, %4 : i64
        jump join
      right:
-       %6 = alloc StackOnlyStorage
-       %7 = addr_of %6 storage 2
+       %7 = addr_of %6 storage 2 : StackOnlyStorage
        %8 = add 20, 2 : i64
        store_ptr %7, %8 : i64
        jump join
@@ -15035,11 +15031,9 @@
   (irt.func
     "function @stack_only_storage_escape() -> unit vars 7 {
      entry:
-       %1 = alloc StackOnlyEscape
-       %2 = addr_of %1 storage 2
+       %2 = addr_of %1 storage 2 : StackOnlyEscape
        store_ptr %2, 11 : i64
-       %4 = alloc StackOnlyEscape
-       %5 = addr_of %4 storage 2
+       %5 = addr_of %4 storage 2 : StackOnlyEscape
        store_ptr %5, 22 : i64
        %6 = call escape(%2) : unit
        return
@@ -15997,15 +15991,13 @@
         (str_cat.str-cat
           "function @packed_storage() -> u64 vars 10 {
            entry:
-             %1 = alloc PackedStorage
-             %2 = addr_of %1 storage 2
+             %2 = addr_of %1 storage 2 : PackedStorage
              %3 = gep %2, 0 : u8
              %4 = mov %3 : u64
              %5 = pack "
           words
           " : Pair
-             %7 = alloc PackedStorage
-             %8 = addr_of %7 storage 2
+             %8 = addr_of %7 storage 2 : PackedStorage
              store_ptr %8, 99 : i64
              %9 = word %5, 0 : u64
              return %9
@@ -16101,10 +16093,7 @@
       (ir.compiler-ir-instr-builder-with-capacity 12)]
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      (ir.CompilerIrInstr.Alloc 1 (deref (& big))))
-    (ir.compiler-ir-instr-builder-push!
-      (&mut builder)
-      (ir.CompilerIrInstr.AddrOf 2 1 2))
+      (ir.CompilerIrInstr.AddrOf 2 1 2 (deref (& big))))
     (if structural?
       (ir.compiler-ir-instr-builder-push!
         (&mut builder)
@@ -16150,10 +16139,7 @@
       unit)
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      (ir.CompilerIrInstr.Alloc 6 big))
-    (ir.compiler-ir-instr-builder-push!
-      (&mut builder)
-      (ir.CompilerIrInstr.AddrOf 7 6 2))
+      (ir.CompilerIrInstr.AddrOf 7 6 2 big))
     (if structural?
       (ir.compiler-ir-instr-builder-push!
         (&mut builder)
@@ -16359,15 +16345,15 @@
           "entry:\n"
           (if group?
             "%1 = pack [1, 24] : (Tuple i64 i64)\n"
-            "%1 = alloc Pair\n")
-          "%2 = addr_of %1 storage 2\n%9 = gep %2, 8 : u8\n"
+            "")
+          "%2 = addr_of %1 storage 2 : Pair\n%9 = gep %2, 8 : u8\n"
           (if overlap?
             ""
             "%8 = load %9 : i64\n")
           (if group?
             "%5 = pack [1, 1] : (Tuple i64 i64)\n"
-            "%5 = alloc Pair\n")
-          "%6 = addr_of %5 storage 2\n%7 = load %6 : i64\n"
+            "")
+          "%6 = addr_of %5 storage 2 : Pair\n%7 = load %6 : i64\n"
           (if overlap?
             "%8 = load %9 : i64\n"
             "")
@@ -16933,9 +16919,10 @@
           [(Remap remap slots _ _ _)
             (and
               (= assignment-count 0)
-              ;; Each arm has an object, and one id (%1, %5) nothing names.
+              ;; Each arm has an object, which is never live, and one id
+              ;; (%1, %5) nothing names.
               (= ineligible-count 2)
-              (= interval-count (- vars 2))
+              (= interval-count (- vars 4))
               (< slots vars)
               (= (array-ref remap 0) 0)
               (>= (array-ref remap 2) 1)
@@ -17004,7 +16991,7 @@
         "function @address_join(flag=%0:bool) -> i64 vars 8 {
          entry:
            %1 = mov 1 : i64
-           %2 = addr_of %1 storage 1
+           %2 = addr_of %1 storage 1 : Pair
            branch %0, left, right
          left:
            %3 = load %2 : i64
@@ -17059,7 +17046,7 @@
           [(Remap remap _ _ _ _)
             (and
               (= assignment-count 0)
-              (= interval-count (- vars 2))
+              (= interval-count (- vars 4))
               (not (= (array-ref remap 0) (array-ref remap 3)))
               (not (= (array-ref remap 1) (array-ref remap 4))))]
           [(None) false])])))
@@ -19040,13 +19027,12 @@
           [_ unit])))
     count))
 
-;; Every instruction except allocation, bounds checks, CPU queries, calls,
-;; jumps and phis.
+;; Every instruction except bounds checks, CPU queries, calls, jumps and phis.
 (define (compiler-reg-backend-win64-extra-clobber-instr?
   [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
-    [(or (Alloc _ _) (BoundsCheck _ _ _) (CpuId _ _ _ _) (Xgetbv _ _)
-         (Syscall _ _) (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
+    [(or (BoundsCheck _ _ _) (CpuId _ _ _ _) (Xgetbv _ _) (Syscall _ _)
+         (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
          (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
          (TailCall _ _ _) (TailCallIndirect _ _ _) (Jump _) (Phi _ _ _))
       false]
@@ -20360,7 +20346,7 @@
             (ast.AstType.String)))
         (ir.compiler-ir-instr-builder-push!
           (&mut ib)
-          (ir.CompilerIrInstr.AddrOf 2 0 2))
+          (ir.CompilerIrInstr.AddrOf 2 0 2 (ast.AstType.String)))
         (ir.compiler-ir-instr-builder-push!
           (&mut ib)
           (ir.ir-call
@@ -20379,7 +20365,7 @@
             (ast.AstType.String)))
         (ir.compiler-ir-instr-builder-push!
           (&mut ib)
-          (ir.CompilerIrInstr.AddrOf 3 1 2))
+          (ir.CompilerIrInstr.AddrOf 3 1 2 (ast.AstType.String)))
         (ir.compiler-ir-instr-builder-push!
           (&mut ib)
           (ir.ir-call
@@ -20689,7 +20675,7 @@
 
 (test
   reg-entry-projects-only-unobserved-parameter-storage
-  ;; All three pairs are initially eligible from their ABI positions. AddrOf
+  ;; All three pairs are initially eligible from their ABI positions. Lend
   ;; observes %1's home, so it stays a group. %0 and %2 are only read through
   ;; word projections, including %2's second word after the branch, so both
   ;; split into scalar parameters.
@@ -20701,7 +20687,7 @@
          %3 = word %0, 1 : i64
          %4 = word %1, 0 : u64
          %5 = word %2, 0 : u64
-         %6 = addr_of %1 storage 2
+         %6 = lend %1 : String
          %7 = eq %4, %5 : u64
          branch %7, late, done
        late:
@@ -21509,14 +21495,12 @@
                entry:
                  branch %0, left, right
                left:
-                 %2 = alloc BigBuf
-                 %3 = addr_of %2 storage 2
+                 %3 = addr_of %2 storage 2 : BigBuf
                  %4 = call tl_mem_fill8(%3, 2, 0) : unit
                  %5 = call nc_fwd(%3, %3) : i64
                  jump join
                right:
-                 %7 = alloc BigBuf
-                 %8 = addr_of %7 storage 2
+                 %8 = addr_of %7 storage 2 : BigBuf
                  %9 = call tl_array_zero(%8, 16) : unit
                  %10 = call nc_fwd(%8, %8) : i64
                  jump join
@@ -21530,13 +21514,11 @@
                entry:
                  branch %0, left, right
                left:
-                 %2 = alloc BigBuf
-                 %3 = addr_of %2 storage 2
+                 %3 = addr_of %2 storage 2 : BigBuf
                  %4 = call nc_trans(%3) : i64
                  jump join
                right:
-                 %6 = alloc BigBuf
-                 %7 = addr_of %6 storage 2
+                 %7 = addr_of %6 storage 2 : BigBuf
                  %8 = call nc_fwd(%7, %7) : i64
                  jump join
                join:
@@ -21549,14 +21531,12 @@
                entry:
                  branch %0, left, right
                left:
-                 %3 = alloc BigBuf
-                 %4 = addr_of %3 storage 2
+                 %4 = addr_of %3 storage 2 : BigBuf
                  %5 = cast %4 : (Array i64 2) to u64
                  %6 = call tl_mem_fill8(%1, 2, %5) : unit
                  jump join
                right:
-                 %8 = alloc BigBuf
-                 %9 = addr_of %8 storage 2
+                 %9 = addr_of %8 storage 2 : BigBuf
                  %10 = call tl_array_zero(%9, 16) : unit
                  %11 = call nc_fwd(%9, %9) : i64
                  jump join
@@ -21644,15 +21624,13 @@
       (irt.func
         "function @multi_addr_disjoint() -> i64 vars 12 {
          entry:
-           %1 = alloc MultiBuf
-           %2 = addr_of %1 storage 2
+           %2 = addr_of %1 storage 2 : MultiBuf
            store_ptr %2, 11 : i64
-           %3 = addr_of %1 storage 1
+           %3 = addr_of %1 storage 2 : MultiBuf
            %4 = load %3 : i64
-           %6 = alloc MultiBuf
-           %7 = addr_of %6 storage 2
+           %7 = addr_of %6 storage 2 : MultiBuf
            store_ptr %7, 22 : i64
-           %8 = addr_of %6 storage 1
+           %8 = addr_of %6 storage 2 : MultiBuf
            %9 = load %8 : i64
            %10 = add %4, %9 : i64
            return %10
@@ -21661,13 +21639,11 @@
       (irt.func
         "function @multi_addr_overlap() -> i64 vars 12 {
          entry:
-           %1 = alloc MultiBuf
-           %2 = addr_of %1 storage 2
+           %2 = addr_of %1 storage 2 : MultiBuf
            store_ptr %2, 11 : i64
-           %6 = alloc MultiBuf
-           %7 = addr_of %6 storage 2
+           %7 = addr_of %6 storage 2 : MultiBuf
            store_ptr %7, 22 : i64
-           %3 = addr_of %1 storage 1
+           %3 = addr_of %1 storage 2 : MultiBuf
            %4 = load %3 : i64
            %9 = load %7 : i64
            %10 = add %4, %9 : i64
@@ -21677,17 +21653,15 @@
       (irt.func
         "function @multi_addr_loop(n=%0:i64) -> i64 vars 14 {
          entry:
-           %2 = alloc MultiBuf
-           %3 = addr_of %2 storage 2
+           %3 = addr_of %2 storage 2 : MultiBuf
            store_ptr %3, 7 : i64
            jump loop
          loop:
            %4 = phi [0, entry], [%12, loop] : i64
-           %5 = addr_of %2 storage 1
+           %5 = addr_of %2 storage 2 : MultiBuf
            %6 = load %5 : i64
            store_ptr %5, %6 : i64
-           %8 = alloc MultiBuf
-           %9 = addr_of %8 storage 2
+           %9 = addr_of %8 storage 2 : MultiBuf
            store_ptr %9, 99 : i64
            %12 = add %4, 1 : i64
            %13 = lt %12, %0 : i64
@@ -21759,32 +21733,30 @@
       (and
         (>= (array-ref remap-d 1) 1)
         (= (array-ref remap-d 1) (array-ref remap-d 6)))
-      "multiple AddrOfs of one Alloc run merge and still reuse disjoint storage")
+      "multiple AddrOfs of one object merge and still reuse disjoint storage")
     (test.assert-true
       (compiler-reg-two-word-objects-apart? (& remap-o) 1 6)
       "interleaved storage between two AddrOfs of the first run does not alias")
     (test.assert-true
       (compiler-reg-two-word-objects-apart? (& remap-l) 2 8)
       "loop-carried multi-AddrOf storage extends across the backedge and does not alias"))
-  ;; Regression (a): Alloc s at pos 0 of loop header B0 (`range-starts == hdr-start == 0`)
-  ;; with Alloc t in B1 -> B0 must extend s across the backedge so s and t do not alias.
-  ;; Regression (b): Alloc t in B0, Alloc s + p1=AddrOf s in B1 -> B0, p2=AddrOf s in B2
+  ;; Regression (a): AddrOf s at pos 0 of loop header B0 (`range-starts == hdr-start == 0`)
+  ;; with AddrOf t in B1 -> B0 must extend s across the backedge so s and t do not alias.
+  ;; Regression (b): AddrOf t in B0, p1=AddrOf s in B1 -> B0, p2=AddrOf s in B2
   ;; must extend s backward to hdr-start so s and t do not alias.
   (let
     [hdr-zero-fn : ir.CompilerIrFunction
       (irt.func
         "function @multi_addr_hdr_zero(n=%0:i64) -> i64 vars 12 {
          b0:
-           %2 = alloc MultiBuf
-           %3 = addr_of %2 storage 2
+           %3 = addr_of %2 storage 2 : MultiBuf
            store_ptr %3, 7 : i64
-           %4 = addr_of %2 storage 1
+           %4 = addr_of %2 storage 2 : MultiBuf
            %5 = load %4 : i64
            %6 = lt %5, %0 : i64
            branch %6, b1, b2
          b1:
-           %8 = alloc MultiBuf
-           %9 = addr_of %8 storage 2
+           %9 = addr_of %8 storage 2 : MultiBuf
            store_ptr %9, 99 : i64
            jump b0
          b2:
@@ -21794,19 +21766,17 @@
       (irt.func
         "function @multi_addr_backward_hdr(n=%0:i64) -> i64 vars 14 {
          b0:
-           %2 = alloc MultiBuf
-           %3 = addr_of %2 storage 2
+           %3 = addr_of %2 storage 2 : MultiBuf
            store_ptr %3, 11 : i64
            %4 = load %3 : i64
            %5 = lt %4, %0 : i64
            branch %5, b1, b2
          b1:
-           %7 = alloc MultiBuf
-           %8 = addr_of %7 storage 2
+           %8 = addr_of %7 storage 2 : MultiBuf
            store_ptr %8, 22 : i64
            jump b0
          b2:
-           %9 = addr_of %7 storage 1
+           %9 = addr_of %7 storage 2 : MultiBuf
            %10 = load %9 : i64
            return %10
          }")]
@@ -21853,10 +21823,10 @@
           0)])
     (test.assert-true
       (compiler-reg-two-word-objects-apart? (& remap-hz) 2 8)
-      "multi-AddrOf Alloc at pos 0 of loop header extends across backedge and does not alias latch Alloc")
+      "multi-AddrOf object at pos 0 of loop header extends across backedge and does not alias latch object")
     (test.assert-true
       (compiler-reg-two-word-objects-apart? (& remap-bh) 2 7)
-      "multi-AddrOf spanning latch to exit extends backward to loop header and does not alias header Alloc")))
+      "multi-AddrOf spanning latch to exit extends backward to loop header and does not alias header object")))
 
 (test
   regalloc-spilled-addr-of-remat-drops-slot
@@ -21865,8 +21835,7 @@
       (irt.func
         "function @spilled_addr_remat() -> i64 vars 6 {
          entry:
-           %0 = alloc i64
-           %1 = addr_of %0 storage 1
+           %1 = addr_of %0 storage 1 : i64
            store_ptr %1, 41 : i64
            %2 = load %1 : i64
            %3 = add %2, 1 : i64
@@ -21921,7 +21890,7 @@
         "function @remat_vec_subslot() -> i64 vars 4 {
          entry:
            %0 = vector_load 0, 0 lanes 4 : i64
-           %1 = addr_of %0 storage 1
+           %1 = addr_of %0 storage 1 : i64
            store_ptr %1, 41 : i64
            %2 = load %1 : i64
            %3 = load %1 : i64
@@ -21980,7 +21949,7 @@
                     (= (array-ref remat-src r1) r0))
                   "remat-addr-of alongside 4-word vector where frame-slots >= vars never collides with vector sub-slots"))]
             [(None) (test.assert-true false "expected vector remat coloring")]))]))
-  ;; Regression: remat-addr-of alongside two 2-slot color-groups (one AddrOf'd)
+  ;; Regression: remat-addr-of of a lent 2-slot color-group beside another
   ;; where frame-slots >= vars stays strictly >= frame-slots and never collides
   ;; with group slots or group var ids.
   (let
@@ -21988,9 +21957,9 @@
       (irt.func
         "function @remat_color_group() -> i64 vars 4 {
          entry:
-           %0 = alloc i64
-           %1 = alloc i64
-           %2 = addr_of %0 storage 1
+           %0 = mov 7 : i64
+           %1 = mov 8 : i64
+           %2 = lend %0 : i64
            store_ptr %2, 11 : i64
            %3 = load %2 : i64
            return %3
@@ -23234,7 +23203,7 @@
         (irt.func
           "function @xmm_loop_addrof(n=%0:i64, x=%1:f32) -> f32 vars 11 {
          entry:
-           %10 = addr_of %1 storage 1
+           %10 = addr_of %1 storage 1 : i64
            %2 = call @ext_ptr(%10) : f32
            jump pre
          pre:

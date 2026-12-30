@@ -1842,8 +1842,8 @@
                     (match (compiler_ir_types.compiler-ir-instr-seq-borrow
                       instrs
                       j)
-                      [(or (Alloc _ ty) (Mov _ _ ty) (Load _ _ ty) (Phi _ _ ty)
-                           (Pack _ _ ty) (Word _ _ _ ty))
+                      [(or (AddrOf _ _ _ ty) (Mov _ _ ty) (Load _ _ ty)
+                           (Phi _ _ ty) (Pack _ _ ty) (Word _ _ _ ty))
                         (compiler-backend-abi-memory-size-ref
                           type-segment-bases
                           ty)]
@@ -2781,8 +2781,7 @@
           collections))]
     [(Pack _ words _)
       (compiler-backend-collect-value-seq-collections! collections words)]
-    [(or (Alloc _ _) (AddrOf _ _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _)
-         (Jump _))
+    [(or (AddrOf _ _ _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _) (Jump _))
       unit]
     [(LaneId _ lanes elem-ty)
       (compiler-backend-collect-lane-id-collections! collections lanes elem-ty)]

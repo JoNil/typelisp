@@ -2819,9 +2819,6 @@
 (defenum LowerAlloc
   (Alloc LowerState i64))
 
-(defenum LowerInlineStorage
-  (Storage LowerState i64))
-
 (defenum LowerLabel
   (Label LowerState i64))
 
@@ -10081,12 +10078,14 @@
   (outer LowerIdSet))
 
 (define (lower-spmd-declared-name [c : tc_core.TcContext] [n : i64]) : i64
-  (tc_core.macro-hygiene-global-name-id
-    (tc_core.tc-context-macro-state c)
-    n
-    (tc_core.MacroHygieneContext -1 (tc_core.tc-context-module-id c) -1 c 0)
-    false
-    false))
+  (let
+    [m : i64 (tc_core.tc-context-module-id c)]
+    (tc_core.macro-hygiene-global-name-id
+      (tc_core.tc-context-macro-state c)
+      n
+      (tc_core.MacroHygieneContext -1 m m -1 -1 c 0)
+      false
+      false)))
 
 ;; Free name N in spliced helper C: qualify when caller or enclosing arms bind
 ;; it, or caller resolves it differently or not at all (#11742).
@@ -16988,7 +16987,7 @@
     [(lower-type-inline-storage? ctx ty) (U64)]
     [else (lower-one-word-register-storage-type ctx ty)]))
 
-;; The type a home's storage is reserved with. `Alloc` states what the storage
+;; The type a home's storage is reserved with. `AddrOf` states what the storage
 ;; holds, and passes read a reference or a memory aggregate there as the object
 ;; itself. Such a value is an address, so its home holds a plain word.
 (define (lower-home-storage-type
@@ -17049,7 +17048,7 @@
     [(Some ty) ty]
     [(No)
       (match instr
-        [(or (Alloc _ _) (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _)) (U64)]
+        [(or (AddrOf _ _ _ _) (Lend _ _ _) (Gep _ _ _ _)) (U64)]
         [_
           (io.panic
             "lower: the address of a local that holds no scalar was taken")])]))
@@ -17136,14 +17135,14 @@
           (if (lower-type-register-group? ctx (& ty))
             2
             1)]
-        (match (lower-reserve-inline-object
-          state
-          slots
-          (& (lower-home-storage-type ctx (& ty))))
-          [(Storage reserved storage-var)
-            (lower-state-emit
-              reserved
-              (AddrOf (array-ref homes.addresses local-id) storage-var slots))
+        (match (lower-state-alloc-var state)
+          [(Alloc allocated object)
+            (lower-emit-object-address
+              allocated
+              (array-ref homes.addresses local-id)
+              object
+              slots
+              (& (lower-home-storage-type ctx (& ty))))
             unit]))))
   (for [at (iterator.range 0 params.len)]
     (match (ir.compiler-ir-param-seq-borrow params at)
@@ -18490,17 +18489,18 @@
   (lower-inline-storage-slot-count
     (tc_core.tc-inline-layout-add size (- (tc_core.tc-max-i64 8 align) 8))))
 
-;; One `Alloc` for the whole object: `compiler-ir-object-words`.
-(define (lower-reserve-inline-object
+;; Reserves `slots` words of the frame under the unused id `object`, and defines
+;; `address` as their address.
+(define (lower-emit-object-address
   [state : LowerState]
+  [address : i64]
+  [object : i64]
   [slots : i64]
-  [ty : (& ast.AstType)]) : LowerInlineStorage
-  (match (lower-state-alloc-var state)
-    [(Alloc allocated var-id)
-      (let
-        [data (lower-state-box allocated)]
-        (+= (deref data).frame-words slots))
-      (Storage (lower-state-emit allocated (Alloc var-id (deref ty))) var-id)]))
+  [ty : (& ast.AstType)]) : LowerState
+  (let
+    [data (lower-state-box state)]
+    (+= (deref data).frame-words slots)
+    (lower-state-emit state (AddrOf address object slots (deref ty)))))
 
 (define (lower-frame-too-big-message) : String
   (str_cat.str-cat "lower: " (ir.compiler-ir-frame-limit-message)))
@@ -18509,13 +18509,13 @@
   [state : LowerState]
   [slots : i64]
   [ty : (& ty ast.AstType)]) : LowerExpr
-  (match (lower-reserve-inline-object state slots ty)
-    [(Storage storage-state storage-var)
-      (match (lower-state-alloc-var storage-state)
+  (match (lower-state-alloc-var state)
+    [(Alloc object-alloc object)
+      (match (lower-state-alloc-var object-alloc)
         [(Alloc addr-alloc addr-var)
           (Expr
             (lower-state-storage-root-note!
-              (lower-state-emit addr-alloc (AddrOf addr-var storage-var slots))
+              (lower-emit-object-address addr-alloc addr-var object slots ty)
               addr-var
               lower-storage-kind-fresh)
             (Var addr-var)

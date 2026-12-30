@@ -142,7 +142,7 @@
         cold?)]))
 
 (define (private-body [tail : String]) : String
-  (str_cat.str-cat "%2 = alloc SretValue\n%3 = addr_of %2 storage 3\n" tail))
+  (str_cat.str-cat "%3 = addr_of %2 storage 3 : SretValue\n" tail))
 
 ;; declaration: 0=unavailable, 1=internal, 2=C, 3=known ordinary function.
 (define (catalog [declaration : i64]) : ir.CompilerIrReturnStorageIndex
@@ -577,14 +577,14 @@
         (case?
           1
           ""
-          "%2 = alloc SretValue\n%3 = addr_of %2 storage 1\n%4 = call make([sret arg 0] %3) : u64"
+          "%3 = addr_of %2 storage 1 : SretValue\n%4 = call make([sret arg 0] %3) : u64"
           -1))
       6]
     [(not
         (case?
           1
           ""
-          "%2 = alloc WrongValue\n%3 = addr_of %2 storage 3\n%4 = call make([sret arg 0] %3) : u64"
+          "%3 = addr_of %2 storage 3 : WrongValue\n%4 = call make([sret arg 0] %3) : u64"
           -1))
       7]
     [(not
@@ -678,7 +678,7 @@
         (case?
           1
           ""
-          "%0 = alloc SretValue\n%1 = alloc SretValue\n%2 = alloc SretValue\n%3 = addr_of %2 storage 3\n%4 = call make([sret arg 0] %3) : u64"
+          "%3 = addr_of %2 storage 3 : SretValue\n%4 = call make([sret arg 0] %3) : u64"
           1))
       21]
     [(not
@@ -686,7 +686,7 @@
           1
           ""
           (private-body
-            "%5 = addr_of %2 storage 1\n%4 = call make([sret arg 0] %3) : u64")
+            "%5 = addr_of %2 storage 1 : SretValue\n%4 = call make([sret arg 0] %3) : u64")
           -1))
       22]
     [(not
@@ -702,7 +702,7 @@
         (case?
           1
           ""
-          "%2 = alloc SretValue\n%3 = addr_of %2 storage 4\n%4 = call make([sret arg 0] %3) : u64"
+          "%3 = addr_of %2 storage 4 : SretValue\n%4 = call make([sret arg 0] %3) : u64"
           1))
       24]
     [(not (authority-mutation-rejected? 0)) 25]
@@ -1066,8 +1066,7 @@
        }
        function @caller() -> u64 vars 10 {
        entry:
-         %4 = alloc SretValue
-         %5 = addr_of %4 storage 5
+         %5 = addr_of %4 storage 5 : SretValue
          %6 = add %5, 15 : u64
          %7 = bit_and %6, -16 : u64
          %8 = call make([sret arg 0] %7) : u64
@@ -1084,8 +1083,7 @@
        }
        function @caller() -> u64 vars 8 {
        entry:
-         %3 = alloc SretValue
-         %4 = addr_of %3 storage 4
+         %4 = addr_of %3 storage 4 : SretValue
          %5 = call make([sret arg 0] %4) : u64
          return %5
        }"
@@ -1100,8 +1098,7 @@
        }
        function @caller() -> u64 vars 9 {
        entry:
-         %3 = alloc SretValue
-         %4 = addr_of %3 storage 4
+         %4 = addr_of %3 storage 4 : SretValue
          %5 = add %4, 15 : u64
          %6 = bit_and %5, -16 : u64
          %7 = call make([sret arg 0] %6) : u64

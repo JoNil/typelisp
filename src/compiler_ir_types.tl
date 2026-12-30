@@ -1598,16 +1598,17 @@
 ;; non-defining, boxed dst-defining, and conditional-dst `SpmdCall`), with
 ;; oversized rare variants boxed and 8 wide variants carrying 8-byte
 ;; `CompilerIrType` to keep `CompilerIrInstr` at 64 bytes (one cache line):
-;;   0..27 : inline dst-defining variants (`dst : i64` at field 0)
-;;   28..44: non-defining variants
-;;   45..55: boxed dst-defining variants (`dst : i64` at field 0 of payload)
-;;   56    : `SpmdCall` (conditional dst)
+;;   0..26 : inline dst-defining variants (`dst : i64` at field 0)
+;;   27..43: non-defining variants
+;;   44..54: boxed dst-defining variants (`dst : i64` at field 0 of payload)
+;;   55    : `SpmdCall` (conditional dst)
 (defenum CompilerIrInstr
-  ;; --- 0..27: inline dst-defining (`dst : i64` at field 0) ---
+  ;; --- 0..26: inline dst-defining (`dst : i64` at field 0) ---
   (Mov i64 CompilerIrValue ast.AstType)
-  (Alloc i64 ast.AstType)
-  ;; The address of frame storage: the object of an `Alloc`, and its words.
-  (AddrOf i64 i64 i64)
+  ;; The address of a frame object: its id, its words and the type it holds.
+  ;; Nothing defines the id and nothing else names it. Each execution hands out
+  ;; the object with unspecified contents.
+  (AddrOf i64 i64 i64 ast.AstType)
   ;; The address of read-only storage that holds the operand's value for as long
   ;; as a pointer derived from the address lives. Nothing may write through it.
   (Lend i64 CompilerIrValue ast.AstType)
@@ -1645,7 +1646,7 @@
   ;; and the backend lowers the operations as register/slot word moves.
   (Pack i64 CompilerIrValueSeq ast.AstType)
   (Word i64 CompilerIrValue i64 ast.AstType)
-  ;; --- 28..44: non-defining ---
+  ;; --- 27..43: non-defining ---
   ;; Checked non-Copy move into an owned aggregate field/path. This is the
   ;; actual typed store, not a second proof-only record; raw/unsafe writes use
   ;; StorePtr and cannot establish an ownership edge.
@@ -1684,7 +1685,7 @@
   ;; The index is always a 64-bit tag, so it carries no type (and has no room
   ;; for one within the 64 bytes).
   (TotalEnumSwitch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64 i64)
-  ;; --- 45..55: boxed dst-defining (`dst : i64` at field 0 of payload) ---
+  ;; --- 44..54: boxed dst-defining (`dst : i64` at field 0 of payload) ---
   (VectorBinOp (Box CompilerIrInstrVectorBinOpPayload))
   ;; Lane-wise unary op. Only float `Sqrt` is produced today.
   (VectorUnOp (Box CompilerIrInstrVectorUnOpPayload))
@@ -1702,7 +1703,7 @@
   (VectorShuffle (Box CompilerIrInstrVectorShufflePayload))
   (CallIndirect (Box CompilerIrInstrCallIndirectPayload))
   (CallIndirectC (Box CompilerIrInstrCallIndirectCPayload))
-  ;; --- 56: conditional dst ---
+  ;; --- 55: conditional dst ---
   (SpmdCall (Box CompilerIrInstrSpmdCallPayload)))
 
 (defmacro (ir-gep [dst : Expr] [base : Expr] [off : Expr] [ty : Expr]) : Expr
@@ -2243,14 +2244,14 @@
   [instr : (& instr CompilerIrInstr)]
   [none : i64]) : i64
   (match instr
-    [(or (Mov dst _ _) (Alloc dst _) (AddrOf dst _ _) (Lend dst _ _)
-         (Gep dst _ _ _) (Load dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _)
-         (BinOp dst _ _ _ _) (UnOp dst _ _ _) (Pack dst _ _) (Word dst _ _ _)
-         (Call dst _ _ _) (Syscall dst _) (Phi dst _ _) (EntryArgc dst)
-         (EntryArgv dst) (EntryEnvp dst) (CpuId dst _ _ _) (Xgetbv dst _)
-         (Splat dst _ _ _) (VectorLoad dst _ _ _ _) (VectorReduce dst _ _ _ _)
-         (LaneId dst _ _) (TailMask dst _ _ _) (MaskNot dst _ _)
-         (MaskBinOp dst _ _ _ _) (MaskReduce dst _ _ _))
+    [(or (Mov dst _ _) (AddrOf dst _ _ _) (Lend dst _ _) (Gep dst _ _ _)
+         (Load dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _) (BinOp dst _ _ _ _)
+         (UnOp dst _ _ _) (Pack dst _ _) (Word dst _ _ _) (Call dst _ _ _)
+         (Syscall dst _) (Phi dst _ _) (EntryArgc dst) (EntryArgv dst)
+         (EntryEnvp dst) (CpuId dst _ _ _) (Xgetbv dst _) (Splat dst _ _ _)
+         (VectorLoad dst _ _ _ _) (VectorReduce dst _ _ _ _) (LaneId dst _ _)
+         (TailMask dst _ _ _) (MaskNot dst _ _) (MaskBinOp dst _ _ _ _)
+         (MaskReduce dst _ _ _))
       dst]
     [(or (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _)
          (BoundsCheck _ _ _) (VectorStore _) (PredicatedStore _)
@@ -2282,7 +2283,7 @@
 ;: The value type the instruction states for its destination: the type field
 ;: of a scalar result (a Cast's target, a comparison's `bool`, an SPMD call's
 ;: result type, a lanes-0 Select's type). `No` for instructions without a
-;: destination and for destinations that are addresses (Alloc, AddrOf, Lend, Gep),
+;: destination and for destinations that are addresses (AddrOf, Lend, Gep),
 ;: lane vectors or masks, or untyped machine results (Entry*, CpuId, Xgetbv,
 ;: Syscall).
 (define (compiler-ir-instr-dst-type-borrowed [instr : (& CompilerIrInstr)]) : ast.AstMaybeType
@@ -2307,18 +2308,17 @@
       (match (& payload.result)
         [(Unit) (No)]
         [(Value _ _ ty) (Some ty)])]
-    [(or (Alloc _ _) (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _)
-         (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _)
-         (BoundsCheck _ _ _) (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _)
-         (VectorUnOp _) (VectorPrefix _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
-         (MaskNot _ _ _) (VectorLoad _ _ _ _ _) (VectorStore _)
-         (PredicatedStore _) (PredicatedLoad _) (GatherLoad _) (VectorShuffle _)
-         (TailMask _ _ _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _)
-         (CpuId _ _ _ _) (Xgetbv _ _) (Syscall _ _) (CallCAbiStoreResult _)
-         (CallIndirectCAbiStoreResult _) (TailCall _ _ _) (Store _ _ _) (Jump _)
-         (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _)
-         (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
-         (TotalEnumSwitch _ _ _ _ _))
+    [(or (AddrOf _ _ _ _) (Lend _ _ _) (Gep _ _ _ _) (StoreOwned _ _ _)
+         (StorePtr _ _ _) (CopyBytes _ _ _) (BoundsCheck _ _ _) (LaneId _ _ _)
+         (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _) (VectorPrefix _)
+         (VectorCompare _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
+         (VectorLoad _ _ _ _ _) (VectorStore _) (PredicatedStore _)
+         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _) (TailMask _ _ _ _)
+         (EntryArgc _) (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _)
+         (Syscall _ _) (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
+         (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
+         (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       (No)]))
 
 (define (compiler-ir-instr-dst-type [instr : CompilerIrInstr]) : ast.AstMaybeType
@@ -2678,15 +2678,12 @@
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,scalar src ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Alloc dst ty)
-        (compiler_ir_types.CompilerIrInstr.Alloc
-          (compiler-ir-map-field dst ,@def-tail)
-          (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.AddrOf dst src _storage-words)
+      [(compiler_ir_types.CompilerIrInstr.AddrOf dst src _storage-words ty)
         (compiler_ir_types.CompilerIrInstr.AddrOf
           (compiler-ir-map-field dst ,@def-tail)
           src
-          _storage-words)]
+          _storage-words
+          (compiler-ir-map-field ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.Lend dst src ty)
         (compiler_ir_types.CompilerIrInstr.Lend
           (compiler-ir-map-field dst ,@def-tail)
@@ -3288,8 +3285,8 @@
         [(Some value) (,visit ,@contexts (Vector) value)]
         [(No) unit])
       (,visit ,@contexts (Scalar) (& payload.active-lanes))]
-    [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (AddrOf _ _ _) (EntryArgc _)
-         (EntryArgv _) (EntryEnvp _) (Lend _ _ _) (Gep _ _ _ _) (StorePtr _ _ _)
+    [(or (Jump _) (LaneId _ _ _) (AddrOf _ _ _ _) (EntryArgc _) (EntryArgv _)
+         (EntryEnvp _) (Lend _ _ _) (Gep _ _ _ _) (StorePtr _ _ _)
          (StoreOwned _ _ _) (VectorLoad _ _ _ _ _) (BinOp _ _ _ _ _)
          (BoundsCheck _ _ _) (TailMask _ _ _ _) (CpuId _ _ _ _)
          (CopyBytes _ _ _) (MaskBinOp _ _ _ _ _) (Mov _ _ _) (Cast _ _ _ _)
@@ -3400,8 +3397,8 @@
   [out : Expr]
   [fallback : Expr]) : Expr
   `(match ,instr
-    [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (AddrOf _ _ _) (EntryArgc _)
-         (EntryArgv _) (EntryEnvp _))
+    [(or (Jump _) (LaneId _ _ _) (AddrOf _ _ _ _) (EntryArgc _) (EntryArgv _)
+         (EntryEnvp _))
       (compiler-ir-short-use-pair ,mode _ _ _ _ ,vars? ,out)]
     [(or (Gep _ a b _) (StorePtr a b _) (StoreOwned a b _)
          (VectorLoad _ a b _ _))
@@ -3822,8 +3819,7 @@
   [contexts : Expr ...]) : unit
   `(match ,instr
     [(compiler_ir_types.CompilerIrInstr.Mov _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Alloc _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.AddrOf _ _ _storage-words) unit]
+    [(compiler_ir_types.CompilerIrInstr.AddrOf _ _ _storage-words _) unit]
     [(compiler_ir_types.CompilerIrInstr.Lend _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.Gep _ _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.Load _ _ _) unit]
@@ -6649,26 +6645,14 @@
 ;: `lend` of a constant, which has no var.
 (define (compiler-ir-instr-home-var [instr : (& instr CompilerIrInstr)]) : i64
   (match instr
-    [(or (AddrOf _ var _) (Lend _ (Var var) _)) var]
+    [(or (AddrOf _ var _ _) (Lend _ (Var var) _)) var]
     [_ -1]))
 
-;: The extent in 8-byte words of the frame object whose address `instrs[at]`
-;: forms, or 0 when it forms none. An object of n words is one `alloc v` with its
-;: `addr_of p, v storage n` right behind it; v names the whole object. The extent
-;: is `addr_of`'s: the type says what the object holds, not how large it is.
-(define (compiler-ir-object-words [instrs : (& CompilerIrInstrSeq)] [at : i64]) : i64
-  (match (& (array-ref instrs.slots at))
-    [(AddrOf _ base extent)
-      (let
-        [words : i64 extent]
-        (if (and
-          (> at 0)
-          (> words 0)
-          (match (& (array-ref instrs.slots (- at 1)))
-            [(Alloc var _) (= var base)]
-            [_ false]))
-          words
-          0))]
+;: The extent in 8-byte words of the frame object whose address `instr` forms, or
+;: 0 when it forms none. The type says what the object holds, not how large it is.
+(define (compiler-ir-object-words [instr : (& CompilerIrInstr)]) : i64
+  (match instr
+    [(AddrOf _ _ words _) words]
     [_ 0]))
 
 ;: The most bytes one function's frame can take. Its slots are addressed through a
@@ -6741,17 +6725,15 @@
     [_ false]))
 
 ;; Frame-destroying tail transfers need this conservative function-wide guard.
-;; AddrOf creates a pointer to this frame; Alloc is included even before an
-;; address is taken so storage-producing transformations remain conservative.
-;; With neither producer, moves, casts, projections and calls cannot acquire a
-;; pointer to this frame from valid input IR. This does not prove arbitrary IR
-;; valid or validate unsafe integer-to-pointer operations.
+;; AddrOf and Lend create a pointer to this frame. With neither producer, moves,
+;; casts, projections and calls cannot acquire a pointer to this frame from valid
+;; input IR. This does not prove arbitrary IR valid or validate unsafe
+;; integer-to-pointer operations.
 ;; Keep the classification exhaustive: a new instruction must make an explicit
 ;; decision about exposing local storage before tail transfers can use it.
 (define (compiler-ir-instr-exposes-frame? [instr : (& instr CompilerIrInstr)]) : bool
   (match instr
-    [(CompilerIrInstr.Alloc _ _) true]
-    [(CompilerIrInstr.AddrOf _ _ _storage-words) true]
+    [(CompilerIrInstr.AddrOf _ _ _storage-words _) true]
     [(CompilerIrInstr.Lend _ _ _) true]
     [(CompilerIrInstr.Mov _ _ _) false]
     [(CompilerIrInstr.Gep _ _ _ _) false]
@@ -6879,7 +6861,7 @@
     (set! (array-ref derived.marks id) true)))
 
 ;; Whether a frame address this activation creates can outlive a frame-reusing
-;; tail transfer, after LLVM's capture tracking. Alloc and AddrOf create one;
+;; tail transfer, after LLVM's capture tracking. AddrOf and Lend create one;
 ;; Mov, Gep, Phi, casts and arithmetic derive more from one. A load, store or
 ;; copy through one (its address role), a branch on one and a bounds check of
 ;; one keep it in the frame. Every other use may carry it out of the
@@ -6948,8 +6930,6 @@
     [found : bool false]
     [uses : CompilerIrUseList (compiler-ir-use-list-new)]
     [changed : bool true]
-    [taken : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
-    [wrote : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
     (while changed
       (set! changed false)
       (for [b (iterator.range 0 seq.len)]
@@ -6970,8 +6950,6 @@
                       false))
                   (compiler-ir-frame-derived-add! derived dst)
                   (set! changed true))))])))
-    ;; An address-taken variable is memory: a derived value written to it can
-    ;; be loaded back through its address, which the marks above do not follow.
     (for [b (iterator.range 0 seq.len)]
       (match (& (array-ref seq.slots b))
         [(CompilerIrBlock.Block _ instrs)
@@ -6979,22 +6957,6 @@
             (let
               [instr (compiler-ir-instr-seq-borrow instrs i)]
               [dst : i64 (compiler-ir-frame-propagating-dst instr)]
-              (match instr
-                [(CompilerIrInstr.AddrOf d src _)
-                  (compiler-ir-frame-derived-add! (&mut taken) src)
-                  (when
-                    (compiler-ir-frame-derived? derived d)
-                    (compiler-ir-frame-derived-add! (&mut wrote) d))]
-                [_ unit])
-              (when
-                (and
-                  (compiler-ir-frame-derived? derived dst)
-                  (compiler-ir-frame-instr-uses?
-                    derived
-                    instr
-                    (&mut uses)
-                    false))
-                (compiler-ir-frame-derived-add! (&mut wrote) dst))
               (when
                 (and
                   (< dst 0)
@@ -7005,12 +6967,6 @@
                 (when (= (array-length (deref blocks)) 0) (return true))
                 (set! (array-ref (deref blocks) b) true)
                 (set! found true))))]))
-    (when
-      (any? [v (iterator.range 0 (array-length wrote.marks))]
-        (and (array-ref wrote.marks v) (compiler-ir-frame-derived? (& taken) v)))
-      (for [b (iterator.range 0 (array-length (deref blocks)))]
-        (set! (array-ref (deref blocks) b) true))
-      (set! found true))
     found))
 
 (define (compiler-ir-blocks-capture-frame?
@@ -7041,8 +6997,7 @@
         [(CompilerIrBlock.Block _ instrs)
           (for [i (iterator.range 0 instrs.len)]
             (match (& (array-ref instrs.slots i))
-              [(or (CompilerIrInstr.Alloc dst _)
-                   (CompilerIrInstr.AddrOf dst _ _)
+              [(or (CompilerIrInstr.AddrOf dst _ _ _)
                    (CompilerIrInstr.Lend dst _ _))
                 (compiler-ir-frame-derived-add! derived dst)
                 (set! produced? true)]
@@ -8070,8 +8025,8 @@
   [instr : (& CompilerIrInstr)]) : CompilerIrInstr
   (match instr
     [(Mov dst value ty) (Mov dst value (compiler-ir-clone-type pools ty))]
-    [(Alloc dst ty) (Alloc dst (compiler-ir-clone-type pools ty))]
-    [(AddrOf dst src words) (AddrOf dst src words)]
+    [(AddrOf dst src words ty)
+      (AddrOf dst src words (compiler-ir-clone-type pools ty))]
     [(Lend dst src ty) (Lend dst src (compiler-ir-clone-type pools ty))]
     [(Gep dst base offset ty)
       (Gep dst base offset (compiler-ir-clone-packed-type pools ty))]
@@ -8672,8 +8627,7 @@
 (define (clone-compiler-ir-instr [instr : (& CompilerIrInstr)]) : CompilerIrInstr
   (match instr
     [(Mov dst value ty) (Mov dst value ty)]
-    [(Alloc dst ty) (Alloc dst ty)]
-    [(AddrOf dst src words) (AddrOf dst src words)]
+    [(AddrOf dst src words ty) (AddrOf dst src words ty)]
     [(Lend dst src ty) (Lend dst src ty)]
     [(Gep dst base offset ty) (Gep dst base offset (clone-compiler-ir-type ty))]
     [(Load dst src ty) (Load dst src ty)]
@@ -9810,18 +9764,15 @@
           type-segment-bases
           (& value)
           (& ty)))]
-    [(Alloc dst ty)
-      (str_cat.str-cat
-        (compiler-ir-dst-render dst)
-        "alloc "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(AddrOf dst src _storage-words)
+    [(AddrOf dst src _storage-words ty)
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
         "addr_of %"
         (string.int->string src)
         " storage "
-        (string.int->string _storage-words))]
+        (string.int->string _storage-words)
+        " : "
+        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
     [(Lend dst value ty)
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
@@ -10806,7 +10757,7 @@
 
 (define (compiler-ir-instr-effect [instr : (& CompilerIrInstr)]) : CompilerIrEffect
   (match instr
-    [(or (Mov _ _ _) (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
+    [(or (Mov _ _ _) (AddrOf _ _ _ _) (Lend _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _)
          (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
          (VectorPrefix _) (VectorReduce _ _ _ _ _) (VectorCompare _)
@@ -10816,8 +10767,8 @@
     [(or (Load _ _ _) (VectorLoad _ _ _ _ _) (PredicatedLoad _) (GatherLoad _)
          (EntryArgc _) (EntryArgv _) (EntryEnvp _))
       MemoryRead]
-    [(or (StoreOwned _ _ _) (Alloc _ _) (StorePtr _ _ _) (CopyBytes _ _ _)
-         (Store _ _ _) (VectorStore _) (PredicatedStore _))
+    [(or (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _) (Store _ _ _)
+         (VectorStore _) (PredicatedStore _))
       MemoryWrite]
     ;; Selector validation may call the standard nonreturning OOB abort path,
     ;; but the valid path falls through like an ordinary instruction. Unknown
@@ -10835,8 +10786,8 @@
 ;; Safe-language faults an instruction can raise. A pass that deletes, skips,
 ;; duplicates, reorders or runs an instruction once has to preserve them. This
 ;; is orthogonal to `CompilerIrEffect`: a division is effect-free but can fault.
-;; Resource exhaustion is not a preserved fault, so `Alloc` is `None` and a dead
-;; allocation may be deleted. Both matches below are exhaustive on purpose: a
+;; Running out of stack is not a preserved fault, so `AddrOf` is `None` and an
+;; unused object may be deleted. Both matches below are exhaustive on purpose: a
 ;; new instruction or operator does not compile until it has a fault row.
 (defenum CompilerIrFault
   ;; Cannot fault.
@@ -10918,14 +10869,14 @@
          (TailCall _ _ _) (TailCallIndirect _ _ _))
       Call]
     ;; Safe code reaches a memory access only through its explicit checks.
-    [(or (Mov _ _ _) (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
+    [(or (Mov _ _ _) (AddrOf _ _ _ _) (Lend _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _) (LaneId _ _ _)
          (Splat _ _ _ _) (VectorUnOp _) (VectorPrefix _)
          (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
          (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _) (FloatMulAdd _)
          (TailMask _ _ _ _) (Load _ _ _) (StoreOwned _ _ _)
          (VectorLoad _ _ _ _ _) (PredicatedLoad _) (GatherLoad _) (EntryArgc _)
-         (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Alloc _ _)
+         (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _)
          (StorePtr _ _ _) (CopyBytes _ _ _) (Store _ _ _) (VectorStore _)
          (PredicatedStore _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
          (Return _) (Pack _ _ _) (Word _ _ _ _) (Switch _ _ _ _ _)
@@ -13274,7 +13225,7 @@
   [index : (&mut index CompilerIrRepresentationIndex)]
   [instr : (& CompilerIrInstr)]) : unit
   (match instr
-    [(or (Mov _ _ ty) (Alloc _ ty) (Load _ _ ty) (StoreOwned _ _ ty)
+    [(or (Mov _ _ ty) (AddrOf _ _ _ ty) (Load _ _ ty) (StoreOwned _ _ ty)
          (StorePtr _ _ ty) (UnOp _ _ _ ty) (Splat _ _ _ ty) (TailCall _ _ ty)
          (Store _ _ ty) (Phi _ _ ty) (Pack _ _ ty) (Word _ _ _ ty)
          (Lend _ _ ty))

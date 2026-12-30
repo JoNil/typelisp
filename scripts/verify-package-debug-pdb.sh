@@ -24,6 +24,12 @@ pdb_guid() {
     llvm-pdbutil dump --summary "$1" | awk '/^  GUID:/ {sub(/\r$/, ""); print $2}'
 }
 
+runtime_gen_pdb() {
+    gen_id=$(sed -n 's/^runtime \([0-9a-f]\{64\}\) [0-9]*$/\1/p' "$exe.generation" | tr -d '\r')
+    [ -n "$gen_id" ] || fail "missing runtime generation id in $exe.generation"
+    printf '%s\n' "$(dirname "$exe")/.generations/$gen_id/r.pdb"
+}
+
 check_symbols() {
     llvm-readobj --coff-debug-directory --sections "$exe" > "$work/pe.raw"
     sed 's/\r$//' "$work/pe.raw" > "$work/pe"
@@ -90,7 +96,16 @@ build main --debug > "$work/second.json"
 grep '"artifact_kind":"debug-symbols".*"state":"fresh"' "$work/second.json"
 check_symbols
 
+# Deleting or tampering with the conventional PDB view does not invalidate the
+# authoritative generation; damaging or removing the generation's PDB forces a
+# rebuild and restores the view (#7412).
 rm "$pdb"
+build main -g > "$work/missing-view.json"
+grep '"artifact_kind":"debug-symbols".*"state":"fresh"' "$work/missing-view.json"
+[ ! -e "$pdb" ]
+gen_pdb=$(runtime_gen_pdb)
+[ -f "$gen_pdb" ] || fail "missing authoritative generation PDB: $gen_pdb"
+rm "$gen_pdb"
 build main -g > "$work/missing.json"
 grep '"artifact_kind":"debug-symbols".*"state":"rebuilt"' "$work/missing.json"
 check_symbols
@@ -101,6 +116,11 @@ other_guid=$(pdb_guid "$other")
 [ -n "$other_guid" ]
 [ "$other_guid" != "$(pdb_guid "$pdb")" ]
 cp "$other" "$pdb"
+build main -g > "$work/mismatch-view.json"
+grep '"artifact_kind":"debug-symbols".*"state":"fresh"' "$work/mismatch-view.json"
+gen_pdb=$(runtime_gen_pdb)
+[ -f "$gen_pdb" ] || fail "missing authoritative generation PDB: $gen_pdb"
+cp "$other" "$gen_pdb"
 build main -g > "$work/mismatch.json"
 grep '"artifact_kind":"debug-symbols".*"state":"rebuilt"' "$work/mismatch.json"
 check_symbols

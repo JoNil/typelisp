@@ -136,7 +136,7 @@ while kill -0 "$linker" 2>/dev/null; do
     sleep 0.1
     attempt=$((attempt + 1))
 done
-for stage in "$out"/.generations/.stage-* "$out"/*.generation.stage-*; do
+for stage in "$out"/.generations/.stage-* "$out"/.generations/.tl-stage-* "$out"/.generations/.tl-scratch-* "$out"/*.generation.stage-* "$out"/.tl-stage-*; do
     [ ! -e "$stage" ] || fail "cancelled build left staging $stage"
 done
 [ ! -e "$out/link_cancel.exe" ] || fail "cancelled build published an executable"
@@ -147,7 +147,7 @@ rm -f "$WORK/hold-win"
 
 "$@" > "$WORK/retry.ndjson"
 cmp "$WORK/reference" "$out/link_cancel.exe" || fail "retry linked a different executable"
-for stage in "$out"/.generations/.stage-* "$out"/*.generation.stage-*; do
+for stage in "$out"/.generations/.stage-* "$out"/.generations/.tl-stage-* "$out"/.generations/.tl-scratch-* "$out"/*.generation.stage-* "$out"/.tl-stage-*; do
     [ ! -e "$stage" ] || fail "retry left staging $stage"
 done
 

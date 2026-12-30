@@ -120,8 +120,8 @@ build first
 expect_report first Built
 expect_exit 42
 [ -f "$RECORD" ] || fail "build wrote no generation record"
-head -n 1 "$RECORD" | grep -Fx 'typelisp package generation v1' >/dev/null ||
-    fail "record has no v1 header: $(head -n 1 "$RECORD")"
+head -n 1 "$RECORD" | grep -Fx 'typelisp package generation v2' >/dev/null ||
+    fail "record has no v2 header: $(head -n 1 "$RECORD")"
 RUNTIME_GEN=$(runtime_generation)
 [ "$(generation_names)" = "$RUNTIME_GEN" ] ||
     fail "generations directory does not hold exactly the runtime generation: $(generation_names)"
@@ -166,11 +166,19 @@ expect_report same-size Built
 cmp -s "$OUT/gen_app$OBJ_SUFFIX" "$GENERATIONS/$RUNTIME_GEN/o$OBJ_SUFFIX" ||
     fail "same-size damaged generation was not replaced"
 
-# A missing conventional copy is restored.
+# Poisoning or deleting conventional copies does not affect freshness or `run`
+# execution (which executes the verified generation through a private snapshot).
+printf 'POISON' > "$EXE"
+build poisoned-copy
+expect_report poisoned-copy Fresh
 rm "$EXE"
 build missing-copy
-expect_report missing-copy Built
-expect_exit 42
+expect_report missing-copy Fresh
+set +e
+"$COMPILER" run --manifest-path "$PKG/typelisp.pkg" >"$WORK/run-missing.out" 2>"$WORK/run-missing.err"
+got=$?
+set -e
+[ "$got" -eq 42 ] || fail "run with deleted conventional view exited $got, expected 42: $(cat "$WORK/run-missing.err")"
 
 # Rebuilding while the old executable runs installs the new one; the old
 # process keeps its image.

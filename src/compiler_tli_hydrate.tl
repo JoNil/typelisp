@@ -1352,6 +1352,16 @@
   [module-id : i64]) : bool
   (tli_i64_map.contains? (& facts.hydrated-generated-modules) module-id))
 
+(define (tli-hydrated-facts-module-slot-count [facts : (& TliHydratedFacts)]) : i64
+  (array-length facts.hydrated-modules.slots))
+
+(define (tli-hydrated-facts-module-entry-at
+  [facts : (& TliHydratedFacts)]
+  [index : i64]) : (Tuple i64 i64)
+  (match (tli_i64_map.entry-at (& facts.hydrated-modules) index)
+    [(EntrySome mod-id prov-id) (tuple mod-id prov-id)]
+    [(EntryNone) (tuple -1 -1)]))
+
 (define (tli-hydrated-facts-fn-summary-slot
   [facts : (& TliHydratedFacts)]
   [symbol-id : i64]) : i64

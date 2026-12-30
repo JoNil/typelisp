@@ -518,3 +518,20 @@ end-file
 sh CCV_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
 exec sh "{{dir}}/check-lsp-unsaved.sh" "{{compiler}}" "{{root}}" "{{dir}}" "{{uri}}"
 exit 0
+
+# Emitting a `.tli` under `--cfg test` with an absolute `--stdlib-root` must
+# recognize absolute stdlib row paths as stdlib so `stdlib/test.tl` and
+# `stdlib/format.tl` are not treated as a user-library import cycle.
+case loader-file-record-emit-tli-abs-stdlib-root
+file app.tl
+(import stdlib.test)
+(import stdlib.format)
+(define (ok) : i64 42)
+end-file
+cwd {{dir}}
+step prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile app.tl --emit-tli --cfg test --stdlib-root "{{root}}/stdlib" -o "{{dir}}/app-prebuilt.tli"
+exit 0
+step source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile app.tl --emit-tli --cfg test --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/app-source.tli"
+exit 0

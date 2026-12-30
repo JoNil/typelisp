@@ -64,7 +64,9 @@
 (import linker_input_file as link_input)
 (import linker_pe_input as pe_input)
 (import build_artifact_generation as gen)
+(import build_artifact_transaction as txn)
 (import build_package_generation as pg)
+(import stdlib.fs_rooted as rooted)
 (import compiler_ast_types as ast)
 (import compiler_load as load)
 (import compiler_symbols as csym)
@@ -5743,9 +5745,20 @@
                         (str_cat.str-cat
                           "build: missing selected archive "
                           (string.copy (& archive)))))))
-                (pa.add!
-                  (&mut archives)
-                  (pa.clone-archive (& (array-ref selected.items.slots i)))))]
+                (let
+                  [item (& (array-ref selected.items.slots i))]
+                  (when
+                    (and
+                      (not force-source?)
+                      (not (string.eq (& item.head) ""))
+                      (not (pg.verify-selected-archive? item)))
+                    (return
+                      (Err
+                        (OperationalFailure
+                          (str_cat.str-cat
+                            "build: missing or superseded library generation "
+                            (string.copy (& archive)))))))
+                  (pa.add! (&mut archives) (pa.clone-archive item))))]
             [(Tests)
               ;; Cross-target dependency workers emit interfaces only; host runs link archives.
               (when
@@ -6249,6 +6262,7 @@
   [manifest-dir : (& str)]
   [stdlib-roots : (& cli_svec.Vec)]
   [owned-sources : (& owned-sources build_string_i64_map.Map)]
+  [scope-sites : i64]
   [out : (&mut out cli_svec.Vec)]
   [captures
     : (&mut captures compiler_tlci_native_producer.TlciNativeMacroCaptures)])
@@ -6269,8 +6283,28 @@
             (ci.intern-compat-state-str context.intern-state name))]
         (when
           (and
-            (build-package-tlci-push-macro-name! out (& identity))
-            (not (tc_core.macro-expr-fetched? (& context.pools) body true)))
+            (match (& decl-meta)
+              [(Rich value)
+                (match (& (deref value))
+                  [(Comptime (Some generator _ _ _) _)
+                    (or
+                      (and
+                        (string.is-string-prefix-at (& generator) "stdlib." 0)
+                        (string.is-string-prefix-at (& identity) "stdlib." 0))
+                      (and
+                        (!= scope-sites 0)
+                        (<
+                          (tc_core.macro-scope-id-for-sites
+                            scope-sites
+                            (if (= (string.string-length module) 0)
+                              -1
+                              (ci.intern-borrowed module))
+                            name)
+                          0)))]
+                  [_ true])]
+              [_ true])
+            (not (tc_core.macro-expr-fetched? (& context.pools) body true))
+            (build-package-tlci-push-macro-name! out (& identity)))
           (compiler_tlci_native_producer.tlci-native-macro-captures-push!
             captures
             (compiler_tlci_native_producer.TlciNativeMacroCapture
@@ -6291,6 +6325,7 @@
         manifest-dir
         stdlib-roots
         owned-sources
+        scope-sites
         out
         captures)]
     [(ModuleBody nested-module body-box)
@@ -6304,6 +6339,7 @@
         manifest-dir
         stdlib-roots
         owned-sources
+        scope-sites
         out
         captures)]
     [_ unit]))
@@ -6355,6 +6391,7 @@
   [manifest-dir : (& str)]
   [stdlib-roots : (& cli_svec.Vec)]
   [owned-sources : (& owned-sources build_string_i64_map.Map)]
+  [scope-sites : i64]
   [out : (&mut out cli_svec.Vec)]
   [captures
     : (&mut captures compiler_tlci_native_producer.TlciNativeMacroCaptures)])
@@ -6384,6 +6421,7 @@
                 manifest-dir
                 stdlib-roots
                 owned-sources
+                scope-sites
                 out
                 captures)))]
         [_ unit]))))
@@ -6395,7 +6433,8 @@
   [manifest : (& manifest load.CompilerPkgManifest)]
   [stdlib-roots : (& cli_svec.Vec)]
   [decls : (& ast.AstDeclList)]
-  [paths : (& ast.AstDeclPathList)])
+  [paths : (& ast.AstDeclPathList)]
+  [scope-sites : i64])
   (:cold) : BuildPackageTlciMacroCollector
   (let
     [out : cli_svec.Vec (cli_svec.new)]
@@ -6411,6 +6450,7 @@
       manifest-dir
       stdlib-roots
       owned-sources
+      scope-sites
       (&mut out)
       (&mut captures))
     (build-package-tlci-finish-macro-collector (&mut out) captures)))
@@ -6542,7 +6582,8 @@
   [decls : (& ast.AstDeclList)]
   [paths : ast.AstDeclPathList]
   [manifest-dir : (& str)]
-  [sources : (& cli_svec.Vec)])
+  [sources : (& cli_svec.Vec)]
+  [scope-sites : i64])
   (:cold) : ResultBuildPackageTlciExports
   ;; The clone-out copies the native report strings before this arena ends.
   (with-scratch
@@ -6555,7 +6596,8 @@
         decls
         paths
         manifest-dir
-        sources))))
+        sources
+        scope-sites))))
 
 (define (build-package-tlci-collect-exports
   [context : (& context compiler_tlci_native_producer.TlciNativeSourceContext)]
@@ -6565,7 +6607,8 @@
   [decls : (& ast.AstDeclList)]
   [paths : ast.AstDeclPathList]
   [manifest-dir : (& str)]
-  [sources : (& cli_svec.Vec)])
+  [sources : (& cli_svec.Vec)]
+  [scope-sites : i64])
   (:cold) : ResultBuildPackageTlciExports
   (let
     [owned-sources : build_string_i64_map.Map
@@ -6594,7 +6637,8 @@
           manifest
           stdlib-roots
           decls
-          (& paths))]
+          (& paths)
+          scope-sites)]
       [names : (__tl_dyn-array String) macro-collector.names]
       [has-spmd : bool (> (tlci.tlci-spmd-callables-len (& collector.items)) 0)]
       [metadata : String
@@ -7464,38 +7508,86 @@
                   (& entry.content.sha256)))))))
       (text_buf.render buf))))
 
-;; Whether the record was built from these inputs and its generation and
-;; conventional outputs still match it byte for byte.
-(define (build-package-generation-runtime-fresh?
-  [output-dir : (& str)]
-  [old : (& pg.Admission)]
-  [inputs-digest : (& str)]
-  [asm-path : (& str)]
-  [obj-path : (& str)]
-  [artifact-path : (& str)]
-  [pdb-path : (& str)]
-  [fingerprint-path : (& str)]
-  [asm : (& str)])
-  (:cold) : bool
-  (match old
-    [(Admitted record)
+(defstruct BuildPackageRunHandoffState
+  (wanted bool (:opaque))
+  (slots (__tl_dyn-array txn.VerifiedSupportGeneration) (:opaque))
+  (live (__tl_dyn-array bool) (:opaque))
+  (scratch-parent String (:opaque)))
+
+(define (close-run-handoff-state! [state : (&mut BuildPackageRunHandoffState)]) : unit
+  (let
+    [n : i64 (array-length state.live)]
+    (for [i (iterator.range 0 n)]
       (let
-        [debug? : bool (not (string.eq pdb-path ""))]
-        [views : (__tl_dyn-array String)
-          (__tl_make-array
-            String
-            (if debug?
-              5
-              4))]
-        (set! (array-ref views 0) (string.copy asm-path))
-        (set! (array-ref views 1) (string.copy obj-path))
-        (set! (array-ref views 2) (string.copy artifact-path))
-        (when debug? (set! (array-ref views 3) (string.copy pdb-path)))
-        (set!
-          (array-ref views (- (array-length views) 1))
-          (string.copy fingerprint-path))
-        (pg.runtime-fresh? output-dir record inputs-digest asm (& views)))]
-    [_ false]))
+        [taken : (Tuple bool txn.VerifiedSupportGeneration)
+          (__tl_array-take! state.slots state.live i)]
+        (when
+          (tuple-ref taken 0)
+          (let
+            [_ : rooted.Outcome
+              (txn.close-verified-generation! (tuple-ref taken 1))]
+            unit))))))
+
+(define (cleanup-run-handoff-state [state : BuildPackageRunHandoffState]) : unit
+  (let
+    [mut-state : BuildPackageRunHandoffState state]
+    (close-run-handoff-state! (&mut mut-state))))
+
+(defstruct BuildPackageRunHandoff
+  (:cleanup drop-build-package-run-handoff)
+  (state
+    BuildPackageRunHandoffState
+    (:opaque)
+    (:cleanup cleanup-run-handoff-state)))
+
+(define (build-package-run-handoff-new [wanted : bool]) : BuildPackageRunHandoff
+  (BuildPackageRunHandoff
+    (BuildPackageRunHandoffState
+      wanted
+      (__tl_make-array)
+      (__tl_make-array bool 0)
+      "")))
+
+(define (build-package-run-handoff-store!
+  [handoff : (&mut BuildPackageRunHandoff)]
+  [gen : txn.VerifiedSupportGeneration]
+  [scratch-parent : String]) : unit
+  (if handoff.state.wanted
+    (begin
+      (close-run-handoff-state! (&mut handoff.state))
+      (__tl_array-push! handoff.state.slots gen)
+      (__tl_array-push! handoff.state.live true)
+      (set! handoff.state.scratch-parent scratch-parent))
+    (let
+      [_ : rooted.Outcome (txn.close-verified-generation! gen)]
+      unit)))
+
+(defenum BuildPackageRunResult
+  (:must-use)
+  (:cleanup drop-build-package-run-result)
+  (BuildRunOk txn.VerifiedSupportGeneration (:owned) String)
+  (BuildRunErr i64))
+
+(define (build-package-run-handoff-take!
+  [handoff : (&mut BuildPackageRunHandoff)]
+  [status : i64]) : BuildPackageRunResult
+  (let
+    [n : i64 (array-length handoff.state.live)]
+    (when
+      (and (= status 0) (> n 0))
+      (let
+        [idx : i64 (- n 1)]
+        [taken : (Tuple bool txn.VerifiedSupportGeneration)
+          (__tl_array-take! handoff.state.slots handoff.state.live idx)]
+        (when
+          (tuple-ref taken 0)
+          (let
+            [parent : String (string.copy (& handoff.state.scratch-parent))]
+            (return (BuildRunOk (tuple-ref taken 1) parent))))))
+    (BuildRunErr
+      (if (= status 0)
+        1
+        status))))
 
 (define (build-package-stage-file
   [dir : (& str)]
@@ -7511,7 +7603,6 @@
         (str_cat.str-cat stem "." extension)))))
 
 (define (build-package-generation-scratch
-  [txn : (&mut gen.Txn)]
   [output-dir : (& str)]
   [asm-path : (& asm-path str)]
   [obj-path : (& obj-path str)]
@@ -7520,13 +7611,13 @@
   [tli-path : (& str)]
   [tlci-path : (& str)])
   (:cold) : ResultBuildPackageStagePaths
-  (match (pg.begin-scratch! txn output-dir)
-    [(StageFailed why)
+  (match (pg.create-build-scratch! output-dir)
+    [(ScratchErr why)
       (Err
         (str_cat.str-cat
           "build: failed to create package artifact scratch: "
           why))]
-    [(StageDir dir)
+    [(ScratchOk dir)
       (Ok
         (build-package-stage-paths-at
           dir
@@ -7879,11 +7970,11 @@
   (:cold) : pg.Component
   (pg.Component role (string.copy scratch) (string.copy view)))
 
-;; Publish a runtime package's outputs through its generation record
-;; (`build_package_generation`), then report its artifacts.
+;; Publish a runtime package's outputs through its authoritative v2 generation
+;; record (`build_package_generation`), then report its artifacts.
 (define (build-package-commit-generated-artifacts
+  [handoff : (&mut BuildPackageRunHandoff)]
   [identity : (& BuildArtifactIdentity)]
-  [txn : (&mut gen.Txn)]
   [stage : BuildPackageStagePaths]
   [output-dir : String]
   [asm-path : String]
@@ -7893,7 +7984,7 @@
   [retired-pdb : String]
   [fingerprint-path : String]
   [input-transcript : String]
-  [inputs-digest : String]
+  [meta : pg.RecordMeta]
   [announce : bool])
   (:cold) : i64
   (let
@@ -7943,30 +8034,36 @@
         (& stage.fingerprint)
         (& fingerprint-path)))
     (let
-      [publication : pg.Publication
-        (pg.Publication
+      [publication : pg.BinPublication
+        (pg.BinPublication
           (string.copy (& output-dir))
           (pg.record-path (& artifact-path))
+          meta
           components
-          inputs-digest
           retired-pdb)]
-      [result : pg.Committed (pg.commit! txn (& publication))]
-      (match result
-        [(CommitFailed why)
-          (unless txn.abandoned (build-package-clean-stage (& stage)))
+      (match (pg.commit-bin! (& publication))
+        [(BinCommitFailed why)
+          (build-package-clean-stage (& stage))
           (events.report-error
             (str_cat.str-cat
               "build: failed to publish package generation: "
               why))
           1]
-        [(ViewsFailed why)
+        [(BinViewsFailed verified-gen why)
+          (let
+            [_ : rooted.Outcome (txn.close-verified-generation! verified-gen)]
+            unit)
           (build-package-clean-stage (& stage))
           (events.report-error
             (str_cat.str-cat
               "build: published package generation but failed to update its outputs: "
               why))
           1]
-        [(Committed)
+        [(BinCommitted verified-gen)
+          (build-package-run-handoff-store!
+            handoff
+            verified-gen
+            (pg.generations-dir (& output-dir)))
           (when (!= (build-package-clean-stage-checked (& stage)) 0) (return 1))
           (build-runtime-artifacts!
             identity
@@ -7985,6 +8082,7 @@
             announce)]))))
 
 (define (build-package-finish-assembly-fresh-artifacts
+  [handoff : (&mut BuildPackageRunHandoff)]
   [debug : bool]
   [tools : (& native_tools.SourceToolBindings)]
   [name : String]
@@ -8024,7 +8122,6 @@
       (build-package-runtime-fingerprint-path (& artifact-path))]
     [augmented-asm : String
       (build_run_core.source-tool-augment-assembly-for-target asm target)]
-    [txn : gen.Txn (gen.txn (gen.no-faults))]
     [old : pg.Admission (pg.read-record (& (pg.record-path (& artifact-path))))]
     [dynamic : build_run_core.SourceToolDynamicLink (Other)]
     [classified : link_classify.ClassifiedLinkJob
@@ -8090,7 +8187,7 @@
         mode
         opt-level
         debug
-        producer-identity
+        (string.copy (& producer-identity))
         extra-v5)
       kind
       target
@@ -8104,29 +8201,43 @@
         (let
           [inputs-digest : String
             (gen.bytes-digest (byte_buf.str-as-bytes (& v5.canonical)))]
-          [runtime-dirty : bool
-            (or
-              (match (& dynamic)
-                [(Prepared _ profile) (not profile.reused?)]
-                [(Other) false])
-              (not (string.eq (& retired-pdb) ""))
-              (not
-                (build-package-generation-runtime-fresh?
-                  (& output-dir)
-                  (& old)
-                  (& inputs-digest)
-                  (& asm-path)
-                  (& obj-path)
-                  (& artifact-path)
-                  (& pdb-path)
-                  (& fingerprint-path)
-                  (& augmented-asm))))]
-          (events.compiler-cache-lookup!
-            "package-runtime-assembly"
-            (& artifact-path)
-            (not runtime-dirty))
-          (if (not runtime-dirty)
-            (begin
+          [meta : pg.RecordMeta
+            (pg.RecordMeta
+              "bin"
+              (string.copy (& name))
+              (pkg_profile.package-profile-name
+                (pkg_profile.clone-package-profile (& profile)))
+              (tli_cli.tli-sysroot-target-triple
+                (build_run_core.source-tool-backend-target-cfg target))
+              (pg.opt-level-token opt-level)
+              (pg.debug-token debug)
+              producer-identity
+              (pg.host-binding)
+              inputs-digest)]
+          [dynamic-dirty : bool
+            (match (& dynamic)
+              [(Prepared _ profile) (not profile.reused?)]
+              [(Other) false])]
+          [resolved-fresh : pg.ResolveBinResult
+            (if dynamic-dirty
+              (pg.ResolveBinResult.BinStale)
+              (pg.resolve-fresh-bin-generation!
+                (& output-dir)
+                (& old)
+                (& meta)
+                (not (string.eq (& pdb-path) ""))
+                (& augmented-asm)
+                pg.never-cancel))]
+          (match resolved-fresh
+            [(BinFresh verified-gen)
+              (events.compiler-cache-lookup!
+                "package-runtime-assembly"
+                (& artifact-path)
+                true)
+              (build-package-run-handoff-store!
+                handoff
+                verified-gen
+                (pg.generations-dir (& output-dir)))
               (compiler_driver_core.compiler-driver-reset-file-state!)
               (when
                 (events.enabled?)
@@ -8148,97 +8259,101 @@
                 ""
                 false
                 false
-                announce))
-            (match (build-package-generation-scratch
-              (&mut txn)
-              (& output-dir)
-              (& asm-path)
-              (& obj-path)
-              (& artifact-path)
-              (& fingerprint-path)
-              ""
-              "")
-              [(Err message)
-                (events.report-error message)
-                1]
-              [(Ok stage)
-                (let
-                  ;; Defer SIGINT/SIGTERM (or console events) over the link so
-                  ;; an interrupted build reaps the linker and its stage.
-                  [cancel-mask : i64 (build-package-publication-cancel-enter)]
-                  [cancel : build_run_core.SourceToolCancel
-                    (if (< cancel-mask 0)
-                      (build_run_core.SourceToolCancel.NoCancel)
-                      (build_run_core.SourceToolCancel.Cancel
-                        cancel-mask
-                        build-package-publication-cancelled?))]
-                  [runtime-status : build_run_core.SourceToolCommandStatus
-                    (match (build-package-write-assembly
-                      stage.asm
-                      augmented-asm
-                      target)
-                      [(Err message) (Err message)]
-                      [(Ok)
-                        (build-package-link-assembly
-                          tools
-                          (& classified)
-                          opt-level
-                          debug
-                          kind
-                          (& name)
-                          target
-                          (& stage.asm)
-                          (& stage.obj)
-                          (& stage.artifact)
-                          link-inputs
-                          (build-package-pdb-name (& artifact-path))
-                          (& cancel)
-                          (&mut dynamic))])]
-                  (when
-                    (>= cancel-mask 0)
-                    (let
-                      [interrupted : bool
-                        (build-package-publication-cancelled? cancel-mask)]
-                      (when interrupted (build-package-clean-stage (& stage)))
-                      ;; A deferred Linux signal is delivered here. Removing
-                      ;; the stage first is best-effort: a signal that arrives
-                      ;; after the pending check but before unblocking still
-                      ;; finds it. Windows reports its console event.
+                announce)]
+            [(BinStale)
+              (events.compiler-cache-lookup!
+                "package-runtime-assembly"
+                (& artifact-path)
+                false)
+              (match (build-package-generation-scratch
+                (& output-dir)
+                (& asm-path)
+                (& obj-path)
+                (& artifact-path)
+                (& fingerprint-path)
+                ""
+                "")
+                [(Err message)
+                  (events.report-error message)
+                  1]
+                [(Ok stage)
+                  (let
+                    ;; Defer SIGINT/SIGTERM (or console events) over the link so
+                    ;; an interrupted build reaps the linker and its stage.
+                    [cancel-mask : i64 (build-package-publication-cancel-enter)]
+                    [cancel : build_run_core.SourceToolCancel
+                      (if (< cancel-mask 0)
+                        (build_run_core.SourceToolCancel.NoCancel)
+                        (build_run_core.SourceToolCancel.Cancel
+                          cancel-mask
+                          build-package-publication-cancelled?))]
+                    [runtime-status : build_run_core.SourceToolCommandStatus
+                      (match (build-package-write-assembly
+                        stage.asm
+                        augmented-asm
+                        target)
+                        [(Err message) (Err message)]
+                        [(Ok)
+                          (build-package-link-assembly
+                            tools
+                            (& classified)
+                            opt-level
+                            debug
+                            kind
+                            (& name)
+                            target
+                            (& stage.asm)
+                            (& stage.obj)
+                            (& stage.artifact)
+                            link-inputs
+                            (build-package-pdb-name (& artifact-path))
+                            (& cancel)
+                            (&mut dynamic))])]
+                    (when
+                      (>= cancel-mask 0)
                       (let
-                        [status : i64
-                          (build-package-publication-cancel-leave cancel-mask)]
-                        (when
-                          (!= status 0)
-                          (unless
-                            interrupted
-                            (build-package-clean-stage (& stage))))
-                        (when
-                          (= status 1)
-                          (events.report-error
-                            "build: failed to restore cancellation delivery"))
-                        (when (!= status 0) (return status))
-                        (when interrupted (return 1)))))
-                  (match runtime-status
-                    [(Err message)
-                      (build-package-clean-stage (& stage))
-                      (events.report-error message)
-                      1]
-                    [(Ok)
-                      (compiler_driver_core.compiler-driver-reset-file-state!)
-                      (build-package-commit-generated-artifacts
-                        (& identity)
-                        (&mut txn)
-                        stage
-                        output-dir
-                        asm-path
-                        obj-path
-                        artifact-path
-                        pdb-path
-                        retired-pdb
-                        fingerprint-path
-                        v5.sidecar
-                        inputs-digest
-                        announce)]))])))])))
+                        [interrupted : bool
+                          (build-package-publication-cancelled? cancel-mask)]
+                        (when interrupted (build-package-clean-stage (& stage)))
+                        ;; A deferred Linux signal is delivered here. Removing
+                        ;; the stage first is best-effort: a signal that arrives
+                        ;; after the pending check but before unblocking still
+                        ;; finds it. Windows reports its console event.
+                        (let
+                          [status : i64
+                            (build-package-publication-cancel-leave cancel-mask)]
+                          (when
+                            (!= status 0)
+                            (unless
+                              interrupted
+                              (build-package-clean-stage (& stage))))
+                          (when
+                            (= status 1)
+                            (events.report-error
+                              "build: failed to restore cancellation delivery"))
+                          (when (!= status 0) (return status))
+                          (when interrupted (return 1)))))
+                    (match runtime-status
+                      [(Err message)
+                        (build-package-clean-stage (& stage))
+                        (events.report-error message)
+                        1]
+                      [(Ok)
+                        (compiler_driver_core.compiler-driver-reset-file-state!)
+                        (build-package-commit-generated-artifacts
+                          handoff
+                          (& identity)
+                          stage
+                          output-dir
+                          asm-path
+                          obj-path
+                          artifact-path
+                          pdb-path
+                          retired-pdb
+                          fingerprint-path
+                          v5.sidecar
+                          meta
+                          announce)]))])]))])))
 
 ;; Observe the runtime child while its derived frontend surfaces are live.
 ;; The later catalog-finish report belongs to the restored parent, which owns
@@ -8261,6 +8376,7 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-finish-bin-artifacts
+    [handoff : (&mut BuildPackageRunHandoff)]
     [debug : bool]
     [paths : (& cli_option.CompilerInvocationPaths)]
     [tools : (& native_tools.SourceToolBindings)]
@@ -8492,6 +8608,7 @@
           1]
         [(Ok asm)
           (build-package-finish-assembly-fresh-artifacts
+            handoff
             debug
             tools
             name
@@ -9141,7 +9258,6 @@
     [has-c-abi : bool])
     (:cold) : i64
     (let
-      [txn (gen.txn (gen.no-faults))]
       [lint
         (if (string.eq (& request.lint-stamp) "")
           ""
@@ -9181,6 +9297,8 @@
             "lint"
             (& stage.lint)
             (& (build-package-lint-stamp-path (& request.artifact-path))))
+          (pg.opt-level-token request.resolved.values.opt-level)
+          (pg.debug-token request.resolved.values.debug)
           has-c-abi
           (and
             (not request.interface-only)
@@ -9214,7 +9332,6 @@
           (if (= mask -1)
             (pg.Committed.CommitFailed "failed to defer cancellation")
             (pg.commit-library!
-              (&mut txn)
               (&mut session.prior)
               (&mut pub)
               (& request.lib-coordinate)
@@ -9544,7 +9661,6 @@
             (build_run_core.source-tool-backend-target-cfg target))]
         [stage : BuildPackageStagePaths
           (match (build-package-generation-scratch
-            (&mut (gen.txn (gen.no-faults)))
             (& output-dir)
             (& request.asm-path)
             (& request.obj-path)
@@ -9717,7 +9833,9 @@
                   (& checked-decls)
                   checked-raw-paths
                   (& request.manifest-dir)
-                  (& request.lib-sources))]
+                  (& request.lib-sources)
+                  (tc_core.tc-job-state-macro-call-sites
+                    (tc_core.tc-context-job-state ctx)).address)]
               [macro-names : (__tl_dyn-array String)
                 (match (& exports)
                   [(Ok _ names _ _)
@@ -9855,6 +9973,22 @@
                     (events.report-error (string.copy message))
                     (return 1)]
                   [_ unit])
+                ;; If building another runtime target (e.g. Windows after Linux)
+                ;; under the same profile, reuse the sibling target's verified
+                ;; host-TLCI generation when its host capture matches.
+                (when
+                  (and
+                    (not (string.eq (& host) ""))
+                    (not (pg.has-host? (& session.prior))))
+                  (let
+                    [_ : bool
+                      (pg.seed-sibling-host-tlci!
+                        (&mut session.prior)
+                        (& request.artifact-path)
+                        (& request.manifest.name)
+                        (& request.manifest.version)
+                        (& request.producer-identity))]
+                    unit))
                 ;; Finishing reads only owned capture text and interface bytes, so lowering
                 ;; (released by the emit) and the package frontend retire first.
                 (build-package-runtime-scope-release! scope)
@@ -10159,6 +10293,7 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-attempt-unlocked
+    [handoff : (&mut BuildPackageRunHandoff)]
     [selections : (&mut pa.Selections)]
     [request : (& BuildPackageEmitRequest)]
     [check-static : bool]
@@ -10182,6 +10317,7 @@
               (unsafe
                 ;; unsafe: the runtime scope owns the loaded frontend and TLI catalogs
                 (build-package-emit-one-in-runtime-scope
+                  handoff
                   selections
                   scope
                   request
@@ -10201,7 +10337,8 @@
 ;; attempts.
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (build-package-emit-attempt
+  (define (build-package-emit-attempt-with-handoff
+    [handoff : (&mut BuildPackageRunHandoff)]
     [selections : (&mut pa.Selections)]
     [request : (& BuildPackageEmitRequest)]
     [check-static : bool]
@@ -10238,6 +10375,7 @@
             (build-mkdir-ok? (& output-dir))
             (build-mkdir-ok? (& archive-dir))))
           (match (build-package-emit-attempt-unlocked
+            handoff
             selections
             request
             check-static
@@ -10246,6 +10384,7 @@
             predict)
             [(Rescan)
               (build-package-emit-attempt-unlocked
+                handoff
                 selections
                 request
                 check-static
@@ -10271,6 +10410,29 @@
               "build: unlock package artifact directory: "
               (io.error-message error)))
           (Finished 1)]))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-emit-attempt
+    [selections : (&mut pa.Selections)]
+    [request : (& BuildPackageEmitRequest)]
+    [check-static : bool]
+    [check-expanded : bool]
+    [preflighted-sources : (& cli_svec.Vec)]
+    [predict : bool])
+    (:cold) : ResultBuildPackageEmit
+    (with
+      ([handoff
+          (build-package-run-handoff-new false)
+          drop-build-package-run-handoff])
+      (build-package-emit-attempt-with-handoff
+        (&mut handoff)
+        selections
+        request
+        check-static
+        check-expanded
+        preflighted-sources
+        predict))))
 
 (define (build-package-finish-job!
   [name : (& str)]
@@ -10320,12 +10482,14 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-with-surface
+    [handoff : (&mut BuildPackageRunHandoff)]
     [selections : (&mut pa.Selections)]
     [request : (& BuildPackageEmitRequest)])
     (:cold) : i64
     (let
       [empty-preflighted : cli_svec.Vec (cli_svec.new)]
-      (match (build-package-emit-attempt
+      (match (build-package-emit-attempt-with-handoff
+        handoff
         selections
         request
         request.validate-tests
@@ -10358,7 +10522,8 @@
                 (when (not (= status 0)) (return status))
                 (compiler_driver_core.compiler-driver-reset-file-state!)
                 (ci.intern-persistent-arena-reset!)))
-            (match (build-package-emit-attempt
+            (match (build-package-emit-attempt-with-handoff
+              handoff
               selections
               request
               false
@@ -10373,7 +10538,8 @@
                       request
                       expanded-sources)]
                   (when (not (= expanded-status 0)) (return expanded-status))
-                  (match (build-package-emit-attempt
+                  (match (build-package-emit-attempt-with-handoff
+                    handoff
                     selections
                     request
                     false
@@ -10394,7 +10560,8 @@
             [expanded-status : i64
               (build-package-run-inline-preflight request expanded-sources)]
             (when (not (= expanded-status 0)) (return expanded-status))
-            (match (build-package-emit-attempt
+            (match (build-package-emit-attempt-with-handoff
+              handoff
               selections
               request
               false
@@ -10471,6 +10638,7 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-in-runtime-scope
+    [handoff : (&mut BuildPackageRunHandoff)]
     [selections : (&mut pa.Selections)]
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
     [request : (& BuildPackageEmitRequest)]
@@ -10527,6 +10695,7 @@
           (cast (ptr->int (__tl_array-data scope.released)) : i64))]
       [outcome : BuildPackageObservedEmit
         (build-package-emit-one-observed
+          handoff
           scope
           request
           check-static
@@ -10545,31 +10714,51 @@
             (&mut session.collector)
             false)))
       (arena.destroy-safe! facts-arena)
-      (when
-        (and
-          (pg.has-runtime? (& session.prior))
-          (match (& outcome)
+      (let
+        [admitted-ok : bool
+          (if (match (& outcome)
             [(or (ObservedReleased (Finished status))
                  (ObservedLive (Finished status) _))
               (= status 0)]
-            [_ false]))
-        (pa.add!
-          selections
-          (pg.selected-archive
-            (& request.artifact-path)
-            (& (load.compiler-load-canonical-path (& request.manifest-dir)))
-            (& session.prior))))
-      (match outcome
-        [(ObservedReleased result) result]
-        [(ObservedLive result live-scope)
-          (unsafe
-            ;; unsafe: restores the enclosing load session before the scratch arena ends
-            (match (& result)
-              [(or (StaticPreflight _ _) (ExpandedPreflight _))
-                (compiler_driver_core.compiler-driver-package-runtime-scope-release!
-                  (&mut live-scope))]
-              [_ (build-package-runtime-scope-release! live-scope)]))
-          result]))))
+            [_ false])
+            (if (pg.has-runtime? (& session.prior))
+              (let
+                [candidate
+                  (pg.selected-archive
+                    (& request.artifact-path)
+                    (&
+                      (load.compiler-load-canonical-path
+                        (& request.manifest-dir)))
+                    (& session.prior))]
+                (if (and
+                  request.admission
+                  (not (pg.verify-selected-archive? (& candidate))))
+                  false
+                  (begin
+                    (pa.add! selections candidate)
+                    (string.eq (& selections.conflict) ""))))
+              (if request.admission
+                (pg.record-matches-head?
+                  (& request.artifact-path)
+                  (& session.prior.head))
+                true))
+            true)]
+        (match outcome
+          [(ObservedReleased result)
+            (if admitted-ok
+              result
+              (Finished 1))]
+          [(ObservedLive result live-scope)
+            (unsafe
+              ;; unsafe: restores the enclosing load session before the scratch arena ends
+              (match (& result)
+                [(or (StaticPreflight _ _) (ExpandedPreflight _))
+                  (compiler_driver_core.compiler-driver-package-runtime-scope-release!
+                    (&mut live-scope))]
+                [_ (build-package-runtime-scope-release! live-scope)]))
+            (if admitted-ok
+              result
+              (Finished 1))])))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10593,6 +10782,7 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-observed
+    [handoff : (&mut BuildPackageRunHandoff)]
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
     [request : (& BuildPackageEmitRequest)]
     [check-static : bool]
@@ -10710,6 +10900,8 @@
                     (& session.prior)
                     (& request.lib-input-transcript)
                     (& input-transcript)
+                    request.resolved.values.opt-level
+                    request.resolved.values.debug
                     request.interface-only
                     (& request.lint-stamp))]
                 (when
@@ -10847,6 +11039,7 @@
                       preflighted-sources
                       (&mut expanded-preflight))
                     (build-package-finish-bin-artifacts
+                      handoff
                       request.resolved.values.debug
                       (& request.invocation)
                       (& request.tools)
@@ -10895,7 +11088,8 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (build-package-emit-one-mode
+  (define (build-package-emit-one-mode-with-handoff
+    [handoff : (&mut BuildPackageRunHandoff)]
     [selections : (&mut pa.Selections)]
     [tools : (& native_tools.SourceToolBindings)]
     [manifest-path : String]
@@ -10922,7 +11116,8 @@
           (pkg_profile.package-profile-name
             (pkg_profile.clone-package-profile (& compiler.values.profile)))]
         [status : i64
-          (build-package-emit-one-job
+          (build-package-emit-one-job-with-handoff
+            handoff
             selections
             tools
             manifest-path
@@ -10941,7 +11136,8 @@
           (& target)
           (& profile)
           status))
-      (build-package-emit-one-job
+      (build-package-emit-one-job-with-handoff
+        handoff
         selections
         tools
         manifest-path
@@ -10957,7 +11153,43 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (build-package-emit-one-job
+  (define (build-package-emit-one-mode
+    [selections : (&mut pa.Selections)]
+    [tools : (& native_tools.SourceToolBindings)]
+    [manifest-path : String]
+    [manifest : load.CompilerPkgManifest]
+    [node : BuildPackageNodeConfig]
+    [graph-options : (& cli_option.CliCompileOptions)]
+    [dep-link-inputs : build_run_core.SourceToolNativeLink]
+    [catalog-deps : load.CompilerPkgDepList]
+    [producer-identity : String]
+    [announce : bool]
+    [interface-only : bool]
+    [validation : BuildPackageValidation])
+    (:cold) : i64
+    (with
+      ([handoff
+          (build-package-run-handoff-new false)
+          drop-build-package-run-handoff])
+      (build-package-emit-one-mode-with-handoff
+        (&mut handoff)
+        selections
+        tools
+        manifest-path
+        manifest
+        node
+        graph-options
+        dep-link-inputs
+        catalog-deps
+        producer-identity
+        announce
+        interface-only
+        validation))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-emit-one-job-with-handoff
+    [handoff : (&mut BuildPackageRunHandoff)]
     [selections : (&mut pa.Selections)]
     [tools : (& native_tools.SourceToolBindings)]
     [manifest-path : String]
@@ -11001,7 +11233,42 @@
         false)
         [(Err status) status]
         [(Ok request)
-          (build-package-emit-one-with-surface selections (& request))]))))
+          (build-package-emit-one-with-surface handoff selections (& request))]))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-emit-one-job
+    [selections : (&mut pa.Selections)]
+    [tools : (& native_tools.SourceToolBindings)]
+    [manifest-path : String]
+    [manifest : load.CompilerPkgManifest]
+    [node : BuildPackageNodeConfig]
+    [graph-options : (& cli_option.CliCompileOptions)]
+    [dep-link-inputs : build_run_core.SourceToolNativeLink]
+    [catalog-deps : load.CompilerPkgDepList]
+    [producer-identity : String]
+    [announce : bool]
+    [interface-only : bool]
+    [validation : BuildPackageValidation])
+    (:cold) : i64
+    (with
+      ([handoff
+          (build-package-run-handoff-new false)
+          drop-build-package-run-handoff])
+      (build-package-emit-one-job-with-handoff
+        (&mut handoff)
+        selections
+        tools
+        manifest-path
+        manifest
+        node
+        graph-options
+        dep-link-inputs
+        catalog-deps
+        producer-identity
+        announce
+        interface-only
+        validation))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -11305,6 +11572,28 @@
                 (if (string.eq (& lint-identity) "")
                   ""
                   (build-package-transcript-field "lint" lint-identity))))))))))
+
+(cfg
+  (not
+    (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci))
+  (define (build-package-emit-one-mode-with-handoff
+    [_handoff : (&mut BuildPackageRunHandoff)]
+    [_selections : (&mut pa.Selections)]
+    [_tools : (& native_tools.SourceToolBindings)]
+    [_manifest-path : String]
+    [_manifest : load.CompilerPkgManifest]
+    [_node : BuildPackageNodeConfig]
+    [_graph-options : (& cli_option.CliCompileOptions)]
+    [_dep-link-inputs : build_run_core.SourceToolNativeLink]
+    [_catalog-deps : load.CompilerPkgDepList]
+    [_producer-identity : String]
+    [_announce : bool]
+    [_interface-only : bool]
+    [_validation : BuildPackageValidation])
+    (:cold) : i64
+    (events.report-error
+      "build: package emission requires checked frontend surface support")
+    1))
 
 (cfg
   (not
@@ -11796,6 +12085,8 @@
   [lib : (& pg.Library)]
   [request : (& str)]
   [resolved : (& str)]
+  [opt-level : i64]
+  [debug : bool]
   [interface-only : bool]
   [lint : (& str)]) : bool
   (and
@@ -11803,6 +12094,8 @@
     (string.eq (& lib.request) request)
     (not (string.eq resolved ""))
     (string.eq (& lib.resolved) resolved)
+    (string.eq (& lib.meta.opt) (& (pg.opt-level-token opt-level)))
+    (string.eq (& lib.meta.debug) (& (pg.debug-token debug)))
     (= (pg.has-runtime? lib) (not interface-only))
     (or (string.eq lint "") (string.is-string-prefix-at (& lib.lint) lint 0))))
 
@@ -11863,7 +12156,7 @@
               (events.set-compiler-telemetry! previous)
               (match result
                 [(Finished status)
-                  (if (= status 0)
+                  (if (and (= status 0) (string.eq (& _selections.conflict) ""))
                     (Ok current)
                     (Err failure))]
                 [_ (Err failure)])))]))
@@ -12765,7 +13058,8 @@
           (pkg_profile.clone-package-profile profile)))
       1)))
 
-(define (build-package-emit
+(define (build-package-emit-with-handoff
+  [handoff : (&mut BuildPackageRunHandoff)]
   [manifest-path : String]
   [manifest : load.CompilerPkgManifest]
   [graph-options : cli_option.CliCompileOptions]
@@ -12823,6 +13117,7 @@
             (& rman)
             (& graph.order))
           (build-package-emit-resolved-graph
+            handoff
             (& tools)
             normalized-path
             rman
@@ -12833,7 +13128,55 @@
             producer-identity
             announce))])))
 
+(define (build-package-emit
+  [manifest-path : String]
+  [manifest : load.CompilerPkgManifest]
+  [graph-options : cli_option.CliCompileOptions]
+  [resolved : load.ResolvedCompilerConfig]
+  [producer-identity : String]
+  [announce : bool])
+  (:cold) : i64
+  (with
+    ([handoff
+        (build-package-run-handoff-new false)
+        drop-build-package-run-handoff])
+    (build-package-emit-with-handoff
+      (&mut handoff)
+      manifest-path
+      manifest
+      graph-options
+      resolved
+      producer-identity
+      announce)))
+
+;: Build a root executable package and hand off the exact move-only selected
+;: `#7616` `VerifiedSupportGeneration` to `run` (never via conventional views).
+(define (build-package-emit-for-run
+  [manifest-path : String]
+  [manifest : load.CompilerPkgManifest]
+  [graph-options : cli_option.CliCompileOptions]
+  [resolved : load.ResolvedCompilerConfig]
+  [producer-identity : String]
+  [announce : bool])
+  (:cold) : BuildPackageRunResult
+  (with
+    ([handoff
+        (build-package-run-handoff-new true)
+        drop-build-package-run-handoff])
+    (let
+      [status : i64
+        (build-package-emit-with-handoff
+          (&mut handoff)
+          manifest-path
+          manifest
+          graph-options
+          resolved
+          producer-identity
+          announce)]
+      (build-package-run-handoff-take! (&mut handoff) status))))
+
 (define (build-package-emit-resolved-graph
+  [handoff : (&mut BuildPackageRunHandoff)]
   [tools : (& native_tools.SourceToolBindings)]
   [normalized-path : String]
   [resolved-manifest : load.CompilerPkgManifest]
@@ -12864,6 +13207,7 @@
         [status : i64
           (build-package-dependency-catalog-finish
             (build-package-emit-guarded-graph
+              handoff
               tools
               normalized-path
               resolved-manifest
@@ -12876,6 +13220,7 @@
         (build-package-graph-release-guards locks status))]))
 
 (define (build-package-emit-guarded-graph
+  [handoff : (&mut BuildPackageRunHandoff)]
   [tools : (& native_tools.SourceToolBindings)]
   [normalized-path : String]
   [resolved-manifest : load.CompilerPkgManifest]
@@ -12933,7 +13278,8 @@
               [validation : BuildPackageValidation
                 (ValidateRoot
                   (load.clone-compiler-pkg-deps (& resolved-manifest.deps)))]
-              (build-package-emit-one-mode
+              (build-package-emit-one-mode-with-handoff
+                handoff
                 (&mut selected)
                 tools
                 normalized-path

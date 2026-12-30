@@ -95,7 +95,6 @@
   op-block
   op-copy
   op-cast
-  op-alloc
   op-addr
   op-lend
   op-gep
@@ -1431,8 +1430,7 @@
   [vars : i64]) : unit
   (match instr
     [(Mov dst value ty) (one! x op-copy dst (type-code x (& ty)) (& value))]
-    [(Alloc dst ty) (record! x op-alloc dst (type-code x (& ty)) 0)]
-    [(AddrOf dst src _)
+    [(AddrOf dst src _ _)
       (record! x op-addr dst (+ 8 t-ptr) 0)
       (put! x src)]
     [(Lend dst value ty)
@@ -1674,7 +1672,7 @@
                 (let
                   [instr (& (array-ref instrs.slots i))]
                   (match instr
-                    [(AddrOf _ src storage)
+                    [(AddrOf _ src storage _)
                       (set!
                         (array-ref x.homes src)
                         (larger (array-ref x.homes src) (* 8 storage)))]
@@ -3369,12 +3367,12 @@
           [condition (value! x f o)]
           [v (raw-value! x f (goto! x condition (+ o 2) (+ o 4)))]
           (move! x dst ty v))]
-      [(= op op-alloc)
-        (if (= (array-ref x.home dst) 0)
-          (set! (array-ref x.mask dst) 0)
-          (forget! x (address-slot (array-ref x.home dst))))]
+      ;; Each run hands out the object with undefined contents.
       [(= op op-addr)
-        (define-word! x dst ty (array-ref x.home (array-ref f.code e)) 255)]
+        (let
+          [address (array-ref x.home (array-ref f.code e))]
+          (forget! x (address-slot address))
+          (define-word! x dst ty address 255))]
       [(= op op-lend)
         (let
           [v (raw-value! x f o)]

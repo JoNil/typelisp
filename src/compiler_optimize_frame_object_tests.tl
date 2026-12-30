@@ -1,7 +1,5 @@
-;; compiler_optimize_frame_object_tests.tl - A frame object is one `alloc` with
-;; its `addr_of` right behind it, and `compiler-ir-object-words` is the only
-;; reading of its extent.
-(import stdlib.iterator)
+;; compiler_optimize_frame_object_tests.tl - A frame object is an id nothing
+;; defines, and `compiler-ir-object-words` is the only reading of its extent.
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
@@ -12,78 +10,30 @@
 (import compiler_ir_types as ir)
 (import compiler_optimize as opt)
 
-;; The extents at each instruction of `text`, as digits.
-(define (frame-object-extents [text : String]) : String
-  (let
-    [instrs : ir.CompilerIrInstrSeq (irt.instrs text)]
-    [out : String ""]
-    (for [at (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-      (set!
-        out
-        (str_cat.str-cat
-          out
-          (string.int->string (ir.compiler-ir-object-words (& instrs) at)))))
-    out))
-
-(test
-  frame-object-words-come-from-the-address
-  (ci.intern-reset!)
-  (test.assert-string-eq
-    (frame-object-extents
-      "%4 = alloc String
-       %5 = addr_of %4 storage 3
-       %6 = alloc i64
-       %7 = addr_of %6 storage 1")
-    "0301"
-    "an object's extent, and one word without a stated extent")
-  (test.assert-string-eq
-    (frame-object-extents
-      "%4 = alloc i64
-       %5 = mov 1 : i64
-       %6 = addr_of %4 storage 2")
-    "000"
-    "an instruction between the two is no object")
-  (test.assert-string-eq
-    (frame-object-extents "%4 = alloc i64
-       %5 = addr_of %3 storage 2")
-    "00"
-    "the address of another var is no object")
-  (test.assert-string-eq
-    (frame-object-extents "%0 = alloc i64
-       %1 = addr_of %0 storage 3")
-    "03"
-    "one id names the whole object, whatever its size")
-  (test.assert-string-eq
-    (frame-object-extents "%2 = addr_of %1 storage 1")
-    "0"
-    "no alloc before the first instruction"))
-
 (define (frame-object-verdict [text : String]) : String
   (match (opt.opt-verify-function (& (irt.func text)))
     [(Ok) "ok"]
     [(Err reason) reason]))
 
 (test
-  frame-object-verifier-wants-the-alloc-first
+  frame-object-verifier-wants-no-definition
   (ci.intern-reset!)
   (test.assert-string-eq
     (frame-object-verdict
       "function @split(x=%0:i64) -> i64 vars 5 {
        entry:
-         %2 = alloc (Array i64 2)
-         %3 = add %0, 1 : i64
-         %4 = addr_of %2 storage 2
-         store_ptr %4, %3 : i64
-         return %3
+         %2 = add %0, 1 : i64
+         %4 = addr_of %2 storage 2 : (Array i64 2)
+         store_ptr %4, %0 : i64
+         return %0
        }")
-    "function @split: block entry instruction 2: optimizer verify: invalid or overlapping inline storage extent"
-    "an object whose alloc is elsewhere")
+    "function @split: block entry instruction 1: optimizer verify: invalid or overlapping inline storage extent"
+    "an object with a definition")
   (test.assert-string-eq
     (frame-object-verdict
       "function @whole(x=%0:i64) -> i64 vars 5 {
        entry:
-         %2 = alloc (Array i64 2)
-         %4 = addr_of %2 storage 2
+         %4 = addr_of %2 storage 2 : (Array i64 2)
          store_ptr %4, %0 : i64
          return %0
        }")
@@ -93,20 +43,18 @@
     (frame-object-verdict
       "function @reads(x=%0:i64) -> i64 vars 5 {
        entry:
-         %2 = alloc (Array i64 2)
-         %4 = addr_of %2 storage 2
+         %4 = addr_of %2 storage 2 : (Array i64 2)
          store_ptr %4, %0 : i64
          return %2
        }")
-    "function @reads: block entry instruction 1: optimizer verify: invalid or overlapping inline storage extent"
+    "optimizer verify: use before definition"
     "an object's id is no value")
   (test.assert-string-eq
     (frame-object-verdict
       "function @below(x=%0:i64) -> i64 vars 5 {
        entry:
          %1 = mov 7 : i64
-         %2 = alloc (Array i64 2)
-         %4 = addr_of %2 storage 2
+         %4 = addr_of %2 storage 2 : (Array i64 2)
          store_ptr %4, %0 : i64
          return %1
        }")
@@ -124,8 +72,7 @@
         (irt.func
           "function @large(x=%0:i64) -> i64 vars 3 {
            entry:
-             %1 = alloc (Array i64 262144)
-             %2 = addr_of %1 storage 262144
+             %2 = addr_of %1 storage 262144 : (Array i64 262144)
              store_ptr %2, %0 : i64
              return %0
            }"))]
@@ -156,12 +103,11 @@
       (str_cat.str-cat
         "function @large(x=%0:i64) -> i64 vars 3 {
          entry:
-           %1 = alloc (Array i64 "
-        (& count)
-        ")
            %2 = addr_of %1 storage "
         (& count)
-        "
+        " : (Array i64 "
+        (& count)
+        ")
            store_ptr %2, %0 : i64
            return %0
          }"))))
@@ -175,8 +121,7 @@
         (irt.func
           "function @helper(x=%0:i64) -> i64 vars 4 {
            entry:
-             %1 = alloc i64
-             %2 = addr_of %1 storage 1
+             %2 = addr_of %1 storage 1 : i64
              store_ptr %2, %0 : i64
              %3 = load %2 : i64
              return %3
@@ -206,10 +151,10 @@
   frame-object-words-reach-the-pre-cleanup-floor
   (ci.intern-reset!)
   (test.assert-true
-    (string.contains (& (frame-object-pre-cleaned-helper 262136)) "alloc ")
+    (string.contains (& (frame-object-pre-cleaned-helper 262136)) "addr_of ")
     "one word below the floor the helper keeps its object")
   (test.assert-false
-    (string.contains (& (frame-object-pre-cleaned-helper 262137)) "alloc ")
+    (string.contains (& (frame-object-pre-cleaned-helper 262137)) "addr_of ")
     "at the floor the helper loses it"))
 
 ;; A body of up to 256 goes into a `.tli`.
