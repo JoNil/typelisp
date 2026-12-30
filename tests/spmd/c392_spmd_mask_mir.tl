@@ -3,8 +3,8 @@
 ;; - `bit_and(x, splat(1 << k)) == splat(c)` selects (the sign-bit plan at
 ;;   k = 0, 2 and 33, both polarities) with select-add/sub factoring;
 ;; - a plain i64 lane compare whose dwords differ in one half only;
-;; - a 37-lane trip whose odd tail runs the tail mask and predicated load and
-;;   store, leaving the elements past the end untouched;
+;; - a 37-lane trip whose odd tail runs the scalar loop on SSE2 and masked
+;;   accesses on AVX2, leaving the elements past the end untouched;
 ;; - packed `sqrtps`/`subps`/`mulps` over NaN lanes in both operands, where
 ;;   the left operand's payload wins, also with the result in the right
 ;;   operand's register.

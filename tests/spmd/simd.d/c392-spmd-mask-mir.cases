@@ -1,5 +1,5 @@
 # C392: SSE2 i64x2 masked foreach kernels (sign-bit selects, lane compares,
-# tail mask and predicated load/store) and f32x4 sqrt/sub/mul over NaN lanes
+# scalar tail) and f32x4 sqrt/sub/mul over NaN lanes
 # lower through typed MIR at -O2 and match their scalar loops bit for bit.
 target -
 
@@ -21,8 +21,8 @@ contains pshufd $160,
 contains pslld $31,
 contains psrad $31,
 contains pandn
-contains pmovmskb
-contains .L_tl_tail_mask_bytes
+not-contains pmovmskb
+not-contains .L_tl_tail_mask_bytes
 in fn _tl_c392_spmd_mask_mir_mk_zero
 contains pshufd $160,
 contains pslld $29,
@@ -40,3 +40,22 @@ contains subps
 in fn _tl_c392_spmd_mask_mir_vk_fsub
 contains mulps
 contains subps
+
+# A varying `while` under an `if` still needs a mask test per iteration, a masked
+# store and a masked tail on SSE2.
+case sse2-varying-while-mask-run
+source tests/spmd/masked_if_varying_while_i64.tl
+do link-run
+mode scalar sse2
+opt 0 2
+exit 42
+in stderr
+empty
+
+case sse2-varying-while-mask-shape
+source tests/spmd/masked_if_varying_while_i64.tl
+mode sse2
+opt 2
+in fn _tl_masked_if_varying_while_i64_fill_masked
+contains pmovmskb
+contains .L_tl_tail_mask_bytes(%rip)

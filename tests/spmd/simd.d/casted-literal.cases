@@ -25,11 +25,15 @@ args --verify-ir
 exit 0
 if-mode sse2 avx2 avx512
 in fn _tl_casted_literal_fill
-contains addpd
+narrow ranges:foreach_gang_ready~foreach_tail_header
+not-contains addpd
+match ^[[:space:]]+v?movups .*%[xyz]mm[0-9]+, [(]
 in fn _tl_casted_literal_letters
-contains paddq
+narrow ranges:foreach_gang_ready~foreach_tail_header
+not-contains paddq
+match ^[[:space:]]+v?movdqu(64)? .*%[xyz]mm[0-9]+, [(]
 in fn _tl_casted_literal_masked
-contains foreach_mask_preheader
+contains foreach_gang_ready
 end-if
 
 case casted-literal-controls-ir
@@ -38,7 +42,8 @@ args --verify-ir
 exit 0
 if-mode sse2 avx2 avx512
 in fn _tl_casted_literal_controls_controls
-contains addpd
+contains foreach_gang_ready
+not-contains addpd
 end-if
 
 case casted-literal-values
