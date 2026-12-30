@@ -1528,61 +1528,151 @@
       [_ (io.panic "raw field store changed the variant expression form")])
     (tc_core.tc-hygiene-clear-active-top-env! macro-state)))
 
+(cfg
+  test
+  (define (tc-name-type-test-assert
+    [ctx : tc_core.TcContext]
+    [name : i64]
+    [struct? : bool]
+    [message : String]) : unit
+    (match (tc_core.tc-resolve-type ctx (Var name))
+      [(Struct _) (test.assert-true struct? message)]
+      [(Enum _) (test.assert-true (not struct?) message)]
+      [_ (io.panic message)])))
+
+;; Points alias `a` of module `app` at `target`.
+(define (tc-name-type-test-import! [job : tc_core.TcJobState] [target : String]) : unit
+  (tc_core.tc-lazy-import-stub-record-for-job!
+    job
+    (ci.intern "app")
+    (ci.intern "a")
+    (ci.intern target)
+    false))
+
+(define (tc-name-type-test-app-context
+  [pools : ast.AstNodePoolContext]
+  [job : tc_core.TcJobState]) : tc_core.TcContext
+  (tc_core.tc-context-with-module-id
+    (tc-checked-nominal-test-context
+      pools
+      job
+      "(module left)\n(defstruct Thing (x i64))\n(module right)\n(defenum Thing (Empty))")
+    "app"
+    (ci.intern "app")))
+
 (test
-  checked-nominal-facts-reject-replaced-symbol-owners
+  name-type-table-follows-the-resolution-generation
   (let
     [pools (ast.ast-node-pool-context-capture-active)]
     [job (tc_core.tc-job-state-new)]
-    [struct-ctx
-      (tc-checked-nominal-test-context
-        pools
-        job
-        "(defstruct CheckedOwner (x i64))")]
-    [enum-ctx
-      (tc-checked-nominal-test-context
-        pools
-        job
-        "(defenum CheckedOwner (Empty))")]
-    [facts (tc_core.tc-job-state-checked-let-binding-facts job)]
-    [name (ci.intern "CheckedOwner")]
-    (tc_core.tc-checked-let-binding-facts-begin! facts false)
-    (match (tc_core.tc-resolve-type-rebuild struct-ctx (Var name))
-      [(Struct _) unit]
-      [_ (io.panic "checked nominal fixture did not resolve its struct")])
-    (tc_core.tc-checked-let-binding-facts-freeze! facts)
-    ;; Reset the older name-to-handle cache so the fallback sees the new map.
-    (tc_core.tc-resolve-type-name-cache-reset-for-state!
-      (tc_core.tc-job-state-nominal-cache job))
-    (match (tc_core.tc-resolve-type-rebuild enum-ctx (Var name))
-      [(Enum _) unit]
-      [_ (io.panic "checked nominal fact crossed symbol map owners")])
-    (tc_core.tc-checked-let-binding-facts-begin! facts false)
-    (tc_core.tc-resolve-type-name-cache-reset-for-state!
-      (tc_core.tc-job-state-nominal-cache job))
-    (tc_core.tc-resolve-type-rebuild struct-ctx (Var name))
-    (tc_core.tc-resolve-type-name-cache-reset-for-state!
-      (tc_core.tc-job-state-nominal-cache job))
-    (tc_core.tc-resolve-type-rebuild enum-ctx (Var name))
-    (tc_core.tc-resolve-type-name-cache-reset-for-state!
-      (tc_core.tc-job-state-nominal-cache job))
-    (tc_core.tc-resolve-type-rebuild struct-ctx (Var name))
-    (tc_core.tc-checked-let-binding-facts-freeze! facts)
-    (unsafe
+    [ctx (tc-name-type-test-app-context pools job)]
+    [name (ci.intern "a.Thing")]
+    (tc-name-type-test-import! job "left")
+    (tc-name-type-test-assert ctx name true "alias reads module left")
+    (tc-name-type-test-assert ctx name true "a kept answer is the same")
+    (tc-name-type-test-import! job "right")
+    (tc-name-type-test-assert
+      ctx
+      name
+      false
+      "a new import target is read again")))
+
+(test
+  name-type-table-pauses-while-a-splice-is-open
+  (let
+    [pools (ast.ast-node-pool-context-capture-active)]
+    [job (tc_core.tc-job-state-new)]
+    [ctx (tc-name-type-test-app-context pools job)]
+    [name (ci.intern "a.Thing")]
+    (tc-name-type-test-import! job "left")
+    (let
+      [generation : i64 tc_core.tc-top-env-resolution-generation]
+      (tc_core.tc-name-type-table-pause! job true)
+      (tc-name-type-test-assert
+        ctx
+        name
+        true
+        "an open splice reads module left")
+      ;; The splice changes the target before it moves the generation.
       (let
-        [data (tc_core.tc-checked-let-binding-fact-state-view facts)]
-        [fact
-          (tc_core.tc-checked-nominal-fact-slot
-            (ptr-cast
-              (__tl_array-data (deref data).nominal-facts)
-              : (Ptr tc_core.TcCheckedNominalFact))
-            (- (array-length (deref data).nominal-facts) 1)
-            struct-ctx.module-id
-            struct-ctx.type-module-id
-            name)]
-        (unless
-          (= (deref fact).tag -1)
-          (io.panic "checked nominal disagreement became usable again"))))
-    (tc_core.tc-checked-let-binding-facts-finish! facts)))
+        [macro-state (tc_core.tc-job-state-macro-state job)]
+        [stubs
+          (tc_core.tc-lazy-import-state-view
+            (tc_core.tc-macro-state-lazy-import macro-state))]
+        [slot : i64
+          (tc_core.tc-lazy-import-stub-index-slot-for-data
+            stubs
+            (ci.intern "app")
+            (ci.intern "a"))]
+        [targets : (__tl_dyn-array i64)
+          (unsafe
+            (deref stubs).index-slots)]
+        (set! (array-ref targets (+ (* slot 3) 2)) (ci.intern "right"))
+        (tc_core.macro-alias-index-invalidate! macro-state))
+      (test.assert-i64-eq
+        tc_core.tc-top-env-resolution-generation
+        generation
+        "the generation has not moved")
+      (tc_core.tc-name-type-table-pause! job false)
+      (tc-name-type-test-assert
+        ctx
+        name
+        false
+        "an answer from an open splice was kept"))))
+
+;; Two packages checked in one process can use the same names and module ids.
+(test
+  name-type-table-follows-symbol-map-owners
+  (let
+    [pools (ast.ast-node-pool-context-capture-active)]
+    [job (tc_core.tc-job-state-new)]
+    [name (ci.intern "Shared")]
+    [struct-ctx
+      (tc-checked-nominal-test-context pools job "(defstruct Shared (x i64))")]
+    [enum-ctx
+      (tc_core.tc-context-with-program
+        (tc-checked-nominal-test-context pools job "(defenum Shared (Empty))")
+        (tc_core.tc-context-program struct-ctx))]
+    (tc-name-type-test-assert struct-ctx name true "first package")
+    (tc-name-type-test-assert enum-ctx name false "second package")
+    (tc-name-type-test-assert struct-ctx name true "first package again")))
+
+;; Replaces the kept answer of NAME with a wrong one, to show who reads it.
+(define (tc-name-type-test-plant! [ctx : tc_core.TcContext] [name : i64]) : unit
+  (tc_core.tc-name-type-insert!
+    (tc_core.tc-name-type-table (tc_core.tc-context-job-state ctx))
+    ctx.type-module-id
+    name
+    (& (ast.AstType.Enum name))))
+
+(test
+  name-type-table-follows-the-intern-session
+  (let
+    [pools (ast.ast-node-pool-context-capture-active)]
+    [job (tc_core.tc-job-state-new)]
+    [name (ci.intern "Shared")]
+    [ctx
+      (tc-checked-nominal-test-context pools job "(defstruct Shared (x i64))")]
+    [session : (MutPtr ci.InternSourceNameSession)
+      (unsafe
+        (int->ptr
+          (cast (tc_core.tc-context-source-names ctx).address : u64)
+          : (MutPtr ci.InternSourceNameSession)))]
+    (tc-name-type-test-assert ctx name true "first session")
+    (tc-name-type-test-plant! ctx name)
+    (tc-name-type-test-assert ctx name false "a session reads its own entry")
+    (unsafe
+      (set!
+        (deref session).structural-owner
+        (+ (deref session).structural-owner 1)))
+    (tc-name-type-test-assert ctx name true "another session owner")
+    (tc-name-type-test-plant! ctx name)
+    (unsafe
+      (set! (deref session).reset-generation-snapshotted true)
+      (set!
+        (deref session).reset-generation
+        (+ (deref session).reset-generation 1)))
+    (tc-name-type-test-assert ctx name true "a reset session")))
 
 (test
   tc-checked-let-binding-facts-freeze-compacts
@@ -9637,10 +9727,7 @@
       (tc_core.tc-job-state-nominal-cache job-b)]
     [owner-handle : i64 73]
     [owner-slot : i64 (tc_core.tc-nominal-owner-cache-slot owner-handle)]
-    ;; The same numeric lookup key and symbol handle deliberately carry
-    ;; different answers in the two jobs.
-    (tc_core.tc-resolve-type-name-cache-store! nominal-a 41 true 101)
-    (tc_core.tc-resolve-type-name-cache-store! nominal-b 41 false 0)
+    ;; The same symbol handle carries a different owner in the two jobs.
     (tc_core.tc-nominal-owner-cache-store-if-safe!
       nominal-a
       owner-handle
@@ -9656,12 +9743,9 @@
       [nominal-b-after : tc_core.TcNominalCacheStateData
         (tc_core.tc-nominal-cache-state-data nominal-b)]
       (and
-        (match (tc_core.tc-resolve-type-name-cache-lookup nominal-a 41)
-          [(Miss) true]
-          [_ false])
-        (match (tc_core.tc-resolve-type-name-cache-lookup nominal-b 41)
-          [(Missing) true]
-          [_ false])
+        (!=
+          nominal-a-after.name-types-address
+          nominal-b-after.name-types-address)
         (= (array-ref nominal-a-after.owner-handles owner-slot) -1)
         (string.eq (& (array-ref nominal-a-after.owner-names owner-slot)) "")
         (= (array-ref nominal-b-after.owner-handles owner-slot) owner-handle)
