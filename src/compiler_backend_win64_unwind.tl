@@ -2,7 +2,6 @@
 (import compiler_backend_state as be_state)
 (import stdlib.comptime)
 (import stdlib.iterator)
-(import stdlib.text_buf_borrowed)
 (import stdlib.vector)
 (import stdlib.arena)
 (import stdlib.hashmap)
@@ -82,22 +81,23 @@
   [data : (Ptr u8)]
   [start : i64]
   [end : i64]) : i64
-  (if (and
-    ;; The emitter's four-space instruction indent.
-    (< (+ start 4) end)
-    (=
+  (let
+    [indent : u32 0]
+    [i : i64 start]
+    ;; The emitter's four-space instruction indent. A line has no alignment, so
+    ;; its four bytes are read as an array.
+    (when
+      (< (+ start 4) end)
       (unsafe
-        (ptr-read (ptr-cast (ptr-offset data start) : (Ptr u32))))
-      538976288)
-    (!= (be_state.compiler-backend-peephole-byte-at data (+ start 4)) 32))
-    (+ start 4)
-    (let
-      [i : i64 start]
-      (while (and
-        (< i end)
-        (= (be_state.compiler-backend-peephole-byte-at data i) 32))
-        (+= i 1))
-      i)))
+        (ptr-write!
+          (ptr-cast (ptr-addr-of indent) : (MutPtr (Array u8 4)))
+          (ptr-read (ptr-cast (ptr-offset data start) : (Ptr (Array u8 4)))))))
+    (when (= indent 0x20202020) (+= i 4))
+    (while (and
+      (< i end)
+      (= (be_state.compiler-backend-peephole-byte-at data i) 32))
+      (+= i 1))
+    i))
 
 ;; End of the line with trailing spaces removed.
 (define (compiler-backend-cold-line-last
@@ -1135,20 +1135,18 @@
               [edit : (& edits CompilerBackendWin64UnwindEdit)
                 (& (array-ref slots k))]
               [len : i64 (string.string-length (& edit.text))]
-              (text_buf_borrowed.copy-byte-range-into
-                data
-                from
-                (- edit.start from)
+              (string.str-copy-bytes-into
+                (ptr-offset data from)
                 dst
-                pos)
+                pos
+                (- edit.start from))
               (+= pos (- edit.start from))
-              (text_buf_borrowed.copy-byte-range-into
+              (string.str-copy-bytes-into
                 (string-data (& edit.text))
-                0
-                len
                 dst
-                pos)
+                pos
+                len)
               (+= pos len)
               (set! from edit.end)))
-          (text_buf_borrowed.copy-byte-range-into data from (- n from) dst pos)
+          (string.str-copy-bytes-into (ptr-offset data from) dst pos (- n from))
           (string-from-bytes (ptr-cast dst : (Ptr u8)) total))))))
