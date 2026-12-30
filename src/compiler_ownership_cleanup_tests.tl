@@ -112,7 +112,7 @@
           (if (= i 2)
             1
             0)]
-        (set! (array-ref locals i) (own.OwnershipLocal type (= i 2)))
+        (set! (array-ref locals i) (own.OwnershipLocal type (= i 2) false))
         (set! (array-ref places i) (own.OwnershipPlace i type -1 -1))
         (set! i (+ i 1))))
     (own.OwnershipBody
@@ -123,7 +123,7 @@
       places
       (cleanup-test-sources 3)
       (if (or retained-source? retained-dest?)
-        (__tl_make-array (own.OwnershipLoan 2 -1 false false))
+        (__tl_make-array (own.OwnershipLoan 2 -1 false false false))
         (__tl_make-array own.OwnershipLoan 0))
       (if (or retained-source? retained-dest?)
         (__tl_make-array (cleanup-test-source 0))

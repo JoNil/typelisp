@@ -98,7 +98,8 @@
           (& facts)
           false
           true
-          "")]
+          ""
+          true)]
       (test.assert-i64-eq job.classify-count 1 "classifies exactly once")
       (test.assert-true
         (route-eq? (& job.route) (& (classify.InternalStaticElf)))
@@ -129,7 +130,8 @@
           (& facts)
           false
           true
-          "")]
+          ""
+          true)]
       (match saved-cc
         [(EnvSomeString v) (env.set! "TYPELISP_LINUX_CC" (& v))]
         [(EnvNoString) (env.unset! "TYPELISP_LINUX_CC")])
@@ -156,7 +158,8 @@
           (& facts)
           false
           true
-          "")]
+          ""
+          true)]
       (test.assert-true
         (route-eq? (& job.route) (& (classify.RejectedLink)))
         "non-dyn profile rejected")
@@ -179,7 +182,8 @@
           (& facts)
           false
           true
-          "")]
+          ""
+          true)]
       (test.assert-i64-eq job.classify-count 1 "single classification")
       (test.assert-true
         (route-eq? (& job.route) (& (classify.InternalDynamicElf)))
@@ -212,7 +216,8 @@
           (& plain)
           false
           true
-          "")]
+          ""
+          true)]
       (test.assert-true
         (route-eq? (& job.route) (& (classify.InternalStaticPe)))
         "plain Windows classifies as InternalStaticPe"))
@@ -227,7 +232,8 @@
           (& lib)
           false
           false
-          "native library: user32")]
+          "native library: user32"
+          true)]
       (test.assert-true
         (route-eq? (& job.route) (& (classify.RejectedLink)))
         "unsealed Windows external rejected")
@@ -250,7 +256,8 @@
           (& lib)
           false
           false
-          "native library: user32")]
+          "native library: user32"
+          true)]
       (test.assert-true
         (route-eq? (& job.route) (& (classify.RejectedLink)))
         "internal mode rejects SDK library")
@@ -273,7 +280,8 @@
           (& lib)
           false
           false
-          "native library: user32")]
+          "native library: user32"
+          true)]
       (test.assert-true
         (route-eq? (& job.route) (& (classify.ExternalWindowsSealed)))
         "sealed Windows profile selects ExternalWindowsSealed"))
@@ -293,7 +301,8 @@
           (& raw)
           false
           false
-          "native linker argument: -NOLOGO")]
+          "native linker argument: -NOLOGO"
+          true)]
       (test.assert-true
         (route-eq? (& job.route) (& (classify.RejectedLink)))
         "raw arg rejected in internal mode on Windows")
@@ -311,7 +320,8 @@
           (& raw)
           false
           false
-          "native linker argument: -NOLOGO")]
+          "native linker argument: -NOLOGO"
+          true)]
       (test.assert-true
         (route-eq? (& job.route) (& (classify.RejectedLink)))
         "raw arg rejected when unsealed on Windows")
@@ -334,7 +344,8 @@
           (& raw)
           false
           false
-          "native linker argument: -NOLOGO")]
+          "native linker argument: -NOLOGO"
+          true)]
       (test.assert-true
         (route-eq? (& job.route) (& (classify.ExternalWindowsSealed)))
         "sealed Windows profile routes raw arg to ExternalWindowsSealed"))))
@@ -359,7 +370,8 @@
         (& facts)
         false
         true
-        "")]
+        ""
+        true)]
     [j2 : classify.ClassifiedLinkJob
       (classify.classify-once
         (& sealed)
@@ -367,7 +379,8 @@
         (& facts)
         false
         true
-        "")]
+        ""
+        true)]
     (test.assert-true
       (and
         (route-eq? (& j1.route) (& (classify.RejectedLink)))
@@ -407,7 +420,8 @@
           (& res-facts)
           false
           true
-          "")]
+          ""
+          true)]
       (test.assert-true
         (route-eq? (& job.route) (& (classify.InternalStaticPe)))
         "Windows .res file routes to InternalStaticPe"))
@@ -438,7 +452,8 @@
           (& dep-facts)
           true
           true
-          "")]
+          ""
+          true)]
       [j-internal : classify.ClassifiedLinkJob
         (classify.classify-once
           (& internal)
@@ -446,7 +461,8 @@
           (& dep-facts)
           true
           true
-          "")]
+          ""
+          true)]
       [j-unsealed : classify.ClassifiedLinkJob
         (classify.classify-once
           (& unsealed)
@@ -454,7 +470,8 @@
           (& dep-facts)
           true
           true
-          "")]
+          ""
+          true)]
       [j-nondebug : classify.ClassifiedLinkJob
         (classify.classify-once
           (& unsealed)
@@ -462,7 +479,8 @@
           (& dep-facts)
           false
           true
-          "")]
+          ""
+          true)]
       (test.assert-true
         (route-eq? (& j-sealed.route) (& (classify.ExternalLinuxFreestanding)))
         "Linux debug dep archive with sealed profile routes to ExternalLinuxFreestanding")

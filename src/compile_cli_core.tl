@@ -2451,6 +2451,7 @@
             (or
               (= (string.string-length (& path)) 0)
               (source_text.starts-with? (& path) "<tli-stdlib>:")
+              (load.compiler-load-embedded-path? (& path))
               (load.compiler-load-stdlib-import? (& path))
               (source_text.starts-with? (& mod-name) "stdlib.")
               (and

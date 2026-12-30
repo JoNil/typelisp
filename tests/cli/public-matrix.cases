@@ -788,7 +788,7 @@ step mutual-run
 exec "{{dir}}/mutual/target/dev/mutual_app"
 exit 14
 in file {{dir}}/mutual/target/dev/mutual_app.runtime-inputs
-count-fixed = 1 runtime artifact tool 23:typelisp-dynamic-elf-v1
+count-fixed = 1 link-route 23:typelisp-dynamic-elf-v1
 count-fixed = 2 native-link-value 15:-Wl,--as-needed
 # A fetched wrapper's relative search path resolves inside its locked checkout.
 file native-repo/typelisp.pkg

@@ -1338,7 +1338,7 @@
     [(= index 19) "compile-time constraint"]
     [(= index 20) "unsafe callable effect erasure"]
     [(= index 21) "global written outside its module"]
-    [(= index 22) "opaque representation used outside its module family"]
+    [(= index 22) "opaque representation or reserved stdlib namespace"]
     [(= index 23) "call may write a borrowed global"]
     [(= index 24) "unbalanced delimiter"]
     [(= index 25) "malformed token"]
@@ -2527,9 +2527,11 @@
         [(CompilerDiagnosticNoString) "related location"])]
     (str_cat.str-cat
       "\nrelated: "
-      (if (string.eq path "")
-        (string.copy primary-path)
-        path)
+      (compiler-diagnostic-shown-path
+        (&
+          (if (string.eq path "")
+            (string.copy primary-path)
+            path)))
       ":"
       (string.int->string (compiler-diagnostic-span-start-line (& span)))
       ":"
@@ -2555,7 +2557,7 @@
 (define (compiler-diagnostic-render [diag : (& diag CompilerDiagnostic)])
   (:cold) : String
   (str_cat.str-cat
-    (compiler-diagnostic-path diag)
+    (compiler-diagnostic-shown-path (& (compiler-diagnostic-path diag)))
     ":"
     (string.int->string (compiler-diagnostic-line diag))
     ":"
@@ -2712,6 +2714,15 @@
           ": "
           (str_cat.str-cat (compiler-diagnostic-message diag) "\n"))])))
 
+;; PATH as a message shows it: a bundled or hydrated stdlib file without its tag.
+(define (compiler-diagnostic-shown-path [path : (& str)]) : String
+  (cond
+    [(string.is-string-prefix-at path "<embedded-stdlib>:" 0)
+      (string.substring path 18 (- (string.string-length path) 18))]
+    [(string.is-string-prefix-at path "<tli-stdlib>:" 0)
+      (string.substring path 13 (- (string.string-length path) 13))]
+    [else (string.copy path)]))
+
 (define (compiler-diagnostic-render-span-location-with-fallback
   [fallback-path : (& str)]
   [span : (& CompilerDiagnosticSpan)])
@@ -2724,7 +2735,7 @@
         path)]
     (str_cat.str-cat
       "  --> "
-      display-path
+      (compiler-diagnostic-shown-path (& display-path))
       ":"
       (string.int->string (compiler-diagnostic-span-start-line span))
       ":"
@@ -3033,7 +3044,7 @@
         (string.copy fallback)
         (string.copy span.path))]
     (events.append out "{\"path\":")
-    (events.json-quote out (& path))
+    (events.json-quote out (& (compiler-diagnostic-shown-path (& path))))
     (when
       (compiler-diagnostic-source-read-failure? diag)
       (diagnostic-json-span-range

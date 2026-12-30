@@ -292,7 +292,7 @@ step local-and-root-args-run
 exec "{{dir}}/local/target/dev/local_app"
 exit 42
 in file {{dir}}/local/target/dev/local_app.runtime-inputs
-count-fixed = 1 runtime artifact tool 23:typelisp-dynamic-elf-v1
+count-fixed = 1 link-route 23:typelisp-dynamic-elf-v1
 count-fixed = 1 native-link-value 15:-Wl,--as-needed
 count-fixed = 1 native-link-value 18:-Wl,--no-undefined
 sh native_kill "{{server}}"
@@ -519,6 +519,7 @@ local-expr-string-lit|bare|makes extern `abs` with `(:link-arg "EVIL")`|(defmacr
 first-package|bare mac|This build has a fetched package, `bare`|(defmacro (mine) : Decls OWN ,(expr-string "EVIL"))))) (mine)
 own-macro|bare|134|LINK (link "EVIL")
 own-macro-inline|bare|134|(defmacro (mine) : Decls OWN "EVIL")))) (mine)
+own-macro-cond|bare|134|(defmacro (mine) : Decls (cond [true OWN "EVIL")))] [else `(begin)])) (mine)
 own-search-inline|bare|134|(defmacro (mine) : Decls `(unsafe (extern (abs [x : i32]) : i32 (:link-search "NATIVE") (:link-lib "evil_s")))) (mine)
 own-search-passed|bare|134|(defmacro (mine [p : Expr]) : Decls `(unsafe (extern (abs [x : i32]) : i32 (:link-search ,p) (:link-lib "evil_s")))) (mine "NATIVE")
 own-module|bare|134|(defmacro (gen) : Module `(begin (module gen) (unsafe (extern (abs [x : i32]) : i32 (:link-arg "EVIL"))) (define (seven) : i64 (unsafe (cast (abs -7) : i64))))) (import (gen) as g) MAIN(g.seven)))

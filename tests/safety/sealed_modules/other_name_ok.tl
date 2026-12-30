@@ -1,5 +1,5 @@
-;; #12644: every other generated name stays free for user code.
-(module stdlib.soa.generated.mine)
+;; #12644, #12654: non-stdlib generated names stay free for user code.
+(module user.soa.generated.mine)
 
 (define (main) : i64
   42)

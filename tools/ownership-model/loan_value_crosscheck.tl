@@ -102,6 +102,7 @@
               (cell-index (array-ref loans index).cell)
               -1
               (array-ref loans index).exclusive
+              false
               false))
           (set! (array-ref record-sources index) (source (+ 2 index)))
           (+= index 1)))
@@ -117,7 +118,7 @@
             (core.OwnershipTypeKind.Product
               (core.OwnershipTypeIds (__tl_make-array (type-id 0) (type-id 0))))
             copy?))
-        (__tl_make-array (core.OwnershipLocal 1 false))
+        (__tl_make-array (core.OwnershipLocal 1 false false))
         (__tl_make-array (source 1))
         (__tl_make-array
           (core.OwnershipPlace 0 1 -1 -1)

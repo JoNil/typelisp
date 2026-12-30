@@ -241,10 +241,10 @@
     [(Err _) false]))
 
 (define (compiler-lower-smoke-imported-local-vector-source) : String
-  "(module stdlib.vector)
+  "(module local.vector)
 (define (local-vector-string) : String \"a\")
 (module main)
-(import stdlib.vector)
+(import local.vector)
 (define (main) : i64
   (length (vector.local-vector-string)))")
 
@@ -669,7 +669,7 @@
     (& (lower_tests.compiler-lower-module-entry-main-source)))
     [(Ok program)
       (match (lower_tests.lower-compiler-program-with-decl-paths
-        "stdlib/arena.tl"
+        "demo/arena.tl"
         program
         (ast.ast-decl-path-list-new))
         [(Ok lowered _ lower-owner)
@@ -683,19 +683,19 @@
                   (unless
                     (lower_tests.lower-test-function-defined?
                       functions
-                      "arena.tl::stdlib.arena/helper")
+                      "arena.tl::demo.arena/helper")
                     (io.panic "lower: module entry helper function missing"))
                   (let
                     [path-count : i64
                       (lower_tests.lower-test-function-direct-call-count
                         functions
                         "main"
-                        "arena.tl::stdlib.arena/helper")]
+                        "arena.tl::demo.arena/helper")]
                     [module-count : i64
                       (lower_tests.lower-test-function-direct-call-count
                         functions
                         "main"
-                        "stdlib.arena/helper")]
+                        "demo.arena/helper")]
                     [bare-count : i64
                       (lower_tests.lower-test-function-direct-call-count
                         functions
@@ -771,7 +771,7 @@
   (match (parser.parse-ast-source
     (& (compiler-lower-smoke-stdlib-string-public-substring-source)))
     [(Ok program)
-      (match (lower_tests.lower-compiler-program-with-decl-paths
+      (match (lower_tests.lower-compiler-stdlib-program-with-decl-paths
         "stdlib/string.tl"
         program
         (compiler-lower-smoke-stdlib-string-public-substring-paths))

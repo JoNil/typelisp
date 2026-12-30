@@ -57,6 +57,8 @@
 (import native_link_facts as nlf)
 (import native_link_lower as native_lower)
 (import native_link_classify as link_classify)
+(import native_link_manifest_types as native_types)
+(import external_link_plan_windows as win_plan)
 (import linker_input_file as link_input)
 (import linker_pe_input as pe_input)
 (import build_artifact_generation as gen)
@@ -230,9 +232,18 @@
   (Ok BuildPackageStagePaths)
   (Err String))
 
-(defenum ResultBuildPackageFileDigest
+(defenum ResultBuildPackageFileContent
   (:must-use)
-  (Ok String)
+  (Ok i64 String)
+  (Err String))
+
+(defstruct BuildPackageRuntimeV5Inputs
+  (canonical String)
+  (sidecar String))
+
+(defenum ResultBuildPackageRuntimeV5Inputs
+  (:must-use)
+  (Ok BuildPackageRuntimeV5Inputs)
   (Err String))
 
 (defstruct BuildPackageGraphNodeVec
@@ -6793,266 +6804,117 @@
       (fs.file-kind-regular? (fs.metadata-kind metadata))]
     [(ErrFsMetadata _) false]))
 
-(define (build-package-content-digest [bytes : (& bytes)])
-  (:cold) : String
-  (let
-    [count (byte_buf.bytes-length bytes)]
-    [a (package_source_core.package-source-binding-hash-u64 17 count)]
-    [b (package_source_core.package-source-binding-hash-u64 97 count)]
-    (for [i (iterator.range 0 count)]
-      (let
-        [v (cast (byte_buf.bytes-ref bytes i) : i64)]
-        (set! a (package_source_core.package-source-binding-hash-byte a v))
-        (set! b (package_source_core.package-source-binding-hash-byte b v))))
-    (str_cat.str-cat
-      (string.int->string count)
-      ":"
-      (string.int->string a)
-      ":"
-      (string.int->string b))))
-
-(define (build-package-file-digest [path : (& path str)] [context : String])
-  (:cold) : ResultBuildPackageFileDigest
-  (match (io.try-read-file path)
-    [(ErrIoBytes error)
-      (Err (str_cat.str-cat context ": " (io.error-message error)))]
-    [(OkIoBytes contents)
-      (Ok (build-package-content-digest (byte_buf.as-bytes (& contents))))]))
-
-(define (build-package-sampled-file-digest-text
-  [size : i64]
-  [first : (__tl_dyn-array u8)]
-  [last : (__tl_dyn-array u8)])
-  (:cold) : String
-  (let
-    [first-count : i64 (array-length first)]
-    [last-count : i64 (array-length last)]
-    [hash-a0 : i64
-      (package_source_core.package-source-binding-hash-u64 17 size)]
-    [hash-a1 : i64
-      (package_source_core.package-source-binding-hash-bytes
-        (package_source_core.package-source-binding-hash-u64
-          hash-a0
-          first-count)
-        (& first))]
-    [hash-a : i64
-      (package_source_core.package-source-binding-hash-bytes
-        (package_source_core.package-source-binding-hash-u64 hash-a1 last-count)
-        (& last))]
-    [hash-b0 : i64
-      (package_source_core.package-source-binding-hash-u64 97 size)]
-    [hash-b1 : i64
-      (package_source_core.package-source-binding-hash-bytes
-        (package_source_core.package-source-binding-hash-u64
-          hash-b0
-          first-count)
-        (& first))]
-    [hash-b : i64
-      (package_source_core.package-source-binding-hash-bytes
-        (package_source_core.package-source-binding-hash-u64 hash-b1 last-count)
-        (& last))]
-    (str_cat.str-cat
-      (string.int->string size)
-      ":"
-      (string.int->string hash-a)
-      ":"
-      (string.int->string hash-b))))
-
-(define (build-package-tool-file-digest
-  [path : (& path str)]
-  [context : String])
-  (:cold) : ResultBuildPackageFileDigest
-  (match (fs.try-file-metadata path)
-    [(ErrFsMetadata error)
-      (Err (str_cat.str-cat context ": " (io.error-message error)))]
-    [(OkFsMetadata metadata)
-      (let
-        [size : i64 (fs.metadata-size metadata)]
-        [sample-size : i64 65536]
-        (match (io.file-open path (OpenRead))
-          [(ErrIoFile error)
-            (Err (str_cat.str-cat context ": " (io.error-message error)))]
-          [(OkIoFile handle)
-            (let
-              [first : (__tl_dyn-array u8) (__tl_make-array u8 0)]
-              [last : (__tl_dyn-array u8) (__tl_make-array u8 0)]
-              [ok : bool true]
-              [error-message : String ""]
-              (match (io.file-read-chunk (& handle) sample-size)
-                [(ErrIoRead error)
-                  (set! ok false)
-                  (set! error-message (io.error-message error))]
-                [(OkIoRead read)
-                  (set! first (byte_buf.to-array (io.file-read-bytes read)))])
-              (if (and ok (> size sample-size))
-                ;; This branch keeps the handle from file-open live until file-close below.
-                (match (unsafe
-                  (io.file-seek (& handle) (- size sample-size)))
-                  [(ErrIoUnit _)
-                    (set! ok false)
-                    (set! error-message "seek failed")]
-                  [(OkIoUnit)
-                    (match (io.file-read-chunk (& handle) sample-size)
-                      [(ErrIoRead error)
-                        (set! ok false)
-                        (set! error-message (io.error-message error))]
-                      [(OkIoRead read)
-                        (set!
-                          last
-                          (byte_buf.to-array (io.file-read-bytes read)))])])
-                unit)
-              (io.file-close handle)
-              (if ok
-                (Ok (build-package-sampled-file-digest-text size first last))
-                (Err (str_cat.str-cat context ": " error-message))))]))]))
-
 (define (build-package-transcript-field [name : String] [value : String]) : String
   (pg.field name value))
 
-(define (build-package-command-args-transcript
-  [args : process.ProcessStringList])
+(define (build-package-bytes-sha256-hex [bytes : (& (__tl_dyn-array u8))])
   (:cold) : String
   (let
-    [count : i64 (process.args-count args)]
-    [out : String
-      (build-package-transcript-field "argc" (string.int->string count))]
-    (for [index (iterator.range 0 count)]
-      (set!
-        out
-        (str_cat.str-cat
-          out
-          (build-package-transcript-field "arg" (process.args-ref args index)))))
-    out))
+    [d : sha256.Sha256Digest
+      (sha256.Sha256Digest (build-package-bytes-sha256 bytes))]
+    (sha256.to-hex (& d))))
 
-(define (build-package-environment-digest [items : (& process.ProcessEnvList)]) : String
-  (let
-    [count : i64 (process.env-count items)]
-    [bytes : byte_buf.ByteBuf (byte_buf.new)]
-    (for [index (iterator.range 0 count)]
-      (set!
-        bytes
-        (byte_buf.append-string
-          bytes
-          (build-package-transcript-field
-            "name"
-            (process.env-name-ref items index))))
-      (set!
-        bytes
-        (byte_buf.append-string
-          bytes
-          (build-package-transcript-field
-            "value"
-            (process.env-value-ref items index)))))
-    (build-package-bytes-sha256-hex (& (byte_buf.to-array bytes)))))
-
-(define (build-package-command-transcript
-  [role : String]
-  [command : (& process.ProcessCommand)])
-  (:cold) : ResultBuildString
-  (let
-    [executable : String (process.command-executable command)]
-    (if (not (build-package-file-regular? (& executable)))
+(define (build-package-file-content-sha256 [path : (& str)] [context : (& str)])
+  (:cold) : ResultBuildPackageFileContent
+  (match (io.try-read-file path)
+    [(ErrIoBytes error)
       (Err
-        (str_cat.str-cat
-          "build: cannot fingerprint "
-          role
-          " executable "
-          executable))
+        (str_cat.str-cat (string.copy context) ": " (io.error-message error)))]
+    [(OkIoBytes contents)
       (let
-        [digest
-          (try
-            (build-package-tool-file-digest
-              executable
-              (str_cat.str-cat
-                "build: cannot fingerprint "
-                (& role)
-                " executable")))]
-        (Ok
-          (str_cat.str-cat
-            (build-package-transcript-field "tool-role" role)
-            (build-package-transcript-field "tool-path" executable)
-            (build-package-transcript-field "tool-digest" digest)
-            (build-package-command-args-transcript
-              (process.command-argv command))
-            (build-package-transcript-field
-              "command-env-sha256"
-              (build-package-environment-digest
-                (& (process.command-env command))))))))))
+        [view (byte_buf.as-bytes (& contents))]
+        [size : i64 (byte_buf.bytes-length view)]
+        (match (sha256.digest view)
+          [(Sha256FinalizeOk hash) (Ok size (sha256.to-hex (& hash)))]
+          [(Sha256FinalizeErr _)
+            (Err (str_cat.str-cat (string.copy context) ": sha256 failed"))]))]))
 
-(define (build-package-runtime-inherited-env-transcript
-  [tools : (& native_tools.SourceToolBindings)])
+(define (build-package-relative-source-path
+  [manifest-dir : (& str)]
+  [path : (& str)])
   (:cold) : String
-  (str_cat.str-cat
-    (build-package-transcript-field
-      "working-directory"
-      (string.copy (& tools.cwd)))
-    (build-package-transcript-field
-      "link-mode"
-      (native_tools.link-mode-name (& tools.link-mode)))
-    ;; A selected profile's record generation pins its tools, files and roots.
-    (match (& tools.selection)
-      [(ProfileSealed sealed)
-        (build-package-selection-transcript (& sealed.source))]
-      [(ProfilePending source) (build-package-selection-transcript source)]
-      [_ (string.copy "")])))
+  (let
+    [norm-src : String (load.compiler-load-normalize-path (string.copy path))]
+    [norm-dir : String
+      (load.compiler-load-normalize-path (string.copy manifest-dir))]
+    (if (or (string.eq (& norm-dir) "") (string.eq (& norm-dir) "."))
+      norm-src
+      (let
+        [prefix : String
+          (if (fs.path-ends-separator? (& norm-dir))
+            norm-dir
+            (str_cat.str-cat norm-dir "/"))]
+        [plen : i64 (string.string-length (& prefix))]
+        [slen : i64 (string.string-length (& norm-src))]
+        (if (and
+          (> slen plen)
+          (string.is-string-prefix-at (& norm-src) (& prefix) 0))
+          (string.substring (& norm-src) plen (- slen plen))
+          norm-src)))))
 
-(define (build-package-selection-transcript
-  [source : (& native_tools.SelectionSource)])
+(define (build-package-content-child
+  [role : (& str)]
+  [name : (& str)]
+  [size : i64]
+  [digest : (& str)])
   (:cold) : String
-  (build-package-transcript-field
-    "toolchain-profile"
+  (pg.field
+    "content-child"
     (str_cat.str-cat
-      (string.copy (& source.id))
+      (string.copy role)
       " "
-      (string.copy (& source.generation)))))
+      (string.int->string size)
+      " "
+      (string.copy digest)
+      " "
+      (string.copy name))))
 
-;; Bounded Windows `.res` inputs use the linker reader; other callers stay optional.
-(define (build-package-link-path-fields [path : String] [digest : String])
-  (:cold) : String
-  (str_cat.str-cat
-    (build-package-transcript-field "link-file-path" path)
-    (build-package-transcript-field "link-file-digest" digest)))
-
-(define (build-package-link-path-transcript [path : String])
+(define (build-package-v5-file-child [role : (& str)] [path : (& str)])
   (:cold) : ResultBuildString
-  (if (build-package-file-regular? (& path))
-    (let
-      [digest
-        (try
-          (build-package-file-digest
-            path
-            "build: cannot fingerprint native link input"))]
-      (Ok (build-package-link-path-fields path digest)))
+  (if (build-package-file-regular? path)
+    (match (build-package-file-content-sha256
+      path
+      "build: cannot fingerprint native link input")
+      [(Err message) (Err message)]
+      [(Ok size digest)
+        (Ok
+          (build-package-content-child
+            role
+            (& (gen.host-basename path))
+            size
+            (& digest)))])
     (Ok "")))
 
-(define (build-package-link-resource-transcript
-  [path : String]
-  [remaining : (&mut i64)]) : ResultBuildString
-  (match (link_input.read-bounded (& path) (deref remaining))
+(define (build-package-v5-resource-child
+  [path : (& str)]
+  [remaining : (&mut i64)])
+  (:cold) : ResultBuildString
+  (match (link_input.read-bounded path (deref remaining))
     [(link_input.ReadFile.Ok contents)
       (let
-        [digest (build-package-content-digest (byte_buf.as-bytes (& contents)))]
-        (-=
-          (deref remaining)
-          (byte_buf.bytes-length (byte_buf.as-bytes (& contents))))
-        (Ok (build-package-link-path-fields path digest)))]
+        [view (byte_buf.as-bytes (& contents))]
+        [size : i64 (byte_buf.bytes-length view)]
+        (-= (deref remaining) size)
+        (match (sha256.digest view)
+          [(Sha256FinalizeOk hash)
+            (Ok
+              (build-package-content-child
+                "windows-resource"
+                (& (gen.host-basename path))
+                size
+                (& (sha256.to-hex (& hash)))))]
+          [(Sha256FinalizeErr _) (Err "build: cannot hash native link input")]))]
     [(link_input.ReadFile.Limit)
       (Err
         (str_cat.str-cat
           "build: cannot fingerprint native link input "
-          path
+          (string.copy path)
           ": resource file exceeds input limit"))]
     [(link_input.ReadFile.Failure why)
       (Err
         (str_cat.str-cat "build: cannot fingerprint native link input: " why))]))
 
-(define (build-package-link-library-candidate [dir : (& str)] [name : (& str)])
-  (:cold) : String
-  (if (= (string.string-length dir) 0)
-    (string.copy name)
-    (load.compiler-load-join-root-path (string.copy dir) (string.copy name))))
-
-(define (build-package-link-windows-library-transcript
+(define (build-package-v5-windows-library-children
   [dirs : (& cli_svec.Vec)]
   [library : (& str)])
   (:cold) : ResultBuildString
@@ -7062,50 +6924,17 @@
     (for [dir dirs]
       (for [name (array (string.copy library) (string.copy (& lib)))]
         (let
-          [file
-            (try
-              (build-package-link-path-transcript
-                (build-package-link-library-candidate dir (& name))))]
-          (set! out (text_buf.append out file)))))
+          [candidate : String
+            (load.compiler-load-join-root-path dir (string.copy (& name)))]
+          [child (try (build-package-v5-file-child "library" (& candidate)))]
+          (set! out (text_buf.append out child)))))
     (Ok (text_buf.render out))))
 
-(define (build-package-windows-manifest-transcript
-  [inputs : (& build_run_core.SourceToolNativeLink)])
-  (:cold) : ResultBuildString
-  (let
-    [mf (& inputs.windows-manifest)]
-    (Ok
-      (match (& mf.mode)
-        [(or (Unset) (Default))
-          (build-package-transcript-field "windows-manifest-mode" "default")]
-        [(None) (build-package-transcript-field "windows-manifest-mode" "none")]
-        [(Structured)
-          (str_cat.str-cat
-            (build-package-transcript-field
-              "windows-manifest-mode"
-              "structured")
-            (build-package-transcript-field
-              "windows-manifest-execution-level"
-              (load.compiler-pkg-windows-execution-level-name
-                (& mf.execution-level)))
-            (build-package-transcript-field
-              "windows-manifest-active-code-page"
-              (if mf.active-code-page-utf8
-                "utf-8"
-                "none")))]
-        [(File)
-          (let
-            [file-text
-              (try
-                (build-package-link-path-transcript (string.copy (& mf.path))))]
-            (str_cat.str-cat
-              (build-package-transcript-field "windows-manifest-mode" "file")
-              file-text))]))))
-
-;; Direct files precede the script and profile inventory, in the same
-;; order selection sees. The reserved program object is an output.
-(define (build-package-link-file-transcript
+;; Full admitted content children in link/selection order using typed role,
+;; exact byte length, full SHA-256, and canonical basename (no host paths).
+(define (build-package-v5-admitted-children
   [target : be_state.CompilerBackendTarget]
+  [route : (& link_classify.LinkRoute)]
   [inputs : (& build_run_core.SourceToolNativeLink)]
   [dynamic : (& build_run_core.SourceToolDynamicLink)])
   (:cold) : ResultBuildString
@@ -7117,9 +6946,7 @@
         [out
           (text_buf.append
             (text_buf.empty)
-            (build-package-transcript-field
-              "dynamic-profile"
-              (string.copy (& profile.generation))))]
+            (pg.field "dynamic-profile" (string.copy (& profile.generation))))]
         (for [i (iterator.range 0 (+ direct request.profile-files.len))]
           (when (= i plan.object) (continue))
           (let
@@ -7128,7 +6955,11 @@
                 (& (array-ref request.inputs.slots i))
                 (& (array-ref request.profile-files.slots (- i direct))))]
             [known (cli_svec.get (& plan.archive-digests) i "")]
-            [digest
+            [size : i64
+              (match (& file.data)
+                [(or (Binary bytes _) (Script bytes _ _)) (byte_buf.len bytes)]
+                [(Err why) (return (Err (string.copy why)))])]
+            [digest : String
               (if (not (string.eq (& known) ""))
                 known
                 (match (& file.data)
@@ -7138,34 +6969,37 @@
                       [(Sha256FinalizeErr _)
                         (return (Err "build: cannot hash native link input"))])]
                   [(Err why) (return (Err (string.copy why)))]))]
+            [role : String
+              (cond
+                [(>= i direct) "named"]
+                [(< i request.group-start) "start"]
+                [(>= i request.group-end) "runtime"]
+                [else "group"])]
             (set!
               out
               (text_buf.append
                 out
                 (str_cat.str-cat
-                  (build-package-transcript-field
-                    "link-file-role"
-                    (cond
-                      [(>= i direct) "named"]
-                      [(< i request.group-start) "start"]
-                      [(>= i request.group-end) "runtime"]
-                      [else "group"]))
-                  (build-package-transcript-field
-                    "link-file-path"
-                    (string.copy (& file.path)))
-                  (build-package-transcript-field "link-file-digest" digest)
+                  (build-package-content-child
+                    (& role)
+                    (& (gen.host-basename (& file.path)))
+                    size
+                    (& digest))
                   (if file.as-needed
-                    (build-package-transcript-field "as-needed" "true")
+                    (pg.field "content-child-attr" "as-needed")
                     ""))))
             (match (& file.data)
               [(Script _ _ targets)
+                (set!
+                  out
+                  (text_buf.append out (pg.field "content-child-kind" "script")))
                 (for [index targets]
                   (set!
                     out
                     (text_buf.append
                       out
-                      (build-package-transcript-field
-                        "script-target"
+                      (pg.field
+                        "content-child-target"
                         (string.int->string (deref index))))))]
               [_ unit])))
         (Ok (text_buf.render out)))]
@@ -7176,45 +7010,66 @@
         [dirs : cli_svec.Vec (nlf.native-link-search-paths (& rows))]
         [remaining : i64 pe_input.max-bytes]
         [out : text_buf.TextBuf (text_buf.empty)]
-        (when (= (cli_svec.len (& dirs)) 0) (cli_svec.push-ref! (&mut dirs) ""))
         (for [row (& rows.rows)]
           (let
             [value : String (string.copy (& row.value))]
-            [file
+            [child
               (try
                 (match (& row.kind)
-                  [(RawArg) (build-package-link-path-transcript value)]
+                  [(RawArg) (build-package-v5-file-child "raw-file" (& value))]
                   [(Archive)
                     (let
                       [i (pa.find (& rows.archives) (& value))]
                       (if (< i 0)
-                        (build-package-link-path-transcript value)
-                        (ResultBuildString.Ok
-                          (build-package-link-path-fields
-                            value
-                            (string.copy
-                              (& (array-ref rows.archives.items.slots i).digest))))))]
+                        (build-package-v5-file-child "archive" (& value))
+                        (let
+                          [item (& (array-ref rows.archives.items.slots i))]
+                          (ResultBuildString.Ok
+                            (build-package-content-child
+                              "archive"
+                              (& (gen.host-basename (& value)))
+                              item.size
+                              (& item.digest))))))]
                   [(Library)
-                    (build-package-link-windows-library-transcript
-                      (& dirs)
-                      (& value))]
+                    (if (be_facts.compiler-backend-target-windows? target)
+                      (match route
+                        [(link_classify.InternalStaticPe)
+                          (let
+                            [path : String
+                              (build_run_core.source-tool-pe-library-path
+                                (& dirs)
+                                (& value))]
+                            (if (string.eq (& path) "")
+                              (Ok "")
+                              (build-package-v5-file-child "library" (& path))))]
+                        [_
+                          (if (> (cli_svec.len (& dirs)) 0)
+                            (build-package-v5-windows-library-children
+                              (& dirs)
+                              (& value))
+                            (Ok ""))])
+                      (Ok ""))]
                   [(WindowsResource)
-                    (build-package-link-resource-transcript
-                      value
-                      (&mut remaining))]
+                    (build-package-v5-resource-child (& value) (&mut remaining))]
                   [_ (Ok "")]))]
-            (set! out (text_buf.append out file))))
+            (set! out (text_buf.append out child))))
         (when
           (be_facts.compiler-backend-target-windows? target)
-          (set!
-            out
-            (text_buf.append
-              out
-              (try (build-package-windows-manifest-transcript inputs)))))
+          (match (& inputs.windows-manifest.mode)
+            [(File)
+              (set!
+                out
+                (text_buf.append
+                  out
+                  (try
+                    (build-package-v5-file-child
+                      "windows-manifest"
+                      (& inputs.windows-manifest.path)))))]
+            [_ unit]))
         (Ok (text_buf.render out)))]))
 
 ;; Each declared link input's kind, value and declaring package, manifest and
-;; field, in declaration order.
+;; field, in declaration order (retained in `.runtime-inputs` sidecar).
 (define (build-package-link-origins-transcript
   [inputs : (& build_run_core.SourceToolNativeLink)])
   (:cold) : String
@@ -7228,127 +7083,115 @@
           out
           (str_cat.str-cat
             out
-            (build-package-transcript-field
-              "native-link"
-              (nlf.native-link-kind-name (& fact.kind)))
-            (build-package-transcript-field
-              "native-link-value"
-              (string.copy (& fact.value)))
-            (build-package-transcript-field
+            (pg.field "native-link" (nlf.native-link-kind-name (& fact.kind)))
+            (pg.field "native-link-value" (string.copy (& fact.value)))
+            (pg.field
               "native-link-declared-by"
               (nlf.native-link-declared-by fact))))))
     out))
 
-(define (build-package-runtime-input-transcript-after-assembler
+;; Versioned v5 canonical manifest/profile + full admitted content-child
+;; freshness identity. `canonical` excludes host paths, cwd, raw argv/env,
+;; and sampled digests; `sidecar` appends `native-link*` declaration origins.
+(define (build-package-v5-link-identity
   [tools : (& native_tools.SourceToolBindings)]
   [classified : (& link_classify.ClassifiedLinkJob)]
   [base : String]
   [kind : load.CompilerPkgKind]
   [target : be_state.CompilerBackendTarget]
-  [obj-path : (& str)]
-  [artifact-path : (& str)]
   [link-inputs : (& build_run_core.SourceToolNativeLink)]
   [debug? : bool]
   [dynamic : (& build_run_core.SourceToolDynamicLink)])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageRuntimeV5Inputs
   (match kind
     [(CompilerPkgKindLib)
-      (Ok
-        (str_cat.str-cat
-          base
-          (build-package-transcript-field
-            "archive-route"
-            (string.copy (& build_run_core.source-tool-archive-route)))
-          (build-package-transcript-field
-            "archive-profile"
-            (build_run_core.source-tool-archive-profile target))))]
-    [(CompilerPkgKindBin)
       (let
-        [command-text
-          (match (& classified.route)
-            [(link_classify.InternalStaticPe)
-              (build-package-transcript-field
-                "runtime artifact tool"
-                "typelisp-static-pe-v1")]
-            [(link_classify.InternalDynamicElf)
-              (build-package-transcript-field
-                "runtime artifact tool"
-                "typelisp-dynamic-elf-v1")]
-            [(link_classify.InternalStaticElf)
-              (str_cat.str-cat
-                (build-package-transcript-field
-                  "runtime artifact tool"
-                  "typelisp-static-elf-v1")
-                (if debug?
-                  (build-package-transcript-field
-                    "runtime debug profile"
-                    (string.copy (& native_profiles.elf-dwarf-profile-id)))
-                  ""))]
-            [(or (link_classify.ExternalLinuxFreestanding)
-                 (link_classify.ExternalWindowsSealed))
-              (let
-                [command-inputs
-                  (build_run_core.clone-source-tool-link-inputs link-inputs)]
-                [_ (set! command-inputs.facts.archives (pa.empty))]
-                [command
-                  (match target
-                    [(Linux)
-                      (try
-                        (build_run_core.source-tool-linux-link-command
-                          tools
-                          (string.copy obj-path)
-                          (string.copy artifact-path)
-                          (& command-inputs.facts)
-                          false))]
-                    [(Windows)
-                      (let
-                        [pdb-name : String
-                          (build-package-pdb-name artifact-path)]
-                        (try
-                          (build_run_core.source-tool-windows-linker-command
-                            tools
-                            (string.copy obj-path)
-                            (string.copy artifact-path)
-                            command-inputs
-                            debug?
-                            pdb-name)))])]
-                (try
-                  (build-package-command-transcript
-                    "runtime artifact tool"
-                    command)))]
-            [(link_classify.RejectedLink)
-              (return (Err (string.copy (& classified.reject-message))))])]
-        [link-file-text
-          (try (build-package-link-file-transcript target link-inputs dynamic))]
-        (Ok
+        [canonical : String
           (str_cat.str-cat
             base
-            command-text
-            link-file-text
-            (build-package-link-origins-transcript link-inputs)
-            (build-package-runtime-inherited-env-transcript tools))))]))
-
-(define (build-package-bytes-sha256-hex [bytes : (& (__tl_dyn-array u8))])
-  (:cold) : String
-  (let
-    [d : sha256.Sha256Digest
-      (sha256.Sha256Digest (build-package-bytes-sha256 bytes))]
-    (sha256.to-hex (& d))))
-
-(define (build-package-file-sha256-hex [path : (& str)])
-  (:cold) : ResultBuildPackageFileDigest
-  (match (io.try-read-file path)
-    [(ErrIoBytes error)
-      (Err
-        (str_cat.str-cat
-          "build: cannot hash file "
-          (string.copy path)
-          ": "
-          (io.error-message error)))]
-    [(OkIoBytes contents)
+            (pg.field
+              "archive-route"
+              (string.copy (& build_run_core.source-tool-archive-route)))
+            (pg.field
+              "archive-profile"
+              (build_run_core.source-tool-archive-profile target)))]
+        (Ok (BuildPackageRuntimeV5Inputs (string.copy (& canonical)) canonical)))]
+    [(CompilerPkgKindBin)
+      (when
+        (match (& classified.route)
+          [(link_classify.RejectedLink) true]
+          [_ false])
+        (return (Err (string.copy (& classified.reject-message)))))
+      (when
+        (= (array-length (& classified.manifest-bytes)) 0)
+        (return (Err "build: missing canonical native link manifest")))
       (let
-        [bytes : (__tl_dyn-array u8) (byte_buf.to-array contents)]
-        (Ok (build-package-bytes-sha256-hex (& bytes))))]))
+        [route-profile : String
+          (match (& classified.route)
+            [(link_classify.InternalStaticElf)
+              (pg.field
+                "link-profile"
+                (if debug?
+                  (string.copy (& native_profiles.elf-dwarf-profile-id))
+                  "typelisp-freestanding-linux-x86_64-v1"))]
+            [_ ""])]
+        [selection-text : String
+          (match (& tools.selection)
+            [(ProfileSealed sealed)
+              (str_cat.str-cat
+                (pg.field
+                  "toolchain-profile"
+                  (str_cat.str-cat
+                    (string.copy (& sealed.source.id))
+                    " "
+                    (string.copy (& sealed.source.generation))))
+                (match (& sealed.linker)
+                  [(native_types.ExactContent content)
+                    (pg.field
+                      "link-tool-sha256"
+                      (sha256.to-hex (& (sha256.Sha256Digest content.sha256))))]
+                  [_ ""])
+                (match (& classified.route)
+                  [(link_classify.ExternalWindowsSealed)
+                    (pg.field
+                      "link-tool-flavor"
+                      (win_plan.flavor-name (& sealed.windows-linker-flavor)))]
+                  [_ ""]))]
+            [(ProfilePending source)
+              (pg.field
+                "toolchain-profile"
+                (str_cat.str-cat
+                  (string.copy (& source.id))
+                  " "
+                  (string.copy (& source.generation))))]
+            [_ ""])]
+        [children : String
+          (try
+            (build-package-v5-admitted-children
+              target
+              (& classified.route)
+              link-inputs
+              dynamic))]
+        [canonical : String
+          (str_cat.str-cat
+            base
+            (pg.field
+              "link-route"
+              (link_classify.route-name (& classified.route)))
+            (pg.field
+              "link-mode"
+              (native_tools.link-mode-name (& tools.link-mode)))
+            (pg.field
+              "link-manifest-sha256"
+              (build-package-bytes-sha256-hex (& classified.manifest-bytes)))
+            route-profile
+            selection-text
+            children)]
+        [sidecar : String
+          (str_cat.str-cat
+            (string.copy (& canonical))
+            (build-package-link-origins-transcript link-inputs))]
+        (Ok (BuildPackageRuntimeV5Inputs canonical sidecar)))]))
 
 (define (build-package-collect-dep-interfaces!
   [manifest-dir : (& str)]
@@ -7414,7 +7257,7 @@
                                 profile
                                 target)))))]
                     [slot : i64 (pa.find archives (& archive))]
-                    [entry : String
+                    [dep-tli : String
                       (if (>= slot 0)
                         (string.copy
                           (& (array-ref archives.items.slots slot).interface))
@@ -7423,14 +7266,18 @@
                             (pg.library-metadata
                               (& (gen.host-dirname (& archive)))
                               (& (pg.record-path (& archive))))]
+                          (if (= (array-length lib.metadata) 2)
+                            (string.copy (& (array-ref lib.metadata 0).digest))
+                            "missing")))]
+                    [entry : String
+                      (str_cat.str-cat
+                        (pg.field
+                          "dependency"
                           (str_cat.str-cat
-                            (pg.field "dependency" (string.copy (& dep-dir)))
-                            (pg.field
-                              "dep-tli-sha256"
-                              (if (= (array-length lib.metadata) 2)
-                                (string.copy
-                                  (& (array-ref lib.metadata 0).digest))
-                                "missing")))))]
+                            (string.copy (& dep-manifest.name))
+                            "@"
+                            (string.copy (& dep-manifest.version))))
+                        (pg.field "dep-tli-sha256" dep-tli))]
                     (set! buf (text_buf.append buf entry)))]))])))
     buf))
 
@@ -7458,7 +7305,7 @@
           digest
           "none")))))
 
-(define (build-package-v3-extra-inputs
+(define (build-package-v5-extra-inputs
   [paths : (& cli_option.CompilerInvocationPaths)]
   [manifest-dir : (& str)]
   [manifest : (& load.CompilerPkgManifest)]
@@ -7509,9 +7356,20 @@
     (for [i (iterator.range 0 (cli_svec.len sources))]
       (let
         [src : String (cli_svec.get sources i "")]
-        [src-digest : String (try (build-package-file-sha256-hex (& src)))]
-        (text_buf.append! out (pg.field "source" src))
-        (text_buf.append! out (pg.field "source-sha256" src-digest))))
+        (match (build-package-file-content-sha256
+          (& src)
+          (& (str_cat.str-cat "build: cannot hash file " (string.copy (& src)))))
+          [(Err message) (return (Err message))]
+          [(Ok src-size src-digest)
+            (text_buf.append!
+              out
+              (pg.field
+                "source"
+                (build-package-relative-source-path manifest-dir (& src))))
+            (text_buf.append!
+              out
+              (pg.field "source-size" (string.int->string src-size)))
+            (text_buf.append! out (pg.field "source-sha256" src-digest))])))
     (set!
       out
       (build-package-collect-dep-interfaces!
@@ -7532,10 +7390,10 @@
   [opt-level : i64]
   [debug-info : bool]
   [producer-identity : String]
-  [extra-v3 : String])
+  [extra-v5 : String])
   (:cold) : String
   (str_cat.str-cat
-    "typelisp-package-runtime-inputs-v4\n"
+    "typelisp-package-runtime-inputs-v5\n"
     (build-package-transcript-field "producer" producer-identity)
     (build-package-transcript-field
       "target"
@@ -7555,7 +7413,7 @@
       (match kind
         [(CompilerPkgKindBin) "bin"]
         [(CompilerPkgKindLib) "lib"]))
-    extra-v3
+    extra-v5
     (build-package-transcript-field
       "assembler"
       (str_cat.str-cat
@@ -7630,25 +7488,9 @@
                     (& entry.content.sha256))))))))
       (text_buf.render buf))))
 
-(define (build-package-runtime-external-fresh?
-  [tools : (& native_tools.SourceToolBindings)]
-  [external : (& str)])
-  (:cold) : bool
-  (or
-    (string.eq external "-")
-    (match (build-package-command-transcript
-      "external fallback linker"
-      (& tools.linker))
-      [(Err _) false]
-      [(Ok transcript)
-        (string.eq
-          external
-          (& (gen.bytes-digest (byte_buf.str-as-bytes (& transcript)))))])))
-
 ;; Whether the record was built from these inputs and its generation and
 ;; conventional outputs still match it byte for byte.
 (define (build-package-generation-runtime-fresh?
-  [tools : (& native_tools.SourceToolBindings)]
   [output-dir : (& str)]
   [old : (& pg.Admission)]
   [inputs-digest : (& str)]
@@ -7676,9 +7518,7 @@
         (set!
           (array-ref views (- (array-length views) 1))
           (string.copy fingerprint-path))
-        (and
-          (build-package-runtime-external-fresh? tools (& record.external))
-          (pg.runtime-fresh? output-dir record inputs-digest asm (& views))))]
+        (pg.runtime-fresh? output-dir record inputs-digest asm (& views)))]
     [_ false]))
 
 (define (build-package-stage-file
@@ -8078,7 +7918,6 @@
   [fingerprint-path : String]
   [input-transcript : String]
   [inputs-digest : String]
-  [external-digest : String]
   [announce : bool])
   (:cold) : i64
   (let
@@ -8134,7 +7973,6 @@
           (pg.record-path (& artifact-path))
           components
           inputs-digest
-          external-digest
           retired-pdb)]
       [result : pg.Committed (pg.commit! txn (& publication))]
       (match result
@@ -8186,7 +8024,7 @@
   [artifact-path : String]
   [link-inputs : build_run_core.SourceToolNativeLink]
   [asm : String]
-  [extra-v3 : String]
+  [extra-v5 : String]
   [announce : bool])
   (:cold) : i64
   (let
@@ -8227,7 +8065,8 @@
                 tools
                 target
                 (& link-inputs)
-                debug)]
+                debug
+                true)]
             (when
               (match (& job.route)
                 [(link_classify.RejectedLink) true]
@@ -8265,7 +8104,7 @@
           (events.report-error message)
           (return 1)]
         [(Ok) unit]))
-    (match (build-package-runtime-input-transcript-after-assembler
+    (match (build-package-v5-link-identity
       tools
       (& classified)
       (build-package-runtime-compilation-transcript
@@ -8276,22 +8115,19 @@
         opt-level
         debug
         producer-identity
-        extra-v3)
+        extra-v5)
       kind
       target
-      (& obj-path)
-      (& artifact-path)
       (& link-inputs)
       debug
       (& dynamic))
       [(Err message)
         (events.report-error message)
         1]
-      [(Ok input-transcript)
+      [(Ok v5)
         (let
           [inputs-digest : String
-            (gen.bytes-digest (byte_buf.str-as-bytes (& input-transcript)))]
-          [external-digest : String "-"]
+            (gen.bytes-digest (byte_buf.str-as-bytes (& v5.canonical)))]
           [runtime-dirty : bool
             (or
               (match (& dynamic)
@@ -8300,7 +8136,6 @@
               (not (string.eq (& retired-pdb) ""))
               (not
                 (build-package-generation-runtime-fresh?
-                  tools
                   (& output-dir)
                   (& old)
                   (& inputs-digest)
@@ -8425,9 +8260,8 @@
                         pdb-path
                         retired-pdb
                         fingerprint-path
-                        input-transcript
+                        v5.sidecar
                         inputs-digest
-                        external-digest
                         announce)]))])))])))
 
 ;; Observe the runtime child while its derived frontend surfaces are live.
@@ -8478,6 +8312,7 @@
     [announce : bool]
     [cfgs : sym_i64_env.SymI64Env]
     [stdlib-roots : (& cli_svec.Vec)]
+    [logical-stdlib-roots : (& cli_svec.Vec)]
     [session : (&mut BuildPackageLintSession)]
     [lint : (& check_cli_core.SelfhostCheckLint)]
     [check-expanded : bool]
@@ -8655,7 +8490,7 @@
         (build_run_core.source-tool-link-inputs-with-hydrated-archives
           link-inputs)]
       [_release : unit (build-package-runtime-scope-release! scope)]
-      [extra-v3 : String
+      [extra-v5 : String
         (match (package_source_core.package-source-scan-manifest-for
           "build"
           manifest-path
@@ -8663,7 +8498,7 @@
           (& manifest.entry))
           [(Err _) ""]
           [(Ok sources)
-            (match (build-package-v3-extra-inputs
+            (match (build-package-v5-extra-inputs
               paths
               manifest-dir
               manifest
@@ -8671,7 +8506,7 @@
               target
               (& dep-link-inputs.facts.archives)
               cfg-digest
-              stdlib-roots
+              logical-stdlib-roots
               (& sources))
               [(Ok text) (str_cat.str-cat text stdlib-inputs)]
               [(Err _) ""])])]
@@ -8696,7 +8531,7 @@
             artifact-path
             final-link-inputs
             asm
-            extra-v3
+            extra-v5
             announce)]))))
 
 (cfg
@@ -11091,6 +10926,7 @@
                       request.announce
                       cfgs
                       (& request.resolved.stdlib-bindings)
+                      (& request.resolved.values.stdlib-roots)
                       session
                       (& request.lint)
                       check-expanded
@@ -11421,7 +11257,7 @@
               "")]
           [lib-input-transcript : String
             (if (build-package-kind-lib? kind)
-              (match (build-package-v3-extra-inputs
+              (match (build-package-v5-extra-inputs
                 (& graph-options.paths)
                 (& manifest-dir)
                 (& manifest)
@@ -11433,12 +11269,12 @@
                   (if graph-options.debug
                     " root-debug"
                     ""))
-                (& resolved.stdlib-bindings)
+                (& resolved.values.stdlib-roots)
                 (& lib-sources))
                 [(Err message)
                   (events.report-error message)
                   (return (Err 1))]
-                [(Ok extra-v3)
+                [(Ok extra-v5)
                   (str_cat.str-cat
                     (string.copy (& lib-coordinate))
                     (pg.field
@@ -11456,7 +11292,7 @@
                         opt-level
                         resolved.values.debug
                         (string.copy (& producer-identity))
-                        extra-v3)))])
+                        extra-v5)))])
               "")]
           (let
             [manifest-link-inputs : build_run_core.SourceToolNativeLink

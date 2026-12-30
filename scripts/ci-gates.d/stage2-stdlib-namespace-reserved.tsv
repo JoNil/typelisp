@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-stdlib-namespace-reserved	4	all	stage2 reserved stdlib module namespace	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/stdlib-namespace-reserved.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that stdlib and stdlib.* module declarations outside a stdlib root (written, macro-made, stdin, REPL, LSP, and library builds) are rejected with E0221 while package stdlib-root and own stdlib files opened as root continue to work.

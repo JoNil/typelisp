@@ -102,6 +102,7 @@ file own/one.tl
 (define (main) : i64 (+ (string.string-length module) (string.string-length note)))
 end-file
 file own/stdlib/app.tl
+(module app)
 (import stdlib.string)
 (include-str module "string.tl") (include-str note "note.txt")
 (define (main) : i64 (+ (string.string-length module) (string.string-length note)))
@@ -307,6 +308,7 @@ file src/main.tl
 (import stdlib.string) (define (main) : i64 (string.string-length "ab")) (test main-test unit)
 end-file
 file stdlib/base64.tl
+(module own_base64)
 (define (mine) : i64 33) (test own-base64 unit)
 end-file
 cwd {{dir}}

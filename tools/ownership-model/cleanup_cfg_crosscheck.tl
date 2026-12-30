@@ -92,7 +92,7 @@
       (__tl_array-push!
         types
         (core.OwnershipType core.OwnershipTypeKind.Boolean true))
-      (__tl_array-push! locals (core.OwnershipLocal 2 true))
+      (__tl_array-push! locals (core.OwnershipLocal 2 true false))
       (__tl_array-push! places (core.OwnershipPlace 2 2 -1 -1))
       (set!
         (array-ref blocks 0)

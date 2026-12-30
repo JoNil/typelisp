@@ -65391,11 +65391,6 @@
         (opt-unroll-phi-list-ref phis-2 0))
         [(Phi dst _ _ _) (test.assert-i64-eq dst 1 "unroll dense tail order")]))))
 
-;; init value (from the outside pred), back-edge value, outside pred label.
-(defenum OptUnrollPhiSplit
-  (No)
-  (Split ir.CompilerIrValue ir.CompilerIrValue i64))
-
 (defenum OptUnrollMaybePhis
   (No)
   (Some OptUnrollPhiList))
@@ -65720,17 +65715,6 @@
         (when (>= dst 0) (opt-var-set-add! (&mut acc) dst))))
     acc))
 
-(define (opt-unroll-def-index
-  [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
-  [index : i64]
-  [last : i64]
-  [var : i64]) : i64
-  (for [index (iterator.range index last)]
-    (when
-      (= (ir.compiler-ir-instr-dst (& (array-ref slots index))) var)
-      (return index)))
-  (- 0 1))
-
 (define (opt-unroll-uses-before
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [index : i64]
@@ -65739,62 +65723,6 @@
     [acc : OptVarSet (opt-var-set-new 64)]
     (opt-var-set-add-seq-from! (&mut acc) (& instrs.slots) index last)
     acc))
-
-;; Resolve a var through same-block Mov copies (the loop-carried writeback
-;; often survives as `mov vK = vNext` feeding the phi). SSA single-defs keep
-;; the chain acyclic; the fuel bounds it defensively anyway.
-(define (opt-unroll-resolve-copy
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [phi-count : i64]
-  [last : i64]
-  [var : i64]
-  [fuel : i64]) : i64
-  (opt-loop-resolve-copy instrs phi-count last var fuel false))
-
-(define (opt-loop-resolve-copy
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [phi-count : i64]
-  [last : i64]
-  [var : i64]
-  [fuel : i64]
-  [address? : bool]) : i64
-  (if (<= fuel 0)
-    var
-    (let
-      [def-index : i64
-        (opt-unroll-def-index (& instrs.slots) phi-count last var)]
-      (if (< def-index 0)
-        var
-        (match (ir.compiler-ir-instr-seq-borrow instrs def-index)
-          [(Mov _ (Var src-id) ty)
-            (if (if address?
-              (opt-licm-data-pointer-type? ty)
-              (ir.ir-type-ref-int64? ty))
-              (opt-loop-resolve-copy
-                instrs
-                phi-count
-                last
-                src-id
-                (- fuel 1)
-                address?)
-              var)]
-          [_ var])))))
-
-(define (opt-unroll-split-phi-inputs
-  [inputs : (& ir.CompilerIrPhiInputSeq)]
-  [loop-label : i64]) : OptUnrollPhiSplit
-  (if (= (cast inputs.len : i64) 2)
-    (let
-      [first (ir.compiler-ir-phi-input-seq-ref inputs 0)]
-      [second (ir.compiler-ir-phi-input-seq-ref inputs 1)]
-      (cond
-        [(and (= first.label loop-label) (= second.label loop-label)) (No)]
-        [(= first.label loop-label)
-          (Split second.value first.value second.label)]
-        [(= second.label loop-label)
-          (Split first.value second.value first.label)]
-        [else (No)]))
-    (No)))
 
 (define (opt-unroll-collect-other-phis
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
@@ -65815,23 +65743,18 @@
             loop-label
             pred-label
             iphi)
-          (match (opt-unroll-split-phi-inputs (& inputs) loop-label)
-            [(Split init back split-pred)
-              ;; Each copy reads this phi as the previous copy's back value
-              ;; (opt-unroll-write-phi-seeds).
-              (if (= split-pred pred-label)
-                (match (opt-unroll-collect-other-phis
-                  instrs
-                  (+ index 1)
-                  phi-count
-                  loop-label
-                  pred-label
-                  iphi)
-                  [(Some rest)
-                    (Some
-                      (opt-unroll-phi-list-cons (Phi dst init back ty) rest))]
-                  [(No) (No)])
-                (No))]
+          (match (counted.loop-phi inputs pred-label loop-label)
+            [(Some init back)
+              (match (opt-unroll-collect-other-phis
+                instrs
+                (+ index 1)
+                phi-count
+                loop-label
+                pred-label
+                iphi)
+                [(Some rest)
+                  (Some (opt-unroll-phi-list-cons (Phi dst init back ty) rest))]
+                [(No) (No)])]
             [(No) (No)]))]
       [_ (No)])))
 
@@ -66106,111 +66029,6 @@
               (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
                 [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) false]
                 [_ true])))])]))
-
-;; The counter phi's back-edge input must carry the incremented counter,
-;; possibly through same-block Mov copies.
-(define (opt-unroll-back-resolves-to?
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [phi-count : i64]
-  [last : i64]
-  [back : (& ir.CompilerIrValue)]
-  [inext : i64]) : bool
-  (match back
-    [(Var id) (= (opt-unroll-resolve-copy instrs phi-count last id 16) inext)]
-    [_ false]))
-
-;; --- the counter of a counted self-loop --------------------------------------
-;;
-;; The unroller and the loop-call rewrites read one
-;; counter off a self-loop `B: phis...; body...; c = cmp; branch c B EXIT`. The
-;; latch compare names `inext` (through same-block copies); `inext` is
-;; `src + step` or `src - step` for a literal step; `src` resolves to a phi of
-;; the prefix; and that phi carries `inext` back from B and a seed in from one
-;; other predecessor. Each pass keeps its own admission policy on top. In the
-;; step, `sub?` says `inext` is `src - step`; otherwise it is `src + step`.
-(defstruct OptSelfLoopStep
-  (sub? bool)
-  (step i64)
-  (ity ast.AstType)
-  (iphi i64))
-
-(defenum OptSelfLoopMaybeStep
-  (No)
-  ;; an `Add`/`Sub` defining `inext` whose operands are not `var, literal`,
-  ;; and whether it is the `Sub`
-  (Form bool)
-  (Some OptSelfLoopStep))
-
-;; `inext`'s definition in the body as `src +/- literal`, with `src` resolved
-;; through same-block copies to the counter phi it should name.
-(define (opt-self-loop-step
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [phi-count : i64]
-  [last : i64]
-  [inext : i64]) : OptSelfLoopMaybeStep
-  (let
-    [index : i64 (opt-unroll-def-index (& instrs.slots) phi-count last inext)]
-    (if (< index 0)
-      (No)
-      (match (ir.compiler-ir-instr-seq-borrow instrs index)
-        [(BinOp _ op lhs rhs ity)
-          (let
-            ;; 1 for `Add`, 2 for `Sub`, 0 for any other op.
-            [kind : i64
-              (match op
-                [(Add) 1]
-                [(Sub) 2]
-                [_ 0])]
-            (if (= kind 0)
-              (No)
-              (match lhs
-                [(Var src)
-                  (match rhs
-                    [(I64 step)
-                      (Some
-                        (OptSelfLoopStep
-                          (= kind 2)
-                          step
-                          (ir-ty ity)
-                          (opt-unroll-resolve-copy instrs phi-count last src 16)))]
-                    [_ (Form (= kind 2))])]
-                [_ (Form (= kind 2))])))]
-        [_ (No)]))))
-
-;; The counter phi `iphi = phi [seed, pred], [back, B]` of the prefix: its type,
-;; seed and outside predecessor, when `back` resolves to `inext` and `pred` is
-;; not B itself.
-(defenum OptSelfLoopMaybePhi
-  (No)
-  (Some ast.AstType ir.CompilerIrValue i64))
-
-(define (opt-self-loop-phi
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [label : i64]
-  [phi-count : i64]
-  [last : i64]
-  [iphi : i64]
-  [inext : i64]) : OptSelfLoopMaybePhi
-  (let
-    [index : i64 (opt-unroll-def-index (& instrs.slots) 0 phi-count iphi)]
-    (if (< index 0)
-      (No)
-      (match (ir.compiler-ir-instr-seq-borrow instrs index)
-        [(Phi _ inputs iphi-ty)
-          (match (opt-unroll-split-phi-inputs (& inputs) label)
-            [(Split seed back pred-label)
-              (if (and
-                (not (= pred-label label))
-                (opt-unroll-back-resolves-to?
-                  instrs
-                  phi-count
-                  last
-                  (& back)
-                  inext))
-                (Some iphi-ty seed pred-label)
-                (No))]
-            [(No) (No)])]
-        [_ (No)]))))
 
 ;; What the guard asks of `seed`, and the unrolled group's own latch asks of
 ;; its end-of-group counter: exactly the loop's own latch predicate, against
@@ -66919,10 +66737,7 @@
   (copies i64)
   (phi-count i64)
   (cond-var i64)
-  (cond-index i64)
-  (inext i64)
-  (mode i64)
-  (unsigned? bool))
+  (mode i64))
 
 ;; A counter seed produced by a phi in a synthesized multi-entry preheader
 ;; (such as a sign/prefix-skip branch before a short parser loop) should keep
@@ -67025,16 +66840,21 @@
 
 (define (opt-unroll-shape-finish
   [ctx : (OptUnrollShapeCtx blocks instrs)]
-  [iphi : i64]
-  [iphi-ty : ast.AstType]
-  [seed : ir.CompilerIrValue]
-  [ity : ast.AstType]
-  [bound : ir.CompilerIrValue]
-  [pred-label : i64]
-  [step : i64]) : OptUnrollMaybeShape
+  [counter : (& counted.SelfLoop)]) : OptUnrollMaybeShape
   (let
+    [loop (& counter.loop)]
+    [iphi : i64 (counted.loop-counter loop)]
+    [pred-label : i64 (counted.loop-preheader loop)]
+    [step : i64 (counted.loop-step loop)]
+    [seed : ir.CompilerIrValue (deref (counted.loop-seed loop))]
+    [bound : ir.CompilerIrValue (deref (counted.loop-limit loop))]
     [copies : i64
-      (opt-unroll-trip-copies ctx (& seed) (& bound) (& iphi-ty) (& ity))]
+      (opt-unroll-trip-copies
+        ctx
+        (& seed)
+        (& bound)
+        (& counter.iphi-ty)
+        (& counter.ity))]
     [_k : unit (opt-unroll-trace-k! copies)]
     [reason : i64
       (cond
@@ -67070,9 +66890,7 @@
             pred-label
             (& seed)
             (& bound)
-            (if (> step 0)
-              step
-              (- 0 step))
+            1
             (> ctx.mode 0))
             [(Some max-trips)
               (let
@@ -67120,194 +66938,18 @@
               pred-label
               copies
               ctx.phi-count
-              ctx.cond-index
+              counter.cond-index
               ctx.cond-var
               iphi
-              iphi-ty
+              (deref (& counter.iphi-ty))
               seed
-              ctx.inext
-              ity
+              counter.inext
+              (deref (& counter.ity))
               bound
               step
               ctx.mode
               others))]
         [(No) (opt-unroll-trace-refuse (opt-unroll-reason-counter-phi))]))))
-
-(define (opt-unroll-shape-step-admit
-  [ctx : (OptUnrollShapeCtx blocks instrs)]
-  [last : i64]
-  [bound : (& ir.CompilerIrValue)]
-  [signed-step : i64]
-  [counter : (& OptSelfLoopStep)]) : OptUnrollMaybeShape
-  (cond
-    [(not (or (= signed-step 1) (= signed-step (- 0 1))))
-      (opt-unroll-trace-refuse (opt-unroll-reason-step-not-unit))]
-    [(if (> ctx.mode 0)
-        (not (= signed-step (- 0 1)))
-        (not (= signed-step 1)))
-      (opt-unroll-trace-refuse (opt-unroll-reason-step-direction))]
-    [(not
-        (if ctx.unsigned?
-          (and (= ctx.mode 0) (ir.ir-type-ref-u64? (& counter.ity)))
-          (opt-i64-type? (& counter.ity))))
-      (opt-unroll-trace-refuse (opt-unroll-reason-counter-type))]
-    [else
-      (match (opt-self-loop-phi
-        ctx.instrs
-        ctx.label
-        ctx.phi-count
-        last
-        counter.iphi
-        ctx.inext)
-        [(Some iphi-ty seed pred-label)
-          (unless
-            (ir.ir-type-ref-int64? (& iphi-ty))
-            (return (opt-unroll-trace-refuse (opt-unroll-reason-counter-type))))
-          (opt-unroll-shape-finish
-            ctx
-            counter.iphi
-            iphi-ty
-            seed
-            (deref (& counter.ity))
-            (deref bound)
-            pred-label
-            signed-step)]
-        [(No) (opt-unroll-trace-refuse (opt-unroll-reason-counter-phi))])]))
-
-(define (opt-unroll-shape-step
-  [ctx : (OptUnrollShapeCtx blocks instrs)]
-  [last : i64]
-  [bound : (& ir.CompilerIrValue)]) : OptUnrollMaybeShape
-  (match (opt-self-loop-step ctx.instrs ctx.phi-count last ctx.inext)
-    [(Some counter)
-      ;; UNR-2. `i = i - 1`, the spelling the front end emits for
-      ;; `(set! cursor (- cursor 1))`. Admitted only under a descending latch,
-      ;; so the ascending class keeps exactly its own instruction sequences: a
-      ;; `Sub` of a NEGATIVE literal is an ascending step in disguise and stays
-      ;; refused here.
-      (if (and counter.sub? (< ctx.mode 1))
-        (opt-unroll-trace-refuse (opt-unroll-reason-step-direction))
-        (opt-unroll-shape-step-admit
-          ctx
-          last
-          bound
-          (if counter.sub?
-            (- 0 counter.step)
-            counter.step)
-          (& counter)))]
-    [(Form sub?)
-      (opt-unroll-trace-refuse
-        (if (and sub? (< ctx.mode 1))
-          (opt-unroll-reason-step-direction)
-          (opt-unroll-reason-step-form)))]
-    [(No) (opt-unroll-trace-refuse (opt-unroll-reason-step-form))]))
-
-;; One admission arm of the latch. `counter` is the side of the compare that
-;; must resolve to the stepped counter, `bound` the loop-invariant end it is
-;; compared against, and `mode` says which end that is and how strict the
-;; compare is.
-(defstruct OptUnrollLatchScan
-  (label i64)
-  (copies i64)
-  (phi-count i64)
-  (last i64)
-  (cond-var i64)
-  (cond-index i64)
-  (unsigned? bool))
-
-(define (opt-unroll-shape-counter-arm
-  [blocks : (& ir.CompilerIrBlockList)]
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [scan : OptUnrollLatchScan]
-  [defs : (& OptVarSet)]
-  [counter : (& ir.CompilerIrValue)]
-  [bound : (& ir.CompilerIrValue)]
-  [mode : i64]) : OptUnrollMaybeShape
-  (opt-unroll-trace-dir! mode)
-  (match counter
-    [(Var cmp-src)
-      (if (opt-var-set-invariant-bound? defs bound)
-        (opt-unroll-shape-step
-          (OptUnrollShapeCtx
-            blocks
-            scan.label
-            instrs
-            scan.copies
-            scan.phi-count
-            scan.cond-var
-            scan.cond-index
-            (opt-unroll-resolve-copy instrs scan.phi-count scan.last cmp-src 16)
-            mode
-            scan.unsigned?)
-          scan.last
-          bound)
-        (opt-unroll-trace-refuse (opt-unroll-reason-bound-not-invariant)))]
-    [_ (opt-unroll-trace-refuse (opt-unroll-reason-latch-form))]))
-
-(define (opt-unroll-shape-counter
-  [blocks : (& ir.CompilerIrBlockList)]
-  [label : i64]
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [copies : i64]
-  [phi-count : i64]
-  [last : i64]
-  [cond-var : i64]) : OptUnrollMaybeShape
-  (let
-    [cond-index : i64
-      (opt-unroll-def-index (& instrs.slots) phi-count last cond-var)]
-    (when
-      (< cond-index 0)
-      (return (opt-unroll-trace-refuse (opt-unroll-reason-latch-form))))
-    (match (ir.compiler-ir-instr-seq-borrow instrs cond-index)
-      [(BinOp _ cmp-op lhs rhs ty)
-        (when
-          (not (or (= (ir.ir-type-int-width ty) 64) (ir.ir-type-bool? ty)))
-          (return (opt-unroll-trace-refuse (opt-unroll-reason-latch-form))))
-        (let
-          [defs (opt-unroll-block-defs (& instrs.slots) 0 (+ last 1))]
-          [scan : OptUnrollLatchScan
-            (OptUnrollLatchScan
-              label
-              copies
-              phi-count
-              last
-              cond-var
-              cond-index
-              (ir.ir-type-unsigned-int? ty))]
-          ;; Lt is normally ascending. An invariant on the left identifies
-          ;; the reversed strict descending spelling, floor < inext.
-          [mode : i64
-            (match cmp-op
-              [(Lt)
-                (if (opt-var-set-invariant-bound? (& defs) rhs)
-                  0
-                  2)]
-              [(or (Le) (Ge)) 1]
-              [(Gt) 2]
-              [_
-                (return
-                  (opt-unroll-trace-refuse (opt-unroll-reason-latch-form)))])]
-          (if (match cmp-op
-            [(Le) true]
-            [(Lt) (= mode 2)]
-            [_ false])
-            (opt-unroll-shape-counter-arm
-              blocks
-              instrs
-              scan
-              (& defs)
-              rhs
-              lhs
-              mode)
-            (opt-unroll-shape-counter-arm
-              blocks
-              instrs
-              scan
-              (& defs)
-              lhs
-              rhs
-              mode)))]
-      [_ (opt-unroll-trace-refuse (opt-unroll-reason-latch-form))])))
 
 ;; Fill-like store loops: StorePtr admitted only when the body has no Load
 ;; at all, so the x4 clones hold scalar state only (no load->store chains,
@@ -67689,16 +67331,43 @@
             (opt-var-set-contains? (& set) cond-var))
           (opt-unroll-reason-cond-reused)]
         [else (opt-unroll-reason-ok)])]
-    (if (not (= reason (opt-unroll-reason-ok)))
-      (opt-unroll-trace-refuse reason)
-      (opt-unroll-shape-counter
-        blocks
-        label
-        instrs
-        copies
-        phi-count
-        last
-        cond-var))))
+    (when
+      (!= reason (opt-unroll-reason-ok))
+      (return (opt-unroll-trace-refuse reason)))
+    (match (counted.self-loop label instrs phi-count cond-var false)
+      [(No mode reason)
+        (when (>= mode 0) (opt-unroll-trace-dir! mode))
+        (opt-unroll-trace-refuse
+          (match reason
+            [(LatchForm) (opt-unroll-reason-latch-form)]
+            [(VariantBound) (opt-unroll-reason-bound-not-invariant)]
+            [(StepForm) (opt-unroll-reason-step-form)]
+            [(NonUnit) (opt-unroll-reason-step-not-unit)]
+            [(Direction) (opt-unroll-reason-step-direction)]
+            [(CounterType) (opt-unroll-reason-counter-type)]
+            [(CounterPhi) (opt-unroll-reason-counter-phi)]))]
+      [(Some counter)
+        (let
+          [loop (& counter.loop)]
+          [mode : i64 (counted.self-loop-mode (counted.loop-order loop))]
+          (opt-unroll-trace-dir! mode)
+          (unless
+            (and
+              (ir.ir-type-ref-int64? (& counter.iphi-ty))
+              (if (ir.ir-type-unsigned-int? (counted.loop-order-type loop))
+                (and (= mode 0) (ir.ir-type-ref-u64? (& counter.ity)))
+                (opt-i64-type? (& counter.ity))))
+            (return (opt-unroll-trace-refuse (opt-unroll-reason-counter-type))))
+          (opt-unroll-shape-finish
+            (OptUnrollShapeCtx
+              blocks
+              label
+              instrs
+              copies
+              phi-count
+              cond-var
+              mode)
+            (& counter)))])))
 
 ;; B's self-loop latch: B holds at least `min-count` instructions and ends in
 ;; `branch (Var c) B X` with X another block. Answers c and the exit X.
@@ -68545,7 +68214,7 @@
             [(Var back-var)
               (let
                 [writeback : i64
-                  (opt-unroll-def-index (& instrs.slots) first last back-var)]
+                  (counted.block-def-index (& instrs.slots) first last back-var)]
                 [result : i64
                   (if (< writeback 0)
                     back-var
@@ -68553,7 +68222,7 @@
                       [(Mov _ (Var src) _) src]
                       [_ back-var]))]
                 [update : i64
-                  (opt-unroll-def-index (& instrs.slots) first last result)]
+                  (counted.block-def-index (& instrs.slots) first last result)]
                 (if (< update 0)
                   (opt-unroll-sum-chains-none)
                   (match (ir.compiler-ir-instr-seq-borrow instrs update)
@@ -69673,11 +69342,17 @@
   [phi-count : i64]
   [last : i64]
   [var : i64]) : i64
-  (opt-unroll-def-index
+  (counted.block-def-index
     (& instrs.slots)
     phi-count
     last
-    (opt-unroll-resolve-copy instrs phi-count last var 8)))
+    (counted.block-copy-source
+      instrs
+      phi-count
+      last
+      var
+      8
+      ir.ir-type-ref-int64?)))
 
 ;; Compute a sound loop-invariant upper bound `max_bound` on `bound` when an
 ;; ascending i64 loop body contains a signed Div/Mod by a
@@ -70496,6 +70171,7 @@
   (phi-count i64)
   (iphi i64)
   (inext i64)
+  (step-index i64)
   (cond-var i64)
   (ity ast.AstType)
   (bound ir.CompilerIrValue)
@@ -70514,28 +70190,58 @@
   [block : (& block ir.CompilerIrBlock)]) : OptLoopCallMaybeShape
   (match block
     [(Block label instrs)
-      (let
-        [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-        ;; counter phi + gep + store + add + compare + branch
-        (if (or (< count 6) (= label entry-label))
-          (No)
-          (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
-            [(Branch cond then-label else-label)
-              (match cond
-                [(Var cond-var)
-                  (if (and
-                    (= then-label label)
-                    (not (= else-label label))
-                    (opt-loop-call-fast-clone-label? label))
-                    (opt-loop-call-shape-scan
-                      label
-                      (& instrs)
-                      count
+      (when (= label entry-label) (return (No)))
+      (match (opt-unroll-self-latch label instrs 6)
+        [(No) (No)]
+        [(Some cond-var exit-label)
+          (unless (opt-loop-call-fast-clone-label? label) (return (No)))
+          (let
+            [phi-count : i64 (opt-unroll-phi-prefix-count instrs 0)]
+            [size : i64
+              (- (- (ir.compiler-ir-instr-seq-count instrs) 1) phi-count)]
+            (when
+              (or
+                (< phi-count 1)
+                (< size 4)
+                (> size 16)
+                (not (opt-unroll-no-phi-from? instrs phi-count)))
+              (return (No)))
+            (match (counted.self-loop label instrs phi-count cond-var false)
+              [(No _ _) (No)]
+              [(Some counter)
+                (let
+                  [loop (& counter.loop)]
+                  [pred : i64 (counted.loop-preheader loop)]
+                  [iphi : i64 (counted.loop-counter loop)]
+                  (unless
+                    (and
+                      (match (counted.loop-order loop)
+                        [(Lt) true]
+                        [_ false])
+                      (ir.ir-type-i64? (counted.loop-order-type loop))
+                      (opt-i64-type? (& counter.iphi-ty))
+                      (match (counted.loop-seed loop)
+                        [(I64 n) (= n 0)]
+                        [_ false])
+                      (opt-loop-call-other-phis-ok?
+                        instrs
+                        phi-count
+                        label
+                        pred
+                        iphi))
+                    (return (No)))
+                  (Some
+                    (OptLoopCallShape
+                      pred
+                      exit-label
+                      phi-count
+                      iphi
+                      counter.inext
+                      counter.step-index
                       cond-var
-                      else-label)
-                    (No))]
-                [_ (No)])]
-            [_ (No)])))]))
+                      counter.ity
+                      (deref (counted.loop-limit loop))
+                      (__tl_make-array i64 0))))]))])]))
 
 ;; Only the versioner's fast clones are candidates, and testing that BEFORE the
 ;; counter/bound analysis is what keeps this stage off every other rotated
@@ -70550,129 +70256,6 @@
     [m : i64 (string.string-length (& suffix))]
     (and (> n m) (string.eq (string.substring (& text) (- n m) m) suffix))))
 
-(define (opt-loop-call-shape-scan
-  [label : i64]
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [count : i64]
-  [cond-var : i64]
-  [exit-label : i64]) : OptLoopCallMaybeShape
-  (let
-    [last : i64 (- count 1)]
-    [phi-count : i64 (opt-unroll-phi-prefix-count instrs 0)]
-    ;; The body cap is a compile-time bound on the quadratic gep lookup, not a
-    ;; correctness condition; a versioned fill body is 4 to 8 instructions.
-    (if (or
-      (< phi-count 1)
-      (< (- last phi-count) 4)
-      (> (- last phi-count) 16)
-      (not (opt-unroll-no-phi-from? instrs phi-count)))
-      (No)
-      (opt-loop-call-shape-cond label instrs phi-count last cond-var exit-label))))
-
-;; `c = <counter-ish> < <bound>` with a loop-invariant bound. The bound becomes
-;; the fill's end index, so a block-local bound would make the count wrong.
-(define (opt-loop-call-shape-cond
-  [label : i64]
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [phi-count : i64]
-  [last : i64]
-  [cond-var : i64]
-  [exit-label : i64]) : OptLoopCallMaybeShape
-  (let
-    [cond-index : i64
-      (opt-unroll-def-index (& instrs.slots) phi-count last cond-var)]
-    (if (< cond-index 0)
-      (No)
-      (match (ir.compiler-ir-instr-seq-borrow instrs cond-index)
-        [(BinOp _ cmp-op cmp-lhs cmp-rhs cmp-ty)
-          (match cmp-op
-            [(Lt)
-              (match cmp-lhs
-                ;; the compare's lhs is often a COPY of the counter's next
-                ;; value rather than the value itself.
-                [(Var cmp-src)
-                  (if (and
-                    (ir.ir-type-i64? cmp-ty)
-                    (let
-                      [defs
-                        (opt-unroll-block-defs (& instrs.slots) 0 (+ last 1))]
-                      (opt-var-set-invariant-bound? (& defs) cmp-rhs)))
-                    (opt-loop-call-shape-step
-                      label
-                      instrs
-                      phi-count
-                      last
-                      cond-var
-                      exit-label
-                      (opt-unroll-resolve-copy instrs phi-count last cmp-src 16)
-                      cmp-rhs)
-                    (No))]
-                [_ (No)])]
-            [_ (No)])]
-        [_ (No)]))))
-
-;; `inext = iphi + 1`. Step 1 is what makes the visited index set exactly
-;; [seed, bound) -- the contiguous run `rep stosq` writes.
-;;
-;; The counter phi's other edge must seed literal zero, making the helper's
-;; count exactly the bound. This structural fact alone says nothing about how
-;; the loop was entered: `opt-loop-call-entry-positive?` separately proves the
-;; bound is positive on that edge before either bulk rewrite is admitted.
-(define (opt-loop-call-shape-step
-  [label : i64]
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [phi-count : i64]
-  [last : i64]
-  [cond-var : i64]
-  [exit-label : i64]
-  [inext : i64]
-  [bound : ir.CompilerIrValue]) : OptLoopCallMaybeShape
-  (match (opt-self-loop-step instrs phi-count last inext)
-    [(OptSelfLoopMaybeStep.Some counter)
-      (if (and
-        (not counter.sub?)
-        (= counter.step 1)
-        (ir.ir-type-ref-int64? (& counter.ity)))
-        (match (opt-self-loop-phi
-          instrs
-          label
-          phi-count
-          last
-          counter.iphi
-          inext)
-          [(OptSelfLoopMaybePhi.Some phi-ty seed pred-label)
-            (if (and
-              (match phi-ty
-                [(ast.AstType.I64) true]
-                [_ false])
-              (opt-loop-call-zero-seed? (& seed))
-              (opt-loop-call-other-phis-ok?
-                instrs
-                phi-count
-                label
-                pred-label
-                counter.iphi))
-              (OptLoopCallMaybeShape.Some
-                (OptLoopCallShape
-                  pred-label
-                  exit-label
-                  phi-count
-                  counter.iphi
-                  inext
-                  cond-var
-                  counter.ity
-                  bound
-                  (__tl_make-array i64 0)))
-              (OptLoopCallMaybeShape.No))]
-          [(OptSelfLoopMaybePhi.No) (OptLoopCallMaybeShape.No)])
-        (OptLoopCallMaybeShape.No))]
-    [_ (OptLoopCallMaybeShape.No)]))
-
-(define (opt-loop-call-zero-seed? [seed : (& ir.CompilerIrValue)]) : bool
-  (match seed
-    [(I64 k) (= k 0)]
-    [_ false]))
-
 ;; Every other phi -- the versioner leaves a bool phi carrying the loop compare
 ;; behind -- must split over the SAME two edges. A phi naming a third
 ;; predecessor would mean the block has an entry that does not come through the
@@ -70686,12 +70269,10 @@
   (for [index (iterator.range 0 phi-count)]
     (match (ir.compiler-ir-instr-seq-borrow instrs index)
       [(Phi dst inputs _)
-        (if (= dst iphi)
-          unit
-          (match (opt-unroll-split-phi-inputs (& inputs) label)
-            [(Split _ _ split-pred)
-              (unless (= split-pred pred-label) (return false))
-              unit]
+        (unless
+          (= dst iphi)
+          (match (counted.loop-phi inputs pred-label label)
+            [(Some _ _) unit]
             [(No) (return false)]))]
       [_ (return false)]))
   true)
@@ -70948,7 +70529,14 @@
   [last : i64]
   [base : (& ir.CompilerIrValue)]) : i64
   (match base
-    [(Var id) (opt-loop-resolve-copy instrs 0 last id 16 true)]
+    [(Var id)
+      (counted.block-copy-source
+        instrs
+        0
+        last
+        id
+        16
+        opt-licm-data-pointer-type?)]
     [_ -1]))
 
 ;; Locate `ptr-var`'s defining `gep base, iphi` and check that it steps by the
@@ -71042,7 +70630,6 @@
 
 (defstruct OptLoopCallRewriteState
   (next-frame i64)
-  (changed? bool)
   (entry-index OptCfgIndex)
   (entry-defs (__tl_dyn-array OptBoolBranchDef)))
 
@@ -71051,14 +70638,6 @@
     [next : i64 state.next-frame]
     (set! state.next-frame (+ next 1))
     next))
-
-(define (opt-loop-call-defines-inext?
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [index : i64]
-  [inext : i64]) : bool
-  (match (ir.compiler-ir-instr-seq-borrow instrs index)
-    [(BinOp dst _ _ _ _) (= dst inext)]
-    [_ false]))
 
 ;; Emission replaces `inext` with the final bound at its original definition.
 ;; That is only valid in the exit-value suffix, after the memory operation:
@@ -71069,18 +70648,6 @@
 ;; Fill emission uses this proof before changing any instruction; copy emission
 ;; also admits a step before the store whose gep uses read a copy of the first
 ;; iteration's increment instead (`opt-copy-call-exit-ok?`, #8740).
-(define (opt-loop-call-find-step
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [from : i64]
-  [last : i64]
-  [inext : i64]) : i64
-  (let
-    [index : i64 from]
-    (while (< index last)
-      (when (opt-loop-call-defines-inext? instrs index inext) (return index))
-      (set! index (+ index 1)))
-    -1))
-
 (define (opt-loop-call-exit-tail-ok?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [shape : (& shape OptLoopCallShape)]
@@ -71111,12 +70678,9 @@
   [shape : (& shape OptLoopCallShape)]
   [store-index : i64]
   [last : i64]) : bool
-  (let
-    [step-index : i64
-      (opt-loop-call-find-step instrs shape.phi-count last shape.inext)]
-    (and
-      (> step-index store-index)
-      (opt-loop-call-exit-tail-ok? instrs shape (+ step-index 1) last))))
+  (and
+    (> shape.step-index store-index)
+    (opt-loop-call-exit-tail-ok? instrs shape (+ shape.step-index 1) last)))
 
 ;; Whether `var` is read, from `from` to `last`, by nothing but the loop
 ;; comparison that defines `cond-var`.
@@ -71155,8 +70719,7 @@
   (or
     (opt-loop-call-exit-suffix? instrs shape store-index last)
     (let
-      [step-index : i64
-        (opt-loop-call-find-step instrs shape.phi-count last shape.inext)]
+      [step-index : i64 shape.step-index]
       [index : i64 (+ step-index 1)]
       [ok? : bool true]
       (when (or (< step-index 0) (>= step-index store-index)) (return false))
@@ -71292,7 +70855,6 @@
           [state : OptLoopCallRewriteState
             (OptLoopCallRewriteState
               (opt-function-frame (& func))
-              false
               entry-index
               (__tl_make-array OptBoolBranchDef 0))]
           [input-ok? : bool (opt-verify-input-ok? "loop_call" (& func))]
@@ -71672,15 +71234,15 @@
           (>= dst 0)
           (opt-var-set-contains? outside dst)
           (not (= dst cond-var))
-          (not (= (opt-unroll-resolve-copy instrs phi-count last dst 16) inext))
+          (not (= (counted.counter-source instrs phi-count last dst) inext))
           (not
             (opt-loop-call-derived-exit?
               instrs
-              (opt-unroll-def-index
+              (counted.block-def-index
                 (& instrs.slots)
                 phi-count
                 last
-                (opt-unroll-resolve-copy instrs phi-count last dst 16))
+                (counted.counter-source instrs phi-count last dst))
               last
               inext
               derived)))
@@ -71831,7 +71393,7 @@
                           (opt-loop-call-bound-value shape))))
                     (Unit)))]
               [(No) unit]))]
-        [(opt-loop-call-defines-inext? instrs index shape.inext)
+        [(= index shape.step-index)
           ;; The counter's exit value is bound. Any retained GEP that used
           ;; the first trip's increment still receives that increment.
           (when
@@ -71862,38 +71424,26 @@
   [entry-label : i64]
   [block : (& block ir.CompilerIrBlock)]
   [state : (&mut state OptLoopCallRewriteState)]) : OptMaybeBlock
-  (let
-    [prior? : bool state.changed?]
-    [_reset : unit (set! state.changed? false)]
-    [first : OptMaybeBlock
-      (opt-loop-call-try-rewrite-once
-        copy?
-        blocks
-        entry-label
-        block
-        (__tl_make-array i64 0)
-        state)]
-    [result : OptMaybeBlock
-      (if (or (not copy?) state.changed?)
-        first
-        ;; A second induction variable stepping with the counter keeps the
-        ;; copy from matching. The fold onto the counter is kept only when the
-        ;; copy then fires, so no other loop changes shape.
-        (match first
-          [(No)
-            (match (opt-copy-call-fold-derived-ivs entry-label block)
-              [(Some folded derived)
-                (opt-loop-call-try-rewrite-once
-                  copy?
-                  blocks
-                  entry-label
-                  (& folded)
-                  derived
-                  state)]
-              [(No) (No)])]
-          [(Some next) (Some next)]))]
-    (set! state.changed? (or prior? state.changed?))
-    result))
+  (match (opt-loop-call-shape entry-label block)
+    [(No) (No)]
+    [(Some shape)
+      (match (opt-loop-call-try-rewrite-once copy? blocks block (& shape) state)
+        [(Some next) (Some next)]
+        [(No)
+          (unless copy? (return (No)))
+          (match (opt-copy-call-fold-derived-ivs block (& shape))
+            [(No) (No)]
+            [(Some folded derived)
+              (match (opt-loop-call-shape entry-label (& folded))
+                [(No) (No)]
+                [(Some retry)
+                  (set! retry.derived derived)
+                  (opt-loop-call-try-rewrite-once
+                    true
+                    blocks
+                    (& folded)
+                    (& retry)
+                    state)])])])]))
 
 ;; --- derived induction variables (copy_call) ---------------------------------
 ;;
@@ -71919,128 +71469,111 @@
   (Some ir.CompilerIrBlock (__tl_dyn-array i64)))
 
 (define (opt-copy-call-fold-derived-ivs
-  [entry-label : i64]
-  [block : (& block ir.CompilerIrBlock)]) : OptCopyCallFolded
-  (match (opt-loop-call-shape entry-label block)
-    [(No) (OptCopyCallFolded.No)]
-    [(Some shape)
-      (match block
-        [(Block label instrs)
+  [block : (& block ir.CompilerIrBlock)]
+  [shape : (& OptLoopCallShape)]) : OptCopyCallFolded
+  (match block
+    [(Block label instrs)
+      (let
+        [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+        [last : i64 (- count 1)]
+        [defs : OptVarSet (opt-unroll-block-defs (& instrs.slots) 0 count)]
+        [step-at : (__tl_dyn-array i64) (__tl_make-array i64 shape.phi-count)]
+        [folds : i64 0]
+        (for [pi (iterator.range 0 shape.phi-count)]
+          (set!
+            (array-ref step-at pi)
+            (opt-copy-call-derived-step-index
+              instrs
+              shape
+              last
+              label
+              pi
+              (& defs)))
+          (when (>= (array-ref step-at pi) 0) (+= folds 1)))
+        (if (= folds 0)
+          (OptCopyCallFolded.No)
           (let
-            [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-            [last : i64 (- count 1)]
-            [defs : OptVarSet (opt-unroll-block-defs (& instrs.slots) 0 count)]
-            [inext-index : i64
-              (opt-unroll-def-index
-                (& instrs.slots)
-                shape.phi-count
-                last
-                shape.inext)]
-            ;; Per phi index: the index of its step `s`, or -1.
-            [step-at : (__tl_dyn-array i64)
-              (__tl_make-array i64 shape.phi-count)]
-            [folds : i64 0]
+            [builder : ir.CompilerIrInstrBuilder
+              (ir.compiler-ir-instr-builder-with-capacity count)]
+            [derived : (__tl_dyn-array i64) (__tl_make-array i64 folds)]
+            [derived-count : i64 0]
+            [step-seed : (__tl_dyn-array ir.CompilerIrValue)
+              (__tl_make-array ir.CompilerIrValue count)]
+            [is-step : (__tl_dyn-array bool) (__tl_make-array bool count)]
             (for [pi (iterator.range 0 shape.phi-count)]
-              (set!
-                (array-ref step-at pi)
-                (opt-copy-call-derived-step-index
-                  instrs
-                  shape.phi-count
-                  last
-                  label
-                  pi
-                  shape.iphi
-                  inext-index
-                  (& defs)))
-              (when (>= (array-ref step-at pi) 0) (+= folds 1)))
-            (if (= folds 0)
-              (OptCopyCallFolded.No)
-              (let
-                [builder : ir.CompilerIrInstrBuilder
-                  (ir.compiler-ir-instr-builder-with-capacity count)]
-                [derived : (__tl_dyn-array i64) (__tl_make-array i64 folds)]
-                [derived-count : i64 0]
-                ;; Per instruction index: the seed of the phi whose step it is.
-                [step-seed : (__tl_dyn-array ir.CompilerIrValue)
-                  (__tl_make-array ir.CompilerIrValue count)]
-                [is-step : (__tl_dyn-array bool) (__tl_make-array bool count)]
-                (for [pi (iterator.range 0 shape.phi-count)]
-                  (when
-                    (< (array-ref step-at pi) 0)
-                    (ir.compiler-ir-instr-builder-push!
-                      (&mut builder)
-                      (ir.clone-compiler-ir-instr
-                        (ir.compiler-ir-instr-seq-borrow instrs pi)))))
-                (for [pi (iterator.range 0 shape.phi-count)]
-                  (when
-                    (>= (array-ref step-at pi) 0)
-                    (match (ir.compiler-ir-instr-seq-borrow instrs pi)
-                      [(Phi p inputs _)
-                        (match (opt-unroll-split-phi-inputs (& inputs) label)
-                          [(Split seed _ _)
-                            (set!
-                              (array-ref step-seed (array-ref step-at pi))
-                              seed)
-                            (set!
-                              (array-ref is-step (array-ref step-at pi))
-                              true)
-                            (set!
-                              (array-ref derived derived-count)
-                              (ir.compiler-ir-instr-array-loop-dst-or
-                                (& instrs.slots)
-                                (array-ref step-at pi)
-                                -1))
-                            (+= derived-count 1)
-                            (ir.compiler-ir-instr-builder-push!
-                              (&mut builder)
-                              (ir.ir-binop p (Add) seed (Var shape.iphi) (I64)))]
-                          [(No) unit])]
-                      [_ unit])))
-                (for [index (iterator.range shape.phi-count count)]
-                  (ir.compiler-ir-instr-builder-push!
-                    (&mut builder)
-                    (if (array-ref is-step index)
-                      (ir.ir-binop
-                        (ir.compiler-ir-instr-array-loop-dst-or
-                          (& instrs.slots)
-                          index
-                          -1)
-                        (Add)
-                        (array-ref step-seed index)
-                        (Var shape.inext)
-                        (I64))
-                      (ir.clone-compiler-ir-instr
-                        (ir.compiler-ir-instr-seq-borrow instrs index)))))
-                (OptCopyCallFolded.Some
-                  (Block label (ir.compiler-ir-instr-builder-to-seq builder))
-                  derived))))])]))
+              (when
+                (< (array-ref step-at pi) 0)
+                (ir.compiler-ir-instr-builder-push!
+                  (&mut builder)
+                  (ir.clone-compiler-ir-instr
+                    (ir.compiler-ir-instr-seq-borrow instrs pi)))))
+            (for [pi (iterator.range 0 shape.phi-count)]
+              (when
+                (>= (array-ref step-at pi) 0)
+                (match (ir.compiler-ir-instr-seq-borrow instrs pi)
+                  [(Phi p inputs _)
+                    (match (counted.loop-phi inputs shape.pred-label label)
+                      [(Some seed _)
+                        (set! (array-ref step-seed (array-ref step-at pi)) seed)
+                        (set! (array-ref is-step (array-ref step-at pi)) true)
+                        (set!
+                          (array-ref derived derived-count)
+                          (ir.compiler-ir-instr-array-loop-dst-or
+                            (& instrs.slots)
+                            (array-ref step-at pi)
+                            -1))
+                        (+= derived-count 1)
+                        (ir.compiler-ir-instr-builder-push!
+                          (&mut builder)
+                          (ir.ir-binop p (Add) seed (Var shape.iphi) (I64)))]
+                      [(No) unit])]
+                  [_ unit])))
+            (for [index (iterator.range shape.phi-count count)]
+              (ir.compiler-ir-instr-builder-push!
+                (&mut builder)
+                (if (array-ref is-step index)
+                  (ir.ir-binop
+                    (ir.compiler-ir-instr-array-loop-dst-or
+                      (& instrs.slots)
+                      index
+                      -1)
+                    (Add)
+                    (array-ref step-seed index)
+                    (Var shape.inext)
+                    (I64))
+                  (ir.clone-compiler-ir-instr
+                    (ir.compiler-ir-instr-seq-borrow instrs index)))))
+            (OptCopyCallFolded.Some
+              (Block label (ir.compiler-ir-instr-builder-to-seq builder))
+              derived))))]))
 
 ;; For the phi at `pi`, the index of the step `s = p + 1` that makes it a
 ;; derived induction variable of the counter `iphi` (see
 ;; opt-copy-call-fold-derived-ivs), or -1.
 (define (opt-copy-call-derived-step-index
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [phi-count : i64]
+  [shape : (& OptLoopCallShape)]
   [last : i64]
   [label : i64]
   [pi : i64]
-  [iphi : i64]
-  [inext-index : i64]
   [defs : (& defs OptVarSet)]) : i64
   (match (ir.compiler-ir-instr-seq-borrow instrs pi)
     [(Phi p inputs (I64))
-      (if (= p iphi)
+      (if (= p shape.iphi)
         -1
-        (match (opt-unroll-split-phi-inputs (& inputs) label)
-          [(Split seed (Var pnext) _)
+        (match (counted.loop-phi inputs shape.pred-label label)
+          [(Some seed (Var pnext))
             (let
               [step : i64
-                (opt-unroll-resolve-copy instrs phi-count last pnext 16)]
+                (counted.counter-source instrs shape.phi-count last pnext)]
               [step-index : i64
-                (opt-unroll-def-index (& instrs.slots) phi-count last step)]
+                (counted.block-def-index
+                  (& instrs.slots)
+                  shape.phi-count
+                  last
+                  step)]
               (if (and
-                (>= inext-index 0)
-                (> step-index inext-index)
+                (> step-index shape.step-index)
                 (opt-loop-call-value-fixed? defs (& seed))
                 (= (opt-copy-call-def-count instrs last p) 1)
                 (= (opt-copy-call-def-count instrs last step) 1)
@@ -72122,82 +71655,62 @@
 (define (opt-loop-call-try-rewrite-once
   [copy? : bool]
   [blocks : (& ir.CompilerIrBlockList)]
-  [entry-label : i64]
   [block : (& block ir.CompilerIrBlock)]
-  [derived : (__tl_dyn-array i64)]
+  [shape : (& OptLoopCallShape)]
   [state : (&mut state OptLoopCallRewriteState)]) : OptMaybeBlock
-  (match (opt-loop-call-shape entry-label block)
-    [(No) (No)]
-    [(Some admitted)
+  (match block
+    [(Block label instrs)
       (let
-        [shape : OptLoopCallShape
-          (OptLoopCallShape
-            admitted.pred-label
-            admitted.exit-label
-            admitted.phi-count
-            admitted.iphi
-            admitted.inext
-            admitted.cond-var
-            admitted.ity
-            admitted.bound
-            derived)]
-        (match block
-          [(Block label instrs)
-            (let
-              [last : i64 (- (ir.compiler-ir-instr-seq-count instrs) 1)]
-              [prefix : String (opt-loop-call-versioned-prefix label)]
-              ;; The copy-width tests would admit an unsupported width if all
-              ;; the width queries returned zero.
-              [width : i64
-                (if copy?
-                  (opt-copy-call-body-width instrs shape.phi-count last)
-                  1)]
-              (when
-                (or
-                  (< width 1)
-                  (not
-                    (opt-loop-call-pred-in-version-namespace?
-                      blocks
-                      prefix
-                      shape.pred-label)))
-                (return (No)))
-              (let
-                [site : OptLoopMemoryCallSite
-                  (opt-loop-call-site copy? instrs (& shape) width last)]
-                [store-index : i64
-                  (match (& site)
-                    [(Fill fill) fill.store-index]
-                    [(Copy copy) copy.store-index]
-                    [(No) -1])]
-                (if (and
-                  (>= store-index 0)
-                  (opt-loop-call-entry-positive? blocks label shape state)
-                  (if copy?
-                    (opt-copy-call-exit-ok? instrs shape store-index last)
-                    (opt-loop-call-exit-suffix? instrs shape store-index last))
-                  (opt-loop-call-escape-ok?
-                    instrs
-                    shape.phi-count
-                    last
-                    (&
-                      (opt-loop-call-outside-uses
-                        (ir.compiler-ir-block-list-view blocks)
-                        label))
-                    shape.inext
-                    shape.cond-var
-                    (& shape.derived)))
-                  (begin
-                    (set! state.changed? true)
-                    (Some
-                      (opt-loop-call-rewrite-block
-                        label
-                        instrs
-                        (& shape)
-                        (& site)
-                        store-index
-                        last
-                        state)))
-                  (No))))]))]))
+        [last : i64 (- (ir.compiler-ir-instr-seq-count instrs) 1)]
+        [prefix : String (opt-loop-call-versioned-prefix label)]
+        [width : i64
+          (if copy?
+            (opt-copy-call-body-width instrs shape.phi-count last)
+            1)]
+        (when
+          (or
+            (< width 1)
+            (not
+              (opt-loop-call-pred-in-version-namespace?
+                blocks
+                prefix
+                shape.pred-label)))
+          (return (No)))
+        (let
+          [site : OptLoopMemoryCallSite
+            (opt-loop-call-site copy? instrs shape width last)]
+          [store-index : i64
+            (match (& site)
+              [(Fill fill) fill.store-index]
+              [(Copy copy) copy.store-index]
+              [(No) -1])]
+          (if (and
+            (>= store-index 0)
+            (opt-loop-call-entry-positive? blocks label shape state)
+            (if copy?
+              (opt-copy-call-exit-ok? instrs shape store-index last)
+              (opt-loop-call-exit-suffix? instrs shape store-index last))
+            (opt-loop-call-escape-ok?
+              instrs
+              shape.phi-count
+              last
+              (&
+                (opt-loop-call-outside-uses
+                  (ir.compiler-ir-block-list-view blocks)
+                  label))
+              shape.inext
+              shape.cond-var
+              (& shape.derived)))
+            (Some
+              (opt-loop-call-rewrite-block
+                label
+                instrs
+                shape
+                (& site)
+                store-index
+                last
+                state))
+            (No))))]))
 
 (define (opt-fill-call-try-rewrite
   [blocks : (& ir.CompilerIrBlockList)]
@@ -72244,17 +71757,6 @@
 ;;   stores, no nested terminators), so every copy is pure straight-line code
 ;;   and earlier copies' BoundsCheck continuation labels are suffixed unique.
 ;; - Caps: trips <= 16 and body-instructions x trips <= 128 bound growth.
-(defenum OptUnrollConstMaybeStep
-  (No)
-  ;; literal step (signed), dst of the add/sub that carries the counter.
-  (Some i64 i64))
-
-(defenum OptUnrollConstMaybeCond
-  (No)
-  ;; literal bound, ordered predicate (already operand-order normalized),
-  ;; whether the compare reads the post-step value, compare type, cond def index.
-  (Some i64 ir.CompilerIrBinOp bool ast.AstType i64))
-
 (defstruct OptUnrollConstShape
   (exit-label i64)
   (phi-count i64)
@@ -72327,164 +71829,6 @@
         (opt-unroll-const-trips next step bound op ity cty on-next? (+ n 1))
         n))))
 
-;; The literal half of `lhs + rhs` when the other half resolves (through
-;; same-block Mov copies) to the counter phi.
-(define (opt-unroll-const-addend
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [phi-count : i64]
-  [last : i64]
-  [iphi : i64]
-  [lhs : (& ir.CompilerIrValue)]
-  [rhs : (& ir.CompilerIrValue)]) : option_i64.Option
-  (match lhs
-    [(Var x)
-      (match rhs
-        [(I64 k)
-          (if (= (opt-unroll-resolve-copy instrs phi-count last x 16) iphi)
-            (Some k)
-            (None))]
-        [_ (None)])]
-    [(I64 k)
-      (match rhs
-        [(Var x)
-          (if (= (opt-unroll-resolve-copy instrs phi-count last x 16) iphi)
-            (Some k)
-            (None))]
-        [_ (None)])]
-    [_ (None)]))
-
-;; The counter phi's back-edge must carry `counter +/- literal`; the add/sub
-;; type must be the phi's own scalar type so the simulation's normalization is
-;; exact (a narrower add would truncate the value the phi receives).
-(define (opt-unroll-const-step-shape
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [phi-count : i64]
-  [last : i64]
-  [iphi : i64]
-  [iphi-tag : i64]
-  [back : (& ir.CompilerIrValue)]) : OptUnrollConstMaybeStep
-  (match back
-    [(Var back-id)
-      (let
-        [inext : i64 (opt-unroll-resolve-copy instrs phi-count last back-id 16)]
-        [inext-index : i64
-          (opt-unroll-def-index (& instrs.slots) phi-count last inext)]
-        (if (< inext-index 0)
-          (No)
-          (match (ir.compiler-ir-instr-seq-borrow instrs inext-index)
-            [(BinOp _ op lhs rhs sty)
-              (if (!= (opt-unroll-const-scalar-ty-tag (& (ir-ty sty))) iphi-tag)
-                (No)
-                (match op
-                  [(Add)
-                    (match (opt-unroll-const-addend
-                      instrs
-                      phi-count
-                      last
-                      iphi
-                      (& lhs)
-                      (& rhs))
-                      [(Some k) (Some k inext)]
-                      [(None) (No)])]
-                  [(Sub)
-                    (match lhs
-                      [(Var x)
-                        (match rhs
-                          [(I64 k)
-                            (if (=
-                              (opt-unroll-resolve-copy
-                                instrs
-                                phi-count
-                                last
-                                x
-                                16)
-                              iphi)
-                              (Some (- 0 k) inext)
-                              (No))]
-                          [_ (No)])]
-                      [_ (No)])]
-                  [_ (No)]))]
-            [_ (No)])))]
-    [_ (No)]))
-
-;; The loop-closing compare must be `counter <op> literal` (either operand
-;; order, counter read before or after the step) with an ordered predicate.
-(defstruct OptUnrollConstCondSite
-  (:lifetimes instrs)
-  (instrs (& instrs ir.CompilerIrInstrSeq))
-  (phi-count i64)
-  (last i64)
-  (iphi i64)
-  (inext i64)
-  (cond-index i64))
-
-(define (opt-unroll-const-cond-finish
-  [ctx : (OptUnrollConstCondSite instrs)]
-  [op : ir.CompilerIrBinOp]
-  [lhs : (& ir.CompilerIrValue)]
-  [rhs : (& ir.CompilerIrValue)]
-  [cty : ast.AstType]) : OptUnrollConstMaybeCond
-  (match lhs
-    [(Var lv)
-      (match rhs
-        [(I64 bound)
-          (let
-            [resolved : i64
-              (opt-unroll-resolve-copy ctx.instrs ctx.phi-count ctx.last lv 16)]
-            (cond
-              [(= resolved ctx.inext) (Some bound op true cty ctx.cond-index)]
-              [(= resolved ctx.iphi) (Some bound op false cty ctx.cond-index)]
-              [else (No)]))]
-        [_ (No)])]
-    [(I64 bound)
-      (match rhs
-        [(Var rv)
-          (let
-            [resolved : i64
-              (opt-unroll-resolve-copy ctx.instrs ctx.phi-count ctx.last rv 16)]
-            [swapped : ir.CompilerIrBinOp (opt-swap-compare-op op)]
-            (cond
-              [(= resolved ctx.inext)
-                (Some bound swapped true cty ctx.cond-index)]
-              [(= resolved ctx.iphi)
-                (Some bound swapped false cty ctx.cond-index)]
-              [else (No)]))]
-        [_ (No)])]
-    [_ (No)]))
-
-(define (opt-unroll-const-cond-shape
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [phi-count : i64]
-  [last : i64]
-  [cond-var : i64]
-  [iphi : i64]
-  [inext : i64]) : OptUnrollConstMaybeCond
-  (let
-    [cond-index : i64
-      (opt-unroll-def-index (& instrs.slots) phi-count last cond-var)]
-    (if (< cond-index 0)
-      (No)
-      (match (ir.compiler-ir-instr-seq-borrow instrs cond-index)
-        [(BinOp _ op lhs rhs cty)
-          (if (not (ir.ir-type-integer? cty))
-            (No)
-            (match (& op)
-              [(or (Lt) (Le) (Gt) (Ge))
-                (opt-unroll-const-cond-finish
-                  (OptUnrollConstCondSite
-                    instrs
-                    phi-count
-                    last
-                    iphi
-                    inext
-                    cond-index)
-                  op
-                  (& lhs)
-                  (& rhs)
-                  (ir-ty cty))]
-              [_ (No)]))]
-        [_ (No)]))))
-
 (define (opt-unroll-const-outside-uses-instrs!
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [index : i64]
@@ -72537,93 +71881,82 @@
     48
     128))
 
-(define (opt-unroll-const-phi-scan
-  [blocks : (& blocks ir.CompilerIrBlockList)]
+(define (opt-unroll-const-counter
+  [blocks : (& ir.CompilerIrBlockList)]
   [label : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [phi-count : i64]
   [last : i64]
   [cond-var : i64]
   [exit-label : i64]) : OptUnrollConstMaybeShape
-  (for [index (iterator.range 0 phi-count)]
-    (match (ir.compiler-ir-instr-seq-borrow instrs index)
-      [(Phi dst inputs ity)
+  (match (counted.self-loop label instrs phi-count cond-var true)
+    [(No _ _) (No)]
+    [(Some counter)
+      (let
+        [loop (& counter.loop)]
+        [seed : i64
+          (match (counted.loop-seed loop)
+            [(I64 n) n]
+            [_ (return (No))])]
+        [bound : i64
+          (match (counted.loop-limit loop)
+            [(I64 n) n]
+            [_ (return (No))])]
+        [tag : i64 (opt-unroll-const-scalar-ty-tag (& counter.iphi-ty))]
+        (when
+          (or
+            (= tag 0)
+            (!= tag (opt-unroll-const-scalar-ty-tag (& counter.ity))))
+          (return (No)))
         (let
-          [iphi-tag : i64 (opt-unroll-const-scalar-ty-tag ity)]
-          (if (= iphi-tag 0)
-            unit
-            (match (opt-unroll-split-phi-inputs (& inputs) label)
-              [(Split init back pred-label)
-                (match init
-                  [(I64 seed)
-                    (match (opt-unroll-const-step-shape
-                      instrs
-                      phi-count
-                      last
-                      dst
-                      iphi-tag
-                      (& back))
-                      [(No) unit]
-                      [(Some step inext)
-                        (match (opt-unroll-const-cond-shape
-                          instrs
-                          phi-count
-                          last
-                          cond-var
-                          dst
-                          inext)
-                          [(No) unit]
-                          [(Some bound op on-next? cty cond-index)
-                            (let
-                              [trips : i64
-                                (opt-unroll-const-trips
-                                  (opt-normalize-int-to-i64 seed ity)
-                                  step
-                                  bound
-                                  (& op)
-                                  ity
-                                  (& cty)
-                                  on-next?
-                                  1)]
-                              (if (or
-                                (< trips 1)
-                                (>
-                                  (* (- last phi-count) trips)
-                                  (opt-unroll-const-max-instrs)))
-                                unit
-                                (match (opt-unroll-collect-other-phis
-                                  instrs
-                                  0
-                                  phi-count
-                                  label
-                                  pred-label
-                                  dst)
-                                  [(Some others)
-                                    (when
-                                      (opt-unroll-const-exit-uses-free?
-                                        blocks
-                                        label
-                                        instrs
-                                        phi-count
-                                        cond-var)
-                                      (return
-                                        (Some
-                                          (OptUnrollConstShape
-                                            exit-label
-                                            phi-count
-                                            cond-index
-                                            dst
-                                            (opt-normalize-int-to-i64 seed ity)
-                                            step
-                                            trips
-                                            ity
-                                            others
-                                            pred-label))))]
-                                  [(No) unit])))])])]
-                  [_ unit])]
-              [(No) unit])))]
-      [_ unit]))
-  (No))
+          [step : i64 (counted.loop-step loop)]
+          [start : i64 (opt-normalize-int-to-i64 seed (& counter.iphi-ty))]
+          [trips : i64
+            (opt-unroll-const-trips
+              start
+              step
+              bound
+              (counted.loop-order loop)
+              (& counter.iphi-ty)
+              (& (ir-ty (deref (counted.loop-order-type loop))))
+              counter.on-next?
+              1)]
+          [iphi : i64 (counted.loop-counter loop)]
+          [pred-label : i64 (counted.loop-preheader loop)]
+          (when
+            (or
+              (< trips 1)
+              (> (* (- last phi-count) trips) (opt-unroll-const-max-instrs)))
+            (return (No)))
+          (match (opt-unroll-collect-other-phis
+            instrs
+            0
+            phi-count
+            label
+            pred-label
+            iphi)
+            [(No) (No)]
+            [(Some others)
+              (unless
+                (opt-unroll-const-exit-uses-free?
+                  blocks
+                  label
+                  instrs
+                  phi-count
+                  cond-var)
+                (return (No)))
+              (Some
+                (OptUnrollConstShape
+                  exit-label
+                  phi-count
+                  counter.cond-index
+                  iphi
+                  start
+                  step
+                  trips
+                  counter.iphi-ty
+                  others
+                  pred-label))])))]))
 
 (define (opt-unroll-const-block-shape
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -72650,7 +71983,7 @@
               ;; Same cold-path bloat as the x16 arm.
               (opt-unroll-versioned-slow-path? blocks label))
               (No)
-              (opt-unroll-const-phi-scan
+              (opt-unroll-const-counter
                 blocks
                 label
                 (& instrs)
@@ -72873,12 +72206,12 @@
       [(I64 k) (Some (- 0 1) 0 k)]
       [(Var raw)
         (let
-          [id : i64 (opt-unroll-resolve-copy instrs phi-count last raw 16)]
+          [id : i64 (counted.counter-source instrs phi-count last raw)]
           (if (= id iphi)
             (Some (- 0 1) 1 0)
             (let
               [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
-              [def-index : i64 (opt-unroll-def-index (& slots) 0 last id)]
+              [def-index : i64 (counted.block-def-index (& slots) 0 last id)]
               (if (< def-index 0)
                 (Some id 0 0)
                 (match (array-ref slots def-index)
@@ -72925,8 +72258,8 @@
       [(I64 _) (Some value)]
       [(Var raw)
         (let
-          [id : i64 (opt-unroll-resolve-copy instrs phi-count last raw 16)]
-          [def-index : i64 (opt-unroll-def-index (& instrs.slots) 0 last id)]
+          [id : i64 (counted.counter-source instrs phi-count last raw)]
+          [def-index : i64 (counted.block-def-index (& instrs.slots) 0 last id)]
           (if (< def-index 0)
             (Some (Var id))
             (match (ir.compiler-ir-instr-seq-borrow instrs def-index)

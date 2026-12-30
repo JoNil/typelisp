@@ -1,0 +1,195 @@
+# Prebuilt stdlib archive fast-path and integrity verification (#13332):
+# - empty and hello_io prebuilt builds execute cleanly with adjacent, explicit
+#   --sysroot, and TYPELISP_SYSROOT sysroots, and inspect sysroot succeeds.
+# - replaced libstdlib.a (wrong or missing __tl_stdlib_build_ identity) is
+#   rejected on --sysroot, TYPELISP_SYSROOT, and inspect sysroot with no output.
+# - corrupted libstdlib.a (valid __tl_stdlib_build_ header with truncated or
+#   corrupted member payload) is rejected at link time with no output.
+# - corrupted user --link-archive is rejected at link time with no output.
+do none
+target -
+opt -
+
+case prebuilt-stdlib-empty-hello-and-sysroot
+cwd .
+file empty.tl
+(define (main) : i64 0)
+end-file
+file hello.tl
+(import stdlib.io)
+
+(define (main) : i64
+  (io.print "hello prebuilt\n")
+  42)
+end-file
+file setup.sh
+set -eu
+mkdir -p good-sysroot
+cp -r "$(dirname "$1")/lib" good-sysroot/lib
+end-file
+step setup
+exec sh setup.sh "{{compiler}}"
+step default-prebuilt-builds
+run build empty.tl --opt-level 1 -o empty{{exe}}
+exit 0
+stderr empty
+exec "{{dir}}/empty{{exe}}"
+exit 0
+run build hello.tl --opt-level 1 -o hello{{exe}}
+exit 0
+stderr empty
+exec "{{dir}}/hello{{exe}}"
+exit 42
+stdout contains hello prebuilt
+run inspect sysroot
+exit 0
+step explicit-and-env-sysroot
+run inspect sysroot --sysroot good-sysroot
+exit 0
+run build hello.tl --sysroot good-sysroot --opt-level 1 -o hello-explicit{{exe}}
+exit 0
+stderr empty
+exec "{{dir}}/hello-explicit{{exe}}"
+exit 42
+stdout contains hello prebuilt
+exec env TYPELISP_SYSROOT=good-sysroot "{{compiler}}" build hello.tl --opt-level 1 -o hello-env{{exe}}
+exit 0
+stderr empty
+exec "{{dir}}/hello-env{{exe}}"
+exit 42
+stdout contains hello prebuilt
+
+case prebuilt-stdlib-replaced-archive-rejected
+cwd .
+file hello.tl
+(import stdlib.io)
+
+(define (main) : i64
+  (io.print "hello prebuilt\n")
+  42)
+end-file
+file setup.sh
+set -eu
+mkdir -p wrong-id missing-id
+cp -r "$(dirname "$1")/lib" wrong-id/lib
+cp -r "$(dirname "$1")/lib" missing-id/lib
+for f in wrong-id/lib/*/libstdlib.a; do
+    printf '!<arch>\n/               0           0     0     644     60        `\n\0\0\0\1\0\0\0\0__tl_stdlib_build_00000000000000000000000000000000\0\0' > "$f"
+done
+for f in missing-id/lib/*/libstdlib.a; do
+    printf '!<arch>\n/               0           0     0     644     16        `\n\0\0\0\1\0\0\0\0other\0\0\0' > "$f"
+done
+end-file
+step setup
+exec sh setup.sh "{{compiler}}"
+step wrong-id-rejected
+run build hello.tl --sysroot wrong-id --opt-level 1 -o wrong-explicit{{exe}}
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+stderr contains identity
+test ! -e "{{dir}}/wrong-explicit{{exe}}"
+exec env TYPELISP_SYSROOT=wrong-id "{{compiler}}" build hello.tl --opt-level 1 -o wrong-env{{exe}}
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+stderr contains identity
+test ! -e "{{dir}}/wrong-env{{exe}}"
+run inspect sysroot --sysroot wrong-id
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+stderr contains identity
+step missing-id-rejected
+run build hello.tl --sysroot missing-id --opt-level 1 -o missing-explicit{{exe}}
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+test ! -e "{{dir}}/missing-explicit{{exe}}"
+exec env TYPELISP_SYSROOT=missing-id "{{compiler}}" build hello.tl --opt-level 1 -o missing-env{{exe}}
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+test ! -e "{{dir}}/missing-env{{exe}}"
+run inspect sysroot --sysroot missing-id
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+
+case prebuilt-stdlib-corrupted-member-and-user-archive-rejected
+cwd .
+file empty.tl
+(define (main) : i64 0)
+end-file
+file hello.tl
+(import stdlib.io)
+
+(define (main) : i64
+  (io.print "hello prebuilt\n")
+  42)
+end-file
+file setup.sh
+set -eu
+mkdir -p trunc-member corrupt-member
+cp -r "$(dirname "$1")/lib" trunc-member/lib
+cp -r "$(dirname "$1")/lib" corrupt-member/lib
+for f in trunc-member/lib/*/libstdlib.a; do
+    size=$(wc -c < "$f" | tr -d ' \r\n')
+    keep=$((size / 2048))
+    dd if="$f" of="$f.tmp" bs=1024 count="$keep" 2>/dev/null
+    mv "$f.tmp" "$f"
+done
+for f in corrupt-member/lib/*/libstdlib.a; do
+    size=$(wc -c < "$f" | tr -d ' \r\n')
+    off=8
+    while :; do
+        name=$(dd if="$f" bs=1 skip="$off" count=16 2>/dev/null | tr -d '\0')
+        case "$name" in
+            '/ '*|'// '*)
+                msz=$(dd if="$f" bs=1 skip=$((off + 48)) count=10 2>/dev/null | tr -d ' \r\n\0')
+                off=$((off + 60 + msz + (msz % 2)))
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+    dd if=/dev/zero of="$f" bs=1 seek="$off" count=128 conv=notrunc 2>/dev/null
+    blk=$((off / 4096 + 1))
+    rem=$((size / 4096 - blk))
+    if [ "$rem" -gt 0 ]; then
+        dd if=/dev/zero of="$f" bs=4096 seek="$blk" count="$rem" conv=notrunc 2>/dev/null
+    fi
+done
+printf 'not-an-archive-at-all\n' > corrupt-magic.a
+printf '!<arch>\nmember.o/       0           0     0     644     4096      `\nshort' > corrupt-trunc.a
+end-file
+step setup
+exec sh setup.sh "{{compiler}}"
+step truncated-stdlib-rejected-at-link
+run build hello.tl --sysroot trunc-member --opt-level 1 -o trunc-hello{{exe}}
+exit 1
+test ! -e "{{dir}}/trunc-hello{{exe}}"
+exec env TYPELISP_SYSROOT=trunc-member "{{compiler}}" build hello.tl --opt-level 1 -o trunc-env{{exe}}
+exit 1
+test ! -e "{{dir}}/trunc-env{{exe}}"
+run build empty.tl --sysroot trunc-member --opt-level 1 -o trunc-empty{{exe}}
+exit 1
+test ! -e "{{dir}}/trunc-empty{{exe}}"
+step corrupted-member-stdlib-rejected-at-link
+run build hello.tl --sysroot corrupt-member --opt-level 1 -o corrupt-hello{{exe}}
+exit 1
+test ! -e "{{dir}}/corrupt-hello{{exe}}"
+exec env TYPELISP_SYSROOT=corrupt-member "{{compiler}}" build hello.tl --opt-level 1 -o corrupt-env{{exe}}
+exit 1
+test ! -e "{{dir}}/corrupt-env{{exe}}"
+run build empty.tl --sysroot corrupt-member --opt-level 1 -o corrupt-empty{{exe}}
+exit 1
+test ! -e "{{dir}}/corrupt-empty{{exe}}"
+step corrupted-user-link-archive-rejected
+run build empty.tl --opt-level 1 --link-archive "{{dir}}/corrupt-magic.a" -o user-magic{{exe}}
+exit 1
+test ! -e "{{dir}}/user-magic{{exe}}"
+run build empty.tl --opt-level 1 --link-archive "{{dir}}/corrupt-trunc.a" -o user-trunc{{exe}}
+exit 1
+test ! -e "{{dir}}/user-trunc{{exe}}"

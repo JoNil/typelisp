@@ -782,6 +782,7 @@ file src/main.tl
 (define (main) : i64 0) (test main-test unit)
 end-file
 file stdlib/vector.tl
+(module own_vector)
 (define (one) : i64 1) (test own unit)
 end-file
 file private.txt

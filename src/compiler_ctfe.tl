@@ -3033,6 +3033,76 @@
         markers)]
     (ctfe-reflect-info-list-add-if-missing-id infos info key-id)))
 
+;; Overwrite an existing struct/enum reflection slot in place once its fields
+;; or variants settle in a generated output scope.
+(define (ctfe-reflect-info-list-update-decl!
+  [infos : CtfeReflectInfoList]
+  [module : (& str)]
+  [module-id : i64]
+  [decl : (& ast.AstDecl)]) : unit
+  (match (ast.ast-decl-unwrapped-ref decl)
+    [(or (DefStruct decl-meta name _ cleanup fields)
+         (DefStructLifetimes decl-meta name _ _ cleanup fields))
+      (let
+        [key-id : i64
+          (if (= (string.string-length module) 0)
+            name
+            (ctfe-qualified-name-key-id module-id name))]
+        (match (ctfe_key_map.get (& infos.index) key-id)
+          [(LookupFound slot)
+            (let
+              [name-str : String
+                (ci.intern-syntax-name-text-or name "<structural-name>")]
+              [key : String
+                (if (= (string.string-length module) 0)
+                  (string.copy name-str)
+                  (str_cat.str-cat
+                    (string.copy module)
+                    "/"
+                    (string.copy name-str)))]
+              (set!
+                (array-ref infos.slots slot)
+                (Struct
+                  key
+                  (string.copy module)
+                  (string.copy name-str)
+                  key-id
+                  (ctfe-reflect-struct-cleanup (& (string.copy module)) cleanup)
+                  (ctfe-reflect-field-list-from-fields fields)
+                  (ast.ast-decl-meta-aggregate-markers decl-meta))))]
+          [(LookupMissing) unit]))]
+    [(or (DefEnum decl-meta name cleanup variants)
+         (DefEnumLifetimes decl-meta name _ cleanup variants))
+      (let
+        [key-id : i64
+          (if (= (string.string-length module) 0)
+            name
+            (ctfe-qualified-name-key-id module-id name))]
+        (match (ctfe_key_map.get (& infos.index) key-id)
+          [(LookupFound slot)
+            (let
+              [name-str : String
+                (ci.intern-syntax-name-text-or name "<structural-name>")]
+              [key : String
+                (if (= (string.string-length module) 0)
+                  (string.copy name-str)
+                  (str_cat.str-cat
+                    (string.copy module)
+                    "/"
+                    (string.copy name-str)))]
+              (set!
+                (array-ref infos.slots slot)
+                (Enum
+                  key
+                  (string.copy module)
+                  (string.copy name-str)
+                  key-id
+                  (ctfe-reflect-enum-cleanup (& (string.copy module)) cleanup)
+                  (ctfe-reflect-variant-list-from-variants variants)
+                  (ast.ast-decl-meta-aggregate-markers decl-meta))))]
+          [(LookupMissing) unit]))]
+    [_ unit]))
+
 (define (ctfe-reflections-from-decls
   [decls : (& ast.AstDeclList)]
   [module : String]
@@ -5238,7 +5308,15 @@
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
   [ty : (& ast.AstType)]) : ast.AstType
-  (ctfe-reflect-resolve-type-in-scope pools infos infos.alias-scope ty))
+  (if (ctfe-type-unsettled?
+    (cis.intern-structural-session-handle-from-source-names
+      (ci.intern-source-name-session-capture-active-handle))
+    pools
+    infos
+    true
+    ty)
+    (deref ty)
+    (ctfe-reflect-resolve-type-in-scope pools infos infos.alias-scope ty)))
 
 (define (ctfe-reflect-resolve-type-in-scope
   [pools : ast.AstNodePoolContext]
@@ -5356,30 +5434,21 @@
   [infos : (& infos CtfeReflectInfoList)]
   [alias-scope : i64]
   [name-id : i64]) : ast.AstMaybeType
-  ;; A name of an incomplete output scope means the type its module declares.
   (when
     (not (ci.intern-renderable-id? name-id))
-    (match (cis.intern-structural-session-macro-local-record-for-raw
+    (match (cis.intern-structural-session-macro-global-record-for-raw
       (cis.intern-structural-session-handle-from-source-names
         (ci.intern-source-name-session-capture-active-handle))
       name-id)
-      [(Some record)
+      [(Some rec)
         (let
-          [own : i64
-            (if (or
-              (< alias-scope 0)
-              (= alias-scope cbi.compiler-builtin-id-fix-empty))
-              record.source-name-id
-              (ctfe-qualified-name-key-id alias-scope record.source-name-id))]
-          [declared : ast.AstMaybeType
-            (ctfe-reflect-info-canonical-type-for-key infos own)]
-          (return
-            (match declared
-              [(Some (or (Struct id) (Enum id)))
-                (if (= id own)
-                  declared
-                  (No))]
-              [_ (No)])))]
+          [key : i64
+            (if (csym.compiler-symbol-root-module-id? rec.definition-module-id)
+              rec.source-name-id
+              (ctfe-qualified-name-key-id
+                rec.definition-module-id
+                rec.source-name-id))]
+          (return (ctfe-reflect-info-canonical-type-for-key infos key)))]
       [(No) unit]))
   (when
     (and (>= alias-scope 0) (ci.intern-renderable-id? name-id))
@@ -6381,13 +6450,23 @@
     [(TypeLiteral ty-id)
       (let
         [reflections : CtfeReflectInfoList (ctfe-env-reflections env)]
-        (Ok
-          (Type
-            (ctfe-reflect-resolve-type-with-pools
-              (ctfe-env-pools env)
-              reflections
-              (ctfe-type-literal-type env ty-id)))
-          fuel))]
+        [ty : ast.AstType
+          (ctfe-reflect-resolve-type-with-pools
+            (ctfe-env-pools env)
+            reflections
+            (ctfe-type-literal-type env ty-id))]
+        (if (ctfe-type-unsettled?
+          (ctfe-env-structural-session env)
+          (ctfe-env-pools env)
+          reflections
+          true
+          (& ty))
+          (ctfe-eval-error
+            expr
+            (cdiag.compiler-diagnostic-typecheck-tagged
+              (UnboundName)
+              "typecheck: unknown type in a macro's template; to use a type of the caller, take it as an operand `[t : Expr]` and write `(type ,t)`"))
+          (Ok (Type ty) fuel)))]
     [(Quote template-box) (ctfe-eval-quote template-box env fuel false)]
     [(Quasiquote template-box) (ctfe-eval-quote template-box env fuel true)]
     [(Unquote _)
@@ -6567,8 +6646,9 @@
         8)]
     ;; A nominal type without a recorded layout is unknown (-1), never a
     ;; guessed word: every query and enclosing aggregate rejects it (#11045).
-    [(or (Enum name) (EnumArgs name _) (Struct name) (StructArgs name _)
-         (Var name) (VarArgs name _))
+    ;; An unresolved `Var`/`VarArgs` never falls back to a root layout.
+    [(or (Var _) (VarArgs _ _)) (ctfe-layout-failed -1)]
+    [(or (Enum name) (EnumArgs name _) (Struct name) (StructArgs name _))
       (CtfeTypeLayout
         (ctfe-layout-or false layouts name -1)
         (ctfe-layout-or true layouts name -1))]))
@@ -7082,16 +7162,18 @@
             [_ (ctfe-reflection-requires name "enum type")])])]))
 
 ;; Whether TY names a type of an incomplete output scope that is not declared
-;; yet or, when `infos` knows the modules, a name that nothing binds.
+;; yet or, unless it is only `written?`, a name that nothing binds.
 (define (ctfe-type-unsettled?
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [infos : (& CtfeReflectInfoList)]
+  [written? : bool]
   [ty : (& ast.AstType)]) : bool
   (match ty
     [(or (Var name) (VarArgs name _))
       (when
         (and
+          (not written?)
           (!= infos.symbols (cast 0 : u64))
           (not (cis.intern-structural-session-type-param-id? session name)))
         (return true))]
@@ -7102,7 +7184,10 @@
       (match (cis.intern-structural-session-macro-local-record-for-raw
         session
         name)
-        [(Some _) true]
+        [(Some rec)
+          (or
+            (and (>= rec.scope-id 1024) (< rec.scope-id 2048))
+            (and (>= rec.scope-id 3072) (< rec.scope-id 4096)))]
         [(No) false])]
     [_
       (ast.ast-type-fold-children
@@ -7113,17 +7198,20 @@
         ctfe-type-id-unsettled?
         session
         pools
-        infos)]))
+        infos
+        written?)]))
 
 (define (ctfe-type-id-unsettled?
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [infos : (& CtfeReflectInfoList)]
+  [written? : bool]
   [id : i64]) : bool
   (ctfe-type-unsettled?
     session
     pools
     infos
+    written?
     (& (ast.ast-node-pool-context-type-get pools id))))
 
 ;; One type reflection query, named by its builtin, over an evaluated type and
@@ -7138,7 +7226,7 @@
   [index : i64]
   [second-index : i64]) : CtfeBuilt
   (cond
-    [(ctfe-type-unsettled? session pools infos ty)
+    [(ctfe-type-unsettled? session pools infos false ty)
       (ctfe-reflection-requires name "a declared type")]
     [(string.eq name "type-info")
       (Ok (TypeInfo (ctfe-reflect-resolve-type pools infos ty)))]
@@ -11963,10 +12051,11 @@
                 (Ok
                   (TypeField
                     (ci.intern-str name)
-                    (ctfe-reflect-resolve-type-with-pools
+                    (ctfe-reflect-resolve-type-in-scope
                       (ctfe-env-pools env)
-                      reflections
-                      ty))
+                      (& reflections)
+                      reflections.alias-scope
+                      (& ty)))
                   fuel))])))]
     [(TypeVariantPayloadList payloads)
       (let
@@ -13637,12 +13726,69 @@
       [(Literal (Unit)) (Ok (Unit) fuel)]
       [(TypeLiteral ty-id) (Ok (ctfe-ty-get env ty-id) fuel)]
       [(Var name)
-        (Ok
-          (ctfe-type-name-id-to-type
-            (cis.intern-expression-name-fallback-id
-              (ctfe-env-structural-session env)
-              name))
-          fuel)]
+        (let
+          [session : cis.InternStructuralSessionHandle
+            (ctfe-env-structural-session env)]
+          [ty-name : i64
+            (match (cis.intern-expression-name-record session name)
+              [(Some rec)
+                (cond
+                  [(cis.intern-structural-session-type-param-id?
+                      session
+                      rec.fallback-id)
+                    rec.fallback-id]
+                  [(match (ctfe-type-name-id-to-type rec.source-name-id)
+                      [(Var _) false]
+                      [_ true])
+                    rec.source-name-id]
+                  [else
+                    (match (cis.intern-structural-session-macro-local-record-for-raw
+                      session
+                      rec.origin-id)
+                      [(Some orig)
+                        (let
+                          [caller? : bool
+                            (match (cis.intern-structural-session-macro-definition-record
+                              session
+                              orig.macro-definition)
+                              [(Some dr)
+                                (=
+                                  dr.macro-name-id
+                                  cbi.compiler-builtin-id-fix-empty)]
+                              [(No) false])]
+                          (cond
+                            [(and
+                                (not caller?)
+                                (>= orig.scope-id 4096)
+                                (< orig.scope-id 6144))
+                              rec.origin-id]
+                            [(and
+                                (not caller?)
+                                (>= orig.scope-id 0)
+                                (< orig.scope-id 1024))
+                              (cis.intern-macro-local-identity-raw
+                                (cis.intern-structural-session-macro-local-identity
+                                  session
+                                  orig.macro-definition
+                                  (+ orig.scope-id 1024)
+                                  rec.source-name-id))]
+                            [else rec.fallback-id]))]
+                      [(No) rec.fallback-id])])]
+              [(No)
+                (match (cis.intern-structural-session-macro-local-record-for-raw
+                  session
+                  name)
+                  [(Some orig)
+                    (if (and (>= orig.scope-id 0) (< orig.scope-id 1024))
+                      (cis.intern-macro-local-identity-raw
+                        (cis.intern-structural-session-macro-local-identity
+                          session
+                          orig.macro-definition
+                          (+ orig.scope-id 1024)
+                          orig.source-name-id))
+                      name)]
+                  [(No) name])])]
+          (Ok (ctfe-type-name-id-to-type ty-name) fuel))]
       [(Call func-box args)
         (let
           [func : ast.AstExpr (ctfe-ast-get env func-box)]

@@ -42,7 +42,7 @@
     out))
 
 (define (ownership-test-local [type-id : i64] [parameter? : bool]) : own.OwnershipLocal
-  (own.OwnershipLocal type-id parameter?))
+  (own.OwnershipLocal type-id parameter? false))
 
 (define (ownership-test-place
   [local : i64]
@@ -1401,9 +1401,9 @@
     (set!
       body.loans
       (__tl_make-array
-        (own.OwnershipLoan 1 -1 false false)
-        (own.OwnershipLoan 1 0 false false)
-        (own.OwnershipLoan 9 -1 true false)))
+        (own.OwnershipLoan 1 -1 false false false)
+        (own.OwnershipLoan 1 0 false false false)
+        (own.OwnershipLoan 9 -1 true false false)))
     (set! body.loan-sources (ownership-test-sources 3 5))
     (OwnershipTestDemands body offsets cyclic)))
 

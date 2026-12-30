@@ -12,6 +12,7 @@
 (module compiler_opt_counted_loop)
 
 (import compiler_ir_types as ir)
+(import compiler_ast_types as ast)
 (import stdlib.iterator)
 
 ;; Where each var is defined: 0 nowhere, -1 more than once, -2 a parameter, else
@@ -167,8 +168,6 @@
 (define (loop-step [loop : (& loop CountedLoop)]) : i64
   loop.step)
 
-;; The loop goes round while `counter + step ORDER limit`, compared as this type. A compare with
-;; the limit on its left is not recognised.
 (define (loop-order [loop : (& loop CountedLoop)]) : (& loop ir.CompilerIrBinOp)
   (& loop.order))
 
@@ -339,3 +338,284 @@
             [_ (No)])]
         [_ (No)])]
     [(No) (No)]))
+
+(define (block-def-index
+  [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
+  [first : i64]
+  [last : i64]
+  [var : i64]) : i64
+  (for [at (iterator.range first last)]
+    (when
+      (= (ir.compiler-ir-instr-dst (& (array-ref slots at))) var)
+      (return at)))
+  -1)
+
+(define (block-copy-source
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [first : i64]
+  [last : i64]
+  [var : i64]
+  [fuel : i64]
+  [preserves? : (-> (& ast.AstType) bool)]) : i64
+  (for [_ (iterator.range 0 fuel)]
+    (let
+      [at : i64 (block-def-index (& instrs.slots) first last var)]
+      (when (< at 0) (return var))
+      (match (ir.compiler-ir-instr-seq-borrow instrs at)
+        [(Mov _ (Var src) ty)
+          (unless (preserves? ty) (return var))
+          (set! var src)]
+        [_ (return var)])))
+  var)
+
+(define (counter-source
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [phi-count : i64]
+  [last : i64]
+  [var : i64]) : i64
+  (block-copy-source instrs phi-count last var 16 ir.ir-type-ref-int64?))
+
+(define (self-loop-invariant?
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [last : i64]
+  [value : (& ir.CompilerIrValue)]) : bool
+  (match value
+    [(I64 _) true]
+    [(Var id) (or (< id 0) (< (block-def-index (& instrs.slots) 0 last id) 0))]
+    [_ false]))
+
+(define (loop-phi-entry [inputs : (& ir.CompilerIrPhiInputSeq)] [latch : i64]) : i64
+  (unless (= (ir.compiler-ir-phi-input-seq-count inputs) 2) (return latch))
+  (let
+    [first (ir.compiler-ir-phi-input-seq-borrow inputs 0)]
+    (if (= first.label latch)
+      (let
+        [second (ir.compiler-ir-phi-input-seq-borrow inputs 1)]
+        second.label)
+      first.label)))
+
+(defenum SelfLoopPhi
+  (No)
+  (Some i64 ir.CompilerIrValue i64 ast.AstType))
+
+(define (self-loop-phi
+  [label : i64]
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [phi-count : i64]
+  [last : i64]
+  [phi : i64]) : SelfLoopPhi
+  (let
+    [pi : i64 (block-def-index (& instrs.slots) 0 phi-count phi)]
+    (when (< pi 0) (return (No)))
+    (match (ir.compiler-ir-instr-seq-borrow instrs pi)
+      [(Phi _ inputs pty)
+        (let
+          [pred : i64 (loop-phi-entry inputs label)]
+          (when (= pred label) (return (No)))
+          (match (loop-phi inputs pred label)
+            [(Some seed (Var back))
+              (Some pred seed (counter-source instrs phi-count last back) pty)]
+            [_ (No)]))]
+      [_ (No)])))
+
+(define (self-loop-mode [order : (& ir.CompilerIrBinOp)]) : i64
+  (match order
+    [(Lt) 0]
+    [(Ge) 1]
+    [_ 2]))
+
+(defstruct SelfLoop
+  (loop CountedLoop)
+  (inext i64)
+  (step-index i64)
+  (cond-index i64)
+  (iphi-ty ast.AstType)
+  (ity ast.AstType)
+  (on-next? bool))
+
+(defenum SelfLoopRefusal
+  (LatchForm)
+  (VariantBound)
+  (StepForm)
+  (NonUnit)
+  (Direction)
+  (CounterType)
+  (CounterPhi))
+
+(defenum SelfLoopResult
+  (No i64 SelfLoopRefusal)
+  (Some SelfLoop))
+
+(define (self-loop
+  [label : i64]
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [phi-count : i64]
+  [cond-var : i64]
+  [literal? : bool]) : SelfLoopResult
+  (let
+    [last : i64 (- (ir.compiler-ir-instr-seq-count instrs) 1)]
+    [ci : i64 (block-def-index (& instrs.slots) phi-count last cond-var)]
+    (when (< ci 0) (return (No -1 (LatchForm))))
+    (match (ir.compiler-ir-instr-seq-borrow instrs ci)
+      [(BinOp _ op lhs rhs ty)
+        (unless
+          (if literal?
+            (ir.ir-type-integer? ty)
+            (or (= (ir.ir-type-int-width ty) 64) (ir.ir-type-bool? ty)))
+          (return (No -1 (LatchForm))))
+        (let
+          [reverse? : bool
+            (if literal?
+              (match lhs
+                [(I64 _) true]
+                [_ false])
+              (match op
+                [(Lt) (not (self-loop-invariant? instrs last rhs))]
+                [(Le) true]
+                [_ false]))]
+          [order : ir.CompilerIrBinOp
+            (match op
+              [(Lt)
+                (if reverse?
+                  (Gt)
+                  (Lt))]
+              [(Le)
+                (if reverse?
+                  (Ge)
+                  (Le))]
+              [(Ge)
+                (if reverse?
+                  (Le)
+                  (Ge))]
+              [(Gt)
+                (if reverse?
+                  (Lt)
+                  (Gt))]
+              [_ (return (No -1 (LatchForm)))])]
+          [mode : i64 (self-loop-mode (& order))]
+          [source : i64
+            (match (if reverse?
+              rhs
+              lhs)
+              [(Var id) id]
+              [_ (return (No mode (LatchForm)))])]
+          [limit : ir.CompilerIrValue
+            (if reverse?
+              lhs
+              rhs)]
+          (unless
+            (if literal?
+              (match limit
+                [(I64 _) true]
+                [_ false])
+              (or (= mode 0) (self-loop-invariant? instrs last (& limit))))
+            (return (No mode (VariantBound))))
+          (self-loop-update
+            label
+            instrs
+            phi-count
+            (counter-source instrs phi-count last source)
+            ci
+            order
+            ty
+            limit
+            literal?))]
+      [_ (No -1 (LatchForm))])))
+
+(define (self-loop-update
+  [label : i64]
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [phi-count : i64]
+  [observed : i64]
+  [ci : i64]
+  [order : ir.CompilerIrBinOp]
+  [ty : ir.CompilerIrType]
+  [limit : ir.CompilerIrValue]
+  [literal? : bool]) : SelfLoopResult
+  (let
+    [last : i64 (- (ir.compiler-ir-instr-seq-count instrs) 1)]
+    [mode : i64 (self-loop-mode (& order))]
+    [at : i64 (block-def-index (& instrs.slots) phi-count last observed)]
+    [on-next? : bool (>= at 0)]
+    [current : SelfLoopPhi
+      (if on-next?
+        (No)
+        (if literal?
+          (self-loop-phi label instrs phi-count last observed)
+          (return (No mode (StepForm)))))]
+    [next : i64
+      (match (& current)
+        [(Some _ _ back _)
+          (set! at (block-def-index (& instrs.slots) phi-count last back))
+          back]
+        [(No) observed])]
+    (when (< at 0) (return (No mode (StepForm))))
+    (match (ir.compiler-ir-instr-seq-borrow instrs at)
+      [(BinOp _ update lhs rhs step-ty)
+        (let
+          [sub? : bool
+            (match update
+              [(Add) false]
+              [(Sub)
+                (when
+                  (and (not literal?) (= mode 0))
+                  (return (No mode (Direction))))
+                true]
+              [_ (return (No mode (StepForm)))])]
+          [commuted? : bool
+            (and
+              literal?
+              (not sub?)
+              (match lhs
+                [(I64 _) true]
+                [_ false]))]
+          [src : i64
+            (match (if commuted?
+              rhs
+              lhs)
+              [(Var id) id]
+              [_ (return (No mode (StepForm)))])]
+          [step : i64
+            (match (if commuted?
+              lhs
+              rhs)
+              [(I64 n)
+                (if sub?
+                  (- 0 n)
+                  n)]
+              [_ (return (No mode (StepForm)))])]
+          [ity : ast.AstType (ir.ir-type-unpack step-ty)]
+          (unless
+            literal?
+            (unless (or (= step 1) (= step -1)) (return (No mode (NonUnit))))
+            (unless
+              (=
+                step
+                (if (= mode 0)
+                  1
+                  -1))
+              (return (No mode (Direction))))
+            (unless
+              (ir.ir-type-ref-int64? (& ity))
+              (return (No mode (CounterType)))))
+          (let
+            [phi : i64 (counter-source instrs phi-count last src)]
+            (unless
+              (or on-next? (= observed phi))
+              (return (No mode (CounterPhi))))
+            (match (if on-next?
+              (self-loop-phi label instrs phi-count last phi)
+              current)
+              [(Some pred seed back pty)
+                (unless (= back next) (return (No mode (CounterPhi))))
+                (Some
+                  (SelfLoop
+                    (CountedLoop label label pred phi seed limit step order ty)
+                    next
+                    at
+                    ci
+                    pty
+                    ity
+                    on-next?))]
+              [(No) (No mode (CounterPhi))])))]
+      [_ (No mode (StepForm))])))
