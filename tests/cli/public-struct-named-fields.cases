@@ -1,0 +1,201 @@
+# Structs built and matched by field name, `(P [b x] [a] & p)` and
+# `(P [b x] & _)`: every error, the traps and the assembly of a build, and the
+# formatter and `doc` (gate stage2-public-tool-cli-transcripts-3).
+do none
+target -
+opt -
+
+# One list for both sides. A line is `build` or `match`, the operands or the
+# pattern, and what the error must say; `-` means that it is accepted.
+case struct-named-fields-errors
+file decls
+(defstruct P (x i64) (y i64) (z i64))
+(defstruct Own (s String) (n i64))
+(defstruct File (:cleanup close-file) (fd i64 (:cleanup close-fd)) (n i64))
+(define (close-fd [fd : i64]) : unit unit)
+(defstruct W (v i64))
+(defenum R (Ok i64) (No))
+(defenum O (Some R) (Non))
+(defenum Borrowed (:lifetimes r) (Seen (& r (Slice i64))) (No))
+(defstruct Held (:lifetimes r) (n i64) (view (Borrowed r)) (last R))
+end-file
+file cases
+build|(P [z a] [x 1] [y 2])|-
+match|(P [z b] [x] [y])|-
+build|(P [y a] & p)|-
+match|(P [y b] & _)|-
+build|(P & p)|-
+match|(P & _)|-
+build|(P [x 1] [y 2] [z 3] & p)|-
+match|(P [x] [y] [z] & _)|-
+build|(P [w 1] [x 1] [y 2] [z 3])|E0204]: typecheck: unknown struct field P.w; available fields: x, y, z
+match|(P [w] & _)|E0204]: typecheck: unknown struct field P.w; available fields: x, y, z
+build|(P [x 1] [x 2] & p)|E0202]: typecheck: `P` names field `x` twice
+match|(P [x] [x b] & _)|E0213]: typecheck: struct pattern names field `x` twice
+build|(P [y 1])|E0202]: typecheck: `P` does not name `x`, `z`; name every field or end with `& value`
+match|(P [y])|E0213]: typecheck: struct pattern does not name `x`, `z`; name every field or end with `& _`
+build|(P [x 1] 2 3)|E0202]: typecheck: `P` mixes positional and named fields
+match|(P [x] b c)|E0213]: typecheck: struct pattern mixes named fields and positional patterns
+build|(P [x 1] & p p)|E0202]: typecheck: `&` in `P` must be followed by one last operand
+match|(P [x] & b)|E0104]: parse: `&` in a struct pattern must be last and followed by `_`
+build|(P [x 1 2] & p)|E0202]: typecheck: `P` expects `[field value]`
+match|(P [x b c] & _)|E0104]: parse: brackets in a pattern name a struct field
+match|(P [x 3] & _)|E0213]: typecheck: struct field pattern only supports binding, wildcard
+build|(P [x 1] & r)|E0206]: typecheck: the value after `&` must be a P, found (& P); write `& (deref ...)`
+build|(P [x 1] & (deref r))|-
+build|(P [x 1] [y 1] [z 1] & o)|E0206]: typecheck: the value after `&` must be a P, found Own
+build|(P [x "s"] & p)|E0206]: typecheck
+end-file
+file whole
+(define (f) : i64 (let [o (Own "s" 1)] [q (Own [n 2] & o)] (+ q.n (length o.s))))|E0208]: typecheck: use of moved value `o.s`
+(define (f) : i64 (let [o (Own "s" 1)] [q (Own [s o.s] [n (length o.s)])] q.n))|E0208]: typecheck: use of moved value `o.s`
+(define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : i64 (let [q (Own [s "a"] [n 1] & o)] (+ q.n (eat o))))|-
+(define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (let [_ (eat o)] (Own [s "a"] [n 1] & o)))|E0208]: typecheck: use of moved value `o`
+(define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (Own [n (eat o)] & o))|E0208]: typecheck: use of moved value `o`
+(define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (Own [s "a"] [n (eat o)] & o))|E0208]: typecheck: use of moved value `o`
+(define (eat [s : String]) : i64 (length s)) (define (f [o : Own]) : Own (Own [n (eat o.s)] & o))|E0208]: typecheck: use of moved value `o.s`
+(define (f [o : (& Own)]) : Own (Own [n 2] & (deref o)))|E0208]: typecheck: cannot move a `String` out of a shared reference
+(define (f [h : File]) : File (File [n 2] & h))|E0211]: typecheck: `&` cannot take fields from a File
+(define g : P (comptime (P 3 1 2)))|E0506]: unsupported compile-time call P
+(define g : P (comptime (P [z 3] [x 1] [y 2])))|E0506]: unsupported compile-time call P
+(define (f [o : O]) : i64 (match o [(Some [Ok a]) a] [_ 0]))|E0213]: typecheck: `[Ok ...]` names a struct field, and an enum or box payload has none; write the nested pattern in parentheses, as in `(Ok ...)`
+(define (f [b : (Box W)]) : i64 (match b [(box [W v]) v]))|E0213]: typecheck: `[W ...]` names a struct field
+(define (f [o : O]) : i64 (match o [(Some & _) 1] [_ 0]))|E0213]: typecheck: `& _` ignores struct fields
+(define (f [xs : (& r (Slice i64))]) : (Held r) (Held (length xs) (No) (No)))|-
+(define (f [xs : (& r (Slice i64))]) : (Held r) (Held [n (length xs)] [view (No)] [last (No)]))|-
+(define (f [xs : (& r (Slice i64))]) : (Held r) (Held [view (Borrowed.No)] [last (No)] [n (length xs)]))|-
+(define (f [xs : (& r (Slice i64))]) : (Held r) (Held [view (No)] [last (No)] [n (length xs)]))|E0201]: typecheck: ambiguous variant `No`; qualify as
+(define (f [n : i64]) : (Held r) (let [xs : (Array i64 2) (array n 2)] (Held [view (Seen (& xs))] [last (R.No)] [n n])))|E0210]: typecheck: returned reference lifetime must be tied to a parameter
+end-file
+file run-cases
+set -eu
+check() {
+    { cat decls; printf '%s\n' "$1"; } > t.tl
+    if "$TYPELISP_UNDER_TEST" check t.tl > out 2>&1; then
+        [ "$2" = - ] || { echo "accepted: $1" >&2; exit 1; }
+    else
+        [ "$2" != - ] && grep -qF -- "$2" out || { echo "wrong result: $1" >&2; cat out >&2; exit 1; }
+    fi
+}
+while IFS='|' read -r side form want; do
+    case $side in
+        build) check "(define (f [a : i64] [p : P] [r : (& P)] [o : Own]) : P $form)" "$want" ;;
+        match) check "(define (f [p : P]) : i64 (match p [$form 1]))" "$want" ;;
+    esac
+done < cases
+while IFS='|' read -r decl want; do check "$decl" "$want"; done < whole
+end-file
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh run-cases
+
+# Two operands that both trap do so in the order written.
+case struct-named-fields-trap-order
+each 0 2
+file divide.tl
+(defstruct P (a i64) (b i64))
+(define zeros : i64 0)
+(define (main) : i64
+  (let
+    [xs : (Array i64 2) (array 1 2)]
+    [p (P [b (/ 8 zeros)] [a (array-ref xs (+ zeros 7))])]
+    p.a))
+end-file
+file index.tl
+(defstruct P (a i64) (b i64))
+(define zeros : i64 0)
+(define (main) : i64
+  (let
+    [xs : (Array i64 2) (array 1 2)]
+    [p (P [b (array-ref xs (+ zeros 7))] [a (/ 8 zeros)])]
+    p.a))
+end-file
+step divide-first-O{{each}}
+run run "{{dir}}/divide.tl" --opt-level {{each}}
+exit nonzero
+stderr contains integer division or remainder error
+stderr not-contains array index out of bounds
+step index-first-O{{each}}
+run run "{{dir}}/index.tl" --opt-level {{each}}
+exit nonzero
+stderr contains array index out of bounds
+stderr not-contains integer division or remainder error
+
+# In declaration order the named form is the positional one, byte for byte.
+case struct-named-fields-assembly
+file decls
+(defstruct P (x i64) (y i64))
+(defstruct S (a u8) (b f32) (s String) (p P))
+(defenum E (No) (Yes P))
+(define (g [n : i64]) (:cold) : i64 (+ (* n n) 1))
+end-file
+file cases
+P|(P (g a) (g y))|(P [x (g a)] [y (g y)])
+S|(S (if (= a 1) 3 4) 2.5 "z" (P a 4))|(S [a (if (= a 1) 3 4)] [b 2.5] [s "z"] [p (P [x a] [y 4])])
+E|(Yes (P a y))|(Yes (P [x a] [y]))
+P|(P a q.y)|(P [x a] & q)
+P|(P a (deref r).y)|(P [x a] & (deref r))
+i64|(match q [(P m n) (- m n)])|(match q [(P [x m] [y n]) (- m n)])
+i64|(match r [(P _ n) n])|(match r [(P [y n] & _) n])
+end-file
+file run-cases
+set -eu
+while IFS='|' read -r ty positional named; do
+    for opt in 0 1 2; do
+        for side in positional named; do
+            mkdir -p "$side"
+            eval "form=\$$side"
+            { cat decls; printf '(define (f [a : i64] [y : i64] [q : P] [r : (& P)]) : %s %s)\n' "$ty" "$form"; } > "$side/t.tl"
+            "$TYPELISP_UNDER_TEST" compile "$side/t.tl" --no-entry --opt-level "$opt" -o "$side/t.s" > /dev/null
+        done
+        grep -q '_f:' named/t.s
+        cmp positional/t.s named/t.s || { echo "assembly differs at -O$opt: $named" >&2; exit 1; }
+    done
+done < cases
+end-file
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh run-cases
+
+# `&` stays on the line of its operand when a call or a pattern breaks.
+case struct-named-fields-fmt
+file t.tl
+(define (f [p : Point]) : Point
+  (Point [horizontal-position (horizontal-of 1 2 3)] [vertical-position (vertical-of 4 5 6)] &
+    p))
+
+(define (g [p : Point]) : i64
+  (match p [(Point [horizontal-position the-first-position] [vertical-position the-second-position] & _) 1]))
+end-file
+file want.tl
+(define (f [p : Point]) : Point
+  (Point
+    [horizontal-position (horizontal-of 1 2 3)]
+    [vertical-position (vertical-of 4 5 6)]
+    & p))
+
+(define (g [p : Point]) : i64
+  (match p
+    [(Point
+        [horizontal-position the-first-position]
+        [vertical-position the-second-position]
+        & _)
+      1]))
+end-file
+run fmt "{{dir}}/t.tl"
+stderr empty
+sh printf '%s' "$(cat "{{dir}}/want.tl")" | cmp - "{{dir}}/t.tl"
+run fmt --check "{{dir}}/t.tl"
+stderr empty
+
+case struct-named-fields-doc
+file t.tl
+;# A module that builds by name.
+;# ```typelisp
+;# (defstruct P (x i64) (y i64))
+;# (define (main) : i64 (match (P [y 2] [x 40]) [(P [x] [y]) (+ x y)]))
+;# ```
+
+;: The origin.
+(defstruct P (x i64) (y i64))
+
+(define (origin) : P (P [y 0] [x 0]))
+end-file
+run doc --test "{{dir}}/t.tl"
+stderr empty

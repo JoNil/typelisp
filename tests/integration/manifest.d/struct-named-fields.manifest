@@ -1,0 +1,4 @@
+# Structs built and matched by field name, `(P [b x] [a] & p)`, and the order the operands run in.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+struct_named_fields|all|0,1,2|tests/integration/struct_named_fields.tl|42|-|-|struct_named_fields_geo.tl stdlib/iterator.tl stdlib/string.tl|-

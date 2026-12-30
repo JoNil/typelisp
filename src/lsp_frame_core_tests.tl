@@ -857,7 +857,8 @@
     [(ImportAlias) 4]
     [(DottedMember) 5]
     [(Field) 6]
-    [(Suppressed) 7]))
+    [(Suppressed) 7]
+    [(BracketedField) 8]))
 
 (define (lsp-completion-context-is?
   [lookup : lsp.LspCompletionContextLookup]

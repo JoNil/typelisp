@@ -427,6 +427,19 @@
       state
       pools
       callee-node)
+    ;; `(Point & p)` takes every field from `p`, which expansion resolves.
+    (when
+      (match (ast.ast-node-pool-context-expr-get-unspanned
+        (& pools)
+        (ast.ast-expr-list-get args (- args.len 2) node))
+        [(Var name)
+          (=
+            (ctfe-macro-provenance-callee-base-name-id
+              (compiler-ctfe-macro-state-structural-session state)
+              name)
+            (cbi.compiler-builtin-ctfe "&"))]
+        [_ false])
+      (ctfe-result-may-contain-macro-note-for-state! state))
     node))
 
 (define (ctfe-hygiene-inert-literal-node?
@@ -14504,7 +14517,10 @@
     [(WithRegion name _)
       (ctfe-ast-push env (WithRegion (ctfe-quote-name-id env name) items))]
     [(WithScratch _) (ctfe-ast-push env (WithScratch items))]
-    [(BracketClause _) (ctfe-ast-push env (BracketClause items))]
+    [(BracketClause _)
+      ;; It may name a struct field, which expansion resolves.
+      (ctfe-result-may-contain-macro-note-for-state! (ctfe-env-macro-state env))
+      (ctfe-ast-push env (BracketClause items))]
     [(Tuple _) (ctfe-ast-push env (Tuple items))]
     [(Array _) (ctfe-ast-push env (Array items))]
     [(DynArray _) (ctfe-ast-push env (DynArray items))]

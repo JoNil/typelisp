@@ -61,6 +61,14 @@
     [(Atom (Colon)) true]
     [_ false]))
 
+;; Whether an item stays on the line of the item after it: `: type`, and the
+;; `& rest` that ends a slice pattern, struct pattern or constructor call.
+(define (format-rules-node-line-prefix? [node : (& node cst.FormatCst)])
+  (:cold) : bool
+  (or
+    (format-rules-node-colon? node)
+    (string.eq (format-rules-node-symbol-name node) "&")))
+
 (define (format-rules-node-symbol-name [node : (& node cst.FormatCst)])
   (:cold) : String
   (match node
@@ -389,7 +397,7 @@
               out
               buf)
             (format-rules-layout-hard-line layout indent out buf))]
-        (if (if (format-rules-node-colon? node)
+        (if (if (format-rules-node-line-prefix? node)
           (< (+ index 1) end)
           false)
           (let

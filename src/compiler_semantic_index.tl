@@ -3753,6 +3753,42 @@
   (match (origin-take! state EnumVariantPattern)
     [(or (None) (Some _)) unit]))
 
+;; The type whose fields a struct pattern's `[field pattern]` arguments name:
+;; the one its head names, resolved when a field is recorded.
+(define (named-field-owner-type [head : i64] [items : (& ast.AstPatternList)])
+  (:cold) : ast.AstMaybeType
+  (if (tc.tc-pattern-args-name-fields? items)
+    (ast.AstMaybeType.Some (ast.AstType.Var head))
+    (ast.AstMaybeType.No)))
+
+;; A field named in a struct pattern. The parser records one field origin per
+;; `[field pattern]`, but none in `(fields ...)`, which has no OWNER, nor for
+;; the `&` before an ignored rest.
+(define (record-named-field-pattern-use!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [owner : (& ast.AstMaybeType)]
+  [field-name-id : i64])
+  (:cold) : unit
+  (match owner
+    [(Some (ast.AstType.Var head))
+      (unless
+        (= field-name-id (cbi.compiler-builtin-ctfe "&"))
+        (match (origin-take! state StructFieldUse)
+          [(None) unit]
+          [(Some origin)
+            (record-field-use-for-type!
+              state
+              (tc.tc-resolve-type-name
+                (walk-context state)
+                (tc.tc-env-key-name-text-for-session
+                  (tc.tc-context-structural-session (walk-context state))
+                  head)
+                head)
+              field-name-id
+              origin
+              CompilerSemanticAccess.Read)]))]
+    [_ unit]))
+
 (define (bind-pattern!
   [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
@@ -3819,8 +3855,20 @@
         (begin
           (record-variant-pattern-use! state scrutinee-maybe-ty name)
           (CompilerSemanticBindResult scope env search-start)))]
-    [(or (Tuple items) (Array items) (Slice items _) (Fields items)
-         (Field _ items))
+    [(Field name items)
+      (record-named-field-pattern-use! state scrutinee-maybe-ty name)
+      (bind-pattern-list!
+        state
+        scope
+        env
+        fact-env
+        facts-available
+        bound-names
+        (deref items)
+        (& (ast.AstMaybeType.No))
+        search-start
+        search-limit)]
+    [(or (Tuple items) (Array items) (Slice items _) (Fields items))
       (bind-pattern-list!
         state
         scope
@@ -3834,17 +3882,20 @@
         search-limit)]
     [(Variant name items)
       (record-variant-pattern-use! state scrutinee-maybe-ty name)
-      (bind-pattern-list!
-        state
-        scope
-        env
-        fact-env
-        facts-available
-        bound-names
-        (deref items)
-        (& (ast.AstMaybeType.No))
-        search-start
-        search-limit)]
+      (let
+        [owner : ast.AstMaybeType
+          (named-field-owner-type name (& (deref items)))]
+        (bind-pattern-list!
+          state
+          scope
+          env
+          fact-env
+          facts-available
+          bound-names
+          (deref items)
+          (& owner)
+          search-start
+          search-limit))]
     ;; The first alternative binds the locals; every later alternative binds
     ;; the same names again, and each of those sites is another definition of
     ;; the first alternative's local.
@@ -3948,14 +3999,17 @@
           search-start))]
     [(ast.AstPattern.Variant name items)
       (record-variant-pattern-use! state scrutinee-maybe-ty name)
-      (rebind-pattern-list!
-        state
-        scope
-        bound-names
-        (deref items)
-        (& (ast.AstMaybeType.No))
-        search-start
-        search-limit)]
+      (let
+        [owner : ast.AstMaybeType
+          (named-field-owner-type name (& (deref items)))]
+        (rebind-pattern-list!
+          state
+          scope
+          bound-names
+          (deref items)
+          (& owner)
+          search-start
+          search-limit))]
     [(ast.AstPattern.Or items)
       (rebind-pattern-list!
         state
@@ -3966,8 +4020,17 @@
         search-start
         search-limit)]
     [(or (ast.AstPattern.Tuple items) (ast.AstPattern.Array items)
-         (ast.AstPattern.Slice items _) (ast.AstPattern.Fields items)
-         (ast.AstPattern.Field _ items))
+         (ast.AstPattern.Slice items _) (ast.AstPattern.Fields items))
+      (rebind-pattern-list!
+        state
+        scope
+        bound-names
+        (deref items)
+        (& (ast.AstMaybeType.No))
+        search-start
+        search-limit)]
+    [(ast.AstPattern.Field name items)
+      (record-named-field-pattern-use! state scrutinee-maybe-ty name)
       (rebind-pattern-list!
         state
         scope
@@ -5122,6 +5185,71 @@
     [(string.eq path "") (CanonicalDisk "")]
     [else (cload.compiler-load-canonical-source path)]))
 
+;; What a recorded site names.
+(defstruct CompilerSemanticSiteTarget
+  (symbol CompilerSemanticSymbolId)
+  (kind CompilerSemanticSymbolKind)
+  (resolved-type String))
+
+(defenum CompilerSemanticMaybeSiteTarget
+  (None)
+  (Some CompilerSemanticSiteTarget))
+
+(define (macro-site-target
+  [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
+  [definition-module-id : i64]
+  [declaration-id : i64]
+  [name-id : i64]
+  [display-name : (& str)])
+  (:cold) : CompilerSemanticSiteTarget
+  (let
+    [decl-ctx : tc.TcContext
+      (if (= definition-module-id cbi.compiler-builtin-id-fix-empty)
+        (tc.tc-context-with-module-id ctx "" cbi.compiler-builtin-id-fix-empty)
+        (tc.tc-context-with-module-id
+          ctx
+          (tc.macro-decl-module-display definition-module-id)
+          definition-module-id))]
+    (CompilerSemanticSiteTarget
+      (symbol-for-decl
+        decl-ctx
+        definition-module-id
+        declaration-id
+        name-id
+        Macro)
+      CompilerSemanticSymbolKind.Macro
+      (match (decl-handle decl-ctx definition-module-id name-id Macro)
+        [(Some handle)
+          (decl-type
+            decl-ctx
+            env
+            (handle-decl decl-ctx handle)
+            Macro
+            name-id
+            (string.copy display-name))]
+        [(None) "macro"]))))
+
+;; A field named in a constructor call: FIELD-NAME-ID of STRUCT-NAME-ID.
+(define (field-site-target
+  [ctx : tc.TcContext]
+  [struct-name-id : i64]
+  [field-name-id : i64])
+  (:cold) : CompilerSemanticMaybeSiteTarget
+  (match (csym.compiler-registries-lookup-struct-field-id
+    (tc.tc-context-registries ctx)
+    struct-name-id
+    field-name-id)
+    [(None) None]
+    [(Some handle)
+      (Some
+        (CompilerSemanticSiteTarget
+          (member-symbol ctx (field-owner-handle handle) handle)
+          CompilerSemanticSymbolKind.Field
+          (match (tc.tc-struct-field-type-id ctx struct-name-id field-name-id)
+            [(Ok ty) (tc.tc-type-render ty)]
+            [(Err _) ""])))]))
+
 (define (record-macro-call-site!
   [state : (&mut state CompilerSemanticWalkState)]
   [sites : tc.TcMacroCallSiteState]
@@ -5146,31 +5274,19 @@
       (tc.tc-env-key-name-text-for-session
         (tc.tc-context-structural-session ctx)
         name-id)]
-    [decl-ctx : tc.TcContext
-      (if (= definition-module-id cbi.compiler-builtin-id-fix-empty)
-        (tc.tc-context-with-module-id ctx "" cbi.compiler-builtin-id-fix-empty)
-        (tc.tc-context-with-module-id
+    [target : CompilerSemanticSiteTarget
+      (if (= definition-module-id (tc.tc-named-field-site))
+        (match (field-site-target ctx declaration-id name-id)
+          [(Some target) target]
+          [(None) (return unit)])
+        (macro-site-target
           ctx
-          (tc.macro-decl-module-display definition-module-id)
-          definition-module-id))]
-    [symbol : CompilerSemanticSymbolId
-      (symbol-for-decl
-        decl-ctx
-        definition-module-id
-        declaration-id
-        name-id
-        Macro)]
-    [resolved-type : String
-      (match (decl-handle decl-ctx definition-module-id name-id Macro)
-        [(Some handle)
-          (decl-type
-            decl-ctx
-            env
-            (handle-decl decl-ctx handle)
-            Macro
-            name-id
-            display-name)]
-        [(None) "macro"])]
+          env
+          definition-module-id
+          declaration-id
+          name-id
+          (& display-name)))]
+    [module-id : i64 target.symbol.module-id]
     [path : String (tc.tc-macro-call-site-path-for-state sites site-index)]
     [span : CompilerSemanticSpan
       (if (and site-editable (not (string.eq source "")))
@@ -5191,17 +5307,17 @@
     (compiler-semantic-record-vec-push!
       (&mut state.records)
       (CompilerSemanticRecord
-        symbol
+        target.symbol
         -1
         Use
         (if editable
           Read
           None)
-        Macro
-        (string.copy (& display-name))
-        (string.copy (& resolved-type))
+        target.kind
+        display-name
+        target.resolved-type
         ""
-        symbol.module-id
+        module-id
         span
         editable
         provenance))))

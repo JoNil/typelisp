@@ -136,6 +136,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-manual-result-fix.cases \
                 tests/cli/public-lint-coverage-scale.cases \
                 tests/cli/public-fmt-doc.cases \
+                tests/cli/public-struct-named-fields.cases \
                 tests/cli/public-check.cases \
                 tests/cli/public-same-module-programs.cases \
                 tests/cli/public-extern-function-params.cases \

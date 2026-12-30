@@ -6556,8 +6556,21 @@
           "fields")
           (parse-ast-fields-pattern dispatch pools args)
           (let
-            [parsed-args (try (parse-ast-pattern-list dispatch pools args))]
             [tag : i64 (compiler-parse-dispatch-tag-id dispatch name-id)]
+            [parsed-args : ast.AstPatternList (ast.ast-pattern-list-new)]
+            [_
+              (try
+                (if (compiler-parse-nominal-pattern-head? dispatch name tag)
+                  (parse-ast-nominal-pattern-args-into
+                    dispatch
+                    pools
+                    args
+                    (&mut parsed-args))
+                  (parse-ast-pattern-list-into
+                    dispatch
+                    pools
+                    args
+                    (&mut parsed-args))))]
             (cond
               [(= tag (compiler-parse-tag-expr-tuple))
                 (Ok (ast.ast-pat-tuple parsed-args))]
@@ -6593,6 +6606,105 @@
     (if (and (>= name-id 0) (< name-id (ci.intern-capacity)))
       (= name-id head-id)
       (string.eq (compiler-parse-dispatch-syntax-id-text dispatch name) head))))
+
+;; Whether a pattern list's head names a struct, a variant or `box`, rather than
+;; being one of the reserved aggregate heads.
+(define (compiler-parse-nominal-pattern-head?
+  [dispatch : sym_i64_env.SymI64Env]
+  [name : ci.InternSyntaxId]
+  [tag : i64]) : bool
+  (not
+    (or
+      (= tag (compiler-parse-tag-expr-tuple))
+      (= tag (compiler-parse-tag-expr-array))
+      (= (ci.intern-syntax-id-value name) (cbi.compiler-builtin-ctfe "slice"))
+      (compiler-parse-pattern-head?
+        dispatch
+        name
+        (cbi.compiler-builtin-ctfe "or")
+        "or"))))
+
+;; The patterns after a struct or variant head. A bracketed `[field pattern]`
+;; (or `[field]`, binding the field's own name) is a `Field`; a final `& _`,
+;; which ignores the fields not named, is a `Field` named `&`.
+(define (parse-ast-nominal-pattern-args-into
+  [dispatch : sym_i64_env.SymI64Env]
+  [pools : ast.AstNodePoolContext]
+  [s : (& program (Slice reader.SpannedSexpr))]
+  [out : (&mut out ast.AstPatternList)]) : ResultAstPatternListBuild
+  (match s
+    [(slice) (ResultAstPatternListBuild.Ok)]
+    [(slice head & tail)
+      (match (reader.spanned-sexpr-view head)
+        [(reader.SpannedSexprView.BracketList items _)
+          (ast.ast-pattern-list-push
+            out
+            (try (parse-ast-named-field-pattern dispatch pools items)))]
+        [(reader.SpannedSexprView.Sym name _)
+          (if (compiler-parse-pattern-head?
+            dispatch
+            name
+            (cbi.compiler-builtin-ctfe "&")
+            "&")
+            (return (parse-ast-ignored-fields-pattern dispatch pools tail out))
+            (ast.ast-pattern-list-push
+              out
+              (try (parse-ast-pattern dispatch pools head))))]
+        [_
+          (ast.ast-pattern-list-push
+            out
+            (try (parse-ast-pattern dispatch pools head)))])
+      (parse-ast-nominal-pattern-args-into dispatch pools tail out)]))
+
+(define (parse-ast-named-field-pattern
+  [dispatch : sym_i64_env.SymI64Env]
+  [pools : ast.AstNodePoolContext]
+  [items : (& program (Slice reader.SpannedSexpr))]) : ResultAstPattern
+  (match items
+    [(slice field & rest)
+      (let
+        [name-id : i64 (parse-ast-fields-pattern-field-name dispatch field)]
+        (when
+          (>= name-id 0)
+          (match rest
+            [(slice)
+              (return
+                (ResultAstPattern.Ok
+                  (ast.ast-pat-field name-id (ast.ast-pat-binding-id name-id))))]
+            [(slice pattern)
+              (return
+                (ResultAstPattern.Ok
+                  (ast.ast-pat-field
+                    name-id
+                    (try (parse-ast-pattern dispatch pools pattern)))))]
+            [_ unit])))]
+    [_ unit])
+  (ResultAstPattern.Err
+    (parse-kind-message
+      (InvalidPattern)
+      "parse: brackets in a pattern name a struct field, `[field]` or `[field pattern]`; write a nested pattern in parentheses, as in `(P a b)`")))
+
+(define (parse-ast-ignored-fields-pattern
+  [dispatch : sym_i64_env.SymI64Env]
+  [pools : ast.AstNodePoolContext]
+  [rest : (& program (Slice reader.SpannedSexpr))]
+  [out : (&mut out ast.AstPatternList)]) : ResultAstPatternListBuild
+  (match rest
+    [(slice only)
+      (match (parse-ast-pattern dispatch pools only)
+        [(ResultAstPattern.Ok (ast.AstPattern.Wildcard))
+          (ast.ast-pattern-list-push
+            out
+            (ast.ast-pat-field
+              (cbi.compiler-builtin-ctfe "&")
+              ast.AstPattern.Wildcard))
+          (return (ResultAstPatternListBuild.Ok))]
+        [_ unit])]
+    [_ unit])
+  (ResultAstPatternListBuild.Err
+    (parse-kind-message
+      (InvalidPattern)
+      "parse: `&` in a struct pattern must be last and followed by `_`, as in `(P [x a] & _)`")))
 
 ;; `(fields f [p g] ...)`: a bare field name `f` binds that field to `f`; a
 ;; bracketed `[p g]` matches field `g` against the pattern `p`. Fields not named
@@ -6697,6 +6809,32 @@
         [_ (compiler-parse-semantic-pattern-origins! dispatch entry)])
       (compiler-parse-semantic-fields-pattern-origins! dispatch tail)]))
 
+;; `[field pattern]` records its field name as a field use, then its pattern;
+;; `[field]` binds the name, so it records both at the same place.
+(define (compiler-parse-semantic-nominal-pattern-origins!
+  [dispatch : sym_i64_env.SymI64Env]
+  [args : (& program (Slice reader.SpannedSexpr))]) : unit
+  (match args
+    [(slice) unit]
+    [(slice arg & tail)
+      (match (reader.spanned-sexpr-view arg)
+        [(reader.SpannedSexprView.BracketList (slice field & pattern) _)
+          (match (reader.spanned-sexpr-view field)
+            [(reader.SpannedSexprView.Sym name span)
+              (compiler-parse-semantic-origin-push-components!
+                name
+                span
+                (CompilerParseSemanticOriginKind.ModulePath)
+                (CompilerParseSemanticOriginKind.StructFieldUse))]
+            [_ unit])
+          (compiler-parse-semantic-pattern-origins!
+            dispatch
+            (match pattern
+              [(slice sub) sub]
+              [_ field]))]
+        [_ (compiler-parse-semantic-pattern-origins! dispatch arg)])
+      (compiler-parse-semantic-nominal-pattern-origins! dispatch tail)]))
+
 (define (compiler-parse-semantic-pattern-origins!
   [dispatch : sym_i64_env.SymI64Env]
   [pattern : reader.SpannedSexpr]) : unit
@@ -6724,24 +6862,17 @@
                   "fields")
                 (compiler-parse-semantic-fields-pattern-origins! dispatch args)]
               [else
-                (if (or
-                  (= tag (compiler-parse-tag-expr-tuple))
-                  (= tag (compiler-parse-tag-expr-array))
-                  (=
-                    (ci.intern-syntax-id-value name)
-                    (cbi.compiler-builtin-ctfe "slice"))
-                  (compiler-parse-pattern-head?
-                    dispatch
-                    name
-                    (cbi.compiler-builtin-ctfe "or")
-                    "or"))
-                  unit
-                  (compiler-parse-semantic-origin-push-components!
-                    name
-                    span
-                    (ModulePath)
-                    (EnumVariantPattern)))
-                (compiler-parse-semantic-pattern-list-origins! dispatch args)]))]
+                (if (compiler-parse-nominal-pattern-head? dispatch name tag)
+                  (begin
+                    (compiler-parse-semantic-origin-push-components!
+                      name
+                      span
+                      (ModulePath)
+                      (EnumVariantPattern))
+                    (compiler-parse-semantic-nominal-pattern-origins!
+                      dispatch
+                      args))
+                  (compiler-parse-semantic-pattern-list-origins! dispatch args))]))]
         [_ (compiler-parse-semantic-pattern-list-origins! dispatch args)])]
     [(Sym name span)
       (let

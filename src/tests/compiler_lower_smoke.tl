@@ -845,7 +845,7 @@
   (unless
     (lower_tests.compiler-lower-error-ok?
       (lower_tests.compiler-lower-bracket-ordinary-call-error-source)
-      "typecheck: bracket clause is only valid as an ExprClause or ExprBindingClause macro operand")
+      "typecheck: bracket clause is only valid as an ExprClause or ExprBindingClause macro operand, or as `[field value]` in a struct constructor call")
     (io.panic "lower: bracket ordinary-call diagnostic smoke mismatch"))
   (unless
     (lower_tests.compiler-lower-spans-ok?

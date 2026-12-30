@@ -1,0 +1,16 @@
+[
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"${{TMP_URI}}","capabilities":{}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl","languageId":"typelisp","version":1,"text":"(module main)\n(import geo)\n(import geo as g)\n(defstruct Line (lo geo.Point) (hi geo.Point))\n(define (mk [y : i64]) : geo.Point (geo.Point [y] [x 1]))\n(define (moved [p : geo.Point]) : geo.Point (g.Point [x 5] & p))\n(define (get [b : (& Line)]) : i64\n  (match b [(Line [hi (geo.Point [y q] [x])] & _) (+ q x)]))\n(define (main) : i64 (get (& (Line [hi (mk 2)] [lo (moved (mk 3))]))))\n"}}},
+  {"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":4,"character":51}}},
+  {"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":7,"character":19}}},
+  {"jsonrpc":"2.0","id":4,"method":"textDocument/definition","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":5,"character":54}}},
+  {"jsonrpc":"2.0","id":5,"method":"textDocument/definition","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":7,"character":34}}},
+  {"jsonrpc":"2.0","id":9,"method":"textDocument/completion","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":5,"character":54}}},
+  {"jsonrpc":"2.0","id":10,"method":"textDocument/completion","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":8,"character":37}}},
+  {"jsonrpc":"2.0","id":11,"method":"textDocument/completion","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":8,"character":43}}},
+  {"jsonrpc":"2.0","id":6,"method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":4,"character":51},"newName":"wide"}},
+  {"jsonrpc":"2.0","id":7,"method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":7,"character":55},"newName":"seen"}},
+  {"jsonrpc":"2.0","id":8,"method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":4,"character":13},"newName":"high"}},
+  {"jsonrpc":"2.0","id":12,"method":"shutdown","params":null},
+  {"jsonrpc":"2.0","method":"exit"}
+]

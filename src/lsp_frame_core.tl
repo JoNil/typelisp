@@ -309,6 +309,9 @@
   (ImportAlias)
   (DottedMember)
   (Field)
+  ;; The first item of a bracketed operand, `(head [here`: a field name when
+  ;; `head` is a struct.
+  (BracketedField)
   (Suppressed))
 
 (defstruct LspCompletionContext
@@ -4600,6 +4603,11 @@
           [(and (= active-argument 1) (lsp-completion-field-head? head)) Field]
           [type-position Type]
           [(>= last-dot 0) DottedMember]
+          [(and
+              (= call-index (- top-index 1))
+              (= top-frame.argument-index 0)
+              (>= head-start 0))
+            BracketedField]
           [call-head-position CallHead]
           [else Value])
         limit
@@ -6679,6 +6687,72 @@
         (lsp-completion-find-type-owner (& index) receiver.resolved-type)
         (string.copy (& context.prefix))))))
 
+;; The struct or enum definition a call head at HEAD-START names, or -1. An
+;; import alias in it is resolved through its module record.
+(define (lsp-completion-find-head-owner
+  [index : (& index sem.CompilerSemanticSourceIndex)]
+  [path : String]
+  [head : (& str)]
+  [head-start : i64])
+  (:cold) : i64
+  (let
+    [owner : i64 (lsp-completion-find-type-owner index (string.copy head))]
+    [dot : i64 (- (string.string-length head) 1)]
+    (when (>= owner 0) (return owner))
+    (while (and (>= dot 0) (!= (string.string-ref head dot) '.'))
+      (-= dot 1))
+    (when (< dot 0) (return -1))
+    (let
+      [module-index : i64
+        (lsp-completion-find-module-record
+          index
+          path
+          head-start
+          (+ head-start dot))]
+      (when (< module-index 0) (return -1))
+      (let
+        [module : sem.CompilerSemanticRecord
+          (sem.compiler-semantic-source-index-get index module-index)]
+        (lsp-completion-find-type-owner
+          index
+          (cat.str-cat
+            module.resolved-type
+            (string.substring head dot (- (string.string-length head) dot))))))))
+
+;; `(Point [here`: the fields of the struct the call head names, or the values
+;; in scope when it names none.
+(define (lsp-completion-collect-bracketed!
+  [results : (&mut results LspCompletionResults)]
+  [doc : (& doc lvf.LspDocument)]
+  [context : (& context LspCompletionContext)])
+  (:cold) : unit
+  (let
+    [index : sem.CompilerSemanticSourceIndex doc.semantic.index]
+    [owner : i64
+      (lsp-completion-find-head-owner
+        (& index)
+        (string.copy (& doc.path))
+        (& context.head)
+        context.head-start)]
+    (if (< owner 0)
+      (lsp-completion-collect-visible!
+        results
+        doc
+        context
+        (sem.compiler-semantic-binding-namespace-value-mask))
+      (match (sem.compiler-semantic-source-index-query
+        (& index)
+        (string.copy (& doc.path))
+        context.cursor-byte)
+        [(Some query)
+          (lsp-completion-collect-owned-members!
+            results
+            query
+            (& index)
+            owner
+            (string.copy (& context.prefix)))]
+        [(None) unit]))))
+
 (define (lsp-completion-collect
   [doc : (& doc lvf.LspDocument)]
   [workspace : (& workspace lvf.LspWorkspaceIndex)]
@@ -6698,6 +6772,8 @@
           context
           false)]
       [(Field) (lsp-completion-collect-field! (&mut results) doc context)]
+      [(BracketedField)
+        (lsp-completion-collect-bracketed! (&mut results) doc context)]
       [(Type)
         (if (> (string.string-length context.receiver) 0)
           (lsp-completion-collect-qualified!
@@ -10093,6 +10169,88 @@
           (json.list-empty)))]
     [(Missing) changes]))
 
+;; Whether the name at SPAN is a whole bracketed operand: `[name]`.
+(define (lsp-rename-bracketed-alone?
+  [span : (& sem.CompilerSemanticSpan)]
+  [text : (& str)])
+  (:cold) : bool
+  (let
+    [before : i64 (- span.start-byte 1)]
+    [after : i64 span.end-byte]
+    [n : i64 (string.string-length text)]
+    (while (and
+      (>= before 0)
+      (source_text.source-text-space? (string.string-ref text before)))
+      (-= before 1))
+    (while (and
+      (< after n)
+      (source_text.source-text-space? (string.string-ref text after)))
+      (+= after 1))
+    (and
+      (>= before 0)
+      (< after n)
+      (= (string.string-ref text before) '[')
+      (= (string.string-ref text after) ']'))))
+
+(define (lsp-rename-field-kind? [kind : (& sem.CompilerSemanticSymbolKind)])
+  (:cold) : bool
+  (match kind
+    [(Field) true]
+    [_ false]))
+
+;; Whether SPAN is the shorthand `[name]`, which names both a struct field and
+;; the variable of that name. A variable's file is normally open, and then its
+;; index says whether the name is a field too.
+(define (lsp-rename-shorthand?
+  [state : (& state lvf.LspServerState)]
+  [fact : (& lvf.LspWorkspaceSemanticFact)]
+  [span : (& sem.CompilerSemanticSpan)]
+  [text : (& str)])
+  (:cold) : bool
+  (let
+    [doc-index : i64
+      (lsp-documents-find-path-index (& state.documents) (& fact.span.path))]
+    (cond
+      [(not (lsp-rename-bracketed-alone? span text)) false]
+      [(or (lsp-rename-field-kind? (& fact.kind)) (< doc-index 0)) true]
+      [else
+        (let
+          [docs : (& state (Slice lvf.LspDocument))
+            (lsp_document_vec.view (& state.documents))]
+          [doc : (& state lvf.LspDocument) (& (array-ref docs doc-index))]
+          [index : sem.CompilerSemanticSourceIndex doc.semantic.index]
+          (for [record-index
+            (iterator.range
+              0
+              (sem.compiler-semantic-source-index-len (& index)))]
+            (let
+              [record : sem.CompilerSemanticRecord
+                (sem.compiler-semantic-source-index-get (& index) record-index)]
+              (when
+                (and
+                  (lsp-rename-field-kind? (& record.kind))
+                  (= record.span.start-byte span.start-byte)
+                  (= record.span.end-byte span.end-byte)
+                  (string.eq record.span.path fact.span.path))
+                (return true))))
+          false)])))
+
+;; The text that renames FACT to NEW-NAME. In the shorthand `[name]` the other
+;; half keeps the old name: `[new name]` for a field, `[name new]` for a
+;; variable.
+(define (lsp-rename-new-text
+  [state : (& lvf.LspServerState)]
+  [fact : (& lvf.LspWorkspaceSemanticFact)]
+  [span : (& sem.CompilerSemanticSpan)]
+  [text : (& str)]
+  [old-name : (& str)]
+  [new-name : (& str)])
+  (:cold) : String
+  (cond
+    [(not (lsp-rename-shorthand? state fact span text)) (string.copy new-name)]
+    [(lsp-rename-field-kind? (& fact.kind)) (cat.str-cat new-name " " old-name)]
+    [else (cat.str-cat old-name " " new-name)]))
+
 (define (lsp-rename-workspace-edit
   [state : (& state lvf.LspServerState)]
   [query : (& query LspWorkspaceSemanticQuery)]
@@ -10126,7 +10284,9 @@
                   (lsp-rename-fact-selected? (& fact) text target.surface-name)
                   (let
                     [span : sem.CompilerSemanticSpan
-                      (lsp-rename-fact-surface-span fact text)]
+                      (lsp-rename-fact-surface-span
+                        (lsp-workspace-semantic-facts-get query index)
+                        text)]
                     (unless
                       (and
                         (= span.start-byte previous-start)
@@ -10136,7 +10296,16 @@
                       (set!
                         edits
                         (lsp-json-list-cons
-                          (lsp-rename-text-edit span new-name)
+                          (let
+                            [new-text : String
+                              (lsp-rename-new-text
+                                state
+                                (& fact)
+                                (& span)
+                                text
+                                (& target.surface-name)
+                                new-name)]
+                            (lsp-rename-text-edit span new-text))
                           edits)))))])
             (-= index 1)))
         (when

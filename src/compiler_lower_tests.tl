@@ -15812,6 +15812,8 @@
   compiler-lower-compat-prescan-id-parity
   (test.assert-true
     (let
+      ;; The prescan compares names with the builtin `&`, as after a parse.
+      [_builtin-init : unit (cbi.compiler-builtin-initialize-for-parse!)]
       [pools : ast.AstNodePoolContext
         (ast.ast-node-pool-context-new-with-capacities 4 1)]
       [expr-bases : i64 (ast.ast-node-pool-context-expr-segment-bases pools)]

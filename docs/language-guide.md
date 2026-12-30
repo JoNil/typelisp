@@ -309,7 +309,7 @@ package cfgs. The server rechecks open documents after a settings change.
 `if`, `when`, `unless`, `let`, scalar `for`, `any?`, `all?`, `while` (with
 unit `break`/`continue`), `+=`, `-=`,
 `begin`, `set!`, `match` (nested/recursive enum patterns, constructor-shaped
-and by-name `(fields ...)` struct patterns, `(slice ...)` length patterns over
+and by-name `(Point [x a] & _)` or `(fields ...)` struct patterns, `(slice ...)` length patterns over
 borrowed Slices, `(or ...)` alternatives, `_`),
 `ann`, `cast`, `return`, `try`, `foreach`,
 `foreach-active`, `spmd-reduce`, `spmd-scan`, `spmd-compact`; arithmetic (`+ - * / %`), comparison
@@ -319,6 +319,10 @@ too: `(neg x)` negates a numeric operand (negation is not spelled with a unary
 `-`), `(not x)` negates a `bool`, and `(bit-not x)` complements an integer.
 Dotted syntax `place.field` reads a
 struct field, and `(set! place.field value)` writes in place.
+A struct is built positionally, `(Point 1 2)`, or by field name in any order,
+`(Point [y 2] [x 1])`; `[x]` is short for `[x x]`, and a last `& p` takes the
+other fields from `p`. A pattern names fields the same way and ends in `& _` to
+ignore the rest.
 Body positions take several expressions evaluated in order as an implicit
 `begin`: `let`, `define`, `lambda`, `while`, `when`, `unless`, `unsafe`, the
 arena and resource forms, and the arms of `match` and `cond`:

@@ -71033,6 +71033,22 @@
   [scrut-ty : (& ast.AstType)]
   [struct-name : String]
   [args : ast.AstPatternList]) : ResultLowerEnv
+  (when
+    (tc_core.tc-pattern-args-name-fields? (& args))
+    (return
+      (match (tc_core.tc-struct-pattern-args-id
+        scope.ctx
+        (lower-struct-type-name-id-or scrut-ty -1)
+        (& args))
+        [(Ok positional)
+          (lower-bind-struct-pattern
+            scope
+            state
+            base
+            scrut-ty
+            struct-name
+            positional)]
+        [(Err message) (Err (lower-err message))])))
   (match (lower-struct-fields-id
     scope.ctx
     (lower-struct-type-name-id-or scrut-ty -1)
@@ -71399,6 +71415,23 @@
   [scrut-ty : (& ast.AstType)]
   [struct-name : String]
   [patterns : ast.AstPatternList]) : ResultLowerEnv
+  (when
+    (tc_core.tc-pattern-args-name-fields? (& patterns))
+    (return
+      (match (tc_core.tc-struct-pattern-args-id
+        scope.ctx
+        (lower-struct-type-name-id-or scrut-ty -1)
+        (& patterns))
+        [(Ok positional)
+          (lower-bind-borrowed-struct-pattern
+            scope
+            state
+            borrow-lifetime
+            base
+            scrut-ty
+            struct-name
+            positional)]
+        [(Err message) (Err (lower-err message))])))
   (match (lower-struct-fields-id
     scope.ctx
     (lower-struct-type-name-id-or scrut-ty -1)

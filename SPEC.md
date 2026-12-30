@@ -794,6 +794,36 @@ Examples:
 - Layout: fields stored sequentially with natural alignment per field. No tag
   word.
 - Constructor syntax: `(Point 10 20)` — a call-like expression.
+- A constructor call may name its fields instead: `(Point [y 20] [x 10])`.
+  `[f]` is short for `[f f]`. The operands may come in any order and are
+  evaluated in the order written, whatever the declaration order. The call
+  names every field, or ends in `& p`, which takes the fields not named from
+  the struct value `p`, as `p.f` would, after every named operand. `p` must
+  have the same struct type (`& (deref r)` for a reference `r`), and the
+  fields taken are copied or moved out of it. It is type-checked and evaluated
+  once even when every field is named; a variable, or a field or `deref` of
+  one, stays usable for the fields not taken. A struct with a `:cleanup`
+  cannot follow `&` (`E0211`).
+  An unknown field is `E0204`; a repeated or missing field, or named fields
+  mixed with positional operands, is `E0202`. The form is the positional call
+  in every other respect: privacy, moves, lifetimes, and compile-time use. An
+  operand evaluated out of declaration order whose field type names the
+  struct's own lifetime is typed without the field type, so one that needs it,
+  such as a variant name two enums declare, must be qualified or annotated.
+
+  ```lisp test=run name=struct-named-fields exit=42 stdout=""
+  (defstruct Point (x i64) (y i64))
+
+  (define (flat [p : Point]) : Point
+    (Point [y 0] & p))
+
+  (define (main) : i64
+    (let
+      [y : i64 2]
+      [p (Point [y] [x 40])]
+      (match p
+        [(Point [y dy] [x]) (+ x dy (flat p).y)])))
+  ```
 - Field access uses dotted projection: `p.x` generates a GEP+load at the
   field's byte offset, and chains such as `p.inner.x` nest the same access.
   A parenthesized place may carry the same lexically adjacent suffix, so
@@ -7097,6 +7127,15 @@ zero-initializable (reason: function)`.
   patterns are rejected with focused diagnostics. In enum contexts, `(box
   ...)` resolves as an enum variant pattern when the expected enum has such a
   variant.
+- A struct pattern may name its fields as a constructor call does (section
+  3.5.2): `(Point [x p] [y])` matches field `x` against `p` and binds field
+  `y` to a local `y`. The entries may come in any order. The pattern names
+  every field or ends in `& _`, which ignores the others, and stands for the
+  positional pattern with `_` in their places. An unknown field is `E0204`; a
+  repeated or missing one, or named fields mixed with positional patterns, is
+  `E0213`. Brackets directly inside a struct, variant or `box` pattern always
+  name a field. A variant or `box` payload has no field names, so a nested
+  pattern is written in parentheses: `(Some (Ok a))`, not `(Some [Ok a])`.
 - `(fields f [p g] ...)` matches a struct by field name wherever a struct
   pattern may appear: a struct or `(& S)` scrutinee, a struct field, tuple
   slot, array element, enum payload, or `(box ...)` payload. A bare `f` binds

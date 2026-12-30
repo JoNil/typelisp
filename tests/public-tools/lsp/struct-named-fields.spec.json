@@ -1,0 +1,16 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_checks": [
+    {"jsonpath_id": 2, "json_contains": "\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"```typelisp\\nx : i64\\n```\"},\"range\":{\"start\":{\"line\":4,\"character\":51},\"end\":{\"line\":4,\"character\":52}}}"},
+    {"jsonpath_id": 3, "json_contains": "\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"```typelisp\\nhi : geo/Point\\n```\"},\"range\":{\"start\":{\"line\":7,\"character\":19},\"end\":{\"line\":7,\"character\":21}}}"},
+    {"jsonpath_id": 4, "json_contains": "\"result\":{\"uri\":\"${{TMP_URI}}/geo.tl\",\"range\":{\"start\":{\"line\":1,\"character\":18},\"end\":{\"line\":1,\"character\":19}}}"},
+    {"jsonpath_id": 5, "json_contains": "\"result\":{\"uri\":\"${{TMP_URI}}/geo.tl\",\"range\":{\"start\":{\"line\":1,\"character\":26},\"end\":{\"line\":1,\"character\":27}}}"},
+    {"jsonpath_id": 6, "json_contains": "\"result\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"${{TMP_URI}}/geo.tl\",\"version\":null},\"edits\":[{\"range\":{\"start\":{\"line\":1,\"character\":18},\"end\":{\"line\":1,\"character\":19}},\"newText\":\"wide\"}]},{\"textDocument\":{\"uri\":\"${{TMP_URI}}/main.tl\",\"version\":1},\"edits\":[{\"range\":{\"start\":{\"line\":4,\"character\":51},\"end\":{\"line\":4,\"character\":52}},\"newText\":\"wide\"},{\"range\":{\"start\":{\"line\":5,\"character\":54},\"end\":{\"line\":5,\"character\":55}},\"newText\":\"wide\"},{\"range\":{\"start\":{\"line\":7,\"character\":40},\"end\":{\"line\":7,\"character\":41}},\"newText\":\"wide x\"}]}]}"},
+    {"jsonpath_id": 7, "json_contains": "\"result\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"${{TMP_URI}}/main.tl\",\"version\":1},\"edits\":[{\"range\":{\"start\":{\"line\":7,\"character\":40},\"end\":{\"line\":7,\"character\":41}},\"newText\":\"x seen\"},{\"range\":{\"start\":{\"line\":7,\"character\":55},\"end\":{\"line\":7,\"character\":56}},\"newText\":\"seen\"}]}]}"},
+    {"jsonpath_id": 8, "json_contains": "\"result\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"${{TMP_URI}}/main.tl\",\"version\":1},\"edits\":[{\"range\":{\"start\":{\"line\":4,\"character\":13},\"end\":{\"line\":4,\"character\":14}},\"newText\":\"high\"},{\"range\":{\"start\":{\"line\":4,\"character\":47},\"end\":{\"line\":4,\"character\":48}},\"newText\":\"y high\"}]}]}"},
+    {"jsonpath_id": 9, "raw_contains": "\"label\":\"x\"", "raw_not_contains": "\"label\":\"mk\""},
+    {"jsonpath_id": 10, "raw_contains": "\"label\":\"hi\",\"kind\":5,\"detail\":\"geo/Point\"", "raw_not_contains": "\"label\":\"lo\""},
+    {"jsonpath_id": 11, "raw_contains": "\"label\":\"mk\"", "raw_not_contains": "\"label\":\"lo\""}
+  ]
+}

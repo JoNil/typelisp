@@ -1,0 +1,5 @@
+# Safety corpus cases: naming the fields of a foreign opaque struct is refused like the positional form (#6999, #12950).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+struct_named_fields_opaque_match_reject|check-fail|tests/safety/struct_named_fields_opaque_match_reject.tl|-|error[E0221]: typecheck: cannot match the opaque type opaque_dep/Connection outside its module family
+struct_named_fields_opaque_build_reject|check-fail|tests/safety/struct_named_fields_opaque_build_reject.tl|-|error[E0221]: typecheck: cannot construct the opaque type opaque_dep/Connection outside its module family

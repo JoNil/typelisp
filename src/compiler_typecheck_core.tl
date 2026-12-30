@@ -6867,7 +6867,7 @@
         sink)]
     [(ast.AstExpr.BracketClause _)
       (TcSelectedResult.Err
-        "typecheck: bracket clause is only valid as an ExprClause or ExprBindingClause macro operand"
+        "typecheck: bracket clause is only valid as an ExprClause or ExprBindingClause macro operand, or as `[field value]` in a struct constructor call"
         sink)]
     [(ast.AstExpr.Unquote _)
       (TcSelectedResult.Err
@@ -9947,6 +9947,28 @@
         [(ResultTcStructDecl.Err _)
           (return TcSelectedPatternResult.Unsupported)])]
     [index : i64 0]
+    (when
+      (tc-pattern-args-name-fields? args)
+      (return
+        (match (tc-struct-pattern-args ctx struct-name (& fields) args)
+          [(parser.ResultAstPatternList.Ok positional)
+            (tc-selected-struct-pattern!
+              ctx
+              ty
+              struct-name
+              lifetimes
+              pattern-name
+              (& positional)
+              position
+              children
+              cursor
+              carrier
+              store
+              lease
+              bindings
+              source)]
+          [(parser.ResultAstPatternList.Err _)
+            TcSelectedPatternResult.Unsupported])))
     ;; A by-name `(fields ...)` pattern (`pattern-name` -1) has no head.
     (unless
       (and
@@ -88668,12 +88690,14 @@
         [(or (Names _ false) (Captures _ _))
           (tc-free-var-text-matches? query bound var-name true)]
         [(SourceIds session target-1 target-2)
-          (tc-free-var-source-id-matches?
-            session
-            target-1
-            target-2
-            bound
-            var-name)]
+          (or
+            (= var-name (cbi.compiler-builtin-ctfe "&"))
+            (tc-free-var-source-id-matches?
+              session
+              target-1
+              target-2
+              bound
+              var-name))]
         [(Keys session target)
           (tc-free-var-key-matches?
             target
@@ -88984,8 +89008,9 @@
           body-box
           child-ids))]
     ;; The expansion prescan is the source-id walk's only caller: a scratch form
-    ;; also needs expansion, for its clone-out step.
-    [(or (WithScratch _) (WithEscape _ _))
+    ;; also needs expansion, for its clone-out step, and so do the named fields
+    ;; of a constructor call.
+    [(or (WithScratch _) (WithEscape _ _) (BracketClause _))
       (if (match query
         [(SourceIds _ _ _) true]
         [_ false])
@@ -95729,63 +95754,206 @@
           (return index))]))
   -1)
 
-;; The positional field patterns a `(fields ...)` pattern stands for against
-;; the struct `struct-name-id` declaring `fields`: each field takes the pattern
-;; of the entry naming it, and `_` when no entry does.
-(define (tc-fields-pattern-positional
+;; Named struct fields: `(Point [x a] & p)` builds from or matches fields by
+;; name. Both sides, and `(fields ...)`, resolve the names here.
+(defenum ResultTcFieldSlots
+  ;; For each declared field the index of the entry naming it, else -1.
+  (Ok (__tl_dyn-array i64))
+  ;; The message and the entry at fault, or -1 for the whole form.
+  (Err String i64))
+
+(define (tc-field-slots
+  [ctx : TcContext]
+  [kind : cdiag.CompilerTypecheckKind]
+  [form : (& str)]
+  [struct-name-id : i64]
+  [fields : (& ast.AstFieldDefList)]
+  [names : (& effect_words.Vec)]
+  [rest? : bool]) : ResultTcFieldSlots
+  (let
+    [count : i64 (ast.ast-field-def-list-len fields)]
+    [slots : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [missing : String ""]
+    (for [slot (iterator.range 0 count)]
+      (set! (array-ref slots slot) -1))
+    (for [entry (iterator.range 0 names.len)]
+      (let
+        [name : i64 (effect_words.get names entry -1)]
+        [text : String (tc-env-key-name-text name)]
+        [slot : i64 (tc-field-def-index-by-text fields text)]
+        (when
+          (< slot 0)
+          (return
+            (ResultTcFieldSlots.Err
+              (tc-unknown-struct-field-message ctx struct-name-id name)
+              entry)))
+        (when
+          (>= (array-ref slots slot) 0)
+          (return
+            (ResultTcFieldSlots.Err
+              (tc-kind-message
+                kind
+                (str_cat.str-cat
+                  "typecheck: "
+                  form
+                  " names field `"
+                  text
+                  "` twice"))
+              entry)))
+        (set! (array-ref slots slot) entry)))
+    (unless
+      rest?
+      (for [slot (iterator.range 0 count)]
+        (when
+          (< (array-ref slots slot) 0)
+          (match (tc-call-field-list-name-at fields slot)
+            [(Some name)
+              (set!
+                missing
+                (str_cat.str-cat
+                  (& missing)
+                  (if (= (string.string-length missing) 0)
+                    "`"
+                    ", `")
+                  (tc-env-key-name-text name)
+                  "`"))]
+            [(No) unit]))))
+    (if (= (string.string-length missing) 0)
+      (ResultTcFieldSlots.Ok slots)
+      (ResultTcFieldSlots.Err
+        (tc-kind-message
+          kind
+          (str_cat.str-cat
+            "typecheck: "
+            form
+            " does not name "
+            missing
+            "; name every field or end with "
+            (match kind
+              [(cdiag.CompilerTypecheckKind.Pattern) "`& _`"]
+              [_ "`& value`"])))
+        -1))))
+
+;; Whether a struct or variant pattern names fields, as in `(P [x a] & _)`.
+(define (tc-pattern-args-name-fields? [args : (& ast.AstPatternList)]) : bool
+  (for [index (iterator.range 0 args.len)]
+    (match (ast.ast-pattern-list-get args index (ast.ast-pattern-fallback))
+      [(ast.AstPattern.Field _ _) (return true)]
+      [_ unit]))
+  false)
+
+;; One pattern per declared field for the pattern `(Struct args...)`, whose
+;; ARGS name fields.
+(define (tc-struct-pattern-args
   [ctx : TcContext]
   [struct-name-id : i64]
-  [fields : ast.AstFieldDefList]
-  [entries : (& ast.AstPatternList)]) : parser.ResultAstPatternList
+  [fields : (& ast.AstFieldDefList)]
+  [args : (& ast.AstPatternList)]) : parser.ResultAstPatternList
   (let
-    [slots : (__tl_dyn-array i64) (__tl_make-array i64 entries.len)]
-    [out : ast.AstPatternList
-      (ast.ast-pattern-list-with-capacity
-        (ast.ast-field-def-list-len (& fields)))]
-    (for [index (iterator.range 0 entries.len)]
+    [rest? : bool
+      (match (ast.ast-pattern-list-get
+        args
+        (- args.len 1)
+        (ast.ast-pattern-fallback))
+        [(ast.AstPattern.Field name _) (= name (cbi.compiler-builtin-ctfe "&"))]
+        [_ false])]
+    (tc-named-pattern-args
+      ctx
+      "struct pattern"
+      struct-name-id
+      fields
+      args
+      (if rest?
+        (- args.len 1)
+        args.len)
+      rest?)))
+
+;; `tc-struct-pattern-args` for a struct known by id alone.
+(define (tc-struct-pattern-args-id
+  [ctx : TcContext]
+  [struct-name-id : i64]
+  [args : (& ast.AstPatternList)]) : parser.ResultAstPatternList
+  (match (tc-struct-decl-id ctx struct-name-id)
+    [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
+      (tc-struct-pattern-args ctx struct-name-id (& fields) args)]
+    [(ResultTcStructDecl.Err message) (parser.ResultAstPatternList.Err message)]))
+
+;; The positional field patterns that the first `count` of `entries`, each
+;; naming a field of the struct `struct-name-id`, stand for: a field no entry
+;; names takes `_`, which `rest?` allows.
+(define (tc-named-pattern-args
+  [ctx : TcContext]
+  [form : (& str)]
+  [struct-name-id : i64]
+  [fields : (& ast.AstFieldDefList)]
+  [entries : (& ast.AstPatternList)]
+  [count : i64]
+  [rest? : bool]) : parser.ResultAstPatternList
+  (let
+    [names : effect_words.Vec (effect_words.new)]
+    [subs : ast.AstPatternList (ast.ast-pattern-list-with-capacity count)]
+    (for [index (iterator.range 0 count)]
       (match (ast.ast-pattern-list-get entries index (ast.ast-pattern-fallback))
-        [(ast.AstPattern.Field name _)
-          (let
-            [text : String (tc-env-key-name-text name)]
-            [slot : i64 (tc-field-def-index-by-text (& fields) text)]
-            (when
-              (< slot 0)
-              (return
-                (parser.ResultAstPatternList.Err
-                  (tc-unknown-struct-field-message ctx struct-name-id name))))
-            (for [earlier (iterator.range 0 index)]
-              (when
-                (= (array-ref slots earlier) slot)
-                (return
-                  (parser.ResultAstPatternList.Err
-                    (tc-kind-message
-                      (cdiag.CompilerTypecheckKind.Pattern)
-                      (str_cat.str-cat
-                        "typecheck: (fields ...) pattern names field `"
-                        text
-                        "` twice"))))))
-            (set! (array-ref slots index) slot))]
+        [(ast.AstPattern.Field name items-box)
+          (effect_words.push-ref! (&mut names) name)
+          (ast.ast-pattern-list-push
+            (&mut subs)
+            (ast.ast-pattern-field-sub (& (deref items-box))))]
         [_
           (return
             (parser.ResultAstPatternList.Err
-              "typecheck: internal: malformed (fields ...) pattern"))]))
-    (for [index (iterator.range 0 (ast.ast-field-def-list-len (& fields)))]
-      (let
-        [pattern : ast.AstPattern ast.AstPattern.Wildcard]
-        (for [entry (iterator.range 0 entries.len)]
-          (if (= (array-ref slots entry) index)
-            (match (ast.ast-pattern-list-get
-              entries
-              entry
-              (ast.ast-pattern-fallback))
-              [(ast.AstPattern.Field _ items-box)
-                (let
-                  [items (& (deref items-box))]
-                  (set! pattern (ast.ast-pattern-field-sub items)))]
-              [_ unit])
-            unit))
-        (ast.ast-pattern-list-push (&mut out) pattern)))
-    (parser.ResultAstPatternList.Ok out)))
+              (tc-kind-message
+                (cdiag.CompilerTypecheckKind.Pattern)
+                (str_cat.str-cat
+                  "typecheck: "
+                  form
+                  " mixes named fields and positional patterns; name every field or none, and write a nested pattern in parentheses"))))]))
+    (match (tc-field-slots
+      ctx
+      (cdiag.CompilerTypecheckKind.Pattern)
+      form
+      struct-name-id
+      fields
+      (& names)
+      rest?)
+      [(ResultTcFieldSlots.Err message _)
+        (parser.ResultAstPatternList.Err message)]
+      [(ResultTcFieldSlots.Ok slots)
+        (let
+          [out : ast.AstPatternList
+            (ast.ast-pattern-list-with-capacity
+              (ast.ast-field-def-list-len fields))]
+          (for [slot (iterator.range 0 (ast.ast-field-def-list-len fields))]
+            (ast.ast-pattern-list-push
+              (&mut out)
+              (if (< (array-ref slots slot) 0)
+                ast.AstPattern.Wildcard
+                (ast.ast-pattern-list-get
+                  (& subs)
+                  (array-ref slots slot)
+                  (ast.ast-pattern-fallback)))))
+          (parser.ResultAstPatternList.Ok out))])))
+
+;; An enum payload or box has no field names, so `(Some [Ok a])` is an error
+;; rather than the nested pattern `(Some (Ok a))`.
+(define (tc-payload-pattern-args-ok [args : (& ast.AstPatternList)]) : ResultTcUnit
+  (for [index (iterator.range 0 args.len)]
+    (match (ast.ast-pattern-list-get args index (ast.ast-pattern-fallback))
+      [(ast.AstPattern.Field name _)
+        (return
+          (ResultTcUnit.Err
+            (tc-kind-message
+              (cdiag.CompilerTypecheckKind.Pattern)
+              (if (= name (cbi.compiler-builtin-ctfe "&"))
+                "typecheck: `& _` ignores struct fields, and an enum or box payload has none; write `_` for each value"
+                (str_cat.str-cat
+                  "typecheck: `["
+                  (tc-env-key-name-text name)
+                  " ...]` names a struct field, and an enum or box payload has none; write the nested pattern in parentheses, as in `("
+                  (tc-env-key-name-text name)
+                  " ...)`")))))]
+      [_ unit]))
+  (ResultTcUnit.Ok))
 
 ;; The positional field patterns and their types for a `(fields ...)` pattern
 ;; matched at struct type `ty`.
@@ -95819,11 +95987,14 @@
                     ty
                     fields)
                     [(ResultTcTypeList.Ok field-types)
-                      (match (tc-fields-pattern-positional
+                      (match (tc-named-pattern-args
                         ctx
+                        "(fields ...) pattern"
                         struct-name-id
-                        fields
-                        entries)
+                        (& fields)
+                        entries
+                        entries.len
+                        true)
                         [(parser.ResultAstPatternList.Ok positional)
                           (ResultTcFieldsPattern.Ok positional field-types)]
                         [(parser.ResultAstPatternList.Err message)
@@ -96251,6 +96422,7 @@
     [_
       (try
         (tc-opaque-name-representation-ok ctx enum-name-id "cannot match the"))]
+    [_ (try (tc-payload-pattern-args-ok args))]
     [payload-fields : ast.AstTypeList
       (try
         (tc-variant-pattern-payloads
@@ -96337,6 +96509,7 @@
   [args : (& ast.AstPatternList)]
   [regions : TcNameIdList]
   [inner-id : i64]) : ResultTcEnv
+  (try (tc-payload-pattern-args-ok args))
   (if (= args.len 1)
     (let
       [inner-ty : ast.AstType
@@ -96497,7 +96670,23 @@
                     struct-name-id
                     scrut-ty
                     fields))]
-              (tc-bind-pattern-list ctx env mode regions args field-types))]))
+              (if (tc-pattern-args-name-fields? args)
+                (let
+                  [positional : ast.AstPatternList
+                    (try
+                      (tc-struct-pattern-args
+                        ctx
+                        struct-name-id
+                        (& fields)
+                        args))]
+                  (tc-bind-pattern-list
+                    ctx
+                    env
+                    mode
+                    regions
+                    (& positional)
+                    field-types))
+                (tc-bind-pattern-list ctx env mode regions args field-types)))]))
       (Err
         (str_cat.str-cat
           (cdiag.compiler-diagnostic-typecheck-tag (TypeMismatch))
@@ -98428,7 +98617,20 @@
               scrut-ty
               fields)
               [(Ok field-types)
-                (tc-pattern-list-irrefutable? ctx args field-types)]
+                (if (tc-pattern-args-name-fields? args)
+                  (match (tc-struct-pattern-args
+                    ctx
+                    struct-name-id
+                    (& fields)
+                    args)
+                    [(Ok positional)
+                      (tc-pattern-list-irrefutable?
+                        ctx
+                        (& positional)
+                        field-types)]
+                    ;; Binding the pattern reports the names themselves.
+                    [(Err _) true])
+                  (tc-pattern-list-irrefutable? ctx args field-types))]
               [(Err _) false])])]
       [(Err _) false])
     false))
@@ -123531,6 +123733,11 @@
 (define (tc-macro-call-head [ctx : TcContext] [expr-id : i64]) : TcMaybeMacroCallHead
   (tc-macro-call-head-with-span ctx expr-id (No)))
 
+;; The definition module of a call site that is a field name in a struct
+;; constructor call: its macro name is the field, its declaration the struct.
+(define (tc-named-field-site) : i64
+  -2)
+
 ;; Record only call heads whose macro identity has already resolved. A source
 ;; declaration must still carry a parser-domain name ID; hygiene/template or
 ;; generated IDs are expansion internals and are not fabricated as editable
@@ -131741,6 +131948,69 @@
         (reader.spanned-sexpr-builder-discard! builder)
         (Err diag)])))
 
+;; The arguments of a struct or variant pattern: a named field prints as
+;; `[field pattern]`, and the ignored rest as `& _`.
+(define (macro-nominal-pattern-args-to-spanned-sexpr
+  [session : cis.InternStructuralSessionHandle]
+  [patterns : (& ast.AstPatternList)]
+  [span : token.SourceSpan]
+  [origin : (& ast.AstExpr)]) : ResultMacroSexpr
+  (if (not (tc-pattern-args-name-fields? patterns))
+    (macro-pattern-list-to-spanned-sexpr session patterns span origin)
+    (let
+      [builder : reader.SpannedSexprBuilder (reader.spanned-sexpr-builder-new)]
+      (for [index (iterator.range 0 patterns.len)]
+        (let
+          [pattern : ast.AstPattern
+            (ast.ast-pattern-list-get patterns index (ast.ast-pattern-fallback))]
+          [name : i64
+            (match (& pattern)
+              [(ast.AstPattern.Field name _) name]
+              [_ -1])]
+          [shead : reader.SpannedSexpr
+            (match (macro-pattern-to-spanned-sexpr
+              session
+              (match pattern
+                [(ast.AstPattern.Field _ items-box)
+                  (ast.ast-pattern-field-sub (& (deref items-box)))]
+                [_
+                  (ast.ast-pattern-list-get
+                    patterns
+                    index
+                    (ast.ast-pattern-fallback))])
+              span
+              origin)
+              [(ResultMacroSexpr.Ok shead) shead]
+              [(ResultMacroSexpr.Err diag)
+                (reader.spanned-sexpr-builder-discard! builder)
+                (return (ResultMacroSexpr.Err diag))])]
+          (when
+            (= name (cbi.compiler-builtin-ctfe "&"))
+            (set!
+              builder
+              (reader.spanned-sexpr-builder-push
+                builder
+                (macro-spanned-symbol-id name span))))
+          (set!
+            builder
+            (reader.spanned-sexpr-builder-push
+              builder
+              (if (or (< name 0) (= name (cbi.compiler-builtin-ctfe "&")))
+                shead
+                (reader.spanned-sexpr-bracket-list
+                  (reader.spanned-sexpr-list2
+                    (macro-spanned-symbol-id
+                      (macro-output-source-identity-id-at
+                        session
+                        name
+                        "pattern-field")
+                      span)
+                    shead
+                    span)
+                  span))))))
+      (ResultMacroSexpr.Ok
+        (reader.spanned-sexpr-list-from-builder builder span)))))
+
 ;; `(slice p1 ... pk)`, with the `&` marker restored before a rest item.
 (define (macro-slice-pattern-to-spanned-sexpr
   [session : cis.InternStructuralSessionHandle]
@@ -131795,9 +132065,9 @@
       (let
         [args : reader.SpannedSexpr
           (try
-            (macro-pattern-list-to-spanned-sexpr
+            (macro-nominal-pattern-args-to-spanned-sexpr
               session
-              (deref args-box)
+              (& (deref args-box))
               span
               origin))]
         (Ok
@@ -150551,6 +150821,502 @@
             scratch-mark
             (ResultMacroCheck.Ok)))))))
 
+;; Whether call operands name struct fields: a `[field value]` clause, or the
+;; `&` before the value the remaining fields come from.
+(define (macro-call-names-fields?
+  [expr-bases : i64]
+  [args : (& args ast.AstExprList)]) : bool
+  (for [index (iterator.range 0 args.len)]
+    (match (tc-expr-get-unspanned-bases
+      expr-bases
+      (ast.ast-expr-list-get args index 0))
+      [(BracketClause _) (return true)]
+      [(Var name) (when (= name (cbi.compiler-builtin-ctfe "&")) (return true))]
+      [_ unit]))
+  false)
+
+;; Whether the call head HEAD, or -1 for no name, names a constructor.
+(define (macro-constructor-head?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [head : i64]
+  [arg-count : i64]) : bool
+  (and
+    (>= head 0)
+    (tc-selected-call-constructor?
+      ctx
+      env
+      head
+      (& (tc-call-builtin-name ctx env head arg-count)))))
+
+;; Whether reading EXPR-ID again repeats no effect: a variable, or fields and
+;; dereferences of one.
+(define (macro-repeatable-place? [expr-bases : i64] [expr-id : i64]) : bool
+  (match (tc-expr-get-unspanned-bases expr-bases expr-id)
+    [(Var _) true]
+    [(or (StructGet inner _) (BoxGet inner) (BoxTake inner))
+      (macro-repeatable-place? expr-bases inner)]
+    [_ false]))
+
+;; A fresh copy of place EXPR-ID, each node viewed at SPAN.
+(define (macro-copy-place
+  [ctx : TcContext]
+  [expr-id : i64]
+  [span : ast.AstSourceSpan]) : i64
+  (let
+    [place : ast.AstExpr
+      (tc-expr-get-unspanned-bases (tc-context-expr-bases ctx) expr-id)]
+    (macro-expr-push-at
+      ctx
+      span
+      (match (& place)
+        [(StructGet inner field)
+          (ast.AstExpr.StructGet (macro-copy-place ctx inner span) field)]
+        [(BoxGet inner) (ast.AstExpr.BoxGet (macro-copy-place ctx inner span))]
+        [(BoxTake inner)
+          (ast.AstExpr.BoxTake (macro-copy-place ctx inner span))]
+        [_ place]))))
+
+(define (macro-expr-push-at
+  [ctx : TcContext]
+  [span : ast.AstSourceSpan]
+  [expr : ast.AstExpr]) : i64
+  (ast.ast-expr-source-view-with-pools
+    (tc-context-pools ctx)
+    (ast.ast-node-push expr)
+    span))
+
+(define (macro-fields-error
+  [ctx : TcContext]
+  [expr-id : i64]
+  [kind : cdiag.CompilerTypecheckKind]
+  [message : String])
+  (:cold) : ResultMacroExpr
+  (Err
+    (box
+      (tc-expr-id-diag
+        (tc-context-pools-ref (& ctx))
+        expr-id
+        (tc-kind-message kind (str_cat.str-cat "typecheck: " message))))))
+
+;; `(Point [x a] [y b] & p)` as the positional call it stands for, or -1 when
+;; NFUNC is not a struct constructor. An operand written before one that the
+;; positional call evaluates first, and that is not a literal, moves to a `let`
+;; before the call, so every operand still runs once, in written order. The
+;; fields `& p` supplies are read last, as `p.field`.
+(define (macro-expand-named-fields
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [decls : (& ast.AstDeclList)]
+  [depth : i64]
+  [call-id : i64]
+  [nfunc : i64]
+  [args : (& args ast.AstExprList)]
+  [expected : ast.AstMaybeType]) : ResultMacroExpr
+  (let
+    [head : i64
+      (tc-expr-var-name-id
+        (tc-context-expr-bases ctx)
+        (& (tc-context-expr-get ctx nfunc)))]
+    (unless (macro-constructor-head? ctx env head args.len) (return (Ok -1)))
+    (match (macro-probe-call-target ctx env nfunc (ast.AstMaybeType.No))
+      [(MacroCallTargetProbe _ fn-ty-result)
+        (match fn-ty-result
+          [(Err message)
+            (Err
+              (box
+                (tc-expr-id-diag (tc-context-pools-ref (& ctx)) nfunc message)))]
+          [(Ok fn-ty)
+            (match (macro-call-target-resolved-fn ctx fn-ty)
+              [(Func params ret)
+                (let
+                  [struct-ty : ast.AstType
+                    (tc-type-strip-region
+                      (tc-resolve-type ctx (tc-context-type-get ctx ret)))]
+                  (match (& struct-ty)
+                    [(or (Struct struct-id) (StructArgs struct-id _))
+                      (macro-expand-named-struct
+                        ctx
+                        env
+                        decls
+                        depth
+                        call-id
+                        nfunc
+                        args
+                        expected
+                        (& struct-ty)
+                        struct-id
+                        (& (ast.ty-node-type-list params)))]
+                    [_ (Ok -1)]))]
+              [_ (Ok -1)])])])))
+
+(define (macro-expand-named-struct
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [decls : (& ast.AstDeclList)]
+  [depth : i64]
+  [call-id : i64]
+  [nfunc : i64]
+  [args : (& args ast.AstExprList)]
+  [expected : ast.AstMaybeType]
+  [struct-ty : (& ast.AstType)]
+  [struct-id : i64]
+  [params : (& ast.AstTypeList)]) : ResultMacroExpr
+  (let
+    [bases : i64 (tc-context-expr-bases ctx)]
+    [form : String
+      (str_cat.str-cat "`" (tc-nominal-name-id-display struct-id) "`")]
+    [name-nodes : effect_words.Vec (effect_words.new)]
+    [names : effect_words.Vec (effect_words.new)]
+    [values : effect_words.Vec (effect_words.new)]
+    [rest : i64 -1]
+    (for [index (iterator.range 0 args.len)]
+      (let
+        [arg : i64 (ast.ast-expr-list-get args index 0)]
+        [node : ast.AstExpr (tc-expr-get-unspanned-bases bases arg)]
+        (match (& node)
+          [(BracketClause items)
+            (let
+              [name-node : i64 (ast.ast-expr-list-get items 0 -1)]
+              [name : i64
+                (if (or (< items.len 1) (> items.len 2))
+                  -1
+                  (tc-expr-var-name-id
+                    bases
+                    (& (tc-context-expr-get ctx name-node))))]
+              (when
+                (< name 0)
+                (return
+                  (macro-fields-error
+                    ctx
+                    arg
+                    (ArityMismatch)
+                    (str_cat.str-cat
+                      form
+                      " expects `[field value]`, or `[field]` for a variable of that name"))))
+              (effect_words.push-ref! (&mut name-nodes) name-node)
+              (effect_words.push-ref! (&mut names) name)
+              (effect_words.push-ref!
+                (&mut values)
+                (ast.ast-expr-list-get items (- items.len 1) -1)))]
+          [_
+            (when
+              (match (& node)
+                [(Var name) (= name (cbi.compiler-builtin-ctfe "&"))]
+                [_ false])
+              (when
+                (= (+ index 2) args.len)
+                (set! rest (ast.ast-expr-list-get args (+ index 1) -1))
+                (break))
+              (return
+                (macro-fields-error
+                  ctx
+                  arg
+                  (ArityMismatch)
+                  (str_cat.str-cat
+                    "`&` in "
+                    form
+                    " must be followed by one last operand, the value its other fields come from"))))
+            (return
+              (macro-fields-error
+                ctx
+                arg
+                (ArityMismatch)
+                (str_cat.str-cat
+                  form
+                  " mixes positional and named fields; name every operand as `[field value]`")))])))
+    ;; As for the positional call. The program's opaque flag, which the check
+    ;; of that call tests first, is not set yet during expansion.
+    (let
+      [opaque : i64 (tc-opaque-decl-index ctx struct-id)]
+      (when
+        (and (>= opaque 0) (tc-opaque-foreign-index? ctx opaque))
+        (return
+          (Err
+            (box
+              (tc-expr-id-diag
+                (tc-context-pools-ref (& ctx))
+                nfunc
+                (tc-opaque-representation-message
+                  struct-id
+                  "cannot construct the")))))))
+    (match (tc-struct-decl-id ctx struct-id)
+      [(Err message)
+        (Err
+          (box (tc-expr-id-diag (tc-context-pools-ref (& ctx)) nfunc message)))]
+      [(Ok (TcStructDecl _ cleanup fields))
+        (match (tc-field-slots
+          ctx
+          (ArityMismatch)
+          (& form)
+          struct-id
+          (& fields)
+          (& names)
+          (>= rest 0))
+          [(ResultTcFieldSlots.Err message entry)
+            (Err
+              (box
+                (tc-expr-id-diag
+                  (tc-context-pools-ref (& ctx))
+                  (effect_words.get (& name-nodes) entry call-id)
+                  message)))]
+          [(ResultTcFieldSlots.Ok slots)
+            (for [entry (iterator.range 0 names.len)]
+              (tc-macro-call-site-note!
+                ctx
+                (effect_words.get (& name-nodes) entry -1)
+                (effect_words.get (& names) entry -1)
+                (tc-named-field-site)
+                struct-id))
+            (let
+              [span : ast.AstSourceSpan
+                (macro-expr-id-span-or-zero
+                  (tc-context-pools-ref (& ctx))
+                  nfunc)]
+              [rest-span : ast.AstSourceSpan
+                (macro-expr-id-span-or-zero (tc-context-pools-ref (& ctx)) rest)]
+              [rest-value : i64
+                (if (< rest 0)
+                  -1
+                  (try
+                    (macro-named-rest-value
+                      ctx
+                      env
+                      decls
+                      depth
+                      rest
+                      struct-ty
+                      cleanup)))]
+              [bases : i64 (tc-context-expr-bases ctx)]
+              [place? : bool
+                (or (< rest 0) (macro-repeatable-place? bases rest-value))]
+              ;; With no field left to read from it, a place after `&` is
+              ;; borrowed once: that checks it is not moved and moves nothing.
+              [unread? : bool (and (>= rest 0) (= names.len (length slots)))]
+              [rest-place : bool (and place? (not unread?))]
+              [rest-name : i64 (ci.intern "value after &")]
+              [ordered : ast.AstExprList
+                (ast.ast-expr-list-with-capacity (length slots))]
+              (for [slot (iterator.range 0 (length slots))]
+                (ast.ast-expr-list-push
+                  (&mut ordered)
+                  (if (>= (array-ref slots slot) 0)
+                    (effect_words.get (& values) (array-ref slots slot) -1)
+                    (macro-expr-push-at
+                      ctx
+                      rest-span
+                      (ast.AstExpr.StructGet
+                        (if rest-place
+                          (macro-copy-place ctx rest-value rest-span)
+                          (macro-expr-push-at
+                            ctx
+                            rest-span
+                            (ast.AstExpr.Var rest-name)))
+                        (match (tc-call-field-list-name-at (& fields) slot)
+                          [(Some name) name]
+                          [(No) -1]))))))
+              (let
+                [operands : ast.AstExprList
+                  (try
+                    (macro-expand-call-args
+                      ctx
+                      env
+                      decls
+                      depth
+                      nfunc
+                      ordered
+                      expected))]
+                [bindings : ast.AstLetBindingList
+                  (macro-named-field-bindings!
+                    ctx
+                    (& names)
+                    (& slots)
+                    struct-ty
+                    params
+                    (if rest-place
+                      -1
+                      (- names.len 1))
+                    (&mut operands))]
+                (unless
+                  rest-place
+                  (ast.ast-let-binding-list-push
+                    (&mut bindings)
+                    (ast.ast-let-binding-id
+                      rest-name
+                      (ast.AstMaybeType.No)
+                      (if place?
+                        (ast.ast-expr-borrow-with-pools
+                          (tc-context-pools ctx)
+                          false
+                          Inferred
+                          rest-value)
+                        rest-value))))
+                (Ok
+                  (if (= (ast.ast-let-binding-list-len (& bindings)) 0)
+                    (ast.ast-expr-call nfunc operands)
+                    (ast.ast-expr-let
+                      bindings
+                      (macro-expr-push-at
+                        ctx
+                        span
+                        (ast.AstExpr.Call nfunc operands)))))))])])))
+
+;; The expanded value after `&`, which must be a STRUCT-TY that can be taken
+;; apart.
+(define (macro-named-rest-value
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [decls : (& ast.AstDeclList)]
+  [depth : i64]
+  [rest : i64]
+  [struct-ty : (& ast.AstType)]
+  [cleanup : ast.AstStructCleanup]) : ResultMacroExpr
+  (let
+    [value : i64 (try (macro-expand-node ctx env decls depth rest))]
+    [typed : ResultTcType (tc-expr-id ctx env value)]
+    [_publish : unit (tc-context-publish-newer-pools! ctx)]
+    (match typed
+      [(Err message)
+        (Err
+          (box (tc-expr-id-diag (tc-context-pools-ref (& ctx)) value message)))]
+      [(Ok ty)
+        (let
+          [found : ast.AstType (tc-type-strip-region (tc-resolve-type ctx ty))]
+          (cond
+            [(not (tc-same-struct? (& found) struct-ty))
+              (macro-fields-error
+                ctx
+                value
+                (TypeMismatch)
+                (str_cat.str-cat
+                  "the value after `&` must be a "
+                  (tc-type-render (deref struct-ty))
+                  ", found "
+                  (tc-type-render ty)
+                  (match (& found)
+                    [(or (Ref _ inner) (MutRef _ inner))
+                      (if (tc-same-struct?
+                        (&
+                          (tc-type-strip-region
+                            (tc-resolve-type
+                              ctx
+                              (tc-context-type-get ctx inner))))
+                        struct-ty)
+                        "; write `& (deref ...)`"
+                        "")]
+                    [_ ""])))]
+            [(match cleanup
+                [(Fn _) true]
+                [(No) false])
+              (macro-fields-error
+                ctx
+                value
+                (ResourceOwnership)
+                (str_cat.str-cat
+                  "`&` cannot take fields from a "
+                  (tc-type-render (deref struct-ty))
+                  ": it has a `:cleanup` and cannot be taken apart"))]
+            [else (Ok value)]))])))
+
+(define (tc-same-struct? [left : (& ast.AstType)] [right : (& ast.AstType)]) : bool
+  (match left
+    [(or (Struct name) (StructArgs name _))
+      (match right
+        [(or (Struct other) (StructArgs other _)) (= name other)]
+        [_ false])]
+    [_ false]))
+
+;; Moves the operands that would run too early or too late to `let` bindings in
+;; written order, leaving variables in OPERANDS. Every operand written up to
+;; LAST moves whatever its slot. A literal never moves.
+(define (macro-named-field-bindings!
+  [ctx : TcContext]
+  [names : (& effect_words.Vec)]
+  [slots : (& (__tl_dyn-array i64))]
+  [struct-ty : (& ast.AstType)]
+  [params : (& ast.AstTypeList)]
+  [last : i64]
+  [operands : (&mut operands ast.AstExprList)]) : ast.AstLetBindingList
+  (let
+    [out : ast.AstLetBindingList (ast.ast-let-binding-list-new)]
+    [bases : i64 (tc-context-expr-bases ctx)]
+    [entry-slots : (__tl_dyn-array i64) (__tl_make-array i64 names.len)]
+    [latest : i64 -1]
+    (for [slot (iterator.range 0 (length slots))]
+      (let
+        [entry : i64 (array-ref slots slot)]
+        (cond
+          ;; Fields from `& p` are read after every named value.
+          [(< entry 0) (set! latest names.len)]
+          [(match (tc-expr-get-unspanned-bases
+              bases
+              (ast.ast-expr-list-get operands slot -1))
+              [(Literal _) true]
+              [_ false])
+            (set! (array-ref entry-slots entry) -1)]
+          [else
+            (set! (array-ref entry-slots entry) slot)
+            (if (< entry latest)
+              (when (> entry last) (set! last entry))
+              (set! latest entry))])))
+    (for [entry (iterator.range 0 (+ last 1))]
+      (let
+        [slot : i64 (array-ref entry-slots entry)]
+        (when
+          (>= slot 0)
+          (let
+            [value : i64 (ast.ast-expr-list-get operands slot -1)]
+            ;; Reads as itself in a message about the hidden binding.
+            [name : i64
+              (ci.intern
+                (str_cat.str-cat
+                  "field "
+                  (tc-env-key-name-text (effect_words.get names entry -1))))]
+            [ty : ast.AstType
+              (tc-context-type-get
+                ctx
+                (ast.ast-type-list-get params slot (ast.ast-type-id-fallback)))]
+            (ast.ast-let-binding-list-push
+              (&mut out)
+              (ast.ast-let-binding-id
+                name
+                ;; A type naming the struct's own lifetime cannot be written
+                ;; here; its value must then have that type by itself.
+                (if (tc-type-names-lifetime-of? (& ty) struct-ty)
+                  (ast.AstMaybeType.No)
+                  (ast.AstMaybeType.Some ty))
+                value))
+            (ast.ast-expr-list-set!
+              operands
+              slot
+              (macro-expr-push-at
+                ctx
+                (macro-expr-id-span-or-zero
+                  (tc-context-pools-ref (& ctx))
+                  value)
+                (ast.AstExpr.Var name)))))))
+    out))
+
+(define (tc-type-names-lifetime-of?
+  [ty : (& ast.AstType)]
+  [struct-ty : (& ast.AstType)]) : bool
+  (match struct-ty
+    [(StructArgs _ list)
+      (let
+        [lifetimes : ast.AstLifetimeList (ast.ty-node-lifetimes list)]
+        (for [index (iterator.range 0 (tc-lifetime-list-count (& lifetimes)))]
+          (when
+            (tc-type-pred-any?
+              ty
+              0
+              (ast.ast-lifetime-list-get
+                (& lifetimes)
+                index
+                (ast.ast-lifetime-fallback)))
+            (return true)))
+        false)]
+    [_ false]))
+
 ;; Expand a node after its might-fire result is already known. Match arms use
 ;; this entry so deciding whether an arm needs a type environment does not make
 ;; the firing arm pay for the same recursive predicate walk a second time.
@@ -151655,6 +152421,24 @@
           [(Call func-box args)
             (let
               [nfunc (try (macro-expand-node ctx env decls depth func-box))]
+              [_
+                (when
+                  (macro-call-names-fields?
+                    (tc-context-expr-bases ctx)
+                    (& args))
+                  (let
+                    [built
+                      (try
+                        (macro-expand-named-fields
+                          ctx
+                          env
+                          decls
+                          depth
+                          expr-id
+                          nfunc
+                          (& args)
+                          (macro-clone-maybe-type (& expected))))]
+                    (when (>= built 0) (return (Ok built)))))]
               [nargs
                 (try
                   (macro-expand-call-args
@@ -155285,6 +156069,15 @@
                     (or (string.eq name "when") (string.eq name "unless"))]
                   [(No) false])]
               [_ true]))
+          ;; Named struct fields become a positional call. The clauses of any
+          ;; other callee, as of a macro the context cannot see, do not count.
+          (and
+            (macro-call-names-fields? expr-bases args)
+            (macro-constructor-head?
+              ctx
+              (tc-empty-env)
+              (tc-expr-var-name-id expr-bases (& func))
+              args.len))
           (macro-expr-uses-macro? ctx expr-bases decls (& func) transformer?)
           (macro-exprs-use-macro? ctx expr-bases decls args transformer?)))]
     ;; The index is a literal integer, not an expression.
@@ -155430,7 +156223,12 @@
   (let
     [node : ast.AstExpr (tc-expr-get-unspanned-bases expr-bases expr-id)]
     (match (& node)
-      [(Var name) (macro-expression-may-settle? state name)]
+      ;; Named struct fields become a positional call.
+      [(BracketClause _) true]
+      [(Var name)
+        (or
+          (= name (cbi.compiler-builtin-ctfe "&"))
+          (macro-expression-may-settle? state name))]
       [(Set name rhs)
         (or
           (macro-expression-may-settle? state name)
@@ -155459,8 +156257,7 @@
                 (macro-expr-id-might-fire? state expr-bases func-box)
                 (macro-expr-list-might-fire? state expr-bases args))]))]
       [(or (Begin items) (Unsafe items) (Tuple items) (Array items)
-           (DynArray items) (BracketClause items) (WithRegion _ items)
-           (Syscall items))
+           (DynArray items) (WithRegion _ items) (Syscall items))
         (macro-expr-list-might-fire? state expr-bases items)]
       [(Let let-box)
         (match let-box
