@@ -292,6 +292,34 @@
   (any? [entry entries]
     (string.eq entry target)))
 
+(define (clean-deps-has-package-work?
+  [dir : (& rooted.Directory)]
+  [name : (& str)])
+  (:cold) : bool
+  (with
+    ([deps-root
+        (rooted.reopen-directory dir "deps" rooted.never-cancelled)
+        rooted.drop-directory])
+    (match (gen.dir-outcome (& deps-root))
+      [(NotFound) false]
+      [(Ok)
+        (let
+          [work? : bool
+            (match (gen.list-names (& deps-root))
+              [(Unlisted) true]
+              [(Listed entries)
+                (let
+                  [owned (clean-owned-names name true)]
+                  [files (tuple-ref owned 0)]
+                  (any? [entry (& entries)]
+                    (or
+                      (string.eq entry ".generations")
+                      (svec.contains? (& files) entry)
+                      (pg.is-non-active-root-stage-name? entry))))])]
+          (gen.close-dir! (&mut deps-root))
+          work?)]
+      [_ true])))
+
 (define (clean-dir-has-package-work?
   [dir : (& rooted.Directory)]
   [name : (& str)])
@@ -305,7 +333,9 @@
         (any? [entry (& entries)]
           (or
             (string.eq entry ".generations")
-            (string.eq entry "deps")
+            (and
+              (string.eq entry "deps")
+              (clean-deps-has-package-work? dir name))
             (svec.contains? (& files) entry)
             (pg.is-non-active-root-stage-name? entry))))]))
 
@@ -504,7 +534,10 @@
                         true)]
                     (set! status (clean-merge-status status dres.status))
                     (set! deps-touched? dres.touched)
-                    (if (and (= dres.status 0) dres.empty-after)
+                    (if (and
+                      (= dres.status 0)
+                      dres.empty-after
+                      (or known-profile? dres.touched))
                       (set! remove-deps? true)
                       (set! deps-removed? false))
                     (gen.close-dir! (&mut deps-root)))]
@@ -518,7 +551,9 @@
             (when
               remove-deps?
               (if dry-run
-                (clean-report true (string.copy (& deps-display)))
+                (begin
+                  (clean-report true (string.copy (& deps-display)))
+                  (set! deps-touched? true))
                 (match (gen.checked-outcome
                   (rooted.remove-empty-directory!
                     (& profile-root)

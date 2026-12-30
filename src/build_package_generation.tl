@@ -2030,19 +2030,6 @@
 ;; ============================================================================
 ;; Garbage Collection & Clean
 ;; ============================================================================
-(define (dir-empty? [dir : (& str)]) : bool
-  (with
-    ([r (gen.inspect-root dir) rooted.drop-directory])
-    (match (gen.dir-outcome (& r))
-      [(Ok)
-        (let
-          [empty?
-            (match (gen.list-names (& r))
-              [(Listed ns) (= (array-length ns) 0)]
-              [(Unlisted) false])]
-          (and (rooted.ok? (rooted.close-directory! (&mut r))) empty?))]
-      [_ false])))
-
 (define (str-gt? [a : (& str)] [b : (& str)]) : bool
   (let
     [la : i64 (string.string-length a)]
@@ -2257,7 +2244,7 @@
         [_ false]))))
 
 ;; ============================================================================
-;; Transcript Helpers & Library (`staticlib`) Support + Legacy Reader Adapters
+;; Transcript Helpers & Library (`staticlib`) Support
 ;; ============================================================================
 (define (field [name : String] [value : String]) : String
   (cat.str-cat

@@ -31,10 +31,11 @@ exit 0
 exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --profile release --target {{host-target}} --no-prebuilt-stdlib
 exit 0
 sh cp -R "{{dir}}/app/target/dev" "{{dir}}/app/target/custom-profile"
-sh mkdir -p "{{dir}}/app/target/doc" "{{dir}}/app/target/typelisp/cache" "{{dir}}/app/target/exp"
+sh mkdir -p "{{dir}}/app/target/doc" "{{dir}}/app/target/typelisp/cache" "{{dir}}/app/target/exp" "{{dir}}/app/target/unrelated/deps" "{{dir}}/app/target/unrelated-mixed/deps"
 sh printf 'doc-keep' > "{{dir}}/app/target/doc/index.html"
 sh printf 'cache-keep' > "{{dir}}/app/target/typelisp/cache/keep"
 sh printf 'exp-keep' > "{{dir}}/app/target/exp/keep"
+sh printf 'stale-asm' > "{{dir}}/app/target/unrelated-mixed/cleanapp.s"
 
 step dry-run-lists-all-profiles-and-touches-nothing
 exec "{{compiler}}" clean --dry-run --manifest-path "{{dir}}/app/typelisp.pkg"
@@ -42,29 +43,54 @@ exit 0
 stdout contains target/dev/cleanapp
 stdout contains target/release/cleanapp
 stdout contains target/custom-profile/cleanapp
+stdout contains target/unrelated-mixed/cleanapp.s
 stdout not-contains target/doc
 stdout not-contains target/typelisp
 stdout not-contains target/exp
+stdout not-contains target/unrelated/
+stdout not-contains target/unrelated-mixed/deps
 test -d "{{dir}}/app/target/dev"
 test -d "{{dir}}/app/target/release"
 test -d "{{dir}}/app/target/custom-profile"
+test -d "{{dir}}/app/target/unrelated/deps"
+test -d "{{dir}}/app/target/unrelated-mixed/deps"
+test -f "{{dir}}/app/target/unrelated-mixed/cleanapp.s"
 test ! -e "{{dir}}/app/target/exp.typelisp-artifact.lock"
 test ! -e "{{dir}}/app/target/doc.typelisp-artifact.lock"
 test ! -e "{{dir}}/app/target/typelisp.typelisp-artifact.lock"
+test ! -e "{{dir}}/app/target/unrelated.typelisp-artifact.lock"
 
 step clean-removes-all-profiles-and-preserves-reserved-and-unrelated
 exec "{{compiler}}" clean --manifest-path "{{dir}}/app/typelisp.pkg"
 exit 0
+stdout not-contains target/unrelated/
+stdout not-contains target/unrelated-mixed/deps
 test ! -e "{{dir}}/app/target/dev"
 test ! -e "{{dir}}/app/target/release"
 test ! -e "{{dir}}/app/target/custom-profile"
+test ! -e "{{dir}}/app/target/unrelated-mixed/cleanapp.s"
+test -d "{{dir}}/app/target/unrelated/deps"
+test -d "{{dir}}/app/target/unrelated-mixed/deps"
 test ! -e "{{dir}}/app/target/exp.typelisp-artifact.lock"
+test ! -e "{{dir}}/app/target/unrelated.typelisp-artifact.lock"
 in file {{dir}}/app/target/doc/index.html
 contains doc-keep
 in file {{dir}}/app/target/typelisp/cache/keep
 contains cache-keep
 in file {{dir}}/app/target/exp/keep
 contains exp-keep
+
+step clean-idempotent-on-empty-unrelated-deps
+exec "{{compiler}}" clean --dry-run --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 0
+stdout not-contains target/unrelated
+test -d "{{dir}}/app/target/unrelated/deps"
+test ! -e "{{dir}}/app/target/unrelated.typelisp-artifact.lock"
+exec "{{compiler}}" clean --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 0
+stdout not-contains target/unrelated
+test -d "{{dir}}/app/target/unrelated/deps"
+test ! -e "{{dir}}/app/target/unrelated.typelisp-artifact.lock"
 
 if-host linux
 step clean-linux-and-windows-coexistence-bin-and-staticlib
