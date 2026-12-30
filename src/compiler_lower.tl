@@ -21787,41 +21787,15 @@
                         (& idx-ty)
                         index-id))
                       [(Expr idx-state idx-value idx-value-ty)
-                        (match (match (& resolved-container)
-                          [(Slice _)
-                            (lower-slice-element-addr
-                              scope.ctx
-                              idx-state
-                              arr-value
-                              arr-ty
-                              idx-value
-                              idx-value-ty
-                              (& elem-type))]
-                          [(DynArray _)
-                            (lower-array-element-addr
-                              scope.ctx
-                              idx-state
-                              arr-value
-                              idx-value
-                              (& idx-value-ty)
-                              (& elem-type))]
-                          [(Array _ elem-count)
-                            (lower-fixed-array-element-addr
-                              scope.ctx
-                              idx-state
-                              arr-value
-                              idx-value
-                              idx-value-ty
-                              (& elem-type)
-                              elem-count)]
-                          [_
-                            (lower-array-element-addr
-                              scope.ctx
-                              idx-state
-                              arr-value
-                              idx-value
-                              (& idx-value-ty)
-                              (& elem-type))])
+                        (match (try
+                          (lower-container-element-addr
+                            scope.ctx
+                            idx-state
+                            arr-value
+                            (& resolved-container)
+                            idx-value
+                            (& idx-value-ty)
+                            (& elem-type)))
                           [(Expr addr-state elem-ptr _)
                             (Ok
                               (lower-borrow-place-slot-reference
@@ -42900,24 +42874,6 @@
         (lower-emit-gep mul-state base byte-off (& (U8)))])
     (lower-emit-gep state base (deref idx-off) elem-ty)))
 
-;; Tail of `lower-array-element-addr`: after the explicit bounds check, load the
-;; buffer pointer (fat offset 0, an `ElemPtr`) and Gep it by the index to
-;; the element address (striding by the real inline element size).
-(define (lower-array-element-addr-finish
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [arr-value : ir.CompilerIrValue]
-  [idx-off : ir.CompilerIrValue]
-  [elem-ty : (& ast.AstType)]) : LowerExpr
-  (match (lower-emit-gep state arr-value (I64 0) (& (I64)))
-    [(Expr buf-gep-state buf-gep _)
-      (match (lower-emit-load
-        buf-gep-state
-        buf-gep
-        (& (lower-elem-ptr-type ctx elem-ty)))
-        [(Expr buf-state buf-val _)
-          (lower-emit-elem-addr-gep ctx buf-state buf-val idx-off elem-ty)])]))
-
 ;; Compute the address of element `idx-value` in dynamic array `arr-value`,
 ;; emitting an unsigned bounds check (negative indices wrap large and also
 ;; fail). Returns the element pointer as an `elem-ty`-typed value.
@@ -42935,51 +42891,98 @@
           (match (lower-emit-gep s2 (& arr-value) (I64 1) (& (I64)))
             [(Expr s3 len-gep _)
               (match (lower-emit-load s3 len-gep (& (I64)))
-                [(Expr s4 len-val _)
-                  (match (lower-emit-bounds-operand s4 len-val (& (I64)))
-                    [(Expr s5 len-u _)
-                      (lower-array-element-addr-finish
-                        ctx
-                        (lower-emit-bounds-check s5 idx-u len-u)
-                        arr-value
-                        idx-off
-                        elem-ty)])])])])]))
+                [(Expr s4 length _)
+                  (match (lower-emit-gep
+                    (lower-emit-bounds-check s4 idx-u length)
+                    arr-value
+                    (I64 0)
+                    (& (I64)))
+                    [(Expr s5 data-gep _)
+                      (match (lower-emit-load
+                        s5
+                        data-gep
+                        (& (lower-elem-ptr-type ctx elem-ty)))
+                        [(Expr s6 data _)
+                          (lower-emit-elem-addr-gep ctx s6 data idx-off elem-ty)])])])])])]))
 
-;; Compute a checked element address for a borrowed Slice register group.
-;; Word0 is the data pointer and word1 is the signed length, so this path
-;; never loads a dynamic-array descriptor.
+;; The checked address of an element of a slice, whose data pointer and length are
+;; already read.
 (define (lower-slice-element-addr
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [slice-value : ir.CompilerIrValue]
-  [slice-ty : ast.AstType]
-  [idx-value : ir.CompilerIrValue]
-  [idx-ty : ast.AstType]
+  [data : (& ir.CompilerIrValue)]
+  [length : ir.CompilerIrValue]
+  [idx-value : (& ir.CompilerIrValue)]
+  [idx-ty : (& ast.AstType)]
   [elem-ty : (& ast.AstType)]) : LowerExpr
-  (match (lower-emit-word
-    state
-    (& slice-value)
-    0
-    (& (lower-register-word-type ctx slice-ty 0)))
-    [(Expr s0 data-ptr _)
+  (match (lower-emit-bounds-operand state idx-value idx-ty)
+    [(Expr s1 idx-u idx-u-ty)
+      (match (lower-emit-cast s1 idx-u idx-u-ty (I64))
+        [(Expr s2 idx-off _)
+          (lower-emit-elem-addr-gep
+            ctx
+            (lower-emit-bounds-check s2 idx-u length)
+            data
+            idx-off
+            elem-ty)])]))
+
+;; The checked address of element `idx-value` of `array`, an evaluated array or
+;; slice of type `container`, or a reference to one. The bounds check has the
+;; latest label, for `lower-state-record-latest-bounds-check`.
+(define (lower-container-element-addr
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [array : ir.CompilerIrValue]
+  [container : (& ast.AstType)]
+  [idx-value : (& ir.CompilerIrValue)]
+  [idx-ty : (& ast.AstType)]
+  [elem-ty : (& ast.AstType)]) : ResultLowerExpr
+  (match container
+    [(DynArray _)
+      (Ok (lower-array-element-addr ctx state array idx-value idx-ty elem-ty))]
+    ;; A fixed array is its elements, so its address is the data pointer.
+    [(Array _ count)
+      (Ok
+        (lower-slice-element-addr
+          ctx
+          state
+          array
+          (I64 count)
+          idx-value
+          idx-ty
+          elem-ty))]
+    [(Slice _)
       (match (lower-emit-word
-        s0
-        slice-value
-        1
-        (& (lower-register-word-type ctx slice-ty 1)))
-        [(Expr s1 length-i64 _)
-          (match (lower-emit-bounds-operand s1 (& idx-value) (& idx-ty))
-            [(Expr s2 idx-u idx-u-ty)
-              (match (lower-emit-cast s2 idx-u idx-u-ty (I64))
-                [(Expr s3 idx-off _)
-                  (match (lower-emit-bounds-operand s3 length-i64 (& (I64)))
-                    [(Expr s4 length-u _)
-                      (lower-emit-elem-addr-gep
-                        ctx
-                        (lower-emit-bounds-check s4 idx-u length-u)
-                        data-ptr
-                        idx-off
-                        elem-ty)])])])])]))
+        state
+        (& array)
+        0
+        (& (lower-elem-ptr-type ctx elem-ty)))
+        [(Expr data-state data _)
+          (match (lower-emit-word data-state array 1 (& (I64)))
+            [(Expr length-state length _)
+              (Ok
+                (lower-slice-element-addr
+                  ctx
+                  length-state
+                  data
+                  length
+                  idx-value
+                  idx-ty
+                  elem-ty))])])]
+    [(or (Ref _ inner) (MutRef _ inner))
+      (lower-container-element-addr
+        ctx
+        state
+        array
+        (&
+          (tc_core.tc-type-strip-region
+            (tc_core.tc-resolve-type
+              ctx
+              (tc_core.tc-context-type-get ctx inner))))
+        idx-value
+        idx-ty
+        elem-ty)]
+    [_ (Err (lower-err "lower: an element access requires an array"))]))
 
 (define (lower-atomic-elem-type [symbol : (& symbol str)]) : ast.AstType
   (if (or
@@ -43475,28 +43478,6 @@
                 result-ty
                 origin)
               (Err (lower-err "lower: atomic update expects three arguments")))))))))
-
-;; Fixed arrays are inline element storage. Bounds check against the static
-;; length, then Gep directly from the array handle without loading dynamic-array
-;; fat fields.
-(define (lower-fixed-array-element-addr
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [arr-value : ir.CompilerIrValue]
-  [idx-value : ir.CompilerIrValue]
-  [idx-ty : ast.AstType]
-  [elem-ty : (& ast.AstType)]
-  [elem-count : i64]) : LowerExpr
-  (match (lower-emit-bounds-operand state (& idx-value) (& idx-ty))
-    [(Expr s1 idx-u idx-u-ty)
-      (match (lower-emit-cast s1 idx-u idx-u-ty (I64))
-        [(Expr s2 idx-off _)
-          (lower-emit-elem-addr-gep
-            ctx
-            (lower-emit-bounds-check s2 idx-u (I64 elem-count))
-            arr-value
-            idx-off
-            elem-ty)])]))
 
 ;; `(__tl_make-array T len)` -> checked length, `tl_alloc` element buffer, and an
 ;; inline 16-byte dynamic-array `{ data_ptr, length }` descriptor.
@@ -44098,89 +44079,41 @@
                             (& idx-ty)
                             index-id))
                           [(Expr idx-state idx-value idx-value-ty)
-                            (match (lower-resolve-strip-region-borrowed
-                              scope.ctx
-                              (& container-ty))
-                              [(DynArray _)
-                                (match (lower-array-element-addr
+                            (let
+                              [container : ast.AstType
+                                (lower-resolve-strip-region-borrowed
+                                  scope.ctx
+                                  (& container-ty))]
+                              (match (try
+                                (lower-container-element-addr
                                   scope.ctx
                                   idx-state
                                   arr-value
+                                  (& container)
                                   idx-value
                                   (& idx-value-ty)
-                                  (& elem-ir-ty))
-                                  [(Expr addr-state elem-ptr _)
-                                    (lower-array-elem-ref-result
-                                      scope.ctx
+                                  (& elem-ir-ty)))
+                                [(Expr addr-state elem-ptr _)
+                                  (let
+                                    [checked : LowerState
                                       (lower-state-record-latest-bounds-check-at-id
                                         scope.ctx
                                         addr-state
                                         index-id
-                                        (lower-unsigned-index? (& idx-ty)))
-                                      (& elem-ptr)
-                                      elem-ir-ty)])]
-                              [(or (Ref _ inner) (MutRef _ inner))
-                                (if (lower-fat-reference? scope.ctx inner)
-                                  (match (lower-slice-element-addr
-                                    scope.ctx
-                                    idx-state
-                                    arr-value
-                                    container-ty
-                                    idx-value
-                                    idx-value-ty
-                                    (& elem-ir-ty))
-                                    [(Expr addr-state elem-ptr _)
+                                        (lower-unsigned-index? (& idx-ty)))]
+                                    (if (and
+                                      (=
+                                        (lower-type-size scope.ctx elem-ir-ty)
+                                        0)
+                                      (match (& container)
+                                        [(Array _ _) true]
+                                        [_ false]))
+                                      (Ok (Expr checked Unit elem-ir-ty))
                                       (lower-array-elem-ref-result
                                         scope.ctx
-                                        (lower-state-record-latest-bounds-check-at-id
-                                          scope.ctx
-                                          addr-state
-                                          index-id
-                                          (lower-unsigned-index? (& idx-ty)))
+                                        checked
                                         (& elem-ptr)
-                                        elem-ir-ty)])
-                                  (Err
-                                    (lower-err-at-id
-                                      scope.ctx
-                                      arr-id
-                                      "lower: array-ref requires array type")))]
-                              [(Array _ elem-count)
-                                (match (lower-fixed-array-element-addr
-                                  scope.ctx
-                                  idx-state
-                                  arr-value
-                                  idx-value
-                                  idx-value-ty
-                                  (& elem-ir-ty)
-                                  elem-count)
-                                  [(Expr addr-state elem-ptr _)
-                                    (if (=
-                                      (lower-type-size scope.ctx elem-ir-ty)
-                                      0)
-                                      (Ok
-                                        (Expr
-                                          (lower-state-record-latest-bounds-check-at-id
-                                            scope.ctx
-                                            addr-state
-                                            index-id
-                                            (lower-unsigned-index? (& idx-ty)))
-                                          Unit
-                                          elem-ir-ty))
-                                      (lower-array-elem-ref-result
-                                        scope.ctx
-                                        (lower-state-record-latest-bounds-check-at-id
-                                          scope.ctx
-                                          addr-state
-                                          index-id
-                                          (lower-unsigned-index? (& idx-ty)))
-                                        (& elem-ptr)
-                                        elem-ir-ty))])]
-                              [_
-                                (Err
-                                  (lower-err-at-id
-                                    scope.ctx
-                                    arr-id
-                                    "lower: array-ref requires array type"))])])]
+                                        elem-ir-ty)))]))])]
                       [(Err message)
                         (Err (lower-err-at-id scope.ctx index-id message))])]))])]
         [(Err message) (Err (lower-err-at-id scope.ctx arr-id message))])]
@@ -45305,35 +45238,30 @@
             slice
             1
             (& (lower-register-word-type scope.ctx slice-ty 1)))
-            [(LowerExpr.Expr s1 length-i64 _)
-              (match (lower-emit-bounds-operand
-                s1
-                length-i64
-                (& (ast.AstType.I64)))
-                [(LowerExpr.Expr s2 length _)
-                  (match (try (lower-store-index scope s2 index-id later))
-                    [(LowerExpr.Expr indexed idx idx-ty)
-                      (lower-store-place-element
-                        scope.ctx
-                        indexed
-                        ;; The data buffer as a root place: only its address
-                        ;; and zero offset are read.
-                        (LowerStorePlace
-                          false
-                          (ir.CompilerIrValue.Bool false)
-                          data-ptr
-                          (ir.CompilerIrValue.I64 0)
-                          (ir.CompilerIrValue.I64 0)
-                          (ast.AstType.Never)
-                          false
-                          (LowerPendingBounds.None)
-                          (LowerDescriptorHolder.None)
-                          -1)
-                        idx
-                        idx-ty
-                        length
-                        (tc_core.tc-type-without-regions
-                          (tc_core.tc-context-type-get scope.ctx elem)))])])])])]))
+            [(LowerExpr.Expr s1 length _)
+              (match (try (lower-store-index scope s1 index-id later))
+                [(LowerExpr.Expr indexed idx idx-ty)
+                  (lower-store-place-element
+                    scope.ctx
+                    indexed
+                    ;; The data buffer as a root place: only its address
+                    ;; and zero offset are read.
+                    (LowerStorePlace
+                      false
+                      (ir.CompilerIrValue.Bool false)
+                      data-ptr
+                      (ir.CompilerIrValue.I64 0)
+                      (ir.CompilerIrValue.I64 0)
+                      (ast.AstType.Never)
+                      false
+                      (LowerPendingBounds.None)
+                      (LowerDescriptorHolder.None)
+                      -1)
+                    idx
+                    idx-ty
+                    length
+                    (tc_core.tc-type-without-regions
+                      (tc_core.tc-context-type-get scope.ctx elem)))])])])]))
 
 ;; The word of a place that a join merges.
 (defenum LowerPlaceWord
@@ -57593,21 +57521,14 @@
       [(Expr data-state data-ptr _)
         (match (lower-sequence-len-value data-state sequence-var)
           [(Expr len-state length-i64 _)
-            (match (lower-emit-bounds-operand len-state (& idx-value) idx-ty)
-              [(Expr index-state idx-u idx-u-ty)
-                (match (lower-emit-cast index-state idx-u idx-u-ty (I64))
-                  [(Expr cast-state idx-off _)
-                    (match (lower-emit-bounds-operand
-                      cast-state
-                      length-i64
-                      (& (I64)))
-                      [(Expr bounds-state length-u _)
-                        (lower-emit-elem-addr-gep
-                          ctx
-                          (lower-emit-bounds-check bounds-state idx-u length-u)
-                          data-ptr
-                          idx-off
-                          elem-ty)])])])])])
+            (lower-slice-element-addr
+              ctx
+              len-state
+              data-ptr
+              length-i64
+              (& idx-value)
+              idx-ty
+              elem-ty)])])
     (lower-array-element-addr
       ctx
       state
