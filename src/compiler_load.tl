@@ -3242,14 +3242,7 @@
             (and
               (> root-len best-len)
               (or
-                (>
-                  (string.string-length
-                    (&
-                      (compiler-load-name-below-root
-                        state
-                        (& root)
-                        (& canonical))))
-                  0)
+                (compiler-load-under-root? state (& root) (& canonical))
                 (compiler-load-same-directory? state (& canonical) (& root))))
             (set! best index)
             (set! best-len root-len))))
@@ -5932,17 +5925,16 @@
     0
     (Ready table)))
 
-(define (compiler-load-file-table-ensure!
-  [state : (& CompilerLoadSessionState)]) : CompilerLoadFileTable
+(define (compiler-load-file-table-ensure! [s : (& CompilerLoadSessionState)]) : CompilerLoadFileTable
   (match (owned_view.compiler-owned-element-view
-    (& (compiler-load-session-data state).embedded-stdlib-provenance.files)
+    (& (compiler-load-session-data s).embedded-stdlib-provenance.files)
     0)
-    [(Ready table) table]
+    [(Ready t) t]
     [(Empty)
       (in-arena
-        (compiler-load-file-arena state)
+        (compiler-load-file-arena s)
         (compiler-load-file-table-put!
-          state
+          s
           (CompilerLoadFileTable
             (__tl_make-array CompilerLoadFileRecord 0)
             (load_path_map.with-capacity 32)
@@ -5950,7 +5942,7 @@
             (load_i64_i64_map.with-capacity 32)
             (__tl_make-array String 0)
             (load_path_map.with-capacity 16))))
-      (compiler-load-file-table-ensure! state)]))
+      (compiler-load-file-table-ensure! s)]))
 
 (define (compiler-load-directory-id
   [state : (& CompilerLoadSessionState)]
@@ -6033,6 +6025,12 @@
         (set! dir parent)))
     ""))
 
+(define (compiler-load-under-root?
+  [s : (& CompilerLoadSessionState)]
+  [root : (& str)]
+  [path : (& str)]) : bool
+  (> (string.string-length (& (compiler-load-name-below-root s root path))) 0))
+
 (define (compiler-load-classify-disk-file
   [s : (& CompilerLoadSessionState)]
   [disp : String]
@@ -6109,27 +6107,25 @@
   (let
     [e (compiler-load-embedded-tag-suffix p)]
     (when (not (string.eq (& e) "")) (return e))
-    (when
-      (and
-        (compiler-load-string-prefix-at? p "<tli-stdlib>:" 0)
-        (cfg windows true (not (io.file-exists? (string.copy p)))))
+    (if (and
+      (compiler-load-string-prefix-at? p "<tli-stdlib>:" 0)
+      (cfg windows true (not (io.file-exists? (string.copy p)))))
       (match (ci.intern-lookup (string.copy p))
         [(InternLookupFound id)
-          (when
-            (sym_i64_env.sym-i64-contains-id
-              (&
-                (array-ref
-                  (compiler-load-session-data s).embedded-stdlib-provenance.tli-stdlib-provenance-ids
-                  0))
-              id)
+          (if (sym_i64_env.sym-i64-contains-id
+            (&
+              (array-ref
+                (compiler-load-session-data s).embedded-stdlib-provenance.tli-stdlib-provenance-ids
+                0))
+            id)
             (let
               [r (string.substring p 13 (- (string.string-length p) 13))]
-              (return
-                (if (compiler-load-stdlib-import? (& r))
-                  (compiler-load-stdlib-suffix (& r))
-                  r))))]
-        [_ unit]))
-    ""))
+              (if (compiler-load-stdlib-import? (& r))
+                (compiler-load-stdlib-suffix (& r))
+                r))
+            "")]
+        [_ ""])
+      "")))
 
 (define (compiler-load-file-fresh? [r : (& CompilerLoadFileRecord)] [rc : i64]) : bool
   (or (= r.supplier 1) (= r.supplier 3) (= r.roots-len rc)))
@@ -6190,25 +6186,19 @@
                         (& (array-ref t0.records slot))
                         rc))]
                   [tmp : CompilerLoadFileRecord
-                    (if reuse?
-                      (CompilerLoadFileRecord "" 1 "" "" rc flags)
-                      (if b?
-                        (CompilerLoadFileRecord
-                          (string.copy (& norm))
-                          1
-                          (string.copy (& b))
-                          ""
-                          rc
-                          flags)
+                    (cond
+                      [(or reuse? b?)
+                        (CompilerLoadFileRecord norm 1 b "" rc flags)]
+                      [else
                         (compiler-load-classify-disk-file
                           s
                           (if (< slot 0)
-                            (string.copy (& norm))
+                            norm
                             (string.copy (& (array-ref t0.records slot).path)))
                           rc
                           (if (< slot 0)
                             flags
-                            (bit-or (array-ref t0.records slot).flags flags)))))]
+                            (bit-or (array-ref t0.records slot).flags flags)))])]
                   (in-arena
                     (compiler-load-file-arena s)
                     (let
@@ -6265,8 +6255,14 @@
                 4))
             0)))]))
 
-(define (compiler-load-file-rec-has? [r : (& CompilerLoadFileRecord)] [k : i64]) : bool
-  (and (compiler-load-file-kind? r k) (> (string.string-length (& r.name)) 0)))
+(define (compiler-load-file-hit-kind? [h : CompilerLoadFileHit] [k : i64]) : bool
+  (and
+    (>= h.slot 0)
+    (let
+      [r (& (array-ref h.table.records h.slot))]
+      (and
+        (compiler-load-file-kind? r k)
+        (> (string.string-length (& r.name)) 0)))))
 
 (define (compiler-load-file-str
   [s : (& CompilerLoadSessionState)]
@@ -6293,11 +6289,7 @@
   [s : (& CompilerLoadSessionState)]
   [p : (& str)]
   [k : i64]) : bool
-  (let
-    [h (compiler-load-file-hit! s p 0)]
-    (and
-      (>= h.slot 0)
-      (compiler-load-file-rec-has? (& (array-ref h.table.records h.slot)) k))))
+  (compiler-load-file-hit-kind? (compiler-load-file-hit! s p 0) k))
 
 (define (compiler-load-file-id-hit!
   [s : (& CompilerLoadSessionState)]
@@ -6305,7 +6297,7 @@
   (let
     [t (compiler-load-file-table-ensure! s)]
     (when
-      (or (<= id 1) (not (ci.intern-renderable-id? id)))
+      (not (ci.intern-renderable-id? id))
       (return (CompilerLoadFileHit t -1)))
     (let
       [rc (compiler-load-file-roots-len s)]
@@ -6330,20 +6322,12 @@
         (CompilerLoadFileHit (compiler-load-file-table-ensure! s) slot)))))
 
 (define (compiler-load-file-id-kind? [id : i64] [k : i64]) : bool
-  (let
-    [h (compiler-load-file-id-hit! (& compiler-load-active-session-state) id)]
-    (and
-      (>= h.slot 0)
-      (compiler-load-file-rec-has? (& (array-ref h.table.records h.slot)) k))))
+  (compiler-load-file-hit-kind?
+    (compiler-load-file-id-hit! (& compiler-load-active-session-state) id)
+    k))
 
 (define (compiler-load-bundled? [p : (& str)]) : bool
   (compiler-load-file-has? (& compiler-load-active-session-state) p 1))
-
-(define (compiler-load-bundled-id? [id : i64]) : bool
-  (compiler-load-file-id-kind? id 1))
-
-(define (compiler-load-file-stdlib? [p : (& str)]) : bool
-  (compiler-load-file-has? (& compiler-load-active-session-state) p 2))
 
 (define (compiler-load-file-display-path [p : (& str)]) : String
   (compiler-load-file-str (& compiler-load-active-session-state) p 0 0))
@@ -6359,10 +6343,10 @@
 (define (compiler-load-file-stdlib-with-roots?
   [p : (& str)]
   [roots : (& svec.Vec)]) : bool
-  (compiler-load-session-state-note-configured-stdlib-roots!
-    (& compiler-load-active-session-state)
-    roots)
-  (compiler-load-file-stdlib? p))
+  (let
+    [s (& compiler-load-active-session-state)]
+    (compiler-load-session-state-note-configured-stdlib-roots! s roots)
+    (compiler-load-file-has? s p 2)))
 
 (define (compiler-load-file-row-is-stdlib? [pid : i64] [logical : (& str)]) : bool
   (let
@@ -6402,33 +6386,33 @@
               (not (compiler-load-file-known-loaded-disk? s (& row)))
               (or
                 (compiler-load-bundled-label? (& row))
-                (not
-                  (string.eq
+                (>
+                  (string.string-length
                     (&
                       (compiler-load-root-file-for-suffix
                         s
-                        (& (compiler-load-stdlib-suffix (& row)))))
-                    ""))))))))))
+                        (& (compiler-load-stdlib-suffix (& row))))))
+                  0)))))))))
 
 (define (compiler-load-file-known-loaded-disk?
   [st : (& CompilerLoadSessionState)]
   [p : (& str)]) : bool
-  (unless
-    (compiler-load-synthetic-provenance-path? p)
-    (match (owned_view.compiler-owned-element-view
-      (& (compiler-load-session-data st).embedded-stdlib-provenance.files)
-      0)
-      [(Ready t)
-        (match (load_path_map.get-borrowed
-          (& t.by-key)
-          (& (compiler-load-file-key st (& (compiler-load-normalize-path p)))))
-          [(LookupFound i)
-            (let
-              [r (& (array-ref t.records i))]
-              (return (and (!= r.supplier 1) (!= (bit-and r.flags 1) 0))))]
-          [_ unit])]
-      [_ unit]))
-  false)
+  (when (compiler-load-synthetic-provenance-path? p) (return false))
+  (match (owned_view.compiler-owned-element-view
+    (& (compiler-load-session-data st).embedded-stdlib-provenance.files)
+    0)
+    [(Ready t)
+      (match (load_path_map.get-borrowed
+        (& t.by-key)
+        (& (compiler-load-file-key st (& (compiler-load-normalize-path p)))))
+        [(LookupFound i)
+          (let
+            [r (& (array-ref t.records i))]
+            (and
+              (not (compiler-load-file-kind? r 2))
+              (!= (bit-and r.flags 1) 0)))]
+        [_ false])]
+    [_ false]))
 
 (define (compiler-load-suggested-stdlib-name
   [s : (& CompilerLoadSessionState)]
@@ -6454,18 +6438,19 @@
 
 (define (compiler-load-bundled-copy
   [s : (& CompilerLoadSessionState)]
-  [p : (& str)]) : String
+  [p : (& str)]
+  [has-text? : bool]
+  [txt : (& str)]) : String
   (let
     [suf (compiler-load-suggested-stdlib-name s p)]
     (when (string.eq (& suf) "") (return ""))
-    (match (compiler-load-session-state-peek-source-text s p)
-      [(OkIoString txt)
-        (match (compiler-load-verified-embedded-projection-for-disk
-          s
-          (& suf)
-          (& txt))
-          [(CompilerEmbeddedStdlibSomeSource _) suf]
-          [_ ""])]
+    (match (if has-text?
+      (compiler-load-verified-embedded-projection-for-disk s (& suf) txt)
+      (match (compiler-load-session-state-peek-source-text s p)
+        [(OkIoString t)
+          (compiler-load-verified-embedded-projection-for-disk s (& suf) (& t))]
+        [_ (return "")]))
+      [(CompilerEmbeddedStdlibSomeSource _) suf]
       [_ ""])))
 
 (define (compiler-load-root-hint-note [p : (& str)])
@@ -6475,40 +6460,47 @@
     (if (and
       (not (string.eq p ""))
       (not (string.eq (& (compiler-load-suggested-stdlib-name s p)) ""))
-      (compiler-load-file-known-loaded-disk? s p)
-      (not (compiler-load-file-stdlib? p)))
+      (compiler-load-file-known-loaded-disk? s p))
       (str_cat.str-cat
         (string.copy p)
         " is not the stdlib's file; to use a stdlib directory of your own, name it with --stdlib-root")
       "")))
 
-(define (compiler-load-file-module-id-for-entry
+;; MODE: 0 package, 1 entry (disk peek), 2 entry (in-memory TEXT), 3 recorded entry.
+(define (compiler-load-file-mod-id
   [s : (& CompilerLoadSessionState)]
   [p : (& str)]
-  [copy? : bool]) : String
+  [mode : i64]
+  [text : (& str)]) : String
   (let
     [h (compiler-load-file-hit! s p 1)]
-    [i h.slot]
-    [std
-      (if (and
-        (>= i 0)
-        (compiler-load-file-kind? (& (array-ref h.table.records i)) 2))
-        (string.copy (& (array-ref h.table.records i).name))
-        "")]
+    [std : String ""]
     (when
-      (and (string.eq (& std) "") copy? (>= i 0))
+      (>= h.slot 0)
       (let
-        [c (compiler-load-bundled-copy s p)]
-        (when
-          (not (string.eq (& c) ""))
-          (in-arena
-            (compiler-load-file-arena s)
-            (let
-              [t (compiler-load-file-table-ensure! s)]
-              (set! (array-ref t.records i).supplier 3)
-              (set! (array-ref t.records i).name (string.copy (& c)))
-              (compiler-load-file-table-put! s t)))
-          (set! std c))))
+        [sup (array-ref h.table.records h.slot).supplier]
+        [ok?
+          (and
+            (or (= mode 3) (!= sup 3))
+            (compiler-load-file-kind? (& (array-ref h.table.records h.slot)) 2))]
+        (if ok?
+          (set! std (string.copy (& (array-ref h.table.records h.slot).name)))
+          (when
+            (or (= mode 1) (= mode 2))
+            (set! std (compiler-load-bundled-copy s p (= mode 2) text))
+            (when
+              (or (not (string.eq (& std) "")) (= sup 3))
+              (in-arena
+                (compiler-load-file-arena s)
+                (let
+                  [t (compiler-load-file-table-ensure! s)]
+                  (set!
+                    (array-ref t.records h.slot).supplier
+                    (if (string.eq (& std) "")
+                      0
+                      3))
+                  (set! (array-ref t.records h.slot).name (string.copy (& std)))
+                  (compiler-load-file-table-put! s t))))))))
     (if (not (string.eq (& std) ""))
       (str_cat.str-cat
         "stdlib."
@@ -6519,17 +6511,16 @@
           (compiler-load-canonical-module-id-from-path (& (fs.basename p)))
           n)))))
 
-(define (compiler-load-entry-file-module-id [path : (& str)]) : String
-  (compiler-load-file-module-id-for-entry
-    (& compiler-load-active-session-state)
-    path
-    true))
+(define (compiler-load-entry-file-module-id-for-text
+  [p : (& str)]
+  [txt : (& str)]) : String
+  (compiler-load-file-mod-id (& compiler-load-active-session-state) p 2 txt))
 
-(define (compiler-load-package-file-module-id [path : (& str)]) : String
-  (compiler-load-file-module-id-for-entry
-    (& compiler-load-active-session-state)
-    path
-    false))
+(define (compiler-load-entry-file-module-id [p : (& str)]) : String
+  (compiler-load-file-mod-id (& compiler-load-active-session-state) p 3 ""))
+
+(define (compiler-load-package-file-module-id [p : (& str)]) : String
+  (compiler-load-file-mod-id (& compiler-load-active-session-state) p 0 ""))
 
 ;; Verify that SOURCE matches the embedded stdlib projection for SUFFIX via
 ;; retained proof or blanked equivalence, returning the trusted embedded
@@ -6599,18 +6590,11 @@
                     (or
                       (and
                         (not (string.eq (& canon) ""))
-                        (not
-                          (string.eq
-                            (&
-                              (compiler-load-name-below-root state rt (& canon)))
-                            "")))
+                        (compiler-load-under-root? state rt (& canon)))
                       (and
                         (not (string.eq (& suf) ""))
                         (io.file-exists? (string.copy (& src)))
-                        (not
-                          (string.eq
-                            (& (compiler-load-name-below-root state rt (& src)))
-                            ""))))))))
+                        (compiler-load-under-root? state rt (& src))))))))
             (set! out (cfg_core.compiler-cfg-enable-id out test)))))
       out)))
 
@@ -6973,8 +6957,7 @@
     (and
       (compiler-load-stdlib-import? p)
       (or
-        (match (ci.intern-lookup
-          (compiler-load-embedded-stdlib-provenance-path p))
+        (match (ci.intern-lookup (str_cat.str-cat "<embedded-stdlib>:" p))
           [(InternLookupFound _) true]
           [_ false])
         (match (ci.intern-lookup (str_cat.str-cat "<tli-stdlib>:" p))
@@ -6994,9 +6977,8 @@
   [sec? : bool]) : String
   (let
     [s (& compiler-load-active-session-state)]
-    (when (compiler-load-bundled? p) (return (string.copy p)))
     (when
-      (compiler-load-prelude-importer? p)
+      (and (not (compiler-load-bundled? p)) (compiler-load-prelude-importer? p))
       (let
         [suf (compiler-load-stdlib-suffix (& (compiler-load-normalize-path p)))]
         [claim (compiler-load-root-file-for-suffix s (& suf))]
@@ -7009,10 +6991,10 @@
                   (array-ref
                     (compiler-load-session-data s).embedded-stdlib-provenance.prelude-failure
                     0)]
-                (unless
-                  (and
-                    load-fail?
-                    (not (and (= f.suffix-id sid) (or sec? f.primary?))))
+                (when
+                  (or
+                    (not load-fail?)
+                    (and (= f.suffix-id sid) (or sec? f.primary?)))
                   (return claim)))]
             [_ unit]))))
     (string.copy p)))
@@ -7718,43 +7700,33 @@
             (when
               (not (string.eq (& ov) ""))
               (let
-                [_ (compiler-load-file-module-id-for-entry state (& ov) true)]
+                [_ (compiler-load-file-mod-id state (& ov) 1 "")]
                 (return (RootFound ov)))))
           (let
             [candidate : String
               (compiler-load-join-root-path (& root) (string.copy suffix))]
-            [probe : io.ResultIoBool
-              (match (io.try-file-exists? (& candidate))
+            [probe : io.ResultIoBool (io.try-file-exists? (& candidate))]
+            (when
+              (match probe
                 [(OkIoBool true)
-                  (OkIoBool
-                    (>
-                      (string.string-length
-                        (&
-                          (compiler-load-name-below-root
-                            state
-                            (& (compiler-load-canonical-path-at cwd (& root)))
-                            (&
-                              (compiler-load-canonical-path-at
-                                cwd
-                                (& candidate))))))
-                      0))]
-                [(OkIoBool false) (OkIoBool false)]
-                [(ErrIoBool error) (ErrIoBool error)])]
-            (match probe
-              [(OkIoBool false) unit]
-              [_
-                (let
-                  [source-path : String
-                    (compiler-load-root-source-path
-                      (& root)
-                      suffix
-                      candidate
-                      (& (compiler-load-session-invocation-paths-ref state)))]
-                  ;; A failed probe reserves this candidate just like a hit.
-                  (return
-                    (match probe
-                      [(ErrIoBool _) (RootProbeFailed source-path)]
-                      [_ (RootFound source-path)])))]))))))
+                  (compiler-load-under-root?
+                    state
+                    (& (compiler-load-canonical-path-at cwd (& root)))
+                    (& (compiler-load-canonical-path-at cwd (& candidate))))]
+                [(OkIoBool false) false]
+                [(ErrIoBool _) true])
+              (let
+                [source-path : String
+                  (compiler-load-root-source-path
+                    (& root)
+                    suffix
+                    candidate
+                    (& (compiler-load-session-invocation-paths-ref state)))]
+                ;; A failed probe reserves this candidate just like a hit.
+                (return
+                  (match probe
+                    [(ErrIoBool _) (RootProbeFailed source-path)]
+                    [_ (RootFound source-path)])))))))))
   (RootAbsent))
 
 (define (compiler-load-resolve-stdlib-root-raw
@@ -10139,25 +10111,26 @@
   [roots : svec.Vec]) : svec.Vec
   (let
     [st (& compiler-load-active-session-state)]
-    [suf (compiler-load-bundled-copy st path)]
-    (if (and
-      (not (string.eq (& suf) ""))
-      (compiler-load-implicit-prelude-module-path?
-        (& (str_cat.str-cat "stdlib/" (& suf))))
-      (match (compiler-load-resolve-stdlib-root (& suf) (& roots))
-        [(RootAbsent) true]
-        [_ false])
-      (match (compiler-load-session-state-peek-source-text st path)
-        [(OkIoString txt)
-          (or
-            (string.contains (& txt) "(test ")
-            (string.contains (& txt) "(test\n")
-            (string.contains (& txt) "(test\r"))]
-        [_ false]))
-      (compiler-load-string-vec-push-copy
-        (svec.clone-vec (& roots))
-        (str_cat.str-cat "<prelude>:" (& suf) "=" path))
-      roots)))
+    (match (compiler-load-session-state-peek-source-text st path)
+      [(OkIoString txt)
+        (let
+          [suf (compiler-load-bundled-copy st path true (& txt))]
+          (if (and
+            (not (string.eq (& suf) ""))
+            (compiler-load-implicit-prelude-module-path?
+              (& (str_cat.str-cat "stdlib/" (& suf))))
+            (match (compiler-load-resolve-stdlib-root (& suf) (& roots))
+              [(RootAbsent) true]
+              [_ false])
+            (or
+              (string.contains (& txt) "(test ")
+              (string.contains (& txt) "(test\n")
+              (string.contains (& txt) "(test\r")))
+            (compiler-load-string-vec-push-copy
+              (svec.clone-vec (& roots))
+              (str_cat.str-cat "<prelude>:" (& suf) "=" path))
+            roots))]
+      [_ roots])))
 
 ;; Note the stdlib ROOTS of a load, which starts with its prelude. One that is no
 ;; readable directory supplies nothing, and another stdlib would be in use
@@ -10311,7 +10284,7 @@
         (& source.text)
         cfgs
         pools
-        true)]
+        (compiler-load-file-id-kind? source.identity.source-path-id 6))]
     (compiler-load-note-prelude-load-result
       path
       (match program
@@ -12658,8 +12631,7 @@
   [stdlib-roots : (& svec.Vec)]
   [expected-module : ast.AstMaybeModuleName]) : CompilerLoadParseIdentity
   (let
-    [fallback : String
-      (compiler-load-file-module-id-for-entry load-state path true)]
+    [fallback : String (compiler-load-file-mod-id load-state path 1 "")]
     [fallback-id : i64
       (compiler-load-module-fallback-id-for-parse (& fallback) expected-module)]
     [module-fallback : CompilerLoadModuleFallback
@@ -15035,14 +15007,10 @@
           [r (svec.get stdlib-roots i "")]
           (and
             (> (string.string-length (& r)) 0)
-            (>
-              (string.string-length
-                (&
-                  (compiler-load-name-below-root
-                    s
-                    (& (compiler-load-canonical-path-at cwd (& r)))
-                    (& canon))))
-              0)))))))
+            (compiler-load-under-root?
+              s
+              (& (compiler-load-canonical-path-at cwd (& r)))
+              (& canon))))))))
 
 (define (compiler-load-lazy-import-skip-with-state?
   [load-state : (& CompilerLoadSessionState)]
@@ -16955,7 +16923,11 @@
     import-root
     cfgs
     pools
-    (compiler-load-entry-file-module-id path)
+    (if (and
+      (ci.intern-renderable-id? parse-identity.module-fallback-id)
+      (!= parse-identity.module-fallback-id cbi.compiler-builtin-id-fix-empty))
+      (ci.intern-str parse-identity.module-fallback-id)
+      (compiler-load-file-mod-id load-state path 1 ""))
     parse-identity
     ""
     cbi.compiler-builtin-id-fix-empty))
@@ -18013,7 +17985,7 @@
     [fallback : String
       (if stdlib-text?
         (compiler-load-canonical-module-id-from-path path)
-        (compiler-load-entry-file-module-id path))]
+        (compiler-load-entry-file-module-id-for-text path source))]
     [parse-identity : CompilerLoadParseIdentity
       (compiler-load-parse-identity
         (& (string.copy path))
@@ -18049,7 +18021,7 @@
     [fallback : String
       (if stdlib-text?
         (compiler-load-canonical-module-id-from-path path)
-        (compiler-load-file-module-id-for-entry load-state path true))]
+        (compiler-load-file-mod-id load-state path 2 source))]
     [parse-identity : CompilerLoadParseIdentity
       (compiler-load-parse-identity
         (& (string.copy path))
@@ -18339,7 +18311,8 @@
           (ast.ast-decl-module-list-new)
           seen)
         (let
-          [fallback : String (compiler-load-entry-file-module-id (& path))]
+          [s (& compiler-load-active-session-state)]
+          [fallback : String (compiler-load-file-mod-id s (& path) 1 "")]
           [parse-identity : CompilerLoadParseIdentity
             (CompilerLoadParseIdentity
               source-path-id
@@ -18401,8 +18374,7 @@
   [cache-current : bool]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
   (let
-    [fallback : String
-      (compiler-load-file-module-id-for-entry load-state path true)]
+    [fallback : String (compiler-load-file-mod-id load-state path 1 "")]
     (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-fallback-with-pools
       load-state
       (string.copy path)
@@ -18948,13 +18920,11 @@
             (not (string.eq (& (compiler-load-file-str s (& path) 5 0)) "")))
           (compiler-load-string-prefix-at? mod "stdlib." 0)
           (compiler-load-synthetic-provenance-path? (& path))
-          (string.eq
-            (&
-              (compiler-load-name-below-root
-                s
-                (& (compiler-load-canonical-path root))
-                (& (compiler-load-canonical-path (& path)))))
-            "")))
+          (not
+            (compiler-load-under-root?
+              s
+              (& (compiler-load-canonical-path root))
+              (& (compiler-load-canonical-path (& path)))))))
         (if (string.eq mod "")
           (str_cat.str-cat "stdlib/" std)
           (let
@@ -19131,7 +19101,7 @@
     (when
       (or
         (string.eq (& pkg) "")
-        (compiler-load-file-stdlib? path)
+        (compiler-load-file-has? s path 2)
         (match (fs.try-file-kind path)
           [(OkFsFileKind k) (not (fs.file-kind-regular? k))]
           [_ true]))
@@ -21062,7 +21032,7 @@
         manifest-dir
         deps
         cfgs
-        true))))
+        (compiler-load-file-id-kind? source.identity.source-path-id 6)))))
 
 (define (compiler-load-package-core-macro-prelude-with-roots-cfg
   [seen : sym_i64_env.SymI64Env]
@@ -25379,7 +25349,15 @@
           (owned_view.compiler-owned-cell-set!
             (compiler-load-session-data state).embedded-stdlib-provenance.tli-stdlib-provenance-ids
             0
-            (sym_i64_env.sym-i64-bind-id ids provenance-id 1)))))))
+            (sym_i64_env.sym-i64-bind-id ids provenance-id 1))
+          (match (owned_view.compiler-owned-element-view
+            (&
+              (compiler-load-session-data state).embedded-stdlib-provenance.files)
+            0)
+            [(Ready t)
+              (load_i64_i64_map.insert-ref! (&mut t.by-id) provenance-id -2)
+              (compiler-load-file-table-put! state t)]
+            [_ unit]))))))
 
 ;: Record every `<tli-stdlib>:...` provenance ID present in PATHS after
 ;: hydrating a `.tli` closure (#8733).

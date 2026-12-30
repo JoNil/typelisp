@@ -126720,7 +126720,7 @@
 ;; quoting reads the bundled text without touching an unrelated `./stdlib/...`
 ;; on disk while preserving authentic stdlib provider provenance.
 (define (tc-diagnostic-path-for-provenance [path : String] [prov-id : i64]) : String
-  (if (cload.compiler-load-bundled-id? prov-id)
+  (if (cload.compiler-load-file-id-kind? prov-id 1)
     (ci.intern-str prov-id)
     path))
 

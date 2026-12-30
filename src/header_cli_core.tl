@@ -243,7 +243,10 @@
                 cfgs
                 (cload.compiler-load-parse-identity
                   (& path)
-                  (& (cload.compiler-load-entry-file-module-id (& path)))
+                  (&
+                    (cload.compiler-load-entry-file-module-id-for-text
+                      (& path)
+                      (& source)))
                   No))
                 [(Err diag)
                   (Err (cdiag.compiler-diagnostic-list-single (deref diag)))]

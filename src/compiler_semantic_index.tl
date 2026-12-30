@@ -6572,7 +6572,10 @@
         [parse-identity : cload.CompilerLoadParseIdentity
           (cload.compiler-load-parse-identity
             (& path)
-            (& (cload.compiler-load-entry-file-module-id path))
+            (&
+              (cload.compiler-load-entry-file-module-id-for-text
+                (& path)
+                (& source)))
             No)]
         [loaded : cload.ResultCompilerLoadWithPaths
           (match project

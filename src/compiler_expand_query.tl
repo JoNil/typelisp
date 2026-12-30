@@ -1338,7 +1338,10 @@
                       cfgs
                       (cload.compiler-load-parse-identity
                         (& path)
-                        (& (cload.compiler-load-entry-file-module-id (& path)))
+                        (&
+                          (cload.compiler-load-entry-file-module-id-for-text
+                            (& path)
+                            (& source)))
                         No))]
                   (compiler-expand-loaded
                     path

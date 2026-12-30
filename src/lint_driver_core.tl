@@ -2061,10 +2061,15 @@
                 (semantic.CompilerSemanticCheckRequest
                   (match context
                     [(FileContext)
-                      (compiler_check_core.CompilerSemanticCheckInput.PreparedSource
-                        (string.copy path)
-                        entry
-                        preparation)]
+                      (let
+                        [_
+                          (compiler_load.compiler-load-entry-file-module-id-for-text
+                            path
+                            source)]
+                        (compiler_check_core.CompilerSemanticCheckInput.PreparedSource
+                          (string.copy path)
+                          entry
+                          preparation))]
                     [(PackageContext
                         manifest-dir
                         normal-deps

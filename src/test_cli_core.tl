@@ -2896,7 +2896,9 @@
         (&
           (compiler_load.compiler-load-bundled-copy
             (& compiler_load.compiler-load-active-session-state)
-            path)))
+            path
+            false
+            "")))
       0)))
 
 (define (tltest-any-stdlib-source-path?

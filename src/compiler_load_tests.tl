@@ -8613,3 +8613,24 @@
             (& rel-roots))
           "native_link_manifest_encoder"))
       (io.panic "source identity canonical root test failed"))))
+
+(test
+  compiler-load-tli-stdlib-id-invalidates-negative-by-id-cache
+  (let
+    [paths (load.compiler-load-active-invocation-paths)]
+    [saved (load.compiler-command-session-enter (& paths))]
+    (load.compiler-load-session-reset-pools!)
+    (let
+      [id (ci.intern "<tli-stdlib>:stdlib/base64.tl")]
+      [before (load.compiler-load-file-stdlib-id? id)]
+      [_
+        (load.compiler-load-session-state-note-tli-stdlib-provenance-id!
+          (& load.compiler-load-active-session-state)
+          id)]
+      [after (load.compiler-load-file-stdlib-id? id)]
+      (load.compiler-command-session-finish saved 0)
+      (load.compiler-load-session-reset-pools!)
+      (load.compiler-load-session-reset-interns!)
+      (unless
+        (and (>= id 0) (not before) after)
+        (io.panic "tli-stdlib by-id negative cache was not invalidated")))))

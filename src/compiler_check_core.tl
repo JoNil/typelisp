@@ -521,53 +521,61 @@
   [error-limit : i64]
   [preparation : CompilerCheckPreparation])
   (:cold) : ResultCompilerCheck
-  (match (events.compiler-phase
-    "parse"
-    path
-    (compiler-check-entry-parse path entry cfgs error-limit))
-    [(Fatal diagnostics)
-      (begin
-        (cfg compile-profile (compiler-check-profile-finish "load"))
-        (Err diagnostics (compiler-check-advisories-for-job job-state)))]
-    [(Parsed program diagnostics)
-      (let
-        [parse-identity : compiler_load.CompilerLoadParseIdentity
-          (compiler_load.compiler-load-parse-identity
+  (let
+    [entry-mod-id : String
+      (match (& entry)
+        [(Text src)
+          (compiler_load.compiler-load-entry-file-module-id-for-text
             path
-            (& (compiler_load.compiler-load-entry-file-module-id path))
-            No)]
-        [loaded : compiler_load.ResultCompilerLoadWithPaths
-          (events.compiler-phase
-            "load"
-            path
-            (compiler_load.compiler-load-program-with-paths-and-roots-expect-cfg
+            (& src))]
+        [(Parsed _) (compiler_load.compiler-load-entry-file-module-id path)])]
+    (match (events.compiler-phase
+      "parse"
+      path
+      (compiler-check-entry-parse path entry cfgs error-limit))
+      [(Fatal diagnostics)
+        (begin
+          (cfg compile-profile (compiler-check-profile-finish "load"))
+          (Err diagnostics (compiler-check-advisories-for-job job-state)))]
+      [(Parsed program diagnostics)
+        (let
+          [parse-identity : compiler_load.CompilerLoadParseIdentity
+            (compiler_load.compiler-load-parse-identity
               path
-              program
-              prelude-seen
-              (& stdlib-roots)
-              No
+              (& entry-mod-id)
+              No)]
+          [loaded : compiler_load.ResultCompilerLoadWithPaths
+            (events.compiler-phase
+              "load"
+              path
+              (compiler_load.compiler-load-program-with-paths-and-roots-expect-cfg
+                path
+                program
+                prelude-seen
+                (& stdlib-roots)
+                No
+                cfgs
+                parse-identity))]
+          (when
+            (events.compiler-telemetry?)
+            (events.compiler-cache-lookup!
+              "prebuilt-stdlib"
+              path
+              (compiler_load.compiler-load-session-state-tli-stdlib-hydrated?
+                (& (compiler_load.compiler-load-serial-test-session-state)))))
+          (compiler-check-result-within-budget
+            (deref diagnostics)
+            (tc.tc-job-state-error-budget job-state)
+            (compiler-check-loaded-with-prelude
+              path
+              prelude-decls
+              prelude-paths
+              loaded
+              stdlib-roots
               cfgs
-              parse-identity))]
-        (when
-          (events.compiler-telemetry?)
-          (events.compiler-cache-lookup!
-            "prebuilt-stdlib"
-            path
-            (compiler_load.compiler-load-session-state-tli-stdlib-hydrated?
-              (& (compiler_load.compiler-load-serial-test-session-state)))))
-        (compiler-check-result-within-budget
-          (deref diagnostics)
-          (tc.tc-job-state-error-budget job-state)
-          (compiler-check-loaded-with-prelude
-            path
-            prelude-decls
-            prelude-paths
-            loaded
-            stdlib-roots
-            cfgs
-            cache-scope
-            job-state
-            preparation)))]))
+              cache-scope
+              job-state
+              preparation)))])))
 
 (define (compiler-check-loaded-cache-with-paths
   [path : (& path str)]

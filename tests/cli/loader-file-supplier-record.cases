@@ -451,8 +451,11 @@ for route in "" --no-prebuilt-stdlib; do
   # math.tl: check --cfg test and test must reject unrooted __tl_float_to_bits (E0201)
   (cd math_case && ! "$compiler" check stdlib/math.tl --cfg test $route > out 2>&1 && grep -q 'E0201' out && ! grep -q 'UNROOTED_PRIV_RAN' out) || { echo "FAIL math check $route"; cat math_case/out; exit 1; }
   (cd math_case && ! "$compiler" test stdlib/math.tl --filter math-pow-f32-special $route > out 2>&1 && grep -q 'E0201' out && ! grep -q 'UNROOTED_PRIV_RAN' out) || { echo "FAIL math test $route"; cat math_case/out; exit 1; }
-  # core_macros.tl: private syntax in (test ...) must fail with E0103
+  # core_macros.tl: private syntax in (test ...) must fail with E0103 (single AND --batch --combined)
   (cd cm_priv_case && ! "$compiler" test --check stdlib/core_macros.tl $route > out 2>&1 && grep -q 'E0103' out) || { echo "FAIL cm priv $route"; cat cm_priv_case/out; exit 1; }
+  printf '(test ok-other unit)\n' > cm_priv_case/other.tl
+  printf 'stdlib/core_macros.tl\nother.tl\n' > cm_priv_case/b.txt
+  (cd cm_priv_case && ! "$compiler" test --batch b.txt --combined $route > out 2>&1 && grep -q 'E0103' out) || { echo "FAIL cm batch combined $route"; cat cm_priv_case/out; exit 1; }
   # core_macros.tl: __tl_float_to_bits in (test ...) must fail with E0201
   (cd cm_bits_case && ! "$compiler" test --check stdlib/core_macros.tl $route > out 2>&1 && grep -q 'E0201' out) || { echo "FAIL cm bits $route"; cat cm_bits_case/out; exit 1; }
   # clone.tl: private syntax in appended (test ...) must fail with E0103
@@ -464,4 +467,54 @@ for route in "" --no-prebuilt-stdlib; do
 done
 end-file
 exec sh "{{dir}}/check-escalation.sh" "{{compiler}}" "{{root}}" "{{dir}}"
+exit 0
+
+# Unsaved in-memory LSP edits to an unedited on-disk `stdlib/` copy must check
+# the in-memory text (not the clean disk copy) and report diagnostics with the
+# `--stdlib-root` hint on both didOpen and didChange.
+case loader-file-record-lsp-unsaved-stdlib-edit
+file check-lsp-unsaved.sh
+set -eu
+export TYPELISP_STDLIB_ROOT=
+compiler=$1; root_src=$2; work=$3; uri=$4
+cd "$work"
+mkdir -p stdlib
+cp "$root_src/stdlib/clone.tl" stdlib/clone.tl
+cp "$root_src/stdlib/math.tl" stdlib/math.tl
+json_str() {
+  awk 'BEGIN{ORS=""}{if(NR>1)printf "\\n"; gsub(/\\/,"\\\\\\\\");gsub(/"/,"\\\"");gsub(/\r/,"");printf "%s",$0}' "$1"
+}
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+clone_clean=$(json_str stdlib/clone.tl)
+clone_dirty="${clone_clean}\\n(define (oops) : i64 \\\"text\\\")\\n"
+math_dirty="$(json_str stdlib/math.tl)\\n(define (oops) : i64 \\\"text\\\")\\n"
+# 1. didOpen with unsaved edit on clean on-disk stdlib/clone.tl
+{
+  frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$uri\",\"capabilities\":{}}}"
+  frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$uri/stdlib/clone.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"$clone_dirty\"}}}"
+  frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+  frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+} | "$compiler" lsp > out1 2>&1
+for want in E0201 E0206 --stdlib-root; do
+  grep -q -- "$want" out1 || { echo "FAIL didOpen clone missing $want"; cat out1; exit 1; }
+done
+# 2. didOpen clean then didChange dirty on stdlib/clone.tl, plus didOpen dirty on stdlib/math.tl
+{
+  frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$uri\",\"capabilities\":{}}}"
+  frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$uri/stdlib/clone.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"$clone_clean\"}}}"
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$uri/stdlib/clone.tl\",\"version\":2},\"contentChanges\":[{\"text\":\"$clone_dirty\"}]}}"
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$uri/stdlib/math.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"$math_dirty\"}}}"
+  frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+  frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+} | "$compiler" lsp > out2 2>&1
+grep -q -- 'E0206' out2 || { echo "FAIL out2 missing E0206"; cat out2; exit 1; }
+grep -q 'clone.tl.*--stdlib-root' out2 || { echo "FAIL clone didChange missing --stdlib-root"; cat out2; exit 1; }
+grep -q 'math.tl.*--stdlib-root' out2 || { echo "FAIL math didOpen missing --stdlib-root"; cat out2; exit 1; }
+end-file
+sh CCV_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+exec sh "{{dir}}/check-lsp-unsaved.sh" "{{compiler}}" "{{root}}" "{{dir}}" "{{uri}}"
 exit 0
