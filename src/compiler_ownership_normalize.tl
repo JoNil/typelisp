@@ -3372,6 +3372,9 @@
   [place : i64]
   [box : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (when
+    (normalize-global-place? state box)
+    (return (Err (box (try (normalize-global-move-out state box source))))))
   (try (normalize-access-referents! state block place true source))
   (normalize-emit! state block (own.OwnershipInstruction.Consume box) source))
 
@@ -3395,9 +3398,7 @@
     (begin
       ;; A module value is never moved out of (SPEC global places).
       (when
-        (normalize-i64-member?
-          (& state.global-locals)
-          (array-ref state.body.places source-place).local)
+        (normalize-global-place? state source-place)
         (return
           (Err
             (box (try (normalize-global-move-out state source-place source))))))
@@ -3424,7 +3425,7 @@
   (Ok
     (OwnershipNormalizeFailure.MoveOut
       (OwnershipMoveOutDiagnostic
-        (normalize-binder-name (& state) (normalize-place-root (& state) place))
+        (normalize-binder-name (& state) (normalize-name-root (& state) place))
         (normalize-no-i64s)
         3
         (try (normalize-source-copy! state source))
@@ -7469,6 +7470,28 @@
     (cast (array-ref s.place-meta (normalize-place-root s p)).deref : i64)
     -1))
 
+;; The root of the name `place` belongs to, out of each arena box around it.
+(define (normalize-name-root [state : (& state NormalizeState)] [place : i64]) : i64
+  (let
+    [root : i64 -1]
+    [next : i64 place]
+    (while (>= next 0)
+      (set! root (normalize-place-root state next))
+      (set! next (normalize-arena-box-binder state root)))
+    root))
+
+;; Whether `place` is a module value, a part of one, or in an arena box of one.
+(define (normalize-global-place?
+  [state : (& state NormalizeState)]
+  [place : i64]) : bool
+  (let
+    [root : i64 (normalize-name-root state place)]
+    (and
+      (>= root 0)
+      (normalize-i64-member?
+        (& state.global-locals)
+        (array-ref state.body.places root).local))))
+
 (define (normalize-fixed-array-type? [ty : (& ty ast.AstType)]) : bool
   (match ty
     [(ast.AstType.Array _ _) true]
@@ -8223,6 +8246,7 @@
       ;; pattern); projected out alone it would leave the box partly moved.
       (when
         (and
+          (not (normalize-global-place? (& w.state) formed.place))
           (normalize-cleanup-type? (& w.state) node.type)
           (normalize-box-part-place?
             w.store
@@ -8276,7 +8300,9 @@
             (normalize-arena-box-binder (& w.state) formed.place))]
         [_arena-box-move : unit
           (when
-            (>= arena-box-binder 0)
+            (and
+              (>= arena-box-binder 0)
+              (not (normalize-global-place? (& w.state) formed.place)))
             (when
               (and
                 (normalize-cleanup-type? (& w.state) node.type)
@@ -8617,9 +8643,7 @@
     [_global : unit
       (when
         (and
-          (normalize-i64-member?
-            (& w.state.global-locals)
-            (array-ref w.state.body.places formed.place).local)
+          (normalize-global-place? (& w.state) formed.place)
           (not (normalize-copy-type? (& w.state) formed.type)))
         (return
           (normalize-value-global-move-out w.state formed.place (& node.source))))]
@@ -11039,6 +11063,18 @@
         (normalize-push! state.probe-globals global)
         (normalize-push-src! state.probe-sources state.probe-places copy))
       (begin
+        ;; A callee's access of an arena box is one of its contents.
+        (set! state.retire-count (+ state.retire-count 1))
+        (try
+          (normalize-record-use!
+            state
+            block
+            (array-ref state.instruction-counts block)
+            (-
+              (if (>= global state.global-writes.read-base)
+                normalize-access-use
+                (* 2 normalize-access-use))
+              place)))
         (if (>= global state.global-writes.read-base)
           (normalize-emit-op! Read state block place source)
           (normalize-emit-op! Assign state block place source))
@@ -11120,7 +11156,7 @@
           (while (and (not found) (< loan (array-length state.body.loans)))
             (when
               (=
-                (normalize-place-root
+                (normalize-name-root
                   state
                   (array-ref state.body.loans loan).place)
                 place)
@@ -11285,7 +11321,7 @@
                     (when
                       (and
                         (=
-                          (normalize-place-root
+                          (normalize-name-root
                             state
                             (array-ref state.body.loans loan).place)
                           (array-ref state.probe-targets index))
@@ -11379,7 +11415,7 @@
   [place : i64]
   [source : (& source own.OwnershipSource)]) : i64
   (let
-    [root : i64 (normalize-place-root state place)]
+    [root : i64 (normalize-name-root state place)]
     [index : i64 0]
     (while (< index (array-length state.effect-places))
       (let
@@ -13177,9 +13213,7 @@
         (>= scrutinee.block 0)
         (not borrowed?)
         (not (normalize-copy-type? (& w.state) scrutinee.type))
-        (normalize-i64-member?
-          (& w.state.global-locals)
-          (array-ref w.state.body.places scrutinee.place).local))
+        (normalize-global-place? (& w.state) scrutinee.place))
       (return
         (normalize-value-global-move-out
           w.state
@@ -17852,11 +17886,7 @@
 ;; referent behind a captured reference or raw pointer is not.
 (define (normalize-capture-of [state : (& state NormalizeState)] [place : i64]) : i64
   (let
-    [root : i64 -1]
-    [next : i64 place]
-    (while (>= next 0)
-      (set! root (normalize-place-root state next))
-      (set! next (normalize-arena-box-binder state root)))
+    [root : i64 (normalize-name-root state place)]
     (if (and (>= root 0) (= (normalize-binder-owner state root) 8))
       root
       -1)))
@@ -19154,7 +19184,9 @@
   [f : (&mut f own.OwnershipFailure)])
   (:cold) : unit
   (when
-    (normalize-failure-at-instruction? (& s.body) f false)
+    (and
+      (normalize-failure-at-instruction? (& s.body) f false)
+      (< (normalize-global-effect-at s f.place (& f.source)) 0))
     (let
       [ins (& (array-ref s.body.blocks f.block).instructions)]
       [i : i64 f.instruction]
@@ -19358,6 +19390,10 @@
           [(or (own.OwnershipInstruction.Assign _)
                (own.OwnershipInstruction.Read _))
             (normalize-global-effect-at state failure.place source)]
+          [(own.OwnershipInstruction.Borrow loan)
+            (if (normalize-i64-member? (& state.referent-access-loans) loan)
+              (normalize-global-effect-at state failure.place source)
+              -1)]
           [_ -1])]
       (if (or (< name 0) (< access 0))
         NormalizeBorrowDiagnosticResult.No
@@ -20786,10 +20822,7 @@
           [base : i64 (normalize-place-root state place)]
           (when
             (and
-              (not
-                (normalize-i64-member?
-                  (& state.global-locals)
-                  (array-ref state.body.places place).local))
+              (not (normalize-global-place? state place))
               (= (normalize-region-root state place) base))
             (set! found? true)
             (normalize-move-push! moves stored base time)))))
@@ -20949,9 +20982,7 @@
             (and
               (> (array-length owners) 0)
               (>= to 0)
-              (normalize-i64-member?
-                (& w.state.global-locals)
-                (array-ref w.state.body.places to).local))
+              (normalize-global-place? (& w.state) to))
             (normalize-move-push!
               (&mut moves)
               (array-ref w.state.flow-from at)

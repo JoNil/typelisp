@@ -6030,6 +6030,9 @@ constructor operand, match scrutinee, function/lambda result, and a use inside
 a task-thread or SPMD body. The rule is based on the resolved declaration, so
 qualified, aliased, and macro-generated global names behave identically.
 
+The contents of a global box in an arena belong to the global, as those of a
+plain box do: these rules hold for them too.
+
 Safe inspection uses an explicit shared or mutable borrow; a reference-typed
 call context may insert the same typed auto-borrow used for local places.
 Mutation operates on the global place directly or through a checked `&mut`
