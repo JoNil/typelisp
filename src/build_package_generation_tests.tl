@@ -31,6 +31,7 @@
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.test)
+(import stdlib.thread)
 (import stdlib.vector)
 (import (vector.vector String) as test_svec)
 (import (vector.vector ffi_abi.FfiAbiType core) as test_type_vec)
@@ -1971,3 +1972,456 @@
           (pg.verify-selected-archive? (& selected))
           "restored record passes selected archive verification")))
     (remove-tree (& out))))
+
+;; ============================================================================
+;; #7412 Slice C (A14 / A15 / A16): Reachability GC, Fault Boundaries, &
+;; Concurrent Writers
+;; ============================================================================
+(test
+  package-generation-clean-reachability-malformed-and-snapshots
+  (let
+    [out (temp-dir)]
+    [parent (pg.generations-dir (& out))]
+    ;; Commit app ("one") and a custom-profile sibling ("sib") that ALSO shares
+    ;; a common runtime generation with app, plus an orphan generation, leftover
+    ;; non-active stages, and an active #7664 consumer snapshot `.tl-snap-*`.
+    (expect
+      (& (commit-bin-status (& out) "one" (& (pg.no-publish-faults))))
+      "committed"
+      "commit app")
+    (let
+      [app-rec (current (& out))]
+      [app-gen-id (pg.canonical-bindings-id (& app-rec.runtime))]
+      [app-gen-dir (gen.join-child (& parent) (& app-gen-id))]
+      ;; Build a second generation for sibling `sib` under a custom profile
+      ;; token (`bench`, preserving #7663), plus a shared generation referenced
+      ;; by `sib`.
+      [sib-components (build-bin-scratch (& out) "sib-only")]
+      [sib-scratch (gen.host-dirname (& (array-ref sib-components 0).scratch))]
+      [sib-meta
+        (pg.RecordMeta
+          "bin"
+          "sib"
+          "bench"
+          "x86_64-unknown-linux-gnu"
+          "0"
+          "0"
+          "0123456789abcdef0123456789abcdef01234567"
+          (pg.host-binding)
+          (gen.bytes-digest (byte_buf.str-as-bytes "sib-inputs")))]
+      [sib-rec-path (pg.record-path (& (gen.join-child (& out) "sib")))]
+      [sib-pub
+        (pg.BinPublication
+          (string.copy (& out))
+          (string.copy (& sib-rec-path))
+          sib-meta
+          sib-components
+          "")]
+      [shared-rec-path (pg.record-path (& (gen.join-child (& out) "shared")))]
+      [orphan-id (gen.bytes-digest (byte_buf.str-as-bytes "orphan-gen-c"))]
+      [orphan-dir (gen.join-child (& parent) (& orphan-id))]
+      [stale-stage (gen.join-child (& parent) ".tl-stage-999-deadbeef-0")]
+      [stale-aside (gen.join-child (& out) ".tl-aside-999-deadbeef-0")]
+      [active-snap (gen.join-child (& parent) ".tl-snap-777-cafe0001-0")]
+      [active-snap-file (gen.join-child (& active-snap) "r")]
+      (match (pg.commit-bin! (& sib-pub))
+        [(BinCommitted vgen)
+          (let
+            [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+            unit)]
+        [(BinViewsFailed vgen why)
+          (let
+            [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+            (test.assert-true false (str_cat.str-cat "sib views: " why)))]
+        [(BinCommitFailed why)
+          (test.assert-true false (str_cat.str-cat "sib commit: " why))])
+      (test.assert-true (pg.remove-scratch! (& sib-scratch)) "rm sib scratch")
+      ;; Create a sibling record that ALSO references `app-gen-id` (shared gen).
+      (let
+        [shared-rec
+          (pg.Record
+            (pg.RecordMeta
+              "bin"
+              "shared"
+              "custom-prof"
+              "x86_64-unknown-linux-gnu"
+              "0"
+              "0"
+              "0123456789abcdef0123456789abcdef01234567"
+              (pg.host-binding)
+              (gen.bytes-digest (byte_buf.str-as-bytes "shared-inputs")))
+            (__tl_make-array txn.ComponentBinding 0)
+            app-rec.runtime
+            (__tl_make-array txn.ComponentBinding 0))]
+        (write-text (& shared-rec-path) (& (pg.encode (& shared-rec)))))
+      ;; Seed an orphan generation, leftover stages, and an active `.tl-snap-*`.
+      (test.assert-true
+        (io.result-unit-ok? (fs.try-mkdir (& orphan-dir)))
+        "mk orphan")
+      (write-text (& (gen.join-child (& orphan-dir) "r")) "orphan")
+      (test.assert-true
+        (io.result-unit-ok? (fs.try-mkdir (& stale-stage)))
+        "mk stage")
+      (write-text (& (gen.join-child (& stale-stage) "x")) "stage")
+      (test.assert-true
+        (io.result-unit-ok? (fs.try-mkdir (& stale-aside)))
+        "mk aside")
+      (write-text (& (gen.join-child (& stale-aside) "0")) "aside")
+      (test.assert-true
+        (io.result-unit-ok? (fs.try-mkdir (& active-snap)))
+        "mk snap")
+      (write-text (& active-snap-file) "active-consumer-snapshot")
+      ;; Remove app's own record, then run `pg.clean-generations!`:
+      ;; - orphan & non-active stages MUST be removed;
+      ;; - `app-gen-dir` (still referenced by `shared.generation`), `sib`'s gen,
+      ;;   AND active `.tl-snap-*` consumer snapshot MUST ALL survive!
+      (test.assert-true
+        (gen.remove-file-at! (& out) "app.generation")
+        "rm app rec")
+      (test.assert-true (pg.clean-generations! (& out)) "clean-generations! 1")
+      (test.assert-true (gen.absent? (& orphan-dir)) "orphan reclaimed")
+      (test.assert-true (gen.absent? (& stale-stage)) "stale stage swept")
+      (test.assert-true (gen.absent? (& stale-aside)) "stale aside swept")
+      (test.assert-false (gen.absent? (& app-gen-dir)) "shared gen preserved")
+      (expect
+        (& (read-text (& active-snap-file)))
+        "active-consumer-snapshot"
+        "active consumer snapshot preserved")
+      ;; Now remove `shared.generation`, corrupt `sib.generation` (malformed!),
+      ;; and plant a second orphan. Fail-closed MUST preserve ALL generations!
+      (test.assert-true
+        (gen.remove-file-at! (& out) "shared.generation")
+        "rm shared rec")
+      (write-text
+        (& sib-rec-path)
+        "typelisp package generation v1\nmalformed\n")
+      (let
+        [orphan2-id (gen.bytes-digest (byte_buf.str-as-bytes "orphan-gen-2"))]
+        [orphan2-dir (gen.join-child (& parent) (& orphan2-id))]
+        (test.assert-true
+          (io.result-unit-ok? (fs.try-mkdir (& orphan2-dir)))
+          "mk orphan2")
+        (write-text (& (gen.join-child (& orphan2-dir) "r")) "orphan2")
+        (test.assert-true (pg.clean-generations! (& out)) "fail-closed clean")
+        (test.assert-false
+          (gen.absent? (& app-gen-dir))
+          "malformed sibling fail-closed preserves app gen")
+        (test.assert-false
+          (gen.absent? (& orphan2-dir))
+          "malformed sibling fail-closed preserves orphan2")
+        (expect
+          (& (read-text (& active-snap-file)))
+          "active-consumer-snapshot"
+          "active consumer snapshot still preserved")
+        ;; Remove malformed sibling record: now unreachable gens are reclaimed,
+        ;; while active `.tl-snap-*` still survives and keeps `.generations/`.
+        (test.assert-true
+          (gen.remove-file-at! (& out) "sib.generation")
+          "rm malformed sib")
+        (test.assert-true
+          (pg.clean-generations! (& out))
+          "clean after sib removed")
+        (test.assert-true
+          (gen.absent? (& app-gen-dir))
+          "now-unreachable gen reclaimed")
+        (test.assert-true (gen.absent? (& orphan2-dir)) "orphan2 reclaimed")
+        (test.assert-false
+          (gen.absent? (& active-snap))
+          "active snap still survives")
+        (test.assert-false
+          (gen.absent? (& parent))
+          ".generations kept while snap active")
+        ;; Consumer closes its snapshot -> subsequent clean removes `.generations/`.
+        (remove-tree (& active-snap))
+        (test.assert-true (pg.clean-generations! (& out)) "final clean")
+        (test.assert-true (gen.absent? (& parent)) "empty .generations removed")))
+    (remove-tree (& out))))
+
+(test
+  package-generation-fault-boundaries-preserve-published-support
+  (let
+    [out (temp-dir)]
+    [rec-path (pg.record-path (& (gen.join-child (& out) "app")))]
+    (expect
+      (& (commit-bin-status (& out) "seed" (& (pg.no-publish-faults))))
+      "committed"
+      "seed bin")
+    (let
+      [before-rec (read-text (& rec-path))]
+      [before-rec-obj (current (& out))]
+      [before-id (pg.canonical-bindings-id (& before-rec-obj.runtime))]
+      ;; 1. Stage boundary faults (write, mode, close, reopen/verify).
+      (let
+        [stage-faults : (Array txn.StageFault 4)
+          (array
+            (txn.StageFault.FaultWriteFailure)
+            (txn.StageFault.FaultModeFailure)
+            (txn.StageFault.FaultCloseFailure)
+            (txn.StageFault.FaultReopenFailure))]
+        (for [i (iterator.range 0 4)]
+          (let
+            [f
+              (pg.PublishFaults
+                (txn.copy-fault (& (array-ref stage-faults i)))
+                (txn.SupportPublishFault.SupportFaultNone)
+                (txn.CommitFault.CommitFaultNone)
+                false)]
+            (test.assert-true
+              (string.is-string-prefix-at
+                (& (commit-bin-status (& out) "stage-fail" (& f)))
+                "failed: "
+                0)
+              "stage boundary fault fails closed")
+            (test.assert-true
+              (string.eq (& (read-text (& rec-path))) (& before-rec))
+              "record intact after stage fault")
+            (test.assert-true (bin-fresh? (& out) "seed") "seed still fresh")
+            (test.assert-i64-eq (stage-count (& out)) 0 "no leaked stages"))))
+      ;; 2. Verify / support publish boundary faults (cross-verify reject & EACCES).
+      (let
+        [pub-faults : (Array txn.SupportPublishFault 2)
+          (array
+            (txn.SupportPublishFault.SupportFaultCrossVerifyReject)
+            (txn.SupportPublishFault.SupportFaultPublishPermissionDenied))]
+        (for [i (iterator.range 0 2)]
+          (let
+            [f
+              (pg.PublishFaults
+                (txn.StageFault.FaultNone)
+                (match (array-ref pub-faults i)
+                  [(SupportFaultCrossVerifyReject)
+                    (txn.SupportPublishFault.SupportFaultCrossVerifyReject)]
+                  [_
+                    (txn.SupportPublishFault.SupportFaultPublishPermissionDenied)])
+                (txn.CommitFault.CommitFaultNone)
+                false)]
+            (test.assert-true
+              (string.is-string-prefix-at
+                (& (commit-bin-status (& out) "pub-fail" (& f)))
+                "failed: "
+                0)
+              "publish/verify boundary fault fails closed")
+            (expect (& (read-text (& rec-path))) (& before-rec) "record intact")
+            (test.assert-true (bin-fresh? (& out) "seed") "seed still fresh")
+            (test.assert-i64-eq (stage-count (& out)) 0 "no leaked stages"))))
+      ;; 3. Record-cutover fault: support generation WAS globally published
+      ;;    and MUST NEVER be rollback-deleted when record rename fails!
+      (let
+        [f-cutover
+          (pg.PublishFaults
+            (txn.StageFault.FaultNone)
+            (txn.SupportPublishFault.SupportFaultNone)
+            (txn.CommitFault.CommitFaultRenamePermissionDenied)
+            false)]
+        (test.assert-true
+          (string.is-string-prefix-at
+            (& (commit-bin-status (& out) "cutover-fail" (& f-cutover)))
+            "failed: "
+            0)
+          "record cutover fault fails closed")
+        ;; Old record remains authoritative.
+        (expect
+          (& (read-text (& rec-path)))
+          (& before-rec)
+          "old record authoritative")
+        (test.assert-true (bin-fresh? (& out) "seed") "old gen still fresh")
+        ;; Globally published new support generation was NEVER rollback-deleted
+        ;; (so BOTH old and new generation directories exist under `.generations/`).
+        (test.assert-i64-eq
+          (generation-count (& out))
+          2
+          "globally published support never rollback-deleted on cutover failure")
+        ;; Explicit reachability collect reclaims the unreferenced new generation
+        ;; while preserving the authoritative seed generation.
+        (pg.collect! (& out))
+        (test.assert-i64-eq
+          (generation-count (& out))
+          1
+          "collect reclaims unreferenced")
+        (test.assert-true
+          (not
+            (gen.absent?
+              (&
+                (gen.join-child (& (pg.generations-dir (& out))) (& before-id)))))
+          "authoritative seed gen preserved"))
+      ;; 4. Equal-content cutover failure: globally published shared generation
+      ;;    stays intact and authoritative!
+      (let
+        [f-eq
+          (pg.PublishFaults
+            (txn.StageFault.FaultNone)
+            (txn.SupportPublishFault.SupportFaultNone)
+            (txn.CommitFault.CommitFaultRenameIoFailure)
+            false)]
+        (test.assert-true
+          (string.is-string-prefix-at
+            (& (commit-bin-status (& out) "seed" (& f-eq)))
+            "failed: "
+            0)
+          "equal-content cutover fault fails closed")
+        (test.assert-true
+          (bin-fresh? (& out) "seed")
+          "equal-content generation untouched after cutover failure")))
+    (remove-tree (& out))))
+
+(define conc-pg-out : String
+  "")
+(define conc-pg-lock : String
+  "")
+(define conc-pg-equal? : bool
+  true)
+
+(define (conc-pg-writer [id : i64]) : i64
+  (let
+    [out (string.copy (& conc-pg-out))]
+    [lock-path (string.copy (& conc-pg-lock))]
+    [tag : String
+      (if conc-pg-equal?
+        "same-payload"
+        (if (= (% id 2) 0)
+          "writer-alpha"
+          "writer-beta"))]
+    (for [_ (iterator.range 0 6)]
+      (match (fs.file-lock-acquire (& lock-path))
+        [(ErrFsFileLock _) (return 10)]
+        [(OkFsFileLock lk)
+          (let
+            [res (commit-bin-status (& out) (& tag) (& (pg.no-publish-faults)))]
+            [u (fs.file-lock-release lk)]
+            (unless (io.result-unit-ok? u) (return 11))
+            (unless (string.eq (& res) "committed") (return 12)))]))
+    0))
+
+(test
+  package-generation-concurrent-equal-and-different-writers
+  (let
+    [root (temp-dir)]
+    [out (gen.join-child (& root) "dev")]
+    [lock-path
+      (str_cat.str-cat (string.copy (& out)) ".typelisp-artifact.lock")]
+    (test.assert-true (io.result-unit-ok? (fs.try-mkdir (& out))) "mk out")
+    ;; Seed initial generation and materialize a #7664 consumer snapshot BEFORE
+    ;; concurrent writers start.
+    (expect
+      (& (commit-bin-status (& out) "initial-seed" (& (pg.no-publish-faults))))
+      "committed"
+      "seed concurrent out")
+    (let
+      [seed-rec (current (& out))]
+      (match (pg.resolve-section-generation!
+        (& out)
+        (& seed-rec.runtime)
+        pg.never-cancel)
+        [(ResolveSupportErr _) (test.assert-true false "resolve seed")]
+        [(ResolveSupportOk vgen0)
+          (let
+            [vgen : txn.VerifiedSupportGeneration vgen0]
+            [scfg (snap.default-snapshot-config)]
+            [gdir (pg.generations-dir (& out))]
+            (match (snap.materialize-run-snapshot!
+              (& gdir)
+              (& scfg)
+              (&mut vgen)
+              "executable"
+              "runtime"
+              "r"
+              pg.never-cancel)
+              [(SnapshotErr _) (test.assert-true false "materialize seed snap")]
+              [(SnapshotOkResult snapshot)
+                ;; Phase 1: Concurrent equal writers.
+                (set! conc-pg-out (string.copy (& out)))
+                (set! conc-pg-lock (string.copy (& lock-path)))
+                (set! conc-pg-equal? true)
+                (match (unsafe
+                  (thread.spawn conc-pg-writer 0))
+                  [(ThreadSpawnErr _) (test.assert-true false "spawn eq 0")]
+                  [(ThreadSpawnOk t0)
+                    (match (unsafe
+                      (thread.spawn conc-pg-writer 1))
+                      [(ThreadSpawnErr _)
+                        (let
+                          [_
+                            (unsafe
+                              (thread.join t0))]
+                          (test.assert-true false "spawn eq 1"))]
+                      [(ThreadSpawnOk t1)
+                        (let
+                          [r0
+                            (match (unsafe
+                              (thread.join t0))
+                              [(ThreadJoinOk c) c]
+                              [(ThreadJoinErr _) -1])]
+                          [r1
+                            (match (unsafe
+                              (thread.join t1))
+                              [(ThreadJoinOk c) c]
+                              [(ThreadJoinErr _) -1])]
+                          (test.assert-i64-eq r0 0 "eq writer 0 ok")
+                          (test.assert-i64-eq r1 0 "eq writer 1 ok"))])])
+                (test.assert-true
+                  (bin-fresh? (& out) "same-payload")
+                  "equal writers converged cleanly")
+                (test.assert-i64-eq
+                  (generation-count (& out))
+                  1
+                  "1 live gen after eq")
+                (test.assert-i64-eq
+                  (stage-count (& out))
+                  0
+                  "0 leaked stages after eq")
+                ;; Phase 2: Concurrent different writers.
+                (set! conc-pg-equal? false)
+                (match (unsafe
+                  (thread.spawn conc-pg-writer 0))
+                  [(ThreadSpawnErr _) (test.assert-true false "spawn diff 0")]
+                  [(ThreadSpawnOk t0)
+                    (match (unsafe
+                      (thread.spawn conc-pg-writer 1))
+                      [(ThreadSpawnErr _)
+                        (let
+                          [_
+                            (unsafe
+                              (thread.join t0))]
+                          (test.assert-true false "spawn diff 1"))]
+                      [(ThreadSpawnOk t1)
+                        (let
+                          [r0
+                            (match (unsafe
+                              (thread.join t0))
+                              [(ThreadJoinOk c) c]
+                              [(ThreadJoinErr _) -1])]
+                          [r1
+                            (match (unsafe
+                              (thread.join t1))
+                              [(ThreadJoinOk c) c]
+                              [(ThreadJoinErr _) -1])]
+                          (test.assert-i64-eq r0 0 "diff writer 0 ok")
+                          (test.assert-i64-eq r1 0 "diff writer 1 ok"))])])
+                ;; Final authoritative record must be ONE complete valid generation
+                ;; (either writer-alpha or writer-beta, never mixed or corrupted).
+                (test.assert-true
+                  (or
+                    (bin-fresh? (& out) "writer-alpha")
+                    (bin-fresh? (& out) "writer-beta"))
+                  "different writers converged to a complete valid generation")
+                (test.assert-i64-eq
+                  (generation-count (& out))
+                  1
+                  "1 live gen after diff")
+                (test.assert-i64-eq
+                  (stage-count (& out))
+                  0
+                  "0 leaked stages after diff")
+                ;; Consumer snapshot materialized BEFORE concurrent writers MUST
+                ;; still hold the exact initial-seed bytes!
+                (expect
+                  (& (read-text (snap.snapshot-path-at (& snapshot) 0)))
+                  "runtime:initial-seed"
+                  "consumer snapshot survived concurrent writers and GC")
+                (let
+                  [clean (snap.close-snapshot! snapshot)]
+                  (test.assert-true (snap.cleanup-ok? (& clean)) "close snap"))])
+            (let
+              [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+              unit))]))
+    (remove-tree (& root))))
