@@ -119,7 +119,8 @@
                           decls
                           paths
                           (& sources.manifest-dir)
-                          (& sources.sources)))))])])]
+                          (& sources.sources)
+                          0))))])])]
         [retired-pools : ast.AstNodePoolContext
           (ast.ast-node-pool-context-capture-active)]
         [intern-arena : i64 (ci.intern-persistent-arena-handle)]

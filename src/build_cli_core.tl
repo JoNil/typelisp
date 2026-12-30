@@ -6580,7 +6580,7 @@
         (Ok (string.copy metadata) dst (string.copy native-source) has-spmd))]
     [(Err message) (Err (string.copy message))]))
 
-(define (build-package-tlci-capture-exports-with-scopes
+(define (build-package-tlci-capture-exports
   [context : (& context compiler_tlci_native_producer.TlciNativeSourceContext)]
   [manifest : (& manifest load.CompilerPkgManifest)]
   [stdlib-roots : (& cli_svec.Vec)]
@@ -6604,27 +6604,6 @@
         manifest-dir
         sources
         scope-sites))))
-
-(define (build-package-tlci-capture-exports
-  [context : (& context compiler_tlci_native_producer.TlciNativeSourceContext)]
-  [manifest : (& manifest load.CompilerPkgManifest)]
-  [stdlib-roots : (& cli_svec.Vec)]
-  [mode : be_state.CompilerBackendMode]
-  [decls : (& ast.AstDeclList)]
-  [paths : ast.AstDeclPathList]
-  [manifest-dir : (& str)]
-  [sources : (& cli_svec.Vec)])
-  (:cold) : ResultBuildPackageTlciExports
-  (build-package-tlci-capture-exports-with-scopes
-    context
-    manifest
-    stdlib-roots
-    mode
-    decls
-    paths
-    manifest-dir
-    sources
-    0))
 
 (define (build-package-tlci-collect-exports
   [context : (& context compiler_tlci_native_producer.TlciNativeSourceContext)]
@@ -9775,7 +9754,7 @@
                   native-context.call-targets
                   (tc_core.macro-call-targets! ctx))]
               [exports : ResultBuildPackageTlciExports
-                (build-package-tlci-capture-exports-with-scopes
+                (build-package-tlci-capture-exports
                   (& native-context)
                   (& request.manifest)
                   (& request.resolved.stdlib-bindings)
