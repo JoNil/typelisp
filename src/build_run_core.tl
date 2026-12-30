@@ -1417,39 +1417,107 @@
           (ToolFinished (process.output command))]
         [(ErrProcessChild error) (ToolFinished (ErrProcessOutput error))])]))
 
+(define (source-tool-link-diagnostic-scrubbable? [path : (& str)])
+  (:cold) : bool
+  (let
+    [n : i64 (string.string-length path)]
+    (cond
+      [(= n 0) false]
+      [(or (string.eq path ".") (string.eq path "/") (string.eq path "\\"))
+        false]
+      [(and
+          (fs.path-drive-qualified? path)
+          (or
+            (= n 2)
+            (and (= n 3) (fs.path-separator? (string.string-ref path 2)))))
+        false]
+      [else true])))
+
+(define (source-tool-link-diagnostic-replace-path
+  [text : String]
+  [target : (& str)]
+  [replacement : (& str)])
+  (:cold) : String
+  (let
+    [slash : String (fs.path-normalize target)]
+    (unless (source-tool-link-diagnostic-scrubbable? (& slash)) (return text))
+    (when
+      (and
+        (source-tool-link-diagnostic-scrubbable? target)
+        (not (string.eq target replacement)))
+      (set!
+        text
+        (runtime_common.compiler-backend-runtime-replace-ref
+          text
+          target
+          replacement)))
+    (when
+      (and
+        (not (string.eq (& slash) target))
+        (not (string.eq (& slash) replacement)))
+      (set!
+        text
+        (runtime_common.compiler-backend-runtime-replace-ref
+          text
+          (& slash)
+          replacement)))
+    (let
+      [backslash : String
+        (runtime_common.compiler-backend-runtime-replace-ref
+          (string.copy (& slash))
+          "/"
+          "\\")]
+      (when
+        (and
+          (source-tool-link-diagnostic-scrubbable? (& backslash))
+          (not (string.eq (& backslash) target))
+          (not (string.eq (& backslash) (& slash)))
+          (not (string.eq (& backslash) replacement)))
+        (set!
+          text
+          (runtime_common.compiler-backend-runtime-replace-ref
+            text
+            (& backslash)
+            replacement))))
+    text))
+
 (define (source-tool-link-diagnostic
   [text : String]
-  [archives : (& pa.Selections)]) : String
+  [archives : (& pa.Selections)])
+  (:cold) : String
   (when (string.eq (& text) "") (return text))
   (for [item (& archives.items)]
     (when
       (not (string.eq (& item.file) ""))
       (set!
         text
-        (runtime_common.compiler-backend-runtime-replace-ref
+        (source-tool-link-diagnostic-replace-path
           text
           (& item.file)
           (& item.path)))
-      (let
-        [dir (fs.dirname (& item.file))]
-        (when
-          (string.contains (& dir) ".tl-snap-")
-          (set!
-            text
-            (runtime_common.compiler-backend-runtime-replace-ref
-              text
-              (& dir)
-              (& (fs.dirname (& item.path)))))))
       (when
         (and
           (pa.under-path-dir? item)
           (not (string.contains (& item.file) ".tl-snap-")))
         (set!
           text
-          (runtime_common.compiler-backend-runtime-replace-ref
+          (source-tool-link-diagnostic-replace-path
             text
             (& (pa.relative item))
             (& (fs.basename (& item.path))))))))
+  (for [item (& archives.items)]
+    (when
+      (not (string.eq (& item.file) ""))
+      (let
+        [dir (fs.dirname (& item.file))]
+        (when
+          (string.contains (& dir) ".tl-snap-")
+          (set!
+            text
+            (source-tool-link-diagnostic-replace-path
+              text
+              (& dir)
+              (& (fs.dirname (& item.path)))))))))
   text)
 
 (define (source-tool-snapshot-never-cancel) : bool
