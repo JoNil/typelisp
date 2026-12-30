@@ -1713,10 +1713,10 @@
 (define (extract-assert-call-flow
   [row : (& row tli.TliModuleRecord)]
   [name : (& str)]
-  [expected : (Array i64 4)]) : unit
+  [expected : (Array i64 5)]) : unit
   (let
     [fn (extract-fixture-fn row name)]
-    (for [role (iterator.range 0 4)]
+    (for [role (iterator.range 0 5)]
       (test.assert-i64-eq
         (array-ref fn.summary.call-flow role)
         (array-ref expected role)
@@ -1773,36 +1773,50 @@
 (defdispatch disp-runs (scalar runs))
 (defstruct Lend (run (-> arena.Arena unit)))
 (define (lend [a : (& Lend)] [b : arena.Arena]) : unit (a.run b))
+(unsafe (extern (each [n : i64] ...) : unit))
+(define (invoke [a : (& arena.Arena)]) : unit (unsafe (each 1)))
+(define (selected [a : (& arena.Arena)] [b : (& arena.Arena)]) : unit
+  (in-arena (deref b) (invoke a)))
+(define (mixed [a : (& arena.Arena)] [b : String]) : unit
+  (keep b)
+  (selected a a))
 (unsafe (extern (foreign [a : i64]) : i64 (:symbol \"foreign\")))
 "))]
     [unknown : i64 tli.tli-call-flow-unknown]
-    (extract-assert-call-flow (& row) "look" (array 0 0 0 0))
-    (extract-assert-call-flow (& row) "take" (array 0 0 2 0))
-    (extract-assert-call-flow (& row) "keep" (array 1 0 0 0))
-    (extract-assert-call-flow (& row) "relay" (array 2 0 0 0))
-    (extract-assert-call-flow (& row) "put" (array 0 2 0 0))
+    (extract-assert-call-flow (& row) "look" (array 0 0 0 0 0))
+    (extract-assert-call-flow (& row) "take" (array 0 0 2 0 0))
+    (extract-assert-call-flow (& row) "keep" (array 1 0 0 0 0))
+    (extract-assert-call-flow (& row) "relay" (array 2 0 0 0 0))
+    (extract-assert-call-flow (& row) "put" (array 0 2 0 0 0))
     (extract-assert-call-flow
       (& row)
       "fresh"
-      (array 0 0 tli.tli-call-flow-own 0))
-    (extract-assert-call-flow (& row) "call" (array 0 0 0 1))
+      (array 0 0 tli.tli-call-flow-own 0 0))
+    (extract-assert-call-flow (& row) "call" (array 0 0 0 1 0))
     ;; What a stored function keeps is up to the program that reads the row.
     (extract-assert-call-flow
       (& row)
       "hook"
-      (array tli.tli-call-flow-values 0 (+ tli.tli-call-flow-own 3) 0))
+      (array tli.tli-call-flow-values 0 (+ tli.tli-call-flow-own 3) 0 0))
     (extract-assert-call-flow
       (& row)
       "hand-on"
-      (array tli.tli-call-flow-values 0 0 0))
+      (array tli.tli-call-flow-values 0 0 0 0))
     (extract-assert-call-flow
       (& row)
       "lend"
-      (array tli.tli-call-flow-values 0 (+ tli.tli-call-flow-own 3) 0))
+      (array tli.tli-call-flow-values 0 (+ tli.tli-call-flow-own 3) 0 0))
+    ;; What a function value that C code calls back keeps is a fact of its own.
+    (extract-assert-call-flow
+      (& row)
+      "invoke"
+      (array 0 0 0 0 tli.tli-call-flow-own))
+    (extract-assert-call-flow (& row) "selected" (array 0 0 0 0 2))
+    (extract-assert-call-flow (& row) "mixed" (array 2 0 0 0 1))
     (extract-assert-call-flow
       (& row)
       "foreign"
-      (array unknown unknown unknown unknown))
+      (array unknown unknown unknown unknown unknown))
     (test.assert-i64-eq
       (array-length row.dispatches)
       1
@@ -1811,6 +1825,62 @@
       (array-ref (array-ref row.dispatches 0).summary.call-flow 3)
       1
       "dispatch call-flow records called parameter")))
+
+;; The assumed row of a module with the functions `body`: how many entries stand
+;; for any function value, and how many name a signature; -1 without a row.
+(define (extract-assert-assumed [body : (& str)] [any : i64] [named : i64]) : unit
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module-flags
+        (string.append
+          "(module fixture)
+(import stdlib.arena)
+(unsafe (extern (each [n : i64] ...) : unit))
+(define (relay) : unit (unsafe (each 1)))
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (install [f : (-> unit)]) : unit (set! slot.f f))
+"
+          body)
+        0)]
+    (if (< row.assumed-call-set 0)
+      (test.assert-true (= any -1) "no assumption expected")
+      (let
+        [set (& (array-ref row.arena-call-sets row.assumed-call-set))]
+        [found : i64 0]
+        (for [k (iterator.range 0 (array-length (deref set)))]
+          (match (& (array-ref row.arena-call-types (array-ref (deref set) k)))
+            [(tli.TliType.Unit) (+= found 1)]
+            [_ unit]))
+        (test.assert-i64-eq found any "any function value")
+        (test.assert-i64-eq
+          (- (array-length (deref set)) found)
+          named
+          "named signatures")))))
+
+(test
+  tli-assumed-any-function-value
+  (extract-assert-assumed "(define (use) : unit (relay))" -1 0)
+  (extract-assert-assumed "(define (use) : unit (with-arena z (relay)))" 1 0)
+  (extract-assert-assumed "(define (use) : unit (with-arena z (slot.f)))" 0 1)
+  (extract-assert-assumed
+    "(define (use) : unit (with-arena z (begin (slot.f) (relay))))"
+    1
+    1)
+  ;; An `unsafe` block answers for its own call only, before or after another.
+  (extract-assert-assumed
+    "(define (use) : unit (with-arena z (unsafe (relay))))"
+    -1
+    0)
+  (extract-assert-assumed
+    "(define (use) : unit (with-arena z (begin (unsafe (relay)) (relay))))"
+    1
+    0)
+  (extract-assert-assumed
+    "(define (use) : unit (with-arena z (begin (relay) (unsafe (relay)))))"
+    1
+    0))
 
 (test
   tli-fnflow-r1-regressions

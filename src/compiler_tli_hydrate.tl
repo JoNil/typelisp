@@ -1082,7 +1082,7 @@
   (spawn-call-set i64)
   ;; The slot of every call through a function value (`TliFnSummary.call-set`).
   (call-set i64)
-  (call-flow (Array i64 4))
+  (call-flow (Array i64 5))
   (link-symbol-id i64)
   (call-memory i64)
   (call-clean u8)
@@ -1390,6 +1390,21 @@
   [facts : (& facts TliHydratedFacts)]
   [slot : i64]) : (& facts (__tl_dyn-array i64))
   (& (array-ref facts.arena-call-sets.slots slot)))
+
+;; Whether the assumed call set in `slot` stands for any function value: it says
+;; so, or names none (`TliModuleRecord.assumed-call-set`).
+(define (tli-hydrated-facts-assumes-any?
+  [facts : (& TliHydratedFacts)]
+  [slot : i64]) : bool
+  (let
+    [calls (tli-hydrated-facts-arena-call-set facts slot)]
+    (for [entry (iterator.range 0 (array-length (deref calls)))]
+      (match (tli-hydrated-facts-arena-call-type
+        facts
+        (array-ref (deref calls) entry))
+        [(tli.TliType.Unit) (return true)]
+        [_ unit]))
+    (= (array-length (deref calls)) 0)))
 
 (define (tli-hydrated-facts-arena-call-type
   [facts : (& facts TliHydratedFacts)]

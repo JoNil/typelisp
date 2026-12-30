@@ -491,7 +491,13 @@
   [fn-name : (& str)]
   [link-symbol : (& str)]
   [row : (& row tli.TliFnSummary)]) : unit
-  (tli-write-u32! ctx row.effect-flags)
+  (tli-write-u32!
+    ctx
+    (bit-or
+      row.effect-flags
+      (if (= (array-ref row.call-flow 4) 0)
+        0
+        tli.tli-fn-has-foreign-flow)))
   (tli-write-u64! ctx row.arena-arg-store-mask)
   (tli-write-u32! ctx (array-length row.arena-arg-store-extra))
   (for [index (iterator.range 0 (array-length row.arena-arg-store-extra))]
@@ -506,6 +512,9 @@
     (tli-write-u32! ctx (+ row.call-set 1)))
   (for [role (iterator.range 0 4)]
     (tli-write-u64! ctx (array-ref row.call-flow role)))
+  (when
+    (!= (array-ref row.call-flow 4) 0)
+    (tli-write-u64! ctx (array-ref row.call-flow 4)))
   (tli-write-u64! ctx row.call-memory)
   (tli-write-u8! ctx (cast row.call-clean : i64))
   (tli-write-u64! ctx row.return-alias)
@@ -2529,9 +2538,10 @@
   true)
 
 (define (tli-read-call-flow!
-  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]) : (Array i64 4)
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [effect-flags : i64]) : (Array i64 5)
   (let
-    [facts : (Array i64 4) (make-array i64 4)]
+    [facts : (Array i64 5) (make-array i64 5)]
     (for [role (iterator.range 0 4)]
       (let
         [fact : i64 (tli-read-u64! rd)]
@@ -2539,7 +2549,23 @@
           (!= fact (bit-and fact tli.tli-call-flow-mask))
           (tli-fail! rd tli-error-flags "TLI call flow contains reserved bits"))
         (set! (array-ref facts role) fact)))
+    (when
+      (!= (bit-and effect-flags tli.tli-fn-has-foreign-flow) 0)
+      (set! (array-ref facts 4) (tli-read-foreign-flow! rd)))
     facts))
+
+;; The last call flow fact, of a row that has it.
+(define (tli-read-foreign-flow!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]) : i64
+  (let
+    [fact : i64 (tli-read-u64! rd)]
+    (when
+      (or (= fact 0) (!= fact (bit-and fact tli.tli-call-flow-mask)))
+      (tli-fail!
+        rd
+        tli-error-flags
+        "TLI foreign call flow is zero or contains reserved bits"))
+    fact))
 
 ;; A string id, checked against the pool without reading its text.
 (define (tli-read-pool-id!
@@ -2601,7 +2627,7 @@
       (if (= (bit-and effect-flags tli.tli-fn-has-indirect-effects) 0)
         -1
         (- (tli-read-u32! rd) 1))]
-    [call-flow : (Array i64 4) (tli-read-call-flow! rd)]
+    [call-flow : (Array i64 5) (tli-read-call-flow! rd effect-flags)]
     [call-memory : i64 (cursor.read-u64! (&mut rd.cursor))]
     [call-clean-raw : i64 (cursor.read-u8! (&mut rd.cursor))]
     [return-alias : i64 (cursor.read-u64! (&mut rd.cursor))]
@@ -2640,7 +2666,7 @@
           tli-error-offset
           "TLI function without inline IR flags carries inline IR metadata")))
     (tli.TliFnSummary
-      effect-flags
+      (bit-and effect-flags (bit-not tli.tli-fn-has-foreign-flow))
       mask
       extra
       call-set
@@ -2818,14 +2844,20 @@
         (when
           (!= (bit-and flags tli.tli-fn-has-indirect-effects) 0)
           (tli-skim-set! rd (&mut rows.call-sets)))
-        ;; Call flow, call memory and cleanliness, the return alias, then the
-        ;; compact body's offset, length and digest.
-        (tli-skim-bytes! rd 93)
+        (tli-skim-bytes! rd 32)
+        (when
+          (!= (bit-and flags tli.tli-fn-has-foreign-flow) 0)
+          (let
+            [_fact : i64 (tli-read-foreign-flow! rd)]
+            unit))
+        ;; Call memory and cleanliness, the return alias, then the compact
+        ;; body's offset, length and digest.
+        (tli-skim-bytes! rd 61)
         (tli.TliFnRowRef
           at
           name-id
           link-id
-          flags
+          (bit-and flags (bit-not tli.tli-fn-has-foreign-flow))
           (and
             no-inputs?
             (= (bit-or abi meta extern (bit-and flags callbacks)) 0)))))))
@@ -2965,7 +2997,12 @@
           (when
             (or
               (> end limit)
-              (!= flags (bit-and flags tli.tli-fn-effect-flags-mask))
+              ;; Few rows have the optional fact.
+              (!=
+                flags
+                (bit-and
+                  flags
+                  (- tli.tli-fn-effect-flags-mask tli.tli-fn-has-foreign-flow)))
               (!=
                 (unsafe
                   (tli-u32-in-range base (+ pos 12)))
