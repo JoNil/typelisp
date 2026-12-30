@@ -6268,6 +6268,7 @@
   [manifest-dir : (& str)]
   [stdlib-roots : (& cli_svec.Vec)]
   [owned-sources : (& owned-sources build_string_i64_map.Map)]
+  [scope-sites : i64]
   [out : (&mut out cli_svec.Vec)]
   [captures
     : (&mut captures compiler_tlci_native_producer.TlciNativeMacroCaptures)])
@@ -6288,8 +6289,28 @@
             (ci.intern-compat-state-str context.intern-state name))]
         (when
           (and
-            (build-package-tlci-push-macro-name! out (& identity))
-            (not (tc_core.macro-expr-fetched? (& context.pools) body true)))
+            (match (& decl-meta)
+              [(Rich value)
+                (match (& (deref value))
+                  [(Comptime (Some generator _ _ _) _)
+                    (or
+                      (and
+                        (string.is-string-prefix-at (& generator) "stdlib." 0)
+                        (string.is-string-prefix-at (& identity) "stdlib." 0))
+                      (and
+                        (!= scope-sites 0)
+                        (<
+                          (tc_core.macro-scope-id-for-sites
+                            scope-sites
+                            (if (= (string.string-length module) 0)
+                              -1
+                              (ci.intern-borrowed module))
+                            name)
+                          0)))]
+                  [_ true])]
+              [_ true])
+            (not (tc_core.macro-expr-fetched? (& context.pools) body true))
+            (build-package-tlci-push-macro-name! out (& identity)))
           (compiler_tlci_native_producer.tlci-native-macro-captures-push!
             captures
             (compiler_tlci_native_producer.TlciNativeMacroCapture
@@ -6310,6 +6331,7 @@
         manifest-dir
         stdlib-roots
         owned-sources
+        scope-sites
         out
         captures)]
     [(ModuleBody nested-module body-box)
@@ -6323,6 +6345,7 @@
         manifest-dir
         stdlib-roots
         owned-sources
+        scope-sites
         out
         captures)]
     [_ unit]))
@@ -6374,6 +6397,7 @@
   [manifest-dir : (& str)]
   [stdlib-roots : (& cli_svec.Vec)]
   [owned-sources : (& owned-sources build_string_i64_map.Map)]
+  [scope-sites : i64]
   [out : (&mut out cli_svec.Vec)]
   [captures
     : (&mut captures compiler_tlci_native_producer.TlciNativeMacroCaptures)])
@@ -6403,6 +6427,7 @@
                 manifest-dir
                 stdlib-roots
                 owned-sources
+                scope-sites
                 out
                 captures)))]
         [_ unit]))))
@@ -6414,7 +6439,8 @@
   [manifest : (& manifest load.CompilerPkgManifest)]
   [stdlib-roots : (& cli_svec.Vec)]
   [decls : (& ast.AstDeclList)]
-  [paths : (& ast.AstDeclPathList)])
+  [paths : (& ast.AstDeclPathList)]
+  [scope-sites : i64])
   (:cold) : BuildPackageTlciMacroCollector
   (let
     [out : cli_svec.Vec (cli_svec.new)]
@@ -6430,6 +6456,7 @@
       manifest-dir
       stdlib-roots
       owned-sources
+      scope-sites
       (&mut out)
       (&mut captures))
     (build-package-tlci-finish-macro-collector (&mut out) captures)))
@@ -6561,7 +6588,8 @@
   [decls : (& ast.AstDeclList)]
   [paths : ast.AstDeclPathList]
   [manifest-dir : (& str)]
-  [sources : (& cli_svec.Vec)])
+  [sources : (& cli_svec.Vec)]
+  [scope-sites : i64])
   (:cold) : ResultBuildPackageTlciExports
   ;; The clone-out copies the native report strings before this arena ends.
   (with-scratch
@@ -6574,7 +6602,8 @@
         decls
         paths
         manifest-dir
-        sources))))
+        sources
+        scope-sites))))
 
 (define (build-package-tlci-collect-exports
   [context : (& context compiler_tlci_native_producer.TlciNativeSourceContext)]
@@ -6584,7 +6613,8 @@
   [decls : (& ast.AstDeclList)]
   [paths : ast.AstDeclPathList]
   [manifest-dir : (& str)]
-  [sources : (& cli_svec.Vec)])
+  [sources : (& cli_svec.Vec)]
+  [scope-sites : i64])
   (:cold) : ResultBuildPackageTlciExports
   (let
     [owned-sources : build_string_i64_map.Map
@@ -6613,7 +6643,8 @@
           manifest
           stdlib-roots
           decls
-          (& paths))]
+          (& paths)
+          scope-sites)]
       [names : (__tl_dyn-array String) macro-collector.names]
       [has-spmd : bool (> (tlci.tlci-spmd-callables-len (& collector.items)) 0)]
       [metadata : String
@@ -9731,7 +9762,9 @@
                   (& checked-decls)
                   checked-raw-paths
                   (& request.manifest-dir)
-                  (& request.lib-sources))]
+                  (& request.lib-sources)
+                  (tc_core.tc-job-state-macro-call-sites
+                    (tc_core.tc-context-job-state ctx)).address)]
               [macro-names : (__tl_dyn-array String)
                 (match (& exports)
                   [(Ok _ names _ _)
