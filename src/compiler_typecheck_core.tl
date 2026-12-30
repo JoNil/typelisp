@@ -110752,9 +110752,18 @@
 (define (tc-plain-effect-wild-node [indirect : i64]) : i64
   (+ indirect 1))
 
-;; The key of every call of a function value in a module interface's graph.
+;; The key of every call of a function value.
 (define tc-plain-effect-open-key : i64
   -1)
+
+;; The signature-bucketed plain graph of `count` declarations, without a call.
+(define (tc-plain-effect-bucketed-graph [count : i64]) : global_effects.Graph
+  (let
+    [graph : global_effects.Graph (global_effects.new-with-extra count 1)]
+    [wild : i64 (tc-plain-effect-wild-node count)]
+    (global_effects.add-call! (&mut graph) count wild)
+    (global_effects.add-write! (&mut graph) wild tc-plain-effect-open-key)
+    graph))
 
 (define (tc-plain-effect-union-nodes [state : (MutPtr TcGlobalCallEffects)]) : i64
   (let
@@ -115837,28 +115846,10 @@
               generation
               (if split?
                 (global_effects.new count)
-                (let
-                  [g : global_effects.Graph
-                    (global_effects.new-with-extra count 1)]
-                  (global_effects.add-call!
-                    (&mut g)
-                    count
-                    (tc-plain-effect-wild-node count))
-                  g))
+                (tc-plain-effect-bucketed-graph count))
               split?
               (if split?
-                (let
-                  [g : global_effects.Graph
-                    (global_effects.new-with-extra count 1)]
-                  (global_effects.add-call!
-                    (&mut g)
-                    count
-                    (tc-plain-effect-wild-node count))
-                  (global_effects.add-write!
-                    (&mut g)
-                    (tc-plain-effect-wild-node count)
-                    tc-plain-effect-open-key)
-                  g)
+                (tc-plain-effect-bucketed-graph count)
                 (global_effects.new 0))
               (arena_store_nodes.with-capacity 0)
               (tc_i64_i64_map.with-capacity 0)
@@ -120066,6 +120057,18 @@
                           true))])))))]))
     (set! c.selected selected)))
 
+;; Whether declaration `decl` may call a function value, itself or through what
+;; it calls, or an extern that may.
+(define (tc-flow-open?
+  [ctx : TcContext]
+  [state : (MutPtr TcGlobalCallEffects)]
+  [decl : i64]) : bool
+  (tc-global-call-effects-collect! ctx state decl false)
+  (>
+    (effect_words.len
+      (& (tc-global-effect-witness! state decl tc-plain-effect-open-key)))
+    0))
+
 ;; Record what an unfollowed declared function `decl` (>= 0) may keep of what
 ;; it allocates in the selected arena, into `target` role 0. When `check-open?`
 ;; is true (cleanups and dispatch scans), also propagate `tli-call-flow-values`
@@ -120090,18 +120093,9 @@
           (when
             (and
               check-open?
-              (!= (bit-and (tc-flow-allocated c) (- -1 tc-flow-own)) 0))
-            (tc-global-call-effects-collect! ctx state decl false)
-            (when
-              (>
-                (effect_words.len
-                  (&
-                    (tc-global-effect-witness!
-                      state
-                      decl
-                      tc-plain-effect-open-key)))
-                0)
-              (tc-flow-add! c target 0 tli.tli-call-flow-values)))]
+              (!= (bit-and (tc-flow-allocated c) (- -1 tc-flow-own)) 0)
+              (tc-flow-open? ctx state decl))
+            (tc-flow-add! c target 0 tli.tli-call-flow-values))]
         [else (tc-arena-store-assume! state decl)]))))
 
 ;; Whether node `node` may store an allocation into a global, or `through?`
@@ -120826,6 +120820,8 @@
                 (and calls? (< passed -1) (!= (tc-flow-read! c passed 1) 0))
                 (tc-flow-add! c c.function tc-flow-aliased tc-flow-unknown))]
             ;; Its body is not here, but its interface may say it stores nothing.
+            ;; That is final only if it calls no function value: which one it
+            ;; calls is up to the program, not the library checked here.
             [(and
                 (not calls?)
                 (>= passed 0)
@@ -120834,7 +120830,13 @@
                     (tc-global-call-effects-ensure! ctx)]
                   (tc-global-call-effects-collect! ctx state passed true)
                   (not
-                    (tc-arena-store-stores? state c.graph.indirect passed true))))
+                    (or
+                      (tc-arena-store-stores?
+                        state
+                        c.graph.indirect
+                        passed
+                        true)
+                      (tc-flow-open? ctx state passed)))))
               unit]
             [else
               (let
@@ -165544,13 +165546,19 @@
       [count : i64 (array-length globals)]
       [index : i64 0]
       [growing? : bool (tc-global-effects-growing? state)]
-      ;; A function value the callee may call is the importing program's.
+      ;; A function value a library's callee may call is the importing program's.
       [open? : bool
-        (>
-          (effect_words.len
-            (&
-              (tc-global-effect-witness! state callee tc-plain-effect-open-key)))
-          0)]
+        (and
+          (unsafe
+            (deref state).plain-split)
+          (>
+            (effect_words.len
+              (&
+                (tc-global-effect-witness!
+                  state
+                  callee
+                  tc-plain-effect-open-key)))
+            0))]
       (while (< index (* 2 count))
         (let
           [global : i64 (% index count)]
