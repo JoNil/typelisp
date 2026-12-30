@@ -1,10 +1,17 @@
-;; Executable package generation records (#7412): the record codec admits
-;; exactly one canonical v1 record; freshness rejects any byte change to a
-;; generation or copy, even one that keeps its size; publication keeps the
-;; old record in charge through every injected failure or abandoned writer,
-;; replaces damaged generations, and collects only when every record can be
-;; read. Fake scratch outputs only.
+;; Authoritative v2 package generation tests (#7412 / #7616 / #7664):
+;; - strict canonical v2 record codec (bin + staticlib, zero forbidden paths,
+;;   legacy v1 & `external` rejection);
+;; - `#7616` immutable support publication, collision reuse, corrupt-winner
+;;   recovery, and move-only `VerifiedSupportGeneration` resolution;
+;; - pre-commit fault isolation vs separate post-commit view failure outcome;
+;; - poisoned/deleted conventional views never invalidate freshness;
+;; - Linux + Windows coexistence sharing one immutable host-TLCI generation;
+;; - `#7664` run-snapshot handoff executing exact built generation under
+;;   concurrent record swap and poisoned view.
 (import build_artifact_generation as gen)
+(import build_artifact_transaction as txn)
+(import build_consumer_snapshot as snap)
+(import build_package_generation as pg)
 (import compiler_abi)
 (import compiler_archive as archive)
 (import compiler_backend_state as target_state)
@@ -14,8 +21,8 @@
 (import compiler_tli_codec as codec)
 (import compiler_tli_types as tli)
 (import ffi_header_core as ffi_header)
-(import build_package_generation as pg)
 (import stdlib.byte_buf)
+(import stdlib.crypto_sha256 as sha)
 (import stdlib.fs)
 (import stdlib.fs_rooted as rooted)
 (import stdlib.io)
@@ -83,10 +90,45 @@
       ", got "
       (string.copy actual))))
 
-(define (admitted? [admission : (& pg.Admission)]) : bool
-  (match admission
-    [(Admitted _) true]
-    [_ false]))
+(define (move! [from : (& str)] [to : (& str)]) : unit
+  (test.assert-true (io.result-unit-ok? (fs.try-rename from to)) "rename"))
+
+(define (make-dir-link! [link : (& str)] [target : (& str)]) : unit
+  (test.assert-true
+    (process.result-success?
+      (process.output
+        (cfg
+          windows
+          (process.command
+            "C:\\Windows\\System32\\cmd.exe"
+            (process.args-cons
+              "/D"
+              (process.args-cons
+                "/C"
+                (process.args-cons
+                  "mklink"
+                  (process.args-cons
+                    "/J"
+                    (process.args-cons
+                      (string.replace (string.copy link) "/" "\\")
+                      (process.args-cons
+                        (string.replace (string.copy target) "/" "\\")
+                        (process.args-empty))))))))
+          (process.command
+            "/bin/ln"
+            (process.args-cons
+              "-s"
+              (process.args-cons
+                (string.copy target)
+                (process.args-cons (string.copy link) (process.args-empty))))))))
+    (str_cat.str-cat "link " (string.copy link))))
+
+(define (restore-link! [link : (& str)] [target : (& str)]) : unit
+  (test.assert-true
+    (io.result-unit-ok?
+      (cfg windows (fs.try-remove-dir link) (fs.try-remove-file link)))
+    "remove link")
+  (move! target link))
 
 (define (malformed? [text : String]) : bool
   (match (pg.decode text)
@@ -100,32 +142,90 @@
     (gen.bytes-digest (byte_buf.str-as-bytes body))
     "\n"))
 
-(define (binding [role : (& str)] [name : (& str)] [text : (& str)]) : gen.Binding
-  (gen.Binding
+(define (sha-digest-of [text : (& str)]) : sha.Sha256Digest
+  (match (sha.digest (byte_buf.str-as-bytes text))
+    [(Sha256FinalizeOk d) d]
+    [(Sha256FinalizeErr _) (io.panic "sha256 failed")]))
+
+(define (txn-binding
+  [role : (& str)]
+  [name : (& str)]
+  [text : (& str)]
+  [mode : rooted.FileMode]) : txn.ComponentBinding
+  (txn.ComponentBinding
     (string.copy role)
     (string.copy name)
     (string.string-length text)
-    (gen.bytes-digest (byte_buf.str-as-bytes text))))
+    (sha-digest-of text)
+    mode
+    0))
 
-(define (sample-record [debug? : bool]) : pg.Record
+(define (sample-bin-meta [debug? : bool]) : pg.RecordMeta
+  (pg.RecordMeta
+    "bin"
+    "app"
+    "dev"
+    (if debug?
+      "x86_64-pc-windows-msvc"
+      "x86_64-unknown-linux-gnu")
+    "0"
+    (pg.debug-token debug?)
+    "0123456789abcdef0123456789abcdef01234567"
+    (pg.host-binding)
+    (gen.bytes-digest (byte_buf.str-as-bytes "inputs"))))
+
+(define (sample-bin-record [debug? : bool]) : pg.Record
   (let
     [count : i64
       (if debug?
         5
         4)]
-    [runtime : (__tl_dyn-array gen.Binding) (__tl_make-array gen.Binding count)]
-    (set! (array-ref runtime 0) (binding "assembly" "a.s" "asm"))
-    (set! (array-ref runtime 1) (binding "object" "o.o" "obj"))
-    (set! (array-ref runtime 2) (binding "runtime" "r" "exe"))
-    (when
-      debug?
-      (set! (array-ref runtime 3) (binding "debug-symbols" "r.pdb" "pdb")))
-    (set!
-      (array-ref runtime (- count 1))
-      (binding "runtime-inputs" "f.runtime-inputs" "in"))
-    (pg.Record (gen.bytes-digest (byte_buf.str-as-bytes "inputs")) runtime)))
+    [runtime : (__tl_dyn-array txn.ComponentBinding)
+      (__tl_make-array txn.ComponentBinding count)]
+    (if debug?
+      (begin
+        (set!
+          (array-ref runtime 0)
+          (txn-binding "assembly" "a.s" "asm" rooted.RegularFile))
+        (set!
+          (array-ref runtime 1)
+          (txn-binding "debug-symbols" "r.pdb" "pdb" rooted.RegularFile))
+        (set!
+          (array-ref runtime 2)
+          (txn-binding "object" "o.obj" "obj" rooted.RegularFile))
+        (set!
+          (array-ref runtime 3)
+          (txn-binding "runtime" "r.exe" "exe" rooted.ExecutableFile))
+        (set!
+          (array-ref runtime 4)
+          (txn-binding
+            "runtime-inputs"
+            "f.runtime-inputs"
+            "in"
+            rooted.RegularFile)))
+      (begin
+        (set!
+          (array-ref runtime 0)
+          (txn-binding "assembly" "a.s" "asm" rooted.RegularFile))
+        (set!
+          (array-ref runtime 1)
+          (txn-binding "object" "o.o" "obj" rooted.RegularFile))
+        (set!
+          (array-ref runtime 2)
+          (txn-binding "runtime" "r" "exe" rooted.ExecutableFile))
+        (set!
+          (array-ref runtime 3)
+          (txn-binding
+            "runtime-inputs"
+            "f.runtime-inputs"
+            "in"
+            rooted.RegularFile))))
+    (pg.Record
+      (sample-bin-meta debug?)
+      (__tl_make-array txn.ComponentBinding 0)
+      runtime
+      (__tl_make-array txn.ComponentBinding 0))))
 
-;: `text` with `old` replaced once by `new`, resealed.
 (define (mutate [text : (& str)] [old : (& str)] [new : (& str)]) : String
   (let
     [end : i64 (- (string.string-length text) 70)]
@@ -151,11 +251,15 @@
               (+ at (string.string-length old)))))))))
 
 (test
-  package-generation-record-codec-is-strict
+  package-generation-record-v2-codec-is-strict
   (for [shape (iterator.range 0 2)]
     (let
-      [record (sample-record (= shape 1))]
+      [record (sample-bin-record (= shape 1))]
       [text : String (pg.encode (& record))]
+      (test.assert-true
+        (txn.failure-ok?
+          (txn.validate-utf8-record-bytes (byte_buf.str-as-bytes (& text))))
+        "v2 record passes #7616 utf8 path hygiene")
       (match (pg.decode (string.copy (& text)))
         [(Admitted back)
           (expect (& (pg.encode (& back))) (& text) "round trip")]
@@ -163,8 +267,10 @@
           (test.assert-true false (str_cat.str-cat "decode: " why))]
         [(Absent) (test.assert-true false "absent")])))
   (let
-    [text : String (pg.encode (& (sample-record false)))]
-    (test.assert-false (malformed? (string.copy (& text))) "canonical record")
+    [text : String (pg.encode (& (sample-bin-record false)))]
+    (test.assert-false
+      (malformed? (string.copy (& text)))
+      "canonical v2 record")
     (test.assert-true
       (malformed? (str_cat.str-cat (string.copy (& text)) "x"))
       "trailing bytes")
@@ -173,8 +279,13 @@
         (string.substring (& text) 0 (- (string.string-length (& text)) 1)))
       "truncated")
     (test.assert-true
-      (malformed? (mutate (& text) "generation v1" "generation v2"))
-      "unknown version")
+      (malformed? (mutate (& text) "generation v2" "generation v1"))
+      "legacy v1 header rejected")
+    (test.assert-true
+      (malformed?
+        (string.copy
+          "typelisp library generation v1\nmetadata 0000000000000000000000000000000000000000000000000000000000000000 2\n"))
+      "legacy library v1 rejected")
     (test.assert-true
       (malformed? (mutate (& text) "object o.o" "objects o.o"))
       "unknown role")
@@ -185,11 +296,17 @@
       (malformed? (mutate (& text) "runtime r " "runtime ../r "))
       "multi-component name")
     (test.assert-true
+      (malformed? (mutate (& text) "package app" "package /abs/app"))
+      "absolute path forbidden")
+    (test.assert-true
       (malformed? (mutate (& text) "object o.o 3" "object o.o 03"))
       "non-canonical size")
     (test.assert-true
       (malformed? (mutate (& text) "object o.o 3" "object o.o 4"))
-      "generation name no longer matches")
+      "generation id mismatch")
+    (test.assert-true
+      (malformed? (mutate (& text) "0755 0" "0644 0"))
+      "non-executable bin runtime rejected")
     (test.assert-true
       (malformed? (mutate (& text) "runtime " "external -\nruntime "))
       "legacy external record line is malformed")
@@ -223,16 +340,13 @@
         [_ (test.assert-true false "oversized record is malformed")])
       (remove-tree (& dir)))))
 
-;: A fake build of `app` whose runtime bytes are `runtime`.
-(define (build-scratch
-  [txn : (&mut gen.Txn)]
-  [out : (& str)]
-  [runtime : (& str)]) : (__tl_dyn-array pg.Component)
+(define (build-bin-scratch [out : (& str)] [runtime : (& str)]) : (__tl_dyn-array
+    pg.Component)
   (let
     [scratch : String
-      (match (pg.begin-scratch! txn out)
-        [(StageDir path) path]
-        [(StageFailed why) (io.panic why)])]
+      (match (pg.create-build-scratch! out)
+        [(ScratchOk path) path]
+        [(ScratchErr why) (io.panic why)])]
     [names : (Array String 4) (array "a.s" "o.o" "r" "f.runtime-inputs")]
     [roles : (Array String 4)
       (array "assembly" "object" "runtime" "runtime-inputs")]
@@ -242,7 +356,7 @@
       (__tl_make-array pg.Component 4)]
     (for [i (iterator.range 0 4)]
       (let
-        [path : String (fs.path-join (& scratch) (& (array-ref names i)))]
+        [path : String (gen.join-child (& scratch) (& (array-ref names i)))]
         (write-text
           (& path)
           (&
@@ -255,18 +369,16 @@
           (pg.Component
             (string.copy (& (array-ref roles i)))
             path
-            (fs.path-join out (& (array-ref views i)))))))
+            (gen.join-child out (& (array-ref views i)))))))
     out-components))
 
-(define (publication
-  [out : (& str)]
-  [components : (__tl_dyn-array pg.Component)]) : pg.Publication
-  (pg.Publication
+(define (bin-pub [out : (& str)] [components : (__tl_dyn-array pg.Component)]) : pg.BinPublication
+  (pg.BinPublication
     (string.copy out)
-    (pg.record-path (& (fs.path-join out "app")))
+    (pg.record-path (& (gen.join-child out "app")))
+    (sample-bin-meta false)
     components
-    (gen.bytes-digest (byte_buf.str-as-bytes "inputs"))
-    (string.copy "")))
+    ""))
 
 (define (commit-text [result : (& pg.Committed)]) : String
   (match result
@@ -274,31 +386,30 @@
     [(CommitFailed why) (str_cat.str-cat "failed: " (string.copy why))]
     [(ViewsFailed why) (str_cat.str-cat "views: " (string.copy why))]))
 
-(define (commit [out : (& str)] [runtime : (& str)] [faults : gen.Faults]) : pg.Committed
+(define (commit-bin-status
+  [out : (& str)]
+  [runtime : (& str)]
+  [faults : (& pg.PublishFaults)]) : String
   (let
-    [txn : gen.Txn (gen.txn (gen.no-faults))]
-    [components (build-scratch (&mut txn) out runtime)]
+    [components (build-bin-scratch out runtime)]
     [scratch : String (gen.host-dirname (& (array-ref components 0).scratch))]
-    [p : pg.Publication (publication out components)]
-    ;; Faults count from the commit; the caller owns its scratch.
-    (set! txn.faults faults)
-    (let
-      [result (pg.commit! (&mut txn) (& p))]
-      (unless
-        txn.abandoned
-        (with
-          ([root
-              (match (gen.open-generations out (& pg.generations-child) false)
-                [(Opened dir) dir]
-                [_ (return result)])
-              rooted.drop-directory])
+    [p : pg.BinPublication (bin-pub out components)]
+    [status : String
+      (match (pg.commit-bin-with-faults! (& p) faults pg.never-cancel)
+        [(BinCommitted vgen)
           (let
-            [_
-              (gen.remove-generation-in!
-                (& root)
-                (& (gen.host-basename (& scratch))))]
-            unit)))
-      result)))
+            [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+            (string.copy "committed"))]
+        [(BinCommitFailed why) (str_cat.str-cat "failed: " why)]
+        [(BinViewsFailed vgen why)
+          (let
+            [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+            (str_cat.str-cat "views: " why))])]
+    (test.assert-false
+      (gen.absent? (& scratch))
+      "commit-bin preserves caller scratch until explicit cleanup")
+    (test.assert-true (pg.remove-scratch! (& scratch)) "remove scratch")
+    status))
 
 (define (current [out : (& str)]) : pg.Record
   (match (pg.read-record (& (pg.record-path (& (gen.join-child out "app")))))
@@ -306,20 +417,29 @@
     [(Malformed why) (io.panic (str_cat.str-cat "record malformed: " why))]
     [(Absent) (io.panic "record absent")]))
 
-(define (fresh? [out : (& str)] [record : (& pg.Record)] [runtime : (& str)]) : bool
+(define (bin-fresh-with-debug?
+  [out : (& str)]
+  [runtime : (& str)]
+  [has-debug? : bool]) : bool
   (let
-    [views : (__tl_dyn-array String) (__tl_make-array String 4)]
-    [names : (Array String 4)
-      (array "app.s" "app.o" "app" "app.runtime-inputs")]
-    [asm : String (str_cat.str-cat "assembly:" (string.copy runtime))]
-    (for [i (iterator.range 0 4)]
-      (set! (array-ref views i) (gen.join-child out (& (array-ref names i)))))
-    (pg.runtime-fresh?
+    [adm (pg.read-record (& (pg.record-path (& (gen.join-child out "app")))))]
+    [meta (sample-bin-meta has-debug?)]
+    [asm (str_cat.str-cat "assembly:" (string.copy runtime))]
+    (match (pg.resolve-fresh-bin-generation!
       out
-      record
-      (& (gen.bytes-digest (byte_buf.str-as-bytes "inputs")))
+      (& adm)
+      (& meta)
+      has-debug?
       (& asm)
-      (& views))))
+      pg.never-cancel)
+      [(BinFresh vgen)
+        (let
+          [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+          true)]
+      [(BinStale) false])))
+
+(define (bin-fresh? [out : (& str)] [runtime : (& str)]) : bool
+  (bin-fresh-with-debug? out runtime false))
 
 (define (generation-count [out : (& str)]) : i64
   (let
@@ -334,241 +454,252 @@
     [count : i64 0]
     [names : (__tl_dyn-array String) (names-in (& (pg.generations-dir out)))]
     (for [name (& names)]
-      (when (string.is-string-prefix-at name ".stage-" 0) (+= count 1)))
+      (when
+        (or
+          (string.is-string-prefix-at name ".stage-" 0)
+          (string.is-string-prefix-at name ".tl-stage-" 0)
+          (string.is-string-prefix-at name ".tl-scratch-" 0))
+        (+= count 1)))
     count))
 
 (test
-  package-generation-freshness-verifies-every-byte
+  package-generation-freshness-and-poisoned-views
   (let
     [out (temp-dir)]
     (expect
-      (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
+      (& (commit-bin-status (& out) "one" (& (pg.no-publish-faults))))
       "committed"
       "first build")
     (let
       [first (current (& out))]
-      [object : String
-        (fs.path-join (& (pg.generation-dir (& out) (& first.runtime))) "o.o")]
-      (test.assert-true (fresh? (& out) (& first) "one") "first build is fresh")
-      (test.assert-false (fresh? (& out) (& first) "two") "change is dirty")
+      [rt-dir : String (pg.txn-generation-dir (& out) (& first.runtime))]
+      [object : String (fs.path-join (& rt-dir) "o.o")]
+      (test.assert-true (bin-fresh? (& out) "one") "first build is fresh")
+      (test.assert-false (bin-fresh? (& out) "two") "asm change is stale")
       (expect
         (& (read-text (& (fs.path-join (& out) "app"))))
         "runtime:one"
-        "runtime copy")
-      ;; Same-size changes to a generation file or a copy are dirty.
+        "runtime view copy")
+      ;; Poisoning or deleting conventional views NEVER affects freshness!
+      (write-text (& (fs.path-join (& out) "app")) "POISONED-VIEW")
+      (test.assert-true (bin-fresh? (& out) "one") "poisoned view stays fresh")
+      (test.assert-true (gen.remove-file-at! (& out) "app") "delete view")
+      (test.assert-true (bin-fresh? (& out) "one") "deleted view stays fresh")
+      ;; Same-size or length change to the authoritative generation IS stale!
       (write-text (& object) "object:ONE")
       (test.assert-false
-        (fresh? (& out) (& first) "one")
-        "same-size generation change is dirty")
-      (write-text (& object) "object:one")
-      (write-text (& (fs.path-join (& out) "app")) "runtime:ONE")
-      (test.assert-false
-        (fresh? (& out) (& first) "one")
-        "same-size copy change is dirty")
-      (write-text (& (fs.path-join (& out) "app")) "runtime:one")
-      ;; Malformed/unknown/legacy-v4 input digests never admit freshness.
-      (let
-        [views : (__tl_dyn-array String) (__tl_make-array String 4)]
-        [names : (Array String 4)
-          (array "app.s" "app.o" "app" "app.runtime-inputs")]
-        [asm : String "assembly:one"]
-        (for [i (iterator.range 0 4)]
-          (set!
-            (array-ref views i)
-            (gen.join-child (& out) (& (array-ref names i)))))
-        (test.assert-false
-          (pg.runtime-fresh? (& out) (& first) "not-a-digest" (& asm) (& views))
-          "malformed inputs digest is dirty")
-        (test.assert-false
-          (pg.runtime-fresh?
-            (& out)
-            (& first)
-            (&
-              (gen.bytes-digest
-                (byte_buf.str-as-bytes "typelisp-package-runtime-inputs-v4\n")))
-            (& asm)
-            (& views))
-          "legacy v4 inputs digest is dirty")
-        ;; Missing or wrong-kind conventional output is dirty.
-        (test.assert-true
-          (gen.remove-file-at! (& out) "app")
-          "remove conventional copy")
-        (test.assert-false
-          (fresh? (& out) (& first) "one")
-          "missing copy is dirty")
-        (test.assert-true
-          (io.result-unit-ok? (fs.try-mkdir (& (fs.path-join (& out) "app"))))
-          "replace copy with directory")
-        (test.assert-false
-          (fresh? (& out) (& first) "one")
-          "wrong-kind copy is dirty")
-        (test.assert-true
-          (io.result-unit-ok?
-            (fs.try-remove-dir-if-exists (& (fs.path-join (& out) "app"))))
-          "remove wrong-kind directory")
-        (write-text (& (fs.path-join (& out) "app")) "runtime:one"))
+        (bin-fresh? (& out) "one")
+        "same-size generation damage is stale")
+      ;; Rebuild replaces the damaged generation cleanly.
       (expect
-        (& (commit-text (& (commit (& out) "two" (gen.no-faults)))))
+        (& (commit-bin-status (& out) "one" (& (pg.no-publish-faults))))
+        "committed"
+        "rebuild damaged generation")
+      (test.assert-true (bin-fresh? (& out) "one") "restored generation fresh")
+      (expect
+        (& (read-text (& (fs.path-join (& out) "app"))))
+        "runtime:one"
+        "view restored on dirty rebuild")
+      ;; Second build collects unreferenced generation.
+      (expect
+        (& (commit-bin-status (& out) "two" (& (pg.no-publish-faults))))
         "committed"
         "second build")
-      (test.assert-true
-        (fresh? (& out) (& (current (& out))) "two")
-        "second build is fresh")
-      (test.assert-i64-eq
-        (generation-count (& out))
-        1
-        "old generation collected")
-      (test.assert-i64-eq (stage-count (& out)) 0 "no stage left"))
+      (test.assert-true (bin-fresh? (& out) "two") "second build fresh")
+      (test.assert-i64-eq (generation-count (& out)) 1 "old collected")
+      (test.assert-i64-eq (stage-count (& out)) 0 "no leaked stages"))
     (remove-tree (& out))))
 
 (test
-  package-generation-failures-keep-the-old-record
-  (for [abandon (iterator.range 0 2)]
+  package-generation-fault-isolation-and-view-separation
+  (let
+    [out (temp-dir)]
+    [rec-path (pg.record-path (& (fs.path-join (& out) "app")))]
+    (expect
+      (& (commit-bin-status (& out) "one" (& (pg.no-publish-faults))))
+      "committed"
+      "seed")
     (let
-      [step : i64 0]
-      [done : bool false]
-      (while (not done)
+      [before (read-text (& rec-path))]
+      ;; Pre-commit stage write failure keeps old record & generation intact.
+      (let
+        [f1
+          (pg.PublishFaults
+            (txn.StageFault.FaultWriteFailure)
+            (txn.SupportPublishFault.SupportFaultNone)
+            (txn.CommitFault.CommitFaultNone)
+            false)]
+        (test.assert-true
+          (string.is-string-prefix-at
+            (& (commit-bin-status (& out) "two" (& f1)))
+            "failed: "
+            0)
+          "stage write fault fails pre-commit")
+        (expect (& (read-text (& rec-path))) (& before) "record untouched")
+        (test.assert-true (bin-fresh? (& out) "one") "old generation fresh")
+        (test.assert-i64-eq (stage-count (& out)) 0 "no leaked stages"))
+      ;; Pre-commit support publish failure keeps old record intact.
+      (let
+        [f2
+          (pg.PublishFaults
+            (txn.StageFault.FaultNone)
+            (txn.SupportPublishFault.SupportFaultPublishIoFailure)
+            (txn.CommitFault.CommitFaultNone)
+            false)]
+        (test.assert-true
+          (string.is-string-prefix-at
+            (& (commit-bin-status (& out) "two" (& f2)))
+            "failed: "
+            0)
+          "support publish fault fails pre-commit")
+        (expect (& (read-text (& rec-path))) (& before) "record untouched")
+        (test.assert-true (bin-fresh? (& out) "one") "old generation fresh")
+        (test.assert-i64-eq (stage-count (& out)) 0 "no leaked stages"))
+      ;; Pre-commit record rename failure keeps old record intact.
+      (let
+        [f3
+          (pg.PublishFaults
+            (txn.StageFault.FaultNone)
+            (txn.SupportPublishFault.SupportFaultNone)
+            (txn.CommitFault.CommitFaultRenameIoFailure)
+            false)]
+        (test.assert-true
+          (string.is-string-prefix-at
+            (& (commit-bin-status (& out) "two" (& f3)))
+            "failed: "
+            0)
+          "record rename fault fails pre-commit")
+        (expect (& (read-text (& rec-path))) (& before) "record untouched")
+        (test.assert-true (bin-fresh? (& out) "one") "old generation fresh"))
+      ;; Post-commit view failure NEVER rolls back committed authority!
+      (let
+        [f4
+          (pg.PublishFaults
+            (txn.StageFault.FaultNone)
+            (txn.SupportPublishFault.SupportFaultNone)
+            (txn.CommitFault.CommitFaultNone)
+            true)]
+        (test.assert-true
+          (string.is-string-prefix-at
+            (& (commit-bin-status (& out) "two" (& f4)))
+            "views: "
+            0)
+          "view failure reported separately")
+        (test.assert-false
+          (string.eq (& (read-text (& rec-path))) (& before))
+          "new record remained committed")
+        (test.assert-true
+          (bin-fresh? (& out) "two")
+          "new committed generation is fresh despite view failure")
+        ;; Old conventional view was untouched by failed view update.
+        (expect
+          (& (read-text (& (fs.path-join (& out) "app"))))
+          "runtime:one"
+          "old view untouched")))
+    (remove-tree (& out))))
+
+(test
+  package-generation-handoff-survives-record-swap-and-poisoned-view
+  (let
+    [out (temp-dir)]
+    [components (build-bin-scratch (& out) "first-gen")]
+    [scratch (gen.host-dirname (& (array-ref components 0).scratch))]
+    [p (bin-pub (& out) components)]
+    [rec-path (pg.record-path (& (fs.path-join (& out) "app")))]
+    (match (pg.commit-bin! (& p))
+      [(BinCommitted vgen0)
         (let
-          [out (temp-dir)]
-          [record-path : String
-            (pg.record-path (& (fs.path-join (& out) "app")))]
-          (expect
-            (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
-            "committed"
-            "first build")
+          [vgen : txn.VerifiedSupportGeneration vgen0]
+          (test.assert-true (pg.remove-scratch! (& scratch)) "clean scratch")
+          ;; Swap the authoritative record on disk AND poison the conventional
+          ;; view before materialization.
+          (write-text (& rec-path) "swapped-record-content\n")
+          (write-text (& (fs.path-join (& out) "app")) "POISONED")
+          ;; Materialize from the handed-off move-only VerifiedSupportGeneration
+          ;; via #7664: MUST still materialize `runtime:first-gen`!
           (let
-            [before : String (read-text (& record-path))]
-            [old (current (& out))]
-            [result (commit (& out) "two" (gen.Faults step (= abandon 1)))]
-            [what : String
-              (str_cat.str-cat
-                "step "
-                (string.int->string step)
-                (if (= abandon 1)
-                  " abandoned"
-                  " failed"))]
-            (match (& result)
-              [(Committed) (set! done true)]
-              [(CommitFailed _)
-                ;; The old record stays in charge and its generation whole.
-                (expect (& (read-text (& record-path))) (& before) (& what))
-                (test.assert-true
-                  (gen.generation-holds?
-                    (& out)
-                    (& pg.generations-child)
-                    (& old.runtime))
-                  (string.copy (& what)))]
-              [(ViewsFailed _)
-                ;; Committed: the new record names a complete generation.
-                (let
-                  [now (current (& out))]
-                  (test.assert-true
-                    (gen.generation-holds?
+            [cfg (snap.default-snapshot-config)]
+            [gdir (pg.generations-dir (& out))]
+            (match (snap.materialize-run-snapshot!
+              (& gdir)
+              (& cfg)
+              (&mut vgen)
+              "executable"
+              "runtime"
+              "r"
+              pg.never-cancel)
+              [(SnapshotOkResult snapshot)
+                ;; Now run a full second build that replaces the record AND
+                ;; collects the first generation, plus poison the view again.
+                (expect
+                  (&
+                    (commit-bin-status
                       (& out)
-                      (& pg.generations-child)
-                      (& now.runtime))
-                    (string.copy (& what))))])
-            (unless
-              done
-              ;; The next writer removes every stage and finishes the build.
-              (expect
-                (& (commit-text (& (commit (& out) "two" (gen.no-faults)))))
-                "committed"
-                (& (str_cat.str-cat (string.copy (& what)) " retry")))
-              (test.assert-true
-                (fresh? (& out) (& (current (& out))) "two")
-                (string.copy (& what)))
-              (test.assert-i64-eq
-                (stage-count (& out))
-                0
-                (string.copy (& what)))
-              (test.assert-i64-eq
-                (generation-count (& out))
-                1
-                (string.copy (& what)))))
-          (remove-tree (& out))
-          (+= step 1))))))
+                      "second-gen"
+                      (& (pg.no-publish-faults))))
+                  "committed"
+                  "concurrent second build")
+                (write-text (& (fs.path-join (& out) "app")) "POISONED-AGAIN")
+                (expect
+                  (& (read-text (snap.snapshot-path-at (& snapshot) 0)))
+                  "runtime:first-gen"
+                  "handed-off snapshot materialized exact first generation")
+                (let
+                  [clean (snap.close-snapshot! snapshot)]
+                  (test.assert-true (snap.cleanup-ok? (& clean)) "clean snap"))]
+              [(SnapshotErr _)
+                (test.assert-true false "materialize-run-snapshot failed")]))
+          (let
+            [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+            unit))]
+      [(BinViewsFailed vgen why)
+        (let
+          [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+          (test.assert-true false (str_cat.str-cat "views failed: " why)))]
+      [(BinCommitFailed why)
+        (test.assert-true false (str_cat.str-cat "commit-bin! failed: " why))])
+    (remove-tree (& out))))
 
 (test
   package-generation-replaces-a-damaged-generation-and-skips-collection
   (let
     [out (temp-dir)]
     (expect
-      (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
+      (& (commit-bin-status (& out) "one" (& (pg.no-publish-faults))))
       "committed"
       "first build")
     (let
       [first (current (& out))]
-      [runtime-dir : String (pg.generation-dir (& out) (& first.runtime))]
+      [runtime-dir : String (pg.txn-generation-dir (& out) (& first.runtime))]
       ;; Damage the published runtime generation: a rebuild of the same bytes
       ;; replaces it whole instead of reusing it.
-      (write-text (& (fs.path-join (& runtime-dir) "r")) "tampered")
-      (test.assert-false
-        (gen.generation-holds?
-          (& out)
-          (& pg.generations-child)
-          (& first.runtime))
-        "damaged generation")
-      (test.assert-false (fresh? (& out) (& first) "one") "damage is not fresh")
+      (write-text (& (gen.join-child (& runtime-dir) "r")) "tampered")
+      (test.assert-false (bin-fresh? (& out) "one") "damage is not fresh")
       (expect
-        (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
+        (& (commit-bin-status (& out) "one" (& (pg.no-publish-faults))))
         "committed"
         "rebuild")
-      (test.assert-true
-        (gen.generation-holds?
-          (& out)
-          (& pg.generations-child)
-          (& first.runtime))
-        "replaced generation")
-      ;; An unreadable record may name any generation: nothing is collected.
-      (write-text (& (fs.path-join (& out) "other.generation")) "garbage")
+      (test.assert-true (bin-fresh? (& out) "one") "replaced generation")
+      ;; An unreadable sibling record may name any generation: nothing is collected.
+      (write-text (& (gen.join-child (& out) "other.generation")) "garbage")
       (expect
-        (& (commit-text (& (commit (& out) "two" (gen.no-faults)))))
+        (& (commit-bin-status (& out) "two" (& (pg.no-publish-faults))))
         "committed"
         "build beside a malformed record")
-      (test.assert-true
-        (gen.generation-holds?
-          (& out)
-          (& pg.generations-child)
-          (& first.runtime))
-        "unnamed generation kept while a record is malformed"))
+      (match (pg.resolve-section-generation!
+        (& out)
+        (& first.runtime)
+        pg.never-cancel)
+        [(ResolveSupportOk vgen)
+          (let
+            [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+            unit)]
+        [(ResolveSupportErr _)
+          (test.assert-true
+            false
+            "unnamed generation kept while a record is malformed")]))
     (remove-tree (& out))))
 
-;: Link `link` to the directory `target`: a symlink, or on Windows an
-;: unprivileged junction.
-(define (make-dir-link! [link : (& str)] [target : (& str)]) : unit
-  (test.assert-true
-    (process.result-success?
-      (process.output
-        (cfg
-          windows
-          (process.command
-            "C:\\Windows\\System32\\cmd.exe"
-            (process.args-cons
-              "/D"
-              (process.args-cons
-                "/C"
-                (process.args-cons
-                  "mklink"
-                  (process.args-cons
-                    "/J"
-                    (process.args-cons
-                      (string.replace (string.copy link) "/" "\\")
-                      (process.args-cons
-                        (string.replace (string.copy target) "/" "\\")
-                        (process.args-empty))))))))
-          (process.command
-            "/bin/ln"
-            (process.args-cons
-              "-s"
-              (process.args-cons
-                (string.copy target)
-                (process.args-cons (string.copy link) (process.args-empty))))))))
-    (str_cat.str-cat "link " (string.copy link))))
-
-;; Links planted under a generation's or a stage's name are unlinked
-;; themselves by stage removal and collection, never followed to the files
-;; beside their targets.
 (test
   package-generation-removal-never-follows-a-link
   (let
@@ -582,7 +713,7 @@
         (& (gen.bytes-digest (byte_buf.str-as-bytes "planted"))))]
     [stage-link : String (fs.path-join (& generations) ".stage-0-0")]
     (expect
-      (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
+      (& (commit-bin-status (& out) "one" (& (pg.no-publish-faults))))
       "committed"
       "first build")
     (test.assert-true (io.result-unit-ok? (fs.try-mkdir (& outside))) "outside")
@@ -590,7 +721,7 @@
     (make-dir-link! (& hex-link) (& outside))
     (make-dir-link! (& stage-link) (& outside))
     (expect
-      (& (commit-text (& (commit (& out) "two" (gen.no-faults)))))
+      (& (commit-bin-status (& out) "two" (& (pg.no-publish-faults))))
       "committed"
       "collecting build")
     (expect (& (read-text (& sentinel))) "kept" "file beside a link target")
@@ -598,9 +729,6 @@
     (test.assert-true (gen.absent? (& stage-link)) "stage link removed")
     (remove-tree (& out))))
 
-;; A stage that cannot be removed yet (on Windows, one holding a running
-;; image) keeps its name; a later writer with the same process id takes the
-;; next one.
 (test
   generation-stage-skips-a-name-in-use
   (let
@@ -614,9 +742,6 @@
         (test.assert-false (string.eq (& stage) (& taken)) "a fresh name")]
       [(StageFailed why) (test.assert-true false why)])
     (remove-tree (& out))))
-
-(define (move! [from : (& str)] [to : (& str)]) : unit
-  (test.assert-true (io.result-unit-ok? (fs.try-rename from to)) "rename"))
 
 (test
   generation-publishes-only-the-claimed-stage
@@ -671,13 +796,6 @@
       "published bytes")
     (remove-tree (& out))))
 
-(define (restore-link! [link : (& str)] [target : (& str)]) : unit
-  (test.assert-true
-    (io.result-unit-ok?
-      (cfg windows (fs.try-remove-dir link) (fs.try-remove-file link)))
-    "remove link")
-  (move! target link))
-
 (test
   generation-close-failure-after-rename-keeps-publication
   (let
@@ -713,8 +831,7 @@
     [outside (temp-dir)]
     [held (fs.path-join (& outside) "held")]
     [parent (pg.generations-dir (& out))]
-    [txn (gen.txn (gen.no-faults))]
-    [p (publication (& out) (build-scratch (&mut txn) (& out) "one"))]
+    [p (bin-pub (& out) (build-bin-scratch (& out) "one"))]
     [stage (& (array-ref p.runtime 0).scratch)]
     [orphan
       (fs.path-join
@@ -723,19 +840,73 @@
     (write-text (& orphan) "keep")
     (move! (& out) (& held))
     (make-dir-link! (& out) (& held))
-    (match (pg.commit! (&mut txn) (& p))
-      [(CommitFailed _) unit]
-      [_ (test.assert-true false "publish through a linked output")])
+    (match (pg.commit-bin! (& p))
+      [(BinCommitFailed _) unit]
+      [(BinCommitted vgen)
+        (let
+          [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+          (test.assert-true false "publish through a linked output"))]
+      [(BinViewsFailed vgen _)
+        (let
+          [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+          (test.assert-true false "publish through a linked output"))])
+    (let
+      [sample (sample-bin-record false)]
+      (match (pg.resolve-section-generation!
+        (& out)
+        (& sample.runtime)
+        pg.never-cancel)
+        [(ResolveSupportErr _) unit]
+        [(ResolveSupportOk vgen)
+          (let
+            [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+            (test.assert-true false "resolve through a linked output"))]))
     (pg.collect! (& out))
-    (match (pg.begin-scratch! (&mut txn) (& out))
-      [(StageFailed _) unit]
-      [_ (test.assert-true false "scratch through a linked output")])
+    (match (pg.create-build-scratch! (& out))
+      [(ScratchErr _) unit]
+      [(ScratchOk _) (test.assert-true false "scratch through a linked output")])
+    (match (pg.create-view-aside-dir! (& out))
+      [(ScratchErr _) unit]
+      [(ScratchOk _) (test.assert-true false "aside through a linked output")])
+    (let
+      [prefix (coordinate)]
+      [lib (pg.empty-library)]
+      [lpub
+        (pg.LibraryPublication
+          (pg.Component "assembly" "" "")
+          (pg.Component "archive" "" (gen.join-child (& out) "libsample.a"))
+          (pg.Component "c-header" "" "")
+          (pg.Component "c-abi-manifest" "" "")
+          (pg.Component
+            "interface"
+            (string.copy stage)
+            (gen.join-child (& out) "sample.tli"))
+          (pg.Component
+            "transcript"
+            (gen.join-child (& (gen.host-dirname stage)) "f.runtime-inputs")
+            "")
+          (pg.Component "tlci" "" "")
+          (pg.Component "lint" "" "")
+          "0"
+          "0"
+          false
+          false
+          false
+          false
+          false)]
+      (set!
+        lib.request
+        (str_cat.str-cat (string.copy (& prefix)) (pg.field "mode" "interface")))
+      (set! lib.resolved "linked-lib")
+      (match (pg.commit-library! (&mut lib) (&mut lpub) (& prefix) 0 cancelled?)
+        [(CommitFailed _) unit]
+        [_ (test.assert-true false "library commit through a linked output")]))
     (restore-link! (& out) (& held))
     (test.assert-i64-eq (generation-count (& out)) 1 "no outside publication")
     (expect (& (read-text stage)) "assembly:one" "outside scratch")
     (expect (& (read-text (& orphan))) "keep" "outside generation")
     (expect
-      (& (commit-text (& (commit (& out) "two" (gen.no-faults)))))
+      (& (commit-bin-status (& out) "two" (& (pg.no-publish-faults))))
       "committed"
       "restored output")
     (test.assert-true (gen.absent? stage) "clean recovered scratch")
@@ -751,19 +922,19 @@
     [held (fs.path-join (& outside) "held")]
     [parent (pg.generations-dir (& out))]
     (expect
-      (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
+      (& (commit-bin-status (& out) "one" (& (pg.no-publish-faults))))
       "committed"
       "first build")
     (let
       [first (current (& out))]
-      [dir (pg.generation-dir (& out) (& first.runtime))]
+      [dir (pg.txn-generation-dir (& out) (& first.runtime))]
+      [first-gen-bindings (pg.txn-bindings->gen-bindings (& first.runtime))]
       [object (fs.path-join (& dir) "o.o")]
       [stage (fs.path-join (& parent) ".stage-7-1")]
       [orphan
         (fs.path-join
           (& parent)
           (& (gen.bytes-digest (byte_buf.str-as-bytes "orphan"))))]
-      [txn (gen.txn (gen.no-faults))]
       (with
         ([parent-root (rooted.inspect-root (& parent)) rooted.drop-directory]
           [gen-root (rooted.inspect-root (& dir)) rooted.drop-directory])
@@ -777,22 +948,22 @@
           "keep a regular file"))
       (move! (& parent) (& held))
       (make-dir-link! (& parent) (& held))
-      (test.assert-false (fresh? (& out) (& first) "one") "linked parent")
+      (test.assert-false (bin-fresh? (& out) "one") "linked parent")
       (write-text (& stage) "stage")
       (write-text (& orphan) "orphan")
-      (match (pg.begin-scratch! (&mut txn) (& out))
-        [(StageFailed _) unit]
-        [_ (test.assert-true false "scratch under linked parent")])
+      (match (pg.create-build-scratch! (& out))
+        [(ScratchErr _) unit]
+        [(ScratchOk _) (test.assert-true false "scratch under linked parent")])
       (pg.collect! (& out))
       (restore-link! (& parent) (& held))
       (expect (& (read-text (& stage))) "stage" "outside stage")
       (expect (& (read-text (& orphan))) "orphan" "outside orphan")
-      (test.assert-true (fresh? (& out) (& first) "one") "restored parent")
+      (test.assert-true (bin-fresh? (& out) "one") "restored parent")
       (move! (& dir) (& held))
       (make-dir-link! (& dir) (& held))
-      (test.assert-false (fresh? (& out) (& first) "one") "linked generation")
+      (test.assert-false (bin-fresh? (& out) "one") "linked generation")
       (expect
-        (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
+        (& (commit-bin-status (& out) "one" (& (pg.no-publish-faults))))
         "committed"
         "replace link")
       (expect
@@ -803,28 +974,31 @@
         (& outside)
         ""
         "held"
-        (gen.Bound (& first.runtime)))
+        (gen.Bound (& first-gen-bindings)))
         [(Verified _) unit]
         [_ (test.assert-true false "outside generation must remain intact")])
-      (test.assert-true (fresh? (& out) (& first) "one") "physical replacement")
+      (test.assert-true (bin-fresh? (& out) "one") "physical replacement")
       (let
         [saved (fs.path-join (& outside) "saved")]
         (move! (& object) (& saved))
         (make-dir-link! (& object) (cfg windows (& held) (& saved)))
-        (test.assert-false (fresh? (& out) (& first) "one") "linked component")
+        (test.assert-false (bin-fresh? (& out) "one") "linked component")
         (expect
-          (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
+          (& (commit-bin-status (& out) "one" (& (pg.no-publish-faults))))
           "committed"
           "replace component link")
         (expect (& (read-text (& saved))) "object:one" "outside component")
-        (test.assert-true (fresh? (& out) (& first) "one") "restored component"))
+        (test.assert-true (bin-fresh? (& out) "one") "restored component"))
       (write-text (& (fs.path-join (& dir) "extra")) "unexpected")
-      (test.assert-false (fresh? (& out) (& first) "one") "extra member")
+      (test.assert-false (bin-fresh? (& out) "one") "extra member")
       (expect
-        (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
+        (& (commit-bin-status (& out) "one" (& (pg.no-publish-faults))))
         "committed"
         "replace extra")
-      (test.assert-true (fresh? (& out) (& first) "one") "restored membership"))
+      (test.assert-true (bin-fresh? (& out) "one") "restored membership")
+      (test.assert-true
+        (gen.absent? (& (fs.path-join (& dir) "extra")))
+        "extra member removed"))
     (remove-tree (& outside))
     (remove-tree (& out))))
 
@@ -859,7 +1033,6 @@
         (test.assert-true
           (rooted.ok? (rooted.directory-status (& root)).operation)
           "open root")
-        ;; unlink-entry! refuses plain dir, removes link without touching target.
         (test.assert-true
           (match (rooted.unlink-entry! (& root) "sub" rooted.never-cancelled).operation
             [(WrongKind) true]
@@ -879,7 +1052,6 @@
           "unlink-entry removes link")
         (test.assert-true (gen.absent? (& link)) "link gone")
         (expect (& (read-text (& target-file))) "safe" "link target preserved")
-        ;; remove-empty-directory! refuses non-empty dir and regular files.
         (test.assert-false
           (rooted.ok?
             (rooted.remove-empty-directory!
@@ -931,11 +1103,10 @@
         (io.result-unit-ok? (fs.try-mkdir (& out)))
         "mkdir root")
       (expect
-        (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
+        (& (commit-bin-status (& out) "one" (& (pg.no-publish-faults))))
         "committed"
         "first build in backslash root")
       (let
-        [first (current (& out))]
         [dead-id (gen.bytes-digest (byte_buf.str-as-bytes "dead-pkg-gen"))]
         [dead-dir (gen.join-child (& parent) (& dead-id))]
         [bs-rec-stage (gen.join-child (& out) "foo\\bar.generation.stage-1-1")]
@@ -952,10 +1123,7 @@
         [dirty-stage (gen.join-child (& parent) ".stage-2-1")]
         [dirty-keep (gen.join-child (& dirty-stage) "keep\\file")]
         [valid-stage (gen.join-child (& parent) ".stage-3-1")]
-        [txn (gen.txn (gen.no-faults))]
-        (test.assert-true
-          (fresh? (& out) (& first) "one")
-          "fresh in backslash root")
+        (test.assert-true (bin-fresh? (& out) "one") "fresh in backslash root")
         (write-text (& bs-rec-stage) "keep-bs-rec-stage")
         (write-text (& ok-rec-stage) "remove-rec-stage")
         (write-text (& bs-rec) "keep-bs-rec")
@@ -985,8 +1153,8 @@
           (io.result-unit-ok? (fs.try-mkdir (& dead-dir)))
           "mkdir dead gen")
         (write-text (& (gen.join-child (& dead-dir) "old")) "old")
-        (match (pg.begin-scratch! (&mut txn) (& out))
-          [(StageDir scratch)
+        (match (pg.create-build-scratch! (& out))
+          [(ScratchOk scratch)
             (pg.collect! (& out))
             ;; Valid dead stages and dead generations are cleaned up.
             (test.assert-true
@@ -1028,10 +1196,10 @@
               "keep-inner-bs"
               "inner keep\\file preserved")
             (test.assert-true
-              (fresh? (& out) (& first) "one")
+              (bin-fresh? (& out) "one")
               "live generation intact")
             (remove-tree (& scratch))]
-          [(StageFailed why) (test.assert-true false why)]))
+          [(ScratchErr why) (test.assert-true false why)]))
       (remove-tree (& outside))
       (remove-tree (& base)))))
 
@@ -1040,7 +1208,8 @@
   (expect
     (& (pg.generations-dir "D:/pkg/target/dev"))
     "D:/pkg/target/dev/.generations"
-    "package generations path"))
+    "package generations path")
+  (expect (& (pg.generations-dir "")) "" "empty output dir"))
 
 (test
   generation-empty-and-trailing-slash-dirs
@@ -1048,7 +1217,7 @@
     [out (temp-dir)]
     [slash-out (str_cat.str-cat (string.copy (& out)) "/")]
     [data (byte_buf.from-string "payload")]
-    [txn (gen.txn (gen.no-faults))]
+    [gtxn (gen.txn (gen.no-faults))]
     [fail-txn (gen.txn (gen.Faults 5 false))]
     ;; Empty dir never escapes to `/` or CWD.
     (expect
@@ -1056,13 +1225,36 @@
       ""
       "empty join-child")
     (test.assert-false
-      (string.eq (& (gen.replace-file! (&mut txn) "" "rec" (& data))) "")
+      (string.eq (& (gen.replace-file! (&mut gtxn) "" "rec" (& data))) "")
       "replace-file rejects empty dir")
     (test.assert-true
       (match (gen.read-path-at "" "rec" (gen.Keep 64))
         [(FileFailed _) true]
         [_ false])
       "read-path-at rejects empty dir")
+    (test.assert-true
+      (match (pg.create-build-scratch! "")
+        [(ScratchErr _) true]
+        [_ false])
+      "create-build-scratch rejects empty dir")
+    (test.assert-true
+      (match (pg.create-view-aside-dir! "")
+        [(ScratchErr _) true]
+        [_ false])
+      "create-view-aside-dir rejects empty dir")
+    (let
+      [sample (sample-bin-record false)]
+      (test.assert-true
+        (match (pg.resolve-section-generation!
+          ""
+          (& sample.runtime)
+          pg.never-cancel)
+          [(ResolveSupportErr _) true]
+          [(ResolveSupportOk vgen)
+            (let
+              [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+              false)])
+        "resolve-section-generation rejects empty dir"))
     (pg.collect! "")
     ;; Linux join-child and host-dirname normalize trailing slashes.
     (cfg
@@ -1080,7 +1272,7 @@
       unit)
     ;; Trailing-slash dir succeeds in replace-file! and cleans stages on fault.
     (expect
-      (& (gen.replace-file! (&mut txn) (& slash-out) "rec" (& data)))
+      (& (gen.replace-file! (&mut gtxn) (& slash-out) "rec" (& data)))
       ""
       "replace-file trailing slash")
     (expect
@@ -1100,16 +1292,12 @@
           "no leaked stage after fault in trailing-slash dir")))
     ;; Package generation commit, freshness, and collect work with trailing-slash dir.
     (expect
-      (& (commit-text (& (commit (& slash-out) "one" (gen.no-faults)))))
+      (& (commit-bin-status (& slash-out) "one" (& (pg.no-publish-faults))))
       "committed"
       "commit with trailing slash")
-    (let
-      [first (current (& out))]
-      (test.assert-true
-        (fresh? (& slash-out) (& first) "one")
-        "fresh trailing slash")
-      (pg.collect! (& slash-out))
-      (test.assert-true (fresh? (& out) (& first) "one") "live after collect"))
+    (test.assert-true (bin-fresh? (& slash-out) "one") "fresh trailing slash")
+    (pg.collect! (& slash-out))
+    (test.assert-true (bin-fresh? (& out) "one") "live after collect")
     (remove-tree (& out))))
 
 (define (coordinate) : String
@@ -1127,7 +1315,7 @@
 (define (commit-interface
   [out : (& str)]
   [resolved : String]
-  [faults : gen.Faults]
+  [faults : (& pg.PublishFaults)]
   [mask : i64]) : pg.Committed
   (commit-interface-for
     out
@@ -1144,7 +1332,7 @@
   [triple : (& str)]
   [archive : (& str)]
   [resolved : String]
-  [faults : gen.Faults]
+  [faults : (& pg.PublishFaults)]
   [mask : i64]) : pg.Committed
   (let
     [prefix
@@ -1155,11 +1343,10 @@
         (string.copy triple)
         true
         (& (identity.compiler-build-producer-identity)))]
-    [txn (gen.txn (gen.no-faults))]
     [dir
-      (match (pg.begin-scratch! (&mut txn) out)
-        [(StageDir path) path]
-        [(StageFailed why) (io.panic why)])]
+      (match (pg.create-build-scratch! out)
+        [(ScratchOk path) path]
+        [(ScratchErr why) (io.panic why)])]
     [bundle
       (tli.TliBundle
         0
@@ -1181,6 +1368,8 @@
         (pg.Component "transcript" (fs.path-join (& dir) "f.runtime-inputs") "")
         (pg.Component "tlci" "" "")
         (pg.Component "lint" "" "")
+        "0"
+        "0"
         false
         false
         false
@@ -1198,19 +1387,16 @@
       lib.request
       (str_cat.str-cat (string.copy (& prefix)) (pg.field "mode" "interface")))
     (set! lib.resolved resolved)
-    (set! txn.faults faults)
     (let
       [result
-        (pg.commit-library!
-          (&mut txn)
+        (pg.commit-library-with-faults!
           (&mut lib)
           (&mut pub)
           (& prefix)
           mask
-          cancelled?)]
-      (unless
-        txn.abandoned
-        (test.assert-true (pg.remove-scratch! (& dir)) "cleanup scratch"))
+          cancelled?
+          faults)]
+      (test.assert-true (pg.remove-scratch! (& dir)) "cleanup scratch")
       result)))
 
 (define (expect-resolution [out : (& str)] [expected : (& str)]) : unit
@@ -1222,62 +1408,82 @@
 
 (test
   package-library-failure-recovery
-  (for [abandon (iterator.range 0 2)]
-    (let
-      [step : i64 0]
-      [done false]
-      (while (not done)
+  (let
+    [faults : (Array pg.PublishFaults 4)
+      (array
+        (pg.PublishFaults
+          (txn.StageFault.FaultWriteFailure)
+          (txn.SupportPublishFault.SupportFaultNone)
+          (txn.CommitFault.CommitFaultNone)
+          false)
+        (pg.PublishFaults
+          (txn.StageFault.FaultNone)
+          (txn.SupportPublishFault.SupportFaultPublishIoFailure)
+          (txn.CommitFault.CommitFaultNone)
+          false)
+        (pg.PublishFaults
+          (txn.StageFault.FaultNone)
+          (txn.SupportPublishFault.SupportFaultNone)
+          (txn.CommitFault.CommitFaultRenameIoFailure)
+          false)
+        (pg.PublishFaults
+          (txn.StageFault.FaultNone)
+          (txn.SupportPublishFault.SupportFaultNone)
+          (txn.CommitFault.CommitFaultNone)
+          true))]
+    (for [idx (iterator.range 0 4)]
+      (let
+        [out (temp-dir)]
+        [record (pg.record-path (& (fs.path-join (& out) "libsample.a")))]
+        [f (& (array-ref faults idx))]
+        (expect
+          (&
+            (commit-text
+              (& (commit-interface (& out) "old" (& (pg.no-publish-faults)) 0))))
+          "committed"
+          "seed")
         (let
-          [out (temp-dir)]
-          [record (pg.record-path (& (fs.path-join (& out) "libsample.a")))]
-          (expect
-            (&
-              (commit-text
-                (& (commit-interface (& out) "old" (gen.no-faults) 0))))
-            "committed"
-            "seed")
-          (let
-            [before (read-text (& record))]
-            (match (commit-interface
-              (& out)
-              "new"
-              (gen.Faults step (= abandon 1))
-              0)
+          [before (read-text (& record))]
+          (if (< idx 3)
+            (match (commit-interface (& out) "new" f 0)
               [(CommitFailed _)
                 (expect
                   (& (read-text (& record)))
                   (& before)
                   "unchanged before commit")
                 (expect-resolution (& out) "old")]
+              [_ (test.assert-true false "pre-commit fault must fail closed")])
+            (match (commit-interface (& out) "new" f 0)
               [(ViewsFailed _) (expect-resolution (& out) "new")]
-              [(Committed)
-                (expect-resolution (& out) "new")
-                (set! done true)]))
-          (expect
-            (&
-              (commit-text
-                (& (commit-interface (& out) "next" (gen.no-faults) 0))))
-            "committed"
-            "retry")
-          (expect-resolution (& out) "next")
-          (test.assert-i64-eq (stage-count (& out)) 0 "abandoned stages")
-          (test.assert-i64-eq
-            (generation-count (& out))
-            1
-            "unreachable generations")
-          (remove-tree (& out))
-          (+= step 1))))))
+              [_ (test.assert-true false "view fault keeps committed library")])))
+        (expect
+          (&
+            (commit-text
+              (& (commit-interface (& out) "next" (& (pg.no-publish-faults)) 0))))
+          "committed"
+          "retry")
+        (expect-resolution (& out) "next")
+        (test.assert-i64-eq (stage-count (& out)) 0 "no leaked stages")
+        (test.assert-i64-eq
+          (generation-count (& out))
+          1
+          "unreachable generations collected")
+        (remove-tree (& out))))))
 
 (test
   package-library-cancellation
   (let
     [out (temp-dir)]
     (expect
-      (& (commit-text (& (commit-interface (& out) "old" (gen.no-faults) 0))))
+      (&
+        (commit-text
+          (& (commit-interface (& out) "old" (& (pg.no-publish-faults)) 0))))
       "committed"
       "seed")
     (expect
-      (& (commit-text (& (commit-interface (& out) "new" (gen.no-faults) 1))))
+      (&
+        (commit-text
+          (& (commit-interface (& out) "new" (& (pg.no-publish-faults)) 1))))
       "failed: library publication cancelled"
       "cancelled")
     (expect-resolution (& out) "old")
@@ -1289,46 +1495,75 @@
   package-generation-image-and-symbols
   (let
     [out (temp-dir)]
-    [txn (gen.txn (gen.no-faults))]
-    [views (__tl_make-array String 5)]
     (for [tag (array "first" "second")]
       (let
-        [base (build-scratch (&mut txn) (& out) tag)]
-        [dir (fs.dirname (& (array-ref base 0).scratch))]
-        [symbols
-          (pg.Component
-            "debug-symbols"
-            (fs.path-join (& dir) "r.pdb")
-            (fs.path-join (& out) "app.pdb"))]
-        (write-text (& symbols.scratch) tag)
-        (let
-          [components
-            (__tl_make-array
-              (pg.copy-component (& (array-ref base 0)))
-              (pg.copy-component (& (array-ref base 1)))
-              (pg.copy-component (& (array-ref base 2)))
-              symbols
-              (pg.copy-component (& (array-ref base 3))))]
-          (for [i (iterator.range 0 5)]
+        [scratch : String
+          (match (pg.create-build-scratch! (& out))
+            [(ScratchOk path) path]
+            [(ScratchErr why) (io.panic why)])]
+        [names : (Array String 5)
+          (array "a.s" "r.pdb" "o.obj" "r.exe" "f.runtime-inputs")]
+        [roles : (Array String 5)
+          (array "assembly" "debug-symbols" "object" "runtime" "runtime-inputs")]
+        [views : (Array String 5)
+          (array "app.s" "app.pdb" "app.obj" "app.exe" "app.runtime-inputs")]
+        [components : (__tl_dyn-array pg.Component)
+          (__tl_make-array pg.Component 5)]
+        (for [i (iterator.range 0 5)]
+          (let
+            [path : String (gen.join-child (& scratch) (& (array-ref names i)))]
+            [body : String
+              (if (= i 1)
+                (string.copy tag)
+                (str_cat.str-cat
+                  (string.copy (& (array-ref roles i)))
+                  ":"
+                  (string.copy tag)))]
+            (write-text (& path) (& body))
             (set!
-              (array-ref views i)
-              (string.copy (& (array-ref components i).view))))
-          (expect
-            (&
-              (commit-text
-                (& (pg.commit! (&mut txn) (& (publication (& out) components))))))
-            "committed"
-            "image and symbols")
-          (test.assert-true (pg.remove-scratch! (& dir)) "cleanup debug stage")
-          (expect (& (read-text (& (array-ref views 3)))) tag "debug symbols")
+              (array-ref components i)
+              (pg.Component
+                (string.copy (& (array-ref roles i)))
+                path
+                (gen.join-child (& out) (& (array-ref views i)))))))
+        (let
+          [pub
+            (pg.BinPublication
+              (string.copy (& out))
+              (pg.record-path (& (gen.join-child (& out) "app")))
+              (sample-bin-meta true)
+              components
+              "")]
+          (match (pg.commit-bin! (& pub))
+            [(BinCommitted vgen)
+              (let
+                [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+                unit)]
+            [(BinViewsFailed vgen why)
+              (let
+                [_ : rooted.Outcome (txn.close-verified-generation! vgen)]
+                (test.assert-true false (str_cat.str-cat "views: " why)))]
+            [(BinCommitFailed why)
+              (test.assert-true false (str_cat.str-cat "commit: " why))])
+          (test.assert-false
+            (gen.absent? (& scratch))
+            "debug scratch preserved until explicit cleanup")
           (test.assert-true
-            (pg.runtime-fresh?
-              (& out)
-              (& (current (& out)))
-              (& (pg.digest "inputs"))
-              (& (str_cat.str-cat "assembly:" (string.copy tag)))
-              (& views))
-            "image and matching symbols"))))
+            (pg.remove-scratch! (& scratch))
+            "cleanup debug stage")
+          (expect
+            (& (read-text (& (gen.join-child (& out) "app.pdb"))))
+            tag
+            "debug symbols view")
+          (test.assert-true
+            (bin-fresh-with-debug? (& out) tag true)
+            "5-component debug generation fresh")
+          (test.assert-false
+            (bin-fresh-with-debug? (& out) tag false)
+            "4-component expectation is stale for 5-component record")
+          (test.assert-false
+            (bin-fresh-with-debug? (& out) "other" true)
+            "different asm is stale"))))
     (remove-tree (& out))))
 
 (define (sample-c-abi-table) : ffi_abi.FfiAbiTable
@@ -1386,11 +1621,10 @@
         "x86_64-unknown-linux-gnu"
         false
         (& producer))]
-    [txn (gen.txn (gen.no-faults))]
     [dir
-      (match (pg.begin-scratch! (&mut txn) out)
-        [(StageDir path) path]
-        [(StageFailed why) (io.panic why)])]
+      (match (pg.create-build-scratch! out)
+        [(ScratchOk path) path]
+        [(ScratchErr why) (io.panic why)])]
     [bundle
       (tli.TliBundle
         0
@@ -1462,6 +1696,8 @@
           (fs.path-join out "libsample.a.runtime-inputs"))
         (pg.Component "tlci" "" "")
         (pg.Component "lint" "" "")
+        "0"
+        "0"
         with-c-abi?
         true
         false
@@ -1503,13 +1739,7 @@
     (test_svec.push-ref! (&mut lib.members) "000_sample.o")
     (let
       [result
-        (pg.commit-library!
-          (&mut txn)
-          (&mut lib)
-          (&mut pub)
-          (& prefix)
-          0
-          cancelled?)]
+        (pg.commit-library! (&mut lib) (&mut pub) (& prefix) 0 cancelled?)]
       (test.assert-true (pg.remove-scratch! (& dir)) "cleanup scratch")
       result)))
 
@@ -1546,25 +1776,24 @@
       (test.assert-true (pg.has-c-abi? (& opened)) "opened has c-abi")
       (test.assert-false (gen.absent? (& hdr-path)) "header view exists")
       (test.assert-false (gen.absent? (& man-path)) "manifest view exists")
-      ;; Tampering or removing a conventional view fails closed.
+      ;; Poisoning or deleting conventional views NEVER affects freshness!
+      (write-text (& hdr-path) "/* poisoned */")
+      (test.assert-true
+        (pg.has-runtime? (& (pg.open-library (& arch-path) (& prefix))))
+        "poisoned header view does not invalidate authority")
+      (test.assert-true (gen.remove-file-at! (& out) "sample.h") "rm hdr")
+      (test.assert-true
+        (pg.has-runtime? (& (pg.open-library (& arch-path) (& prefix))))
+        "deleted header view does not invalidate authority")
+      ;; Damaging the authoritative generation file DOES fail closed!
       (let
-        [saved-hdr (read-text (& hdr-path))]
-        (write-text (& hdr-path) "/* tampered */")
+        [gen-man (pg.component-path (& out) (& opened.runtime) 2)]
+        [saved-man (read-text (& gen-man))]
+        (write-text (& gen-man) "tampered\n")
         (test.assert-false
           (pg.has-runtime? (& (pg.open-library (& arch-path) (& prefix))))
-          "tampered header view fails closed")
-        (test.assert-true (gen.remove-file-at! (& out) "sample.h") "rm hdr")
-        (test.assert-false
-          (pg.has-runtime? (& (pg.open-library (& arch-path) (& prefix))))
-          "missing header view fails closed")
-        (write-text (& hdr-path) (& saved-hdr)))
-      (let
-        [saved-man (read-text (& man-path))]
-        (write-text (& man-path) "tampered\n")
-        (test.assert-false
-          (pg.has-runtime? (& (pg.open-library (& arch-path) (& prefix))))
-          "tampered manifest view fails closed")
-        (write-text (& man-path) (& saved-man)))
+          "tampered authoritative generation fails closed")
+        (write-text (& gen-man) (& saved-man)))
       ;; Wrong profile coordinate fails closed.
       (let
         [rel-prefix
@@ -1588,16 +1817,11 @@
       (let
         [retired (pg.open-library (& arch-path) (& prefix))]
         (test.assert-true (pg.has-runtime? (& retired)) "retired opens")
-        (test.assert-false (pg.has-c-abi? (& retired)) "retired has no c-abi"))
-      ;; A stray header beside a 0-export library fails closed.
-      (write-text (& hdr-path) "/* stale */")
-      (test.assert-false
-        (pg.has-runtime? (& (pg.open-library (& arch-path) (& prefix))))
-        "stray header fails closed"))
+        (test.assert-false (pg.has-c-abi? (& retired)) "retired has no c-abi")))
     (remove-tree (& out))))
 
 (test
-  begin-scratch-removes-empty-link-cwd-only
+  create-build-scratch-removes-empty-link-cwd-only
   (let
     [out (temp-dir)]
     [parent (pg.generations-dir (& out))]
@@ -1606,7 +1830,6 @@
     [nonempty-stage (gen.join-child (& parent) ".stage-11-1")]
     [nonempty-cwd (gen.join-child (& nonempty-stage) "o.obj.link-cwd")]
     [keep (gen.join-child (& nonempty-cwd) "keep")]
-    [txn (gen.txn (gen.no-faults))]
     (test.assert-true
       (io.result-unit-ok? (fs.try-mkdir (& parent)))
       "mkdir generations")
@@ -1624,8 +1847,8 @@
       (io.result-unit-ok? (fs.try-mkdir (& nonempty-cwd)))
       "mkdir nonempty link-cwd")
     (write-text (& keep) "keep")
-    (match (pg.begin-scratch! (&mut txn) (& out))
-      [(StageDir scratch)
+    (match (pg.create-build-scratch! (& out))
+      [(ScratchOk scratch)
         (test.assert-true
           (gen.absent? (& empty-stage))
           "stage with empty o.obj.link-cwd removed")
@@ -1634,5 +1857,61 @@
           "stage with nonempty o.obj.link-cwd preserved")
         (expect (& (read-text (& keep))) "keep" "nonempty link-cwd untouched")
         (remove-tree (& scratch))]
-      [(StageFailed why) (test.assert-true false why)])
+      [(ScratchErr why) (test.assert-true false why)])
+    (remove-tree (& out))))
+
+(test
+  package-generation-view-aside-preserves-active-scratch-and-sweeps
+  (let
+    [out (temp-dir)]
+    (match (pg.create-build-scratch! (& out))
+      [(ScratchErr why) (test.assert-true false why)]
+      [(ScratchOk scratch)
+        (let
+          [live-file (gen.join-child (& scratch) "a.s")]
+          (write-text (& live-file) "live-scratch")
+          (match (pg.create-view-aside-dir! (& out))
+            [(ScratchErr why) (test.assert-true false why)]
+            [(ScratchOk aside)
+              ;; Aside dir lives directly under output-dir and NEVER sweeps the
+              ;; caller's active .tl-scratch-* build stage.
+              (expect (& (gen.host-dirname (& aside))) (& out) "aside parent")
+              (test.assert-true
+                (string.is-string-prefix-at
+                  (& (gen.host-basename (& aside)))
+                  ".tl-aside-"
+                  0)
+                "aside prefix")
+              (expect
+                (& (read-text (& live-file)))
+                "live-scratch"
+                "active build scratch preserved")
+              (write-text (& (gen.join-child (& aside) "0")) "old-view")
+              (test.assert-true
+                (pg.remove-scratch! (& aside))
+                "remove aside directory")
+              (test.assert-true (gen.absent? (& aside)) "aside dir gone")
+              (expect
+                (& (read-text (& live-file)))
+                "live-scratch"
+                "active build scratch still intact after aside cleanup")])
+          (test.assert-true
+            (pg.remove-scratch! (& scratch))
+            "remove live scratch"))])
+    ;; Leftover .tl-aside-* directories under output-dir are swept on next scratch.
+    (let
+      [leftover (gen.join-child (& out) ".tl-aside-999-deadbeef-0")]
+      (test.assert-true
+        (io.result-unit-ok? (fs.try-mkdir (& leftover)))
+        "mkdir leftover aside")
+      (write-text (& (gen.join-child (& leftover) "0")) "stale-view")
+      (match (pg.create-build-scratch! (& out))
+        [(ScratchErr why) (test.assert-true false why)]
+        [(ScratchOk next-scratch)
+          (test.assert-true
+            (gen.absent? (& leftover))
+            "leftover aside dir under output-dir swept")
+          (test.assert-true
+            (pg.remove-scratch! (& next-scratch))
+            "remove next scratch")]))
     (remove-tree (& out))))

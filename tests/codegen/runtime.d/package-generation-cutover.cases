@@ -1,0 +1,225 @@
+do none
+target -
+opt 0 2
+
+# #7412 Slice A: authoritative v2 package generation cutover onto #7616 and #7664:
+# - bin & staticlib v2 canonical record hygiene (zero absolute/stage/scratch/cwd paths)
+# - Linux + Windows records coexisting under one profile sharing unchanged host-TLCI
+# - runtime-only, TLCI-only, both-dirty, and no-op (preserving bytes + mtime)
+# - poisoned/deleted conventional views never affect freshness or `run` execution
+# - legacy v1 record triggers full verified rebuild
+# - `run` executes exact verified generation through #7664 snapshot (no scratch leak)
+case package-generation-cutover-bin-and-run
+file app/typelisp.pkg
+(package (name "cutbin") (version "0.1.0") (kind bin) (entry "src/main.tl"))
+end-file
+file app/src/main.tl
+(import stdlib.io)
+(define (main) : i64
+  (io.println "cutover-v1")
+  42)
+end-file
+cwd app
+sh CCV_out="{{dir}}/app/target/dev"
+sh CCV_bin="{{out}}/cutbin{{exe}}"
+sh CCV_rec="{{bin}}.generation"
+
+step initial-bin-build
+exec "{{compiler}}" build --opt-level {{opt}}
+exit 0
+stdout contains Built
+test -s "{{rec}}"
+in file {{rec}}
+contains typelisp package generation v2
+contains kind bin
+contains package cutbin
+contains profile dev
+contains opt {{opt}}
+contains debug 0
+contains inputs 
+contains runtime 
+contains 0755 0
+not-contains {{dir}}
+not-contains target/dev
+not-contains .tl-stage
+not-contains .tl-scratch
+not-contains .tl-snap
+sh stat -c '%i %y' "{{bin}}" "{{out}}/cutbin.s" "{{rec}}" > "{{dir}}/bin.stat"
+
+step bin-noop-preserves-bytes-and-mtime
+exec "{{compiler}}" build --opt-level {{opt}}
+exit 0
+stdout contains Fresh
+stdout not-contains Built
+sh stat -c '%i %y' "{{bin}}" "{{out}}/cutbin.s" "{{rec}}" | cmp "{{dir}}/bin.stat" -
+
+step poisoned-and-deleted-views-do-not-affect-freshness-or-run
+sh printf 'POISONED-BINARY' > "{{bin}}"
+sh rm -f "{{out}}/cutbin.s"
+exec "{{compiler}}" build --opt-level {{opt}}
+exit 0
+stdout contains Fresh
+stdout not-contains Built
+test ! -e "{{out}}/cutbin.s"
+sh grep -Fx 'POISONED-BINARY' "{{bin}}" >/dev/null
+exec "{{compiler}}" run --opt-level {{opt}}
+exit 42
+stdout contains cutover-v1
+stderr empty
+sh grep -Fx 'POISONED-BINARY' "{{bin}}" >/dev/null
+sh test -z "$(find "{{out}}/.generations" -maxdepth 1 -name '.tl-snap-*')"
+
+step deleted-executable-view-still-runs-verified-generation
+sh rm -f "{{bin}}"
+exec "{{compiler}}" run --opt-level {{opt}}
+exit 42
+stdout contains cutover-v1
+stderr empty
+test ! -e "{{bin}}"
+sh test -z "$(find "{{out}}/.generations" -maxdepth 1 -name '.tl-snap-*')"
+
+step legacy-v1-record-triggers-full-rebuild
+sh printf 'typelisp package generation v1\ninputs 0000000000000000000000000000000000000000000000000000000000000000\nend 0000000000000000000000000000000000000000000000000000000000000000\n' > "{{rec}}"
+exec "{{compiler}}" build --opt-level {{opt}}
+exit 0
+stdout contains Built
+in file {{rec}}
+contains typelisp package generation v2
+not-contains typelisp package generation v1
+exec "{{bin}}"
+exit 42
+
+step bin-edit-and-run-no-scratch-in-events
+file app/src/main.tl
+(import stdlib.io)
+(define (main) : i64
+  (io.println "cutover-v2")
+  7)
+end-file
+exec "{{compiler}}" run --opt-level {{opt}} --message-format json > "{{dir}}/run.json" 2> "{{dir}}/run.err"
+exit 7
+in file {{dir}}/run.json
+not-contains .tl-snap
+not-contains .tl-stage
+not-contains .tl-scratch
+not-contains .generations
+in file {{dir}}/run.err
+contains cutover-v2
+not-contains .tl-snap
+
+case package-generation-cutover-staticlib-coexistence-and-sides
+opt -
+file lib/typelisp.pkg
+(package (name "cutlib") (version "0.1.0") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(defmacro (bump [x : Expr]) : Expr `(+ ,x 1))
+(define (val [x : i64]) : i64 (+ (+ x 1) 2))
+end-file
+cwd lib
+sh CCV_out="{{dir}}/lib/target/dev"
+sh CCV_arch="{{out}}/{{lib-prefix}}cutlib{{lib-suffix}}"
+sh CCV_rec="{{arch}}.generation"
+sh CCV_tlci="{{out}}/cutlib.tlci"
+
+step initial-lib-build
+exec "{{compiler}}" build --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 0
+stdout contains Built
+test -s "{{rec}}"
+test -s "{{tlci}}"
+in file {{rec}}
+contains typelisp package generation v2
+contains kind staticlib
+contains package cutlib
+contains profile dev
+contains opt 0
+contains metadata 
+contains runtime 
+contains companion 
+not-contains {{dir}}
+not-contains .tl-stage
+not-contains .tl-scratch
+sh awk '$1 == "companion" { print $2 }' "{{rec}}" > "{{dir}}/tlci.gen.1"
+sh awk '$1 == "runtime" { print $2 }' "{{rec}}" > "{{dir}}/rt.gen.1"
+sh stat -c '%i %y' "{{arch}}" "{{tlci}}" "{{rec}}" > "{{dir}}/lib.stat.1"
+
+step lib-noop-preserves-bytes-and-mtime
+exec "{{compiler}}" build --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 0
+stdout contains Fresh
+stdout not-contains Built
+sh stat -c '%i %y' "{{arch}}" "{{tlci}}" "{{rec}}" | cmp "{{dir}}/lib.stat.1" -
+
+if-host linux
+step linux-and-windows-coexist-sharing-host-tlci
+exec "{{compiler}}" build --target windows-x86_64 --opt-level 0 --no-prebuilt-stdlib
+exit 0
+stdout contains Built
+test -s "{{out}}/cutlib.lib.generation"
+sh awk '$1 == "companion" { print $2 }' "{{out}}/cutlib.lib.generation" > "{{dir}}/tlci.gen.win"
+same "{{dir}}/tlci.gen.1" "{{dir}}/tlci.gen.win"
+sh stat -c '%i %y' "{{tlci}}" > "{{dir}}/tlci.stat.after-win"
+sh sed -n '2p' "{{dir}}/lib.stat.1" | cmp "{{dir}}/tlci.stat.after-win" -
+exec "{{compiler}}" build --target linux-x86_64 --opt-level 0 --no-prebuilt-stdlib
+exit 0
+stdout contains Fresh
+exec "{{compiler}}" build --target windows-x86_64 --opt-level 0 --no-prebuilt-stdlib
+exit 0
+stdout contains Fresh
+end-if
+
+step runtime-only-change-reuses-host-tlci
+exec "{{compiler}}" build --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 0
+in file {{rec}}
+contains opt 2
+sh awk '$1 == "companion" { print $2 }' "{{rec}}" > "{{dir}}/tlci.gen.after-rt"
+sh awk '$1 == "runtime" { print $2 }' "{{rec}}" > "{{dir}}/rt.gen.after-rt"
+same "{{dir}}/tlci.gen.1" "{{dir}}/tlci.gen.after-rt"
+sh ! cmp -s "{{dir}}/rt.gen.1" "{{dir}}/rt.gen.after-rt"
+sh stat -c '%i %y' "{{tlci}}" > "{{dir}}/tlci.stat.after-rt"
+sh sed -n '2p' "{{dir}}/lib.stat.1" | cmp "{{dir}}/tlci.stat.after-rt" -
+sh stat -c '%i %y' "{{arch}}" > "{{dir}}/arch.stat.after-rt"
+
+step tlci-only-edit-reuses-runtime
+file lib/src/lib.tl
+(defmacro (bump [x : Expr]) : Expr `(+ ,x 9))
+(define (val [x : i64]) : i64 (+ (+ x 1) 2))
+end-file
+exec "{{compiler}}" build --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 0
+sh awk '$1 == "companion" { print $2 }' "{{rec}}" > "{{dir}}/tlci.gen.after-tlci"
+sh awk '$1 == "runtime" { print $2 }' "{{rec}}" > "{{dir}}/rt.gen.after-tlci"
+same "{{dir}}/rt.gen.after-rt" "{{dir}}/rt.gen.after-tlci"
+sh ! cmp -s "{{dir}}/tlci.gen.1" "{{dir}}/tlci.gen.after-tlci"
+sh stat -c '%i %y' "{{arch}}" | cmp "{{dir}}/arch.stat.after-rt" -
+
+step both-dirty-edit
+file lib/src/lib.tl
+(defmacro (bump [x : Expr]) : Expr `(+ ,x 10))
+(define (val [x : i64]) : i64 (+ (+ x 3) 4))
+end-file
+exec "{{compiler}}" build --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 0
+sh awk '$1 == "companion" { print $2 }' "{{rec}}" > "{{dir}}/tlci.gen.both"
+sh awk '$1 == "runtime" { print $2 }' "{{rec}}" > "{{dir}}/rt.gen.both"
+sh ! cmp -s "{{dir}}/rt.gen.after-tlci" "{{dir}}/rt.gen.both"
+sh ! cmp -s "{{dir}}/tlci.gen.after-tlci" "{{dir}}/tlci.gen.both"
+
+step poisoned-lib-views-stay-fresh
+sh printf 'POISON-ARCH' > "{{arch}}"
+sh printf 'POISON-TLCI' > "{{tlci}}"
+exec "{{compiler}}" build --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 0
+stdout contains Fresh
+stdout not-contains Built
+
+step legacy-v1-lib-record-rebuilds
+sh printf 'typelisp library generation v1\nmetadata 0000000000000000000000000000000000000000000000000000000000000000 2\n' > "{{rec}}"
+exec "{{compiler}}" build --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 0
+stdout contains Built
+in file {{rec}}
+contains typelisp package generation v2
+not-contains typelisp library generation v1

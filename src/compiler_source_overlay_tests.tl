@@ -3,7 +3,6 @@
 (import stdlib.iterator)
 (cfg test (import build_package_generation as pg))
 (cfg test (import build_package_generation_tests as pgt))
-(cfg test (import build_artifact_generation as gen))
 (cfg test (import stdlib.test))
 (import compiler_check_core as check_core)
 (import compiler_diagnostic as cdiag)
@@ -847,7 +846,7 @@
               (& triple)
               (& archive)
               "resolved"
-              (gen.no-faults)
+              (& (pg.no-publish-faults))
               0))))
       "committed"
       "selected interface")

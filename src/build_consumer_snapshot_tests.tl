@@ -2851,3 +2851,131 @@
       0
       "scratch root empty after multi-poll tests")
     (cleanup-test-tree (& root))))
+
+(test
+  single-executable-run-snapshot-inherit-executes-and-cleans
+  (let
+    [root (make-test-root "typelisp-snap-inherit")]
+    [out-dir (join-path (& root) "out")]
+    [scratch-root (join-path (& root) "scratch")]
+    (make-dir-checked (& out-dir))
+    (make-dir-checked (& scratch-root))
+    (let
+      [exe-bytes (make-test-executable-bytes "#!/bin/sh\nexit $1\n")]
+      [exe-name (test-exec-dest-name "inherit-runner")]
+      [refs
+        (publish-one-component-dir!
+          (& out-dir)
+          "gen-inherit-1"
+          "executable"
+          (& exe-name)
+          rooted.ExecutableFile
+          (byte_buf.as-bytes (& exe-bytes)))]
+      [cfg (snap.default-snapshot-config)]
+      (with
+        ([gen
+            (resolve-refs-checked (& out-dir) (& refs))
+            txn.drop-verified-generation])
+        (match (snap.materialize-run-snapshot!
+          (& scratch-root)
+          (& cfg)
+          (&mut gen)
+          "main-exe"
+          "executable"
+          (& exe-name)
+          rooted.never-cancelled)
+          [(SnapshotErr _) (test.assert-true false "mat inherit ok")]
+          [(SnapshotOkResult snapshot)
+            (let
+              [argv : process.ProcessStringList
+                (cfg
+                  windows
+                  (process.args-cons "/c" (process.args-single "exit /b 0"))
+                  (process.args-single "0"))]
+              [rep : snap.SnapshotProcessReport
+                (snap.run-executable-snapshot-inherit!
+                  snapshot
+                  argv
+                  (process.ProcessNoString)
+                  (process.env-empty)
+                  false
+                  true)]
+              (test.assert-true
+                (snap.process-report-fully-clean? (& rep))
+                "inherit run succeeded and cleaned"))])
+        (match (snap.materialize-run-snapshot!
+          (& scratch-root)
+          (& cfg)
+          (&mut gen)
+          "main-exe"
+          "executable"
+          (& exe-name)
+          rooted.never-cancelled)
+          [(SnapshotErr _) (test.assert-true false "mat inherit nonzero")]
+          [(SnapshotOkResult snapshot)
+            (let
+              [argv : process.ProcessStringList
+                (cfg
+                  windows
+                  (process.args-cons "/c" (process.args-single "exit /b 29"))
+                  (process.args-single "29"))]
+              [rep : snap.SnapshotProcessReport
+                (snap.run-executable-snapshot-inherit!
+                  snapshot
+                  argv
+                  (process.ProcessNoString)
+                  (process.env-empty)
+                  true
+                  true)]
+              (test.assert-true
+                (match rep.status
+                  [(ProcessNonZeroExit code) (= code 29)]
+                  [_ false])
+                "inherit run preserves non-zero exit code")
+              (test.assert-true
+                (snap.cleanup-ok? (& rep.cleanup))
+                "inherit run cleans scratch on non-zero exit"))])
+        (let
+          [fault-cfg
+            (snap.SnapshotConfig
+              (string.copy ".tl-snap")
+              16
+              snap.snapshot-default-max-component-bytes
+              false
+              (snap.RandomScratchNames)
+              (snap.SnapshotFaultProcessStartFailure))]
+          (match (snap.materialize-run-snapshot!
+            (& scratch-root)
+            (& fault-cfg)
+            (&mut gen)
+            "main-exe"
+            "executable"
+            (& exe-name)
+            rooted.never-cancelled)
+            [(SnapshotErr _) (test.assert-true false "mat inherit fault")]
+            [(SnapshotOkResult snapshot)
+              (let
+                [rep : snap.SnapshotProcessReport
+                  (snap.run-executable-snapshot-inherit!
+                    snapshot
+                    (process.args-empty)
+                    (process.ProcessNoString)
+                    (process.env-empty)
+                    false
+                    true)]
+                (test.assert-true
+                  (match rep.status
+                    [(ProcessStartFailed) true]
+                    [_ false])
+                  "inherit run reports start failure")
+                (test.assert-true
+                  rep.has-process-error
+                  "inherit start failure preserves error")
+                (test.assert-true
+                  (snap.cleanup-ok? (& rep.cleanup))
+                  "inherit start failure cleans scratch"))]))))
+    (test.assert-i64-eq
+      (dir-entry-count (& scratch-root))
+      0
+      "scratch root empty after inherit tests")
+    (cleanup-test-tree (& root))))
