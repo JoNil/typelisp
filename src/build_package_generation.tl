@@ -92,7 +92,12 @@
 
 ;: `<output-dir>/.generations`, with the `/` separator of package paths.
 (define (generations-dir [output-dir : (& str)]) : String
-  (cat.str-cat (string.copy output-dir) "/" (string.copy (& generations-child))))
+  (if (string.eq output-dir "")
+    ""
+    (cat.str-cat
+      (string.copy output-dir)
+      "/"
+      (string.copy (& generations-child)))))
 
 (define (opt-level-token [opt-level : i64]) : String
   (cond
@@ -159,16 +164,6 @@
     (sha.Sha256Digest (sha.digest-bytes (& b.digest)))
     (copy-mode (& b.mode))
     b.verifier-tag))
-
-(define (copy-txn-bindings [bs : (& (__tl_dyn-array txn.ComponentBinding))]) : (__tl_dyn-array
-    txn.ComponentBinding)
-  (let
-    [n : i64 (array-length (deref bs))]
-    [out : (__tl_dyn-array txn.ComponentBinding)
-      (__tl_make-array txn.ComponentBinding n)]
-    (for [i (iterator.range 0 n)]
-      (set! (array-ref out i) (copy-txn-binding (& (array-ref (deref bs) i)))))
-    out))
 
 (define (copy-record-meta [m : (& RecordMeta)]) : RecordMeta
   (RecordMeta
@@ -775,6 +770,74 @@
         [(Admitted _) (txn.VerifierDecision.VerifierAccept 0)]
         [_ (txn.VerifierDecision.VerifierReject 4)]))))
 
+(define (outcome-to-failure [outcome : rooted.Outcome]) : txn.StageFailureKind
+  (match outcome
+    [(Cancelled) (txn.StageFailureKind.Cancelled)]
+    [_ (txn.StageFailureKind.RootedError outcome)]))
+
+(define (open-guarded-dir! [dir : (& str)] [cancel : (-> bool)]) : gen.Generations
+  (when
+    (string.eq dir "")
+    (return (gen.Generations.OpenFailed rooted.InvalidComponent)))
+  (when (cancel) (return (gen.Generations.OpenFailed rooted.Cancelled)))
+  (let
+    [base : rooted.Directory (gen.inspect-root dir)]
+    [ok : rooted.Outcome (gen.dir-outcome (& base))]
+    (if (rooted.ok? ok)
+      (if (cancel)
+        (begin
+          (gen.close-dir! (&mut base))
+          (rooted.drop-directory base)
+          (gen.Generations.OpenFailed rooted.Cancelled))
+        (gen.Generations.Opened base))
+      (begin
+        (rooted.drop-directory base)
+        (gen.Generations.OpenFailed ok)))))
+
+(define (open-generations-dir!
+  [output-dir : (& str)]
+  [create? : bool]
+  [cancel : (-> bool)]) : gen.Generations
+  (with
+    ([base
+        (match (open-guarded-dir! output-dir cancel)
+          [(Opened d) d]
+          [(OpenFailed o) (return (gen.Generations.OpenFailed o))])
+        rooted.drop-directory])
+    (let
+      [d0 : rooted.Directory
+        (rooted.reopen-directory (& base) (& generations-child) cancel)]
+      [d1 : rooted.Directory
+        (match (gen.dir-outcome (& d0))
+          [(NotFound)
+            (if create?
+              (begin
+                (rooted.drop-directory d0)
+                (let
+                  [created : rooted.Directory
+                    (rooted.create-directory
+                      (& base)
+                      (& generations-child)
+                      cancel)]
+                  (match (gen.dir-outcome (& created))
+                    [(AlreadyExists)
+                      (rooted.drop-directory created)
+                      (rooted.reopen-directory
+                        (& base)
+                        (& generations-child)
+                        cancel)]
+                    [_ created])))
+              d0)]
+          [_ d0])]
+      [closed : rooted.Outcome (rooted.close-directory! (&mut base))]
+      [res : rooted.Outcome
+        (gen.checked-outcome (rooted.Status (gen.dir-outcome (& d1)) closed))]
+      (if (rooted.ok? res)
+        (gen.Generations.Opened d1)
+        (begin
+          (rooted.drop-directory d1)
+          (gen.Generations.OpenFailed res))))))
+
 (define (resolve-section-generation!
   [output-dir : (& str)]
   [bindings : (& (__tl_dyn-array txn.ComponentBinding))]
@@ -791,33 +854,30 @@
           rooted.Closed
           0))))
   (let
-    [gen-root-path : String (generations-dir output-dir)]
     [refs : (__tl_dyn-array txn.RecordSupportRef)
       (bindings->support-refs bindings)]
     (with
       ([gen-dir
-          (rooted.open-root (& gen-root-path) cancel)
+          (match (open-generations-dir! output-dir false cancel)
+            [(Opened d) d]
+            [(OpenFailed o)
+              (return
+                (txn.ResolveSupportResult.ResolveSupportErr
+                  (txn.SupportVerifyReport
+                    false
+                    (outcome-to-failure o)
+                    -1
+                    0
+                    rooted.Closed
+                    0)))])
           rooted.drop-directory])
-      (let
-        [status : rooted.Status (rooted.directory-status (& gen-dir))]
-        (unless
-          (rooted.ok? status.operation)
-          (return
-            (txn.ResolveSupportResult.ResolveSupportErr
-              (txn.SupportVerifyReport
-                false
-                (txn.StageFailureKind.RootedError status.operation)
-                -1
-                0
-                status.close
-                0))))
-        (txn.resolve-record-support-refs!
-          (& gen-dir)
-          (& refs)
-          0
-          txn.accept-all-verifier
-          txn.accept-all-cross-verifier
-          cancel)))))
+      (txn.resolve-record-support-refs!
+        (& gen-dir)
+        (& refs)
+        0
+        txn.accept-all-verifier
+        txn.accept-all-cross-verifier
+        cancel))))
 
 (defenum ReadGenBytesResult
   (GenBytesOk (__tl_dyn-array u8))
@@ -968,7 +1028,9 @@
               (cond
                 [(gen.record-stage? n (& record-suffix))
                   (gen.ignore (gen.remove-file-in! (& root) n))]
-                [(string.is-string-prefix-at n ".tl-stage-" 0)
+                [(or
+                    (string.is-string-prefix-at n ".tl-stage-" 0)
+                    (string.is-string-prefix-at n ".tl-aside-" 0))
                   (gen.ignore (remove-stage-in! (& root) n))]
                 [else unit])))]
         [(Unlisted) unit])
@@ -987,16 +1049,6 @@
             [(Unlisted) unit])
           (gen.close-dir! (&mut gdir))))
       (gen.close-dir! (&mut root)))))
-
-(define (ensure-generations-dir! [output-dir : (& str)]) : String
-  (let
-    [gdir : String (generations-dir output-dir)]
-    (match (fs.try-mkdir-if-missing output-dir)
-      [(ErrIoUnit e) (return (io.error-message e))]
-      [(OkIoUnit) unit])
-    (match (fs.try-mkdir-if-missing (& gdir))
-      [(ErrIoUnit e) (io.error-message e)]
-      [(OkIoUnit) ""])))
 
 (define (hex-nibble-char [n : i64]) : u8
   (cast
@@ -1030,66 +1082,118 @@
 ;: Create an exclusive private build scratch directory beneath
 ;: `<output-dir>/.generations` after sweeping any leftover crashed stages.
 (define (create-build-scratch! [output-dir : (& str)]) : ScratchResult
-  (let
-    [mkerr : String (ensure-generations-dir! output-dir)]
-    (unless (string.eq (& mkerr) "") (return (ScratchErr mkerr))))
-  (sweep-leftover-stages! output-dir)
-  (let
-    [gdir-path : String (generations-dir output-dir)]
-    (with
-      ([gdir
-          (rooted.open-root (& gdir-path) never-cancel)
-          rooted.drop-directory])
-      (let
-        [st : rooted.Status (rooted.directory-status (& gdir))]
-        (unless
-          (rooted.ok? st.operation)
-          (return (ScratchErr "cannot open generations directory")))
-        (for [attempt (iterator.range 0 16)]
+  (with
+    ([gdir
+        (match (open-generations-dir! output-dir true never-cancel)
+          [(Opened d) d]
+          [(OpenFailed _)
+            (return (ScratchErr "cannot open generations directory"))])
+        rooted.drop-directory])
+    (sweep-leftover-stages! output-dir)
+    (let
+      [gdir-path : String (gen.join-child output-dir (& generations-child))]
+      (for [attempt (iterator.range 0 16)]
+        (let
+          [hex : String (random-hex-suffix)]
+          (when
+            (string.eq (& hex) "")
+            (return (ScratchErr "cannot obtain stage entropy")))
           (let
-            [hex : String (random-hex-suffix)]
-            (when
-              (string.eq (& hex) "")
-              (return (ScratchErr "cannot obtain stage entropy")))
+            [name : String
+              (cat.str-cat
+                ".tl-scratch-"
+                (string.int->string (fs.process-id))
+                "-"
+                hex
+                "-"
+                (string.int->string attempt))]
+            (with
+              ([created
+                  (rooted.create-directory (& gdir) (& name) never-cancel)
+                  rooted.drop-directory])
+              (let
+                [cst : rooted.Status (rooted.directory-status (& created))]
+                (when
+                  (rooted.ok? cst.operation)
+                  (gen.close-dir! (&mut created))
+                  (gen.close-dir! (&mut gdir))
+                  (return (ScratchOk (gen.join-child (& gdir-path) (& name)))))
+                (unless
+                  (match cst.operation
+                    [(AlreadyExists) true]
+                    [_ false])
+                  (return (ScratchErr "cannot create scratch directory"))))))))
+      (ScratchErr "exhausted scratch directory creation retries"))))
+
+;: Create an exclusive `.tl-aside-*` directory directly beneath the guarded
+;: `output-dir` without sweeping active `.tl-scratch-*` build stages.
+(define (create-view-aside-dir! [output-dir : (& str)]) : ScratchResult
+  (with
+    ([root
+        (match (open-guarded-dir! output-dir never-cancel)
+          [(Opened d) d]
+          [(OpenFailed _) (return (ScratchErr "cannot open output directory"))])
+        rooted.drop-directory])
+    (for [attempt (iterator.range 0 16)]
+      (let
+        [hex : String (random-hex-suffix)]
+        (when
+          (string.eq (& hex) "")
+          (return (ScratchErr "cannot obtain aside directory entropy")))
+        (let
+          [name : String
+            (cat.str-cat
+              ".tl-aside-"
+              (string.int->string (fs.process-id))
+              "-"
+              hex
+              "-"
+              (string.int->string attempt))]
+          (with
+            ([created
+                (rooted.create-directory (& root) (& name) never-cancel)
+                rooted.drop-directory])
             (let
-              [name : String
-                (cat.str-cat
-                  ".tl-scratch-"
-                  (string.int->string (fs.process-id))
-                  "-"
-                  hex
-                  "-"
-                  (string.int->string attempt))]
-              (with
-                ([created
-                    (rooted.create-directory (& gdir) (& name) never-cancel)
-                    rooted.drop-directory])
-                (let
-                  [cst : rooted.Status (rooted.directory-status (& created))]
-                  (when
-                    (rooted.ok? cst.operation)
-                    (gen.close-dir! (&mut created))
-                    (return (ScratchOk (gen.join-child (& gdir-path) (& name)))))
-                  (unless
-                    (match cst.operation
-                      [(AlreadyExists) true]
-                      [_ false])
-                    (return (ScratchErr "cannot create scratch directory"))))))))
-        (ScratchErr "exhausted scratch directory creation retries")))))
+              [cst : rooted.Status (rooted.directory-status (& created))]
+              (when
+                (rooted.ok? cst.operation)
+                (gen.close-dir! (&mut created))
+                (gen.close-dir! (&mut root))
+                (return (ScratchOk (gen.join-child output-dir (& name)))))
+              (unless
+                (match cst.operation
+                  [(AlreadyExists) true]
+                  [_ false])
+                (return (ScratchErr "cannot create view aside directory"))))))))
+    (ScratchErr "exhausted view aside directory creation retries")))
 
 (define (remove-scratch! [path : (& str)]) : bool
   (let
     [parent (gen.host-dirname path)]
     [name (gen.host-basename path)]
-    (with
-      ([r (gen.inspect-root (& parent)) rooted.drop-directory])
-      (match (gen.dir-outcome (& r))
-        [(NotFound) true]
-        [(Ok)
+    (unless (gen.safe-component? (& name)) (return false))
+    (if (string.eq (& (gen.host-basename (& parent))) (& generations-child))
+      (let
+        [out-dir (gen.host-dirname (& parent))]
+        (with
+          ([gdir
+              (match (open-generations-dir! (& out-dir) false never-cancel)
+                [(Opened d) d]
+                [(OpenFailed (NotFound)) (return true)]
+                [(OpenFailed _) (return false)])
+              rooted.drop-directory])
           (and
-            (remove-stage-in! (& r) (& name))
-            (rooted.ok? (rooted.close-directory! (&mut r))))]
-        [_ false]))))
+            (remove-stage-in! (& gdir) (& name))
+            (rooted.ok? (rooted.close-directory! (&mut gdir))))))
+      (with
+        ([r (gen.inspect-root (& parent)) rooted.drop-directory])
+        (match (gen.dir-outcome (& r))
+          [(NotFound) true]
+          [(Ok)
+            (and
+              (remove-stage-in! (& r) (& name))
+              (rooted.ok? (rooted.close-directory! (&mut r))))]
+          [_ false])))))
 
 ;: Specification of one scratch component to publish via `#7616`.
 (defstruct ScratchItem
@@ -1103,12 +1207,15 @@
   (SupportSideErr String))
 
 (define (remove-corrupt-generation-dir!
-  [gen-root-path : (& str)]
+  [output-dir : (& str)]
   [dir-name : (& str)]) : bool
   (when (not (gen.hex-digest? dir-name)) (return false))
   (with
-    ([root (gen.inspect-root gen-root-path) rooted.drop-directory])
-    (unless (rooted.ok? (gen.dir-outcome (& root))) (return false))
+    ([root
+        (match (open-generations-dir! output-dir false never-cancel)
+          [(Opened d) d]
+          [(OpenFailed _) (return false)])
+        rooted.drop-directory])
     (let
       [ok : bool (gen.remove-generation-in! (& root) dir-name)]
       (and ok (rooted.ok? (rooted.close-directory! (&mut root)))))))
@@ -1119,7 +1226,7 @@
   (OnceErr String))
 
 (define (publish-support-once!
-  [gen-root-path : (& str)]
+  [output-dir : (& str)]
   [scratch-dir : (& str)]
   [items : (& (__tl_dyn-array ScratchItem))]
   [faults : (& PublishFaults)]
@@ -1144,134 +1251,155 @@
       [(PlanOk plan)
         (let
           [scfg : txn.StageConfig (stage-config-with-fault (& faults.stage))]
-          (match (txn.begin-stage gen-root-path (& scfg) (& plan) cancel)
-            [(BeginStageErr rep)
-              (OnceErr (format-stage-failure (& rep.primary)))]
-            [(BeginStageOk begun)
-              (match (txn.begin-populating begun cancel)
-                [(PopulatingErr rep)
-                  (OnceErr (format-stage-failure (& rep.primary)))]
-                [(PopulatingOk pop0)
+          [gdir : rooted.Directory
+            (match (open-generations-dir! output-dir true cancel)
+              [(Opened d) d]
+              [(OpenFailed o)
+                (return
+                  (OnceErr (format-stage-failure (& (outcome-to-failure o)))))])]
+          [scratch-base : String (gen.host-basename scratch-dir)]
+          (with
+            ([sdir
+                (if (gen.safe-component? (& scratch-base))
                   (let
-                    [pop : txn.PopulatingStage pop0]
-                    [imp-err : String ""]
-                    (with
-                      ([sdir
-                          (rooted.open-root scratch-dir cancel)
-                          rooted.drop-directory])
-                      (let
-                        [sst : rooted.Status (rooted.directory-status (& sdir))]
-                        (if (not (rooted.ok? sst.operation))
-                          (set! imp-err "cannot open build scratch directory")
-                          (for [i (iterator.range 0 n)]
-                            (when
-                              (string.eq (& imp-err) "")
+                    [cand : rooted.Directory
+                      (rooted.reopen-directory (& gdir) (& scratch-base) cancel)]
+                    (match (gen.dir-outcome (& cand))
+                      [(Ok) cand]
+                      [(NotFound)
+                        (rooted.drop-directory cand)
+                        (gen.inspect-root scratch-dir)]
+                      [_ cand]))
+                  (gen.inspect-root scratch-dir))
+                rooted.drop-directory])
+            (let
+              [sst : rooted.Status (rooted.directory-status (& sdir))]
+              (unless
+                (rooted.ok? sst.operation)
+                (let
+                  [_ : rooted.Outcome (rooted.close-directory! (&mut gdir))]
+                  (rooted.drop-directory gdir)
+                  (return (OnceErr "cannot open build scratch directory")))))
+            (match (txn.begin-stage-with-parent! gdir (& scfg) (& plan) cancel)
+              [(BeginStageErr rep)
+                (OnceErr (format-stage-failure (& rep.primary)))]
+              [(BeginStageOk begun)
+                (match (txn.begin-populating begun cancel)
+                  [(PopulatingErr rep)
+                    (OnceErr (format-stage-failure (& rep.primary)))]
+                  [(PopulatingOk pop0)
+                    (let
+                      [pop : txn.PopulatingStage pop0]
+                      [imp-err : String ""]
+                      (for [i (iterator.range 0 n)]
+                        (when
+                          (string.eq (& imp-err) "")
+                          (let
+                            [irep : txn.StageReport
+                              (txn.import-component-from-scratch!
+                                (&mut pop)
+                                (& (array-ref (deref items) i).role)
+                                (& sdir)
+                                (& (array-ref (deref items) i).scratch-name)
+                                cancel)]
+                            (unless
+                              (txn.report-ok? (& irep))
+                              (set!
+                                imp-err
+                                (format-stage-failure (& irep.primary))))
+                            unit)))
+                      (gen.close-dir! (&mut sdir))
+                      (unless
+                        (string.eq (& imp-err) "")
+                        (let
+                          [_ : txn.CleanupReport (txn.abort-populating! pop)]
+                          (return (OnceErr imp-err))))
+                      (match (txn.seal-stage pop cancel)
+                        [(SealStageErr rep)
+                          (OnceErr (format-stage-failure (& rep.primary)))]
+                        [(SealStageOk sealed)
+                          (match (txn.verify-stage
+                            sealed
+                            txn.accept-all-verifier
+                            cancel)
+                            [(VerifyStageErr rep)
+                              (OnceErr
+                                (format-stage-failure
+                                  (if (txn.failure-ref-ok? (& rep.primary))
+                                    (& rep.verification)
+                                    (& rep.primary))))]
+                            [(VerifyStageOk verified)
                               (let
-                                [irep : txn.StageReport
-                                  (txn.import-component-from-scratch!
-                                    (&mut pop)
-                                    (& (array-ref (deref items) i).role)
-                                    (& sdir)
-                                    (& (array-ref (deref items) i).scratch-name)
-                                    cancel)]
-                                (unless
-                                  (txn.report-ok? (& irep))
-                                  (set!
-                                    imp-err
-                                    (format-stage-failure (& irep.primary))))
-                                unit))))
-                        (gen.close-dir! (&mut sdir))))
-                    (unless
-                      (string.eq (& imp-err) "")
-                      (let
-                        [_ : txn.CleanupReport (txn.abort-populating! pop)]
-                        (return (OnceErr imp-err))))
-                    (match (txn.seal-stage pop cancel)
-                      [(SealStageErr rep)
-                        (OnceErr (format-stage-failure (& rep.primary)))]
-                      [(SealStageOk sealed)
-                        (match (txn.verify-stage
-                          sealed
-                          txn.accept-all-verifier
-                          cancel)
-                          [(VerifyStageErr rep)
-                            (OnceErr
-                              (format-stage-failure
-                                (if (txn.failure-ref-ok? (& rep.primary))
-                                  (& rep.verification)
-                                  (& rep.primary))))]
-                          [(VerifyStageOk verified)
-                            (let
-                              [gen-id : String
-                                (match (txn.canonical-bindings-digest
-                                  (& verified))
-                                  [(Sha256FinalizeOk d) (sha.to-hex (& d))]
-                                  [(Sha256FinalizeErr _) ""])]
-                              (when
-                                (string.eq (& gen-id) "")
+                                [gen-id : String
+                                  (match (txn.canonical-bindings-digest
+                                    (& verified))
+                                    [(Sha256FinalizeOk d) (sha.to-hex (& d))]
+                                    [(Sha256FinalizeErr _) ""])]
+                                (when
+                                  (string.eq (& gen-id) "")
+                                  (let
+                                    [_ : txn.CleanupReport
+                                      (txn.abort-verified! verified)]
+                                    (return
+                                      (OnceErr
+                                        "failed to hash verified generation"))))
                                 (let
-                                  [_ : txn.CleanupReport
-                                    (txn.abort-verified! verified)]
-                                  (return
-                                    (OnceErr
-                                      "failed to hash verified generation"))))
-                              (let
-                                [preq : txn.SupportPublishRequest
-                                  (txn.SupportPublishRequest
-                                    (txn.SupportRepresentation.SupportDirectory
-                                      (string.copy (& gen-id)))
-                                    (txn.Durability.Visible)
-                                    (match faults.support
-                                      [(SupportFaultNone)
-                                        (txn.SupportPublishFault.SupportFaultNone)]
-                                      [(SupportFaultPublishIoFailure)
-                                        (txn.SupportPublishFault.SupportFaultPublishIoFailure)]
-                                      [(SupportFaultPublishPermissionDenied)
-                                        (txn.SupportPublishFault.SupportFaultPublishPermissionDenied)]
-                                      [(SupportFaultCrossVerifyReject)
-                                        (txn.SupportPublishFault.SupportFaultCrossVerifyReject)]
-                                      [_
-                                        (txn.SupportPublishFault.SupportFaultNone)]))]
-                                (match (txn.publish-support!
-                                  verified
-                                  (& preq)
-                                  txn.accept-all-verifier
-                                  txn.accept-all-cross-verifier
-                                  cancel)
-                                  [(PublishSupportOk pub)
-                                    (let
-                                      [count : i64
-                                        (txn.published-support-component-count
-                                          (& pub))]
-                                      [out : (__tl_dyn-array
-                                        txn.ComponentBinding)
-                                        (__tl_make-array
-                                          txn.ComponentBinding
-                                          count)]
-                                      (for [i (iterator.range 0 count)]
-                                        (set!
-                                          (array-ref out i)
-                                          (copy-txn-binding
-                                            (txn.published-support-binding-at
-                                              (& pub)
-                                              i))))
+                                  [preq : txn.SupportPublishRequest
+                                    (txn.SupportPublishRequest
+                                      (txn.SupportRepresentation.SupportDirectory
+                                        (string.copy (& gen-id)))
+                                      (txn.Durability.Visible)
+                                      (match faults.support
+                                        [(SupportFaultNone)
+                                          (txn.SupportPublishFault.SupportFaultNone)]
+                                        [(SupportFaultPublishIoFailure)
+                                          (txn.SupportPublishFault.SupportFaultPublishIoFailure)]
+                                        [(SupportFaultPublishPermissionDenied)
+                                          (txn.SupportPublishFault.SupportFaultPublishPermissionDenied)]
+                                        [(SupportFaultCrossVerifyReject)
+                                          (txn.SupportPublishFault.SupportFaultCrossVerifyReject)]
+                                        [_
+                                          (txn.SupportPublishFault.SupportFaultNone)]))]
+                                  (match (txn.publish-support!
+                                    verified
+                                    (& preq)
+                                    txn.accept-all-verifier
+                                    txn.accept-all-cross-verifier
+                                    cancel)
+                                    [(PublishSupportOk pub)
                                       (let
-                                        [_ : rooted.Outcome
-                                          (txn.abort-published-support! pub)]
-                                        (OnceOk out)))]
-                                  [(PublishSupportErr rep)
-                                    (let
-                                      [why : String
-                                        (format-stage-failure
-                                          (if (txn.failure-ref-ok?
-                                            (& rep.primary))
-                                            (& rep.collision-detail)
-                                            (& rep.primary)))]
-                                      (if (match rep.status
-                                        [(SupportConflictCorruptWinner) true]
-                                        [_ false])
-                                        (OnceCorrupt gen-id why)
-                                        (OnceErr why)))])))])]))])]))])))
+                                        [count : i64
+                                          (txn.published-support-component-count
+                                            (& pub))]
+                                        [out : (__tl_dyn-array
+                                          txn.ComponentBinding)
+                                          (__tl_make-array
+                                            txn.ComponentBinding
+                                            count)]
+                                        (for [i (iterator.range 0 count)]
+                                          (set!
+                                            (array-ref out i)
+                                            (copy-txn-binding
+                                              (txn.published-support-binding-at
+                                                (& pub)
+                                                i))))
+                                        (let
+                                          [_ : rooted.Outcome
+                                            (txn.abort-published-support! pub)]
+                                          (OnceOk out)))]
+                                    [(PublishSupportErr rep)
+                                      (let
+                                        [why : String
+                                          (format-stage-failure
+                                            (if (txn.failure-ref-ok?
+                                              (& rep.primary))
+                                              (& rep.collision-detail)
+                                              (& rep.primary)))]
+                                        (if (match rep.status
+                                          [(SupportConflictCorruptWinner) true]
+                                          [_ false])
+                                          (OnceCorrupt gen-id why)
+                                          (OnceErr why)))])))])]))])])))])))
 
 ;: Publish an immutable support generation under `<output-dir>/.generations`
 ;: via `#7616` no-replace publication. Under the exclusive profile lock, if an
@@ -1284,31 +1412,21 @@
   [items : (& (__tl_dyn-array ScratchItem))]
   [faults : (& PublishFaults)]
   [cancel : (-> bool)]) : PublishSupportSideResult
-  (let
-    [mkerr : String (ensure-generations-dir! output-dir)]
-    (unless (string.eq (& mkerr) "") (return (SupportSideErr mkerr))))
-  (let
-    [gen-root-path : String (generations-dir output-dir)]
-    (match (publish-support-once!
-      (& gen-root-path)
-      scratch-dir
-      items
-      faults
-      cancel)
-      [(OnceOk bs) (SupportSideOk bs)]
-      [(OnceErr why) (SupportSideErr why)]
-      [(OnceCorrupt corrupt-dir why)
-        (if (remove-corrupt-generation-dir! (& gen-root-path) (& corrupt-dir))
-          (match (publish-support-once!
-            (& gen-root-path)
-            scratch-dir
-            items
-            faults
-            cancel)
-            [(OnceOk bs) (SupportSideOk bs)]
-            [(OnceCorrupt _ why2) (SupportSideErr why2)]
-            [(OnceErr why2) (SupportSideErr why2)])
-          (SupportSideErr why))])))
+  (match (publish-support-once! output-dir scratch-dir items faults cancel)
+    [(OnceOk bs) (SupportSideOk bs)]
+    [(OnceErr why) (SupportSideErr why)]
+    [(OnceCorrupt corrupt-dir why)
+      (if (remove-corrupt-generation-dir! output-dir (& corrupt-dir))
+        (match (publish-support-once!
+          output-dir
+          scratch-dir
+          items
+          faults
+          cancel)
+          [(OnceOk bs) (SupportSideOk bs)]
+          [(OnceCorrupt _ why2) (SupportSideErr why2)]
+          [(OnceErr why2) (SupportSideErr why2)])
+        (SupportSideErr why))]))
 
 (define (commit-authoritative-record!
   [output-dir : (& str)]
@@ -1336,7 +1454,12 @@
       [(PlanOk plan)
         (let
           [scfg : txn.StageConfig (txn.default-stage-config)]
-          (match (txn.begin-stage output-dir (& scfg) (& plan) cancel)
+          [parent : rooted.Directory
+            (match (open-guarded-dir! output-dir cancel)
+              [(Opened d) d]
+              [(OpenFailed o)
+                (return (format-stage-failure (& (outcome-to-failure o))))])]
+          (match (txn.begin-stage-with-parent! parent (& scfg) (& plan) cancel)
             [(BeginStageErr rep) (format-stage-failure (& rep.primary))]
             [(BeginStageOk begun)
               (match (txn.begin-populating begun cancel)
@@ -1462,7 +1585,12 @@
       [(PlanOk plan)
         (let
           [scfg : txn.StageConfig (txn.default-stage-config)]
-          (match (txn.begin-stage view-dir (& scfg) (& plan) cancel)
+          [parent : rooted.Directory
+            (match (open-guarded-dir! view-dir cancel)
+              [(Opened d) d]
+              [(OpenFailed o)
+                (return (format-stage-failure (& (outcome-to-failure o))))])]
+          (match (txn.begin-stage-with-parent! parent (& scfg) (& plan) cancel)
             [(BeginStageErr rep) (format-stage-failure (& rep.primary))]
             [(BeginStageOk begun)
               (match (txn.begin-populating begun cancel)
@@ -1606,19 +1734,32 @@
 
 (define (retire-view! [path : (& str)]) : String
   (when (string.eq path "") (return ""))
-  (match (fs.try-remove-file-if-exists path)
-    [(OkIoUnit) ""]
-    [(ErrIoUnit err)
-      (if (cfg
-        windows
-        (and
-          (match (& err)
-            [(IoPermissionDenied _) true]
-            [_ false])
-          (io.result-unit-ok? (fs.try-remove-read-only-file path)))
-        false)
-        ""
-        (io.error-message err))]))
+  (let
+    [dir : String (gen.host-dirname path)]
+    [name : String (gen.host-basename path)]
+    (unless (gen.safe-component? (& name)) (return "unsafe view name"))
+    (with
+      ([root
+          (match (open-guarded-dir! (& dir) never-cancel)
+            [(Opened d) d]
+            [(OpenFailed (NotFound)) (return "")]
+            [(OpenFailed o)
+              (return (format-stage-failure (& (outcome-to-failure o))))])
+          rooted.drop-directory])
+      (gen.close-dir! (&mut root)))
+    (match (fs.try-remove-file-if-exists path)
+      [(OkIoUnit) ""]
+      [(ErrIoUnit err)
+        (if (cfg
+          windows
+          (and
+            (match (& err)
+              [(IoPermissionDenied _) true]
+              [_ false])
+            (io.result-unit-ok? (fs.try-remove-read-only-file path)))
+          false)
+          ""
+          (io.error-message err))])))
 
 ;; ============================================================================
 ;; Executable (`bin`) Freshness & Publication via #7616
@@ -1785,7 +1926,7 @@
                       "injected view failure"
                       (cfg
                         windows
-                        (match (create-build-scratch! (& pub.output-dir))
+                        (match (create-view-aside-dir! (& pub.output-dir))
                           [(ScratchErr serr) serr]
                           [(ScratchOk aside)
                             (let
@@ -1992,12 +2133,6 @@
 (define (has-c-abi? [lib : (& Library)]) : bool
   (= (array-length lib.runtime) 4))
 
-(define (c-header-view-path [dir : (& str)] [package : (& str)]) : String
-  (gen.join-child dir (& (cat.str-cat (string.copy package) ".h"))))
-
-(define (c-manifest-view-path [dir : (& str)] [package : (& str)]) : String
-  (gen.join-child dir (& (cat.str-cat (string.copy package) ".c-abi-manifest"))))
-
 (define (archive-digest [lib : (& Library)]) : String
   (if (has-runtime? lib)
     (string.copy (& (array-ref lib.runtime 0).digest))
@@ -2007,7 +2142,7 @@
   [output-dir : (& str)]
   [bindings : (& (__tl_dyn-array gen.Binding))]
   [i : i64]) : String
-  (fs.path-join
+  (gen.join-child
     (& (generation-dir output-dir bindings))
     (& (array-ref (deref bindings) i).name)))
 
@@ -2020,7 +2155,7 @@
       (string.copy path)
       (string.copy (& lib.head))
       (string.copy (& (array-ref lib.metadata 0).digest))
-      (component-path (& (fs.dirname path)) (& lib.runtime) 0)
+      (component-path (& (gen.host-dirname path)) (& lib.runtime) 0)
       (array-ref lib.runtime 0).size
       (archive-digest lib))
     (pa.unbound "")))
@@ -2135,15 +2270,6 @@
         (field "lint" (string.copy (& lib.lint)))
         (field "lint-sha256" (lint-evidence lib)))]
     (cat.str-cat (string.copy (& body)) (field "result" (digest (& body))))))
-
-(define (txn-bindings-eq?
-  [a : (& (__tl_dyn-array txn.ComponentBinding))]
-  [b : (& (__tl_dyn-array txn.ComponentBinding))]) : bool
-  (let
-    [n : i64 (array-length (deref a))]
-    (when (!= n (array-length (deref b))) (return false))
-    (all? [i (iterator.range 0 n)]
-      (txn.binding-eq? (& (array-ref (deref a) i)) (& (array-ref (deref b) i))))))
 
 (define (library-metadata [dir : (& str)] [path : (& str)]) : Library
   (match (gen.read-small path max-record-bytes)
@@ -2793,110 +2919,80 @@
     [cancel
       (lambda () : bool
         (cancelled? mask))]
-    [tli-digest
-      (match (gen.read-small (& pub.interface.scratch) codec.tli-max-file-bytes)
-        [(FileBytes bytes)
-          (let
-            [buf (byte_buf.from-array bytes)]
-            (gen.bytes-digest (byte_buf.as-bytes (& buf))))]
-        [(FileMissing) (return (CommitFailed "missing staged interface"))]
-        [(or (FileBad why) (FileFailed why)) (return (CommitFailed why))])]
-    (set!
-      pub.interface-dirty
-      (or
-        (= (array-length lib.metadata) 0)
-        (not (string.eq (& tli-digest) (& (array-ref lib.metadata 0).digest)))))
-    ;; 1. Runtime (native) support generation: publish via #7616 if dirty, else
-    ;;    verify retained generation via #7616 resolve-record-support-refs!.
+    (with
+      ([guard
+          (match (open-generations-dir! (& dir) true cancel)
+            [(Opened d) d]
+            [(OpenFailed o)
+              (return
+                (library-commit-error
+                  (format-stage-failure (& (outcome-to-failure o)))
+                  mask
+                  cancelled?))])
+          rooted.drop-directory])
+      (gen.close-dir! (&mut guard)))
     (let
-      [rt-bindings : (__tl_dyn-array txn.ComponentBinding)
-        (__tl_make-array txn.ComponentBinding 0)]
-      (cond
-        [(string.eq (& lib.native) "")
-          (set! lib.runtime (__tl_make-array gen.Binding 0))]
-        [pub.native-dirty
-          (let
-            [items : (__tl_dyn-array ScratchItem)
-              (__tl_make-array
-                ScratchItem
-                (if pub.has-c-abi
-                  4
-                  2))]
-            (set!
-              (array-ref items 0)
-              (ScratchItem
-                "archive"
-                (gen.host-basename (& pub.archive.scratch))
-                (gen.host-basename (& pub.archive.scratch))
-                rooted.RegularFile))
-            (set!
-              (array-ref items 1)
-              (ScratchItem
-                "assembly"
-                (gen.host-basename (& pub.assembly.scratch))
-                (gen.host-basename (& pub.assembly.scratch))
-                rooted.RegularFile))
-            (when
-              pub.has-c-abi
-              (set!
-                (array-ref items 2)
-                (ScratchItem
-                  "c-abi-manifest"
-                  (gen.host-basename (& pub.c-manifest.scratch))
-                  (gen.host-basename (& pub.c-manifest.scratch))
-                  rooted.RegularFile))
-              (set!
-                (array-ref items 3)
-                (ScratchItem
-                  "c-header"
-                  (gen.host-basename (& pub.c-header.scratch))
-                  (gen.host-basename (& pub.c-header.scratch))
-                  rooted.RegularFile)))
-            (match (publish-support-generation!
-              (& dir)
-              (& scratch-dir)
-              (& items)
-              faults
-              cancel)
-              [(SupportSideErr why)
-                (return (library-commit-error why mask cancelled?))]
-              [(SupportSideOk bs)
-                (set! rt-bindings bs)
-                (set! lib.runtime (txn-bindings->gen-bindings (& rt-bindings)))]))]
-        [else
-          (let
-            [existing (gen-bindings->txn-bindings (& lib.runtime))]
-            (match (resolve-section-generation! (& dir) (& existing) cancel)
-              [(ResolveSupportErr _)
-                (return
-                  (library-commit-error
-                    "retained runtime generation invalid"
-                    mask
-                    cancelled?))]
-              [(ResolveSupportOk rgen)
-                (let
-                  [_ : rooted.Outcome (txn.close-verified-generation! rgen)]
-                  (set! rt-bindings existing))]))])
-      ;; 2. Companion (host-TLCI) support generation: publish via #7616 if dirty
-      ;;    (reusing identical content-addressed generation without replace),
-      ;;    else verify retained generation via #7616 resolve-record-support-refs!.
+      [tli-digest
+        (match (gen.read-small
+          (& pub.interface.scratch)
+          codec.tli-max-file-bytes)
+          [(FileBytes bytes)
+            (let
+              [buf (byte_buf.from-array bytes)]
+              (gen.bytes-digest (byte_buf.as-bytes (& buf))))]
+          [(FileMissing) (return (CommitFailed "missing staged interface"))]
+          [(or (FileBad why) (FileFailed why)) (return (CommitFailed why))])]
+      (set!
+        pub.interface-dirty
+        (or
+          (= (array-length lib.metadata) 0)
+          (not (string.eq (& tli-digest) (& (array-ref lib.metadata 0).digest)))))
+      ;; 1. Runtime (native) support generation: publish via #7616 if dirty, else
+      ;;    verify retained generation via #7616 resolve-record-support-refs!.
       (let
-        [comp-bindings : (__tl_dyn-array txn.ComponentBinding)
+        [rt-bindings : (__tl_dyn-array txn.ComponentBinding)
           (__tl_make-array txn.ComponentBinding 0)]
         (cond
-          [(string.eq (& lib.host) "")
-            (set! lib.companion (__tl_make-array gen.Binding 0))]
-          [pub.host-dirty
+          [(string.eq (& lib.native) "")
+            (set! lib.runtime (__tl_make-array gen.Binding 0))]
+          [pub.native-dirty
             (let
               [items : (__tl_dyn-array ScratchItem)
-                (__tl_make-array ScratchItem 1)]
+                (__tl_make-array
+                  ScratchItem
+                  (if pub.has-c-abi
+                    4
+                    2))]
               (set!
                 (array-ref items 0)
                 (ScratchItem
-                  "tlci"
-                  (gen.host-basename (& pub.image.scratch))
-                  (gen.host-basename (& pub.image.scratch))
+                  "archive"
+                  (gen.host-basename (& pub.archive.scratch))
+                  (gen.host-basename (& pub.archive.scratch))
                   rooted.RegularFile))
+              (set!
+                (array-ref items 1)
+                (ScratchItem
+                  "assembly"
+                  (gen.host-basename (& pub.assembly.scratch))
+                  (gen.host-basename (& pub.assembly.scratch))
+                  rooted.RegularFile))
+              (when
+                pub.has-c-abi
+                (set!
+                  (array-ref items 2)
+                  (ScratchItem
+                    "c-abi-manifest"
+                    (gen.host-basename (& pub.c-manifest.scratch))
+                    (gen.host-basename (& pub.c-manifest.scratch))
+                    rooted.RegularFile))
+                (set!
+                  (array-ref items 3)
+                  (ScratchItem
+                    "c-header"
+                    (gen.host-basename (& pub.c-header.scratch))
+                    (gen.host-basename (& pub.c-header.scratch))
+                    rooted.RegularFile)))
               (match (publish-support-generation!
                 (& dir)
                 (& scratch-dir)
@@ -2906,267 +3002,336 @@
                 [(SupportSideErr why)
                   (return (library-commit-error why mask cancelled?))]
                 [(SupportSideOk bs)
-                  (set! comp-bindings bs)
+                  (set! rt-bindings bs)
                   (set!
-                    lib.companion
-                    (txn-bindings->gen-bindings (& comp-bindings)))]))]
+                    lib.runtime
+                    (txn-bindings->gen-bindings (& rt-bindings)))]))]
           [else
             (let
-              [existing (gen-bindings->txn-bindings (& lib.companion))]
+              [existing (gen-bindings->txn-bindings (& lib.runtime))]
               (match (resolve-section-generation! (& dir) (& existing) cancel)
                 [(ResolveSupportErr _)
                   (return
                     (library-commit-error
-                      "retained companion generation invalid"
+                      "retained runtime generation invalid"
                       mask
                       cancelled?))]
-                [(ResolveSupportOk cgen)
+                [(ResolveSupportOk rgen)
                   (let
-                    [_ : rooted.Outcome (txn.close-verified-generation! cgen)]
-                    (set! comp-bindings existing))]))])
-        ;; 3. Stage evidence transcript and publish metadata support generation.
+                    [_ : rooted.Outcome (txn.close-verified-generation! rgen)]
+                    (set! rt-bindings existing))]))])
+        ;; 2. Companion (host-TLCI) support generation: publish via #7616 if dirty
+        ;;    (reusing identical content-addressed generation without replace),
+        ;;    else verify retained generation via #7616 resolve-record-support-refs!.
         (let
-          [text (evidence lib tli-digest)]
-          (when
-            (> (string.string-length (& text)) max-transcript-bytes)
-            (return (CommitFailed "library transcript too large")))
-          (match (io.try-write-file
-            (& pub.inputs.scratch)
-            (byte_buf.str-as-bytes (& text)))
-            [(OkIoUnit) unit]
-            [(ErrIoUnit err) (return (CommitFailed (io.error-message err)))]))
-        (let
-          [meta-items : (__tl_dyn-array ScratchItem)
-            (__tl_make-array ScratchItem 2)]
-          (set!
-            (array-ref meta-items 0)
-            (ScratchItem
-              "interface"
-              (gen.host-basename (& pub.interface.scratch))
-              (gen.host-basename (& pub.interface.scratch))
-              rooted.RegularFile))
-          (set!
-            (array-ref meta-items 1)
-            (ScratchItem
-              "transcript"
-              (gen.host-basename (& pub.inputs.scratch))
-              (gen.host-basename (& pub.inputs.scratch))
-              rooted.RegularFile))
-          (let
-            [meta-bindings : (__tl_dyn-array txn.ComponentBinding)
-              (match (publish-support-generation!
-                (& dir)
-                (& scratch-dir)
-                (& meta-items)
-                faults
-                cancel)
-                [(SupportSideErr why)
-                  (return (library-commit-error why mask cancelled?))]
-                [(SupportSideOk bs) bs])]
-            (set! lib.metadata (txn-bindings->gen-bindings (& meta-bindings)))
-            ;; 4. Build, verify, and atomically commit the authoritative v2 record.
-            (let
-              [meta-hdr : RecordMeta
-                (parse-coordinate-meta
-                  prefix
-                  (& pub.opt)
-                  (& pub.debug)
-                  (library-inputs-digest (& lib.request) (& lib.resolved)))]
-              [rec : Record
-                (Record
-                  (copy-record-meta (& meta-hdr))
-                  meta-bindings
-                  rt-bindings
-                  comp-bindings)]
-              [head : String (encode (& rec))]
-              [candidate (decode-library (& dir) (string.copy (& head)))]
-              (unless
-                (verify-library!
-                  (&mut candidate)
+          [comp-bindings : (__tl_dyn-array txn.ComponentBinding)
+            (__tl_make-array txn.ComponentBinding 0)]
+          (cond
+            [(string.eq (& lib.host) "")
+              (set! lib.companion (__tl_make-array gen.Binding 0))]
+            [pub.host-dirty
+              (let
+                [items : (__tl_dyn-array ScratchItem)
+                  (__tl_make-array ScratchItem 1)]
+                (set!
+                  (array-ref items 0)
+                  (ScratchItem
+                    "tlci"
+                    (gen.host-basename (& pub.image.scratch))
+                    (gen.host-basename (& pub.image.scratch))
+                    rooted.RegularFile))
+                (match (publish-support-generation!
                   (& dir)
-                  prefix
-                  (gen.has-suffix? (& pub.archive.view) ".lib"))
-                (return (CommitFailed "invalid library generation")))
-              (when
-                (cancelled? mask)
-                (return (CommitFailed "library publication cancelled")))
+                  (& scratch-dir)
+                  (& items)
+                  faults
+                  cancel)
+                  [(SupportSideErr why)
+                    (return (library-commit-error why mask cancelled?))]
+                  [(SupportSideOk bs)
+                    (set! comp-bindings bs)
+                    (set!
+                      lib.companion
+                      (txn-bindings->gen-bindings (& comp-bindings)))]))]
+            [else
               (let
-                [cerr : String
-                  (commit-authoritative-record!
-                    (& (gen.host-dirname (& record)))
-                    (& (gen.host-basename (& record)))
-                    (& head)
-                    faults
-                    cancel)]
+                [existing (gen-bindings->txn-bindings (& lib.companion))]
+                (match (resolve-section-generation! (& dir) (& existing) cancel)
+                  [(ResolveSupportErr _)
+                    (return
+                      (library-commit-error
+                        "retained companion generation invalid"
+                        mask
+                        cancelled?))]
+                  [(ResolveSupportOk cgen)
+                    (let
+                      [_ : rooted.Outcome (txn.close-verified-generation! cgen)]
+                      (set! comp-bindings existing))]))])
+          ;; 3. Stage evidence transcript and publish metadata support generation.
+          (let
+            [text (evidence lib tli-digest)]
+            (when
+              (> (string.string-length (& text)) max-transcript-bytes)
+              (return (CommitFailed "library transcript too large")))
+            (match (io.try-write-file
+              (& pub.inputs.scratch)
+              (byte_buf.str-as-bytes (& text)))
+              [(OkIoUnit) unit]
+              [(ErrIoUnit err) (return (CommitFailed (io.error-message err)))]))
+          (let
+            [meta-items : (__tl_dyn-array ScratchItem)
+              (__tl_make-array ScratchItem 2)]
+            (set!
+              (array-ref meta-items 0)
+              (ScratchItem
+                "interface"
+                (gen.host-basename (& pub.interface.scratch))
+                (gen.host-basename (& pub.interface.scratch))
+                rooted.RegularFile))
+            (set!
+              (array-ref meta-items 1)
+              (ScratchItem
+                "transcript"
+                (gen.host-basename (& pub.inputs.scratch))
+                (gen.host-basename (& pub.inputs.scratch))
+                rooted.RegularFile))
+            (let
+              [meta-bindings : (__tl_dyn-array txn.ComponentBinding)
+                (match (publish-support-generation!
+                  (& dir)
+                  (& scratch-dir)
+                  (& meta-items)
+                  faults
+                  cancel)
+                  [(SupportSideErr why)
+                    (return (library-commit-error why mask cancelled?))]
+                  [(SupportSideOk bs) bs])]
+              (set! lib.metadata (txn-bindings->gen-bindings (& meta-bindings)))
+              ;; 4. Build, verify, and atomically commit the authoritative v2 record.
+              (let
+                [meta-hdr : RecordMeta
+                  (parse-coordinate-meta
+                    prefix
+                    (& pub.opt)
+                    (& pub.debug)
+                    (library-inputs-digest (& lib.request) (& lib.resolved)))]
+                [rec : Record
+                  (Record
+                    (copy-record-meta (& meta-hdr))
+                    meta-bindings
+                    rt-bindings
+                    comp-bindings)]
+                [head : String (encode (& rec))]
+                [candidate (decode-library (& dir) (string.copy (& head)))]
                 (unless
-                  (string.eq (& cerr) "")
-                  (return (library-commit-error cerr mask cancelled?))))
-              (set! lib.head head)
-              (set! lib.meta meta-hdr)
-              ;; 5. Post-commit conventional views ONLY for changed sides,
-              ;;    streamed from verified generations (never hard links).
-              (let
-                [why : String
-                  (if faults.fail-views
-                    "injected view failure"
-                    "")]
-                (when
-                  (and
-                    (string.eq (& why) "")
-                    pub.native-dirty
-                    (has-runtime? lib))
-                  (match (resolve-section-generation!
+                  (verify-library!
+                    (&mut candidate)
                     (& dir)
-                    (& rec.runtime)
-                    never-cancel)
-                    [(ResolveSupportErr _)
-                      (set! why "cannot open committed runtime generation")]
-                    [(ResolveSupportOk rgen0)
-                      (let
-                        [rgen : txn.VerifiedSupportGeneration rgen0]
-                        (set!
-                          why
-                          (update-view-from-generation!
-                            (&mut rgen)
-                            "assembly"
-                            (& pub.assembly.view)
-                            true
-                            ""
-                            0
-                            never-cancel))
-                        (when
-                          (string.eq (& why) "")
+                    prefix
+                    (gen.has-suffix? (& pub.archive.view) ".lib"))
+                  (return (CommitFailed "invalid library generation")))
+                (when
+                  (cancelled? mask)
+                  (return (CommitFailed "library publication cancelled")))
+                (let
+                  [cerr : String
+                    (commit-authoritative-record!
+                      (& (gen.host-dirname (& record)))
+                      (& (gen.host-basename (& record)))
+                      (& head)
+                      faults
+                      cancel)]
+                  (unless
+                    (string.eq (& cerr) "")
+                    (return (library-commit-error cerr mask cancelled?))))
+                (set! lib.head head)
+                (set! lib.meta meta-hdr)
+                ;; 5. Post-commit conventional views ONLY for changed sides,
+                ;;    streamed from verified generations (never hard links).
+                (let
+                  [why : String
+                    (if faults.fail-views
+                      "injected view failure"
+                      "")]
+                  (when
+                    (and
+                      (string.eq (& why) "")
+                      pub.native-dirty
+                      (has-runtime? lib))
+                    (match (resolve-section-generation!
+                      (& dir)
+                      (& rec.runtime)
+                      never-cancel)
+                      [(ResolveSupportErr _)
+                        (set! why "cannot open committed runtime generation")]
+                      [(ResolveSupportOk rgen0)
+                        (let
+                          [rgen : txn.VerifiedSupportGeneration rgen0]
                           (set!
                             why
                             (update-view-from-generation!
                               (&mut rgen)
-                              "archive"
-                              (& pub.archive.view)
-                              true
-                              ""
-                              1
-                              never-cancel)))
-                        (when
-                          (string.eq (& why) "")
-                          (if (has-c-abi? lib)
-                            (begin
-                              (set!
-                                why
-                                (update-view-from-generation!
-                                  (&mut rgen)
-                                  "c-header"
-                                  (& pub.c-header.view)
-                                  true
-                                  ""
-                                  2
-                                  never-cancel))
-                              (when
-                                (string.eq (& why) "")
-                                (set!
-                                  why
-                                  (update-view-from-generation!
-                                    (&mut rgen)
-                                    "c-abi-manifest"
-                                    (& pub.c-manifest.view)
-                                    true
-                                    ""
-                                    3
-                                    never-cancel))))
-                            (begin
-                              (set! why (retire-view! (& pub.c-header.view)))
-                              (when
-                                (string.eq (& why) "")
-                                (set!
-                                  why
-                                  (retire-view! (& pub.c-manifest.view)))))))
-                        (let
-                          [_ : rooted.Outcome
-                            (txn.close-verified-generation! rgen)]
-                          unit))]))
-                (when
-                  (and (string.eq (& why) "") pub.host-dirty)
-                  (if (has-host? lib)
-                    (match (resolve-section-generation!
-                      (& dir)
-                      (& rec.companion)
-                      never-cancel)
-                      [(ResolveSupportErr _)
-                        (set! why "cannot open committed companion generation")]
-                      [(ResolveSupportOk cgen0)
-                        (let
-                          [cgen : txn.VerifiedSupportGeneration cgen0]
-                          (set!
-                            why
-                            (update-view-from-generation!
-                              (&mut cgen)
-                              "tlci"
-                              (& pub.image.view)
+                              "assembly"
+                              (& pub.assembly.view)
                               true
                               ""
                               0
                               never-cancel))
+                          (when
+                            (string.eq (& why) "")
+                            (set!
+                              why
+                              (update-view-from-generation!
+                                (&mut rgen)
+                                "archive"
+                                (& pub.archive.view)
+                                true
+                                ""
+                                1
+                                never-cancel)))
+                          (when
+                            (string.eq (& why) "")
+                            (if (has-c-abi? lib)
+                              (begin
+                                (set!
+                                  why
+                                  (update-view-from-generation!
+                                    (&mut rgen)
+                                    "c-header"
+                                    (& pub.c-header.view)
+                                    true
+                                    ""
+                                    2
+                                    never-cancel))
+                                (when
+                                  (string.eq (& why) "")
+                                  (set!
+                                    why
+                                    (update-view-from-generation!
+                                      (&mut rgen)
+                                      "c-abi-manifest"
+                                      (& pub.c-manifest.view)
+                                      true
+                                      ""
+                                      3
+                                      never-cancel))))
+                              (begin
+                                (set! why (retire-view! (& pub.c-header.view)))
+                                (when
+                                  (string.eq (& why) "")
+                                  (set!
+                                    why
+                                    (retire-view! (& pub.c-manifest.view)))))))
                           (let
                             [_ : rooted.Outcome
-                              (txn.close-verified-generation! cgen)]
-                            unit))])
-                    (set! why (retire-view! (& pub.image.view)))))
-                (when
-                  (and
-                    (string.eq (& why) "")
-                    (or pub.interface-dirty (has-runtime? lib)))
-                  (match (resolve-section-generation!
-                    (& dir)
-                    (& rec.metadata)
-                    never-cancel)
-                    [(ResolveSupportErr _)
-                      (set! why "cannot open committed metadata generation")]
-                    [(ResolveSupportOk mgen0)
-                      (let
-                        [mgen : txn.VerifiedSupportGeneration mgen0]
-                        (when
-                          pub.interface-dirty
+                              (txn.close-verified-generation! rgen)]
+                            unit))]))
+                  (when
+                    (and (string.eq (& why) "") pub.host-dirty)
+                    (if (has-host? lib)
+                      (match (resolve-section-generation!
+                        (& dir)
+                        (& rec.companion)
+                        never-cancel)
+                        [(ResolveSupportErr _)
                           (set!
                             why
-                            (update-view-from-generation!
-                              (&mut mgen)
-                              "interface"
-                              (& pub.interface.view)
-                              true
-                              ""
-                              0
-                              never-cancel)))
-                        (when
-                          (and (string.eq (& why) "") (has-runtime? lib))
-                          (set!
-                            why
-                            (update-view-from-generation!
-                              (&mut mgen)
-                              "transcript"
-                              (& pub.inputs.view)
-                              true
-                              ""
-                              1
-                              never-cancel)))
+                            "cannot open committed companion generation")]
+                        [(ResolveSupportOk cgen0)
+                          (let
+                            [cgen : txn.VerifiedSupportGeneration cgen0]
+                            (set!
+                              why
+                              (update-view-from-generation!
+                                (&mut cgen)
+                                "tlci"
+                                (& pub.image.view)
+                                true
+                                ""
+                                0
+                                never-cancel))
+                            (let
+                              [_ : rooted.Outcome
+                                (txn.close-verified-generation! cgen)]
+                              unit))])
+                      (set! why (retire-view! (& pub.image.view)))))
+                  (when
+                    (and
+                      (string.eq (& why) "")
+                      (or pub.interface-dirty (has-runtime? lib)))
+                    (match (resolve-section-generation!
+                      (& dir)
+                      (& rec.metadata)
+                      never-cancel)
+                      [(ResolveSupportErr _)
+                        (set! why "cannot open committed metadata generation")]
+                      [(ResolveSupportOk mgen0)
                         (let
-                          [_ : rooted.Outcome
-                            (txn.close-verified-generation! mgen)]
-                          unit))]))
-                (when
-                  (and (string.eq (& why) "") (has-runtime? lib) pub.lint-dirty)
-                  (if (string.eq (& lib.lint) "")
-                    (unless
-                      (gen.remove-file-at!
-                        (& (gen.host-dirname (& pub.lint.view)))
-                        (& (gen.host-basename (& pub.lint.view))))
-                      (set! why "cannot retire library lint stamp"))
-                    (match (fs.try-atomic-replace
-                      (& pub.lint.scratch)
-                      (& pub.lint.view))
-                      [(OkIoUnit) unit]
-                      [(ErrIoUnit error) (set! why (io.error-message error))])))
-                (unless (string.eq (& why) "") (return (ViewsFailed why)))
-                (collect! (& dir))
-                (Committed)))))))))
+                          [mgen : txn.VerifiedSupportGeneration mgen0]
+                          (when
+                            pub.interface-dirty
+                            (set!
+                              why
+                              (update-view-from-generation!
+                                (&mut mgen)
+                                "interface"
+                                (& pub.interface.view)
+                                true
+                                ""
+                                0
+                                never-cancel)))
+                          (when
+                            (and (string.eq (& why) "") (has-runtime? lib))
+                            (set!
+                              why
+                              (update-view-from-generation!
+                                (&mut mgen)
+                                "transcript"
+                                (& pub.inputs.view)
+                                true
+                                ""
+                                1
+                                never-cancel)))
+                          (let
+                            [_ : rooted.Outcome
+                              (txn.close-verified-generation! mgen)]
+                            unit))]))
+                  (when
+                    (and
+                      (string.eq (& why) "")
+                      (has-runtime? lib)
+                      pub.lint-dirty)
+                    (if (string.eq (& lib.lint) "")
+                      (unless
+                        (gen.remove-file-at!
+                          (& (gen.host-dirname (& pub.lint.view)))
+                          (& (gen.host-basename (& pub.lint.view))))
+                        (set! why "cannot retire library lint stamp"))
+                      (with
+                        ([lroot
+                            (match (open-guarded-dir!
+                              (& (gen.host-dirname (& pub.lint.view)))
+                              never-cancel)
+                              [(Opened d) d]
+                              [(OpenFailed o)
+                                (set!
+                                  why
+                                  (format-stage-failure
+                                    (& (outcome-to-failure o))))
+                                (gen.inspect-root "")])
+                            rooted.drop-directory])
+                        (when
+                          (string.eq (& why) "")
+                          (gen.close-dir! (&mut lroot))
+                          (match (fs.try-atomic-replace
+                            (& pub.lint.scratch)
+                            (& pub.lint.view))
+                            [(OkIoUnit) unit]
+                            [(ErrIoUnit error)
+                              (set! why (io.error-message error))])))))
+                  (unless (string.eq (& why) "") (return (ViewsFailed why)))
+                  (collect! (& dir))
+                  (Committed))))))))))
 
 (define (commit-library!
   [lib : (&mut Library)]
