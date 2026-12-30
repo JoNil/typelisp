@@ -41,6 +41,7 @@
 (cfg (any compile-profile test) (import compiler_profile_counters as counters))
 (import compiler_spmd_numeric_policy as spmd_numeric)
 (import compiler_spmd_logical_gang as spmd_gang)
+(import compiler_spmd_vectorize as vectorize)
 (import stdlib.hashmap)
 (import stdlib.hash)
 (import (hashmap.hashmap i64 i64) as lower_i64_i64_map)
@@ -66956,6 +66957,29 @@
   [end-value : ir.CompilerIrValue]
   [lanes : i64]
   [body-id : i64]) : ResultLowerExpr
+  (lower-spmd-select! state (CompilerFallback) (MapShape) 1)
+  (lower-scalar-foreach-loop
+    binding
+    state
+    index
+    index-ty
+    start-value
+    end-value
+    lanes
+    body-id
+    false))
+
+;; The loop alone. TAIL? names it as what a gang loop leaves over.
+(define (lower-scalar-foreach-loop
+  [binding : LowerSpmdForeachBinding]
+  [state : LowerState]
+  [index : (& index str)]
+  [index-ty : ast.AstType]
+  [start-value : ir.CompilerIrValue]
+  [end-value : ir.CompilerIrValue]
+  [lanes : i64]
+  [body-id : i64]
+  [tail? : bool]) : ResultLowerExpr
   (let
     [body : ast.AstExpr (lower-context-expr-get binding.scope.ctx body-id)]
     [lowered-body : ast.AstExpr
@@ -66976,15 +67000,24 @@
         (& lowered-body))
         body-id
         (lower-context-expr-push binding.scope.ctx lowered-body))]
-    (lower-spmd-select! state (CompilerFallback) (MapShape) 1)
     (let
       [index-var : i64
         (lower-spmd-hold-value
           state
           (lower-ir-copy-value (& start-value))
           (& index-ty))]
-      [header-label : i64 (lower-fresh-block-id state "foreach_header")]
-      [body-label : i64 (lower-fresh-block-id state "foreach_body")]
+      [header-label : i64
+        (lower-fresh-block-id
+          state
+          (if tail?
+            "foreach_tail_header"
+            "foreach_header"))]
+      [body-label : i64
+        (lower-fresh-block-id
+          state
+          (if tail?
+            "foreach_tail_body"
+            "foreach_body"))]
       [exit-label : i64 (lower-fresh-block-id state "foreach_exit")]
       [s : LowerState (lower-spmd-jump-to state header-label)]
       [cond-var : i64 (lower-fresh-var-id s)]
@@ -67736,6 +67769,129 @@
           (Scalar (DependentStores))
           (lower-spmd-overlap-rejected ctx (& store) (& other) several?))])))
 
+;; Lower the loop as scalar code and put a gang loop in front of it. False if the
+;; vectorizer does not cover the loop; STATE then stands where it stood before.
+(define (lower-foreach-gangs!
+  [binding : LowerSpmdForeachBinding]
+  [state : LowerState]
+  [index : (& index str)]
+  [index-ty : ast.AstType]
+  [start-value : ir.CompilerIrValue]
+  [end-value : ir.CompilerIrValue]
+  [body-id : i64]) : bool
+  (let
+    [data (lower-state-box state)]
+    [mark : i64 (deref data).blocks.len]
+    [length : i64 (deref data).current-instrs.len]
+    [functions : i64 (deref data).functions.len]
+    [next-lambda : i64 (deref data).next-lambda]
+    [label : i64 (deref data).current-label]
+    [dead? : bool (deref data).dead-blocks?]
+    [first-var : i64 (deref data).next-var]
+    [mode : CompilerLowerMode (lower-state-mode state)]
+    [log : LowerSpmdAccessLog
+      (lower-spmd-access-log (& binding.scope) state index body-id)]
+    [entry : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [gangs? : bool false]
+    ;; A body that observes the gang has no scalar loop to start from.
+    (when (or (> log.gang 0) (deref data).terminated?) (return false))
+    (match (lower-scalar-foreach-loop
+      binding
+      state
+      index
+      index-ty
+      (lower-ir-copy-value (& start-value))
+      (lower-ir-copy-value (& end-value))
+      1
+      body-id
+      true)
+      [(Err _) unit]
+      [(Ok _)
+        (let
+          [count : i64 (- (deref data).blocks.len (+ mark 1))]
+          [blocks : (__tl_dyn-array ir.CompilerIrBlock)
+            (__tl_make-array ir.CompilerIrBlock count)]
+          (for [i (iterator.range 0 count)]
+            (set!
+              (array-ref blocks i)
+              (owned_view.compiler-owned-element-view
+                (& (deref data).blocks.slots)
+                (+ mark (+ i 1)))))
+          (match (vectorize.vectorize
+            (vectorize.ScalarLoop
+              blocks
+              first-var
+              start-value
+              end-value
+              (deref data).current-label
+              first-var
+              (deref data).next-var
+              (deref data).next-label
+              (lower-spmd-numeric-backend mode)
+              (not (lower-mode-sse2? mode))))
+            [(Unsupported _) unit]
+            [(Vectorized gang-loop)
+              (set! gangs? true)
+              (set! (deref data).blocks.len (+ mark 1))
+              (for [i (iterator.range 0 (deref gang-loop).blocks.len)]
+                (ir.compiler-ir-block-builder-push!
+                  (&mut (deref data).blocks)
+                  (owned_view.compiler-owned-element-view
+                    (& (deref gang-loop).blocks.slots)
+                    i)))
+              (set! (deref data).next-var (deref gang-loop).next-var)
+              (set! (deref data).next-label (deref gang-loop).next-label)
+              (lower-spmd-select!
+                state
+                (NativeGangs)
+                (if (deref gang-loop).masked
+                  (MaskedMap)
+                  (DirectMap))
+                (deref gang-loop).lanes)
+              (for [i (iterator.range 0 (deref gang-loop).entry.len)]
+                (ir.compiler-ir-instr-builder-push!
+                  (&mut entry)
+                  (owned_view.compiler-owned-element-view
+                    (& (deref gang-loop).entry.slots)
+                    i)))]))])
+    ;; The block in front of the loop is closed: reopen it, or end it in the guard.
+    (when
+      (> (deref data).blocks.len mark)
+      (let
+        [open : ir.CompilerIrInstrBuilder
+          (ir.compiler-ir-instr-builder-with-capacity length)]
+        (match (& (array-ref (deref data).blocks.slots mark))
+          [(Block _ instrs)
+            (ir.compiler-ir-instr-builder-clone-seq-range!
+              (&mut open)
+              instrs
+              0
+              (if gangs?
+                (- instrs.len 1)
+                length))])
+        (if gangs?
+          (begin
+            (for [i (iterator.range 0 entry.len)]
+              (ir.compiler-ir-instr-builder-push!
+                (&mut open)
+                (owned_view.compiler-owned-element-view (& entry.slots) i)))
+            (set!
+              (array-ref (deref data).blocks.slots mark)
+              (ir.CompilerIrBlock.Block
+                label
+                (ir.compiler-ir-instr-builder-to-seq open))))
+          (set! (deref data).current-instrs open))))
+    (unless
+      gangs?
+      (set! (deref data).current-instrs.len length)
+      (set! (deref data).blocks.len mark)
+      (set! (deref data).functions.len functions)
+      (set! (deref data).next-lambda next-lambda)
+      (set! (deref data).current-label label)
+      (set! (deref data).dead-blocks? dead?)
+      (set! (deref data).terminated? false))
+    gangs?))
+
 (define (lower-foreach-lowered-inlined
   [binding : LowerSpmdForeachBinding]
   [state : LowerState]
@@ -67796,6 +67952,19 @@
                   site))]
             (lower-swap-serialized-row! function-state enclosing-row)
             (return result)))))
+    (when
+      (and
+        (lower-mode-simd? (lower-state-mode state))
+        (not row?)
+        (lower-foreach-gangs!
+          binding
+          state
+          index
+          index-ty
+          (lower-ir-copy-value (& start-value))
+          (lower-ir-copy-value (& end-value))
+          body-id))
+      (return (Ok (Expr state Unit (Unit)))))
     (match (lower-plan-in-order
       binding
       state

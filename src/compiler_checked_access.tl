@@ -8,8 +8,9 @@
 ;;
 ;; The module makes every element index itself, so an access is always at the offset
 ;; its guard is asked about. What it takes on trust from compiler_lower.tl:
-;; - `guarded-arrays-add!` and `check-gang!`: the caller has emitted the comparison
-;;   that they record, and it dominates every access made from the result.
+;; - `guarded-arrays-add!`, `guarded-arrays-add-at!` and `check-gang!`: the caller has
+;;   emitted the comparison that they record, and it dominates every access made from
+;;   the result.
 ;; - `guarded-arrays-empty`: the gang is LANES consecutive indexes from INDEX.
 ;; - `guarded-arrays-tail`: MASK is the tail mask of that index and the guard's end.
 ;; - `guard-access` and `check-gang!`: DATA is the element pointer that belongs to the
@@ -41,11 +42,14 @@
   (No)
   (Some CheckedAccess))
 
-;; One array of a guard: element `gang index + offset + lane` of BASE is in bounds for
-;; every offset in `0..=OFFSET`. PARENT is the address of the entry before this one,
-;; or 0. An entry never changes, so guards can share it.
+;; One array of a guard: element `gang index + SHIFT + offset + lane` of BASE is in
+;; bounds for every offset in `LOW..=OFFSET`. SHIFT is a variable that is the same in
+;; every lane, or -1 for none. PARENT is the address of the entry before this one, or 0.
+;; An entry never changes, so guards can share it.
 (defstruct GuardEntry
   (base ir.CompilerIrValue)
+  (shift i64)
+  (low i64)
   (offset i64)
   (parent u64))
 
@@ -58,9 +62,10 @@
   (tail ir.CompilerIrMaybeValue (:opaque))
   (entries u64 (:opaque)))
 
-;; Element `gang index + offset` of an array, computed in variable `first`.
+;; Element `gang index + shift + offset` of an array, computed in variable `first`.
 (defstruct GangElement
   (guards GuardedArrays (:opaque))
+  (shift i64 (:opaque))
   (offset i64 (:opaque))
   (first i64 (:opaque)))
 
@@ -83,7 +88,19 @@
   [offset : i64]) : unit
   (set!
     guards.entries
-    (guard-entry-address (box (GuardEntry base offset guards.entries)))))
+    (guard-entry-address (box (GuardEntry base -1 0 offset guards.entries)))))
+
+;; Record that the guard being emitted holds the gang at SHIFT + OFFSET, and only
+;; there, between 0 and BASE's length.
+(define (guarded-arrays-add-at!
+  [guards : (&mut GuardedArrays)]
+  [base : ir.CompilerIrValue]
+  [shift : i64]
+  [offset : i64]) : unit
+  (set!
+    guards.entries
+    (guard-entry-address
+      (box (GuardEntry base shift offset offset guards.entries)))))
 
 ;; GUARDS for a gang that runs only the lanes of MASK.
 (define (guarded-arrays-tail
@@ -117,7 +134,30 @@
       (ir.compiler-ir-instr-builder-push!
         instrs
         (ir.ir-binop first (Add) (Var guards.index) (I64 offset) (I64))))
-    (GangElement (deref guards) offset first)))
+    (GangElement (deref guards) -1 offset first)))
+
+;; The element at SHIFT + OFFSET from the gang of GUARDS.
+(define (gang-element-at!
+  [guards : (& GuardedArrays)]
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]
+  [shift : i64]
+  [offset : i64]) : GangElement
+  (when (< shift 0) (return (gang-element! guards instrs next-var offset)))
+  (let
+    [first : i64 (deref next-var)]
+    (set! (deref next-var) (+ first 1))
+    (ir.compiler-ir-instr-builder-push!
+      instrs
+      (ir.ir-binop first (Add) (Var guards.index) (Var shift) (I64)))
+    (when
+      (!= offset 0)
+      (ir.compiler-ir-instr-builder-push!
+        instrs
+        (ir.ir-binop (+ first 1) (Add) (Var first) (I64 offset) (I64)))
+      (set! first (+ first 1))
+      (set! (deref next-var) (+ first 1)))
+    (GangElement (deref guards) shift offset first)))
 
 (define (element-first [element : (& GangElement)]) : ir.CompilerIrValue
   (Var element.first))
@@ -128,6 +168,7 @@
   (let
     [whole (& first.guards)]
     (if (or
+      (>= first.shift 0)
       (< first.offset 0)
       (< lanes 1)
       (> lanes (- whole.lanes first.offset)))
@@ -166,9 +207,7 @@
   [elem-size : i64]) : MaybeCheckedAccess
   (let
     [address : u64
-      (if (and
-        (>= element.offset 0)
-        (mask-allowed? (& element.guards) (& active)))
+      (if (mask-allowed? (& element.guards) (& active))
         element.guards.entries
         0)]
     (while (!= address 0)
@@ -176,6 +215,8 @@
         [entry : GuardEntry (guard-entry-at address)]
         (when
           (and
+            (= element.shift entry.shift)
+            (>= element.offset entry.low)
             (<= element.offset entry.offset)
             (same-base? (& base) (& entry.base)))
           (return
