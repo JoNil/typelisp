@@ -67,7 +67,9 @@
       out)))
 
 (define (locals) : (__tl_dyn-array core.OwnershipLocal)
-  (__tl_make-array (core.OwnershipLocal 1 false) (core.OwnershipLocal 1 false)))
+  (__tl_make-array
+    (core.OwnershipLocal 1 false false)
+    (core.OwnershipLocal 1 false false)))
 
 (define (places) : (__tl_dyn-array core.OwnershipPlace)
   (let

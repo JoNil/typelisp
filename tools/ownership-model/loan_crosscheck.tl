@@ -174,14 +174,14 @@
       (__tl_make-array core.OwnershipSource (array-length blocks))]
     [i : i64 0]
     (begin
-      (set! (array-ref locals 0) (core.OwnershipLocal 2 false))
+      (set! (array-ref locals 0) (core.OwnershipLocal 2 false false))
       (set! (array-ref local-sources 0) (loan-cross-source 1))
-      (set! (array-ref locals 1) (core.OwnershipLocal 1 true))
+      (set! (array-ref locals 1) (core.OwnershipLocal 1 true false))
       (set! (array-ref local-sources 1) (loan-cross-source 1))
       ;; The holders: scalar references, uninitialized until stored.
       (while (< i (model.holders))
         (begin
-          (set! (array-ref locals (+ 2 i)) (core.OwnershipLocal 0 false))
+          (set! (array-ref locals (+ 2 i)) (core.OwnershipLocal 0 false false))
           (set! (array-ref local-sources (+ 2 i)) (loan-cross-source 2))
           (__tl_array-push! places (core.OwnershipPlace (+ 2 i) 0 -1 -1))
           (__tl_array-push! place-sources (loan-cross-source 2))

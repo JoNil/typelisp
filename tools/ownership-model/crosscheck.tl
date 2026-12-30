@@ -78,9 +78,9 @@
             (__tl_make-array (crosscheck-type 0) (crosscheck-type 2))))
         false))
     (__tl_make-array
-      (core.OwnershipLocal 3 false)
-      (core.OwnershipLocal 0 false)
-      (core.OwnershipLocal 1 true))
+      (core.OwnershipLocal 3 false false)
+      (core.OwnershipLocal 0 false false)
+      (core.OwnershipLocal 1 true false))
     (crosscheck-sources 3 1)
     (__tl_make-array
       (crosscheck-place-node 0 3 -1 0)

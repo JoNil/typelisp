@@ -42,7 +42,7 @@
     out))
 
 (define (ownership-test-local [type-id : i64] [parameter? : bool]) : own.OwnershipLocal
-  (own.OwnershipLocal type-id parameter?))
+  (own.OwnershipLocal type-id parameter? false))
 
 (define (ownership-test-place
   [local : i64]

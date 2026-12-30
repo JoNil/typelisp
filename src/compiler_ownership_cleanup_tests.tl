@@ -112,7 +112,7 @@
           (if (= i 2)
             1
             0)]
-        (set! (array-ref locals i) (own.OwnershipLocal type (= i 2)))
+        (set! (array-ref locals i) (own.OwnershipLocal type (= i 2) false))
         (set! (array-ref places i) (own.OwnershipPlace i type -1 -1))
         (set! i (+ i 1))))
     (own.OwnershipBody

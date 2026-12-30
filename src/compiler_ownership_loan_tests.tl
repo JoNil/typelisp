@@ -726,7 +726,7 @@
       (__tl_make-array own.OwnershipInstruction 1000)]
     [index : i64 0]
     (while (< index 300)
-      (set! (array-ref locals index) (own.OwnershipLocal 0 true))
+      (set! (array-ref locals index) (own.OwnershipLocal 0 true false))
       (set! (array-ref places index) (own.OwnershipPlace index 0 -1 -1))
       (set! index (+ index 1)))
     (set! index 0)
@@ -1402,6 +1402,20 @@
           (loan-test-result (loan-test-kill-body 3)))))
     42111
     "a killed loan stays held, outside the conflict set of direct loans"))
+
+;; Mode 3 again, of an arena box's contents: the plain write is of the contents
+;; of the box stored where the loans were killed (#12805).
+(test
+  ownership-loan-kill-contents
+  (test.assert-i64-eq
+    (let
+      [body : own.OwnershipBody (loan-test-kill-body 3)]
+      (set!
+        (array-ref body.locals (array-ref body.places 3).local).contents?
+        true)
+      (loan-test-result body))
+    42
+    "a killed loan conflicts with no direct access of an arena box's contents"))
 
 ;; Projecting liveness rows visits every set pair bit of each reprojected
 ;; point (#11450). Place 0 is lent to the holders p1..p200, one loan each, all
