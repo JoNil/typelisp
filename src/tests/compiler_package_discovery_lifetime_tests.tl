@@ -365,7 +365,7 @@
                     "target/exp/package-discovery-lifetime/native"
                     "demo"
                     "0.1.0"
-                    "target/exp/package-discovery-lifetime/native.tlci"
+                    "gen-demo:tlci:t.tlci"
                     7666
                     1
                     (tlci.tlci-build-host-platform)

@@ -2617,3 +2617,79 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
       "windows raw-arg rejection matches between admit-digests? false and true")
     (match (fs.try-remove-dir-if-exists (& tmp))
       [_ unit])))
+
+(test
+  source-tool-link-diagnostic-scrubs-snapshot-paths
+  (let
+    [archives (pa.empty)]
+    [item
+      (pa.Archive
+        "/repo/dep/target/dev/deps/libdep.a"
+        "head"
+        "iface"
+        "/repo/app/target/dev/.generations/.tl-stage-1/.tl-snap-deadbeef/a0.a"
+        64
+        "0000000000000000000000000000000000000000000000000000000000000000")]
+    (pa.add! (&mut archives) item)
+    (let
+      [msg
+        (build_run.source-tool-link-diagnostic
+          "ld: /repo/app/target/dev/.generations/.tl-stage-1/.tl-snap-deadbeef/a0.a: undefined reference; dir /repo/app/target/dev/.generations/.tl-stage-1/.tl-snap-deadbeef"
+          (& archives))]
+      (test.assert-false
+        (string.contains (& msg) ".tl-snap-")
+        "diagnostic must not leak snapshot scratch path")
+      (test.assert-true
+        (string.contains (& msg) "/repo/dep/target/dev/deps/libdep.a")
+        "diagnostic replaces snapshot file with logical archive path"))))
+
+(test
+  source-tool-link-diagnostic-scrubs-windows-snapshot-separator-variants
+  (let
+    [archives (pa.empty)]
+    [item0
+      (pa.Archive
+        "C:/repo/dep/target/dev/deps/dep.lib"
+        "head0"
+        "iface0"
+        "C:/repo/app/target/dev/.generations/.tl-stage-1\\.tl-snap-deadbeef\\a0.lib"
+        64
+        "0000000000000000000000000000000000000000000000000000000000000000")]
+    [item1
+      (pa.Archive
+        "C:/repo/dep2/target/dev/deps/dep2.lib"
+        "head1"
+        "iface1"
+        "C:/repo/app/target/dev/.generations/.tl-stage-1\\.tl-snap-deadbeef\\a1.lib"
+        64
+        "1111111111111111111111111111111111111111111111111111111111111111")]
+    [root-item
+      (pa.Archive
+        "C:/repo/root/dep.lib"
+        "head2"
+        "iface2"
+        "C:/"
+        64
+        "2222222222222222222222222222222222222222222222222222222222222222")]
+    (pa.add! (&mut archives) item0)
+    (pa.add! (&mut archives) item1)
+    (pa.add! (&mut archives) root-item)
+    (let
+      [msg
+        (build_run.source-tool-link-diagnostic
+          "mixed-file=C:/repo/app/target/dev/.generations/.tl-stage-1\\.tl-snap-deadbeef\\a0.lib; slash-file=C:/repo/app/target/dev/.generations/.tl-stage-1/.tl-snap-deadbeef/a0.lib; backslash-file=C:\\repo\\app\\target\\dev\\.generations\\.tl-stage-1\\.tl-snap-deadbeef\\a1.lib; mixed-dir=C:/repo/app/target/dev/.generations/.tl-stage-1\\.tl-snap-deadbeef; slash-dir=C:/repo/app/target/dev/.generations/.tl-stage-1/.tl-snap-deadbeef; backslash-dir=C:\\repo\\app\\target\\dev\\.generations\\.tl-stage-1\\.tl-snap-deadbeef; keep=C:/ok"
+          (& archives))]
+      (test.assert-false
+        (string.contains (& msg) ".tl-snap-")
+        "Windows diagnostic must not leak snapshot scratch path in any separator form")
+      (test.assert-false
+        (string.contains (& msg) "a0.lib")
+        "Windows diagnostic must replace snapshot archive basename a0.lib")
+      (test.assert-false
+        (string.contains (& msg) "a1.lib")
+        "Windows diagnostic must replace snapshot archive basename a1.lib")
+      (test.assert-true
+        (string.eq
+          (& msg)
+          "mixed-file=C:/repo/dep/target/dev/deps/dep.lib; slash-file=C:/repo/dep/target/dev/deps/dep.lib; backslash-file=C:/repo/dep2/target/dev/deps/dep2.lib; mixed-dir=C:/repo/dep/target/dev/deps; slash-dir=C:/repo/dep/target/dev/deps; backslash-dir=C:/repo/dep/target/dev/deps; keep=C:/ok")
+        "Windows diagnostic scrubs mixed, slash, and backslash file and directory snapshot paths without corrupting root paths"))))

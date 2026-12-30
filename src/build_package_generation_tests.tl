@@ -1915,3 +1915,59 @@
             (pg.remove-scratch! (& next-scratch))
             "remove next scratch")]))
     (remove-tree (& out))))
+
+(test
+  selected-archive-verification-and-companion-identity
+  (let
+    [out (temp-dir)]
+    [producer (identity.compiler-build-producer-identity)]
+    [prefix
+      (pg.coordinate
+        "sample"
+        "1"
+        "dev"
+        "x86_64-unknown-linux-gnu"
+        false
+        (& producer))]
+    [arch-path (fs.path-join (& out) "libsample.a")]
+    (expect
+      (& (commit-text (& (commit-staticlib-c-abi (& out) false ""))))
+      "committed"
+      "commit sample archive")
+    (let
+      [opened (pg.open-library (& arch-path) (& prefix))]
+      [selected (pg.selected-archive (& arch-path) (& out) (& opened))]
+      (test.assert-true
+        (pg.verify-selected-archive? (& selected))
+        "verified selected archive passes #7616 check")
+      ;; Poisoning and deleting conventional view leaves authoritative binding valid.
+      (write-text (& arch-path) "POISONED-CONVENTIONAL")
+      (test.assert-true
+        (pg.verify-selected-archive? (& selected))
+        "poisoned conventional archive does not affect authoritative verification")
+      (test.assert-true (gen.remove-file-at! (& out) "libsample.a") "rm conv")
+      (test.assert-true
+        (pg.verify-selected-archive? (& selected))
+        "deleted conventional archive does not affect authoritative verification")
+      ;; Companion identity is empty when no host companion exists and has no path separators.
+      (expect (& (pg.companion-identity (& opened))) "" "no host companion")
+      ;; Opening live generation succeeds and closes cleanly.
+      (match (pg.open-selected-archive-generation! (& selected))
+        [(SelectedArchiveErr why) (test.assert-true false why)]
+        [(SelectedArchiveOk rgen)
+          (test.assert-true
+            (rooted.ok? (txn.close-verified-generation! rgen))
+            "close verified selected archive generation")])
+      ;; Superseding the v2 record fails closed.
+      (let
+        [rec (pg.record-path (& arch-path))]
+        [saved (read-text (& rec))]
+        (write-text (& rec) "typelisp package generation v2\nsuperseded\n")
+        (test.assert-false
+          (pg.verify-selected-archive? (& selected))
+          "superseded record fails selected archive verification")
+        (write-text (& rec) (& saved))
+        (test.assert-true
+          (pg.verify-selected-archive? (& selected))
+          "restored record passes selected archive verification")))
+    (remove-tree (& out))))

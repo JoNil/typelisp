@@ -464,22 +464,40 @@
     (n.UnspecifiedContent)
     (n.ExactContent (n.ContentIdentity (cast 1 : u32) (pa.sha256 item)))))
 
-(define (archive-path
-  [path : n.NativePathRef]
+(define (archive-path!
+  [l : (&mut Lowering)]
+  [id : (& str)]
+  [base : (& str)]
   [archives : (& pa.Selections)]
   [value : (& str)]) : n.NativePathRef
   (let
     [i (pa.find archives value)]
-    (when (< i 0) (return path))
+    (when (< i 0) (return (place-file! l id base value (n.StaticArchiveFile))))
     (let
       [item (& (array-ref archives.items.slots i))]
-      (n.NativePathRef
-        path.root-id
-        (if (string.eq (& item.file) "")
-          path.relative
-          (pa.relative item))
-        (n.StaticArchiveFile)
-        (archive-content item)))))
+      (if (and
+        (not (string.eq (& item.file) ""))
+        (or
+          (not (pa.under-path-dir? item))
+          (string.contains (& item.file) ".tl-snap-")))
+        (let
+          [snap-dir (directory l.windows? (& item.file))]
+          (place-file-with-content!
+            l
+            "snapshot"
+            (& snap-dir)
+            (& item.file)
+            (n.StaticArchiveFile)
+            (archive-content item)))
+        (let
+          [path (place-file! l id base value (n.StaticArchiveFile))]
+          (n.NativePathRef
+            path.root-id
+            (if (string.eq (& item.file) "")
+              path.relative
+              (pa.relative item))
+            (n.StaticArchiveFile)
+            (archive-content item)))))))
 
 ;; The manifest path of the package that declared `fact`, or "".
 (define (declaring-manifest [fact : (& fact nlf.NativeLinkFact)]) : (& fact str)
@@ -560,10 +578,7 @@
           (n.ExternalArgument (n.ExternalCompatibilityArg (string.copy value)))]
         [(Archive)
           (n.FileInput
-            (archive-path
-              (place-file! l (& id) (& base) value (n.StaticArchiveFile))
-              (& facts.archives)
-              value))]
+            (archive-path! l (& id) (& base) (& facts.archives) value))]
         [(WindowsResource)
           (n.ResourceInput
             (place-file! l (& id) (& base) value (n.ResourceFile)))]

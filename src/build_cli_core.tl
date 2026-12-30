@@ -5743,9 +5743,20 @@
                         (str_cat.str-cat
                           "build: missing selected archive "
                           (string.copy (& archive)))))))
-                (pa.add!
-                  (&mut archives)
-                  (pa.clone-archive (& (array-ref selected.items.slots i)))))]
+                (let
+                  [item (& (array-ref selected.items.slots i))]
+                  (when
+                    (and
+                      (not force-source?)
+                      (not (string.eq (& item.head) ""))
+                      (not (pg.verify-selected-archive? item)))
+                    (return
+                      (Err
+                        (OperationalFailure
+                          (str_cat.str-cat
+                            "build: missing or superseded library generation "
+                            (string.copy (& archive)))))))
+                  (pa.add! (&mut archives) (pa.clone-archive item))))]
             [(Tests)
               ;; Cross-target dependency workers emit interfaces only; host runs link archives.
               (when
@@ -10749,31 +10760,51 @@
             (&mut session.collector)
             false)))
       (arena.destroy-safe! facts-arena)
-      (when
-        (and
-          (pg.has-runtime? (& session.prior))
-          (match (& outcome)
+      (let
+        [admitted-ok : bool
+          (if (match (& outcome)
             [(or (ObservedReleased (Finished status))
                  (ObservedLive (Finished status) _))
               (= status 0)]
-            [_ false]))
-        (pa.add!
-          selections
-          (pg.selected-archive
-            (& request.artifact-path)
-            (& (load.compiler-load-canonical-path (& request.manifest-dir)))
-            (& session.prior))))
-      (match outcome
-        [(ObservedReleased result) result]
-        [(ObservedLive result live-scope)
-          (unsafe
-            ;; unsafe: restores the enclosing load session before the scratch arena ends
-            (match (& result)
-              [(or (StaticPreflight _ _) (ExpandedPreflight _))
-                (compiler_driver_core.compiler-driver-package-runtime-scope-release!
-                  (&mut live-scope))]
-              [_ (build-package-runtime-scope-release! live-scope)]))
-          result]))))
+            [_ false])
+            (if (pg.has-runtime? (& session.prior))
+              (let
+                [candidate
+                  (pg.selected-archive
+                    (& request.artifact-path)
+                    (&
+                      (load.compiler-load-canonical-path
+                        (& request.manifest-dir)))
+                    (& session.prior))]
+                (if (and
+                  request.admission
+                  (not (pg.verify-selected-archive? (& candidate))))
+                  false
+                  (begin
+                    (pa.add! selections candidate)
+                    (string.eq (& selections.conflict) ""))))
+              (if request.admission
+                (pg.record-matches-head?
+                  (& request.artifact-path)
+                  (& session.prior.head))
+                true))
+            true)]
+        (match outcome
+          [(ObservedReleased result)
+            (if admitted-ok
+              result
+              (Finished 1))]
+          [(ObservedLive result live-scope)
+            (unsafe
+              ;; unsafe: restores the enclosing load session before the scratch arena ends
+              (match (& result)
+                [(or (StaticPreflight _ _) (ExpandedPreflight _))
+                  (compiler_driver_core.compiler-driver-package-runtime-scope-release!
+                    (&mut live-scope))]
+                [_ (build-package-runtime-scope-release! live-scope)]))
+            (if admitted-ok
+              result
+              (Finished 1))])))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10915,6 +10946,8 @@
                     (& session.prior)
                     (& request.lib-input-transcript)
                     (& input-transcript)
+                    request.resolved.values.opt-level
+                    request.resolved.values.debug
                     request.interface-only
                     (& request.lint-stamp))]
                 (when
@@ -12098,6 +12131,8 @@
   [lib : (& pg.Library)]
   [request : (& str)]
   [resolved : (& str)]
+  [opt-level : i64]
+  [debug : bool]
   [interface-only : bool]
   [lint : (& str)]) : bool
   (and
@@ -12105,6 +12140,8 @@
     (string.eq (& lib.request) request)
     (not (string.eq resolved ""))
     (string.eq (& lib.resolved) resolved)
+    (string.eq (& lib.meta.opt) (& (pg.opt-level-token opt-level)))
+    (string.eq (& lib.meta.debug) (& (pg.debug-token debug)))
     (= (pg.has-runtime? lib) (not interface-only))
     (or (string.eq lint "") (string.is-string-prefix-at (& lib.lint) lint 0))))
 
@@ -12165,7 +12202,7 @@
               (events.set-compiler-telemetry! previous)
               (match result
                 [(Finished status)
-                  (if (= status 0)
+                  (if (and (= status 0) (string.eq (& _selections.conflict) ""))
                     (Ok current)
                     (Err failure))]
                 [_ (Err failure)])))]))

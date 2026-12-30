@@ -2138,6 +2138,24 @@
     (string.copy (& (array-ref lib.runtime 0).digest))
     ""))
 
+;: Immutable generation + component identity for a verified companion TLCI
+;: binding (zero host, conventional, or scratch paths).
+(define (companion-identity [lib : (& Library)]) : String
+  (if (has-host? lib)
+    (let
+      [comp-txn (gen-bindings->txn-bindings (& lib.companion))]
+      [gen-id (canonical-bindings-id (& comp-txn))]
+      [b (& (array-ref lib.companion 0))]
+      (cat.str-cat
+        gen-id
+        ":"
+        (string.copy (& b.role))
+        ":"
+        (string.copy (& b.name))
+        ":"
+        (string.copy (& b.digest))))
+    ""))
+
 (define (component-path
   [output-dir : (& str)]
   [bindings : (& (__tl_dyn-array gen.Binding))]
@@ -2160,21 +2178,66 @@
       (archive-digest lib))
     (pa.unbound "")))
 
-(define (current-archive? [archive : (& pa.Archive)]) : bool
+(define (record-matches-head? [artifact-path : (& str)] [head : (& str)]) : bool
   (and
-    (not (string.eq (& archive.head) ""))
-    (match (gen.read-small (& (record-path (& archive.path))) max-record-bytes)
+    (not (string.eq head ""))
+    (match (gen.read-small (& (record-path artifact-path)) max-record-bytes)
       [(FileBytes bytes)
-        (string.eq
-          (& (byte_buf.to-string (byte_buf.from-array bytes)))
-          (& archive.head))]
-      [_ false])
-    (match (fs.try-file-metadata-no-follow (& archive.file))
-      [(OkFsMetadata info)
-        (and
-          (fs.file-kind-regular? (fs.metadata-kind info))
-          (= (fs.metadata-size info) archive.size))]
+        (string.eq (& (byte_buf.to-string (byte_buf.from-array bytes))) head)]
       [_ false])))
+
+(defenum OpenSelectedArchiveResult
+  (:must-use)
+  (:cleanup drop-open-selected-archive-result)
+  (SelectedArchiveOk txn.VerifiedSupportGeneration (:owned))
+  (SelectedArchiveErr String))
+
+;: Re-open and verify a selected dependency archive's `#7616` runtime
+;: generation strictly from its authoritative v2 generation record.
+(define (open-selected-archive-generation! [archive : (& pa.Archive)]) : OpenSelectedArchiveResult
+  (unless
+    (and
+      (not (string.eq (& archive.head) ""))
+      (not (string.eq (& archive.path) ""))
+      (> archive.size 0)
+      (gen.hex-digest? (& archive.digest)))
+    (return (SelectedArchiveErr "invalid selected archive")))
+  (unless
+    (record-matches-head? (& archive.path) (& archive.head))
+    (return (SelectedArchiveErr "missing or superseded library generation")))
+  (let
+    [record : Record
+      (match (decode (string.copy (& archive.head)))
+        [(Admitted r) r]
+        [_ (return (SelectedArchiveErr "invalid library generation record"))])]
+    (unless
+      (and
+        (string.eq (& record.meta.kind) "staticlib")
+        (>= (array-length record.runtime) 2)
+        (string.eq (& (array-ref record.runtime 0).role) "archive")
+        (= (array-ref record.runtime 0).length archive.size)
+        (string.eq
+          (& (sha.to-hex (& (array-ref record.runtime 0).digest)))
+          (& archive.digest)))
+      (return
+        (SelectedArchiveErr "mismatched library generation archive binding")))
+    (match (resolve-section-generation!
+      (& (gen.host-dirname (& archive.path)))
+      (& record.runtime)
+      never-cancel)
+      [(ResolveSupportOk rgen) (SelectedArchiveOk rgen)]
+      [(ResolveSupportErr _)
+        (SelectedArchiveErr "unverifiable library runtime generation")])))
+
+;: Verify that a selected dependency archive still matches its authoritative
+;: v2 generation record and verified `#7616` runtime generation on disk.
+(define (verify-selected-archive? [archive : (& pa.Archive)]) : bool
+  (match (open-selected-archive-generation! archive)
+    [(SelectedArchiveOk rgen)
+      (let
+        [closed : rooted.Outcome (txn.close-verified-generation! rgen)]
+        (rooted.ok? closed))]
+    [(SelectedArchiveErr _) false]))
 
 (define (host-platform) : String
   (cat.str-cat
@@ -2865,12 +2928,6 @@
   (host-dirty bool)
   (interface-dirty bool)
   (lint-dirty bool))
-
-(define (copy-component [item : (& Component)]) : Component
-  (Component
-    (string.copy (& item.role))
-    (string.copy (& item.scratch))
-    (string.copy (& item.view))))
 
 (define (parse-coordinate-meta
   [prefix : (& str)]
