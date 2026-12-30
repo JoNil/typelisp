@@ -6930,8 +6930,6 @@
     [found : bool false]
     [uses : CompilerIrUseList (compiler-ir-use-list-new)]
     [changed : bool true]
-    [taken : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
-    [wrote : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
     (while changed
       (set! changed false)
       (for [b (iterator.range 0 seq.len)]
@@ -6952,8 +6950,6 @@
                       false))
                   (compiler-ir-frame-derived-add! derived dst)
                   (set! changed true))))])))
-    ;; An address-taken variable is memory: a derived value written to it can
-    ;; be loaded back through its address, which the marks above do not follow.
     (for [b (iterator.range 0 seq.len)]
       (match (& (array-ref seq.slots b))
         [(CompilerIrBlock.Block _ instrs)
@@ -6961,22 +6957,6 @@
             (let
               [instr (compiler-ir-instr-seq-borrow instrs i)]
               [dst : i64 (compiler-ir-frame-propagating-dst instr)]
-              (match instr
-                [(CompilerIrInstr.AddrOf d src _ _)
-                  (compiler-ir-frame-derived-add! (&mut taken) src)
-                  (when
-                    (compiler-ir-frame-derived? derived d)
-                    (compiler-ir-frame-derived-add! (&mut wrote) d))]
-                [_ unit])
-              (when
-                (and
-                  (compiler-ir-frame-derived? derived dst)
-                  (compiler-ir-frame-instr-uses?
-                    derived
-                    instr
-                    (&mut uses)
-                    false))
-                (compiler-ir-frame-derived-add! (&mut wrote) dst))
               (when
                 (and
                   (< dst 0)
@@ -6987,12 +6967,6 @@
                 (when (= (array-length (deref blocks)) 0) (return true))
                 (set! (array-ref (deref blocks) b) true)
                 (set! found true))))]))
-    (when
-      (any? [v (iterator.range 0 (array-length wrote.marks))]
-        (and (array-ref wrote.marks v) (compiler-ir-frame-derived? (& taken) v)))
-      (for [b (iterator.range 0 (array-length (deref blocks)))]
-        (set! (array-ref (deref blocks) b) true))
-      (set! found true))
     found))
 
 (define (compiler-ir-blocks-capture-frame?

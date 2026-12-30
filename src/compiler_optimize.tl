@@ -120198,9 +120198,8 @@
 ;; data loads follow it is decided by the existing descriptor proofs, not here.
 ;;
 ;; THE POINTER ANALYSIS. A pointer that addresses a word of g's cell can only
-;; be formed from `&@g` by `Gep`, `Mov`,
-;; `Cast`, `Bitcast`, `AddrOf` and `Phi` -- never by a `Load`, whose result
-;; addresses a DIFFERENT allocation. `opt-global-obj-owner-*` is that
+;; be formed from `&@g` by `Gep`, `Mov`, `Cast`, `Bitcast` and `Phi` -- never
+;; by a `Load`, whose result addresses a DIFFERENT allocation. `opt-global-obj-owner-*` is that
 ;; propagation, one owner code per SSA var:
 ;;
 ;;   0      the pointer addresses no global's own storage
@@ -120796,7 +120795,7 @@
                           [instr (ir.compiler-ir-instr-seq-borrow iseq ii)]
                           (match instr
                             [(or (Gep _ _ _ _) (Mov _ _ _) (Cast _ _ _ _)
-                                 (Bitcast _ _ _ _) (AddrOf _ _ _ _) (Phi _ _ _))
+                                 (Bitcast _ _ _ _) (Phi _ _ _))
                               (opt-global-obj-record-prop!
                                 index
                                 scratch
@@ -120918,7 +120917,7 @@
                           [instr (ir.compiler-ir-instr-seq-borrow iseq ii)]
                           (match instr
                             [(or (Gep _ _ _ _) (Mov _ _ _) (Cast _ _ _ _)
-                                 (Bitcast _ _ _ _) (AddrOf _ _ _ _) (Phi _ _ _))
+                                 (Bitcast _ _ _ _) (Phi _ _ _))
                               (opt-global-obj-record-prop!
                                 index
                                 scratch

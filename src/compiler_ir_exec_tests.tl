@@ -535,19 +535,20 @@
        return %2
      }")
   (differs!
-    "a home written through its address"
+    "an object written twice through its address"
     "return 6|return 5"
     "function @f() -> i64 vars 20 {
      entry:
-       %0 = mov 5 : i64
        %1 = addr_of %0 storage 1 : i64
+       store_ptr %1, 5 : i64
        store_ptr %1, 6 : i64
-       return %0
+       %2 = load %1 : i64
+       return %2
      }"
     "function @f() -> i64 vars 20 {
      entry:
-       %0 = mov 5 : i64
        %1 = addr_of %0 storage 1 : i64
+       store_ptr %1, 5 : i64
        store_ptr %1, 6 : i64
        return 5
      }"))
