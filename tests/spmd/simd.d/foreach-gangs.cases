@@ -201,6 +201,15 @@ file one_index_trap.tl
     0))
 end-file
 
+file two_masked.tl
+(define (run [o : (&mut (Slice i64))] [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 3 n])
+    (when (< (array-ref a i) 9)
+      (begin (set! (array-ref o i) 1) (set! (array-ref o (- i 3)) 2)))))
+(define (main) : i64
+  (let [o (make-array i64 40)] [a (make-array i64 40)] (run (&mut o) (& a) 40) (array-ref o 0)))
+end-file
+
 # The program of #13056.
 case foreach-gangs-let
 source {{work}}/let_i32.tl
@@ -250,6 +259,17 @@ exit 63
 case foreach-gangs-one-array-reject
 source {{work}}/one_{{each}}.tl
 each reborrows pattern element box field raw
+do compile
+opt 0 2
+mode avx2 avx512
+exit 1
+in stderr
+contains error[E0711]
+
+# Two masked stores to one array at different offsets are an error, also where gangs
+# would keep their order.
+case foreach-gangs-two-masked-stores
+source {{work}}/two_masked.tl
 do compile
 opt 0 2
 mode avx2 avx512

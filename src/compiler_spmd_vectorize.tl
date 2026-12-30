@@ -90,13 +90,14 @@
   (shift i64)
   (offset i64))
 
-;; An access of a gang body, in the order of the text.
+;; An access of a gang body, in the order of the text. MASKED: under a branch.
 (defstruct Access
   (data i64)
   (uniform bool)
   (shift i64)
   (offset i64)
-  (store bool))
+  (store bool)
+  (masked bool))
 
 ;; The lanes that a load or a store left in VALUE, while no store changes them.
 (defstruct Loaded
@@ -850,7 +851,7 @@
     (return (unsupported! g "a load of another width")))
   (access_vec.push-ref!
     (&mut g.accesses)
-    (Access data false shift offset false))
+    (Access data false shift offset false (not (runs-always? g))))
   (for [i (iterator.range 0 g.loads.len)]
     (let
       [old : Loaded (array-ref g.loads.slots i)]
@@ -883,7 +884,7 @@
     (when (gave-up? g) (return unit))
     (access_vec.push-ref!
       (&mut g.accesses)
-      (Access data false shift offset true))
+      (Access data false shift offset true (not (runs-always? g))))
     (match (gang-access! g data shift offset)
       [(No)
         (give-up! g "an access that the guard does not hold")
@@ -935,7 +936,9 @@
   (or (= a b) (same-place? (& (home-of g a)) (& (home-of g b)))))
 
 ;; A gang runs an access for all of its lanes before the next access, so a pair on one
-;; element is out of order if the later one is 1 to LANES - 1 elements ahead.
+;; element is out of order if the later one is 1 to LANES - 1 elements ahead. Two masked
+;; stores at different offsets are no such pair at any distance: SPEC section 5.15
+;; rejects them.
 (define (reorders? [g : (& Gangs)]) : bool
   (for [i (iterator.range 0 g.accesses.len)]
     (for [j (iterator.range (+ i 1) g.accesses.len)]
@@ -951,6 +954,7 @@
               a.uniform
               b.uniform
               (!= a.shift b.shift)
+              (and a.store b.store a.masked b.masked (!= ahead 0))
               (and (> ahead 0) (< ahead g.lanes))))
           (return true)))))
   false)
@@ -1226,7 +1230,9 @@
               (deref (checked.access-first (& access)))
               (ir.ir-type-pack-ref ty)))]
         [var : i64 (fresh-var! g)]
-        (access_vec.push-ref! (&mut g.accesses) (Access data true -1 0 false))
+        (access_vec.push-ref!
+          (&mut g.accesses)
+          (Access data true -1 0 false false))
         (Uniform (uniform! g var (Load var at (deref ty)))))]))
 
 (define (load! [g : (&mut Gangs)] [address : (& Fact)] [ty : (& ast.AstType)]) : Fact
@@ -1572,11 +1578,11 @@
       (ir.ir-instr-select var less a b 0 (I64)))
     (Var var)))
 
-;; Compare what CHECKS list, and return the end of the indexes that every array holds,
-;; or END if there is no array.
+;; Compare what CHECKS list, and return the end of the indexes that the range and every
+;; array hold.
 (define (check-arrays! [g : (&mut Gangs)] [guard : (&mut Guard)]) : ir.CompilerIrValue
   (let
-    [limit : ir.CompilerIrMaybeValue (No)]
+    [stop : ir.CompilerIrValue (copy-value (& g.loop.end))]
     [done : (__tl_dyn-array bool) (__tl_make-array bool g.checks.len)]
     (for [i (iterator.range 0 g.checks.len)]
       (unless
@@ -1622,14 +1628,8 @@
                 (unless
                   (>= (+ (literal-of (& first) (- -1 offset-limit)) low) 0)
                   (require! g guard Ge first (I64 (- 0 low)) (I64)))
-                (set!
-                  limit
-                  (match limit
-                    [(No) (Some end)]
-                    [(Some old) (Some (guard-min! g guard old end))]))))))))
-    (match limit
-      [(Some end) end]
-      [(No) (copy-value (& g.loop.end))])))
+                (set! stop (guard-min! g guard stop end))))))))
+    stop))
 
 (define (vectorize [loop : ScalarLoop]) : GangResult
   (let
@@ -1728,9 +1728,7 @@
           (require! (&mut g) (&mut guard) Le end (I64 index-limit) (I64)))
         (require! (&mut g) (&mut guard) Lt start end (I64))
         (let
-          [limit : ir.CompilerIrValue (check-arrays! (&mut g) (&mut guard))]
-          [stop : ir.CompilerIrValue
-            (guard-min! (&mut g) (&mut guard) end limit)]
+          [stop : ir.CompilerIrValue (check-arrays! (&mut g) (&mut guard))]
           [blocks : ir.CompilerIrBlockBuilder
             (ir.compiler-ir-block-builder-new)]
           [entry : ir.CompilerIrInstrBuilder guard.out]
@@ -1769,7 +1767,7 @@
               masks?
               (emit! (&mut g) (ir.ir-binop more Lt (Var index) end (I64)))
               (end-block! (&mut g) (Branch (Var more) masked exit) masked)
-              (emit! (&mut g) (ir.ir-binop whole Le end limit (I64)))
+              (emit! (&mut g) (ir.ir-binop whole Le end stop (I64)))
               (end-block! (&mut g) (Branch (Var whole) last scalar) scalar)
               (for [i (iterator.range full gangs.len)]
                 (ir.compiler-ir-block-builder-push!
