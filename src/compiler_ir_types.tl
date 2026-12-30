@@ -1197,25 +1197,34 @@
   (lanes i64)
   (ty ast.AstType))
 
-;; Lanes at another element width, in vector registers of one width V:
+;; Lanes at another element width, in vector registers of V bytes: 16 for SSE2, 32
+;; for AVX2, 64 for AVX-512. Operands come in the order `low`, `high`; `dst` has
+;; `lanes` lanes of `to`, each operand the lanes below of `from`. Lane 0 is the
+;; one at the lowest address in a vector store. For i from 0 to lanes - 1:
 ;;
-;;   narrow, `high` given: `low` and `high` hold `lanes / 2` lanes each. Result
-;;     lane i is lane i of `low` for i < lanes / 2, else lane i - lanes / 2 of
-;;     `high`. `half` is 0.
-;;   widen, `high` absent: `low` holds `2 * lanes` lanes. Result lane i is its
-;;     lane i + half * lanes, `half` being 0 or 1.
+;;   narrow, `high` given: `%d = vector_convert %low, %high lanes N : F to T`.
+;;     Each operand has lanes / 2 lanes and `half` is 0.
+;;       dst[i] = low[i]                 for i < lanes / 2
+;;       dst[i] = high[i - lanes / 2]    for the others
+;;   widen, `high` absent: `%d = vector_convert %low half H lanes N : F to T`.
+;;     `low` has 2 * lanes lanes and `half` is 0 or 1.
+;;       dst[i] = low[i + half * lanes]
 ;;
-;; `from` and `to` are the elements of a source and a result lane:
-;;   bool to bool: masks, narrow or widen. Lane i is true just when its source
-;;     lane is. Lane counts alone tell the widths: a lane of an SSE2 or AVX2 mask
-;;     is V / lanes bytes, all ones or all zeros, from 1 to 8 of them. An
-;;     AVX-512 mask has a bit per lane in an opmask, those past the lanes zero.
-;;   i64 or u64 to i32 or u32: narrow only. A lane is the low 32 bits of its
-;;     source lane.
+;; `from` and `to` say what a lane goes through on the way:
+;;   bool to bool: masks, narrow or widen. A lane stays true or false.
+;;   i64 or u64 to i32 or u32: narrow only. A lane keeps its low 32 bits, so
+;;     neither sign matters.
 ;;
-;; The lanes are numbered across the whole register: the 128-bit halves of AVX2,
-;; which its pack instructions work in, don't show. Every result lane has a
-;; source lane, so none is undefined. It has no effect and cannot fault.
+;; A mask does not name the width of its lanes; its lane count tells it:
+;;   SSE2, AVX2: a vector whose lane i is the V / lanes bytes from i * V / lanes
+;;     on (1, 2, 4 or 8), all 0xff for true and all 0 for false. So the width of
+;;     a lane changes with the lane count, and all its bytes are written.
+;;   AVX-512: an opmask of 64 bits. Bit i is lane i, 1 for true, and the bits from
+;;     `lanes` on are 0, in the operands and in the result.
+;;
+;; Lanes are numbered across the whole register: the 128-bit halves in which AVX2
+;; packs don't show. Every result lane has a source lane, so none is undefined.
+;; It has no effect and cannot fault.
 (defstruct CompilerIrInstrVectorConvertPayload
   (dst i64)
   (low CompilerIrValue)
@@ -2204,8 +2213,8 @@
 ;;          SPMD call result var included.
 ;;   use    a CompilerIrValue operand, reported with a CompilerIrOperandRole.
 ;;          Call arguments, Pack words, SPMD call arguments, Return,
-;;          VectorShuffle and VectorConvert maybe-values and phi inputs are uses, visited in
-;;          constructor order.
+;;          VectorShuffle and VectorConvert maybe-values and phi inputs are
+;;          uses, visited in constructor order.
 ;;   type   an ast.AstType field: instruction types, SPMD argument/result types
 ;;          and C-ABI return-slot types.
 ;;   label  a block label: jump, branch and switch targets, a present
