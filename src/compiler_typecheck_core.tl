@@ -78723,11 +78723,21 @@
           (tc-slice-view-call-kind-name ctx env name-id name)))]
     [_ (None)]))
 
+;; Whether a builtin call of `kind` borrows its first operand as `(&mut ...)`
+;; does. Typing, the global effects and lowering's write scans all ask here, and
+;; the match names every kind, so a new one does not compile without an answer.
+;; Every other builtin takes its operands as values or shared borrows.
 (define (tc-slice-call-mutable? [kind : TcSliceViewCallKind]) : bool
-  (or
-    (= kind TcSliceViewCallKind.Mutable)
-    (= kind SplitMutable)
-    (= kind BytesMutable)))
+  (match kind
+    [(or (Mutable) (SplitMutable) (BytesMutable)) true]
+    [(or (None) (Shared) (SplitShared) (BytesShared)) false]))
+
+;; Whether a call of the name `head` may borrow its first operand mutably
+;; without a written `&mut`. It goes by the spelling alone, so a declaration
+;; that shadows the builtin counts too.
+(define (tc-call-head-borrows-mutably? [head : i64]) : bool
+  (tc-slice-call-mutable?
+    (tc-slice-view-spelling-kind (& (tc-env-key-name-text head)))))
 
 (define (tc-slice-call-bytes? [kind : TcSliceViewCallKind]) : bool
   (or (= kind BytesShared) (= kind BytesMutable)))
@@ -113996,9 +114006,7 @@
               (>= var-name 0)
               (< callee 0)
               (> args.len 0)
-              (tc-slice-call-mutable?
-                (tc-slice-view-spelling-kind
-                  (& (tc-env-key-name-text var-name)))))
+              (tc-call-head-borrows-mutably? var-name))
             (tc-global-effect-borrow-mutably!
               ctx
               collector
