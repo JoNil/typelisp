@@ -2,7 +2,7 @@ target -
 opt 0 1 2
 mode scalar sse2 avx2 avx512
 
-# The masked bare-literal exception must not admit annotated conversions.
+# A conversion of an annotated literal is one value for all lanes, rounded at f32.
 file masked_annotated_literal.tl
 (define (fill [dst : (&mut (Slice f64))] [n : i64]) : unit
   (foreach ([i : i64 0 n])
@@ -11,7 +11,12 @@ file masked_annotated_literal.tl
 (define (main) : i64
   (let [dst (make-array f64 9)]
     (fill (&mut dst) 9)
-    0))
+    (if (and
+      (= (array-ref dst 0) 16777216.0)
+      (= (array-ref dst 1) 0.0)
+      (= (array-ref dst 8) 16777216.0))
+      42
+      1)))
 end-file
 
 case casted-literal-ir
@@ -46,8 +51,5 @@ empty
 
 case masked-annotated-literal
 source {{work}}/masked_annotated_literal.tl
-exit scalar=0 sse2=0 avx2=1 avx512=1
-if-mode avx2 avx512
-in stderr
-contains SPMD numeric conversion from f32 to f64 is unsupported in masked control context
-end-if
+do link-run
+exit 42

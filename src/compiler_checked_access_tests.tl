@@ -35,6 +35,21 @@
       [(Some access) (checked.access-lanes (& access))]
       [(No) 0])))
 
+;; Whether the guard of ELEMENT covers it in array BASE.
+(define (covered? [element : (& checked.GangElement)] [base : i64]) : bool
+  (match (checked.guard-access element (Var base) (Var 21) (No) 8)
+    [(Some _) true]
+    [(No) false]))
+
+;; The lanes of the access to element INDEX that GUARDS allows, or 0.
+(define (one
+  [guards : (& checked.GuardedArrays)]
+  [base : ir.CompilerIrValue]
+  [index : ir.CompilerIrValue]) : i64
+  (match (checked.guard-access-one guards base (Var 21) index 8)
+    [(Some access) (checked.access-lanes (& access))]
+    [(No) 0]))
+
 (define (var-of [value : ir.CompilerIrValue]) : i64
   (match value
     [(Var var) var]
@@ -119,3 +134,45 @@
           [(BinOp 30 (Add) (Var 5) (I64 2) _) true]
           [_ false])
         "%30 = %5 + 2"))))
+
+;; An entry of `guarded-arrays-add-at!` holds one offset from one shift, and no other.
+(test
+  shifted-guard-covers-one-offset
+  (let
+    [guards : checked.GuardedArrays (checked.guarded-arrays-empty 5 16)]
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 30]
+    (checked.guarded-arrays-add-at! (&mut guards) (Var 1) 7 -2)
+    (checked.guarded-arrays-add-at! (&mut guards) (Var 2) -1 3)
+    (let
+      [here
+        (checked.gang-element-at! (& guards) (&mut instrs) (&mut next-var) 7 -2)]
+      [next
+        (checked.gang-element-at! (& guards) (&mut instrs) (&mut next-var) 7 -1)]
+      [other
+        (checked.gang-element-at! (& guards) (&mut instrs) (&mut next-var) 8 -2)]
+      (test.assert-true (covered? (& here) 1) "its shift and offset")
+      (test.assert-true (not (covered? (& next) 1)) "another offset")
+      (test.assert-true (not (covered? (& other) 1)) "another shift")
+      (test.assert-true (not (covered? (& here) 2)) "another array"))
+    (test.assert-i64-eq (lanes (& guards) (Var 2) 3 (No)) 16 "no shift")
+    (test.assert-i64-eq (lanes (& guards) (Var 2) 2 (No)) 0 "a lower offset")
+    (test.assert-i64-eq
+      (lanes (& guards) (Var 1) -2 (No))
+      0
+      "without the shift")))
+
+;; An element at one index is not an element of the gang, nor the other way around.
+(test
+  guard-covers-one-index
+  (let
+    [guards : checked.GuardedArrays (gang)]
+    (checked.guarded-arrays-add-one! (&mut guards) (Var 3) (Var 8))
+    (checked.guarded-arrays-add-one! (&mut guards) (Var 4) (I64 2))
+    (test.assert-i64-eq (one (& guards) (Var 3) (Var 8)) 1 "a variable")
+    (test.assert-i64-eq (one (& guards) (Var 4) (I64 2)) 1 "a literal")
+    (test.assert-i64-eq (one (& guards) (Var 4) (I64 1)) 0 "another literal")
+    (test.assert-i64-eq (one (& guards) (Var 3) (Var 9)) 0 "another variable")
+    (test.assert-i64-eq (one (& guards) (Var 4) (Var 8)) 0 "another array")
+    (test.assert-i64-eq (one (& guards) (Var 1) (Var 5)) 0 "the gang's array")
+    (test.assert-i64-eq (lanes (& guards) (Var 3) 0 (No)) 0 "a gang")))
