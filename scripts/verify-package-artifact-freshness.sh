@@ -33,7 +33,8 @@ WORK="$ROOT/target/package-artifact-freshness"
 rm -rf "$WORK"
 mkdir -p "$WORK/pkg/src" "$WORK/pkg/vendor/dep/src" "$WORK/serial/src"
 
-# Package runtime linking delegates to the shared source-tool assembler. Keep object selection and serializer checks out of this seam.
+# Package runtime linking delegates to the shared source-tool assembler.
+# Keep object selection and serializer checks out of this seam.
 check_assembly_boundary() {
     awk '
         /^\(define \(build-package-link-assembly$/ { active = 1; found += 1; next }
