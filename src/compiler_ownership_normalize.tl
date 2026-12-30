@@ -1993,6 +1993,9 @@
   ;; Parallel: the kind of the reference each stands behind (1 shared, 2
   ;; mutable), which an unnamed element's place does not tell.
   (opaque-kinds (__tl_dyn-array i64))
+  ;; The mutable references among them held in an unnamed element: each stands
+  ;; behind the whole array (`normalize-element-aliases!`).
+  (element-referents (__tl_dyn-array i64))
   ;; Parallel: the loan the reference each stands behind was read through
   ;; when its place was last formed by a writable path, -1 when that
   ;; reference is owned, or -2 when it was reached through a view
@@ -3312,6 +3315,43 @@
 (define normalize-access-use : i64
   -4294967296)
 
+;; Whether `place` is `outer`, a part of it, or stands behind either.
+(define (normalize-reaches?
+  [s : (& s NormalizeState)]
+  [place : i64]
+  [outer : i64]) : bool
+  (or
+    (own.ownership-descendant? (& s.body) place outer)
+    (normalize-behind? s place outer)))
+
+;; An unnamed element may be any element: its referent and those behind the
+;; elements of the same array are one storage, so an access of `place` in one
+;; is an access of the others.
+(define (normalize-element-aliases!
+  [s : (& s NormalizeState)]
+  [place : i64]
+  [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (for [i (iterator.range 0 (array-length s.element-referents))]
+    (let
+      [element : i64 (array-ref s.element-referents i)]
+      [array : i64 (cast (array-ref s.place-meta element).deref : i64)]
+      (when
+        (normalize-reaches? s place array)
+        (let
+          [inside? : bool (normalize-reaches? s place element)]
+          (for [j (iterator.range 0 (array-length s.opaque-places))]
+            (let
+              [other : i64 (array-ref s.opaque-places j)]
+              (when
+                (and
+                  (= (array-ref s.opaque-kinds j) 2)
+                  (or
+                    (= other element)
+                    (and inside? (normalize-reaches? s other array)))
+                  (not (normalize-reaches? s place other))
+                  (not (normalize-i64-member? (& (deref out)) other)))
+                (normalize-push-i64! out other)))))))))
+
 ;; Accesses reached from `place`: arena box contents (#12805) and opaque
 ;; referents (from `from` on), including ones a loop brings round (#12806).
 (define (normalize-reached-places
@@ -3339,6 +3379,13 @@
                 h)
               (normalize-push-i64! (&mut r) c)))
           (set! box (array-ref s.arena-box-before box)))
+        (when
+          (or
+            (and (>= k from) (!= (normalize-reference-kind s h) 0))
+            (normalize-i64-member?
+              (& s.opaque-places)
+              (normalize-place-root s h)))
+          (normalize-element-aliases! s h (&mut r)))
         (when
           (and (>= k from) (!= (normalize-reference-kind s h) 0))
           (for [i (iterator.range 0 (array-length s.opaque-binders))]
@@ -7229,6 +7276,12 @@
           (unless
             (= (array-ref state.body.places referent).type type)
             (return (Ok none)))
+          (when
+            (and
+              route.indexed
+              (= reference-kind 2)
+              (not (normalize-i64-member? (& state.element-referents) referent)))
+            (normalize-push! state.element-referents referent))
           (try (normalize-charge! state 1 1 0))
           (normalize-loan-append!
             state
@@ -18281,6 +18334,10 @@
           ln.place))]
     [_ -1]))
 
+;; Positive when an access may reach a place its own loan does not name.
+(define (normalize-deep-accesses [s : (& s NormalizeState)]) : i64
+  (+ (array-length s.arena-box-places) (array-length s.element-referents)))
+
 ;; Preceding accesses of a block, last first: 2^32*at + 8*place + k (#12805).
 (define (normalize-accesses
   [s : (& s NormalizeState)]
@@ -18298,7 +18355,7 @@
       (let
         [base : i64 (* 4294967296 at)]
         (when
-          (> (array-length s.arena-box-places) 0)
+          (> (normalize-deep-accesses s) 0)
           (let
             [op (& (array-ref ins at))]
             [loan : i64 (own.ownership-loan-definition op)]
@@ -18419,7 +18476,7 @@
         [first : i64 (cast (array-ref counts block) : i64)]
         [last : i64 (cast (array-ref counts (+ block 1)) : i64)]
         (when
-          (or (< first last) (> (array-length state.arena-box-places) 0))
+          (or (< first last) (> (normalize-deep-accesses (& state)) 0))
           (let
             [old : (__tl_dyn-array own.OwnershipInstruction)
               (replace!
@@ -18432,7 +18489,7 @@
             ;; The live instructions (`old` keeps spare capacity).
             [held : i64 (array-ref state.instruction-counts block)]
             [accesses : (__tl_dyn-array i64) (normalize-no-i64s)]
-            [access : i64 (array-length state.arena-box-places)]
+            [access : i64 (normalize-deep-accesses (& state))]
             [cursor : i64 first]
             [position : i64 0]
             [filled : i64 0]
@@ -19225,6 +19282,13 @@
                   (normalize-place-root s t)))]
             [(and (>= st 0) (normalize-behind? s st f.place))
               (set! f.instruction i)]
+            [(and (>= t 0) (not (normalize-reaches? s t f.place)))
+              (let
+                [at : i64 f.instruction]
+                (set! f.instruction i)
+                (if (> (normalize-failure-access s (& (deref f))) i)
+                  (set! f.place t)
+                  (set! f.instruction at)))]
             [else unit]))))))
 
 ;; The diagnostic, and the source of the access it names (the failure is
@@ -22971,7 +23035,7 @@
           (seq (normalize-no-i64s) 0 (normalize-no-i64s))
           (rep 5 0)
           -1
-          (rep 8 (normalize-no-i64s))
+          (rep 9 (normalize-no-i64s))
           (rep 5 (normalize-i64s))
           (seq (normalize-bools) (normalize-i64s) -1)
           (rep 2 (normalize-no-i64s))
