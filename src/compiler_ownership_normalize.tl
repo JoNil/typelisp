@@ -5911,13 +5911,21 @@
                   false))
               false)]
           ;; A reassigned binder may be dereferenced through the loan it
-          ;; entered with, not through what it now holds: a view's `&mut`
-          ;; assigned to it writes through that view here (#10309).
+          ;; entered with, not through what it now holds; a `with` owner's
+          ;; cleanup writes through what it holds. In both cases a view's
+          ;; `&mut` writes through its view here (#10309, #12871).
           (when
-            assign?
+            (and
+              (not (normalize-copy-type? (& w.state) type))
+              (or
+                assign?
+                (match (& (array-ref w.store.binders binder.handle.index).kind)
+                  [(or (typed.TypedBinderKind.WithOwner _)
+                       (typed.TypedBinderKind.MoveAwareOwner _))
+                    true]
+                  [_ false])))
             (let
-              [view : i64
-                (normalize-route-parent (& w.state) (- -2 value.place))]
+              [view : i64 (normalize-place-route (& w.state) value.place)]
               (when
                 (>= view 0)
                 (try

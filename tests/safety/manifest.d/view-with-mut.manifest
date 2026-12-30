@@ -1,0 +1,26 @@
+# Safety corpus cases for #12871 (`with` on view-routed `&mut`), plus valid neighbours.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+# #12871: `with` cleanup writes through a view-routed `&mut`
+view_12871_with_shared_repro_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:64:33|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_with_mut_live_borrow_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:76:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+view_12871_with_mut_inner_borrow_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:88:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+view_12871_nested_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:101:9|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+view_12871_let_copy_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:111:20|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_if_join_views_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:121:17|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_if_join_owned_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:136:15|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_with_arena_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:147:25|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_move_aware_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:154:13|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_struct_view_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:162:23|error[E0208]: typecheck: cannot move a `(M p)` out of a shared reference
+view_12871_struct_field_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:167:23|error[E0208]: typecheck: cannot move a `(&mut p V)` out of a shared reference
+view_12871_struct_wrap_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:172:26|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_tuple_wrap_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:177:30|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_box_wrap_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:182:28|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_arena_handle_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:187:23|error[E0208]: typecheck: cannot move a `(&mut p V)` out of a shared reference
+view_12871_assign_field_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:194:17|error[E0208]: typecheck: cannot move a `(&mut p V)` out of a shared reference
+view_12871_arena_box_view_mut_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:200:23|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_arena_box_local_live_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:212:22|error[E0207]: typecheck: cannot move borrowed place `h`
+view_12871_loop_shared_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:224:27|error[E0207]: typecheck: mutable borrow through a shared reference
+
+# Valid neighbours for #12871
+view_with_mut_ok|run-exit|tests/safety/view_with_mut_ok.tl|127|-
