@@ -41937,18 +41937,11 @@
                     ;; shadow-aware classifier so generated declarations do
                     ;; not lower slice-view as an ordinary external call.
                     [slice-call-kind : tc_core.TcSliceViewCallKind
-                      (if cis.intern-macro-global-runtime-owned?
-                        (tc_core.tc-slice-view-call-kind-for-head
-                          scope.ctx
-                          scope.type-env
-                          raw-name
-                          source-id
-                          (lower-context-intern-str scope.ctx source-id))
-                        (tc_core.tc-slice-view-call-kind-name
-                          scope.ctx
-                          scope.type-env
-                          source-id
-                          (& (lower-context-intern-str scope.ctx source-id))))]
+                      (tc_core.tc-slice-view-call-kind-name
+                        scope.ctx
+                        scope.type-env
+                        raw-name
+                        (& (lower-context-intern-str scope.ctx source-id)))]
                     [atomic-symbol : String
                       (lower-atomic-call-symbol
                         (lower-state-owner state)
@@ -74393,6 +74386,33 @@
         [_ false])]
     [(Err _) false]))
 
+;; Whether the call head `name`, a macro template's or an imported name, denotes
+;; a function definition. One of a `stdlib.*` module is no target: lowering
+;; replaces some of its calls with inline code, and no recursion of the program
+;; runs through it. The reserved module name decides, so every way to load the
+;; stdlib gives the same code.
+(define (lower-tail-call-declared-define? [scope : LowerExprScope] [name : i64]) : bool
+  (let
+    [handle : i64
+      (tc_core.tc-call-head-key-handle
+        scope.ctx
+        name
+        (tc_core.tc-call-head-key scope.ctx scope.type-env name))]
+    (and
+      (>= handle 0)
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-function-define))
+      (not
+        (tc_core.tc-string-prefix?
+          (tc_core.tc-env-key-name-text
+            (csym.compiler-symbols-owner-module-id-at-index-or
+              (tc_core.tc-context-symbols scope.ctx)
+              (csym.compiler-symbol-handle-index handle)
+              cbi.compiler-builtin-id-fix-empty))
+          "stdlib.")))))
+
 (define (lower-tail-call-direct-supported?
   [scope : LowerExprScope]
   [state : LowerState]
@@ -74412,7 +74432,9 @@
       false]
     [(lower-tail-call-direct-structural-param? scope state name) false]
     [(lower-tail-call-self-target? state name) true]
-    [(lower-symbol-function-define-id? scope.ctx name)
+    [(or
+        (lower-symbol-function-define-id? scope.ctx name)
+        (lower-tail-call-declared-define? scope name))
       (match (lower-scope-lookup-type-id scope state name)
         [(Ok fn-ty)
           (match (tc_core.tc-type-strip-region
