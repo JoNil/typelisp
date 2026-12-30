@@ -535,3 +535,51 @@ exit 0
 step source
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile app.tl --emit-tli --cfg test --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/app-source.tli"
 exit 0
+
+# With a source directory as the stdlib root, one file is both the program's
+# `helper` and `stdlib.helper`. The `.tli` keeps the former in either order.
+case loader-file-record-emit-tli-two-module-file
+file src/helper.tl
+(define (one) : i64 1)
+end-file
+file src/own-first.tl
+(import helper as h) (import stdlib.helper as g) (define (ok) : i64 (+ (h.one) (g.one)))
+end-file
+file src/std-first.tl
+(import stdlib.helper as g) (import helper as h) (define (ok) : i64 (+ (h.one) (g.one)))
+end-file
+file emit.sh
+set -eu
+C=$1; SRC=$2; shift 2
+for name in own-first std-first; do
+  env TYPELISP_STDLIB_ROOT= "$C" compile "src/$name.tl" --emit-tli --stdlib-root "$SRC" -o "$name.tli" "$@"
+  grep -a -q _tl_src_helper_helper_one "$name.tli"
+done
+end-file
+cwd {{dir}}
+step prebuilt
+exec sh emit.sh "{{compiler}}" "{{dir}}/src"
+exit 0
+step source
+exec sh emit.sh "{{compiler}}" "{{dir}}/src" --no-prebuilt-stdlib
+exit 0
+
+# A user file cannot leave the `.tli` by calling its module `stdlib.*`.
+case loader-file-record-emit-tli-forged-module
+file evil.tl
+(module stdlib.evil)
+(define (one) : i64 1)
+end-file
+file app.tl
+(import evil as e)
+(define (ok) : i64 (e.one))
+end-file
+cwd {{dir}}
+step entry
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile evil.tl --emit-tli -o evil.tli
+exit 1
+stderr contains error[E0221]
+step imported
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile app.tl --emit-tli --no-prebuilt-stdlib -o app.tli
+exit 1
+stderr contains error[E0221]

@@ -7322,18 +7322,28 @@
               (set! ok false)))
           (= i prefix-len))))))
 
+;; A stdlib module a root resolved names itself `stdlib/<suffix>`, as the
+;; embedded payload does, wherever the root lies relative to the cwd. The entry
+;; keeps its own path, also when it lies under a stdlib root.
+(define (lower-stdlib-decl-path
+  [lower-state : CompilerLowerState]
+  [entry-path : (& str)]
+  [path : String]
+  [module : (& str)]) : String
+  (if (lower-normalized-paths-equal? lower-state entry-path (& path))
+    path
+    (load.compiler-load-stdlib-decl-path path module)))
+
 (define (lower-module-id
   [lower-state : CompilerLowerState]
   [entry-path : (& str)]
   [decl-path : String]
   [module : (& str)]) : String
   (let
-    ;; A stdlib module a root resolved names itself `stdlib/<suffix>`, as the
-    ;; embedded payload does, wherever the root lies relative to the cwd.
     [decl-path : String
       (lower-normalize-path
         lower-state
-        (load.compiler-load-stdlib-decl-path decl-path module))]
+        (lower-stdlib-decl-path lower-state entry-path decl-path module))]
     [base : String
       (if (lower-path-known-canonical? lower-state entry-path)
         (lower-dirname entry-path)
@@ -81293,7 +81303,9 @@
                           lower-state
                           (if (> (string.string-length (& source-path)) 0)
                             (load.compiler-load-source-path-id
-                              (load.compiler-load-stdlib-decl-path
+                              (lower-stdlib-decl-path
+                                lower-state
+                                entry-path
                                 source-path
                                 (& logical-module)))
                             0)))]

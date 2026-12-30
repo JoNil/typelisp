@@ -2441,6 +2441,7 @@
       (for [index (iterator.range 0 count)]
         (let
           [path : String (ast.ast-decl-path-list-get paths index "")]
+          [prov-id : i64 (ast.ast-decl-path-list-provenance-id paths index -1)]
           [mod-id : i64
             (ast.ast-decl-module-list-get-id modules index root-mod-id)]
           [mod-name : String
@@ -2450,9 +2451,11 @@
           (unless
             (or
               (= (string.string-length (& path)) 0)
-              (load.compiler-load-file-row-is-stdlib?
-                (ast.ast-decl-path-list-provenance-id paths index -1)
-                (& path))
+              (load.compiler-load-file-row-is-stdlib? prov-id (& path))
+              ;; One file can be `stdlib.<name>` and the program's own module.
+              (and
+                (load.compiler-load-stdlib-module-id? mod-id)
+                (load.compiler-load-file-stdlib-id? prov-id))
               (and
                 (> (string.string-length (& mod-name)) 0)
                 (load.compiler-load-session-state-tli-has-module?
