@@ -1,4 +1,5 @@
-;; #12864: a rewind ends a returned `(in p (in y T))` view of storage of the phase.
+;; #12864: a rewind keeps a returned `(in p (in y T))` view whose callee allocated
+;; nothing in the phase.
 (import stdlib.arena)
 
 (defstruct BoxHolder
@@ -12,14 +13,11 @@
     (in y (Box i64)))
   (in-arena o (view y)))
 
-(define (mk [o : (& (arena.Arena p))]) : (in p (Box BoxHolder))
-  (in-arena o (box (BoxHolder (box (cast 42 : i64))))))
-
 (define (main) : i64
   (let
     [o (arena.make)]
     [ph (arena.phase o)]
-    [h (mk (& o))]
-    [v (lend (& o) (& (deref h)))]
+    [h (BoxHolder (box (cast 42 : i64)))]
+    [v (lend (& o) (& h))]
     (arena.rewind-safe! ph)
     (deref v)))
