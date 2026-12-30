@@ -1,122 +1,197 @@
-;; compiler_x64_mir_effects.tl - Which registers a typed x86-64 MIR instruction
-;; uses and writes, from the bytes `mir-encode-instr!` emits and the x86 manual.
+;; compiler_x64_mir_effects.tl - What each typed x86-64 MIR instruction does with
+;; registers, flags, memory and opmasks: the one place that says so, from the
+;; bytes `mir-encode-instr!` emits and the x86 manual. For a vector instruction
+;; its row of `forms.vector-forms` does.
+;;
+;; A set of registers is a mask with bit r for general register r, 16 + r for
+;; vector register r and 32 + r for opmask r. What a callee or the kernel does
+;; is not in it, but for the registers a system call takes and overwrites.
 (import compiler_x64_encode_vector_forms as forms)
 (import compiler_x64_mir_object as mo)
 (import stdlib.iterator as it)
 (import stdlib.string)
 
-;; What an opcode does with registers, in hex digits from the right: 0 to 2 how
-;; it uses the one that `src2`, `src1` and `dst` name (0 not, 1 reads it, 5 in
-;; `src1` as the base of an address and in `dst` as its index, 2 writes it, 3
-;; both, and 8 more for a vector register), 3 to 5 the implicit general registers
-;; it reads, 6 to 8 those it writes, and 9, of an `fp` sub-op, the `flags` that
-;; select its memory form.
+;; Roles of an operand: bit 0 reads it, 1 writes it, 2 has it (read) as the base
+;; or index of an address. 3 is for a vector register, 4 for an opmask.
+(define no : i64
+  0)
+(define rd : i64
+  1)
+(define wr : i64
+  2)
+(define rw : i64
+  3)
+(define ad : i64
+  5)
+(define vrd : i64
+  9)
+(define vwr : i64
+  10)
+(define vrw : i64
+  11)
+
+;; Flags, at their places in RFLAGS. DF, which the ABI keeps clear, is left out.
+(define cf : i64
+  0x001)
+(define pf : i64
+  0x004)
+(define af : i64
+  0x010)
+(define zf : i64
+  0x040)
+(define sf : i64
+  0x080)
+(define of : i64
+  0x800)
+(define all-flags : i64
+  0x8d5)
+
+;; How an opcode treats the flags; `mir-instr-flags` spells each out.
+(defenum FlagEffect
+  (Keep)
+  (Arith)
+  (Step)
+  (Logic)
+  (Multiply)
+  (Muldiv)
+  (Spoil)
+  (Bit)
+  (Scan)
+  (Alu)
+  (Zero)
+  (Shift)
+  (ShiftCl)
+  (Cond))
+
+;; `dst`, `src1` and `src2` are the roles of the registers those fields name;
+;; `reads` and `writes` the implicit general registers. `mem` is the role of its
+;; memory, wherever that is, and `bytes` its size: 0 for `width`, -1 for any.
 (defstruct OpRow
   (op i64)
-  (facts i64))
+  (dst i64)
+  (src1 i64)
+  (src2 i64)
+  (reads i64)
+  (writes i64)
+  (flags FlagEffect)
+  (mem i64)
+  (bytes i64))
 
-;; By opcode.
-(define op-rows : (Array OpRow 63)
+;; By opcode; then the sub-ops of `sys`, `atomic` and `fp` by `cc`, whose own
+;; rows and those of the vector sub-ops say nothing.
+(define op-rows : (Array OpRow 92)
   (array
-    (OpRow mo.mir-op-mov-rr 0x210)
-    (OpRow mo.mir-op-mov-ri 0x200)
-    (OpRow mo.mir-op-mov-zx 0x210)
-    (OpRow mo.mir-op-mov-sx 0x210)
-    (OpRow mo.mir-op-load 0x251)
-    (OpRow mo.mir-op-store-r 0x551)
-    (OpRow mo.mir-op-store-i 0x550)
-    (OpRow mo.mir-op-lea-sym 0x200)
-    (OpRow mo.mir-op-lea-idx 0x251)
-    (OpRow mo.mir-op-alu-rr 0x310)
-    (OpRow mo.mir-op-alu-ri 0x300)
-    (OpRow mo.mir-op-imul-rr 0x310)
-    (OpRow mo.mir-op-imul-ri 0x210)
-    (OpRow mo.mir-op-shift-imm 0x300)
-    (OpRow mo.mir-op-shift-cl 0x2300)
-    (OpRow mo.mir-op-neg 0x300)
-    (OpRow mo.mir-op-not 0x300)
-    (OpRow mo.mir-op-cmp-rr 0x011)
-    (OpRow mo.mir-op-cmp-ri 0x010)
-    (OpRow mo.mir-op-test-rr 0x011)
-    (OpRow mo.mir-op-test-ri 0x010)
-    (OpRow mo.mir-op-setcc 0x200)
-    (OpRow mo.mir-op-cmovcc 0x310)
-    (OpRow mo.mir-op-jmp 0x000)
-    (OpRow mo.mir-op-jcc 0x000)
-    (OpRow mo.mir-op-ret 0x10010000)
-    (OpRow mo.mir-op-load-sym 0x200)
-    (OpRow mo.mir-op-alu-rm 0x351)
-    (OpRow mo.mir-op-alu-rm-sym 0x300)
-    (OpRow mo.mir-op-cmp-mr 0x151)
-    (OpRow mo.mir-op-cmp-mi 0x051)
-    (OpRow mo.mir-op-xorps-zero 0xa00)
-    (OpRow mo.mir-op-store-xmm 0x559)
-    (OpRow mo.mir-op-push-r 0x10010010)
-    (OpRow mo.mir-op-pop-r 0x10010200)
-    (OpRow mo.mir-op-leave 0x30020000)
-    (OpRow mo.mir-op-call-sym 0x10000)
-    (OpRow mo.mir-op-jmp-sym 0x000)
-    (OpRow mo.mir-op-inc 0x300)
-    (OpRow mo.mir-op-dec 0x300)
-    (OpRow mo.mir-op-store-sym 0x001)
-    (OpRow mo.mir-op-test-mi 0x550)
-    (OpRow mo.mir-op-load-xmm 0xa51)
-    (OpRow mo.mir-op-jmp-r 0x010)
-    (OpRow mo.mir-op-label 0x000)
-    (OpRow mo.mir-op-blk-label 0x000)
-    (OpRow mo.mir-op-load-sym-idx 0x201)
-    (OpRow mo.mir-op-muldiv 0x5001010)
-    (OpRow mo.mir-op-cxt 0x4001000)
-    (OpRow mo.mir-op-jcc-local 0x000)
-    (OpRow mo.mir-op-local 0x000)
-    (OpRow mo.mir-op-imul-rm-sym 0x300)
-    (OpRow mo.mir-op-alu-mi 0x051)
-    (OpRow mo.mir-op-alu-mr 0x151)
-    (OpRow mo.mir-op-ud2 0x000)
-    (OpRow mo.mir-op-call-helper 0x10000)
-    (OpRow mo.mir-op-bt 0x110)
-    (OpRow mo.mir-op-call-r 0x10010)
-    (OpRow mo.mir-op-call-m 0x10051)
-    (OpRow mo.mir-op-sys 0x000) ; `sys-rows`
-    (OpRow mo.mir-op-rep-stosq 0x82083000) ; %rax %rcx %rdi; %rcx %rdi
-    (OpRow mo.mir-op-atomic 0x000) ; `atomic-rows`
-    (OpRow mo.mir-op-fp 0x000))) ; `fp-rows`
+    (OpRow mo.mir-op-mov-rr wr rd no 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-mov-ri wr no no 0 0 (Zero) no 0)
+    (OpRow mo.mir-op-mov-zx wr rd no 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-mov-sx wr rd no 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-load wr ad ad 0 0 (Keep) rd 0)
+    (OpRow mo.mir-op-store-r ad ad rd 0 0 (Keep) wr 0)
+    (OpRow mo.mir-op-store-i ad ad no 0 0 (Keep) wr 0)
+    (OpRow mo.mir-op-lea-sym wr no no 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-lea-idx wr ad ad 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-alu-rr rw rd no 0 0 (Alu) no 0)
+    (OpRow mo.mir-op-alu-ri rw no no 0 0 (Alu) no 0)
+    (OpRow mo.mir-op-imul-rr rw rd no 0 0 (Multiply) no 0)
+    (OpRow mo.mir-op-imul-ri wr rd no 0 0 (Multiply) no 0)
+    (OpRow mo.mir-op-shift-imm rw no no 0 0 (Shift) no 0)
+    (OpRow mo.mir-op-shift-cl rw no no 0x2 0 (ShiftCl) no 0)
+    (OpRow mo.mir-op-neg rw no no 0 0 (Arith) no 0)
+    (OpRow mo.mir-op-not rw no no 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-cmp-rr no rd rd 0 0 (Arith) no 0)
+    (OpRow mo.mir-op-cmp-ri no rd no 0 0 (Arith) no 0)
+    (OpRow mo.mir-op-test-rr no rd rd 0 0 (Logic) no 0)
+    (OpRow mo.mir-op-test-ri no rd no 0 0 (Logic) no 0)
+    (OpRow mo.mir-op-setcc wr no no 0 0 (Cond) no 0)
+    (OpRow mo.mir-op-cmovcc rw rd no 0 0 (Cond) no 0)
+    (OpRow mo.mir-op-jmp no no no 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-jcc no no no 0 0 (Cond) no 0)
+    (OpRow mo.mir-op-ret no no no 0x10 0x10 (Keep) rd 8)
+    (OpRow mo.mir-op-load-sym wr no no 0 0 (Keep) rd 0)
+    (OpRow mo.mir-op-alu-rm rw ad ad 0 0 (Alu) rd 0)
+    (OpRow mo.mir-op-alu-rm-sym rw no no 0 0 (Alu) rd 0)
+    (OpRow mo.mir-op-cmp-mr rd ad ad 0 0 (Arith) rd 0)
+    (OpRow mo.mir-op-cmp-mi no ad ad 0 0 (Arith) rd 0)
+    (OpRow mo.mir-op-xorps-zero vwr no no 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-store-xmm ad ad vrd 0 0 (Keep) wr 16)
+    (OpRow mo.mir-op-push-r no rd no 0x10 0x10 (Keep) wr 8)
+    (OpRow mo.mir-op-pop-r wr no no 0x10 0x10 (Keep) rd 8)
+    (OpRow mo.mir-op-leave no no no 0x20 0x30 (Keep) rd 8)
+    ;; %rsp is as before once a call returns.
+    (OpRow mo.mir-op-call-sym no no no 0x10 0 (Spoil) wr 8)
+    (OpRow mo.mir-op-jmp-sym no no no 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-inc rw no no 0 0 (Step) no 0)
+    (OpRow mo.mir-op-dec rw no no 0 0 (Step) no 0)
+    (OpRow mo.mir-op-store-sym no no rd 0 0 (Keep) wr 0)
+    (OpRow mo.mir-op-test-mi ad ad no 0 0 (Logic) rd 0)
+    (OpRow mo.mir-op-load-xmm vwr ad ad 0 0 (Keep) rd 16)
+    (OpRow mo.mir-op-jmp-r no rd no 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-label no no no 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-blk-label no no no 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-load-sym-idx wr no ad 0 0 (Keep) rd 0)
+    ;; Only a divide reads the high half, %rdx.
+    (OpRow mo.mir-op-muldiv no rd no 0x5 0x5 (Muldiv) no 0)
+    (OpRow mo.mir-op-cxt no no no 0x1 0x4 (Keep) no 0)
+    (OpRow mo.mir-op-jcc-local no no no 0 0 (Cond) no 0)
+    (OpRow mo.mir-op-local no no no 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-imul-rm-sym rw no no 0 0 (Multiply) rd 0)
+    (OpRow mo.mir-op-alu-mi no ad ad 0 0 (Alu) rw 0)
+    (OpRow mo.mir-op-alu-mr rd ad ad 0 0 (Alu) rw 0)
+    (OpRow mo.mir-op-ud2 no no no 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-call-helper no no no 0x10 0 (Spoil) wr 8)
+    (OpRow mo.mir-op-bt rd rd no 0 0 (Bit) no 0)
+    (OpRow mo.mir-op-call-r no rd no 0x10 0 (Spoil) wr 8)
+    ;; The memory is the target's, not the return address's.
+    (OpRow mo.mir-op-call-m no ad ad 0x10 0 (Spoil) rd 8)
+    (OpRow mo.mir-op-sys no no no 0 0 (Keep) no 0)
+    ;; %rcx qwords at (%rdi).
+    (OpRow mo.mir-op-rep-stosq no no no 0x83 0x82 (Keep) wr -1)
+    (OpRow mo.mir-op-atomic no no no 0 0 (Keep) no 0)
+    (OpRow mo.mir-op-fp no no no 0 0 (Keep) no 0)
+    ;; syscall, cpuid, xgetbv, and load and store of the current arena in %fs.
+    ;; The store replaces a null `src1`.
+    (OpRow 0 no no no 0x7c5 0x803 (Spoil) no 0)
+    (OpRow 1 no no no 0x3 0xf (Keep) no 0)
+    (OpRow 2 no no no 0x2 0x5 (Keep) no 0)
+    (OpRow 3 no no no 0 0x1 (Keep) rd 8)
+    (OpRow 4 no rw no 0 0x800 (Logic) wr 8)
+    ;; xchg, lock add, lock xadd, lock cmpxchg.
+    (OpRow 0 rw ad ad 0 0 (Keep) rw 0)
+    (OpRow 1 rd ad ad 0 0 (Arith) rw 0)
+    (OpRow 2 rw ad ad 0 0 (Arith) rw 0)
+    (OpRow 3 rd ad ad 0x1 0x1 (Arith) rw 0)
+    ;; The register form, if there are two: see `fp-memory-flag`.
+    (OpRow mo.mir-fp-load vwr ad ad 0 0 (Keep) rd 0)
+    (OpRow mo.mir-fp-store ad ad vrd 0 0 (Keep) wr 0)
+    (OpRow mo.mir-fp-mov vwr vrd no 0 0 (Keep) no 0)
+    (OpRow mo.mir-fp-arith vrw vrd no 0 0 (Keep) rd 0)
+    (OpRow mo.mir-fp-sqrt vwr vrd no 0 0 (Keep) rd 0)
+    ;; `xorps` of a sign mask.
+    (OpRow mo.mir-fp-neg vrw ad ad 0 0 (Keep) rd 16)
+    (OpRow mo.mir-fp-cmp vrd vrd no 0 0 (Arith) rd 0)
+    (OpRow mo.mir-fp-cvt-ff vwr vrd no 0 0 (Keep) rd 0)
+    (OpRow mo.mir-fp-cvt-i2f vwr rd no 0 0 (Keep) rd 0)
+    (OpRow mo.mir-fp-cvt-f2i wr vrd no 0 0 (Keep) no 0)
+    (OpRow mo.mir-fp-g2x vwr rd no 0 0 (Keep) no 0)
+    (OpRow mo.mir-fp-x2g wr vrd no 0 0 (Keep) no 0)
+    (OpRow mo.mir-fp-logic vrw vrd no 0 0 (Keep) no 0)
+    (OpRow mo.mir-fp-minmax vrw vrd no 0 0 (Keep) rd 0)
+    (OpRow mo.mir-fp-cmps vrw vrd no 0 0 (Keep) no 0)
+    ;; Of zero undefined, not the old value.
+    (OpRow mo.mir-fp-bsr wr rd no 0 0 (Scan) no 0)
+    (OpRow mo.mir-fp-bts-ri rw no no 0 0 (Bit) no 0)
+    (OpRow mo.mir-fp-vec no no no 0 0 (Keep) no 0)
+    (OpRow mo.mir-fp-vec-mem no no no 0 0 (Keep) no 0)
+    (OpRow mo.mir-fp-vzeroupper no no no 0 0 (Keep) no 0)))
 
-;; By `cc`.
-(define sys-rows : (Array OpRow 5)
-  (array
-    (OpRow 0 0x8037c5000) ; syscall: %rax and arguments; %rax %rcx %r11
-    (OpRow 1 0xf003000) ; cpuid
-    (OpRow 2 0x5002000) ; xgetbv
-    (OpRow 3 0x1000000) ; arena load
-    (OpRow 4 0x800000010))) ; arena store: also `src1`
-(define atomic-rows : (Array OpRow 4)
-  (array
-    (OpRow 0 0x351) ; xchg
-    (OpRow 1 0x151) ; lock add
-    (OpRow 2 0x351) ; lock xadd
-    (OpRow 3 0x1001151))) ; lock cmpxchg
-
-;; By `cc`, up to the vector ones: the register form, if there are two.
-(define fp-rows : (Array OpRow 17)
-  (array
-    (OpRow mo.mir-fp-load 0xa51)
-    (OpRow mo.mir-fp-store 0x559)
-    (OpRow mo.mir-fp-mov 0xa90)
-    (OpRow mo.mir-fp-arith 0x4000000b90)
-    (OpRow mo.mir-fp-sqrt 0x1000000a90)
-    (OpRow mo.mir-fp-neg 0xb51) ; `xorps` of a sign mask
-    (OpRow mo.mir-fp-cmp 0x1000000990)
-    (OpRow mo.mir-fp-cvt-ff 0x1000000a90)
-    (OpRow mo.mir-fp-cvt-i2f 0x2000000a10)
-    (OpRow mo.mir-fp-cvt-f2i 0x290)
-    (OpRow mo.mir-fp-g2x 0xa10)
-    (OpRow mo.mir-fp-x2g 0x290)
-    (OpRow mo.mir-fp-logic 0xb90)
-    (OpRow mo.mir-fp-minmax 0x2000000b90)
-    (OpRow mo.mir-fp-cmps 0xb90)
-    (OpRow mo.mir-fp-bsr 0x210) ; of zero undefined, not the old value
-    (OpRow mo.mir-fp-bts-ri 0x300)))
+;; The `flags` bits of `fp` sub-op `cc` that make its source memory, its address
+;; in `src1` and `src2`: 0 if it has one form.
+(define (fp-memory-flag [cc : i64]) : i64
+  (cond
+    [(= cc mo.mir-fp-arith) 4]
+    [(or (= cc mo.mir-fp-cvt-i2f) (= cc mo.mir-fp-minmax)) 2]
+    [(or (= cc mo.mir-fp-sqrt) (= cc mo.mir-fp-cmp) (= cc mo.mir-fp-cvt-ff)) 1]
+    [else 0]))
 
 (define (vec? [ins : (& mo.MirInstr)]) : bool
   (and
@@ -125,124 +200,337 @@
       (= (cast ins.cc : i64) mo.mir-fp-vec)
       (= (cast ins.cc : i64) mo.mir-fp-vec-mem))))
 
-;; The facts of `ins`, which is no `vec?`.
-(define (facts-of [ins : (& mo.MirInstr)]) : i64
+;; The row of `ins`, which is no `vec?`.
+(define (row-of [ins : (& mo.MirInstr)]) : i64
   (let
     [op : i64 (cast ins.op : i64)]
     [cc : i64 (cast ins.cc : i64)]
     (cond
-      [(or (< op mo.mir-op-sys) (= op mo.mir-op-rep-stosq))
-        (array-ref op-rows op).facts]
-      [(= op mo.mir-op-sys) (array-ref sys-rows cc).facts]
-      [(= op mo.mir-op-atomic) (array-ref atomic-rows cc).facts]
-      [(= cc mo.mir-fp-vzeroupper) 0]
-      ;; With a memory source, the address is in `src1` and `src2`.
-      [(!=
-          (bit-and
-            (cast ins.flags : i64)
-            (digit (array-ref fp-rows cc).facts 9))
-          0)
-        (+ (shl (shr (array-ref fp-rows cc).facts 8) 8) 0x51)]
-      [else (array-ref fp-rows cc).facts])))
+      [(or (< op mo.mir-op-sys) (= op mo.mir-op-rep-stosq)) op]
+      [(= op mo.mir-op-sys) (+ mo.mir-op-count cc)]
+      [(= op mo.mir-op-atomic) (+ (+ mo.mir-op-count 5) cc)]
+      [else (+ (+ mo.mir-op-count 9) cc)])))
 
-;; The registers `ins` writes: a bit for each general register, from bit 16 on
-;; for each vector register. Several passes ask about every instruction, so the
-;; common ones take the first arm.
+;; Whether `ins`, an `fp` sub-op, has its memory form where there are two.
+(define (memory-form? [ins : (& mo.MirInstr)]) : bool
+  (!= (bit-and (cast ins.flags : i64) (fp-memory-flag (cast ins.cc : i64))) 0))
+
+(define (row-role [row : (& OpRow)] [field : i64]) : i64
+  (match field
+    [0 row.src2]
+    [1 row.src1]
+    [2 row.dst]
+    [_ no]))
+
+;; The role of field `field` of `ins`: 0 to 2 for `src2`, `src1` and `dst`. A
+;; `dst` it reads and writes is a source that must be in the same register.
+(define (mir-field-role [ins : (& mo.MirInstr)] [field : i64]) : i64
+  (cond
+    [(< (cast ins.op : i64) mo.mir-op-sys)
+      (row-role (& (array-ref op-rows (cast ins.op : i64))) field)]
+    [(vec? ins)
+      (let
+        [form (& (array-ref forms.vector-forms (mo.mir-vec-row ins)))]
+        [mem? : bool (= (cast ins.cc : i64) mo.mir-fp-vec-mem)]
+        [sig : mo.MirVecSignature (vec-signature ins)]
+        (cond
+          [(and mem? (< field 2)) ad]
+          [else
+            (form-role
+              form
+              sig.start
+              sig.count
+              (if mem?
+                (cast form.fields.reg : i64)
+                (+ (- sig.count 3) field))
+              (mir-instr-opmask ins))]))]
+    [(and (< field 2) (= (cast ins.op : i64) mo.mir-op-fp) (memory-form? ins))
+      ad]
+    [else (row-role (& (array-ref op-rows (row-of ins))) field)]))
+
+;; Whether field `field`, 0 to 2, of `ins` names a general register.
+(define (mir-field-gp? [ins : (& mo.MirInstr)] [field : i64]) : bool
+  (let
+    [role : i64 (mir-field-role ins field)]
+    (and (!= role no) (< role 8))))
+
+;; Register `reg` of a field with role `role`, if that has a bit of `want`: none
+;; for an absent one or %rip.
+(define (role-bit [role : i64] [want : i64] [reg : i64]) : i64
+  (if (or (= (bit-and role want) 0) (> reg 15))
+    0
+    (shl 1 (+ reg (* 2 (bit-and role 24))))))
+
+;; The registers `ins` writes, all or in part. Several passes ask about every
+;; instruction, so the common ones take the first arm.
 (define (mir-instr-writes [ins : (& mo.MirInstr)]) : i64
   (let
     [op : i64 (cast ins.op : i64)]
     (cond
       [(< op mo.mir-op-sys)
-        (row-writes (array-ref op-rows op).facts (cast ins.dst : i64))]
-      [(vec? ins) (vec-writes ins)]
-      ;; The arena store replaces a null `src1`, and in a shared object finds
-      ;; the variable by %rax (`compiler-backend-shared-object-tls-line`).
-      [(and (= op mo.mir-op-sys) (= (cast ins.cc : i64) 4))
+        (let
+          [row (& (array-ref op-rows op))]
+          (bit-or row.writes (role-bit row.dst wr (cast ins.dst : i64))))]
+      [(vec? ins) (vec-regs ins wr)]
+      [else
         (bit-or
-          (row-writes (facts-of ins) (cast ins.dst : i64))
+          (mir-fixed-writes ins)
           (bit-or
-            (shr (bit-and (cast ins.flags : i64) 4) 2)
-            (field-bit 1 (cast ins.src1 : i64))))]
-      [else (row-writes (facts-of ins) (cast ins.dst : i64))])))
+            (role-bit
+              (array-ref op-rows (row-of ins)).dst
+              wr
+              (cast ins.dst : i64))
+            ;; Of the arena store.
+            (role-bit
+              (array-ref op-rows (row-of ins)).src1
+              wr
+              (cast ins.src1 : i64))))])))
 
-;; The implicit registers and, if digit 2 has 2, `dst`: 16 further up if that
-;; digit has 8.
-(define (row-writes [facts : i64] [dst : i64]) : i64
-  (let
-    [role : i64 (shr facts 9)]
-    (bit-or
-      (bit-and (shr facts 24) 0xfff)
-      (shl (bit-and role 1) (+ (bit-and dst 15) (* 4 (bit-and role 4)))))))
+;; The registers `ins` reads and writes that no field of it names, such as a shift
+;; count's %rcx: an operand there must be in that one.
+(define (mir-fixed-reads [ins : (& mo.MirInstr)]) : i64
+  (cond
+    [(and (= (cast ins.op : i64) mo.mir-op-muldiv) (< (cast ins.cc : i64) 2))
+      0x1]
+    [(< (cast ins.op : i64) mo.mir-op-sys)
+      (array-ref op-rows (cast ins.op : i64)).reads]
+    [(vec? ins)
+      ;; `vmaskmovdqu` stores at (%rdi).
+      (if (=
+        (cast
+          (array-ref forms.vector-forms (mo.mir-vec-row ins)).fields.effect
+          : i64)
+        forms.effect-store)
+        0x80
+        0)]
+    [else (array-ref op-rows (row-of ins)).reads]))
 
-;; Register `reg` of a field used as `role`, if that reads it: none for an absent
-;; one or %rip.
-(define (field-bit [role : i64] [reg : i64]) : i64
-  (if (or (= (bit-and role 1) 0) (> reg 15))
-    0
-    (shl 1 (+ reg (* 2 (bit-and role 8))))))
+(define (mir-fixed-writes [ins : (& mo.MirInstr)]) : i64
+  (bit-or
+    (array-ref op-rows (row-of ins)).writes
+    ;; In a shared object the arena store finds the variable by %rax
+    ;; (`compiler-backend-shared-object-tls-line`).
+    (if (and (= (cast ins.op : i64) mo.mir-op-sys) (= (cast ins.cc : i64) 4))
+      (shr (bit-and (cast ins.flags : i64) 4) 2)
+      0)))
 
-;; The registers `ins` reads or writes, as in `mir-instr-writes`.
+;; The registers whose value `ins` takes: also of a zero idiom its source, and of
+;; a merging opmask the old result. Not `dst` where it writes only some of its
+;; bytes, as `setcc` and `sqrtsd` do, and keeps the others.
+(define (mir-instr-reads [ins : (& mo.MirInstr)]) : i64
+  (if (vec? ins)
+    (vec-regs ins rd)
+    (let
+      [row (& (array-ref op-rows (row-of ins)))]
+      [address? : bool
+        (and (= (cast ins.op : i64) mo.mir-op-fp) (memory-form? ins))]
+      (bit-or
+        (mir-fixed-reads ins)
+        (bit-or
+          (role-bit row.dst rd (cast ins.dst : i64))
+          (bit-or
+            (role-bit
+              (if address?
+                ad
+                row.src1)
+              rd
+              (cast ins.src1 : i64))
+            (role-bit
+              (if address?
+                ad
+                row.src2)
+              rd
+              (cast ins.src2 : i64))))))))
+
+;; The registers `ins` reads or writes.
 (define (mir-instr-uses [ins : (& mo.MirInstr)]) : i64
   (if (vec? ins)
-    (vec-uses ins)
+    (vec-regs ins rw)
     (bit-or (mir-instr-writes ins) (mir-instr-reads ins))))
 
-;; The registers `ins`, no vector instruction, reads. The source of a zero idiom
-;; is one. `dst` is none for a partial write, which keeps the rest of it: `setcc`,
-;; `sqrts*`, `cvt*2s*`, `movss` and `movsd` between registers. So `setcc` cannot
-;; join the leaf's `plain-op?` as it is.
-(define (mir-instr-reads [ins : (& mo.MirInstr)]) : i64
+;; What an instruction does with the flags: those it reads, those it leaves with
+;; a value the manual gives, and those it leaves undefined. The others keep
+;; theirs.
+(defstruct MirFlags
+  (reads i64)
+  (sets i64)
+  (spoils i64))
+
+(define (setting [sets : i64] [spoils : i64]) : MirFlags
+  (MirFlags 0 sets spoils))
+
+(define (mir-instr-flags [ins : (& mo.MirInstr)]) : MirFlags
   (let
-    [facts : i64 (facts-of ins)]
-    (bit-or
-      ;; Only a divide takes the high half.
-      (if (and
-        (= (cast ins.op : i64) mo.mir-op-muldiv)
-        (> (cast ins.cc : i64) 1))
-        5
-        (bit-and (shr facts 12) 0xfff))
-      (bit-or
-        (field-bit (digit facts 2) (cast ins.dst : i64))
-        (bit-or
-          (field-bit (digit facts 1) (cast ins.src1 : i64))
-          (field-bit (digit facts 0) (cast ins.src2 : i64)))))))
+    [op : i64 (cast ins.op : i64)]
+    [cc : i64 (cast ins.cc : i64)]
+    [effect : FlagEffect
+      (cond
+        [(not (vec? ins)) (array-ref op-rows (row-of ins)).flags]
+        [(=
+            (cast
+              (array-ref forms.vector-forms (mo.mir-vec-row ins)).fields.effect
+              : i64)
+            forms.effect-flags)
+          (Arith)]
+        [else (Keep)])]
+    (match effect
+      [(Keep) (setting 0 0)]
+      [(Arith) (setting all-flags 0)]
+      [(Step) (setting (- all-flags cf) 0)]
+      [(Logic) (setting (- all-flags af) af)]
+      [(Multiply) (setting (+ cf of) (- all-flags (+ cf of)))]
+      [(Muldiv)
+        (if (< cc 2)
+          (setting (+ cf of) (- all-flags (+ cf of)))
+          (setting 0 all-flags))]
+      [(Spoil) (setting 0 all-flags)]
+      [(Bit) (setting cf (- all-flags (+ cf zf)))]
+      [(Scan) (setting zf (- all-flags zf))]
+      [(Alu)
+        (cond
+          [(or (= cc mo.mir-alu-adc) (= cc mo.mir-alu-sbb))
+            (MirFlags cf all-flags 0)]
+          [(= cc mo.mir-alu-imul) (setting (+ cf of) (- all-flags (+ cf of)))]
+          [(or (= cc mo.mir-alu-add) (= cc mo.mir-alu-sub))
+            (setting all-flags 0)]
+          [else (setting (- all-flags af) af)])]
+      ;; `mov $0` is an `xor`, unless `flags` asks for the move.
+      [(Zero)
+        (if (and (= ins.imm 0) (= (cast ins.flags : i64) 0))
+          (setting (- all-flags af) af)
+          (setting 0 0))]
+      [(Shift) (shift-flags cc (cast ins.width : i64) ins.imm)]
+      ;; A count of 0 keeps them all: what was there may still be.
+      [(ShiftCl)
+        (let
+          [changed : i64
+            (if (= cc mo.mir-shift-ror)
+              (+ cf of)
+              all-flags)]
+          (MirFlags changed 0 changed))]
+      [(Cond)
+        (MirFlags
+          (condition-flags
+            (if (or (= op mo.mir-op-setcc) (= op mo.mir-op-cmovcc))
+              (mo.mir-condition cc)
+              cc))
+          0
+          0)])))
 
-(define (digit [facts : i64] [n : i64]) : i64
-  (bit-and (shr facts (* 4 n)) 15))
+;; A shift or rotation `kind` of `width` bytes by `imm`.
+(define (shift-flags [kind : i64] [width : i64] [imm : i64]) : MirFlags
+  (let
+    [count : i64
+      (bit-and
+        imm
+        (if (= width 8)
+          63
+          31))]
+    [overflow : i64
+      (if (= count 1)
+        of
+        0)]
+    (cond
+      [(= count 0) (setting 0 0)]
+      [(= kind mo.mir-shift-ror) (setting (+ cf overflow) (- of overflow))]
+      ;; All bits are gone, and then some.
+      [(and (>= count (* 8 width)) (!= kind mo.mir-shift-sar))
+        (setting (+ pf (+ zf sf)) (+ cf (+ af of)))]
+      [else
+        (setting (+ (+ cf overflow) (+ pf (+ zf sf))) (+ af (- of overflow)))])))
 
-;; Whether field `field`, 0 to 2 for `src2`, `src1` and `dst`, of `ins` names a
-;; general register.
-(define (mir-field-gp? [ins : (& mo.MirInstr)] [field : i64]) : bool
-  (cond
-    [(not (vec? ins))
-      (let
-        [role : i64 (digit (facts-of ins) field)]
-        (and (!= role 0) (< role 8)))]
-    [(= (cast ins.cc : i64) mo.mir-fp-vec-mem) (< field 2)]
-    [else
-      (let
-        [sig : mo.MirVecSignature (vec-signature ins)]
-        [at : i64 (+ (- sig.count 3) field)]
-        [bit : i64
-          (if (and (> field 0) (>= at 0))
-            (vec-bit ins (& sig) at)
-            0)]
-        (and (!= bit 0) (< bit 0x10000)))]))
+;; The flags condition code `cc` depends on: none for an unconditional jump.
+(define (condition-flags [cc : i64]) : i64
+  (match (shr cc 1)
+    [0 of]
+    [1 cf]
+    [2 zf]
+    [3 (+ cf zf)]
+    [4 sf]
+    [5 pf]
+    [6 (+ sf of)]
+    [7 (+ zf (+ sf of))]
+    [_ 0]))
 
 ;; Whether `ins` has a memory operand, or `lea` its address, based on `src1`.
 (define (mir-instr-mem? [ins : (& mo.MirInstr)]) : bool
-  (let
-    [op : i64 (cast ins.op : i64)]
-    (cond
-      [(< op mo.mir-op-sys) (= (digit (array-ref op-rows op).facts 1) 5)]
-      [(vec? ins) (= (cast ins.cc : i64) mo.mir-fp-vec-mem)]
-      [else (= (digit (facts-of ins) 1) 5)])))
+  (cond
+    [(< (cast ins.op : i64) mo.mir-op-sys)
+      (= (array-ref op-rows (cast ins.op : i64)).src1 ad)]
+    [(vec? ins) (= (cast ins.cc : i64) mo.mir-fp-vec-mem)]
+    [else (= (mir-field-role ins 1) ad)]))
 
 ;; The index field of that operand: a store has it in `dst`.
 (define (mir-instr-index [ins : (& mo.MirInstr)]) : i64
-  (if (and (not (vec? ins)) (= (digit (facts-of ins) 2) 5))
+  (if (and (not (vec? ins)) (= (array-ref op-rows (row-of ins)).dst ad))
     (cast ins.dst : i64)
     (cast ins.src2 : i64)))
+
+;; Whether `ins` reads (`rd`), writes (`wr`) or updates (`rw`) memory: its operand,
+;; a global's cell, the stack, the arena variable, or for `rep stosq` and
+;; `vmaskmovdqu` what %rdi points to.
+(define (mir-instr-mem-access [ins : (& mo.MirInstr)]) : i64
+  (cond
+    [(vec? ins)
+      (let
+        [sig : mo.MirVecSignature (vec-signature ins)]
+        (form-mem-access
+          (& (array-ref forms.vector-forms (mo.mir-vec-row ins)))
+          sig.start
+          sig.count))]
+    [(and
+        (= (cast ins.op : i64) mo.mir-op-fp)
+        (!= (fp-memory-flag (cast ins.cc : i64)) 0)
+        (not (memory-form? ins)))
+      no]
+    [else (array-ref op-rows (row-of ins)).mem]))
+
+;; The most bytes that memory access covers, whatever an opmask leaves out: 0 for
+;; none, -1 for any number.
+(define (mir-instr-mem-bytes [ins : (& mo.MirInstr)]) : i64
+  (let
+    [op : i64 (cast ins.op : i64)]
+    [cc : i64 (cast ins.cc : i64)]
+    [w : i64 (cast ins.width : i64)]
+    [row (& (array-ref op-rows (row-of ins)))]
+    (cond
+      [(=
+          (if (= op mo.mir-op-fp)
+            (mir-instr-mem-access ins)
+            row.mem)
+          no)
+        0]
+      [(vec? ins)
+        (form-mem-bytes
+          (& (array-ref forms.vector-forms (mo.mir-vec-row ins)))
+          (if (< w mo.mir-fp-evex-width)
+            w
+            mo.mir-fp-evex-width))]
+      [(!= row.bytes 0) row.bytes]
+      [(and
+          (= op mo.mir-op-alu-mi)
+          (or (= cc mo.mir-alu-adc) (= cc mo.mir-alu-sbb)))
+        8]
+      [(= op mo.mir-op-load-sym-idx)
+        (if (= w 4)
+          4
+          2)]
+      [(!= op mo.mir-op-fp) (mo.mir-store-width w)]
+      [(and
+          (<= cc mo.mir-fp-store)
+          (= (cast ins.flags : i64) mo.mir-fp-vec-flag))
+        16]
+      ;; The width is the result's.
+      [(= cc mo.mir-fp-cvt-ff) (- 12 w)]
+      [(= cc mo.mir-fp-cvt-i2f) (+ 4 (* 4 (bit-and (cast ins.flags : i64) 1)))]
+      [else w])))
+
+;; The opmask that predicates `ins`, and 8 more if it clears what that leaves out
+;; and does not keep it: 0 for none.
+(define (mir-instr-opmask [ins : (& mo.MirInstr)]) : i64
+  (if (and (vec? ins) (> (cast ins.width : i64) mo.mir-fp-evex-width))
+    (- (cast ins.width : i64) mo.mir-fp-evex-width)
+    0))
 
 ;; The registers instructions [lo, hi) of `b` write, as `mir-instr-writes`. An
 ;; indirect call may write every caller-saved one; the lowering of a direct call
@@ -257,111 +545,106 @@
         (set! mask (bit-or mask (mir-instr-writes ins)))
         (when
           (or (= op mo.mir-op-call-r) (= op mo.mir-op-call-m))
-          (set! mask (bit-or mask 0xffff0fc7)))))
+          (set! mask (bit-or mask 0xffffff0fc7)))))
     mask))
 
-;; The most bytes the memory operand of `ins`, one of `mir-instr-mem?`, can
-;; touch: 8 for any fewer. A masked access counts whole, and so does every
-;; vector form but a broadcast of one element and the move of an opmask.
-(define (mir-instr-mem-bytes [ins : (& mo.MirInstr)]) : i64
-  (let
-    [op : i64 (cast ins.op : i64)]
-    [cc : i64 (cast ins.cc : i64)]
-    [w : i64 (cast ins.width : i64)]
-    (cond
-      [(vec? ins)
-        (cond
-          [(named?
-              (& (array-ref forms.vector-forms (mo.mir-vec-row ins)))
-              "vpbroadcast vbroadcasts kmov")
-            8]
-          [(< w mo.mir-fp-evex-width) w]
-          [else mo.mir-fp-evex-width])]
-      [(or
-          (= op mo.mir-op-load-xmm)
-          (= op mo.mir-op-store-xmm)
-          (and
-            (= op mo.mir-op-fp)
-            (or
-              ;; `xorps` with a sign mask.
-              (= cc mo.mir-fp-neg)
-              (and
-                (or (= cc mo.mir-fp-load) (= cc mo.mir-fp-store))
-                (= (cast ins.flags : i64) mo.mir-fp-vec-flag)))))
-        16]
-      [else 8])))
-
-;; Whether the mnemonic of `form` starts with one of the words of `heads`.
-(define (named? [form : (& forms.VectorForm)] [heads : (& str)]) : bool
-  (let
-    [at : i64 0]
-    [same? : bool true]
-    (for [i (it.range 0 (string.string-length heads))]
-      (let
-        [c : char (string.string-ref heads i)]
-        (cond
-          [(!= c ' ')
-            (set!
-              same?
-              (and
-                same?
-                (< at (string.string-length (& form.name)))
-                (= c (string.string-ref (& form.name) at))))
-            (+= at 1)]
-          [same? (return true)]
-          [else
-            (set! at 0)
-            (set! same? true)])))
-    same?))
-
-;; A vector instruction's row of `forms.vector-forms` lists its operands in AT&T
-;; order, sources first and the result last.
+;; The operands of a vector instruction: those of its row's signature that has
+;; its width and form.
 (define (vec-signature [ins : (& mo.MirInstr)]) : mo.MirVecSignature
   (mo.mir-vec-signature
     (& (array-ref forms.vector-forms (mo.mir-vec-row ins)))
     (cast ins.width : i64)
     (= (cast ins.cc : i64) mo.mir-fp-vec-mem)))
 
-;; Operand `at`, as in `mir-instr-writes`: 0 for an immediate, memory and an
-;; opmask, which no caller asks about.
-(define (vec-bit
-  [ins : (& mo.MirInstr)]
-  [sig : (& mo.MirVecSignature)]
-  [at : i64]) : i64
+;; The registers of vector instruction `ins` in a role that has a bit of `want`.
+(define (vec-regs [ins : (& mo.MirInstr)] [want : i64]) : i64
   (let
     [form (& (array-ref forms.vector-forms (mo.mir-vec-row ins)))]
-    [class : char (string.string-ref (& form.signatures) (+ sig.start at))]
-    (cond
-      [(or (= class 'i') (= class 'm') (= class 'k')) 0]
-      [(or (= class 'd') (= class 'q'))
-        (field-bit 1 (mo.mir-vec-operand ins at sig.count))]
-      [else (field-bit 9 (mo.mir-vec-operand ins at sig.count))])))
-
-(define (vec-writes [ins : (& mo.MirInstr)]) : i64
-  (let
     [sig : mo.MirVecSignature (vec-signature ins)]
-    ;; These only set flags, or store.
-    (if (named?
-      (& (array-ref forms.vector-forms (mo.mir-vec-row ins)))
-      "comis ucomis ptest vmaskmovdqu")
-      0
-      (vec-bit ins (& sig) (- sig.count 1)))))
-
-(define (vec-uses [ins : (& mo.MirInstr)]) : i64
-  (let
-    [sig : mo.MirVecSignature (vec-signature ins)]
-    [uses : i64
-      (cond
-        [(= (cast ins.cc : i64) mo.mir-fp-vec-mem)
+    [mask : i64 (mir-instr-opmask ins)]
+    [regs : i64
+      (role-bit (form-predicate-role form mask) want (bit-and mask 7))]
+    (if (= (cast ins.cc : i64) mo.mir-fp-vec-mem)
+      (set!
+        regs
+        (bit-or
+          regs
           (bit-or
-            (field-bit 1 (cast ins.src1 : i64))
-            (field-bit 1 (cast ins.src2 : i64)))]
-        ;; It stores at (%rdi).
-        [(named?
-            (& (array-ref forms.vector-forms (mo.mir-vec-row ins)))
-            "vmaskmovdqu")
-          0x0080]
-        [else 0])]
+            (role-bit ad want (cast ins.src1 : i64))
+            (role-bit ad want (cast ins.src2 : i64)))))
+      (when
+        (!= (bit-and want rd) 0)
+        (set! regs (bit-or regs (mir-fixed-reads ins)))))
     (for [at (it.range 0 sig.count)]
-      (set! uses (bit-or uses (vec-bit ins (& sig) at))))
-    uses))
+      (set!
+        regs
+        (bit-or
+          regs
+          (role-bit
+            (form-role form sig.start sig.count at mask)
+            want
+            (mo.mir-vec-operand ins at sig.count)))))
+    regs))
+
+;; What a row of `forms.vector-forms` says of an instruction whose `count`
+;; operands have their classes at `start` in its signatures. `mask` is as from
+;; `mir-instr-opmask`.
+(define (class-at [form : (& forms.Form)] [at : i64]) : char
+  (string.string-ref (& form.signatures) at))
+
+(define (memory-class? [class : char]) : bool
+  (or (= class 'm') (and (>= class 's') (<= class 'u'))))
+
+;; The role of operand `at`: 0 for an immediate, for memory (its registers have
+;; `ad`, a gather's index vector too) and for an operand there is not.
+(define (form-role
+  [form : (& forms.Form)]
+  [start : i64]
+  [count : i64]
+  [at : i64]
+  [mask : i64]) : i64
+  (when (or (< at 0) (>= at count)) (return no))
+  (let
+    [class : char (class-at form (+ start at))]
+    [effect : i64 (cast form.fields.effect : i64)]
+    [last? : bool (= at (- count 1))]
+    [gather? : bool (= effect forms.effect-gather)]
+    [file : i64
+      (cond [(= class 'k') 16] [(or (= class 'd') (= class 'q')) 0] [else 8])]
+    [kept? : bool (and (!= mask 0) (< mask 8) (!= class 'k'))]
+    (cond
+      [(or (= class 'i') (memory-class? class)) no]
+      [(or (= effect forms.effect-flags) (= effect forms.effect-store))
+        (+ file rd)]
+      ;; A gather clears its mask as it goes.
+      [(and gather? (= at (cast form.fields.vvvv : i64))) (+ file rw)]
+      [(not last?) (+ file rd)]
+      [(or kept? gather? (= effect forms.effect-update)) (+ file rw)]
+      [else (+ file wr)])))
+
+;; The role of the predicate, opmask `mask & 7`.
+(define (form-predicate-role [form : (& forms.Form)] [mask : i64]) : i64
+  (cond
+    [(= mask 0) no]
+    [(= (cast form.fields.effect : i64) forms.effect-gather) (+ 16 rw)]
+    [else (+ 16 rd)]))
+
+(define (form-mem-access [form : (& forms.Form)] [start : i64] [count : i64]) : i64
+  (when (= (cast form.fields.effect : i64) forms.effect-store) (return wr))
+  (for [at (it.range 0 count)]
+    (when
+      (memory-class? (class-at form (+ start at)))
+      (return
+        (if (= at (- count 1))
+          wr
+          rd))))
+  no)
+
+;; The bytes of that access by vectors of `width` bytes: for a gather, of each
+;; of its elements.
+(define (form-mem-bytes [form : (& forms.Form)] [width : i64]) : i64
+  (let
+    [memory : i64 (cast form.fields.memory : i64)]
+    (if (< memory 0)
+      (shr width (- -1 memory))
+      memory)))
