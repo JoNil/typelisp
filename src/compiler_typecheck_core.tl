@@ -158295,9 +158295,12 @@
   (name String)
   (name-id i64))
 
-(defenum MacroSurfacePrefixPlan
-  (Cold)
-  (Hydrated String i64 ast.AstDeclList ast.AstDeclPathList i64))
+(defstruct MacroSurfacePrefixPlan
+  (module String)
+  (module-id i64)
+  (prefix-rev ast.AstDeclList)
+  (prefix-paths-rev ast.AstDeclPathList)
+  (count i64))
 
 (define (macro-surface-prefix-module
   [decls : (& ast.AstDeclList)]
@@ -158331,27 +158334,33 @@
 (define (macro-surface-prefix-plan
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]) : MacroSurfacePrefixPlan
-  (if (surface_facts.surface-typecheck-facts-active?)
+  (when
+    (surface_facts.surface-typecheck-facts-active?)
     (let
       [facts : surface_facts.SurfaceTypecheckFacts
         (surface_facts.surface-typecheck-facts-current)]
       [count : i64 facts.macro-prefix-decl-count]
       [decl-count : i64 (ast.ast-decl-list-len decls)]
       [path-count : i64 (ast.ast-decl-path-list-len paths)]
-      (if (and (> count 0) (< count decl-count) (<= count path-count))
+      (when
+        (and (> count 0) (< count decl-count) (<= count path-count))
         (let
           [module : MacroSurfacePrefixModule
             (macro-surface-prefix-module decls count)]
-          (begin
-            (cfg compile-profile (macro-profile-surface-prefix-hit))
-            (Hydrated
+          (cfg compile-profile (macro-profile-surface-prefix-hit))
+          (return
+            (MacroSurfacePrefixPlan
               module.name
               module.name-id
               (macro-decl-list-reverse-prefix decls count)
               (macro-decl-path-list-reverse-prefix paths count)
-              count)))
-        (Cold)))
-    (Cold)))
+              count))))))
+  (MacroSurfacePrefixPlan
+    ""
+    cbi.compiler-builtin-id-fix-empty
+    (ast.ast-decl-list-new)
+    (ast.ast-decl-path-list-new)
+    0))
 
 ;; Target module of a plain import at `index`, or -1. Generator calls parse as
 ;; imports too (`macro-import-placeholder-kind?`) and are not plain imports.
@@ -158696,6 +158705,10 @@
                               compile-profile
                               (compiler-tc-profile-start macro-state))
                             (match (let
+                              [plan : MacroSurfacePrefixPlan
+                                (macro-surface-prefix-plan
+                                  (& active-decls)
+                                  (& active-paths))]
                               [materialize-seen : sym_i64_env.SymI64Env
                                 (macro-materialize-seen-from
                                   load-state
@@ -158703,46 +158716,21 @@
                                   (& active-paths)
                                   (sym_i64_env.sym-i64-empty)
                                   cbi.compiler-builtin-id-fix-empty)]
-                              (match (macro-surface-prefix-plan
-                                (& active-decls)
-                                (& active-paths))
-                                [(Cold)
-                                  (macro-expand-decls
-                                    load-state
-                                    ctx
-                                    top-env
-                                    active-decls
-                                    active-paths
-                                    ""
-                                    cbi.compiler-builtin-id-fix-empty
-                                    true
-                                    stdlib-roots
-                                    source-root
-                                    cfgs
-                                    materialize-seen
-                                    (ast.ast-decl-list-new)
-                                    (ast.ast-decl-path-list-new))]
-                                [(Hydrated
-                                    module
-                                    module-id
-                                    prefix-rev
-                                    prefix-paths-rev
-                                    count)
-                                  (macro-expand-decls
-                                    load-state
-                                    ctx
-                                    top-env
-                                    (tc-decl-list-drop active-decls count)
-                                    (tc-decl-path-list-drop active-paths count)
-                                    module
-                                    module-id
-                                    true
-                                    stdlib-roots
-                                    source-root
-                                    cfgs
-                                    materialize-seen
-                                    prefix-rev
-                                    prefix-paths-rev)]))
+                              (macro-expand-decls
+                                load-state
+                                ctx
+                                top-env
+                                (tc-decl-list-drop active-decls plan.count)
+                                (tc-decl-path-list-drop active-paths plan.count)
+                                plan.module
+                                plan.module-id
+                                true
+                                stdlib-roots
+                                source-root
+                                cfgs
+                                materialize-seen
+                                plan.prefix-rev
+                                plan.prefix-paths-rev))
                               [(Ok ndecls npaths)
                                 (tc-context-capture-active-pools! ctx)
                                 (cfg
@@ -159076,7 +159064,9 @@
             (string.copy (& decl-path))
             decl-provenance-id)]
         [import-root : String
-          (if (> (string.string-length source-root) 0)
+          (if (and
+            (> (string.string-length source-root) 0)
+            (<= (cload.compiler-load-file-module load-state -1) 0))
             (string.copy source-root)
             (cload.compiler-load-dirname source-path))]
         (match (cload.compiler-load-resolved-import-beside-importer

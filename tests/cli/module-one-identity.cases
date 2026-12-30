@@ -1386,3 +1386,170 @@ exec sh "{{work}}/want.sh" 23 "{{compiler}}" run entry/main.tl --stdlib-root lib
 step genuine-clash
 exec sh "{{work}}/want.sh" types:types.tl:other.tl "{{compiler}}" check entry/clash.tl --stdlib-root lib
 exec sh "{{work}}/want.sh" types:types.tl:other.tl "{{compiler}}" run entry/clash.tl --stdlib-root lib
+
+# In a package, a macro-generated `(import sibling)` from a nested importer
+# resolves beside the importer first (matching ordinary package imports), not
+# beside the entry root, both with and without an explicit `(module sibling)`
+# header and via absolute `--manifest-path`.
+case module-one-identity-generated-package-sibling
+file named/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+file named/src/sibling.tl
+(define (x) : i64 99)
+end-file
+file named/src/sub/sibling.tl
+(module sibling)
+(define (x) : i64 42)
+end-file
+file named/src/sub/mk.tl
+(defmacro (gen [T : type]) : Module
+  `(begin (module made) (import sibling) (define (val) : i64 (sibling.x))))
+end-file
+file named/src/sub/user.tl
+(import sibling as s)
+(import mk)
+(import (mk.gen i64) as g)
+(define (get) : i64 (+ (s.x) (g.val)))
+end-file
+file named/src/main.tl
+(import src.sub.user as u)
+(define (main) : i64 (u.get))
+end-file
+file nameless/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+file nameless/src/sibling.tl
+(define (x) : i64 99)
+end-file
+file nameless/src/sub/sibling.tl
+(define (x) : i64 42)
+end-file
+file nameless/src/sub/mk.tl
+(defmacro (gen [T : type]) : Module
+  `(begin (module made) (import sibling) (define (val) : i64 (sibling.x))))
+end-file
+file nameless/src/sub/user.tl
+(import sibling as s)
+(import mk)
+(import (mk.gen i64) as g)
+(define (get) : i64 (if (= (s.x) 42) (g.val) 1))
+end-file
+file nameless/src/main.tl
+(import src.sub.user as u)
+(define (main) : i64 (u.get))
+end-file
+file root_entry/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "main.tl"))
+end-file
+file root_entry/sibling.tl
+(define (x) : i64 99)
+end-file
+file root_entry/sub/sibling.tl
+(module sibling)
+(define (x) : i64 42)
+end-file
+file root_entry/sub/mk.tl
+(defmacro (gen [T : type]) : Module
+  `(begin (module made) (import sibling) (define (val) : i64 (sibling.x))))
+end-file
+file root_entry/sub/user.tl
+(import sibling as s)
+(import mk)
+(import (mk.gen i64) as g)
+(define (get) : i64 (+ (s.x) (g.val)))
+end-file
+file root_entry/main.tl
+(import sub.user as u)
+(define (main) : i64 (u.get))
+end-file
+cwd {{dir}}/named
+step named
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" build
+exec sh "{{work}}/want.sh" 84 "{{compiler}}" run
+cwd {{dir}}/nameless
+step nameless
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" build
+exec sh "{{work}}/want.sh" 42 "{{compiler}}" run
+cwd {{dir}}
+step manifest-path
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check --manifest-path "{{native-dir}}/root_entry/typelisp.pkg"
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" build --manifest-path "{{native-dir}}/root_entry/typelisp.pkg"
+exec sh "{{work}}/want.sh" 84 "{{compiler}}" run --manifest-path "{{native-dir}}/root_entry/typelisp.pkg"
+
+# A `.tli`-hydrated package dependency module (direct or transitive) holds its
+# file identity, so a macro-generated import of another file declaring the same
+# module is rejected with E0305 on check, build, and run on both stdlib routes.
+case module-one-identity-generated-tli-dep
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module util)
+(define (two) : i64 2)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl") (dependencies (dep "../dep")))
+end-file
+file app/src/a.tl
+(module util)
+(define (three) : i64 3)
+end-file
+file app/src/mk_a.tl
+(defmacro (mk [T : type]) : Module
+  `(begin (module madea) (import a) (define (get) : i64 (a.three))))
+end-file
+file app/src/main.tl
+(import dep.src.lib as d)
+(import src.mk_a as mk_a)
+(import (mk_a.mk i64) as g)
+(define (main) : i64 (+ (* 10 (d.two)) (g.get)))
+end-file
+file dep2/typelisp.pkg
+(package (name "dep2") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file dep2/src/helper.tl
+(module util)
+(define (two) : i64 2)
+end-file
+file dep2/src/lib.tl
+(import src.helper as h)
+(define (two) : i64 (h.two))
+end-file
+file app2/typelisp.pkg
+(package (name "app2") (version "1") (kind bin) (entry "src/main.tl") (dependencies (dep2 "../dep2")))
+end-file
+file app2/src/a.tl
+(module util)
+(define (three) : i64 3)
+end-file
+file app2/src/mk_a.tl
+(defmacro (mk [T : type]) : Module
+  `(begin (module madea) (import a) (define (get) : i64 (a.three))))
+end-file
+file app2/src/main.tl
+(import dep2.src.lib as d)
+(import src.mk_a as mk_a)
+(import (mk_a.mk i64) as g)
+(define (main) : i64 (+ (* 10 (d.two)) (g.get)))
+end-file
+cwd {{dir}}/dep
+step build-dep
+run build
+exit 0
+cwd {{dir}}/app
+step direct-clash
+exec sh "{{work}}/want.sh" util:lib.tl:a.tl "{{compiler}}" check
+exec sh "{{work}}/want.sh" util:lib.tl:a.tl "{{compiler}}" build
+exec sh "{{work}}/want.sh" util:lib.tl:a.tl "{{compiler}}" run
+cwd {{dir}}/dep2
+step build-dep2
+run build
+exit 0
+cwd {{dir}}/app2
+step transitive-clash
+exec sh "{{work}}/want.sh" util:helper.tl:a.tl "{{compiler}}" check
+exec sh "{{work}}/want.sh" util:helper.tl:a.tl "{{compiler}}" build
+exec sh "{{work}}/want.sh" util:helper.tl:a.tl "{{compiler}}" run

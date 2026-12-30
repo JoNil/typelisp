@@ -2660,6 +2660,7 @@
               (compiler-load-session-state-note-tli-macros! state macros-before)
               (compiler-load-session-state-note-tli-stdlib-paths!
                 state
+                (& decls)
                 (& paths))
               (try
                 (compiler-load-check-imported-closure
@@ -2792,6 +2793,7 @@
               (compiler-load-session-state-note-tli-macros! state macros-before)
               (compiler-load-session-state-note-tli-stdlib-paths!
                 state
+                (& decls)
                 (& paths))
               (ResultCompilerLoadPackageTliHydrate.Ok
                 decls
@@ -11907,14 +11909,7 @@
             (compiler-load-surface-summary-list-record
               (compiler-load-session-state-surface-summaries state)
               owned))))
-      (let
-        [s (&mut (compiler-load-session-data state))]
-        (in-arena
-          s.owner-arena-handle
-          (compiler-load-pair-push!
-            (&mut s.file-modules)
-            summary.source-path-id
-            summary.module-id))))))
+      (compiler-load-note-file! state summary.source-path-id summary.module-id))))
 
 (define (compiler-load-record-surface-summary!
   [summary : (& CompilerLoadSurfaceSummary)]) : unit
@@ -19010,6 +19005,7 @@
           (Ok decls paths modules (sym_i64_env.sym-i64-bind-id seen name entry))))]
     [(Err diag)
       (set! (array-ref (compiler-load-session-data state).entry-sources 0) 0)
+      (set! (array-ref (compiler-load-session-data state).file-modules 0) 0)
       (Err diag)]))
 
 (define (compiler-load-entry-key-id [name-id : i64]) : i64
@@ -19124,29 +19120,39 @@
       2)))
 
 (define (compiler-load-pair-push!
-  [pairs : (&mut (__tl_dyn-array i64))]
+  [p : (&mut (__tl_dyn-array i64))]
   [a : i64]
   [b : i64]) : unit
   (let
-    [n : i64 (array-ref pairs 0)]
-    [index : i64 (+ 1 (* 2 n))]
-    (while (< (array-length pairs) (+ index 2))
-      (__tl_array-push! pairs 0))
-    (set! (array-ref pairs index) a)
-    (set! (array-ref pairs (+ index 1)) b)
-    (set! (array-ref pairs 0) (+ 1 n))))
+    [n : i64 (array-ref p 0)]
+    [i : i64 (+ 1 (* 2 n))]
+    (while (< (array-length p) (+ i 2))
+      (__tl_array-push! p 0))
+    (set! (array-ref p i) a)
+    (set! (array-ref p (+ i 1)) b)
+    (set! (array-ref p 0) (+ 1 n))))
+
+(define (compiler-load-note-file!
+  [state : (& CompilerLoadSessionState)]
+  [k : i64]
+  [v : i64]) : unit
+  (let
+    [s (&mut (compiler-load-session-data state))]
+    (in-arena
+      s.owner-arena-handle
+      (compiler-load-pair-push! (&mut s.file-modules) k v))))
 
 (define (compiler-load-file-module
   [state : (& CompilerLoadSessionState)]
-  [key : i64]) : i64
+  [k : i64]) : i64
   (let
-    [pairs (& (compiler-load-session-data state).file-modules)]
-    [i : i64 (array-ref pairs 0)]
+    [p (& (compiler-load-session-data state).file-modules)]
+    [i : i64 (array-ref p 0)]
     (while (> i 0)
-      (set! i (- i 1))
+      (-= i 1)
       (when
-        (= (array-ref pairs (+ 1 (* 2 i))) key)
-        (return (array-ref pairs (+ 2 (* 2 i))))))
+        (= (array-ref p (+ 1 (* 2 i))) k)
+        (return (array-ref p (+ 2 (* 2 i))))))
     -1))
 
 ;; One module identity, one file: a second file's declarations would be lost and
@@ -20278,7 +20284,12 @@
       (array-ref
         (compiler-load-session-data compiler-load-active-session-state).surface-summary-load-depth
         0)]
-    [_ : unit (compiler-load-surface-summary-load-enter!)]
+    [_ : unit
+      (begin
+        (compiler-load-surface-summary-load-enter!)
+        (when
+          (= entry-depth 0)
+          (compiler-load-note-file! (& compiler-load-active-session-state) -1 1)))]
     [_reflection : unit
       (compiler-load-session-state-note-program-reflection!
         (& compiler-load-active-session-state)
@@ -25183,24 +25194,30 @@
 ;: hydrating a `.tli` closure (#8733).
 (define (compiler-load-session-state-note-tli-stdlib-paths!
   [state : (& state CompilerLoadSessionState)]
+  [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]) : unit
   (let
-    [count : i64 (ast.ast-decl-path-list-len paths)]
     [last-prov-id : i64 -1]
-    (for [index (iterator.range 0 count)]
+    (for [index (iterator.range 0 (ast.ast-decl-path-list-len paths))]
       (let
         [prov-id : i64 (ast.ast-decl-path-list-provenance-id paths index -1)]
         (when
           (and (>= prov-id 0) (!= prov-id last-prov-id))
           (set! last-prov-id prov-id)
-          (when
-            (compiler-load-string-prefix-at?
-              (& (ci.intern-str prov-id))
-              "<tli-stdlib>:"
-              0)
+          (if (compiler-load-string-prefix-at?
+            (& (ci.intern-str prov-id))
+            "<tli-stdlib>:"
+            0)
             (compiler-load-session-state-note-tli-stdlib-provenance-id!
               state
-              prov-id)))))))
+              prov-id)
+            (when
+              (and
+                (> prov-id 1)
+                (< (compiler-load-file-module state prov-id) 0))
+              (match (ast.ast-decl-list-ref-borrowed decls index)
+                [(Module id) (compiler-load-note-file! state prov-id id)]
+                [_ unit]))))))))
 
 ;: Whether PATH is the provenance path of a stdlib module hydrated from a
 ;: prebuilt stdlib `.tli` in this session (#8733). The `<tli-stdlib>:` prefix
