@@ -6656,14 +6656,13 @@
     [note
       (compiler_load.compiler-load-root-hint-note
         (& (compiler_diagnostic.compiler-diagnostic-path (& diag))))]
-    (if (and
-      (not (string.eq (& note) ""))
-      (not
-        (string.contains
-          (compiler_diagnostic.compiler-diagnostic-render (& diag))
-          "--stdlib-root")))
-      (compiler_diagnostic.compiler-diagnostic-with-note diag note)
-      diag)))
+    (if (or
+      (string.eq (& note) "")
+      (string.contains
+        (compiler_diagnostic.compiler-diagnostic-render (& diag))
+        "--stdlib-root"))
+      diag
+      (compiler_diagnostic.compiler-diagnostic-with-note diag note))))
 
 (define (compiler-driver-render-source-diagnostic-resolving
   [sources : (&mut sources compiler_diagnostic.CompilerDiagnosticSources)]

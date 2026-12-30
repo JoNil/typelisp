@@ -834,8 +834,13 @@
   (records (__tl_dyn-array CompilerLoadFileRecord))
   (by-key load_path_map.Map)
   (by-path load_path_map.Map)
+  (by-id load_i64_i64_map.Map)
   (dir-ids (__tl_dyn-array String))
   (dir-by-path load_path_map.Map))
+
+(defstruct CompilerLoadFileHit
+  (table CompilerLoadFileTable)
+  (slot i64))
 
 (defenum CompilerLoadFileTableSlot
   (Empty)
@@ -1226,7 +1231,8 @@
   ;; Programs parsed by the top-level load in progress; see
   ;; CompilerLoadParsedProgramSlot. Slot storage lives in `owner-arena`.
   (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms))
-  (entry-sources (__tl_dyn-array i64)))
+  (entry-sources (__tl_dyn-array i64))
+  (file-modules (__tl_dyn-array i64)))
 
 ;; Process-lifetime arena (`0`) captured at module startup so persistent slot
 ;; tables and free lists never allocate inside transient compile/job arenas.
@@ -1295,6 +1301,7 @@
     (__tl_make-array cdiag.CompilerDiagnosticList 0)
     (__tl_make-array cdiag.CompilerDiagnosticList 0)
     (__tl_make-array CompilerLoadParsedPrograms 0)
+    (__tl_make-array i64 0)
     (__tl_make-array i64 0)))
 
 (define (compiler-load-session-slots-make [cap : i64]) : (__tl_dyn-array
@@ -1717,6 +1724,7 @@
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
         (__tl_make-array (compiler-load-parsed-programs-empty))
+        (compiler-load-session-state-i64-cell 0)
         (compiler-load-session-state-i64-cell 0))]
     (compiler-load-session-slot-alloc! initial)))
 
@@ -2671,6 +2679,7 @@
               (compiler-load-session-state-note-tli-macros! state macros-before)
               (compiler-load-session-state-note-tli-stdlib-paths!
                 state
+                (& decls)
                 (& paths))
               (try
                 (compiler-load-check-imported-closure
@@ -2803,6 +2812,7 @@
               (compiler-load-session-state-note-tli-macros! state macros-before)
               (compiler-load-session-state-note-tli-stdlib-paths!
                 state
+                (& decls)
                 (& paths))
               (ResultCompilerLoadPackageTliHydrate.Ok
                 decls
@@ -4444,18 +4454,6 @@
         text))
     unit))
 
-;; Record the embedded stdlib source for `path` when a provider is active.
-(define (compiler-load-session-state-note-embedded-path!
-  [state : (& CompilerLoadSessionState)]
-  [path : (& path str)]) : unit
-  (if (compiler-load-session-state-source-provider-active? state)
-    (match (compiler-load-embedded-stdlib-source-for-path
-      (& (string.copy path)))
-      [(CompilerEmbeddedStdlibSomeSource text)
-        (compiler-load-session-state-note-embedded-source! state path (& text))]
-      [(CompilerEmbeddedStdlibNoSource) unit])
-    unit))
-
 (define (compiler-load-session-state-standalone-reset-safe?
   [state : (& CompilerLoadSessionState)]) : bool
   (compiler-load-session-state-bool-cell-get
@@ -5642,51 +5640,31 @@
 ;; other session.
 (define (compiler-load-session-state-embedded-provenance-clear!
   [state : (& state CompilerLoadSessionState)]) : unit
-  (owned_view.compiler-owned-cell-set!
-    (compiler-load-session-data state).embedded-stdlib-provenance.module-ids
-    0
-    (sym_i64_env.sym-i64-empty))
-  (owned_view.compiler-owned-cell-set!
-    (compiler-load-session-data state).embedded-stdlib-provenance.embedded-source-paths
-    0
-    (sym_i64_env.sym-i64-empty))
-  (owned_view.compiler-owned-cell-set!
-    (compiler-load-session-data state).embedded-stdlib-provenance.equivalence-cache
-    0
-    (sym_i64_env.sym-i64-empty))
-  (owned_view.compiler-owned-cell-set!
-    (compiler-load-session-data state).embedded-stdlib-provenance.files
-    0
-    CompilerLoadFileTableSlot.Empty)
-  (owned_view.compiler-owned-cell-set!
-    (compiler-load-session-data state).embedded-stdlib-provenance.roots
-    0
-    (compiler-load-no-stdlib-roots))
-  (compiler-load-session-state-load-resolution-reset! state)
-  (owned_view.compiler-owned-cell-set!
-    (compiler-load-session-data state).embedded-stdlib-provenance.tli-stdlib-provenance-ids
-    0
-    (sym_i64_env.sym-i64-empty))
-  (owned_view.compiler-owned-cell-set!
-    (compiler-load-session-data state).embedded-stdlib-provenance.noted
-    0
-    false)
-  (owned_view.compiler-owned-cell-set!
-    (compiler-load-session-data state).embedded-stdlib-provenance.prelude-failure
-    0
-    (CompilerLoadPreludeFailure -1 false))
   (let
-    [owner : i64
-      (array-ref
-        (compiler-load-session-data state).embedded-provenance-owner-arena
-        0)]
+    [d (& (compiler-load-session-data state))]
+    [ep (& d.embedded-stdlib-provenance)]
+    [empty (sym_i64_env.sym-i64-empty)]
+    [owner (array-ref d.embedded-provenance-owner-arena 0)]
+    (owned_view.compiler-owned-cell-set! ep.module-ids 0 empty)
+    (owned_view.compiler-owned-cell-set! ep.embedded-source-paths 0 empty)
+    (owned_view.compiler-owned-cell-set! ep.equivalence-cache 0 empty)
     (owned_view.compiler-owned-cell-set!
-      (compiler-load-session-data state).embedded-provenance-owner-arena
+      ep.files
       0
-      0)
-    (if (> owner 0)
-      (compiler-load-cache-arena-destroy! owner)
-      unit)))
+      CompilerLoadFileTableSlot.Empty)
+    (owned_view.compiler-owned-cell-set!
+      ep.roots
+      0
+      (compiler-load-no-stdlib-roots))
+    (compiler-load-session-state-load-resolution-reset! state)
+    (owned_view.compiler-owned-cell-set! ep.tli-stdlib-provenance-ids 0 empty)
+    (owned_view.compiler-owned-cell-set! ep.noted 0 false)
+    (owned_view.compiler-owned-cell-set!
+      ep.prelude-failure
+      0
+      (CompilerLoadPreludeFailure -1 false))
+    (owned_view.compiler-owned-cell-set! d.embedded-provenance-owner-arena 0 0)
+    (when (> owner 0) (compiler-load-cache-arena-destroy! owner))))
 
 ;; Retire the cache owners a package child session creates lazily, its
 ;; dotted-path cache and embedded provenance owners, with the session; nothing
@@ -5707,56 +5685,58 @@
   [tagged : (& str)]
   [embedded? : bool]) : unit
   (let
-    [source-path : String (cdiag.compiler-diagnostic-shown-path tagged)]
-    [id : i64
+    [src (cdiag.compiler-diagnostic-shown-path tagged)]
+    [id
       (compiler-load-session-state-intern
         state
-        (compiler-load-canonical-module-id-from-path (& source-path)))]
+        (compiler-load-canonical-module-id-from-path (& src)))]
+    [pid
+      (if embedded?
+        (compiler-load-session-state-intern
+          state
+          (compiler-load-normalize-path (& src)))
+        -1)]
     (when
-      embedded?
-      (compiler-load-session-state-note-embedded-path!
-        state
-        (& (compiler-load-embedded-stdlib-provenance-path tagged))))
-    ;; The map head belongs to this session. Its nodes outlive load-scoped
-    ;; scratch arenas and remain valid until the next session intern reset.
+      (and
+        embedded?
+        (compiler-load-session-state-source-provider-active? state))
+      (let
+        [epath (compiler-load-embedded-stdlib-provenance-path tagged)]
+        (match (compiler-load-embedded-stdlib-source-for-path (& epath))
+          [(CompilerEmbeddedStdlibSomeSource text)
+            (compiler-load-session-state-note-embedded-source!
+              state
+              (& epath)
+              (& text))]
+          [_ unit])))
     (in-arena
       (compiler-load-file-arena state)
-      (when
-        embedded?
+      (let
+        [ep (& (compiler-load-session-data state).embedded-stdlib-provenance)]
+        (when
+          embedded?
+          (let
+            [paths (array-ref ep.embedded-source-paths 0)]
+            (unless
+              (sym_i64_env.sym-i64-contains-id (& paths) pid)
+              (owned_view.compiler-owned-cell-set!
+                ep.embedded-source-paths
+                0
+                (sym_i64_env.sym-i64-bind-id paths pid 1)))))
         (let
-          [paths : sym_i64_env.SymI64Env
-            (array-ref
-              (compiler-load-session-data state).embedded-stdlib-provenance.embedded-source-paths
-              0)]
-          [path-id : i64
-            (compiler-load-session-state-intern
-              state
-              (compiler-load-normalize-path (& source-path)))]
-          (unless
-            (sym_i64_env.sym-i64-contains-id (& paths) path-id)
-            (set!
-              (array-ref
-                (compiler-load-session-data state).embedded-stdlib-provenance.embedded-source-paths
-                0)
-              (sym_i64_env.sym-i64-bind-id paths path-id 1)))))
-      (set!
-        (array-ref
-          (compiler-load-session-data state).embedded-stdlib-provenance.module-ids
-          0)
-        (sym_i64_env.sym-i64-bind-id
-          (array-ref
-            (compiler-load-session-data state).embedded-stdlib-provenance.module-ids
-            0)
-          id
-          (if embedded?
-            compiler-load-stdlib-origin-embedded
-            (sym_i64_env.sym-i64-lookup-id-or
-              (&
-                (array-ref
-                  (compiler-load-session-data state).embedded-stdlib-provenance.module-ids
-                  0))
+          [mids (array-ref ep.module-ids 0)]
+          (owned_view.compiler-owned-cell-set!
+            ep.module-ids
+            0
+            (sym_i64_env.sym-i64-bind-id
+              mids
               id
-              compiler-load-stdlib-origin-trusted)))))))
+              (if embedded?
+                compiler-load-stdlib-origin-embedded
+                (sym_i64_env.sym-i64-lookup-id-or
+                  (& mids)
+                  id
+                  compiler-load-stdlib-origin-trusted)))))))))
 
 ;; Hydrated and source-equivalent modules are trusted for macro routing,
 ;; but hydration did not read the canonical text of their declarations.
@@ -5771,47 +5751,48 @@
     path
     true))
 
-;: A stdlib module resolved from a root (or the working directory) whose
-;: source, prepared as the payload prepares it (inline tests blanked, #8713;
-;: prose comments cut, #8659), is byte-identical to the embedded payload's
-;: copy carries embedded provenance for the macro route: the source-bound
-;: catalog is exact for it by construction, since inline tests define nothing
-;: outside `--cfg test` and comments define nothing, and any other user
-;: modification breaks the equality and keeps that module on source
-;: interpretation. Cached per suffix; the compare runs
-;: once per module per session, and in a batch that retains proofs, once per
-;: module per process while its disk text is unchanged (#8765). Every call
-;: also notes the module's canonical name identity, whether or not the source
-;: matches.
+;: Cache embedded-stdlib equivalence for SUFFIX at DISK-PATH and note its
+;: trusted origin when the prepared text matches the embedded payload (#8765).
 (define (compiler-load-session-state-note-embedded-equivalent-if-matching!
   [state : (&mut CompilerLoadSessionState)]
   [suffix : String]
   [disk-path : (& str)]) : unit
   (let
-    [key : i64 (compiler-load-session-state-intern state (string.copy suffix))]
-    [cache : sym_i64_env.SymI64Env
+    [key (compiler-load-session-state-intern state (string.copy suffix))]
+    [cache
       (array-ref
         (compiler-load-session-data state).embedded-stdlib-provenance.equivalence-cache
         0)]
-    (if (sym_i64_env.sym-i64-contains-id cache key)
-      unit
+    (unless
+      (sym_i64_env.sym-i64-contains-id cache key)
       (let
         [outcome : i64
-          (compiler-load-session-state-stdlib-equivalence-outcome
-            state
-            (& (string.copy suffix))
-            (& (string.copy disk-path)))]
+          (match (compiler-load-session-state-peek-source-text state disk-path)
+            [(OkIoString txt)
+              (match (compiler-load-verified-embedded-projection-for-disk
+                state
+                (& suffix)
+                (& txt))
+                [(CompilerEmbeddedStdlibSomeSource _)
+                  (compiler-load-session-state-retain-stdlib-proof!
+                    state
+                    (& suffix)
+                    (& txt))
+                  1]
+                [_ -1])]
+            [_ -1])]
         (in-arena
           (compiler-load-file-arena state)
-          (owned_view.compiler-owned-cell-set!
-            (compiler-load-session-data state).embedded-stdlib-provenance.equivalence-cache
-            0
-            (sym_i64_env.sym-i64-bind-id
-              (array-ref
-                (compiler-load-session-data state).embedded-stdlib-provenance.equivalence-cache
-                0)
-              key
-              outcome)))
+          (let
+            [ep
+              (& (compiler-load-session-data state).embedded-stdlib-provenance)]
+            (owned_view.compiler-owned-cell-set!
+              ep.equivalence-cache
+              0
+              (sym_i64_env.sym-i64-bind-id
+                (array-ref ep.equivalence-cache 0)
+                key
+                outcome))))
         (when
           (= outcome 1)
           (compiler-load-session-state-note-stdlib-origin!
@@ -5938,38 +5919,6 @@
         blanked
         (& (array-ref proofs.slots slot).dropped)))))
 
-;: Whether SUFFIX's disk text at DISK-PATH matches its embedded copy: 1 when
-;: the payload-prepared text equals the copy, -1 otherwise or with no copy. A
-;: retained proof for the exact same text answers without scanning it.
-(define (compiler-load-session-state-stdlib-equivalence-outcome
-  [state : (& state CompilerLoadSessionState)]
-  [suffix : (& str)]
-  [disk-path : (& str)]) : i64
-  (match (compiler-load-embedded-stdlib-source (string.copy suffix))
-    [(CompilerEmbeddedStdlibSomeSource embedded-text)
-      (let
-        [disk-text : String
-          (match (compiler-load-session-state-peek-source-text state disk-path)
-            [(OkIoString text) text]
-            [(ErrIoString _) (return -1)])]
-        (cond
-          [(compiler-load-session-state-stdlib-proof-matches?
-              state
-              suffix
-              (& disk-text)
-              (& embedded-text))
-            1]
-          [(ces.compiler-embedded-stdlib-source-matches-blanked?
-            (& disk-text)
-            (& embedded-text))
-            (compiler-load-session-state-retain-stdlib-proof!
-              state
-              suffix
-              (& disk-text))
-            1]
-          [else -1]))]
-    [(CompilerEmbeddedStdlibNoSource) -1]))
-
 (define (compiler-load-file-arena [state : (& CompilerLoadSessionState)]) : arena.Arena
   (unsafe
     (arena.from-raw-handle
@@ -5998,6 +5947,7 @@
             (__tl_make-array CompilerLoadFileRecord 0)
             (load_path_map.with-capacity 32)
             (load_path_map.with-capacity 32)
+            (load_i64_i64_map.with-capacity 32)
             (__tl_make-array String 0)
             (load_path_map.with-capacity 16))))
       (compiler-load-file-table-ensure! state)]))
@@ -6158,136 +6108,148 @@
   [p : (& str)]) : String
   (let
     [e (compiler-load-embedded-tag-suffix p)]
-    (cond
-      [(not (string.eq (& e) "")) e]
-      [(and
-          (compiler-load-string-prefix-at? p "<tli-stdlib>:" 0)
-          (cfg windows true (not (io.file-exists? (string.copy p)))))
-        (match (ci.intern-lookup (string.copy p))
-          [(InternLookupFound id)
-            (if (sym_i64_env.sym-i64-contains-id
+    (when (not (string.eq (& e) "")) (return e))
+    (when
+      (and
+        (compiler-load-string-prefix-at? p "<tli-stdlib>:" 0)
+        (cfg windows true (not (io.file-exists? (string.copy p)))))
+      (match (ci.intern-lookup (string.copy p))
+        [(InternLookupFound id)
+          (when
+            (sym_i64_env.sym-i64-contains-id
               (&
                 (array-ref
                   (compiler-load-session-data s).embedded-stdlib-provenance.tli-stdlib-provenance-ids
                   0))
               id)
-              (let
-                [r (string.substring p 13 (- (string.string-length p) 13))]
+            (let
+              [r (string.substring p 13 (- (string.string-length p) 13))]
+              (return
                 (if (compiler-load-stdlib-import? (& r))
                   (compiler-load-stdlib-suffix (& r))
-                  r))
-              "")]
-          [_ ""])]
-      [else ""])))
+                  r))))]
+        [_ unit]))
+    ""))
 
 (define (compiler-load-file-fresh? [r : (& CompilerLoadFileRecord)] [rc : i64]) : bool
   (or (= r.supplier 1) (= r.supplier 3) (= r.roots-len rc)))
 
+(define (compiler-load-file-roots-len [s : (& CompilerLoadSessionState)]) : i64
+  (array-length
+    (&
+      (array-ref
+        (compiler-load-session-data s).embedded-stdlib-provenance.roots
+        0))))
+
 ;; Get or create record slot for PATH, setting FLAGS and refreshing if roots grew.
-(define (compiler-load-file-slot!
+(define (compiler-load-file-hit!
   [s : (& CompilerLoadSessionState)]
   [p : (& str)]
-  [flags : i64]) : i64
-  (when (string.eq p "") (return -1))
+  [flags : i64]) : CompilerLoadFileHit
   (let
     [t0 (compiler-load-file-table-ensure! s)]
-    [rc
-      (array-length
-        (&
-          (array-ref
-            (compiler-load-session-data s).embedded-stdlib-provenance.roots
-            0)))]
-    (match (load_path_map.get-borrowed (& t0.by-path) p)
-      [(LookupFound i)
-        (let
-          [r (& (array-ref t0.records i))]
-          (when
-            (compiler-load-file-fresh? r rc)
-            (when
-              (!= flags 0)
-              (set! (array-ref t0.records i).flags (bit-or r.flags flags)))
-            (return i)))]
-      [_ unit])
-    (with-scratch
-      (let
-        [b (compiler-load-bundled-tag-suffix s p)]
-        [b? (not (string.eq (& b) ""))]
-        (if (and (not b?) (compiler-load-synthetic-provenance-path? p))
-          -1
+    (when (string.eq p "") (return (CompilerLoadFileHit t0 -1)))
+    (let
+      [rc (compiler-load-file-roots-len s)]
+      (match (load_path_map.get-borrowed (& t0.by-path) p)
+        [(LookupFound i)
           (let
-            [norm
-              (if b?
-                (string.copy p)
-                (compiler-load-normalize-path p))]
-            [key
-              (if b?
-                (string.copy (& norm))
-                (compiler-load-file-key s (& norm)))]
-            [found : i64
-              (match (load_path_map.get-borrowed (& t0.by-key) (& key))
-                [(LookupFound i) i]
-                [_ -1])]
-            [reuse?
-              (and
-                (>= found 0)
-                (compiler-load-file-fresh? (& (array-ref t0.records found)) rc))]
-            (in-arena
-              (compiler-load-file-arena s)
-              (if reuse?
+            [r (& (array-ref t0.records i))]
+            (when
+              (compiler-load-file-fresh? r rc)
+              (when
+                (!= flags 0)
+                (set! (array-ref t0.records i).flags (bit-or r.flags flags)))
+              (return (CompilerLoadFileHit t0 i))))]
+        [_ unit])
+      (let
+        [found : i64
+          (with-scratch
+            (let
+              [b (compiler-load-bundled-tag-suffix s p)]
+              [b? (not (string.eq (& b) ""))]
+              (if (and (not b?) (compiler-load-synthetic-provenance-path? p))
+                -1
                 (let
-                  [t (compiler-load-file-table-ensure! s)]
-                  (when
-                    (!= flags 0)
-                    (set!
-                      (array-ref t.records found).flags
-                      (bit-or (array-ref t.records found).flags flags)))
-                  (load_path_map.insert-ref!
-                    (&mut t.by-path)
-                    (string.copy p)
-                    found)
-                  (compiler-load-file-table-put! s t)
-                  found)
-                (let
-                  [rec : CompilerLoadFileRecord
+                  [norm
                     (if b?
-                      (CompilerLoadFileRecord
-                        (string.copy (& norm))
-                        1
-                        (string.copy (& b))
-                        ""
-                        rc
-                        flags)
-                      (compiler-load-classify-disk-file
-                        s
-                        (if (< found 0)
+                      (string.copy p)
+                      (compiler-load-normalize-path p))]
+                  [key
+                    (if b?
+                      (string.copy (& norm))
+                      (compiler-load-file-key s (& norm)))]
+                  [slot : i64
+                    (match (load_path_map.get-borrowed (& t0.by-key) (& key))
+                      [(LookupFound i) i]
+                      [_ -1])]
+                  [reuse?
+                    (and
+                      (>= slot 0)
+                      (compiler-load-file-fresh?
+                        (& (array-ref t0.records slot))
+                        rc))]
+                  [tmp : CompilerLoadFileRecord
+                    (if reuse?
+                      (CompilerLoadFileRecord "" 1 "" "" rc flags)
+                      (if b?
+                        (CompilerLoadFileRecord
                           (string.copy (& norm))
-                          (string.copy (& (array-ref t0.records found).path)))
-                        rc
-                        (if (< found 0)
-                          flags
-                          (bit-or (array-ref t0.records found).flags flags))))]
-                  [t (compiler-load-file-table-ensure! s)]
-                  (if (< found 0)
-                    (begin
-                      (set! found (array-length (& t.records)))
-                      (__tl_array-push! t.records rec)
+                          1
+                          (string.copy (& b))
+                          ""
+                          rc
+                          flags)
+                        (compiler-load-classify-disk-file
+                          s
+                          (if (< slot 0)
+                            (string.copy (& norm))
+                            (string.copy (& (array-ref t0.records slot).path)))
+                          rc
+                          (if (< slot 0)
+                            flags
+                            (bit-or (array-ref t0.records slot).flags flags)))))]
+                  (in-arena
+                    (compiler-load-file-arena s)
+                    (let
+                      [t (compiler-load-file-table-ensure! s)]
+                      (if reuse?
+                        (when
+                          (!= flags 0)
+                          (set!
+                            (array-ref t.records slot).flags
+                            (bit-or (array-ref t.records slot).flags flags)))
+                        (let
+                          [rec
+                            (CompilerLoadFileRecord
+                              (string.copy (& tmp.path))
+                              tmp.supplier
+                              (string.copy (& tmp.name))
+                              (string.copy (& tmp.package-dir))
+                              tmp.roots-len
+                              tmp.flags)]
+                          (if (< slot 0)
+                            (begin
+                              (set! slot (array-length (& t.records)))
+                              (__tl_array-push! t.records rec)
+                              (load_path_map.insert-ref!
+                                (&mut t.by-key)
+                                (string.copy (& key))
+                                slot))
+                            (set! (array-ref t.records slot) rec))))
                       (load_path_map.insert-ref!
-                        (&mut t.by-key)
-                        (string.copy (& key))
-                        found))
-                    (set! (array-ref t.records found) rec))
-                  (load_path_map.insert-ref!
-                    (&mut t.by-path)
-                    (string.copy p)
-                    found)
-                  (compiler-load-file-table-put! s t)
-                  found)))))))))
+                        (&mut t.by-path)
+                        (string.copy p)
+                        slot)
+                      (compiler-load-file-table-put! s t)
+                      slot))))))]
+        (CompilerLoadFileHit (compiler-load-file-table-ensure! s) found)))))
 
 (define (compiler-load-file-kind? [r : (& CompilerLoadFileRecord)] [k : i64]) : bool
   (cond
     [(= k 1) (= r.supplier 1)]
     [(= k 4) (>= r.supplier 4)]
-    [(= k 6) (or (= r.supplier 1) (>= r.supplier 3))]
+    [(= k 6) (or (= r.supplier 1) (>= r.supplier 4))]
     [(= k 7) (or (= r.supplier 2) (>= r.supplier 4))]
     [else
       (or
@@ -6303,49 +6265,82 @@
                 4))
             0)))]))
 
-;; kind: 0 path, 1 bundled name, 2 stdlib name, 3 package dir, 4 root name,
-;; 5 implicit stdlib name (bundled, entry-copy, full root, or bundled-in-root).
+(define (compiler-load-file-rec-has? [r : (& CompilerLoadFileRecord)] [k : i64]) : bool
+  (and (compiler-load-file-kind? r k) (> (string.string-length (& r.name)) 0)))
+
 (define (compiler-load-file-str
   [s : (& CompilerLoadSessionState)]
   [p : (& str)]
   [k : i64]
   [f : i64]) : String
   (let
-    [i (compiler-load-file-slot! s p f)]
-    (when
-      (< i 0)
-      (return
-        (if (= k 0)
-          (if (!= f 0)
-            (string.copy p)
-            (compiler-load-normalize-path p))
-          "")))
-    (let
-      [t (compiler-load-file-table-ensure! s)]
-      [r (& (array-ref t.records i))]
-      (cond
-        [(= k 0) (string.copy (& r.path))]
-        [(= k 3) (string.copy (& r.package-dir))]
-        [(compiler-load-file-kind? r k) (string.copy (& r.name))]
-        [else ""]))))
+    [h (compiler-load-file-hit! s p f)]
+    (if (< h.slot 0)
+      (if (= k 0)
+        (if (!= f 0)
+          (string.copy p)
+          (compiler-load-normalize-path p))
+        "")
+      (let
+        [r (& (array-ref h.table.records h.slot))]
+        (cond
+          [(= k 0) (string.copy (& r.path))]
+          [(= k 3) (string.copy (& r.package-dir))]
+          [(compiler-load-file-kind? r k) (string.copy (& r.name))]
+          [else ""])))))
 
 (define (compiler-load-file-has?
   [s : (& CompilerLoadSessionState)]
   [p : (& str)]
   [k : i64]) : bool
   (let
-    [i (compiler-load-file-slot! s p 0)]
+    [h (compiler-load-file-hit! s p 0)]
     (and
-      (>= i 0)
+      (>= h.slot 0)
+      (compiler-load-file-rec-has? (& (array-ref h.table.records h.slot)) k))))
+
+(define (compiler-load-file-id-hit!
+  [s : (& CompilerLoadSessionState)]
+  [id : i64]) : CompilerLoadFileHit
+  (let
+    [t (compiler-load-file-table-ensure! s)]
+    (when
+      (or (<= id 1) (not (ci.intern-renderable-id? id)))
+      (return (CompilerLoadFileHit t -1)))
+    (let
+      [rc (compiler-load-file-roots-len s)]
+      [i (load_i64_i64_map.get-value-or (& t.by-id) id -2)]
+      (when
+        (or
+          (= i -1)
+          (and
+            (>= i 0)
+            (compiler-load-file-fresh? (& (array-ref t.records i)) rc)))
+        (return (CompilerLoadFileHit t i)))
       (let
-        [t (compiler-load-file-table-ensure! s)]
-        [r (& (array-ref t.records i))]
-        (and
-          (compiler-load-file-kind? r k)
-          (> (string.string-length (& r.name)) 0))))))
+        [slot
+          (with-scratch
+            (compiler-load-file-hit! s (& (ci.intern-str id)) 0).slot)]
+        (in-arena
+          (compiler-load-file-arena s)
+          (let
+            [t2 (compiler-load-file-table-ensure! s)]
+            (load_i64_i64_map.insert-ref! (&mut t2.by-id) id slot)
+            (compiler-load-file-table-put! s t2)))
+        (CompilerLoadFileHit (compiler-load-file-table-ensure! s) slot)))))
+
+(define (compiler-load-file-id-kind? [id : i64] [k : i64]) : bool
+  (let
+    [h (compiler-load-file-id-hit! (& compiler-load-active-session-state) id)]
+    (and
+      (>= h.slot 0)
+      (compiler-load-file-rec-has? (& (array-ref h.table.records h.slot)) k))))
 
 (define (compiler-load-bundled? [p : (& str)]) : bool
   (compiler-load-file-has? (& compiler-load-active-session-state) p 1))
+
+(define (compiler-load-bundled-id? [id : i64]) : bool
+  (compiler-load-file-id-kind? id 1))
 
 (define (compiler-load-file-stdlib? [p : (& str)]) : bool
   (compiler-load-file-has? (& compiler-load-active-session-state) p 2))
@@ -6359,10 +6354,7 @@
   (compiler-load-file-has? s p 6))
 
 (define (compiler-load-file-stdlib-id? [id : i64]) : bool
-  (and
-    (> id 1)
-    (ci.intern-renderable-id? id)
-    (with-scratch (compiler-load-file-stdlib? (& (ci.intern-str id))))))
+  (compiler-load-file-id-kind? id 2))
 
 (define (compiler-load-file-stdlib-with-roots?
   [p : (& str)]
@@ -6373,65 +6365,70 @@
   (compiler-load-file-stdlib? p))
 
 (define (compiler-load-file-row-is-stdlib? [pid : i64] [logical : (& str)]) : bool
-  (unless (and (> pid 1) (ci.intern-renderable-id? pid)) (return false))
-  (with-scratch
+  (let
+    [s (& compiler-load-active-session-state)]
+    [h (compiler-load-file-id-hit! s pid)]
+    (when (< h.slot 0) (return false))
     (let
-      [s (& compiler-load-active-session-state)]
-      [i (compiler-load-file-slot! s (& (ci.intern-str pid)) 0)]
-      (and
-        (>= i 0)
-        (let
-          [t (compiler-load-file-table-ensure! s)]
-          [r (& (array-ref t.records i))]
+      [r (& (array-ref h.table.records h.slot))]
+      [nlen (string.string-length (& r.name))]
+      (unless (and (compiler-load-file-kind? r 2) (> nlen 0)) (return false))
+      (let
+        [llen (string.string-length logical)]
+        [end (+ 7 nlen)]
+        (when
           (and
-            (compiler-load-file-kind? r 2)
-            (> (string.string-length (& r.name)) 0)
-            (let
-              [col : i64 (string.index-of-byte logical 0 (cast ':' : u8))]
-              (while (and
-                (>= col 0)
-                (not (compiler-load-string-prefix-at? logical "::" col)))
-                (set!
-                  col
-                  (string.index-of-byte logical (+ col 1) (cast ':' : u8))))
-              (let
-                [row
-                  (if (>= col 0)
-                    (string.substring logical 0 col)
-                    (string.copy logical))]
-                (or
-                  (string.eq (& row) (& (str_cat.str-cat "stdlib/" (& r.name))))
-                  (compiler-load-file-stdlib? (& row))
-                  (and
-                    (compiler-load-stdlib-import? (& row))
-                    (not (compiler-load-file-known-loaded-disk? s (& row)))
-                    (or
-                      (compiler-load-bundled-label? (& row))
-                      (not
-                        (string.eq
-                          (&
-                            (compiler-load-root-file-for-suffix
-                              s
-                              (& (compiler-load-stdlib-suffix (& row)))))
-                          "")))))))))))))
+            (>= llen end)
+            (compiler-load-string-prefix-at? logical "stdlib/" 0)
+            (compiler-load-string-prefix-at? logical (& r.name) 7)
+            (or (= llen end) (compiler-load-string-prefix-at? logical "::" end)))
+          (return true))))
+    (with-scratch
+      (let
+        [col : i64 (string.index-of-byte logical 0 (cast ':' : u8))]
+        (while (and
+          (>= col 0)
+          (not (compiler-load-string-prefix-at? logical "::" col)))
+          (set! col (string.index-of-byte logical (+ col 1) (cast ':' : u8))))
+        (let
+          [row
+            (if (>= col 0)
+              (string.substring logical 0 col)
+              (string.copy logical))]
+          (or
+            (compiler-load-bundled? (& row))
+            (and
+              (compiler-load-stdlib-import? (& row))
+              (not (compiler-load-file-known-loaded-disk? s (& row)))
+              (or
+                (compiler-load-bundled-label? (& row))
+                (not
+                  (string.eq
+                    (&
+                      (compiler-load-root-file-for-suffix
+                        s
+                        (& (compiler-load-stdlib-suffix (& row)))))
+                    ""))))))))))
 
 (define (compiler-load-file-known-loaded-disk?
   [st : (& CompilerLoadSessionState)]
   [p : (& str)]) : bool
-  (when (compiler-load-synthetic-provenance-path? p) (return false))
-  (match (owned_view.compiler-owned-element-view
-    (& (compiler-load-session-data st).embedded-stdlib-provenance.files)
-    0)
-    [(Empty) false]
-    [(Ready t)
-      (match (load_path_map.get-borrowed
-        (& t.by-key)
-        (& (compiler-load-file-key st (& (compiler-load-normalize-path p)))))
-        [(LookupFound i)
-          (let
-            [r (& (array-ref t.records i))]
-            (and (!= r.supplier 1) (!= (bit-and r.flags 1) 0)))]
-        [_ false])]))
+  (unless
+    (compiler-load-synthetic-provenance-path? p)
+    (match (owned_view.compiler-owned-element-view
+      (& (compiler-load-session-data st).embedded-stdlib-provenance.files)
+      0)
+      [(Ready t)
+        (match (load_path_map.get-borrowed
+          (& t.by-key)
+          (& (compiler-load-file-key st (& (compiler-load-normalize-path p)))))
+          [(LookupFound i)
+            (let
+              [r (& (array-ref t.records i))]
+              (return (and (!= r.supplier 1) (!= (bit-and r.flags 1) 0))))]
+          [_ unit])]
+      [_ unit]))
+  false)
 
 (define (compiler-load-suggested-stdlib-name
   [s : (& CompilerLoadSessionState)]
@@ -6485,18 +6482,19 @@
         " is not the stdlib's file; to use a stdlib directory of your own, name it with --stdlib-root")
       "")))
 
-(define (compiler-load-parse-real-path [id : i64] [p : (& str)]) : String
-  (if (> id 1)
-    (ci.intern-str id)
-    (string.copy p)))
-
 (define (compiler-load-file-module-id-for-entry
   [s : (& CompilerLoadSessionState)]
   [p : (& str)]
   [copy? : bool]) : String
   (let
-    [i (compiler-load-file-slot! s p 1)]
-    [std (compiler-load-file-str s p 2 0)]
+    [h (compiler-load-file-hit! s p 1)]
+    [i h.slot]
+    [std
+      (if (and
+        (>= i 0)
+        (compiler-load-file-kind? (& (array-ref h.table.records i)) 2))
+        (string.copy (& (array-ref h.table.records i).name))
+        "")]
     (when
       (and (string.eq (& std) "") copy? (>= i 0))
       (let
@@ -6556,11 +6554,6 @@
         (CompilerEmbeddedStdlibNoSource))]
     [(CompilerEmbeddedStdlibNoSource) (CompilerEmbeddedStdlibNoSource)]))
 
-(define (compiler-load-provider-path? [path : (& str)]) : bool
-  (compiler-load-file-in-stdlib-root?
-    (& compiler-load-active-session-state)
-    path))
-
 ;: A module resolved from a stdlib root is read as the one stdlib of the link
 ;: is built, whichever package imports it: with the root package's
 ;: `compiler-backtrace`, and without `test` (#12260) unless the root package's
@@ -6573,44 +6566,51 @@
     [state (& compiler-load-active-session-state)]
     (unless (compiler-load-file-in-stdlib-root? state path) (return cfgs))
     (let
-      [views : CompilerLoadModuleViews (compiler-load-module-views state)]
-      [test : i64 (ci.intern "test")]
-      [backtrace : i64 (ci.intern "compiler-backtrace")]
-      [out : sym_i64_env.SymI64Env
+      [views (compiler-load-module-views state)]
+      [test (ci.intern "test")]
+      [bt (ci.intern "compiler-backtrace")]
+      [out
         (cfg_core.compiler-cfg-remove-id
           (cfg_core.compiler-cfg-remove-id cfgs test)
-          backtrace)]
+          bt)]
       (when
-        (!= (parser.compiler-cfg-value views.root backtrace) 0)
-        (set! out (cfg_core.compiler-cfg-enable-id out backtrace)))
+        (!= (parser.compiler-cfg-value views.root bt) 0)
+        (set! out (cfg_core.compiler-cfg-enable-id out bt)))
       (when
         (!= (parser.compiler-cfg-value views.root test) 0)
         (let
-          [suffix (compiler-load-file-str state path 6 0)]
-          [canonical
+          [suf (compiler-load-file-str state path 6 0)]
+          [pre (str_cat.str-cat "<prelude>:" (& suf) "=")]
+          [canon
             (if (compiler-load-synthetic-provenance-path? path)
               ""
               (compiler-load-canonical-path path))]
           (when
-            (any? [index (iterator.range 0 (array-length views.tested))]
+            (any? [i (iterator.range 0 (array-length views.tested))]
               (let
-                [rt (& (array-ref views.tested index))]
-                [src (compiler-load-join-root-path rt (string.copy (& suffix)))]
-                (or
+                [rt (& (array-ref views.tested i))]
+                (if (compiler-load-prelude-tag? rt)
                   (and
-                    (not (string.eq (& canonical) ""))
-                    (not
-                      (string.eq
-                        (&
-                          (compiler-load-name-below-root state rt (& canonical)))
-                        "")))
-                  (and
-                    (not (string.eq (& suffix) ""))
-                    (io.file-exists? (string.copy (& src)))
-                    (not
-                      (string.eq
-                        (& (compiler-load-name-below-root state rt (& src)))
-                        ""))))))
+                    (not (string.eq (& suf) ""))
+                    (compiler-load-string-prefix-at? rt (& pre) 0))
+                  (let
+                    [src
+                      (compiler-load-join-root-path rt (string.copy (& suf)))]
+                    (or
+                      (and
+                        (not (string.eq (& canon) ""))
+                        (not
+                          (string.eq
+                            (&
+                              (compiler-load-name-below-root state rt (& canon)))
+                            "")))
+                      (and
+                        (not (string.eq (& suf) ""))
+                        (io.file-exists? (string.copy (& src)))
+                        (not
+                          (string.eq
+                            (& (compiler-load-name-below-root state rt (& src)))
+                            ""))))))))
             (set! out (cfg_core.compiler-cfg-enable-id out test)))))
       out)))
 
@@ -6936,20 +6936,17 @@
 ;: Whether a file this session read declares itself MODULE.
 (define (compiler-load-declared-module? [module : (& str)]) : bool
   (let
-    [summaries : CompilerLoadSurfaceSummaryList
-      (compiler-load-surface-summaries)]
+    [s (compiler-load-surface-summaries)]
     (match (ci.intern-lookup (string.copy module))
       [(InternLookupFound id)
-        (any? [index
-          (iterator.range
-            0
-            (compiler-load-surface-summary-list-count (& summaries)))]
+        (any? [i
+          (iterator.range 0 (compiler-load-surface-summary-list-count (& s)))]
           (=
             (__tl-project-field
-              (compiler-load-surface-summary-list-at (& summaries) index)
+              (compiler-load-surface-summary-list-at (& s) i)
               declaration-module-id)
             id))]
-      [(InternLookupMissing) false])))
+      [_ false])))
 
 (define (compiler-load-root-file-for-suffix
   [state : (& CompilerLoadSessionState)]
@@ -6957,18 +6954,18 @@
   (match (owned_view.compiler-owned-element-view
     (& (compiler-load-session-data state).embedded-stdlib-provenance.files)
     0)
-    [(Empty) ""]
-    [(Ready table)
-      (for [i (iterator.range 0 (array-length (& table.records)))]
+    [(Ready t)
+      (for [i (iterator.range 0 (array-length (& t.records)))]
         (let
-          [rec (& (array-ref table.records i))]
+          [r (& (array-ref t.records i))]
           (when
             (and
-              (!= (bit-and rec.flags 1) 0)
-              (>= rec.supplier 4)
-              (string.eq (& rec.name) suffix))
-            (return (string.copy (& rec.path))))))
-      ""]))
+              (!= (bit-and r.flags 1) 0)
+              (>= r.supplier 4)
+              (string.eq (& r.name) suffix))
+            (return (string.copy (& r.path))))))]
+    [_ unit])
+  "")
 
 (define (compiler-load-bundled-label? [p : (& str)]) : bool
   (let
@@ -6980,8 +6977,7 @@
           (compiler-load-embedded-stdlib-provenance-path p))
           [(InternLookupFound _) true]
           [_ false])
-        (match (ci.intern-lookup
-          (str_cat.str-cat "<tli-stdlib>:" (string.copy p)))
+        (match (ci.intern-lookup (str_cat.str-cat "<tli-stdlib>:" p))
           [(InternLookupFound _) true]
           [_ false]))
       (string.eq
@@ -7716,37 +7712,49 @@
       (let
         [cwd (& (compiler-load-session-invocation-paths-ref state).cwd)]
         [root : String (svec.get roots i "")]
-        [candidate : String
-          (compiler-load-join-root-path (& root) (string.copy suffix))]
-        [probe : io.ResultIoBool
-          (match (io.try-file-exists? (& candidate))
-            [(OkIoBool true)
-              (OkIoBool
-                (>
-                  (string.string-length
-                    (&
-                      (compiler-load-name-below-root
-                        state
-                        (& (compiler-load-canonical-path-at cwd (& root)))
-                        (& (compiler-load-canonical-path-at cwd (& candidate))))))
-                  0))]
-            [(OkIoBool false) (OkIoBool false)]
-            [(ErrIoBool error) (ErrIoBool error)])]
-        (match probe
-          [(OkIoBool false) unit]
-          [_
-            (let
-              [source-path : String
-                (compiler-load-root-source-path
-                  (& root)
-                  suffix
-                  candidate
-                  (& (compiler-load-session-invocation-paths-ref state)))]
-              ;; A failed probe reserves this candidate just like a hit.
-              (return
-                (match probe
-                  [(ErrIoBool _) (RootProbeFailed source-path)]
-                  [_ (RootFound source-path)])))]))))
+        (if (compiler-load-prelude-tag? (& root))
+          (let
+            [ov (compiler-load-prelude-tag-path (& root) suffix)]
+            (when
+              (not (string.eq (& ov) ""))
+              (let
+                [_ (compiler-load-file-module-id-for-entry state (& ov) true)]
+                (return (RootFound ov)))))
+          (let
+            [candidate : String
+              (compiler-load-join-root-path (& root) (string.copy suffix))]
+            [probe : io.ResultIoBool
+              (match (io.try-file-exists? (& candidate))
+                [(OkIoBool true)
+                  (OkIoBool
+                    (>
+                      (string.string-length
+                        (&
+                          (compiler-load-name-below-root
+                            state
+                            (& (compiler-load-canonical-path-at cwd (& root)))
+                            (&
+                              (compiler-load-canonical-path-at
+                                cwd
+                                (& candidate))))))
+                      0))]
+                [(OkIoBool false) (OkIoBool false)]
+                [(ErrIoBool error) (ErrIoBool error)])]
+            (match probe
+              [(OkIoBool false) unit]
+              [_
+                (let
+                  [source-path : String
+                    (compiler-load-root-source-path
+                      (& root)
+                      suffix
+                      candidate
+                      (& (compiler-load-session-invocation-paths-ref state)))]
+                  ;; A failed probe reserves this candidate just like a hit.
+                  (return
+                    (match probe
+                      [(ErrIoBool _) (RootProbeFailed source-path)]
+                      [_ (RootFound source-path)])))]))))))
   (RootAbsent))
 
 (define (compiler-load-resolve-stdlib-root-raw
@@ -10109,11 +10117,23 @@
       (string.eq normalized compiler-load-clone-prelude-path)
       (string.eq normalized compiler-load-comptime-prelude-path))))
 
-;; A rootless prelude reads its modules from the embedded stdlib, whose inline
-;; tests are blanked (#8713), and a named source with the same canonical path
-;; is then deduplicated against that copy (#8813). For such a source that no
-;; configured root resolves, add the source's own stdlib root so the prelude
-;; reads the named file. Other paths keep `roots` unchanged.
+(define (compiler-load-prelude-tag? [root : (& str)]) : bool
+  (compiler-load-string-prefix-at? root "<prelude>:" 0))
+
+(define (compiler-load-prelude-tag-path [root : (& str)] [suffix : (& str)]) : String
+  (let
+    [at
+      (if (= (string.string-length suffix) 0)
+        (+ (string.index-of-byte root 10 (cast '=' : u8)) 1)
+        (let
+          [pre (str_cat.str-cat "<prelude>:" suffix "=")]
+          (if (compiler-load-string-prefix-at? root (& pre) 0)
+            (string.string-length (& pre))
+            0)))]
+    (if (> at 0)
+      (string.substring root at (- (string.string-length root) at))
+      "")))
+
 (define (compiler-load-roots-with-implicit-prelude-source
   [path : (& path str)]
   [roots : svec.Vec]) : svec.Vec
@@ -10126,12 +10146,17 @@
         (& (str_cat.str-cat "stdlib/" (& suf))))
       (match (compiler-load-resolve-stdlib-root (& suf) (& roots))
         [(RootAbsent) true]
+        [_ false])
+      (match (compiler-load-session-state-peek-source-text st path)
+        [(OkIoString txt)
+          (or
+            (string.contains (& txt) "(test ")
+            (string.contains (& txt) "(test\n")
+            (string.contains (& txt) "(test\r"))]
         [_ false]))
-      ;; Copy first: callers share one `roots` across sources, and pushing
-      ;; would publish this source's root (and its arena) to the next one.
       (compiler-load-string-vec-push-copy
         (svec.clone-vec (& roots))
-        (compiler-load-dirname path))
+        (str_cat.str-cat "<prelude>:" (& suf) "=" path))
       roots)))
 
 ;; Note the stdlib ROOTS of a load, which starts with its prelude. One that is no
@@ -10144,26 +10169,26 @@
   (let
     [paths (& (compiler-load-session-invocation-paths-ref state))]
     [all (compiler-load-roots-with-fallback roots (& paths.stdlib-fallback))]
-    (for [index (iterator.range 0 (svec.len (& all)))]
+    (for [i (iterator.range 0 (svec.len (& all)))]
       (let
-        [root (svec.get (& all) index "")]
-        [kind
-          (fs.try-file-kind
-            (& (compiler-load-canonical-path-at (& paths.cwd) (& root))))]
+        [r (svec.get (& all) i "")]
         (unless
-          (match kind
-            [(OkFsFileKind found) (fs.file-kind-directory? found)]
-            [(ErrFsFileKind _) false])
+          (or
+            (compiler-load-prelude-tag? (& r))
+            (match (fs.try-file-kind
+              (& (compiler-load-canonical-path-at (& paths.cwd) (& r))))
+              [(OkFsFileKind found) (fs.file-kind-directory? found)]
+              [_ false]))
           (return
             (Err
               (box
                 (cdiag.compiler-diagnostic-load
                   SourceRead
                   (cdiag.compiler-diagnostic-at-start
-                    (string.copy (& root))
+                    (string.copy (& r))
                     (string.concat3-borrowed
                       "compiler-load: stdlib root '"
-                      (& root)
+                      (& r)
                       "' is not a readable directory"))))))))))
   (Ok))
 
@@ -11608,7 +11633,8 @@
 (define (compiler-load-session-state-surface-summaries-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-clear! state)
-  (set! (array-ref (compiler-load-session-data state).entry-sources 0) 0))
+  (set! (array-ref (compiler-load-session-data state).entry-sources 0) 0)
+  (set! (array-ref (compiler-load-session-data state).file-modules 0) 0))
 
 (define (compiler-load-clear! [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-surface-summaries-epoch-bump!)
@@ -12308,7 +12334,8 @@
             0
             (compiler-load-surface-summary-list-record
               (compiler-load-session-state-surface-summaries state)
-              owned)))))))
+              owned))))
+      (compiler-load-note-file! state summary.source-path-id summary.module-id))))
 
 (define (compiler-load-record-surface-summary!
   [summary : (& CompilerLoadSurfaceSummary)]) : unit
@@ -12370,7 +12397,7 @@
   (when
     (and
       (compiler-load-multi-view? state)
-      (compiler-load-provider-path? (& (ci.intern-str source-path-id))))
+      (compiler-load-file-id-kind? source-path-id 6))
     (return false))
   (match (compiler-load-session-state-surface-summary-find-source
     state
@@ -17131,7 +17158,10 @@
         (ast.ast-node-pool-context-expr-segment-bases (& pools))
         (& program))]
     [source-path-id : i64 parse-identity.source-path-id]
-    [real-path (compiler-load-parse-real-path source-path-id path)]
+    [real-path
+      (if (> source-path-id 1)
+        (ci.intern-str source-path-id)
+        (string.copy path))]
     [entry-name : i64 -1]
     [module-fallback : CompilerLoadModuleFallback
       (compiler-load-module-fallback-from-roots-at
@@ -17215,7 +17245,7 @@
                   [(Ok)
                     (let
                       [seen? : bool
-                        (sym_i64_env.sym-i64-contains-id seen module-name-id)]
+                        (compiler-load-seen-file? (& seen) module-name-id)]
                       [view : i64
                         (compiler-load-module-view-open!
                           path
@@ -18771,24 +18801,47 @@
     [prefix-len : i64 (string.string-length prefix)]
     (and (> prefix-len 0) (compiler-load-string-prefix-at? path prefix 0))))
 
-;; Format OWNER + "/" + relative path of PATH below ROOT (via the file record's
-;; package walk or directory identity), else PATH.
+;; Format OWNER + "/" + relative path of PATH below ROOT (via directory
+;; identity), preserving physical dot-prefix and synthetic paths.
 (define (compiler-load-package-relative-label
   [state : (& CompilerLoadSessionState)]
   [owner : (& str)]
   [root : (& str)]
   [path : String]) : String
-  (if (= (string.string-length owner) 0)
-    path
-    (let
-      [rel
-        (compiler-load-name-below-root
-          state
-          (& (compiler-load-canonical-path root))
-          (& (compiler-load-canonical-path (& path))))]
-      (if (> (string.string-length (& rel)) 0)
-        (str_cat.str-cat (string.copy owner) "/" rel)
-        path))))
+  (when
+    (or
+      (= (string.string-length owner) 0)
+      (compiler-load-synthetic-provenance-path? (& path)))
+    (return path))
+  (let
+    [plen (string.string-length (& (compiler-load-root-prefix root)))]
+    [rel
+      (cond
+        [(and (= plen 0) (not (compiler-load-absolute-path? (& path))))
+          (compiler-load-normalize-path (& path))]
+        [(compiler-load-path-under-root? (& path) root)
+          (compiler-load-normalize-path
+            (string.substring
+              (& path)
+              plen
+              (- (string.string-length (& path)) plen)))]
+        [(or
+            (= plen 0)
+            (string.eq root ".")
+            (and
+              (or
+                (compiler-load-string-prefix-at? root "./" 0)
+                (compiler-load-string-prefix-at? root ".\\" 0))
+              (not (string.contains root ".."))))
+          ""]
+        [else
+          (compiler-load-name-below-root
+            state
+            (& (compiler-load-canonical-path root))
+            (& (compiler-load-canonical-path (& path))))])]
+    (if (> (string.string-length (& rel)) 0)
+      (str_cat.str-cat (string.copy owner) "/" rel)
+      path)))
 
 ;: The dotted module of a stdlib source PATH under a configured stdlib root,
 ;: whatever its spelling, or "" for any other path.
@@ -18890,7 +18943,9 @@
       (if (and
         (not (string.eq (& std) ""))
         (or
-          (string.eq mod "")
+          (and
+            (string.eq mod "")
+            (not (string.eq (& (compiler-load-file-str s (& path) 5 0)) "")))
           (compiler-load-string-prefix-at? mod "stdlib." 0)
           (compiler-load-synthetic-provenance-path? (& path))
           (string.eq
@@ -19109,8 +19164,8 @@
           (not (compiler-load-synthetic-provenance-path? (& pb)))
           (or
             (=
-              (compiler-load-file-slot! s (& pa) 0)
-              (compiler-load-file-slot! s (& pb) 0))
+              (compiler-load-file-id-hit! s a).slot
+              (compiler-load-file-id-hit! s b).slot)
             (= (compiler-load-same-disk-file (& pa) (& pb)) 1)))))))
 
 ;; Identity of PATH below its package directory, or below ROOT (SPEC 4.4.1).
@@ -19226,15 +19281,11 @@
         [s (&mut (compiler-load-session-data state))]
         (in-arena
           s.owner-arena-handle
-          (let
-            [index : i64 (+ 1 (* 2 (array-ref s.entry-sources 0)))]
-            (while (< (array-length s.entry-sources) (+ index 2))
-              (__tl_array-push! s.entry-sources 0))
-            (set! (array-ref s.entry-sources index) signed)
-            (set! (array-ref s.entry-sources (+ index 1)) name)
-            (set!
-              (array-ref s.entry-sources 0)
-              (+ 1 (array-ref s.entry-sources 0))))))
+          (compiler-load-pair-push! (&mut s.entry-sources) signed name)
+          (compiler-load-pair-push!
+            (&mut s.file-modules)
+            (compiler-load-entry-key-id name)
+            entry)))
       (let
         [seen : sym_i64_env.SymI64Env
           (sym_i64_env.sym-i64-bind-id
@@ -19273,6 +19324,7 @@
           (Ok decls paths modules (sym_i64_env.sym-i64-bind-id seen name entry))))]
     [(Err diag)
       (set! (array-ref (compiler-load-session-data state).entry-sources 0) 0)
+      (set! (array-ref (compiler-load-session-data state).file-modules 0) 0)
       (Err diag)]))
 
 (define (compiler-load-entry-key-id [name-id : i64]) : i64
@@ -19378,6 +19430,49 @@
       (str_cat.str-cat "the compiler's own " (ci.intern-str module-id))]
     [else (ci.intern-str source-id)]))
 
+(define (compiler-load-seen-file? [seen : (& sym_i64_env.SymI64Env)] [id : i64]) : bool
+  (>=
+    (sym_i64_env.sym-i64-lookup-id-or seen id -1)
+    (if (compiler-load-stdlib-module-id? id)
+      1
+      2)))
+
+(define (compiler-load-pair-push!
+  [p : (&mut (__tl_dyn-array i64))]
+  [a : i64]
+  [b : i64]) : unit
+  (let
+    [n : i64 (array-ref p 0)]
+    [i : i64 (+ 1 (* 2 n))]
+    (while (< (array-length p) (+ i 2))
+      (__tl_array-push! p 0))
+    (set! (array-ref p i) a)
+    (set! (array-ref p (+ i 1)) b)
+    (set! (array-ref p 0) (+ 1 n))))
+
+(define (compiler-load-note-file!
+  [state : (& CompilerLoadSessionState)]
+  [k : i64]
+  [v : i64]) : unit
+  (let
+    [s (&mut (compiler-load-session-data state))]
+    (in-arena
+      s.owner-arena-handle
+      (compiler-load-pair-push! (&mut s.file-modules) k v))))
+
+(define (compiler-load-file-module
+  [state : (& CompilerLoadSessionState)]
+  [k : i64]) : i64
+  (let
+    [p (& (compiler-load-session-data state).file-modules)]
+    [i : i64 (array-ref p 0)]
+    (while (> i 0)
+      (-= i 1)
+      (when
+        (= (array-ref p (+ 1 (* 2 i))) k)
+        (return (array-ref p (+ 2 (* 2 i))))))
+    -1))
+
 ;; One module identity, one file: a second file's declarations would be lost and
 ;; its importers would use the first one's. Reject the file SOURCE-PATH-ID if
 ;; another one holds its module. Holder 1 names a prebuilt interface.
@@ -19389,16 +19484,15 @@
   [pkg-ext : bool]) : ResultCompilerLoadAliasCheck
   (let
     [std? (compiler-load-stdlib-module-id? mid)]
+    [ek (compiler-load-entry-key-id mid)]
+    [entry
+      (sym_i64_env.sym-i64-lookup-id-or
+        (& seen)
+        ek
+        (compiler-load-file-module s ek))]
     [holder : i64 (sym_i64_env.sym-i64-lookup-id-or (& seen) mid -1)]
     [path : String ""]
-    (when
-      (< holder 0)
-      (set!
-        holder
-        (sym_i64_env.sym-i64-lookup-id-or
-          (& seen)
-          (compiler-load-entry-key-id mid)
-          -1)))
+    (when (and (< holder 2) (not std?) (>= entry 2)) (set! holder entry))
     (when
       (or
         (= mid cbi.compiler-builtin-id-fix-empty)
@@ -20505,7 +20599,12 @@
       (array-ref
         (compiler-load-session-data compiler-load-active-session-state).surface-summary-load-depth
         0)]
-    [_ : unit (compiler-load-surface-summary-load-enter!)]
+    [_ : unit
+      (begin
+        (compiler-load-surface-summary-load-enter!)
+        (when
+          (= entry-depth 0)
+          (compiler-load-note-file! (& compiler-load-active-session-state) -1 1)))]
     [_reflection : unit
       (compiler-load-session-state-note-program-reflection!
         (& compiler-load-active-session-state)
@@ -20513,7 +20612,10 @@
         (ast.ast-node-pool-active-expr-segment-bases)
         (& program))]
     [source-path-id : i64 parse-identity.source-path-id]
-    [real-path (compiler-load-parse-real-path source-path-id path)]
+    [real-path
+      (if (> source-path-id 1)
+        (ci.intern-str source-path-id)
+        (string.copy path))]
     [entry-name : i64 -1]
     [module-fallback : CompilerLoadModuleFallback
       (compiler-load-module-fallback-from-roots-at
@@ -20592,7 +20694,7 @@
                   [(Ok)
                     (let
                       [seen? : bool
-                        (sym_i64_env.sym-i64-contains-id seen module-name-id)]
+                        (compiler-load-seen-file? (& seen) module-name-id)]
                       [view : i64
                         (compiler-load-module-view-open!
                           path
@@ -20987,13 +21089,24 @@
     (let
       [dir : String (compiler-load-canonical-path manifest-dir)]
       [tested : (__tl_dyn-array String) (__tl_make-array String 0)]
-      (for [index (iterator.range 0 (svec.len roots))]
+      (for [i (iterator.range 0 (svec.len roots))]
         (let
-          [root : String
-            (compiler-load-canonical-path (& (svec.get roots index "")))]
+          [raw (svec.get roots i "")]
+          [p
+            (if (compiler-load-prelude-tag? (& raw))
+              (compiler-load-prelude-tag-path (& raw) "")
+              (string.copy (& raw)))]
           (when
-            (source_overlay.compiler-source-path-under? (& dir) (& root))
-            (__tl_array-push! tested root))))
+            (and
+              (not (string.eq (& p) ""))
+              (source_overlay.compiler-source-path-under?
+                (& dir)
+                (& (compiler-load-canonical-path (& p)))))
+            (__tl_array-push!
+              tested
+              (if (compiler-load-prelude-tag? (& raw))
+                raw
+                (compiler-load-canonical-path (& p)))))))
       (compiler-load-module-views-set!
         (& compiler-load-active-session-state)
         (compiler-load-module-views-new
@@ -25038,41 +25151,25 @@
   [state : (& state CompilerLoadSessionState)]
   [root : (& str)]) : unit
   (let
-    [canonical : String
+    [canon
       (compiler-load-canonical-path-at
         (& (compiler-load-session-invocation-paths-ref state).cwd)
         root)]
-    [count : i64
-      (array-length
-        (&
-          (array-ref
-            (compiler-load-session-data state).embedded-stdlib-provenance.roots
-            0)))]
+    [cur
+      (owned_view.compiler-owned-element-view
+        (compiler-load-session-data state).embedded-stdlib-provenance.roots
+        0)]
+    [n (array-length (& cur))]
     (unless
-      (any? [index (iterator.range 0 count)]
-        (string.eq
-          (&
-            (array-ref
-              (array-ref
-                (compiler-load-session-data state).embedded-stdlib-provenance.roots
-                0)
-              index))
-          (& canonical)))
+      (any? [i (iterator.range 0 n)]
+        (string.eq (& (array-ref cur i)) (& canon)))
       (in-arena
         (compiler-load-file-arena state)
         (let
-          [grown : (__tl_dyn-array String) (__tl_make-array String (+ count 1))]
-          (for [index (iterator.range 0 count)]
-            (set!
-              (array-ref grown index)
-              (string.copy
-                (&
-                  (array-ref
-                    (array-ref
-                      (compiler-load-session-data state).embedded-stdlib-provenance.roots
-                      0)
-                    index)))))
-          (set! (array-ref grown count) (string.copy (& canonical)))
+          [grown (__tl_make-array String (+ n 1))]
+          (for [i (iterator.range 0 n)]
+            (set! (array-ref grown i) (string.copy (& (array-ref cur i)))))
+          (set! (array-ref grown n) (string.copy (& canon)))
           (owned_view.compiler-owned-cell-set!
             (compiler-load-session-data state).embedded-stdlib-provenance.roots
             0
@@ -25084,7 +25181,9 @@
   [state : (& state CompilerLoadSessionState)]
   [root : (& str)]) : unit
   (when
-    (> (string.string-length root) 0)
+    (and
+      (> (string.string-length root) 0)
+      (not (compiler-load-prelude-tag? root)))
     (compiler-load-note-stdlib-root! state root)))
 
 ;: Note each configured stdlib root, ROOTS (`--stdlib-root`) and
@@ -25140,98 +25239,72 @@
   [state : (&mut state CompilerLoadSessionState)]
   [paths : ast.AstDeclPathList]) : ast.AstDeclPathList
   (let
-    [count : i64 (ast.ast-decl-path-list-len (& paths))]
-    [out : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity count)]
-    [last-prov-id : i64 -1]
-    [last-stamped-id : i64 -1]
-    (for [index (iterator.range 0 count)]
+    [count (ast.ast-decl-path-list-len (& paths))]
+    [out (ast.ast-decl-path-list-with-capacity count)]
+    [empty cbi.compiler-builtin-id-fix-empty]
+    [last-id : i64 -1]
+    [last-out : i64 -1]
+    (for [i (iterator.range 0 count)]
       (let
-        [prov-id : i64
-          (ast.ast-decl-path-list-provenance-id
-            (& paths)
-            index
-            cbi.compiler-builtin-id-fix-empty)]
-        [stamped-id : i64
-          (if (= prov-id last-prov-id)
-            last-stamped-id
+        [pid (ast.ast-decl-path-list-provenance-id (& paths) i empty)]
+        (when
+          (!= pid last-id)
+          (set! last-id pid)
+          (set! last-out pid)
+          (when
+            (and (>= pid 0) (ci.intern-renderable-id? pid))
             (let
-              [next-id : i64
-                (if (and (>= prov-id 0) (ci.intern-renderable-id? prov-id))
+              [p (ci.intern-str pid)]
+              (cond
+                [(compiler-load-string-prefix-at? (& p) "<embedded-stdlib>:" 0)
+                  (compiler-load-session-state-note-embedded-module!
+                    state
+                    (& (cdiag.compiler-diagnostic-shown-path (& p))))]
+                [(compiler-load-stdlib-import? (& p))
                   (let
-                    [prov-path : String (ci.intern-str prov-id)]
-                    (cond
-                      [(compiler-load-string-prefix-at?
-                          (& prov-path)
-                          "<embedded-stdlib>:"
-                          0)
-                        (let
-                          [inner : String
-                            (cdiag.compiler-diagnostic-shown-path (& prov-path))]
-                          (compiler-load-session-state-note-embedded-module!
-                            state
-                            (& inner))
-                          prov-id)]
-                      [(compiler-load-stdlib-import? (& prov-path))
-                        (let
-                          [normalized : String
-                            (compiler-load-normalize-path (& prov-path))]
-                          (compiler-load-session-state-note-embedded-module!
-                            state
-                            (& normalized))
-                          (compiler-load-source-path-id
-                            (&
-                              (compiler-load-embedded-stdlib-provenance-path
-                                (& normalized)))))]
-                      [else prov-id]))
-                  prov-id)]
-              (set! last-prov-id prov-id)
-              (set! last-stamped-id next-id)
-              next-id))]
+                    [n (compiler-load-normalize-path (& p))]
+                    (compiler-load-session-state-note-embedded-module!
+                      state
+                      (& n))
+                    (set!
+                      last-out
+                      (compiler-load-source-path-id
+                        (&
+                          (compiler-load-embedded-stdlib-provenance-path (& n))))))]
+                [else unit]))))
         (ast.ast-decl-path-list-push-with-owner-and-provenance-id
           (&mut out)
-          (ast.ast-decl-path-list-get (& paths) index "")
-          (ast.ast-decl-path-list-owner-id
-            (& paths)
-            index
-            cbi.compiler-builtin-id-fix-empty)
-          stamped-id)))
+          (ast.ast-decl-path-list-get (& paths) i "")
+          (ast.ast-decl-path-list-owner-id (& paths) i empty)
+          last-out)))
     out))
 
-;: Record every `<embedded-stdlib>:...` provenance ID present in PATHS after
-;: reusing a cached prelude (#8733, #11186).
 (define (compiler-load-session-state-note-embedded-stdlib-paths!
   [state : (&mut state CompilerLoadSessionState)]
   [paths : (& ast.AstDeclPathList)]) : unit
   (let
-    [count : i64 (ast.ast-decl-path-list-len paths)]
-    [last-prov-id : i64 -1]
-    (for [index (iterator.range 0 count)]
+    [last-id : i64 -1]
+    (for [i (iterator.range 0 (ast.ast-decl-path-list-len paths))]
       (let
-        [prov-id : i64 (ast.ast-decl-path-list-provenance-id paths index -1)]
+        [pid (ast.ast-decl-path-list-provenance-id paths i -1)]
         (when
-          (and (>= prov-id 0) (!= prov-id last-prov-id))
-          (set! last-prov-id prov-id)
+          (and (>= pid 0) (!= pid last-id))
+          (set! last-id pid)
           (let
-            [prov-path : String (ci.intern-str prov-id)]
+            [p (ci.intern-str pid)]
             (when
-              (compiler-load-string-prefix-at?
-                (& prov-path)
-                "<embedded-stdlib>:"
-                0)
+              (compiler-load-string-prefix-at? (& p) "<embedded-stdlib>:" 0)
               (let
-                [inner : String
-                  (cdiag.compiler-diagnostic-shown-path (& prov-path))]
-                [embedded-paths : sym_i64_env.SymI64Env
+                [inner (cdiag.compiler-diagnostic-shown-path (& p))]
+                [ep
                   (array-ref
                     (compiler-load-session-data state).embedded-stdlib-provenance.embedded-source-paths
                     0)]
-                [already-noted? : bool
+                (unless
                   (match (ci.intern-lookup (string.copy (& inner)))
                     [(InternLookupFound id)
-                      (sym_i64_env.sym-i64-contains-id (& embedded-paths) id)]
-                    [(InternLookupMissing) false])]
-                (unless
-                  already-noted?
+                      (sym_i64_env.sym-i64-contains-id (& ep) id)]
+                    [_ false])
                   (compiler-load-session-state-note-stdlib-origin!
                     state
                     (& inner)
@@ -25241,25 +25314,24 @@
 (define (compiler-load-embedded-stdlib-path-origin [path : (& str)]) : i64
   (let
     [st (& compiler-load-active-session-state)]
-    [suf : String
+    [suf
       (if (compiler-load-bundled-label? path)
         (compiler-load-stdlib-suffix path)
         (compiler-load-file-str st path 2 0))]
-    (if (string.eq (& suf) "")
-      0
-      (match (ci.intern-lookup
-        (str_cat.str-cat
-          "stdlib."
-          (compiler-load-canonical-module-id-from-path (& suf))))
-        [(InternLookupFound id)
-          (sym_i64_env.sym-i64-lookup-id-or
-            (&
-              (array-ref
-                (compiler-load-session-data st).embedded-stdlib-provenance.module-ids
-                0))
-            id
-            0)]
-        [_ 0]))))
+    (when (string.eq (& suf) "") (return 0))
+    (match (ci.intern-lookup
+      (str_cat.str-cat
+        "stdlib."
+        (compiler-load-canonical-module-id-from-path (& suf))))
+      [(InternLookupFound id)
+        (sym_i64_env.sym-i64-lookup-id-or
+          (&
+            (array-ref
+              (compiler-load-session-data st).embedded-stdlib-provenance.module-ids
+              0))
+          id
+          0)]
+      [_ 0])))
 
 (defenum CompilerLoadCanonicalSource
   (CanonicalDisk String)
@@ -25313,24 +25385,30 @@
 ;: hydrating a `.tli` closure (#8733).
 (define (compiler-load-session-state-note-tli-stdlib-paths!
   [state : (& state CompilerLoadSessionState)]
+  [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]) : unit
   (let
-    [count : i64 (ast.ast-decl-path-list-len paths)]
     [last-prov-id : i64 -1]
-    (for [index (iterator.range 0 count)]
+    (for [index (iterator.range 0 (ast.ast-decl-path-list-len paths))]
       (let
         [prov-id : i64 (ast.ast-decl-path-list-provenance-id paths index -1)]
         (when
           (and (>= prov-id 0) (!= prov-id last-prov-id))
           (set! last-prov-id prov-id)
-          (when
-            (compiler-load-string-prefix-at?
-              (& (ci.intern-str prov-id))
-              "<tli-stdlib>:"
-              0)
+          (if (compiler-load-string-prefix-at?
+            (& (ci.intern-str prov-id))
+            "<tli-stdlib>:"
+            0)
             (compiler-load-session-state-note-tli-stdlib-provenance-id!
               state
-              prov-id)))))))
+              prov-id)
+            (when
+              (and
+                (> prov-id 1)
+                (< (compiler-load-file-module state prov-id) 0))
+              (match (ast.ast-decl-list-ref-borrowed decls index)
+                [(Module id) (compiler-load-note-file! state prov-id id)]
+                [_ unit]))))))))
 
 (define (compiler-load-tli-stdlib-provider-path? [path : (& str)]) : bool
   (and
@@ -25349,14 +25427,12 @@
 ;: package root, so it has the provider of the same package loaded from source.
 (define (compiler-load-provider-id-for-path [path : (& str)]) : i64
   (let
-    [s (& compiler-load-active-session-state)]
-    [slot (compiler-load-file-slot! s path 0)]
-    (when (< slot 0) (return (compiler-load-provider-unknown)))
+    [h (compiler-load-file-hit! (& compiler-load-active-session-state) path 0)]
+    (when (< h.slot 0) (return (compiler-load-provider-unknown)))
     (let
-      [t (compiler-load-file-table-ensure! s)]
-      [r (& (array-ref t.records slot))]
+      [r (& (array-ref h.table.records h.slot))]
       (cond
-        [(>= r.supplier 3) (compiler-load-provider-stdlib)]
+        [(>= r.supplier 4) (compiler-load-provider-stdlib)]
         [(= r.supplier 1)
           (if (and
             (not (string.eq (& (compiler-load-embedded-tag-suffix path)) ""))
@@ -25394,7 +25470,7 @@
   [error-limit : i64])
   (:cold) : parser.ResultAstProgramRecovery
   (let
-    [_ (compiler-load-file-slot! (& compiler-load-active-session-state) path 1)]
+    [_ (compiler-load-file-hit! (& compiler-load-active-session-state) path 1)]
     (parser.parse-ast-source-recovery-diagnostic
       (string.copy path)
       source

@@ -7656,11 +7656,9 @@
         (compiler-lower-state-module-ownership-enabled lower-state)
         force-source?)
       (not
-        (and
+        (if force-source?
           (load.compiler-load-file-stdlib-id? provenance-id)
-          (or
-            force-source?
-            (load.compiler-load-file-row-is-stdlib? provenance-id logical)))))))
+          (load.compiler-load-file-row-is-stdlib? provenance-id logical))))))
 
 (define (lower-decl-logical-name-display
   [lower-state : CompilerLowerState]

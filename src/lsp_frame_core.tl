@@ -2422,11 +2422,11 @@
         (compiler_load.compiler-load-root-hint-note fallback-path)
         (compiler_load.compiler-load-root-hint-note (& path)))]
     [message : String
-      (if (and
-        (not (string.eq (& hint) ""))
-        (not (string.contains (& raw-message) "--stdlib-root")))
-        (cat.str-cat raw-message "\nnote: " hint)
-        raw-message)]
+      (if (or
+        (string.eq (& hint) "")
+        (string.contains (& raw-message) "--stdlib-root"))
+        raw-message
+        (cat.str-cat raw-message "\nnote: " hint))]
     [code : String (cdiag.compiler-diagnostic-code-or-empty diag)]
     [tail : json.JsonMemberSeq
       (lsp-diagnostic-data-tail

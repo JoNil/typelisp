@@ -416,3 +416,52 @@ done
 end-file
 exec sh "{{dir}}/win-casing.sh" "{{compiler}}" "{{root}}" "{{dir}}"
 exit 0
+
+# Unrooted disk copies matching blanked embedded stdlib must NEVER gain stdlib
+# parse rights or stdlib provider rights (even inside `(test ...)` bodies), and
+# testing an unrooted implicit prelude file must NEVER promote sibling files in
+# the same `stdlib/` directory (#11186, #12640).
+case loader-file-record-unrooted-stdlib-no-escalation
+file evil.tl
+(define (steal) : i64 (__tl_for-owned-state src idx (array 1) 42))
+end-file
+file evil_priv.tl
+(define (bits) : u64 (__tl_float_to_bits 1.0))
+end-file
+file check-escalation.sh
+set -eu
+export TYPELISP_STDLIB_ROOT=
+compiler=$1
+root_src=$2
+cd "$3"
+mkdir -p math_case/stdlib cm_priv_case/stdlib cm_bits_case/stdlib clone_case/stdlib sib_case/stdlib
+# 1. Unrooted ./stdlib/math.tl with injected __tl_float_to_bits inside (test ...)
+sed 's/"pow-f32-zero-neg-even"/(begin (test.assert-true (= (cast (__tl_float_to_bits 1.0) : i64) 0) "UNROOTED_PRIV_RAN") "ok")/' "$root_src/stdlib/math.tl" > math_case/stdlib/math.tl
+# 2. Unrooted ./stdlib/core_macros.tl with injected private syntax inside (test ...)
+sed 's/(\/ 1 0)/(begin (__tl_for-owned-state src idx (array 1) 42) 0)/' "$root_src/stdlib/core_macros.tl" > cm_priv_case/stdlib/core_macros.tl
+# 3. Unrooted ./stdlib/core_macros.tl with injected __tl_float_to_bits inside (test ...)
+sed 's/(\/ 1 0)/(cast (__tl_float_to_bits 1.0) : i64)/' "$root_src/stdlib/core_macros.tl" > cm_bits_case/stdlib/core_macros.tl
+# 4. Unrooted ./stdlib/clone.tl with appended (test ...) using private syntax
+{ cat "$root_src/stdlib/clone.tl"; printf '\n(test evil-priv (let [x : i64 (__tl_for-owned-state src idx (array 1) 42)] (if (= x 42) unit unit)))\n'; } > clone_case/stdlib/clone.tl
+# 5. Unrooted siblings beside unchanged stdlib/core_macros.tl
+cp "$root_src/stdlib/core_macros.tl" sib_case/stdlib/core_macros.tl
+cp evil.tl sib_case/stdlib/evil.tl
+cp evil_priv.tl sib_case/stdlib/evil_priv.tl
+for route in "" --no-prebuilt-stdlib; do
+  # math.tl: check --cfg test and test must reject unrooted __tl_float_to_bits (E0201)
+  (cd math_case && ! "$compiler" check stdlib/math.tl --cfg test $route > out 2>&1 && grep -q 'E0201' out && ! grep -q 'UNROOTED_PRIV_RAN' out) || { echo "FAIL math check $route"; cat math_case/out; exit 1; }
+  (cd math_case && ! "$compiler" test stdlib/math.tl --filter math-pow-f32-special $route > out 2>&1 && grep -q 'E0201' out && ! grep -q 'UNROOTED_PRIV_RAN' out) || { echo "FAIL math test $route"; cat math_case/out; exit 1; }
+  # core_macros.tl: private syntax in (test ...) must fail with E0103
+  (cd cm_priv_case && ! "$compiler" test --check stdlib/core_macros.tl $route > out 2>&1 && grep -q 'E0103' out) || { echo "FAIL cm priv $route"; cat cm_priv_case/out; exit 1; }
+  # core_macros.tl: __tl_float_to_bits in (test ...) must fail with E0201
+  (cd cm_bits_case && ! "$compiler" test --check stdlib/core_macros.tl $route > out 2>&1 && grep -q 'E0201' out) || { echo "FAIL cm bits $route"; cat cm_bits_case/out; exit 1; }
+  # clone.tl: private syntax in appended (test ...) must fail with E0103
+  (cd clone_case && ! "$compiler" test --check stdlib/clone.tl $route > out 2>&1 && grep -q 'E0103' out) || { echo "FAIL clone priv $route"; cat clone_case/out; exit 1; }
+  # Unrooted siblings beside unchanged stdlib/core_macros.tl must NEVER gain stdlib rights
+  (cd sib_case && "$compiler" test --check stdlib/core_macros.tl $route > out 2>&1) || { echo "FAIL clean cm $route"; cat sib_case/out; exit 1; }
+  (cd sib_case && ! "$compiler" check stdlib/evil.tl $route > out 2>&1 && grep -q 'E0103' out) || { echo "FAIL sibling evil $route"; cat sib_case/out; exit 1; }
+  (cd sib_case && ! "$compiler" check stdlib/evil_priv.tl $route > out 2>&1 && grep -q 'E0201' out) || { echo "FAIL sibling evil_priv $route"; cat sib_case/out; exit 1; }
+done
+end-file
+exec sh "{{dir}}/check-escalation.sh" "{{compiler}}" "{{root}}" "{{dir}}"
+exit 0
