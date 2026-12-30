@@ -11090,8 +11090,7 @@
   [mode : lower.CompilerLowerMode]
   [backend : String]) : bool
   (and
-    ;; Both directions of every representation-changing 32-bit row, and a
-    ;; same-width signedness change, which has no checked classification.
+    ;; Both directions of every representation-changing 32-bit row.
     (compiler-lower-masked-cast-rejected?
       "i32"
       "f32"
@@ -11112,8 +11111,11 @@
       "u32"
       mode
       (string.copy backend))
-    (compiler-lower-masked-cast-rejected? "i32" "u32" mode backend)
-    ;; An identity cast and a casted literal still lower as masked vectors.
+    ;; A same-width signedness change, an identity cast and a casted literal
+    ;; lower as masked vectors.
+    (compiler-lower-masked-cast-vectorized?
+      (compiler-lower-masked-cast-value-source "i32" "u32")
+      mode)
     (compiler-lower-masked-cast-vectorized?
       (compiler-lower-masked-cast-value-source "i32" "i32")
       mode)
@@ -18856,7 +18858,7 @@
 (test
   compiler-lower-spmd-decisions-routes
   (let
-    [cases : (Array LowerSpmdDecisionCase 26)
+    [cases : (Array LowerSpmdDecisionCase 27)
       (array
         (LowerSpmdDecisionCase
           "(defmacro (twice [body : Expr]) : Expr `(begin ,body ,body)) (define (f) : unit (twice (twice (foreach ([i : i64 0 0]) unit))))"
@@ -18902,6 +18904,9 @@
           "0:foreach:native:DirectMap:4:-1\n1:shuffle:native:DirectMap:4:0\n")
         (LowerSpmdDecisionCase
           "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (foreach ([i : i64 0 n]) (set! (array-ref out i) (array-ref xs (+ i 1)))))"
+          "0:foreach:native:DirectMap:4:-1\n")
+        (LowerSpmdDecisionCase
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (foreach ([i : i64 0 n]) (set! (array-ref out i) (% (array-ref xs i) 3))))"
           "error\n0:foreach:rejected:UnsupportedMap:1:-1\n")
         (LowerSpmdDecisionCase
           "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (foreach ([y : i64 0 2] [x : i64 0 3]) unit))"
@@ -18928,7 +18933,7 @@
           "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)]) : unit (begin (foreach ([i : i64 0 0]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0))) (foreach ([k : i64 0 1]) unit)))"
           "0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n2:foreach:fallback:MapShape:1:-1\n")
         (LowerSpmdDecisionCase
-          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (foreach ([i : i64 0 0]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0))) (foreach ([k : i64 0 n]) (set! (array-ref out k) (array-ref xs (+ k 1)))) (foreach ([m : i64 0 1]) unit)))"
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (foreach ([i : i64 0 0]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0))) (foreach ([k : i64 0 n]) (set! (array-ref out k) (% (array-ref xs k) 3))) (foreach ([m : i64 0 1]) unit)))"
           "error\n0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n2:foreach:rejected:UnsupportedMap:1:-1\n3:foreach:inactive:NotLowered:0:-1\n")
         (LowerSpmdDecisionCase
           "(define (f) : (-> unit) (lambda () : unit (foreach ([i : i64 0 0]) unit)))"
@@ -18951,8 +18956,8 @@
   (let
     [cases : (Array String 2)
       (array
-        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_bad : (-> (__tl_dyn-array i64) unit) (lambda ([out : (__tl_dyn-array i64)]) : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))"
-        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_ok : (-> unit) (lambda () : unit unit)] unit) (let [_bad : (-> (__tl_dyn-array i64) unit) (lambda ([out : (__tl_dyn-array i64)]) : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))")]
+        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_bad : (-> (__tl_dyn-array i64) unit) (lambda ([out : (__tl_dyn-array i64)]) : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (% (array-ref xs j) 3))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))"
+        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_ok : (-> unit) (lambda () : unit unit)] unit) (let [_bad : (-> (__tl_dyn-array i64) unit) (lambda ([out : (__tl_dyn-array i64)]) : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (% (array-ref xs j) 3))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))")]
     (for [index (iterator.range 0 (array-length cases))]
       (let
         [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
