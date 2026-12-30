@@ -5,6 +5,7 @@
 (import stdlib.net.http_head_codec as head)
 (import stdlib.net.http_trailer_policy as policy)
 (import stdlib.net.http_types as http)
+(import stdlib.string)
 (import stdlib.test as assert)
 
 (define (start

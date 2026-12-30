@@ -1,0 +1,310 @@
+# A bare string helper (`char-at`, `string-length`, ...) belongs to the modules
+# that import stdlib.string. An import in the root or in another dependency
+# leaves a module's own bindings alone, for `check` and `build` on both stdlib
+# routes (#12671). Run by scripts/verify-public-tools.sh.
+do none
+opt 0 2
+target -
+
+case string-helper-imported-elsewhere
+each plain reversed aliased other_item helper_item wildcard sibling none
+file dep.tl
+(define (f) : i64
+  (cast (char-at "Pair" 0) : i64))
+end-file
+file helper_user.tl
+(import stdlib.string)
+
+(define (g) : i64
+  (cast (char-at "Pair" 0) : i64))
+end-file
+file plain.tl
+(import stdlib.string)
+(import dep)
+
+(define (main) : i64
+  (dep.f))
+end-file
+file reversed.tl
+(import dep)
+(import stdlib.string)
+
+(define (main) : i64
+  (dep.f))
+end-file
+file aliased.tl
+(import stdlib.string as text)
+(import dep)
+
+(define (main) : i64
+  (dep.f))
+end-file
+file other_item.tl
+(import stdlib.string.int->string)
+(import dep)
+
+(define (main) : i64
+  (dep.f))
+end-file
+file helper_item.tl
+(import stdlib.string.char-at)
+(import dep)
+
+(define (main) : i64
+  (dep.f))
+end-file
+file wildcard.tl
+(import stdlib.string.*)
+(import dep)
+
+(define (main) : i64
+  (dep.f))
+end-file
+file sibling.tl
+(import helper_user)
+(import dep)
+
+(define (main) : i64
+  (dep.f))
+end-file
+file none.tl
+(import dep)
+
+(define (main) : i64
+  (dep.f))
+end-file
+step check-prebuilt
+run check "{{dir}}/{{each}}.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains dep.tl:2:10
+step build-prebuilt
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains dep.tl:2:10
+step check-source
+run check "{{dir}}/{{each}}.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains dep.tl:2:10
+step build-source
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains dep.tl:2:10
+
+# The same for a helper with its own checker rule, for a macro template, whose
+# bare names mean its own module's, and for a root whose dependency has the import.
+case string-helper-imported-elsewhere-forms
+file dep_length.tl
+(define (f) : i64
+  (string-length "Pair"))
+end-file
+file dep_macro.tl
+(defmacro (first) : Expr
+  `(cast (char-at "Pair" 0) : i64))
+
+(define (f) : i64
+  (first))
+end-file
+file helper_user.tl
+(import stdlib.string)
+
+(define (g) : i64
+  (cast (char-at "Pair" 0) : i64))
+end-file
+file length.tl
+(import stdlib.string)
+(import dep_length)
+
+(define (main) : i64
+  (dep_length.f))
+end-file
+file template.tl
+(import stdlib.string)
+(import dep_macro)
+
+(define (main) : i64
+  (dep_macro.f))
+end-file
+file root.tl
+(import helper_user)
+
+(define (main) : i64
+  (+ (helper_user.g) (cast (char-at "Pair" 1) : i64)))
+end-file
+step length-check-prebuilt
+run check "{{dir}}/length.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains dep_length.tl:2:4
+step length-build-prebuilt
+run build "{{dir}}/length.tl" -o "{{dir}}/length{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains dep_length.tl:2:4
+step length-check-source
+run check "{{dir}}/length.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains dep_length.tl:2:4
+step length-build-source
+run build "{{dir}}/length.tl" -o "{{dir}}/length{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains dep_length.tl:2:4
+step template-check-prebuilt
+run check "{{dir}}/template.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains dep_macro.tl:2:11
+step template-build-prebuilt
+run build "{{dir}}/template.tl" -o "{{dir}}/template{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains dep_macro.tl:2:11
+step template-check-source
+run check "{{dir}}/template.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains dep_macro.tl:2:11
+step template-build-source
+run build "{{dir}}/template.tl" -o "{{dir}}/template{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains dep_macro.tl:2:11
+step root-check-prebuilt
+run check "{{dir}}/root.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains root.tl:4:29
+step root-build-prebuilt
+run build "{{dir}}/root.tl" -o "{{dir}}/root{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains root.tl:4:29
+step root-check-source
+run check "{{dir}}/root.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains root.tl:4:29
+step root-build-source
+run build "{{dir}}/root.tl" -o "{{dir}}/root{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name char-at
+stderr contains root.tl:4:29
+
+# Accepted neighbours: the module has the import, or a function of that name.
+case string-helper-own-binding
+each whole whole_root alias alias_root item item_root qualified qualified_root own own_root
+file whole_dep.tl
+(import stdlib.string)
+
+(define (f) : i64
+  (cast (char-at "Pair" 0) : i64))
+end-file
+file whole.tl
+(import whole_dep)
+
+(define (main) : i64
+  (whole_dep.f))
+end-file
+file whole_root.tl
+(import stdlib.string)
+(import whole_dep)
+
+(define (main) : i64
+  (whole_dep.f))
+end-file
+file alias_dep.tl
+(import stdlib.string as text)
+
+(define (f) : i64
+  (cast (char-at "Pair" 0) : i64))
+end-file
+file alias.tl
+(import alias_dep)
+
+(define (main) : i64
+  (alias_dep.f))
+end-file
+file alias_root.tl
+(import stdlib.string)
+(import alias_dep)
+
+(define (main) : i64
+  (alias_dep.f))
+end-file
+file item_dep.tl
+(import stdlib.string.char-at)
+
+(define (f) : i64
+  (cast (char-at "Pair" 0) : i64))
+end-file
+file item.tl
+(import item_dep)
+
+(define (main) : i64
+  (item_dep.f))
+end-file
+file item_root.tl
+(import stdlib.string)
+(import item_dep)
+
+(define (main) : i64
+  (item_dep.f))
+end-file
+file qualified_dep.tl
+(import stdlib.string)
+
+(define (f) : i64
+  (cast (string.char-at "Pair" 0) : i64))
+end-file
+file qualified.tl
+(import qualified_dep)
+
+(define (main) : i64
+  (qualified_dep.f))
+end-file
+file qualified_root.tl
+(import stdlib.string)
+(import qualified_dep)
+
+(define (main) : i64
+  (qualified_dep.f))
+end-file
+file own_dep.tl
+(define (char-at [_s : (& str)] [_i : i64]) : char
+  'P')
+
+(define (f) : i64
+  (cast (char-at "Pair" 0) : i64))
+end-file
+file own.tl
+(import own_dep)
+
+(define (main) : i64
+  (own_dep.f))
+end-file
+file own_root.tl
+(import stdlib.string)
+(import own_dep)
+
+(define (main) : i64
+  (own_dep.f))
+end-file
+step check-prebuilt
+run check "{{dir}}/{{each}}.tl" --stdlib-root "{{root}}/stdlib"
+step build-prebuilt
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-prebuilt{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+step run-prebuilt
+exec "{{dir}}/{{each}}-prebuilt{{exe}}"
+exit 80
+step check-source
+run check "{{dir}}/{{each}}.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step build-source
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step run-source
+exec "{{dir}}/{{each}}-source{{exe}}"
+exit 80

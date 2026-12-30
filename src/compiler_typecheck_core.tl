@@ -51754,16 +51754,6 @@
         (match (tc-lookup-id env key)
           [(Ok ty) (tc-stdlib-string-helper-wrapper-type? base ty)]
           [(Err _) false])
-        (and
-          (= key base-id)
-          (tc-stdlib-string-helper-declaration-wrapper?
-            ctx
-            (tc-context-symbols ctx)
-            (csym.compiler-symbols-lookup-value-id-or
-              (tc-context-symbols ctx)
-              base-id
-              (csym.compiler-symbols-missing-handle))
-            base))
         (tc-stdlib-string-qualified-helper-id? ctx lookup-id base-id)))
     (tc-stdlib-string-qualified-helper-id? ctx lookup-id base-id)))
 
