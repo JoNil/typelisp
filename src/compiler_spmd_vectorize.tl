@@ -6,6 +6,15 @@
 ;; any gang with a check that fails: the gang puts back what it stored and jumps to the
 ;; scalar loop, which meets the fault at its own source, index and length.
 ;;
+;; Gangs reorder accesses, so any two need a proof that they are apart. An array has a
+;; home: the variable from outside the loop, or the global, that its header is reached
+;; from, and the bytes to it. Two arrays with different homes have no element in
+;; common if one of them is stored to: the borrow checker rejects every other live name
+;; of what a store needs. An array whose header is read out of memory that the loop
+;; reaches in any other way (an element, a box, a value the body makes) has no known
+;; home. It could be any array, so the loop is not covered, and neither is one with a
+;; raw pointer, which the caller sorts out.
+;;
 ;; A loop this module does not cover is `Unsupported`, and nothing of it is emitted.
 (import stdlib.iterator)
 (import stdlib.string)
@@ -55,6 +64,9 @@
   (Linear i64 i64)
   ;; The address of such an element behind the data pointer in the first variable.
   (Element i64 i64 i64)
+  ;; The address of the element of some bytes behind the data pointer in the first
+  ;; variable, at an index that is the same in every lane.
+  (One i64 ir.CompilerIrValue i64)
   ;; One value per lane.
   (Lanes ir.CompilerIrValue ast.AstType)
   ;; One `bool` per lane.
@@ -78,7 +90,7 @@
   (shift i64)
   (offset i64))
 
-;; An access of the first gang body, in the order of the text.
+;; An access of a gang body, in the order of the text.
 (defstruct Access
   (data i64)
   (uniform bool)
@@ -99,10 +111,10 @@
 (import (vector.vector Access core) as access_vec)
 (import (vector.vector Loaded core) as loaded_vec)
 
-;; WHY is the first reason to give up, or empty. MASKED says that the body branches. MASKS, YES and NO have the lanes that
-;; run each block and that leave it by its first and second successor; `No` stands for
-;; all lanes. DOMS and POSTDOMS have a bit per block. SAVED has the stores that put back
-;; what the gang replaced so far.
+;; WHY is the first reason to give up, or empty. MASKED says that the body branches.
+;; MASKS, YES and NO have the lanes that run each block and that leave it by its first
+;; and second successor; `No` stands for all lanes. DOMS and POSTDOMS have a bit per
+;; block. SAVED has the stores that put back what the gang replaced so far.
 (defstruct Gangs
   (loop ScalarLoop)
   (why String)
@@ -223,6 +235,11 @@
         [_ false])]
     [_ false]))
 
+(define (unit-value? [value : (& ir.CompilerIrValue)]) : bool
+  (match value
+    [Unit true]
+    [_ false]))
+
 (define (copy-value [value : (& ir.CompilerIrValue)]) : ir.CompilerIrValue
   (deref value))
 
@@ -330,7 +347,8 @@
   value)
 
 ;; Put the definition of VALUE and of what it reads in OUT. Before the guard, a load
-;; may only read the header of an array.
+;; may only read the header of an array, which has a home. After it, a load runs if
+;; every iteration makes it: the pointer to anything else may not be one.
 (define (define-uniform!
   [g : (&mut Gangs)]
   [out : (&mut ir.CompilerIrInstrBuilder)]
@@ -346,13 +364,9 @@
         [uses : ir.CompilerIrUseList
           (ir.CompilerIrUseList (__tl_make-array ir.CompilerIrUse 0) 0)]
         (match (& def.instr)
-          [(Load _ address _)
+          [(Load _ _ _)
             (unless
-              (or
-                (header-load? g (& def.instr))
-                (and
-                  (not guard)
-                  (or def.always (>= (element-root g address).data 0))))
+              (or (header-load? g (& def.instr)) (and (not guard) def.always))
               (give-up! g "a load that may not run"))]
           [_ unit])
         (ir.compiler-ir-instr-uses-into! (& def.instr) (&mut uses))
@@ -365,38 +379,36 @@
         (set! (array-ref g.uniforms.slots at).emitted true)
         (ir.compiler-ir-instr-builder-push! out def.instr)))))
 
-;; The variable and byte offset that ADDRESS is made of.
+;; Where a uniform address leads: BYTES from BASE, over constant steps.
 (defstruct Place
   (base ir.CompilerIrValue)
   (bytes i64))
 
-(define (place-of [g : (& Gangs)] [address : ir.CompilerIrValue]) : Place
+(define (place-of [g : (& Gangs)] [address : (& ir.CompilerIrValue)]) : Place
   (let
-    [at : i64 (uniform-at g (var-of (& address)))]
-    (if (< at 0)
-      (Place address 0)
-      (match (& (array-ref g.uniforms.slots at).instr)
-        [(Gep _ base (I64 n) ty)
-          (Place base (* n (lane-bytes (& (ir.ir-type-unpack ty)))))]
-        [_ (Place address 0)]))))
-
-;; The array that a uniform ADDRESS points into, and its element, or -1.
-(defstruct Root
-  (data i64)
-  (index ir.CompilerIrValue))
-
-(define (element-root [g : (& Gangs)] [address : ir.CompilerIrValue]) : Root
-  (let
-    [value : ir.CompilerIrValue address]
-    [at : i64 (uniform-at g (var-of (& value)))]
+    [place : Place (Place (deref address) 0)]
+    [at : i64 (uniform-at g (var-of address))]
     (while (>= at 0)
       (match (& (array-ref g.uniforms.slots at).instr)
-        [(Gep _ base index _)
-          (when (data-pointer? g base) (return (Root (var-of base) index)))
-          (set! value base)
-          (set! at (uniform-at g (var-of (& value))))]
+        [(Gep _ base (I64 n) ty)
+          (set!
+            place
+            (Place
+              base
+              (+ place.bytes (* n (lane-bytes (& (ir.ir-type-unpack ty)))))))
+          (set! at (uniform-at g (var-of (& base))))]
         [_ (set! at -1)]))
-    (Root -1 Unit)))
+    place))
+
+(define (same-place? [a : (& Place)] [b : (& Place)]) : bool
+  (and (= a.bytes b.bytes) (same-value? (& a.base) (& b.base))))
+
+;; Whether a place in the storage of a variable from outside the loop or of a global.
+(define (outside? [g : (& Gangs)] [place : (& Place)]) : bool
+  (match (& place.base)
+    [(Var var) (< var g.loop.first-var)]
+    [(GlobalAddr _) true]
+    [_ false]))
 
 (define (data-pointer? [g : (& Gangs)] [value : (& ir.CompilerIrValue)]) : bool
   (let
@@ -406,6 +418,18 @@
       (match (& (array-ref g.uniforms.slots at).instr)
         [(or (Word _ _ 0 (ElemPtr _)) (Load _ _ (ElemPtr _))) true]
         [_ false]))))
+
+;; The home of the array behind the data pointer DATA: the place of its header, or the
+;; slice it is a word of.
+(define (home-of [g : (& Gangs)] [data : i64]) : Place
+  (let
+    [at : i64 (uniform-at g data)]
+    (if (< at 0)
+      (Place Unit 0)
+      (match (& (array-ref g.uniforms.slots at).instr)
+        [(or (Word _ from 0 (ElemPtr _)) (Load _ from (ElemPtr _)))
+          (place-of g from)]
+        [_ (Place Unit 0)]))))
 
 ;; Whether LENGTH is the length of the array behind the data pointer DATA: they are
 ;; the two words of one slice, or stand side by side in the header of one array.
@@ -428,11 +452,9 @@
           (match (& (array-ref g.uniforms.slots b).instr)
             [(Load _ y (I64))
               (let
-                [p : Place (place-of g x)]
-                [q : Place (place-of g y)]
-                (and
-                  (same-value? (& p.base) (& q.base))
-                  (= q.bytes (+ p.bytes 8))))]
+                [header : Place (place-of g x)]
+                (set! header.bytes (+ header.bytes 8))
+                (same-place? (& header) (& (place-of g y))))]
             [_ false])]
         [_ false]))))
 
@@ -738,11 +760,11 @@
       (give-up! g "a check against a varying length")
       unit]))
 
-;; Whether the loop compares this element of DATA with the length of its array.
+;; Whether the loop compares this element of DATA with the length of its array. The
+;; element is the one at INDEX in every lane, or at the gang's index if that is `Unit`.
 (define (checked-element?
   [g : (& Gangs)]
   [data : i64]
-  [uniform : bool]
   [index : (& ir.CompilerIrValue)]
   [shift : i64]
   [offset : i64]) : bool
@@ -751,10 +773,12 @@
       [check : Check (array-ref g.checks.slots i)]
       (when
         (and
-          (= check.uniform uniform)
-          (if uniform
+          (if check.uniform
             (same-value? (& check.index) index)
-            (and (= check.shift shift) (= check.offset offset)))
+            (and
+              (unit-value? index)
+              (= check.shift shift)
+              (= check.offset offset)))
           (length-of? g (& check.length) data))
         (return true))))
   false)
@@ -766,7 +790,7 @@
   [shift : i64]
   [offset : i64]) : checked.MaybeCheckedAccess
   (unless
-    (checked-element? g data false (& Unit) shift offset)
+    (checked-element? g data (& Unit) shift offset)
     (give-up! g "an access without a check")
     (return (No)))
   (checked.guarded-arrays-add-at! (&mut g.guards) (Var data) shift offset)
@@ -906,6 +930,10 @@
             (ir.compiler-ir-instr-builder-to-seq instrs)))))
     (end-block! g (Branch (Var any) restore next) next)))
 
+;; Whether A and B may be one array. Both have a home.
+(define (same-array? [g : (& Gangs)] [a : i64] [b : i64]) : bool
+  (or (= a b) (same-place? (& (home-of g a)) (& (home-of g b)))))
+
 ;; A gang runs an access for all of its lanes before the next access, so a pair on one
 ;; element is out of order if the later one is 1 to LANES - 1 elements ahead.
 (define (reorders? [g : (& Gangs)]) : bool
@@ -917,8 +945,8 @@
         [ahead : i64 (- b.offset a.offset)]
         (when
           (and
-            (= a.data b.data)
             (or a.store b.store)
+            (same-array? g a.data b.data)
             (or
               a.uniform
               b.uniform
@@ -1164,21 +1192,56 @@
           (emit! g (ir.ir-instr-vector-bin-op dst (deref op) x y g.lanes ty))
           (Lanes (Var dst) ty))))))
 
+;; The element at INDEX of DATA, which is the same in every lane. The guard compares
+;; the index, so the load may run before the loop if every iteration makes it.
+(define (load-one!
+  [g : (&mut Gangs)]
+  [data : i64]
+  [index : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]) : Fact
+  (unless
+    (checked-element? g data (& index) -1 0)
+    (return (unsupported! g "an access without a check")))
+  (checked.guarded-arrays-add-one!
+    (&mut g.guards)
+    (Var data)
+    (copy-value (& index)))
+  (match (checked.guard-access-one
+    (& g.guards)
+    (Var data)
+    (Var data)
+    index
+    (lane-bytes ty))
+    [(No) (unsupported! g "an access that the guard does not hold")]
+    [(Some access)
+      (let
+        [address : i64 (fresh-var! g)]
+        [at : ir.CompilerIrValue
+          (uniform!
+            g
+            address
+            (Gep
+              address
+              (deref (checked.access-data (& access)))
+              (deref (checked.access-first (& access)))
+              (ir.ir-type-pack-ref ty)))]
+        [var : i64 (fresh-var! g)]
+        (access_vec.push-ref! (&mut g.accesses) (Access data true -1 0 false))
+        (Uniform (uniform! g var (Load var at (deref ty)))))]))
+
 (define (load! [g : (&mut Gangs)] [address : (& Fact)] [ty : (& ast.AstType)]) : Fact
   (match address
     [(Element data shift offset) (load-element! g data shift offset ty)]
+    [(One data index bytes)
+      (if (= bytes (lane-bytes ty))
+        (load-one! g data index ty)
+        (unsupported! g "a load of another width"))]
     [(Uniform at)
       (let
-        [root : Root (element-root g at)]
         [var : i64 (fresh-var! g)]
-        (when
-          (>= root.data 0)
-          (unless
-            (checked-element? g root.data true (& root.index) -1 0)
-            (return (unsupported! g "an access without a check")))
-          (access_vec.push-ref!
-            (&mut g.accesses)
-            (Access root.data true -1 0 false)))
+        (unless
+          (outside? g (& (place-of g (& at))))
+          (return (unsupported! g "a load from a place with no known home")))
         (Uniform (uniform! g var (Load var at (deref ty)))))]
     [_ (unsupported! g "a load from a computed address")]))
 
@@ -1191,9 +1254,13 @@
     [(Uniform at)
       (match index
         [(Uniform n)
-          (let
-            [var : i64 (fresh-var! g)]
-            (Uniform (uniform! g var (Gep var at n ty))))]
+          (if (data-pointer? g (& at))
+            (if (= (lane-bytes (& (ir.ir-type-unpack ty))) 0)
+              (unsupported! g "an element of another width")
+              (One (var-of (& at)) n (lane-bytes (& (ir.ir-type-unpack ty)))))
+            (let
+              [var : i64 (fresh-var! g)]
+              (Uniform (uniform! g var (Gep var at n ty)))))]
         [(Linear shift offset)
           (if (and
             (= (lane-bytes (& (ir.ir-type-unpack ty))) g.bytes)
@@ -1355,7 +1422,9 @@
           [(Uniform group)
             (let
               [var : i64 (fresh-var! g)]
-              (Uniform (uniform! g var (Word var group index ty))))]
+              (if (outside? g (& (Place group 0)))
+                (Uniform (uniform! g var (Word var group index ty)))
+                (unsupported! g "a slice with no known home")))]
           [_ (unsupported! g "a group that differs by lane")]))]
     [(BoundsCheck index length _)
       (bounds-check! g (& (fact-of g index)) (& (fact-of g length)))]

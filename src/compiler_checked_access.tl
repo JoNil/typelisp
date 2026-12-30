@@ -8,9 +8,9 @@
 ;;
 ;; The module makes every element index itself, so an access is always at the offset
 ;; its guard is asked about. What it takes on trust from compiler_lower.tl:
-;; - `guarded-arrays-add!`, `guarded-arrays-add-at!` and `check-gang!`: the caller has
-;;   emitted the comparison that they record, and it dominates every access made from
-;;   the result.
+;; - `guarded-arrays-add!`, `guarded-arrays-add-at!`, `guarded-arrays-add-one!` and
+;;   `check-gang!`: the caller has emitted the comparison that they record, and it
+;;   dominates every access made from the result.
 ;; - `guarded-arrays-empty`: the gang is LANES consecutive indexes from INDEX.
 ;; - `guarded-arrays-tail`: MASK is the tail mask of that index and the guard's end.
 ;; - `guard-access` and `check-gang!`: DATA is the element pointer that belongs to the
@@ -44,10 +44,12 @@
 
 ;; One array of a guard: element `gang index + SHIFT + offset + lane` of BASE is in
 ;; bounds for every offset in `LOW..=OFFSET`. SHIFT is a variable that is the same in
-;; every lane, or -1 for none. PARENT is the address of the entry before this one, or 0.
+;; every lane, or -1 for none. With an index in ONE, only that element is in bounds, and
+;; the rest says nothing. PARENT is the address of the entry before this one, or 0.
 ;; An entry never changes, so guards can share it.
 (defstruct GuardEntry
   (base ir.CompilerIrValue)
+  (one ir.CompilerIrMaybeValue)
   (shift i64)
   (low i64)
   (offset i64)
@@ -88,7 +90,8 @@
   [offset : i64]) : unit
   (set!
     guards.entries
-    (guard-entry-address (box (GuardEntry base -1 0 offset guards.entries)))))
+    (guard-entry-address
+      (box (GuardEntry base (No) -1 0 offset guards.entries)))))
 
 ;; Record that the guard being emitted holds the gang at SHIFT + OFFSET, and only
 ;; there, between 0 and BASE's length.
@@ -100,7 +103,18 @@
   (set!
     guards.entries
     (guard-entry-address
-      (box (GuardEntry base shift offset offset guards.entries)))))
+      (box (GuardEntry base (No) shift offset offset guards.entries)))))
+
+;; Record that the guard being emitted holds element INDEX, the same in every lane,
+;; between 0 and BASE's length.
+(define (guarded-arrays-add-one!
+  [guards : (&mut GuardedArrays)]
+  [base : ir.CompilerIrValue]
+  [index : ir.CompilerIrValue]) : unit
+  (set!
+    guards.entries
+    (guard-entry-address
+      (box (GuardEntry base (Some index) -1 0 -1 guards.entries)))))
 
 ;; GUARDS for a gang that runs only the lanes of MASK.
 (define (guarded-arrays-tail
@@ -197,6 +211,17 @@
         [_ false])]
     [_ false]))
 
+;; Whether LEFT and RIGHT are one variable or one literal.
+(define (same-index?
+  [left : (& ir.CompilerIrValue)]
+  [right : (& ir.CompilerIrValue)]) : bool
+  (match left
+    [(I64 a)
+      (match right
+        [(I64 b) (= a b)]
+        [_ false])]
+    [_ (same-base? left right)]))
+
 ;; The access of the gang at ELEMENT of BASE, or `No` if the gang's guard does not
 ;; cover it.
 (define (guard-access
@@ -215,6 +240,9 @@
         [entry : GuardEntry (guard-entry-at address)]
         (when
           (and
+            (match (& entry.one)
+              [(No) true]
+              [(Some _) false])
             (= element.shift entry.shift)
             (>= element.offset entry.low)
             (<= element.offset entry.offset)
@@ -227,6 +255,29 @@
                 element.guards.lanes
                 active
                 elem-size))))
+        (set! address entry.parent)))
+    (No)))
+
+;; The access of element INDEX of BASE for all lanes at once, or `No` if the guard does
+;; not cover it.
+(define (guard-access-one
+  [guards : (& GuardedArrays)]
+  [base : ir.CompilerIrValue]
+  [data : ir.CompilerIrValue]
+  [index : ir.CompilerIrValue]
+  [elem-size : i64]) : MaybeCheckedAccess
+  (let
+    [address : u64 guards.entries]
+    (while (!= address 0)
+      (let
+        [entry : GuardEntry (guard-entry-at address)]
+        (when
+          (and
+            (same-base? (& base) (& entry.base))
+            (match (& entry.one)
+              [(Some one) (same-index? (& index) one)]
+              [(No) false]))
+          (return (Some (CheckedAccess data index 1 (No) elem-size))))
         (set! address entry.parent)))
     (No)))
 

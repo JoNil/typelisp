@@ -1,0 +1,331 @@
+# A rank-1 `foreach` that is vectorized from its scalar IR: what the gangs may not
+# reorder, the gang that is run again, the ends of the index range, and an element at
+# one index. Expected values are those of the scalar loop (SPEC section 5.15).
+target -
+mode scalar sse2 avx2 avx512
+opt 0 1 2 s
+
+file let_i32.tl
+(define (main) : i64
+  (let [a : (Array i32 16) (make-array i32 16)]
+    (foreach ([i : i64 0 16])
+      (let [v : i32 (array-ref a i)] (set! (array-ref a i) (+ v 1))))
+    (cast (array-ref a 0) : i64)))
+end-file
+
+file replay.tl
+(define (run [a : (&mut (Slice i32))] [o : (&mut (Slice i32))] [c : (& (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref a i) (+ (array-ref a i) 1))
+      (if (= (array-ref a i) 2)
+        (set! (array-ref o i) (shl 1 (array-ref c i)))
+        (set! (array-ref o i) (shl 1 (+ (array-ref c i) 0)))))))
+(define (main) : i64
+  (let [a (make-array i32 64)] [o (make-array i32 64)] [c (make-array i32 64)] [k : i64 0]
+    (while (< k 64) (set! (array-ref a k) 1) (set! (array-ref c k) 3) (set! k (+ k 1)))
+    (run (&mut a) (&mut o) (& c) 64)
+    (set! k 0)
+    (while (< k 64) (set! (array-ref a k) 1) (set! k (+ k 1)))
+    (set! (array-ref c 37) 32)
+    (run (&mut a) (&mut o) (& c) 64)
+    0))
+end-file
+
+file one_reborrows.tl
+(define (run [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [v (& (deref a))] [w (& (deref a))] [x : i64 (+ (array-ref v i) (array-ref w i))]
+      (set! (array-ref a (+ i 1)) (+ 1 x)))))
+(define (main) : i64
+  (let [a (make-array i64 40)] (run (&mut a) 6) (array-ref a 6)))
+end-file
+
+file one_pattern.tl
+(define (run [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [x : i64 (match (& (deref a)) [(slice _ & rest) (array-ref rest i)] [_ 0])]
+      (set! (array-ref a (+ i 2)) (+ 1 x)))))
+(define (main) : i64
+  (let [a (make-array i64 40)] (run (&mut a) 20) (array-ref a 21)))
+end-file
+
+file one_element.tl
+(define (run [aa : (&mut (__tl_dyn-array (__tl_dyn-array i64)))] [j : i64] [k : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [x : i64 (array-ref (array-ref aa k) i)]
+      (set! (array-ref (array-ref aa j) (+ i 1)) (+ 1 x)))))
+(define (main) : i64
+  (let [aa : (__tl_dyn-array (__tl_dyn-array i64)) (__tl_make-array (__tl_dyn-array i64) 2)]
+    (set! (array-ref aa 0) (__tl_make-array i64 40)) (set! (array-ref aa 1) (__tl_make-array i64 40))
+    (run (&mut aa) 1 1 20) (array-ref (array-ref aa 1) 20)))
+end-file
+
+file one_box.tl
+(defstruct In (xs (__tl_dyn-array i64)))
+(defstruct Out (p (Box In)) (q (Box In)))
+(define (run [t : (&mut Out)] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [x : i64 (array-ref (deref t.p).xs i)]
+      (set! (array-ref (deref t.p).xs (+ i 1)) (+ 1 x)))))
+(define (main) : i64
+  (let [t (Out (box (In (__tl_make-array i64 40))) (box (In (__tl_make-array i64 40))))]
+    (run (&mut t) 20) (array-ref (deref t.p).xs 20)))
+end-file
+
+file one_field.tl
+(defstruct Two (a (__tl_dyn-array i64)) (b (__tl_dyn-array i64)))
+(define (run [t : (&mut Two)] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref t.a (+ i 1)) (+ 1 (array-ref t.a i)))))
+(define (main) : i64
+  (let [t (Two (__tl_make-array i64 40) (__tl_make-array i64 40))]
+    (run (&mut t) 20) (array-ref t.a 20)))
+end-file
+
+file one_raw.tl
+(define (run [p : (MutPtr (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [x : (__tl_dyn-array i64) (unsafe (ptr-read p))] [y : (__tl_dyn-array i64) (unsafe (ptr-read p))]
+      (set! (array-ref x (+ i 1)) (+ 1 (array-ref y i))))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 40)]
+    (unsafe (run (ptr-addr-of a) 20)) (array-ref a 20)))
+end-file
+
+file raw_cell.tl
+(define (run [a : (&mut (__tl_dyn-array i64))] [q : (Ptr i64)] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (+ 1 (unsafe (ptr-read q))))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 40)]
+    (unsafe (run (&mut a) (ptr-cast (__tl_array-data a) : (Ptr i64)) 20)) (array-ref a 19)))
+end-file
+
+file uniform_store.tl
+(define (run [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (+ 1 (array-ref a 3)))))
+(define (main) : i64
+  (let [a (make-array i64 40)] (run (&mut a) 20) (array-ref a 19)))
+end-file
+
+file apart_fields.tl
+(defstruct Two (a (__tl_dyn-array i64)) (b (__tl_dyn-array i64)))
+(define (run [t : (&mut Two)] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref t.a (+ i 1)) (+ 1 (array-ref t.b i)))))
+(define (main) : i64
+  (let [t (Two (__tl_make-array i64 40) (__tl_make-array i64 40))] [k : i64 0]
+    (while (< k 40) (set! (array-ref t.b k) k) (set! k (+ k 1)))
+    (run (&mut t) 23)
+    (+ (array-ref t.a 20) (array-ref t.a 23))))
+end-file
+
+file apart_views.tl
+(define (run [a : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (let [v (slice-view a 0 24)] [w (slice-view a 1 24)]
+    (foreach ([i : i64 0 n])
+      (set! (array-ref o i) (+ (array-ref w i) (array-ref v (+ i 1)))))))
+(define (main) : i64
+  (let [a (make-array i64 40)] [o (make-array i64 40)] [k : i64 0]
+    (while (< k 40) (set! (array-ref a k) k) (set! k (+ k 1)))
+    (run (& a) (&mut o) 23)
+    (+ (array-ref o 0) (- (array-ref o 21) 3))))
+end-file
+
+file range_ends.tl
+(define max : i64 9223372036854775807)
+(define min : i64 (- -9223372036854775807 1))
+;; Element i + d of A, for i from S to E, is its number.
+(define (fill [a : (&mut (Slice i64))] [s : i64] [e : i64] [d : i64]) (:cold) : i64
+  (foreach ([i : i64 s e]) (set! (array-ref a (+ i d)) (- i s)))
+  (let [k : i64 0] [sum : i64 0]
+    (while (< k 40) (set! sum (+ (* 3 sum) (array-ref a k))) (set! (array-ref a k) 0) (set! k (+ k 1)))
+    (bit-and sum 65535)))
+(define (main) : i64
+  (let [a (make-array i64 40)] [want : i64 (fill (&mut a) 0 33 2)] [z : i64 (fill (&mut a) 0 0 0)] [bad : i64 0]
+    (when (!= z 0) (+= bad 1))
+    (when (!= want (fill (&mut a) (- max 33) max (- 35 max))) (+= bad 2))
+    (when (!= want (fill (&mut a) min (+ min 33) (- max -3))) (+= bad 4))
+    (when (!= want (fill (&mut a) (- 0 20) 13 22)) (+= bad 8))
+    (when (!= want (fill (&mut a) 2305843009213693940 2305843009213693973 -2305843009213693938)) (+= bad 16))
+    (when (!= 0 (fill (&mut a) max min 0)) (+= bad 32))
+    (when (!= 0 (fill (&mut a) 5 min max)) (+= bad 64))
+    (+ bad 100)))
+end-file
+
+file range_low.tl
+(define (fill [a : (&mut (Slice i64))] [s : i64] [d : i64]) (:cold) : unit
+  (foreach ([i : i64 s 30]) (set! (array-ref a (+ i d)) i)))
+(define (main) : i64
+  (let [a (make-array i64 40)] (fill (&mut a) 3 -3) (fill (&mut a) 3 -4) 0))
+end-file
+
+file range_first.tl
+(define (fill [a : (&mut (Slice i64))] [b : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 0 30]) (set! (array-ref a i) (array-ref b (- i 2)))))
+(define (main) : i64
+  (let [a (make-array i64 40)] [b (make-array i64 40)] (fill (&mut a) (& b)) 0))
+end-file
+
+file range_wrap.tl
+(define (fill [a : (&mut (Slice i64))] [s : i64] [d : i64]) (:cold) : unit
+  (foreach ([i : i64 s (+ s 20)]) (set! (array-ref a (+ i d)) i)))
+(define (main) : i64
+  (let [a (make-array i64 40)]
+    (fill (&mut a) 4 9223372036854775807)
+    0))
+end-file
+
+file one_index.tl
+(define (run [o : (&mut (Slice i64))] [b : (& (Slice i64))] [k : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (+ i (+ (array-ref b k) (array-ref b 3))))))
+(define (main) : i64
+  (let [o (make-array i64 40)] [b (make-array i64 8)]
+    (set! (array-ref b 3) 10)
+    (set! (array-ref b 7) 1)
+    (run (&mut o) (& b) 7 23)
+    (run (&mut o) (& b) 8 0)
+    (array-ref o 22)))
+end-file
+
+file one_index_trap.tl
+(define (run [o : (&mut (Slice i64))] [b : (& (Slice i64))] [k : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (+ i (array-ref b k)))))
+(define (main) : i64
+  (let [o (make-array i64 40)] [b (make-array i64 8)]
+    (run (&mut o) (& b) 8 23)
+    0))
+end-file
+
+# The program of #13056.
+case foreach-gangs-let
+source {{work}}/let_i32.tl
+do link-run
+exit 1
+
+case foreach-gangs-let-gang
+source {{work}}/let_i32.tl
+do compile
+opt 0
+mode sse2 avx2 avx512
+in asm
+contains foreach_gang_ready
+
+# The gang adds 1 to A before it meets the bad count of lane 37. The scalar loop that
+# runs it again reads A: if the gang didn't put it back, `shl` on line 7 would trap.
+case foreach-gangs-replay
+source {{work}}/replay.tl
+do link-run
+exit nonzero
+in stderr
+contains replay.tl:6:31: shift count out of range: count=32 width=32
+
+case foreach-gangs-replay-gang
+source {{work}}/replay.tl
+do compile
+opt 0
+mode avx2 avx512
+in asm
+contains foreach_gang_restore
+
+# Two names of one array: the store is to the next element, so no gang may run. AVX
+# modes have no scalar order for these loops.
+case foreach-gangs-one-array
+source {{work}}/one_{{each}}.tl
+each pattern element box field raw
+do link-run
+mode scalar sse2
+exit 20
+
+case foreach-gangs-one-array-reborrows
+source {{work}}/one_reborrows.tl
+do link-run
+mode scalar sse2
+exit 63
+
+case foreach-gangs-one-array-reject
+source {{work}}/one_{{each}}.tl
+each reborrows pattern element box field raw
+do compile
+opt 0 2
+mode avx2 avx512
+exit 1
+in stderr
+contains error[E0711]
+
+# Element 0 or 3 is stored to, and read in every iteration: through a raw pointer or
+# at its index.
+case foreach-gangs-one-element
+source {{work}}/{{each}}.tl
+each raw_cell uniform_store
+do link-run
+exit 2
+
+case foreach-gangs-one-element-no-gang
+source {{work}}/{{each}}.tl
+each raw_cell uniform_store
+do compile
+opt 0
+mode sse2 avx2 avx512
+in asm
+not-contains foreach_gang_ready
+
+# Two fields of a struct, and two views that are only read, stay in gangs.
+case foreach-gangs-apart
+source {{work}}/apart_{{each}}.tl
+each fields views
+do link-run
+exit 43
+
+case foreach-gangs-apart-gang
+source {{work}}/apart_{{each}}.tl
+each fields views
+do compile
+opt 0
+mode sse2 avx2 avx512
+in asm
+contains foreach_gang_ready
+
+# Ranges, and offsets of one value for all lanes, at both ends of i64. Each loop fills
+# elements 2..34, or none.
+case foreach-gangs-range-ends
+source {{work}}/range_ends.tl
+do link-run
+exit 100
+
+# The first element is below 0, by an offset that is a variable or a literal, and by a
+# sum that wraps.
+case foreach-gangs-below
+source {{work}}/range_{{each}}.tl
+each low first wrap
+do link-run
+exit nonzero
+in stderr
+contains range_{{each}}.tl:2:
+contains array index out of bounds: index=-
+contains length=40
+
+# An element at one index for all lanes. A loop that runs no iteration doesn't read it.
+case foreach-gangs-one-index
+source {{work}}/one_index.tl
+do link-run
+exit 33
+
+case foreach-gangs-one-index-gang
+source {{work}}/one_index.tl
+do compile
+opt 0
+mode sse2 avx2 avx512
+in fn _tl_one_index_run
+contains foreach_gang_ready
+
+case foreach-gangs-one-index-trap
+source {{work}}/one_index_trap.tl
+do link-run
+exit nonzero
+in stderr
+contains one_index_trap.tl:3:45: array index out of bounds: index=8 length=8
