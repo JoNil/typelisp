@@ -246,7 +246,7 @@ sh printf '\n;; source changed after build\n' >> "{{dir}}/helper/src/lib.tl"
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr match ^error\[E0410\]:
-stderr contains t.tlci:1:1
+stderr contains .generation:1:1
 stderr contains is not bound to the dependency's current sources
 file verify-unreadable-binding.sh
 set -eu
