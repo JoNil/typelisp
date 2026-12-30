@@ -6380,7 +6380,7 @@
               (string.substring logical 0 col)
               (string.copy logical))]
           (or
-            (compiler-load-bundled? (& row))
+            (compiler-load-file-has? s (& row) 2)
             (and
               (compiler-load-stdlib-import? (& row))
               (not (compiler-load-file-known-loaded-disk? s (& row)))
