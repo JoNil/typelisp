@@ -1277,12 +1277,12 @@ file plain/b.tl
 end-file
 file plain/mk.tl
 (defmacro (mk [T : type]) : Module
-  `(begin (module made) (import b) (define (get) : i64 (b.two))))
+  `(begin (module made) (import b) (define (get) : i64 (+ (* 10 (b.two)) (b.inner)))))
 end-file
 file plain/gen_main.tl
 (module util (define (inner) : i64 4))
 (import mk) (import (mk.mk i64) as g)
-(define (main) : i64 (+ (* 10 (g.get)) (util.inner)))
+(define (main) : i64 (g.get))
 end-file
 file pkg/typelisp.pkg
 (package (name "app") (version "1") (kind bin) (entry "src/gen_main.tl"))
@@ -1293,12 +1293,12 @@ file pkg/src/b.tl
 end-file
 file pkg/src/mk.tl
 (defmacro (mk [T : type]) : Module
-  `(begin (module made) (import b) (define (get) : i64 (b.two))))
+  `(begin (module made) (import b) (define (get) : i64 (+ (* 10 (b.two)) (b.inner)))))
 end-file
 file pkg/src/gen_main.tl
 (module util (define (inner) : i64 4))
 (import src.mk as mk) (import (mk.mk i64) as g)
-(define (main) : i64 (+ (* 10 (g.get)) (util.inner)))
+(define (main) : i64 (g.get))
 end-file
 cwd {{dir}}/plain
 step plain
@@ -1379,10 +1379,10 @@ file entry/clash.tl
 (import (mc.gen i64) as g)
 (define (main) : i64 (+ (t.val) (g.two)))
 end-file
-cwd {{dir}}/entry
+cwd {{dir}}
 step entry-root-wins
-exec sh "{{work}}/want.sh" 0 "{{compiler}}" check main.tl --stdlib-root ../lib
-exec sh "{{work}}/want.sh" 23 "{{compiler}}" run main.tl --stdlib-root ../lib
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check entry/main.tl --stdlib-root lib
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run entry/main.tl --stdlib-root lib
 step genuine-clash
-exec sh "{{work}}/want.sh" types:types.tl:other.tl "{{compiler}}" check clash.tl --stdlib-root ../lib
-exec sh "{{work}}/want.sh" types:types.tl:other.tl "{{compiler}}" run clash.tl --stdlib-root ../lib
+exec sh "{{work}}/want.sh" types:types.tl:other.tl "{{compiler}}" check entry/clash.tl --stdlib-root lib
+exec sh "{{work}}/want.sh" types:types.tl:other.tl "{{compiler}}" run entry/clash.tl --stdlib-root lib
