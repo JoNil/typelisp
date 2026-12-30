@@ -9844,6 +9844,144 @@ symbol:
           (test.assert-i64-eq b.syms.len 0 "planning interns no symbols"))])))
 
 (test
+  mir-mask-and-not-width-and-order
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [i (iterator.range 0 4)]
+    (let
+      [tail (str_cat.str-cat " lanes " (string.int->string (shl 8 i)) "\n")]
+      [row (array-ref (array vf.kandnb vf.kandnw vf.kandnd vf.kandnq) i)]
+      (for [args (array "%2, %3" "%3, %2")]
+        (let
+          [text
+            (str_cat.str-cat
+              "function @both(n=%0:i64) -> bool vars 6 {\nentry:\n"
+              "  %1 = tail_mask 0, 3"
+              (& tail)
+              "  %2 = tail_mask 0, %0"
+              (& tail)
+              "  %3 = mask_not %1"
+              (& tail)
+              "  %4 = mask_and "
+              args
+              (& tail)
+              "  %5 = mask_reduce_any %4"
+              (& tail)
+              "  return %5\n}")]
+          (for [target
+            (array
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))]
+            (let
+              [u (ir-mode-unit (& text) target 2 true false (Avx512))]
+              [src : i64 -1]
+              [count : i64 0]
+              (test.assert-i64-eq u.fn-fallbacks.len 0 "typed mask lowering")
+              (for [j (iterator.range 0 u.fn-instrs.len)]
+                (let
+                  [ins (& (array-ref u.fn-instrs.slots j))]
+                  (when
+                    (and
+                      (= (cast ins.op : i64) mir_obj.mir-op-fp)
+                      (= (cast ins.cc : i64) mir_obj.mir-fp-vec))
+                    (let
+                      [k (mir_obj.mir-vec-row ins)]
+                      (test.assert-false
+                        (or
+                          (= k vf.kandq)
+                          (and (>= k vf.knotb) (<= k vf.knotw)))
+                        "no separate inversion or and")
+                      (when
+                        (and (< src 0) (or (= k vf.kmovw-gk) (= k vf.kmovq-gk)))
+                        (set! src (cast ins.dst : i64)))
+                      (when
+                        (= k row)
+                        (test.assert-i64-eq
+                          (cast ins.src1 : i64)
+                          src
+                          "complement the first tail mask")
+                        (+= count 1))))))
+              (test.assert-i64-eq count 1 "one width-matched kandn"))))))))
+
+(test
+  mir-mask-and-not-preflight
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [pi
+      (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (ir.compiler-ir-global-seq-empty))
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
+        (profile_state.compiler-profile-state-new))]
+    [ctx (division-ctx 0 0)]
+    [g (mir_leaf.scalar-group 7)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [pair (irt.instrs "%2 = mask_not %0 lanes 8\n%3 = mask_and %1, %2 lanes 8")]
+    [t (mir_leaf.mask-ty 8 64)]
+    (set! ctx.regs (__tl_make-array i64 4))
+    (set! ctx.tys (__tl_make-array i64 4))
+    (set! ctx.uses (__tl_make-array i64 4))
+    (for [i (iterator.range 0 4)]
+      (set! (array-ref ctx.tys i) t)
+      (set! (array-ref ctx.regs i) (+ 49 i)))
+    (set! (array-ref ctx.uses 2) 1)
+    (for [op
+      (array
+        "mask_or %2, %1 lanes 8"
+        "mask_and %2, %1 lanes 16"
+        "mask_and %2, %2 lanes 8"
+        "mask_and %0, %1 lanes 8")]
+      (let
+        [ins
+          (irt.instrs
+            (str_cat.str-cat "%2 = mask_not %0 lanes 8\n%3 = " (& op)))]
+        (test.assert-false
+          (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi (& ins) 0)
+          op)))
+    (for [i (iterator.range 0 4)]
+      (set! (array-ref ctx.regs i) mir_leaf.reg-spill)
+      (test.assert-false
+        (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi (& pair) 0)
+        "a spilled mask needs standalone lowering")
+      (set! (array-ref ctx.regs i) (+ 49 i))
+      (set! (array-ref ctx.tys i) (mir_leaf.mask-ty 8 32))
+      (test.assert-false
+        (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi (& pair) 0)
+        "every home must hold an opmask")
+      (set! (array-ref ctx.tys i) t))
+    (set! (array-ref ctx.uses 2) 2)
+    (test.assert-false
+      (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi (& pair) 0)
+      "another user needs the inversion")
+    (set! (array-ref ctx.uses 2) 1)
+    (set! (array-ref ctx.regs 2) 50)
+    (test.assert-false
+      (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi (& pair) 0)
+      "the inversion overwrites the other input")
+    (set! (array-ref ctx.regs 2) 49)
+    (set! g.addr (mir_leaf.rsp-addr 16))
+    (set! g.pre 24)
+    (set! g.scratch 1)
+    (for [dst (iterator.range 49 51)]
+      (set! (array-ref ctx.regs 3) dst)
+      (test.assert-true
+        (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi (& pair) 0)
+        "the result may reuse either input")
+      (test.assert-i64-eq g.end 2 "consume the pair")
+      (test.assert-false g.addr.ok "no stale address")
+      (test.assert-i64-eq g.pre mir_leaf.no-slot "no stale reload")
+      (test.assert-i64-eq g.scratch 0 "registers only")
+      (match (& g.op)
+        [(MaskAndNot _ kd a other)
+          (test.assert-i64-eq kd (- dst 48) "in-place result")
+          (test.assert-i64-eq a 1 "complemented input")
+          (test.assert-i64-eq other 2 "unmodified input")]
+        [_ (io.panic "expected kandn")]))
+    (test.assert-i64-eq b.instrs.len 0 "planning emitted nothing")))
+
+(test
   mir-vector-plan-preflights-both-addresses
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
