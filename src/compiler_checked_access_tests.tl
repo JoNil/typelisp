@@ -1,5 +1,5 @@
 ;; Which accesses a loop or tail guard covers, and at which element. The rest get a
-;; check of their own.
+;; check of their own. And which fields of a lane an access gives.
 (import compiler_checked_access as checked)
 (import compiler_ir_types as ir)
 (import stdlib.test)
@@ -176,6 +176,107 @@
     (test.assert-i64-eq (one (& guards) (Var 4) (Var 8)) 0 "another array")
     (test.assert-i64-eq (one (& guards) (Var 1) (Var 5)) 0 "the gang's array")
     (test.assert-i64-eq (lanes (& guards) (Var 3) 0 (No)) 0 "a gang")))
+
+;; 16 checked elements of 24 bytes from index %5 on, in the lanes of mask %9.
+(define (enum-gang) : checked.CheckedAccess
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 30]
+    (checked.check-gang!
+      (&
+        (checked.gang-element!
+          (& (checked.guarded-arrays-empty 5 16))
+          (&mut instrs)
+          (&mut next-var)
+          0))
+      (Var 21)
+      (Some (Var 9))
+      24)))
+
+(define (rebased) : checked.CheckedAccess
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 30]
+    (checked.access-rebase! (& (enum-gang)) (&mut instrs) (&mut next-var))))
+
+;; The byte offset of a field, or -1 if it is refused.
+(define (field-at [lane : i64] [offset : i64] [size : i64]) : i64
+  (match (checked.lane-access (& (rebased)) lane offset size (Var 40))
+    [(Some field) (checked.lane-offset (& field))]
+    [(No) -1]))
+
+(test
+  rebased-access-starts-at-the-address-of-lane-0
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 30]
+    [access : checked.CheckedAccess
+      (checked.access-rebase! (& (enum-gang)) (&mut instrs) (&mut next-var))]
+    [seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-builder-to-seq instrs)]
+    (test.assert-i64-eq next-var 32 "two new variables")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 0)
+        [(BinOp 30 (Mul) (Var 5) (I64 24) _) true]
+        [_ false])
+      "%30 = %5 * 24")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 1)
+        [(Gep 31 (Var 21) (Var 30) _) true]
+        [_ false])
+      "%31 = %21 + %30")
+    (test.assert-i64-eq
+      (var-of (deref (checked.access-data (& access))))
+      31
+      "pointer")
+    (test.assert-true
+      (match (checked.access-first (& access))
+        [(I64 0) true]
+        [_ false])
+      "first element")
+    (test.assert-i64-eq (checked.access-lanes (& access)) 16 "lanes")
+    (test.assert-i64-eq (checked.access-elem-size (& access)) 24 "size")
+    (test.assert-true
+      (match (checked.access-active (& access))
+        [(Some (Var 9)) true]
+        [_ false])
+      "mask")))
+
+(test
+  lane-field-stays-inside-its-element
+  (test.assert-i64-eq (field-at 0 0 8) 0 "tag")
+  (test.assert-i64-eq (field-at 3 8 4) 80 "payload")
+  (test.assert-i64-eq (field-at 15 16 8) 376 "last field of the last lane")
+  (test.assert-i64-eq (field-at 0 17 8) -1 "over the end of the element")
+  (test.assert-i64-eq (field-at 0 24 1) -1 "in the next element")
+  (test.assert-i64-eq (field-at 0 9223372036854775807 8) -1 "no wrap")
+  (test.assert-i64-eq (field-at 0 -1 8) -1 "before the element")
+  (test.assert-i64-eq (field-at 0 0 0) -1 "no size"))
+
+(test
+  lane-stays-inside-its-access
+  (test.assert-i64-eq (field-at 16 0 8) -1 "past the lanes")
+  (test.assert-i64-eq (field-at -1 0 8) -1 "before the lanes"))
+
+(test
+  lane-field-keeps-its-condition
+  (match (checked.lane-access (& (rebased)) 1 8 8 (Var 40))
+    [(Some field)
+      (test.assert-i64-eq
+        (var-of (deref (checked.lane-condition (& field))))
+        40
+        "condition")
+      (test.assert-i64-eq
+        (var-of (deref (checked.lane-base (& field))))
+        31
+        "address of lane 0")]
+    [(No) (test.assert-true false "covered")]))
+
+;; Its offset is no constant before the access starts at its lane 0.
+(test
+  lane-field-needs-a-constant-first-element
+  (match (checked.lane-access (& (enum-gang)) 0 0 8 (Var 40))
+    [(Some _) (test.assert-true false "refused")]
+    [(No) unit]))
 
 ;; A view of the array at %40 with length %41: the row of span %7 that a rectangle
 ;; checks, or all elements from %42 on.
