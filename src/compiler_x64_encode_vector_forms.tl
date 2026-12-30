@@ -2561,6 +2561,14 @@
   29)
 (define divps : i64
   30)
+(define kandnb : i64
+  35)
+(define kandnd : i64
+  36)
+(define kandnq : i64
+  37)
+(define kandnw : i64
+  38)
 (define kandq : i64
   39)
 (define kmovb-kk : i64
