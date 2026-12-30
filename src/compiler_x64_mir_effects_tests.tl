@@ -1126,6 +1126,7 @@
       (vec 66 mem forms.vmovdqu64-z-store 3 4 no-reg 0 8)
       "vmovdqu64 %zmm3, 8(%rsp){%k2} >")
     (spot (vec 64 reg forms.kandq 3 2 1 0 0) "kandq %k1, %k2, %k3 >")
+    (spot (vec 64 reg forms.kandnb 2 2 1 0 0) "kandnb %k1, %k2, %k2 >")
     (spot (vec 64 reg forms.kmovw-gk 3 2 0 0 0) "kmovw %edx, %k3 >")
     (spot (vec 64 reg forms.kmovq-kg 3 2 0 0 0) "kmovq %k2, %rbx > %rbx")
     (spot (vec 64 reg forms.kmovq-kk 3 2 0 0 0) "kmovq %k2, %k3 >")
