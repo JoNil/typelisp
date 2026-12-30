@@ -4292,10 +4292,20 @@
     [state : tc_core.TcTypeResolutionCacheState
       (tc_core.tc-job-state-type-resolution-cache (tc_core.tc-serial-job-state))]
     (tc_core.tc-type-resolution-cache-bind-active-for-state! state)
-    (tc_core.tc-type-needs-resolution-id-for-state? state ty-id)))
+    (tc-type-needs-resolution-id-for-state? state ty-id)))
 
-;; Uncached explicit-pool compatibility twin. Production contexts use the
-;; job-owned memo below; standalone pool-isolation tests retain this raw worker.
+(define (tc-type-needs-resolution-id-for-state?
+  [state : tc_core.TcTypeResolutionCacheState]
+  [ty-id : i64]) : bool
+  (tc_core.tc-type-needs-resolution-for-state?
+    state
+    (&
+      (ast.ast-type-segment-bases-get
+        (tc_core.tc-type-resolution-cache-state-data state).type-segment-bases
+        ty-id))))
+
+;; Structural twin of the type-node flag that production contexts read;
+;; standalone pool-isolation tests retain this raw worker.
 (define (tc-type-list-needs-resolution-with-bases?
   [type-bases : i64]
   [types : ast.AstTypeList]) : bool
@@ -13189,20 +13199,12 @@
     [caller : arena.Arena (arena.current)]
     [scratch : arena.Arena (arena.make)]
     [job-state : tc_core.TcJobState (tc_core.tc-serial-job-state)]
-    [resolution-state : tc_core.TcTypeResolutionCacheState
-      (tc_core.tc-job-state-type-resolution-cache job-state)]
     [scalar-state : tc_core.TcAggScalarCacheState
       (tc_core.tc-job-state-agg-scalar-caches job-state)]
     [layout-state : tc_core.TcAggLayoutCacheState
       (tc_core.tc-job-state-agg-layout-cache job-state)]
     [initially-lazy? : bool
       (and
-        (=
-          (array-length
-            (__tl-project-field
-              (tc_core.tc-type-resolution-cache-state-data resolution-state)
-              slots))
-          0)
         (=
           (array-length
             (__tl-project-field
@@ -13234,23 +13236,16 @@
     [_set-scratch : unit
       (unsafe
         (arena.set! scratch))]
-    [_resolution : unit
-      (tc_core.tc-type-needs-resolution-storage-ensure-for-job! job-state)]
     [_size : unit (tc-agg-size-cache-storage-ensure!)]
     [_align : unit (tc-agg-align-cache-storage-ensure!)]
     [_regwords : unit (tc-agg-regwords-cache-storage-ensure!)]
     [scalar-data : tc_core.TcAggScalarCacheStateData
       (tc_core.tc-agg-scalar-cache-state-data scalar-state)]
-    [resolution-data : tc_core.TcTypeResolutionCacheStateData
-      (tc_core.tc-type-resolution-cache-state-data resolution-state)]
     [_layout : unit
       (tc_core.tc-agg-layout-cache-table-storage-ensure-for-state! layout-state)]
     [restored-caller? : bool (arena.eq? (arena.current) scratch)]
     [exact-capacities? : bool
       (and
-        (=
-          (array-length resolution-data.slots)
-          tc_core.tc-type-resolution-cache-capacity)
         (=
           (array-length scalar-data.size-cache)
           tc_core.tc-agg-scalar-cache-length)
@@ -13270,7 +13265,6 @@
       (arena.set! caller))
     (unsafe
       (arena.destroy scratch))
-    (set! (array-ref resolution-data.slots 0) 17)
     (set! (array-ref scalar-data.size-cache 0) 29)
     (set! (array-ref scalar-data.align-cache 0) 31)
     (set! (array-ref scalar-data.regwords-cache 0) 37)
@@ -13286,14 +13280,12 @@
         (tc_core.tc-agg-layout-cache-state-data layout-state)]
       [survived? : bool
         (and
-          (= (array-ref resolution-data.slots 0) 17)
           (= (array-ref scalar-data.size-cache 0) 29)
           (= (array-ref scalar-data.align-cache 0) 31)
           (= (array-ref scalar-data.regwords-cache 0) 37)
           (match (& (array-ref layout-data.agg-layout-cache 0))
             [(Empty) true]
             [_ false]))]
-      (set! (array-ref resolution-data.slots 0) 0)
       (set! (array-ref scalar-data.size-cache 0) 0)
       (set! (array-ref scalar-data.align-cache 0) 0)
       (set! (array-ref scalar-data.regwords-cache 0) 0)
@@ -13343,16 +13335,6 @@
           (Var (ci.intern "resolution-owner-b")))]
       [parent-b : i64
         (ast.ast-node-pool-context-type-push pools-b (Array child-b 3))]
-      [initially-lazy? : bool
-        (and
-          (=
-            (array-length
-              (tc_core.tc-type-resolution-cache-state-data state-a).slots)
-            0)
-          (=
-            (array-length
-              (tc_core.tc-type-resolution-cache-state-data state-b).slots)
-            0))]
       [scratch : arena.Arena (arena.make)]
       (unsafe
         (arena.set! scratch))
@@ -13369,16 +13351,12 @@
             pools-b
             (ast.ast-node-pool-context-type-segment-bases pools-b)
             (ast.ast-node-pool-context-type-get pools-b parent-b))]
-        [hit-a : bool
-          (tc_core.tc-type-needs-resolution-id-for-state? state-a parent-a)]
-        [hit-b : bool
-          (tc_core.tc-type-needs-resolution-id-for-state? state-b parent-b)]
+        [hit-a : bool (tc-type-needs-resolution-id-for-state? state-a parent-a)]
+        [hit-b : bool (tc-type-needs-resolution-id-for-state? state-b parent-b)]
         [data-a : tc_core.TcTypeResolutionCacheStateData
           (tc_core.tc-type-resolution-cache-state-data state-a)]
         [data-b : tc_core.TcTypeResolutionCacheStateData
           (tc_core.tc-type-resolution-cache-state-data state-b)]
-        [slot-a : i64 (array-ref data-a.slots parent-a)]
-        [slot-b : i64 (array-ref data-b.slots parent-b)]
         [restored-scratch? : bool (arena.eq? (arena.current) scratch)]
         (unsafe
           (arena.set! caller))
@@ -13391,10 +13369,9 @@
           [intact-b : tc_core.TcTypeResolutionCacheStateData
             (tc_core.tc-type-resolution-cache-state-data state-b)]
           [b-after-a-reset? : bool
-            (tc_core.tc-type-needs-resolution-id-for-state? state-b parent-b)]
+            (tc-type-needs-resolution-id-for-state? state-b parent-b)]
           [isolated? : bool
             (and
-              initially-lazy?
               (not (= state-a.address state-b.address))
               (= child-a child-b)
               (= parent-a parent-b)
@@ -13403,29 +13380,18 @@
               (not hit-a)
               hit-b
               restored-scratch?
-              (=
-                (array-length data-a.slots)
-                tc_core.tc-type-resolution-cache-capacity)
-              (=
-                (array-length data-b.slots)
-                tc_core.tc-type-resolution-cache-capacity)
-              (= (shr slot-a 1) data-a.epoch)
-              (= (bit-and slot-a 1) 0)
-              (= (shr slot-b 1) data-b.epoch)
-              (= (bit-and slot-b 1) 1)
               (= reset-a.type-pool-revision 0)
               (= reset-a.type-segment-bases 0)
               (> reset-a.epoch data-a.epoch)
               (= intact-b.type-pool-revision data-b.type-pool-revision)
               (= intact-b.type-segment-bases data-b.type-segment-bases)
               (= intact-b.epoch data-b.epoch)
-              (= (array-ref intact-b.slots parent-b) slot-b)
               b-after-a-reset?)]
           (unsafe
             (arena.destroy owner-a))
           (let
             [b-after-a-destroy? : bool
-              (tc_core.tc-type-needs-resolution-id-for-state? state-b parent-b)]
+              (tc-type-needs-resolution-id-for-state? state-b parent-b)]
             (unsafe
               (arena.destroy owner-b))
             (if (and isolated? b-after-a-destroy?)
@@ -13482,8 +13448,7 @@
           (ast.ast-node-pool-context-install! pools))]
       [_bind-alias : unit
         (tc_core.tc-type-resolution-cache-bind-pools-for-job! job alias)]
-      [before? : bool
-        (tc_core.tc-type-needs-resolution-id-for-state? cache child)]
+      [before? : bool (tc-type-needs-resolution-id-for-state? cache child)]
       [epoch : i64 (tc_core.tc-type-resolution-cache-state-data cache).epoch]
       [_append : i64 (ast.ty-node-push (& (Bool)))]
       [_bind-installed : unit
@@ -13495,8 +13460,7 @@
       ;; The alias predates the rollback. Its live cursor still changed.
       [_rebind-alias : unit
         (tc_core.tc-type-resolution-cache-ensure-bound-for-state! cache)]
-      [after? : bool
-        (tc_core.tc-type-needs-resolution-id-for-state? cache reissued)]
+      [after? : bool (tc-type-needs-resolution-id-for-state? cache reissued)]
       [new-epoch : i64
         (tc_core.tc-type-resolution-cache-state-data cache).epoch]
       [_rebind-installed : unit

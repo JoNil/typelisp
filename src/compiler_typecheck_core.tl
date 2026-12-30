@@ -398,7 +398,6 @@
 
 (defstruct TcTypeResolutionCacheStateData
   (owner-arena i64)
-  (slots (__tl_dyn-array i64))
   (epoch i64)
   (observed-next-type-revision i64)
   (type-pool-revision i64)
@@ -1083,7 +1082,6 @@
       (array-ref cell 0)
       (TcTypeResolutionCacheStateData
         (arena.tl_arena_current)
-        (__tl_make-array i64 0)
         1
         0
         0
@@ -49526,37 +49524,9 @@
       (tc-resolve-type-list-ref ctx (& types))
       types)))
 
-;; Per-type-node memo for the resolution predicate: type nodes are immutable
-;; and hash-consed, so the answer is a pure function of the node id within one
-;; pool revision. Context and compatibility readers can share one live cursor.
-;; One slot packs the job's fill epoch with the answer bit. The epoch advances
-;; when the cursor revision or segment table changes, or when the job resets.
-;; Fixed storage is allocated lazily in the job owner arena. IDs beyond it fall
-;; back to the uncached walk over the same bound segment table.
-(define tc-type-resolution-cache-capacity : i64
-  131072)
-
-(define (tc-type-resolution-cache-storage-ensure-for-state!
-  [state : TcTypeResolutionCacheState]) : unit
-  (let
-    [data : (MutPtr TcTypeResolutionCacheStateData)
-      (tc-type-resolution-cache-state-ptr state)]
-    (unsafe
-      (if (=
-        (array-length (deref data).slots)
-        tc-type-resolution-cache-capacity)
-        unit
-        (in-arena
-          (arena.from-raw-handle (deref data).owner-arena)
-          (set!
-            (deref data).slots
-            (__tl_make-array i64 tc-type-resolution-cache-capacity)))))))
-
-(define (tc-type-needs-resolution-storage-ensure-for-job!
-  [job-state : TcJobState]) : unit
-  (tc-type-resolution-cache-storage-ensure-for-state!
-    (tc-job-state-type-resolution-cache job-state)))
-
+;; The epoch advances when the type pool's cursor revision or segment table
+;; changes, or when the job resets. Context and compatibility readers can share
+;; one live cursor.
 (define (tc-type-resolution-cache-bind!
   [state : TcTypeResolutionCacheState]
   [type-pool-revision : i64]
@@ -49617,90 +49587,16 @@
               (deref data).observed-next-type-revision
               ast.ast-type-pool-next-revision)))))))
 
-(define (tc-type-list-needs-resolution-at-for-state?
-  [state : TcTypeResolutionCacheState]
-  [types : (& types ast.AstTypeList)]
-  [index : i64]) : bool
-  (if (>= index (ast.ast-type-list-len types))
-    false
-    (if (tc-type-needs-resolution-id-for-state?
-      state
-      (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
-      true
-      (tc-type-list-needs-resolution-at-for-state? state types (+ index 1)))))
-
-;; Whether an item of list `list` of the cache's type pool needs resolution.
-(define (tc-type-list-id-needs-resolution-for-state?
-  [state : TcTypeResolutionCacheState]
-  [list : i64]) : bool
-  (let
-    [bases : i64
-      (unsafe
-        (deref (tc-type-resolution-cache-state-ptr state)).type-segment-bases)]
-    (for [index (iterator.range 0 (ast.ast-type-list-store-len bases list))]
-      (when
-        (tc-type-needs-resolution-id-for-state?
-          state
-          (ast.ast-type-list-store-get bases list index))
-        (return true)))
-    false))
-
-(define (tc-type-needs-resolution-id-for-state?
-  [state : TcTypeResolutionCacheState]
-  [ty-id : i64]) : bool
-  (let
-    [data : (MutPtr TcTypeResolutionCacheStateData)
-      (tc-type-resolution-cache-state-ptr state)]
-    (unsafe
-      (when
-        (= (array-length (deref data).slots) 0)
-        (tc-type-resolution-cache-storage-ensure-for-state! state))
-      (when
-        (>= ty-id (array-length (deref data).slots))
-        (return
-          (tc-type-needs-resolution-for-state?
-            state
-            (&
-              (ast.ast-type-segment-bases-get
-                (deref data).type-segment-bases
-                ty-id)))))
-      (let
-        [slot : i64 (array-ref (deref data).slots ty-id)]
-        [epoch : i64 (deref data).epoch]
-        (if (= (shr slot 1) epoch)
-          (= (bit-and slot 1) 1)
-          (let
-            [answer : bool
-              (tc-type-needs-resolution-for-state?
-                state
-                (&
-                  (ast.ast-type-segment-bases-get
-                    (deref data).type-segment-bases
-                    ty-id)))]
-            (set!
-              (array-ref (deref data).slots ty-id)
-              (bit-or
-                (shl epoch 1)
-                (if answer
-                  1
-                  0)))
-            answer))))))
-
 (define (tc-type-needs-resolution-for-state?
   [state : TcTypeResolutionCacheState]
   [ty : (& ast.AstType)]) : bool
-  (match ty
-    [(Func args ret)
-      (if (tc-type-list-id-needs-resolution-for-state? state args)
-        true
-        (tc-type-needs-resolution-id-for-state? state ret))]
-    [(Tuple elems) (tc-type-list-id-needs-resolution-for-state? state elems)]
-    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (CFunc elem _)
-         (Ptr elem) (MutPtr elem) (Ref _ elem) (MutRef _ elem) (Region _ elem)
-         (Invalidate _ elem))
-      (tc-type-needs-resolution-id-for-state? state elem)]
-    [(or (VarArgs _ _) (Var _)) true]
-    [_ false]))
+  (!=
+    (bit-and
+      (ast.ast-type-ref-flags
+        (tc-type-resolution-cache-state-data state).type-segment-bases
+        ty)
+      ast.ast-type-flag-has-var)
+    0))
 
 (define (tc-type-list-needs-resolution-for-job-and-pools?
   [job-state : TcJobState]
@@ -49714,7 +49610,17 @@
       state
       (ast.ast-node-pool-context-type-live-revision pools)
       type-bases)
-    (tc-type-list-needs-resolution-at-for-state? state types 0)))
+    (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+      (when
+        (!=
+          (bit-and
+            (ast.ast-type-segment-bases-flags-get
+              type-bases
+              (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+            ast.ast-type-flag-has-var)
+          0)
+        (return true)))
+    false))
 
 ;; `tc-type-list-needs-resolution-for-job-and-pools?` on list `list` of the
 ;; resolution pool, read in place.
@@ -49770,12 +49676,8 @@
       ty)))
 
 ;; The ordinary resolver reads and appends through the installed reader rather
-;; than through an explicit `AstNodePoolContext`. Bind the job-owned memo to
-;; that reader's live cursor revision and segment table: copying a pool context
-;; for every composite type would cost more than the rebuilds this predicate
-;; avoids. Reader segment tables are stable across pool growth, and rebinding
-;; advances only this job's cache epoch when the reader starts using a different
-;; pool revision.
+;; than through an explicit `AstNodePoolContext`: copying a pool context for
+;; every composite type would cost more than the rebuilds this avoids.
 (define (tc-type-needs-resolution-for-reader-context?
   [_ctx : TcContext]
   [ty : (& ast.AstType)]) : bool
