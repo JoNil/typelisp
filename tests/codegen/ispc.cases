@@ -76,16 +76,16 @@ not-match \(f32v\.view(-mut)?[[:space:]]
 
 case perfbench_stores-typelisp
 source benchmarks/ispc/perfbench_stores/bench.tl
-mode scalar avx2 avx512
+mode scalar sse2 avx2 avx512
 in fn _tl_bench_stores
 not-empty
 
-# The kernel observes its gang width: 42 scalar, 49 AVX2, 57 AVX-512.
+# The kernel observes its gang width: 42 scalar, 45 SSE2, 49 AVX2, 57 AVX-512.
 case perfbench_stores-run
 source benchmarks/ispc/perfbench_stores/bench.tl
-mode scalar avx2 avx512
+mode scalar sse2 avx2 avx512
 do tl-run
-exit scalar=42 avx2=49 avx512=57
+exit scalar=42 sse2=45 avx2=49 avx512=57
 in stdout
 empty
 in stderr
@@ -128,7 +128,7 @@ count = 2 \((f32v|i64v)\.view(-mut)?[[:space:]]
 
 case perfbench_gathers-typelisp
 source benchmarks/ispc/perfbench_gathers/bench.tl
-mode scalar avx2 avx512
+mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 in stdout
@@ -136,7 +136,7 @@ empty
 in stderr
 empty
 in asm
-if-mode scalar
+if-mode scalar sse2
 contains addss
 not-contains vgather
 end-if
@@ -154,7 +154,7 @@ end-if
 # The gathered reduction's out-of-range index is an ordinary bounds trap.
 case perfbench_gathers-bounds
 source benchmarks/ispc/perfbench_gathers/bounds.tl
-mode scalar avx2 avx512
+mode scalar sse2 avx2 avx512
 do link-run
 exit 134
 in stderr
