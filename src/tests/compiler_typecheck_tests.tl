@@ -362,9 +362,18 @@
         [(Err _) false])]
     [(Err _) false]))
 
-(define (compiler-typecheck-prefix-cache-smoke-ok?) : bool
+;; `stdlib/tc_prefix_shared.tl` is the stdlib's only below a stdlib root.
+(define (compiler-typecheck-prefix-cache-smoke-ok? [rooted? : bool]) : bool
   (let
     [ok : bool true]
+    [saved-roots : svec.Vec (load.compiler-load-session-stdlib-roots-snapshot)]
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
+    (when
+      rooted?
+      (load.compiler-load-session-state-note-stdlib-root!
+        (& load.compiler-load-active-session-state)
+        "stdlib"))
     (load.compiler-load-session-cache-enable!)
     (tc_core.tc-prefix-snapshot-cache-clear!)
     (if (compiler-typecheck-prefix-cache-check
@@ -381,14 +390,22 @@
       "target/tc_prefix_entry_b.tl")
       unit
       (set! ok false))
-    (if (> (tc_core.tc-prefix-snapshot-cache-hit-count-value) 0)
-      unit
-      (set! ok false))
-    (if (> (tc_core.tc-prefix-snapshot-cache-store-count-value) 0)
-      unit
-      (set! ok false))
+    (if rooted?
+      (begin
+        (if (> (tc_core.tc-prefix-snapshot-cache-hit-count-value) 0)
+          unit
+          (set! ok false))
+        (if (> (tc_core.tc-prefix-snapshot-cache-store-count-value) 0)
+          unit
+          (set! ok false)))
+      (when
+        (!= (tc_core.tc-prefix-snapshot-cache-hit-count-value) 0)
+        (set! ok false)))
     (load.compiler-load-session-cache-disable-for-test!)
     (tc_core.tc-prefix-snapshot-cache-clear!)
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
+    (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
     (tc_api.compiler-typecheck-reset-load-session!)
     ok))
 
@@ -13439,9 +13456,12 @@
   (if (compiler-typecheck-pool-exhaustion-diagnostic-ok?)
     unit
     (io.panic "typecheck: pool exhaustion diagnostic test failed"))
-  (if (compiler-typecheck-prefix-cache-smoke-ok?)
+  (if (compiler-typecheck-prefix-cache-smoke-ok? true)
     unit
     (io.panic "typecheck: prefix snapshot cache smoke test failed"))
+  (if (compiler-typecheck-prefix-cache-smoke-ok? false)
+    unit
+    (io.panic "typecheck: prefix snapshot cache used without a stdlib root"))
   (if (compiler-typecheck-prefix-cache-stats-smoke-ok?)
     unit
     (io.panic "typecheck: prefix snapshot cache stats smoke test failed"))
