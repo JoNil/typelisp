@@ -2617,3 +2617,28 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
       "windows raw-arg rejection matches between admit-digests? false and true")
     (match (fs.try-remove-dir-if-exists (& tmp))
       [_ unit])))
+
+(test
+  source-tool-link-diagnostic-scrubs-snapshot-paths
+  (let
+    [archives (pa.empty)]
+    [item
+      (pa.Archive
+        "/repo/dep/target/dev/deps/libdep.a"
+        "head"
+        "iface"
+        "/repo/app/target/dev/.generations/.tl-stage-1/.tl-snap-deadbeef/a0.a"
+        64
+        "0000000000000000000000000000000000000000000000000000000000000000")]
+    (pa.add! (&mut archives) item)
+    (let
+      [msg
+        (build_run.source-tool-link-diagnostic
+          "ld: /repo/app/target/dev/.generations/.tl-stage-1/.tl-snap-deadbeef/a0.a: undefined reference; dir /repo/app/target/dev/.generations/.tl-stage-1/.tl-snap-deadbeef"
+          (& archives))]
+      (test.assert-false
+        (string.contains (& msg) ".tl-snap-")
+        "diagnostic must not leak snapshot scratch path")
+      (test.assert-true
+        (string.contains (& msg) "/repo/dep/target/dev/deps/libdep.a")
+        "diagnostic replaces snapshot file with logical archive path"))))

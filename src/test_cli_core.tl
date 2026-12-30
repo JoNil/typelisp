@@ -7541,7 +7541,13 @@
           (compiler_load.clone-compiler-pkg-manifest manifest)
           (pkg_profile.clone-package-profile (& profile))
           (be_state.clone-compiler-backend-target (& backend-target)))
-          [(Ok inputs) (set! invocation.compiler.package-link-inputs inputs)]
+          [(Ok inputs)
+            (match (build_run_core.source-tool-check-archives (& inputs))
+              [(Err message)
+                (io.print-error
+                  (cdiag.compiler-diagnostic-tool-message (TestHarness) message))
+                (return 1)]
+              [(Ok) (set! invocation.compiler.package-link-inputs inputs)])]
           [(Failed) (return 1)]))
       (let
         [status : i64

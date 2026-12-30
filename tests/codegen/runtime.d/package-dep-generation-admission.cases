@@ -1,0 +1,227 @@
+do none
+target -
+opt -
+
+# #7412 Slice B: authoritative dependency TLCI/SPMD, dependency linker & #7664
+# external-linker archive snapshots, worker admission, and `typelisp test`.
+
+case package-dep-generation-tlci-spmd-and-poisoned-views
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep)
+(defmacro (dep-bump [x : Expr]) : Expr `(+ ,x 10))
+(define (dep-mul [x : i64]) : i64 (* x 2))
+(define (dep-spmd [x : i64])
+  (:spmd-callable
+    (specialization
+      (lanes 8)
+      (args varying)
+      (result varying)
+      (index-param 0)))
+  : i64
+  (+ x 1))
+end-file
+file app/typelisp.pkg
+(package
+  (name "app")
+  (version "0.1.0")
+  (kind bin)
+  (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(module app)
+(import dep.src.lib as dep)
+(define (main) : i64
+  (let
+    [buf : (Array i64 8) (make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (set! (array-ref buf i) (dep.dep-spmd i)))
+    (+ (dep.dep-bump (dep.dep-mul 15)) (array-ref buf 1))))
+end-file
+cwd app
+sh CCV_dep_out="{{dir}}/dep/target/dev"
+sh CCV_dep_arch="{{dep_out}}/deps/{{lib-prefix}}dep{{lib-suffix}}"
+sh CCV_dep_rec="{{dep_arch}}.generation"
+sh CCV_dep_tlci="{{dep_out}}/dep.tlci"
+sh CCV_dep_tli="{{dep_out}}/dep.tli"
+sh CCV_app_out="{{dir}}/app/target/dev"
+sh CCV_app_rec="{{app_out}}/app{{exe}}.generation"
+
+step initial-dep-and-app-build
+exec "{{compiler}}" build --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 0
+test -s "{{dep_rec}}"
+test -s "{{app_rec}}"
+in file {{dep_rec}}
+contains typelisp package generation v2
+contains kind staticlib
+contains companion 
+contains runtime 
+not-contains {{dir}}
+not-contains .tl-snap
+in file {{app_rec}}
+contains typelisp package generation v2
+contains kind bin
+not-contains {{dir}}
+not-contains .tl-snap
+not-contains .tl-stage
+not-contains .tl-scratch
+sh awk '$1 == "companion" { print $2 }' "{{dep_rec}}" > "{{dir}}/dep.tlci.gen.1"
+sh awk '$1 == "runtime" { print $2 }' "{{dep_rec}}" > "{{dir}}/dep.rt.gen.1"
+exec "{{compiler}}" run --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 42
+
+step poisoned-and-deleted-dep-views-still-rebuild-and-link-consumer
+sh printf 'POISONED-ARCHIVE' > "{{dep_arch}}"
+sh printf 'POISONED-TLCI' > "{{dep_tlci}}"
+sh rm -f "{{dep_tli}}"
+file app/src/main.tl
+(module app)
+(import dep.src.lib as dep)
+(define (main) : i64
+  (let
+    [buf : (Array i64 8) (make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (set! (array-ref buf i) (dep.dep-spmd i)))
+    (+ (dep.dep-bump (dep.dep-mul 16)) (array-ref buf 1))))
+end-file
+exec "{{compiler}}" build --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 0
+sh grep -Fx 'POISONED-ARCHIVE' "{{dep_arch}}" >/dev/null
+sh grep -Fx 'POISONED-TLCI' "{{dep_tlci}}" >/dev/null
+test ! -e "{{dep_tli}}"
+exec "{{compiler}}" run --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 44
+
+step deleted-dep-archive-and-tlci-views-still-build-and-run
+sh rm -f "{{dep_arch}}" "{{dep_tlci}}"
+file app/src/main.tl
+(module app)
+(import dep.src.lib as dep)
+(define (main) : i64
+  (let
+    [buf : (Array i64 8) (make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (set! (array-ref buf i) (dep.dep-spmd i)))
+    (+ (dep.dep-bump (dep.dep-mul 17)) (array-ref buf 1))))
+end-file
+exec "{{compiler}}" run --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 46
+test ! -e "{{dep_arch}}"
+test ! -e "{{dep_tlci}}"
+
+step runtime-only-dep-commit-reuses-companion-tlci-generation
+exec "{{compiler}}" build --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 0
+sh awk '$1 == "companion" { print $2 }' "{{dep_rec}}" > "{{dir}}/dep.tlci.gen.2"
+sh awk '$1 == "runtime" { print $2 }' "{{dep_rec}}" > "{{dir}}/dep.rt.gen.2"
+same "{{dir}}/dep.tlci.gen.1" "{{dir}}/dep.tlci.gen.2"
+sh ! cmp -s "{{dir}}/dep.rt.gen.1" "{{dir}}/dep.rt.gen.2"
+exec "{{compiler}}" run --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 46
+
+case package-dep-external-linker-snapshot-and-test-flows
+file leaf/typelisp.pkg
+(package (name "leaf") (version "0.1.0") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file leaf/src/lib.tl
+(defmacro (leaf-add [x : Expr]) : Expr `(+ ,x 7))
+(define (leaf-val) : i64 20)
+end-file
+file mid/typelisp.pkg
+(package
+  (name "mid")
+  (version "0.1.0")
+  (kind staticlib)
+  (entry "src/lib.tl")
+  (dependencies (leaf "../leaf")))
+end-file
+file mid/src/lib.tl
+(import leaf.src.lib as leaf)
+(define (mid-val) : i64 (leaf.leaf-add (leaf.leaf-val)))
+end-file
+file pkg/typelisp.pkg
+(package
+  (name "pkg")
+  (version "0.1.0")
+  (kind bin)
+  (entry "src/main.tl")
+  (dependencies (mid "../mid") (leaf "../leaf")))
+end-file
+file pkg/src/main.tl
+(import stdlib.io)
+(import mid.src.lib as mid)
+(import leaf.src.lib as leaf)
+(define (compute) : i64 (+ (mid.mid-val) (leaf.leaf-add 8)))
+(define (main) : i64 (compute))
+(test inline-dep-admission
+  (if (= (compute) 42) unit (io.panic "unexpected compute")))
+end-file
+file pkg/tests/dep_integration.tl
+(import mid.src.lib as mid)
+(import leaf.src.lib as leaf)
+(define (main) : i64
+  (if (= (+ (mid.mid-val) (leaf.leaf-add 8)) 42) 0 1))
+end-file
+cwd pkg
+sh CCV_leaf_arch="{{dir}}/leaf/target/dev/deps/{{lib-prefix}}leaf{{lib-suffix}}"
+sh CCV_leaf_tlci="{{dir}}/leaf/target/dev/leaf.tlci"
+sh CCV_mid_arch="{{dir}}/mid/target/dev/deps/{{lib-prefix}}mid{{lib-suffix}}"
+sh CCV_mid_tlci="{{dir}}/mid/target/dev/mid.tlci"
+sh CCV_pkg_rec="{{dir}}/pkg/target/dev/pkg{{exe}}.generation"
+
+step test-package-flows-with-poisoned-and-deleted-views
+exec "{{compiler}}" test --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 0
+stdout contains passed
+sh printf 'POISON-LEAF' > "{{leaf_arch}}"
+sh printf 'POISON-MID' > "{{mid_arch}}"
+sh rm -f "{{leaf_tlci}}" "{{mid_tlci}}"
+exec "{{compiler}}" test --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 0
+stdout contains passed
+sh grep -Fx 'POISON-LEAF' "{{leaf_arch}}" >/dev/null
+sh grep -Fx 'POISON-MID' "{{mid_arch}}" >/dev/null
+test ! -e "{{leaf_tlci}}"
+test ! -e "{{mid_tlci}}"
+
+if-host linux
+step external-linker-ordered-snapshot-clean-and-no-scratch-leak
+exec "{{compiler}}" build --target linux-x86_64 --opt-level 0 --link-mode external --no-prebuilt-stdlib --message-format json > "{{dir}}/ext.json" 2> "{{dir}}/ext.err"
+exit 0
+in file {{dir}}/ext.json
+not-contains .tl-snap
+not-contains .tl-stage
+not-contains .tl-scratch
+in file {{dir}}/ext.err
+not-contains .tl-snap
+in file {{pkg_rec}}
+contains typelisp package generation v2
+not-contains .tl-snap
+not-contains .tl-stage
+not-contains .tl-scratch
+sh test -z "$(find "{{dir}}" -name '.tl-snap-*')"
+exec "{{compiler}}" run --target linux-x86_64 --opt-level 0 --link-mode external --no-prebuilt-stdlib
+exit 42
+sh test -z "$(find "{{dir}}" -name '.tl-snap-*')"
+exec "{{compiler}}" test --target linux-x86_64 --opt-level 0 --link-mode external --no-prebuilt-stdlib
+exit 0
+stdout contains passed
+sh test -z "$(find "{{dir}}" -name '.tl-snap-*')"
+
+step external-linker-failure-scrubs-snapshot-and-cleans-up
+file pkg/src/main.tl
+(import mid.src.lib as mid)
+(import leaf.src.lib as leaf)
+(unsafe (extern (missing_external_dep_symbol) : i64))
+(define (main) : i64 (+ (mid.mid-val) (unsafe (missing_external_dep_symbol))))
+end-file
+exec "{{compiler}}" build --target linux-x86_64 --opt-level 0 --link-mode external --no-prebuilt-stdlib > "{{dir}}/ext-fail.out" 2> "{{dir}}/ext-fail.err"
+exit 1
+in file {{dir}}/ext-fail.err
+not-contains .tl-snap
+sh test -z "$(find "{{dir}}" -name '.tl-snap-*')"
+end-if

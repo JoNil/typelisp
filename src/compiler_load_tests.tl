@@ -6608,9 +6608,7 @@
             (string.copy (& outer-root))
             "outer"
             "1.0.0"
-            (load.compiler-load-join-root-path
-              (string.copy (& outer-root))
-              "target/outer.tlci")
+            "gen-outer:tlci:t.tlci:1111"
             11
             12
             13
@@ -6621,9 +6619,7 @@
             (string.copy (& nested-root))
             "nested"
             "2.0.0"
-            (load.compiler-load-join-root-path
-              (string.copy (& nested-root))
-              "target/nested.tlci")
+            "gen-nested:tlci:t.tlci:2222"
             21
             22
             23
@@ -6634,9 +6630,7 @@
             (string.copy (& metadata-root))
             "metadata"
             "3.0.0"
-            (load.compiler-load-join-root-path
-              metadata-root
-              "target/metadata.tlci")
+            "gen-metadata:tlci:t.tlci:3333"
             31
             32
             (tlci.tlci-build-host-platform)
@@ -6798,7 +6792,7 @@
               (load.compiler-load-dependency-catalog-generation (& state))
               (ci.intern nested-key.package-name)
               (ci.intern nested-key.package-version)
-              (ci.intern nested-key.artifact-path)
+              (ci.intern nested-key.component-identity)
               (make-array u8 32)
               (tlci_loader_support.TlciResolvedMacroEntry 0 0))]
           [replacement-key : load.CompilerLoadDependencyCatalogKey
@@ -6806,9 +6800,7 @@
               (string.copy (& nested-root))
               "nested"
               "2.0.0"
-              (load.compiler-load-join-root-path
-                nested-root
-                "target/nested-next.tlci")
+              "gen-nested-next:tlci:t.tlci:2223"
               21
               222
               23
@@ -6858,16 +6850,14 @@
 
 (define (compiler-load-test-catalog-code-entry
   [root : (& str)]
-  [artifact : (& str)]
+  [component-id : (& str)]
   [loaded : tlci_loader_support.TlciLoadedImage]) : load.CompilerLoadDependencyCatalogEntry
   (load.CompilerLoadDependencyCatalogEntry
     (load.CompilerLoadDependencyCatalogKey
       (string.copy root)
       "release"
       "1.0.0"
-      (load.compiler-load-join-root-path
-        (string.copy root)
-        (string.copy artifact))
+      (string.copy component-id)
       41
       42
       43
@@ -6929,7 +6919,7 @@
             (& (compiler-load-test-catalog-child (& parent)))
             (compiler-load-test-catalog-code-entry
               (& root)
-              "target/first.tlci"
+              "gen-first:tlci:t.tlci"
               live)))
         (set!
           (array-ref slots 1)
@@ -6937,7 +6927,7 @@
             (& (compiler-load-test-catalog-child (& parent)))
             (compiler-load-test-catalog-code-entry
               (& root)
-              "target/second.tlci"
+              "gen-second:tlci:t.tlci"
               revoked)))
         (set!
           (array-ref slots 2)
@@ -6948,9 +6938,7 @@
                 (string.copy (& root))
                 "release"
                 "1.0.0"
-                (load.compiler-load-join-root-path
-                  (string.copy (& root))
-                  "target/third.tlci")
+                "gen-third:tlci:t.tlci"
                 41
                 42
                 43

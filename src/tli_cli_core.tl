@@ -1406,7 +1406,8 @@
     (dep_tlci.compiler-dependency-tlci-retire! state root name version)
     (return (ResultTliSpmdCallables.Ok (tlci.tlci-spmd-callables-empty))))
   (let
-    [path (pg.component-path (& (fs.dirname archive)) (& lib.companion) 0)]
+    [identity (pg.companion-identity lib)]
+    [record (pg.record-path archive)]
     [sources
       (match (package_source_core.package-source-discover-diagnostic-for
         "build"
@@ -1425,7 +1426,7 @@
       (dep_tlci.compiler-dependency-tlci-prepare-selected!
         state
         (& sources)
-        (& path)
+        (& identity)
         (& lib.image))]
     (match (compiler_load.compiler-load-dependency-catalog-admitted-image
       state
@@ -1444,13 +1445,13 @@
         (ResultTliSpmdCallables.Err
           (tli-package-diagnostic
             CacheIntegrity
-            (& path)
+            (& record)
             "package tli: companion is not bound to the dependency's current sources"))]
       [_
         (ResultTliSpmdCallables.Err
           (tli-package-diagnostic
             CacheIntegrity
-            (& path)
+            (& record)
             "package tli: invalid companion tlci"))])))
 
 (define (tli-note-components!

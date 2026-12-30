@@ -127,6 +127,8 @@
     [expected (build.build-package-worker-request (& request) (& policy))]
     [changed (pg.field "source" "b.tl")]
     [lib (pg.empty-library)]
+    (set! lib.meta.opt "0")
+    (set! lib.meta.debug "0")
     (set! lib.request (string.copy (& request)))
     (set! lib.resolved (string.copy (& resolved)))
     (set!
@@ -150,19 +152,43 @@
             (& (pg.empty-library))
             (& request)
             (& resolved)
+            0
+            false
             true
             ""))
         (build.build-package-selected?
           (& lib)
           (& request)
           (& resolved)
+          0
+          false
           true
           (& policy))
         (not
           (build.build-package-selected?
             (& lib)
+            (& request)
+            (& resolved)
+            2
+            false
+            true
+            (& policy)))
+        (not
+          (build.build-package-selected?
+            (& lib)
+            (& request)
+            (& resolved)
+            0
+            true
+            true
+            (& policy)))
+        (not
+          (build.build-package-selected?
+            (& lib)
             (& changed)
             (& resolved)
+            0
+            false
             true
             (& policy)))
         (not
@@ -170,6 +196,8 @@
             (& lib)
             (& request)
             (& (pg.field "path" "two/a.tl"))
+            0
+            false
             true
             (& policy)))
         (not
@@ -177,6 +205,8 @@
             (& lib)
             (& request)
             (& resolved)
+            0
+            false
             false
             (& policy)))
         (not
@@ -184,6 +214,8 @@
             (& lib)
             (& request)
             (& resolved)
+            0
+            false
             true
             (& (pg.field "lint" "warn")))))
       (io.panic "worker request or selected inputs differ"))
@@ -193,6 +225,8 @@
         (& lib)
         (& request)
         (& resolved)
+        0
+        false
         true
         (& policy))
       (io.panic "worker accepted an unlinted selection"))))
@@ -1048,6 +1082,40 @@
       (match (build_run_core.source-tool-check-archives (& inputs))
         [(Ok) unit]
         [(Err message) (io.panic message)])
+      ;; Materialize #7664 ordered archive snapshot, verify snapshot file lives
+      ;; in a private .tl-snap-* dir while original inputs stay clean, and clean up.
+      (let
+        [snap-obj (fs.path-join (& (fs.dirname (& item.path))) "snap-test.o")]
+        [orig-file (string.copy (& item.file))]
+        (match (build_run_core.source-tool-materialize-archive-snapshot!
+          (& (native_tools.empty-bindings))
+          (Linux)
+          (& snap-obj)
+          (& inputs))
+          [(Err why) (io.panic why)]
+          [(Ok archive-snapshot exec-inputs)
+            (let
+              [snap-file
+                (string.copy
+                  (& (array-ref exec-inputs.facts.archives.items.slots 0).file))]
+              [snap-dir (fs.dirname (& snap-file))]
+              (test.assert-true
+                (string.contains (& snap-file) ".tl-snap-")
+                "external linker snapshot uses #7664 private scratch dir")
+              (test.assert-true
+                (io.file-exists? (string.copy (& snap-file)))
+                "materialized snapshot archive exists while live")
+              (test.assert-string-eq
+                (& (array-ref inputs.facts.archives.items.slots 0).file)
+                (& orig-file)
+                "caller link inputs remain free of scratch snapshot paths")
+              (test.assert-true
+                (build_run_core.source-tool-close-archive-snapshot!
+                  archive-snapshot)
+                "external linker snapshot closes cleanly")
+              (test.assert-false
+                (io.file-exists? snap-dir)
+                "external linker snapshot scratch dir removed on close"))]))
       (pgt.write-text (& record) "superseded")
       (match (build_run_core.source-tool-check-archives (& inputs))
         [(Ok) (io.panic "accepted a superseded generation")]
@@ -1077,10 +1145,15 @@
       (match (link_file.read-archive selected (& item.path) item.size)
         [(Failure _) unit]
         [_ (io.panic "accepted changed archive bytes")])
+      (test.assert-false
+        (pg.verify-selected-archive? item)
+        "same-size poisoned authoritative archive fails #7616 verification")
       (build-package-test-expect-ok
         (fs.try-remove-file (& item.file))
         "remove selected archive")
-      (test.assert-false (pg.current-archive? item) "missing selected archive")
+      (test.assert-false
+        (pg.verify-selected-archive? item)
+        "missing selected archive")
       (match (link_file.read-archive selected (& item.path) item.size)
         [(Failure _) unit]
         [_ (io.panic "fell back to conventional archive")]))))
@@ -1151,18 +1224,55 @@
           (pgt.write-text
             (& (fs.path-join (& dir) "src/lib.tl"))
             "(define (answer) : i64 43)")
-          (for [_ (iterator.range 0 2)]
+          (let
+            [swapped-selected (pa.empty)]
+            (for [_ (iterator.range 0 2)]
+              (match (build.build-package-worker-witness
+                (&mut swapped-selected)
+                (& node)
+                (& options)
+                (build.build-package-worker-dependency
+                  (& node)
+                  (& options)
+                  false)
+                (& expected))
+                [(Ok _) (io.panic "accepted superseded worker request")]
+                [(Err _) unit])
+              (test.assert-i64-eq
+                swapped-selected.items.len
+                0
+                "superseded witness must not admit stale archive")
+              (test.assert-false
+                (io.file-exists? (string.copy (& view)))
+                "no parent publication")))
+          ;; Restore original source and verify record-swap supersession
+          ;; between worker exit and admission is rejected without admitting.
+          (pgt.write-text
+            (& (fs.path-join (& dir) "src/lib.tl"))
+            "(define (answer) : i64 42)")
+          (let
+            [item (& (array-ref selected.items.slots 0))]
+            [record (pg.record-path (& item.path))]
+            [saved-head (string.copy (& item.head))]
+            [swap-selected (pa.empty)]
+            (pgt.write-text
+              (& record)
+              "typelisp package generation v2\nsuperseded\n")
             (match (build.build-package-worker-witness
-              (&mut selected)
+              (&mut swap-selected)
               (& node)
               (& options)
               (build.build-package-worker-dependency (& node) (& options) false)
               (& expected))
-              [(Ok _) (io.panic "accepted superseded worker request")]
+              [(Ok _)
+                (io.panic
+                  "accepted record swapped between worker exit and admission")]
               [(Err _) unit])
-            (test.assert-false
-              (io.file-exists? (string.copy (& view)))
-              "no parent publication")))
+            (test.assert-i64-eq
+              swap-selected.items.len
+              0
+              "record-swap supersession must not admit stale archive")
+            (pgt.write-text (& record) (& saved-head))))
         (build-package-check-selected-archive (& selected))
         (test.assert-i64-eq
           (load.compiler-command-session-finish session 0)

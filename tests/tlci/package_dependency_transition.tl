@@ -6,6 +6,7 @@
 (import compiler_dependency_tlci as dependency_tlci)
 (import compiler_load as load)
 (import package_source_core as package_source)
+(import tlci_core as tlci)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.str_cat_runtime as str_cat)
@@ -43,10 +44,14 @@
     [source-set : package_source.PackageSourceSet
       (package-dependency-transition-source-set manifest-path)]
     [image (byte_buf.to-array (io.read-file (string.copy artifact-path)))]
+    [component-id : String
+      (str_cat.str-cat
+        "gen:tlci:t.tlci:"
+        (string.int->string (tlci.tlci-content-hash (& image))))]
     (dependency_tlci.compiler-dependency-tlci-prepare-selected!
       state
       (& source-set)
-      (& artifact-path)
+      (& component-id)
       (& image))))
 
 (define (package-dependency-transition-capability
@@ -108,7 +113,9 @@
     (string.eq old.canonical-root rebuilt.canonical-root)
     (string.eq old.package-name rebuilt.package-name)
     (string.eq old.package-version rebuilt.package-version)
-    (string.eq old.artifact-path rebuilt.artifact-path)
+    (not (string.contains (& old.component-identity) "/"))
+    (not (string.contains (& rebuilt.component-identity) "/"))
+    (not (string.eq old.component-identity rebuilt.component-identity))
     (= old.source-digest stale.actual)
     (= rebuilt.source-digest stale.expected)
     (not (= old.source-digest rebuilt.source-digest))

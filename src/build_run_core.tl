@@ -1,4 +1,6 @@
 (import package_archive as pa)
+(import build_artifact_transaction as txn)
+(import build_consumer_snapshot as snap)
 (import build_package_generation as pg)
 (import stdlib.fs_rooted as rooted)
 (import toolchain_profile_revalidate as rv)
@@ -369,7 +371,7 @@
       (when
         (not (string.eq (& item.head) ""))
         (unless
-          (pg.current-archive? item)
+          (pg.verify-selected-archive? item)
           (return
             (Err
               (str_cat.str-cat
@@ -1428,13 +1430,173 @@
           text
           (& item.file)
           (& item.path)))
-      (set!
-        text
-        (runtime_common.compiler-backend-runtime-replace-ref
+      (let
+        [dir (fs.dirname (& item.file))]
+        (when
+          (string.contains (& dir) ".tl-snap-")
+          (set!
+            text
+            (runtime_common.compiler-backend-runtime-replace-ref
+              text
+              (& dir)
+              (& (fs.dirname (& item.path)))))))
+      (when
+        (and
+          (pa.under-path-dir? item)
+          (not (string.contains (& item.file) ".tl-snap-")))
+        (set!
           text
-          (& (pa.relative item))
-          (& (fs.basename (& item.path)))))))
+          (runtime_common.compiler-backend-runtime-replace-ref
+            text
+            (& (pa.relative item))
+            (& (fs.basename (& item.path))))))))
   text)
+
+(define (source-tool-snapshot-never-cancel) : bool
+  false)
+
+(defenum SourceToolArchiveSnapshot
+  (:cleanup drop-source-tool-archive-snapshot)
+  (NoArchiveSnapshot)
+  (LiveArchiveSnapshot snap.ConsumerSnapshot (:owned)))
+
+(defenum ResultSourceToolArchiveSnapshot
+  (:must-use)
+  (:cleanup drop-result-source-tool-archive-snapshot)
+  (Ok SourceToolArchiveSnapshot (:owned) SourceToolNativeLink)
+  (Err String))
+
+(define (source-tool-close-archive-snapshot!
+  [snapshot : SourceToolArchiveSnapshot]) : bool
+  (match snapshot
+    [(NoArchiveSnapshot) true]
+    [(LiveArchiveSnapshot live)
+      (let
+        [cleanup : snap.SnapshotCleanupReport (snap.close-snapshot! live)]
+        (snap.cleanup-ok? (& cleanup)))]))
+
+;; Materialize ONE ordered `#7664` consumer snapshot containing all verified
+;; package-generation dependency archives for an external linker invocation.
+;; Returns a cloned `SourceToolNativeLink` whose archive file paths point at
+;; the snapshot entries while leaving the caller's `link-inputs` untouched so
+;; scratch snapshot paths never enter records, catalog keys, freshness
+;; transcripts, diagnostics, or events.
+(define (source-tool-materialize-archive-snapshot!
+  [tools : (& native_tools.SourceToolBindings)]
+  [target : be_state.CompilerBackendTarget]
+  [obj-path : (& str)]
+  [link-inputs : (& SourceToolNativeLink)])
+  (:cold) : ResultSourceToolArchiveSnapshot
+  (let
+    [exec-inputs : SourceToolNativeLink
+      (clone-source-tool-link-inputs link-inputs)]
+    [rows : nlf.NativeLinkFacts (source-tool-link-rows link-inputs)]
+    [max-slots : i64 exec-inputs.facts.archives.items.len]
+    [ordered : (__tl_dyn-array i64) (__tl_make-array i64 max-slots)]
+    [count : i64 0]
+    (for [row (& rows.rows)]
+      (when
+        (nlf.native-link-kind? row (& (nlf.NativeLinkKind.Archive)))
+        (let
+          [slot : i64 (pa.find (& exec-inputs.facts.archives) (& row.value))]
+          (when
+            (and
+              (>= slot 0)
+              (not
+                (string.eq
+                  (&
+                    (array-ref exec-inputs.facts.archives.items.slots slot).head)
+                  "")))
+            (let
+              [seen? : bool false]
+              (for [k (iterator.range 0 count)]
+                (when (= (array-ref ordered k) slot) (set! seen? true)))
+              (unless seen? (set! (array-ref ordered count) slot) (+= count 1)))))))
+    (when
+      (= count 0)
+      (return
+        (ResultSourceToolArchiveSnapshot.Ok (NoArchiveSnapshot) exec-inputs)))
+    (let
+      [abs-obj : String
+        (native_tools.compiler-invocation-path obj-path (& tools.cwd))]
+      [scratch-parent : String (fs.dirname (& abs-obj))]
+      [cfg : snap.SnapshotConfig (snap.default-snapshot-config)]
+      (match (snap.begin-snapshot-session
+        (& scratch-parent)
+        (& cfg)
+        source-tool-snapshot-never-cancel)
+        [(SnapshotSessionErr _)
+          (ResultSourceToolArchiveSnapshot.Err
+            "Error: failed to create external linker archive snapshot")]
+        [(SnapshotSessionOk session0)
+          (let
+            [session : snap.SnapshotSession session0]
+            [windows? : bool (be_facts.compiler-backend-target-windows? target)]
+            (for [k (iterator.range 0 count)]
+              (let
+                [slot : i64 (array-ref ordered k)]
+                [item
+                  (& (array-ref exec-inputs.facts.archives.items.slots slot))]
+                (match (pg.open-selected-archive-generation! item)
+                  [(SelectedArchiveErr _)
+                    (let
+                      [_ : snap.SnapshotCleanupReport
+                        (snap.abort-snapshot-session! session)]
+                      (return
+                        (ResultSourceToolArchiveSnapshot.Err
+                          (str_cat.str-cat
+                            "build: missing or superseded library generation "
+                            (string.copy (& item.path))))))]
+                  [(SelectedArchiveOk rgen0)
+                    (let
+                      [rgen : txn.VerifiedSupportGeneration rgen0]
+                      [req : snap.SnapshotComponentRequest
+                        (snap.SnapshotComponentRequest
+                          (str_cat.str-cat
+                            "dep-archive-"
+                            (string.int->string k))
+                          "archive"
+                          (str_cat.str-cat
+                            "a"
+                            (string.int->string k)
+                            (if windows?
+                              ".lib"
+                              ".a"))
+                          (snap.ReadOnlyInput))]
+                      [rep : snap.SnapshotReport
+                        (snap.add-generation-component!
+                          (&mut session)
+                          (&mut rgen)
+                          (& req)
+                          source-tool-snapshot-never-cancel)]
+                      [_closed : rooted.Outcome
+                        (txn.close-verified-generation! rgen)]
+                      (unless
+                        (snap.report-ok? (& rep))
+                        (let
+                          [_ : snap.SnapshotCleanupReport
+                            (snap.abort-snapshot-session! session)]
+                          (return
+                            (ResultSourceToolArchiveSnapshot.Err
+                              (str_cat.str-cat
+                                "build: failed to materialize selected archive "
+                                (string.copy (& item.path))))))))])))
+            (match (snap.finalize-snapshot!
+              session
+              source-tool-snapshot-never-cancel)
+              [(SnapshotErr _)
+                (ResultSourceToolArchiveSnapshot.Err
+                  "Error: failed to finalize external linker archive snapshot")]
+              [(SnapshotOkResult snapshot)
+                (for [k (iterator.range 0 count)]
+                  (let
+                    [slot : i64 (array-ref ordered k)]
+                    (set!
+                      (array-ref exec-inputs.facts.archives.items.slots slot).file
+                      (string.copy (snap.snapshot-path-at (& snapshot) k)))))
+                (ResultSourceToolArchiveSnapshot.Ok
+                  (LiveArchiveSnapshot snapshot)
+                  exec-inputs)]))]))))
 
 (define (source-tool-run-command-for
   [tools : (& native_tools.SourceToolBindings)]
@@ -1470,9 +1632,9 @@
               (match (rv.acquire-beneath
                 (&
                   (native_tools.compiler-invocation-path
-                    (& (fs.dirname (& item.path)))
+                    (& (fs.dirname (& item.file)))
                     (& tools.cwd)))
-                (& (pa.relative item))
+                (& (fs.basename (& item.file)))
                 (byte_buf.as-mut-bytes (&mut buffer))
                 true
                 item.size
@@ -3381,18 +3543,42 @@
         (source-tool-explain-host-link!
           (& link-inputs)
           "external link mode selected"))
-      (source-tool-run-command-for
+      (match (source-tool-materialize-archive-snapshot!
         tools
         target
-        (try
-          (source-tool-linux-link-command
+        (& obj-path)
+        (& link-inputs))
+        [(Err why) (Err why)]
+        [(Ok archive-snapshot exec-inputs)
+          (match (source-tool-linux-link-command
             tools
             obj-path
             bin-path
-            (& link-inputs.facts)
-            true))
-        link-inputs
-        cancel)]
+            (& exec-inputs.facts)
+            true)
+            [(Err why)
+              (let
+                [_ : bool
+                  (source-tool-close-archive-snapshot! archive-snapshot)]
+                (Err why))]
+            [(Ok command)
+              (let
+                [run-result : SourceToolCommandStatus
+                  (source-tool-run-command-for
+                    tools
+                    target
+                    command
+                    exec-inputs
+                    cancel)]
+                [cleanup-ok? : bool
+                  (source-tool-close-archive-snapshot! archive-snapshot)]
+                (match run-result
+                  [(Ok)
+                    (if cleanup-ok?
+                      (Ok)
+                      (Err
+                        "Error: failed to clean external linker archive snapshot"))]
+                  [(Err message) (Err message)]))])])]
     [(link_classify.InternalStaticPe)
       (let
         [manifest-request : pe_manifest.Request
@@ -3514,70 +3700,96 @@
                   (& runtime)
                   (source-tool-windows-runtime true))))
             (try (source-tool-prepare-empty-dir (& link-cwd)))
-            (let
-              [plan-inputs : SourceToolNativeLink
-                (clone-source-tool-link-inputs (& link-inputs))]
-              [staged-paths : cli_svec.Vec (cli_svec.new)]
-              (match (source-tool-windows-stage-long-archives!
-                tools
-                (& obj-path)
-                (&mut plan-inputs)
-                (&mut staged-paths)
-                (cfg windows source-tool-windows-archive-max-path -1))
-                [(Err why)
-                  (source-tool-remove-link-files (& staged-paths))
-                  (return (Err why))]
-                [(Ok) unit])
-              (let
-                [link-plan-result : ResultWindowsSealedLinkPlan
-                  (source-tool-windows-link-plan
+            (match (source-tool-materialize-archive-snapshot!
+              tools
+              target
+              (& obj-path)
+              (& link-inputs))
+              [(Err why) (Err why)]
+              [(Ok archive-snapshot plan-inputs)
+                (let
+                  [staged-paths : cli_svec.Vec (cli_svec.new)]
+                  (match (source-tool-windows-stage-long-archives!
                     tools
-                    obj-path
-                    bin-path
-                    (& plan-inputs)
-                    debug?
-                    pdb-name
-                    true)]
-                (match link-plan-result
-                  [(Err why)
-                    (source-tool-remove-link-files (& staged-paths))
-                    (Err why)]
-                  [(Ok link-plan)
-                    (let
-                      [run-result : SourceToolCommandStatus
-                        (source-tool-run-command-for
-                          tools
-                          target
-                          link-plan.command
-                          link-inputs
-                          cancel)]
-                      (source-tool-remove-link-files (& staged-paths))
-                      (match run-result
-                        [(Ok)
-                          (when
-                            (and
-                              link-plan.sealed?
-                              link-plan.artifacts.ilk-disabled)
-                            (source-tool-remove-link-file
-                              (source-tool-replace-extension
-                                (string.copy
-                                  (& link-plan.artifacts.primary-out))
-                                ".ilk")))
-                          (Ok)]
-                        [(Err message)
-                          (when
-                            link-plan.sealed?
-                            (source-tool-remove-link-file
-                              (string.copy (& link-plan.artifacts.pdb-path)))
-                            (source-tool-remove-link-file
-                              (string.copy (& link-plan.artifacts.implib-path)))
-                            (source-tool-remove-link-file
-                              (string.copy (& link-plan.artifacts.exp-path))))
+                    (& obj-path)
+                    (&mut plan-inputs)
+                    (&mut staged-paths)
+                    (cfg windows source-tool-windows-archive-max-path -1))
+                    [(Err why)
+                      (let
+                        [_ : bool
+                          (source-tool-close-archive-snapshot! archive-snapshot)]
+                        (source-tool-remove-link-files (& staged-paths))
+                        (return
                           (Err
-                            (str_cat.str-cat
-                              message
-                              "\nnote: Windows external linker selected for "
-                              reason))]))]))))))]))
+                            (source-tool-link-diagnostic
+                              why
+                              (& plan-inputs.facts.archives)))))]
+                    [(Ok) unit])
+                  (let
+                    [link-plan-result : ResultWindowsSealedLinkPlan
+                      (source-tool-windows-link-plan
+                        tools
+                        obj-path
+                        bin-path
+                        (& plan-inputs)
+                        debug?
+                        pdb-name
+                        true)]
+                    (match link-plan-result
+                      [(Err why)
+                        (let
+                          [_ : bool
+                            (source-tool-close-archive-snapshot!
+                              archive-snapshot)]
+                          (source-tool-remove-link-files (& staged-paths))
+                          (Err
+                            (source-tool-link-diagnostic
+                              why
+                              (& plan-inputs.facts.archives))))]
+                      [(Ok link-plan)
+                        (let
+                          [run-result : SourceToolCommandStatus
+                            (source-tool-run-command-for
+                              tools
+                              target
+                              link-plan.command
+                              plan-inputs
+                              cancel)]
+                          [cleanup-ok? : bool
+                            (source-tool-close-archive-snapshot!
+                              archive-snapshot)]
+                          (source-tool-remove-link-files (& staged-paths))
+                          (match run-result
+                            [(Ok)
+                              (when
+                                (and
+                                  link-plan.sealed?
+                                  link-plan.artifacts.ilk-disabled)
+                                (source-tool-remove-link-file
+                                  (source-tool-replace-extension
+                                    (string.copy
+                                      (& link-plan.artifacts.primary-out))
+                                    ".ilk")))
+                              (if cleanup-ok?
+                                (Ok)
+                                (Err
+                                  "Error: failed to clean external linker archive snapshot"))]
+                            [(Err message)
+                              (when
+                                link-plan.sealed?
+                                (source-tool-remove-link-file
+                                  (string.copy (& link-plan.artifacts.pdb-path)))
+                                (source-tool-remove-link-file
+                                  (string.copy
+                                    (& link-plan.artifacts.implib-path)))
+                                (source-tool-remove-link-file
+                                  (string.copy (& link-plan.artifacts.exp-path))))
+                              (Err
+                                (str_cat.str-cat
+                                  message
+                                  "\nnote: Windows external linker selected for "
+                                  reason))]))])))]))))]))
 
 (define (source-tool-assemble-and-link
   [tools : (& native_tools.SourceToolBindings)]
