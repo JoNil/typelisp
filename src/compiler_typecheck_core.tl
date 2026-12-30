@@ -126901,15 +126901,26 @@
       [d (macro-scope-data ctx)]
       (effect_words.get (& d.scope-nodes) (+ (* scope-id 8) field) -1))))
 
-(define (macro-scope-id-for [ctx : TcContext] [owner-mod : i64] [name : i64]) : i64
-  (if (or (< name 0) (= ctx.shared 0))
+(define (macro-scope-id-for-sites
+  [sites-address : i64]
+  [owner-mod : i64]
+  [name : i64]) : i64
+  (if (or (= sites-address 0) (< name 0))
     -1
     (let
-      [d (macro-scope-data ctx)]
+      [d (tc-macro-call-site-state-data (TcMacroCallSiteState sites-address))]
       [k (ci.intern-composite-pair-id (macro-source-module-id owner-mod) name)]
       (match (tc_i64_i64_map.get (& d.macro-scopes) k)
         [(LookupFound v) v]
         [(LookupMissing) -1]))))
+
+(define (macro-scope-id-for [ctx : TcContext] [owner-mod : i64] [name : i64]) : i64
+  (if (= ctx.shared 0)
+    -1
+    (macro-scope-id-for-sites
+      (tc-job-state-macro-call-sites (tc-context-job-state ctx)).address
+      owner-mod
+      name)))
 
 (define (macro-scope-base-template-module-id
   [ctx : TcContext]
