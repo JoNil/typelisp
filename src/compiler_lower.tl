@@ -15501,7 +15501,7 @@
                             next-types
                             name
                             ty
-                            (lower-context-expr-get ctx init)))]
+                            init))]
                       [(Err _) (set! scan.facts.complete false)])
                     (set!
                       next-env
@@ -15511,10 +15511,10 @@
         (match payload
           [(Match source arms)
             (lower-exposure-walk-id! scan env type-env source)
-            (match (lower-expr-result-type-or-check
+            (match (lower-expr-result-type-or-check-id
               (LowerExprScope ctx env type-env)
               state
-              (& (lower-context-expr-get ctx source)))
+              source)
               [(Ok ty)
                 (for [index (iterator.range 0 arms.len)]
                   (match (ast.ast-match-arm-list-get
@@ -26124,12 +26124,10 @@
                 (& (Var alias-name))
                 (& (ast.ast-type-list-new))))))))))
 
-(define (lower-cleanup-name-id-from-expr [cleanup : (& cleanup ast.AstExpr)]) : tc_core.ResultTcExprId
-  (let
-    [uview (ast.ast-expr-unspan-view cleanup)]
-    (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(Var name) (Ok name)]
-      [_ (Err "lower: resource cleanup must be a direct function name")])))
+(define (lower-cleanup-name-id [ctx : tc_core.TcContext] [cleanup-id : i64]) : tc_core.ResultTcExprId
+  (match (ast.ast-expr-unspan-owned (lower-context-expr-get ctx cleanup-id))
+    [(Var name) (Ok name)]
+    [_ (Err "lower: resource cleanup must be a direct function name")]))
 
 (define (lower-emit-cleanup-call
   [scope : LowerExprScope]
@@ -29232,14 +29230,14 @@
       [(Var name)
         (match (tc_core.tc-lookup-id type-env name)
           [(Ok ty) (Ok ty)]
-          [(Err _) (tc_core.tc-call-arg-expr-type ctx type-env effective-arg)])]
+          [(Err _) (tc_core.tc-call-arg-expr-type ctx type-env arg-id)])]
       [_
         (lower-checked-type-or-query
           ctx
           (lower-checked-type-key-id ctx arg-id)
           ast.AstMaybeType.No
           false
-          (tc_core.tc-call-arg-expr-type ctx type-env effective-arg))])))
+          (tc_core.tc-call-arg-expr-type ctx type-env arg-id))])))
 
 ;; Lower one checked call argument or constructor operand to a value of its
 ;; formal type. The checker accepts a whole fixed-array reference for a Slice
@@ -31653,12 +31651,7 @@
               [(Err _) unit]))])
       (lower-query-with-visible-lifetimes
         type-env
-        (tc_core.tc-binop-expr-types
-          ctx
-          type-env
-          op
-          (tc_core.tc-context-expr-get ctx left-node)
-          (tc_core.tc-context-expr-get ctx right-node))))))
+        (tc_core.tc-binop-expr-types ctx type-env op left-node right-node)))))
 
 (define (lower-unop-type-with-result
   [scope : LowerExprScope]
@@ -31827,6 +31820,7 @@
                 ctx
                 type-env
                 resolved
+                init-id
                 (& init-expr))))]
         (Ok (tc_core.tc-let-binding-plain-bind-type ctx resolved source-ty))))))
 
@@ -34326,7 +34320,7 @@
     [(PtrAddrOf place-box)
       (let
         [place : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx place-box)]
-        (match (tc_core.tc-ptr-addr-of-place scope.ctx scope.type-env (& place))
+        (match (tc_core.tc-ptr-addr-of-place scope.ctx scope.type-env place-box)
           [(Ok _)
             (match (try
               (match (ast.ast-expr-unspan-owned place)
@@ -41662,7 +41656,7 @@
                 scope.type-env
                 params
                 maybe-ret
-                (lower-context-expr-get scope.ctx body-box)))
+                body-box))
               [(Ok fn-ty)
                 (let
                   [first-var : i64 (lower-state-next-var state)]
@@ -46745,10 +46739,7 @@
     [(Ok receiver-ty) (tc_core.ResultTcType.Ok receiver-ty)]
     ;; A raw-pointer `deref` has a type only as a field receiver.
     [(Err _)
-      (tc_core.tc-field-receiver-type
-        scope.ctx
-        scope.type-env
-        (lower-context-expr-get scope.ctx receiver-id))])
+      (tc_core.tc-field-receiver-type scope.ctx scope.type-env receiver-id)])
     [(Ok receiver-ty)
       (if (ast.ast-tuple-set-field-id? field-id)
         (lower-tuple-set
@@ -48400,7 +48391,7 @@
                           scope.type-env
                           name-id
                           source-ty
-                          init)]
+                          init-box)]
                       ;; A copy or an adopted temporary is a fresh root
                       ;; made by this initializer; the binding becomes
                       ;; its only owner. A binding sharing existing
@@ -48639,152 +48630,143 @@
       index
       (ast.ast-resource-binding-fallback))
       [(Binding name init-box cleanup-box move-aware?)
-        (let
-          [cleanup : ast.AstExpr
-            (tc_core.tc-context-expr-get scope.ctx cleanup-box)]
-          (match (tc_core.tc-resource-cleanup-resource-type
-            scope.ctx
-            scope.type-env
-            (& cleanup))
-            [(Ok expected-init-ty)
-              (match (try
-                (lower-resource-init
-                  scope
-                  state
-                  name
-                  init-box
-                  (& (tc_core.tc-type-without-regions expected-init-ty))
-                  bindings
-                  (+ index 1)
-                  body))
-                [(Expr init-state init-value init-ty)
-                  ;; A diverging initializer is an exit: its owner is never
-                  ;; initialized, and what follows it is unreachable (as
-                  ;; after a diverging form in `lower-begin-at`).
-                  (when
-                    (lower-never-type? (& init-ty))
-                    (return (Ok (Diverged init-state))))
-                  (match (lower-cleanup-name-id-from-expr cleanup)
-                    [(Ok cleanup-name-id)
-                      (let
-                        [binding-ty : ast.AstType
-                          (tc_core.tc-type-without-regions init-ty)]
-                        [binding-ir-ty : ast.AstType
-                          (lower-one-word-register-storage-type
-                            scope.ctx
-                            binding-ty)]
-                        (match (lower-state-alloc-var init-state)
-                          [(Alloc allocated var-id)
-                            (let
-                              [hidden-name-id : i64
-                                (cis.intern-lower-private-identity-raw
-                                  (lower-cleanup-hidden-name-id
+        (match (tc_core.tc-resource-cleanup-resource-type
+          scope.ctx
+          scope.type-env
+          cleanup-box)
+          [(Ok expected-init-ty)
+            (match (try
+              (lower-resource-init
+                scope
+                state
+                name
+                init-box
+                (& (tc_core.tc-type-without-regions expected-init-ty))
+                bindings
+                (+ index 1)
+                body))
+              [(Expr init-state init-value init-ty)
+                ;; A diverging initializer is an exit: its owner is never
+                ;; initialized, and what follows it is unreachable (as
+                ;; after a diverging form in `lower-begin-at`).
+                (when
+                  (lower-never-type? (& init-ty))
+                  (return (Ok (Diverged init-state))))
+                (match (lower-cleanup-name-id scope.ctx cleanup-box)
+                  [(Ok cleanup-name-id)
+                    (let
+                      [binding-ty : ast.AstType
+                        (tc_core.tc-type-without-regions init-ty)]
+                      [binding-ir-ty : ast.AstType
+                        (lower-one-word-register-storage-type
+                          scope.ctx
+                          binding-ty)]
+                      (match (lower-state-alloc-var init-state)
+                        [(Alloc allocated var-id)
+                          (let
+                            [hidden-name-id : i64
+                              (cis.intern-lower-private-identity-raw
+                                (lower-cleanup-hidden-name-id allocated var-id))]
+                            [resource-state : LowerState
+                              (lower-state-emit
+                                (lower-mark-loop-borrowed-home!
+                                  scope.ctx
+                                  (lower-exposure-seed
                                     allocated
-                                    var-id))]
-                              [resource-state : LowerState
-                                (lower-state-emit
-                                  (lower-mark-loop-borrowed-home!
-                                    scope.ctx
-                                    (lower-exposure-seed
-                                      allocated
-                                      -1
-                                      init-box
-                                      name
-                                      var-id)
-                                    name
-                                    var-id
-                                    (& binding-ty))
-                                  (Mov var-id init-value binding-ir-ty))]
-                              [resource-env : sym_i64_env.SymI64Env
-                                (sym_i64_env.sym-i64-bind-id
-                                  (sym_i64_env.sym-i64-bind-id
-                                    scope.env
+                                    -1
+                                    init-box
                                     name
                                     var-id)
-                                  hidden-name-id
-                                  var-id)]
-                              [resource-type-env : tc_core.TcTypeEnv
-                                (tc_core.tc-bind-id
-                                  (tc_core.tc-bind-id
-                                    scope.type-env
-                                    hidden-name-id
-                                    (deref (& binding-ty)))
                                   name
-                                  binding-ty)]
-                              [cleanup-bound : LowerResourceCleanupBinding
-                                (try
-                                  (lower-resource-cleanup-binding
-                                    scope
-                                    resource-state
-                                    resource-env
-                                    resource-type-env
-                                    cleanup-box
-                                    cleanup-name-id))]
-                              (match cleanup-bound
-                                [(Binding
-                                    bound-state
-                                    bound-env
-                                    base-type-env
-                                    effective-cleanup-id)
-                                  (if move-aware?
-                                    (match (lower-state-alloc-var bound-state)
-                                      [(Alloc live-state live-var-id)
-                                        (let
-                                          [live-name-id : i64
-                                            (cis.intern-lower-private-identity-raw
-                                              (lower-cleanup-live-name-id
-                                                live-state
-                                                var-id))]
-                                          [move-aware-type-env : tc_core.TcTypeEnv
-                                            (lower-type-env-push-move-aware-cleanup
+                                  var-id
+                                  (& binding-ty))
+                                (Mov var-id init-value binding-ir-ty))]
+                            [resource-env : sym_i64_env.SymI64Env
+                              (sym_i64_env.sym-i64-bind-id
+                                (sym_i64_env.sym-i64-bind-id
+                                  scope.env
+                                  name
+                                  var-id)
+                                hidden-name-id
+                                var-id)]
+                            [resource-type-env : tc_core.TcTypeEnv
+                              (tc_core.tc-bind-id
+                                (tc_core.tc-bind-id
+                                  scope.type-env
+                                  hidden-name-id
+                                  (deref (& binding-ty)))
+                                name
+                                binding-ty)]
+                            [cleanup-bound : LowerResourceCleanupBinding
+                              (try
+                                (lower-resource-cleanup-binding
+                                  scope
+                                  resource-state
+                                  resource-env
+                                  resource-type-env
+                                  cleanup-box
+                                  cleanup-name-id))]
+                            (match cleanup-bound
+                              [(Binding
+                                  bound-state
+                                  bound-env
+                                  base-type-env
+                                  effective-cleanup-id)
+                                (if move-aware?
+                                  (match (lower-state-alloc-var bound-state)
+                                    [(Alloc live-state live-var-id)
+                                      (let
+                                        [live-name-id : i64
+                                          (cis.intern-lower-private-identity-raw
+                                            (lower-cleanup-live-name-id
                                               live-state
-                                              base-type-env
-                                              hidden-name-id
-                                              effective-cleanup-id
-                                              live-name-id)]
-                                          (lower-resource-bindings-at
-                                            (LowerExprScope
-                                              scope.ctx
-                                              (sym_i64_env.sym-i64-bind-id
-                                                bound-env
-                                                live-name-id
-                                                live-var-id)
-                                              move-aware-type-env)
-                                            (lower-state-emit
-                                              live-state
-                                              (Mov
-                                                live-var-id
-                                                (Bool true)
-                                                (Bool)))
-                                            bindings
-                                            body
-                                            (lower-cleanup-stack-push-move-aware
-                                              cleanups
-                                              hidden-name-id
-                                              effective-cleanup-id
-                                              live-name-id)
-                                            (+ index 1)))])
-                                    (lower-resource-bindings-at
-                                      (LowerExprScope
-                                        scope.ctx
-                                        bound-env
-                                        (lower-type-env-push-cleanup
-                                          bound-state
-                                          base-type-env
-                                          hidden-name-id
-                                          effective-cleanup-id))
-                                      bound-state
-                                      bindings
-                                      body
-                                      (lower-cleanup-stack-push
-                                        cleanups
+                                              var-id))]
+                                        [move-aware-type-env : tc_core.TcTypeEnv
+                                          (lower-type-env-push-move-aware-cleanup
+                                            live-state
+                                            base-type-env
+                                            hidden-name-id
+                                            effective-cleanup-id
+                                            live-name-id)]
+                                        (lower-resource-bindings-at
+                                          (LowerExprScope
+                                            scope.ctx
+                                            (sym_i64_env.sym-i64-bind-id
+                                              bound-env
+                                              live-name-id
+                                              live-var-id)
+                                            move-aware-type-env)
+                                          (lower-state-emit
+                                            live-state
+                                            (Mov live-var-id (Bool true) (Bool)))
+                                          bindings
+                                          body
+                                          (lower-cleanup-stack-push-move-aware
+                                            cleanups
+                                            hidden-name-id
+                                            effective-cleanup-id
+                                            live-name-id)
+                                          (+ index 1)))])
+                                  (lower-resource-bindings-at
+                                    (LowerExprScope
+                                      scope.ctx
+                                      bound-env
+                                      (lower-type-env-push-cleanup
+                                        bound-state
+                                        base-type-env
                                         hidden-name-id
-                                        effective-cleanup-id)
-                                      (+ index 1)))]))]))]
-                    [(Err message)
-                      (Err (lower-err-at-id scope.ctx cleanup-box message))])])]
-            [(Err message)
-              (Err (lower-err-at-id scope.ctx cleanup-box message))]))])))
+                                        effective-cleanup-id))
+                                    bound-state
+                                    bindings
+                                    body
+                                    (lower-cleanup-stack-push
+                                      cleanups
+                                      hidden-name-id
+                                      effective-cleanup-id)
+                                    (+ index 1)))]))]))]
+                  [(Err message)
+                    (Err (lower-err-at-id scope.ctx cleanup-box message))])])]
+          [(Err message) (Err (lower-err-at-id scope.ctx cleanup-box message))])])))
 
 (define (lower-with-resource
   [scope : LowerExprScope]
@@ -76617,7 +76599,7 @@
         state
         bindings
         type-env
-        (tc_core.tc-context-expr-get ctx transparent)
+        transparent
         span))))
 
 (define (lower-pointer-proof-source-path
@@ -76641,113 +76623,141 @@
   [state : LowerState]
   [bindings : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
-  [expr : ast.AstExpr]
+  [expr-id : i64]
   [span : ir.CompilerMaybeSourceSpan]) : pointer_proof.PointerProofRef
-  (match (& expr)
-    [(MacroExpansion inner _ _)
-      (lower-pointer-proof-capture-id
-        input
-        ctx
-        state
-        bindings
-        type-env
-        inner
-        span)]
-    [_
-      (let
-        [ty : pointer_proof.PointerProofType
-          (match (lower-expr-result-type-or-check
-            (LowerExprScope ctx bindings type-env)
-            state
-            (& expr))
-            [(Ok source-ty) (lower-pointer-proof-type ctx (& source-ty))]
-            [(Err _) Missing])]
-        [operation : pointer_proof.PointerProofOperation
-          (lower-pointer-proof-operation
-            (LowerExprScope ctx bindings type-env)
-            state
-            (& expr)
-            ty)]
-        [operands : proof_refs.Vec
-          (pointer_proof.pointer-proof-input-operands input)]
-        [function : ir.CompilerIrSymbolId
-          (ir.compiler-ir-symbol-typed-id
-            (lower-state-current-function-id state))]
-        (match (& expr)
-          [(Let payload)
-            (match payload
-              [(Let lets body)
-                (let
-                  [local-bindings : sym_i64_env.SymI64Env bindings]
-                  [local-types : tc_core.TcTypeEnv type-env]
-                  (for [index
-                    (iterator.range 0 (ast.ast-let-binding-list-len lets))]
-                    (match (ast.ast-let-binding-list-get
-                      lets
-                      index
-                      (ast.ast-let-binding-fallback))
-                      [(Binding name maybe-ty init)
-                        (let
-                          [value : pointer_proof.PointerProofRef
-                            (lower-pointer-proof-capture-id
-                              input
-                              ctx
-                              state
-                              local-bindings
-                              local-types
-                              init
-                              span)]
-                          [edges : proof_refs.Vec
-                            (pointer_proof.pointer-proof-input-operands input)]
-                          [binding-type : tc_core.ResultTcType
-                            (lower-query-with-visible-lifetimes
-                              local-types
-                              (tc_core.tc-let-binding-plain-type
+  (let
+    [expr : ast.AstExpr (lower-context-expr-get ctx expr-id)]
+    (match (& expr)
+      [(MacroExpansion inner _ _)
+        (lower-pointer-proof-capture-id
+          input
+          ctx
+          state
+          bindings
+          type-env
+          inner
+          span)]
+      [_
+        (let
+          [ty : pointer_proof.PointerProofType
+            (match (lower-expr-result-type-or-check-id
+              (LowerExprScope ctx bindings type-env)
+              state
+              expr-id)
+              [(Ok source-ty) (lower-pointer-proof-type ctx (& source-ty))]
+              [(Err _) Missing])]
+          [operation : pointer_proof.PointerProofOperation
+            (lower-pointer-proof-operation
+              (LowerExprScope ctx bindings type-env)
+              state
+              (& expr)
+              ty)]
+          [operands : proof_refs.Vec
+            (pointer_proof.pointer-proof-input-operands input)]
+          [function : ir.CompilerIrSymbolId
+            (ir.compiler-ir-symbol-typed-id
+              (lower-state-current-function-id state))]
+          (match (& expr)
+            [(Let payload)
+              (match payload
+                [(Let lets body)
+                  (let
+                    [local-bindings : sym_i64_env.SymI64Env bindings]
+                    [local-types : tc_core.TcTypeEnv type-env]
+                    (for [index
+                      (iterator.range 0 (ast.ast-let-binding-list-len lets))]
+                      (match (ast.ast-let-binding-list-get
+                        lets
+                        index
+                        (ast.ast-let-binding-fallback))
+                        [(Binding name maybe-ty init)
+                          (let
+                            [value : pointer_proof.PointerProofRef
+                              (lower-pointer-proof-capture-id
+                                input
                                 ctx
+                                state
+                                local-bindings
                                 local-types
-                                (tc_core.tc-let-binding-resolve-maybe-type
+                                init
+                                span)]
+                            [edges : proof_refs.Vec
+                              (pointer_proof.pointer-proof-input-operands input)]
+                            [binding-type : tc_core.ResultTcType
+                              (lower-query-with-visible-lifetimes
+                                local-types
+                                (tc_core.tc-let-binding-plain-type
                                   ctx
                                   local-types
-                                  maybe-ty)
-                                (& (lower-context-expr-get ctx init))))]
-                          (pointer_proof.pointer-proof-input-push-operand!
-                            input
-                            (&mut edges)
-                            value)
-                          (match binding-type
-                            [(Ok source-ty)
-                              (let
-                                [binding : pointer_proof.PointerProofRef
-                                  (pointer_proof.pointer-proof-input-push!
-                                    input
-                                    function
-                                    Binding
-                                    (lower-pointer-proof-type ctx (& source-ty))
-                                    edges
-                                    (lower-pointer-proof-source-path
-                                      input
-                                      state)
-                                    span)]
-                                (pointer_proof.pointer-proof-input-push-operand!
-                                  input
-                                  (&mut operands)
-                                  binding)
-                                (set!
-                                  local-bindings
-                                  (sym_i64_env.sym-i64-bind-id
-                                    local-bindings
-                                    name
-                                    binding.index))
-                                (set!
-                                  local-types
-                                  (tc_core.tc-bind-id
+                                  (tc_core.tc-let-binding-resolve-maybe-type
+                                    ctx
                                     local-types
-                                    name
-                                    source-ty)))]
-                            [(Err _)
-                              (pointer_proof.pointer-proof-input-fail!
-                                input
-                                "pointer proof: missing binding type")]))]))
+                                    maybe-ty)
+                                  init
+                                  (& (lower-context-expr-get ctx init))))]
+                            (pointer_proof.pointer-proof-input-push-operand!
+                              input
+                              (&mut edges)
+                              value)
+                            (match binding-type
+                              [(Ok source-ty)
+                                (let
+                                  [binding : pointer_proof.PointerProofRef
+                                    (pointer_proof.pointer-proof-input-push!
+                                      input
+                                      function
+                                      Binding
+                                      (lower-pointer-proof-type
+                                        ctx
+                                        (& source-ty))
+                                      edges
+                                      (lower-pointer-proof-source-path
+                                        input
+                                        state)
+                                      span)]
+                                  (pointer_proof.pointer-proof-input-push-operand!
+                                    input
+                                    (&mut operands)
+                                    binding)
+                                  (set!
+                                    local-bindings
+                                    (sym_i64_env.sym-i64-bind-id
+                                      local-bindings
+                                      name
+                                      binding.index))
+                                  (set!
+                                    local-types
+                                    (tc_core.tc-bind-id
+                                      local-types
+                                      name
+                                      source-ty)))]
+                              [(Err _)
+                                (pointer_proof.pointer-proof-input-fail!
+                                  input
+                                  "pointer proof: missing binding type")]))]))
+                    (pointer_proof.pointer-proof-input-push-operand!
+                      input
+                      (&mut operands)
+                      (lower-pointer-proof-capture-id
+                        input
+                        ctx
+                        state
+                        local-bindings
+                        local-types
+                        body
+                        span)))])]
+            [_
+              (let
+                [child-env : tc_core.TcTypeEnv
+                  (match (& expr)
+                    [(Unsafe _) (tc_core.tc-enter-unsafe type-env)]
+                    [_ type-env])]
+                [start : i64
+                  (match (& expr)
+                    [(Call _ _) 1]
+                    [_ 0])]
+                [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
+                (for [index (iterator.range start children.len)]
                   (pointer_proof.pointer-proof-input-push-operand!
                     input
                     (&mut operands)
@@ -76755,41 +76765,18 @@
                       input
                       ctx
                       state
-                      local-bindings
-                      local-types
-                      body
-                      span)))])]
-          [_
-            (let
-              [child-env : tc_core.TcTypeEnv
-                (match (& expr)
-                  [(Unsafe _) (tc_core.tc-enter-unsafe type-env)]
-                  [_ type-env])]
-              [start : i64
-                (match (& expr)
-                  [(Call _ _) 1]
-                  [_ 0])]
-              [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
-              (for [index (iterator.range start children.len)]
-                (pointer_proof.pointer-proof-input-push-operand!
-                  input
-                  (&mut operands)
-                  (lower-pointer-proof-capture-id
-                    input
-                    ctx
-                    state
-                    bindings
-                    child-env
-                    (ast.ast-expr-list-get (& children) index -1)
-                    span))))])
-        (pointer_proof.pointer-proof-input-push!
-          input
-          function
-          operation
-          ty
-          operands
-          (lower-pointer-proof-source-path input state)
-          span))]))
+                      bindings
+                      child-env
+                      (ast.ast-expr-list-get (& children) index -1)
+                      span))))])
+          (pointer_proof.pointer-proof-input-push!
+            input
+            function
+            operation
+            ty
+            operands
+            (lower-pointer-proof-source-path input state)
+            span))])))
 
 (define (lower-pointer-proof-capture-function!
   [ctx : tc_core.TcContext]
