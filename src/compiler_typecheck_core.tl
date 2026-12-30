@@ -25290,46 +25290,55 @@
       (tc-type-render (tc-resolve-type ctx (deref declared-ret)))
       "` holds a reference but declares no lifetimes; declare them with (:lifetimes ...)")))
 
-;; Both ends of a call use the declaration. A tag tied to an input
-;; reference denotes a loan unless an arena formal promises storage
-;; there. Substitution can identify the two lifetimes at the call site.
+;; Both ends of a call use the declaration. A tag tied to an input reference
+;; denotes a loan unless an arena formal promises storage there.
+(define (tc-selected-loan-region-in
+  [ctx : TcContext]
+  [args : i64]
+  [decl : (& decl ast.AstType)]
+  [inst : (& inst ast.AstType)]) : i64
+  (match decl
+    [(ast.AstType.Region region inner)
+      (match inst
+        [(ast.AstType.Region inst-region inst-inner)
+          (cond
+            [(tc-type-copyable-ref? ctx decl) -1]
+            [(and
+                (tc-type-list-lifetime-use?
+                  ctx
+                  args
+                  region
+                  TcLifetimeUse.Reference
+                  Nil)
+                (not
+                  (tc-type-list-lifetime-use?
+                    ctx
+                    args
+                    region
+                    TcLifetimeUse.Brand
+                    Nil)))
+              inst-region]
+            [else
+              (tc-selected-loan-region-in
+                ctx
+                args
+                (& (ast.ty-node-get inner))
+                (& (ast.ty-node-get inst-inner)))])]
+        [_ -1])]
+    [_ -1]))
+
 (define (tc-selected-loan-type?
   [ctx : TcContext]
   [params : i64]
   [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(ast.AstType.Region region _)
-      (and
-        (not (tc-type-copyable-ref? ctx ty))
-        (tc-type-list-lifetime-use?
-          ctx
-          params
-          region
-          TcLifetimeUse.Reference
-          Nil)
-        (not
-          (tc-type-list-lifetime-use? ctx params region TcLifetimeUse.Brand Nil)))]
-    [_ false]))
+  (>= (tc-selected-loan-region-in ctx params ty ty) 0))
 
 ;; Index -1 selects the result, other indices select a parameter.
 (define (tc-selected-signature-view?
   [ctx : TcContext]
   [signature : (& signature ast.AstType)]
   [index : i64]) : bool
-  (match signature
-    [(Func params ret)
-      (match (ast.ast-ty-func-declaration params ret)
-        [(Func args result)
-          (tc-selected-loan-type?
-            ctx
-            args
-            (&
-              (ast.ty-node-get
-                (if (< index 0)
-                  result
-                  (ast.ty-node-list-get args index)))))]
-        [_ false])]
-    [_ false]))
+  (>= (tc-selected-signature-loan-region ctx signature index) 0))
 
 ;; The region owning the loan at slot INDEX (-1 for result, 0..arity-1 for a
 ;; parameter) of SIGNATURE when that slot is a loan, or -1 otherwise.
@@ -25340,17 +25349,25 @@
   [ctx : TcContext]
   [signature : (& signature ast.AstType)]
   [index : i64]) : i64
-  (if (tc-selected-signature-view? ctx signature index)
-    (match signature
-      [(Func params ret)
-        (match (ast.ty-node-get
-          (if (< index 0)
-            ret
-            (ast.ty-node-list-get params index)))
-          [(ast.AstType.Region region _) region]
-          [_ -1])]
-      [_ -1])
-    -1))
+  (match signature
+    [(Func params ret)
+      (match (ast.ast-ty-func-declaration params ret)
+        [(Func args result)
+          (tc-selected-loan-region-in
+            ctx
+            args
+            (&
+              (ast.ty-node-get
+                (if (< index 0)
+                  result
+                  (ast.ty-node-list-get args index))))
+            (&
+              (ast.ty-node-get
+                (if (< index 0)
+                  ret
+                  (ast.ty-node-list-get params index)))))]
+        [_ -1])]
+    [_ -1]))
 
 ;; Whether ACTUAL's callback loan slots match EXPECTED's when both sides share
 ;; equal reference-lifetime structure (`tc-type-eq-ref`).
@@ -27771,32 +27788,55 @@
     [(tc-enum-shaped-type? (& (tc-resolve-type-ref ctx ty))) 1]
     [else 2]))
 
-;; The region `r` of a type `(in r (&mut r T))`: an exclusive reference tagged
-;; with its own lifetime. A region tag is spelled or inferred as one, so any
-;; other type needs no resolution.
+;; The region `r` of a type `(in r ... (in r (&mut r T)))`: an exclusive
+;; reference wrapped in one or more region tags all matching its own lifetime.
+;; A region tag is spelled or inferred as one, so any other type needs no
+;; resolution.
 (define (tc-selected-handle-region
   [ctx : TcContext]
   [type : (& type ast.AstType)]) : TcSelectedMaybeRegion
   (match type
     [(ast.AstType.Region _ _)
-      (let
-        [resolved : ast.AstType (tc-resolve-type ctx (deref type))]
-        (match (& resolved)
-          [(ast.AstType.Region region inner)
-            (match (ast.ty-node-get inner)
+      (match (tc-resolve-type ctx (deref type))
+        [(ast.AstType.Region region inner)
+          (let
+            [cur : ast.AstType (ast.ty-node-get inner)]
+            (while (match (& cur)
+              [(ast.AstType.Region r next)
+                (when (!= r region) (return TcSelectedMaybeRegion.No))
+                (set! cur (ast.ty-node-get next))
+                true]
+              [_ false])
+              unit)
+            (match (& cur)
               [(ast.AstType.MutRef lifetime _)
                 (if (= lifetime region)
                   (TcSelectedMaybeRegion.Some region)
                   TcSelectedMaybeRegion.No)]
-              [_ TcSelectedMaybeRegion.No])]
-          [_ TcSelectedMaybeRegion.No]))]
+              [_ TcSelectedMaybeRegion.No]))]
+        [_ TcSelectedMaybeRegion.No])]
     [_ TcSelectedMaybeRegion.No]))
 
-;; Whether `type` is `(in r (&mut r T))` whose region `r` is one of the body's
-;; arena regions. The graph erases that tag (`tc-selected-arena-erase`), so a
-;; binder of this type that owns its value holds the exclusive reference
-;; itself. The reference's own lifetime is the tag's region, so the plain
-;; `(&mut r T)` a whole read yields still ends with `r`.
+;; Whether every outer `AstType.Region` tag on `ty` is an arena region.
+(define (tc-selected-outer-regions-arena?
+  [ctx : TcContext]
+  [regions : (& regions (__tl_dyn-array i64))]
+  [ty : (& ty ast.AstType)]) : bool
+  (match ty
+    [(ast.AstType.Region region inner)
+      (and
+        (tc-selected-arena-region-in? ctx regions region)
+        (tc-selected-outer-regions-arena?
+          ctx
+          regions
+          (& (ast.ty-node-get inner))))]
+    [_ true]))
+
+;; Whether `type` is `(in r ... (in r (&mut r T)))` whose region `r` is one of
+;; the body's arena regions. The graph erases those tags
+;; (`tc-selected-arena-erase`), so a binder of this type that owns its value
+;; holds the exclusive reference itself. The reference's own lifetime is every
+;; tag's region, so the plain `(&mut r T)` a whole read yields still ends with `r`.
 (define (tc-selected-branded-handle-type?
   [ctx : TcContext]
   [store : (& store typed.TypedStore)]
@@ -28078,7 +28118,12 @@
             [(typed.TypedOperation.Primitive primitive)
               (if arena?
                 (tc-selected-primitive-source-form (& primitive))
-                0)]
+                (match (& primitive)
+                  [(typed.TypedPrimitive.Builtin code _)
+                    (if (= code (tc-selected-form-code-in-arena))
+                      2
+                      0)]
+                  [_ 0]))]
             [(typed.TypedOperation.Borrow mutable?)
               (if mutable?
                 1
@@ -28193,10 +28238,12 @@
       (match (ast.ast-ty-func-declaration params ret)
         [(ast.AstType.Func args result)
           (let
-            [type : ast.AstType (tc-resolve-type ctx (ast.ty-node-get result))]
-            (match (& type)
+            [cur-type : ast.AstType
+              (tc-resolve-type ctx (ast.ty-node-get result))]
+            [cur-given : ast.AstType (deref given)]
+            (while (match (& cur-type)
               [(ast.AstType.Region region inner)
-                (and
+                (unless
                   (or
                     (tc-type-list-lifetime-use?
                       ctx
@@ -28210,7 +28257,7 @@
                     ;; leaves a body as an arena's value (E0208). Any other
                     ;; region no parameter mentions is not known.
                     (and
-                      (match given
+                      (match (& cur-given)
                         [(ast.AstType.Region arena _)
                           (tc-selected-arena-region-in? ctx regions arena)]
                         [_ false])
@@ -28223,9 +28270,18 @@
                             region
                             TcLifetimeUse.Reference
                             Nil)))))
-                  (not
-                    (tc-selected-type-contains-view? (ast.ty-node-get inner))))]
-              [_ (not (tc-selected-type-contains-view? type))]))]
+                  (return false))
+                (set! cur-type (ast.ty-node-get inner))
+                (set!
+                  cur-given
+                  (match (& cur-given)
+                    [(ast.AstType.Region _ next-given)
+                      (ast.ty-node-get next-given)]
+                    [_ cur-given]))
+                true]
+              [_ false])
+              unit)
+            (not (tc-selected-type-contains-view? cur-type)))]
         [_ false])]
     [_ false]))
 
@@ -28281,10 +28337,6 @@
     bind)
   (let
     [resolved : ast.AstType (tc-resolve-type-ref ctx type)]
-    [region : i64
-      (match (& resolved)
-        [(ast.AstType.Region region _) region]
-        [_ (return (TcSelectedCounted.Counted 0 sink))])]
     (unless
       (tc-selected-tagged-value-type? ctx (& resolved))
       (return (TcSelectedCounted.Counted 0 sink)))
@@ -28296,13 +28348,10 @@
         (let
           [owns? : bool
             (and
-              (or
-                (tc-selected-arena-region? env region)
-                (typed.typed-arena-region? cap.store region)
-                (tc-selected-arena-region-in?
-                  ctx
-                  (& (tc-selected-no-i64s))
-                  region))
+              (tc-selected-outer-regions-arena?
+                ctx
+                (& (typed.typed-arena-regions-copy cap.store))
+                (& (tc-selected-strip-arena-tags-ref ctx env (& resolved))))
               (match (tc-selected-binding-find!
                 cap.store
                 cap.lease
@@ -28903,18 +28952,17 @@
                       [type : ast.AstType type]
                       (match (& type)
                         [(ast.AstType.Region region _)
-                          (if (let
-                            [path : i64
+                          (if (and
+                            (!=
                               (tc-selected-place-deref-kind!
                                 cap.store
                                 cap.lease
-                                (cast id.handle.index : i64))]
-                            (and
-                              (!= path 2)
-                              (tc-selected-arena-region-in?
-                                ctx
-                                (& regions)
-                                region)))
+                                (cast id.handle.index : i64))
+                              2)
+                            (tc-selected-outer-regions-arena?
+                              ctx
+                              (& regions)
+                              (& type)))
                             (TcSelectedMaybeRegion.Some region)
                             TcSelectedMaybeRegion.No)]
                         [_ TcSelectedMaybeRegion.No]))
@@ -61383,18 +61431,29 @@
   [params : (& params ast.AstParamList)]
   [ret : (& ret ast.AstType)]) : typed.TypedResult
   (match ret
-    [(ast.AstType.Region region _)
-      (when
-        (and
-          (not (typed.typed-arena-region? (& capture.store) region))
-          (tc-type-list-lifetime-use?
-            ctx
-            (tc-selected-parameter-types ctx params)
-            region
-            TcLifetimeUse.Brand
-            Nil))
-        (try
-          (typed.typed-arena-region-note! capture.store capture.lease region)))]
+    [(ast.AstType.Region _ _)
+      (let
+        [cur : ast.AstType (deref ret)]
+        (while (match (& cur)
+          [(ast.AstType.Region region inner)
+            (when
+              (and
+                (not (typed.typed-arena-region? (& capture.store) region))
+                (tc-type-list-lifetime-use?
+                  ctx
+                  (tc-selected-parameter-types ctx params)
+                  region
+                  TcLifetimeUse.Brand
+                  Nil))
+              (try
+                (typed.typed-arena-region-note!
+                  capture.store
+                  capture.lease
+                  region)))
+            (set! cur (ast.ty-node-get inner))
+            true]
+          [_ false])
+          unit))]
     [(or (ast.AstType.StructArgs _ lifetimes)
          (ast.AstType.EnumArgs _ lifetimes))
       (let
@@ -104693,9 +104752,15 @@
                     ;; Copy value read through a reference (`(in p T)`)
                     ;; holds a plain `T` (`tc-selected-canonical-type`).
                     [(not
-                        (tc-selected-same-type?
-                          (tc-selected-canonical-type ctx var-ty)
-                          (tc-selected-canonical-type ctx value-ty)))
+                        (or
+                          (tc-selected-same-type?
+                            (tc-selected-canonical-type ctx var-ty)
+                            (tc-selected-canonical-type ctx value-ty))
+                          (tc-selected-arena-aligned?
+                            ctx
+                            (& var-ty)
+                            (& value-ty)
+                            (& next))))
                       (TcSelectedResult.Ok
                         ast.AstType.Unit
                         (tc-selected-occ-none)
@@ -163860,13 +163925,17 @@
     [resolved : ast.AstType (tc-resolve-type-ref ctx actual)]
     [want : ast.AstType (tc-resolve-type-ref ctx target)]
     (match (& resolved)
-      [(ast.AstType.Region region _)
+      [(ast.AstType.Region _ _)
         (and
           (match (& want)
             [(ast.AstType.Region _ _) false]
             [(ast.AstType.Never) false]
             [_ true])
-          (or include-arena? (not (tc-selected-arena-region? env region)))
+          (or
+            include-arena?
+            (match (tc-selected-strip-arena-tags-ref ctx env (& resolved))
+              [(ast.AstType.Region _ _) true]
+              [_ false]))
           (tc-selected-same-type? (tc-selected-strip-regions (& resolved)) want)
           (not (tc-type-copyable-ref? ctx (& want))))]
       [_ false])))
@@ -164720,16 +164789,21 @@
                 (tc-resolve-type-ref ctx (& ty))))
             ;; Erasing allocation regions must not erase a view of that
             ;; storage. The original type remains available to the lender
-            ;; graph, which relates the loan to the signature and place.
+            ;; graph, which relates the loan to the signature and place. A tag
+            ;; that erasing leaves already makes the class a view's.
             (when
               (= (array-ref store.types index).view (typed.typed-view-loan))
               (match (& ty)
                 [(ast.AstType.Region lifetime _)
                   (when
-                    (tc-selected-arena-region-in?
-                      ctx
-                      (& table.arena-regions)
-                      lifetime)
+                    (and
+                      (tc-selected-arena-region-in?
+                        ctx
+                        (& table.arena-regions)
+                        lifetime)
+                      (match (& resolved)
+                        [(ast.AstType.Region _ _) false]
+                        [_ true]))
                     (set! resolved (ast.ast-ty-region lifetime (& resolved))))]
                 [_ unit]))
             (set!
