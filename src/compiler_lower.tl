@@ -57889,6 +57889,31 @@
     [v : i64 (lower-fresh-var-id state)]
     (Expr (lower-state-emit state (MaskNot v (deref src) lanes)) (Var v) (Bool))))
 
+;; Change the element width of lanes: `CompilerIrInstrVectorConvertPayload`.
+(define (lower-emit-vector-convert
+  [state : LowerState]
+  [low : (& ir.CompilerIrValue)]
+  [high : ir.CompilerIrMaybeValue]
+  [half : i64]
+  [lanes : i64]
+  [from : (& ast.AstType)]
+  [to : (& ast.AstType)]) : LowerExpr
+  (let
+    [v : i64 (lower-fresh-var-id state)]
+    (Expr
+      (lower-state-emit
+        state
+        (ir.ir-instr-vector-convert
+          v
+          (deref low)
+          high
+          half
+          lanes
+          (deref from)
+          (deref to)))
+      (Var v)
+      (deref to))))
+
 (define (lower-emit-mask-reduce
   [state : LowerState]
   [op : ir.CompilerIrMaskReduceOp]
@@ -60562,6 +60587,48 @@
           lane-offset?
           location))]))
 
+;; Emit `plan` for the `piece-lanes` lanes of `map-site` from lane `offset` on, as a
+;; vector of `piece-ty`. `cache` holds array data only.
+(define (lower-emit-vector-map-piece
+  [map-site : (& LowerVectorMapSite)]
+  [state : LowerState]
+  [piece-ty : (& ast.AstType)]
+  [piece-lanes : i64]
+  [offset : i64]
+  [plan : (& LowerVectorMapValue)]
+  [emit-mode : (& LowerVectorMapEmitMode)]
+  [cache : (& LowerVectorMapValueCache)]) : LowerVectorMapCachedEmit
+  (let
+    [s : LowerState state]
+    [piece-index-var : i64 map-site.index-var]
+    (when
+      (> offset 0)
+      (set! piece-index-var (lower-fresh-var-id s))
+      (set!
+        s
+        (lower-state-emit
+          s
+          (ir.ir-binop
+            piece-index-var
+            Add
+            (Var map-site.index-var)
+            (I64 offset)
+            (I64)))))
+    (let
+      [piece-site : LowerVectorMapSite
+        (lower-vector-map-site-piece
+          map-site
+          piece-index-var
+          piece-lanes
+          offset)]
+      (lower-emit-vector-map-value
+        (& piece-site)
+        s
+        piece-ty
+        plan
+        (& (Vector (lower-clone-vector-map-emit-mode emit-mode)))
+        (lower-clone-vector-map-value-cache cache)))))
+
 ;; Emit `plan` across `map-site.lanes / piece-lanes` narrower vector pieces of
 ;; type `piece-ty`. When `scratch-opt` is `Some`, each piece vector is spilled
 ;; contiguously into that frame scratch buffer.
@@ -60576,50 +60643,33 @@
   [cache : (& LowerVectorMapValueCache)]) : LowerState
   (let
     [s : LowerState state]
-    [pieces : i64 (/ map-site.lanes piece-lanes)]
-    [piece-base-cache : LowerVectorMapValueCache
+    [piece-cache : LowerVectorMapValueCache
       (lower-vector-map-value-cache-array-data-only cache)]
-    (for [piece (iterator.range 0 pieces)]
+    (for [piece (iterator.range 0 (/ map-site.lanes piece-lanes))]
       (let
         [offset : i64 (* piece piece-lanes)]
-        [piece-index-var : i64 map-site.index-var]
-        (when
-          (> offset 0)
-          (let
-            [pv : i64 (lower-fresh-var-id s)]
+        (match (lower-emit-vector-map-piece
+          map-site
+          s
+          piece-ty
+          piece-lanes
+          offset
+          plan
+          emit-mode
+          (& piece-cache))
+          [(Emit piece-state piece-vec _)
             (set!
               s
-              (lower-state-emit
-                s
-                (ir.ir-binop pv Add (Var map-site.index-var) (I64 offset) (I64))))
-            (set! piece-index-var pv)))
-        (let
-          [piece-site : LowerVectorMapSite
-            (lower-vector-map-site-piece
-              map-site
-              piece-index-var
-              piece-lanes
-              offset)]
-          (match (lower-emit-vector-map-value
-            (& piece-site)
-            s
-            piece-ty
-            plan
-            (& (Vector (lower-clone-vector-map-emit-mode emit-mode)))
-            (lower-clone-vector-map-value-cache (& piece-base-cache)))
-            [(Emit piece-state piece-vec _)
-              (set!
-                s
-                (match scratch-opt
-                  [(Some scratch)
-                    (lower-emit-vector-store-data
-                      piece-state
-                      scratch
-                      (I64 offset)
-                      piece-vec
-                      piece-lanes
-                      piece-ty)]
-                  [(No) piece-state]))]))))
+              (match scratch-opt
+                [(Some scratch)
+                  (lower-emit-vector-store-data
+                    piece-state
+                    scratch
+                    (I64 offset)
+                    piece-vec
+                    piece-lanes
+                    piece-ty)]
+                [(No) piece-state]))])))
     s))
 
 ;; Convert `lanes` scalar elements from `src-buf` (`from-ty`) into `dst-buf`
@@ -60809,8 +60859,9 @@
       cache)))
 
 ;; Emit a vector `Cast` from `from-ty` to `elem-ty`. Equal-width integer casts
-;; reinterpret the packed register at zero cost; width-changing casts convert
-;; through a frame scratch without reading past `map-site.lanes`.
+;; reinterpret the packed register at zero cost; 64 to 32 bits narrows the two
+;; halves of the gang into one vector; other width-changing casts convert through a
+;; frame scratch without reading past `map-site.lanes`.
 (define (lower-emit-vector-map-cast
   [map-site : (& LowerVectorMapSite)]
   [state : LowerState]
@@ -60835,6 +60886,53 @@
               src
               (& (Vector (Full)))
               cache)))
+        (when
+          (and
+            (= from-bytes 8)
+            (= dst-bytes 4)
+            (=
+              map-site.lanes
+              (*
+                2
+                (lower-simd-lanes-for-elem-type
+                  (lower-state-mode state)
+                  from-ty)))
+            (lower-integer-type? from-ty)
+            (lower-integer-type? elem-ty))
+          (let
+            [half-lanes : i64 (/ map-site.lanes 2)]
+            [piece-cache : LowerVectorMapValueCache
+              (lower-vector-map-value-cache-array-data-only (& cache))]
+            (match (lower-emit-vector-map-piece
+              map-site
+              state
+              from-ty
+              half-lanes
+              0
+              src
+              emit-mode
+              (& piece-cache))
+              [(Emit low-state low _)
+                (match (lower-emit-vector-map-piece
+                  map-site
+                  low-state
+                  from-ty
+                  half-lanes
+                  half-lanes
+                  src
+                  emit-mode
+                  (& piece-cache))
+                  [(Emit high-state high _)
+                    (match (lower-emit-vector-convert
+                      high-state
+                      (& low)
+                      (Some high)
+                      0
+                      map-site.lanes
+                      from-ty
+                      elem-ty)
+                      [(Expr converted vec _)
+                        (return (Emit converted vec cache))])])])))
         (let
           [s : LowerState state]
           [lanes : i64 map-site.lanes]
@@ -66304,101 +66402,84 @@
                           (lower-spmd-numeric-backend (lower-state-mode state)))))))]))]
         [(Err _) (lower-avx512-masked-unsupported ctx origin-id "this cast")]))))
 
+;; The mask of `lanes` lanes of the bool tree `expr-id`, from lane `offset` of the
+;; gang on, whose leaves compare `i64` elements: each vector of these gives a mask
+;; of its own lanes, and the halves are joined to the mask of the body's lanes.
+;; `active` is the part of the active mask for the same lanes.
 (define (lower-avx512-masked-i64-piece-bool-expr
   [m : (& LowerMaskedEmitCtx)]
   [state : LowerState]
   [expr-id : i64]
-  [i64-lanes : i64]) : ResultLowerExpr
+  [i64-lanes : i64]
+  [offset : i64]
+  [lanes : i64]
+  [active : ir.CompilerIrMaybeValue]) : ResultLowerExpr
   (let
-    [lanes : i64 (lower-mctx-lanes m)]
-    [pieces : i64 (/ lanes i64-lanes)]
     [s : LowerState state]
-    [result-buf : ir.CompilerIrValue Unit]
-    [piece-all-true : ir.CompilerIrValue Unit]
-    [full-all-true : ir.CompilerIrValue Unit]
-    [active-buf : ir.CompilerIrValue Unit]
-    [has-active : bool false]
-    (lower-spmd-bind-value!
-      s
-      result-buf
-      (try (lower-reserve-inline-storage s lanes (& (U64)))))
-    (lower-spmd-bind-value!
-      s
-      piece-all-true
-      (lower-emit-tail-mask s (& (I64 0)) (& (I64 i64-lanes)) i64-lanes))
-    (lower-spmd-bind-value!
-      s
-      full-all-true
-      (lower-emit-tail-mask s (& (I64 0)) (& (I64 lanes)) lanes))
-    (match (& m.active-mask)
-      [(Some parent-mask)
-        (set! has-active true)
-        (lower-spmd-bind-value!
-          s
-          active-buf
-          (try (lower-reserve-inline-storage s lanes (& (U64)))))
-        (set!
-          s
-          (lower-emit-predicated-store-data
-            s
-            active-buf
-            (I64 0)
-            parent-mask
-            full-all-true
-            lanes
-            (& (Bool))))]
-      [(No) unit])
-    (lower-masked-load-cache-invalidate! s)
-    (for [piece (iterator.range 0 pieces)]
+    [halves : (Array ir.CompilerIrValue 2) (array Unit Unit)]
+    (when
+      (= lanes i64-lanes)
+      (lower-masked-load-cache-invalidate! s)
       (let
-        [offset : i64 (* piece i64-lanes)]
-        [piece-guards : checked.GuardedArrays
-          (checked.guarded-arrays-part
-            (& (lower-gang-element s (& m.site.guards) offset))
-            i64-lanes)]
-        [piece-active-mask : ir.CompilerIrMaybeValue (No)]
-        (when
-          has-active
-          (match (lower-emit-predicated-load-data
-            s
-            active-buf
-            (I64 offset)
-            (& piece-all-true)
-            i64-lanes
-            (& (Bool)))
-            [(Expr next-s pmask _)
-              (set! s next-s)
-              (set! piece-active-mask (Some pmask))]))
-        (let
-          [piece-m : LowerMaskedEmitCtx
-            (LowerMaskedEmitCtx
-              (LowerMaskedSpmdSite (lower-mctx-scope m) piece-guards)
-              (lower-id-set-empty)
-              (string.copy (& m.index))
-              piece-active-mask
-              -1)]
-          (match (lower-avx512-masked-expr (& piece-m) s expr-id)
-            [(Err message) (return (Err message))]
-            [(Ok (Expr next-s piece-mask _))
-              (set!
+        [piece-m : LowerMaskedEmitCtx
+          (LowerMaskedEmitCtx
+            (LowerMaskedSpmdSite
+              (lower-mctx-scope m)
+              (checked.guarded-arrays-part
+                (& (lower-gang-element s (& m.site.guards) offset))
+                lanes))
+            (lower-id-set-empty)
+            (string.copy (& m.index))
+            active
+            -1)]
+        [piece : LowerExpr
+          (try (lower-avx512-masked-expr (& piece-m) s expr-id))]
+        (match piece
+          [(Expr next-s mask _)
+            (lower-masked-load-cache-invalidate! next-s)
+            (return (Ok (Expr next-s mask (Bool))))])))
+    (for [half (iterator.range 0 2)]
+      (let
+        [half-lanes : i64 (/ lanes 2)]
+        [half-active : ir.CompilerIrMaybeValue (No)]
+        (match (& active)
+          [(Some mask)
+            (let
+              [part : ir.CompilerIrValue Unit]
+              (lower-spmd-bind-value!
                 s
-                (lower-emit-predicated-store-data
-                  next-s
-                  result-buf
-                  (I64 offset)
-                  piece-mask
-                  piece-all-true
-                  i64-lanes
-                  (& (Bool))))]))
-        (lower-masked-load-cache-invalidate! s)))
-    (match (lower-emit-predicated-load-data
-      s
-      result-buf
-      (I64 0)
-      (& full-all-true)
-      lanes
-      (& (Bool)))
-      [(Expr next-s combined-mask _) (Ok (Expr next-s combined-mask (Bool)))])))
+                part
+                (lower-emit-vector-convert
+                  s
+                  mask
+                  (No)
+                  half
+                  half-lanes
+                  (& (Bool))
+                  (& (Bool))))
+              (set! half-active (Some part)))]
+          [(No) unit])
+        (match (try
+          (lower-avx512-masked-i64-piece-bool-expr
+            m
+            s
+            expr-id
+            i64-lanes
+            (+ offset (* half half-lanes))
+            half-lanes
+            half-active))
+          [(Expr next-s mask _)
+            (set! s next-s)
+            (set! (array-ref halves half) mask)])))
+    (Ok
+      (lower-emit-vector-convert
+        s
+        (& (array-ref halves 0))
+        (Some (array-ref halves 1))
+        0
+        lanes
+        (& (Bool))
+        (& (Bool))))))
 
 (define (lower-avx512-masked-expr
   [m : (& LowerMaskedEmitCtx)]
@@ -66481,7 +66562,10 @@
                   m
                   state
                   expr-id
-                  i64-lanes)))
+                  i64-lanes
+                  0
+                  lanes
+                  (deref (& m.active-mask)))))
             (when (!= status 3) (set! check-i64-piece false))))))
     (match (& unspanned)
       [(Literal lit)

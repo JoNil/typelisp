@@ -1197,6 +1197,34 @@
   (lanes i64)
   (ty ast.AstType))
 
+;; Lanes at another element width, in vector registers of one width V:
+;;
+;;   narrow, `high` given: `low` and `high` hold `lanes / 2` lanes each. Result
+;;     lane i is lane i of `low` for i < lanes / 2, else lane i - lanes / 2 of
+;;     `high`. `half` is 0.
+;;   widen, `high` absent: `low` holds `2 * lanes` lanes. Result lane i is its
+;;     lane i + half * lanes, `half` being 0 or 1.
+;;
+;; `from` and `to` are the elements of a source and a result lane:
+;;   bool to bool: masks, narrow or widen. Lane i is true just when its source
+;;     lane is. Lane counts alone tell the widths: a lane of an SSE2 or AVX2 mask
+;;     is V / lanes bytes, all ones or all zeros, from 1 to 8 of them. An
+;;     AVX-512 mask has a bit per lane in an opmask, those past the lanes zero.
+;;   i64 or u64 to i32 or u32: narrow only. A lane is the low 32 bits of its
+;;     source lane.
+;;
+;; The lanes are numbered across the whole register: the 128-bit halves of AVX2,
+;; which its pack instructions work in, don't show. Every result lane has a
+;; source lane, so none is undefined. It has no effect and cannot fault.
+(defstruct CompilerIrInstrVectorConvertPayload
+  (dst i64)
+  (low CompilerIrValue)
+  (high CompilerIrMaybeValue)
+  (half i64)
+  (lanes i64)
+  (from ast.AstType)
+  (to ast.AstType))
+
 ;; A checked intra-gang permutation. `selector-low` contains the first
 ;; min(lanes, selector vector width) i64 source-lane indexes and
 ;; `selector-high` contains the remaining indexes for 32-bit lane shapes.
@@ -1600,8 +1628,8 @@
 ;; `CompilerIrType` to keep `CompilerIrInstr` at 64 bytes (one cache line):
 ;;   0..26 : inline dst-defining variants (`dst : i64` at field 0)
 ;;   27..43: non-defining variants
-;;   44..54: boxed dst-defining variants (`dst : i64` at field 0 of payload)
-;;   55    : `SpmdCall` (conditional dst)
+;;   44..55: boxed dst-defining variants (`dst : i64` at field 0 of payload)
+;;   56    : `SpmdCall` (conditional dst)
 (defenum CompilerIrInstr
   ;; --- 0..26: inline dst-defining (`dst : i64` at field 0) ---
   (Mov i64 CompilerIrValue ast.AstType)
@@ -1685,7 +1713,7 @@
   ;; The index is always a 64-bit tag, so it carries no type (and has no room
   ;; for one within the 64 bytes).
   (TotalEnumSwitch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64 i64)
-  ;; --- 44..54: boxed dst-defining (`dst : i64` at field 0 of payload) ---
+  ;; --- 44..55: boxed dst-defining (`dst : i64` at field 0 of payload) ---
   (VectorBinOp (Box CompilerIrInstrVectorBinOpPayload))
   ;; Lane-wise unary op. Only float `Sqrt` is produced today.
   (VectorUnOp (Box CompilerIrInstrVectorUnOpPayload))
@@ -1701,9 +1729,10 @@
   (PredicatedLoad (Box CompilerIrInstrPredicatedLoadPayload))
   (GatherLoad (Box CompilerIrInstrGatherLoadPayload))
   (VectorShuffle (Box CompilerIrInstrVectorShufflePayload))
+  (VectorConvert (Box CompilerIrInstrVectorConvertPayload))
   (CallIndirect (Box CompilerIrInstrCallIndirectPayload))
   (CallIndirectC (Box CompilerIrInstrCallIndirectCPayload))
-  ;; --- 55: conditional dst ---
+  ;; --- 56: conditional dst ---
   (SpmdCall (Box CompilerIrInstrSpmdCallPayload)))
 
 (defmacro (ir-gep [dst : Expr] [base : Expr] [off : Expr] [ty : Expr]) : Expr
@@ -1899,6 +1928,24 @@
         active-lanes
         lanes
         ty))))
+
+(define (ir-instr-vector-convert
+  [dst : i64]
+  [low : CompilerIrValue]
+  [high : CompilerIrMaybeValue]
+  [half : i64]
+  [lanes : i64]
+  [from : ast.AstType]
+  [to : ast.AstType]) : CompilerIrInstr
+  (VectorConvert
+    (box (CompilerIrInstrVectorConvertPayload dst low high half lanes from to))))
+
+;; The lanes of a source operand of `p`.
+(define (compiler-ir-vector-convert-source-lanes
+  [p : (& CompilerIrInstrVectorConvertPayload)]) : i64
+  (match (& p.high)
+    [(Some _) (/ p.lanes 2)]
+    [(No) (* p.lanes 2)]))
 
 (define (ir-instr-call-cabi-store-result
   [base : CompilerIrValue]
@@ -2156,8 +2203,8 @@
 ;;   def    the var the instruction defines (`compiler-ir-instr-dst`); the
 ;;          SPMD call result var included.
 ;;   use    a CompilerIrValue operand, reported with a CompilerIrOperandRole.
-;;          Call arguments, Pack words, SPMD call arguments, Return and
-;;          VectorShuffle maybe-values and phi inputs are uses, visited in
+;;          Call arguments, Pack words, SPMD call arguments, Return,
+;;          VectorShuffle and VectorConvert maybe-values and phi inputs are uses, visited in
 ;;          constructor order.
 ;;   type   an ast.AstType field: instruction types, SPMD argument/result types
 ;;          and C-ABI return-slot types.
@@ -2269,6 +2316,7 @@
     [(PredicatedLoad payload) payload.dst]
     [(GatherLoad payload) payload.dst]
     [(VectorShuffle payload) payload.dst]
+    [(VectorConvert payload) payload.dst]
     [(CallIndirect payload) payload.dst]
     [(CallIndirectC payload) payload.dst]
     [(SpmdCall payload)
@@ -2313,12 +2361,13 @@
          (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _) (VectorPrefix _)
          (VectorCompare _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
          (VectorLoad _ _ _ _ _) (VectorStore _) (PredicatedStore _)
-         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _) (TailMask _ _ _ _)
-         (EntryArgc _) (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _)
-         (Syscall _ _) (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
-         (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
-         (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _) (VectorConvert _)
+         (TailMask _ _ _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _)
+         (CpuId _ _ _ _) (Xgetbv _ _) (Syscall _ _) (CallCAbiStoreResult _)
+         (CallIndirectCAbiStoreResult _) (TailCall _ _ _) (Store _ _ _) (Jump _)
+         (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _)
+         (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
+         (TotalEnumSwitch _ _ _ _ _))
       (No)]))
 
 (define (compiler-ir-instr-dst-type [instr : CompilerIrInstr]) : ast.AstMaybeType
@@ -2888,6 +2937,16 @@
           (compiler-ir-map-use value ,scalar active-lanes ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
+      [(compiler_ir_types.CompilerIrInstr.VectorConvert
+          (box (fields dst low high half lanes from to)))
+        (ir-instr-vector-convert
+          (compiler-ir-map-field dst ,@def-tail)
+          (compiler-ir-map-use value ,vector low ,@use-tail)
+          (compiler-ir-map-use maybe ,vector high ,@use-tail)
+          half
+          lanes
+          (compiler-ir-map-field from ,@type-tail)
+          (compiler-ir-map-field to ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.TailMask dst index len lanes)
         (compiler_ir_types.CompilerIrInstr.TailMask
           (compiler-ir-map-field dst ,@def-tail)
@@ -3285,6 +3344,11 @@
         [(Some value) (,visit ,@contexts (Vector) value)]
         [(No) unit])
       (,visit ,@contexts (Scalar) (& payload.active-lanes))]
+    [(VectorConvert payload)
+      (,visit ,@contexts (Vector) (& payload.low))
+      (match (& payload.high)
+        [(Some value) (,visit ,@contexts (Vector) value)]
+        [(No) unit])]
     [(or (Jump _) (LaneId _ _ _) (AddrOf _ _ _ _) (EntryArgc _) (EntryArgv _)
          (EntryEnvp _) (Lend _ _ _) (Gep _ _ _ _) (StorePtr _ _ _)
          (StoreOwned _ _ _) (VectorLoad _ _ _ _ _) (BinOp _ _ _ _ _)
@@ -3849,6 +3913,7 @@
     [(compiler_ir_types.CompilerIrInstr.PredicatedLoad _) unit]
     [(compiler_ir_types.CompilerIrInstr.GatherLoad _) unit]
     [(compiler_ir_types.CompilerIrInstr.VectorShuffle _) unit]
+    [(compiler_ir_types.CompilerIrInstr.VectorConvert _) unit]
     [(compiler_ir_types.CompilerIrInstr.TailMask _ _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.EntryArgc _) unit]
     [(compiler_ir_types.CompilerIrInstr.EntryArgv _) unit]
@@ -4757,6 +4822,7 @@
     [(VectorPrefix p) (compiler-ir-gang-of p.lanes (& p.ty))]
     [(VectorCompare p) (compiler-ir-gang-of p.lanes (& p.ty))]
     [(VectorShuffle p) (compiler-ir-gang-of p.lanes (& p.ty))]
+    [(VectorConvert p) (compiler-ir-gang-of p.lanes (& p.to))]
     [(GatherLoad p) (compiler-ir-gang-of p.lanes (& p.ty))]
     [(PredicatedLoad p) (compiler-ir-gang-of p.lanes (& p.ty))]
     [(PredicatedStore p) (compiler-ir-gang-of p.lanes (& p.ty))]
@@ -6764,6 +6830,7 @@
     [(CompilerIrInstr.PredicatedLoad _) false]
     [(CompilerIrInstr.GatherLoad _) false]
     [(CompilerIrInstr.VectorShuffle _) false]
+    [(CompilerIrInstr.VectorConvert _) false]
     [(CompilerIrInstr.TailMask _ _ _ _) false]
     [(CompilerIrInstr.EntryArgc _) false]
     [(CompilerIrInstr.EntryArgv _) false]
@@ -8157,6 +8224,15 @@
         (deref (& payload.active-lanes))
         payload.lanes
         (compiler-ir-clone-type-ref pools (& payload.ty)))]
+    [(VectorConvert payload)
+      (ir-instr-vector-convert
+        payload.dst
+        (deref (& payload.low))
+        (deref (& payload.high))
+        payload.half
+        payload.lanes
+        (compiler-ir-clone-type-ref pools (& payload.from))
+        (compiler-ir-clone-type-ref pools (& payload.to)))]
     [(TailMask dst index limit lanes) (TailMask dst index limit lanes)]
     [(EntryArgc dst) (EntryArgc dst)]
     [(EntryArgv dst) (EntryArgv dst)]
@@ -8758,6 +8834,15 @@
         (deref (& payload.active-lanes))
         payload.lanes
         (deref (& payload.ty)))]
+    [(VectorConvert payload)
+      (ir-instr-vector-convert
+        payload.dst
+        (deref (& payload.low))
+        (deref (& payload.high))
+        payload.half
+        payload.lanes
+        (deref (& payload.from))
+        (deref (& payload.to)))]
     [(TailMask dst index limit lanes) (TailMask dst index limit lanes)]
     [(EntryArgc dst) (EntryArgc dst)]
     [(EntryArgv dst) (EntryArgv dst)]
@@ -10089,6 +10174,23 @@
         (string.int->string p.lanes)
         " : "
         (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
+    [(VectorConvert p)
+      (str_cat.str-cat
+        (compiler-ir-dst-render p.dst)
+        "vector_convert "
+        (compiler-ir-value-render p.low)
+        (match (& p.high)
+          [(Some high) (str_cat.str-cat ", " (compiler-ir-value-render high))]
+          [(No) (str_cat.str-cat " half " (string.int->string p.half))])
+        " lanes "
+        (string.int->string p.lanes)
+        " : "
+        (compiler-ir-type-render
+          structural-session
+          type-segment-bases
+          (& p.from))
+        " to "
+        (compiler-ir-type-render structural-session type-segment-bases (& p.to)))]
     [(TailMask dst index length lanes)
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
@@ -10762,7 +10864,8 @@
          (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
          (VectorPrefix _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _)
-         (FloatMulAdd _) (TailMask _ _ _ _) (Pack _ _ _) (Word _ _ _ _))
+         (FloatMulAdd _) (TailMask _ _ _ _) (VectorConvert _) (Pack _ _ _)
+         (Word _ _ _ _))
       Pure]
     [(or (Load _ _ _) (VectorLoad _ _ _ _ _) (PredicatedLoad _) (GatherLoad _)
          (EntryArgc _) (EntryArgv _) (EntryEnvp _))
@@ -10874,7 +10977,7 @@
          (Splat _ _ _ _) (VectorUnOp _) (VectorPrefix _)
          (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
          (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _) (FloatMulAdd _)
-         (TailMask _ _ _ _) (Load _ _ _) (StoreOwned _ _ _)
+         (TailMask _ _ _ _) (VectorConvert _) (Load _ _ _) (StoreOwned _ _ _)
          (VectorLoad _ _ _ _ _) (PredicatedLoad _) (GatherLoad _) (EntryArgc _)
          (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _)
          (StorePtr _ _ _) (CopyBytes _ _ _) (Store _ _ _) (VectorStore _)

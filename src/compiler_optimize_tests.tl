@@ -104213,10 +104213,11 @@ i0.cont:
     [(PredicatedStore _) 46]
     [(VectorShuffle _) 47]
     [(SpmdCall _) 48]
-    [(Lend _ _ _) 49]))
+    [(Lend _ _ _) 49]
+    [(VectorConvert _) 50]))
 
 (define opt-reach-test-opcode-count : i64
-  50)
+  51)
 
 (define (opt-reach-test-symbol [n : i64]) : i64
   (opt-test-symbol (str_cat.str-cat "reach_f" (string.int->string n))))
@@ -104402,6 +104403,14 @@ i0.cont:
                 (opt-reach-test-value only 0)
                 (opt-reach-test-value only 1)
                 4)
+              (ir.ir-instr-vector-convert
+                9
+                (opt-reach-test-value only 0)
+                (Some (opt-reach-test-value only 1))
+                0
+                4
+                (I64)
+                (I32))
               (ir.CompilerIrInstr.CpuId
                 9
                 (opt-reach-test-value only 0)
