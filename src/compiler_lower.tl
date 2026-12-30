@@ -2540,6 +2540,8 @@
 ;;   owner interns: they depend on the source alone.
 ;; - `spmd-sites`, the `serialized-*` fields, `serialized-row` and the masked caches:
 ;;   only SPMD forms change them, and a body with one is not lowered this way.
+;; - `enum-lanes`: only a masked SPMD body adds to it, and no variable has the number of
+;;   an entry that is gone.
 ;; - `function`, `mode`, `debug-info` and `function-state`: no expression changes them.
 ;; - `pinned-homes`: the entries past `pinned-home-count` have no meaning.
 (define (lower-state-rewind! [state : LowerState] [mark : LowerStateMark]) : unit
