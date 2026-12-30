@@ -11335,23 +11335,37 @@
     owner-id
     owner-id))
 
+(define (ast-decl-path-list-push-row-as!
+  [out : (&mut out AstDeclPathList)]
+  [value : String]
+  [items : (& items AstDeclPathList)]
+  [index : i64]) : unit
+  (ast-decl-path-list-push-with-owner-and-provenance-id
+    out
+    value
+    (ast-decl-path-list-owner-id items index cbi.compiler-builtin-id-fix-empty)
+    (ast-decl-path-list-provenance-id
+      items
+      index
+      cbi.compiler-builtin-id-fix-empty)))
+
+(define (ast-decl-path-list-push-row-from!
+  [out : (&mut out AstDeclPathList)]
+  [items : (& items AstDeclPathList)]
+  [index : i64]) : unit
+  (ast-decl-path-list-push-row-as!
+    out
+    (ast-decl-path-list-get items index "")
+    items
+    index))
+
 (define (ast-decl-path-list-append-from
   [out : (&mut out AstDeclPathList)]
   [items : (& items AstDeclPathList)]
   [index : i64]) : unit
   (unless
     (>= index (ast-decl-path-list-len items))
-    (ast-decl-path-list-push-with-owner-and-provenance-id
-      out
-      (ast-decl-path-list-get items index "")
-      (ast-decl-path-list-owner-id
-        items
-        index
-        cbi.compiler-builtin-id-fix-empty)
-      (ast-decl-path-list-provenance-id
-        items
-        index
-        cbi.compiler-builtin-id-fix-empty))
+    (ast-decl-path-list-push-row-from! out items index)
     (ast-decl-path-list-append-from out items (+ index 1))))
 
 (define (ast-decl-path-list-prepend-builder-with-owner-and-provenance-id

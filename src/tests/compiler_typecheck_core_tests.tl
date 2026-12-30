@@ -10602,7 +10602,7 @@
           right-tail)]
       [right-address : i64 (macro-decl-path-list-slots-address (& right))]
       [reused : ast.AstDeclPathList
-        (tc_core.macro-decl-path-list-append left right)]
+        (cload.compiler-load-decl-path-list-append-onto (& left) right)]
       [alias-right-base : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
       [alias-right-tail : ast.AstDeclPathList
         (ast.ast-decl-path-list-prepend-builder-with-owner-id
@@ -10628,7 +10628,9 @@
             1
             false))]
       [copied : ast.AstDeclPathList
-        (tc_core.macro-decl-path-list-append alias-left alias-right)]
+        (cload.compiler-load-decl-path-list-append-onto
+          (& alias-left)
+          alias-right)]
       [reserve-right-base : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
       [reserve-right-tail : ast.AstDeclPathList
         (ast.ast-decl-path-list-prepend-builder-with-owner-id
@@ -10759,8 +10761,8 @@
           (- suffix-offset prefix-count)
           (+ prefix-count suffix.len)
           false))
-      (tc_core.macro-decl-path-list-append
-        (tc_core.macro-decl-path-list-reverse prefix-rev)
+      (cload.compiler-load-decl-path-list-append-onto
+        (& (tc_core.macro-decl-path-list-reverse prefix-rev))
         suffix))))
 
 (define (macro-segmented-program-decl-at
