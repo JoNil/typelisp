@@ -33109,14 +33109,14 @@
               [(Expr rs right _)
                 (lower-state-emit rs (Mov index (I64 0) (I64)))
                 (lower-row-origin-close rs (Jump body) body)
-                (match (lower-emit-elem-addr-gep
+                (match (lower-emit-raw-elem-addr-gep
                   comparison.ctx
                   rs
                   (& left)
                   (& (Var index))
                   (& elem))
                   [(Expr lbase lp _)
-                    (match (lower-emit-elem-addr-gep
+                    (match (lower-emit-raw-elem-addr-gep
                       comparison.ctx
                       lbase
                       (& right)
@@ -34498,7 +34498,7 @@
                           offset-value
                           offset-ty)
                           [(Expr wide-state wide-offset _)
-                            (match (lower-emit-elem-addr-gep
+                            (match (lower-emit-raw-elem-addr-gep
                               scope.ctx
                               wide-state
                               ptr-value
@@ -35601,7 +35601,12 @@
     ;; later as part of its ordinary value store.
     [address : LowerExpr
       (if (and store.dynamic? (> store.elem-size 0))
-        (lower-emit-elem-addr-gep store.ctx state base (& (I64 index)) elem-ty)
+        (lower-emit-raw-elem-addr-gep
+          store.ctx
+          state
+          base
+          (& (I64 index))
+          elem-ty)
         (Expr state (deref base) (U64)))]
     (match address
       [(Expr addressed pointer _)
@@ -36226,7 +36231,7 @@
                                 copy-label)))])])])])])]
     (if (= (lower-type-size ctx elem-ty) 0)
       (Ok (lower-slice-view-pack checked-start src-ptr len-value result-ty))
-      (match (lower-emit-elem-addr-gep
+      (match (lower-emit-raw-elem-addr-gep
         ctx
         checked-start
         src-ptr
@@ -36411,7 +36416,7 @@
                                 remaining
                                 half-ty
                                 result-ty)
-                              (match (lower-emit-elem-addr-gep
+                              (match (lower-emit-raw-elem-addr-gep
                                 ctx
                                 remaining-state
                                 (& src-ptr)
@@ -42853,11 +42858,12 @@
         bounds-ok-state
         (BoundsCheck index length bounds-ok-label))]))
 
-;; Address an array element, striding by the element's full inline
-;; size. Memory aggregates use a byte-offset GEP so fixed arrays, structs, and
+;; The address of an array element, without a bounds check: the caller has checked
+;; the index, made it itself, or lowers unsafe code. It strides by the element's full
+;; inline size. Memory aggregates use a byte-offset GEP so fixed arrays, structs, and
 ;; enums use their real layout size instead of an address-sized backend scale.
 ;; Scalars and pointer-slot handles keep the type-scaled GEP.
-(define (lower-emit-elem-addr-gep
+(define (lower-emit-raw-elem-addr-gep
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [base : (& ir.CompilerIrValue)]
@@ -42903,7 +42909,12 @@
                         data-gep
                         (& (lower-elem-ptr-type ctx elem-ty)))
                         [(Expr s6 data _)
-                          (lower-emit-elem-addr-gep ctx s6 data idx-off elem-ty)])])])])])]))
+                          (lower-emit-raw-elem-addr-gep
+                            ctx
+                            s6
+                            data
+                            idx-off
+                            elem-ty)])])])])])]))
 
 ;; The checked address of an element of a slice, whose data pointer and length are
 ;; already read.
@@ -42919,7 +42930,7 @@
     [(Expr s1 idx-u idx-u-ty)
       (match (lower-emit-cast s1 idx-u idx-u-ty (I64))
         [(Expr s2 idx-off _)
-          (lower-emit-elem-addr-gep
+          (lower-emit-raw-elem-addr-gep
             ctx
             (lower-emit-bounds-check s2 idx-u length)
             data
@@ -44428,7 +44439,12 @@
       [_ false]))
     (LowerExpr.Expr state (deref (& place.base)) (deref (& place.ty)))
     (match (if place.element?
-      (lower-emit-elem-addr-gep ctx state (& place.base) (& index) (& place.ty))
+      (lower-emit-raw-elem-addr-gep
+        ctx
+        state
+        (& place.base)
+        (& index)
+        (& place.ty))
       (lower-emit-gep
         state
         (& place.base)
@@ -44505,7 +44521,7 @@
             (& (lower-elem-ptr-of-size place.elem-size)))
             [(LowerExpr.Expr resolved buffer _)
               (match (if place.element?
-                (lower-emit-elem-addr-gep
+                (lower-emit-raw-elem-addr-gep
                   ctx
                   resolved
                   buffer
@@ -46968,7 +46984,7 @@
                                     (I64)))
                                 (Branch (Var cond-var) body-label exit-label))
                               body-label)]
-                          (match (lower-emit-elem-addr-gep
+                          (match (lower-emit-raw-elem-addr-gep
                             ctx
                             body-start
                             old-buf
@@ -46982,7 +46998,7 @@
                                 0
                                 elem-ty)
                                 [(Expr load-state elem-value _)
-                                  (match (lower-emit-elem-addr-gep
+                                  (match (lower-emit-raw-elem-addr-gep
                                     ctx
                                     load-state
                                     new-buf
@@ -47026,7 +47042,7 @@
   [new-len : ir.CompilerIrValue]
   [elem-ty : (& ast.AstType)]
   [value-ir : ir.CompilerIrValue]) : LowerExpr
-  (match (lower-emit-elem-addr-gep ctx state (& buf) old-len elem-ty)
+  (match (lower-emit-raw-elem-addr-gep ctx state (& buf) old-len elem-ty)
     [(Expr tail-gep-state tail-ptr _)
       (Expr
         (lower-store-at-offset
@@ -51864,7 +51880,7 @@
         (& view)
         (&mut (__tl-project-field (__tl-box-place data) current-instrs))
         (&mut (__tl-project-field (__tl-box-place data) next-var)))]
-    (match (lower-emit-elem-addr-gep
+    (match (lower-emit-raw-elem-addr-gep
       ctx
       s
       (& (checked.array-view-data (& view)))
@@ -62610,7 +62626,7 @@
                             ctx
                             (& access)
                             (& resolved))
-                          (match (lower-emit-elem-addr-gep
+                          (match (lower-emit-raw-elem-addr-gep
                             ctx
                             access-state
                             (checked.access-data (& access))
