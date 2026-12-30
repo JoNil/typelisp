@@ -7323,14 +7323,16 @@
           (= i prefix-len))))))
 
 ;; A stdlib module a root resolved names itself `stdlib/<suffix>`, as the
-;; embedded payload does, wherever the root lies relative to the cwd. The entry
-;; keeps its own path, also when it lies under a stdlib root.
+;; embedded payload does, wherever the root lies relative to the cwd. An entry
+;; below a root keeps its own path unless the program imports it from the root.
 (define (lower-stdlib-decl-path
   [lower-state : CompilerLowerState]
   [entry-path : (& str)]
   [path : String]
   [module : (& str)]) : String
-  (if (lower-normalized-paths-equal? lower-state entry-path (& path))
+  (if (and
+    (lower-normalized-paths-equal? lower-state entry-path (& path))
+    (not (load.compiler-load-file-imported-from-root? (& path))))
     path
     (load.compiler-load-stdlib-decl-path path module)))
 

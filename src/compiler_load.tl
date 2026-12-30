@@ -6329,6 +6329,14 @@
 (define (compiler-load-bundled? [p : (& str)]) : bool
   (compiler-load-file-has? (& compiler-load-active-session-state) p 1))
 
+;; Whether an import of this load resolved PATH from a stdlib root.
+(define (compiler-load-file-imported-from-root? [p : (& str)]) : bool
+  (let
+    [h (compiler-load-file-hit! (& compiler-load-active-session-state) p 0)]
+    (and
+      (>= h.slot 0)
+      (!= (bit-and (array-ref h.table.records h.slot).flags 2) 0))))
+
 (define (compiler-load-file-display-path [p : (& str)]) : String
   (compiler-load-file-str (& compiler-load-active-session-state) p 0 0))
 

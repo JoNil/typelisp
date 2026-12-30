@@ -583,3 +583,32 @@ step imported
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile app.tl --emit-tli --no-prebuilt-stdlib -o app.tli
 exit 1
 stderr contains error[E0221]
+
+# An entry below a stdlib root that a module of the program also imports from
+# that root has one symbol name, `stdlib/<suffix>`, at definition and calls.
+case loader-file-record-entry-also-imported
+file root/a.tl
+(import stdlib.b as b)
+(define counter : i64 5)
+(define (base [n : i64]) : i64 (if (> n 0) (+ n (base (- n 1))) counter))
+(define (main) : i64 (begin (set! counter 7) (+ (b.go 3) (base 1))))
+end-file
+file root/b.tl
+(import stdlib.a as a)
+(define (go [n : i64]) : i64 (+ (a.base n) (a.base 2)))
+end-file
+file names.sh
+set -eu
+env TYPELISP_STDLIB_ROOT= "$1" compile "$2/a.tl" --stdlib-root "$2" --opt-level 0 -o names.s
+grep -q '^_tl_stdlib_a_stdlib_a_base:' names.s
+end-file
+cwd {{dir}}
+step prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run "{{dir}}/root/a.tl" --stdlib-root "{{dir}}/root"
+exit 27
+step source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run "{{dir}}/root/a.tl" --stdlib-root "{{dir}}/root" --no-prebuilt-stdlib
+exit 27
+step names
+exec sh names.sh "{{compiler}}" "{{dir}}/root"
+exit 0
