@@ -873,6 +873,7 @@
                   ""
                   (& (cli_svec.new))
                   owned-sources
+                  0
                   (&mut names)
                   (&mut captures))
                 (let
