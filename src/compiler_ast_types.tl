@@ -11241,6 +11241,38 @@
     (array-ref v.owner-ids (+ v.offset index))
     fallback))
 
+;; The owner id of a `Module` marker that opens or resumes the root of a file
+;; without a module header. Every other marker opens an explicit module, so the
+;; marker before a declaration tells whether it sits at its file's root. Only
+;; markers carry it; a reader that wants the owner the marker would otherwise
+;; have asks `ast-decl-path-list-marker-owner-id`.
+(define ast-decl-owner-nameless-root : i64
+  -2)
+
+(define (ast-decl-path-list-nameless-root-at?
+  [v : (& v AstDeclPathList)]
+  [index : i64]) : bool
+  (= (ast-decl-path-list-owner-id v index -1) ast-decl-owner-nameless-root))
+
+(define (ast-decl-path-list-marker-owner-id
+  [v : (& v AstDeclPathList)]
+  [decls : (& AstDeclList)]
+  [index : i64]) : i64
+  (let
+    [empty cbi.compiler-builtin-id-fix-empty]
+    [module-id (ast-decl-list-module-id-at decls index empty)]
+    (cond
+      [(not (ast-decl-path-list-nameless-root-at? v index))
+        (ast-decl-path-list-owner-id v index empty)]
+      [(!= module-id empty) module-id]
+      [else (ci.intern (ast-decl-path-list-get v index ""))])))
+
+(define (ast-decl-path-list-set-owner-id!
+  [v : (&mut v AstDeclPathList)]
+  [index : i64]
+  [owner-id : i64]) : unit
+  (set! (array-ref v.owner-ids (+ v.offset index)) owner-id))
+
 (define (ast-decl-path-list-provenance-id
   [v : (& v AstDeclPathList)]
   [index : i64]
@@ -11594,6 +11626,8 @@
             cbi.compiler-builtin-id-fix-empty)]
         [owner-id : i64
           (cond
+            [(= recorded-owner-id ast-decl-owner-nameless-root)
+              recorded-owner-id]
             [(not (= module-id cbi.compiler-builtin-id-fix-empty)) module-id]
             [(not (= recorded-owner-id cbi.compiler-builtin-id-fix-empty))
               recorded-owner-id]

@@ -3922,7 +3922,9 @@
   ;; sources, and whether it named none of them.
   (provenance i64)
   (provenance-skips bool)
-  (tile-buf i64))
+  (tile-buf i64)
+  ;; The path rows of the checked program.
+  (rows ast.AstDeclPathList))
 
 (define (tc-semantic-observer-new
   [context : i64]
@@ -3943,7 +3945,8 @@
           false
           -1
           true
-          0)))
+          0
+          (ast.ast-decl-path-list-new))))
     (TcSemanticObserver
       (cast
         (unsafe
@@ -3994,6 +3997,21 @@
   (and
     (!= observer.address 0)
     (not (tc-semantic-observer-discard-only? observer))))
+
+;; Give an installed observer its own copy of the final rows; typechecking
+;; consumes the original.
+(define (tc-obs-rows! [a : i64] [ps : (& ast.AstDeclPathList)]) : unit
+  (when
+    (> a 1)
+    (let
+      [rows
+        (ast.ast-decl-path-list-with-capacity (ast.ast-decl-path-list-len ps))]
+      (ast.ast-decl-path-list-append-from (&mut rows) ps 0)
+      (unsafe
+        (set! (deref (tc-state-cell-ptr a TcSemanticObserverData)).rows rows)))))
+
+(define (tc-obs-rows [o : TcSemanticObserver]) : ast.AstDeclPathList
+  (tc-state-cell-read o.address TcSemanticObserverData).rows)
 
 (define (tc-obs-tile! [a : i64] [b : i64]) : unit
   (when
@@ -123880,6 +123898,8 @@
   (macro-expand-program-structurally-changed bool)
   (macro-active-decl-owner-id i64)
   (macro-active-decl-provenance-id i64)
+  ;; The owner id of the latest `Module` marker the walk passed.
+  (macro-active-module-owner-id i64)
   ;; What a program that imports the entry file calls it.
   (macro-entry-module-id i64)
   (macro-dependency-catalog-handle cload.CompilerLoadDependencyCatalogHandle)
@@ -124074,6 +124094,7 @@
     false
     false
     cbi.compiler-builtin-id-fix-empty
+    -1
     cbi.compiler-builtin-id-fix-empty
     cbi.compiler-builtin-id-fix-empty
     (cload.compiler-load-session-state-dependency-catalog-handle
@@ -128925,6 +128946,24 @@
           (tc-macro-walk-field state macro-active-decl-provenance-id)
           cbi.compiler-builtin-id-fix-empty)))
     out))
+
+;; The last `Module` marker of an expansion resumes the module of the call, so
+;; it takes the owner of the marker that opened that module.
+(define (macro-restore-module-owner!
+  [state : TcMacroState]
+  [decls : (& ast.AstDeclList)]
+  [ps : (&mut ast.AstDeclPathList)]) : unit
+  (let
+    [i : i64 (ast.ast-decl-list-len decls)]
+    (while (> i 0)
+      (-= i 1)
+      (when
+        (!= (ast.ast-decl-list-module-id-at decls i -2) -2)
+        (ast.ast-decl-path-list-set-owner-id!
+          ps
+          i
+          (tc-macro-walk-field state macro-active-module-owner-id))
+        (return unit)))))
 
 (define (macro-set-prov! [ps : (&mut ast.AstDeclPathList)] [i : i64] [p : i64]) : unit
   (when
@@ -152810,6 +152849,10 @@
         (& expanded)
         (tc-macro-call-site-state-active-path-id
           (tc-job-state-macro-call-sites (tc-context-job-state ctx))))]
+    (macro-restore-module-owner!
+      (tc-context-macro-state ctx)
+      (& expanded)
+      (&mut paths))
     (Ok expanded paths)))
 
 ;: The alias of an import; -1 for a flat one, a macro import without `as` or a
@@ -153623,6 +153666,10 @@
                                         (tc-macro-call-site-state-active-path-id
                                           (tc-job-state-macro-call-sites
                                             (tc-context-job-state call-ctx))))]
+                                    (macro-restore-module-owner!
+                                      (tc-context-macro-state call-ctx)
+                                      (& expanded)
+                                      (&mut expanded-paths))
                                     (try
                                       (macro-admit-target!
                                         call-ctx
@@ -158973,6 +159020,10 @@
                     (macro-expand-decls-share-run! walk-state (+ run 1))
                     (set! cur-module (tc-env-key-name-text next-module))
                     (set! cur-module-id next-module)
+                    (tc-macro-walk-set!
+                      macro-state
+                      macro-active-module-owner-id
+                      decl-owner-id)
                     (set! cur-module-prov-id decl-provenance-id))]
                 [_
                   (cond
@@ -159863,6 +159914,8 @@
             [out-paths : ast.AstDeclPathList
               (ast.ast-decl-path-list-with-capacity (+ count 8))]
             [moved : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 8)]
+            ;; The rows of the markers that govern `cur-module`, `scan-module`.
+            [cur-marker : i64 0]
             (set! cur-module cbi.compiler-builtin-id-fix-empty)
             (tc-cache-map-clear! (&mut entered))
             (for [index (iterator.range 0 count)]
@@ -159887,6 +159940,7 @@
                   (if (>= next-module 0)
                     (begin
                       (set! cur-module next-module)
+                      (set! cur-marker index)
                       (tc_i64_i64_map.insert-ref! (&mut entered) next-module 1))
                     (when
                       (and
@@ -159895,13 +159949,16 @@
                         (tc_i64_i64_map.contains? (& entered) target))
                       (let
                         [scan-module : i64 cur-module]
+                        [scan-marker : i64 cur-marker]
                         [framed? : bool false]
                         (for [later (iterator.range (+ index 1) (+ last 1))]
                           (let
                             [later-module : i64
                               (ast.ast-decl-list-module-id-at decls later -1)]
                             (if (>= later-module 0)
-                              (set! scan-module later-module)
+                              (begin
+                                (set! scan-module later-module)
+                                (set! scan-marker later))
                               (when
                                 (and
                                   (= scan-module target)
@@ -159916,7 +159973,7 @@
                                   (ast.ast-decl-path-list-push-row-from!
                                     (&mut out-paths)
                                     paths
-                                    later)
+                                    scan-marker)
                                   (set! framed? true))
                                 (ast.ast-decl-list-push-from
                                   (&mut out-decls)
@@ -159938,7 +159995,7 @@
                           (ast.ast-decl-path-list-push-row-from!
                             (&mut out-paths)
                             paths
-                            index))))))))
+                            cur-marker))))))))
             (MacroCycleGeneratorOrder
               true
               (ast.ast-program out-decls)
@@ -160221,7 +160278,7 @@
       (let
         [decl-path : String (ast.ast-decl-path-list-get paths index "")]
         [decl-owner-id : i64
-          (ast.ast-decl-path-list-owner-id paths index empty)]
+          (ast.ast-decl-path-list-marker-owner-id paths decls index)]
         (when
           (and
             (!= decl-owner-id bound-owner)
@@ -160631,6 +160688,9 @@
                         decl-path
                         decl-provenance-id
                         decl-owner-id
+                        (tc-macro-walk-field
+                          (tc-job-state-macro-state job-state)
+                          macro-active-module-owner-id)
                         alias
                         (& imported-decls)
                         (ast.ast-decl-path-list-new))]

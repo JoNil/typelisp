@@ -9036,10 +9036,9 @@
             (ast.ast-decl-path-list-push-with-owner-and-provenance-id
               (&mut out)
               (ast.ast-decl-path-list-get (& paths) row "")
-              (ast.ast-decl-path-list-owner-id
-                (& paths)
-                row
-                cbi.compiler-builtin-id-fix-empty)
+              (if (= row index)
+                (ast.ast-decl-path-list-owner-id (& paths) row -1)
+                (ast.ast-decl-path-list-marker-owner-id (& paths) decls row))
               (ast.ast-decl-path-list-provenance-id
                 (& paths)
                 index
