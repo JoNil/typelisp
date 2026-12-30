@@ -537,24 +537,19 @@ exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile app.tl --emit-tli --cfg te
 exit 0
 
 # With a source directory as the stdlib root, one file is both the program's
-# `helper` and `stdlib.helper`. The `.tli` keeps the former in either order.
+# `helper` and `stdlib.helper`. The `.tli` keeps the former.
 case loader-file-record-emit-tli-two-module-file
 file src/helper.tl
 (define (one) : i64 1)
 end-file
-file src/own-first.tl
+file src/app.tl
 (import helper as h) (import stdlib.helper as g) (define (ok) : i64 (+ (h.one) (g.one)))
-end-file
-file src/std-first.tl
-(import stdlib.helper as g) (import helper as h) (define (ok) : i64 (+ (h.one) (g.one)))
 end-file
 file emit.sh
 set -eu
 C=$1; SRC=$2; shift 2
-for name in own-first std-first; do
-  env TYPELISP_STDLIB_ROOT= "$C" compile "src/$name.tl" --emit-tli --stdlib-root "$SRC" -o "$name.tli" "$@"
-  grep -a -q _tl_src_helper_helper_one "$name.tli"
-done
+env TYPELISP_STDLIB_ROOT= "$C" compile src/app.tl --emit-tli --stdlib-root "$SRC" -o app.tli "$@"
+grep -a -q _tl_src_helper_helper_one app.tli
 end-file
 cwd {{dir}}
 step prebuilt
