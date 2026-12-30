@@ -121,10 +121,17 @@ exit 0
 stdout contains Built {{bin}}
 exec "{{bin}}"
 exit 22
+sh CCV_sha11=$(sha256sum "{{dir}}/11.a" | cut -d' ' -f1)
+sh CCV_sha22=$(sha256sum "{{dir}}/22.a" | cut -d' ' -f1)
 in file {{bin}}.runtime-inputs
-contains {{vendor}}/libwrap.so
-contains {{vendor}}/libhidden.a
+contains typelisp-package-runtime-inputs-v5
+contains link-route 23:typelisp-dynamic-elf-v1
+contains link-manifest-sha256 64:
 contains toolchain-profile
+contains libwrap.so
+contains {{sha22}} libhidden.a
+not-contains {{vendor}}/libwrap.so
+not-contains {{vendor}}/libhidden.a
 sh cp "{{bin}}" "{{bin}}.runtime-inputs" "{{bin}}.s" "{{bin}}.o" "{{dir}}/saved/"
 step selected-script-clean
 sh rm -r "{{dir}}/scripted/target"
@@ -344,8 +351,11 @@ stdout contains Built {{bin}}
 exec "{{bin}}"
 exit 22
 in file {{bin}}.runtime-inputs
-contains {{dir}}/ambient/inner.so
-contains {{vendor}}/libtlhidden.a
+contains inner.so
+contains {{sha22}} libtlhidden.a
+not-contains {{sha11}} libtlhidden.a
+not-contains {{dir}}/ambient/inner.so
+not-contains {{vendor}}/libtlhidden.a
 not-contains {{dir}}/ambient/libtlhidden.a
 sh cp "{{dir}}/22.a" "{{dir}}/ambient/libtlhidden.a"
 exec env {{env}} "{{compiler}}" {{build}}

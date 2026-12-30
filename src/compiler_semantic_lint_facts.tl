@@ -8,6 +8,7 @@
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_ast_types as ast)
+(import compiler_diagnostic as cdiag)
 (import compiler_typecheck_core as tc)
 (import compiler_symbols as csym)
 (import compiler_intern as ci)
@@ -850,7 +851,9 @@
   (if (< expansion-path 0)
     (string.copy (& data.current-path))
     (let
-      [expanded : String (ci.intern-str expansion-path)]
+      [expanded : String
+        (cdiag.compiler-diagnostic-shown-path
+          (& (ci.intern-str expansion-path)))]
       (if (string.eq (& expanded) (& data.declaration-path))
         (string.copy (& data.current-path))
         (string.copy (& expanded))))))

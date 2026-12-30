@@ -5859,7 +5859,7 @@
           (and (> index 0) (string.eq path last-path))
           (compiler_ast_types.ast-decl-path-list-push-with-owner-and-provenance-id
             (&mut out)
-            (string.copy (& path))
+            (compiler_diagnostic.compiler-diagnostic-shown-path (& path))
             -1
             -1)
           (set! last-path path))))
@@ -6593,6 +6593,19 @@
       [(OkIoString text)
         (return (compiler_diagnostic.compiler-diagnostic-source-index text))]
       [(ErrIoString _)
+        (match (if (or
+          (compiler_load.compiler-load-embedded-path? path)
+          (compiler_load.compiler-load-string-prefix-at?
+            path
+            "<tli-stdlib>:stdlib/"
+            0))
+          (compiler_load.compiler-load-embedded-stdlib-source
+            (compiler_load.compiler-load-stdlib-suffix
+              (compiler_diagnostic.compiler-diagnostic-shown-path path)))
+          (embedded_stdlib.CompilerEmbeddedStdlibNoSource))
+          [(embedded_stdlib.CompilerEmbeddedStdlibSomeSource text)
+            (return (compiler_diagnostic.compiler-diagnostic-source-index text))]
+          [(embedded_stdlib.CompilerEmbeddedStdlibNoSource) unit])
         ;; Virtual local sources (including doctests) have no backing file.
         ;; Preserve their human location frame only outside inventory roots.
         (when
@@ -6603,14 +6616,6 @@
               path)
               [(OkIoString id) (= (string.string-length (& id)) 0)]
               [_ false]))
-          (when
-            (compiler_load.compiler-load-embedded-stdlib-provider-path? path)
-            (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
-              path)
-              [(embedded_stdlib.CompilerEmbeddedStdlibSomeSource text)
-                (return
-                  (compiler_diagnostic.compiler-diagnostic-source-index text))]
-              [(embedded_stdlib.CompilerEmbeddedStdlibNoSource) unit]))
           (when
             human
             (return (compiler_diagnostic.compiler-diagnostic-source-index ""))))]))
@@ -6630,6 +6635,14 @@
 (define (compiler-driver-diagnostic-physical-path
   [path : String]
   [provenance : (& sym_i64_env.SymI64Env)]) : String
+  (when
+    (or
+      (compiler_load.compiler-load-embedded-path? (& path))
+      (compiler_load.compiler-load-string-prefix-at?
+        (& path)
+        "<tli-stdlib>:stdlib/"
+        0))
+    (return path))
   (match (ci.intern-lookup (string.copy (& path)))
     [(InternLookupFound path-id)
       (let

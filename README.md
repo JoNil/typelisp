@@ -166,8 +166,10 @@ its examples so the guide cannot silently drift from the language.
 
 The following parts are implemented and actively tested:
 
-- The full compiler pipeline from lexer to x86-64 assembly, with Linux and
-  Windows object/link targets.
+- The full compiler pipeline from lexer to x86-64 assembly, with in-process
+  Linux ELF and Windows PE/COFF object, archive, and executable linking,
+  explicitly selected sealed toolchain profiles, and canonical v5
+  content-addressed package freshness.
 - Structs, enums, exhaustive `match`, tuples, fixed arrays, borrowed `Slice`
   views with checked range-disjoint splitting, strings, closures, FFI, raw
   pointers, and atomics.
