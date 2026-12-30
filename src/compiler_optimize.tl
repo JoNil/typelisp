@@ -13800,6 +13800,8 @@
 ;; above a value's own width are unspecified. A type code is `lanes * 256 + tag`,
 ;; without lanes for a scalar, with an `ast.AstType` tag plus 64 for a register
 ;; pair, or a tag below. Tag 0, an i64, is also an address.
+(define opt-vty-unit : i64
+  15)
 (define opt-vty-word : i64
   60)
 (define opt-vty-mask : i64
@@ -13811,6 +13813,7 @@
 ;; its result. `clash` describes two definitions of one variable that disagree.
 (defstruct OptOperandTypes
   (codes (__tl_dyn-array i64))
+  (unit-defs (__tl_dyn-array bool))
   (bases i64)
   (result i64)
   (clash String)
@@ -13869,9 +13872,10 @@
           1
           (shr code 8)))
       " x "
-      (if (> kind 0)
-        (str_cat.str-cat "i" (string.int->string kind))
-        (string.copy (& (array-ref names (+ kind 7))))))))
+      (cond
+        [(= (bit-and code 255) opt-vty-unit) "unit"]
+        [(> kind 0) (str_cat.str-cat "i" (string.int->string kind))]
+        [else (string.copy (& (array-ref names (+ kind 7))))]))))
 
 (define (opt-vty-of [bases : i64] [ty : (& ast.AstType)]) : i64
   (match ty
@@ -13944,38 +13948,30 @@
             (array-ref types.codes var)
             ty)]
         (cond
-          [(= code opt-vty-unjudged) code]
+          [(= (bit-and code 255) opt-vty-unjudged) code]
           [(< code 256) ty]
           [(= (opt-vty-kind code) -5) code]
           [else (opt-vty-lanes (shr code 8) ty)]))]
     [_ ty]))
 
-;; The code of the value `instr` defines.
-(define (opt-vty-def
-  [types : (& OptOperandTypes)]
-  [instr : (& ir.CompilerIrInstr)]) : i64
+;; The declared code of the value `instr` defines, before copy/phi propagation.
+(define (opt-vty-def [bases : i64] [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(or (AddrOf _ _ _ _) (Lend _ _ _) (Gep _ _ _ _) (EntryArgc _) (EntryArgv _)
          (EntryEnvp _) (Syscall _ _) (CpuId _ _ _ _) (Xgetbv _ _))
       0]
-    [(Mov _ src ty) (opt-vty-copy types src (opt-vty-of types.bases ty))]
-    [(Phi _ inputs ty)
-      (let
-        [code : i64 (opt-vty-of types.bases ty)]
-        (for [index (iterator.range 0 (cast inputs.len : i64))]
-          (match (ir.compiler-ir-phi-input-seq-borrow inputs index)
-            [(ir.CompilerIrPhiInput value _)
-              (when
-                (and (< code 256) (!= code opt-vty-unjudged))
-                (set! code (opt-vty-copy types value code)))]))
-        code)]
+    [(or (Mov _ _ ty) (Phi _ _ ty)) (opt-vty-of bases ty)]
     ;; A pack makes a pair whatever its nominal type.
-    [(Pack _ _ ty) (bit-or (opt-vty-of types.bases ty) 64)]
+    [(Pack _ _ ty) (bit-or (opt-vty-of bases ty) 64)]
     [(VectorCompare p) (opt-vty-lanes p.lanes opt-vty-mask)]
-    [(VectorReduce _ _ _ _ ty) (opt-vty-packed types.bases ty)]
+    [(VectorReduce _ _ _ _ ty) (opt-vty-packed bases ty)]
     [(MaskReduce _ _ _ _) 10]
-    [(SpmdCall _) opt-vty-unjudged]
-    [_ (opt-vty-own types.bases instr)]))
+    [(SpmdCall p)
+      (match (& p.result)
+        [(Value _ (Varying) ty) (opt-vty-lanes p.lanes (opt-vty-of bases ty))]
+        [(Value _ _ ty) (opt-vty-of bases ty)]
+        [(Unit) opt-vty-unjudged])]
+    [_ (opt-vty-own bases instr)]))
 
 ;; Final IR may define a variable twice: the narrower definition stands, and one
 ;; of another class or lane count is a clash.
@@ -13988,19 +13984,38 @@
       (>= dst 0)
       (let
         [old : i64 (array-ref types.codes dst)]
-        [code : i64 (opt-vty-def (& (deref types)) instr)]
+        [declared : i64 (opt-vty-def types.bases instr)]
+        [code : i64
+          (match instr
+            [(Mov _ src _) (opt-vty-copy (& (deref types)) src declared)]
+            [(Phi _ inputs _)
+              (let
+                [c : i64 declared]
+                (for [index (iterator.range 0 (cast inputs.len : i64))]
+                  (when
+                    (< c 256)
+                    (match (ir.compiler-ir-phi-input-seq-borrow inputs index)
+                      [(ir.CompilerIrPhiInput value _)
+                        (set! c (opt-vty-copy (& (deref types)) (& value) c))])))
+                c)]
+            [(SpmdCall _) (opt-vty-lanes (shr declared 8) opt-vty-unjudged)]
+            [_ declared])]
+        (when
+          (= (bit-and declared 63) opt-vty-unit)
+          (set! (array-ref types.unit-defs dst) true))
         (cond
           [(= code old) unit]
           [(or
             (< old 0)
+            (and (= old opt-vty-unjudged) (= (opt-vty-kind code) -4))
             (and (< old 256) (>= code 256))
             (and (opt-vty-agrees? code old) (not (opt-vty-agrees? old code))))
             (set! (array-ref types.codes dst) code)
             (when (>= code 256) (set! types.vectors? true))]
           [(not
               (or
-                (= old opt-vty-unjudged)
-                (= code opt-vty-unjudged)
+                (= (bit-and old 255) opt-vty-unjudged)
+                (= (bit-and code 255) opt-vty-unjudged)
                 (opt-vty-agrees? old code)))
             (set!
               types.clash
@@ -14020,17 +14035,14 @@
     [(Function _ params ret-ty vars blocks abi _)
       (let
         ;; A private SPMD helper names its lanes and masks in its ABI alone.
-        [helper? : bool
-          (match abi
-            [(SpmdPrivate _) true]
-            [_ false])]
         [types : OptOperandTypes
           (OptOperandTypes
             (__tl_make-array i64 vars)
+            (__tl_make-array bool vars)
             bases
-            (if helper?
-              opt-vty-unjudged
-              (opt-vty-of bases ret-ty))
+            (match abi
+              [(SpmdPrivate _) opt-vty-unjudged]
+              [_ (opt-vty-of bases ret-ty)])
             ""
             true)]
         (for [var (iterator.range 0 vars)]
@@ -14038,11 +14050,24 @@
         (for [at (iterator.range 0 params.len)]
           (match (ir.compiler-ir-param-seq-borrow params at)
             [(Param _ ty var)
-              (set!
-                (array-ref types.codes var)
-                (if helper?
-                  opt-vty-unjudged
-                  (opt-vty-of bases ty)))]))
+              (let
+                [declared : i64 (opt-vty-of bases ty)]
+                (set!
+                  (array-ref types.codes var)
+                  (match abi
+                    [(SpmdPrivate info)
+                      (if (< at info.params.len)
+                        (match (ir.compiler-ir-spmd-private-param-seq-borrow
+                          (& info.params)
+                          at)
+                          [(Param _ (Source _ (Varying) _) _)
+                            (opt-vty-lanes info.lanes opt-vty-unjudged)]
+                          [_ opt-vty-unjudged])
+                        opt-vty-unjudged)]
+                    [_ declared]))
+                (when
+                  (= declared opt-vty-unit)
+                  (set! (array-ref types.unit-defs var) true)))]))
         ;; A phi can come before a vector it reads: repeat while one gains lanes.
         ;; Only the last round, which knows every type, tells a clash.
         (while types.vectors?
@@ -14080,8 +14105,8 @@
         (unless
           (or
             (= stated defined)
-            (= stated opt-vty-unjudged)
-            (= defined opt-vty-unjudged)
+            (= (bit-and stated 255) opt-vty-unjudged)
+            (= (bit-and defined 255) opt-vty-unjudged)
             (opt-vty-agrees? stated defined))
           (return
             (Err
@@ -14093,6 +14118,41 @@
                 " but read as "
                 (opt-vty-name stated))))))]
     [_ unit])
+  (Ok))
+
+(define (opt-verify-compare-unit
+  [types : (& OptOperandTypes)]
+  [stated : i64]
+  [value : (& ir.CompilerIrValue)]) : ResultCompilerOptimizeVerify
+  (match value
+    [(Unit)
+      (Err
+        (str_cat.str-cat
+          "optimizer verify: operand unit is read as "
+          (opt-vty-name stated)))]
+    [(Var var)
+      (if (array-ref types.unit-defs var)
+        (Err
+          (str_cat.str-cat
+            "optimizer verify: operand %"
+            (string.int->string var)
+            " is defined as "
+            (opt-vty-name
+              (opt-vty-lanes (shr (array-ref types.codes var) 8) opt-vty-unit))
+            " but read as "
+            (opt-vty-name stated)))
+        (Ok))]
+    [_ (Ok)]))
+
+(define (opt-verify-compare-units
+  [types : (& OptOperandTypes)]
+  [stated : i64]
+  [lhs : (& ir.CompilerIrValue)]
+  [rhs : (& ir.CompilerIrValue)]) : ResultCompilerOptimizeVerify
+  (when
+    (<= (bit-and stated 255) 7)
+    (try (opt-verify-compare-unit types stated lhs))
+    (return (opt-verify-compare-unit types stated rhs)))
   (Ok))
 
 ;; What an instruction that `opt-verify-instr-types` does not list states for an
@@ -14146,16 +14206,20 @@
               (opt-vty-masked rhs own)
               own)
             lhs))
-        (opt-verify-operand-type
-          types
-          (cond
-            [and? (opt-vty-masked lhs own)]
-            [(ir.compiler-ir-binop-shift? op)
-              (opt-vty-of
-                types.bases
-                (& (ir.compiler-ir-binop-shift-count-type op)))]
-            [else own])
-          rhs))]
+        (try
+          (opt-verify-operand-type
+            types
+            (cond
+              [and? (opt-vty-masked lhs own)]
+              [(ir.compiler-ir-binop-shift? op)
+                (opt-vty-of
+                  types.bases
+                  (& (ir.compiler-ir-binop-shift-count-type op)))]
+              [else own])
+            rhs))
+        (if (ir.compiler-ir-binop-compare? op)
+          (opt-verify-compare-units types own lhs rhs)
+          (Ok)))]
     [(Mov dst value _)
       (opt-verify-operand-type types (array-ref types.codes dst) value)]
     [(or (Load _ value _) (TotalEnumSwitch value _ _ _ _) (Xgetbv _ value))
@@ -14193,7 +14257,22 @@
                   (opt-vty-stated types instr use.role)
                   (& (Var use.id))))]
             [_ unit])))
-      (Ok)]))
+      (match instr
+        [(VectorCompare p)
+          (opt-verify-compare-units
+            types
+            (opt-vty-own types.bases instr)
+            (& p.lhs)
+            (& p.rhs))]
+        [(VectorBinOp p)
+          (if (ir.compiler-ir-binop-compare? (& p.op))
+            (opt-verify-compare-units
+              types
+              (opt-vty-own types.bases instr)
+              (& p.lhs)
+              (& p.rhs))
+            (Ok))]
+        [_ (Ok)])]))
 
 ;; Every operand of `func`, whose variables are in its frame, against its
 ;; definition. Only for a verdict that asserts: one that decides whether a pass
