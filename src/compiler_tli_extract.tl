@@ -33,7 +33,6 @@
 (import stdlib.byte_buf)
 (import stdlib.clone)
 (import stdlib.crypto_sha256 as sha)
-(import stdlib.fs)
 (import stdlib.hash)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as i64_map)

@@ -10,7 +10,6 @@
 (import stdlib.process)
 (import stdlib.string)
 (import stdlib.byte_buf)
-(import stdlib.env)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.str_cat_runtime as str_cat)
