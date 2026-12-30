@@ -22364,7 +22364,7 @@ _tl_start:
             (string.eq (& (link-run-object (& obj.bytes))) (pick-run "42|"))
             "SSE2 mask kernels match their scalar loops"))))))
 
-;; A scalar SPMD helper and its calls lower through typed MIR, with
+;; A scalar loop and the helper it calls lower through typed MIR, with
 ;; stack-passed uniforms and a call as another call's argument.
 (test
   mir-scalar-spmd-helper-calls-lower-and-run
@@ -22377,7 +22377,7 @@ _tl_start:
         "(define (stub-exit [code : i64]) : never
   (cfg windows unit (unsafe (syscall 231 code)))
   (stub-exit code))
-(define (nine [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64] [v : i64]) : i64
+(define (nine [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64] [v : i64]) (:cold) : i64
   (+ a (+ (* b 2) (+ (* c 3) (+ (* d 5) (+ (* e 7) (+ (* f 11) (+ (* g 13) (+ (* h 17) (* v 19))))))))))
 (define (main) : i64
   (let [out : (Array i64 16) (make-array i64 16)] [s : i64 9]
@@ -22394,9 +22394,9 @@ _tl_start:
       (test.assert-i64-eq
         u.fn-fallbacks.len
         0
-        "scalar SPMD helpers and their callers have zero MIR fallbacks")
+        "a scalar loop and its helper have zero MIR fallbacks")
       (test.assert-true
-        (>= (unit-fn-frame (& u) "_tl_f") 0)
+        (>= (unit-fn-frame (& u) "nine") 0)
         "the helper stays out of line")
       (match (mir_print.mir-object-unit-verify-print-parity
         (& u)
@@ -22408,7 +22408,7 @@ _tl_start:
         (be_state.compiler-backend-target-coff? target)
         (test.assert-true
           (string.eq (& (link-run-object (& obj.bytes))) (pick-run "42|"))
-          "scalar SPMD helper calls pass every argument")))))
+          "a scalar loop passes its helper every argument")))))
 
 ;; C392: a Win64 SSE2 kernel homing vectors in callee-saved XMM6..13 saves each
 ;; at `xmm-save-off + 16i(%rsp)` in XMM order, restores it from that %rsp slot
