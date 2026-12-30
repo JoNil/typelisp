@@ -1,0 +1,45 @@
+# A scalar loop calls an imported helper itself. A private copy of it looked up
+# the helper's own callees in the caller's module, and gave a trap in the helper
+# the caller's file.
+target -
+opt 0 1 2 s
+mode scalar
+
+file lib.tl
+(define (inner [x : i64]) : i64
+  (+ x 41))
+(define (outer [x : i64] [k : i64]) : i64
+  (+ (+ (+ (+ (+ (+ (inner x) k) 1) 2) 3) 4) (- 0 (+ k 10))))
+(define (at [a : (& (Slice i64))] [i : i64] [k : i64]) : i64
+  (+ (+ (+ (+ (+ (array-ref a (+ i k)) 1) 2) 3) 4) (* k (+ i 5))))
+end-file
+file calls.tl
+(import lib)
+(define (inner [x : i64]) : i64
+  (* x 7))
+(define (main) : i64
+  (let [o (make-array i64 4)]
+    (foreach ([i : i64 0 4]) (set! (array-ref o i) (lib.outer i 5)))
+    (if (= (inner 1) 7) (array-ref o 1) 1)))
+end-file
+file traps.tl
+(import lib)
+(define (run [o : (&mut (Slice i64))] [a : (& (Slice i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref o i) (lib.at a i 2))))
+(define (main) : i64
+  (let [o (make-array i64 4)] [a (make-array i64 4)]
+    (run (&mut o) (& a) 4)
+    42))
+end-file
+
+case spmd-scalar-helper-import-calls
+source {{work}}/calls.tl
+do link-run
+exit 42
+
+case spmd-scalar-helper-import-trap
+source {{work}}/traps.tl
+do link-run
+exit 134
+in stderr
+match lib\.tl:6:[0-9]+: array index out of bounds: index=4 length=4
