@@ -168,8 +168,9 @@ The following parts are implemented and actively tested:
 
 - The full compiler pipeline from lexer to x86-64 assembly, with in-process
   Linux ELF and Windows PE/COFF object, archive, and executable linking,
-  explicitly selected sealed toolchain profiles, and canonical v5
-  content-addressed package freshness.
+  explicitly selected sealed toolchain profiles, authoritative v2
+  content-addressed package generations with immutable consumer snapshots and
+  reachability-safe cleanup, and canonical v5 freshness.
 - Structs, enums, exhaustive `match`, tuples, fixed arrays, borrowed `Slice`
   views with checked range-disjoint splitting, strings, closures, FFI, raw
   pointers, and atomics.

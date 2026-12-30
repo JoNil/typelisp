@@ -1,0 +1,262 @@
+do none
+target -
+opt -
+
+# #7412 Slice C (A14 / A15 / A16):
+# - all-profile (dev, release, custom profile dirs) & Linux+Windows coexistence clean
+# - shared-profile sibling preservation & shared generation preservation
+# - orphan .generations/<id> reachability GC + malformed-sibling fail-closed preservation
+# - active .tl-snap-* consumer snapshot preservation
+# - symlink / outside-sentinel protection across target, profile, deps, .generations, views, locks
+# - concurrent equal & different CLI writers
+
+case package-generation-clean-all-profiles-and-coexistence
+file app/typelisp.pkg
+(package (name "cleanapp") (version "0.1.0") (kind bin) (entry "src/main.tl"))
+end-file
+file app/src/main.tl
+(define (main) : i64 42)
+end-file
+file lib/typelisp.pkg
+(package (name "cleanlib") (version "0.1.0") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(defmacro (inc-one [x : Expr]) : Expr `(+ ,x 1))
+(define (lib-inc [x : i32]) (:c-export "cleanlib_inc") : i32 (+ x 1))
+end-file
+
+step build-all-profiles-and-seed-custom-profile
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --profile dev --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --profile release --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+sh cp -R "{{dir}}/app/target/dev" "{{dir}}/app/target/custom-profile"
+sh mkdir -p "{{dir}}/app/target/doc" "{{dir}}/app/target/typelisp/cache" "{{dir}}/app/target/exp"
+sh printf 'doc-keep' > "{{dir}}/app/target/doc/index.html"
+sh printf 'cache-keep' > "{{dir}}/app/target/typelisp/cache/keep"
+sh printf 'exp-keep' > "{{dir}}/app/target/exp/keep"
+
+step dry-run-lists-all-profiles-and-touches-nothing
+exec "{{compiler}}" clean --dry-run --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 0
+stdout contains target/dev/cleanapp
+stdout contains target/release/cleanapp
+stdout contains target/custom-profile/cleanapp
+stdout not-contains target/doc
+stdout not-contains target/typelisp
+stdout not-contains target/exp
+test -d "{{dir}}/app/target/dev"
+test -d "{{dir}}/app/target/release"
+test -d "{{dir}}/app/target/custom-profile"
+test ! -e "{{dir}}/app/target/exp.typelisp-artifact.lock"
+test ! -e "{{dir}}/app/target/doc.typelisp-artifact.lock"
+test ! -e "{{dir}}/app/target/typelisp.typelisp-artifact.lock"
+
+step clean-removes-all-profiles-and-preserves-reserved-and-unrelated
+exec "{{compiler}}" clean --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 0
+test ! -e "{{dir}}/app/target/dev"
+test ! -e "{{dir}}/app/target/release"
+test ! -e "{{dir}}/app/target/custom-profile"
+test ! -e "{{dir}}/app/target/exp.typelisp-artifact.lock"
+in file {{dir}}/app/target/doc/index.html
+contains doc-keep
+in file {{dir}}/app/target/typelisp/cache/keep
+contains cache-keep
+in file {{dir}}/app/target/exp/keep
+contains exp-keep
+
+if-host linux
+step clean-linux-and-windows-coexistence-bin-and-staticlib
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib
+exit 0
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target windows-x86_64 --debug --no-prebuilt-stdlib
+exit 0
+test -s "{{dir}}/app/target/dev/cleanapp.generation"
+test -s "{{dir}}/app/target/dev/cleanapp.exe.generation"
+test -s "{{dir}}/app/target/dev/cleanapp.pdb"
+exec "{{compiler}}" clean --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 0
+test ! -e "{{dir}}/app/target/dev"
+
+exec "{{compiler}}" build --manifest-path "{{dir}}/lib/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib
+exit 0
+exec "{{compiler}}" build --manifest-path "{{dir}}/lib/typelisp.pkg" --target windows-x86_64 --no-prebuilt-stdlib
+exit 0
+test -s "{{dir}}/lib/target/dev/libcleanlib.a.generation"
+test -s "{{dir}}/lib/target/dev/cleanlib.lib.generation"
+test -s "{{dir}}/lib/target/dev/cleanlib.tlci"
+test -s "{{dir}}/lib/target/dev/cleanlib.h"
+test -s "{{dir}}/lib/target/dev/cleanlib.c-abi-manifest"
+exec "{{compiler}}" clean --manifest-path "{{dir}}/lib/typelisp.pkg"
+exit 0
+test ! -e "{{dir}}/lib/target/dev"
+end-if
+
+case package-generation-clean-shared-profile-reachability-and-fail-closed
+file app/typelisp.pkg
+(package (name "alpha") (version "0.1.0") (kind bin) (entry "src/main.tl"))
+end-file
+file app/src/main.tl
+(define (main) : i64 11)
+end-file
+file sib/typelisp.pkg
+(package (name "beta") (version "0.1.0") (kind bin) (entry "src/main.tl"))
+end-file
+file sib/src/main.tl
+(define (main) : i64 22)
+end-file
+sh CCV_out="{{dir}}/app/target/dev"
+sh CCV_gens="{{out}}/.generations"
+sh CCV_orphan="00000000000000000000000000000000000000000000000000000000000000aa"
+sh CCV_orphan2="00000000000000000000000000000000000000000000000000000000000000bb"
+
+step build-alpha-and-beta-into-shared-profile
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+exec "{{compiler}}" build --manifest-path "{{dir}}/sib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+# Copy beta's artifacts and generation into app's target/dev to form a shared profile dir.
+sh cp -R "{{dir}}/sib/target/dev/." "{{out}}/"
+sh awk '$1 == "runtime" && NF == 3 { print $2 }' "{{out}}/alpha{{exe}}.generation" > "{{dir}}/alpha.gen"
+sh awk '$1 == "runtime" && NF == 3 { print $2 }' "{{out}}/beta{{exe}}.generation" > "{{dir}}/beta.gen"
+# Add an orphan generation, a leftover non-active stage, and an active consumer snapshot.
+sh mkdir -p "{{gens}}/{{orphan}}" "{{gens}}/.tl-stage-999-deadbeef-0" "{{gens}}/.tl-snap-888-cafe0001-0"
+sh printf 'orphan' > "{{gens}}/{{orphan}}/r"
+sh printf 'stage' > "{{gens}}/.tl-stage-999-deadbeef-0/tmp"
+sh printf 'live-snap' > "{{gens}}/.tl-snap-888-cafe0001-0/r"
+
+step dry-run-in-shared-profile-preserves-beta-and-profile-dir
+exec "{{compiler}}" clean --dry-run --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 0
+stdout contains alpha{{exe}}.generation
+stdout not-contains beta{{exe}}
+stdout not-contains .tl-snap-888-cafe0001-0
+
+step clean-alpha-preserves-beta-and-active-snapshot-and-reclaims-orphan
+exec "{{compiler}}" clean --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 0
+test ! -e "{{out}}/alpha{{exe}}"
+test ! -e "{{out}}/alpha{{exe}}.generation"
+test ! -e "{{gens}}/{{orphan}}"
+test ! -e "{{gens}}/.tl-stage-999-deadbeef-0"
+sh test ! -e "{{gens}}/$(cat "{{dir}}/alpha.gen")"
+test -s "{{out}}/beta{{exe}}"
+test -s "{{out}}/beta{{exe}}.generation"
+sh test -d "{{gens}}/$(cat "{{dir}}/beta.gen")"
+in file {{gens}}/.tl-snap-888-cafe0001-0/r
+contains live-snap
+
+step malformed-sibling-record-fails-closed-preserving-all-generations
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+sh awk '$1 == "runtime" && NF == 3 { print $2 }' "{{out}}/alpha{{exe}}.generation" > "{{dir}}/alpha2.gen"
+sh printf 'typelisp package generation v1\ncorrupted-sibling\n' > "{{out}}/beta{{exe}}.generation"
+sh mkdir -p "{{gens}}/{{orphan2}}"
+sh printf 'orphan2' > "{{gens}}/{{orphan2}}/r"
+exec "{{compiler}}" clean --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 0
+test ! -e "{{out}}/alpha{{exe}}"
+test ! -e "{{out}}/alpha{{exe}}.generation"
+test -s "{{out}}/beta{{exe}}.generation"
+# Fail-closed: neither alpha's generation, beta's generation, nor orphan2 may be reclaimed!
+sh test -d "{{gens}}/$(cat "{{dir}}/alpha2.gen")"
+sh test -d "{{gens}}/$(cat "{{dir}}/beta.gen")"
+test -d "{{gens}}/{{orphan2}}"
+in file {{gens}}/.tl-snap-888-cafe0001-0/r
+contains live-snap
+
+case package-generation-clean-symlink-protection
+if-host linux
+file app/typelisp.pkg
+(package (name "symapp") (version "0.1.0") (kind bin) (entry "src/main.tl"))
+end-file
+file app/src/main.tl
+(define (main) : i64 0)
+end-file
+sh mkdir -p "{{dir}}/outside"
+sh printf 'OUTSIDE-SENTINEL' > "{{dir}}/outside/sentinel"
+sh printf 'OUTSIDE-ASM' > "{{dir}}/outside/symapp.s"
+
+step symlink-profile-dir-refused-and-outside-untouched
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib
+exit 0
+sh ln -s "{{dir}}/outside" "{{dir}}/app/target/linked-prof"
+exec "{{compiler}}" clean --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains refusing unsafe
+in file {{dir}}/outside/sentinel
+contains OUTSIDE-SENTINEL
+in file {{dir}}/outside/symapp.s
+contains OUTSIDE-ASM
+sh rm -f "{{dir}}/app/target/linked-prof"
+
+step symlink-generations-and-deps-refused
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib
+exit 0
+sh mv "{{dir}}/app/target/dev/.generations" "{{dir}}/saved-gens"
+sh ln -s "{{dir}}/outside" "{{dir}}/app/target/dev/.generations"
+exec "{{compiler}}" clean --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains refusing unsafe
+in file {{dir}}/outside/sentinel
+contains OUTSIDE-SENTINEL
+sh rm -f "{{dir}}/app/target/dev/.generations" && mv "{{dir}}/saved-gens" "{{dir}}/app/target/dev/.generations"
+sh ln -s "{{dir}}/outside" "{{dir}}/app/target/dev/deps"
+exec "{{compiler}}" clean --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains refusing unsafe
+in file {{dir}}/outside/sentinel
+contains OUTSIDE-SENTINEL
+sh rm -f "{{dir}}/app/target/dev/deps"
+
+step symlink-view-and-generation-entry-never-follow
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib
+exit 0
+sh rm -f "{{dir}}/app/target/dev/symapp.s"
+sh ln -s "{{dir}}/outside/sentinel" "{{dir}}/app/target/dev/symapp.s"
+sh ln -s "{{dir}}/outside" "{{dir}}/app/target/dev/.generations/00000000000000000000000000000000000000000000000000000000000000cc"
+exec "{{compiler}}" clean --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 0
+in file {{dir}}/outside/sentinel
+contains OUTSIDE-SENTINEL
+in file {{dir}}/outside/symapp.s
+contains OUTSIDE-ASM
+test ! -e "{{dir}}/app/target/dev"
+
+step symlink-target-dir-refused
+sh rm -rf "{{dir}}/app/target"
+sh ln -s "{{dir}}/outside" "{{dir}}/app/target"
+exec "{{compiler}}" clean --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains refusing unsafe
+in file {{dir}}/outside/sentinel
+contains OUTSIDE-SENTINEL
+end-if
+
+case package-generation-concurrent-cli-writers
+file app/typelisp.pkg
+(package (name "concapp") (version "0.1.0") (kind bin) (entry "src/main.tl"))
+end-file
+file app/src/main.tl
+(define (main) : i64 33)
+end-file
+cwd app
+sh CCV_out="{{dir}}/app/target/dev"
+sh CCV_rec="{{out}}/concapp{{exe}}.generation"
+
+step concurrent-equal-writers
+sh ("{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib >"{{dir}}/w1.out" 2>"{{dir}}/w1.err") & p1=$!; ("{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib >"{{dir}}/w2.out" 2>"{{dir}}/w2.err") & p2=$!; wait "$p1" && wait "$p2"
+in file {{rec}}
+contains typelisp package generation v2
+sh test -z "$(find "{{out}}" -name '.tl-stage-*' -o -name '.tl-scratch-*' -o -name '*.stage-*')"
+exec "{{compiler}}" run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 33
+
+step concurrent-different-writers
+sh ("{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib >"{{dir}}/d1.out" 2>"{{dir}}/d1.err") & p1=$!; ("{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib >"{{dir}}/d2.out" 2>"{{dir}}/d2.err") & p2=$!; wait "$p1" && wait "$p2"
+in file {{rec}}
+contains typelisp package generation v2
+sh test -z "$(find "{{out}}" -name '.tl-stage-*' -o -name '.tl-scratch-*' -o -name '*.stage-*')"
+exec "{{compiler}}" run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 33

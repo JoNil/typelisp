@@ -302,16 +302,6 @@
             b.verifier-tag))))
     out))
 
-;: Adapter: generation directory path for legacy `gen.Binding` arrays.
-(define (generation-dir
-  [output-dir : (& str)]
-  [bindings : (& (__tl_dyn-array gen.Binding))]) : String
-  (let
-    [tbindings (gen-bindings->txn-bindings bindings)]
-    (gen.join-child
-      (& (generations-dir output-dir))
-      (& (canonical-bindings-id (& tbindings))))))
-
 (define (txn-generation-dir
   [output-dir : (& str)]
   [bindings : (& (__tl_dyn-array txn.ComponentBinding))]) : String
@@ -336,7 +326,7 @@
     (not (string.contains text ".."))))
 
 (define (valid-profile-token? [text : (& str)]) : bool
-  (or (string.eq text "dev") (string.eq text "release")))
+  (safe-token? text))
 
 (define (valid-target-token? [text : (& str)]) : bool
   (or
@@ -992,62 +982,50 @@
     (string.is-string-prefix-at name ".tl-scratch-" 0)
     (string.is-string-prefix-at name ".tl-aside-" 0)))
 
-(define (sweep-run-snapshots! [output-dir : (& str)]) : unit
-  (with
-    ([root (gen.inspect-root output-dir) rooted.drop-directory])
-    (when
-      (rooted.ok? (gen.dir-outcome (& root)))
-      (with
-        ([gdir
-            (rooted.inspect-directory (& root) (& generations-child))
-            rooted.drop-directory])
+(define (is-non-active-root-stage-name? [name : (& str)]) : bool
+  (and
+    (gen.safe-component? name)
+    (or
+      (gen.record-stage? name (& record-suffix))
+      (string.is-string-prefix-at name ".tl-stage-" 0)
+      (string.is-string-prefix-at name ".tl-aside-" 0))))
+
+(define (sweep-leftover-stages-in! [root : (& rooted.Directory)]) : unit
+  (match (gen.list-names root)
+    [(Listed ns)
+      (for [n (& ns)]
         (when
-          (rooted.ok? (gen.dir-outcome (& gdir)))
-          (match (gen.list-names (& gdir))
-            [(Listed gns)
-              (for [gn (& gns)]
-                (when
-                  (and
-                    (gen.safe-component? gn)
-                    (string.is-string-prefix-at gn ".tl-snap-" 0))
-                  (gen.ignore (remove-stage-in! (& gdir) gn))))]
-            [(Unlisted) unit])
-          (gen.close-dir! (&mut gdir))))
-      (gen.close-dir! (&mut root)))))
+          (gen.safe-component? n)
+          (cond
+            [(gen.record-stage? n (& record-suffix))
+              (gen.ignore (gen.remove-file-in! root n))]
+            [(or
+                (string.is-string-prefix-at n ".tl-stage-" 0)
+                (string.is-string-prefix-at n ".tl-aside-" 0))
+              (gen.ignore (remove-stage-in! root n))]
+            [else unit])))]
+    [(Unlisted) unit])
+  (with
+    ([gdir
+        (rooted.inspect-directory root (& generations-child))
+        rooted.drop-directory])
+    (when
+      (rooted.ok? (gen.dir-outcome (& gdir)))
+      (match (gen.list-names (& gdir))
+        [(Listed gns)
+          (for [gn (& gns)]
+            (when
+              (and (gen.safe-component? gn) (is-sweepable-stage-name? gn))
+              (gen.ignore (remove-stage-in! (& gdir) gn))))]
+        [(Unlisted) unit])
+      (gen.close-dir! (&mut gdir)))))
 
 (define (sweep-leftover-stages! [output-dir : (& str)]) : unit
   (with
     ([root (gen.inspect-root output-dir) rooted.drop-directory])
     (when
       (rooted.ok? (gen.dir-outcome (& root)))
-      (match (gen.list-names (& root))
-        [(Listed ns)
-          (for [n (& ns)]
-            (when
-              (gen.safe-component? n)
-              (cond
-                [(gen.record-stage? n (& record-suffix))
-                  (gen.ignore (gen.remove-file-in! (& root) n))]
-                [(or
-                    (string.is-string-prefix-at n ".tl-stage-" 0)
-                    (string.is-string-prefix-at n ".tl-aside-" 0))
-                  (gen.ignore (remove-stage-in! (& root) n))]
-                [else unit])))]
-        [(Unlisted) unit])
-      (with
-        ([gdir
-            (rooted.inspect-directory (& root) (& generations-child))
-            rooted.drop-directory])
-        (when
-          (rooted.ok? (gen.dir-outcome (& gdir)))
-          (match (gen.list-names (& gdir))
-            [(Listed gns)
-              (for [gn (& gns)]
-                (when
-                  (and (gen.safe-component? gn) (is-sweepable-stage-name? gn))
-                  (gen.ignore (remove-stage-in! (& gdir) gn))))]
-            [(Unlisted) unit])
-          (gen.close-dir! (&mut gdir))))
+      (sweep-leftover-stages-in! (& root))
       (gen.close-dir! (&mut root)))))
 
 (define (hex-nibble-char [n : i64]) : u8
@@ -1523,6 +1501,8 @@
                                       (txn.CommitFault.CommitFaultRenameIoFailure)]
                                     [(CommitFaultRenamePermissionDenied)
                                       (txn.CommitFault.CommitFaultRenamePermissionDenied)]
+                                    [(CommitFaultSelectedDigestMismatch)
+                                      (txn.CommitFault.CommitFaultSelectedDigestMismatch)]
                                     [_ (txn.CommitFault.CommitFaultNone)]))]
                               [crep : txn.CommitReport
                                 (txn.commit-single-primary!
@@ -1731,6 +1711,105 @@
           (if (string.eq (& err) "")
             ""
             (cat.str-cat "cannot update " (string.copy view-path) ": " err)))))))
+
+(define (commit-scratch-file-view!
+  [scratch-path : (& str)]
+  [view-path : (& str)]
+  [cancel : (-> bool)]) : String
+  (let
+    [scratch-dir : String (gen.host-dirname scratch-path)]
+    [scratch-name : String (gen.host-basename scratch-path)]
+    [view-dir : String (gen.host-dirname view-path)]
+    [view-name : String (gen.host-basename view-path)]
+    (unless
+      (and
+        (gen.safe-component? (& scratch-name))
+        (gen.safe-component? (& view-name)))
+      (return "unsafe view path"))
+    (let
+      [specs : (__tl_dyn-array txn.ComponentSpec)
+        (__tl_make-array txn.ComponentSpec 1)]
+      (set!
+        (array-ref specs 0)
+        (txn.ComponentSpec
+          (string.copy "view")
+          (string.copy "view.tmp")
+          rooted.RegularFile
+          (txn.Durability.Visible)
+          0))
+      (match (txn.make-plan (& specs))
+        [(PlanErr why _) (format-stage-failure (& why))]
+        [(PlanOk plan)
+          (let
+            [scfg : txn.StageConfig (txn.default-stage-config)]
+            [parent : rooted.Directory
+              (match (open-guarded-dir! (& view-dir) cancel)
+                [(Opened d) d]
+                [(OpenFailed o)
+                  (return (format-stage-failure (& (outcome-to-failure o))))])]
+            (with
+              ([sdir
+                  (match (open-guarded-dir! (& scratch-dir) cancel)
+                    [(Opened d) d]
+                    [(OpenFailed o)
+                      (let
+                        [_ : rooted.Outcome
+                          (rooted.close-directory! (&mut parent))]
+                        (rooted.drop-directory parent)
+                        (return
+                          (format-stage-failure (& (outcome-to-failure o)))))])
+                  rooted.drop-directory])
+              (match (txn.begin-stage-with-parent!
+                parent
+                (& scfg)
+                (& plan)
+                cancel)
+                [(BeginStageErr rep) (format-stage-failure (& rep.primary))]
+                [(BeginStageOk begun)
+                  (match (txn.begin-populating begun cancel)
+                    [(PopulatingErr rep) (format-stage-failure (& rep.primary))]
+                    [(PopulatingOk pop0)
+                      (let
+                        [pop : txn.PopulatingStage pop0]
+                        [irep : txn.StageReport
+                          (txn.import-component-from-scratch!
+                            (&mut pop)
+                            "view"
+                            (& sdir)
+                            (& scratch-name)
+                            cancel)]
+                        (gen.close-dir! (&mut sdir))
+                        (unless
+                          (txn.report-ok? (& irep))
+                          (let
+                            [_ : txn.CleanupReport (txn.abort-populating! pop)]
+                            (return (format-stage-failure (& irep.primary)))))
+                        (match (txn.seal-stage pop cancel)
+                          [(SealStageErr rep)
+                            (format-stage-failure (& rep.primary))]
+                          [(SealStageOk sealed)
+                            (match (txn.verify-stage
+                              sealed
+                              txn.accept-all-verifier
+                              cancel)
+                              [(VerifyStageErr rep)
+                                (format-stage-failure (& rep.primary))]
+                              [(VerifyStageOk verified)
+                                (let
+                                  [creq : txn.CommitRequest
+                                    (txn.default-commit-request
+                                      "view"
+                                      (& view-name)
+                                      (txn.Durability.Visible))]
+                                  [crep : txn.CommitReport
+                                    (txn.commit-single-primary!
+                                      verified
+                                      (& creq)
+                                      txn.accept-all-verifier
+                                      cancel)]
+                                  (if (txn.commit-fully-clean? (& crep))
+                                    ""
+                                    (format-stage-failure (& crep.primary))))])]))])])))]))))
 
 (define (retire-view! [path : (& str)]) : String
   (when (string.eq path "") (return ""))
@@ -1964,13 +2043,53 @@
           (and (rooted.ok? (rooted.close-directory! (&mut r))) empty?))]
       [_ false])))
 
-(define (live-in! [r : (& rooted.Directory)] [live : (&mut svec.Vec)]) : bool
+(define (str-gt? [a : (& str)] [b : (& str)]) : bool
+  (let
+    [la : i64 (string.string-length a)]
+    [lb : i64 (string.string-length b)]
+    [n : i64
+      (if (< la lb)
+        la
+        lb)]
+    (for [i (iterator.range 0 n)]
+      (let
+        [ca : i64 (cast (string.char-at a i) : i64)]
+        [cb : i64 (cast (string.char-at b i) : i64)]
+        (when (!= ca cb) (return (> ca cb)))))
+    (> la lb)))
+
+(define (sort-names! [names : (&mut (__tl_dyn-array String))]) : unit
+  (let
+    [n : i64 (array-length (deref names))]
+    (for [i (iterator.range 1 n)]
+      (let
+        [j : i64 i]
+        (while (and
+          (> j 0)
+          (str-gt?
+            (& (array-ref (deref names) (- j 1)))
+            (& (array-ref (deref names) j))))
+          (let
+            [tmp : String (string.copy (& (array-ref (deref names) (- j 1))))]
+            (set!
+              (array-ref (deref names) (- j 1))
+              (string.copy (& (array-ref (deref names) j))))
+            (set! (array-ref (deref names) j) tmp)
+            (-= j 1)))))))
+
+(define (live-in-excluding!
+  [r : (& rooted.Directory)]
+  [excluded : (& svec.Vec)]
+  [live : (&mut svec.Vec)]) : bool
   (match (gen.list-names r)
     [(Unlisted) false]
     [(Listed ns)
       (for [n (& ns)]
         (when
-          (and (gen.safe-component? n) (gen.has-suffix? n (& record-suffix)))
+          (and
+            (gen.safe-component? n)
+            (gen.has-suffix? n (& record-suffix))
+            (not (svec.contains? excluded n)))
           (match (gen.read-child r n (gen.Keep max-record-bytes))
             [(FileBytes bs)
               (let
@@ -1996,6 +2115,11 @@
             [_ (return false)])))
       true]))
 
+(define (live-in! [r : (& rooted.Directory)] [live : (&mut svec.Vec)]) : bool
+  (let
+    [none : svec.Vec (svec.new)]
+    (live-in-excluding! r (& none) live)))
+
 ;: Remove generations beneath `output-dir/.generations` that no valid v2 record
 ;: names. If any record there cannot be admitted, skip collection conservatively.
 (define (collect! [output-dir : (& str)]) : unit
@@ -2014,28 +2138,121 @@
           ""))
       (gen.close-dir! (&mut r)))))
 
+(defenum CleanGenerationsOutcome
+  (CleanGenOk bool)
+  (CleanGenUnsafe String)
+  (CleanGenFailed String))
+
+;: Reachability-safe cleanup of `<dir>/.generations` through an already-open
+;: rooted handle. Deletes ONLY non-active private stages (`.stage-*`,
+;: `.tl-stage-*`, `.tl-scratch-*`, `.tl-aside-*`) and `<64-hex>` generations
+;: proved unreachable from EVERY surviving `.generation` record in `root`.
+;: Fails closed (reclaims zero `<64-hex>` entries) when any surviving record is
+;: malformed or unreadable, and NEVER reclaims `.tl-snap-*` consumer snapshots
+;: or follows symlinks/reparse points.
+(define (clean-generations-in!
+  [root : (& rooted.Directory)]
+  [dir-display : (& str)]
+  [excluded-records : (& svec.Vec)]
+  [dry-run : bool]
+  [on-entry : (-> String bool bool unit)]) : CleanGenerationsOutcome
+  (let
+    [gdir-display : String (generations-dir dir-display)]
+    (with
+      ([gdir
+          (rooted.reopen-directory
+            root
+            (& generations-child)
+            rooted.never-cancelled)
+          rooted.drop-directory])
+      (match (gen.dir-outcome (& gdir))
+        [(NotFound) (return (CleanGenOk true))]
+        [(or (UnsafeResolution) (WrongKind))
+          (return (CleanGenUnsafe gdir-display))]
+        [(Ok)
+          (let
+            [gns : (__tl_dyn-array String)
+              (match (gen.list-names (& gdir))
+                [(Listed es) es]
+                [(Unlisted)
+                  (gen.close-dir! (&mut gdir))
+                  (return (CleanGenFailed gdir-display))])]
+            [live : svec.Vec (svec.new)]
+            [can-gc? : bool
+              (if dry-run
+                (live-in-excluding! root excluded-records (&mut live))
+                (live-in! root (&mut live)))]
+            [kept-any : bool false]
+            [failed : bool false]
+            (sort-names! (&mut gns))
+            (for [gn (& gns)]
+              (let
+                [stage? : bool
+                  (and (gen.safe-component? gn) (is-sweepable-stage-name? gn))]
+                [dead-gen? : bool
+                  (and
+                    can-gc?
+                    (gen.safe-component? gn)
+                    (gen.hex-digest? gn)
+                    (not (svec.contains? (& live) gn)))]
+                (if (or stage? dead-gen?)
+                  (let
+                    [entry-display : String
+                      (cat.str-cat
+                        (string.copy (& gdir-display))
+                        "/"
+                        (string.copy gn))]
+                    (if dry-run
+                      (on-entry entry-display true true)
+                      (if (remove-stage-in! (& gdir) gn)
+                        (on-entry entry-display false true)
+                        (begin
+                          (set! failed true)
+                          (set! kept-any true)))))
+                  (set! kept-any true))))
+            (unless
+              (rooted.ok? (rooted.close-directory! (&mut gdir)))
+              (set! failed true))
+            (when failed (return (CleanGenFailed gdir-display)))
+            (when kept-any (return (CleanGenOk false)))
+            (if dry-run
+              (begin
+                (on-entry (string.copy (& gdir-display)) true true)
+                (return (CleanGenOk true)))
+              (match (gen.checked-outcome
+                (rooted.remove-empty-directory!
+                  root
+                  (& generations-child)
+                  rooted.never-cancelled))
+                [(Ok)
+                  (on-entry (string.copy (& gdir-display)) false true)
+                  (return (CleanGenOk true))]
+                [(NotFound) (return (CleanGenOk true))]
+                [_ (return (CleanGenOk false))])))]
+        [_ (return (CleanGenFailed gdir-display))]))))
+
+(define (clean-ignore-report [_path : String] [_dry : bool] [_dir : bool]) : unit
+  unit)
+
 (define (clean-generations! [dir : (& str)]) : bool
   (let
-    [live : svec.Vec (svec.new)]
+    [none : svec.Vec (svec.new)]
     (with
       ([r (gen.inspect-root dir) rooted.drop-directory])
       (match (gen.dir-outcome (& r))
         [(NotFound) true]
         [(Ok)
-          (sweep-leftover-stages! dir)
-          (sweep-run-snapshots! dir)
+          (sweep-leftover-stages-in! (& r))
           (let
             [ok : bool
-              (if (live-in! (& r) (&mut live))
-                (gen.collect-in!
-                  (& r)
-                  (& generations-child)
-                  (& live)
-                  remove-stage-in!
-                  ""
-                  true
-                  true)
-                true)]
+              (match (clean-generations-in!
+                (& r)
+                dir
+                (& none)
+                false
+                clean-ignore-report)
+                [(CleanGenOk _) true]
+                [_ false])]
             (and ok (rooted.ok? (rooted.close-directory! (&mut r)))))]
         [_ false]))))
 
@@ -2160,9 +2377,11 @@
   [output-dir : (& str)]
   [bindings : (& (__tl_dyn-array gen.Binding))]
   [i : i64]) : String
-  (gen.join-child
-    (& (generation-dir output-dir bindings))
-    (& (array-ref (deref bindings) i).name)))
+  (let
+    [tbindings (gen-bindings->txn-bindings bindings)]
+    (gen.join-child
+      (& (txn-generation-dir output-dir (& tbindings)))
+      (& (array-ref (deref bindings) i).name))))
 
 (define (selected-archive
   [path : (& str)]
@@ -3359,33 +3578,13 @@
                       (has-runtime? lib)
                       pub.lint-dirty)
                     (if (string.eq (& lib.lint) "")
-                      (unless
-                        (gen.remove-file-at!
-                          (& (gen.host-dirname (& pub.lint.view)))
-                          (& (gen.host-basename (& pub.lint.view))))
-                        (set! why "cannot retire library lint stamp"))
-                      (with
-                        ([lroot
-                            (match (open-guarded-dir!
-                              (& (gen.host-dirname (& pub.lint.view)))
-                              never-cancel)
-                              [(Opened d) d]
-                              [(OpenFailed o)
-                                (set!
-                                  why
-                                  (format-stage-failure
-                                    (& (outcome-to-failure o))))
-                                (gen.inspect-root "")])
-                            rooted.drop-directory])
-                        (when
-                          (string.eq (& why) "")
-                          (gen.close-dir! (&mut lroot))
-                          (match (fs.try-atomic-replace
-                            (& pub.lint.scratch)
-                            (& pub.lint.view))
-                            [(OkIoUnit) unit]
-                            [(ErrIoUnit error)
-                              (set! why (io.error-message error))])))))
+                      (set! why (retire-view! (& pub.lint.view)))
+                      (set!
+                        why
+                        (commit-scratch-file-view!
+                          (& pub.lint.scratch)
+                          (& pub.lint.view)
+                          never-cancel))))
                   (unless (string.eq (& why) "") (return (ViewsFailed why)))
                   (collect! (& dir))
                   (Committed))))))))))
