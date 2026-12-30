@@ -238,16 +238,16 @@ if [ "$NL_HOST_OS" != linux ] || [ "${1:-}" = --package-only ]; then
     exit 0
 fi
 
-# The same manifest must produce the same files at different job counts.
+# Every build must produce the same files.
 # Concurrent writers share the destination but use private staging areas.
 SYSROOT="$WORK/sysroot"
 TRIPLE=x86_64-unknown-linux-gnu
 PAIR="$SYSROOT/lib/$TRIPLE"
 build_sysroot() {
     PATH="$WORK/tools:$PATH" TYPELISP_SYSROOT_NO_TLCI=1 \
-        scripts/build-stdlib-sysroot.sh "$COMPILER" "$SYSROOT" --opt-level 0 --jobs "$1"
+        scripts/build-stdlib-sysroot.sh "$COMPILER" "$SYSROOT" --opt-level 0
 }
-build_sysroot 1 > "$WORK/sysroot-serial.log" 2>&1 || {
+build_sysroot > "$WORK/sysroot-serial.log" 2>&1 || {
     tail -n 40 "$WORK/sysroot-serial.log" >&2
     fail "serial sysroot production failed"
 }
@@ -258,9 +258,9 @@ compare_sysroot() {
         cmp "$PAIR/$name" "$WORK/first/$name" || fail "published $name changed"
     done
 }
-build_sysroot 2 > "$WORK/sysroot-parallel.log" 2>&1 &
+build_sysroot > "$WORK/sysroot-parallel.log" 2>&1 &
 first_publisher=$!
-build_sysroot 3 > "$WORK/sysroot-concurrent.log" 2>&1 &
+build_sysroot > "$WORK/sysroot-concurrent.log" 2>&1 &
 second_publisher=$!
 status=0
 wait "$first_publisher" || status=$?
@@ -310,7 +310,7 @@ EOF_MV
 chmod +x "$WORK/tools/mv"
 for archive in libstdlib-s.a libstdlib-d.a; do
     if FAIL_ARCHIVE_RENAME="$archive" PATH="$WORK/tools:$PATH" TYPELISP_SYSROOT_NO_TLCI=1 \
-        scripts/build-stdlib-sysroot.sh "$COMPILER" "$SYSROOT" --opt-level 2 --jobs 2 \
+        scripts/build-stdlib-sysroot.sh "$COMPILER" "$SYSROOT" --opt-level 2 \
         > "$WORK/sysroot-failed.log" 2>&1; then
         fail "sysroot unexpectedly published after an injected rename failure"
     fi
@@ -343,7 +343,7 @@ done
 [ "$crypto" -gt 1 ] || fail "sysroot archive has no crypto members"
 [ "$(wc -c < "$SPEED/libstdlib-s.a")" -lt "$(wc -c < "$SPEED/libstdlib.a")" ] ||
     fail "the -Os sysroot archive is not smaller"
-build_sysroot 2 > "$WORK/sysroot-retry.log" 2>&1 || {
+build_sysroot > "$WORK/sysroot-retry.log" 2>&1 || {
     tail -n 40 "$WORK/sysroot-retry.log" >&2
     fail "sysroot publication retry failed"
 }

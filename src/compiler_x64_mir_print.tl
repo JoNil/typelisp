@@ -2888,6 +2888,23 @@
         (mir-object-unit-verify-print-parity object-unit archive? (& obj.bytes))))
     (Ok obj)))
 
+;; The archive-member form of `mir-object-unit-assemble-verified`. The printed
+;; text has no build reference, so the check compares the object without one.
+(define (mir-object-unit-assemble-member-verified
+  [object-unit : (& u mir_obj.MirObjectUnit)]
+  [line-tables? : bool]
+  [build-ref : (& str)]) : archive.ResultObject
+  (when
+    (mir-verify-print-enabled?)
+    (let
+      [_checked (try (mir-object-unit-assemble-verified object-unit true))]
+      unit))
+  (mir_obj.mir-object-unit-assemble-member
+    object-unit
+    true
+    line-tables?
+    build-ref))
+
 ;; Emit `object-unit` to `obj-path`, running the opt-in
 ;; `TYPELISP_VERIFY_MIR_PRINT=1` byte-identity check at zero cost when unset.
 (define (emit-obj

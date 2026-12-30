@@ -33,18 +33,16 @@ WORK="$ROOT/target/package-artifact-freshness"
 rm -rf "$WORK"
 mkdir -p "$WORK/pkg/src" "$WORK/pkg/vendor/dep/src" "$WORK/serial/src"
 
-# Package runtime linking and archiving delegate to the shared source-tool
-# assembler. Keep object selection and serializer checks out of this seam.
+# Package runtime linking delegates to the shared source-tool assembler. Keep object selection and serializer checks out of this seam.
 check_assembly_boundary() {
     awk '
         /^\(define \(build-package-link-assembly$/ { active = 1; found += 1; next }
         active && /^\(/ { active = 0 }
         active {
             if ($0 ~ /build_run_core[.]source-tool-assemble-and-link$/) link += 1
-            if ($0 ~ /build_run_core[.]source-tool-assemble-and-archive$/) archive += 1
             if ($0 ~ /compiler_object_|compiler-object-|\(cond|\(if/) forbidden += 1
         }
-        END { exit !(found == 1 && link == 1 && archive == 1 && forbidden == 0) }
+        END { exit !(found == 1 && link == 1 && forbidden == 0) }
     ' "$1"
 }
 
@@ -54,7 +52,7 @@ sed 's/build_run_core.source-tool-assemble-and-link/unowned-assembler/' \
 if check_assembly_boundary "$WORK/bypassed-owner.tl"; then
     fail "package assembly boundary guard accepted a bypassed owner"
 fi
-sed '/(build_run_core.source-tool-assemble-and-archive$/a\
+sed '/(build_run_core.source-tool-assemble-and-link$/a\
         (compiler_object_elf.compiler-object-elf-image-supported? image)' \
     src/build_cli_core.tl > "$WORK/duplicated-capability.tl"
 if check_assembly_boundary "$WORK/duplicated-capability.tl"; then
