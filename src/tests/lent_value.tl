@@ -534,8 +534,7 @@
     (cat.str-cat
       "function @mixed(n=%0:i64) -> i64 vars 20 {
        entry:
-       %1 = alloc i64
-       %2 = addr_of %1 storage 1
+       %2 = addr_of %1 storage 1 : i64
        store_ptr %2, 5 : i64
        %3 = load &@wide_power : i64
        %4 = mul %0, %3 : i64

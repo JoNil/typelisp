@@ -3216,7 +3216,7 @@
           (ir.CompilerIrValue.I64 3)
           (ir.CompilerIrValue.I64 4))
         (ast.AstType.U64)))
-    (set! (array-ref ins 1) (ir.CompilerIrInstr.AddrOf 1 0 1))
+    (set! (array-ref ins 1) (ir.CompilerIrInstr.AddrOf 1 0 1 (ast.AstType.U64)))
     (set!
       (array-ref blocks 0)
       (ir.CompilerIrBlock.Block 0 (ir.CompilerIrInstrSeq ins 2)))
@@ -4405,7 +4405,6 @@
         (__tl_make-array 0 2 0 0 0)
         (__tl_make-array i64 0)
         (lmap.with-capacity 1)
-        false
         false
         false
         false
@@ -6322,8 +6321,7 @@ entry:
       "extern @see symbol \"see\" : (-> (Ptr i64) i64) abi c
 function @large(x=%0:i64) -> i64 vars 15 cold {
 entry:
-  %10 = alloc i64
-  %11 = addr_of %10 storage 10
+  %11 = addr_of %10 storage 10 : i64
   store_ptr %11, %0 : i64
   %12 = call see(%11) : i64
   %13 = load %11 : i64
@@ -6332,8 +6330,7 @@ entry:
 }
 function @little(x=%0:i64) -> i64 vars 11 cold {
 entry:
-  %6 = alloc i64
-  %7 = addr_of %6 storage 6
+  %7 = addr_of %6 storage 6 : i64
   store_ptr %7, %0 : i64
   %8 = call see(%7) : i64
   %9 = load %7 : i64
@@ -6342,16 +6339,14 @@ entry:
 }
 function @bare(x=%0:i64) -> i64 vars 13 cold {
 entry:
-  %10 = alloc i64
-  %11 = addr_of %10 storage 10
+  %11 = addr_of %10 storage 10 : i64
   store_ptr %11, %0 : i64
   %12 = load %11 : i64
   return %12
 }
 function @warm(x=%0:i64) -> i64 vars 15 {
 entry:
-  %10 = alloc i64
-  %11 = addr_of %10 storage 10
+  %11 = addr_of %10 storage 10 : i64
   store_ptr %11, %0 : i64
   %12 = call see(%11) : i64
   %13 = load %11 : i64
@@ -6423,11 +6418,6 @@ entry:
         " {
 entry:
 ")]
-    (for [v (iterator.range 1 (+ words 1))]
-      (set!
-        text
-        (str_cat.str-cat text "  %" (string.int->string v) " = alloc i64
-")))
     (let
       [a : i64 (+ words 1)]
       [c : i64 (+ words 2)]
@@ -6443,7 +6433,7 @@ entry:
           (string.int->string words)
           " storage "
           (string.int->string words)
-          "
+          " : i64
 "))
       (set!
         text
@@ -6485,11 +6475,6 @@ entry:
         " {
 entry:
 ")]
-    (for [v (iterator.range 6 (+ words 6))]
-      (set!
-        text
-        (str_cat.str-cat text "  %" (string.int->string v) " = alloc i64
-")))
     (let
       [a : i64 (+ words 6)]
       [c : i64 (+ words 7)]
@@ -6505,7 +6490,7 @@ entry:
           (string.int->string (- a 1))
           " storage "
           (string.int->string words)
-          "
+          " : i64
   store_ptr %"
           (string.int->string a)
           ", %0 : i64
@@ -6676,15 +6661,11 @@ out:
 function @paged(x=%0:i64) -> i64 vars 605 cold {
 entry:
 "]
-    (for [v (iterator.range 1 601)]
-      (set!
-        text
-        (str_cat.str-cat text "  %" (string.int->string v) " = alloc i64\n")))
     (set!
       text
       (str_cat.str-cat
         text
-        "  %601 = addr_of %600 storage 600
+        "  %601 = addr_of %600 storage 600 : (Array i64 600)
   store_ptr %601, %0 : i64
   %602 = call see(%601) : i64
   %603 = load %601 : i64
@@ -6712,107 +6693,6 @@ entry:
             (+= touched 1))))
       ;; The loop's end, its touch, and the touch of the last part of a page.
       (test.assert-i64-eq touched 3 "probe accesses before %rbp is set"))))
-
-(test
-  mir-unread-alloc-takes-no-slot
-  (cbi.compiler-builtin-initialize-for-parse!)
-  (let
-    [st
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [bases (ast.ast-node-pool-reader-type-segment-bases)]
-    [target (be_state.CompilerBackendTarget.Linux)]
-    ;; %1 is never read. Each other alloc has one use: an address, a call
-    ;; argument, a stored value, a Phi input, the address of two words, a
-    ;; returned value.
-    [prog
-      (irt.program
-        "function @take(x=%0:i64) -> i64 vars 1 cold {
-entry:
-  return %0
-}
-function @uses(x=%0:i64) -> i64 vars 16 cold {
-entry:
-  %1 = alloc i64
-  %2 = alloc i64
-  %3 = alloc i64
-  %4 = alloc i64
-  %5 = alloc i64
-  %6 = alloc i64
-  %7 = alloc i64
-  %9 = addr_of %2 storage 1
-  %10 = call take(%3) : i64
-  store_ptr %9, %4 : i64
-  %11 = addr_of %6 storage 2
-  store_ptr %11, %10 : i64
-  %12 = gt %0, 0 : i64
-  branch %12, left, join
-left:
-  jump join
-join:
-  %13 = phi [%5, entry], [%0, left] : i64
-  store_ptr %9, %13 : i64
-  return %7
-}")]
-    (be_state.compiler-backend-state-set-opt-level! st 1)
-    (match (& prog)
-      [(Program _ fns exts _)
-        (match (ir.compiler-ir-function-seq-borrow fns 1)
-          [(Function _ params _ vars (Array seq) _ _)
-            (let
-              [pi
-                (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
-                  st
-                  bases
-                  (& (ir.compiler-ir-global-seq-empty))
-                  fns
-                  exts
-                  (profile_state.compiler-profile-state-new))]
-              [scan
-                (mir_leaf.scan-fn-with-tail
-                  0
-                  bases
-                  (be_state.compiler-backend-target-policy-new target)
-                  pi
-                  vars
-                  params
-                  (& (mir_leaf.VecAbi 0 (__tl_make-array i64 0) 0))
-                  24
-                  false
-                  seq)]
-              (test.assert-true scan.ok "the alloc fixture must scan")
-              (test.assert-true
-                (not (array-ref scan.var-refs 1))
-                "an alloc without a use is not referenced")
-              (for [v (iterator.range 2 8)]
-                (test.assert-true
-                  (and
-                    (array-ref scan.var-refs v)
-                    (array-ref scan.force-stack v))
-                  (str_cat.str-cat
-                    "a used alloc keeps its slot: "
-                    (string.int->string v)))))])]))
-  (let
-    [u
-      (ir-unit
-        "function @take(x=%0:i64) -> i64 vars 1 cold {
-entry:
-  return %0
-}
-function @idle(x=%0:i64) -> i64 vars 5 cold {
-entry:
-  %1 = alloc i64
-  %2 = alloc i64
-  %3 = call take(1) : i64
-  return 7
-}"
-        (be_state.CompilerBackendTarget.Linux)
-        1
-        false)]
-    (test.assert-i64-eq
-      (unit-fn-frame (& u) "idle")
-      8
-      "unread allocs leave only the call alignment")))
 
 ;; Six scalars fill the argument registers, so both pairs arrive on the stack.
 (define (stack-pair-source) : String
@@ -7700,8 +7580,7 @@ entry:
 extern @nine symbol \"nine\" : (-> i64 i64 i64 i64 i64 i64 i64 (Ptr i64) i64 i64) abi c
 function @inside(x=%0:i64) -> i64 vars 7 cold {
 entry:
-  %2 = alloc i64
-  %3 = addr_of %2 storage 2
+  %3 = addr_of %2 storage 2 : i64
   %4 = gep %3, 1 : i64
   store_ptr %3, %0 : i64
   %5 = call see(%3) : i64
@@ -7711,8 +7590,7 @@ entry:
 }
 function @stacked(x=%0:i64) -> i64 vars 7 cold {
 entry:
-  %2 = alloc i64
-  %3 = addr_of %2 storage 2
+  %3 = addr_of %2 storage 2 : i64
   %4 = gep %3, 1 : i64
   store_ptr %4, %0 : i64
   %5 = call nine(1, 2, 3, 4, 5, 6, 7, %4, 9) : i64
@@ -7721,8 +7599,7 @@ entry:
 }
 function @outside(x=%0:i64) -> i64 vars 7 cold {
 entry:
-  %2 = alloc i64
-  %3 = addr_of %2 storage 2
+  %3 = addr_of %2 storage 2 : i64
   %4 = gep %3, 3 : i64
   store_ptr %3, %0 : i64
   %5 = call see(%3) : i64
@@ -7732,30 +7609,26 @@ entry:
 }
 function @twice(x=%0:i64) -> i64 vars 6 cold {
 entry:
-  %1 = alloc i64
-  %2 = alloc i64
-  %3 = addr_of %1 storage 1
+  %3 = addr_of %1 storage 1 : i64
   store_ptr %3, %0 : i64
   %4 = call see(%3) : i64
-  %3 = addr_of %2 storage 1
+  %3 = addr_of %2 storage 1 : i64
   store_ptr %3, %4 : i64
   %5 = load %3 : i64
   return %5
 }
 function @param(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, p=%5:(Ptr i64)) -> i64 vars 10 cold {
 entry:
-  %6 = alloc i64
   %7 = call nine(%0, %1, %2, %3, %4, 6, 7, %0, 9) : i64
   %8 = load %5 : i64
-  %5 = addr_of %6 storage 1
+  %5 = addr_of %6 storage 1 : i64
   store_ptr %5, %8 : i64
   %9 = load %5 : i64
   return %9
 }
 function @offset(x=%0:i64) -> i64 vars 6 cold {
 entry:
-  %1 = alloc i64
-  %2 = addr_of %1 storage 1
+  %2 = addr_of %1 storage 1 : i64
   %3 = call see(%2) : i64
   %4 = gep %0, %2 : i64
   %5 = load %4 : i64
@@ -7763,8 +7636,7 @@ entry:
 }
 function @copies(p=%0:(Ptr i64)) -> i64 vars 12 cold {
 entry:
-  %8 = alloc i64
-  %9 = addr_of %8 storage 8
+  %9 = addr_of %8 storage 8 : i64
   %10 = call see(%9) : i64
   copy_bytes %0, %9, 64
   %11 = call see(%9) : i64
@@ -9109,17 +8981,13 @@ early:
   return %0
 body:
 ")]
-    (for [v (iterator.range 20 (+ 20 words))]
-      (set!
-        text
-        (str_cat.str-cat text "  %" (string.int->string v) " = alloc i64\n")))
     (str_cat.str-cat
       text
       "  %1 = addr_of %"
       (string.int->string (+ 19 words))
       " storage "
       (string.int->string words)
-      "
+      " : i64
   %2 = gep %1, 2 : i64
   store_ptr %1, 7000 : i64
   store_ptr %1, 7000 : i64
@@ -9178,8 +9046,7 @@ extern @see2 symbol \"see2\" : (-> (Ptr i64) i64) abi c
 extern @see2 symbol \"see2\" : (-> (Ptr i64) i64) abi c
 function @copied(a=%0:i64) -> i64 vars 22 {
 entry:
-  %21 = alloc i64
-  %1 = addr_of %21 storage 6
+  %1 = addr_of %21 storage 6 : i64
   %2 = gep %1, 2 : i64
   %4 = gep %1, 0 : i64
   store_ptr %1, 7000 : i64
@@ -9192,8 +9059,7 @@ entry:
 }
 function @refilled(a=%0:i64) -> i64 vars 22 {
 entry:
-  %21 = alloc i64
-  %1 = addr_of %21 storage 6
+  %1 = addr_of %21 storage 6 : i64
   %2 = gep %1, 2 : i64
   %4 = gep %1, 0 : i64
   store_ptr %1, 7000 : i64
@@ -9207,8 +9073,7 @@ entry:
 }
 function @chained(a=%0:i64) -> i64 vars 22 {
 entry:
-  %21 = alloc i64
-  %1 = addr_of %21 storage 6
+  %1 = addr_of %21 storage 6 : i64
   %2 = gep %1, 2 : i64
   %4 = gep %1, 0 : i64
   store_ptr %1, 7000 : i64
@@ -9221,8 +9086,7 @@ entry:
 }
 function @swapped(a=%0:i64) -> i64 vars 22 {
 entry:
-  %21 = alloc i64
-  %1 = addr_of %21 storage 6
+  %1 = addr_of %21 storage 6 : i64
   %2 = gep %1, 2 : i64
   %4 = gep %1, 0 : i64
   store_ptr %1, 7000 : i64
@@ -9998,7 +9862,7 @@ symbol:
     [blocks
       (irt.blocks
         "one:
-  %2 = addr_of %0 storage 1
+  %2 = addr_of %0 storage 1 : i64
   store_ptr %2, 4294967299 : i64
   return %0
 two:
@@ -10225,9 +10089,6 @@ mixed:
       (text_buf.append! tb " = mul %0, ")
       (text_buf.append-int! tb (+ 50 i))
       (text_buf.append! tb " : i64\n"))
-    (text_buf.append! tb "  %")
-    (text_buf.append-int! tb slot-id)
-    (text_buf.append! tb " = mov 1 : i64\n")
     (if two-borrows?
       (begin
         ;; Materialize a spilled pointer in a local slot and gep it with wide store (2 borrows).
@@ -10235,13 +10096,11 @@ mixed:
         (text_buf.append-int! tb p0-id)
         (text_buf.append! tb " = addr_of %")
         (text_buf.append-int! tb slot-id)
-        (text_buf.append! tb " storage 1\n  %")
-        (text_buf.append-int! tb pcell-id)
-        (text_buf.append! tb " = mov 0 : i64\n  %")
+        (text_buf.append! tb " storage 1 : i64\n  %")
         (text_buf.append-int! tb cp0-id)
         (text_buf.append! tb " = addr_of %")
         (text_buf.append-int! tb pcell-id)
-        (text_buf.append! tb " storage 1\n  store_ptr %")
+        (text_buf.append! tb " storage 1 : i64\n  store_ptr %")
         (text_buf.append-int! tb cp0-id)
         (text_buf.append! tb ", %")
         (text_buf.append-int! tb p0-id)
@@ -10249,7 +10108,7 @@ mixed:
         (text_buf.append-int! tb cp1-id)
         (text_buf.append! tb " = addr_of %")
         (text_buf.append-int! tb pcell-id)
-        (text_buf.append! tb " storage 1\n  %")
+        (text_buf.append! tb " storage 1 : i64\n  %")
         (text_buf.append-int! tb bptr-id)
         (text_buf.append! tb " = load %")
         (text_buf.append-int! tb cp1-id)
@@ -10270,13 +10129,13 @@ mixed:
         (text_buf.append-int! tb p0-id)
         (text_buf.append! tb " = addr_of %")
         (text_buf.append-int! tb slot-id)
-        (text_buf.append! tb " storage 1\n  store_ptr %")
+        (text_buf.append! tb " storage 1 : i64\n  store_ptr %")
         (text_buf.append-int! tb p0-id)
         (text_buf.append! tb ", 4294967299 : i64\n  %")
         (text_buf.append-int! tb p1-id)
         (text_buf.append! tb " = addr_of %")
         (text_buf.append-int! tb slot-id)
-        (text_buf.append! tb " storage 1\n  %")
+        (text_buf.append! tb " storage 1 : i64\n  %")
         (text_buf.append-int! tb ld-id)
         (text_buf.append! tb " = load %")
         (text_buf.append-int! tb p1-id)
@@ -10394,7 +10253,7 @@ entry:
   %7 = shl %0, 1 : i64
   %8 = add %7, 11 : i64
   %9 = add %7, 23 : i64
-  %10 = addr_of %9 storage 1
+  %10 = addr_of %9 storage 1 : i64
   %11 = load %10 : i64
   %12 = add %8, %11 : i64
   %13 = add %12, %0 : i64
@@ -14972,17 +14831,16 @@ no:
       "extern @see symbol \"see\" : (-> (Ptr i64) i64) abi c
 function @reread(x=%0:i64) -> i64 vars 12 {
 entry:
-  %2 = alloc i64
-  %3 = addr_of %2 storage 2
+  %3 = addr_of %2 storage 2 : i64
   store_ptr %3, %0 : i64
   %4 = call see(%3) : i64
-  %5 = addr_of %2 storage 2
+  %5 = addr_of %2 storage 2 : i64
   %6 = gep %5, 1 : i64
   %7 = load %6 : i64
   %8 = lt 0, %7 : i64
   branch %8, more, done
 more:
-  %9 = addr_of %2 storage 2
+  %9 = addr_of %2 storage 2 : i64
   %10 = load %9 : i64
   return %10
 done:
@@ -18502,8 +18360,7 @@ entry:
       "extern @mk symbol \"mk\" : (-> i64) abi c
 function @gep_dead() -> i64 vars 8 {
 entry:
-  %0 = alloc (Array String 4)
-  %1 = addr_of %0 storage 1
+  %1 = addr_of %0 storage 1 : (Array String 4)
   %2 = call mk() : i64
   %3 = gep %1, %2 : String
   %4 = load %3 : i64
@@ -18847,7 +18704,6 @@ entry:
         (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         (lmap.with-capacity 1)
-        false
         false
         false
         false
@@ -19854,7 +19710,7 @@ entry:
 function @check_sum() -> i64 vars 4 {
 entry:
   %0 = mov -2147483648 : i32
-  %1 = addr_of %0 storage 1
+  %1 = addr_of %0 storage 1 : (Array String 4)
   %2 = call dword_sum(%1, -1) : i64
   %3 = eq %2, 6442450943 : i64
   branch %3, good, bad
@@ -20742,8 +20598,7 @@ done:
 }
 function @test_shadow_gep() -> i64 vars 12 {
 entry:
-  %3 = alloc f64
-  %4 = addr_of %3 storage 4
+  %4 = addr_of %3 storage 4 : f64
   %5 = gep %4, 0 : f64
   %6 = gep %4, 1 : f64
   %7 = cast 1 : i64 to f64
@@ -20805,7 +20660,7 @@ entry:
 outer:
   jump inner
 inner:
-  %3 = addr_of %1 storage 1
+  %3 = addr_of %1 storage 1 : i64
   %4 = add %2, 1 : i64
   %5 = add %2, 2 : i64
   %6 = add %2, 3 : i64
@@ -20856,8 +20711,7 @@ tail:
 }
 function @test_addrof_src() -> i64 vars 20 {
 entry:
-  %5 = alloc i64
-  %6 = addr_of %5 storage 6
+  %6 = addr_of %5 storage 6 : i64
   %7 = gep %6, 0 : i64
   %8 = gep %6, 1 : i64
   %9 = gep %6, 2 : i64
@@ -20911,8 +20765,7 @@ _tl_start:
       "extern @ext_sink symbol \"ext_sink\" : (-> (Ptr i64) i64) abi c
 function @dirty_stack() -> i64 vars 36 {
 entry:
-  %15 = alloc i64
-  %16 = addr_of %15 storage 16
+  %16 = addr_of %15 storage 16 : i64
   %17 = gep %16, 0 : i64
   %18 = gep %16, 1 : i64
   %19 = gep %16, 2 : i64
@@ -21007,8 +20860,7 @@ tail:
 }
 function @test_addrof_tmp() -> i64 vars 16 {
 entry:
-  %3 = alloc i64
-  %4 = addr_of %3 storage 4
+  %4 = addr_of %3 storage 4 : i64
   %5 = gep %4, 0 : i64
   %6 = gep %4, 1 : i64
   %7 = gep %4, 2 : i64

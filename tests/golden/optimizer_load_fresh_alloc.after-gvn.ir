@@ -73,8 +73,7 @@ make_array_len_ok.2:
   %5 = mul %1, 8 : i64
   %6 = call tl_alloc(%5) : u64
   %7 = call tl_array_zero(%6, %5) : unit
-  %8 = alloc (__tl_dyn-array i64)
-  %9 = addr_of %8 storage 2
+  %9 = addr_of %8 storage 2 : (__tl_dyn-array i64)
   %10 = gep %9, 0 : u8
   store_ptr %10, %6 : (ElemPtr 8)
   %11 = gep %9, 8 : u8
@@ -95,8 +94,7 @@ make_array_len_nonneg.0:
 make_array_len_ok.2:
   %6 = call tl_alloc(16) : u64
   %7 = call tl_array_zero(%6, 16) : unit
-  %8 = alloc (__tl_dyn-array i64)
-  %9 = addr_of %8 storage 2
+  %9 = addr_of %8 storage 2 : (__tl_dyn-array i64)
   %10 = gep %9, 0 : u8
   store_ptr %10, %6 : (ElemPtr 8)
   %11 = gep %9, 8 : u8

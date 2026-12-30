@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  33)
+  36)
 (define tli-header-size : i64
   144)
 
@@ -586,8 +586,7 @@
 
 (defenum TliCompactInstr
   (Mov i64 TliCompactValue TliType)
-  (Alloc i64 TliType)
-  (AddrOf i64 i64 i64)
+  (AddrOf i64 i64 i64 TliType)
   (Lend i64 TliCompactValue TliType)
   (Gep i64 TliCompactValue TliCompactValue TliType)
   (Load i64 TliCompactValue TliType)

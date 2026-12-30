@@ -481,7 +481,7 @@
         (match (compiler_ir_types.compiler-ir-instr-seq-borrow
           instrs
           (% def stride))
-          [(or (AddrOf _ _ _) (Lend _ _ _))
+          [(or (AddrOf _ _ _ _) (Lend _ _ _))
             (for [j (iterator.range (+ (% at stride) 1) instrs.len)]
               (let
                 [instr
@@ -788,7 +788,7 @@
             bounds
             dst
             (compiler-backend-bit-and-literal-bound lhs rhs))]
-        [(AddrOf dst src _storage-words)
+        [(AddrOf dst src _storage-words _)
           (compiler-backend-shift-count-bounds-note! bounds dst -1)
           (compiler-backend-shift-count-bounds-note! bounds src -1)]
         [_

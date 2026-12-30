@@ -30,9 +30,9 @@
 ;; The accessor: a guarded table read that reads a four-word value out of the
 ;; table and hands it back through the caller's sret buffer. Reading an enum
 ;; element out of an array is a MATCH ON ITS TAG that rebuilds the value into a
-;; frame temp -- the `alloc` run, its closing `addr_of`, the arms' stores and
-;; the final `copy_bytes` into `__sret` -- which is the exact body shape the
-;; multiblock gate used to refuse.
+;; frame temp -- the object's `addr_of`, the arms' stores and the final
+;; `copy_bytes` into `__sret` -- which is the exact body shape the multiblock
+;; gate used to refuse.
 (define (sa-lookup-in [var : i64]) : SynthValue
   (if (and (>= var 0) (< var sa-len))
     (match (array-ref sa-slots var)

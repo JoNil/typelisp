@@ -982,11 +982,11 @@
         [(Case _ label) (set! out (compiler-live-label-set-insert out label))]))
     out))
 
-;; The vars `instr` reads: its uses, Pack words and phi inputs included, and
-;; AddrOf's storage var.
+;; The vars `instr` reads: its uses, Pack words and phi inputs included. An
+;; AddrOf's object holds no value and is never live.
 (define (compiler-live-instr-uses [instr : (& instr ir.CompilerIrInstr)]) : CompilerLiveI64Set
   (match instr
-    [(AddrOf _ src _storage-words) (compiler-live-set1 src)]
+    [(AddrOf _ _ _ _) (compiler-live-set-empty)]
     [_
       (let
         [short : ir.CompilerIrShortVarUses
@@ -1110,17 +1110,17 @@
   (let
     [cap : i64 (array-length out)]
     (match instr
-      [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (EntryArgc _) (EntryArgv _)
+      [(or (AddrOf _ _ _ _) (Jump _) (LaneId _ _ _) (EntryArgc _) (EntryArgv _)
            (EntryEnvp _))
         0]
-      [(or (AddrOf _ src _) (Lend _ (Var src) _) (Mov _ (Var src) _)
-           (Cast _ (Var src) _ _) (UnOp _ _ (Var src) _) (Word _ (Var src) _ _)
-           (Store _ (Var src) _) (Bitcast _ (Var src) _ _)
-           (Splat _ (Var src) _ _) (Xgetbv _ (Var src)) (Load _ (Var src) _)
-           (Branch (Var src) _ _) (Switch (Var src) _ _ _ _)
-           (TotalEnumSwitch (Var src) _ _ _ _) (TotalEnumBranch (Var src) _ _)
-           (VectorReduce _ _ (Var src) _ _) (MaskNot _ (Var src) _)
-           (MaskReduce _ _ (Var src) _) (Return (Some (Var src))))
+      [(or (Lend _ (Var src) _) (Mov _ (Var src) _) (Cast _ (Var src) _ _)
+           (UnOp _ _ (Var src) _) (Word _ (Var src) _ _) (Store _ (Var src) _)
+           (Bitcast _ (Var src) _ _) (Splat _ (Var src) _ _)
+           (Xgetbv _ (Var src)) (Load _ (Var src) _) (Branch (Var src) _ _)
+           (Switch (Var src) _ _ _ _) (TotalEnumSwitch (Var src) _ _ _ _)
+           (TotalEnumBranch (Var src) _ _) (VectorReduce _ _ (Var src) _ _)
+           (MaskNot _ (Var src) _) (MaskReduce _ _ (Var src) _)
+           (Return (Some (Var src))))
         (if (< src 0)
           0
           (if (< cap 1)

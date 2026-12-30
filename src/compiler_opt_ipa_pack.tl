@@ -228,7 +228,7 @@
                         mask
                         (bit-not (ipa-mask-bit (array-ref var-to-p dst))))))
                   (match instr
-                    [(or (AddrOf _ src _) (Lend _ (Var src) _))
+                    [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
                       (when
                         (and
                           (>= src 0)
@@ -309,7 +309,7 @@
                 [_ false]))]))]))
 
 ;; ---------------------------------------------------------------------------
-;; Shared IR emission helpers (unpack, store, call-arg packing, ctx Alloc)
+;; Shared IR emission helpers (unpack, store, call-arg packing, ctx object)
 ;; ---------------------------------------------------------------------------
 (define (ipa-pack-call-args
   [ctx-var : i64]
@@ -343,10 +343,7 @@
       (ast.ast-ty-array-with-pools pools (& (ast.AstType.U64)) slot-count)]
     (ir.compiler-ir-instr-builder-push!
       out
-      (ir.CompilerIrInstr.Alloc object arr-ty))
-    (ir.compiler-ir-instr-builder-push!
-      out
-      (ir.CompilerIrInstr.AddrOf ctx-addr object slot-count))))
+      (ir.CompilerIrInstr.AddrOf ctx-addr object slot-count arr-ty))))
 
 (define (ipa-emit-slot-gep!
   [out : (&mut ir.CompilerIrInstrBuilder)]
@@ -1337,7 +1334,7 @@
                         b
                         -2)))
                   (match instr
-                    [(or (AddrOf _ src _) (Lend _ (Var src) _))
+                    [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
                       (when
                         (and (>= src 0) (< src vars))
                         (set! (array-ref def-blk src) -2))]
@@ -1952,7 +1949,7 @@
   [use-blk-mat? : bool]
   [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
   (match (& instr)
-    [(AddrOf _ _ _) instr]
+    [(AddrOf _ _ _ _) instr]
     [_
       (ir.compiler-ir-instr-rewrite-begin! rw (& instr))
       (for [u (iterator.range 0 rw.uses.len)]
@@ -2006,7 +2003,7 @@
                     [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
                     [cloned : ir.CompilerIrInstr
                       (match instr
-                        [(AddrOf dst src words)
+                        [(AddrOf dst src words ty)
                           (ir.CompilerIrInstr.AddrOf
                             (if (and (>= dst 0) (< dst old-vars))
                               (array-ref vmap dst)
@@ -2014,7 +2011,8 @@
                             (if (and (>= src 0) (< src old-vars))
                               (array-ref vmap src)
                               src)
-                            words)]
+                            words
+                            ty)]
                         [_
                           (ir.compiler-ir-instr-rewrite-begin! (&mut rw) instr)
                           (let
@@ -2150,7 +2148,7 @@
                         (set! (array-ref loop-has-call cur-l) true)
                         (set! cur-l (array-ref cfg.loop-parent cur-l)))))
                   (match instr
-                    [(or (AddrOf _ src _) (Lend _ (Var src) _))
+                    [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
                       (when
                         (and (>= src 0) (< src vars))
                         (set! (array-ref addr-taken src) true))]
@@ -2395,7 +2393,7 @@
       (ir.compiler-ir-instr-builder-with-capacity (+ instrs.len 8))]
     (while (< insert-pos instrs.len)
       (match (ir.compiler-ir-instr-seq-borrow instrs insert-pos)
-        [(or (Phi _ _ _) (Alloc _ _) (AddrOf _ _ _)) (+= insert-pos 1)]
+        [(or (Phi _ _ _) (AddrOf _ _ _ _)) (+= insert-pos 1)]
         [_ (break)]))
     ;; 1. Leading Phis and frame objects.
     (for [i (iterator.range 0 insert-pos)]
