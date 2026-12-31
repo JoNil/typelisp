@@ -68539,17 +68539,20 @@
 ;; outside that range, or whose span overflows, runs the exact scalar row
 ;; instead. R is computed once per row, before the row's first gang.
 ;; One view: array NAME read at row origin ORIGIN, the expression id of the
-;; access's index with `x` replaced by 0. WRITE when some access stores.
+;; access's index with `x` replaced by 0. WRITE when some access stores. ARRAY is the
+;; variable NAME is bound to: several names of one global are bound to one.
 (defstruct LowerRowOrigin
   (name i64)
+  (array i64)
   (origin i64)
   (write bool))
 
-;; DROPPED names arrays whose accesses cannot all be rewritten: such an array
-;; keeps its own accesses.
+;; ARRAYS leads from each name to its array. DROPPED has the arrays whose accesses
+;; cannot all be rewritten: such an array keeps its own accesses.
 (defstruct LowerRowOriginPlan
   (items (__tl_dyn-array LowerRowOrigin))
   (count i64)
+  (arrays lower_i64_i64_map.Map)
   (dropped lower_i64_i64_map.Map))
 
 ;; The coefficient of index INDEX-ID in EXPR, or this when EXPR is not an
@@ -68756,11 +68759,11 @@
     [(Literal (Int _ _)) true]
     [_ false]))
 
-;; The plan item of NAME at an origin the same as ORIGIN, or -1.
+;; The plan item of ARRAY at an origin the same as ORIGIN, or -1.
 (define (lower-row-origin-find
   [ctx : tc_core.TcContext]
   [plan : (& plan LowerRowOriginPlan)]
-  [name : i64]
+  [array : i64]
   [origin : i64]) : i64
   (let
     [index : i64 0]
@@ -68770,7 +68773,7 @@
         [item : LowerRowOrigin (array-ref plan.items index)]
         (when
           (and
-            (= item.name name)
+            (= item.array array)
             (lower-row-origin-same? ctx item.origin origin))
           (set! found index)))
       (+= index 1))
@@ -68778,8 +68781,8 @@
 
 (define (lower-row-origin-drop!
   [plan : (&mut plan LowerRowOriginPlan)]
-  [name : i64]) : unit
-  (lower_i64_i64_map.insert-ref! (&mut plan.dropped) name 1))
+  [array : i64]) : unit
+  (lower_i64_i64_map.insert-ref! (&mut plan.dropped) array 1))
 
 ;; Note one element access of the array the expression BASE-ID names, at index
 ;; INDEX-ID.
@@ -68796,6 +68799,12 @@
       (lower-spmd-array-view-base-name
         scope.ctx
         (lower-context-expr-get scope.ctx base-id))]
+    [array : i64
+      (sym_i64_env.sym-i64-lookup-id-or
+        scope.env
+        name
+        (csym.compiler-symbols-missing-handle))]
+    (lower_i64_i64_map.insert-ref! (&mut plan.arrays) name array)
     (cond
       [(< name 0)
         (lower-row-origin-collect!
@@ -68821,15 +68830,17 @@
               index-id
               (lower-context-expr-get scope.ctx access-index-id))
             1))
-        (lower-row-origin-drop! plan name)]
+        (lower-row-origin-drop! plan array)]
       [else
         (let
           [origin : i64
             (lower-row-origin-expr scope.ctx index-id access-index-id)]
-          [found : i64 (lower-row-origin-find scope.ctx plan name origin)]
+          [found : i64 (lower-row-origin-find scope.ctx plan array origin)]
           (if (< found 0)
             (begin
-              (__tl_array-push! plan.items (LowerRowOrigin name origin write))
+              (__tl_array-push!
+                plan.items
+                (LowerRowOrigin name array origin write))
               (+= plan.count 1))
             (when
               write
@@ -68837,7 +68848,7 @@
                 [item : LowerRowOrigin (array-ref plan.items found)]
                 (set!
                   (array-ref plan.items found)
-                  (LowerRowOrigin item.name item.origin true))))))])))
+                  (LowerRowOrigin item.name array item.origin true))))))])))
 
 (define (lower-row-origin-collect!
   [ctx : tc_core.TcContext]
@@ -68980,6 +68991,7 @@
       (LowerRowOriginPlan
         (__tl_make-array LowerRowOrigin 0)
         0
+        (lower_i64_i64_map.with-capacity 8)
         (lower_i64_i64_map.with-capacity 8))]
     [kept : (__tl_dyn-array LowerRowOrigin) (__tl_make-array LowerRowOrigin 0)]
     [count : i64 0]
@@ -69002,13 +69014,13 @@
             (when
               (and
                 (!= other index)
-                (= peer.name item.name)
+                (= peer.array item.array)
                 (or item.write peer.write))
               (set! shared true))))
         (unless
           (or
             shared
-            (lower_i64_i64_map.contains? (& plan.dropped) item.name)
+            (lower_i64_i64_map.contains? (& plan.dropped) item.array)
             (< (lower-row-origin-elem-id ctx env type-env item.name) 0))
           (__tl_array-push! kept item)
           (+= count 1)
@@ -69022,11 +69034,12 @@
           (lower_i64_i64_map.get-value-or (& flags) index-id 0)
           lower-spmd-array-view-bound)
         0))
-      (LowerRowOriginPlan kept count (lower_i64_i64_map.with-capacity 0))
       (LowerRowOriginPlan
-        (__tl_make-array LowerRowOrigin 0)
-        0
-        (lower_i64_i64_map.with-capacity 0)))))
+        kept
+        count
+        plan.arrays
+        (lower_i64_i64_map.with-capacity 0))
+      (lower-row-origin-plan-empty))))
 
 ;; BODY rewritten for a native row: each planned access becomes an access of
 ;; its view, VIEW-IDS by plan item, at ROW-INDEX, and every other use of the
@@ -69152,30 +69165,29 @@
   [base-id : i64]
   [index-box : i64]) : i64
   (let
-    [name : i64
-      (lower-spmd-array-view-base-name ctx (lower-context-expr-get ctx base-id))]
-    (if (< name 0)
-      -1
-      (let
-        [item : i64 0]
-        [found : i64 -1]
-        (while (and (< found 0) (< item plan.count))
-          (let
-            [entry : LowerRowOrigin (array-ref plan.items item)]
-            (when (= entry.name name) (set! found item)))
-          (+= item 1))
-        (if (< found 0)
-          -1
-          (lower-row-origin-find
-            ctx
-            plan
-            name
-            (lower-row-origin-expr ctx index-id index-box)))))))
+    [array : i64
+      (lower_i64_i64_map.get-value-or
+        (& plan.arrays)
+        (lower-spmd-array-view-base-name
+          ctx
+          (lower-context-expr-get ctx base-id))
+        (csym.compiler-symbols-missing-handle))]
+    [found : bool false]
+    (for [index (iterator.range 0 plan.count)]
+      (when (= (array-ref plan.items index).array array) (set! found true)))
+    (if found
+      (lower-row-origin-find
+        ctx
+        plan
+        array
+        (lower-row-origin-expr ctx index-id index-box))
+      -1)))
 
 (define (lower-row-origin-plan-empty) : LowerRowOriginPlan
   (LowerRowOriginPlan
     (__tl_make-array LowerRowOrigin 0)
     0
+    (lower_i64_i64_map.with-capacity 0)
     (lower_i64_i64_map.with-capacity 0)))
 
 ;; These allocate through the function's mutable instruction builder.
