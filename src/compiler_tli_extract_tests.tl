@@ -2501,3 +2501,31 @@
       (bit-and (array-ref row.dispatches 0).summary.effect-flags 4)
       0
       "defdispatch is never comptime PURE")))
+
+(test
+  tli-extract-foreign-callbacks-lists-other-modules-functions
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module-named-flags
+        "hooks"
+        "(module hooks)
+(import stdlib.math as math)
+(define (own [x : i64]) : i64 x)
+(define own-slot : (-> i64 i64) own)
+(define abs-slot : (-> i64 i64) math.i64-abs)
+(define (again) : (-> i64 i64) math.i64-abs)
+(define (calls [a : i64] [b : i64]) : i64 (math.i64-max a b))
+"
+        0)]
+    (test.assert-i64-eq
+      (array-length row.foreign-callbacks)
+      1
+      "neither its own function nor a called one")
+    (test.assert-string-eq
+      (& (array-ref row.foreign-callbacks 0).symbol)
+      "stdlib.math/i64-abs"
+      "named by its module")
+    (test.assert-i64-eq
+      (cast (array-ref row.foreign-callbacks 0).flags : i64)
+      3
+      "arena and spawn bits")))

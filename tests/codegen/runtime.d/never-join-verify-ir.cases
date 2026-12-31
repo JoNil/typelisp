@@ -1,0 +1,11 @@
+# The join of an `if` or `match` whose arms all diverge has no predecessor. Code
+# lowered into it (the rest of a `let` with such an initializer) must not reach
+# the verifier as a live block.
+target -
+opt 0 1 2 s
+args --verify-ir
+
+case never-join-verify-ir
+source tests/safety/never_let_initializer_ok.tl
+do link-run
+exit 42

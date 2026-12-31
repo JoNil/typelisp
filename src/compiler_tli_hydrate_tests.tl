@@ -9,6 +9,7 @@
 (import compiler_tli_types as tli)
 (import tlci_core as tlci)
 (import compiler_intern as intern)
+(import compiler_symbols as csym)
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_intern_state as intern_state))
@@ -88,6 +89,7 @@
       (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
       (__tl_make-array tli.TliGeneratedRow 0)
+      (__tl_make-array tli.TliGlobalWrite 0)
       (tli.tli-template-payload-empty))))
 
 (cfg
@@ -1564,6 +1566,7 @@
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
+        (__tl_make-array tli.TliGlobalWrite 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref bodies 0)
@@ -1786,6 +1789,7 @@
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
+        (__tl_make-array tli.TliGlobalWrite 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -2806,6 +2810,7 @@
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
+        (__tl_make-array tli.TliGlobalWrite 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref mods 1)
@@ -2829,6 +2834,7 @@
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
+        (__tl_make-array tli.TliGlobalWrite 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref ext-refs 0)
@@ -3274,3 +3280,72 @@
           (string.contains (& failure.message) "incompatible generated module")]
         [_ false])
       "conflicting hydrated generated rows fail closed immediately")))
+
+;; A record flags the functions it uses as values in either projection order,
+;; and one whose own record never comes (it is loaded from source).
+(test
+  tli-hydrate-foreign-callbacks-in-either-order
+  (for [order (iterator.range 0 2)]
+    (let
+      [user : tli.TliModuleRecord (tli-hydrate-fixture-module "mod.b" "" 0)]
+      [facts : hydrate.TliHydratedFacts (hydrate.tli-hydrated-facts-new 2)]
+      [module : i64 (intern.intern "mod.a")]
+      [name : i64 (intern.intern "keep")]
+      [id : i64 (csym.compiler-symbol-module-key-id-by-id module name)]
+      [both : i64 (+ tli.tli-fn-arena-callback tli.tli-fn-spawn-callback)]
+      (set!
+        user.foreign-callbacks
+        (__tl_make-array
+          (tli.TliGlobalWrite "mod.a/keep" (cast 2 : u8))
+          (tli.TliGlobalWrite "mod.a/keep" (cast 1 : u8))
+          (tli.TliGlobalWrite "mod.c/keep" (cast 1 : u8))))
+      (when
+        (= order 0)
+        (hydrate.tli-hydrate-foreign-callbacks! (&mut facts) (& user)))
+      (hydrate.tli-hydrate-record-fn-summary!
+        (&mut facts)
+        module
+        name
+        (&
+          (tli.TliFnSummary
+            0
+            0
+            (__tl_make-array i64 0)
+            -1
+            -1
+            -1
+            -1
+            -1
+            -1
+            (tli.tli-call-flow-opaque)
+            -1
+            (cast 0 : u8)
+            0
+            0
+            0
+            (make-array u8 32)))
+        (intern.intern "_tl_mod_a_keep")
+        false
+        false
+        0
+        0)
+      (when
+        (= order 1)
+        (hydrate.tli-hydrate-foreign-callbacks! (&mut facts) (& user)))
+      (test.assert-i64-eq
+        (bit-and
+          (hydrate.tli-hydrated-facts-fn-summary-at
+            (& facts)
+            (hydrate.tli-hydrated-facts-fn-summary-slot (& facts) id)).effect-flags
+          both)
+        both
+        "both flags on the owner's row")
+      (test.assert-i64-eq
+        (i64_map.get-value-or
+          (& facts.foreign-callbacks)
+          (csym.compiler-symbol-module-key-id-by-id
+            (intern.intern "mod.c")
+            name)
+          0)
+        tli.tli-fn-arena-callback
+        "flag of a function without a row"))))

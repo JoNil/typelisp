@@ -865,6 +865,28 @@
                 active-lanes
                 lanes
                 (ir-text-typed! cur)))))]
+      [(string.eq op "vector_convert")
+        (let
+          [low : ir.CompilerIrValue (ir-text-value! cur)]
+          [high : ir.CompilerIrMaybeValue
+            (if (ir-text-accept! cur ",")
+              (Some (ir-text-value! cur))
+              (No))]
+          [half : i64
+            (if (ir-text-accept! cur "half")
+              (ir-text-int! cur)
+              0)]
+          [lanes : i64 (ir-text-lanes! cur)]
+          [from : ast.AstType (ir-text-typed! cur)]
+          (ir-text-expect! cur "to")
+          (ir.ir-instr-vector-convert
+            dst
+            low
+            high
+            half
+            lanes
+            from
+            (ir-text-type! cur)))]
       [(string.eq op "tail_mask")
         (let
           [index : ir.CompilerIrValue (ir-text-value! cur)]
