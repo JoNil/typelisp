@@ -343,7 +343,7 @@
 
 (defstruct TcUnusedUnsafeStateData
   (enabled bool)
-  (macro-probe bool)
+  (macro-probe i64)
   (current-block i64)
   (current-path String)
   ;; The sources whose unsafe blocks are recorded.
@@ -369,7 +369,9 @@
   (macro-unsafe-scoped-len i64)
   (macro-origin i64)
   (peel-saves (__tl_dyn-array TcMacroUnsafeSave))
-  (peel-len i64))
+  (peel-len i64)
+  (probe-entries (__tl_dyn-array i64))
+  (probe-len i64))
 
 (defstruct TcUnusedUnsafeState
   (address i64))
@@ -1044,7 +1046,7 @@
       (array-ref cell 0)
       (TcUnusedUnsafeStateData
         false
-        false
+        0
         -1
         ""
         (__tl_make-array String 0)
@@ -1065,6 +1067,8 @@
         0
         -1
         (__tl_make-array TcMacroUnsafeSave 0)
+        0
+        (__tl_make-array i64 0)
         0))
     (TcUnusedUnsafeState
       (cast
@@ -40846,7 +40850,8 @@
         ;; The state owns its targets, whatever arena is current.
         (set! (deref data).target-paths (in-arena owner (__tl_make-array path)))
         (set! (deref data).block-len 0)
-        (set! (deref data).macro-probe false)
+        (set! (deref data).macro-probe 0)
+        (set! (deref data).probe-len 0)
         (set! (deref data).macro-origin -1)
         (set! (deref data).enabled true)))))
 
@@ -40907,7 +40912,8 @@
         (deref data).excluded-functions
         TcUnusedUnsafeExcludedFunctions.None)
       (set! (deref data).enabled false)
-      (set! (deref data).macro-probe false)
+      (set! (deref data).macro-probe 0)
+      (set! (deref data).probe-len 0)
       (set! (deref data).macro-origin -1)
       (set! (deref data).current-block -1)
       (set! (deref data).current-path "")
@@ -41055,6 +41061,24 @@
       [data (tc-unused-unsafe-state-ptr state)]
       (when (deref data).enabled (set! (deref data).current-block prev)))))
 
+(define (tc-probe-push!
+  [d : (MutPtr TcUnusedUnsafeStateData)]
+  [v : i64]
+  [from : i64]) : unit
+  (unsafe
+    (let
+      [n (deref d).probe-len]
+      [a (deref d).probe-entries]
+      (for [j (iterator.range from n)]
+        (when (= (array-ref a j) v) (return unit)))
+      (if (< n (array-length a))
+        (set! (array-ref a n) v)
+        (in-arena
+          (arena.from-raw-handle (deref d).fixed-storage-arena)
+          (__tl_array-push! a v)
+          (set! (deref d).probe-entries a)))
+      (set! (deref d).probe-len (+ n 1)))))
+
 (define (tc-unused-unsafe-mark-current-used! [state : TcUnusedUnsafeState]) : unit
   (unsafe
     (let
@@ -41063,20 +41087,57 @@
       (when
         (and
           (deref data).enabled
-          (not (deref data).macro-probe)
           (>= current 0)
           (< current (deref data).block-len))
-        (set! (array-ref (deref data).block-used current) true)))))
+        (if (= (deref data).macro-probe 0)
+          (set! (array-ref (deref data).block-used current) true)
+          (when
+            (= (deref data).macro-probe 2)
+            (tc-probe-push! data current (deref data).probe-len)))))))
 
 (define (tc-unused-unsafe-set-macro-probe!
   [state : TcUnusedUnsafeState]
-  [probe : bool]) : bool
+  [probe : i64]) : i64
   (unsafe
     (let
       [data (tc-unused-unsafe-state-ptr state)]
       [previous (deref data).macro-probe]
       (when (deref data).enabled (set! (deref data).macro-probe probe))
       previous)))
+
+(define (tc-unused-unsafe-probe! [ctx : TcContext] [mark : i64] [key : i64]) : i64
+  (unsafe
+    (let
+      [u (tc-job-state-unused-unsafe (tc-context-job-state ctx))]
+      [d (tc-unused-unsafe-state-ptr u)]
+      [len (deref d).probe-len]
+      [a (deref d).probe-entries]
+      (when
+        (>= mark 0)
+        (if (< key 0)
+          (set! (deref d).probe-len mark)
+          (for [i (iterator.range mark len)]
+            (set! (array-ref a i) (bit-or (shl (+ key 1) 32) (array-ref a i))))))
+      len)))
+
+(define (tc-probe-obs! [addr : i64] [k1 : i64] [k2 : i64]) : i64
+  (unsafe
+    (let
+      [d (tc-unused-unsafe-state-ptr (TcUnusedUnsafeState addr))]
+      [len (deref d).probe-len]
+      (for [i (iterator.range 0 len)]
+        (let
+          [e (array-ref (deref d).probe-entries i)]
+          [tag (shr e 32)]
+          [b (bit-and e 4294967295)]
+          (when
+            (or (= tag (+ k1 1)) (= tag (+ k2 1)))
+            (if (< k2 0)
+              (set! (array-ref (deref d).block-used b) true)
+              (tc-probe-push! d (bit-or (shl (+ len 1) 32) b) len)))))
+      (if (and (>= k2 0) (> (deref d).probe-len len))
+        len
+        -1))))
 
 (define (tc-unused-unsafe-enter-expr! [ctx : TcContext] [expr-id : i64]) : i64
   (let
@@ -142388,7 +142449,7 @@
             [macro-state : TcMacroState (tc-context-macro-state ctx)]
             [journal-mark : i64 (tc-dotted-macro-journal-start! macro-state)]
             [tracking (tc-job-state-unused-unsafe (tc-context-job-state ctx))]
-            [probe? (tc-unused-unsafe-set-macro-probe! tracking false)]
+            [probe? (tc-unused-unsafe-set-macro-probe! tracking 0)]
             [result : ResultMacroCheck
               (match (tc-expr-with-expected-or-actual
                 ctx
@@ -142515,7 +142576,7 @@
   (let
     [observer : TcSemanticObserver (tc-discarding-errors-enter! ctx env)]
     [tracking (tc-job-state-unused-unsafe (tc-context-job-state ctx))]
-    [probe? (tc-unused-unsafe-set-macro-probe! tracking true)]
+    [probe? (tc-unused-unsafe-set-macro-probe! tracking 2)]
     [result : ResultTcType (macro-operand-type-probe ctx env expr)]
     (tc-unused-unsafe-set-macro-probe! tracking probe?)
     (tc-discarding-errors-exit! ctx env observer)
@@ -142571,32 +142632,28 @@
       observer))
   (tc-unbound-suggestions-suppress-pop! env))
 
-(define (macro-captured-binding-init-produced-type
+(define (macro-captured-expr-type
   [ctx : TcContext]
   [env : TcTypeEnv]
   [arg : ast.AstExpr]) : ast.AstType
-  ;; As in `macro-captured-expr-produced-type`: the clause list and earlier
-  ;; clauses' caller-origin wrappers were appended through `ctx`. Publish
-  ;; them before the speculative check pushes through the global pushers, or
-  ;; a fresh structural type such as a `Slice` element reuses an id those
-  ;; nodes hold and type resolution recurses forever.
   (tc-context-publish-newer-pools! ctx)
-  (match (tc-expr-discarding-errors ctx env arg)
-    [(Ok actual)
-      ;; Binding-clause initializers can append structural referent types
-      ;; after the context snapshot used to begin macro expansion. Refresh
-      ;; before pushing the wrapper so those type IDs cannot alias.
-      (tc-context-capture-active-pools! ctx)
-      (let
-        [captured : ast.AstType
-          (let
-            [ty : ast.AstType (tc-resolve-type ctx actual)]
-            (Region
-              (ctfe_support.ctfe-captured-expr-type-id)
-              (tc-context-type-push ctx ty)))]
-        (tc-context-install-pools! ctx)
-        captured)]
-    [(Err _) (ctfe_support.ctfe-failed-expr-type)]))
+  (let
+    [mark (tc-unused-unsafe-probe! ctx -1 -1)]
+    (match (tc-expr-discarding-errors ctx env arg)
+      [(Ok actual)
+        (tc-context-capture-active-pools! ctx)
+        (let
+          [ty-id : i64 (tc-context-type-push ctx (tc-resolve-type ctx actual))]
+          [end (tc-unused-unsafe-probe! ctx mark mark)]
+          (tc-context-install-pools! ctx)
+          (Region
+            (if (> end mark)
+              (- (ctfe_support.ctfe-probed-expr-type-id) mark)
+              (ctfe_support.ctfe-captured-expr-type-id))
+            ty-id))]
+      [(Err _)
+        (tc-unused-unsafe-probe! ctx mark -1)
+        (ctfe_support.ctfe-failed-expr-type)])))
 
 ;; The declaration a call head names, as the `module/name` key the
 ;; typechecker resolves it to, when that declaration is a `define`d function of
@@ -142723,7 +142780,7 @@
     [init-path-id : i64 (macro-captured-operand-path-id ctx (& init))]
     [raw-init-produced : ast.AstType
       (if capture-expr-types
-        (macro-captured-binding-init-produced-type ctx env init)
+        (macro-captured-expr-type ctx env init)
         clause.init-produced)]
     [init-produced : ast.AstType
       (let
@@ -143293,30 +143350,11 @@
               ;; the older installed count discards the wrapper nodes.
               [_install-captured-pools : unit (tc-context-install-pools! ctx)]
               [produced : ast.AstType
-                (let
-                  [env : TcTypeEnv type-env]
-                  [arg : ast.AstExpr arg-expr]
-                  (if (tc-type-eq-ref (& resolved-expected) (& (Expr)))
-                    (if capture-expr-types
-                      (begin
-                        ;; Capturing the operand can append caller-origin expression wrappers
-                        ;; through the owned context before speculative typechecking starts.
-                        ;; Publish those nodes first, then retain any expression/type children
-                        ;; appended by `tc-expr` before allocating the captured-type wrapper.
-                        (tc-context-install-pools! ctx)
-                        (match (tc-expr-discarding-errors ctx env arg)
-                          [(Ok actual)
-                            (tc-context-capture-active-pools! ctx)
-                            (let
-                              [captured : ast.AstType
-                                (ctfe_support.ctfe-captured-expr-type-with-pools
-                                  (tc-context-pools ctx)
-                                  (& (tc-resolve-type ctx actual)))]
-                              (tc-context-install-pools! ctx)
-                              captured)]
-                          [(Err _) (ctfe_support.ctfe-failed-expr-type)]))
-                      (ctfe_support.ctfe-untyped-expr-type))
-                    resolved-expected))]
+                (if (tc-type-eq-ref (& resolved-expected) (& (Expr)))
+                  (if capture-expr-types
+                    (macro-captured-expr-type ctx type-env arg-expr)
+                    (ctfe_support.ctfe-untyped-expr-type))
+                  resolved-expected)]
               (Ok (Expr node produced)))]))]))
 
 (define (macro-bind-params-at
@@ -147360,6 +147398,7 @@
       (if env-ready?
         (ctfe_support.ctfe-env-binding-mark (& env))
         -1)]
+    [probe-mark (tc-unused-unsafe-probe! ctx -1 -1)]
     [result : ResultMacroValue
       (macro-eval-transformer-expanded-in-env
         ctx
@@ -147377,6 +147416,7 @@
         expanded-args
         call-id
         call-expr)]
+    (tc-unused-unsafe-probe! ctx probe-mark -1)
     (when env-ready? (ctfe_support.ctfe-env-release-bindings-to! (& env) mark))
     result))
 
@@ -154002,22 +154042,27 @@
                                 (Some span))
                               macro-display
                               (not is-module)
-                              (match (macro-eval-transformer-expanded-with-env
-                                call-ctx
-                                orig-decls
-                                def-mod-str
-                                definition-module
-                                global-env
-                                macro-name
-                                declaration-id
-                                macro-display
-                                params
-                                ret
-                                body
-                                0
-                                expanded-args
-                                bare-call-id
-                                call-expr)
+                              (match (let
+                                [pm (tc-unused-unsafe-probe! call-ctx -1 -1)]
+                                [r
+                                  (macro-eval-transformer-expanded-with-env
+                                    call-ctx
+                                    orig-decls
+                                    def-mod-str
+                                    definition-module
+                                    global-env
+                                    macro-name
+                                    declaration-id
+                                    macro-display
+                                    params
+                                    ret
+                                    body
+                                    0
+                                    expanded-args
+                                    bare-call-id
+                                    call-expr)]
+                                (tc-unused-unsafe-probe! call-ctx pm -1)
+                                r)
                                 [(Ok value macro-env)
                                   (let
                                     [_route : unit
@@ -161216,9 +161261,11 @@
     [saved-selection : ast.AstPoolSelection (ast.ast-pool-selection-save)]
     [tracking (tc-job-state-unused-unsafe job-state)]
     [start (tc-unused-unsafe-block-count tracking)]
-    [probe? (tc-unused-unsafe-set-macro-probe! tracking true)]
+    [probe? (tc-unused-unsafe-set-macro-probe! tracking 1)]
+    [ctfe (tc-macro-ctfe-state (tc-job-state-macro-state job-state))]
     [phase-result : ResultMacroExpand
       (begin
+        (ctfe_support.ctfe-expr-type-obs! ctfe tracking.address tc-probe-obs!)
         (tc-job-state-clear-expanded-test-paths! job-state)
         (cfg
           compile-profile
@@ -161528,6 +161575,7 @@
                     pools
                     "macro.lower-handoff"))
                 (Err diag))])))]
+    (ctfe_support.ctfe-expr-type-obs! ctfe 0 tc-probe-obs!)
     (tc-unused-unsafe-set-macro-probe! tracking probe?)
     (match (& phase-result)
       [(Ok expanded expanded-paths)

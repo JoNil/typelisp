@@ -110,7 +110,7 @@
     (stores-fill! values-view 33 sentinel)
     (stores values-view 32 zeros-view result-view)
     (set! width (stores-detect-width values-view))
-    (if (or (= width 1) (= width 8) (= width 16))
+    (if (or (= width 1) (= width 4) (= width 8) (= width 16))
       unit
       (set! ok false))
     (while (and ok (< case-id 7))

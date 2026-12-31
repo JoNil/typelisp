@@ -1,0 +1,53 @@
+# A rank-2 row whose view would leave its array takes the checked row, which traps
+# at the first element outside (#13359).
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+do link-run
+
+# Each step of the source, 2^62, fits in i64, but two of them wrap.
+file rectangle_stride_product.tl
+(define (copy [out : (&mut (__tl_dyn-array i64))] [src : (& (__tl_dyn-array i64))] [stride : i64] [rows : i64] [w : i64]) (:cold) : unit
+  (foreach ([y : i64 0 rows] [x : i64 0 w])
+    (set! (array-ref out (+ (* y w) x)) (+ (array-ref src (+ (* y stride) x)) 1))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 32)] [src : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    (copy (&mut out) (& src) 4611686018427387904 3 9) 0))
+end-file
+
+# `y * y` has no constant stride, so each row checks its own origin.
+file row_before_array.tl
+(define (copy [out : (&mut (__tl_dyn-array i64))] [src : (& (__tl_dyn-array i64))] [base : i64] [w : i64]) (:cold) : unit
+  (foreach ([y : i64 0 2] [x : i64 0 w])
+    (set! (array-ref out (+ (* y w) x)) (+ (array-ref src (+ (+ (* y y) base) x)) 1))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 32)] [src : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    (copy (&mut out) (& src) -1 9) 0))
+end-file
+
+file row_past_array.tl
+(define (copy [out : (&mut (__tl_dyn-array i64))] [src : (& (__tl_dyn-array i64))] [base : i64] [w : i64]) (:cold) : unit
+  (foreach ([y : i64 0 2] [x : i64 0 w])
+    (set! (array-ref out (+ (* y w) x)) (+ (array-ref src (+ (+ (* y y) base) x)) 1))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 32)] [src : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (copy (&mut out) (& src) 10 9) 0))
+end-file
+
+case rectangle-stride-product
+source {{work}}/rectangle_stride_product.tl
+exit 134
+in stderr
+contains array index out of bounds: index=4611686018427387904 length=32
+
+case row-before-array
+source {{work}}/row_before_array.tl
+exit 134
+in stderr
+contains array index out of bounds: index=-1 length=32
+
+case row-past-array
+source {{work}}/row_past_array.tl
+exit 134
+in stderr
+contains array index out of bounds: index=10 length=8
