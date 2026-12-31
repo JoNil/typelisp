@@ -37,12 +37,6 @@
 (defmacro (ir-ty [t : Expr]) : Expr
   `(ir.ir-type-unpack ,t))
 
-(define (opt-instr-direct-call-never? [instr : (& ir.CompilerIrInstr)]) : bool
-  (match instr
-    [(Call _ _ _ ty) (ir.ir-type-never? ty)]
-    [(TailCall _ _ (Never)) true]
-    [_ false]))
-
 (import compiler_ir_types as ir)
 (import compiler_backend_div_magic as be_div)
 (import compiler_opt_level as opt_level)
@@ -13538,15 +13532,7 @@
         (match block
           [(Block _ instrs)
             (if (= label trap-label)
-              (and
-                (= (ir.compiler-ir-instr-seq-count instrs) 2)
-                (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-                  [(Call _ name _ _)
-                    (cbi.compiler-builtin-backend-tl-oob-abort-id? name)]
-                  [_ false])
-                (match (ir.compiler-ir-instr-seq-borrow instrs 1)
-                  [(Jump target) (= target trap-label)]
-                  [_ false]))
+              (ir.compiler-ir-total-switch-trap-instrs? instrs trap-label)
               (and
                 (= (ir.compiler-ir-instr-seq-count instrs) 1)
                 (match (ir.compiler-ir-instr-seq-borrow instrs 0)
@@ -26586,7 +26572,7 @@
 ;;
 ;; Non-returning trap helpers contribute nothing here for the same reason they
 ;; contribute no call boundary: the continuing path never resumes after one
-;; (opt-licm-store-state-direct-call, opt-direct-call-noreturn?).
+;; (opt-licm-store-state-instr, compiler-ir-instr-never-returns?).
 (define (opt-licm-globals-clean? [global-write? : bool]) : bool
   (not global-write?))
 
@@ -26806,45 +26792,17 @@
 (define (opt-licm-store-summary-call-boundary? [summary : OptLicmStoreSummary]) : bool
   (or summary.call-or-unknown? summary.element-only-call?))
 
-;; The runtime's NON-RETURNING trap helpers: tl_oob_abort (the callee the
-;; backend renders as `tl_oob_abort_at` when abort sites are active),
-;; tl_div_abort, tl_shift_abort, and the .L_tl_abort prelude label. The IR
-;; already carries this classification on the callee identity --
-;; compiler-ir-runtime-control-flow-id? IS the recognized set, and giving a
-;; direct call the `ControlFlow` effect is the only thing it does -- so every
-;; consumer here asks that classification (opt-direct-call-effect) instead of
-;; re-deriving a name set.
-;; Ordinary direct callees classify Unknown; the memory-classified runtime
-;; helpers classify MemoryRead/MemoryWrite.
+;; SOUNDNESS (why a call that never returns, compiler-ir-instr-never-returns?, is
+;; no call for INVARIANCE purposes). Every invariance question the loop passes ask is
+;; about the path that goes on: "can this instruction, executed once in the preheader,
+;; still read what each iteration would have read?", "can anything here write the cell
+;; this load reads before a later read observes it?". Such a call has no path that goes
+;; on, so nothing here can see what it wrote. What it reads is another question.
 ;;
-;; SOUNDNESS (why an abort call is not a call for INVARIANCE purposes).
-;; Control never returns from these helpers: they are declared `: never` and
-;; end the process. Every invariance question the loop passes ask is a question
-;; about the CONTINUING path -- "can this instruction, executed once in the
-;; preheader, still read what each iteration would have read?", "can anything
-;; here write the cell this load reads before a later read observes
-;; it?". An execution that reaches an abort has no continuing path: no later
-;; iteration, no later load, no observation of any cell the helper touched on
-;; its way out. So whatever the helper does to memory is unobservable to the
-;; code these analyses reason about, exactly like a callee that writes nothing.
-;; The abort's own diagnostic is produced from what the helper receives at the
-;; call, which this classification does not touch.
-;;
-;; SCOPE. Invariance only. Nothing here moves, removes, reorders, or re-guards
-;; a check or an abort -- checks stay where they are and still trap with the
-;; same diagnostic. It does, deliberately, drop these calls from the
-;; `any-call?` boundary the P6/R7 hoist-vs-allocate interlock keys on. That
-;; gate exists because a loop-spanning live range that crosses a call costs
-;; more in spill staging than the reloads it saves; an abort call imposes no
-;; such cost, because nothing is live across it -- the continuing path never
-;; resumes after it, so the register allocator never has to preserve anything
-;; over it. It is a call boundary in the emitted asm and in nothing the
-;; interlock is pricing.
-(define (opt-direct-call-noreturn? [name : i64]) : bool
-  (match (opt-direct-call-effect name)
-    [(ControlFlow) true]
-    [_ false]))
-
+;; Nothing here moves, removes, reorders or guards a check or an abort. The rule does
+;; drop these calls from the `any-call?` boundary the P6/R7 hoist-vs-allocate interlock
+;; keys on: that gate prices a live range that crosses a call, and nothing is live
+;; across this one.
 ;; Writes no memory at all -- the fact the store summaries are asking for.
 (define (opt-direct-call-memory-clean?
   [direct-call-clean : (& direct-call-clean OptSymMap)]
@@ -28389,68 +28347,65 @@
   [global-cells : (& global-cells OptGlobalCellSummary)]
   [name : i64]
   [args : (& ir.CompilerIrCallArgs)]) : OptLicmStoreState
-  (if (opt-direct-call-noreturn? name)
-    state
-    (begin
-      ;; P18: the callee's own cell-write row, whatever the coarse verdict
-      ;; below decides. A callee proven to write no memory at all, or only
-      ;; element storage, contributes an empty row for the same reasons those
-      ;; tiers keep `global-write?` clear.
-      (set! state.any-call? true)
-      (set!
-        state.global-cell-writes
-        (bit-or
-          state.global-cell-writes
-          (opt-global-mod-ref-call-mask global-cells.mod-ref name)))
-      ;; IAG-2: and the storage rows, which is the half a `(&mut g)`
-      ;; helper's in-place header write lands in.
-      (set!
-        state.global-obj-writes
-        (bit-or
-          state.global-obj-writes
-          (opt-global-mod-ref-call-mask global-cells.obj-mod-ref name)))
-      (let
-        [summary : OptLicmStoreSummary
-          (opt-licm-store-summary-for-direct-call direct-call-clean name)]
-        ;; SRET-SITE: asked only where the per-callee verdict fell to
-        ;; `call-or-unknown?`, which is where a parameter write lands it.
-        [frame : OptLicmFrameCall
-          (if summary.call-or-unknown?
-            (opt-licm-call-frame-state state provenance global-cells name args)
-            (No state))]
-        (match frame
-          [(Some with-frame-stores)
+  ;; P18: the callee's own cell-write row, whatever the coarse verdict
+  ;; below decides. A callee proven to write no memory at all, or only
+  ;; element storage, contributes an empty row for the same reasons those
+  ;; tiers keep `global-write?` clear.
+  (set! state.any-call? true)
+  (set!
+    state.global-cell-writes
+    (bit-or
+      state.global-cell-writes
+      (opt-global-mod-ref-call-mask global-cells.mod-ref name)))
+  ;; IAG-2: and the storage rows, which is the half a `(&mut g)`
+  ;; helper's in-place header write lands in.
+  (set!
+    state.global-obj-writes
+    (bit-or
+      state.global-obj-writes
+      (opt-global-mod-ref-call-mask global-cells.obj-mod-ref name)))
+  (let
+    [summary : OptLicmStoreSummary
+      (opt-licm-store-summary-for-direct-call direct-call-clean name)]
+    ;; SRET-SITE: asked only where the per-callee verdict fell to
+    ;; `call-or-unknown?`, which is where a parameter write lands it.
+    [frame : OptLicmFrameCall
+      (if summary.call-or-unknown?
+        (opt-licm-call-frame-state state provenance global-cells name args)
+        (No state))]
+    (match frame
+      [(Some with-frame-stores)
+        (set!
+          with-frame-stores.summary
+          (opt-licm-store-summary-merge
+            with-frame-stores.summary
+            (opt-licm-store-summary-element-only-call)))
+        (unless
+          (opt-direct-call-global-clean? direct-call-clean name)
+          (set! with-frame-stores.global-write? true))
+        with-frame-stores]
+      [(No state)
+        (if (opt-licm-direct-call-keeps-globals-clean?
+          direct-call-clean
+          global-cells
+          name)
+          (begin
+            (when
+              (opt-direct-call-memory-clean? direct-call-clean name)
+              (set! state.mem-clean-call? true))
             (set!
-              with-frame-stores.summary
-              (opt-licm-store-summary-merge
-                with-frame-stores.summary
-                (opt-licm-store-summary-element-only-call)))
-            (unless
-              (opt-direct-call-global-clean? direct-call-clean name)
-              (set! with-frame-stores.global-write? true))
-            with-frame-stores]
-          [(No state)
-            (if (opt-licm-direct-call-keeps-globals-clean?
-              direct-call-clean
-              global-cells
-              name)
-              (begin
-                (when
-                  (opt-direct-call-memory-clean? direct-call-clean name)
-                  (set! state.mem-clean-call? true))
-                (set!
-                  state.summary
-                  (opt-licm-store-summary-merge state.summary summary))
-                state)
-              (begin
-                ;; Unproven: the flag is set here rather than left to the summary,
-                ;; because a memory-clean callee contributes the EMPTY summary and
-                ;; would otherwise sail through.
-                (set! state.global-write? true)
-                (set!
-                  state.summary
-                  (opt-licm-store-summary-merge state.summary summary))
-                state))])))))
+              state.summary
+              (opt-licm-store-summary-merge state.summary summary))
+            state)
+          (begin
+            ;; Unproven: the flag is set here rather than left to the summary,
+            ;; because a memory-clean callee contributes the EMPTY summary and
+            ;; would otherwise sail through.
+            (set! state.global-write? true)
+            (set!
+              state.summary
+              (opt-licm-store-summary-merge state.summary summary))
+            state))])))
 
 (define (opt-licm-store-summary-for-storeptr
   [ptrs : (& ptrs OptLicmPtrEnv)]
@@ -28632,7 +28587,7 @@
   [instr : (& ir.CompilerIrInstr)]) : OptLicmStoreState
   (match instr
     [(or (Call _ name args _) (TailCall name args _))
-      (if (opt-instr-direct-call-never? instr)
+      (if (ir.compiler-ir-instr-never-returns? instr)
         state
         (opt-licm-store-state-direct-call
           state
@@ -31742,8 +31697,7 @@
          (Store _ _ _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
          (Return _))
       true]
-    [(Call _ name _ _) (opt-direct-call-noreturn? name)]
-    [_ false]))
+    [_ (ir.compiler-ir-instr-never-returns? instr)]))
 
 (define (opt-licm-return-staging-block?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
@@ -32651,7 +32605,7 @@
   (match instr
     [(or (Call _ callee _ _) (TailCall callee _ _))
       (cond
-        [(or (opt-direct-call-noreturn? callee) (= mode 3))
+        [(or (ir.compiler-ir-instr-never-returns? instr) (= mode 3))
           (OptLicmRefuseBlame 0 0)]
         [(= mode 0)
           (if (opt-licm-direct-call-keeps-globals-clean?
@@ -52646,9 +52600,8 @@
                 (ir.CompilerIrSwitchCase.Case tag arm-label))))]))
     (ir.compiler-ir-switch-case-seq-of slots count)))
 
-;; The trap keeps the Unit-typed `Call tl_oob_abort; Jump self` shape (not a
-;; never-typed call ending the block): compiler-backend-total-switch-trap-instrs?
-;; matches exactly this pair to recognise and drop the dead trap.
+;; compiler-ir-total-switch-trap-instrs? recognises this block, so that the backend
+;; drops the dead trap.
 (define (opt-switch-total-enum-trap-block [label : i64] [dst : i64]) : ir.CompilerIrBlock
   (Block
     label
@@ -88277,13 +88230,6 @@
       -1
       (opt-ctor-fwd-gep-offset (ir.compiler-ir-instr-seq-borrow instrs i) base))))
 
-(define (opt-ctor-fwd-ranges-disjoint?
-  [a-start : i64]
-  [a-size : i64]
-  [b-start : i64]
-  [b-size : i64]) : bool
-  (or (<= (+ a-start a-size) b-start) (<= (+ b-start b-size) a-start)))
-
 (define (opt-ctor-fwd-use-count
   [uses : (& uses (__tl_dyn-array i32))]
   [var : i64]) : i64
@@ -88375,9 +88321,8 @@
                       dest-base
                       p)]
                   (and
-                    (> w 0)
                     (>= off 0)
-                    (opt-ctor-fwd-ranges-disjoint? off w dest-off size))))]
+                    (opt-load-ranges-disjoint? off w dest-off size))))]
             [(or (StorePtr _ _ _) (StoreOwned _ _ _)) false]
             [_
               (match (ir.compiler-ir-instr-effect ins)
@@ -89170,9 +89115,8 @@
         [offset : i64
           (opt-slot-fwd-sret-offset window.instrs (- index 1) window.sret var)]
         (and
-          (> width 0)
           (>= offset 0)
-          (opt-ctor-fwd-ranges-disjoint?
+          (opt-load-ranges-disjoint?
             offset
             width
             window.dest-off
@@ -115954,31 +115898,24 @@
   [roots : (& roots OptLicmRootEnv)]
   [name : i64]
   [args : (& ir.CompilerIrCallArgs)]) : i64
-  ;; Non-returning trap/abort calls (`ControlFlow`) have no returning path to
-  ;; the caller, so check them before `summaries` (which may also hold a row
-  ;; seeded from an external summary).
-  (if (opt-direct-call-noreturn? name)
-    summary
-    (match (opt_i64_i64_map.get (& summaries) (ir.compiler-ir-symbol-id name))
-      [(LookupFound callee-summary)
-        (opt-call-memory-map-callee-param-writes
-          (bit-or
-            summary
-            (bit-and callee-summary (opt-call-memory-carried-mask)))
-          callee-summary
-          params
-          roots
-          args
-          0)]
-      [(LookupMissing)
-        (match (opt-direct-call-effect name)
-          ;; The runtime control-flow family is the nonreturning abort set;
-          ;; it writes no memory the caller can observe afterwards because
-          ;; there is no afterwards. The non-call arm below already gives
-          ;; ControlFlow this verdict, so a callee whose only "effect" is a
-          ;; bounds/divide abort does not summarize as unknown.
-          [(or (MemoryRead) (ControlFlow)) summary]
-          [_ (opt-call-memory-summary-add-unknown summary)])])))
+  (match (opt_i64_i64_map.get (& summaries) (ir.compiler-ir-symbol-id name))
+    [(LookupFound callee-summary)
+      (opt-call-memory-map-callee-param-writes
+        (bit-or summary (bit-and callee-summary (opt-call-memory-carried-mask)))
+        callee-summary
+        params
+        roots
+        args
+        0)]
+    [(LookupMissing)
+      (match (opt-direct-call-effect name)
+        ;; The runtime control-flow family is the nonreturning abort set;
+        ;; it writes no memory the caller can observe afterwards because
+        ;; there is no afterwards. The non-call arm below already gives
+        ;; ControlFlow this verdict, so a callee whose only "effect" is a
+        ;; bounds/divide abort does not summarize as unknown.
+        [(or (MemoryRead) (ControlFlow)) summary]
+        [_ (opt-call-memory-summary-add-unknown summary)])]))
 
 (define (opt-call-memory-param-mask) : i64
   (- (shl 1 (opt-call-memory-param-limit)) 1))
@@ -116241,9 +116178,7 @@
                                       root)])))]
                           [(or (Call _ name args _) (TailCall name args _))
                             (unless
-                              (or
-                                (opt-instr-direct-call-never? instr)
-                                (opt-direct-call-noreturn? name))
+                              (ir.compiler-ir-instr-never-returns? instr)
                               (let
                                 [callee-local : i64
                                   (if scc?
@@ -116327,9 +116262,8 @@
                         (when
                           (and
                             (not
-                              (opt-instr-direct-call-never?
+                              (ir.compiler-ir-instr-never-returns?
                                 (ir.compiler-ir-instr-seq-borrow iseq ii)))
-                            (not (opt-direct-call-noreturn? name))
                             (opt_i64_i64_map.contains?
                               (& state.member-of-id)
                               (ir.compiler-ir-symbol-id name)))
@@ -116398,9 +116332,8 @@
                                        (CopyBytes _ _ _))
                                     -1]
                                   [(or (Call _ name _ _) (TailCall name _ _))
-                                    (if (or
-                                      (opt-instr-direct-call-never? instr)
-                                      (opt-direct-call-noreturn? name))
+                                    (if (ir.compiler-ir-instr-never-returns?
+                                      instr)
                                       summary
                                       (let
                                         [callee-id : i64
@@ -119412,7 +119345,7 @@
 ;;       call to a non-returning trap helper is not a returning call at all:
 ;;       control never returns from it, so no use of `%g` runs after it and
 ;;       nothing it could write is ever read
-;;       (opt-global-cell-scan-direct-call, opt-direct-call-noreturn?).
+;;       (opt-global-cell-scan-instr!, compiler-ir-instr-never-returns?).
 ;; A set! in ANOTHER function (the loader pattern) cannot interleave with this
 ;; activation unless (c) admits a call that reaches it, and the
 ;; entry load observes any set! made before this activation -- exactly what a
@@ -119485,9 +119418,9 @@
 ;; Condition (c) refuses a cell that a callee could `set!` between the entry
 ;; load and a use of `%g`. A non-returning trap helper could not: control never
 ;; comes back from it, so NO use of `%g` executes after it on any path, and no
-;; value it could write is ever read. That is the same argument
-;; opt-direct-call-noreturn? states in full, and the same one the pass header
-;; already makes for BoundsCheck and explicit panic paths ("diverge before any
+;; value it could write is ever read, so opt-global-cell-scan-instr! leaves it out.
+;; That is the SOUNDNESS note above opt-direct-call-memory-clean?, and what the pass
+;; header already says of BoundsCheck and explicit panic paths ("diverge before any
 ;; write could interleave") -- a `call tl_oob_abort` is exactly that panic path
 ;; after the backend has expanded a check, or after a stdlib range guard has
 ;; been inlined here. Recording it would charge every otherwise call-free
@@ -119495,17 +119428,15 @@
 (define (opt-global-cell-scan-direct-call!
   [scan : (&mut OptGlobalCellScan)]
   [name : i64]) : unit
-  (unless
-    (opt-direct-call-noreturn? name)
-    (let
-      [id : i64 (ir.compiler-ir-symbol-id name)]
-      [slot : i64 (opt-small-sym-map-get-or (& scan.slots) id 0)]
-      (when
-        (= (bit-and slot 4) 0)
-        (opt-small-sym-map-insert! (&mut scan.slots) id (bit-or slot 4))
-        (set!
-          scan.callee-list
-          (opt-label-cons id (opt-bce-label-set-copy (& scan.callee-list))))))))
+  (let
+    [id : i64 (ir.compiler-ir-symbol-id name)]
+    [slot : i64 (opt-small-sym-map-get-or (& scan.slots) id 0)]
+    (when
+      (= (bit-and slot 4) 0)
+      (opt-small-sym-map-insert! (&mut scan.slots) id (bit-or slot 4))
+      (set!
+        scan.callee-list
+        (opt-label-cons id (opt-bce-label-set-copy (& scan.callee-list)))))))
 
 ;; Whether a promoted copy can stand for a load of `name`'s cell: a word cell of a
 ;; type one load reads whole. An aggregate's storage is not a value.
@@ -119547,7 +119478,9 @@
   [instr : (& ir.CompilerIrInstr)]) : unit
   (match instr
     [(or (Call _ name _ _) (TailCall name _ _))
-      (opt-global-cell-scan-direct-call! scan name)]
+      (unless
+        (ir.compiler-ir-instr-never-returns? instr)
+        (opt-global-cell-scan-direct-call! scan name))]
     [(or (CallIndirect _) (CallIndirectC _) (CallCAbiStoreResult _)
          (CallIndirectCAbiStoreResult _) (SpmdCall _) (TailCallIndirect _ _ _))
       (set! scan.call-any true)]
@@ -119865,7 +119798,7 @@
     (match instr
       [(Store name _ _) (opt-global-mod-ref-store-mask index name)]
       [(or (Call _ name _ _) (TailCall name _ _))
-        (if (opt-instr-direct-call-never? instr)
+        (if (ir.compiler-ir-instr-never-returns? instr)
           0
           (if (opt-program-function? program name)
             0
@@ -122457,7 +122390,10 @@
       (and
         (> (ir.compiler-ir-instr-seq-count instrs) 0)
         (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-          [(Call _ name (Nil) _) (opt-direct-call-noreturn? name)]
+          ;; Not any call that never returns: a function of the program could read
+          ;; the arrays between two of their updates. The runtime's abort reads none.
+          [(Call _ name (Nil) _)
+            (ir.compiler-ir-runtime-control-flow-id? (opt-effect-callee name))]
           [_ false]))]))
 
 (define (opt-len-eq-only-edge?
@@ -130935,9 +130871,7 @@
         [(Call dst name args ty)
           (unless
             (ir.ir-type-never? ty)
-            (if (and
-              (not (opt-direct-call-noreturn? name))
-              (opt-pure-call-callee-pure? call-memory name))
+            (if (opt-pure-call-callee-pure? call-memory name)
               (when
                 (and
                   (opt-pure-call-scalar-type? ty)
@@ -131121,14 +131055,15 @@
   [instrs : (& ir.CompilerIrInstrSeq)]) : bool
   (for [i (iterator.range 0 instrs.len)]
     (match (ir.compiler-ir-instr-seq-borrow instrs i)
-      [(Call _ name _ ty)
+      [(Call _ name _ _)
         (when
           (not
             (or
-              (ir.ir-type-never? ty)
+              (ir.compiler-ir-instr-never-returns?
+                (ir.compiler-ir-instr-seq-borrow instrs i))
               (opt-pure-call-callee-pure? memory name)
               (match (opt-direct-call-effect name)
-                [(or (MemoryRead) (ControlFlow)) true]
+                [(MemoryRead) true]
                 [_ false])))
           (return false))]
       [_
@@ -131169,7 +131104,6 @@
               (when
                 (and
                   (opt-pure-call-scalar-type? ty)
-                  (not (opt-direct-call-noreturn? name))
                   (opt-pure-call-callee-pure? memory name)
                   (opt-loop-call-expensive? functions name)
                   (opt-loop-call-args-invariant? defs loop-defs (& args)))

@@ -10965,20 +10965,20 @@
 
 ;; A resuming-form call that never returns: a direct call to a runtime abort,
 ;; the IR effect model's ControlFlow builtins (tl_oob_abort, tl_div_abort,
-;; tl_shift_abort, the abort label; compiler-ir-runtime-control-flow-id?). Most
-;; are lowered as a `never`-typed call that ends its block, but the optimizer's
-;; total-switch trap still emits a Unit-typed `call; jump self`, and in either
-;; form nothing after the call is reachable: the call's clobbers can never be
+;; tl_shift_abort, the abort label; compiler-ir-runtime-control-flow-id?). Nothing
+;; after the call is reachable: the call's clobbers can never be
 ;; observed. Its arguments are read by the
 ;; marshalling before the call, exactly as for a tail call. So, like the
 ;; tail-call family, it constrains no allocation as a clobber point (scalar and
 ;; xmm clobber masks, call crossings, kind 6); kind 0 and the call-region
 ;; boundaries keep counting it, and the cold-call split never targets it.
 ;;
-;; Other `never`-typed calls (panic, user noreturn functions) are equally
-;; unable to return but are deliberately left out for now: unconstraining them reshapes whole plans (regex_pikevm
-;; rx-add-thread), and the loop-park round then parks callee-saved through
-;; values around a short-trip inner loop for no gain.
+;; This is not `compiler-ir-instr-never-returns?`, which asks the result type and is
+;; also true for `panic` and the program's own `never` functions. They clobber as
+;; little, but leaving them out here reshapes whole plans (regex_pikevm rx-add-thread),
+;; and the loop-park round then parks callee-saved through values around a short-trip
+;; inner loop for no gain. Whether a call may write what a later read sees has no such
+;; cost, so that question (compiler-reg-remat-instr-mutates-memory?) uses the type.
 (define (compiler-reg-noreturn-call-instr? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(Call _ name _ _) (ir.compiler-ir-runtime-control-flow-id? name)]
@@ -13421,12 +13421,13 @@
           unit))
       (+= var 1))))
 
-;; May `instr` change what a later read in this function sees? A tail call may write,
-;; but it ends the activation, so none of its writes comes before such a read.
+;; May `instr` change what a later read in this function sees? A tail call may write and
+;; a call that never comes back may too, but no read of this activation follows either.
 (define (compiler-reg-remat-instr-mutates-memory?
   [instr : (& ir.CompilerIrInstr)]) : bool
   (and
     (not (compiler-reg-tail-call-instr? instr))
+    (not (ir.compiler-ir-instr-never-returns? instr))
     (match (ir.compiler-ir-instr-effect instr)
       [(or (MemoryWrite) (Unknown)) true]
       [_ false])))

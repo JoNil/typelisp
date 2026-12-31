@@ -4071,8 +4071,16 @@
           [(No) false]
           [(Some _) true])
         10]
-      [(not (opt.opt-licm-return-staging-instr? (& runtime-abort))) 11]
-      [(opt.opt-licm-return-staging-instr? (& hygienic-abort)) 12]
+      [(not
+          (ir.compiler-ir-effect-eq?
+            (ir.compiler-ir-instr-effect (& runtime-abort))
+            ControlFlow))
+        11]
+      [(not
+          (ir.compiler-ir-effect-eq?
+            (ir.compiler-ir-instr-effect (& hygienic-abort))
+            Unknown))
+        12]
       [else 42])))
 
 (define (opt-spans-function-with-frame
@@ -41243,7 +41251,7 @@ tailcall pos_other() : i64"))]
 ;; R7: a word of a global aggregate is loop-invariant exactly when the body cannot
 ;; write the global. Its address always is. `tail` selects what else the body does:
 ;; 0 nothing, 1 a copy back into the same global, 2 a call whose effects are unknown,
-;; 3 a call to the NON-RETURNING oob-abort helper -- which must read exactly
+;; and in opt-licm-global-cell-load-abort-blocks an abort -- which must read exactly
 ;; like 0, because nothing it could do is observable on the continuing path.
 (define (opt-licm-global-cell-load-blocks
   [symbols : OptLicmTestSymbols]
@@ -41260,14 +41268,36 @@ tailcall pos_other() : i64"))]
           (opt-test-instrs-with-tail
             (opt-licm-loop-finish-instrs)
             (ir.ir-call 12 symbols.touch (Nil) (I64)))]
-        [(= tail 3)
-          (opt-test-instrs-with-tail
-            (opt-licm-loop-finish-instrs)
-            (ir.ir-call 12 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit)))]
         [else (opt-licm-loop-finish-instrs)])
       (ir.ir-gep 7 (GlobalAddr cell) (I64 0) (U8))
       (ir.CompilerIrInstr.Load 8 (Var 7) (I64)))
     8))
+
+;; The same loop with an abort in it, which ends its block and so leaves the loop.
+(define (opt-licm-global-cell-load-abort-blocks [cell : i64]) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (irt.block "entry:
+         %3 = mov 0 : i64
+         jump loop")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "loop")
+      (opt-test-instrs-with-tail
+        (opt-licm-loop-finish-instrs)
+        (irt.instr "%4 = phi [%3, entry], [%5, latch] : i64")
+        (ir.ir-gep 7 (GlobalAddr cell) (I64 0) (U8))
+        (ir.CompilerIrInstr.Load 8 (Var 7) (I64))))
+    (irt.block
+      "body:
+         %11 = lt %4, 100 : i64
+         branch %11, latch, trap")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "trap")
+      (ir.compiler-ir-instr-seq1
+        (ir.ir-call 12 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Never))))
+    (irt.block "latch:
+         jump loop")
+    (irt.block "exit:
+         return %8")))
 
 (define (opt-licm-direct-call-clean-test-functions
   [symbols : OptLicmTestSymbols]) : ir.CompilerIrFunctionSeq
@@ -42342,7 +42372,7 @@ tailcall pos_other() : i64"))]
     [global-call (opt.opt-function-blocks global-call-func)]
     [global-abort-func : ir.CompilerIrFunction
       (opt-licm-array-late-optimized-function
-        (opt-licm-global-cell-load-blocks symbols global-cell 3))]
+        (opt-licm-global-cell-load-abort-blocks global-cell))]
     [global-abort (opt.opt-function-blocks global-abort-func)]
     [clean-summary : opt.OptLicmStoreSummary
       (opt-licm-summary-for-instr (irt.instr "%80 = add %1, %2 : i64"))]
@@ -42661,21 +42691,6 @@ tailcall pos_other() : i64"))]
               (ir.compiler-ir-label "loop"))
             0))
         145]
-      ;; The recognized non-returning set, pinned: the runtime trap helpers and
-      ;; nothing else.
-      [(not
-          (opt.opt-direct-call-noreturn? cbi.compiler-builtin-id-tl-oob-abort))
-        146]
-      [(not
-          (opt.opt-direct-call-noreturn? cbi.compiler-builtin-id-tl-div-abort))
-        147]
-      [(not
-          (opt.opt-direct-call-noreturn? cbi.compiler-builtin-id-tl-shift-abort))
-        148]
-      [(not
-          (opt.opt-direct-call-noreturn? cbi.compiler-builtin-id-tl-abort-label))
-        149]
-      [(opt.opt-direct-call-noreturn? symbols.touch) 150]
       [(not (opt.opt-licm-store-summary-clean? clean-summary)) 27]
       [(opt.opt-licm-store-summary-clean? store-summary) 28]
       [(not store-summary.header-or-unknown-store?) 29]
@@ -56417,7 +56432,9 @@ exit:
           check-sym)
         "trap-only bounds-check helper earns direct-call-clean memory-clean bit")
       (test.assert-true
-        (opt.opt-direct-call-noreturn? ext-trap)
+        (ir.compiler-ir-effect-eq?
+          (opt.opt-direct-call-effect ext-trap)
+          (ir.CompilerIrEffect.ControlFlow))
         "external noreturn summary stays classified as ControlFlow")
       (test.assert-true
         (match (opt.opt-external-direct-call-effect ext-check)
@@ -73387,6 +73404,50 @@ done:
         (opt-test-symbol "read-raw")
         (irt.blocks checks)))))
 
+;; The checks left after a reset of two arrays that ends in a call of `callee` between
+;; its two stores when the length is wrong.
+(define (opt-le-reset-trap-checks [callee : String]) : i64
+  (opt-le-raw-test-checks
+    (str_cat.str-cat
+      "function @die() -> never vars 1 {
+           entry:
+             %0 = call die() : never
+           }
+           function @reset(n=%0:i64) -> unit vars 10 {
+           entry:
+             %1 = call tl_alloc(64) : u64
+             %2 = call tl_alloc(16) : (__tl_dyn-array i64)
+             %3 = gep %2, 0 : u8
+             store_ptr %3, %1 : u64
+             %4 = gep %2, 8 : u8
+             store_ptr %4, %0 : i64
+             store @raw-a, %2 : (__tl_dyn-array i64)
+             %5 = le %0, 8 : i64
+             branch %5, ready, trap
+           trap:
+             %6 = call "
+      callee
+      "() : never
+           ready:
+             %7 = call tl_alloc(16) : (__tl_dyn-array i64)
+             %8 = gep %7, 0 : u8
+             store_ptr %8, %1 : u64
+             %9 = gep %7, 8 : u8
+             store_ptr %9, %0 : i64
+             store @raw-b, %7 : (__tl_dyn-array i64)
+             return
+           }")
+    "entry:
+           %1 = gep &@raw-a, 1 : i64
+           %2 = load %1 : i64
+           bounds_check %0, %2 message \"first\"
+           %3 = gep &@raw-b, 1 : i64
+           %4 = load %3 : i64
+           bounds_check %0, %4 message \"second\"
+           return %0"))
+
+;; Only the runtime's abort may stand between the two stores of a reset. A function of
+;; the program that never returns could read both arrays while their lengths differ.
 (test
   len-eq-raw-reset-families
   (test.assert-i64-eq
@@ -73424,7 +73485,15 @@ done:
          bounds_check %0, %5 message \"second\"
          return %0")
     1
-    "raw resets separated by an abort guard update together on returning paths"))
+    "raw resets separated by an abort guard update together on returning paths")
+  (test.assert-i64-eq
+    (opt-le-reset-trap-checks "tl_oob_abort")
+    1
+    "the runtime's abort reads no array")
+  (test.assert-i64-eq
+    (opt-le-reset-trap-checks "die")
+    2
+    "a `never` function of the program keeps the second check"))
 
 (test
   len-eq-raw-mutable-descriptor
@@ -75382,7 +75451,9 @@ return 0" true)
           (string.copy label))
         (test.assert-true
           (=
-            (opt.opt-direct-call-noreturn? cbi.compiler-builtin-id-tl-oob-abort)
+            (ir.compiler-ir-effect-eq?
+              (opt.opt-direct-call-effect cbi.compiler-builtin-id-tl-oob-abort)
+              (ir.CompilerIrEffect.ControlFlow))
             matching?)
           (string.copy label))
         (test.assert-true
