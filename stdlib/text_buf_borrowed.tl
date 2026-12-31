@@ -417,38 +417,6 @@
         [(TextBufBorrowedChunkSlice _ _ len) len]
         [(TextBufBorrowedChunkChar _) 1]
         [(TextBufBorrowedChunkOwned text) (string-length text)]))
-    ;: Kept for compiler_backend.tl's byte-copy helper call site.
-    (unsafe
-      (define (copy-byte-range-into
-        [src : (Ptr u8)]
-        [src-start : i64]
-        [clen : i64]
-        [dst : (MutPtr u8)]
-        [dst-start : i64]) : unit
-        (let
-          [base : (Ptr u8)
-            (unsafe
-              (ptr-offset src src-start))]
-          [words : i64 (/ clen 8)]
-          [src64 : (Ptr i64)
-            (unsafe
-              (ptr-cast base : (Ptr i64)))]
-          [dst64 : (MutPtr i64)
-            (unsafe
-              (ptr-cast (ptr-offset dst dst-start) : (MutPtr i64)))]
-          [w : i64 0]
-          [b : i64 (* words 8)]
-          (while (< w words)
-            (unsafe
-              (ptr-write! (ptr-offset dst64 w) (ptr-read (ptr-offset src64 w))))
-            (set! w (+ w 1)))
-          (while (< b clen)
-            (unsafe
-              (ptr-write!
-                (ptr-offset dst (+ dst-start b))
-                (ptr-read (ptr-offset base b))))
-            (set! b (+ b 1)))
-          unit)))
     (define (text-buf-borrowed-copy-string [text : String]) : String
       (string.substring (& text) 0 (string-length text)))
     (define (text-buf-borrowed-copy-prefix [prefix : text_buf.TextBufChunkList]) : text_buf.TextBufChunkList

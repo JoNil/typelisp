@@ -175,11 +175,11 @@ spmd_mode_compile_only_reason() {
     _prog=$1
     _mode=$2
     case "$_prog:$_mode" in
-        tests/integration/spmd_gather_read.tl:sse2 | benchmarks/ispc/perfbench_gathers/bench.tl:sse2)
-            # Both fixtures compare (program-index) across a vectorized loop and
-            # a GatherLoad loop; SSE2 intentionally falls back GatherLoad to
-            # scalar (width 1) while plain (program-index) loops vectorize.
-            printf '%s\n' "gather falls back to scalar in SSE2 while lane-id probes vectorize"
+        tests/integration/spmd_gather_read.tl:sse2)
+            # The fixture records lane ids in an i64 loop and applies them to
+            # i32 and f32 gathers. SSE2 gangs have two i64 lanes but four 32-bit
+            # lanes, and the fixture's lane offsets repeat only every four lanes.
+            printf '%s\n' "i64 lane-id probe has fewer SSE2 lanes than the 32-bit gathers it checks"
             ;;
         *) return 1 ;;
     esac

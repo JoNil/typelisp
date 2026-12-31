@@ -85,7 +85,7 @@ count >= 1 __bce_fast__unroll_body:$
 case string-literal-eq-width
 source tests/integration/string_literal_eq.tl
 in fn _tl_string_literal_eq_is_4
-match ^[[:space:]]+cmpq \$4, %r
+match ^[[:space:]]+cmpq \$4, (%r[a-z0-9]+|8\(%r[a-z0-9]+\))$
 match ^[[:space:]]+cmpl \$2019652133, (%(e[a-z]+|r[0-9]+d)|\(%r[a-z0-9]+\))$
 not-match ^[[:space:]]+cmpq 8\(%r[a-z0-9]+\), %r
 not-match ^[[:space:]]+cmpq \$8, %r

@@ -7425,15 +7425,19 @@ runtime-sized buffers, reading through `array-ref` and writing through
   array at several offsets. Every backend mode keeps the scalar reference's
   result. A SIMD mode runs a body in scalar order when a gang, which performs
   each access for all of its lanes before the next access, could reorder two
-  accesses to one element. Distinct names cannot conflict, since a stored array
-  is owned or exclusively borrowed. This rule does not order two masked stores
-  that reach one array at different offsets: overlapping ordinary writes in
-  masked branches are rejected (see Masked varying control flow). A conflicting
+  accesses to one element. In safe code, distinct names cannot conflict, since a
+  stored array is owned or exclusively borrowed. This rule does not order two
+  masked stores that reach one array at different offsets: such overlapping
+  ordinary writes are rejected (see Masked varying control flow). A conflicting
   body that evaluates a lane identity or cross-lane form has no scalar order, so
   it keeps its gangs or is rejected. One that calls an imported SPMD helper is
   rejected, since the helper's package only provides its built specializations.
   AVX2 and AVX-512 reject a body of several stores that reads an array when a
   stored array has another access. Each diagnostic names both accesses.
+- Only `unsafe` code can make distinct names reach overlapping raw buffers. If
+  one lane then writes an element that another lane reads or writes through
+  another name, the result is unspecified and may differ between backend modes.
+  The programmer promises that this does not happen; it is not diagnosed.
 - The canonical destination index of a rank-1 `foreach` is the loop index or
   a simple uniform offset from it, such as `i`, `(+ base i)`, or `(- i base)`.
   Rank-2 domains use the row-major form above and `spmd-compact` the slot form
@@ -7748,7 +7752,8 @@ Masked varying control flow:
 - Varying `while` bodies follow the masked branch restrictions, including
   nested varying `if`/`match`/`while`. Uniform `while` inside masked
   branches, early exits, gather/scatter through index arrays inside masked
-  branches, overlapping ordinary writes, and general atomics are rejected.
+  branches, overlapping ordinary writes (stores to one array at different
+  offsets), and general atomics are rejected.
 - Unsupported constructs in masked branches are rejected at
   type-check/lowering time with diagnostics naming the SPMD
   masked-control-flow restriction. Scalar backend modes do not accept a
