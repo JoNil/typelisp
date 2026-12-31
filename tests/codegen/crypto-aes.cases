@@ -151,11 +151,7 @@ exec scripts/check-crypto-aes-shape.sh "{{dir}}/out.s" "{{dir}}/audit" "{{target
 if-fn _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_open_operation
   in file {{dir}}/audit/_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_open_operation.resolved
 else
-  if-fn gcm_audit_open$typelisp
-    in file {{dir}}/audit/gcm_audit_open$typelisp.resolved
-  else
-    in file {{dir}}/audit/gcm_audit_open.resolved
-  end-if
+  in file {{dir}}/audit/_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_open.resolved
 end-if
 order _tl_stdlib_byte_buf_stdlib_byte_buf_with_capacity || _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_prepare_bang || _tl_stdlib_crypto_ghash_core_stdlib_crypto_ghash_core_authenticate_bang || _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_gctr_bang
 

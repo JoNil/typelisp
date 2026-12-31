@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  36)
+  37)
 (define tli-header-size : i64
   144)
 
@@ -237,7 +237,8 @@
     out))
 
 ;; `flags`: 1 the function writes the global, 2 a callee does, 3 either reads
-;; it; of a borrow (`borrowed-calls`), 1 a write conflicts, 3 a read does.
+;; it; of a borrow (`borrowed-calls`), 1 a write conflicts, 3 a read does. A row
+;; of `foreign-callbacks` names a function and has its own bits.
 (defstruct TliGlobalWrite
   (symbol String)
   (flags u8))
@@ -518,6 +519,10 @@
   ;; Each distinct non-empty list of globals a summary writes or reads, once.
   (global-write-sets (__tl_dyn-array (__tl_dyn-array TliGlobalWrite)))
   (generated (__tl_dyn-array TliGeneratedRow))
+  ;; The functions of other modules this one uses as values, each named
+  ;; `module/name`; bit 1 stands for its `tli-fn-arena-callback`, bit 2 for its
+  ;; `tli-fn-spawn-callback` (#12790).
+  (foreign-callbacks (__tl_dyn-array TliGlobalWrite))
   (templates TliTemplatePayload))
 
 ;; The wire function count, decoded or skimmed.
