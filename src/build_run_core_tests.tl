@@ -732,8 +732,8 @@
       "remove archive root")))
 
 ;; A stamped object is the object assembled with the final name, the COFF
-;; section checksum included. A module that lost its build reference, or whose
-;; own data repeats it, must not be archived with a wrong identity.
+;; section checksum included. A module without its build reference must not be
+;; archived.
 (define (source-tool-stamp-test-object
   [target : be_state.CompilerBackendTarget]
   [symbols : (& cli_svec.Vec)]) : archive_object.Object
@@ -770,15 +770,92 @@
       (test.assert-true
         (string.eq (& object.bytes) (& expected.bytes))
         "a stamped object equals one assembled with the final name")
-      (for [bytes (array "" "a_name" "_name._name.")]
+      ;; No reference at all, and one that names a build already.
+      (for [lost
+        (array
+          (source-tool-stamp-test-object target (& (cli_svec.new)))
+          expected)]
+        (match (object_identity.stamp!
+          (&mut lost)
+          target
+          "__tl_pkg_build_a_...."
+          "__tl_pkg_build_a_0123")
+          [(Ok _) (test.assert-true false "accepted a missing identity")]
+          [(Err _) unit])))))
+
+;; A module with BSS zeroed bytes and DATA that needs the build SYMBOL.
+(define (source-tool-stamp-test-module
+  [target : be_state.CompilerBackendTarget]
+  [bss : i64]
+  [data : (& str)]
+  [symbol : (& str)]) : archive_object.Object
+  (let
+    [reference
+      (match target
+        [(Linux)
+          (str_cat.str-cat
+            ".section .rodata.tl_pkg_ref,\"a\"\n.p2align 2\n.long "
+            symbol
+            "-.\n")]
+        [(Windows)
+          (str_cat.str-cat
+            ".section .drectve,\"yn\"\n.ascii \" /INCLUDE:"
+            symbol
+            " \"\n")])]
+    [text
+      (str_cat.str-cat
+        ".bss\n.globl table\ntable:\n.zero "
+        (string.int->string bss)
+        "\n.data\n"
+        data
+        reference)]
+    (match (build_run.source-tool-assemble-archive-member-text
+      target
+      "module.o"
+      "module.s"
+      (& text))
+      [(Ok member) member.object]
+      [(Err message) (io.panic message)])))
+
+;; Only the reference is stamped, not user data or a longer symbol with the
+;; same text, and only its COFF section gets a new checksum: `.bss` has no
+;; file bytes, whatever its size.
+(test
+  source-tool-stamp-leaves-user-data
+  (for [windows? (array false true)]
+    (for [bss : i64 (array (ann 0 : i64) 2400 524288)]
+      (for [data
+        (array
+          ""
+          ".ascii \":__tl_pkg_build_a_.... \"\n.asciz \"__tl_pkg_build_a_....\"\n"
+          ".globl __tl_pkg_build_a_...._x\n__tl_pkg_build_a_...._x:\n.byte 0\n")]
         (let
-          [bad
-            (archive_object.Object
-              (string.copy bytes)
-              (archive_object.empty-summary))]
-          (match (object_identity.stamp! (&mut bad) target "_name." "_name1")
-            [(Ok _) (test.assert-true false "accepted an ambiguous identity")]
-            [(Err _) unit]))))))
+          [target : be_state.CompilerBackendTarget
+            (if windows?
+              Windows
+              Linux)]
+          [object
+            (source-tool-stamp-test-module
+              target
+              bss
+              (& data)
+              "__tl_pkg_build_a_....")]
+          [expected
+            (source-tool-stamp-test-module
+              target
+              bss
+              (& data)
+              "__tl_pkg_build_a_0123")]
+          (match (object_identity.stamp!
+            (&mut object)
+            target
+            "__tl_pkg_build_a_...."
+            "__tl_pkg_build_a_0123")
+            [(Ok _) unit]
+            [(Err why) (test.assert-true false why)])
+          (test.assert-true
+            (string.eq (& object.bytes) (& expected.bytes))
+            "a stamped module equals one assembled with the final name"))))))
 
 (define (assert-archive-member-errors [target : be_state.CompilerBackendTarget]) : unit
   (match (build_run.source-tool-assemble-archive-member-text

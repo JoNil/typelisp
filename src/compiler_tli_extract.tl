@@ -5783,8 +5783,9 @@
           (arena.tl_arena_destroy mir-handle))
         result))))
 
-;; Emit one archive member with a fresh backend state and append it to OUTPUT. Package modules pass WITH-STARTUP-INITS?; provider SCC members
-;; leave it false so only package members own `tl_library_init`.
+;; Emit one archive member with a fresh backend state and append it to OUTPUT.
+;; Package modules pass WITH-STARTUP-INITS?; provider SCC members leave it
+;; false so only package members own `tl_library_init`.
 (define (tli-partition-emit-member!
   [slot : i64]
   [module-name : (& str)]

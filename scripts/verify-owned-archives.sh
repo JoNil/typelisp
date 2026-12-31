@@ -209,6 +209,51 @@ if [ -n "$LLVM_AR" ] && [ -n "$LLVM_NM" ]; then
     verify_no_exports windows-x86_64 "$LLVM_AR" "$LLVM_NM" "$WORK/empty/target/dev/empty_archive.lib" obj
 fi
 
+# The member's reference to its package build is found by its place, not by its
+# text: a large `.bss` or a string that looks like it changes nothing.
+LLVM_READOBJ=$(command -v llvm-readobj || :)
+if [ -z "$LLVM_READOBJ" ] && [ -n "$LLVM_AR" ]; then
+    for tool in "$(dirname -- "$LLVM_AR")/llvm-readobj" "$(dirname -- "$LLVM_AR")/llvm-readobj.exe"; do
+        [ ! -x "$tool" ] || LLVM_READOBJ=$tool
+    done
+fi
+coff_checksums() {
+    "$LLVM_READOBJ" --symbols "$1" | tr -d '\r' |
+        awk '$1 == "Name:" { name = $2 } $1 == "Checksum:" { print name, $2 }' | sort -u
+}
+verify_reference() (
+    dir="$WORK/$1"
+    mkdir -p "$dir/src"
+    printf '(package (name "%s") (version "1") (kind "lib"))\n' "$1" > "$dir/typelisp.pkg"
+    printf '%s\n' "$2" > "$dir/src/lib.tl"
+    build_producer "$dir" linux-x86_64
+    build_producer "$dir" windows-x86_64
+    for archive in "$dir/target/dev/lib$1.a" "$dir/target/dev/$1.lib"; do
+        [ "$(grep -aoE "__tl_pkg_build_$1_[0-9a-f]{16}" "$archive" | sort -u | wc -l)" -eq 1 ] ||
+            fail "$archive does not name one package build"
+    done
+    if [ -z "$LLVM_READOBJ" ]; then
+        echo "COFF checksum check of $1 skipped: no llvm-readobj"
+        return 0
+    fi
+    "$LLVM_AR" p "$dir/target/dev/$1.lib" "000_$1_src_lib.obj" > "$dir/member.obj"
+    symbol=$(grep -aoE "__tl_pkg_build_$1_[0-9a-f]{16}" "$dir/member.obj")
+    printf '.section .drectve,"yn"\n.ascii " /INCLUDE:%s "\n' "$symbol" > "$dir/drectve.s"
+    "$COMPILER" assemble "$dir/drectve.s" -o "$dir/drectve.obj" --target windows-x86_64
+    coff_checksums "$dir/member.obj" > "$dir/checksums"
+    coff_checksums "$dir/drectve.obj" | grep '^\.drectve ' > "$dir/expected"
+    grep '^\.drectve ' "$dir/checksums" | cmp - "$dir/expected" ||
+        fail "stale .drectve checksum in $1"
+    if grep '^\.bss ' "$dir/checksums" | grep -vx '\.bss 0x0'; then
+        fail ".bss has a checksum in $1"
+    fi
+)
+verify_reference bsslarge '(define table : (Array i64 65536) (make-array i64 65536))
+(define (get [i : i64]) : i64 (array-ref table i))'
+verify_reference bsssmall '(define table : (Array i64 300) (make-array i64 300))
+(define (get [i : i64]) : i64 (array-ref table i))'
+verify_reference strs '(define (pending) : String "__tl_pkg_build_strs_................")'
+
 # Change the object and export inventory without deleting the old generation.
 {
     sed 's/(define base : i64 40)/(define base : i64 41)/' "$WORK/original/src/lib.tl"

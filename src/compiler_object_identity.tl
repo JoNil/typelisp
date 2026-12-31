@@ -8,6 +8,7 @@
 (import compiler_linux_asm_reader as reader)
 (import compiler_linux_asm_symbols as sym)
 (import compiler_object_archive as archive)
+(import compiler_object_layout as layout)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -84,17 +85,50 @@
           (linux_asm.assemble-image (&mut parser.image) (& parser.debug) true)))
       max-bytes)))
 
-(define (find-bytes [bytes : (& str)] [needle : (& str)] [start : i64])
-  (:cold) : i64
-  (let
-    [first (cast (string.string-ref needle 0) : u8)]
-    [at (string.index-of-byte bytes start first)]
-    (while (and (>= at 0) (not (string.is-string-prefix-at bytes needle at)))
-      (set! at (string.index-of-byte bytes (+ at 1) first)))
-    at))
+;; Where a serialized object names the build it needs: the raw data of one
+;; section, INDEX in the section table.
+(defstruct Span
+  (index i64)
+  (start i64)
+  (size i64))
+
+;; COFF names it in `.drectve`, ELF in the symbols' string table. User data
+;; may hold the same bytes elsewhere, and a section without file data, such as
+;; `.bss`, has a size but no bytes.
+(define (identity-span [object : (& str)] [coff? : bool])
+  (:cold) : Span
+  (if coff?
+    (for [i (iterator.range 0 (layout.compiler-object-layout-u16-at object 2))]
+      (let
+        [row (+ 20 (* i 40))]
+        (when
+          (string.is-string-prefix-at object ".drectve" row)
+          (return
+            (Span
+              i
+              (layout.compiler-object-layout-u32-at object (+ row 20))
+              (layout.compiler-object-layout-u32-at object (+ row 16)))))))
+    ;; Objects stay below 1 GiB: the low half of an ELF offset is all of it.
+    (let
+      [rows (layout.compiler-object-layout-u32-at object 40)]
+      (for [i
+        (iterator.range 0 (layout.compiler-object-layout-u16-at object 60))]
+        (let
+          [row (+ rows (* i 64))]
+          (when
+            (= (layout.compiler-object-layout-u32-at object (+ row 4)) 2)
+            (let
+              [index (layout.compiler-object-layout-u32-at object (+ row 40))]
+              [strings (+ rows (* index 64))]
+              (return
+                (Span
+                  index
+                  (layout.compiler-object-layout-u32-at object (+ strings 24))
+                  (layout.compiler-object-layout-u32-at object (+ strings 32))))))))))
+  (Span -1 0 0))
 
 ;; Put the now known build symbol SYMBOL in place of PENDING, of equal length,
-;; at its one occurrence in OBJECT: the ELF string table or `.drectve`.
+;; at its one occurrence among the names in OBJECT.
 (define (stamp!
   [object : (&mut archive.Object)]
   [target : be_state.CompilerBackendTarget]
@@ -102,13 +136,30 @@
   [symbol : (& str)])
   (:cold) : asm.Status
   (let
+    [coff? (be_state.compiler-backend-target-coff? target)]
     [size (string.string-length pending)]
-    [at (find-bytes (& object.bytes) pending 0)]
+    [span (identity-span (& object.bytes) coff?)]
+    [at : i64 0]
+    [found : i64 0]
+    ;; The text around the whole symbol: a longer name may contain it.
+    [before
+      (if coff?
+        ':'
+        '\0')]
+    [after
+      (if coff?
+        ' '
+        '\0')]
+    (for [i (iterator.range (+ span.start 1) (- (+ span.start span.size) size))]
+      (when
+        (and
+          (string.is-string-prefix-at (& object.bytes) pending i)
+          (= (string.string-ref (& object.bytes) (- i 1)) before)
+          (= (string.string-ref (& object.bytes) (+ i size)) after))
+        (+= found 1)
+        (set! at i)))
     (when
-      (or
-        (< at 0)
-        (!= (string.string-length symbol) size)
-        (>= (find-bytes (& object.bytes) pending (+ at size)) 0))
+      (or (!= found 1) (!= (string.string-length symbol) size))
       (return (Err "Error: archive member does not have one package identity")))
     (let
       [out (buf.byte-buf-builder-new)]
@@ -119,8 +170,6 @@
         (set!
           (array-ref out.slots (+ at i))
           (cast (string.string-ref symbol i) : u8)))
-      (when
-        (be_state.compiler-backend-target-coff? target)
-        (coff_object.refresh-checksum! (&mut out.slots) at))
+      (when coff? (coff_object.refresh-checksum! (&mut out.slots) span.index))
       (set! object.bytes (buf.byte-buf-builder-finish-string (& out))))
     (Ok unit)))

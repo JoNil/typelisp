@@ -95,30 +95,25 @@
             (bit-and (bit-xor v (cast (array-ref raw j) : i64)) 255)))))
     v))
 
-;; Recompute the checksum of the section that holds byte AT of a serialized
-;; object, after its raw data changed in place.
-(define (refresh-checksum! [bytes : (&mut (__tl_dyn-array u8))] [at : i64])
+;; Recompute the checksum of section INDEX of a serialized object, after its raw
+;; data changed in place.
+(define (refresh-checksum! [bytes : (&mut (__tl_dyn-array u8))] [index : i64])
   (:cold) : unit
-  (for [i (iterator.range 0 (byte_le.read-u16 bytes 2))]
-    (let
-      [row (+ 20 (* i 40))]
-      [size (byte_le.read-u32 bytes (+ row 16))]
-      [start (byte_le.read-u32 bytes (+ row 20))]
-      (when
-        (and (>= at start) (< at (+ start size)))
-        (let
-          [symbol (byte_le.read-u32 bytes 8)]
-          ;; The section's own symbol: static, with one auxiliary record.
-          (while (not
-            (and
-              (= (byte_le.read-u16 bytes (+ symbol 12)) (+ i 1))
-              (= (byte_le.read-u16 bytes (+ symbol 16)) 0x103)))
-            (+= symbol 18))
-          (byte_le.set-u32!
-            bytes
-            (+ symbol 26)
-            (checksum (& (checksum-table)) bytes start size))
-          (return unit))))))
+  (let
+    [row (+ 20 (* index 40))]
+    [size (byte_le.read-u32 bytes (+ row 16))]
+    [start (byte_le.read-u32 bytes (+ row 20))]
+    [symbol (byte_le.read-u32 bytes 8)]
+    ;; The section's own symbol: static, with one auxiliary record.
+    (while (not
+      (and
+        (= (byte_le.read-u16 bytes (+ symbol 12)) (+ index 1))
+        (= (byte_le.read-u16 bytes (+ symbol 16)) 0x103)))
+      (+= symbol 18))
+    (byte_le.set-u32!
+      bytes
+      (+ symbol 26)
+      (checksum (& (checksum-table)) bytes start size))))
 
 (defstruct SymbolIndex
   (sections (__tl_dyn-array i64))
