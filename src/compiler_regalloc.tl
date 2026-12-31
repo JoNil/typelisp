@@ -14195,6 +14195,232 @@
   (depths (__tl_dyn-array i64))
   (has-loop? bool))
 
+;; ============================================================================
+;; FOLDED ADDRESSES.
+;;
+;; The backend spells an access through `g = gep base, index` as
+;; `disp(base,index,scale)` while both registers still hold their values at the
+;; access. `g` is then never computed, and each access reads the base and the index.
+;; Counting the accesses for `g` gives it a register nothing reads, and in a loop over
+;; more arrays than there are registers for both, the base pointers are reloaded on
+;; every trip instead.
+;;
+;; So when the first allocation spills, a second one counts the accesses for the base
+;; and the index and leaves `g` the least weight a mentioned value has. It is kept if
+;; what it leaves in memory weighs less. A function that does not spill keeps its
+;; first allocation, where other weights would only shuffle the registers.
+;;
+;; Only a block that is its own loop qualifies, where a base from outside is live
+;; throughout.
+(defstruct CompilerRegFoldedAddresses
+  (any? bool)
+  ;; The function's weights with the accesses moved.
+  (raw (__tl_dyn-array i64))
+  ;; Per folded address its base and its index, else -1.
+  (bases (__tl_dyn-array i64))
+  (indexes (__tl_dyn-array i64)))
+
+;; An element size that an address can scale its index by.
+(define (compiler-reg-scaled-element? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (I8) (U8) (Bool) (I16) (U16) (I32) (U32) (F32) (I64) (U64) (F64)) true]
+    [_ false]))
+
+;; Is VAR only the address of INSTR's access? The displacement must be a literal.
+(define (compiler-reg-access-address?
+  [instr : (& ir.CompilerIrInstr)]
+  [var : i64]) : bool
+  (match instr
+    [(or (Load _ (Var id) _) (StorePtr (Var id) _ _)
+         (VectorLoad _ (Var id) (I64 _) _ _))
+      (= id var)]
+    [(VectorStore payload)
+      (match (& payload.base)
+        [(Var id)
+          (and
+            (= id var)
+            (match (& payload.index)
+              [(I64 _) true]
+              [_ false]))]
+        [_ false])]
+    [_ false]))
+
+(define (compiler-reg-self-loop?
+  [label : i64]
+  [instrs : (& ir.CompilerIrInstrSeq)]) : bool
+  (and
+    (> instrs.len 1)
+    (match (& (array-ref instrs.slots (- instrs.len 1)))
+      [(Branch _ yes no) (or (= yes label) (= no label))]
+      [_ false])))
+
+;; Does no instruction of the block define VAR?
+(define (compiler-reg-from-outside?
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [var : i64]) : bool
+  (for [i (iterator.range 0 instrs.len)]
+    (when
+      (= (ir.compiler-ir-instr-dst (& (array-ref instrs.slots i))) var)
+      (return false)))
+  true)
+
+;; Does an instruction after AT read VAR before one defines it?
+(define (compiler-reg-read-after?
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [var : i64]
+  [at : i64]) : bool
+  (let
+    [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+    (for [i (iterator.range (+ at 1) instrs.len)]
+      (let
+        [instr (& (array-ref instrs.slots i))]
+        (set! ids.len 0)
+        (ir.compiler-ir-instr-use-var-ids-into! instr (&mut ids))
+        (for [u (iterator.range 0 ids.len)]
+          (when (= (array-ref ids.slots u) var) (return true)))
+        (when (= (ir.compiler-ir-instr-dst instr) var) (return false))))
+    false))
+
+;; Move the weight of the accesses through the gep at AT.
+(define (compiler-reg-folded-address-move!
+  [folded : (&mut folded CompilerRegFoldedAddresses)]
+  [def-status : (& (__tl_dyn-array i64))]
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [at : i64]
+  [weight : i64]) : unit
+  (match (& (array-ref instrs.slots at))
+    [(Gep dst (Var base) (Var index) ty)
+      (unless
+        (and
+          (compiler-reg-scaled-element? (& (ir-ty ty)))
+          (< dst (array-length folded.raw))
+          (< base (array-length folded.raw))
+          (< index (array-length folded.raw))
+          (= (/ (array-ref def-status dst) 2) 1))
+        (return unit))
+      (let
+        ;; Mentions of `dst` in this block that are not accesses, or that are in
+        ;; another block, leave its weight above `accesses` and its definition.
+        [mentions : i64 (- (/ (array-ref folded.raw dst) weight) 1)]
+        [accesses : i64 0]
+        [k : i64 at]
+        (while (and (< accesses mentions) (< (+ k 1) instrs.len))
+          (+= k 1)
+          (let
+            [instr (& (array-ref instrs.slots k))]
+            (when (compiler-reg-access-address? instr dst) (+= accesses 1))
+            ;; An access may load over its own index.
+            (when (= (ir.compiler-ir-instr-dst instr) index) (return unit))))
+        (unless
+          (and
+            (> accesses 0)
+            (= (array-ref folded.raw dst) (* weight (+ accesses 1)))
+            (compiler-reg-from-outside? instrs base)
+            (or
+              (compiler-reg-from-outside? instrs index)
+              (compiler-reg-read-after? instrs index k)))
+          (return unit))
+        (let
+          [moved : i64 (* weight accesses)]
+          (set! folded.any? true)
+          (set! (array-ref folded.bases dst) base)
+          (set! (array-ref folded.indexes dst) index)
+          (set! (array-ref folded.raw dst) 1)
+          (+= (array-ref folded.raw base) moved)
+          (+= (array-ref folded.raw index) moved)))]
+    [_ unit]))
+
+;; Is there a gep to look at in a block that is its own loop?
+(define (compiler-reg-loop-gep? [blocks : (& ir.CompilerIrBlockList)]) : bool
+  (match blocks
+    [(Array seq)
+      (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+        (match (ir.compiler-ir-block-seq-borrow seq b)
+          [(Block label instrs)
+            (when
+              (compiler-reg-self-loop? label instrs)
+              (for [at (iterator.range 0 instrs.len)]
+                (match (& (array-ref instrs.slots at))
+                  [(Gep _ (Var _) (Var _) _) (return true)]
+                  [_ unit])))]))])
+  false)
+
+(define (compiler-reg-folded-addresses
+  [info : (& CompilerRegSpillWeightsRaw)]
+  [func : (& ir.CompilerIrFunction)]) : CompilerRegFoldedAddresses
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (let
+        [vars : i64
+          (if (and info.has-loop? (compiler-reg-loop-gep? blocks))
+            (array-length info.raw)
+            0)]
+        [folded : CompilerRegFoldedAddresses
+          (CompilerRegFoldedAddresses
+            false
+            (__tl_make-array i64 vars)
+            (__tl_make-array i64 vars)
+            (__tl_make-array i64 vars))]
+        (when (= vars 0) (return folded))
+        (for [v (iterator.range 0 vars)]
+          (set! (array-ref folded.raw v) (array-ref info.raw v))
+          (set! (array-ref folded.bases v) -1)
+          (set! (array-ref folded.indexes v) -1))
+        (match blocks
+          [(Array seq)
+            (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+              (match (ir.compiler-ir-block-seq-borrow seq b)
+                [(Block label instrs)
+                  (when
+                    (compiler-reg-self-loop? label instrs)
+                    (for [at (iterator.range 0 instrs.len)]
+                      (compiler-reg-folded-address-move!
+                        (&mut folded)
+                        (& info.def-status)
+                        instrs
+                        at
+                        (array-ref info.weights b))))]))])
+        folded)]))
+
+(define (compiler-reg-root-in-register?
+  [assignments : CompilerRegAssignmentTable]
+  [parents : (& (__tl_dyn-array i64))]
+  [var : i64]) : bool
+  (match (compiler-reg-assignment-table-lookup
+    assignments
+    (if (< var (array-length parents))
+      (array-ref parents var)
+      var))
+    [(Some (or (Register _) (RegisterPair _ _))) true]
+    [_ false]))
+
+;; The weight of the mentions ASSIGNMENTS leaves in memory. A folded address costs
+;; nothing while its base and its index have registers.
+(define (compiler-reg-folded-plan-cost
+  [raw : (& (__tl_dyn-array i64))]
+  [folded : (& CompilerRegFoldedAddresses)]
+  [parents : (& (__tl_dyn-array i64))]
+  [assignments : CompilerRegAssignmentTable]) : i64
+  (let
+    [cost : i64 0]
+    (for [v (iterator.range 0 (array-length raw))]
+      (unless
+        (or
+          (= (array-ref raw v) 0)
+          (compiler-reg-root-in-register? assignments parents v)
+          (and
+            (>= (array-ref folded.bases v) 0)
+            (compiler-reg-root-in-register?
+              assignments
+              parents
+              (array-ref folded.bases v))
+            (compiler-reg-root-in-register?
+              assignments
+              parents
+              (array-ref folded.indexes v))))
+        (+= cost (array-ref raw v))))
+    cost))
+
 (define (compiler-reg-function-spill-weights-raw
   [func : (& ir.CompilerIrFunction)]) : CompilerRegSpillWeightsRaw
   (match func
@@ -14235,16 +14461,17 @@
 
 (define (compiler-reg-spill-weights-from-raw
   [raw-info : (& CompilerRegSpillWeightsRaw)]
+  [raw : (& (__tl_dyn-array i64))]
   [coalesce : (& coalesce CompilerRegCoalesceMap)]
   [vars : i64]) : CompilerRegSpillWeights
   (let
-    [fn-vars : i64 (array-length raw-info.raw)]
+    [fn-vars : i64 (array-length raw)]
     [in-loop : (__tl_dyn-array bool)
       (if raw-info.has-loop?
         (compiler-reg-project-in-loop coalesce (& raw-info.raw-in-loop) vars)
         (__tl_make-array bool 0))]
     [discounted : (__tl_dyn-array i64) (__tl_make-array i64 fn-vars)]
-    (compiler-reg-copy-i64-array! (&mut discounted) (& raw-info.raw) 0)
+    (compiler-reg-copy-i64-array! (&mut discounted) raw 0)
     (compiler-reg-apply-foldable-rebates!
       (&mut discounted)
       (& raw-info.rebates))
@@ -14255,7 +14482,7 @@
     (CompilerRegSpillWeights
       (compiler-reg-greedy-combine-spill-weights
         (& (compiler-reg-merge-ref-counts coalesce (& discounted) vars))
-        (& (compiler-reg-merge-ref-counts coalesce (& raw-info.raw) vars)))
+        (& (compiler-reg-merge-ref-counts coalesce raw vars)))
       in-loop
       raw-info.has-loop?)))
 
@@ -28744,6 +28971,11 @@
   (assignments CompilerRegAssignmentTable)
   (occupancy CompilerRegGreedyOccupancy))
 
+;; A greedy run over the integer candidates and the priority keys it used.
+(defstruct CompilerRegIntegerPlan
+  (result CompilerRegGreedyResult)
+  (keys (__tl_dyn-array i64)))
+
 (define (compiler-reg-greedy-run-with-occ
   [candidates : (& CompilerRegIntervalSeq)]
   [regs : (& CompilerRegIdSeq)]
@@ -32000,6 +32232,7 @@
     [base-eviction-spill-weights : CompilerRegSpillWeights
       (compiler-reg-spill-weights-from-raw
         (& prepared.spill-raw)
+        (& prepared.spill-raw.raw)
         (& coalesce)
         (array-length interval-index.starts))]
     [fn-has-loop? : bool base-eviction-spill-weights.has-loop?]
@@ -32092,7 +32325,7 @@
             params
             coalesce.parents
             (array-length interval-index.starts))])]
-    [base-eviction-ref-counts : (__tl_dyn-array i64)
+    [first-keys : (__tl_dyn-array i64)
       (let
         [weights : (__tl_dyn-array i64) base-eviction-spill-weights.weights]
         ;; On a pressure-guard retry (#10676), cross-block carries (`spans-call`
@@ -32126,6 +32359,102 @@
               (& eff-index)
               (& coalesce.parents))])
         weights)]
+    [folded : CompilerRegFoldedAddresses
+      (compiler-reg-folded-addresses (& prepared.spill-raw) func)]
+    [retry-assignments : CompilerRegAssignmentTable
+      (if folded.any?
+        (compiler-reg-assignment-table-copy-with-capacity
+          assignment-table
+          (array-length
+            (compiler-reg-assignment-table-present assignment-table)))
+        (compiler-reg-assignment-table-empty))]
+    [first-res : CompilerRegGreedyResult
+      (compiler-reg-greedy-run-with-occ
+        (& integer-candidates)
+        (& (compiler-reg-greedy-integer-pool-for-abi target-abi))
+        assignment-table
+        (& eff-index)
+        (& prepared.group-vars)
+        (& param-roots)
+        (& param-entry-forbidden)
+        (& first-keys)
+        (& copy-hints)
+        (& arg-prefs)
+        (& prepared.clobber-points)
+        (& prepared.call-clobbers)
+        (& prepared.div-points)
+        (& prepared.shift-points)
+        (& integer-registers)
+        (compiler-reg-greedy-caller-saved-count-for-abi target-abi)
+        -1
+        (& (__tl_make-array CompilerRegIdSeq 0))
+        (& fn-in-loop))]
+    [retry? : bool
+      (and
+        folded.any?
+        (not crossing-guard.pressure?)
+        (compiler-reg-assignment-table-has-spill? first-res.assignments))]
+    [first-cost : i64
+      (if retry?
+        (compiler-reg-folded-plan-cost
+          (& prepared.spill-raw.raw)
+          (& folded)
+          (& coalesce.parents)
+          first-res.assignments)
+        0)]
+    [integer-plan : CompilerRegIntegerPlan
+      (if retry?
+        (let
+          [folded-keys : (__tl_dyn-array i64)
+            (let
+              [weights
+                (compiler-reg-spill-weights-from-raw
+                  (& prepared.spill-raw)
+                  (& folded.raw)
+                  (& coalesce)
+                  (array-length interval-index.starts))]
+              [keys : (__tl_dyn-array i64) weights.weights]
+              (match func
+                [(Function _ _ _ _ blocks _ _)
+                  (compiler-reg-priority-keys!
+                    (&mut keys)
+                    blocks
+                    (& eff-index)
+                    (& coalesce.parents))])
+              keys)]
+          [folded-res : CompilerRegGreedyResult
+            (compiler-reg-greedy-run-with-occ
+              (& integer-candidates)
+              (& (compiler-reg-greedy-integer-pool-for-abi target-abi))
+              retry-assignments
+              (& eff-index)
+              (& prepared.group-vars)
+              (& param-roots)
+              (& param-entry-forbidden)
+              (& folded-keys)
+              (& copy-hints)
+              (& arg-prefs)
+              (& prepared.clobber-points)
+              (& prepared.call-clobbers)
+              (& prepared.div-points)
+              (& prepared.shift-points)
+              (& integer-registers)
+              (compiler-reg-greedy-caller-saved-count-for-abi target-abi)
+              -1
+              (& (__tl_make-array CompilerRegIdSeq 0))
+              (& fn-in-loop))]
+          (if (<
+            (compiler-reg-folded-plan-cost
+              (& prepared.spill-raw.raw)
+              (& folded)
+              (& coalesce.parents)
+              folded-res.assignments)
+            first-cost)
+            (CompilerRegIntegerPlan folded-res folded-keys)
+            (CompilerRegIntegerPlan first-res first-keys)))
+        (CompilerRegIntegerPlan first-res first-keys))]
+    [integer-res : CompilerRegGreedyResult integer-plan.result]
+    [base-eviction-ref-counts : (__tl_dyn-array i64) integer-plan.keys]
     [base-eviction-raw-counts : (__tl_dyn-array i64)
       (if (> early-scratch-count 0)
         (compiler-reg-merge-ref-counts
@@ -32143,28 +32472,6 @@
           early-scratch-base
           early-scratch-count
           early-scratch-weights))]
-    [prepass-assignments : CompilerRegAssignmentTable assignment-table]
-    [integer-res : CompilerRegGreedyResult
-      (compiler-reg-greedy-run-with-occ
-        (& integer-candidates)
-        (& (compiler-reg-greedy-integer-pool-for-abi target-abi))
-        prepass-assignments
-        (& eff-index)
-        (& prepared.group-vars)
-        (& param-roots)
-        (& param-entry-forbidden)
-        (& base-eviction-ref-counts)
-        (& copy-hints)
-        (& arg-prefs)
-        (& prepared.clobber-points)
-        (& prepared.call-clobbers)
-        (& prepared.div-points)
-        (& prepared.shift-points)
-        (& integer-registers)
-        (compiler-reg-greedy-caller-saved-count-for-abi target-abi)
-        -1
-        (& (__tl_make-array CompilerRegIdSeq 0))
-        (& fn-in-loop))]
     [base-integer-assignments : CompilerRegAssignmentTable
       integer-res.assignments]
     [base-integer-occ : CompilerRegGreedyOccupancy integer-res.occupancy]

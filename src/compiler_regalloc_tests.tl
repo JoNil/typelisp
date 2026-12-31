@@ -8187,9 +8187,11 @@
       [(Function _ _ _ vars _ _ _)
         (let
           [coalesce-map (reg.CompilerRegCoalesceMap (__tl_make-array i64 0))]
+          [info (reg.compiler-reg-function-spill-weights-raw func)]
           [combined : reg.CompilerRegSpillWeights
             (reg.compiler-reg-spill-weights-from-raw
-              (& (reg.compiler-reg-function-spill-weights-raw func))
+              (& info)
+              (& info.raw)
               coalesce-map
               vars)]
           combined.weights)])))
