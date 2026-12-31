@@ -11233,8 +11233,6 @@
 (defenum CompilerSpmdReason
   (DirectMap)
   (MaskedMap)
-  (ContiguousReduction)
-  (FusedReduction)
   (ContiguousScan)
   (ScalarBackendSelected)
   (OrderedCompact)
@@ -11325,8 +11323,6 @@
     (match item.reason
       [(DirectMap) (DirectMap)]
       [(MaskedMap) (MaskedMap)]
-      [(ContiguousReduction) (ContiguousReduction)]
-      [(FusedReduction) (FusedReduction)]
       [(ContiguousScan) (ContiguousScan)]
       [(ScalarBackendSelected) (ScalarBackendSelected)]
       [(OrderedCompact) (OrderedCompact)]

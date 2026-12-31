@@ -50769,13 +50769,8 @@
     (lower-state-rewind! state mark)
     -1))
 
-;; Scalar lowering for all reduction ops: `sum` (wrapping `+`, also f64
-;; ordered add), `all`/`any` (boolean `and`/`or`), and `min`/`max` (ordered
-;; select). Each supplies its per-iteration accumulator update to the shared
-;; loop scaffold. A `sum` whose value is `(+ X U)` with reduction-invariant
-;; `U` takes the addend split (see `lower-spmd-reduce-split-addend`): the loop
-;; accumulates only `X` and the scaffold adds `(* trip-count U)` once at the
-;; end. The SIMD-mode vector plan, when it applies, is unaffected.
+;; A reduction runs in gangs if the vectorizer covers its value, and else in the scalar
+;; loop that is also the tail of the gangs. Both fold the value into one accumulator.
 (define (lower-spmd-reduce
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -50843,6 +50838,7 @@
                       (lower-state-mode state)
                       (& acc-ty))]
                   (when (> own 0) (set! lanes own))))))
+          (lower-spmd-select! state (CompilerFallback) (ReductionValueShape) 1)
           (let
             [range
               (try
@@ -56028,7 +56024,6 @@
   [nc : (& spmd_numeric.CompilerSpmdNumericContext)]) : spmd_numeric.CompilerSpmdNumericContext
   (match nc
     [(DirectMap) (DirectMap)]
-    [(FusedReduction) (FusedReduction)]
     [(MaskedControl) (MaskedControl)]
     [(InlineHelper) (InlineHelper)]
     [(PrivateHelper) (PrivateHelper)]))

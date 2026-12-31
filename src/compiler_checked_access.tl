@@ -17,20 +17,15 @@
 ;;   `index + lane < end`, and lane 0 from the entry of the tail.
 ;; - `guarded-arrays-empty`: the gang is LANES consecutive indexes from INDEX.
 ;; - `guarded-arrays-widen`: the caller has compared the end of the wider gang with the
-;;   limit of the guard. Its one caller is `lower-avx2-reduce-groups`.
+;;   limit of the guard, or narrows such a guard to its first gang again. Its one
+;;   caller is compiler_spmd_vectorize.tl.
 ;; - `guarded-arrays-tail`: MASK is the tail mask of that index and the guard's end.
-;; - `guard-access`, `guarded-arrays-move!` and `check-gang!`: DATA is the element
+;; - `guard-access` and `check-gang!`: DATA is the element
 ;;   pointer that belongs to the length compared, so nothing may replace the array
 ;;   between guard and access. In a masked tail, `gang-data!` of
 ;;   compiler_spmd_vectorize.tl reads it from the slice again.
 ;;   `lower-spmd-log-accesses!` / `lower-spmd-log-call!` sends loops with effectful
 ;;   calls to scalar order (#12959), so no gang body can replace an array.
-;; - `guarded-arrays-move!`: ELEM-TY has the size of the array's elements, the index of
-;;   GUARDS keeps its value while the view is used, and the index of a part of the view,
-;;   which counts from the view, goes only to `guard-access`. The one caller,
-;;   `lower-avx2-reduce-groups`, steps the index after the last gang, and moves only a
-;;   plain array or a plan that `lower-reduce-group-relative?` accepts: elements of one
-;;   size, and no other use of the gang index.
 ;; - `guard-access` under a tail guard: ACTIVE is a part of the tail mask. It starts as
 ;;   that mask in a direct map (`lower-spmd-foreach-emit-predicated-tail`), where nothing
 ;;   narrows it and `lower-emit-shuffle-selector-half` makes each half a tail mask of its
@@ -97,9 +92,7 @@
 ;; One array of a guard: element `gang index + SHIFT + offset + lane` of BASE is in
 ;; bounds for every offset in `LOW..=OFFSET`. SHIFT is a variable that is the same in
 ;; every lane, or -1 for none. With an index in ONE, only that element is in bounds, and
-;; the rest says nothing. MOVED is the element pointer of a moved view, whose index
-;; counts from it; such an entry has no SHIFT and no ONE. PARENT is the address of the
-;; entry before this one, or 0.
+;; the rest says nothing. PARENT is the address of the entry before this one, or 0.
 ;; An entry never changes, so guards can share it.
 (defstruct GuardEntry
   (base ir.CompilerIrValue)
@@ -107,17 +100,14 @@
   (shift i64)
   (low i64)
   (offset i64)
-  (moved ir.CompilerIrMaybeValue)
   (parent u64))
 
 ;; A gang of `lanes` whose lane 0 is variable `index`, and the arrays that a guard
-;; holds in bounds for it. With a `tail` mask that is so only in its lanes. A moved
-;; view has no `index`: its lane 0 is constant 0, counted from pointers of its own. A
-;; copy shares the entries, which are the address of the last one.
+;; holds in bounds for it. With a `tail` mask that is so only in its lanes. A copy
+;; shares the entries, which are the address of the last one.
 (defstruct GuardedArrays
   (index i64 (:opaque))
   (lanes i64 (:opaque))
-  (moved? bool (:opaque))
   (tail ir.CompilerIrMaybeValue (:opaque))
   (entries u64 (:opaque)))
 
@@ -157,7 +147,7 @@
 
 ;; No array: every access of the gang needs its own check.
 (define (guarded-arrays-empty [index : i64] [lanes : i64]) : GuardedArrays
-  (GuardedArrays index lanes false (No) 0))
+  (GuardedArrays index lanes (No) 0))
 
 ;; Record that the guard being emitted compares the gang at OFFSET with BASE's length.
 (define (guarded-arrays-add!
@@ -167,45 +157,35 @@
   (set!
     guards.entries
     (guard-entry-address
-      (box (GuardEntry base (No) -1 0 offset (No) guards.entries)))))
+      (box (GuardEntry base (No) -1 0 offset guards.entries)))))
 
 ;; Record that the guard being emitted holds the gang at SHIFT + OFFSET, and only
-;; there, between 0 and BASE's length. A moved view takes no such entry: its index
-;; does not count from the array.
+;; there, between 0 and BASE's length.
 (define (guarded-arrays-add-at!
   [guards : (&mut GuardedArrays)]
   [base : ir.CompilerIrValue]
   [shift : i64]
   [offset : i64]) : unit
-  (when
-    (not guards.moved?)
-    (set!
-      guards.entries
-      (guard-entry-address
-        (box (GuardEntry base (No) shift offset offset (No) guards.entries))))))
+  (set!
+    guards.entries
+    (guard-entry-address
+      (box (GuardEntry base (No) shift offset offset guards.entries)))))
 
 ;; Record that the guard being emitted holds element INDEX, the same in every lane,
-;; between 0 and BASE's length. Not in a moved view either.
+;; between 0 and BASE's length.
 (define (guarded-arrays-add-one!
   [guards : (&mut GuardedArrays)]
   [base : ir.CompilerIrValue]
   [index : ir.CompilerIrValue]) : unit
-  (when
-    (not guards.moved?)
-    (set!
-      guards.entries
-      (guard-entry-address
-        (box (GuardEntry base (Some index) -1 0 -1 (No) guards.entries))))))
+  (set!
+    guards.entries
+    (guard-entry-address
+      (box (GuardEntry base (Some index) -1 0 -1 guards.entries)))))
 
 ;; The arrays of GUARDS for a wider gang of LANES from the same index, whose end the
 ;; caller has compared with the same limit.
 (define (guarded-arrays-widen [guards : (& GuardedArrays)] [lanes : i64]) : GuardedArrays
-  (GuardedArrays guards.index lanes false (No) guards.entries))
-
-;; A moved view of LANES elements, without an array yet. Its parts have constant
-;; indexes, so gangs of one group share a pointer and differ in displacement.
-(define (guarded-arrays-moved [lanes : i64]) : GuardedArrays
-  (GuardedArrays -1 lanes true (No) 0))
+  (GuardedArrays guards.index lanes (No) guards.entries))
 
 ;; GUARDS for a gang that runs only the lanes of MASK.
 (define (guarded-arrays-tail
@@ -214,7 +194,6 @@
   (GuardedArrays
     guards.index
     guards.lanes
-    guards.moved?
     (Some mask)
     guards.entries))
 
@@ -316,7 +295,7 @@
     (set!
       views.entries
       (guard-entry-address
-        (box (GuardEntry (Var base) (No) -1 0 0 (No) views.entries))))))
+        (box (GuardEntry (Var base) (No) -1 0 0 views.entries))))))
 
 ;; The guard of a loop from START to END whose gang is LANES indexes from INDEX. It
 ;; holds VIEWS if the loop runs over exactly their elements, and else no array.
@@ -329,7 +308,7 @@
   (match start
     [(I64 first)
       (if (and (= first 0) (same-base? end (& (Var views.length))))
-        (GuardedArrays index lanes false (No) views.entries)
+        (GuardedArrays index lanes (No) views.entries)
         (guarded-arrays-empty index lanes))]
     [_ (guarded-arrays-empty index lanes)]))
 
@@ -346,22 +325,11 @@
   (let
     [first : i64 guards.index]
     (when
-      (or guards.moved? (!= offset 0))
-      (if guards.moved?
-        (begin
-          (set! first (deref next-var))
-          (set! (deref next-var) (+ first 1))
-          (ir.compiler-ir-instr-builder-push!
-            instrs
-            (Mov first (I64 offset) (I64))))
-        (set!
-          first
-          (push-binop! instrs next-var (Add) first (I64 offset) (I64)))))
+      (!= offset 0)
+      (set! first (push-binop! instrs next-var (Add) first (I64 offset) (I64))))
     (GangElement (deref guards) -1 offset first)))
 
-;; The element at SHIFT + OFFSET from the gang of GUARDS. Its one caller,
-;; compiler_spmd_vectorize.tl, never passes a moved view. In one the index would still
-;; be right, but no entry covers an element with a shift.
+;; The element at SHIFT + OFFSET from the gang of GUARDS.
 (define (gang-element-at!
   [guards : (& GuardedArrays)]
   [instrs : (&mut ir.CompilerIrInstrBuilder)]
@@ -395,7 +363,6 @@
       (GuardedArrays
         first.first
         lanes
-        false
         (deref (& whole.tail))
         whole.entries))))
 
@@ -465,62 +432,25 @@
   [offset : i64]) : bool
   (!= (guard-entry-find guards base -1 offset) 0))
 
-;; Add BASE to VIEW, through a pointer to its element at the index of GUARDS. The
-;; `gep` from DATA is pushed to INSTRS. An array that GUARDS does not hold in bounds
-;; for every lane of the view stays out.
-(define (guarded-arrays-move!
-  [view : (&mut GuardedArrays)]
-  [guards : (& GuardedArrays)]
-  [instrs : (&mut ir.CompilerIrInstrBuilder)]
-  [next-var : (&mut i64)]
-  [base : ir.CompilerIrValue]
-  [data : ir.CompilerIrValue]
-  [elem-ty : ast.AstType]) : unit
-  (when
-    (and
-      view.moved?
-      (not guards.moved?)
-      (<= view.lanes guards.lanes)
-      (mask-allowed? guards (& (No)))
-      (guard-covers? guards (& base) 0))
-    (let
-      [moved : i64 (deref next-var)]
-      (set! (deref next-var) (+ moved 1))
-      (ir.compiler-ir-instr-builder-push!
-        instrs
-        (ir.ir-gep moved data (Var guards.index) elem-ty))
-      (set!
-        view.entries
-        (guard-entry-address
-          (box (GuardEntry base (No) -1 0 0 (Some (Var moved)) view.entries)))))))
-
 ;; The access of the gang at ELEMENT of BASE, or `No` if the gang's guard does not
-;; cover it. In a moved view it goes through the view's pointer instead of DATA.
+;; cover it.
 (define (guard-access
   [element : (& GangElement)]
   [base : ir.CompilerIrValue]
   [data : ir.CompilerIrValue]
   [active : ir.CompilerIrMaybeValue]
   [elem-size : i64]) : MaybeCheckedAccess
-  (let
-    [address : u64
-      (if (mask-allowed? (& element.guards) (& active))
-        (guard-entry-find
-          (& element.guards)
-          (& base)
-          element.shift
-          element.offset)
-        0)]
-    (if (= address 0)
-      (No)
-      (Some
-        (check-gang!
-          element
-          (match (guard-entry-at address).moved
-            [(Some moved) moved]
-            [(No) data])
-          active
-          elem-size)))))
+  (if (and
+    (mask-allowed? (& element.guards) (& active))
+    (!=
+      (guard-entry-find
+        (& element.guards)
+        (& base)
+        element.shift
+        element.offset)
+      0))
+    (Some (check-gang! element data active elem-size))
+    (No)))
 
 ;; The access to LANES elements from constant FIRST on in a buffer of the compiler's
 ;; own with COUNT elements at DATA, or `No` if they do not all lie in it.

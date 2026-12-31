@@ -105,10 +105,6 @@
       compiler_ir_types.CompilerSpmdReason.DirectMap]
     [(compiler_ir_types.CompilerSpmdReason.MaskedMap)
       compiler_ir_types.CompilerSpmdReason.MaskedMap]
-    [(compiler_ir_types.CompilerSpmdReason.ContiguousReduction)
-      compiler_ir_types.CompilerSpmdReason.ContiguousReduction]
-    [(compiler_ir_types.CompilerSpmdReason.FusedReduction)
-      compiler_ir_types.CompilerSpmdReason.FusedReduction]
     [(compiler_ir_types.CompilerSpmdReason.ContiguousScan)
       compiler_ir_types.CompilerSpmdReason.ContiguousScan]
     [(compiler_ir_types.CompilerSpmdReason.ScalarBackendSelected)

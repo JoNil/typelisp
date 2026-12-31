@@ -5457,6 +5457,17 @@
         ok)]
     [(Err _) false]))
 
+(define (compiler-lower-mode-ok?
+  [src : String]
+  [mode : lower.CompilerLowerMode]) : bool
+  (match (lower.lower-compiler-source-with-mode src mode)
+    [(Ok _ _ lower-owner)
+      (begin
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        true)]
+    [(Err _) false]))
+
 ;; Provenance side-table smoke: the smoke source defines two functions
 ;;
 ;; (`inc` on line 3 and `main` on line 4 with its body on line 5). After lowering
@@ -11056,10 +11067,14 @@
         (compiler-lower-spmd-numeric-private-helper-source)
         (lower.CompilerLowerMode.Avx512)
         "lower: SPMD numeric operation '/' from i64 to i64 is unsupported in private helper context for AVX-512 backend; SIMD division has no implemented strategy; use scalar backend")
-      (compiler-lower-spmd-numeric-error-at-source?
+      ;; A reduction divides one lane at a time: it stores nothing that needs a
+      ;; vector plan.
+      (compiler-lower-mode-ok?
         (compiler-lower-spmd-numeric-fused-reduction-source)
-        (lower.CompilerLowerMode.Avx2)
-        "lower: SPMD numeric operation '/' from i64 to i64 is unsupported in map-fused reduction context for AVX2 backend; SIMD division has no implemented strategy; use scalar backend"))
+        (lower.CompilerLowerMode.Avx2))
+      (compiler-lower-mode-ok?
+        (compiler-lower-spmd-numeric-fused-reduction-source)
+        (lower.CompilerLowerMode.Avx512)))
     "SPMD numeric failures report their matrix row at the operator or cast"))
 
 ;; A masked store of `value` from a `source` array into a `destination` array,
@@ -11961,7 +11976,7 @@
           (lower-test-function-label-load-count
             functions
             "fill"
-            "foreach_tail_mask.12")
+            "foreach_tail_mask.13")
           0))]
     [_ false]))
 
@@ -18918,8 +18933,6 @@
   (match reason
     [(DirectMap) "DirectMap"]
     [(MaskedMap) "MaskedMap"]
-    [(ContiguousReduction) "ContiguousReduction"]
-    [(FusedReduction) "FusedReduction"]
     [(ContiguousScan) "ContiguousScan"]
     [(ScalarBackendSelected) "ScalarBackendSelected"]
     [(OrderedCompact) "OrderedCompact"]
@@ -19005,7 +19018,7 @@
 (test
   compiler-lower-spmd-decisions-routes
   (let
-    [cases : (Array LowerSpmdDecisionCase 27)
+    [cases : (Array LowerSpmdDecisionCase 28)
       (array
         (LowerSpmdDecisionCase
           "(defmacro (twice [body : Expr]) : Expr `(begin ,body ,body)) (define (f) : unit (twice (twice (foreach ([i : i64 0 0]) unit))))"
@@ -19024,12 +19037,15 @@
           "0:foreach:native:DirectMap:4:-1\n")
         (LowerSpmdDecisionCase
           "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : i64 (spmd-reduce sum ([i : i64 0 n]) 0 (array-ref xs i)))"
-          "0:reduce:native:ContiguousReduction:4:-1\n")
+          "0:reduce:native:DirectMap:4:-1\n")
         (LowerSpmdDecisionCase
           "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : i64 (spmd-reduce sum ([i : i64 0 n]) 0 (+ (array-ref xs i) 2)))"
-          "0:reduce:native:FusedReduction:4:-1\n")
+          "0:reduce:native:DirectMap:4:-1\n")
         (LowerSpmdDecisionCase
           "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : i64 (spmd-reduce sum ([i : i64 0 n]) 0 i))"
+          "0:reduce:native:DirectMap:4:-1\n")
+        (LowerSpmdDecisionCase
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : i64 (spmd-reduce sum ([i : i64 0 n]) 0 (/ (array-ref xs i) 2)))"
           "0:reduce:fallback:ReductionValueShape:1:-1\n")
         (LowerSpmdDecisionCase
           "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (spmd-scan sum ([i : i64 0 n] [prefix : i64 0]) (array-ref xs i) (set! (array-ref out i) prefix)))"
@@ -19807,7 +19823,7 @@
           "0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n")
         (LowerSpmdDecisionCase
           "(define (f) : i64 (spmd-reduce sum ([i : i64 0 3]) 0 i))"
-          "0:reduce:fallback:ReductionValueShape:1:-1\n")
+          "0:reduce:native:DirectMap:4:-1\n")
         (LowerSpmdDecisionCase
           "(define (f) : unit (spmd-scan sum ([i : i64 0 3] [prefix : i64 0]) i unit))"
           "0:scan:fallback:ScanInputShape:1:-1\n")
