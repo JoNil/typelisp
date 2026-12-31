@@ -480,3 +480,151 @@ end-file
 step writer-through-argument
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
 exit 42
+
+# A debug hook runs the formatter's writer, a function of the standard library,
+# in its own arena: the chunk it adds to the program's buffer would end with it.
+case formatter-writer-in-arena
+sh if [ "{{each}}" = source ]; then CCV_route=" --no-prebuilt-stdlib"; else CCV_route=; fi
+file scoped/hooks/typelisp.pkg
+(package (name "hooks") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file scoped/hooks/src/lib.tl
+(module hooks.src.lib)
+(import stdlib.arena)
+(import stdlib.format)
+(import stdlib.string)
+(defstruct Item (value i64))
+(define (debug
+  [_item : (& Item)]
+  [sink : (&mut sink format.Formatter)]
+  [_context : format.DebugContext]) : format.FormatResult
+  (let
+    [write-raw : (-> i64 String i64) sink.write-raw]
+    [context : i64 sink.context]
+    [_status : i64 (with-arena z (write-raw context (string.append "aaaaaaaa" "bbbbbbbb")))]
+    (format.formatter-result sink)))
+end-file
+file scoped/app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (hooks "../hooks")))
+end-file
+file scoped/app/src/main.tl
+(import stdlib.arena)
+(import stdlib.format)
+(import stdlib.string)
+(import stdlib.text_buf)
+(import hooks.src.lib as hooks)
+(define (main) : i64
+  (let
+    [item (hooks.Item 1)]
+    [buf : text_buf.TextBuf (text_buf.empty)]
+    [_result (format.write! buf "{:?}" (& item))]
+    (with-arena y
+      (let
+        [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        [u (string.append "XXXXXXXX" "YYYYYYYY")]
+        [s : String (text_buf.render buf)]
+        (if (string.string=? s "aaaaaaaabbbbbbbb") 42 7)))))
+end-file
+file direct/hooks/typelisp.pkg
+(package (name "hooks") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file direct/hooks/src/lib.tl
+(module hooks.src.lib)
+(import stdlib.arena)
+(import stdlib.format)
+(import stdlib.string)
+(defstruct Item (value i64))
+(define (debug
+  [_item : (& Item)]
+  [sink : (&mut sink format.Formatter)]
+  [_context : format.DebugContext]) : format.FormatResult
+  (let
+    [write-raw : (-> i64 String i64) sink.write-raw]
+    [context : i64 sink.context]
+    [_status : i64 (write-raw context (string.append "aaaaaaaa" "bbbbbbbb"))]
+    (format.formatter-result sink)))
+end-file
+file direct/app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (hooks "../hooks")))
+end-file
+file direct/app/src/main.tl
+(import stdlib.arena)
+(import stdlib.format)
+(import stdlib.string)
+(import stdlib.text_buf)
+(import hooks.src.lib as hooks)
+(define (main) : i64
+  (let
+    [item (hooks.Item 1)]
+    [buf : text_buf.TextBuf (text_buf.empty)]
+    [_result (format.write! buf "{:?}" (& item))]
+    (with-arena y
+      (let
+        [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        [u (string.append "XXXXXXXX" "YYYYYYYY")]
+        [s : String (text_buf.render buf)]
+        (if (string.string=? s "aaaaaaaabbbbbbbb") 42 7)))))
+end-file
+step scoped
+run build --manifest-path "{{dir}}/scoped/app/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `format-write-capability` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step direct
+run run --manifest-path "{{dir}}/direct/app/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit 42
+
+# The library gives storage it was handed to a function that calls C code, or
+# passes a lambda that does, in its arena. C code may call back any function
+# value, but only one that stores into a global counts: the stdlib's that store
+# through an argument refuse nothing.
+case c-code-given-storage
+each storage lambda
+file -x hooks/typelisp.pkg
+(package (name "hooks") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (cfg "{{each}}"))
+end-file
+file hooks/src/lib.tl
+(module hooks.src.lib)
+(import stdlib.arena)
+(defstruct Cell (text String))
+(unsafe (extern (raw [n : i64] ...) : unit))
+(define (fill [cell : (&mut Cell)]) : unit (unsafe (raw 1)))
+(define (run [f : (-> unit)]) : unit (f))
+(cfg storage
+  (define (use [cell : (Box Cell)]) : unit
+    (with-arena z (fill (&mut (deref cell))))))
+(cfg lambda
+  (define (use [cell : (Box Cell)]) : unit
+    (with-arena z (run (lambda () : unit (unsafe (raw 1)))))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (hooks "../hooks")))
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(import hooks.src.lib as hooks)
+(define saved : String "")
+(define (store) : unit
+  (set! saved (cfg stores (string.append "a" "b") "ab")))
+(define callback : (-> unit) store)
+(define (main) : i64
+  (hooks.use (box (hooks.Cell "")))
+  (string.string-length (& saved)))
+end-file
+step safe
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 0
+step safe-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step stores
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg stores
+exit 1
+stderr contains error[E0205]: typecheck: `store` may store an allocation where it would outlive an arena, and a package dependency calls
+step stores-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg stores --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: `store` may store an allocation where it would outlive an arena, and a package dependency calls

@@ -121774,19 +121774,27 @@
         (set! found (effect_words.get path step 0))))
     found))
 
-;; Whether declaration `index` is the prebuilt stdlib's. Those are not asked
-;; about stores through an argument: `thread.spawn` starts such functions, of
-;; type `(-> i64 i64)`, which would refuse every library that runs a callback of
-;; that type in an arena (#12883).
-(define (tc-arena-store-stdlib-row? [ctx : TcContext] [index : i64]) : bool
+;; Whether declaration `index` is of the prebuilt `stdlib.thread`. Those are not
+;; asked about stores through an argument: it starts its functions of type
+;; `(-> i64 i64)` on other threads, and asking them would refuse every library
+;; that runs a callback of that type in an arena (#12883).
+(define (tc-arena-store-thread-row? [ctx : TcContext] [index : i64]) : bool
   (and
     (tc-sync-stdlib-declaration? ctx index)
+    (string.eq
+      (tc-env-key-name-text
+        (csym.compiler-symbols-owner-module-id-at-index-or
+          (tc-context-symbols ctx)
+          index
+          cbi.compiler-builtin-id-fix-empty))
+      "stdlib.thread")
     (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) index)
       [(Ok (Extern _ _ _ _ _)) true]
       [_ false])))
 
 ;; A path by which a function value of `bucket` may store through an argument,
-;; other than those of the prebuilt stdlib.
+;; other than those of the prebuilt `stdlib.thread`. What C code may call back is
+;; only asked about stores into a global (`tli-extract-assumed`).
 (define (tc-arena-store-argument-path!
   [ctx : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
@@ -121796,29 +121804,40 @@
     [key : i64 (tc-arena-store-argument-key indirect)]
     [path : effect_words.Vec (tc-arena-store-witness! state bucket key)]
     [callee : i64 (tc-arena-store-path-callee (& path) indirect)]
-    (unless
+    [hides? : bool
       (and
         (>= callee 0)
         (< callee indirect)
-        (tc-arena-store-stdlib-row? ctx callee))
-      (return path))
-    ;; It hides the others: ask each function value of the bucket.
+        (tc-arena-store-thread-row? ctx callee))]
+    (for [step (iterator.range 0 (effect_words.len (& path)))]
+      (when (= (effect_words.get (& path) step 0) indirect) (set! hides? true)))
+    (unless hides? (return path))
+    ;; It hides the others: follow each other function value of the bucket.
     (let
       [graph (tc-arena-store-query-graph state)]
       [reached (__tl_make-array bool (array-length graph.callers))]
-      [skip (__tl_make-array bool indirect)]
+      [skip (__tl_make-array bool (+ indirect 1))]
       (set! (array-ref reached bucket) true)
-      (for [index (iterator.range 0 indirect)]
+      (for [index (iterator.range 0 (+ indirect 1))]
         (set! (array-ref skip index) true))
       (tc-arena-store-reach! (& graph) (&mut reached) (& skip))
+      (for [index (iterator.range 0 (array-length reached))]
+        (when
+          (and
+            (array-ref reached index)
+            (or (>= index indirect) (tc-arena-store-thread-row? ctx index)))
+          (set! (array-ref reached index) false))
+        (when (< index indirect) (set! (array-ref skip index) false)))
+      (tc-arena-store-reach! (& graph) (&mut reached) (& skip))
+      (set! path (effect_words.new))
       (for [index (iterator.range 0 indirect)]
         (when
           (and
             (array-ref reached index)
-            (not (tc-arena-store-stdlib-row? ctx index)))
-          (set! path (tc-arena-store-witness! state index key))
-          (when (> (effect_words.len (& path)) 0) (return path))))
-      (effect_words.new))))
+            (global_effects.direct-writer? (& graph) index key))
+          (effect_words.push-ref! (&mut path) index)
+          (return path)))
+      path)))
 
 ;; A module interface names the buckets whose function values its arena checks
 ;; took to store nothing where it would outlive an arena, and which stores they
@@ -121827,8 +121846,8 @@
 ;; whoever declares it, as one package checks them in the library's bodies
 ;; (#11694, #11953, #12790, #12884). Its own functions and every lambda are asked
 ;; about each store: a call in a function that the arena runs only asks about
-;; stores into a global, though the value may store through a pointer (#13361). Where C
-;; code may call back any function value, all are asked alike (#13226).
+;; stores into a global, though the value may store through a pointer (#13361).
+;; Where C code may call back any function value, all are asked alike (#13226).
 (define (tc-arena-store-assumed-diagnostics!
   [ctx : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
