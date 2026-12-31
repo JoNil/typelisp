@@ -154,7 +154,7 @@ verify_caller_frame_rejections() {
     input=$1
     opt_level=$2
     # 1. Static caller-frame contract rejections (must fail check-crypto-stack-scrub.sh directly).
-    static_mutations="dynamic-caller-rsp missing-cipher-wipe unproved-cipher-wipe shrink-cipher-wipe missing-watch-table sib-dst-cipher-wipe imul3-dst-cipher-wipe multiwrite-cipher-wipe internal-rsi-cipher-wipe seh-savexmm-prologue post-subq-pushq caller-leave non-epilogue-popq non-adjacent-chkstk"
+    static_mutations="dynamic-caller-rsp missing-cipher-wipe unproved-cipher-wipe shrink-cipher-wipe missing-watch-table sib-dst-cipher-wipe imul3-dst-cipher-wipe multiwrite-cipher-wipe internal-rsi-cipher-wipe seh-savexmm-prologue post-subq-pushq caller-leave non-epilogue-popq non-adjacent-chkstk tail-jump-window"
     if [ "$opt_level" = 2 ]; then
         static_mutations="$static_mutations csr-redef-after-wipe"
     fi
@@ -169,6 +169,8 @@ verify_caller_frame_rejections() {
             unproved-cipher-wipe|sib-dst-cipher-wipe|imul3-dst-cipher-wipe|multiwrite-cipher-wipe|internal-rsi-cipher-wipe|csr-redef-after-wipe)
                 expected_err="unproved local wipe_words_bang in scrub caller:" ;;
             shrink-cipher-wipe) expected_err="incomplete local wipe_words_bang in cipher_bang:" ;;
+            # A 640-byte frame needs no reclaim under a call, but does under a jump.
+            tail-jump-window) expected_err="under-coverage: _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_cipher_bang block needs" ;;
             missing-watch-table) expected_err="missing or ambiguous public probe watch table" ;;
         esac
         awk -v mutation="$mutation" -v target="$NL_BOOTSTRAP_TARGET" '
@@ -242,6 +244,11 @@ verify_caller_frame_rejections() {
             in_cipher && mutation=="shrink-cipher-wipe" && /^    movl \$8, %(esi|edx)$/ {
                 sub(/\$8,/, "$4,"); mutated=1
             }
+            in_cipher && mutation=="tail-jump-window" && /^    (subq|addq) \$[0-9]+, %rsp$/ { sub(/\$[0-9]+/, "$640") }
+            in_cipher && mutation=="tail-jump-window" && /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_block_bang$/ {
+                tail=$2; next
+            }
+            tail!="" && /^    ret$/ { print "    jmp " tail; tail=""; mutated=1; next }
             { print }
             END { if (!mutated) exit 1 }
         ' "$input" > "$output/input.s"
@@ -253,11 +260,15 @@ verify_caller_frame_rejections() {
     done
 
     # 2. Runtime IPRA live-register preservation check across instrument_call + helper (must pass exit 42).
+    #    The block scrub becomes a tail jump, so that its probe also runs.
     ipra_out="$work/opt$opt_level-cf-ipra-preserve"
     mkdir -p "$ipra_out"
     awk -v target="$NL_BOOTSTRAP_TARGET" '
         /^_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key:$/ { in_gcm=1 }
-        /^ *\.(size|section|seh_endproc)( |$)|^\.L_tl_seh_end_[0-9]+:$/ { in_gcm=0 }
+        /^_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_cipher_bang:$/ { in_cipher=1 }
+        /^ *\.(size|section|seh_endproc)( |$)|^\.L_tl_seh_end_[0-9]+:$/ { in_gcm=0; in_cipher=0 }
+        in_cipher && /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_block_bang$/ { tail=$2; next }
+        tail!="" && /^    ret$/ { print "    jmp " tail; tail=""; jumped=1; next }
         in_gcm && /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang$/ {
             print "    movabsq $0x1122334455667788, %r8"
             print "    movabsq $0x2233445566778899, %r9"
@@ -290,7 +301,7 @@ verify_caller_frame_rejections() {
         }
         { print }
         END {
-            if (!mutated) exit 1
+            if (!mutated || !jumped) exit 1
             print ".data"
             print ".p2align 3"
             print "_tl_ipra_chk_r8: .quad 0"

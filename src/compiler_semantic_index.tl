@@ -6589,16 +6589,18 @@
                 cfgs
                 parse-identity)]
             [(Package manifest-dir deps _ _ _ _)
-              (cload.compiler-load-package-program-with-paths-and-roots-expect
-                path
-                program
-                prelude-seen
-                (& stdlib-roots)
-                No
-                manifest-dir
-                deps
-                cfgs
-                parse-identity)])]
+              (cload.compiler-load-check-provider-conflicts
+                (& path)
+                (cload.compiler-load-package-program-with-paths-and-roots-expect
+                  path
+                  program
+                  prelude-seen
+                  (& stdlib-roots)
+                  No
+                  manifest-dir
+                  deps
+                  cfgs
+                  parse-identity))])]
         (index-result-with-parse-diagnostics
           (deref diagnostics)
           budget

@@ -3007,15 +3007,7 @@
       (let
         [out : ir.CompilerIrInstrBuilder
           (ir.compiler-ir-instr-builder-with-capacity (+ instrs.len 8))]
-        [has-term? : bool
-          (and
-            (> instrs.len 0)
-            (ir.compiler-ir-instr-terminator?
-              (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))))]
-        [body-end : i64
-          (if has-term?
-            (- instrs.len 1)
-            instrs.len)]
+        [body-end : i64 (- instrs.len 1)]
         (when
           (= b 0)
           (for [g (iterator.range 0 group-count)]
@@ -3084,12 +3076,10 @@
                             rep-args)]
                         [_ unit])])]))
             (set! g (array-ref group-next g))))
-        (when
-          has-term?
-          (ir.compiler-ir-instr-builder-push!
-            (&mut out)
-            (ir.clone-compiler-ir-instr
-              (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1)))))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut out)
+          (ir.clone-compiler-ir-instr
+            (ir.compiler-ir-instr-seq-borrow instrs body-end)))
         (ir.CompilerIrBlock.Block lbl (ir.compiler-ir-instr-builder-to-seq out)))]))
 
 (defenum IpaCallerRewrite

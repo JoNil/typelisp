@@ -62,42 +62,34 @@
             (let
               [plen : i64
                 (compiler_ir_types.compiler-ir-instr-seq-count pinstrs)]
-              (if (= plen 0)
-                (when (= (+ p 1) block-index) (return false))
-                (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-                  pinstrs
-                  (- plen 1))
-                  [(Jump target) (when (= target label) (return false))]
-                  [(or (Branch _ t f) (TotalEnumBranch _ t f))
-                    (when (or (= t label) (= f label)) (return false))]
-                  [(Switch _ _ cases default-label _)
-                    (when
-                      (or
-                        (= default-label label)
-                        (compiler-backend-switch-cases-contain-label?
-                          cases
-                          label))
-                      (return false))]
-                  [(TotalEnumSwitch _ base cases default-label trap-label)
-                    (when
-                      (compiler-backend-switch-cases-contain-label? cases label)
-                      (return false))
-                    (when
+              (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                pinstrs
+                (- plen 1))
+                [(Jump target) (when (= target label) (return false))]
+                [(or (Branch _ t f) (TotalEnumBranch _ t f))
+                  (when (or (= t label) (= f label)) (return false))]
+                [(Switch _ _ cases default-label _)
+                  (when
+                    (or
                       (= default-label label)
-                      (if (and
-                        (= base 0)
-                        (>
-                          (be_facts.compiler-backend-switch-case-count cases)
-                          0)
-                        (be_facts.compiler-backend-switch-cases-contiguous-from?
-                          cases
-                          0)
-                        (= trap-label label))
-                        (set! saw-total-switch true)
-                        (return false)))]
-                  [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _))
-                    unit]
-                  [_ (when (= (+ p 1) block-index) (return false))])))])))
+                      (compiler-backend-switch-cases-contain-label? cases label))
+                    (return false))]
+                [(TotalEnumSwitch _ base cases default-label trap-label)
+                  (when
+                    (compiler-backend-switch-cases-contain-label? cases label)
+                    (return false))
+                  (when
+                    (= default-label label)
+                    (if (and
+                      (= base 0)
+                      (> (be_facts.compiler-backend-switch-case-count cases) 0)
+                      (be_facts.compiler-backend-switch-cases-contiguous-from?
+                        cases
+                        0)
+                      (= trap-label label))
+                      (set! saw-total-switch true)
+                      (return false)))]
+                [_ unit]))])))
     saw-total-switch))
 
 (define (az-size-eq?

@@ -720,6 +720,9 @@
       (NamedRow forms.kandnq 64 "kandnq %k3, %k2, %k1" "c4e1ec42cb")
       (NamedRow forms.kandnw 64 "kandnw %k3, %k2, %k1" "c5ec42cb")
       (NamedRow forms.kandq 64 "kandq %k3, %k2, %k1" "c4e1ec41cb")
+      (NamedRow forms.kmovb-kk 64 "kmovb %k2, %k1" "c5f990ca")
+      (NamedRow forms.kmovd-kk 64 "kmovd %k2, %k1" "c4e1f990ca")
+      (NamedRow forms.kmovw-kk 64 "kmovw %k2, %k1" "c5f890ca")
       (NamedRow forms.kmovq-kk 64 "kmovq %k2, %k1" "c4e1f890ca")
       (NamedRow
         forms.kmovq-store
@@ -738,11 +741,14 @@
       (NamedRow forms.kortestd 64 "kortestd %k2, %k1" "c4e1f998ca")
       (NamedRow forms.kortestq 64 "kortestq %k2, %k1" "c4e1f898ca")
       (NamedRow forms.kortestw 64 "kortestw %k2, %k1" "c5f898ca")
+      (NamedRow forms.kshiftlq 64 "kshiftlq $156, %k2, %k1" "c4e3f933ca9c")
+      (NamedRow forms.kshiftrq 64 "kshiftrq $156, %k2, %k1" "c4e3f931ca9c")
       (NamedRow forms.kshiftlw 64 "kshiftlw $156, %k2, %k1" "c4e3f932ca9c")
       (NamedRow forms.kxnorw 64 "kxnorw %k3, %k2, %k1" "c5ec46cb")
       (NamedRow forms.kxorq 64 "kxorq %k3, %k2, %k1" "c4e1ec47cb")
       (NamedRow forms.mulpd 16 "mulpd %xmm10, %xmm9" "66450f59ca")
       (NamedRow forms.mulps 16 "mulps %xmm10, %xmm9" "450f59ca")
+      (NamedRow forms.packsswb 16 "packsswb %xmm10, %xmm9" "66450f63ca")
       (NamedRow forms.packuswb 16 "packuswb %xmm10, %xmm9" "66450f67ca")
       (NamedRow forms.paddb 16 "paddb %xmm10, %xmm9" "66450ffcca")
       (NamedRow forms.paddd 16 "paddd %xmm10, %xmm9" "66450ffeca")
@@ -772,6 +778,7 @@
       (NamedRow forms.psubd 16 "psubd %xmm10, %xmm9" "66450ffaca")
       (NamedRow forms.psubq 16 "psubq %xmm10, %xmm9" "66450ffbca")
       (NamedRow forms.psubw 16 "psubw %xmm10, %xmm9" "66450ff9ca")
+      (NamedRow forms.punpckhbw 16 "punpckhbw %xmm10, %xmm9" "66450f68ca")
       (NamedRow forms.punpcklbw 16 "punpcklbw %xmm10, %xmm9" "66450f60ca")
       (NamedRow forms.punpckldq 16 "punpckldq %xmm10, %xmm9" "66450f62ca")
       (NamedRow forms.punpcklqdq 16 "punpcklqdq %xmm10, %xmm9" "66450f6cca")
@@ -943,6 +950,7 @@
       (NamedRow forms.vmulps 32 "vmulps %ymm3, %ymm10, %ymm9" "c52c59cb")
       (NamedRow forms.vmulps-z 64 "vmulps %zmm3, %zmm10, %zmm9" "62712c4859cb")
       (NamedRow forms.vpabsb-z 64 "vpabsb %zmm10, %zmm9" "62527d481cca")
+      (NamedRow forms.vpacksswb 32 "vpacksswb %ymm3, %ymm10, %ymm9" "c52d63cb")
       (NamedRow forms.vpackuswb 32 "vpackuswb %ymm3, %ymm10, %ymm9" "c52d67cb")
       (NamedRow forms.vpaddb 32 "vpaddb %ymm3, %ymm10, %ymm9" "c52dfccb")
       (NamedRow forms.vpaddb-z 64 "vpaddb %zmm3, %zmm10, %zmm9" "62712d48fccb")
@@ -1097,6 +1105,7 @@
         64
         "vpminsq %zmm3, %zmm10, %zmm9"
         "6272ad4839cb")
+      (NamedRow forms.vpmovsxbw 32 "vpmovsxbw %xmm10, %ymm9" "c4427d20ca")
       (NamedRow forms.vpmovmskb 32 "vpmovmskb %ymm10, %r9d" "c4417dd7ca")
       (NamedRow forms.vpmovqd-z 64 "vpmovqd %zmm10, %ymm9" "62527e4835d1")
       (NamedRow forms.vpmulld 32 "vpmulld %ymm3, %ymm10, %ymm9" "c4622d40cb")
@@ -1381,7 +1390,7 @@
               (set! report (str_cat.str-cat report r1 r2 r3)))))))
     (arena.destroy-safe! scratch)
     (test.assert-i64-eq (string.string-length (& report)) 0 report)
-    (test.assert-i64-eq accepted 7108 "vector table forms accepted")))
+    (test.assert-i64-eq accepted 7180 "vector table forms accepted")))
 
 (test
   x64-mir-vector-memory-operands-match-text-encoder

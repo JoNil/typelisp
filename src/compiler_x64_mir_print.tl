@@ -999,18 +999,11 @@
           [(= cc 1) "cpuid"]
           [(= cc 2) "xgetbv"]
           [(= cc 3)
-            (let
-              [win64? : bool (!= (bit-and flags 1) 0)]
-              [null-sym : String
-                (if (!= (bit-and flags 2) 0)
-                  "__tl_null_arena"
-                  ".L_tl_null_arena")]
-              (str_cat.str-cat
-                (if win64?
-                  "movq %gs:0x28, %rax\n    testb $16, 48(%rax)\n    cmovnzq "
-                  "movq %fs:tl_current_arena@tpoff, %rax\n    testb $16, 48(%rax)\n    cmovnzq ")
-                null-sym
-                "(%rip), %rax"))]
+            (str_cat.str-cat
+              (if (!= (bit-and flags 1) 0)
+                "movq %gs:0x28, %rax"
+                "movq %fs:tl_current_arena@tpoff, %rax")
+              "\n    testb $16, 48(%rax)\n    cmovzq 40(%rax), %rax\n    movq 40(%rax), %rax")]
           [(= cc 4)
             (let
               [win64? : bool (!= (bit-and flags 1) 0)]
@@ -2887,6 +2880,23 @@
       (try
         (mir-object-unit-verify-print-parity object-unit archive? (& obj.bytes))))
     (Ok obj)))
+
+;; The archive-member form of `mir-object-unit-assemble-verified`. The printed
+;; text has no build reference, so the check compares the object without one.
+(define (mir-object-unit-assemble-member-verified
+  [object-unit : (& u mir_obj.MirObjectUnit)]
+  [line-tables? : bool]
+  [build-ref : (& str)]) : archive.ResultObject
+  (when
+    (mir-verify-print-enabled?)
+    (let
+      [_checked (try (mir-object-unit-assemble-verified object-unit true))]
+      unit))
+  (mir_obj.mir-object-unit-assemble-member
+    object-unit
+    true
+    line-tables?
+    build-ref))
 
 ;; Emit `object-unit` to `obj-path`, running the opt-in
 ;; `TYPELISP_VERIFY_MIR_PRINT=1` byte-identity check at zero cost when unset.
