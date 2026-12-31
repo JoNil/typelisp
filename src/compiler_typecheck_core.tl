@@ -24218,6 +24218,7 @@
           (tc-stdlib-string-exported-helper-base-id? base)
           (not (tc-name-lexically-bound-id? env raw-name))
           (or
+            (tc-runtime-identity-head? ctx raw-name)
             (tc-context-is-stdlib-string? ctx)
             (tc-context-imports-stdlib-string? ctx))
           (or
@@ -51810,6 +51811,8 @@
       ;; An entry-module binding of the base hides it from a named module.
       [key : i64 (tc-entry-hidden-source-key-id ctx env base-id)]
       (or
+        ;; A runtime identity is the helper its macro's module sees.
+        tc-builtin-classify-unshadowed?
         (tc-context-is-stdlib-string? ctx)
         (tc-context-imports-stdlib-string? ctx)
         (match (tc-lookup-id env key)
@@ -136400,6 +136403,34 @@
                                       source-name-id
                                       leading-id))))
                               global-id]
+                            [(and
+                                env.generated?
+                                (macro-hygiene-string-helper-ref?
+                                  env
+                                  source-name-id)
+                                (or
+                                  (not env.output?)
+                                  (macro-hygiene-cross-module?
+                                    macro-name.use-context
+                                    macro-name)))
+                              (macro-hygiene-builtin-ref-id
+                                session
+                                (macro-hygiene-definition-context
+                                  macro-name.use-context
+                                  macro-name.template-module-id)
+                                (macro-hygiene-definition-provider-id
+                                  macro-name.use-context
+                                  macro-name.declaration-id
+                                  macro-name.definition-module-id
+                                  macro-name.macro-name-id)
+                                source-name-id
+                                (if env.output?
+                                  (macro-hygiene-free-local-id
+                                    env
+                                    macro-name
+                                    reference-depth
+                                    source-name-id)
+                                  source-name-id))]
                             [env.output?
                               (let
                                 [depth : i64 reference-depth]
@@ -137125,44 +137156,32 @@
   [definition-ctx : TcContext]
   [definition-provider : i64]
   [source-id : i64]) : i64
-  ;; Standalone checking has no implicit runtime declaration. The standard
-  ;; runtime's string-length wrapper has the same intrinsic meaning there.
-  (if (and
-    (= source-id cbi.compiler-builtin-id-string-length)
-    (let
-      [symbols : (& definition-ctx csym.CompilerSymbols)
-        (tc-context-symbols definition-ctx)]
-      [runtime : i64
-        (csym.compiler-symbols-lookup-value-in-module-id-or
-          symbols
-          cbi.compiler-builtin-id-runtime-module
-          source-id
-          (csym.compiler-symbols-missing-handle))]
-      (or
-        (not (csym.compiler-symbols-handle-found? runtime))
-        (tc-stdlib-string-helper-declaration-wrapper?
-          definition-ctx
-          symbols
-          runtime
-          "string-length"))))
-    cbi.compiler-builtin-id-tl-private-string-length
-    (let
-      [prev-provider : i64 (tc-context-provider-id definition-ctx)]
-      [prev-prov-id : i64 (tc-context-provider-provenance-id definition-ctx)]
-      [_set-provider : unit
-        (tc-context-restore-provider! definition-ctx definition-provider -1)]
-      [info : TcCallBuiltinName
-        (tc-call-builtin-name definition-ctx (tc-default-env) source-id -1)]
-      [_restore-provider : unit
-        (tc-context-restore-provider! definition-ctx prev-provider prev-prov-id)]
-      (cond
-        [(= info.arm 2) cbi.compiler-builtin-id-tl-private-string-length]
-        [(or
-            (!= info.arm 0)
-            (>= (tc-cpu-query-spelling-kind source-id) 0)
-            (>= (tc-process-syscall-spelling-kind source-id) 0))
-          source-id]
-        [else -1]))))
+  (let
+    [prev-provider : i64 (tc-context-provider-id definition-ctx)]
+    [prev-prov-id : i64 (tc-context-provider-provenance-id definition-ctx)]
+    [_set-provider : unit
+      (tc-context-restore-provider! definition-ctx definition-provider -1)]
+    [info : TcCallBuiltinName
+      (tc-call-builtin-name definition-ctx (tc-default-env) source-id -1)]
+    [_restore-provider : unit
+      (tc-context-restore-provider! definition-ctx prev-provider prev-prov-id)]
+    (cond
+      [(= info.arm 2) cbi.compiler-builtin-id-tl-private-string-length]
+      [(or
+          (!= info.arm 0)
+          (>= (tc-cpu-query-spelling-kind source-id) 0)
+          (>= (tc-process-syscall-spelling-kind source-id) 0))
+        source-id]
+      [else -1])))
+
+;; A template's bare string helper that a call reads. It belongs to the modules
+;; that import stdlib.string, so the macro's own module decides it.
+(define (macro-hygiene-string-helper-ref?
+  [env : MacroHygieneEnv]
+  [source-id : i64]) : bool
+  (and
+    (or tc-macro-hygiene-call-head? env.operand?)
+    (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id? source-id)))
 
 (define (macro-hygiene-builtin-ref-id
   [session : cis.InternStructuralSessionHandle]
@@ -137338,8 +137357,8 @@
             [(or
                 protected?
                 (and
-                  tc-macro-hygiene-call-head?
-                  (= source-id cbi.compiler-builtin-id-string-length)))
+                  (macro-hygiene-string-helper-ref? env source-id)
+                  (macro-hygiene-cross-module? ctx macro-name)))
               (cond
                 ;; Only a call head, or a nested macro operand that may splice
                 ;; the name into call position, can mean a builtin or prelude

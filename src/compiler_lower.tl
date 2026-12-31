@@ -41960,6 +41960,24 @@
                         (lower-state-owner state)
                         scope.ctx
                         lookup-name-id)]
+                    ;; A macro template's string helper means the helper of its
+                    ;; own module, as typecheck classified it.
+                    [helper-arm : i64
+                      (if (and
+                        cis.intern-macro-global-runtime-owned?
+                        (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id?
+                          source-id)
+                        (tc_core.macro-hygiene-global-runtime-binding-id?
+                          scope.ctx
+                          raw-name))
+                        (__tl-project-field
+                          (tc_core.tc-call-builtin-name
+                            scope.ctx
+                            scope.type-env
+                            raw-name
+                            args.len)
+                          arm)
+                        0)]
                     ;; Typecheck classified the call from this binding.
                     [head : i64
                       (tc_core.tc-call-head-binding
@@ -42074,6 +42092,7 @@
                           origin)]
                       [(and
                           (or
+                            (= helper-arm 7)
                             (tc_core.tc-string-ref-helper-call-id?
                               scope.ctx
                               scope.type-env
@@ -42094,11 +42113,13 @@
                           result-ty
                           origin)]
                       [(and
-                          (tc_core.tc-string-length-helper-call-id?
-                            scope.ctx
-                            scope.type-env
-                            source-id
-                            name-id)
+                          (or
+                            (= helper-arm 2)
+                            (tc_core.tc-string-length-helper-call-id?
+                              scope.ctx
+                              scope.type-env
+                              source-id
+                              name-id))
                           (not
                             (lower-call-args-borrow-temporary? scope (& args))))
                         (lower-array-length
@@ -42110,13 +42131,15 @@
                           result-ty
                           origin)]
                       [(and
-                          (lower-string-eq-helper-call-id?
-                            scope.ctx
-                            scope.env
-                            state
-                            scope.type-env
-                            source-id
-                            name-id)
+                          (or
+                            (= helper-arm 15)
+                            (lower-string-eq-helper-call-id?
+                              scope.ctx
+                              scope.env
+                              state
+                              scope.type-env
+                              source-id
+                              name-id))
                           (not
                             (lower-call-args-borrow-temporary? scope (& args))))
                         (lower-string-eq-call scope state args result-ty origin)]
@@ -42132,6 +42155,7 @@
                           origin)]
                       [(and
                           (or
+                            (= helper-arm 16)
                             (lower-string-concat-public-target? scope.ctx name)
                             (lower-string-concat-legacy-call-id?
                               scope.ctx
