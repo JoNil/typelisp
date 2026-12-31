@@ -128060,13 +128060,11 @@
                   : (Ptr MacroSegmentedProgramViewData))))
             : i64)))]
     (macro-alias-index-invalidate! macro-state)
-    (macro-alias-prefix-snapshot-invalidate! macro-state)
     (tc-job-state-set-macro-program-view-address! state address)))
 
 (define (macro-segmented-program-end! [state : TcJobState]) : unit
   (tc-job-state-set-macro-program-view-address! state 0)
-  (macro-alias-index-invalidate! (tc-job-state-macro-state state))
-  (macro-alias-prefix-snapshot-invalidate! (tc-job-state-macro-state state)))
+  (macro-alias-index-invalidate! (tc-job-state-macro-state state)))
 
 (define (macro-segmented-program-active? [state : TcJobState]) : bool
   (> (tc-job-state-macro-program-view-address state) 0))
@@ -128305,6 +128303,7 @@
   [state : TcJobState]
   [middle : (& ast.AstDeclList)]
   [middle-paths : (& ast.AstDeclPathList)]
+  [module-id : i64]
   [macro-expansion? : bool]) : unit
   (let
     [address : i64 (tc-job-state-macro-program-view-address state)]
@@ -128314,11 +128313,9 @@
       (macro-program-segment-node-data data.head)]
     [next-index : i64 (+ data.cursor 1)]
     [node-decls : ast.AstDeclList node.decls]
-    [replaced-alias-inert? : bool
-      (match (ast.ast-decl-list-unwrapped-ref-at (& node-decls) data.cursor)
-        [(Module _) false]
-        [(Import _ (Spec _ _ _ (Some _) _)) false]
-        [_ true])]
+    [replaced-alias : i64
+      (macro-alias-cache-row-alias
+        (ast.ast-decl-list-unwrapped-ref-at (& node-decls) data.cursor))]
     [node-paths : ast.AstDeclPathList node.paths]
     [node-count : i64 (ast.ast-decl-list-len (& node-decls))]
     [suffix-count : i64 (- node-count next-index)]
@@ -128351,7 +128348,6 @@
     [middle-event-data : MacroDeclListEvents
       (macro-decl-list-events (& stable-middle))]
     [middle-events : (__tl_dyn-array i64) middle-event-data.events]
-    [middle-events-empty? : bool (= (array-length middle-events) 0)]
     [stable-paths : ast.AstDeclPathList
       (let
         [decl-count : i64 middle-count]
@@ -128378,6 +128374,12 @@
               index
               cbi.compiler-builtin-id-fix-empty)))
         (ast.AstDeclPathList slots owner-ids 0 decl-count true))]
+    [alias-table-kept? : bool
+      (macro-alias-cache-splice!
+        state
+        replaced-alias
+        (& middle-event-data.aliases)
+        module-id)]
     [next-head : i64
       (if (> middle-count 0)
         (macro-program-segment-node-new-current
@@ -128414,12 +128416,6 @@
               macro-state
               tc-macro-state-slot-import-index)
             0)]
-        [preserve-alias? : bool
-          (and
-            import-index-ready?
-            middle-events-empty?
-            replaced-alias-inert?
-            (macro-alias-cache-segmented-current? state 0))]
         (set! data.head next-head)
         (set! data.cursor 0)
         (set! data.queue-len (+ (- data.queue-len 1) middle-count))
@@ -128429,13 +128425,9 @@
             (+ (ast.ast-decl-list-len (& data.prefix-rev)) data.queue-len)]
           [next-generation : i64 data.generation]
           (macro-segmented-program-view-data-set! address data)
-          ;; Retain the segmented alias table only when no Module/Import event
-          ;; was added and no Module or aliased Import was replaced while every
-          ;; proof stamp was current; otherwise fail closed so the next query
-          ;; rebuilds.
           (when
             import-index-ready?
-            (if preserve-alias?
+            (if alias-table-kept?
               (begin
                 (tc-macro-import-index-control-set!
                   macro-state
@@ -128482,6 +128474,7 @@
         state
         middle
         middle-paths
+        module-id
         macro-expansion?))))
 
 (define (macro-segmented-program-decl-count [state : TcJobState]) : i64
@@ -128772,11 +128765,6 @@
           (arena.from-raw-handle data.storage))
         (let
           [restart? : bool (< len data.prefix-scanned)]
-          [_snapshot : unit
-            (when
-              restart?
-              (macro-alias-prefix-snapshot-invalidate!
-                (tc-job-state-macro-state state)))]
           [events : (__tl_dyn-array i64) data.prefix-events]
           [count : i64
             (if restart?
@@ -139954,18 +139942,11 @@
 (defstruct TcMacroImportIndexStateData
   ;; 16384 slots, three words each: module key, qualifier key, value.
   (alias-entries (__tl_dyn-array i64))
-  ;; The alias table's occupied slots right after a segmented build indexed the
-  ;; first control-15 prefix events, four words each: slot, module key,
-  ;; qualifier key, value.
-  (alias-prefix-snapshot (__tl_dyn-array i64))
   ;; Occupied slot indices in alias-entries (at most half-load 8192) for O(count) clear.
   (alias-used-slots (__tl_dyn-array i32))
   ;; Scalar slots, kept in shared storage so nested index builders can update
   ;; them without a process-global selector or copying the state carrier.
-  ;; 0..10 alias;
-  ;; 11..14 alias segmented view, splice generation, resolution and stub count;
-  ;; 15..20 alias prefix snapshot: prefix events (-1 none), slot count, the
-  ;; table's slots 0 and 6, the module after the prefix, and the view.
+  ;; 0..10 alias; 11..13 alias segmented view, splice generation and stub count.
   (control (__tl_dyn-array i64)))
 
 (define (tc-macro-import-index-state-address-initialize [state : TcMacroState]) : i64
@@ -139974,16 +139955,14 @@
     TcMacroImportIndexStateData
     tc-macro-state-slot-import-index
     (let
-      [control : (__tl_dyn-array i64) (__tl_make-array i64 21)]
+      [control : (__tl_dyn-array i64) (__tl_make-array i64 14)]
       (set! (array-ref control 1) -1)
       (set! (array-ref control 2) -1)
       (set! (array-ref control 7) -1)
       (set! (array-ref control 8) -1)
       (set! (array-ref control 9) -1)
       (set! (array-ref control 10) -1)
-      (set! (array-ref control 15) -1)
       (TcMacroImportIndexStateData
-        (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         (__tl_make-array i32 0)
         control))))
@@ -140043,13 +140022,6 @@
     (> (tc-macro-state-slot-address state tc-macro-state-slot-import-index) 0)
     (tc-macro-import-index-control-set! state 3 0)))
 
-;; A new or ended view, or a prefix that no longer extends the one indexed,
-;; leaves the prefix snapshot describing other rows.
-(define (macro-alias-prefix-snapshot-invalidate! [state : TcMacroState]) : unit
-  (when
-    (> (tc-macro-state-slot-address state tc-macro-state-slot-import-index) 0)
-    (tc-macro-import-index-control-set! state 15 -1)))
-
 (define (macro-import-derived-cache-reset-for-state! [state : TcMacroState]) : unit
   (macro-alias-index-invalidate! state)
   (macro-import-derived-cache-reset-except-alias! state))
@@ -140091,11 +140063,6 @@
           (= (array-ref (deref data).control 3) 1)
           (= (array-ref (deref data).control 1) table-id)
           (= (array-ref (deref data).control 2) reset-generation))
-        (when
-          (or
-            (!= (array-ref (deref data).control 1) table-id)
-            (!= (array-ref (deref data).control 2) reset-generation))
-          (set! (array-ref (deref data).control 15) -1))
         (macro-alias-cache-storage-ensure! state)
         (let
           [entries : (__tl_dyn-array i64) (deref data).alias-entries]
@@ -140154,14 +140121,6 @@
   [module-id : i64]
   [qualifier-id : i64]
   [value : i64]) : unit
-  (macro-alias-cache-put-record! state module-id qualifier-id value false))
-
-(define (macro-alias-cache-put-record!
-  [state : TcMacroState]
-  [module-id : i64]
-  [qualifier-id : i64]
-  [value : i64]
-  [record-prefix? : bool]) : unit
   (let
     [data : (MutPtr TcMacroImportIndexStateData)
       (tc-macro-import-index-state-ptr state)]
@@ -140190,18 +140149,6 @@
                     (set!
                       (array-ref (deref data).alias-used-slots count)
                       (cast cursor : i32))
-                    (when
-                      record-prefix?
-                      (let
-                        [snapshot : (__tl_dyn-array i64)
-                          (deref data).alias-prefix-snapshot]
-                        [snap-count : i64 (array-ref control 16)]
-                        [sb : i64 (* snap-count 4)]
-                        (set! (array-ref snapshot sb) cursor)
-                        (set! (array-ref snapshot (+ sb 1)) module-key)
-                        (set! (array-ref snapshot (+ sb 2)) qualifier-key)
-                        (set! (array-ref snapshot (+ sb 3)) value)
-                        (set! (array-ref control 16) (+ snap-count 1))))
                     (set! (array-ref control 0) (+ count 1))
                     (set! done true))
                   (if (and
@@ -140215,19 +140162,7 @@
                             (or (= value -3) (>= value 0))
                             (or (< existing 0) (= existing qualifier-id))
                             (!= value existing))
-                          (set! (array-ref entries (+ base 2)) value)
-                          (when
-                            record-prefix?
-                            (let
-                              [snapshot : (__tl_dyn-array i64)
-                                (deref data).alias-prefix-snapshot]
-                              [snap-count : i64 (array-ref control 16)]
-                              (for [entry (iterator.range 0 snap-count)]
-                                (when
-                                  (= (array-ref snapshot (* entry 4)) cursor)
-                                  (set!
-                                    (array-ref snapshot (+ (* entry 4) 3))
-                                    value)))))))
+                          (set! (array-ref entries (+ base 2)) value)))
                       (set! done true))
                     (begin
                       (set! cursor (bit-and (+ cursor 1) 16383))
@@ -140304,8 +140239,7 @@
   [state : TcMacroState]
   [decls : (& decls ast.AstDeclList)]
   [index : i64]
-  [cur-module-id : i64]
-  [record-prefix? : bool]) : i64
+  [cur-module-id : i64]) : i64
   (match (ast.ast-decl-list-unwrapped-ref-at decls index)
     [(Module next-module) next-module]
     [(Import _decl-meta (Spec kind _ expected maybe-alias _))
@@ -140314,14 +140248,13 @@
           [(Some alias)
             (if (>= (* (tc-macro-import-index-control state 0) 2) 16384)
               (tc-macro-import-index-control-set! state 6 0)
-              (macro-alias-cache-put-record!
+              (macro-alias-cache-put!
                 state
                 cur-module-id
                 alias
                 (match expected
                   [(Some target) target]
-                  [(No) alias])
-                record-prefix?))]
+                  [(No) alias])))]
           [(No) unit])
         unit)
       cur-module-id]
@@ -140341,7 +140274,7 @@
         [(or (Import _ _) (Unsafe _))
           (set!
             cur-module-id
-            (macro-alias-cache-index-at! state decls i cur-module-id false))]
+            (macro-alias-cache-index-at! state decls i cur-module-id))]
         [_ unit]))
     cur-module-id))
 
@@ -140399,25 +140332,14 @@
     [node-address : i64 data.head]
     [start : i64 data.cursor]
     [view-address : i64 (tc-job-state-macro-program-view-address job-state)]
-    [prefix-start : i64 0]
     (when
       index-module-aliases?
       ;; Ensuring the stub owner may have invalidated an earlier source's
       ;; table. Initialize after that boundary, before publishing any rows.
       (macro-alias-cache-ensure! state)
-      (tc-macro-import-index-control-set! state 6 1)
-      (set!
-        prefix-start
-        (macro-alias-prefix-snapshot-restore!
-          state
-          view-address
-          data.prefix-event-count
-          stub-count))
-      (when
-        (> prefix-start 0)
-        (set! cur-module-id (tc-macro-import-index-control state 19))))
+      (tc-macro-import-index-control-set! state 6 1))
     ;; Only event rows carry what the index reads (macro-decl-list-events).
-    (for [event (iterator.range prefix-start data.prefix-event-count)]
+    (for [event (iterator.range 0 data.prefix-event-count)]
       (set!
         cur-module-id
         (if index-module-aliases?
@@ -140425,20 +140347,12 @@
             state
             (& prefix)
             (- (- len 1) (array-ref data.prefix-events (* event 2)))
-            cur-module-id
-            true)
+            cur-module-id)
           (macro-import-replay-at!
             job-state
             (& prefix)
             (- (- len 1) (array-ref data.prefix-events (* event 2)))
             cur-module-id))))
-    (when
-      index-module-aliases?
-      (macro-alias-prefix-snapshot-record!
-        state
-        view-address
-        data.prefix-event-count
-        cur-module-id))
     (while (> node-address 0)
       (let
         [node : MacroProgramSegmentNodeData
@@ -140491,100 +140405,12 @@
         11
         (tc-job-state-macro-program-view-address job-state))
       (tc-macro-import-index-control-set! state 12 data.generation)
-      (tc-macro-import-index-control-set!
-        state
-        13
-        tc-top-env-resolution-generation)
-      (tc-macro-import-index-control-set! state 14 stub-count))))
+      (tc-macro-import-index-control-set! state 13 stub-count))))
 
-;; A segmented build indexes the emitted prefix's events first, from an empty
-;; table. The prefix only grows at its end and its rows do not change, so the
-;; table after its first events is the same in every build of one view: keep
-;; its occupied slots, and let the next build restore them and index only the
-;; events since.
-(define (macro-alias-prefix-snapshot-restore!
-  [state : TcMacroState]
-  [view-address : i64]
-  [prefix-event-count : i64]
-  [stub-count : i64]) : i64
-  (let
-    [data : (MutPtr TcMacroImportIndexStateData)
-      (tc-macro-import-index-state-ptr state)]
-    (unsafe
-      (let
-        [control : (__tl_dyn-array i64) (deref data).control]
-        [events : i64 (array-ref control 15)]
-        (when
-          (= (array-length (deref data).alias-prefix-snapshot) 0)
-          (in-arena
-            (arena.from-raw-handle (tc-macro-state-owner-arena state))
-            (set!
-              (deref data).alias-prefix-snapshot
-              (__tl_make-array i64 (* 8192 4)))))
-        (if (or
-          (<= events 0)
-          (> events prefix-event-count)
-          (!= (array-ref control 20) view-address)
-          (!= (array-ref control 14) stub-count)
-          (!= (array-ref control 1) (tc-macro-state-source-name-table-id state))
-          (!=
-            (array-ref control 2)
-            (tc-macro-state-source-name-reset-generation state)))
-          (begin
-            (set! (array-ref control 15) -1)
-            (set! (array-ref control 16) 0)
-            0)
-          (let
-            [snapshot : (__tl_dyn-array i64) (deref data).alias-prefix-snapshot]
-            [entries : (__tl_dyn-array i64) (deref data).alias-entries]
-            [used : (__tl_dyn-array i32) (deref data).alias-used-slots]
-            [old-count : i64 (array-ref control 0)]
-            [entry-count : i64 (array-ref control 16)]
-            (for [i (iterator.range 0 old-count)]
-              (set! (array-ref entries (* (cast (array-ref used i) : i64) 3)) 0))
-            (for [entry (iterator.range 0 entry-count)]
-              (let
-                [sb : i64 (* entry 4)]
-                [slot : i64 (array-ref snapshot sb)]
-                [base : i64 (* slot 3)]
-                (set! (array-ref used entry) (cast slot : i32))
-                (set! (array-ref entries base) (array-ref snapshot (+ sb 1)))
-                (set!
-                  (array-ref entries (+ base 1))
-                  (array-ref snapshot (+ sb 2)))
-                (set!
-                  (array-ref entries (+ base 2))
-                  (array-ref snapshot (+ sb 3)))))
-            (set! (array-ref control 0) (array-ref control 17))
-            (set! (array-ref control 6) (array-ref control 18))
-            events))))))
-
-(define (macro-alias-prefix-snapshot-record!
-  [state : TcMacroState]
-  [view-address : i64]
-  [prefix-event-count : i64]
-  [cur-module-id : i64]) : unit
-  (let
-    [control : (__tl_dyn-array i64)
-      (unsafe
-        (deref (tc-macro-import-index-state-ptr state)).control)]
-    (unless
-      (and
-        (= (array-ref control 15) prefix-event-count)
-        (= (array-ref control 20) view-address))
-      (set! (array-ref control 15) prefix-event-count)
-      (set! (array-ref control 17) (array-ref control 0))
-      (set! (array-ref control 18) (array-ref control 6))
-      (set! (array-ref control 19) cur-module-id)
-      (set! (array-ref control 20) view-address))))
-
-;; The table belongs to this macro state, not to a segment or a declaration
-;; generation. Source identity and the exact view/splice stamp protect both
-;; complete and half-full indexes. Resolution/stub stamps also protect negative
-;; and lazy-derived answers, which are not determined by event rows alone.
-(define (macro-alias-cache-segmented-current?
-  [job-state : TcJobState]
-  [splice-delta : i64]) : bool
+;; Whether the table describes the current segmented view. A splice carries it
+;; over (macro-alias-cache-splice!) and a new stub is added to it; both restamp
+;; it, and whatever else changes an alias drops it.
+(define (macro-alias-cache-segmented-current? [job-state : TcJobState]) : bool
   (let
     [state : TcMacroState (tc-job-state-macro-state job-state)]
     [address : i64 (tc-job-state-macro-program-view-address job-state)]
@@ -140594,11 +140420,7 @@
     (and
       (> address 0)
       (= (array-ref control 3) 1)
-      (=
-        (array-ref control 4)
-        (if (= splice-delta 0)
-          1
-          0))
+      (= (array-ref control 4) 1)
       (= (array-ref control 5) 1)
       (= (array-ref control 1) (tc-macro-state-source-name-table-id state))
       (=
@@ -140606,19 +140428,18 @@
         (tc-macro-state-source-name-reset-generation state))
       (= (array-ref control 11) address)
       (=
-        (+ (array-ref control 12) splice-delta)
+        (array-ref control 12)
         (__tl-project-field
           (macro-segmented-program-view-data address)
           generation))
-      (= (array-ref control 13) tc-top-env-resolution-generation)
-      (= (array-ref control 14) (tc-lazy-import-stub-count-for-state state)))))
+      (= (array-ref control 13) (tc-lazy-import-stub-count-for-state state)))))
 
 (define (macro-alias-cache-patchable? [job : TcJobState]) : bool
   (let
     [st (tc-job-state-macro-state job)]
     (and
       (> (tc-macro-state-slot-address st tc-macro-state-slot-import-index) 0)
-      (macro-alias-cache-segmented-current? job 0)
+      (macro-alias-cache-segmented-current? job)
       (= (tc-macro-import-index-control st 6) 1)
       (< (* (tc-macro-import-index-control st 0) 2) 16384))))
 
@@ -140635,65 +140456,59 @@
     (if (= target-id alias-id)
       -3
       target-id))
-  (tc-macro-import-index-control-set! st 13 tc-top-env-resolution-generation)
-  (tc-macro-import-index-control-set! st 14 stub-count))
+  (tc-macro-import-index-control-set! st 13 stub-count))
 
-(define (macro-alias-cache-marker-patch
-  [job : TcJobState]
-  [expanded : (& ast.AstDeclList)]
-  [mod-id : i64]) : (Tuple i64 i64)
-  (let
-    [st (tc-job-state-macro-state job)]
-    (if (and
-      (macro-alias-cache-patchable? job)
-      (< (tc-macro-import-index-control st 14) tc-lazy-import-stub-capacity))
-      (match (ast.ast-decl-list-ref-borrowed expanded 0)
-        [(Import _ (Spec (Module) _ (Some tgt) (Some alias) _))
-          (if (and
-            (!= alias cbi.compiler-builtin-id-fix-empty)
-            (>= tgt 0)
-            (match (macro-segmented-program-current-decl job)
-              [(Import _ (Spec (Macro _) _ _ (Some prev) _)) (= prev alias)]
-              [_ false])
-            (let
-              [c (macro-alias-cache-get st mod-id alias)]
-              (or (< c 0) (= c alias) (= c tgt)))
-            (match (tc-lazy-import-stub-target-indexed-for-state
-              st
-              mod-id
-              alias)
-              [(Some prev) (or (= prev alias) (= prev tgt))]
-              [(No) true]))
-            (tuple alias tgt)
-            (tuple -1 -1))]
-        [_ (tuple -1 -1)])
-      (tuple -1 -1))))
-
-(define (macro-alias-cache-marker-finish!
-  [job : TcJobState]
-  [patch : (Tuple i64 i64)]
-  [mod-id : i64]) : unit
-  (let
-    [st (tc-job-state-macro-state job)]
-    [alias (tuple-ref patch 0)]
-    (when
-      (>= alias 0)
-      (let
-        [ctrl
-          (unsafe
-            (deref (tc-macro-import-index-state-ptr st)).control)]
-        (set! (array-ref ctrl 3) 1)
-        (set! (array-ref ctrl 4) 1)
-        (set! (array-ref ctrl 12) (+ (array-ref ctrl 12) 1)))
-      (macro-alias-cache-patch-stub!
-        st
-        mod-id
+;; The module alias an unwrapped row declares: -1 for none, -2 for a module
+;; marker.
+(define (macro-alias-cache-row-alias [decl : (& ast.AstDecl)]) : i64
+  (match decl
+    [(Module _) -2]
+    [(Import _ (Spec kind _ _ (Some alias) _))
+      (if (macro-import-kind-module-alias? kind)
         alias
-        (tuple-ref patch 1)
-        (tc-lazy-import-stub-count-for-state st)))
-    (if (macro-alias-cache-segmented-current? job 0)
-      (macro-import-derived-cache-reset-except-alias! st)
-      (macro-import-derived-cache-reset-for-state! st))))
+        -1)]
+    [_ -1]))
+
+;; Carry the table over the splice of ALIASES (macro-decl-list-events triples)
+;; for a row of MODULE-ID that declared REPLACED-ALIAS. A built table keeps the first real target
+;; in program order. The splice lies between rows already recorded, so its own
+;; targets are added only where no other target is known, and a replaced alias
+;; must come back in the splice. False when only a rebuild can tell; the caller
+;; then drops the table.
+(define (macro-alias-cache-splice!
+  [job : TcJobState]
+  [replaced-alias : i64]
+  [aliases : (& (__tl_dyn-array i64))]
+  [module-id : i64]) : bool
+  (let
+    [state : TcMacroState (tc-job-state-macro-state job)]
+    [event-count : i64 (/ (array-length aliases) 3)]
+    [cur-module-id : i64 module-id]
+    [replaced? : bool (< replaced-alias 0)]
+    (unless
+      (and (!= replaced-alias -2) (macro-alias-cache-patchable? job))
+      (return false))
+    (for [event (iterator.range 0 event-count)]
+      (let
+        [kind : i64 (array-ref aliases (* event 3))]
+        [alias : i64 (array-ref aliases (+ (* event 3) 1))]
+        [target : i64 (array-ref aliases (+ (* event 3) 2))]
+        (cond
+          [(>= kind 0) (set! cur-module-id kind)]
+          [(= kind -2)
+            (let
+              [known : i64 (macro-alias-cache-get state cur-module-id alias)]
+              (when
+                (or
+                  (>= (* (tc-macro-import-index-control state 0) 2) 16384)
+                  (not (or (< known 0) (= known alias) (= known target))))
+                (return false))
+              (when
+                (and (= alias replaced-alias) (= cur-module-id module-id))
+                (set! replaced? true))
+              (macro-alias-cache-put! state cur-module-id alias target))]
+          [else unit])))
+    (and replaced? (= cur-module-id module-id))))
 
 (define (macro-alias-cache-put-target!
   [state : TcMacroState]
@@ -156808,8 +156623,6 @@
               (arena.from-raw-handle (macro-expand-scratch-arena-get state)))
             (ast.ast-program next-decls))
           (ast.ast-program next-decls)))]
-    [alias-retained? : bool
-      (macro-alias-cache-segmented-current? (tc-context-job-state cur-ctx) 0)]
     ;; Existing symbol handles and their cached owner names remain stable
     ;; across an append-only splice. The one-entry type lookup also caches a
     ;; missing result, so additions invalidate that entry alone. Cloneability
@@ -156817,17 +156630,14 @@
     ;; per-splice reset cannot change its state.
     (tc-resolve-type-name-cache-reset-for-state!
       (tc-job-state-nominal-cache (tc-context-job-state cur-ctx)))
-    ;; Retain only the exact segmented alias relation when the splice preserved
-    ;; every proof stamp and declaration event. Every other derived cache keeps
-    ;; its independent invalidation, including flat-program indexes on fallback.
-    (unless
-      reuse-segmented?
-      (tc-type-event! cur-ctx AnyType)
-      (tc-module-decl-index-reset! state)
-      (tc-program-enum-index-reset!))
-    (if alias-retained?
+    ;; The splice itself kept the segmented alias table current or dropped it.
+    ;; Every other derived cache keeps its independent invalidation, including
+    ;; flat-program indexes on fallback.
+    (if reuse-segmented?
       (macro-import-derived-cache-reset-except-alias! state)
-      (macro-import-derived-cache-reset-for-state! state))
+      (begin
+        (tc-type-event! cur-ctx AnyType)
+        (macro-alias-derived-cache-reset-for-state! state)))
     (tc-job-state-reset-derived-caches! (tc-context-job-state cur-ctx))
     ;; Do not reset ctfe-module-macro-export here: the export set is stable
     ;; across the splice (additive-inert) and is owned by macro-live-prescan-
@@ -156883,23 +156693,6 @@
                 splice-paths
                 generated-ext)
                 [(Ok top-env)
-                  (when
-                    (and
-                      alias-retained?
-                      (= (tc-macro-import-index-control state 3) 1)
-                      (= (tc-macro-import-index-control state 4) 1)
-                      (= (tc-macro-import-index-control state 5) 1)
-                      (=
-                        (tc-macro-import-index-control state 11)
-                        (tc-job-state-macro-program-view-address
-                          (tc-context-job-state cur-ctx)))
-                      (=
-                        (tc-macro-import-index-control state 14)
-                        (tc-lazy-import-stub-count-for-state state)))
-                    (tc-macro-import-index-control-set!
-                      state
-                      13
-                      tc-top-env-resolution-generation))
                   (tc-hygiene-reset-active-top-env! state top-env)
                   (tc-context-capture-active-pools! next-ctx)
                   (macro-expand-ctfe-env-build-once! next-ctx)
@@ -159381,11 +159174,6 @@
                                         [_ false])]
                                     [_ false]))
                                   (let
-                                    [marker-alias-patch : (Tuple i64 i64)
-                                      (macro-alias-cache-marker-patch
-                                        walk-state
-                                        (& expanded)
-                                        cur-module-id)]
                                     [_update-materialize-seen : unit
                                       (set!
                                         cur-materialize-seen
@@ -159442,10 +159230,8 @@
                                         ;; The marker changes only the
                                         ;; segmented view, not cur-ctx's
                                         ;; flat program.
-                                        (macro-alias-cache-marker-finish!
-                                          walk-state
-                                          marker-alias-patch
-                                          cur-module-id)
+                                        (macro-import-derived-cache-reset-except-alias!
+                                          (tc-job-state-macro-state walk-state))
                                         (tc-job-state-reset-derived-caches!
                                           (tc-context-job-state cur-ctx))
                                         ;; An unaliased marker binds types that
