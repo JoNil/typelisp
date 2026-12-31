@@ -584,7 +584,11 @@ verify_shape() {
                     A "check_fixed," A "encrypt_checked_bang", "@abort:shift,@abort:oob")
                 # remainder copy of a constant-distance unrolled loop is dead and folded (#10747)
                 add_spec(G "seal_operation", 6, 2, -1, 0, 0, 0, 0, "none", 12, 0,
-                    B "with_capacity," G "gctr_bang," G "prepare_bang," G "validate_lengths," H "authenticate_bang," S "fixed_zero," S "storage_close", "@abort:oob")
+                    B "with_capacity," G "gctr_bang," G "prepare_bang," G "validate_lengths," H "authenticate_bang," S "fixed_zero," S "storage_close", "@abort:oob,tl_copy_chunks_0")
+                # open_operation is inlined here. The copy thunk moves the
+                # finished result to the caller, as in seal_operation.
+                add_spec(G "open", 4, 1, -1, 0, 0, 0, 0, "none", 2, 0,
+                    B "with_capacity," G "gctr_bang," G "prepare_bang," G "validate_lengths," H "authenticate_bang," K "tree_bang," S "fixed_zero," S "storage_close", "tl_copy_chunks_0")
                 add_spec(G "validate_lengths", 3, 0, -1, 0, 0, 0, 0, "none", 0, 0, "", "")
 
                 add_spec(H "absorb_bang", 23, 10, -1, 0, 0, 0, 0, "none", 42, 0, H "multiply_bang", "")
@@ -597,18 +601,16 @@ verify_shape() {
 
                 if (is_win) {
                     add_spec("gcm_audit_open", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, "gcm_audit_open$typelisp", "")
-                    add_spec("gcm_audit_open$typelisp", 4, 1, -1, 0, 0, 0, 0, "none", 2, 0,
-                        B "with_capacity," G "gctr_bang," G "prepare_bang," G "validate_lengths," H "authenticate_bang," K "tree_bang," S "fixed_zero," S "storage_close", "")
+                    add_spec("gcm_audit_open$typelisp", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "open", "")
                     add_spec("gcm_audit_seal", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, "gcm_audit_seal$typelisp", "")
                     add_spec("gcm_audit_seal$typelisp", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "seal", "")
-                    add_spec("main", 10, 1, -1, 0, 0, 0, 1, "win_main_str", 2, 0,
-                        F "states," F "keys," B "with_capacity," G "close," G "construct_key," G "gctr_bang," G "prepare_bang," G "seal," G "validate_lengths," H "authenticate_bang," K "tree_bang," S "fixed_zero," S "storage_close", "@abort:oob")
+                    add_spec("main", 6, 0, -1, 0, 0, 0, 1, "win_main_str", 0, 0,
+                        F "states," F "keys," G "close," G "construct_key," G "open," G "seal," S "fixed_zero", "@abort:oob")
                 } else {
-                    add_spec("gcm_audit_open", 4, 1, -1, 0, 0, 0, 0, "none", 2, 0,
-                        B "with_capacity," G "gctr_bang," G "prepare_bang," G "validate_lengths," H "authenticate_bang," K "tree_bang," S "fixed_zero," S "storage_close", "")
+                    add_spec("gcm_audit_open", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "open", "")
                     add_spec("gcm_audit_seal", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "seal", "")
-                    add_spec("main", 10, 1, -1, 0, 0, 0, 0, "str", 2, 0,
-                        B "with_capacity," G "close," G "construct_key," G "gctr_bang," G "prepare_bang," G "seal," G "validate_lengths," H "authenticate_bang," K "tree_bang," S "fixed_zero," S "storage_close", "@abort:oob")
+                    add_spec("main", 6, 0, -1, 0, 0, 0, 0, "str", 0, 0,
+                        G "close," G "construct_key," G "open," G "seal," S "fixed_zero", "@abort:oob")
                 }
             }
         }
@@ -810,7 +812,7 @@ verify_shape() {
         K = "_tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_"
         B = "_tl_stdlib_byte_buf_stdlib_byte_buf_"
 
-        is_open_opt2 = (family == "gcm" && opt == "2" && ((target == "linux-x86_64" && sym == "gcm_audit_open") || (target == "windows-x86_64" && sym == "gcm_audit_open$typelisp")))
+        is_open_opt2 = (family == "gcm" && opt == "2" && sym == G "open")
 
         is_ctor_opt2 = (family == "gcm" && opt == "2" && sym == G "construct_key")
         scrubbed = 0; bare_exits = 0; exits = 0
@@ -1070,7 +1072,7 @@ verify_shape() {
                 check_order(sym, call_seq, call_n, B "with_capacity," G "prepare_bang," G "gctr_bang," H "authenticate_bang," S "storage_close")
             }
         }
-        if (sym == G "open") {
+        if (opt == "1" && sym == G "open") {
             check_order(sym, call_seq, call_n, G "open_operation," K "tree_bang")
         }
         if (sym == G "open_operation") {
