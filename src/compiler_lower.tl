@@ -50827,7 +50827,9 @@
                 (return
                   (Err
                     (box
-                      (lower-spmd-broadcast-diagnostic ctx log.computed-broadcast)))))
+                      (lower-spmd-broadcast-diagnostic
+                        ctx
+                        log.computed-broadcast)))))
               (when
                 (and (> log.lanes 1) (>= log.one-gang 0))
                 (return
@@ -50844,8 +50846,15 @@
           (let
             [range
               (try
-                (lower-spmd-range scope state (& acc-ty) start-id end-id init-id))]
-            [acc : i64 (lower-spmd-hold-value range.state range.init (& acc-ty))]
+                (lower-spmd-range
+                  scope
+                  state
+                  (& acc-ty)
+                  start-id
+                  end-id
+                  init-id))]
+            [acc : i64
+              (lower-spmd-hold-value range.state range.init (& acc-ty))]
             [value-var : i64 (lower-fresh-var-id range.state)]
             (match (try
               (lower-scalar-foreach-loop
@@ -65752,6 +65761,97 @@
         [_ more])]
     [(No) more]))
 
+;; What an iteration folds, and the part of its value that is the same in each one.
+(defstruct LowerFoldParts
+  (value ir.CompilerIrValue)
+  (same ir.CompilerIrMaybeValue))
+
+;; Whether each iteration of a loop sees VALUE as it was before the loop, whose own
+;; variables start at OUTER.
+(define (lower-fold-outside? [value : (& ir.CompilerIrValue)] [outer : i64]) : bool
+  (match value
+    [(Var id) (< id outer)]
+    [(I64 _) true]
+    [_ false]))
+
+;; Take VALUE apart if it is the sum of two integers that the iteration just made, one of
+;; them from outside the loop: addition wraps, so a sum can add that at the end, times the
+;; iterations.
+(define (lower-fold-parts!
+  [state : LowerState]
+  [fold : (& vectorize.Fold)]
+  [value : ir.CompilerIrValue]
+  [outer : i64]) : LowerFoldParts
+  (let
+    [data (lower-state-box state)]
+    [last : i64 (- (deref data).current-instrs.len 1)]
+    [sum? : bool
+      (match fold.op
+        [(Sum) (lower-integer-type? (& fold.ty))]
+        [_ false])]
+    (when
+      (and sum? (>= last 0))
+      (match (ir.compiler-ir-instr-scalar-fact
+        (owned_view.compiler-owned-element-view
+          (& (deref data).current-instrs.slots)
+          last))
+        [(BinOp dst (Add) left right _)
+          (let
+            [made? : bool
+              (match (& value)
+                [(Var id) (= id dst)]
+                [_ false])]
+            (cond
+              [(not made?) unit]
+              [(lower-fold-outside? (& right) outer)
+                (set! (deref data).current-instrs.len last)
+                (return (LowerFoldParts left (Some right)))]
+              [(lower-fold-outside? (& left) outer)
+                (set! (deref data).current-instrs.len last)
+                (return (LowerFoldParts right (Some left)))]
+              [else unit]))]
+        [_ unit]))
+    (LowerFoldParts value (No))))
+
+;; Add SAME to the accumulator of FOLD for each iteration from START to END.
+(define (lower-fold-same!
+  [state : LowerState]
+  [fold : (& vectorize.Fold)]
+  [same : ir.CompilerIrValue]
+  [start : (& ir.CompilerIrValue)]
+  [end : (& ir.CompilerIrValue)]) : unit
+  (let
+    [ty (& fold.ty)]
+    [runs : i64
+      (lower-row-origin-binop
+        state
+        Lt
+        (lower-ir-copy-value start)
+        (lower-ir-copy-value end)
+        (I64))]
+    [span : i64
+      (lower-row-origin-binop
+        state
+        Sub
+        (lower-ir-copy-value end)
+        (lower-ir-copy-value start)
+        (I64))]
+    [count : i64 (lower-fresh-var-id state)]
+    (lower-state-emit
+      state
+      (ir.ir-instr-select count (Var runs) (Var span) (I64 0) 0 (I64)))
+    (let
+      [times : ir.CompilerIrValue
+        (if (ast.ast-type-eq? (deref ty) (I64))
+          (Var count)
+          (match (lower-emit-cast state (& (Var count)) (& (I64)) (deref ty))
+            [(Expr _ value _) value]))]
+      [all : i64 (lower-row-origin-binop state Mul times same (deref ty))]
+      [acc : i64
+        (lower-row-origin-binop state Add (Var fold.acc) (Var all) (deref ty))]
+      (lower-state-emit state (Mov fold.acc (Var acc) (deref ty))))
+    unit))
+
 ;; The accumulator's step for one lane, in a block of its own.
 (define (lower-fold-step!
   [state : LowerState]
@@ -65831,6 +65931,7 @@
         body-id
         (lower-context-expr-push binding.scope.ctx lowered-body))]
     (let
+      [outer : i64 (deref (lower-state-box state)).next-var]
       [index-var : i64
         (lower-spmd-hold-value
           state
@@ -65885,20 +65986,37 @@
           lanes
           lowered-body-id))
         [(Expr post-body-state value _)
-          (match fold
-            [(Some step)
-              (set!
-                post-body-state
-                (lower-fold-step! post-body-state step value))]
-            [(No) unit])
-          (Ok
-            (Expr
-              (lower-spmd-end-block
-                (lower-spmd-step-index post-body-state index-var index-ty)
-                (Jump header-label)
-                exit-label)
-              Unit
-              (Unit)))]))))
+          (let
+            [same : ir.CompilerIrMaybeValue (No)]
+            (match fold
+              [(Some step)
+                (let
+                  [parts : LowerFoldParts
+                    (lower-fold-parts! post-body-state step value outer)]
+                  (set! same parts.same)
+                  (set!
+                    post-body-state
+                    (lower-fold-step! post-body-state step parts.value)))]
+              [(No) unit])
+            (let
+              [done : LowerState
+                (lower-spmd-end-block
+                  (lower-spmd-step-index post-body-state index-var index-ty)
+                  (Jump header-label)
+                  exit-label)]
+              (match fold
+                [(Some step)
+                  (match same
+                    [(Some value)
+                      (lower-fold-same!
+                        done
+                        step
+                        value
+                        (& start-value)
+                        (& end-value))]
+                    [(No) unit])]
+                [(No) unit])
+              (Ok (Expr done Unit (Unit)))))]))))
 
 (defenum LowerSpmdForeachStrategy
   (Masked i64)
