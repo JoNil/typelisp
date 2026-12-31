@@ -96565,8 +96565,7 @@
           ty
           (deref entries-box))]
       [(ast.AstPattern.Field name _)
-        (ResultTcEnv.Err (tc-payload-field-message name))]
-      [_ (ResultTcEnv.Err "typecheck: unsupported nested match pattern")])))
+        (ResultTcEnv.Err (tc-payload-field-message name))])))
 
 (define (tc-borrowed-field-ref-type [lifetime : i64] [field-ty : ast.AstType]) : ast.AstType
   (ast.ast-ty-ref lifetime (& (tc-borrow-referent-type field-ty))))
@@ -96782,8 +96781,7 @@
           ty
           (deref entries-box))]
       [(ast.AstPattern.Field name _)
-        (ResultTcEnv.Err (tc-payload-field-message name))]
-      [_ (ResultTcEnv.Err "typecheck: unsupported nested match pattern")])))
+        (ResultTcEnv.Err (tc-payload-field-message name))])))
 
 (define (tc-bind-borrowed-enum-match-pattern
   [ctx : TcContext]
