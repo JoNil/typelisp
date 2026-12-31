@@ -41,6 +41,7 @@
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.process)
+(import stdlib.format)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
@@ -3892,6 +3893,57 @@
         (array-ref pos (array-ref order p))
         p
         "pos is the inverse of order"))))
+
+(test
+  mir-block-layout-takes-labels-that-name-no-block
+  ;; Emission reports such a label, so the layout must get past it: at each kind
+  ;; of terminator, in a loop and as the only edge of a block without code.
+  (for [k (iterator.range 0 4)]
+    (let
+      [lbls : lmap.Map (lmap.with-capacity 6)]
+      [blocks : ir.CompilerIrBlockList
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n  jump head\nhead:\n  branch %0, "
+            (if (= k 0)
+              "gone, side"
+              (if (= k 1)
+                "side, gone"
+                "side, done"))
+            "\nside:\n  "
+            (if (= k 2)
+              "jump gone"
+              "branch %1, head, back")
+            "\nback:\n  "
+            (if (= k 3)
+              "branch %1, gone, away"
+              "jump head")
+            "\ndone:\n  return %2"))]
+      [order : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+      [pos : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+      [void : (__tl_dyn-array bool) (__tl_make-array bool 5)]
+      (for [bi (iterator.range 0 5)]
+        (set! (array-ref void bi) (and (= bi 2) (= k 2))))
+      (match (& blocks)
+        [(Array seq)
+          (for [bi (iterator.range 0 5)]
+            (match (& (array-ref seq.slots bi))
+              [(Block l _) (lmap.insert-ref! (&mut lbls) l bi)]))
+          (mir_leaf.layout-blocks-core!
+            seq
+            (& (__tl_make-array i64 0))
+            -1
+            (& lbls)
+            (& (__tl_make-array bool 0))
+            (& void)
+            false
+            (&mut order)
+            (&mut pos))])
+      (for [p (iterator.range 0 5)]
+        (test.assert-i64-eq
+          (array-ref pos (array-ref order p))
+          p
+          "every block is laid out once")))))
 
 (test
   mir-block-layout-sinks-noreturn-block

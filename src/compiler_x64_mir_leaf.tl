@@ -21151,6 +21151,16 @@
           (set! (array-ref f.odds (+ e 1)) (- 1024 p)))]
       [_ unit])))
 
+;; Add the edge to the block of label `l`. A label that names no block has no
+;; edge here: emission reports it.
+(define (push-edge!
+  [dst : (&mut tail_ends.Vec)]
+  [lbls : (& lmap.Map)]
+  [l : i64]) : unit
+  (let
+    [t : i64 (lbl-of lbls l)]
+    (when (>= t 0) (tail_ends.push-ref! dst t))))
+
 ;; The edges of `seq`, its blocks in reverse postorder (those the entry does
 ;; not reach first) and the blocks that only lead to an abort or a cold call.
 ;; `void` blocks jump on without any code: past one arm of a branch, the other
@@ -21188,15 +21198,15 @@
                   false]
                 [_ true]))))
         (match last
-          [(Jump t) (tail_ends.push-ref! (&mut dst) (lbl-of lbls t))]
+          [(Jump t) (push-edge! (&mut dst) lbls t)]
           [(or (Branch _ t u) (TotalEnumBranch _ t u))
-            (tail_ends.push-ref! (&mut dst) (lbl-of lbls t))
-            (when (!= t u) (tail_ends.push-ref! (&mut dst) (lbl-of lbls u)))]
+            (push-edge! (&mut dst) lbls t)
+            (when (!= t u) (push-edge! (&mut dst) lbls u))]
           [(or (Switch _ _ cases dl _) (TotalEnumSwitch _ _ cases dl _))
-            (tail_ends.push-ref! (&mut dst) (lbl-of lbls dl))
+            (push-edge! (&mut dst) lbls dl)
             (for [k (it.range 0 cases.len)]
               (match (ir.compiler-ir-switch-case-seq-borrow cases k)
-                [(Case _ cl) (tail_ends.push-ref! (&mut dst) (lbl-of lbls cl))]))]
+                [(Case _ cl) (push-edge! (&mut dst) lbls cl)]))]
           [_ unit])))
     (set! (array-ref off n) dst.len)
     (for [b (it.range 0 (array-length void))]
@@ -21612,13 +21622,17 @@
           (= (blk-instrs seq bi).len 1)
           (match (blk-only seq (& (deref ctx)) bi)
             [(Jump t)
-              (not
-                (phi-edge-moves?
-                  (& (deref ctx))
-                  pi
-                  seq
-                  (blk-label seq bi)
-                  (lbl-blk (& (deref ctx)) t)))]
+              (let
+                [d : i64 (lbl-blk (& (deref ctx)) t)]
+                (and
+                  (>= d 0)
+                  (not
+                    (phi-edge-moves?
+                      (& (deref ctx))
+                      pi
+                      seq
+                      (blk-label seq bi)
+                      d))))]
             [_ false]))))
     (set!
       ctx.flow
