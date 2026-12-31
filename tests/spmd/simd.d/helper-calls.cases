@@ -72,17 +72,37 @@ match leaq [0-9]*\(%rsp\), %r10
 contains call _tl___tl_spmd_ret_varying_
 contains .Lmir_fn_end
 
-# The scalar backend's helpers and their callers are typed MIR: `.Lmir_fn_end`
-# is only there.
+# The scalar backend calls the ordinary helpers, without a private copy. They
+# and their callers are typed MIR: `.Lmir_fn_end` is only there.
 case scalar-helper-typed
 source tests/spmd/helper_calls.tl
 opt 0 1 2 s
 mode scalar
 args --debug
-in fn _tl_helper_calls_fill
-contains call _tl___tl_lambda_helper_calls_fill_
+not-contains __tl_lambda_
+in fn _tl_helper_calls_leaf
 contains .Lmir_fn_end
-in fn _tl___tl_lambda_helper_calls_fill_0
+in fn _tl_helper_calls_tail
+contains call _tl_helper_calls_leaf
+contains .Lmir_fn_end
+
+case scalar-helper-caller-typed
+source tests/spmd/helper_calls.tl
+opt 0 1 2
+mode scalar
+args --debug
+in fn _tl_helper_calls_fill
+contains call _tl_helper_calls_tail
+contains .Lmir_fn_end
+
+# At -Os the loop is inlined into `main`.
+case scalar-helper-caller-typed-os
+source tests/spmd/helper_calls.tl
+opt s
+mode scalar
+args --debug
+in fn main
+contains call _tl_helper_calls_tail
 contains .Lmir_fn_end
 
 # A dispatch variant with vector code is typed MIR in its own width, whatever

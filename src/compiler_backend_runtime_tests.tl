@@ -934,6 +934,156 @@
         "profile counters use ELF TLS on Linux and TEB TLS slots on Windows, gated on profile"))))
 
 (test
+  compiler-backend-runtime-compact-alloc-selection
+  ;; Mode 1 is an open image, mode 8 the runtime of the -Os stdlib archive.
+  (for [mode (iterator.range 0 9)]
+    (let
+      [features
+        (runtime_common.CompilerBackendRuntimeFeatures
+          true
+          true
+          true
+          (= mode 3)
+          (= mode 4)
+          false
+          (= mode 5)
+          (= mode 6)
+          (if (= mode 7)
+            95
+            31))]
+      [body
+        (be_data.compiler-backend-runtime-functions-for-target
+          (be_state.CompilerBackendTarget.Linux)
+          features
+          (and (!= mode 1) (!= mode 8))
+          (!= mode 2)
+          (= mode 8)
+          true)]
+      (test.assert-true
+        (and
+          (=
+            (string.contains
+              (& body)
+              "tl_alloc_zeroed:\n    pushq %rdi\n    call tl_alloc\n")
+            (or (= mode 0) (= mode 8)))
+          (=
+            (string.contains (& body) ".L_tl_alloc_zeroed_bulk:")
+            (and (!= mode 0) (!= mode 8))))
+        "only ordinary closed size builds and the archive share the allocator"))))
+
+(test
+  compiler-backend-runtime-arena-sanitizer-variants
+  (let
+    [mode : i64 0]
+    (while (< mode 4)
+      (let
+        [features : runtime_common.CompilerBackendRuntimeFeatures
+          (runtime_common.CompilerBackendRuntimeFeatures
+            true
+            true
+            true
+            (!= (bit-and mode 1) 0)
+            (!= (bit-and mode 2) 0)
+            false
+            false
+            false
+            ;; Every runtime leaf except the global allocator (32); 64 is the
+            ;; arena sanitizer entry.
+            95)]
+        [linux : String
+          (runtime_linux.compiler-backend-runtime-functions-for-executable
+            (& features)
+            false
+            false)]
+        [windows : String
+          (runtime_windows.compiler-backend-runtime-functions-for-executable
+            (& features)
+            false
+            true)]
+        (test.assert-true
+          (string.contains (& linux) "tl_arena_sanitize_enable:")
+          "Linux selects the sanitizer entry")
+        (test.assert-true
+          (string.contains (& linux) "movq $28, %rax")
+          "Linux quarantine discards resident pages")
+        (test.assert-true
+          (string.contains (& linux) "movq $10, %rax")
+          "Linux quarantine makes retired mappings inaccessible")
+        (test.assert-false
+          (string.contains (& linux) "movq $11, %rax")
+          "Linux retirement never releases quarantined address ranges")
+        (test.assert-true
+          (string.contains (& windows) "tl_arena_sanitize_enable:")
+          "Windows selects the sanitizer entry")
+        (test.assert-true
+          (string.contains (& windows) "movq $0x4000, %r8")
+          "Windows quarantine decommits without releasing the reservation")
+        (test.assert-true
+          (string.contains (& windows) "rep stosb")
+          "Windows poisons in-segment rewind ranges")
+        (test.assert-true
+          (and
+            (string.contains (& windows) "jz .L_tl_arena_destroy_win_oom\n")
+            (string.contains (& windows) "jz .L_tl_region_reset_win_oom\n"))
+          "VirtualFree failures share an abort call within each function")
+        (set! mode (+ mode 1))))))
+
+(define (compiler-backend-runtime-test-fallthroughs
+  [profile : bool]
+  [arena-debug : bool]
+  [startup-profile : bool]
+  [extra-features : bool]) : unit
+  (let
+    [features : runtime_common.CompilerBackendRuntimeFeatures
+      (runtime_common.CompilerBackendRuntimeFeatures
+        true
+        extra-features
+        true
+        arena-debug
+        profile
+        extra-features
+        startup-profile
+        extra-features
+        63)]
+    [linux : String
+      (runtime_linux.compiler-backend-runtime-functions-for-executable
+        (& features)
+        false
+        false)]
+    [windows : String
+      (runtime_windows.compiler-backend-runtime-functions-for-executable
+        (& features)
+        false
+        true)]
+    (test.assert-true
+      (and
+        (string.contains
+          (& linux)
+          "jnz .L_tl_region_reset_find\n.L_tl_region_reset_invalid:\n    jmp tl_region_abort\n")
+        (string.contains
+          (& linux)
+          "syscall\n    movq %r10, %r9\n    jmp .L_tl_region_reset_drop_newer\n"))
+      "Linux reset branches directly after a failed search or unmap")
+    (test.assert-true
+      (and
+        (string.contains
+          (& windows)
+          "call tl_windows_allocation_abort\n.L_tl_alloc_abort:")
+        (string.contains
+          (& windows)
+          "jnz .L_tl_region_reset_win_find\n.L_tl_region_reset_win_invalid:")
+        (string.contains (& windows) "incq %rbx\n.L_tl_argv_copy:"))
+      "Windows emits allocation, reset and argv fallthroughs directly")))
+
+(test
+  compiler-backend-runtime-fallthroughs
+  (compiler-backend-runtime-test-fallthroughs false false false false)
+  (compiler-backend-runtime-test-fallthroughs false true false false)
+  (compiler-backend-runtime-test-fallthroughs true false false false)
+  (compiler-backend-runtime-test-fallthroughs true false true false)
+  (compiler-backend-runtime-test-fallthroughs true true true true))
+
+(test
   compiler-backend-shared-object-profile-tls-rewrite
   (match (be_data.compiler-backend-shared-object-tls-line
     "    addq $8, %fs:tl_profile_alloc_total_bytes@tpoff"

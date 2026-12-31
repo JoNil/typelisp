@@ -1207,7 +1207,7 @@ bounded_pool_run_job() {
                 write_package "$RUN/pkgd"
                 build "$1" --manifest-path "$RUN/pkgd/typelisp.pkg" --no-prebuilt-stdlib --release --debug
                 ;;
-            sysroot) scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target windows-x86_64 --jobs "$POOL_JOBS" ;;
+            sysroot) scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target windows-x86_64 ;;
             hydrated) check_hydrated ;;
             sysroot-arena) check_sysroot_arena ;;
             generations) check_generations ;;

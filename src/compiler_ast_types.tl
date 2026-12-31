@@ -193,16 +193,7 @@
 ;; generated and IR-owned ids are non-renderable and therefore remain distinct
 ;; even when their display text matches a qualified source name.
 (define (ast-nominal-name-id-key [name-id : i64]) : i64
-  (if (not (ci.intern-renderable-id? name-id))
-    name-id
-    (if (ci.intern-qualified? name-id)
-      (let
-        [module-id : i64 (ci.intern-qualified-module-id name-id)]
-        [base-id : i64 (ci.intern-qualified-base-id name-id)]
-        (if (or (< module-id 0) (= module-id cbi.compiler-builtin-id-fix-empty))
-          base-id
-          (ci.intern-composite-pair-id module-id base-id)))
-      name-id)))
+  (ci.intern-nominal-name-key-id name-id cbi.compiler-builtin-id-fix-empty))
 
 ;; Nominal AST nodes carry either a parser intern id or a structural module/name
 ;; id. Rendering must decode the latter instead of indexing the intern pool with

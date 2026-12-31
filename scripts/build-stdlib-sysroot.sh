@@ -3,7 +3,7 @@ set -eu
 
 # usage:
 #   scripts/build-stdlib-sysroot.sh <compiler> <out-dir> \
-#       [--target <linux-x86_64|windows-x86_64>] [--opt-level <0|1|2>] [--jobs <N>]
+#       [--target <linux-x86_64|windows-x86_64>] [--opt-level <0|1|2>]
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -23,7 +23,6 @@ in <out-dir>/lib/<triple>.
 Options:
   --target <linux-x86_64|windows-x86_64>  Target platform (default: host target)
   --opt-level <0|1|2>                     Optimization level of libstdlib.a (default: 2)
-  --jobs <N>                              Maximum concurrent module assemblies (default: 1)
 EOF
 }
 
@@ -38,7 +37,6 @@ shift 2
 
 TARGET=$NL_BOOTSTRAP_TARGET
 OPT_LEVEL=2
-JOBS=${TYPELISP_SYSROOT_JOBS:-}
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -50,11 +48,6 @@ while [ "$#" -gt 0 ]; do
         --opt-level)
             [ "$#" -ge 2 ] || { usage; exit 2; }
             OPT_LEVEL=$2
-            shift 2
-            ;;
-        --jobs)
-            [ "$#" -ge 2 ] || { usage; exit 2; }
-            JOBS=$2
             shift 2
             ;;
         -h | --help)
@@ -86,14 +79,6 @@ case "$OPT_LEVEL" in
     0 | 1 | 2) ;;
     *)
         echo "build-stdlib-sysroot: unsupported opt-level: $OPT_LEVEL" >&2
-        exit 2
-        ;;
-esac
-
-: "${JOBS:=1}"
-case "$JOBS" in
-    '' | *[!0-9]* | 0*)
-        echo "build-stdlib-sysroot: --jobs must be a positive integer: $JOBS" >&2
         exit 2
         ;;
 esac
@@ -154,8 +139,8 @@ prepare_builder() {
     if [ -x "$BUILDER_BIN" ]; then return 0; fi
     # The builder compile runs for minutes; a lane that waits on this cache
     # while another lane compiles the same tool must not give up on the lock.
-    # Only this wait is long: the module pool's and the publisher's locks keep
-    # the default, so a stuck pool lock fails in a minute, not fifteen. POSIX
+    # Only this wait is long: the publisher's lock keeps the default, so a
+    # stuck one fails in a minute, not fifteen. POSIX
     # leaves a prefix assignment to a function call free to persist.
     mkdir -p "$TOOL_CACHE/lock"
     POOL_LOCK_SECONDS=$BOUNDED_POOL_LOCK_SECONDS
@@ -211,14 +196,10 @@ mkdir -p "$OUT_DIR/lib"
 WORKDIR=$(mktemp -d "$OUT_DIR/lib/.stage.XXXXXX")
 PUBLISH_LOCK_HELD=0
 ROLLBACK=0
-BOUNDED_POOL_PIDS=
 cleanup() {
     status=$?
     keep_backups=0
     trap '' HUP INT TERM
-    if [ -n "$BOUNDED_POOL_PIDS" ]; then
-        bounded_pool_stop "$ASM_POOL"
-    fi
     if [ "$ROLLBACK" -eq 1 ]; then
         for file in $SYSROOT_FILES; do
             # A completed rename consumes its staged file. Check the source
@@ -247,75 +228,18 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-ASM_DIR="$WORKDIR/asm"
-PARTS="$WORKDIR/parts"
-MANIFEST="$WORKDIR/manifest.txt"
 STAGED="$WORKDIR/lib/$TRIPLE"
-TLI_TMP="$STAGED/stdlib.tli"
-mkdir -p "$ASM_DIR" "$ASM_DIR-s" "$ASM_DIR-d" "$PARTS" "$PARTS-s" "$PARTS-d" "$STAGED"
+mkdir -p "$STAGED"
 
-echo "[build-stdlib-sysroot] lowering and emitting per-module assembly ($TARGET, opt-level $OPT_LEVEL, producer=$PRODUCER_IDENTITY)"
-"$BUILDER_BIN" "$TLI_TMP" "$ASM_DIR" "$MANIFEST" "$TARGET" "$OPT_LEVEL" "$PRODUCER_IDENTITY"
-
-"$DEBUG_BUILDER" "$STAGED/stdlib-d.tli" "$ASM_DIR-d" "$MANIFEST-d" "$TARGET" debug "$PRODUCER_IDENTITY"
-[ -s "$TLI_TMP" ] && [ -s "$STAGED/stdlib-d.tli" ] || fail "build-stdlib-sysroot: missing interface"
-[ -s "$MANIFEST" ] && [ -s "$MANIFEST-s" ] && [ -s "$MANIFEST-d" ] ||
-    fail "build-stdlib-sysroot: builder emitted empty module manifest"
-
-# The -Os manifest lists crypto modules without assembly for them: both
-# archives carry the same object.
-assemble_member() {
-    if [ "$VARIANT" = -s ] && [ ! -e "$ASM_DIR$VARIANT/$1" ]; then
-        cp -- "$PARTS/$1" "$PARTS$VARIANT/$1"
-    elif [ "$VARIANT" = -d ]; then
-        "$DEBUG_BUILDER" --debug-member "$TARGET" "$ASM_DIR-d" "$1" "$PARTS-d/$1"
-    else
-        "$BUILDER_BIN" --member "$TARGET" "$ASM_DIR$VARIANT" "$1" "$PARTS$VARIANT/$1"
-    fi
-}
-
-bounded_pool_run_job() {
-    asm_group=0
-    for asm_member in $ASM_MEMBERS; do
-        asm_group=$((asm_group % ASM_WORKERS + 1))
-        [ "$asm_group" -eq "$1" ] || continue
-        [ ! -e "$ASM_POOL/abort" ] || return 1
-        assemble_member "$asm_member" </dev/null || {
-            asm_status=$?
-            echo "[sysroot-asm] $asm_member failed with status $asm_status" >&2
-            return "$asm_status"
-        }
-    done
-}
+echo "[build-stdlib-sysroot] lowering and emitting libstdlib.a, libstdlib-s.a and libstdlib-d.a ($TARGET, opt-level $OPT_LEVEL, producer=$PRODUCER_IDENTITY)"
+"$BUILDER_BIN" "$STAGED" "$TARGET" "$OPT_LEVEL" "$PRODUCER_IDENTITY"
+"$DEBUG_BUILDER" "$STAGED" "$TARGET" debug "$PRODUCER_IDENTITY"
+for file in $SYSROOT_FILES; do
+    [ -s "$STAGED/$file" ] || fail "build-stdlib-sysroot: builder emitted no $file"
+done
 
 for VARIANT in "" -s -d; do
-    echo "[build-stdlib-sysroot] assembling libstdlib$VARIANT.a modules (jobs=$JOBS)"
-    ASM_QUEUE="$WORKDIR/asm-pool$VARIANT.queue"
-    ASM_POOL="$WORKDIR/asm-pool$VARIANT"
-    BOUNDED_POOL_LABEL=sysroot-asm
-    awk '{print $0 "|1"}' "$MANIFEST$VARIANT" > "$ASM_QUEUE"
-    bounded_pool_require_queue "$JOBS" "$ASM_QUEUE"
-    ASM_MEMBERS=$(cut -d'|' -f1 "$ASM_QUEUE")
-    printf '%s\n' "$ASM_MEMBERS" | cmp -s - "$MANIFEST$VARIANT" ||
-        fail "build-stdlib-sysroot: invalid module manifest"
-
-    ASM_WORKERS=0
-    for asm_member in $ASM_MEMBERS; do
-        ASM_WORKERS=$((ASM_WORKERS + 1))
-        printf '%s|1\n' "$ASM_WORKERS"
-        [ "$ASM_WORKERS" != "$JOBS" ] || break
-    done > "$ASM_QUEUE.groups"
-    bounded_pool_init "$ASM_POOL" "$ASM_WORKERS" "$ASM_QUEUE.groups"
-    trap ': > "$ASM_POOL/abort"' HUP INT TERM
-    bounded_pool_start "$ASM_POOL" "$ASM_WORKERS"
-    trap 'exit 1' HUP INT TERM
-    bounded_pool_join "$ASM_POOL"
-
     LIB_TMP="$STAGED/libstdlib$VARIANT.a"
-    echo "[build-stdlib-sysroot] archiving deterministic libstdlib$VARIANT.a ($TARGET)"
-    "$BUILDER_BIN" --archive "$TARGET" "$PARTS$VARIANT" "$MANIFEST$VARIANT" "$LIB_TMP"
-    [ -s "$LIB_TMP" ] || fail "build-stdlib-sysroot: archiver emitted empty libstdlib$VARIANT.a"
-
     if [ "$TARGET" = linux-x86_64 ] && command -v nm >/dev/null 2>&1; then
         SYSROOT_NM=nm
     elif [ "$TARGET" = windows-x86_64 ] && command -v llvm-nm >/dev/null 2>&1; then
