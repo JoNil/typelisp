@@ -10530,31 +10530,35 @@
       (string.eq normalized compiler-load-clone-prelude-path)
       (string.eq normalized compiler-load-comptime-prelude-path))))
 
-;; A rootless prelude reads its modules from the embedded stdlib, whose inline
-;; tests are blanked (#8713), and a named source with the same canonical path
-;; is then deduplicated against that copy (#8813). For such a source that no
-;; configured root resolves, add the source's own stdlib root so the prelude
-;; reads the named file. Other paths keep `roots` unchanged.
-(define (compiler-load-roots-with-implicit-prelude-source
-  [path : (& path str)]
-  [roots : svec.Vec]) : svec.Vec
+;; The prelude module `stdlib/<name>.tl` that the file PATH is an unchanged copy
+;; of, or "" when it is none or a root of ROOTS supplies that module. Nothing but
+;; a root gives such a file or its directory stdlib rights (#13333).
+(define (compiler-load-unrooted-prelude-module
+  [path : (& str)]
+  [roots : (& svec.Vec)]) : String
   (let
-    [n : String (compiler-load-normalize-path path)]
-    [st (& compiler-load-active-session-state)]
+    [state (& compiler-load-active-session-state)]
+    [cwd (& (compiler-load-session-invocation-paths-ref state).cwd)]
+    [full : String (compiler-load-canonical-path-at cwd path)]
+    [start : i64 (string.string-length (& (compiler-load-dirname (& full))))]
+    [module : String
+      (str_cat.str-cat
+        "stdlib/"
+        (string.substring
+          (& full)
+          start
+          (- (string.string-length (& full)) start)))]
     (if (and
-      (compiler-load-implicit-prelude-module-path? (& n))
+      (compiler-load-implicit-prelude-module-path? (& module))
+      (compiler-load-path-suffix? (& full) (& module))
       (match (compiler-load-resolve-stdlib-root
-        (& (compiler-load-stdlib-suffix (& n)))
-        (& roots))
+        (& (compiler-load-stdlib-suffix (& module)))
+        roots)
         [(RootAbsent) true]
         [_ false])
-      (compiler-load-stdlib-equiv? st (& n) path))
-      ;; Copy first: callers share one `roots` across sources, and pushing
-      ;; would publish this source's root (and its arena) to the next one.
-      (compiler-load-string-vec-push-copy
-        (svec.clone-vec (& roots))
-        (string.substring (& n) 0 7))
-      roots)))
+      (compiler-load-stdlib-equiv? state (& module) path))
+      module
+      "")))
 
 ;; Note the stdlib ROOTS of a load, which starts with its prelude. One that is no
 ;; readable directory supplies nothing, and another stdlib would be in use

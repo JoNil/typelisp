@@ -290,9 +290,10 @@ stdlib modules.
 Checking a stdlib file by name reads that file. When no root supplies the module,
 the file `stdlib/<name>.tl` is then also the `stdlib.<name>` its importers get,
 and an error when a root supplies another file as that module.
-`typelisp test` on one of the files that every program loads (`runtime.tl`,
-`core_macros.tl`, `comptime.tl` or `clone.tl` in `stdlib/`) reads the rest of the
-stdlib from that directory too.
+`typelisp test` on an unchanged copy of one of the files that every program loads
+(`runtime.tl`, `core_macros.tl`, `comptime.tl` or `clone.tl` in `stdlib/`) needs a
+root that supplies it, also when the file belongs to a package: run
+`typelisp test stdlib/core_macros.tl --stdlib-root stdlib`.
 
 A static library archives code from its package source set. When one of its
 runtime references uses a custom module outside that source set, the consuming

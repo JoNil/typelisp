@@ -1620,7 +1620,6 @@
   [runtime-index : be_state.CompilerBackendRuntimeIndex]
   [program-index : be_state.CompilerBackendProgramIndex]
   [spans : compiler_ir_types.CompilerSourceSpans]
-  [globals-buf : text_buf.TextBuf]
   [collections : be_state.CompilerBackendProgramCollections]
   [emit-entry : bool]
   [crt-entry : bool]
@@ -1734,7 +1733,6 @@
             uses-tail-mask-table
             uses-f64-neg
             uses-f32-neg
-            globals-buf
             emit-entry
             runtime-member?
             crt-entry)]
@@ -1840,6 +1838,16 @@
             [(Ok with-functions)
               (begin
                 (compiler-backend-cold-callees-clear!)
+                ;; Before the check for optional functions below.
+                (when
+                  (and inline-runtime? target-policy.linux)
+                  (mir_entry.commit-linux-runtime!
+                    (mir_obj.mir-data-sink-from-address sink)
+                    (& runtime-features)
+                    (be_state.compiler-backend-state-closed-executable?
+                      backend-state)
+                    archive-runtime?
+                    ".L_tl_null_arena"))
                 (cfg
                   compile-profile
                   (be_state.compiler-backend-profile-finish
@@ -2208,7 +2216,7 @@
                   (& globals)
                   (& externs)
                   program-index)
-                  [(Ok globals-buf)
+                  [(Ok _)
                     (begin
                       (cfg
                         compile-profile
@@ -2243,7 +2251,6 @@
                             runtime-index
                             program-index
                             spans
-                            globals-buf
                             collections
                             emit-entry
                             crt-entry
@@ -2420,13 +2427,7 @@
             (cond
               [(be_state.compiler-backend-state-emission-target-policy
                   backend-state).shared-object
-                (if (=
-                  (be_state.compiler-backend-state-mir-data-sink-address
-                    backend-state)
-                  0)
-                  (be_data.compiler-backend-shared-object-assembly
-                    (text_buf.render final))
-                  (Ok final))]
+                (Ok final)]
               ;; COFF retains its runtime fragments and unwind records.
               [(and
                   (be_state.compiler-backend-state-closed-executable?

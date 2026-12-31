@@ -492,86 +492,7 @@ PFX_unmap:
 (define (compiler-backend-runtime-linux-arena-functions-base
   [profile : bool]
   [arena-debug : bool]) : String
-  ;; The native entry and each clone worker install a fresh zeroed TLS mapping.
-  ;; Place the thread pointer at the last 16-byte boundary inside the 4096-byte
-  ;; mapping. Negative TPOFF words precede it, and FS:0 holds the self pointer.
   (str_cat.str-cat
-    "    .globl tl_thread_init
-    .type tl_thread_init,@function
-tl_thread_init:
-    movl $4096, %esi
-    xorl %edi, %edi
-    movl $3, %edx
-    movl $0x22, %r10d
-    movq $-1, %r8
-    xorl %r9d, %r9d
-    movl $9, %eax
-    syscall
-    testq %rax, %rax
-    js .L_tl_thread_init_abort
-    leaq 4080(%rax), %rsi
-    movq %rsi, 0(%rsi)
-    movl $0x1002, %edi
-    movl $158, %eax
-    syscall
-    testq %rax, %rax
-    js .L_tl_thread_init_abort
-    leaq .L_tl_null_arena(%rip), %rsi
-    movq %rsi, %fs:tl_current_arena@tpoff
-    ret
-.L_tl_thread_init_abort:
-    movl $231, %eax
-    movl $134, %edi
-    syscall
-    .size tl_thread_init, . - tl_thread_init
-
-    .globl tl_thread_local_word_addr
-    .type tl_thread_local_word_addr,@function
-tl_thread_local_word_addr:
-    movq %fs:0, %rax
-    addq $tl_thread_local_word@tpoff, %rax
-    ret
-    .size tl_thread_local_word_addr, . - tl_thread_local_word_addr
-
-    .globl tl_linux_clone
-    .type tl_linux_clone,@function
-tl_linux_clone:
-    cmpq $48, %rsi
-    jb .L_tl_linux_clone_einval
-    testq %rcx, %rcx
-    jz .L_tl_linux_clone_einval
-    movq (%rcx), %rcx
-    andq $-16, %rsi
-    subq $32, %rsi
-    movq 0(%rcx), %r8
-    movq 8(%rcx), %r9
-    movq %r8, 0(%rsi)
-    movq %r9, 8(%rsi)
-    movq %rdx, 16(%rsi)
-    movq %rdx, %r10
-    xorq %rdx, %rdx
-    xorq %r8, %r8
-    movq $56, %rax
-    syscall
-    testq %rax, %rax
-    jnz .L_tl_linux_clone_parent
-    xorq %rbp, %rbp
-    pop %rax
-    pop %rdi
-    pop %rsi
-    addq $8, %rsp
-    call *%rax
-    movq %rax, %rdi
-    movq $60, %rax
-    syscall
-    ud2
-.L_tl_linux_clone_einval:
-    movq $-22, %rax
-.L_tl_linux_clone_parent:
-    ret
-    .size tl_linux_clone, . - tl_linux_clone
-
-"
     (runtime_common.compiler-backend-runtime-arena-basic-functions
       "%rdi"
       (& (compiler-backend-current-arena-load "%rax"))
@@ -1051,70 +972,6 @@ tl_tlci_call_macro_entry:
 
 ")
 
-(define (compiler-backend-runtime-backtrace-functions) : String
-  "    .hidden __start_tl_backtrace_map_data
-    .hidden __stop_tl_backtrace_map_data
-    .hidden __start_tl_backtrace_string_data
-    .hidden __stop_tl_backtrace_string_data
-    .globl tl_backtrace_map_begin
-    .type tl_backtrace_map_begin,@function
-tl_backtrace_map_begin:
-    leaq __start_tl_backtrace_map_data(%rip), %rax
-    ret
-    .size tl_backtrace_map_begin, . - tl_backtrace_map_begin
-
-    .globl tl_backtrace_map_end
-    .type tl_backtrace_map_end,@function
-tl_backtrace_map_end:
-    leaq __stop_tl_backtrace_map_data(%rip), %rax
-    ret
-    .size tl_backtrace_map_end, . - tl_backtrace_map_end
-
-    .globl tl_backtrace_string_begin
-    .type tl_backtrace_string_begin,@function
-tl_backtrace_string_begin:
-    leaq __start_tl_backtrace_string_data(%rip), %rax
-    ret
-    .size tl_backtrace_string_begin, . - tl_backtrace_string_begin
-
-    .globl tl_backtrace_string_end
-    .type tl_backtrace_string_end,@function
-tl_backtrace_string_end:
-    leaq __stop_tl_backtrace_string_data(%rip), %rax
-    ret
-    .size tl_backtrace_string_end, . - tl_backtrace_string_end
-
-    .globl tl_backtrace_frame_pointer
-    .type tl_backtrace_frame_pointer,@function
-tl_backtrace_frame_pointer:
-    movq %rbp, %rax
-    ret
-    .size tl_backtrace_frame_pointer, . - tl_backtrace_frame_pointer
-
-    .globl tl_backtrace_stack_low_get
-    .type tl_backtrace_stack_low_get,@function
-tl_backtrace_stack_low_get:
-    movq %fs:tl_backtrace_stack_low@tpoff, %rax
-    ret
-    .size tl_backtrace_stack_low_get, . - tl_backtrace_stack_low_get
-
-    .globl tl_backtrace_stack_high_get
-    .type tl_backtrace_stack_high_get,@function
-tl_backtrace_stack_high_get:
-    movq %fs:tl_backtrace_stack_high@tpoff, %rax
-    ret
-    .size tl_backtrace_stack_high_get, . - tl_backtrace_stack_high_get
-
-    .globl tl_backtrace_stack_set
-    .type tl_backtrace_stack_set,@function
-tl_backtrace_stack_set:
-    movq %rdi, %fs:tl_backtrace_stack_low@tpoff
-    movq %rsi, %fs:tl_backtrace_stack_high@tpoff
-    ret
-    .size tl_backtrace_stack_set, . - tl_backtrace_stack_set
-
-")
-
 ;; `tl_alloc_tail(end, delta)` (see runtime_common). A segment's usable end is
 ;; its fixed end, so a claim past it fails and the caller copies into a fresh
 ;; segment.
@@ -1242,9 +1099,6 @@ tl_alloc_zeroed:
         "")
       (if features.tlci-macro-entry
         (compiler-backend-runtime-tlci-macro-entry-functions)
-        "")
-      (if features.backtrace
-        (compiler-backend-runtime-backtrace-functions)
         "")
       (compiler-backend-runtime-bundle
         (and plain? (not sanitize?))
