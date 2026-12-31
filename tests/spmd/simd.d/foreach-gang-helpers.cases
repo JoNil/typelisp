@@ -210,6 +210,34 @@ file uniform.tl
     (% h 251)))
 end-file
 
+file paths.tl
+(defstruct Inner (a (__tl_dyn-array i64)))
+(defstruct Outer (y Inner))
+(define (put [a : (&mut (__tl_dyn-array i64))] [i : i64] [v : i64]) : unit (set! (array-ref a i) v))
+(define (put-in [t : (&mut Outer)] [i : i64] [v : i64]) : unit (set! (array-ref t.y.a i) v))
+(define (get [a : (& (__tl_dyn-array i64))] [i : i64]) : i64
+  (+ (+ (+ (+ (+ (+ (+ (array-ref a i) 1) 2) 3) 4) 5) 6) 7))
+(define (get-in [t : (& Outer)] [i : i64]) : i64
+  (+ (+ (+ (+ (+ (+ (+ (array-ref t.y.a i) 1) 2) 3) 4) 5) 6) 7))
+(define (run [t : (&mut Outer)] [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [x : i64 (cfg read-field (array-ref t.y.a i) (cfg read-param (get (& t.y.a) i) (get-in t i)))]
+      (cfg store-field (set! (array-ref t.y.a i) (+ x 5)) (cfg store-param (put (&mut t.y.a) i (+ x 5)) (put-in t i (+ x 5))))
+      (set! (array-ref o i)
+        (+ (* 1000 x) (cfg read-field (array-ref t.y.a i) (cfg read-param (get (& t.y.a) i) (get-in t i))))))))
+(define (main) : i64
+  (let [t : Outer (Outer (Inner (__tl_make-array i64 23)))] [o : (__tl_dyn-array i64) (__tl_make-array i64 23)]
+       [k : i64 0] [h : i64 (cfg read-field 0 28)]
+    (while (< k 23) (set! (array-ref t.y.a k) (* k 3)) (set! k (+ k 1)))
+    (run (&mut t) (&mut o) 21)
+    (set! k 0)
+    (while (< k 21)
+      (let [x : i64 (+ (* k 3) h)]
+        (when (!= (array-ref o k) (+ (* 1000 x) (+ x (+ h 5)))) (return (+ k 1))))
+      (set! k (+ k 1)))
+    42))
+end-file
+
 # Several returns under a varying `if`; arguments with an effect, from left to right in
 # the active lanes; a unit helper; a store behind a read of the next element, both in a
 # helper; names that three modules share; six levels that each call the next one twice.
@@ -274,6 +302,42 @@ mode avx2
 in fn _tl_uniform_run
 contains foreach_gang_ready
 count = 3 vpcmpeqd %ymm0, %ymm0, %ymm0
+
+# An array read before and after a store to it, each through a helper's own parameter, a
+# helper that takes the struct around it, or its field in the loop itself.
+case gang-helper-paths-read-field-store-{{each}}
+source {{work}}/paths.tl
+each param outer
+args --cfg read-field --cfg store-{{each}}
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case gang-helper-paths-read-param-store-{{each}}
+source {{work}}/paths.tl
+each field param outer
+args --cfg read-param --cfg store-{{each}}
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case gang-helper-paths-read-outer-store-{{each}}
+source {{work}}/paths.tl
+each field param outer
+args --cfg read-outer --cfg store-{{each}}
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case gang-helper-paths-gang-{{each}}
+source {{work}}/paths.tl
+each field param outer
+args --cfg read-param --cfg store-{{each}}
+mode sse2 avx2 avx512
+opt 0
+do compile
+in fn _tl_paths_run
+contains foreach_gang_ready
 
 # Each iteration reads what the last one stored.
 case gang-helper-behind
