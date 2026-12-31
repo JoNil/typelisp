@@ -416,6 +416,9 @@
                           (ci.intern-source-name-session-handle
                             (ci.intern-source-name-session-from-state
                               (& intern-state)))]
+                        (tc_core.tc-obs-rows!
+                          (tc_core.tc-job-state-semantic-observer job-state).address
+                          (& final-paths))
                         (ffi_abi.ffi-abi-validate-checked-result
                           (tc_core.typecheck-compiler-specialized-program-with-paths-checked-cache-with-pools-and-source-names-and-prefix-cache-state-and-intern-state
                             load-state

@@ -1,14 +1,14 @@
 ;; compiler_backend_copy_thunks.tl - Shared thunks for fixed-size memory
-;; copies: their sizes, registry and text.
+;; copies: their sizes, registry and code.
+(import compiler_abi as abi)
 (import compiler_backend_state as be_state)
+(import compiler_x64_mir_object as mir_obj)
 (import stdlib.arena)
 (import stdlib.iterator)
-(import stdlib.text_buf)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as backend_string_i64_map)
 (import stdlib.string)
 (import compiler_str_cat as str_cat)
-(import compiler_owned_view as owned_view)
 
 (define (compiler-backend-copy-chunk-size [remaining : i64]) : i64
   (cond [(>= remaining 8) 8] [(>= remaining 4) 4] [(>= remaining 2) 2] [else 1]))
@@ -33,20 +33,20 @@
       (deref (be_state.compiler-backend-state-ptr state)).copy-thunks
       thunks)))
 
-(define (compiler-backend-state-copy-thunk-bodies
+(define (compiler-backend-state-copy-thunk-keys
   [state : be_state.CompilerBackendState]) : (__tl_dyn-array String)
   (let
     [data : be_state.CompilerBackendStateData
       (be_state.compiler-backend-state-data state)]
-    data.copy-thunk-bodies))
+    data.copy-thunk-keys))
 
-(define (compiler-backend-state-set-copy-thunk-bodies!
+(define (compiler-backend-state-set-copy-thunk-keys!
   [state : be_state.CompilerBackendState]
-  [bodies : (__tl_dyn-array String)]) : unit
+  [keys : (__tl_dyn-array String)]) : unit
   (unsafe
     (set!
-      (deref (be_state.compiler-backend-state-ptr state)).copy-thunk-bodies
-      bodies)))
+      (deref (be_state.compiler-backend-state-ptr state)).copy-thunk-keys
+      keys)))
 
 (define (compiler-backend-state-copy-thunk-count
   [state : be_state.CompilerBackendState]) : i64
@@ -79,13 +79,13 @@
           (array-ref counts bucket)
           0)))))
 
-;; Arena for the registry's map and the keys and bodies it holds. It is
+;; Arena for the registry's map and the keys it holds. It is
 ;; created on first use and rewound by `compiler-backend-copy-thunks-reset!`,
 ;; so nothing registered for one program survives that program's emission.
 ;; The emit-time arenas cannot host the registry (they are rewound around
 ;; program composition, underneath it) and the state's long-lived lazy arena
 ;; must not either: its pages are never reclaimed, so every thunk table and
-;; body would still be live after the compile.
+;; key would still be live after the compile.
 (define (compiler-backend-copy-thunk-arena-ensure!
   [state : be_state.CompilerBackendState]) : arena.Arena
   (let
@@ -119,195 +119,90 @@
       [(LookupFound _) true]
       [(LookupMissing) false])))
 
-;; Emit the body of a canonical thunk for `remaining` bytes (`remaining % 4 == 0`)
-;; copying `0(src-reg)` -> `dst-bias(dst-reg)` using only `xmm-scratch`
-;; (`movups`, `movsd`, `movss`). Neither `src-reg`, `dst-reg`, flags, nor any
-;; other GP register is written.
-(define (compiler-backend-emit-copy-bytes-chunks-canonical
-  [dst-reg : (& str)]
-  [src-reg : (& str)]
-  [xmm-scratch : (& str)]
-  [offset : i64]
-  [remaining : i64]
-  [dst-bias : i64]) : String
-  (if (<= remaining 0)
-    ""
-    (let
-      [src-disp : String
-        (if (= offset 0)
-          ""
-          (string.int->string offset))]
-      [dst-off : i64 (+ offset dst-bias)]
-      [dst-disp : String
-        (if (= dst-off 0)
-          ""
-          (string.int->string dst-off))]
-      [chunk-xmm : String
-        (if (string.eq xmm-scratch "%xmm2-5")
-          (cond
-            [(< remaining 16) "%xmm2"]
-            [(= (bit-and (shr offset 4) 3) 0) "%xmm2"]
-            [(= (bit-and (shr offset 4) 3) 1) "%xmm3"]
-            [(= (bit-and (shr offset 4) 3) 2) "%xmm4"]
-            [else "%xmm5"])
-          (string.copy xmm-scratch))]
-      (cond
-        [(>= remaining 16)
-          (str_cat.str-cat
-            "    movups "
-            src-disp
-            "("
-            src-reg
-            "), "
-            chunk-xmm
-            "\n    movups "
-            chunk-xmm
-            ", "
-            dst-disp
-            "("
-            dst-reg
-            ")\n"
-            (compiler-backend-emit-copy-bytes-chunks-canonical
-              dst-reg
-              src-reg
-              xmm-scratch
-              (+ offset 16)
-              (- remaining 16)
-              dst-bias))]
-        [(>= remaining 8)
-          (str_cat.str-cat
-            "    movsd "
-            src-disp
-            "("
-            src-reg
-            "), "
-            chunk-xmm
-            "\n    movsd "
-            chunk-xmm
-            ", "
-            dst-disp
-            "("
-            dst-reg
-            ")\n"
-            (compiler-backend-emit-copy-bytes-chunks-canonical
-              dst-reg
-              src-reg
-              xmm-scratch
-              (+ offset 8)
-              (- remaining 8)
-              dst-bias))]
-        [else
-          (str_cat.str-cat
-            "    movss "
-            src-disp
-            "("
-            src-reg
-            "), "
-            chunk-xmm
-            "\n    movss "
-            chunk-xmm
-            ", "
-            dst-disp
-            "("
-            dst-reg
-            ")\n")]))))
-
 ;; Extract the exact XMM clobber bitmask (`1 << N` for `%xmmN`, rotating
-;; `%xmm2-5` range by leading byte count, 0 for an empty body, or -1
-;; fail-closed) from a canonical copy-thunk key (`bytes|src|dst|dst-bias|xmm`).
-(define (compiler-backend-copy-thunk-key-xmm-mask
-  [key : (& str)]
-  [body : (& str)]) : i64
-  (if (= (string.string-length body) 0)
-    0
+;; `%xmm2-5` range by leading byte count, or -1 fail-closed) from a canonical
+;; copy-thunk key (`bytes|src|dst|dst-bias|xmm`).
+(define (compiler-backend-copy-thunk-key-xmm-mask [key : (& str)]) : i64
+  (let
+    [klen : i64 (string.string-length key)]
+    [data : (Ptr u8)
+      (unsafe
+        (string-data key))]
+    [bar : i64 (- klen 1)]
+    (while (and
+      (>= bar 0)
+      (!= (be_state.compiler-backend-peephole-byte-at data bar) 124))
+      (-= bar 1))
     (let
-      [klen : i64 (string.string-length key)]
-      [data : (Ptr u8)
-        (unsafe
-          (string-data key))]
-      [bar : i64 (- klen 1)]
-      (while (and
-        (>= bar 0)
-        (!= (be_state.compiler-backend-peephole-byte-at data bar) 124))
-        (-= bar 1))
-      (let
-        [s : i64 (+ bar 1)]
-        [len : i64 (- klen s)]
-        (cond
-          [(not
-              (and
-                (>= len 5)
-                (= (be_state.compiler-backend-peephole-byte-at data s) 37)
-                (=
-                  (be_state.compiler-backend-peephole-byte-at data (+ s 1))
-                  120)
-                (=
-                  (be_state.compiler-backend-peephole-byte-at data (+ s 2))
-                  109)
-                (=
-                  (be_state.compiler-backend-peephole-byte-at data (+ s 3))
-                  109)))
-            -1]
-          [(or (= len 5) (= len 6))
-            (let
-              [d0 : i64
-                (be_state.compiler-backend-peephole-byte-at data (+ s 4))]
-              (cond
-                [(or (< d0 48) (> d0 57)) -1]
-                [(= len 5) (shl 1 (- d0 48))]
-                [else
-                  (let
-                    [d1 : i64
-                      (be_state.compiler-backend-peephole-byte-at data (+ s 5))]
-                    (if (or (< d1 48) (> d1 57))
-                      -1
-                      (let
-                        [reg : i64 (+ (* (- d0 48) 10) (- d1 48))]
-                        (if (< reg 16)
-                          (shl 1 reg)
-                          -1))))]))]
-          [(and
-              (= len 7)
-              (= (be_state.compiler-backend-peephole-byte-at data (+ s 4)) 50)
-              (= (be_state.compiler-backend-peephole-byte-at data (+ s 5)) 45)
-              (= (be_state.compiler-backend-peephole-byte-at data (+ s 6)) 53))
-            (let
-              [i : i64 0]
-              [bytes : i64 0]
-              [ok : bool true]
-              (while (and
-                ok
-                (< i bar)
-                (!= (be_state.compiler-backend-peephole-byte-at data i) 124))
+      [s : i64 (+ bar 1)]
+      [len : i64 (- klen s)]
+      (cond
+        [(not
+            (and
+              (>= len 5)
+              (= (be_state.compiler-backend-peephole-byte-at data s) 37)
+              (= (be_state.compiler-backend-peephole-byte-at data (+ s 1)) 120)
+              (= (be_state.compiler-backend-peephole-byte-at data (+ s 2)) 109)
+              (= (be_state.compiler-backend-peephole-byte-at data (+ s 3)) 109)))
+          -1]
+        [(or (= len 5) (= len 6))
+          (let
+            [d0 : i64 (be_state.compiler-backend-peephole-byte-at data (+ s 4))]
+            (cond
+              [(or (< d0 48) (> d0 57)) -1]
+              [(= len 5) (shl 1 (- d0 48))]
+              [else
                 (let
-                  [ch : i64 (be_state.compiler-backend-peephole-byte-at data i)]
-                  (if (and (>= ch 48) (<= ch 57))
-                    (set!
-                      bytes
-                      (if (< bytes 64)
-                        (+ (* bytes 10) (- ch 48))
-                        64))
-                    (set! ok false)))
-                (+= i 1))
-              (cond
-                [(or
-                    (not ok)
-                    (= i 0)
-                    (<= bytes 0)
-                    (!= (be_state.compiler-backend-peephole-byte-at data i) 124))
-                  -1]
-                [(>= bytes 64) 60]
-                [(>= bytes 48) 28]
-                [(>= bytes 32) 12]
-                [else 4]))]
-          [else -1])))))
+                  [d1 : i64
+                    (be_state.compiler-backend-peephole-byte-at data (+ s 5))]
+                  (if (or (< d1 48) (> d1 57))
+                    -1
+                    (let
+                      [reg : i64 (+ (* (- d0 48) 10) (- d1 48))]
+                      (if (< reg 16)
+                        (shl 1 reg)
+                        -1))))]))]
+        [(and
+            (= len 7)
+            (= (be_state.compiler-backend-peephole-byte-at data (+ s 4)) 50)
+            (= (be_state.compiler-backend-peephole-byte-at data (+ s 5)) 45)
+            (= (be_state.compiler-backend-peephole-byte-at data (+ s 6)) 53))
+          (let
+            [i : i64 0]
+            [bytes : i64 0]
+            [ok : bool true]
+            (while (and
+              ok
+              (< i bar)
+              (!= (be_state.compiler-backend-peephole-byte-at data i) 124))
+              (let
+                [ch : i64 (be_state.compiler-backend-peephole-byte-at data i)]
+                (if (and (>= ch 48) (<= ch 57))
+                  (set!
+                    bytes
+                    (if (< bytes 64)
+                      (+ (* bytes 10) (- ch 48))
+                      64))
+                  (set! ok false)))
+              (+= i 1))
+            (cond
+              [(or
+                  (not ok)
+                  (= i 0)
+                  (<= bytes 0)
+                  (!= (be_state.compiler-backend-peephole-byte-at data i) 124))
+                -1]
+              [(>= bytes 64) 60]
+              [(>= bytes 48) 28]
+              [(>= bytes 32) 12]
+              [else 4]))]
+        [else -1]))))
 
-;; Register `key`'s thunk (its instruction text is `body`) and return the
-;; symbol to call. The index is the registration order, so the symbols and the
-;; emitted program text depend only on emission order.
+;; Register `key`'s thunk and return the symbol to call. The index is the
+;; registration order, so the symbols and the emitted program depend only on
+;; emission order.
 (define (compiler-backend-copy-thunk-register
   [key : String]
-  [body : String]
   [backend-state : be_state.CompilerBackendState]) : String
   (let
     [seen : backend_string_i64_map.Map
@@ -318,19 +213,16 @@
       [(LookupMissing)
         (let
           [index : i64 (compiler-backend-state-copy-thunk-count backend-state)]
-          [bodies : (__tl_dyn-array String)
-            (compiler-backend-state-copy-thunk-bodies backend-state)]
-          [xmm-mask : i64
-            (compiler-backend-copy-thunk-key-xmm-mask (& key) (& body))]
+          [keys : (__tl_dyn-array String)
+            (compiler-backend-state-copy-thunk-keys backend-state)]
+          [xmm-mask : i64 (compiler-backend-copy-thunk-key-xmm-mask (& key))]
           [masks : (__tl_dyn-array i64)
             (be_state.compiler-backend-state-copy-thunk-xmm-masks backend-state)]
-          (if (< index (array-length bodies))
-            (set! (array-ref bodies index) body)
+          (if (< index (array-length keys))
+            (set! (array-ref keys index) (string.copy (& key)))
             (begin
-              (__tl_array-push! bodies body)
-              (compiler-backend-state-set-copy-thunk-bodies!
-                backend-state
-                bodies)))
+              (__tl_array-push! keys (string.copy (& key)))
+              (compiler-backend-state-set-copy-thunk-keys! backend-state keys)))
           (if (< index (array-length masks))
             (set! (array-ref masks index) xmm-mask)
             (begin
@@ -345,33 +237,124 @@
             (+ index 1))
           (str_cat.str-cat "tl_copy_chunks_" (string.int->string index)))])))
 
-;; The emission's thunk text, in registration order, as a run of leaf
-;; functions in the ordinary executable section. Debug/backtrace emissions
-;; never register a thunk, so no `.cfi` or backtrace row describes code whose
-;; crash site has no source line.
-(define (compiler-backend-copy-thunk-text
-  [program-index : be_state.CompilerBackendProgramIndex]) : String
-  (if (<=
-    (compiler-backend-state-copy-thunk-count program-index.backend-state)
-    0)
-    ""
-    (let
-      [bodies : (__tl_dyn-array String)
-        (compiler-backend-state-copy-thunk-bodies program-index.backend-state)]
-      [buf : text_buf.TextBuf (text_buf.append (text_buf.empty) "    .text\n")]
-      (for [index
-        (iterator.range
+;; The integer that starts at `start` of `text`.
+(define (parse-decimal [text : (& str)] [start : i64]) : i64
+  (let
+    [negative? : bool (= (string.string-ref text start) '-')]
+    [at : i64 start]
+    [value : i64 0]
+    (when negative? (+= at 1))
+    (while (and
+      (< at (string.string-length text))
+      (>= (string.string-ref text at) '0')
+      (<= (string.string-ref text at) '9'))
+      (set!
+        value
+        (+ (* value 10) (- (cast (string.string-ref text at) : i64) 48)))
+      (+= at 1))
+    (if negative?
+      (- 0 value)
+      value)))
+
+;; Commit the leaf function `tl_copy_chunks_<index>` that `key` describes: it
+;; copies 0(src) to bias(dst) in 16, 8 and 4 byte chunks and writes the
+;; key's XMM registers only, neither another register nor the flags.
+(define (commit-copy-thunk!
+  [sink : mir_obj.MirDataSinkHandle]
+  [index : i64]
+  [key : (& str)]) : unit
+  (let
+    [src-at : i64 (+ (string.index-of-byte key 0 124) 1)]
+    [dst-at : i64 (+ (string.index-of-byte key src-at 124) 1)]
+    [bias-at : i64 (+ (string.index-of-byte key dst-at 124) 1)]
+    [xmm-at : i64 (+ (string.index-of-byte key bias-at 124) 1)]
+    [size : i64 (parse-decimal key 0)]
+    ;; Owned text: a string view's header stays allocated for the whole process.
+    [src : i64
+      (abi.compiler-abi-gp-register-id-from-spelling
+        (& (string.substring key src-at (- (- dst-at src-at) 1))))]
+    [dst : i64
+      (abi.compiler-abi-gp-register-id-from-spelling
+        (& (string.substring key dst-at (- (- bias-at dst-at) 1))))]
+    [bias : i64 (parse-decimal key bias-at)]
+    ;; `%xmm2-5` rotates through four registers.
+    [xmm : i64 (parse-decimal key (+ xmm-at 4))]
+    [rotate? : bool (>= (string.index-of-byte key xmm-at 45) 0)]
+    [b : mir_obj.MirFnBuilder
+      (mir_obj.mir-fn-builder-with-capacity (+ (/ size 8) 4))]
+    [offset : i64 0]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (while (< offset size)
+      (let
+        [left : i64 (- size offset)]
+        [chunk : i64 (cond [(>= left 16) 16] [(>= left 8) 8] [else 4])]
+        [width : i64
+          (if (= chunk 8)
+            8
+            4)]
+        [flags : i64
+          (if (= chunk 16)
+            mir_obj.mir-fp-vec-flag
+            0)]
+        [reg : i64
+          (if (and rotate? (= chunk 16))
+            (+ xmm (bit-and (shr offset 4) 3))
+            xmm)]
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          mir_obj.mir-op-fp
+          width
+          mir_obj.mir-fp-load
+          reg
+          src
+          mir_obj.mir-no-reg
           0
-          (compiler-backend-state-copy-thunk-count program-index.backend-state))]
-        (set!
-          buf
-          (text_buf.append
-            (text_buf.append
-              (text_buf.append
-                (text_buf.append buf "tl_copy_chunks_")
-                (string.int->string index))
-              ":\n")
-            (str_cat.str-cat
-              (owned_view.compiler-owned-element-view (& bodies) index)
-              "    ret\n"))))
-      (text_buf.render buf))))
+          flags
+          offset)
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          mir_obj.mir-op-fp
+          width
+          mir_obj.mir-fp-store
+          mir_obj.mir-no-reg
+          dst
+          reg
+          0
+          flags
+          (+ offset bias))
+        (+= offset chunk)))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (set! b.local? true)
+    (set! b.keep-shape? true)
+    (mir_obj.mir-fn-builder-commit!
+      sink
+      (& (str_cat.str-cat "tl_copy_chunks_" (string.int->string index)))
+      false
+      false
+      1
+      (& b))))
+
+;; Commit the emission's thunks, in registration order. They have no debug
+;; function: no `.cfi`, `.loc` or backtrace row describes a thunk.
+(define (compiler-backend-commit-copy-thunks!
+  [state : be_state.CompilerBackendState]) : unit
+  (let
+    [keys : (__tl_dyn-array String)
+      (compiler-backend-state-copy-thunk-keys state)]
+    (for [index
+      (iterator.range 0 (compiler-backend-state-copy-thunk-count state))]
+      (commit-copy-thunk!
+        (mir_obj.mir-data-sink-from-address
+          (be_state.compiler-backend-state-mir-data-sink-address state))
+        index
+        (& (array-ref keys index))))))

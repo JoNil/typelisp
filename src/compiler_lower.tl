@@ -3477,17 +3477,11 @@
           (let
             [path : String (ast.ast-decl-path-list-get (& paths) index "")]
             [owned-path : String (string.copy (& path))]
-            (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+            (ast.ast-decl-path-list-push-row-as!
               (&mut out)
               owned-path
-              (ast.ast-decl-path-list-owner-id
-                (& paths)
-                index
-                cbi.compiler-builtin-id-fix-empty)
-              (ast.ast-decl-path-list-provenance-id
-                (& paths)
-                index
-                cbi.compiler-builtin-id-fix-empty))))
+              (& paths)
+              index)))
         out))))
 
 (define (lower-clear-macro-expanded-source-caches-into-pools!
@@ -14234,17 +14228,7 @@
     (for [index (iterator.range 0 limit)]
       (when
         (not (= (array-ref keep index) 0))
-        (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-          (&mut out)
-          (ast.ast-decl-path-list-get (& paths) index "")
-          (ast.ast-decl-path-list-owner-id
-            (& paths)
-            index
-            cbi.compiler-builtin-id-fix-empty)
-          (ast.ast-decl-path-list-provenance-id
-            (& paths)
-            index
-            cbi.compiler-builtin-id-fix-empty))))
+        (ast.ast-decl-path-list-push-row-from! (&mut out) (& paths) index)))
     out))
 
 ;; Functions with an `(:export-symbol ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦)` declaration publish a fixed
@@ -15345,6 +15329,14 @@
       k
       0)))
 
+;; Whether `value` is storage a `ptr-read` value still names (or part of it),
+;; which a later operand can write. Bit 1 of the kind marks it; bit 2 marks raw
+;; storage, also reached by a field place such as `(deref p).f`.
+(define (lower-ptr-read-view? [s : LowerState] [value : (& ir.CompilerIrValue)]) : bool
+  (match value
+    [(Var id) (= (bit-and (lower-state-storage-raw-view-kind s id) 1) 1)]
+    [_ false]))
+
 (define (lower-fresh-root-min
   [s : LowerState]
   [val : (& ir.CompilerIrValue)]
@@ -15387,7 +15379,7 @@
             [(Var vid)
               (let
                 [k (lower-state-storage-raw-view-kind s vid)]
-                (when (> k raw-k) (set! raw-k k)))]
+                (when (> k 0) (set! raw-k (bit-or raw-k k))))]
             [_ unit])
           (when
             (and (= raw-k 0) (!= min-r -1))
@@ -16703,6 +16695,16 @@
     [data : (Box LowerStateData) (lower-state-box state)]
     (__tl-project-set-field (__tl-box-place data) dead-blocks? true)
     (lower-state-finish-block state label)))
+
+;; For compiler_checked_access.tl, which pushes instructions itself: a terminated block
+;; stays closed.
+(define (lower-state-open-block! [state : LowerState]) : (Box LowerStateData)
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (when
+      (__tl-project-field (__tl-box-place data) terminated?)
+      (lower-state-leave-terminated-block! state))
+    data))
 
 (define (lower-state-emit [state : LowerState] [instr : ir.CompilerIrInstr]) : LowerState
   (let
@@ -34583,7 +34585,7 @@
                             (>= (lower-ref-view-elem (& scope.ctx) ptr-box) 0)
                             (lower-dyn-array-elem-ptr? (& scope.ctx) ptr-box))
                             1
-                            2))
+                            3))
                         (ResultLowerExpr.Ok
                           (LowerExpr.Expr
                             (lower-state-emit
@@ -42972,16 +42974,11 @@
 ;;
 ;; `ptr-offset` has no check, but its offset is extended here too, before it is
 ;; scaled.
-(define (lower-bounds-operand-width-64? [ty : (& ast.AstType)]) : bool
-  (match ty
-    [(or (I64) (U64)) true]
-    [_ false]))
-
 (define (lower-emit-bounds-operand
   [state : LowerState]
   [value : (& ir.CompilerIrValue)]
   [from-ty : (& ast.AstType)]) : LowerExpr
-  (if (lower-bounds-operand-width-64? from-ty)
+  (if (checked.index-width-64? from-ty)
     (Expr state (deref value) (deref from-ty))
     (lower-emit-cast state value from-ty (I64))))
 
@@ -43017,6 +43014,69 @@
         (lower-emit-gep mul-state base byte-off (& (U8)))])
     (lower-emit-gep state base (deref idx-off) elem-ty)))
 
+;; An element index from an evaluated one. Not checked yet.
+(define (lower-element-index!
+  [state : LowerState]
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : checked.ElementIndex
+  (let
+    [data : (Box LowerStateData) (lower-state-open-block! state)]
+    (checked.element-index!
+      (&mut (__tl-project-field (__tl-box-place data) current-instrs))
+      (&mut (__tl-project-field (__tl-box-place data) next-var))
+      (deref value)
+      (deref ty))))
+
+;; The access to element INDEX of the LENGTH elements at BASE, checked now. The check
+;; has the latest label unless the block was terminated.
+(define (lower-check-index!
+  [state : LowerState]
+  [index : (& checked.ElementIndex)]
+  [length : (& ir.CompilerIrValue)]
+  [base : (& ir.CompilerIrValue)]
+  [elem-size : i64]) : checked.CheckedAccess
+  (let
+    [label : i64 (lower-fresh-block-id state "bounds_ok")]
+    [data : (Box LowerStateData) (lower-state-open-block! state)]
+    (checked.check-index!
+      (&mut (__tl-project-field (__tl-box-place data) current-instrs))
+      label
+      index
+      (deref length)
+      (deref base)
+      elem-size)))
+
+;; The access to element INDEX of the dynamic array at DESCRIPTOR, checked now.
+(define (lower-check-array-index!
+  [state : LowerState]
+  [index : (& checked.ElementIndex)]
+  [descriptor : (& ir.CompilerIrValue)]
+  [elem-size : i64]) : checked.CheckedAccess
+  (let
+    [data : (Box LowerStateData) (lower-state-open-block! state)]
+    [label : i64 (lower-fresh-block-id state "bounds_ok")]
+    (checked.check-array-index!
+      (&mut (__tl-project-field (__tl-box-place data) current-instrs))
+      (&mut (__tl-project-field (__tl-box-place data) next-var))
+      label
+      index
+      descriptor
+      elem-size)))
+
+;; The address of the element that ACCESS checked.
+(define (lower-access-address
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [access : (& checked.CheckedAccess)]
+  [elem-ty : (& ast.AstType)]) : LowerExpr
+  (lower-access-check-elem-size access (lower-type-size ctx elem-ty))
+  (lower-emit-raw-elem-addr-gep
+    ctx
+    state
+    (checked.access-data access)
+    (checked.access-first access)
+    elem-ty))
+
 ;; Compute the address of element `idx-value` in dynamic array `arr-value`,
 ;; emitting an unsigned bounds check (negative indices wrap large and also
 ;; fail). Returns the element pointer as an `elem-ty`-typed value.
@@ -43027,31 +43087,15 @@
   [idx-value : (& ir.CompilerIrValue)]
   [idx-ty : (& ast.AstType)]
   [elem-ty : (& ast.AstType)]) : LowerExpr
-  (match (lower-emit-bounds-operand state idx-value idx-ty)
-    [(Expr s1 idx-u idx-u-ty)
-      (match (lower-emit-cast s1 idx-u idx-u-ty (I64))
-        [(Expr s2 idx-off _)
-          (match (lower-emit-gep s2 (& arr-value) (I64 1) (& (I64)))
-            [(Expr s3 len-gep _)
-              (match (lower-emit-load s3 len-gep (& (I64)))
-                [(Expr s4 length _)
-                  (match (lower-emit-gep
-                    (lower-emit-bounds-check s4 idx-u length)
-                    arr-value
-                    (I64 0)
-                    (& (I64)))
-                    [(Expr s5 data-gep _)
-                      (match (lower-emit-load
-                        s5
-                        data-gep
-                        (& (lower-elem-ptr-type ctx elem-ty)))
-                        [(Expr s6 data _)
-                          (lower-emit-raw-elem-addr-gep
-                            ctx
-                            s6
-                            data
-                            idx-off
-                            elem-ty)])])])])])]))
+  (let
+    [index (lower-element-index! state idx-value idx-ty)]
+    [access
+      (lower-check-array-index!
+        state
+        (& index)
+        (& arr-value)
+        (lower-type-size ctx elem-ty))]
+    (lower-access-address ctx state (& access) elem-ty)))
 
 ;; The checked address of an element of a slice, whose data pointer and length are
 ;; already read.
@@ -43063,16 +43107,16 @@
   [idx-value : (& ir.CompilerIrValue)]
   [idx-ty : (& ast.AstType)]
   [elem-ty : (& ast.AstType)]) : LowerExpr
-  (match (lower-emit-bounds-operand state idx-value idx-ty)
-    [(Expr s1 idx-u idx-u-ty)
-      (match (lower-emit-cast s1 idx-u idx-u-ty (I64))
-        [(Expr s2 idx-off _)
-          (lower-emit-raw-elem-addr-gep
-            ctx
-            (lower-emit-bounds-check s2 idx-u length)
-            data
-            idx-off
-            elem-ty)])]))
+  (let
+    [index (lower-element-index! state idx-value idx-ty)]
+    [access
+      (lower-check-index!
+        state
+        (& index)
+        (& length)
+        data
+        (lower-type-size ctx elem-ty))]
+    (lower-access-address ctx state (& access) elem-ty)))
 
 ;; The checked address of element `idx-value` of `array`, an evaluated array or
 ;; slice of type `container`, or a reference to one. The bounds check has the
@@ -44211,7 +44255,23 @@
               (let
                 [elem-ir-ty : ast.AstType
                   (tc_core.tc-type-without-regions elem-ty)]
-                [arr-lowered (try (lower-expr-id scope state arr-id))]
+                [received : LowerExpr (try (lower-expr-id scope state arr-id))]
+                [arr-lowered : LowerExpr
+                  (match received
+                    [(LowerExpr.Expr read-state value value-ty)
+                      (try
+                        (lower-snapshot-argument
+                          scope.ctx
+                          read-state
+                          (& value)
+                          (& value-ty)
+                          (and
+                            (lower-ptr-read-view? read-state (& value))
+                            (lower-operand-snapshot-needed?
+                              scope
+                              read-state
+                              arr-id
+                              index-id))))])]
                 (match arr-lowered
                   [(Expr arr-state arr-value _)
                     (match (lower-index-result-type-or-check-id
@@ -44443,12 +44503,12 @@
 ;; then, before the value (`lower-store-place-check-now`).
 (defenum LowerPendingBounds
   (None)
-  ;; The index as an unsigned bounds operand, and the length it must stay below.
-  (Check ir.CompilerIrValue ir.CompilerIrValue bool)
+  ;; The index, the length it must stay below, and whether it is unsigned.
+  (Check checked.ElementIndex ir.CompilerIrValue bool)
   ;; A dynamic element: the index extended to 64 bits by
   ;; `lower-emit-bounds-operand`, and its type, checked against the array's
   ;; current length. While the place is the element itself (`element?`), its own
-  ;; index is a placeholder normalized where it is used.
+  ;; index is a placeholder.
   (Current ir.CompilerIrValue ast.AstType))
 
 (define (lower-pending-unsigned-index? [pending : (& LowerPendingBounds)]) : bool
@@ -44464,10 +44524,10 @@
   (index ir.CompilerIrValue)
   (offset ir.CompilerIrValue)
   (ty ast.AstType)
-  ;; The place is exactly element `index` of type `ty` in a dynamic buffer:
-  ;; `offset` is `index * sizeof(ty)` with no further projection, so the store
-  ;; can address it with the typed element GEP the backend folds into scaled
-  ;; addressing instead of a separately computed byte offset.
+  ;; The place is exactly one element of type `ty`, whose check is pending: `offset`
+  ;; is not computed, and the store gets the address from the check
+  ;; (`lower-store-place-access`), with the typed element GEP the backend folds
+  ;; into scaled addressing.
   (element? bool)
   (pending LowerPendingBounds)
   ;; The dynamic element that stores this place's array descriptor, if any.
@@ -44565,30 +44625,19 @@
         (deref ty))]))
 
 (define (lower-store-place-fixed-address
-  [ctx : tc_core.TcContext]
   [state : LowerState]
-  [place : (& place LowerStorePlace)]
-  [index : ir.CompilerIrValue]) : LowerExpr
-  (if (and
-    (not place.element?)
-    (match (& place.offset)
-      [(ir.CompilerIrValue.I64 0) true]
-      [_ false]))
-    (LowerExpr.Expr state (deref (& place.base)) (deref (& place.ty)))
-    (match (if place.element?
-      (lower-emit-raw-elem-addr-gep
-        ctx
-        state
-        (& place.base)
-        (& index)
-        (& place.ty))
-      (lower-emit-gep
+  [place : (& place LowerStorePlace)]) : LowerExpr
+  (match (& place.offset)
+    [(ir.CompilerIrValue.I64 0)
+      (LowerExpr.Expr state (deref (& place.base)) (deref (& place.ty)))]
+    [_
+      (match (lower-emit-gep
         state
         (& place.base)
         (deref (& place.offset))
-        (& (ast.AstType.U8))))
-      [(LowerExpr.Expr addressed pointer _)
-        (LowerExpr.Expr addressed pointer (deref (& place.ty)))])))
+        (& (ast.AstType.U8)))
+        [(LowerExpr.Expr addressed pointer _)
+          (LowerExpr.Expr addressed pointer (deref (& place.ty)))])]))
 
 ;; The address of a dynamic place's array descriptor. A descriptor stored in
 ;; another dynamic element is found in that element's current buffer.
@@ -44605,9 +44654,7 @@
 
 ;; Checks a dynamic place's element against its descriptor's current length:
 ;; the 64-bit index as captured while its check is pending, else the normalized
-;; index. Typed descriptor words, as `lower-array-element-addr` reads them: the
-;; optimizer's descriptor facts tell these header loads apart from element
-;; stores, so a loop can keep the length and buffer in registers.
+;; index. The descriptor word is typed as in `checked.check-array-index!`.
 (define (lower-store-place-dynamic-check
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -44637,7 +44684,6 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [place : (& place LowerStorePlace)]
-  [index : ir.CompilerIrValue]
   [origin : i64]) : LowerExpr
   (match (lower-store-place-descriptor ctx state place origin)
     [(LowerExpr.Expr rooted descriptor _)
@@ -44657,18 +44703,11 @@
             buffer-ptr
             (& (lower-elem-ptr-of-size place.elem-size)))
             [(LowerExpr.Expr resolved buffer _)
-              (match (if place.element?
-                (lower-emit-raw-elem-addr-gep
-                  ctx
-                  resolved
-                  buffer
-                  index
-                  (& place.ty))
-                (lower-emit-gep
-                  resolved
-                  buffer
-                  (deref (& place.offset))
-                  (& (ast.AstType.U8))))
+              (match (lower-emit-gep
+                resolved
+                buffer
+                (deref (& place.offset))
+                (& (ast.AstType.U8)))
                 [(LowerExpr.Expr addressed pointer _)
                   (LowerExpr.Expr addressed pointer (deref (& place.ty)))])])])]))
 
@@ -44678,18 +44717,37 @@
     [(or (LowerPendingBounds.Check _ _ _) (LowerPendingBounds.Current _ _))
       true]))
 
-;; The i64 index of `place`. An element place owing a dynamic check holds a
-;; placeholder (`LowerPendingBounds.Current`): its evaluated index is
-;; normalized here, where it is first used.
-(define (lower-store-place-element-index
+;; The access to an element place (`element?`), whose pending check runs here.
+(define (lower-store-place-access
+  [ctx : tc_core.TcContext]
   [state : LowerState]
-  [place : (& place LowerStorePlace)]) : LowerExpr
-  (match (& place.pending)
-    [(LowerPendingBounds.Current evaluated evaluated-ty)
-      (if place.element?
-        (lower-emit-cast state evaluated evaluated-ty (ast.AstType.I64))
-        (LowerExpr.Expr state (deref (& place.index)) (ast.AstType.I64)))]
-    [_ (LowerExpr.Expr state (deref (& place.index)) (ast.AstType.I64))]))
+  [place : (& place LowerStorePlace)]
+  [origin : i64]) : checked.CheckedAccess
+  (let
+    [elem-size : i64 (lower-type-size ctx place.ty)]
+    [access : checked.CheckedAccess
+      (match (& place.pending)
+        [(LowerPendingBounds.Check index length _)
+          (lower-check-index! state index length (& place.base) elem-size)]
+        [(LowerPendingBounds.Current value ty)
+          (let
+            [index (lower-element-index! state value ty)]
+            (match (lower-store-place-descriptor ctx state place origin)
+              [(LowerExpr.Expr rooted descriptor _)
+                (lower-check-array-index!
+                  rooted
+                  (& index)
+                  (& descriptor)
+                  elem-size)]))]
+        [(LowerPendingBounds.None)
+          (abort.compiler-abort
+            "tl: compiler_lower.lower-store-place-access: an element without its check\n")])]
+    (lower-state-record-latest-bounds-check-at-id
+      ctx
+      state
+      origin
+      (lower-pending-unsigned-index? (& place.pending)))
+    access))
 
 ;; Every store resolves its place here, so the bounds check its element step
 ;; owes runs after the value's effects and before any address of the element
@@ -44699,19 +44757,26 @@
   [state : LowerState]
   [place : (& place LowerStorePlace)]
   [origin : i64]) : LowerExpr
-  (match (lower-store-place-element-index state place)
-    [(LowerExpr.Expr indexed index _)
-      (let
-        [checked : LowerState
-          (match (& place.pending)
-            [(LowerPendingBounds.Check bound length unsigned-index?)
-              (lower-state-record-latest-bounds-check-at-id
-                ctx
-                (lower-emit-bounds-check indexed bound length)
-                origin
-                unsigned-index?)]
-            [_ indexed])]
-        (lower-store-place-resolve-address ctx checked place index origin))]))
+  (if place.element?
+    (match (lower-access-address
+      ctx
+      state
+      (& (lower-store-place-access ctx state place origin))
+      (& place.ty))
+      [(LowerExpr.Expr addressed pointer _)
+        (LowerExpr.Expr addressed pointer (deref (& place.ty)))])
+    (lower-store-place-resolve-address
+      ctx
+      (match (& place.pending)
+        [(LowerPendingBounds.Check index length unsigned-index?)
+          (lower-state-record-latest-bounds-check-at-id
+            ctx
+            (lower-emit-bounds-check state (checked.element-value index) length)
+            origin
+            unsigned-index?)]
+        [_ state])
+      place
+      origin)))
 
 ;; Runs the bounds check `place` owes now, before the value: an element step
 ;; into it, an indirection or a branch join reads the selected element, so it
@@ -44726,10 +44791,10 @@
     [checked : LowerState
       (match (& place.pending)
         [(LowerPendingBounds.None) state]
-        [(LowerPendingBounds.Check bound length unsigned-index?)
+        [(LowerPendingBounds.Check index length unsigned-index?)
           (lower-state-record-latest-bounds-check-at-id
             ctx
-            (lower-emit-bounds-check state bound length)
+            (lower-emit-bounds-check state (checked.element-value index) length)
             origin
             unsigned-index?)]
         [(LowerPendingBounds.Current _ _)
@@ -44743,32 +44808,20 @@
                 origin)])])]
     (lower-store-place-materialize ctx checked place))
     [(ResultLowerStorePlace.Ok checked settled)
-      (ResultLowerStorePlace.Ok
-        checked
-        (LowerStorePlace
-          settled.dynamic?
-          settled.dynamic-when
-          settled.base
-          settled.index
-          settled.offset
-          settled.ty
-          settled.element?
-          (LowerPendingBounds.None)
-          settled.holder
-          settled.elem-size))]
+      (set! settled.pending (LowerPendingBounds.None))
+      (ResultLowerStorePlace.Ok checked settled)]
     [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]))
 
 (define (lower-store-place-resolve-address
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [place : (& place LowerStorePlace)]
-  [index : ir.CompilerIrValue]
   [origin : i64]) : LowerExpr
   (if (not place.dynamic?)
-    (lower-store-place-fixed-address ctx state place index)
+    (lower-store-place-fixed-address state place)
     (match (& place.dynamic-when)
       [(ir.CompilerIrValue.Bool true)
-        (lower-store-place-dynamic-address ctx state place index origin)]
+        (lower-store-place-dynamic-address ctx state place origin)]
       [_
         ;; Mixed fixed/dynamic branches merge captured metadata before the RHS.
         ;; Do not read a fixed pointer as a descriptor on its inactive route.
@@ -44789,21 +44842,18 @@
                             fixed-label))
                         dynamic-label)
                       place
-                      index
                       origin)
                       [(LowerExpr.Expr dynamic-state dynamic-pointer _)
                         (let
                           [dynamic-end : i64
                             (lower-state-current-label dynamic-state)]
                           (match (lower-store-place-fixed-address
-                            ctx
                             (lower-state-finish-block
                               (lower-state-emit
                                 dynamic-state
                                 (ir.CompilerIrInstr.Jump merge-label))
                               fixed-label)
-                            place
-                            index)
+                            place)
                             [(LowerExpr.Expr fixed-state fixed-pointer _)
                               (let
                                 [fixed-end : i64
@@ -44854,7 +44904,10 @@
   [place : LowerStorePlace]) : ResultLowerStorePlace
   (if (not place.element?)
     (ResultLowerStorePlace.Ok state place)
-    (match (lower-store-place-element-index state (& place))
+    (match (match (& place.pending)
+      [(LowerPendingBounds.Current value ty)
+        (lower-emit-cast state value ty (ast.AstType.I64))]
+      [_ (LowerExpr.Expr state place.index (ast.AstType.I64))])
       [(LowerExpr.Expr indexed index _)
         (match (lower-emit-binop-borrowed
           indexed
@@ -44863,19 +44916,10 @@
           (& (ir.CompilerIrValue.I64 (lower-type-size ctx place.ty)))
           (& (ast.AstType.I64)))
           [(LowerExpr.Expr scaled offset _)
-            (ResultLowerStorePlace.Ok
-              scaled
-              (LowerStorePlace
-                place.dynamic?
-                place.dynamic-when
-                place.base
-                index
-                offset
-                place.ty
-                false
-                place.pending
-                place.holder
-                place.elem-size))])])))
+            (set! place.index index)
+            (set! place.offset offset)
+            (set! place.element? false)
+            (ResultLowerStorePlace.Ok scaled place)])])))
 
 ;; Two constant offsets add to a constant: a field path below a fixed root
 ;; keeps a constant GEP displacement instead of `gep base, (add 0, k)`. The
@@ -44935,43 +44979,6 @@
               base-place.holder
               base-place.elem-size))])]
     [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]))
-
-;; A fixed-array element selected directly at a non-dynamic root: the element
-;; offset is the whole offset, so keep the typed index for scaled addressing.
-;; Any other root (a projected field, or storage inside a dynamic element)
-;; keeps the combined byte offset.
-(define (lower-store-place-fixed-element
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [place : LowerStorePlace]
-  [index : ir.CompilerIrValue]
-  [ty : (& ast.AstType)]) : ResultLowerStorePlace
-  (let
-    [element : LowerStorePlace
-      (LowerStorePlace
-        false
-        place.dynamic-when
-        place.base
-        index
-        (ir.CompilerIrValue.I64 0)
-        (deref ty)
-        true
-        (LowerPendingBounds.None)
-        (LowerDescriptorHolder.None)
-        -1)]
-    (if (and
-      (not place.element?)
-      (not place.dynamic?)
-      (match (& place.offset)
-        [(ir.CompilerIrValue.I64 0) true]
-        [_ false]))
-      (ResultLowerStorePlace.Ok state element)
-      ;; The array sits at a nonzero offset (or inside another element): add
-      ;; the element's byte offset to the root's.
-      (match (lower-store-place-materialize ctx state element)
-        [(ResultLowerStorePlace.Ok scaled local)
-          (lower-store-place-project ctx scaled place local.offset (deref ty))]
-        [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]))))
 
 (define (lower-store-place-deref-mut-ref
   [ctx : tc_core.TcContext]
@@ -45323,7 +45330,9 @@
 
 ;; Element `index` of the array at `place`, of fixed or captured `length`,
 ;; owing its bounds check (SPEC 5.10). Its receiver `place` was checked when
-;; it was evaluated, so it owes none.
+;; it was evaluated, so it owes none. Directly at a non-dynamic root the place is
+;; the element itself; any other root (a projected field, or storage inside a
+;; dynamic element) keeps the combined byte offset.
 (define (lower-store-place-element
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -45335,39 +45344,37 @@
   (if (lower-store-place-pending? (& place))
     (ResultLowerStorePlace.Err
       (lower-err "lower: an element's receiver still owes its bounds check"))
-    (match (lower-emit-bounds-operand state (& index) (& index-ty))
-      [(LowerExpr.Expr converted unsigned-index unsigned-ty)
-        (match (lower-emit-cast
-          converted
-          unsigned-index
-          unsigned-ty
+    (let
+      [element-index (lower-element-index! state (& index) (& index-ty))]
+      [pending : LowerPendingBounds
+        (LowerPendingBounds.Check
+          element-index
+          length
+          (lower-unsigned-index? (& index-ty)))]
+      (if (and
+        (not place.dynamic?)
+        (match (& place.offset)
+          [(ir.CompilerIrValue.I64 0) true]
+          [_ false]))
+        (begin
+          (set! place.index (checked.element-offset (& element-index)))
+          (set! place.ty elem-ty)
+          (set! place.element? true)
+          (set! place.pending pending)
+          (ResultLowerStorePlace.Ok state place))
+        (match (lower-emit-binop
+          state
+          ir.CompilerIrBinOp.Mul
+          (checked.element-offset (& element-index))
+          (ir.CompilerIrValue.I64 (lower-type-size ctx elem-ty))
           (ast.AstType.I64))
-          [(LowerExpr.Expr casted signed-index _)
-            (match (lower-store-place-fixed-element
-              ctx
-              casted
-              place
-              signed-index
-              (& elem-ty))
+          [(LowerExpr.Expr scaled offset _)
+            (match (lower-store-place-project ctx scaled place offset elem-ty)
               [(ResultLowerStorePlace.Ok selected element)
-                (ResultLowerStorePlace.Ok
-                  selected
-                  (LowerStorePlace
-                    element.dynamic?
-                    element.dynamic-when
-                    element.base
-                    element.index
-                    element.offset
-                    element.ty
-                    element.element?
-                    (LowerPendingBounds.Check
-                      unsigned-index
-                      length
-                      (lower-unsigned-index? (& index-ty)))
-                    element.holder
-                    element.elem-size))]
+                (set! element.pending pending)
+                (ResultLowerStorePlace.Ok selected element)]
               [(ResultLowerStorePlace.Err error)
-                (ResultLowerStorePlace.Err error)])])])))
+                (ResultLowerStorePlace.Err error)])])))))
 
 ;; An element of a slice. The slice's data pointer and length are read before
 ;; the index runs, so rebinding the slice cannot retarget the store.
@@ -53033,7 +53040,7 @@
 
 ;; VALUE, or -1 when a cast to TY may change the i64 index it describes.
 (define (lower-index-cast-value [ty : ast.AstType] [value : i64]) : i64
-  (if (lower-bounds-operand-width-64? (& ty))
+  (if (checked.index-width-64? (& ty))
     value
     -1))
 
@@ -62788,10 +62795,7 @@
   [state : LowerState]
   [access : (& checked.CheckedAccess)]) : checked.CheckedAccess
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (when
-      (__tl-project-field (__tl-box-place data) terminated?)
-      (lower-state-leave-terminated-block! state))
+    [data : (Box LowerStateData) (lower-state-open-block! state)]
     (let
       [lanes : checked.CheckedAccess
         (checked.access-rebase!

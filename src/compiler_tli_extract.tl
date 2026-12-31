@@ -58,6 +58,7 @@
 (import (vector.vector tli.TliType core) as call_types)
 (import (vector.vector (__tl_dyn-array i64) core) as call_sets)
 (import (vector.vector (__tl_dyn-array tli.TliGlobalWrite) core) as write_sets)
+(import (vector.vector tli.TliGlobalWrite core) as callback_rows)
 (cfg embedded-stdlib-tlci (import compiler_embedded_stdlib_tlci as tlci))
 
 (defstruct TliPackageCompanionBinding
@@ -156,7 +157,8 @@
   (lambda-rows indices.Vec)
   (borrowed-calls indices.Vec)
   (from-source bool)
-  (generated generated_rows.Vec))
+  (generated generated_rows.Vec)
+  (foreign-callbacks callback_rows.Vec))
 
 (defenum TliExtractResult
   (Ok tli.TliBundle)
@@ -733,8 +735,8 @@
   (spawn-calls (__tl_dyn-array indices.Vec))
   ;; The spawn graph's collector, which names a lambda row's bucket.
   (spawn (__tl_dyn-array tc.TcGlobalEffectCollector))
-  ;; Per declaration: whether safe code or TLI hydration registered it as an
-  ;; escaping spawn callback (skips `unsafe` and direct calls from lambdas).
+  ;; Per declaration: whether safe code uses it as a value (skips `unsafe` and
+  ;; direct calls from lambdas).
   (spawn-callbacks (__tl_dyn-array bool))
   ;; Per node of `routed`: nonzero when a path of length >= 1 reaches the
   ;; indirect union (`count`) or any signature bucket (`count + 2 ..`).
@@ -760,7 +762,7 @@
   ;; call signatures that reached it (`tc-arena-store-call-node`).
   (arena-bucket-calls (__tl_dyn-array indices.Vec))
   ;; Per declaration: its row's `call-flow`.
-  (call-flow (__tl_dyn-array (Array i64 4)))
+  (call-flow (__tl_dyn-array (Array i64 5)))
   ;; Per plain graph node of a call signature: its type id. Per node: the
   ;; signature type ids of every call through a function value it reaches; -1
   ;; stands for the whole union or a node no call site typed.
@@ -890,9 +892,13 @@
           count
           (unsafe
             (deref (tc.tc-spawn-scan-ptr spawn.spawn-state)).next-bucket))]
-      [spawn-callbacks : (__tl_dyn-array bool)
-        (unsafe
-          (deref (tc.tc-spawn-scan-ptr spawn.spawn-state)).callbacks)]
+      [spawn-callbacks : (__tl_dyn-array bool) (__tl_make-array bool count)]
+      (for [i (iterator.range 0 spawn.callback-refs.len)]
+        (set!
+          (array-ref
+            spawn-callbacks
+            (% (array-ref spawn.callback-refs.slots i) count))
+          true))
       ;; Put a witness on the indirect union itself so callers are detected
       ;; even when the union has no global writer.
       (effects.add-write! (&mut graph) count count)
@@ -1430,7 +1436,8 @@
     calls))
 
 ;; A new call-set row of the record for the buckets `buckets`: the record's
-;; type slot of every signature of each bucket.
+;; type slot of every signature of each bucket, and of `unit` for bucket -1:
+;; any function value.
 (define (tli-extract-call-set!
   [out : (&mut TliExtractModule)]
   [ctx : tc.TcContext]
@@ -1442,6 +1449,16 @@
     [row : indices.Vec (indices.new)]
     [slot : i64 (call_sets.len (& out.call-sets))]
     (for [k (iterator.range 0 (indices.len buckets))]
+      (when
+        (< (indices.get buckets k -1) 0)
+        (indices.push-ref!
+          (&mut row)
+          (tli-extract-call-type-slot!
+            out
+            ctx
+            roots
+            (ast.ty-node-push (& (ast.AstType.Unit)))))
+        (continue))
       (let
         [signatures : (& facts indices.Vec)
           (& (array-ref facts.arena-bucket-calls (indices.get buckets k -1)))]
@@ -1559,6 +1576,11 @@
 ;; store nothing where it would outlive an arena (`tc-arena-store-assume!`,
 ;; #11694), walking the uncollapsed query DAG so helpers and wrapping lambdas
 ;; export the indirect call buckets they actually reach without merging peers.
+;; Bucket -1 stands for every function value of the program: a root that
+;; reaches the whole union, as C code does that may call one back (#13226). The
+;; importing program asks those what bucket -1 asks, whether they store in a
+;; global; the union's own buckets, which it asks more, are named only for a root
+;; that was asked more.
 (define (tli-extract-assumed
   [ctx : tc.TcContext]
   [cnt : i64]
@@ -1582,24 +1604,46 @@
       [vis (__tl_make-array bool n)]
       [seen (__tl_make-array bool nb)]
       [lams (effect_words.new)]
+      [union (__tl_make-array bool (+ cnt 1))]
+      [any? false]
+      [whole? false]
       (tc.tc-arena-store-lambda-nodes! st (&mut lams))
       (for [i (iterator.range 0 lams.len)]
         (let
           [d (effect_words.get (& lams) i -1)]
           (when (and (>= d 0) (< d n)) (set! (array-ref lam d) true))))
-      (for [i (iterator.range 0 roots.len)]
-        (let
-          [r (effect_words.get (& roots) i 0)]
-          (when
-            (and
-              (>= r 0)
-              (< r n)
-              (or (>= r cnt) (!= (bit-and (array-ref facts.fnflow.ext r) 3) 0)))
-            (set! (array-ref vis r) true))))
-      (tc.tc-arena-store-reach! (& qg) (&mut vis) (& (__tl_make-array bool 0)))
+      (for [pass (iterator.range 0 2)]
+        (for [i (iterator.range 0 roots.len)]
+          (let
+            [node (effect_words.get (& roots) i 0)]
+            [global? (< node -1)]
+            [r
+              (if global?
+                (- -2 node)
+                node)]
+            (when
+              (or (< r 0) (and (< r cnt) (!= (array-ref facts.arena-any r) 0)))
+              (set! any? true))
+            (when
+              (and
+                (= global? (= pass 1))
+                (>= r 0)
+                (< r n)
+                (or
+                  (>= r cnt)
+                  (!= (bit-and (array-ref facts.fnflow.ext r) 3) 0)))
+              (set! (array-ref vis r) true))))
+        (tc.tc-arena-store-reach! (& qg) (&mut vis) (& union))
+        (when
+          (= pass 0)
+          (set! whole? (and (< cnt n) (array-ref vis cnt)))
+          (set! (array-ref union cnt) true)))
+      (when
+        (or any? (and (< cnt n) (array-ref vis cnt)))
+        (indices.push-ref! (&mut out) -1))
       (for [u (iterator.range cnt n)]
         (when
-          (and (array-ref vis u) (not (array-ref lam u)))
+          (and (array-ref vis u) (not (array-ref lam u)) (or whole? (!= u cnt)))
           (let
             [lo : i64 (- (tc.tc-arena-store-remap-node cnt (& rm) u) (+ cnt 2))]
             [hi : i64 (+ lo 1)]
@@ -3704,6 +3748,75 @@
                     (indices.push-ref! (&mut out.borrowed-calls) set)))))))
         (set! head query.next)))))
 
+;; Give each record its `foreign-callbacks`. A module of the same bundle counts
+;; as another one: `tli-extract-prune-attached-generated-modules!` may drop its
+;; record, and with it the flags of its own rows.
+(define (tli-extract-foreign-callbacks!
+  [records : (&mut records (__tl_dyn-array TliExtractModule))]
+  [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
+  [facts : (& facts TliExtractEffects)])
+  (:cold) : unit
+  (let
+    [count : i64
+      (symbols.compiler-symbols-decl-count (tc.tc-context-symbols (& ctx)))]
+    [arena-refs
+      (unsafe
+        (deref (tc.tc-global-call-effects-ensure! ctx)).arena-callback-refs)]
+    [spawn-refs (& (array-ref facts.spawn 0).callback-refs)]
+    ;; (owner's record, function) -> the row's bits.
+    [rows : i64_map.Map (i64_map.with-capacity 8)]
+    (for [i (iterator.range 0 (+ arena-refs.len spawn-refs.len))]
+      (let
+        [arena? : bool (< i arena-refs.len)]
+        [ref : i64
+          (if arena?
+            (array-ref arena-refs.slots i)
+            (array-ref spawn-refs.slots (- i arena-refs.len)))]
+        [target : i64 (% ref count)]
+        [owner : String
+          (tli-extract-module-at
+            ctx
+            roots.sources
+            roots.root-origins
+            (/ ref count))]
+        [slot : i64 (tli-extract-find-module roots.sources (& owner))]
+        (when
+          (and
+            (>= slot 0)
+            (not
+              (string.eq
+                (& owner)
+                (&
+                  (tli-extract-module-at
+                    ctx
+                    roots.sources
+                    roots.root-origins
+                    target)))))
+          (let
+            [key : i64 (+ (* slot count) target)]
+            (i64_map.insert-ref!
+              (&mut rows)
+              key
+              (bit-or
+                (i64_map.get-value-or (& rows) key 0)
+                (if arena?
+                  1
+                  2)))))))
+    (for [at (iterator.range 0 (i64_map.iter-end (& rows)))]
+      (match (i64_map.entry-at (& rows) at)
+        [(EntrySome key bits)
+          (callback_rows.push-ref!
+            (&mut (array-ref (deref records) (/ key count)).foreign-callbacks)
+            (tli.TliGlobalWrite
+              (tli-extract-symbol-at
+                ctx
+                roots.sources
+                roots.root-origins
+                (% key count))
+              (cast bits : u8)))]
+        [_ unit]))))
+
 (define (tli-extract-finish-module
   [source : (& TliSource)]
   [path : String]
@@ -3731,7 +3844,8 @@
         _
         borrowed
         _
-        generated)
+        generated
+        foreign-callbacks)
       (let
         [inits : (__tl_dyn-array String)
           (__tl_make-array String (bit-and flags 1))]
@@ -3760,6 +3874,7 @@
           (tli-extract-finish-vector i64 borrowed)
           (tli-extract-finish-vector (__tl_dyn-array tli.TliGlobalWrite) wsets)
           (tli-extract-finish-vector tli.TliGeneratedRow generated)
+          (tli-extract-finish-vector tli.TliGlobalWrite foreign-callbacks)
           (tli.tli-template-payload-empty)))]))
 
 (define (tli-extract-empty-module [path : (& str)] [from-source : bool])
@@ -3786,7 +3901,8 @@
     (indices.new)
     (indices.new)
     from-source
-    (generated_rows.new)))
+    (generated_rows.new)
+    (callback_rows.new)))
 
 (define (tli-extract-open-modules-for-program
   [program : (& ast.AstProgram)]
@@ -4372,6 +4488,7 @@
           (& root-origins))]
       (tli-extract-borrowed! (&mut records) ctx (& roots) (& facts))
       (tli-extract-generated! (&mut records) ctx sources)
+      (tli-extract-foreign-callbacks! (&mut records) ctx (& roots) (& facts))
       (for [slot (iterator.range 0 count)]
         (when
           (and

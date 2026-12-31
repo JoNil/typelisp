@@ -2187,7 +2187,9 @@
     (= (ir.compiler-ir-symbol-id fname) cbi.compiler-builtin-id-fix-main)
     (str.eq sym "main")))
 
-(define (main-global-init-selected?
+;; Whether `sel` takes global `name`: 0 every global, 1 source-loaded stdlib
+;; globals, 2 every other global.
+(define (global-init-selected?
   [st : bs.CompilerBackendState]
   [name : i64]
   [sel : i64]) : bool
@@ -2227,7 +2229,7 @@
       [(Param _ pty _) (when (= (ty-of bases pi pty false) 65) (return true))]))
   false)
 
-(define (emit-main-global-inits-sel!
+(define (emit-global-inits!
   [b : (&mut mo.MirFnBuilder)]
   [bases : i64]
   [tp : bs.CompilerBackendTargetPolicy]
@@ -2239,7 +2241,7 @@
     (match (ir.compiler-ir-global-seq-borrow globals i)
       [(Global gname ty (Runtime init) storage)
         (when
-          (main-global-init-selected? st gname sel)
+          (global-init-selected? st gname sel)
           (let
             [gsym : String (bs.compiler-backend-state-user-symbol-id st gname)]
             [isym : String (bs.compiler-backend-state-user-symbol-id st init)]
@@ -2311,6 +2313,41 @@
                   [else (mem! b mo.mir-op-store-sym 8 0 0 r-rax 0 0 gsid)])))))]
       [_ unit])))
 
+(define (call-sym! [b : (&mut mo.MirFnBuilder)] [callee : (& str)]) : unit
+  (br! b mo.mir-op-call-sym 0 (mo.mir-fn-builder-intern-sym! b callee)))
+
+;; Call the initializers of hydrated modules and archive members.
+(define (emit-startup-calls!
+  [b : (&mut mo.MirFnBuilder)]
+  [st : bs.CompilerBackendState]) : unit
+  (let
+    [startup : (__tl_dyn-array String)
+      (bs.compiler-backend-state-startup-init-symbols st)]
+    (for [k (it.range 0 (array-length startup))]
+      (call-sym! b (& (array-ref startup k))))))
+
+;; Initialize the program, before `main` or in place of it. The test selector is
+;; consumed before initializers from either source or hydrated packages. Hydrated
+;; module initializers may read stdlib globals: a stdlib loaded from source (no
+;; prebuilt stdlib) initializes before them, and the program's own globals after
+;; them. Every callee takes an aligned stack.
+(define (emit-init-calls!
+  [b : (&mut mo.MirFnBuilder)]
+  [bases : i64]
+  [tp : bs.CompilerBackendTargetPolicy]
+  [st : bs.CompilerBackendState]
+  [pi : bs.CompilerBackendProgramIndex]
+  [globals : (& ir.CompilerIrGlobalSeq)]) : unit
+  (when
+    (bs.compiler-backend-state-test-harness-entry? st)
+    (call-sym! b "__tl_test_harness_bootstrap"))
+  (if (= (array-length (bs.compiler-backend-state-startup-init-symbols st)) 0)
+    (emit-global-inits! b bases tp st pi globals 0)
+    (begin
+      (emit-global-inits! b bases tp st pi globals 1)
+      (emit-startup-calls! b st)
+      (emit-global-inits! b bases tp st pi globals 2))))
+
 (define (emit-main-prologue-body!
   [b : (&mut mo.MirFnBuilder)]
   [bases : i64]
@@ -2339,25 +2376,7 @@
       (mem! b mo.mir-op-store-sym 8 0 0 abi.compiler-reg-id-rdx 0 0 s-envp)))
   (when
     (or tp.windows (and crt-entry tp.linux))
-    (when
-      (bs.compiler-backend-state-test-harness-entry? st)
-      (let
-        [s-th : i64
-          (mo.mir-fn-builder-intern-sym! b "__tl_test_harness_bootstrap")]
-        (br! b mo.mir-op-call-sym 0 s-th)))
-    (let
-      [startup : (__tl_dyn-array String)
-        (bs.compiler-backend-state-startup-init-symbols st)]
-      (if (= (array-length startup) 0)
-        (emit-main-global-inits-sel! b bases tp st pi globals 0)
-        (begin
-          (emit-main-global-inits-sel! b bases tp st pi globals 1)
-          (for [k (it.range 0 (array-length startup))]
-            (let
-              [s-st : i64
-                (mo.mir-fn-builder-intern-sym! b (& (array-ref startup k)))]
-              (br! b mo.mir-op-call-sym 0 s-st)))
-          (emit-main-global-inits-sel! b bases tp st pi globals 2))))))
+    (emit-init-calls! b bases tp st pi globals)))
 
 (define (c-entry-debug-fn! [st : bs.CompilerBackendState]) : i64
   (if (bs.compiler-backend-state-debug-info? st)
@@ -2382,6 +2401,7 @@
     (pop-reg! (&mut b) abi.compiler-reg-id-rsi)
     (br! (&mut b) mo.mir-op-ret 0 0)
     (set! b.debug-fn (c-entry-debug-fn! st))
+    (set! b.local? true)
     (mo.mir-fn-builder-commit!
       (mo.mir-data-sink-from-address
         (bs.compiler-backend-state-mir-data-sink-address st))
@@ -13355,8 +13375,6 @@
           (set! dr cd)
           (set! bias 0)))
       (let
-        [srcs : String (abi.compiler-abi-register-spelling sr)]
-        [dsts : String (abi.compiler-abi-register-spelling dr)]
         [key : String (copy-thunk-key size sr dr bias (& xmm-tag))]
         [pend : i64 b.thunk-keys.len]
         [n : i64 -1]
@@ -13366,7 +13384,6 @@
             [sym : String
               (be_copy.compiler-backend-copy-thunk-register
                 (str.copy (& key))
-                ""
                 st)]
             (for [i (it.range 15 (str.string-length (& sym)))]
               (set!
@@ -13386,9 +13403,7 @@
                   (+ (be_copy.compiler-backend-state-copy-thunk-count st) i))
                 (set!
                   mask
-                  (be_copy.compiler-backend-copy-thunk-key-xmm-mask
-                    (& key)
-                    (& (array-ref b.thunk-bodies.slots i))))))
+                  (be_copy.compiler-backend-copy-thunk-key-xmm-mask (& key)))))
             (when
               (< n 0)
               (when
@@ -13397,24 +13412,13 @@
                   be_copy.compiler-backend-copy-thunk-capacity)
                 (set! b.instrs.len b0)
                 (return 0))
-              (let
-                [body : String
-                  (be_copy.compiler-backend-emit-copy-bytes-chunks-canonical
-                    (& dsts)
-                    (& srcs)
-                    (& xmm-tag)
-                    0
-                    size
-                    bias)]
-                (set!
-                  n
-                  (+ (be_copy.compiler-backend-state-copy-thunk-count st) pend))
-                (set!
-                  mask
-                  (be_copy.compiler-backend-copy-thunk-key-xmm-mask
-                    (& key)
-                    (& body)))
-                (mo.mir-fn-builder-add-thunk! b (& key) (& body))))))
+              (set!
+                n
+                (+ (be_copy.compiler-backend-state-copy-thunk-count st) pend))
+              (set!
+                mask
+                (be_copy.compiler-backend-copy-thunk-key-xmm-mask (& key)))
+              (mo.mir-fn-builder-add-thunk! b (& key)))))
         (if (< mask 0)
           (set! clob.fail-closed? true)
           (set! clob.xmm (bit-or clob.xmm mask)))
@@ -13507,7 +13511,7 @@
     (match (& (array-ref seq.slots bi))
       [(Block _ instrs)
         (if (= label trap)
-          (be_prepare.compiler-backend-total-switch-trap-instrs? instrs label)
+          (ir.compiler-ir-total-switch-trap-instrs? instrs label)
           (and
             (= instrs.len 1)
             (match (& (array-ref instrs.slots 0))
@@ -13672,7 +13676,7 @@
       blk)))
 
 ;; Dense-table dispatch through the legacy prefix table
-;; (`compiler-backend-emit-switch-tables-functions-into`): its entries name
+;; (`compiler-backend-emit-switch-tables!`): its entries name
 ;; the legacy case labels, which the MIR blocks (or Phi edge blocks) take.
 (define (lower-switch!
   [b : (&mut mo.MirFnBuilder)]
@@ -22517,7 +22521,6 @@
   (set! b.instrs.len i0)
   (set! b.rows.len r0)
   (set! b.thunk-keys.len k0)
-  (set! b.thunk-bodies.len k0)
   (set! tramps.len tr0)
   (set! (deref clob) cl0))
 
@@ -23344,7 +23347,6 @@
         (be_copy.compiler-backend-copy-thunk-arena-ensure! st)
         (be_copy.compiler-backend-copy-thunk-register
           (str.copy (& (array-ref b.thunk-keys.slots i)))
-          (str.copy (& (array-ref b.thunk-bodies.slots i)))
           st)))
     ;; Dead stores go first: copies of one return may store to slots of their
     ;; own. `drop-idle-saves!` moves instructions, so `tails` holds until then.
@@ -23405,7 +23407,7 @@
     (set!
       b.readable-symbol
       (bo.compiler-backend-function-readable-symbol pi ctx.fname))
-    (set! b.crypto? ctx.crypto?)
+    (set! b.keep-shape? ctx.crypto?)
     (let
       [sink-handle : mo.MirDataSinkHandle
         (mo.mir-data-sink-from-address

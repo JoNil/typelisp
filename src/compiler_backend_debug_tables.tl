@@ -683,60 +683,98 @@
         "")
       "    .text\n    .endif\n")))
 
-(define (compiler-backend-backtrace-string-section
-  [target : be_state.CompilerBackendTarget]) : String
-  (if (be_state.compiler-backend-target-coff? target)
-    "    .section .rdata$TLBSM,\"dr\"\n"
-    "    .section tl_backtrace_string_data,\"a\",@progbits\n"))
+;; One bound label of the backtrace map or its strings. A shared object's own
+;; bounds also take the names that `ld` gives an executable's.
+(define (compiler-backend-emit-backtrace-bound!
+  [sink : mir_obj.MirDataSinkHandle]
+  [section : (& mir_obj.MirSectionSpec)]
+  [tier : i64]
+  [alignment : i64]
+  [linker-name : (& str)]
+  [name : (& str)]) : unit
+  (let
+    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    (when (> alignment 1) (mir_obj.mir-data-sink-push-align! sink alignment))
+    (unless
+      (string.eq linker-name "")
+      (mir_obj.mir-data-sink-push-hidden! sink linker-name)
+      (mir_obj.mir-data-sink-push-label! sink linker-name))
+    (unless (string.eq name "") (mir_obj.mir-data-sink-push-label! sink name))
+    (mir_obj.mir-data-sink-end-unit! sink section tier start)))
 
+;; The labels around the backtrace map and its strings.
 ;; COFF orders contributions by their $ suffix across objects and archives.
 ;; The base subsection names mark the start of each table, before M rows
 ;; and strings and Z end labels.
 ;; ELF linkers define the bounds for executable links. A shared object has its
-;; own table and defines hidden bounds for it in the same assembly file.
-(define (compiler-backend-backtrace-map-prefix
+;; own table and defines hidden bounds for it in the same assembly file, the
+;; end ones behind every row.
+(define (compiler-backend-emit-backtrace-bounds!
+  [sink : mir_obj.MirDataSinkHandle]
   [target : be_state.CompilerBackendTarget]
   [library-object : bool]
-  [shared-object : bool]
-  [debug? : bool]) : String
-  (if (not debug?)
-    ""
-    (str_cat.str-cat
-      (if (and
-        (be_state.compiler-backend-target-coff? target)
-        (not library-object))
-        "    .section .rdata$TLBS,\"dr\"\n"
-        (compiler-backend-backtrace-string-section target))
+  [shared-object : bool]) : unit
+  (let
+    [coff? : bool (be_state.compiler-backend-target-coff? target)]
+    [image? : bool (and coff? (not library-object))]
+    [strings : mir_obj.MirSectionSpec
+      (cond
+        [image? (Named ".rdata$TLBS" 1 0 "")]
+        [coff? (Named ".rdata$TLBSM" 1 0 "")]
+        [else (Named "tl_backtrace_string_data" 1 2 "")])]
+    [map : mir_obj.MirSectionSpec
+      (cond
+        [image? (Named ".rdata$TLBT" 1 0 "")]
+        [coff? (Named ".rdata$TLBTM" 1 0 "")]
+        [shared-object (Named ".data.rel.ro.typelisp_backtrace" 1 3 "")]
+        [else (Named "tl_backtrace_map_data" 1 130 ".text")])]
+    (compiler-backend-emit-backtrace-bound!
+      sink
+      (& strings)
+      -1
+      1
       (if shared-object
-        ".hidden __start_tl_backtrace_string_data\n__start_tl_backtrace_string_data:\n"
+        "__start_tl_backtrace_string_data"
         "")
-      "tl_backtrace_string_data_begin:\n"
-      (if (and
-        (be_state.compiler-backend-target-coff? target)
-        (not library-object))
-        "    .section .rdata$TLBT,\"dr\"\n"
-        (compiler-backend-backtrace-map-section target "" shared-object))
-      "    .balign 8\n"
+      "tl_backtrace_string_data_begin")
+    (compiler-backend-emit-backtrace-bound!
+      sink
+      (& map)
+      -1
+      8
       (if shared-object
-        ".hidden __start_tl_backtrace_map_data\n__start_tl_backtrace_map_data:\n"
+        "__start_tl_backtrace_map_data"
         "")
-      "tl_backtrace_map_data_begin:\n    .text\n")))
-
-(define (compiler-backend-backtrace-map-trailer
-  [target : be_state.CompilerBackendTarget]
-  [library-object : bool]
-  [shared-object : bool]
-  [debug? : bool]) : String
-  (cond
-    [(not debug?) ""]
-    [(and (be_state.compiler-backend-target-coff? target) (not library-object))
-      "    .section .rdata$TLBTZ,\"dr\"\n    .balign 8\ntl_backtrace_map_data_end:
-    .section .rdata$TLBSZ,\"dr\"\ntl_backtrace_string_data_end:
-    .text\n"]
-    [shared-object
-      (str_cat.str-cat
-        (compiler-backend-backtrace-map-section target "" shared-object)
-        ".hidden __stop_tl_backtrace_map_data\n__stop_tl_backtrace_map_data:\n"
-        (compiler-backend-backtrace-string-section target)
-        ".hidden __stop_tl_backtrace_string_data\n__stop_tl_backtrace_string_data:\n    .text\n")]
-    [else ""]))
+      "tl_backtrace_map_data_begin")
+    (cond
+      [image?
+        (compiler-backend-emit-backtrace-bound!
+          sink
+          (& (mir_obj.MirSectionSpec.Named ".rdata$TLBTZ" 1 0 ""))
+          0
+          8
+          ""
+          "tl_backtrace_map_data_end")
+        (compiler-backend-emit-backtrace-bound!
+          sink
+          (& (mir_obj.MirSectionSpec.Named ".rdata$TLBSZ" 1 0 ""))
+          0
+          1
+          ""
+          "tl_backtrace_string_data_end")]
+      [shared-object
+        (compiler-backend-emit-backtrace-bound!
+          sink
+          (& map)
+          0
+          1
+          "__stop_tl_backtrace_map_data"
+          "")
+        (compiler-backend-emit-backtrace-bound!
+          sink
+          (& strings)
+          0
+          1
+          "__stop_tl_backtrace_string_data"
+          "")]
+      [else unit])))

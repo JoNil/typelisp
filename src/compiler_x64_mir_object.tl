@@ -32,15 +32,21 @@
 
 ;; Target-neutral section identity for direct static data units.
 (defenum MirSectionSpec
+  (Text)
   (Data)
   (Bss)
   (Rodata)
+  (ElfSectionedText String)
   (ElfSectionedRodata String)
   (ElfSectionedData String)
   (ElfSectionedBss String)
   (CoffComdatRdata String)
   (CoffComdatData String)
   (CoffComdatBss String)
+  (CoffComdatText String)
+  ;; An initialized section by name, ELF section type and section flags; an ELF
+  ;; SHF_LINK_ORDER one (flag 128) with the section it follows.
+  (Named String i64 i64 String)
   (NoSection))
 
 ;; Compact data emission operations stored in one flat vector per object unit.
@@ -49,15 +55,23 @@
   (Label String)
   (Alias String String i64)
   (Global String)
+  (Weak String)
+  (Hidden String)
+  ;; A referenced external name. It emits nothing: the printed assembly
+  ;; declares it for the passes over that text.
+  (Extern String)
   (Common String i64 i64)
   (Bytes i64 i64)
   (Zero i64)
   (WordConst i64 i64)
-  (WordSymbol String i64 i64))
+  (WordSymbol String i64 i64)
+  ;; The first symbol minus the second.
+  (WordDiff String String i64))
 
 (import (vector.vector MirDataItem core) as data_items)
 
 ;; optional-tier:
+;;  -1 = root data laid out ahead of all code, legacy text included
 ;;   0 = root data (globals, bytes, floats, sign bits; always emitted)
 ;;   1 = optional string descriptor (pruned in closed-ELF if unreferenced)
 ;;   2 = optional string literal bytes (pruned in closed-ELF if unreferenced)
@@ -220,7 +234,12 @@
 (define mir-op-call-m : i64
   58)
 
-;; System / special instructions: cc 0 = syscall, 1 = cpuid, 2 = xgetbv.
+;; System / special instructions: cc 0 = syscall, 1 = cpuid, 2 = xgetbv, 3 and 4
+;; = load and store of the current arena (`mir-emit-tls-arena!`). On ELF, 5 loads
+;; a thread-local variable into `dst`, 6 stores `src2` in it and 7 takes its
+;; address in `dst`; `src1` is `mir-rip-reg`, `imm` names the variable and has no
+;; offset. For a shared object the store has a second form, through register `dst`:
+;; `mir-no-reg` in an executable.
 (define mir-op-sys : i64
   59)
 
@@ -405,8 +424,12 @@
   (entry String)
   (entry-move i64)
   (optional bool)
-  ;; Constant-time (crypto) code: size passes leave its shape alone.
-  (crypto? bool))
+  ;; A label of the object itself, such as a function value's closure entry,
+  ;; which every object that needs it emits for itself.
+  (local? bool)
+  ;; Size passes leave its shape alone: constant-time (crypto) code, and what
+  ;; the backend writes itself, such as the program entry and copy thunks.
+  (keep-shape? bool))
 
 (import (vector.vector MirFunctionUnit core) as mir_fn_units)
 
@@ -786,6 +809,31 @@
       home
       (mir-data-sink-push-item-in-home! ptr (Global (string.copy name))))))
 
+(define (mir-data-sink-push-weak! [handle : MirDataSinkHandle] [name : (& str)]) : unit
+  (let
+    [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
+    (in-arena
+      (mir-data-sink-home-arena ptr)
+      (mir-data-sink-push-item-in-home! ptr (Weak (string.copy name))))))
+
+(define (mir-data-sink-push-hidden!
+  [handle : MirDataSinkHandle]
+  [name : (& str)]) : unit
+  (let
+    [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
+    (in-arena
+      (mir-data-sink-home-arena ptr)
+      (mir-data-sink-push-item-in-home! ptr (Hidden (string.copy name))))))
+
+(define (mir-data-sink-push-extern!
+  [handle : MirDataSinkHandle]
+  [name : (& str)]) : unit
+  (let
+    [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
+    (in-arena
+      (mir-data-sink-home-arena ptr)
+      (mir-data-sink-push-item-in-home! ptr (Extern (string.copy name))))))
+
 (define (mir-data-sink-push-common!
   [handle : MirDataSinkHandle]
   [name : (& str)]
@@ -907,6 +955,19 @@
         ptr
         (WordSymbol (string.copy name) addend width)))))
 
+(define (mir-data-sink-push-word-diff!
+  [handle : MirDataSinkHandle]
+  [name : (& str)]
+  [base : (& str)]
+  [width : i64]) : unit
+  (let
+    [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
+    (in-arena
+      (mir-data-sink-home-arena ptr)
+      (mir-data-sink-push-item-in-home!
+        ptr
+        (WordDiff (string.copy name) (string.copy base) width)))))
+
 (define (mir-data-sink-end-unit!
   [handle : MirDataSinkHandle]
   [section : (& MirSectionSpec)]
@@ -927,9 +988,11 @@
         (let
           [copied-section : MirSectionSpec
             (match section
+              [(Text) (Text)]
               [(Data) (Data)]
               [(Bss) (Bss)]
               [(Rodata) (Rodata)]
+              [(ElfSectionedText name) (ElfSectionedText (string.copy name))]
               [(ElfSectionedRodata name)
                 (ElfSectionedRodata (string.copy name))]
               [(ElfSectionedData name) (ElfSectionedData (string.copy name))]
@@ -937,6 +1000,9 @@
               [(CoffComdatRdata key) (CoffComdatRdata (string.copy key))]
               [(CoffComdatData key) (CoffComdatData (string.copy key))]
               [(CoffComdatBss key) (CoffComdatBss (string.copy key))]
+              [(CoffComdatText key) (CoffComdatText (string.copy key))]
+              [(Named name ty flags link)
+                (Named (string.copy name) ty flags (string.copy link))]
               [(NoSection) (NoSection)])]
           (unsafe
             (let
@@ -969,12 +1035,12 @@
   (seh-at i64)
   (labels i64)
   (thunk-keys mir_strings.Vec)
-  (thunk-bodies mir_strings.Vec)
   (locs mir_i64s.Vec)
   (debug-fn i64)
   (optional bool)
   (readable-symbol String)
-  (crypto? bool)
+  (local? bool)
+  (keep-shape? bool)
   ;; The function writes YMM registers: every call it makes clears their
   ;; upper halves first (`mir-fn-builder-push-instr!`).
   (vzeroupper? bool))
@@ -997,21 +1063,17 @@
     0
     0
     (mir_strings.new)
-    (mir_strings.new)
     (mir_i64s.new)
     -1
     false
     ""
     false
+    false
     false))
 
 ;; Queue a copy thunk for registration when the function commits.
-(define (mir-fn-builder-add-thunk!
-  [b : (&mut MirFnBuilder)]
-  [key : (& str)]
-  [body : (& str)]) : unit
-  (mir_strings.push-ref! (&mut b.thunk-keys) (string.copy key))
-  (mir_strings.push-ref! (&mut b.thunk-bodies) (string.copy body)))
+(define (mir-fn-builder-add-thunk! [b : (&mut MirFnBuilder)] [key : (& str)]) : unit
+  (mir_strings.push-ref! (&mut b.thunk-keys) (string.copy key)))
 
 ;; A fresh function-local label id: a counter, never an instruction index,
 ;; since block compaction moves instructions after a label is taken.
@@ -1620,7 +1682,8 @@
               ""
               0
               b.optional
-              b.crypto?))
+              (or b.local? (string.is-string-prefix-at symbol ".L" 0))
+              b.keep-shape?))
           (when
             (>= b.debug-fn 0)
             (mir_dbg.mir-debug-sink-set-fn-locs!
@@ -2041,7 +2104,6 @@
 (define (mir-prune-bundle-entry? [data : (Ptr u8)] [start : i64] [end : i64]) : bool
   (or
     (mir-prune-has-prefix? data start end "    .globl ")
-    (mir-prune-has-prefix? data start end ".L_tl_alloc_win_commit_to:")
     (and
       (or (= (- end start) 14) (= (- end start) 15))
       (mir-prune-has-prefix? data start end ".L_tl_alloc")
@@ -2065,7 +2127,7 @@
 
 ;; Transitive dead-function pruning for `optional` MIR units in a closed
 ;; executable: roots are non-optional MIR functions, root static data items
-;; (optional-tier == 0), and non-optional runtime text. Surviving units stay in
+;; (optional-tier <= 0), and non-optional runtime text. Surviving units stay in
 ;; place; dead optional units are removed, `abort-kinds` is recomputed over
 ;; live units only, and `mir-data-sink-fn-syms-at` excludes dropped units.
 (define (mir-prune-optional-functions! [address : i64] [legacy-asm : (& str)]) : unit
@@ -2085,9 +2147,9 @@
         [n : i64 units.len]
         [data : (Ptr u8) (string-data legacy-asm)]
         [length : i64 (string.string-length legacy-asm)]
-        ;; Collect skip ranges (optional, bundle, literal) in `legacy-asm` and
-        ;; record optional + bundle fragment ranges so chains through runtime text
-        ;; and MIR stay transitively live.
+        ;; Collect skip ranges (bundle, literal) in `legacy-asm` and record
+        ;; bundle fragment ranges so chains through runtime text and MIR stay
+        ;; transitively live.
         [skip-starts : mir_i64s.Vec (mir_i64s.new)]
         [skip-ends : mir_i64s.Vec (mir_i64s.new)]
         [opt-starts : mir_i64s.Vec (mir_i64s.new)]
@@ -2100,28 +2162,6 @@
           (let
             [end : i64 (mir-prune-line-end data pos length)]
             (cond
-              [(and
-                (= open-kind 0)
-                (mir-prune-has-prefix?
-                  data
-                  pos
-                  end
-                  "# typelisp optional runtime begin\n"))
-                (set! open-kind 1)
-                (set! open-start pos)]
-              [(and
-                (= open-kind 1)
-                (mir-prune-has-prefix?
-                  data
-                  pos
-                  end
-                  "# typelisp optional runtime end\n"))
-                (mir_i64s.push-ref! (&mut skip-starts) open-start)
-                (mir_i64s.push-ref! (&mut skip-ends) end)
-                (mir_i64s.push-ref! (&mut opt-starts) open-start)
-                (mir_i64s.push-ref! (&mut opt-ends) end)
-                (set! open-kind 0)
-                (set! open-start -1)]
               [(and
                 (= open-kind 0)
                 (mir-prune-has-prefix?
@@ -2257,16 +2297,16 @@
                 (& next)
                 (&mut live)
                 (&mut work))))
-          ;; Root 2: root static data relocations (optional-tier == 0).
+          ;; Root 2: root static data relocations (optional-tier <= 0).
           (for [di (iterator.range 0 dunits.len)]
             (let
               [du (& (array-ref dunits.slots di))]
               (when
-                (= du.optional-tier 0)
+                (<= du.optional-tier 0)
                 (for [ii
                   (iterator.range du.item-start (+ du.item-start du.item-len))]
                   (match (& (array-ref ditems.slots ii))
-                    [(WordSymbol s _ _)
+                    [(or (WordSymbol s _ _) (WordDiff s _ _))
                       (mir-prune-mark-hash!
                         (mir-prune-sym-hash s)
                         (& labels)
@@ -2467,6 +2507,7 @@
   [section : (& MirSectionSpec)]) : asm.Status
   (match section
     [(NoSection) (Ok unit)]
+    [(Text) (asm.select-section! image ".text" 0 0 0 -1 "")]
     [(Data)
       (if image.coff
         (asm.select-coff-section! image ".data" 1 1 0 -1)
@@ -2479,6 +2520,10 @@
       (if image.coff
         (asm.select-coff-section! image ".rdata" 1 0 0 -1)
         (asm.select-elf-section! image ".rodata" 0 0))]
+    [(ElfSectionedText symbol)
+      (let
+        [name : String (str_cat.str-cat ".text." (mir-unquote-symbol symbol))]
+        (asm.select-elf-section! image (& name) 1 6))]
     [(ElfSectionedRodata symbol)
       (let
         [name : String (str_cat.str-cat ".rodata." (mir-unquote-symbol symbol))]
@@ -2505,7 +2550,14 @@
       (let
         [key-id : i64 (sym.named! (&mut image.table) key)]
         (when (< key-id 0) (return (Err "missing COMDAT key")))
-        (asm.select-coff-section! image ".bss" 8 1 1 key-id))]))
+        (asm.select-coff-section! image ".bss" 8 1 1 key-id))]
+    [(CoffComdatText key)
+      (let
+        [key-id : i64 (sym.named! (&mut image.table) key)]
+        (when (< key-id 0) (return (Err "missing COMDAT key")))
+        (asm.select-coff-section! image ".text" 1 4 1 key-id))]
+    [(Named name ty flags link)
+      (asm.select-section! image name ty flags 0 -1 link)]))
 
 (define (mir-unit-referenced?
   [image : (& asm.Image)]
@@ -2549,6 +2601,17 @@
             [id : i64 (sym.named! (&mut image.table) name)]
             (when (< id 0) (return (Err "invalid symbol name")))
             (sym.set-symbol-global! (&mut image.table) id))]
+        [(Weak name)
+          (let
+            [id : i64 (sym.named! (&mut image.table) name)]
+            (when (< id 0) (return (Err "invalid symbol name")))
+            (set! (array-ref image.table.entries.slots id).binding 2))]
+        [(Hidden name)
+          (let
+            [id : i64 (sym.named! (&mut image.table) name)]
+            (when (< id 0) (return (Err "invalid symbol name")))
+            (set! (array-ref image.table.entries.slots id).visibility 2))]
+        [(Extern _) unit]
         [(Common name size alignment)
           (let
             [id : i64 (sym.named! (&mut image.table) name)]
@@ -2561,7 +2624,32 @@
           (let
             [id : i64 (sym.named! (&mut image.table) name)]
             (when (< id 0) (return (Err "invalid assembly symbol")))
-            (try (asm.emit-data-expr! image (sym.symbol-expr id addend) width)))])))
+            (try (asm.emit-data-expr! image (sym.symbol-expr id addend) width)))]
+        [(WordDiff name base width)
+          (let
+            [id : i64 (sym.named! (&mut image.table) name)]
+            [bid : i64 (sym.named! (&mut image.table) base)]
+            (when
+              (or (< id 0) (< bid 0))
+              (return (Err "invalid assembly symbol")))
+            (try (asm.emit-data-expr! image (sym.Expression id bid 0 "") width)))])))
+  (Ok unit))
+
+;; Tier -1 units. They open their sections, so they come before the text.
+(define (mir-emit-leading-data!
+  [image : (&mut img asm.Image)]
+  [object-unit : (& u MirObjectUnit)]) : asm.Status
+  (for [i (iterator.range 0 object-unit.units.len)]
+    (let
+      [entry : (& u MirDataUnit) (& (array-ref object-unit.units.slots i))]
+      (when
+        (< entry.optional-tier 0)
+        (try
+          (mir-emit-unit!
+            image
+            (& object-unit.raw-bytes.slots)
+            (& object-unit.items)
+            entry)))))
   (Ok unit))
 
 (define (mir-emit-all-data!
@@ -2571,12 +2659,14 @@
     [count : i64 object-unit.units.len]
     (if (not object-unit.prune-optional-literals)
       (for [i (iterator.range 0 count)]
-        (try
-          (mir-emit-unit!
-            image
-            (& object-unit.raw-bytes.slots)
-            (& object-unit.items)
-            (& (array-ref object-unit.units.slots i)))))
+        (when
+          (>= (array-ref object-unit.units.slots i).optional-tier 0)
+          (try
+            (mir-emit-unit!
+              image
+              (& object-unit.raw-bytes.slots)
+              (& object-unit.items)
+              (& (array-ref object-unit.units.slots i))))))
       (begin
         ;; Tier 0: root static data (globals, bytes, floats, sign bits).
         (for [i (iterator.range 0 count)]
@@ -3914,6 +4004,10 @@
         5]
       [(and (= opcode mir-op-sys) (= (cast ins.cc : i64) 3)) 22]
       [(and (= opcode mir-op-sys) (= (cast ins.cc : i64) 4)) 23]
+      [(and (= opcode mir-op-sys) (> (cast ins.cc : i64) 4))
+        (let
+          [parts (mir-tls-symbol-code ins)]
+          (+ (tuple-ref parts 0).len (tuple-ref parts 1).len))]
       [(or
           (= opcode mir-op-jmp)
           (= opcode mir-op-jcc)
@@ -4048,6 +4142,91 @@
                 0
                 "TPOFF"))))))))
 
+;; `opcode` between general register `reg` and `%fs:disp32`.
+(define (mir-tls-absolute-code [opcode : i64] [reg : i64]) : MirCode
+  (let
+    [c (mir-code-new)]
+    (when (> reg 15) (set! c.valid false))
+    (mir-code-byte! (&mut c) 0x64)
+    (mir-code-byte! (&mut c) (+ 0x48 (* 4 (mir-reg-bit reg))))
+    (mir-code-byte! (&mut c) opcode)
+    (mir-code-byte! (&mut c) (+ 0x04 (* (bit-and reg 7) 8)))
+    (mir-code-byte! (&mut c) 0x25)
+    (mir-code-le! (&mut c) 0 4)
+    c))
+
+;; The one or two machine instructions of a thread-local access, `sys` cc 5 to 7.
+(define (mir-tls-symbol-code [ins : (& MirInstr)]) : (Tuple MirCode MirCode)
+  (let
+    [dst : i64 (cast ins.dst : i64)]
+    [src2 : i64 (cast ins.src2 : i64)]
+    [first (mir-code-new)]
+    [second (mir-code-new)]
+    (cond
+      [(= (cast ins.cc : i64) 5)
+        ;; movq %fs:sym@tpoff, dst
+        (set! first (mir-tls-absolute-code 0x8b dst))
+        (set! first.fixup-at 5)]
+      [(and (= (cast ins.cc : i64) 6) (= dst mir-no-reg))
+        ;; movq src2, %fs:sym@tpoff
+        (set! first (mir-tls-absolute-code 0x89 src2))
+        (set! first.fixup-at 5)]
+      [(= (cast ins.cc : i64) 6)
+        ;; movq sym@gottpoff(%rip), dst; movq src2, %fs:(dst)
+        (mir-code-mem! (&mut first) 8 0 0x8b dst false -1 mir-no-reg 0 0)
+        (mir-code-byte! (&mut second) 0x64)
+        (mir-code-mem! (&mut second) 8 0 0x89 src2 false dst mir-no-reg 0 0)
+        (when (= dst src2) (set! first.valid false))]
+      [(= (cast ins.cc : i64) 7)
+        ;; movq %fs:0, dst; addq $sym@tpoff, dst
+        (set! first (mir-tls-absolute-code 0x8b dst))
+        (if (= dst abi.compiler-reg-id-rax)
+          (mir-code-op! (&mut second) 8 0 false 0 0x05)
+          (mir-code-rr! (&mut second) 8 0 0x81 0 false dst false))
+        (set! second.fixup-at second.len)
+        (mir-code-le! (&mut second) 0 4)]
+      [else (set! first.valid false)])
+    (tuple first second)))
+
+(define (mir-emit-tls-symbol!
+  [image : (&mut asm.Image)]
+  [ins : (& MirInstr)]
+  [fn-syms : (& mir_strings.Vec)]) : asm.Status
+  (let
+    [parts (mir-tls-symbol-code ins)]
+    [first (tuple-ref parts 0)]
+    [second (tuple-ref parts 1)]
+    [scratch? : bool
+      (and (= (cast ins.cc : i64) 6) (!= (cast ins.dst : i64) mir-no-reg))]
+    (unless
+      (and
+        first.valid
+        second.valid
+        (not image.coff)
+        (= (cast ins.src1 : i64) mir-rip-reg)
+        (= (mir-instr-disp (deref ins)) 0))
+      (return (Err "mir: invalid thread-local access")))
+    (for [code (array first second)]
+      (when
+        (> code.len 0)
+        (try
+          (asm.emit-code-modified!
+            image
+            (& code.bytes)
+            code.len
+            code.fixup-at
+            (if scratch?
+              (PcRelative)
+              (SignedAbsolute))
+            (sym.named!
+              (&mut image.table)
+              (& (array-ref fn-syms.slots (mir-instr-sym ins))))
+            0
+            (if scratch?
+              "GOTTPOFF"
+              "TPOFF")))))
+    (Ok unit)))
+
 (define (mir-emit-instr!
   [image : (&mut asm.Image)]
   [ins : (& MirInstr)]
@@ -4061,6 +4240,8 @@
           (= opcode mir-op-sys)
           (or (= (cast ins.cc : i64) 3) (= (cast ins.cc : i64) 4)))
         (mir-emit-tls-arena! image ins)]
+      [(and (= opcode mir-op-sys) (> (cast ins.cc : i64) 4))
+        (mir-emit-tls-symbol! image ins fn-syms)]
       [(= opcode mir-op-jmp)
         (asm.emit-branch-direct! image 0xeb (array-ref block-labels ins.imm))]
       [(= opcode mir-op-label)
@@ -4130,11 +4311,6 @@
     fn-unit.cold?
     (not fn-unit.function-section)))
 
-;; A label of the object itself, such as a function value's closure entry, which
-;; every object that needs it emits for itself.
-(define (mir-local-function? [symbol : (& str)]) : bool
-  (string.is-string-prefix-at symbol ".L" 0))
-
 (define (mir-select-function-section!
   [image : (&mut asm.Image)]
   [object-unit : (& MirObjectUnit)]
@@ -4164,7 +4340,7 @@
           ".text"
           1
           4
-          (if (mir-local-function? (& fn-unit.symbol))
+          (if fn-unit.local?
             2
             1)
           key-id))]
@@ -4783,10 +4959,7 @@
     [row-end : i64 (+ fn-unit.row-start fn-unit.row-count)]
     (when (< fn-id 0) (return (Err "invalid function symbol")))
     (when
-      (and
-        (< fn-unit.helper 0)
-        (not (string.eq (& fn-unit.symbol) "__tl$c_entry"))
-        (not (mir-local-function? (& fn-unit.symbol))))
+      (and (< fn-unit.helper 0) (not fn-unit.local?))
       (sym.set-symbol-global! (&mut image.table) fn-id)
       (when
         (and
@@ -5233,13 +5406,10 @@
     (reader.new-windows-reader)
     (reader.new-reader)))
 
-;; Object writers and mapped images need the same symbol table before
-;; optional data is pruned. Finish both sources of code references first.
-(define (mir-object-populate-reader-tracked!
+;; What the MIR functions follow: debug tables, leading data and legacy text.
+(define (mir-object-populate-leading!
   [parser : (&mut reader.Reader)]
-  [object-unit : (& MirObjectUnit)]
-  [fn-starts : (&mut (__tl_dyn-array sym.Position))]
-  [fn-ends : (&mut (__tl_dyn-array sym.Position))]) : asm.Status
+  [object-unit : (& MirObjectUnit)]) : asm.Status
   (if parser.image.coff
     (try
       (mir_dbg.apply-pre-parse-windows!
@@ -5248,9 +5418,20 @@
         (& object-unit.debug)))
     (try
       (mir_dbg.apply-pre-parse-linux! (&mut parser.debug) (& object-unit.debug))))
+  (try (mir-emit-leading-data! (&mut parser.image) object-unit))
   (when
     (> (string.string-length (& object-unit.legacy-asm)) 0)
     (try (reader.parse-final! parser (& object-unit.legacy-asm))))
+  (Ok unit))
+
+;; Object writers and mapped images need the same symbol table before
+;; optional data is pruned. Finish both sources of code references first.
+(define (mir-object-populate-reader-tracked!
+  [parser : (&mut reader.Reader)]
+  [object-unit : (& MirObjectUnit)]
+  [fn-starts : (&mut (__tl_dyn-array sym.Position))]
+  [fn-ends : (&mut (__tl_dyn-array sym.Position))]) : asm.Status
+  (try (mir-object-populate-leading! parser object-unit))
   (try
     (mir-emit-all-functions-tracked!
       (&mut parser.image)
@@ -5441,8 +5622,6 @@
     (or
       (string.eq u "_tl_start")
       (string.eq u "_start")
-      (string.eq u "tl_shared_object_init")
-      (string.eq u "__chkstk")
       (string.is-string-prefix-at u "tl_" 0)
       (string.is-string-prefix-at u "__tl_" 0)
       (string.is-string-prefix-at u "__tl$" 0))))

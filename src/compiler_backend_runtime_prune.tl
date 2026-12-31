@@ -12,17 +12,10 @@
 (import (hashmap.hashmap i64 i64) as label_map)
 (import (vector.vector String core) as root_vec)
 
-(define optional-begin : String
-  "# typelisp optional runtime begin\n")
-(define optional-end : String
-  "# typelisp optional runtime end\n")
 (define bundle-begin : String
   "# typelisp runtime bundle begin\n")
 (define bundle-end : String
   "# typelisp runtime bundle end\n")
-
-(define (optional-fragment [body : String]) : String
-  (str_cat.str-cat optional-begin body optional-end))
 
 (define (optional-bundle [body : String]) : String
   (str_cat.str-cat bundle-begin body bundle-end))
@@ -92,10 +85,7 @@
 ;; Allocator fast entries are object-local functions. Other labels belong to
 ;; the current function, including cross-entry branch targets.
 (define (bundle-entry? [data : (Ptr u8)] [start : i64] [end : i64]) : bool
-  (or
-    (has-prefix? data start end "    .globl ")
-    (fast-entry? data start end)
-    (has-prefix? data start end ".L_tl_alloc_win_commit_to:")))
+  (or (has-prefix? data start end "    .globl ") (fast-entry? data start end)))
 
 ;; A label definition: the whole line before its newline is one symbol and a
 ;; colon.
@@ -135,10 +125,6 @@
       (let
         [end : i64 (line-end data pos length)]
         (cond
-          [(has-prefix? data pos end (& optional-begin)) (set! start pos)]
-          [(has-prefix? data pos end (& optional-end))
-            (record-range! ranges start end)
-            (set! start -1)]
           [(has-prefix? data pos end (& bundle-begin)) (set! bundle true)]
           [(has-prefix? data pos end (& bundle-end))
             (record-range! ranges start end)

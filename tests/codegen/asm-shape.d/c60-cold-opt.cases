@@ -3,7 +3,7 @@
 # - cold blocks calling (:cold) callees sink behind hot fallthrough and
 #   returning-call continuations;
 # - (:cold) functions get -Os size gates (no unrolling/rotation), .L_tl_allocN
-#   calls, and compact .word switch tables at -O2.
+#   calls, and compact 16-bit switch tables at -O2.
 
 args --stdlib-root {{root}}/stdlib
 
@@ -31,7 +31,7 @@ source tests/integration/c60_cold_opt.tl
 target linux-x86_64 windows-x86_64
 opt 2
 in asm
-count = 6 ^[[:space:]]+[.]word [.]Lf[0-9]+_match_
+count = 6 ^[[:space:]]+[.]short [.]Lf[0-9]+_match_
 
 case cold-opt-size-gates-skip-loop-unroll-at-o2
 source tests/integration/c60_cold_opt.tl

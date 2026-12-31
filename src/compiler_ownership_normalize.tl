@@ -58,7 +58,9 @@
   (moved-fields (__tl_dyn-array i64))
   ;; The binder's typed type record.
   (typed i64)
-  (closure? bool))
+  (closure? bool)
+  ;; Whether `move` is the end of the arena or phase the value belongs to.
+  (ended? bool))
 
 ;; A non-Copy value taken out of a part the checker cannot name or does not
 ;; own: a dynamic-array element (kind 0) or a place behind a shared (kind 1)
@@ -2085,8 +2087,9 @@
   ;; dropped, overwritten while live, or transferred without proof of a join.
   (unjoined-owners (__tl_dyn-array i64))
   (unjoined-markers (__tl_dyn-array i64))
-  ;; Conditional unjoined-thread marks (`normalize-mark-live!`): block, checked
-  ;; handle place, and unjoined marker place, resolved in place before checking.
+  ;; Conditional marks (`normalize-mark-live!`), resolved in place before
+  ;; checking: block, checked thread handle and its unjoined marker, or the
+  ;; gone marker of a move-aware owner and its shadow.
   (unjoined-mark-blocks (__tl_dyn-array i64))
   (unjoined-mark-checked (__tl_dyn-array i64))
   (unjoined-mark-markers (__tl_dyn-array i64))
@@ -2098,12 +2101,15 @@
   (whole-places (__tl_dyn-array i64))
   (whole-markers (__tl_dyn-array i64))
   ;; The move-aware `with` owners bound so far, each with its shadow and its
-  ;; gone marker (`normalize-item-bind!`), and 1 + the binder place that the
-  ;; call argument being walked names, or 0.
+  ;; gone marker (`normalize-item-bind!`), 1 + the binder place that the call
+  ;; argument being walked names, or 0, and whether lowering clears a liveness
+  ;; flag for an argument of the call whose operands are walked
+  ;; (`normalize-call-disarms?`).
   (item-places (__tl_dyn-array i64))
   (item-shadows (__tl_dyn-array i64))
   (item-markers (__tl_dyn-array i64))
   (item-argument i64)
+  (item-disarms? bool)
   ;; The places the tails of the control-flow store receiver being walked
   ;; selected (form 150), formed but not yet borrowed (see
   ;; `normalize-receiver-store!`), and how many such receivers are open.
@@ -4003,6 +4009,13 @@
       (cond
         [(and store? (= place root))
           (normalize-emit-op! Invalidate state block marker source)]
+        ;; A Copy owner passed to a call still holds its value.
+        [(and
+            store?
+            (normalize-copy-type?
+              (& state)
+              (array-ref state.body.places root).type))
+          unit]
         [store?
           (try
             (normalize-exit-check!
@@ -4420,12 +4433,13 @@
         (normalize-push! state.unjoined-markers marker)
         (Ok marker)))))
 
-;; Record a conditional unjoined-thread mark (`checked` -> `marker`) and emit
-;; a no-op `KillLoans` placeholder on `marker` (a fresh synthetic scalar local
-;; with no loans). Once the CFG and instruction layout are finalized,
-;; `normalize-resolve-mark-live!` solves the initialization-state fixpoint and
-;; promotes every reachable site where `checked` may still be live to `Assign`
-;; in place, keeping `OwnershipOperation` unchanged.
+;; Record a conditional mark (`checked` -> `marker`) and emit a no-op
+;; `KillLoans` placeholder on `marker` (a synthetic local with no loans). Once
+;; the CFG and instruction layout are finalized, `normalize-resolve-mark-live!`
+;; solves the initialization-state fixpoint and promotes in place every
+;; reachable site where thread handle `checked` may still be live to `Assign`
+;; of its unjoined `marker`, and every one where gone marker `checked` may be
+;; clear to `Invalidate` of the move-aware owner's shadow `marker`.
 (define (normalize-mark-live!
   [state : (&mut state NormalizeState)]
   [block : i64]
@@ -4442,11 +4456,12 @@
     (own.OwnershipInstruction.KillLoans marker)
     source))
 
-;; Resolve recorded conditional unjoined-thread marks (`normalize-mark-live!`):
-;; solve the initialization-only forward fixpoint on the finalized CFG and
-;; replace each placeholder `KillLoans marker` where `checked` may still be
-;; initialized (bit 2 set) with `Assign marker` in place. Unfired placeholders
-;; stay `KillLoans marker`, which is a no-op since `marker` has no loans.
+;; Resolve recorded conditional marks (`normalize-mark-live!`): solve the
+;; initialization-only forward fixpoint on the finalized CFG and replace in
+;; place each placeholder `KillLoans marker` where `checked` may be initialized
+;; (bit 2 set) with `Assign marker`, or for a shadow, where its gone marker may
+;; be empty (bit 1 set), with `Invalidate marker`. Unfired placeholders stay
+;; `KillLoans marker`, which is a no-op since `marker` has no loans.
 (define (normalize-resolve-mark-live! [state : (&mut state NormalizeState)]) : NormalizeUnit
   (let
     [mark-count : i64 (array-length state.unjoined-mark-blocks)]
@@ -4530,9 +4545,13 @@
                   (when
                     (and
                       (>= kill-place 0)
-                      (normalize-i64-member?
-                        (& state.unjoined-markers)
-                        kill-place))
+                      (or
+                        (normalize-i64-member?
+                          (& state.unjoined-markers)
+                          kill-place)
+                        (normalize-i64-member?
+                          (& state.item-shadows)
+                          kill-place)))
                     (when
                       (or
                         (>= cursor end)
@@ -4625,7 +4644,11 @@
                             (!=
                               (bit-and
                                 (own.ownership-state-get (& row) 0 checked)
-                                2)
+                                (if (normalize-i64-member?
+                                  (& state.item-shadows)
+                                  (array-ref state.unjoined-mark-markers entry))
+                                  1
+                                  2))
                               0)
                             (set! (array-ref fired entry) true)))
                         (set! mcur (+ mcur 1)))
@@ -4687,7 +4710,7 @@
                                 (set! pending (+ pending 1))
                                 (set! (array-ref queued target) true)))))
                         (set! edge (+ edge 1))))))))))
-        ;; Promote every fired placeholder to `Assign marker` in place.
+        ;; Promote every fired placeholder in place.
         (set! index 0)
         (while (< index mark-count)
           (when
@@ -4698,7 +4721,9 @@
               [marker : i64 (array-ref state.unjoined-mark-markers index)]
               (set!
                 (array-ref (array-ref state.body.blocks blk).instructions at)
-                (own.OwnershipInstruction.Assign marker))))
+                (if (normalize-i64-member? (& state.item-shadows) marker)
+                  (own.OwnershipInstruction.Invalidate marker)
+                  (own.OwnershipInstruction.Assign marker)))))
           (set! index (+ index 1)))
         (Ok unit)))))
 
@@ -10387,6 +10412,37 @@
         (normalize-aggregate-literal? node)
         (and writes? (= index (- node.child-count 1))))]))
 
+;; Whether lowering clears the liveness flag of a move-aware owner that is
+;; itself an argument of call `node` (`lower-checked-arg-as`,
+;; src/compiler_lower.tl). It does for a constructor and for a call of a
+;; declared function or of a function value, but not for a foreign call, by name
+;; or through a C function pointer, whose operands it lowers apart, nor is it
+;; assumed to for any builtin form: the scope still cleans the owner there.
+(define (normalize-call-disarms?
+  [store : (& store typed.TypedStore)]
+  [node : (& node NormalizeNode)]) : bool
+  (match (& node.operation)
+    [(NormalizeOperation.Call _ _ takes? indirect? _ _)
+      (and
+        takes?
+        (or
+          (not indirect?)
+          (let
+            [callee : typed.TypedOccurrenceId (normalize-child-id store node 0)]
+            [type : typed.TypedTypeId
+              (array-ref store.occurrences (cast callee.handle.index : i64)).type]
+            (not
+              (normalize-c-function-type?
+                (& (array-ref store.types (cast type.handle.index : i64)).value))))))]
+    [_ false]))
+
+(define (normalize-c-function-type? [type : (& ast.AstType)]) : bool
+  (match type
+    [(ast.AstType.CFunc _ _) true]
+    [(or (ast.AstType.Region _ inner) (ast.AstType.Invalidate _ inner))
+      (normalize-c-function-type? (& (ast.ty-node-get inner)))]
+    [_ false]))
+
 (define (normalize-call!
   [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
@@ -10432,6 +10488,7 @@
     [def-hold-end : i64 0]
     ;; An operand diverged: the call is never made.
     [exited? : bool false]
+    [disarms? : bool (normalize-call-disarms? (& w.store) node)]
     (while (< index child-count)
       (let
         [value : NormalizeValue
@@ -10518,6 +10575,7 @@
                 [slice-store-recv? : bool
                   (and store? (= index 0) (normalize-builtin-code? node 125))]
                 (when slice-store-recv? (set! w.state.hold-final? true))
+                (set! w.state.item-disarms? disarms?)
                 (let
                   [walked : NormalizeValueResult
                     (normalize-in-context!
@@ -11753,6 +11811,20 @@
                   source
                   dest
                   (& node.source))))
+            ;; A copy leaves a Copy owner whole, so its scope still cleans it,
+            ;; unless lowering clears its liveness flag here.
+            (when
+              (and
+                w.state.item-disarms?
+                (= w.state.item-argument (+ source 1))
+                (normalize-copy-type? (& w.state) type))
+              (try
+                (normalize-item-access!
+                  w.state
+                  block
+                  source
+                  false
+                  (& node.source))))
             ;; Reading an affine handle whole moves it: the copy leaves
             ;; the binder empty.
             (when
@@ -11923,6 +11995,20 @@
                 w
                 (typed.TypedBinderId
                   (typed.typed-handle-copy (& binder.handle)))))]
+          ;; The cleanup of a move-aware owner reads the value that ends here:
+          ;; unless a call took the owner, its shadow is emptied too, so its
+          ;; exits reject it (`normalize-item-bind!`).
+          (let
+            [item : i64 (normalize-i64-index (& w.state.item-places) target)]
+            (when
+              (>= item 0)
+              (try
+                (normalize-mark-live!
+                  w.state
+                  block
+                  (array-ref w.state.item-markers item)
+                  (array-ref w.state.item-shadows item)
+                  (& node.source)))))
           (normalize-emit-op! Invalidate w.state block target (& node.source))
           (normalize-value! w.state block node.type (& node.source)))]
       [(NormalizeOperation.Initialize binder)
@@ -19805,7 +19891,8 @@
             (cast
               (array-ref state.place-meta (normalize-place-root state place)).typed
               : i64)
-            (normalize-binder-closure? state place)))))
+            (normalize-binder-closure? state place)
+            false))))
     ;; An arena destroy or rewind that ended the value (or a value holding
     ;; it) is named first, as the invalidated binder; then a move.
     (match (normalize-move-search state place block instruction true)
@@ -19919,7 +20006,8 @@
                           state.place-meta
                           (normalize-place-root state named)).typed
                         : i64)
-                      (normalize-binder-closure? state named))))))
+                      (normalize-binder-closure? state named)
+                      (>= target 0))))))
             (set! move-index (+ move-index 1))))
         (set! move-block (+ move-block 1))))
     NormalizeMoveDiagnosticResult.No))
@@ -23066,7 +23154,7 @@
           (normalize-no-i64s)
           (normalize-i64s)
           (rep 12 (normalize-no-i64s))
-          0
+          (seq 0 false)
           (NormalizeReceiverTargets
             (__tl_make-array NormalizeDeferredReceiver 0)
             0)
