@@ -12611,15 +12611,21 @@
       (lower.CompilerLowerMode.Avx512)
       (lower.lower-spmd-shuffle-diagnostic))))
 
+;; A `while` keeps a helper out of the gangs of a loop that calls it, so the loop makes a
+;; private call. Its condition varies, since a call under a mask takes no uniform `while`.
+;; The sources of the private ABI tests all have it.
 (define (compiler-lower-spmd-out-of-line-value-source) : String
   "(define (heavy [x : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64]) : unit
   (foreach ([i : i64 0 n]) (set! (array-ref out i) (heavy i))))")
 
 (define (compiler-lower-spmd-out-of-line-unit-source) : String
   "(define (touch-heavy [x : i64]) : unit
   (begin
+    (while (< x 0) unit)
     (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)
     unit))
 (define (fill [n : i64]) : unit
@@ -12627,7 +12633,9 @@
 
 (define (compiler-lower-spmd-out-of-line-masked-source) : String
   "(define (heavy [x : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
@@ -12679,7 +12687,9 @@
 
 (define (compiler-lower-spmd-varying-local-call-source) : String
   "(define (heavy [x : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
@@ -12689,7 +12699,9 @@
 
 (define (compiler-lower-spmd-uniform-arg-call-source) : String
   "(define (heavy [x : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64] [offset : i64]) : unit
   (foreach
     ([i : i64 0 n])
@@ -13217,32 +13229,41 @@
 ;; Uniform `&mut` reference, varying i64, and two mask (varying bool) sources.
 (define (compiler-lower-spmd-private-abi-mask-arg-source) : String
   "(define (heavy-store [out : (&mut out (__tl_dyn-array i64))] [i : i64] [take0 : bool] [take1 : bool]) : unit
-  (if take0
-    (if take1
-      (set! (array-ref out i) (+ (+ (+ (+ (+ (+ (+ i 1) 2) 3) 4) 5) 6) 7))
-      (set! (array-ref out i) (- (- (- (- (- (- (- i 1) 2) 3) 4) 5) 6) 7)))
-    (set! (array-ref out i) 0)))
+  (begin
+    (while (< i 0) unit)
+    (if take0
+      (if take1
+        (set! (array-ref out i) (+ (+ (+ (+ (+ (+ (+ i 1) 2) 3) 4) 5) 6) 7))
+        (set! (array-ref out i) (- (- (- (- (- (- (- i 1) 2) 3) 4) 5) 6) 7)))
+      (set! (array-ref out i) 0))))
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
   (foreach ([i : i64 0 n]) (heavy-store out i (< i 7) (= (% i 3) 0))))")
 
 ;; A varying bool result is a mask.
 (define (compiler-lower-spmd-private-abi-bool-result-source) : String
   "(define (large-enough? [x : i64]) : bool
-  (> (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7) 30))
+  (begin
+    (while (< x 0) unit)
+    (> (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7) 30)))
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
   (foreach ([i : i64 0 n]) (if (large-enough? i) (set! (array-ref out i) 1) (set! (array-ref out i) 0))))")
 
-;; The result depends only on the uniform argument.
+;; The result depends only on the uniform argument, and so does the `while`: a varying one
+;; would make the result varying.
 (define (compiler-lower-spmd-private-abi-uniform-result-source) : String
   "(define (heavy [x : i64] [k : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ k 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< k 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ k 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64] [k : i64]) : unit
   (foreach ([i : i64 0 n]) (set! (array-ref out i) (heavy i k))))")
 
 ;; f64 sources and result, and a varying argument that is not the index.
 (define (compiler-lower-spmd-private-abi-f64-source) : String
   "(define (heavy [x : f64] [s : f64]) : f64
-  (+ (+ (+ (+ (+ (+ (+ (* x s) 1.0) 2.0) 3.0) 4.0) 5.0) 6.0) 7.0))
+  (begin
+    (while (< x 0.0) unit)
+    (+ (+ (+ (+ (+ (+ (+ (* x s) 1.0) 2.0) 3.0) 4.0) 5.0) 6.0) 7.0)))
 (define (fill [out : (__tl_dyn-array f64)] [xs : (__tl_dyn-array f64)] [n : i64] [s : f64]) : unit
   (foreach ([i : i64 0 n]) (set! (array-ref out i) (heavy (array-ref xs i) s))))")
 
