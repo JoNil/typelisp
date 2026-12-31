@@ -7066,11 +7066,11 @@ entry:
           (asm-has? asm "    movq $231,")
           (asm-has? asm "    movq $42,")
           true)
+        (asm-lacks? asm ".extern syscall\n")
         (asm-lacks?
-          asm
+          (compiler-backend-asm-function-body asm "main")
           "    pushq %rax\n"
-          "    popq %rax\n"
-          ".extern syscall\n"))]
+          "    popq %rax\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-syscall-source-windows-guard-ok?) : bool
@@ -11633,7 +11633,7 @@ entry:
   [asm : (& asm str)]
   [name : String]) : bool
   (let
-    [needle (str_cat.str-cat "    .globl " name "\n")]
+    [needle (str_cat.str-cat ".globl " name "\n")]
     (asm-has? asm needle)))
 
 (define (compiler-backend-runtime-common-global-symbols-ok? [asm : (& asm str)]) : bool
@@ -11674,7 +11674,7 @@ entry:
 
 (define (compiler-backend-runtime-linux-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (test_support.compiler-backend-string-count asm "    .globl ") 30)
+    (= (test_support.compiler-backend-string-count asm ".globl ") 30)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_init")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_local_word_addr")
@@ -11685,7 +11685,7 @@ entry:
 
 (define (compiler-backend-runtime-windows-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (test_support.compiler-backend-string-count asm "    .globl ") 30)
+    (= (test_support.compiler-backend-string-count asm ".globl ") 30)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_entry_ptr")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_setup_argv")
@@ -11732,13 +11732,17 @@ entry:
       (compiler-backend-runtime-helper-full-plan)]
     [features : runtime_common.CompilerBackendRuntimeFeatures
       (be_data.compiler-backend-runtime-features plan false)]
-    (be_data.compiler-backend-runtime-functions-for-target
-      target
-      features
-      false
-      false
-      false
-      true)))
+    (str_cat.str-cat
+      (be_data.compiler-backend-runtime-functions-for-target
+        target
+        features
+        false
+        false
+        false
+        true)
+      (if (be_facts.compiler-backend-target-windows? target)
+        ""
+        (test_support.compiler-backend-test-linux-mir-runtime (& features))))))
 
 (define (compiler-backend-runtime-global-inventory-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -11813,7 +11817,7 @@ entry:
       (asm-has?
         asm
         "    movl $158, %eax\n    syscall\n"
-        "    movq $56, %rax\n    syscall\n")
+        "    movl $56, %eax\n    syscall\n")
       (asm-lacks? asm "VirtualAlloc" "VirtualFree"))))
 
 (define (compiler-backend-runtime-page-call-inventory-windows-ok?) : bool
@@ -18054,24 +18058,28 @@ user_fn:
   [profile : bool]
   [backtrace : bool]) : bool
   (let
+    [features : runtime_common.CompilerBackendRuntimeFeatures
+      (runtime_common.CompilerBackendRuntimeFeatures
+        true
+        true
+        true
+        arena-debug
+        profile
+        false
+        false
+        backtrace
+        63)]
     [rewritten : String
       (compiler-backend-shared-object-text
-        (be_data.compiler-backend-runtime-functions-for-target
-          (be_state.CompilerBackendTarget.Linux)
-          (runtime_common.CompilerBackendRuntimeFeatures
-            true
-            true
-            true
-            arena-debug
-            profile
+        (str_cat.str-cat
+          (be_data.compiler-backend-runtime-functions-for-target
+            (be_state.CompilerBackendTarget.Linux)
+            features
             false
             false
-            backtrace
-            63)
-          false
-          false
-          false
-          false))]
+            false
+            false)
+          (test_support.compiler-backend-test-linux-mir-runtime (& features))))]
     (and
       (asm-has?
         rewritten
@@ -18080,7 +18088,7 @@ user_fn:
         "    leaq .L_tl_global_aggregate_arena(%rip), %rbx\n    movq tl_current_arena@gottpoff(%rip), %r11\n    movq %rbx, %fs:(%r11)\n    call tl_alloc\n"
         "    call tl_alloc\n    movq tl_current_arena@gottpoff(%rip), %r11\n    movq %r13, %fs:(%r11)\n    addq $40, %rsp\n"
         "    movq tl_current_arena@gottpoff(%rip), %rbx\n    movq %r9, %fs:(%rbx)\n    xorq %rbx, %rbx\n"
-        "    movq tl_current_arena@gottpoff(%rip), %rdi\n    movq %rsi, %fs:(%rdi)\n    ret\n.L_tl_thread_init_abort:")
+        "    movq tl_current_arena@gottpoff(%rip), %rdi\n    movq %rsi, %fs:(%rdi)\n    ret\n")
       (or
         (not backtrace)
         (asm-has?
