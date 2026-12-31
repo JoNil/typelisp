@@ -10945,7 +10945,7 @@
         [(TcInferredTypeMatch.Compatible _)
           (if (tc-mut-ref-join-referent-disagrees? ctx env want (& got))
             (ResultTcType.Err "typecheck: match arm result type mismatch")
-            (ResultTcType.Ok (tc-type-join-regions env want (& got))))]
+            (ResultTcType.Ok (tc-type-join-expected-regions env want (& got))))]
         [(TcInferredTypeMatch.Mismatch actual)
           (ResultTcType.Err
             (tc-type-mismatch-message-in-context
@@ -11384,7 +11384,7 @@
               [inferred? (TcMatchJoin.Ok current.joined previous current next)]
               [else
                 (TcMatchJoin.Ok
-                  (tc-type-join-regions
+                  (tc-type-join-expected-regions
                     (deref (& walk.env))
                     merged
                     (& current.joined))
@@ -12312,7 +12312,10 @@
           1
           (match (& walk.expected)
             [(ast.AstMaybeType.Some want)
-              (tc-type-join-regions (deref (& walk.env)) want (& first.joined))]
+              (tc-type-join-expected-regions
+                (deref (& walk.env))
+                want
+                (& first.joined))]
             [(ast.AstMaybeType.No) first.joined])
           first
           m
@@ -12584,14 +12587,12 @@
       sink)
       [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
       [(TcSelectedResult.Ok got occurrence next)
-        (match (if (tc-type-coercible? ctx env (& want-ty) (& got))
-          ResultTcUnit.Ok
-          (tc-expect-noting-shadow
-            ctx
-            env
-            (& got)
-            (& want-ty)
-            "typecheck: annotation type mismatch"))
+        (match (tc-expect-coercible-noting-shadow
+          ctx
+          env
+          (& got)
+          (& want-ty)
+          "typecheck: annotation type mismatch")
           [(ResultTcUnit.Err message) (TcSelectedResult.Err message next)]
           [(ResultTcUnit.Ok)
             (tc-selected-contextual-result
@@ -17243,6 +17244,12 @@
                           env
                           inner-id
                           exit-regions
+                          (or
+                            (tc-type-contains-any-region (& return-ty))
+                            (not
+                              (tc-type-copyable-ref?
+                                ctx
+                                (& (tc-result-info-err-type operand-info)))))
                           "try's error exit"
                           next)))]))])])]))
 
@@ -23892,10 +23899,10 @@
                 [(Err message)
                   (return (TcSelectedCallArgsResult.Err message sink))]
                 [_ unit])
-              (tc-type-join-regions-into! env constructed (& got)))
+              (tc-type-join-regions-into! env constructed (& got) false))
             (when
               join-operands?
-              (tc-type-join-regions-into! env constructed (& got)))
+              (tc-type-join-regions-into! env constructed (& got) false))
             (when
               (= index send-index)
               (set! summary.send-type (ast.AstMaybeType.Some got)))
@@ -48055,6 +48062,21 @@
           "; a callback returning a loan or borrowing an argument cannot stand in for one that owns it"
           (tc-type-lifetime-shadow-note env expected actual))))))
 
+;; `tc-expect-noting-shadow` for sites with no following region-flow check: a
+;; failed `tc-type-coercible?` (e.g. differing view tags) cannot be swallowed.
+(define (tc-expect-coercible-noting-shadow
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [actual : (& ast.AstType)]
+  [expected : (& ast.AstType)]
+  [message : String]) : ResultTcUnit
+  (cond
+    [(tc-type-coercible? ctx env expected actual) ResultTcUnit.Ok]
+    [(tc-coercion-equal? ctx expected actual)
+      (ResultTcUnit.Err
+        (tc-type-mismatch-message-in-context ctx env actual expected message))]
+    [else (tc-expect-noting-shadow ctx env actual expected message)]))
+
 (define (tc-ensure-reference-value-can-bind
   [env : TcTypeEnv]
   [value-ty : (& value-ty ast.AstType)]) : ResultTcUnit
@@ -49153,31 +49175,77 @@
   [from : (& from ast.AstType)]) : ast.AstType
   (let
     [joined : ast.AstType base]
-    (tc-type-join-regions-into! env (&mut joined) from)
+    (tc-type-join-regions-into! env (&mut joined) from false)
     joined))
 
 ;; The same, onto BASE in place. Untouched when FROM carries no region tag.
+;; With `keep-views?`, also preserves non-arena view tags not already on BASE.
 (define (tc-type-join-regions-into!
   [env : TcTypeEnv]
   [base : (&mut base ast.AstType)]
-  [from : (& from ast.AstType)]) : unit
+  [from : (& from ast.AstType)]
+  [keep-views? : bool]) : unit
   (let
     [cursor : TcNameIdList (tc-type-collect-names-into 0 from 2 Nil Nil)]
     (when
       (not (tc-name-id-list-empty? cursor))
       (let
         ;; BASE already names a region in any form: a tag, a lifetime argument
-        ;; or a reference lifetime.
+        ;; or a reference lifetime. View tags match only explicit region tags.
         [present : TcNameIdList (tc-type-collect-regions base)]
+        [views : TcNameIdList
+          (if keep-views?
+            (tc-type-collect-names-into 0 base 2 Nil Nil)
+            Nil)]
         (while (not (tc-name-id-list-empty? cursor))
           (let
             [region : i64 (tc-name-id-list-head cursor)]
             (when
-              (and
+              (if (tc-selected-arena-region? env region)
                 (not (tc-name-id-list-contains present region))
-                (tc-selected-arena-region? env region))
-              (set! (deref base) (ast.ast-ty-region region (& (deref base))))))
+                (and keep-views? (not (tc-name-id-list-contains views region))))
+              (set! (deref base) (ast.ast-ty-region region (& (deref base))))
+              (set! present (tc-name-id-list-add present region))
+              (when keep-views? (set! views (tc-name-id-list-add views region)))))
           (set! cursor (tc-name-id-list-rest cursor)))))))
+
+;; Contextual branch/arm join: preserves view tags when the expected type BASE
+;; carries a region tag; plain owned targets keep only arena tags so move-outs
+;; keep E0208.
+(define (tc-type-join-expected-regions
+  [env : TcTypeEnv]
+  [base : ast.AstType]
+  [from : (& from ast.AstType)]) : ast.AstType
+  (let
+    [joined : ast.AstType base]
+    (when
+      (tc-type-contains-region-tag-ref? from)
+      (tc-type-join-regions-into!
+        env
+        (&mut joined)
+        from
+        (tc-type-contains-region-tag-ref? (& joined))))
+    joined))
+
+;; Inferred branch/arm join: keeps arena regions and non-arena view tags when
+;; FROM is move-only or BASE carries a region tag (#13417).
+(define (tc-type-join-value-regions
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [base : ast.AstType]
+  [from : (& from ast.AstType)]) : ast.AstType
+  (let
+    [joined : ast.AstType base]
+    (when
+      (tc-type-contains-region-tag-ref? from)
+      (tc-type-join-regions-into!
+        env
+        (&mut joined)
+        from
+        (or
+          (tc-type-contains-region-tag-ref? (& joined))
+          (not (tc-type-copyable-ref? ctx from)))))
+    joined))
 
 ;; Nominal aggregate types have no lifetime-argument surface yet. Until they do,
 ;; constructor results carry stored-reference lifetimes as local region facts so
@@ -58039,14 +58107,31 @@
 ;; for every choice a later call makes. A fixed lifetime is never chosen.
 ;; Parameters then convert contravariantly and the result covariantly, with
 ;; both types' owned lifetimes fixed for the function types nested in them.
+(define (tc-both-have-region-flag? [a : (& ast.AstType)] [b : (& ast.AstType)]) : bool
+  (let
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    (!=
+      0
+      (bit-and
+        (bit-and
+          (ast.ast-type-ref-flags bases a)
+          (ast.ast-type-ref-flags bases b))
+        ast.ast-type-flag-has-region))))
+
 (define (tc-type-coercible-nonregion-core?
   [ctx : TcContext]
   [env : TcTypeEnv]
   [expected : (& expected ast.AstType)]
   [actual : (& actual ast.AstType)]) : bool
   ;; Region-insensitive equality cannot prove the ownership contract of
-  ;; a nested callback. Reuse the structural conversion in that case.
-  (if (tc-coercion-equal? ctx expected actual)
+  ;; a nested callback or nested region tags present on both sides.
+  (if (and
+    (tc-coercion-equal? ctx expected actual)
+    (or
+      (match expected
+        [(or (MutPtr _) (Invalidate _ _) (CFunc _ _)) true]
+        [_ false])
+      (not (tc-both-have-region-flag? expected actual))))
     true
     (match expected
       [(Func expected-params expected-ret)
@@ -58157,20 +58242,25 @@
       [(MutRef expected-lifetime expected-inner)
         (match actual
           [(MutRef actual-lifetime actual-inner)
-            (and
-              (tc-lifetime-outlives-lifetime-id?
-                env
-                actual-lifetime
-                expected-lifetime)
-              (not
-                (tc-mut-region-into-arena?
+            (let
+              [ei : ast.AstType (ast.ty-node-get expected-inner)]
+              [ai : ast.AstType (ast.ty-node-get actual-inner)]
+              (and
+                (tc-lifetime-outlives-lifetime-id?
                   env
-                  expected-lifetime
-                  actual-lifetime))
-              (tc-coercion-invariant-equal?
-                ctx
-                (& (ast.ty-node-get expected-inner))
-                (& (ast.ty-node-get actual-inner))))]
+                  actual-lifetime
+                  expected-lifetime)
+                (not
+                  (tc-mut-region-into-arena?
+                    env
+                    expected-lifetime
+                    actual-lifetime))
+                (tc-coercion-invariant-equal? ctx (& ei) (& ai))
+                (or
+                  (not (tc-both-have-region-flag? (& ei) (& ai)))
+                  (and
+                    (tc-type-coercible-core? ctx env (& ei) (& ai))
+                    (tc-type-coercible-core? ctx env (& ai) (& ei))))))]
           [_ false])]
       ;; A branded Arena may be deliberately erased to the legacy bare handle
       ;; for read-only/compatibility helpers. This is one-way.
@@ -58213,40 +58303,52 @@
   [env : TcTypeEnv]
   [expected : (& expected ast.AstType)]
   [actual : (& actual ast.AstType)]) : bool
-  ;; Region allocation tags are not part of type identity, but when both sides
-  ;; carry one, changing the tag must be a proven shortening.
-  (let
-    [expected-region : TcTypeRegionProbe (tc-type-region-probe expected)]
-    [actual-region : TcTypeRegionProbe (tc-type-region-probe actual)]
-    (match expected-region
-      [(Some expected-lifetime expected-inner)
-        (match actual-region
-          [(Some actual-lifetime actual-inner)
+  ;; Region tags are not part of type identity, but when both sides carry outer
+  ;; tags, every actual outer tag must outlive some expected outer tag.
+  (match (tc-type-region-probe expected)
+    [(Some expected-lifetime expected-inner)
+      (match (tc-type-region-probe actual)
+        [(Some actual-lifetime actual-inner)
+          (let
+            [exp-in : ast.AstType (ast.ty-node-get expected-inner)]
+            [act-in : ast.AstType (ast.ty-node-get actual-inner)]
             (and
-              (tc-lifetime-outlives-lifetime-id?
-                env
-                actual-lifetime
-                expected-lifetime)
-              (tc-type-coercible-core?
+              (if (or
+                (match (& exp-in)
+                  [(ast.AstType.Region _ _) true]
+                  [_ false])
+                (match (& act-in)
+                  [(ast.AstType.Region _ _) true]
+                  [_ false]))
+                (tc-region-list-can-flow-into
+                  env
+                  (tc-type-outer-regions actual)
+                  (tc-type-outer-regions expected)
+                  false)
+                (tc-lifetime-outlives-lifetime-id?
+                  env
+                  actual-lifetime
+                  expected-lifetime))
+              (tc-type-coercible-nonregion-core?
                 ctx
                 env
-                (& (ast.ty-node-get expected-inner))
-                (& (ast.ty-node-get actual-inner))))]
-          [(No)
-            (tc-type-coercible-core?
-              ctx
-              env
-              (& (ast.ty-node-get expected-inner))
-              actual)])]
-      [(No)
-        (match actual-region
-          [(Some _ actual-inner)
-            (tc-type-coercible-core?
-              ctx
-              env
-              expected
-              (& (ast.ty-node-get actual-inner)))]
-          [(No) (tc-type-coercible-nonregion-core? ctx env expected actual)])])))
+                (& (tc-selected-strip-regions (& exp-in)))
+                (& (tc-selected-strip-regions (& act-in))))))]
+        [(No)
+          (tc-type-coercible-nonregion-core?
+            ctx
+            env
+            (& (tc-selected-strip-regions (& (ast.ty-node-get expected-inner))))
+            actual)])]
+    [(No)
+      (match (tc-type-region-probe actual)
+        [(Some _ actual-inner)
+          (tc-type-coercible-nonregion-core?
+            ctx
+            env
+            expected
+            (& (tc-selected-strip-regions (& (ast.ty-node-get actual-inner)))))]
+        [(No) (tc-type-coercible-nonregion-core? ctx env expected actual)])]))
 
 (define (tc-type-coercible?
   [ctx : TcContext]
@@ -59083,27 +59185,37 @@
       (tc-err-type (TypeMismatch) "typecheck: if branches must match")]
     ;; The arms' region tags join; distinct lifetimes (such as two arenas'
     ;; brands) do not.
-    [(tc-coercion-equal? ctx (& a) (& b))
+    [(and
+        (tc-coercion-equal? ctx (& a) (& b))
+        (or
+          (not (tc-both-have-region-flag? (& a) (& b)))
+          (=
+            0
+            (bit-and
+              (ast.ast-type-ref-flags
+                (ast.ast-node-pool-reader-type-segment-bases)
+                (& a))
+              ast.ast-type-flag-has-func))))
       (let
         [a-lifetimes : TcNameIdList
           (tc-type-collect-regions (& (tc-type-without-regions-ref (& a))))]
         [b-lifetimes : TcNameIdList
           (tc-type-collect-regions (& (tc-type-without-regions-ref (& b))))]
         (if (tc-name-id-list-eq a-lifetimes b-lifetimes)
-          (Ok (tc-type-join-regions env a (& b)))
+          (Ok (tc-type-join-value-regions ctx env a (& b)))
           (match a-lifetimes
-            [(Nil) (Ok (tc-type-join-regions env b (& a)))]
+            [(Nil) (Ok (tc-type-join-value-regions ctx env b (& a)))]
             [_
               (match b-lifetimes
-                [(Nil) (Ok (tc-type-join-regions env a (& b)))]
+                [(Nil) (Ok (tc-type-join-value-regions ctx env a (& b)))]
                 [_
                   (tc-err-type
                     (TypeMismatch)
                     "typecheck: if branches must match")])])))]
     [(tc-type-coercible? ctx env (& a) (& b))
-      (Ok (tc-type-join-regions env a (& b)))]
+      (Ok (tc-type-join-value-regions ctx env a (& b)))]
     [(tc-type-coercible? ctx env (& b) (& a))
-      (Ok (tc-type-join-regions env b (& a)))]
+      (Ok (tc-type-join-value-regions ctx env b (& a)))]
     [else (tc-err-type (TypeMismatch) "typecheck: if branches must match")]))
 
 (define (tc-merge-branch-type
@@ -64767,9 +64879,7 @@
 
 (define (tc-type-contains-unconstrained-lifetime-slow?
   [ty : (& ty ast.AstType)]) : bool
-  (tc-name-id-list-contains
-    (tc-type-collect-names-into 0 ty 1 Nil Nil)
-    (tc-unconstrained-lifetime-id)))
+  (tc-type-pred-any? ty 0 (tc-unconstrained-lifetime-id)))
 
 (defmacro (tc-type-contains-unconstrained-lifetime? [ty : Expr]) : Expr
   `(and
@@ -66871,15 +66981,13 @@
             (ast.ast-expr-list-get exprs index 0)
             elem-ty))]
       [_
-        (unless
-          (tc-type-coercible? ctx env (& elem-ty) (& got))
-          (try
-            (tc-expect-noting-shadow
-              ctx
-              env
-              (& got)
-              (& elem-ty)
-              "typecheck: array elements must have same type")))]
+        (try
+          (tc-expect-coercible-noting-shadow
+            ctx
+            env
+            (& got)
+            (& elem-ty)
+            "typecheck: array elements must have same type"))]
       (tc-array-literal-elements
         ctx
         env
@@ -66981,7 +67089,13 @@
       (+= index 1))
     (set! index 0)
     (let
-      [joined : ast.AstType (deref (& candidate))]
+      ;; An array literal owns each element (mode 7), so drop non-arena view
+      ;; tags while keeping arena provenance; move-only views fail E0208.
+      [joined : ast.AstType
+        (tc-type-join-regions
+          env
+          (tc-selected-strip-regions (& candidate))
+          (& candidate))]
       (while (< index exprs.len)
         (let
           [got : ast.AstType
@@ -67291,9 +67405,12 @@
                             ;; The expected type gives the shape; the
                             ;; branches give the regions.
                             (ResultTcType.Ok
-                              (tc-type-join-regions
+                              (tc-type-join-expected-regions
                                 env
-                                (tc-type-join-regions env want (& then-ty))
+                                (tc-type-join-expected-regions
+                                  env
+                                  want
+                                  (& then-ty))
                                 (& else-ty)))
                             (tc-merge-branch-type ctx env then-ty else-ty))])]
                     ;; A branch of another type needs a coercion occurrence.
@@ -67383,9 +67500,9 @@
         (tc-type-contains-unconstrained-lifetime? (& want))]
       [_
         (unless
-          (or unconstrained? (tc-type-coercible? ctx env (& want) (& got)))
+          unconstrained?
           (try
-            (tc-expect-noting-shadow
+            (tc-expect-coercible-noting-shadow
               ctx
               env
               (& got)
@@ -92579,6 +92696,7 @@
   [env : TcTypeEnv]
   [expr-id : i64]
   [regions : TcNameIdList]
+  [check-views? : bool]
   [context : String]
   [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedSink
     store
@@ -92633,9 +92751,13 @@
                   (if flows?
                     1
                     0)
-                  (if (tc-atomic-arena-owner-active-id? env region)
-                    2
-                    0))))
+                  (+
+                    (if (tc-atomic-arena-owner-active-id? env region)
+                      2
+                      0)
+                    (if check-views?
+                      4
+                      0)))))
             (set! cursor (tc-name-id-list-rest cursor)))
           ;; An exit whose regions all flow cannot fail whatever they are.
           (when
@@ -92692,19 +92814,25 @@
           [arena? : bool false]
           [all-atomic? : bool true]
           [escapes? : bool false]
+          [view-escapes? : bool false]
           (while (< at count)
             (let
               [region : i64
                 (array-ref bindings.exit-flow-regions (+ index 1 (* at 2)))]
               [bits : i64
                 (array-ref bindings.exit-flow-regions (+ index 2 (* at 2)))]
-              (when
-                (tc-selected-arena-region-in? ctx (& recorded) region)
-                (set! arena? true)
-                (when (= (bit-and bits 2) 0) (set! all-atomic? false))
-                (when (= (bit-and bits 1) 0) (set! escapes? true))))
+              (cond
+                [(tc-selected-arena-region-in? ctx (& recorded) region)
+                  (set! arena? true)
+                  (when (= (bit-and bits 2) 0) (set! all-atomic? false))
+                  (when (= (bit-and bits 1) 0) (set! escapes? true))]
+                [(and (!= (bit-and bits 4) 0) (= (bit-and bits 1) 0))
+                  (set! view-escapes? true)]
+                [else unit]))
             (set! at (+ at 1)))
-          (when (and arena? escapes? (not all-atomic?)) (set! found exit))
+          (when
+            (or view-escapes? (and arena? escapes? (not all-atomic?)))
+            (set! found exit))
           (set! index (+ index 1 (* count 2)))
           (set! exit (+ exit 1))))
       (if (< found 0)
@@ -92866,6 +92994,13 @@
                               "typecheck: cleanup-required resource would escape with scope")
                             next)
                           (let
+                            [check-views? : bool
+                              (tc-selected-return-check-views?
+                                ctx
+                                env
+                                (& next)
+                                (& return-ty)
+                                (& value-ty))]
                             [flow-sink : (TcSelectedSink
                               store
                               lease
@@ -92876,6 +93011,7 @@
                                 env
                                 value-id
                                 regions
+                                check-views?
                                 "return value"
                                 next)]
                             (if tc-atomic-arena-owner-seen?
@@ -102569,7 +102705,18 @@
           (& ret)
           "typecheck: lambda return type mismatch")
           [(ResultTcUnit.Ok)
-            (ResultTcType.Ok (tc-contextual-result-type ret body-ty))]
+            (if (or
+              (not (tc-type-contains-any-region (& body-ty)))
+              (tc-type-regions-all-atomic-arena-owners? env body-ty))
+              (ResultTcType.Ok (tc-contextual-result-type ret body-ty))
+              (match (tc-ensure-region-value-can-flow-into
+                env
+                (& ret)
+                (& body-ty)
+                "lambda return value")
+                [(ResultTcUnit.Ok)
+                  (ResultTcType.Ok (tc-contextual-result-type ret body-ty))]
+                [(ResultTcUnit.Err message) (ResultTcType.Err message)]))]
           [(ResultTcUnit.Err text)
             (ResultTcType.Err
               (if (tc-type-names-lambda-own-lifetime? (& ret))
@@ -163197,12 +163344,12 @@
   (let
     [erased : ast.AstType (tc-selected-arena-erase ctx regions ty)]
     (match (& erased)
-      [(ast.AstType.Region _ _)
+      [(ast.AstType.Region region _)
         (let
           [stripped : ast.AstType (tc-selected-strip-regions (& erased))]
           (if (tc-type-copyable-ref? ctx (& stripped))
             stripped
-            erased))]
+            (ast.ast-ty-region region (& stripped))))]
       [_ erased])))
 
 ;; --- Arena regions in the ownership graph (SPEC 5.16, #8449) -----------------
@@ -163605,6 +163752,56 @@
           (tc-selected-same-type? (tc-selected-strip-regions (& resolved)) want)
           (not (tc-type-copyable-ref? ctx (& want))))]
       [_ false])))
+
+;; Moving a non-arena view into an arena-owned target (`(in p (in y T))` into
+;; `(in p T)`): once arena regions match `target`, let ownership report E0208.
+(define (tc-selected-arena-view-move-out?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [store : (& store typed.TypedStore)]
+  [target : (& target ast.AstType)]
+  [actual : (& actual ast.AstType)]) : bool
+  (let
+    [arenas : (__tl_dyn-array i64) (typed.typed-arena-regions-copy store)]
+    [et : ast.AstType (tc-selected-arena-erase ctx (& arenas) (deref target))]
+    [ea : ast.AstType (tc-selected-arena-erase ctx (& arenas) (deref actual))]
+    (and
+      (tc-selected-view-move-out? ctx env true (& et) (& ea))
+      (let
+        [exp-r : TcNameIdList (tc-type-outer-regions target)]
+        [cur : TcNameIdList (tc-type-outer-regions actual)]
+        [ok? : bool true]
+        (while (and ok? (not (tc-name-id-list-empty? cur)))
+          (let
+            [r : i64 (tc-name-id-list-head cur)]
+            (when
+              (and
+                (tc-selected-arena-region-in? ctx (& arenas) r)
+                (not (tc-region-can-flow-into-any env r exp-r false)))
+              (set! ok? false)))
+          (set! cur (tc-name-id-list-rest cur)))
+        ok?))))
+
+(define (tc-selected-return-check-views?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [sink : (& sink (TcSelectedSink store lease intern bind))]
+  [return-ty : (& return-ty ast.AstType)]
+  [value-ty : (& value-ty ast.AstType)]) : bool
+  (and
+    (not
+      (match sink
+        [(TcSelectedSink.Capture cap)
+          (tc-selected-arena-view-move-out?
+            ctx
+            env
+            (& (deref (deref (deref cap)).store))
+            return-ty
+            value-ty)]
+        [_ (tc-selected-view-move-out? ctx env false return-ty value-ty)]))
+    (or
+      (tc-type-contains-any-region return-ty)
+      (not (tc-type-copyable-ref? ctx value-ty)))))
 
 ;; Type identity for the ownership graph. `tc-type-eq` ignores region tags,
 ;; but a region-tagged view and an owned value are different occurrences;
@@ -167996,46 +168193,61 @@
                       [a (& actual)]
                       [ta (tc-type-without-regions (deref a))]
                       [tt (tc-type-without-regions (deref tr))]
-                      (if (and (not is-value-def?) (tc-type-eq ta tt))
-                        (begin
-                          (tc-type-env-scoped-runtime-restore! scoped-save)
-                          (match (tc-selected-return-flow-check
+                      (cond
+                        [(and
+                          (not is-value-def?)
+                          (tc-type-eq ta tt)
+                          (tc-selected-arena-view-move-out?
                             ctx
                             env
+                            (& capture.store)
                             tr
-                            a
-                            body-box)
-                            [(ResultTcUnit.Err msg) (ResultTcUnit.Err msg)]
-                            [(ResultTcUnit.Ok)
-                              (let
-                                [fe
-                                  (tc-bind-return-type
-                                    (tc-bind-top-params
-                                      ctx
-                                      global-env
-                                      registered-params)
-                                    (deref tr))]
-                                (ResultTcUnit.Err
-                                  (tc-type-mismatch-message-in-context
-                                    ctx
-                                    fe
-                                    a
-                                    tr
-                                    "typecheck: return type mismatch")))]))
-                        (let
-                          [lbl
-                            (if is-value-def?
-                              "typecheck: value definition type mismatch"
-                              "typecheck: return type mismatch")]
-                          [msg
-                            (tc-type-mismatch-message-in-context
+                            a))
+                          (set! return-compatible? true)
+                          (set! got actual)
+                          (tc-type-env-scoped-runtime-restore! scoped-save)
+                          ResultTcUnit.Ok]
+                        [(and (not is-value-def?) (tc-type-eq ta tt))
+                          (begin
+                            (tc-type-env-scoped-runtime-restore! scoped-save)
+                            (match (tc-selected-return-flow-check
                               ctx
                               env
-                              a
                               tr
-                              lbl)]
-                          (tc-type-env-scoped-runtime-restore! scoped-save)
-                          (ResultTcUnit.Err msg))))]))))
+                              a
+                              body-box)
+                              [(ResultTcUnit.Err msg) (ResultTcUnit.Err msg)]
+                              [(ResultTcUnit.Ok)
+                                (let
+                                  [fe
+                                    (tc-bind-return-type
+                                      (tc-bind-top-params
+                                        ctx
+                                        global-env
+                                        registered-params)
+                                      (deref tr))]
+                                  (ResultTcUnit.Err
+                                    (tc-type-mismatch-message-in-context
+                                      ctx
+                                      fe
+                                      a
+                                      tr
+                                      "typecheck: return type mismatch")))]))]
+                        [else
+                          (let
+                            [lbl
+                              (if is-value-def?
+                                "typecheck: value definition type mismatch"
+                                "typecheck: return type mismatch")]
+                            [msg
+                              (tc-type-mismatch-message-in-context
+                                ctx
+                                env
+                                a
+                                tr
+                                lbl)]
+                            (tc-type-env-scoped-runtime-restore! scoped-save)
+                            (ResultTcUnit.Err msg))]))]))))
           (begin
             (set! target-ret (deref (& inferred)))
             (set! got inferred)

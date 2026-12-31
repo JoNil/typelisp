@@ -1,0 +1,21 @@
+# Safety corpus cases: non-arena view Region tags are preserved across branch/arm
+# joins, multi-tag coercion, early returns, try, lambdas, tuples, and annotations (#13417).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+view_tag_if_branch_mismatch_reject|check-fail|tests/safety/view_tag_if_branch_mismatch_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into return value; region value would escape
+view_tag_if_swapped_reject|check-fail|tests/safety/view_tag_if_swapped_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into return value; region value would escape
+view_tag_early_return_reject|check-fail|tests/safety/view_tag_early_return_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into return value; region value would escape
+view_tag_loop_return_reject|check-fail|tests/safety/view_tag_loop_return_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into return value; region value would escape
+view_tag_match_let_return_reject|check-fail|tests/safety/view_tag_match_let_return_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into return value; region value would escape
+view_tag_let_if_return_reject|check-fail|tests/safety/view_tag_let_if_return_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into return value; region value would escape
+view_tag_local_join_mutate_reject|check-fail|tests/safety/view_tag_local_join_mutate_reject.tl|-|error[E0207]: typecheck: cannot assign to borrowed place `own.b`
+view_tag_lambda_if_reject|check-fail|tests/safety/view_tag_lambda_if_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into lambda return value; region value would escape
+view_tag_lambda_return_reject|check-fail|tests/safety/view_tag_lambda_return_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into return value; region value would escape
+view_tag_lambda_direct_reject|check-fail|tests/safety/view_tag_lambda_direct_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into lambda return value; region value would escape
+view_tag_try_carrier_reject|check-fail|tests/safety/view_tag_try_carrier_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into try's error exit; region value would escape
+view_tag_tuple_if_reject|check-fail|tests/safety/view_tag_tuple_if_reject.tl|-|error[E0206]: typecheck: tuple element type mismatch
+view_tag_annotation_reject|check-fail|tests/safety/view_tag_annotation_reject.tl|-|error[E0206]: typecheck: annotation type mismatch
+view_tag_array_elem_reject|check-fail|tests/safety/view_tag_array_elem_reject.tl|-|error[E0206]: typecheck: array elements must have same type
+view_tag_same_lifetime_ok|run-exit|tests/safety/view_tag_same_lifetime_ok.tl|40|-
+view_tag_local_multi_join_ok|run-exit|tests/safety/view_tag_local_multi_join_ok.tl|42|-
+view_tag_arena_ok|run-exit|tests/safety/view_tag_arena_ok.tl|7|-
