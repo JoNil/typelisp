@@ -46,7 +46,6 @@ on:
       - 'src/compiler_lzss.tl'
       - 'src/compiler_load.tl'
       - 'src/compiler_embedded_stdlib*'
-      - 'src/compiler_x64_executable_template_catalog*'
 
 permissions:
   contents: read

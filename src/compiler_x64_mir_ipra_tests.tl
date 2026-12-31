@@ -15,7 +15,7 @@
   (bit-and (fx.mir-clobbers b 0 b.instrs.len) 0xffff))
 
 (define (clobber-xmm [b : (& mir_obj.MirFnBuilder)]) : i64
-  (shr (fx.mir-clobbers b 0 b.instrs.len) 16))
+  (bit-and (shr (fx.mir-clobbers b 0 b.instrs.len) 16) 0xffff))
 
 ;; Register the thunk `key` as number `index` and compare the registers it changes.
 (define (check-copy-thunk-mask
@@ -58,7 +58,7 @@
 
 (test
   mir-ipra-indirect-calls-and-sys-clobbers-fail-closed
-  ;; Indirect calls report full caller-saved GP + XMM clobbers; mir-op-sys
+  ;; Indirect calls report full caller-saved GP, XMM and opmask clobbers; mir-op-sys
   ;; reports exact implicit GP clobbers (syscall: rax/rcx/r11, cpuid:
   ;; rax/rbx/rcx/rdx, xgetbv: rax/rdx) and 0 XMM clobbers.
   (let
@@ -130,6 +130,10 @@
       (clobber-xmm (& b-call-r))
       0xffff
       "call-r clobbers all XMM regs")
+    (test.assert-i64-eq
+      (shr (fx.mir-clobbers (& b-call-r) 0 1) 32)
+      0xff
+      "call-r clobbers all opmasks")
     (test.assert-i64-eq
       (clobber-gp (& b-call-m))
       0x0fc7
