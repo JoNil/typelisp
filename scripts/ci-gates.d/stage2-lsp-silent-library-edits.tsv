@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-lsp-silent-library-edits	64	all	stage2 LSP silent library edits	bootstrap-compiler	stage2	2048	-	scripts/verify-codegen-cases.sh tests/cli/lsp-silent-library-edits.d	linux-2	windows-1	compiler,stdlib,corpus	Checks silent equal-size library swaps, failed-analysis dependency retention, optional .tlsd tracking, and absent vs unreadable workspace entries in LSP sessions.

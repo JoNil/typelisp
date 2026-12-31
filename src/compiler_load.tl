@@ -141,9 +141,7 @@
             (compiler-load-disk-fingerprint-text (& text))))
         (OkIoString text))]
     [(ErrIoBytes error)
-      (when
-        (compiler-load-disk-observer-active?)
-        (compiler-load-disk-observer-note-absent! path))
+      (compiler-load-disk-observer-note-read-error! path)
       (ErrIoString error)]))
 
 (define (compiler-load-try-read-disk-text-for-state
@@ -175,9 +173,7 @@
                 fp))))
         (OkIoString text))]
     [(ErrIoBytes error)
-      (when
-        (compiler-load-session-state-disk-observer-active? state)
-        (compiler-load-session-state-disk-observer-note-absent! state path))
+      (compiler-load-session-state-disk-observer-note-read-error! state path)
       (ErrIoString error)]))
 
 ;; Only a confirmed absence permits fallback. Let the checked reader
@@ -193,7 +189,11 @@
           (compiler-load-session-state-disk-observer-active? state))
         (compiler-load-session-state-disk-observer-note-absent! state path))
       (not exists)]
-    [(ErrIoBool _) false]))
+    [(ErrIoBool _)
+      (when
+        (compiler-load-session-state-disk-observer-active? state)
+        (compiler-load-session-state-disk-observer-note-unreadable! state path))
+      false]))
 
 (define (compiler-load-source-absent? [path : (& path str)]) : bool
   (compiler-load-source-absent-with-state?
@@ -760,9 +760,14 @@
   (hash-a i64)
   (hash-b i64))
 
+(defenum CompilerLoadDiskInputState
+  (CompilerLoadDiskInputPresent)
+  (CompilerLoadDiskInputAbsent)
+  (CompilerLoadDiskInputUnreadable))
+
 (defstruct CompilerLoadDiskInput
   (path String)
-  (present bool)
+  (state CompilerLoadDiskInputState)
   (fingerprint CompilerLoadDiskFingerprint))
 
 (defstruct CompilerLoadDiskInputs
@@ -4805,6 +4810,13 @@
                 (compiler-load-disk-fingerprint-text (& text))]
               (compiler-load-disk-fingerprint-eq? (& actual) expected))))])))
 
+(define (compiler-load-disk-input-state-copy
+  [state : (& CompilerLoadDiskInputState)]) : CompilerLoadDiskInputState
+  (match state
+    [(CompilerLoadDiskInputPresent) CompilerLoadDiskInputPresent]
+    [(CompilerLoadDiskInputAbsent) CompilerLoadDiskInputAbsent]
+    [(CompilerLoadDiskInputUnreadable) CompilerLoadDiskInputUnreadable]))
+
 (define (compiler-load-disk-inputs-empty) : CompilerLoadDiskInputs
   (CompilerLoadDiskInputs (__tl_make-array CompilerLoadDiskInput 0) 0))
 
@@ -4822,23 +4834,75 @@
           (array-ref slots i)
           (CompilerLoadDiskInput
             (string.copy (& entry.path))
-            entry.present
+            (compiler-load-disk-input-state-copy (& entry.state))
             (CompilerLoadDiskFingerprint
               entry.fingerprint.byte-len
               entry.fingerprint.hash-a
               entry.fingerprint.hash-b)))))
     (CompilerLoadDiskInputs slots n)))
 
+;; Union two observed disk-input tables by canonical path. Entries in `newer`
+;; replace matching paths from `previous`.
+(define (compiler-load-disk-inputs-merge
+  [previous : (& previous CompilerLoadDiskInputs)]
+  [newer : (& newer CompilerLoadDiskInputs)]) : CompilerLoadDiskInputs
+  (let
+    [cap : i64 (+ previous.len newer.len)]
+    [slots : (__tl_dyn-array CompilerLoadDiskInput)
+      (__tl_make-array CompilerLoadDiskInput cap)]
+    [len : i64 0]
+    (for [i (iterator.range 0 newer.len)]
+      (let
+        [entry : (& newer CompilerLoadDiskInput) (& (array-ref newer.slots i))]
+        (set!
+          (array-ref slots len)
+          (CompilerLoadDiskInput
+            (string.copy (& entry.path))
+            (compiler-load-disk-input-state-copy (& entry.state))
+            (CompilerLoadDiskFingerprint
+              entry.fingerprint.byte-len
+              entry.fingerprint.hash-a
+              entry.fingerprint.hash-b)))
+        (+= len 1)))
+    (for [i (iterator.range 0 previous.len)]
+      (let
+        [entry : (& previous CompilerLoadDiskInput)
+          (& (array-ref previous.slots i))]
+        [seen : bool false]
+        (for [j (iterator.range 0 newer.len)]
+          (when
+            (source_overlay.compiler-source-path-eq?
+              (& (array-ref slots j).path)
+              (& entry.path))
+            (set! seen true)
+            (break)))
+        (unless
+          seen
+          (set!
+            (array-ref slots len)
+            (CompilerLoadDiskInput
+              (string.copy (& entry.path))
+              (compiler-load-disk-input-state-copy (& entry.state))
+              (CompilerLoadDiskFingerprint
+                entry.fingerprint.byte-len
+                entry.fingerprint.hash-a
+                entry.fingerprint.hash-b)))
+          (+= len 1))))
+    (CompilerLoadDiskInputs slots len)))
+
 (define (compiler-load-disk-input-changed? [entry : (& CompilerLoadDiskInput)]) : bool
-  (if entry.present
-    (not
-      (compiler-load-disk-fingerprint-matches-path?
-        (& entry.path)
-        (& entry.fingerprint)))
-    (with-scratch
-      (match (io.try-file-exists? (& entry.path))
-        [(OkIoBool exists) exists]
-        [(ErrIoBool _) true]))))
+  (match (& entry.state)
+    [(CompilerLoadDiskInputPresent)
+      (not
+        (compiler-load-disk-fingerprint-matches-path?
+          (& entry.path)
+          (& entry.fingerprint)))]
+    [(CompilerLoadDiskInputAbsent)
+      (with-scratch
+        (match (io.try-file-exists? (& entry.path))
+          [(OkIoBool exists) exists]
+          [(ErrIoBool _) true]))]
+    [(CompilerLoadDiskInputUnreadable) true]))
 
 (define (compiler-load-disk-inputs-changed?
   [inputs : (& inputs CompilerLoadDiskInputs)]) : bool
@@ -5009,7 +5073,7 @@
 (define (compiler-load-session-state-disk-observer-record-in-owner!
   [state : (& CompilerLoadSessionState)]
   [path : (& str)]
-  [present : bool]
+  [input-state : CompilerLoadDiskInputState]
   [fp : CompilerLoadDiskFingerprint]) : unit
   (let
     [obs : CompilerLoadDiskObserver
@@ -5023,19 +5087,32 @@
         (source_overlay.compiler-source-path-eq?
           (& (array-ref obs.inputs.slots i).path)
           (& canonical))
-        (when
-          present
-          (set!
-            (array-ref obs.inputs.slots i)
-            (CompilerLoadDiskInput
-              (string.copy (& (array-ref obs.inputs.slots i).path))
-              true
-              fp)))
+        (match (& input-state)
+          [(CompilerLoadDiskInputUnreadable)
+            (set!
+              (array-ref obs.inputs.slots i)
+              (CompilerLoadDiskInput
+                (string.copy (& (array-ref obs.inputs.slots i).path))
+                CompilerLoadDiskInputUnreadable
+                (compiler-load-disk-fingerprint-empty)))]
+          [(CompilerLoadDiskInputPresent)
+            (match (& (array-ref obs.inputs.slots i).state)
+              [(CompilerLoadDiskInputUnreadable) unit]
+              [_
+                (set!
+                  (array-ref obs.inputs.slots i)
+                  (CompilerLoadDiskInput
+                    (string.copy (& (array-ref obs.inputs.slots i).path))
+                    CompilerLoadDiskInputPresent
+                    fp))])]
+          [(CompilerLoadDiskInputAbsent) unit])
         (return unit)))
     (let
       [slots : (__tl_dyn-array CompilerLoadDiskInput)
         (compiler-load-disk-observer-slots-ensure obs.inputs.slots n)]
-      (set! (array-ref slots n) (CompilerLoadDiskInput canonical present fp))
+      (set!
+        (array-ref slots n)
+        (CompilerLoadDiskInput canonical input-state fp))
       (owned_view.compiler-owned-cell-set!
         (compiler-load-session-data state).disk-observer
         0
@@ -5048,7 +5125,7 @@
 (define (compiler-load-session-state-disk-observer-record!
   [state : (& CompilerLoadSessionState)]
   [path : (& str)]
-  [present : bool]
+  [input-state : CompilerLoadDiskInputState]
   [fp : CompilerLoadDiskFingerprint]) : unit
   (when
     (and
@@ -5065,14 +5142,18 @@
           (compiler-load-session-state-disk-observer-record-in-owner!
             state
             path
-            present
+            input-state
             fp))))))
 
 (define (compiler-load-session-state-disk-observer-note-present!
   [state : (& CompilerLoadSessionState)]
   [path : (& str)]
   [fp : CompilerLoadDiskFingerprint]) : unit
-  (compiler-load-session-state-disk-observer-record! state path true fp))
+  (compiler-load-session-state-disk-observer-record!
+    state
+    path
+    CompilerLoadDiskInputPresent
+    fp))
 
 (define (compiler-load-session-state-disk-observer-note-absent!
   [state : (& CompilerLoadSessionState)]
@@ -5080,8 +5161,28 @@
   (compiler-load-session-state-disk-observer-record!
     state
     path
-    false
+    CompilerLoadDiskInputAbsent
     (compiler-load-disk-fingerprint-empty)))
+
+(define (compiler-load-session-state-disk-observer-note-unreadable!
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]) : unit
+  (compiler-load-session-state-disk-observer-record!
+    state
+    path
+    CompilerLoadDiskInputUnreadable
+    (compiler-load-disk-fingerprint-empty)))
+
+(define (compiler-load-session-state-disk-observer-note-read-error!
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]) : unit
+  (when
+    (compiler-load-session-state-disk-observer-active? state)
+    (match (io.try-file-exists? path)
+      [(OkIoBool false)
+        (compiler-load-session-state-disk-observer-note-absent! state path)]
+      [_
+        (compiler-load-session-state-disk-observer-note-unreadable! state path)])))
 
 (define (compiler-load-disk-observer-note-present!
   [path : (& str)]
@@ -5093,6 +5194,16 @@
 
 (define (compiler-load-disk-observer-note-absent! [path : (& str)]) : unit
   (compiler-load-session-state-disk-observer-note-absent!
+    (& compiler-load-active-session-state)
+    path))
+
+(define (compiler-load-disk-observer-note-unreadable! [path : (& str)]) : unit
+  (compiler-load-session-state-disk-observer-note-unreadable!
+    (& compiler-load-active-session-state)
+    path))
+
+(define (compiler-load-disk-observer-note-read-error! [path : (& str)]) : unit
+  (compiler-load-session-state-disk-observer-note-read-error!
     (& compiler-load-active-session-state)
     path))
 
@@ -9723,7 +9834,13 @@
       (match (compiler-load-fetched-source
         (& (compiler-load-session-invocation-paths-ref state))
         (& dictionary))
-        [(Untracked) (OkIoString "")]
+        [(Untracked)
+          (when
+            (compiler-load-session-state-disk-observer-active? state)
+            (compiler-load-session-state-disk-observer-note-absent!
+              state
+              (& dictionary)))
+          (OkIoString "")]
         [(Tracked _)
           (compiler-load-session-state-try-read-source-text
             state
