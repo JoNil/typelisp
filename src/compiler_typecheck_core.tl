@@ -87,9 +87,9 @@
 ;; every bind into the scoped runtime.
 ;; `scan-through` is true for threshold-compaction caches created in the
 ;; middle of function-body spines: marker-position scans (active region,
-;; return type, unsafe context, cleanup owners, lifetimes, lambda capture
-;; checks) must keep scanning the spine below such a cache, because the
-;; markers they look for can be buried more than a compaction window up
+;; cleanup owners, lifetimes, lambda capture checks) must keep scanning the
+;; spine below such a cache, because the markers they look for can be buried
+;; more than a compaction window up
 ;; (with-arena escape checking was once silently disabled past 32 local
 ;; binds). Explicit top-env/module caches keep scan-through false so those
 ;; scans still terminate without walking the global env spine. Full explicit
@@ -2147,72 +2147,186 @@
   (define (tc-walk-serial-limit-set! [limit : i64]) : unit
     (set! tc-walk-serial-limit limit)))
 
-;; The bound job (its TcJobState address) and its table address: a saved and
-;; restored current pointer, never an owning table. 0 = unbound (bypass). The
-;; address is only a cache of the job's slot: binding changes reset it, so a
-;; released table is never reached through a restored binding.
-(define tc-type-walk-job : i64
-  0)
-(define tc-type-walk-address : i64
-  0)
+;; What one worker writes while it checks a body and drops afterwards. Bodies
+;; are to be checked by several workers at once, so nothing a body only needs
+;; for itself may be a module value of its own: add it here. A worker starts
+;; from a copy of the record its bodies' frozen tables were built with, never
+;; from zeros: a count or a `seen?` flag that is too low skips a check.
+(defstruct TcWorker
+  ;; Nesting depth of expression typecheck recursion (#10991). Macro expansions
+  ;; constructed in CTFE bypass the parser's depth limit, so bound
+  ;; `tc-infer-selected-inner` with enough headroom above the 4096-level parser
+  ;; and ownership limits to avoid overflowing the main stack.
+  (expr-typecheck-depth i64)
+  ;; Positive while a type is only a hint whose unconstrained lifetimes no
+  ;; caller has decided.
+  (unconstrained-hint-depth i64)
+  ;; How often a cleanup-owner marker and an `:invalidate` parameter marker
+  ;; were bound. They only grow; at 0 the scans for them are skipped.
+  (cleanup-owner-marker-bind-count i64)
+  (invalidate-param-bind-count i64)
+  ;; One `alias.Name` type the module view being built still names unresolved,
+  ;; or -1 (`tc-module-view-note-type!`).
+  (module-view-pending-name i64)
+  ;; Lookup steps: dense nodes visited plus table reads (scaling tests).
+  (lifetime-subst-lookup-visits i64)
+  ;; Expansions and new nodes of `tc-lifetime-subst-type-id-shared` (bound
+  ;; tests).
+  (lifetime-subst-shared-expansions i64)
+  (lifetime-subst-shared-new-nodes i64)
+  ;; Entries visited and bounds compared by `tc-call-lifetime-solve` (tests).
+  (call-lifetime-solve-steps i64)
+  ;; The bound job (its TcJobState address) and its table address: a saved and
+  ;; restored current pointer, never an owning table. 0 = unbound (bypass). The
+  ;; address is only a cache of the job's slot: binding changes reset it, so a
+  ;; released table is never reached through a restored binding.
+  (type-walk-job i64)
+  (type-walk-address i64)
+  ;; Per-family walk state, two separate words (no packing): the current root
+  ;; walk's fan-out visits (counting stops at B = 64; 0 = no root walk in
+  ;; progress) and its open serial (0 = none yet, -1 = stamping unavailable).
+  (walk-visits-0 i64)
+  (walk-serial-0 i64)
+  (walk-visits-1 i64)
+  (walk-serial-1 i64)
+  (walk-visits-2 i64)
+  (walk-serial-2 i64)
+  (walk-visits-3 i64)
+  (walk-serial-3 i64)
+  (walk-visits-4 i64)
+  (walk-serial-4 i64)
+  (walk-visits-5 i64)
+  (walk-serial-5 i64)
+  (walk-visits-6 i64)
+  (walk-serial-6 i64)
+  (walk-visits-7 i64)
+  (walk-serial-7 i64)
+  (walk-visits-8 i64)
+  (walk-serial-8 i64)
+  (walk-visits-9 i64)
+  (walk-serial-9 i64)
+  (walk-visits-10 i64)
+  (walk-serial-10 i64)
+  (walk-visits-11 i64)
+  (walk-serial-11 i64)
+  (walk-visits-12 i64)
+  (walk-serial-12 i64)
+  ;; The result `tc-walk-probe-table!` found, and how deep the variance walk
+  ;; below the current nominal reached.
+  (walk-hit i64)
+  (walk-variance-reach i64)
+  ;; The arena regions a `return` or `try` of the lambda being queried leaves,
+  ;; while `lambda-query-exit-atomic-active?`.
+  (lambda-query-exit-atomic-regions TcNameIdList)
+  ;; The owned lifetimes of the function types a conversion is comparing, from
+  ;; the outermost in: a function type nested in them reads these as fixed, as
+  ;; it was written in their scope (#9090).
+  (func-coercion-bound-lifetimes TcNameIdList)
+  ;; The lifetimes the function types of the argument being walked own (#9090),
+  ;; while `call-argument-walk?`.
+  (call-argument-owned-lifetimes TcNameIdList)
+  ;; The hidden formals a call's hidden inference is running with,
+  ;; innermost first; an argument may hold a nested constructor call.
+  (constructor-hidden-formals TcNameIdList)
+  ;; Whether the declaration being checked used the type of a failed one.
+  (poison-observed bool)
+  ;; Whether the body bound a name that shadows a local lifetime, used such a
+  ;; binder's lifetime, and bound one in a persistent environment (#8890).
+  (shadowed-binder-seen? bool)
+  (shadowed-binder-lifetime-used? bool)
+  (persistent-shadowed-binder-seen? bool)
+  ;; Whether the body has an owner of an atomic or an ordinary arena, or a
+  ;; region that a `with-escape` rewinds. While one is false its checks are
+  ;; skipped.
+  (atomic-arena-owner-seen? bool)
+  (ordinary-arena-owner-seen? bool)
+  (escape-rewound-region-seen? bool)
+  (lambda-query-exit-atomic-active? bool)
+  ;; Set when a call argument is typed as a borrowed temporary, so the call can
+  ;; check its temporaries afterwards without classifying every argument
+  ;; (`tc-call-temporary-borrow-scope-exit`).
+  (call-temporary-borrow-typed bool)
+  ;; Set during `tc-type-collect-names-into` mode 4 whenever a `Func` node is
+  ;; skipped, so `tc-signature-lifetime-marker-type` only runs its mode-5 pass
+  ;; on parameter types that actually contain a callable (#8890).
+  (collect-saw-func? bool)
+  ;; Whether a call is walking an argument's type against its formal
+  ;; (`tc-infer-call-argument-lifetime-subst`). A conversion inside the walk
+  ;; clears it for its own inference.
+  (call-argument-walk? bool)
+  ;; True while a call head carrying the runtime identity is classified: it
+  ;; already means the builtin, so no binding of the caller can shadow its
+  ;; spelling. The job's scoped local stack is visible from any environment,
+  ;; hence a flag and not a substitute environment.
+  (builtin-classify-unshadowed? bool)
+  ;; True only while classifying a call head carrying the trusted
+  ;; RuntimePrivateIntrinsic role minted under admitted stdlib provenance
+  ;; (#11186). Kept distinct from `builtin-classify-unshadowed?` so an ordinary
+  ;; `stdlib.runtime` MacroGlobal never grants private-intrinsic admission.
+  (builtin-classify-runtime-private-intrinsic? bool)
+  ;; True while hygiene renames the head of a call in a macro's output.
+  (macro-hygiene-call-head? bool))
 
-;; Per-family walk state, two separate words (no packing): the current root
-;; walk's fan-out visits (counting stops at B = 64; 0 = no root walk in
-;; progress) and its open serial (0 = none yet, -1 = stamping unavailable).
-(define tc-walk-visits-0 : i64
-  0)
-(define tc-walk-serial-0 : i64
-  0)
-(define tc-walk-visits-1 : i64
-  0)
-(define tc-walk-serial-1 : i64
-  0)
-(define tc-walk-visits-2 : i64
-  0)
-(define tc-walk-serial-2 : i64
-  0)
-(define tc-walk-visits-3 : i64
-  0)
-(define tc-walk-serial-3 : i64
-  0)
-(define tc-walk-visits-4 : i64
-  0)
-(define tc-walk-serial-4 : i64
-  0)
-(define tc-walk-visits-5 : i64
-  0)
-(define tc-walk-serial-5 : i64
-  0)
-(define tc-walk-visits-6 : i64
-  0)
-(define tc-walk-serial-6 : i64
-  0)
-(define tc-walk-visits-7 : i64
-  0)
-(define tc-walk-serial-7 : i64
-  0)
-(define tc-walk-visits-8 : i64
-  0)
-(define tc-walk-serial-8 : i64
-  0)
-(define tc-walk-visits-9 : i64
-  0)
-(define tc-walk-serial-9 : i64
-  0)
-(define tc-walk-visits-10 : i64
-  0)
-(define tc-walk-serial-10 : i64
-  0)
-(define tc-walk-visits-11 : i64
-  0)
-(define tc-walk-serial-11 : i64
-  0)
-(define tc-walk-visits-12 : i64
-  0)
-(define tc-walk-serial-12 : i64
-  0)
-(define tc-walk-hit : i64
-  0)
+(define tc-worker : (Box TcWorker)
+  (box
+    (TcWorker
+      0
+      0
+      0
+      0
+      -1
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      TcNameIdList.Nil
+      TcNameIdList.Nil
+      TcNameIdList.Nil
+      TcNameIdList.Nil
+      false
+      false
+      false
+      false
+      false
+      false
+      false
+      false
+      false
+      false
+      false
+      false
+      false
+      false)))
 
 (defstruct TcTypeWalkBinding
   (job i64)
@@ -2228,65 +2342,67 @@
     (=
       0
       (bit-or
-        tc-walk-visits-0
+        (deref tc-worker).walk-visits-0
         (bit-or
-          tc-walk-serial-0
+          (deref tc-worker).walk-serial-0
           (bit-or
-            tc-walk-visits-1
+            (deref tc-worker).walk-visits-1
             (bit-or
-              tc-walk-serial-1
+              (deref tc-worker).walk-serial-1
               (bit-or
-                tc-walk-visits-2
+                (deref tc-worker).walk-visits-2
                 (bit-or
-                  tc-walk-serial-2
+                  (deref tc-worker).walk-serial-2
                   (bit-or
-                    tc-walk-visits-3
+                    (deref tc-worker).walk-visits-3
                     (bit-or
-                      tc-walk-serial-3
+                      (deref tc-worker).walk-serial-3
                       (bit-or
-                        tc-walk-visits-4
+                        (deref tc-worker).walk-visits-4
                         (bit-or
-                          tc-walk-serial-4
+                          (deref tc-worker).walk-serial-4
                           (bit-or
-                            tc-walk-visits-5
+                            (deref tc-worker).walk-visits-5
                             (bit-or
-                              tc-walk-serial-5
+                              (deref tc-worker).walk-serial-5
                               (bit-or
-                                tc-walk-visits-6
+                                (deref tc-worker).walk-visits-6
                                 (bit-or
-                                  tc-walk-serial-6
+                                  (deref tc-worker).walk-serial-6
                                   (bit-or
-                                    tc-walk-visits-7
+                                    (deref tc-worker).walk-visits-7
                                     (bit-or
-                                      tc-walk-serial-7
+                                      (deref tc-worker).walk-serial-7
                                       (bit-or
-                                        tc-walk-visits-8
+                                        (deref tc-worker).walk-visits-8
                                         (bit-or
-                                          tc-walk-serial-8
+                                          (deref tc-worker).walk-serial-8
                                           (bit-or
-                                            tc-walk-visits-9
+                                            (deref tc-worker).walk-visits-9
                                             (bit-or
-                                              tc-walk-serial-9
+                                              (deref tc-worker).walk-serial-9
                                               (bit-or
-                                                tc-walk-visits-10
+                                                (deref tc-worker).walk-visits-10
                                                 (bit-or
-                                                  tc-walk-serial-10
+                                                  (deref tc-worker).walk-serial-10
                                                   (bit-or
-                                                    tc-walk-visits-11
+                                                    (deref tc-worker).walk-visits-11
                                                     (bit-or
-                                                      tc-walk-serial-11
+                                                      (deref tc-worker).walk-serial-11
                                                       (bit-or
-                                                        tc-walk-visits-12
-                                                        tc-walk-serial-12))))))))))))))))))))))))))
+                                                        (deref tc-worker).walk-visits-12
+                                                        (deref tc-worker).walk-serial-12))))))))))))))))))))))))))
     (io.panic "typecheck: a type walk is open across a job binding")))
 
 (define (tc-type-walk-bind! [job : TcJobState]) : TcTypeWalkBinding
   (tc-walk-words-idle!)
   (let
     [saved : TcTypeWalkBinding
-      (TcTypeWalkBinding tc-type-walk-job tc-type-walk-address)]
-    (set! tc-type-walk-job job.address)
-    (set! tc-type-walk-address 0)
+      (TcTypeWalkBinding
+        (deref tc-worker).type-walk-job
+        (deref tc-worker).type-walk-address)]
+    (set! (deref tc-worker).type-walk-job job.address)
+    (set! (deref tc-worker).type-walk-address 0)
     saved))
 
 ;: Leave the type-walk table unbound (exact walks) until the matching
@@ -2295,15 +2411,17 @@
   (tc-walk-words-idle!)
   (let
     [saved : TcTypeWalkBinding
-      (TcTypeWalkBinding tc-type-walk-job tc-type-walk-address)]
-    (set! tc-type-walk-job 0)
-    (set! tc-type-walk-address 0)
+      (TcTypeWalkBinding
+        (deref tc-worker).type-walk-job
+        (deref tc-worker).type-walk-address)]
+    (set! (deref tc-worker).type-walk-job 0)
+    (set! (deref tc-worker).type-walk-address 0)
     saved))
 
 (define (tc-type-walk-restore! [saved : TcTypeWalkBinding]) : unit
   (tc-walk-words-idle!)
-  (set! tc-type-walk-job saved.job)
-  (set! tc-type-walk-address 0))
+  (set! (deref tc-worker).type-walk-job saved.job)
+  (set! (deref tc-worker).type-walk-address 0))
 
 (define (tc-type-walk-table-new [job : TcJobState]) : i64
   (let
@@ -2367,7 +2485,9 @@
           (unsafe
             (deref (tc-state-cell-view address TcTypeWalkTable)).owner)]
         (tc-macro-state-slot-address-set! state tc-macro-state-slot-type-walk 0)
-        (when (= tc-type-walk-job job.address) (set! tc-type-walk-address 0))
+        (when
+          (= (deref tc-worker).type-walk-job job.address)
+          (set! (deref tc-worker).type-walk-address 0))
         (unsafe
           (arena.tl_arena_destroy owner))))))
 
@@ -2375,26 +2495,30 @@
 ;; is bound or an explicit reader/context pool is active (bypass, exact).
 (define (tc-type-walk-table) : i64
   (if (or
-    (= tc-type-walk-job 0)
+    (= (deref tc-worker).type-walk-job 0)
     ast.ast-node-pool-reader-explicit?
     ast.ast-node-pool-compat-context-explicit?)
     0
     (begin
       (when
-        (= tc-type-walk-address 0)
+        (= (deref tc-worker).type-walk-address 0)
         (set!
-          tc-type-walk-address
+          (deref tc-worker).type-walk-address
           (tc-macro-state-slot-address
-            (tc-job-state-macro-state (TcJobState tc-type-walk-job))
+            (tc-job-state-macro-state
+              (TcJobState (deref tc-worker).type-walk-job))
             tc-macro-state-slot-type-walk))
         (when
-          (= tc-type-walk-address 0)
+          (= (deref tc-worker).type-walk-address 0)
           (set!
-            tc-type-walk-address
-            (tc-type-walk-table-new (TcJobState tc-type-walk-job)))))
+            (deref tc-worker).type-walk-address
+            (tc-type-walk-table-new
+              (TcJobState (deref tc-worker).type-walk-job)))))
       (let
         [table : (MutPtr TcTypeWalkTable)
-          (tc-state-cell-ptr tc-type-walk-address TcTypeWalkTable)]
+          (tc-state-cell-ptr
+            (deref tc-worker).type-walk-address
+            TcTypeWalkTable)]
         (unsafe
           (unless
             (and
@@ -2425,7 +2549,7 @@
                 ast.ty-node-pool-revision-cell))
             (set! (deref table).generation (ast.ty-node-pool-generation-value))
             (set! (deref table).floor (deref table).serial)))
-        tc-type-walk-address))))
+        (deref tc-worker).type-walk-address))))
 
 (define (tc-type-walk-grown
   [owner : i64]
@@ -2473,7 +2597,7 @@
 (define (tc-walk-open! [_family : i64] [job : i64]) : i64
   (let
     [address : i64
-      (if (or (= job 0) (= job tc-type-walk-job))
+      (if (or (= job 0) (= job (deref tc-worker).type-walk-job))
         (tc-type-walk-table)
         0)]
     (if (= address 0)
@@ -2516,10 +2640,10 @@
 
 (define (tc-walk-close!) : unit
   (when
-    (> tc-type-walk-address 0)
+    (> (deref tc-worker).type-walk-address 0)
     (let
       [table : (MutPtr TcTypeWalkTable)
-        (tc-state-cell-ptr tc-type-walk-address TcTypeWalkTable)]
+        (tc-state-cell-ptr (deref tc-worker).type-walk-address TcTypeWalkTable)]
       (unsafe
         (let
           [mark : i64
@@ -2585,7 +2709,11 @@
         (set! ,visits (+ ,visits 1))
         ,plain)
       (begin
-        (when (= ,serial 0) (set! ,serial (tc-walk-open! ,family ,job)))
+        (when
+          (= ,serial 0)
+          (let
+            [walk-fan-serial : i64 (tc-walk-open! ,family ,job)]
+            (set! ,serial walk-fan-serial)))
         ,stamped))))
 
 (defmacro (tc-walk-memo-bool
@@ -2598,7 +2726,7 @@
       [walk-id : i64 ,id]
       [walk-code : i64 (tc-walk-probe-table! ,family ,serial walk-id)]
       (if (= walk-code 2)
-        (= tc-walk-hit 1)
+        (= (deref tc-worker).walk-hit 1)
         (let
           [walk-ans : bool ,compute]
           (when
@@ -2614,10 +2742,10 @@
 
 (define (tc-walk-probe-table! [_family : i64] [serial : i64] [id : i64]) : i64
   (when (or (= (tc-type-walk-table) 0) (< id 0)) (return 0))
-  (tc-type-walk-reserve! tc-type-walk-address id)
+  (tc-type-walk-reserve! (deref tc-worker).type-walk-address id)
   (let
     [table : (MutPtr TcTypeWalkTable)
-      (tc-state-cell-ptr tc-type-walk-address TcTypeWalkTable)]
+      (tc-state-cell-ptr (deref tc-worker).type-walk-address TcTypeWalkTable)]
     (unsafe
       (if (<= serial (deref table).floor)
         0
@@ -2625,7 +2753,9 @@
           [entry : i64 (array-ref (deref table).stamps id)]
           (cond
             [(= entry (+ (* serial 2) 1))
-              (set! tc-walk-hit (array-ref (deref table).results id))
+              (set!
+                (deref tc-worker).walk-hit
+                (array-ref (deref table).results id))
               2]
             [(= entry (* serial 2)) 0]
             [else
@@ -2655,10 +2785,10 @@
 
 (define (tc-walk-store! [serial : i64] [id : i64] [value : i64]) : unit
   (when
-    (and (> serial 0) (> tc-type-walk-address 0))
+    (and (> serial 0) (> (deref tc-worker).type-walk-address 0))
     (let
       [table : (MutPtr TcTypeWalkTable)
-        (tc-state-cell-ptr tc-type-walk-address TcTypeWalkTable)]
+        (tc-state-cell-ptr (deref tc-worker).type-walk-address TcTypeWalkTable)]
       (unsafe
         (when
           (and
@@ -2677,10 +2807,10 @@
 
 (define (tc-walk-reopen! [serial : i64] [id : i64]) : unit
   (when
-    (and (> serial 0) (> tc-type-walk-address 0))
+    (and (> serial 0) (> (deref tc-worker).type-walk-address 0))
     (let
       [table : (MutPtr TcTypeWalkTable)
-        (tc-state-cell-ptr tc-type-walk-address TcTypeWalkTable)]
+        (tc-state-cell-ptr (deref tc-worker).type-walk-address TcTypeWalkTable)]
       (unsafe
         (when
           (and
@@ -4375,7 +4505,7 @@
     (tc-context-semantic-observer ctx)
     ctx
     env
-    (Expression expr-id result tc-poison-observed)))
+    (Expression expr-id result (deref tc-worker).poison-observed)))
 
 ;; Read one field of the shared block with a single load at its offset;
 ;; accessors never copy the whole block.
@@ -6154,14 +6284,16 @@
           (TcSelectedResult.Err message next)])]))
 
 (defmacro (tc-infer-with-depth [sink : Expr] [call : Expr]) : Expr
-  `(if (>= tc-expr-typecheck-depth (tc-expr-typecheck-depth-limit))
+  `(if (>=
+    (deref tc-worker).expr-typecheck-depth
+    (tc-expr-typecheck-depth-limit))
     (tc-infer-depth-limit-error ,sink)
     (let
-      [saved-depth : i64 tc-expr-typecheck-depth]
-      (set! tc-expr-typecheck-depth (+ saved-depth 1))
+      [saved-depth : i64 (deref tc-worker).expr-typecheck-depth]
+      (set! (deref tc-worker).expr-typecheck-depth (+ saved-depth 1))
       (let
         [result ,call]
-        (set! tc-expr-typecheck-depth saved-depth)
+        (set! (deref tc-worker).expr-typecheck-depth saved-depth)
         result))))
 
 ;; Borrow a live pool expression row without copying the 40 B `AstExpr` value.
@@ -6614,13 +6746,6 @@
             syntax
             (tc-ownership-source-copy frame.source)
             (TcSelectedSink.Capture cap))])]))
-
-;; Nesting depth of expression typecheck recursion (#10991). Macro expansions
-;; constructed in CTFE bypass the parser's depth limit, so bound
-;; `tc-infer-selected-inner` with enough headroom above the 4096-level parser
-;; and ownership limits to avoid overflowing the main stack.
-(define tc-expr-typecheck-depth : i64
-  0)
 
 (define (tc-expr-typecheck-depth-limit) : i64
   4608)
@@ -8956,7 +9081,9 @@
                           syntax
                           source
                           next)]
-                      (if (and tc-atomic-arena-owner-seen? mark-borrow?)
+                      (if (and
+                        (deref tc-worker).atomic-arena-owner-seen?
+                        mark-borrow?)
                         (tc-selected-with-unjoined-thread-users
                           ctx
                           env
@@ -10474,12 +10601,12 @@
       (when
         (or
           (and
-            tc-shadowed-binder-seen?
+            (deref tc-worker).shadowed-binder-seen?
             (>
               (tc-type-env-scoped-state-shadow-count (& carrier.sidecar.stack))
               0))
-          tc-atomic-arena-owner-seen?
-          tc-ordinary-arena-owner-seen?)
+          (deref tc-worker).atomic-arena-owner-seen?
+          (deref tc-worker).ordinary-arena-owner-seen?)
         (while (and
           (< slot carrier.sidecar.stack.slot-count)
           (let
@@ -10491,7 +10618,9 @@
               (< candidate 0)
               (tc-binder-lifetime-id? candidate)
               (and
-                (or tc-atomic-arena-owner-seen? tc-ordinary-arena-owner-seen?)
+                (or
+                  (deref tc-worker).atomic-arena-owner-seen?
+                  (deref tc-worker).ordinary-arena-owner-seen?)
                 (or
                   (= candidate (tc-atomic-arena-owner-marker-id))
                   (= candidate (tc-ordinary-arena-owner-marker-id))
@@ -11083,7 +11212,7 @@
               (let
                 [drops-thread-user? : bool
                   (and
-                    tc-atomic-arena-owner-seen?
+                    (deref tc-worker).atomic-arena-owner-seen?
                     (tc-pattern-drops-thread-user?
                       ctx
                       (& walk.scrut-ty)
@@ -11143,7 +11272,7 @@
                         (let
                           [tracked : (TcSelectedResult store lease intern bind)
                             (if (and
-                              tc-atomic-arena-owner-seen?
+                              (deref tc-worker).atomic-arena-owner-seen?
                               (match rows
                                 [(TcSelectedMatchRows.Rows _ borrowed? _ _ _ _)
                                   (not borrowed?)]
@@ -14150,7 +14279,7 @@
 ;; (`tc-thread-safe-user-type?`), with nominal cycle guard `seen`.
 (define (tc-env-has-atomic-arena-owner? [env : TcTypeEnv]) : bool
   (and
-    tc-atomic-arena-owner-seen?
+    (deref tc-worker).atomic-arena-owner-seen?
     (tc-env-has-marker-id? env (tc-atomic-arena-owner-marker-id))))
 
 (define (tc-type-list-contains-thread-safe-user-at?
@@ -14275,7 +14404,7 @@
 (define (tc-atomic-arena-owner-any-active-id? [env : TcTypeEnv] [name-id : i64]) : bool
   (cond
     [(tc-generated-atomic-arena-brand-id? name-id)
-      (set! tc-atomic-arena-owner-seen? true)
+      (set! (deref tc-worker).atomic-arena-owner-seen? true)
       true]
     [(not (tc-env-has-atomic-arena-owner? env)) false]
     [(tc-type-env-scoped-runtime-active? env)
@@ -14714,7 +14843,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [ty : (& ty ast.AstType)]) : TcNameIdList
-  (if tc-atomic-arena-owner-seen?
+  (if (deref tc-worker).atomic-arena-owner-seen?
     (tc-func-return-thread-user-atomic-owners-at ctx env ty Nil 0 Nil)
     Nil))
 
@@ -15206,7 +15335,7 @@
   [env : TcTypeEnv]
   [got : (& got ast.AstType)]
   [want : (& want ast.AstType)]) : TcNameIdList
-  (if tc-atomic-arena-owner-seen?
+  (if (deref tc-worker).atomic-arena-owner-seen?
     (tc-erased-func-thread-user-atomic-owners-at ctx env got want Nil 0 Nil)
     Nil))
 
@@ -15234,7 +15363,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [ty : (& ty ast.AstType)]) : TcNameIdList
-  (if tc-atomic-arena-owner-seen?
+  (if (deref tc-worker).atomic-arena-owner-seen?
     (let
       [resolved : ast.AstType (tc-resolve-type-ref ctx ty)]
       [regions : TcNameIdList (tc-type-collect-regions (& resolved))]
@@ -15595,7 +15724,7 @@
             (when
               (and
                 (>= slot 0)
-                tc-atomic-arena-owner-seen?
+                (deref tc-worker).atomic-arena-owner-seen?
                 (tc-type-env-scoped-runtime-active? arm-env))
               (let
                 [arm-carrier : TcTypeEnvScopedCarrier
@@ -15759,11 +15888,11 @@
     bind)
   (let
     [lost : TcNameIdList
-      (if tc-atomic-arena-owner-seen?
+      (if (deref tc-worker).atomic-arena-owner-seen?
         (tc-thread-user-atomic-owners ctx env (& ty))
         Nil)]
     [next : (TcSelectedSink store lease intern bind)
-      (if tc-atomic-arena-owner-seen?
+      (if (deref tc-worker).atomic-arena-owner-seen?
         (match sink
           [(TcSelectedSink.Query) TcSelectedSink.Query]
           [(TcSelectedSink.Capture cap)
@@ -18037,7 +18166,7 @@
                             (if (tc-selected-store-aligned?
                               (& element-ty)
                               (& value-ty))
-                              (if tc-atomic-arena-owner-seen?
+                              (if (deref tc-worker).atomic-arena-owner-seen?
                                 (let
                                   [owners : TcNameIdList
                                     (tc-store-thread-user-atomic-owners
@@ -19024,11 +19153,11 @@
                               0
                               (tc-arena-store-closed? ctx (& capture-types)))]
                           [saved-return-ty : ast.AstType
-                            (if tc-atomic-arena-owner-seen?
+                            (if (deref tc-worker).atomic-arena-owner-seen?
                               (deref (& return-ty))
                               ast.AstType.Unit)]
                           [ret-owners : TcNameIdList
-                            (if tc-atomic-arena-owner-seen?
+                            (if (deref tc-worker).atomic-arena-owner-seen?
                               (let
                                 [direct : TcNameIdList
                                   (tc-thread-user-atomic-owners
@@ -19099,7 +19228,7 @@
                                         [lost-capture-owners : TcNameIdList
                                           body-unjoined-owners]
                                         (when
-                                          tc-atomic-arena-owner-seen?
+                                          (deref tc-worker).atomic-arena-owner-seen?
                                           (let
                                             [ci-idx : i64 0]
                                             (while (<
@@ -19455,7 +19584,7 @@
               children
               (TcSelectedSink.Capture cap))]
           [with-unjoined : (TcSelectedResult store lease intern bind)
-            (if tc-atomic-arena-owner-seen?
+            (if (deref tc-worker).atomic-arena-owner-seen?
               (tc-selected-with-unjoined-thread-users
                 ctx
                 env
@@ -19682,11 +19811,11 @@
                   (if represented?
                     (let
                       [lost : TcNameIdList
-                        (if tc-atomic-arena-owner-seen?
+                        (if (deref tc-worker).atomic-arena-owner-seen?
                           (tc-thread-user-atomic-owners ctx env (& ty))
                           Nil)]
                       [checked-next : (TcSelectedSink store lease intern bind)
-                        (if tc-atomic-arena-owner-seen?
+                        (if (deref tc-worker).atomic-arena-owner-seen?
                           (match next
                             [(TcSelectedSink.Query) TcSelectedSink.Query]
                             [(TcSelectedSink.Capture cap)
@@ -19731,7 +19860,7 @@
                               (array-length children)))
                           children
                           checked-next)]
-                      (if tc-atomic-arena-owner-seen?
+                      (if (deref tc-worker).atomic-arena-owner-seen?
                         (tc-selected-with-unjoined-thread-users
                           ctx
                           env
@@ -20116,7 +20245,7 @@
           [(TcSelectedArgsResult.Ok children represented? next)
             (if represented?
               (if (and
-                tc-atomic-arena-owner-seen?
+                (deref tc-worker).atomic-arena-owner-seen?
                 (or
                   (= code 114)
                   (= code 115)
@@ -22350,7 +22479,7 @@
                                   (typed.TypedSyntax.Source id)
                                   (& source)
                                   after)]
-                              (if tc-atomic-arena-owner-seen?
+                              (if (deref tc-worker).atomic-arena-owner-seen?
                                 (tc-selected-with-unjoined-thread-users
                                   ctx
                                   env
@@ -23103,7 +23232,7 @@
         (match (tc-call-temporary-borrow-type ctx env (& arg) want)
           [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
           [(ResultTcType.Ok ty)
-            (set! tc-call-temporary-borrow-typed true)
+            (set! (deref tc-worker).call-temporary-borrow-typed true)
             (let
               [mutable : bool
                 (match (tc-type-strip-region (tc-resolve-type-ref ctx (& ty)))
@@ -23191,7 +23320,7 @@
                                                   (tc-ownership-source-copy
                                                     source)))
                                               after)]
-                                          (if tc-atomic-arena-owner-seen?
+                                          (if (deref tc-worker).atomic-arena-owner-seen?
                                             (tc-selected-with-unjoined-thread-users
                                               ctx
                                               env
@@ -23660,7 +23789,7 @@
   (:cold) : (TcSelectedResult store lease intern bind)
   (let
     [s2
-      (if tc-atomic-arena-owner-seen?
+      (if (deref tc-worker).atomic-arena-owner-seen?
         (tc-selected-after-value-release-checks
           ctx
           env
@@ -23697,7 +23826,7 @@
             syntax
             (tc-ownership-source-copy source)
             s2)))]
-    (if tc-atomic-arena-owner-seen?
+    (if (deref tc-worker).atomic-arena-owner-seen?
       (tc-selected-with-unjoined-thread-users
         ctx
         env
@@ -24020,7 +24149,7 @@
             ;; For a proven multi-arg join helper, wrap any non-final handle
             ;; operand so a later operand's early exit marks the owner unjoined.
             (when
-              tc-atomic-arena-owner-seen?
+              (deref tc-worker).atomic-arena-owner-seen?
               (let
                 [ref-want? : bool
                   (match (tc-type-strip-region
@@ -24510,7 +24639,7 @@
 ;; template's runtime identity names the builtin itself, so it is -1.
 (define (tc-call-head-binding [ctx : TcContext] [env : TcTypeEnv] [name : i64]) : i64
   (if (or
-    tc-builtin-classify-unshadowed?
+    (deref tc-worker).builtin-classify-unshadowed?
     (< name 0)
     (tc-runtime-identity-head? ctx name))
     -1
@@ -25041,8 +25170,8 @@
                   (& params)))]
             [outer : bool
               (let
-                [outer : bool tc-call-temporary-borrow-typed]
-                (set! tc-call-temporary-borrow-typed false)
+                [outer : bool (deref tc-worker).call-temporary-borrow-typed]
+                (set! (deref tc-worker).call-temporary-borrow-typed false)
                 outer)]
             [semantic-error? : bool true]
             [normalized? : bool false]
@@ -25953,7 +26082,7 @@
                                   (if (tc-selected-call-post-fast?
                                     lifetime?
                                     owner-kind
-                                    tc-atomic-arena-owner-seen?
+                                    (deref tc-worker).atomic-arena-owner-seen?
                                     (& summary.send-type))
                                     published
                                     (tc-check-selected-signature-post-steps
@@ -27502,15 +27631,17 @@
                     [(No) (ast.ast-source-span 0 0 0 0)])
                   message)
                 next)])))))
-  (if (>= tc-expr-typecheck-depth (tc-expr-typecheck-depth-limit))
+  (if (>=
+    (deref tc-worker).expr-typecheck-depth
+    (tc-expr-typecheck-depth-limit))
     (TcSelectedPlaceResult.Err
       (tc-kind-message
         (cdiag.CompilerTypecheckKind.ComptimeConstraint)
         "typecheck: expression nesting exceeds the limit of 4608 levels")
       sink)
     (let
-      [saved-depth : i64 tc-expr-typecheck-depth]
-      (set! tc-expr-typecheck-depth (+ saved-depth 1))
+      [saved-depth : i64 (deref tc-worker).expr-typecheck-depth]
+      (set! (deref tc-worker).expr-typecheck-depth (+ saved-depth 1))
       (let
         [result
           (match expr
@@ -27666,7 +27797,7 @@
                   (& source)
                   r))]
             [_ (tc-selected-place-unrepresented (tc-expr-id ctx env id) sink)])]
-        (set! tc-expr-typecheck-depth saved-depth)
+        (set! (deref tc-worker).expr-typecheck-depth saved-depth)
         result))))
 
 ;; The receiver of a projection: a place, or a value held in a temporary.
@@ -29266,7 +29397,7 @@
                                 [(tc-selected-store-aligned?
                                     (& field-ty)
                                     (& value-ty))
-                                  (if tc-atomic-arena-owner-seen?
+                                  (if (deref tc-worker).atomic-arena-owner-seen?
                                     (let
                                       [owners : TcNameIdList
                                         (tc-store-thread-user-atomic-owners
@@ -29858,8 +29989,6 @@
 
 (define tc-poison-type-name-id : i64
   -1000000007)
-(define tc-poison-observed : bool
-  false)
 
 (define (tc-poison-type) : ast.AstType
   (Var tc-poison-type-name-id))
@@ -29870,12 +29999,14 @@
     [_ false]))
 
 (define (tc-poison-observation-reset!) : unit
-  (set! tc-poison-observed false))
+  (set! (deref tc-worker).poison-observed false))
 
 (define (tc-poison-observation-note! [ty : (& ast.AstType)]) : unit
   (match ty
     [(Var name)
-      (when (= name tc-poison-type-name-id) (set! tc-poison-observed true))]
+      (when
+        (= name tc-poison-type-name-id)
+        (set! (deref tc-worker).poison-observed true))]
     [_ unit]))
 
 (defenum TcInferredTypeMatch
@@ -35710,14 +35841,11 @@
 ;; scan if some binding record carries `tc-cleanup-owner-marker-id` as its key,
 ;; and every binding record is created here, so a zero count means every spine in
 ;; every store is marker-free and the scan is provably empty. The count is
-;; monotone and process-wide, i.e. conservative in the safe direction: it can
-;; only ever disable the fast path, never enable it wrongly.
-(define tc-cleanup-owner-marker-bind-count : i64
-  0)
-
+;; monotone and shared by all jobs, i.e. conservative in the safe direction: it
+;; can only ever disable the fast path, never enable it wrongly.
 (define (tc-cleanup-owner-markers-possible-in-env? [env : TcTypeEnv]) : bool
   (and
-    (!= tc-cleanup-owner-marker-bind-count 0)
+    (!= (deref tc-worker).cleanup-owner-marker-bind-count 0)
     (!= env.store 0)
     (!=
       (unsafe
@@ -35737,16 +35865,16 @@
     [_note-marker : unit
       (cond
         [(= name-id (tc-cleanup-owner-marker-id))
-          (+= tc-cleanup-owner-marker-bind-count 1)
+          (+= (deref tc-worker).cleanup-owner-marker-bind-count 1)
           (let
             [count-ptr : (MutPtr i64)
               (tc-type-env-store-field-ptr store-handle cleanup-owner-count i64)]
             (unsafe
               (ptr-write! count-ptr (+ (ptr-read count-ptr) 1))))]
         [(= name-id (tc-ordinary-arena-owner-marker-id))
-          (set! tc-ordinary-arena-owner-seen? true)]
+          (set! (deref tc-worker).ordinary-arena-owner-seen? true)]
         [(= name-id (tc-atomic-arena-owner-marker-id))
-          (set! tc-atomic-arena-owner-seen? true)]
+          (set! (deref tc-worker).atomic-arena-owner-seen? true)]
         [else unit])]
     [index : i64
       (let
@@ -36475,24 +36603,6 @@
         "_"
         (tc-lifetime-name-render name)))))
 
-;; Nonnegative interned marker for fast O(1) dense scoped-stack check (#8890).
-(define tc-shadowed-binder-seen? : bool
-  false)
-(define tc-shadowed-binder-lifetime-used? : bool
-  false)
-(define tc-persistent-shadowed-binder-seen? : bool
-  false)
-(define tc-atomic-arena-owner-seen? : bool
-  false)
-(define tc-lambda-query-exit-atomic-active? : bool
-  false)
-(define tc-lambda-query-exit-atomic-regions : TcNameIdList
-  TcNameIdList.Nil)
-(define tc-ordinary-arena-owner-seen? : bool
-  false)
-(define tc-escape-rewound-region-seen? : bool
-  false)
-
 ;; Persistent shadow tracking mode:
 ;;   0 = default (raw `TcTypeEnv` / module build / synthetic unit tests)
 ;;   1 = bloom-filtered (inside `lower-function` for a shadowed body)
@@ -36511,17 +36621,17 @@
       (+
         (+ prev-mode 1)
         (+
-          (if tc-shadowed-binder-seen?
+          (if (deref tc-worker).shadowed-binder-seen?
             4
             0)
-          (if tc-persistent-shadowed-binder-seen?
+          (if (deref tc-worker).persistent-shadowed-binder-seen?
             8
             0)))]
     (set! tc-persistent-shadow-tracking-mode mode)
     (when
       (or (and (> mode 0) (<= prev-mode 0)) (and (< mode 0) (= prev-mode 0)))
-      (set! tc-shadowed-binder-seen? false)
-      (set! tc-persistent-shadowed-binder-seen? false))
+      (set! (deref tc-worker).shadowed-binder-seen? false)
+      (set! (deref tc-worker).persistent-shadowed-binder-seen? false))
     saved))
 
 (define (tc-persistent-shadow-tracking-enter! [active? : bool]) : i64
@@ -36532,8 +36642,10 @@
 
 (define (tc-persistent-shadow-tracking-restore! [saved : i64]) : unit
   (set! tc-persistent-shadow-tracking-mode (- (bit-and saved 3) 1))
-  (set! tc-shadowed-binder-seen? (!= (bit-and saved 4) 0))
-  (set! tc-persistent-shadowed-binder-seen? (!= (bit-and saved 8) 0)))
+  (set! (deref tc-worker).shadowed-binder-seen? (!= (bit-and saved 4) 0))
+  (set!
+    (deref tc-worker).persistent-shadowed-binder-seen?
+    (!= (bit-and saved 8) 0)))
 
 (define tc-shadow-memo-epoch : i64
   -1)
@@ -36668,14 +36780,14 @@
 
 (define (tc-env-has-shadowed-binder-lifetime? [env : TcTypeEnv]) : bool
   (cond
-    [(not tc-shadowed-binder-seen?) false]
+    [(not (deref tc-worker).shadowed-binder-seen?) false]
     [(tc-type-env-scoped-runtime-active? env)
       (let
         [carrier : TcTypeEnvScopedCarrier
           (tc-type-env-scoped-runtime-current env)]
         (> (tc-type-env-scoped-state-shadow-count (& carrier.sidecar.stack)) 0))]
     [(or
-        (not tc-persistent-shadowed-binder-seen?)
+        (not (deref tc-worker).persistent-shadowed-binder-seen?)
         (!=
           (bit-and
             (tc-topenv-membership-mode
@@ -36707,12 +36819,12 @@
     name-id
     (match (tc-lookup-marker-type env (tc-binder-lifetime-marker-id name-id))
       [(Some (Var alias-id))
-        (set! tc-shadowed-binder-lifetime-used? true)
+        (set! (deref tc-worker).shadowed-binder-lifetime-used? true)
         alias-id]
       [_ name-id])))
 
 (define (tc-lookup-binder-lifetime-alias [env : TcTypeEnv] [name-id : i64]) : i64
-  (if tc-shadowed-binder-seen?
+  (if (deref tc-worker).shadowed-binder-seen?
     (tc-lookup-binder-lifetime-alias-slow env name-id)
     name-id))
 
@@ -36726,14 +36838,14 @@
     name-id
     (match (tc-lookup-marker-type env (tc-binder-lifetime-marker-id name-id))
       [(Some (or (Var alias-id) (Struct alias-id)))
-        (set! tc-shadowed-binder-lifetime-used? true)
+        (set! (deref tc-worker).shadowed-binder-lifetime-used? true)
         alias-id]
       [_ name-id])))
 
 (define (tc-lookup-binder-storage-lifetime-alias
   [env : TcTypeEnv]
   [name-id : i64]) : i64
-  (if tc-shadowed-binder-seen?
+  (if (deref tc-worker).shadowed-binder-seen?
     (tc-lookup-binder-storage-lifetime-alias-slow env name-id)
     name-id))
 
@@ -36816,7 +36928,7 @@
                                 (tc-lifetime-subst-push subst orig orig))]
                             [_ unit])])))))
               (-= s 1))))
-        (if tc-persistent-shadowed-binder-seen?
+        (if (deref tc-worker).persistent-shadowed-binder-seen?
           (tc-env-binder-lifetime-subst-persistent
             (TcTypeEnv
               carrier.sidecar.persistent.store
@@ -36887,7 +36999,7 @@
           [_
             (if (tc-type-uses-lifetime-subst? subst (& ty))
               (begin
-                (set! tc-shadowed-binder-lifetime-used? true)
+                (set! (deref tc-worker).shadowed-binder-lifetime-used? true)
                 (tc-lifetime-subst-type subst ty))
               ty)]))]
     [_ ty]))
@@ -36895,7 +37007,7 @@
 (define (tc-resolve-shadowed-lifetimes-in-type
   [env : TcTypeEnv]
   [ty : ast.AstType]) : ast.AstType
-  (if tc-shadowed-binder-seen?
+  (if (deref tc-worker).shadowed-binder-seen?
     (tc-resolve-shadowed-lifetimes-in-type-slow env ty)
     ty))
 
@@ -36909,14 +37021,14 @@
       [_
         (if (tc-params-use-lifetime-subst? subst (& params))
           (begin
-            (set! tc-shadowed-binder-lifetime-used? true)
+            (set! (deref tc-worker).shadowed-binder-lifetime-used? true)
             (tc-lifetime-subst-params subst (& params)))
           params)])))
 
 (define (tc-resolve-shadowed-lifetimes-in-params
   [env : TcTypeEnv]
   [params : ast.AstParamList]) : ast.AstParamList
-  (if tc-shadowed-binder-seen?
+  (if (deref tc-worker).shadowed-binder-seen?
     (tc-resolve-shadowed-lifetimes-in-params-slow env params)
     params))
 
@@ -36974,11 +37086,11 @@
   [name-id : i64]
   [ty : ast.AstType]
   [storage-only? : bool]) : TcTypeEnv
-  (set! tc-shadowed-binder-seen? true)
+  (set! (deref tc-worker).shadowed-binder-seen? true)
   (tc-ever-shadowed-name-note! name-id)
   (unless
     (tc-type-env-scoped-runtime-active? env)
-    (set! tc-persistent-shadowed-binder-seen? true))
+    (set! (deref tc-worker).persistent-shadowed-binder-seen? true))
   (let
     [alias-id : i64 (tc-fresh-binder-lifetime-id env name-id)]
     [e1 : TcTypeEnv (tc-bind-raw-marker-id env alias-id ast.AstType.Unit Other)]
@@ -37496,7 +37608,7 @@
 
 (define (tc-type-env-scoped-state-shadow-count
   [stack : (& stack TcTypeEnvScopedStack)]) : i64
-  (if (not tc-shadowed-binder-seen?)
+  (if (not (deref tc-worker).shadowed-binder-seen?)
     0
     (unsafe
       (let
@@ -37683,8 +37795,10 @@
         (if (tc-type-env-scoped-marker-tag-lifetime-source? marker-tag)
           (begin
             (cond
-              [(= marker-tag 7) (set! tc-ordinary-arena-owner-seen? true)]
-              [(= marker-tag 8) (set! tc-atomic-arena-owner-seen? true)]
+              [(= marker-tag 7)
+                (set! (deref tc-worker).ordinary-arena-owner-seen? true)]
+              [(= marker-tag 8)
+                (set! (deref tc-worker).atomic-arena-owner-seen? true)]
               [else unit])
             (tc-type-env-scoped-state-mark-marker-lifetimes!
               stack.state-address
@@ -38066,12 +38180,14 @@
       (let
         [shadowed-value? : bool
           (and
-            tc-shadowed-binder-seen?
+            (deref tc-worker).shadowed-binder-seen?
             (> idx 0)
             (=
               (__tl-project-field (array-ref stack.slots (- idx 1)) name-id)
               (tc-binder-lifetime-marker-id lifetime-id)))]
-        (when shadowed-value? (set! tc-shadowed-binder-lifetime-used? true))
+        (when
+          shadowed-value?
+          (set! (deref tc-worker).shadowed-binder-lifetime-used? true))
         (if (and
           (not shadowed-value?)
           (not
@@ -38182,7 +38298,10 @@
     [(= name-id (tc-lambda-level-marker-id)) Other]
     [(= name-id (tc-spawn-task-marker-id)) Other]
     [(= name-id (tc-binder-lifetime-active-marker-id)) Other]
-    [(and tc-shadowed-binder-seen? (tc-binder-lifetime-id? name-id)) Other]
+    [(and
+        (deref tc-worker).shadowed-binder-seen?
+        (tc-binder-lifetime-id? name-id))
+      Other]
     [(tc-cleanup-owner-marker-entry? name-id ty) CleanupOwner]
     [(tc-ordinary-arena-owner-marker-entry? name-id ty) OrdinaryArenaOwner]
     [(tc-atomic-arena-owner-marker-entry? name-id ty) AtomicArenaOwner]
@@ -38662,12 +38781,6 @@
             target-lifetime-id
             result))))))
 
-;; Set when a call argument is typed as a borrowed temporary, so the call can
-;; check its temporaries afterwards without classifying every argument
-;; (`tc-call-temporary-borrow-scope-exit`).
-(define tc-call-temporary-borrow-typed : bool
-  false)
-
 (defmacro (tc-type-env-scoped-runtime-active? [env : Expr]) : Expr
   `(tc-type-env-scoped-state-field
     (tc-type-env-scoped-state ,env)
@@ -38801,8 +38914,10 @@
         (when
           (>= new-tag 4)
           (cond
-            [(= new-tag 7) (set! tc-ordinary-arena-owner-seen? true)]
-            [(= new-tag 8) (set! tc-atomic-arena-owner-seen? true)]
+            [(= new-tag 7)
+              (set! (deref tc-worker).ordinary-arena-owner-seen? true)]
+            [(= new-tag 8)
+              (set! (deref tc-worker).atomic-arena-owner-seen? true)]
             [else unit])
           (if (and
             (tc-type-env-scoped-marker-tag-lifetime-source? new-tag)
@@ -40359,7 +40474,7 @@
   (hygiene-cache-arena-root i64)
   (hygiene-cache-arena-mark i64)
   ;; Per cached view: an `alias.Name` type its bindings still name unresolved,
-  ;; or -1 (see tc-module-view-pending-name), and the type-resolution
+  ;; or -1 (see `module-view-pending-name`), and the type-resolution
   ;; generation at which it was last seen unresolved.
   (macro-cache-pending-names (__tl_dyn-array i64))
   (macro-cache-pending-generations (__tl_dyn-array i64)))
@@ -46554,7 +46669,7 @@
       ok)))
 
 (define (tc-bind-ordinary-arena-owner [env : TcTypeEnv] [name-id : i64]) : TcTypeEnv
-  (set! tc-ordinary-arena-owner-seen? true)
+  (set! (deref tc-worker).ordinary-arena-owner-seen? true)
   (tc-bind-runtime-marker-id
     env
     (tc-ordinary-arena-owner-marker-id)
@@ -46562,7 +46677,7 @@
     OrdinaryArenaOwner))
 
 (define (tc-bind-atomic-arena-owner [env : TcTypeEnv] [name-id : i64]) : TcTypeEnv
-  (set! tc-atomic-arena-owner-seen? true)
+  (set! (deref tc-worker).atomic-arena-owner-seen? true)
   (tc-bind-runtime-marker-id
     env
     (tc-atomic-arena-owner-marker-id)
@@ -47041,7 +47156,7 @@
   (or
     (tc-generated-ordinary-arena-brand-id? name-id)
     (and
-      tc-ordinary-arena-owner-seen?
+      (deref tc-worker).ordinary-arena-owner-seen?
       (tc-arena-owner-active-id?
         env
         name-id
@@ -47050,10 +47165,10 @@
 (define (tc-atomic-arena-owner-active-id? [env : TcTypeEnv] [name-id : i64]) : bool
   (if (tc-generated-atomic-arena-brand-id? name-id)
     (begin
-      (set! tc-atomic-arena-owner-seen? true)
+      (set! (deref tc-worker).atomic-arena-owner-seen? true)
       true)
     (and
-      tc-atomic-arena-owner-seen?
+      (deref tc-worker).atomic-arena-owner-seen?
       (tc-arena-owner-active-id? env name-id (tc-atomic-arena-owner-marker-id)))))
 
 (define (tc-active-cleanup-owners-scan [root : TcTypeEnv] [env : TcTypeEnv]) : TcNameIdList
@@ -47255,7 +47370,7 @@
         [found : bool false]
         [replacement : i64 -1]
         (while (and (not found) (> remaining 0))
-          (+= tc-lifetime-subst-lookup-visits 1)
+          (+= (deref tc-worker).lifetime-subst-lookup-visits 1)
           (when
             (and
               (= (__tl-project-field (array-ref nodes index) from) name)
@@ -47272,12 +47387,8 @@
           [else (tc-lifetime-subst-table-lookup data.base name)]))]
     [(Table address) (tc-lifetime-subst-table-lookup address name)]))
 
-;; Lookup steps: dense nodes visited plus table reads (scaling tests).
-(define tc-lifetime-subst-lookup-visits : i64
-  0)
-
 (define (tc-lifetime-subst-table-lookup [address : i64] [name : i64]) : TcMaybeNameId
-  (+= tc-lifetime-subst-lookup-visits 1)
+  (+= (deref tc-worker).lifetime-subst-lookup-visits 1)
   (let
     [table : TcLifetimeSubstTableData
       (unsafe
@@ -47484,7 +47595,7 @@
         (>= ordinary-index 0)
         (or
           (and
-            tc-shadowed-binder-seen?
+            (deref tc-worker).shadowed-binder-seen?
             (>=
               (tc_i64_i64_map.get-value-or
                 (& ids)
@@ -47539,7 +47650,7 @@
         (= key name-id)
         (not
           (and
-            tc-shadowed-binder-seen?
+            (deref tc-worker).shadowed-binder-seen?
             (tc-env-head-is-key? rest (tc-binder-lifetime-marker-id name-id))))
         (not (tc-type-carries-own-lifetime? ty key)))
         base
@@ -47563,7 +47674,7 @@
             [(LookupFound index)
               (if (or
                 (and
-                  tc-shadowed-binder-seen?
+                  (deref tc-worker).shadowed-binder-seen?
                   (>=
                     (tc_i64_i64_map.get-value-or
                       (& ids)
@@ -47625,7 +47736,7 @@
           (if (and
             (not
               (and
-                tc-shadowed-binder-seen?
+                (deref tc-worker).shadowed-binder-seen?
                 (= key lifetime-id)
                 (tc-env-head-is-key?
                   rest
@@ -47726,7 +47837,7 @@
         (and
           (not
             (and
-              tc-shadowed-binder-seen?
+              (deref tc-worker).shadowed-binder-seen?
               (= key lifetime-id)
               (tc-env-head-is-key?
                 rest
@@ -47883,7 +47994,7 @@
           (and
             (not
               (and
-                tc-shadowed-binder-seen?
+                (deref tc-worker).shadowed-binder-seen?
                 (= key value-lifetime-id)
                 (tc-env-head-is-key?
                   rest
@@ -47911,7 +48022,7 @@
                 (and
                   (not
                     (and
-                      tc-shadowed-binder-seen?
+                      (deref tc-worker).shadowed-binder-seen?
                       (= key target-lifetime-id)
                       (tc-env-head-is-key?
                         rest
@@ -48342,13 +48453,13 @@
       [id : i64 (ast.ty-node-list-get types index)]
       (when
         (tc-walk-fan
-          tc-walk-visits-11
-          tc-walk-serial-11
+          (deref tc-worker).walk-visits-11
+          (deref tc-worker).walk-serial-11
           11
           0
           (tc-type-pred-any? (& (ast.ty-node-get id)) mode arg)
           (tc-walk-memo-bool
-            tc-walk-serial-11
+            (deref tc-worker).walk-serial-11
             11
             id
             (tc-type-pred-any? (& (ast.ty-node-get id)) mode arg)))
@@ -48376,7 +48487,7 @@
         [(and (= mode 0) (= name arg)) true]
         [else
           (tc-walk-memo-bool
-            tc-walk-serial-11
+            (deref tc-worker).walk-serial-11
             11
             inner
             (tc-type-pred-any? (& (ast.ty-node-get inner)) mode arg))])]
@@ -48419,12 +48530,6 @@
           (tc-type-collect-names-into type-bases (& child) mode bound acc))))
     acc))
 
-;; Set during `tc-type-collect-names-into` mode 4 whenever a `Func` node is
-;; skipped, so `tc-signature-lifetime-marker-type` only runs its mode-5 pass
-;; on parameter types that actually contain a callable (#8890).
-(define tc-collect-saw-func? : bool
-  false)
-
 (define (tc-type-collect-names-into
   [type-bases : i64]
   [ty : (& ty ast.AstType)]
@@ -48436,7 +48541,7 @@
       (cond
         [(or (= mode 0) (= mode 2)) out]
         [(= mode 4)
-          (set! tc-collect-saw-func? true)
+          (set! (deref tc-worker).collect-saw-func? true)
           out]
         [(= mode 3)
           (let
@@ -48545,8 +48650,8 @@
       [id : i64 (ast.ty-node-list-get types index)]
       (when
         (tc-walk-fan
-          tc-walk-visits-0
-          tc-walk-serial-0
+          (deref tc-worker).walk-visits-0
+          (deref tc-worker).walk-serial-0
           0
           0
           (tc-type-contains-region-tag? (ast.ty-node-get id))
@@ -48560,8 +48665,8 @@
       (if (tc-type-list-contains-region-tag-ref? args)
         true
         (tc-walk-fan
-          tc-walk-visits-0
-          tc-walk-serial-0
+          (deref tc-worker).walk-visits-0
+          (deref tc-worker).walk-serial-0
           0
           0
           (tc-type-contains-region-tag? (ast.ty-node-get ret))
@@ -48579,17 +48684,17 @@
 (define (tc-type-contains-region-tag-id? [id : i64]) : bool
   (let
     [code : i64
-      (if (> tc-walk-serial-0 0)
-        (tc-walk-probe-table! 0 tc-walk-serial-0 id)
+      (if (> (deref tc-worker).walk-serial-0 0)
+        (tc-walk-probe-table! 0 (deref tc-worker).walk-serial-0 id)
         0)]
     (if (= code 2)
-      (= tc-walk-hit 1)
+      (= (deref tc-worker).walk-hit 1)
       (let
         [answer : bool (tc-type-contains-region-tag? (ast.ty-node-get id))]
         (when
           (= code 1)
           (tc-walk-store!
-            tc-walk-serial-0
+            (deref tc-worker).walk-serial-0
             id
             (if answer
               1
@@ -48608,8 +48713,8 @@
           (ast.ast-node-pool-reader-type-push
             (&
               (tc-walk-fan
-                tc-walk-visits-1
-                tc-walk-serial-1
+                (deref tc-worker).walk-visits-1
+                (deref tc-worker).walk-serial-1
                 1
                 0
                 (tc-type-without-regions (ast.ty-node-get id))
@@ -48646,14 +48751,16 @@
 (define (tc-type-without-regions-id [id : i64]) : ast.AstType
   (let
     [code : i64
-      (if (> tc-walk-serial-1 0)
-        (tc-walk-probe-table! 1 tc-walk-serial-1 id)
+      (if (> (deref tc-worker).walk-serial-1 0)
+        (tc-walk-probe-table! 1 (deref tc-worker).walk-serial-1 id)
         0)]
     (if (= code 2)
-      (ast.ty-node-get tc-walk-hit)
+      (ast.ty-node-get (deref tc-worker).walk-hit)
       (let
         [answer : ast.AstType (tc-type-without-regions (ast.ty-node-get id))]
-        (when (= code 1) (tc-walk-store-type! tc-walk-serial-1 id (& answer)))
+        (when
+          (= code 1)
+          (tc-walk-store-type! (deref tc-worker).walk-serial-1 id (& answer)))
         answer))))
 
 (define (tc-type-contains-region [ty : ast.AstType] [region : i64]) : bool
@@ -49171,8 +49278,8 @@
     (tc-type-list-collect-regions-at
       types
       (tc-walk-fan
-        tc-walk-visits-3
-        tc-walk-serial-3
+        (deref tc-worker).walk-visits-3
+        (deref tc-worker).walk-serial-3
         3
         0
         (tc-type-collect-regions-into
@@ -49187,8 +49294,8 @@
   (match ty
     [(Func args ret)
       (tc-walk-fan
-        tc-walk-visits-3
-        tc-walk-serial-3
+        (deref tc-worker).walk-visits-3
+        (deref tc-worker).walk-serial-3
         3
         0
         (tc-type-collect-regions-into
@@ -49211,15 +49318,15 @@
 (define (tc-type-collect-regions-id [id : i64] [out : TcNameIdList]) : TcNameIdList
   (let
     [code : i64
-      (if (> tc-walk-serial-3 0)
-        (tc-walk-probe-table! 3 tc-walk-serial-3 id)
+      (if (> (deref tc-worker).walk-serial-3 0)
+        (tc-walk-probe-table! 3 (deref tc-worker).walk-serial-3 id)
         0)]
     (if (= code 2)
       out
       (let
         [answer : TcNameIdList
           (tc-type-collect-regions-into (& (ast.ty-node-get id)) out)]
-        (when (= code 1) (tc-walk-store! tc-walk-serial-3 id 1))
+        (when (= code 1) (tc-walk-store! (deref tc-worker).walk-serial-3 id 1))
         answer))))
 
 (define (tc-type-collect-regions [ty : (& ty ast.AstType)]) : TcNameIdList
@@ -54656,15 +54763,17 @@
 (define (tc-canonicalize-resolved-nominal-type-id [ctx : TcContext] [id : i64]) : ast.AstType
   (let
     [code : i64
-      (if (> tc-walk-serial-12 0)
-        (tc-walk-probe-table! 12 tc-walk-serial-12 id)
+      (if (> (deref tc-worker).walk-serial-12 0)
+        (tc-walk-probe-table! 12 (deref tc-worker).walk-serial-12 id)
         0)]
     (if (= code 2)
-      (ast.ty-node-get tc-walk-hit)
+      (ast.ty-node-get (deref tc-worker).walk-hit)
       (let
         [answer : ast.AstType
           (tc-canonicalize-resolved-nominal-type ctx (ast.ty-node-get id))]
-        (when (= code 1) (tc-walk-store-type! tc-walk-serial-12 id (& answer)))
+        (when
+          (= code 1)
+          (tc-walk-store-type! (deref tc-worker).walk-serial-12 id (& answer)))
         answer))))
 
 (define (tc-canonicalize-resolved-nominal-type-list-at
@@ -54678,8 +54787,8 @@
       (ast.ast-type-cons
         (&
           (tc-walk-fan
-            tc-walk-visits-12
-            tc-walk-serial-12
+            (deref tc-worker).walk-visits-12
+            (deref tc-worker).walk-serial-12
             12
             (tc-context-job-state ctx).address
             (tc-canonicalize-resolved-nominal-type ctx (ast.ty-node-get id))
@@ -57807,21 +57916,6 @@
     [(Region lifetime inner) (Some lifetime inner)]
     [_ (No)]))
 
-;; The owned lifetimes of the function types a conversion is comparing, from
-;; the outermost in: a function type nested in them reads these as fixed, as it
-;; was written in their scope (#9090).
-(define tc-func-coercion-bound-lifetimes : TcNameIdList
-  TcNameIdList.Nil)
-
-;; Whether a call is walking an argument's type against its formal
-;; (`tc-infer-call-argument-lifetime-subst`), and the lifetimes the function
-;; types of that argument being walked own (#9090). A conversion inside the
-;; walk clears the flag for its own inference.
-(define tc-call-argument-walk? : bool
-  false)
-(define tc-call-argument-owned-lifetimes : TcNameIdList
-  TcNameIdList.Nil)
-
 ;; The lifetimes the function type FN-TY owns as a conversion in ENV reads it
 ;; (#9090, SPEC 3.10.4): those its parameter types name outside every nested
 ;; function type that are not fixed, as a call through the value reads them
@@ -57845,7 +57939,7 @@
                 (= lifetime (tc-unconstrained-lifetime-id))
                 (tc-lifetime-lexically-fixed? env lifetime)
                 (tc-name-id-list-contains
-                  tc-func-coercion-bound-lifetimes
+                  (deref tc-worker).func-coercion-bound-lifetimes
                   lifetime)
                 (tc-name-id-list-contains out lifetime))
               (set! out (tc-name-id-list-add out lifetime))))
@@ -57927,10 +58021,11 @@
         [formals : ast.AstLifetimeList (ast.ast-lifetime-list-copy (& formals))]
         [expected : ast.AstType (deref expected)]
         [actual : ast.AstType (deref actual)]
-        [outer-walk : bool tc-call-argument-walk?]
-        [outer-owned : TcNameIdList tc-call-argument-owned-lifetimes]
-        (set! tc-call-argument-walk? false)
-        (set! tc-call-argument-owned-lifetimes Nil)
+        [outer-walk : bool (deref tc-worker).call-argument-walk?]
+        [outer-owned : TcNameIdList
+          (deref tc-worker).call-argument-owned-lifetimes]
+        (set! (deref tc-worker).call-argument-walk? false)
+        (set! (deref tc-worker).call-argument-owned-lifetimes Nil)
         (let
           [result : ResultTcLifetimeSubst
             (tc-infer-lifetime-subst-from-type
@@ -57941,8 +58036,8 @@
               (& actual)
               (& expected)
               (TcVarianceContravariant))]
-          (set! tc-call-argument-walk? outer-walk)
-          (set! tc-call-argument-owned-lifetimes outer-owned)
+          (set! (deref tc-worker).call-argument-walk? outer-walk)
+          (set! (deref tc-worker).call-argument-owned-lifetimes outer-owned)
           result))
         [(Ok log)
           (let
@@ -58154,7 +58249,8 @@
                   (ast.ty-node-list-len expected-params)))
               (return false))
             (let
-              [outer : TcNameIdList tc-func-coercion-bound-lifetimes]
+              [outer : TcNameIdList
+                (deref tc-worker).func-coercion-bound-lifetimes]
               [expected-owned : TcNameIdList
                 (tc-func-type-coercion-owned-lifetimes env expected)]
               ;; A parameter's `:invalidate` effect names its region, which the effect
@@ -58175,7 +58271,7 @@
               ;; An annotation's elided lifetime names no binder of its own, so each
               ;; function type owns its elided places afresh: it is never fixed below.
               (set!
-                tc-func-coercion-bound-lifetimes
+                (deref tc-worker).func-coercion-bound-lifetimes
                 (tc-name-id-list-difference
                   (tc-name-id-list-add-all
                     (tc-name-id-list-add-all outer expected-owned)
@@ -58198,7 +58294,7 @@
                           (& (ast.ty-node-get expected-ret))
                           (& (ast.ty-node-get actual-ret))))]
                     [_ false])]
-                (set! tc-func-coercion-bound-lifetimes outer)
+                (set! (deref tc-worker).func-coercion-bound-lifetimes outer)
                 result))]
           [_ false])]
       [(Tuple expected-elems)
@@ -59526,8 +59622,8 @@
     (and
       (tc-move-kind-copyable?
         (tc-walk-fan
-          tc-walk-visits-8
-          tc-walk-serial-8
+          (deref tc-worker).walk-visits-8
+          (deref tc-worker).walk-serial-8
           8
           (tc-context-job-state ctx).address
           (tc-type-move-kind-with-stack
@@ -59538,11 +59634,11 @@
           (let
             [id : i64 (ast.ty-node-list-get types index)]
             [code : i64
-              (if (> tc-walk-serial-8 0)
-                (tc-walk-probe-table! 8 tc-walk-serial-8 id)
+              (if (> (deref tc-worker).walk-serial-8 0)
+                (tc-walk-probe-table! 8 (deref tc-worker).walk-serial-8 id)
                 0)]
             (if (= code 2)
-              (if (= tc-walk-hit 1)
+              (if (= (deref tc-worker).walk-hit 1)
                 (Copyable)
                 (MoveOnly))
               (let
@@ -59555,7 +59651,7 @@
                 (when
                   (= code 1)
                   (tc-walk-store!
-                    tc-walk-serial-8
+                    (deref tc-worker).walk-serial-8
                     id
                     (if (tc-move-kind-copyable? answer)
                       1
@@ -59692,8 +59788,8 @@
                           ;; Only field descent needs a nominal frame: the fields walk
                           ;; with their own stack and form their own root walks.
                           (tc-walk-frame
-                            tc-walk-visits-8
-                            tc-walk-serial-8
+                            (deref tc-worker).walk-visits-8
+                            (deref tc-worker).walk-serial-8
                             (let
                               [owner-ctx : TcContext
                                 (tc-context-with-nominal-owner-index-module
@@ -60839,7 +60935,7 @@
             (when
               (>= brand 0)
               (set! lifetimes (tc-name-id-list-add lifetimes brand))))
-          (set! tc-collect-saw-func? false)
+          (set! (deref tc-worker).collect-saw-func? false)
           (set!
             lifetimes
             (tc-type-collect-names-into -1 (& ty) 4 Nil lifetimes))
@@ -60848,7 +60944,7 @@
           ;; owned by the callable (#9098, #8890): bind a caller marker so the
           ;; by-value parameter shadows it instead of aliasing it.
           (when
-            tc-collect-saw-func?
+            (deref tc-worker).collect-saw-func?
             (let
               [fn-lifetimes : TcNameIdList
                 (tc-type-collect-names-into -1 (& ty) 5 Nil Nil)]
@@ -61134,9 +61230,6 @@
 ;; (lifetime, parameter) pairs. Every later parameter list rebinds the marker,
 ;; so a nested lambda never inherits its enclosing function's effect. Until a
 ;; parameter list declares an effect, no marker is written.
-(define tc-invalidate-param-bind-count : i64
-  0)
-
 (define (tc-invalidate-marker-id) : i64
   cbi.compiler-builtin-id-tc-invalidate)
 
@@ -61190,8 +61283,8 @@
     [pairs : ast.AstLifetimeList (tc-param-list-invalidate-pairs params)]
     (unless
       (ast.ast-lifetime-list-empty? (& pairs))
-      (+= tc-invalidate-param-bind-count 1))
-    (when (= tc-invalidate-param-bind-count 0) (return (No)))
+      (+= (deref tc-worker).invalidate-param-bind-count 1))
+    (when (= (deref tc-worker).invalidate-param-bind-count 0) (return (No)))
     (Some (ast.ast-ty-var-args (tc-invalidate-marker-id) pairs))))
 
 (define (tc-bind-invalidate-marker
@@ -61227,7 +61320,7 @@
 (define (tc-invalidate-lifetime-declared? [env : TcTypeEnv] [lifetime : i64]) : bool
   (let
     [pairs : ast.AstLifetimeList
-      (if (= tc-invalidate-param-bind-count 0)
+      (if (= (deref tc-worker).invalidate-param-bind-count 0)
         (ast.ast-lifetime-list-new)
         (match (if (tc-type-env-scoped-runtime-active? env)
           (tc-type-env-scoped-carrier-marker-type
@@ -61397,8 +61490,8 @@
       (let
         [_seen : unit
           (begin
-            (set! tc-shadowed-binder-seen? true)
-            (set! tc-shadowed-binder-lifetime-used? true)
+            (set! (deref tc-worker).shadowed-binder-seen? true)
+            (set! (deref tc-worker).shadowed-binder-lifetime-used? true)
             (tc-ever-shadowed-name-note! name-id))]
         [prev : i64
           (match (tc-type-env-scoped-carrier-marker-type
@@ -64313,16 +64406,6 @@
 ;; Seed the existing per-module `seen` set with compile-root value names once.
 ;; A collision then takes the same LookupFound path as a repeated local name,
 ;; avoiding a second symbol-table lookup for every imported declaration.
-;; A module view binds some of its declarations (unsafe ones, and those whose
-;; name the compile root or another declaration of the module also declares)
-;; with their types resolved when the view is built. During macro expansion a
-;; lazily imported alias can still be unpublished then (`m.Map` of a generated
-;; module the root materialized first), and such a type keeps naming it
-;; unresolved. The view records one such name; the macro view cache rebuilds it
-;; once that name resolves instead of typing later code against it (#8614).
-(define tc-module-view-pending-name : i64
-  -1)
-
 ;; The first `alias.Name` type `ty` still names unresolved, or -1. A resolved
 ;; nominal is an Enum or Struct node; a plain type parameter has no dot.
 (define (tc-type-unresolved-alias-name [ctx : TcContext] [ty : ast.AstType]) : i64
@@ -64364,10 +64447,17 @@
         found
         (tc-type-list-unresolved-alias-name-at ctx types (+ index 1))))))
 
+;; A module view binds some of its declarations (unsafe ones, and those whose
+;; name the compile root or another declaration of the module also declares)
+;; with their types resolved when the view is built. During macro expansion a
+;; lazily imported alias can still be unpublished then (`m.Map` of a generated
+;; module the root materialized first), and such a type keeps naming it
+;; unresolved. The view records one such name; the macro view cache rebuilds it
+;; once that name resolves instead of typing later code against it (#8614).
 (define (tc-module-view-note-type! [ctx : TcContext] [ty : (& ty ast.AstType)]) : unit
-  (if (< tc-module-view-pending-name 0)
+  (if (< (deref tc-worker).module-view-pending-name 0)
     (set!
-      tc-module-view-pending-name
+      (deref tc-worker).module-view-pending-name
       (tc-type-unresolved-alias-name ctx (deref ty)))
     unit))
 
@@ -64883,16 +64973,13 @@
                       expected
                       message))]))]))]))
 
-(define tc-unconstrained-hint-depth : i64
-  0)
-
 (define (tc-type-contains-unconstrained-lifetime-slow?
   [ty : (& ty ast.AstType)]) : bool
   (tc-type-pred-any? ty 0 (tc-unconstrained-lifetime-id)))
 
 (defmacro (tc-type-contains-unconstrained-lifetime? [ty : Expr]) : Expr
   `(and
-    (!= tc-unconstrained-hint-depth 0)
+    (!= (deref tc-worker).unconstrained-hint-depth 0)
     (tc-type-contains-unconstrained-lifetime-slow? ,ty)))
 
 (define (tc-contextual-result-type-preserve-regions
@@ -65894,8 +65981,8 @@
       [id : i64 (ast.ty-node-list-get types index)]
       (when
         (tc-walk-fan
-          tc-walk-visits-0
-          tc-walk-serial-0
+          (deref tc-worker).walk-visits-0
+          (deref tc-worker).walk-serial-0
           0
           0
           (tc-checked-expr-type-fact-has-region?
@@ -65913,8 +66000,8 @@
       (if (tc-checked-expr-type-fact-has-region-list? args include-region?)
         true
         (tc-walk-fan
-          tc-walk-visits-0
-          tc-walk-serial-0
+          (deref tc-worker).walk-visits-0
+          (deref tc-worker).walk-serial-0
           0
           0
           (tc-checked-expr-type-fact-has-region?
@@ -65942,12 +66029,12 @@
 (define (tc-checked-expr-type-fact-has-region-id?
   [id : i64]
   [include-region? : bool]) : bool
-  (if (<= tc-walk-serial-0 0)
+  (if (<= (deref tc-worker).walk-serial-0 0)
     true
     (let
-      [code : i64 (tc-walk-probe-table! 0 tc-walk-serial-0 id)]
+      [code : i64 (tc-walk-probe-table! 0 (deref tc-worker).walk-serial-0 id)]
       (if (= code 2)
-        (= tc-walk-hit 1)
+        (= (deref tc-worker).walk-hit 1)
         (let
           [answer : bool
             (tc-checked-expr-type-fact-has-region?
@@ -65956,7 +66043,7 @@
           (when
             (= code 1)
             (tc-walk-store!
-              tc-walk-serial-0
+              (deref tc-worker).walk-serial-0
               id
               (if answer
                 1
@@ -67042,10 +67129,10 @@
   (match (tc-array-element-hint candidate)
     [(ast.AstMaybeType.Some hint)
       (let
-        [_enter : unit (+= tc-unconstrained-hint-depth 1)]
+        [_enter : unit (+= (deref tc-worker).unconstrained-hint-depth 1)]
         [got : ResultTcType
           (tc-expr-with-expected-or-actual-id ctx env expr-id hint)]
-        [_leave : unit (-= tc-unconstrained-hint-depth 1)]
+        [_leave : unit (-= (deref tc-worker).unconstrained-hint-depth 1)]
         ;; The hint never decides the element type: fail closed if it leaked.
         (match got
           [(ResultTcType.Ok ty)
@@ -67436,7 +67523,7 @@
                           (& done)
                           joined))]
                     [erased : TcNameIdList
-                      (if tc-atomic-arena-owner-seen?
+                      (if (deref tc-worker).atomic-arena-owner-seen?
                         (match (& joined)
                           [(ResultTcType.Ok joined-ty)
                             (let
@@ -67748,7 +67835,7 @@
                     (and
                       (not last?)
                       (not unit-each?)
-                      (not tc-poison-observed)
+                      (not (deref tc-worker).poison-observed)
                       (or
                         represented?
                         (match (& next)
@@ -67762,7 +67849,7 @@
                       (DiscardedValue id (deref (& ty)))))))))
           (let
             [discarded : (TcSelectedResult store lease intern bind)
-              (if (and tc-atomic-arena-owner-seen? (not last?))
+              (if (and (deref tc-worker).atomic-arena-owner-seen? (not last?))
                 (tc-selected-discard-thread-users
                   ctx
                   env
@@ -68725,7 +68812,7 @@
     (= provider (ctfe_support.ctfe-provider-admitted))))
 
 (define (tc-private-intrinsic-admitted? [ctx : TcContext]) : bool
-  (if tc-builtin-classify-runtime-private-intrinsic?
+  (if (deref tc-worker).builtin-classify-runtime-private-intrinsic?
     true
     (tc-private-intrinsic-provider-admitted? (tc-context-provider-id ctx))))
 
@@ -68737,7 +68824,7 @@
     (cbi.compiler-builtin-private-intrinsic-id? name-id)
     (tc-private-intrinsic-admitted? ctx)
     (or
-      tc-builtin-classify-runtime-private-intrinsic?
+      (deref tc-worker).builtin-classify-runtime-private-intrinsic?
       (and
         ;; Function parameters and lexical bindings always shadow, including in an
         ;; imported body.  The scoped runtime holds the hot local stack separately;
@@ -68756,23 +68843,9 @@
               (tc-name-bound-id? env name-id)
               (tc-top-level-value-owned-by-module-id? ctx module-id name-id))))))))
 
-;; True while a call head carrying the runtime identity is classified: it already
-;; means the builtin, so no binding of the caller can shadow its spelling. The
-;; job's scoped local stack is visible from any environment, hence a flag and not
-;; a substitute environment.
-(define tc-builtin-classify-unshadowed? : bool
-  false)
-
-;; True only while classifying a call head carrying the trusted
-;; RuntimePrivateIntrinsic role minted under admitted stdlib provenance (#11186).
-;; Kept distinct from `tc-builtin-classify-unshadowed?` so an ordinary
-;; `stdlib.runtime` MacroGlobal never grants private-intrinsic admission.
-(define tc-builtin-classify-runtime-private-intrinsic? : bool
-  false)
-
 (define (tc-default-binding-unshadowed-id? [env : TcTypeEnv] [name-id : i64]) : bool
   (or
-    tc-builtin-classify-unshadowed?
+    (deref tc-worker).builtin-classify-unshadowed?
     (if (tc-type-env-scoped-runtime-active? env)
       (let
         [carrier : TcTypeEnvScopedCarrier
@@ -70399,12 +70472,6 @@
           0))]
     [_ ty]))
 
-;; Expansions and new nodes of `tc-lifetime-subst-type-id-shared` (bound tests).
-(define tc-lifetime-subst-shared-expansions : i64
-  0)
-(define tc-lifetime-subst-shared-new-nodes : i64
-  0)
-
 ;; The id of the type node ID with SUBST applied (#8998). MEMO maps each
 ;; expanded node to its result and is shared across one operation's roots, so
 ;; each distinct node is expanded once and a shared input child stays a shared
@@ -70417,7 +70484,7 @@
   (match (tc_i64_i64_map.get memo id)
     [(LookupFound done) done]
     [(LookupMissing)
-      (+= tc-lifetime-subst-shared-expansions 1)
+      (+= (deref tc-worker).lifetime-subst-shared-expansions 1)
       (let
         [ty : ast.AstType (ast.ty-node-get id)]
         [changed : ast.AstMaybeType
@@ -70465,7 +70532,7 @@
         [out : i64
           (match changed
             [(Some next)
-              (+= tc-lifetime-subst-shared-new-nodes 1)
+              (+= (deref tc-worker).lifetime-subst-shared-new-nodes 1)
               (ast.ast-node-pool-reader-type-push (& next))]
             [(No) id])]
         (tc_i64_i64_map.insert-ref! memo id out)
@@ -70542,10 +70609,6 @@
 ;; Markers opening the result section of a call's constraint log: the
 ;; occurrences after one come from the declared result walked against the
 ;; expected type, or against itself for the result's variance alone.
-;; Entries visited and bounds compared by `tc-call-lifetime-solve` (tests).
-(define tc-call-lifetime-solve-steps : i64
-  0)
-
 ;; The substitution solving the constraint LOG over the formals LIFETIMES.
 ;; Every choice is a function of each formal's constraint set, so argument
 ;; order cannot change which calls pass, only which failing binding the final
@@ -70594,7 +70657,7 @@
         (set! index len)
         (while (> index 0)
           (-= index 1)
-          (+= tc-call-lifetime-solve-steps 1)
+          (+= (deref tc-worker).call-lifetime-solve-steps 1)
           (let
             [node : TcLifetimeSubstNode (array-ref data.nodes cursor)]
             [constraint? : bool
@@ -70843,7 +70906,7 @@
     [found : bool false]
     [cursor : i64 head]
     (while (>= cursor 0)
-      (+= tc-call-lifetime-solve-steps 1)
+      (+= (deref tc-worker).call-lifetime-solve-steps 1)
       (let
         [entry : TcCallLifetimeEntry (array-ref entries cursor)]
         (when
@@ -70885,7 +70948,7 @@
         [fits : bool true]
         [cursor : i64 head]
         (while (and fits (>= cursor 0))
-          (+= tc-call-lifetime-solve-steps 1)
+          (+= (deref tc-worker).call-lifetime-solve-steps 1)
           (let
             [entry : TcCallLifetimeEntry (array-ref entries cursor)]
             (when
@@ -70917,8 +70980,13 @@
     ;; neither a solution for a formal nor compared with one here, and the
     ;; solve cannot depend on argument order.
     [(and
-        (tc-name-id-list-contains tc-call-argument-owned-lifetimes actual)
-        (not (tc-name-id-list-contains tc-constructor-hidden-formals actual)))
+        (tc-name-id-list-contains
+          (deref tc-worker).call-argument-owned-lifetimes
+          actual)
+        (not
+          (tc-name-id-list-contains
+            (deref tc-worker).constructor-hidden-formals
+            actual)))
       (Ok subst)]
     ;; An argument typed as its field's hidden formal echoes the hint it was
     ;; typed under (`tc-infer-call-or-constructor-lifetime-subst`), such as a
@@ -70927,7 +70995,9 @@
     ;; may (#10280).
     [(and
         (= formal actual)
-        (tc-name-id-list-contains tc-constructor-hidden-formals formal))
+        (tc-name-id-list-contains
+          (deref tc-worker).constructor-hidden-formals
+          formal))
       (Ok subst)]
     [(tc-lifetime-list-contains-at? params formal 0)
       (Ok (tc-call-lifetime-record subst formal actual variance))]
@@ -71067,7 +71137,7 @@
     ;; parameter is not renamed, so its lifetimes are recorded as written.
     [got-owned : TcNameIdList
       (if (and
-        tc-call-argument-walk?
+        (deref tc-worker).call-argument-walk?
         (not (tc-func-type-has-invalidate-param? (& want)))
         (not (tc-func-type-has-invalidate-param? (& got))))
         (tc-func-type-coercion-owned-lifetimes env (& got))
@@ -71217,9 +71287,10 @@
         (match got
           [(Func actual-params actual-ret)
             (let
-              [outer : TcNameIdList tc-call-argument-owned-lifetimes]
+              [outer : TcNameIdList
+                (deref tc-worker).call-argument-owned-lifetimes]
               (set!
-                tc-call-argument-owned-lifetimes
+                (deref tc-worker).call-argument-owned-lifetimes
                 (tc-name-id-list-add-all outer got-owned))
               (let
                 [result : ResultTcLifetimeSubst
@@ -71241,7 +71312,7 @@
                         (& (ast.ty-node-get actual-ret))
                         position)]
                     [(Err message) (Err message)])]
-                (set! tc-call-argument-owned-lifetimes outer)
+                (set! (deref tc-worker).call-argument-owned-lifetimes outer)
                 result))]
           [_ (Err (tc-call-lifetime-subst-mismatch-message))])]
       [(Tuple formal-elems)
@@ -71870,7 +71941,10 @@
       [unchosen? : bool
         (and
           (= (tc-lifetime-subst-apply subst formal) formal)
-          (not (tc-name-id-list-contains tc-constructor-hidden-formals formal))
+          (not
+            (tc-name-id-list-contains
+              (deref tc-worker).constructor-hidden-formals
+              formal))
           (not (tc-lifetime-visible-id? env formal)))]
       [chosen : i64
         (if (and unchosen? (< innermost 0))
@@ -72140,7 +72214,7 @@
           ;; The log runs newest first; append the fresh nodes oldest first.
           (while (> index 0)
             (-= index 1)
-            (+= tc-call-lifetime-solve-steps 1)
+            (+= (deref tc-worker).call-lifetime-solve-steps 1)
             (set! (array-ref order index) cursor)
             (set!
               cursor
@@ -72387,9 +72461,9 @@
   [got : (& got ast.AstType)]
   [mixed? : bool]) : ResultTcLifetimeSubst
   (let
-    [outer-walk : bool tc-call-argument-walk?]
-    [outer-owned : TcNameIdList tc-call-argument-owned-lifetimes]
-    (set! tc-call-argument-walk? true)
+    [outer-walk : bool (deref tc-worker).call-argument-walk?]
+    [outer-owned : TcNameIdList (deref tc-worker).call-argument-owned-lifetimes]
+    (set! (deref tc-worker).call-argument-walk? true)
     (let
       [result : ResultTcLifetimeSubst
         (if mixed?
@@ -72408,8 +72482,8 @@
             want
             got
             (TcVarianceCovariant)))]
-      (set! tc-call-argument-walk? outer-walk)
-      (set! tc-call-argument-owned-lifetimes outer-owned)
+      (set! (deref tc-worker).call-argument-walk? outer-walk)
+      (set! (deref tc-worker).call-argument-owned-lifetimes outer-owned)
       result)))
 
 (define (tc-infer-call-lifetime-subst-at
@@ -72481,7 +72555,9 @@
                 (ast.ast-type-list-empty? context-params)
                 (not (ast.ast-lifetime-list-empty? (& lifetimes))))]
             [_enter-hint : unit
-              (when unconstrained-hint? (+= tc-unconstrained-hint-depth 1))]
+              (when
+                unconstrained-hint?
+                (+= (deref tc-worker).unconstrained-hint-depth 1))]
             [typed : ResultTcType
               (tc-call-effective-arg-type
                 ctx
@@ -72507,7 +72583,9 @@
                 unconstrained-hint?
                 (tc-type-contains-unconstrained-lifetime? (& hint)))]
             [_leave-hint : unit
-              (when unconstrained-hint? (-= tc-unconstrained-hint-depth 1))]
+              (when
+                unconstrained-hint?
+                (-= (deref tc-worker).unconstrained-hint-depth 1))]
             (when
               (and
                 remember?
@@ -72660,12 +72738,12 @@
               params
               (&mut changed))]
           (match (let
-            [outer : TcNameIdList tc-constructor-hidden-formals]
+            [outer : TcNameIdList (deref tc-worker).constructor-hidden-formals]
             [hidden-lifetimes : ast.AstLifetimeList
               (tc-lifetime-subst-list-at hidden (& lifetimes) 0)]
-            (set!
-              tc-constructor-hidden-formals
-              (tc-lifetime-subst-hidden-formals hidden (& lifetimes) 0 outer))
+            [formals : TcNameIdList
+              (tc-lifetime-subst-hidden-formals hidden (& lifetimes) 0 outer)]
+            (set! (deref tc-worker).constructor-hidden-formals formals)
             (let
               [inferred : ResultTcLifetimeSubst
                 (tc-infer-call-lifetime-subst
@@ -72679,7 +72757,7 @@
                   expected
                   evidence
                   constructor?)]
-              (set! tc-constructor-hidden-formals outer)
+              (set! (deref tc-worker).constructor-hidden-formals outer)
               inferred))
             [(Ok inferred)
               (Ok
@@ -72704,11 +72782,6 @@
                 expected
                 evidence
                 constructor?)]))])))
-
-;; The hidden formals a call's hidden inference is running with,
-;; innermost first; an argument may hold a nested constructor call.
-(define tc-constructor-hidden-formals : TcNameIdList
-  TcNameIdList.Nil)
 
 ;; OUT with the hidden formals HIDDEN gives the formals from INDEX on.
 (define (tc-lifetime-subst-hidden-formals
@@ -73107,7 +73180,7 @@
               (ast.ast-lifetime-list-get (& args) 0 (ast.ast-lifetime-fallback))]
             (when
               (tc-generated-atomic-arena-brand-id? brand)
-              (set! tc-atomic-arena-owner-seen? true))
+              (set! (deref tc-worker).atomic-arena-owner-seen? true))
             (TcArenaTarget.Target access name (TcMaybeNameId.Some brand)))
           (TcArenaTarget.No)))]
     [_ (TcArenaTarget.No)]))
@@ -73379,8 +73452,8 @@
 
 (define (tc-arena-branded-type [kind : i64] [call-site-id : i64]) : ast.AstType
   (if (= kind (tc-arena-owner-kind-atomic))
-    (set! tc-atomic-arena-owner-seen? true)
-    (set! tc-ordinary-arena-owner-seen? true))
+    (set! (deref tc-worker).atomic-arena-owner-seen? true)
+    (set! (deref tc-worker).ordinary-arena-owner-seen? true))
   (ast.ast-ty-struct-args
     cbi.compiler-builtin-id-arena-type
     (ast.ast-lifetime-cons
@@ -73611,7 +73684,9 @@
   [ty : ast.AstType]) : TcTypeEnv
   (let
     [owner-env : TcTypeEnv
-      (if (or tc-atomic-arena-owner-seen? tc-ordinary-arena-owner-seen?)
+      (if (or
+        (deref tc-worker).atomic-arena-owner-seen?
+        (deref tc-worker).ordinary-arena-owner-seen?)
         (tc-bind-branded-arena-owner-id ctx env name (& ty) true)
         env)]
     (tc-bind-id owner-env name ty)))
@@ -73657,7 +73732,9 @@
         (tc-type-eq (tc-type-strip-region-ref ty) (I64))
         (tc-arena-type? ctx ty))
       (tc-bind-arena-owner-from-kind-id ctx env name ty owner-kind)]
-    [(or tc-atomic-arena-owner-seen? tc-ordinary-arena-owner-seen?)
+    [(or
+        (deref tc-worker).atomic-arena-owner-seen?
+        (deref tc-worker).ordinary-arena-owner-seen?)
       (tc-bind-branded-arena-owner-id ctx env name ty false)]
     [else env]))
 
@@ -73682,7 +73759,9 @@
             name
             ty
             (tc-arena-owner-call-kind ctx env init))]
-        [(or tc-atomic-arena-owner-seen? tc-ordinary-arena-owner-seen?)
+        [(or
+            (deref tc-worker).atomic-arena-owner-seen?
+            (deref tc-worker).ordinary-arena-owner-seen?)
           (tc-bind-branded-arena-owner-id ctx env name ty false)]
         [else env])]
     [inlined-result : TcTypeEnv
@@ -79065,10 +79144,12 @@
     [_ : unit
       (when
         runtime-head?
-        (set! tc-builtin-classify-unshadowed? true)
+        (set! (deref tc-worker).builtin-classify-unshadowed? true)
         (when
           runtime-private-head?
-          (set! tc-builtin-classify-runtime-private-intrinsic? true)))]
+          (set!
+            (deref tc-worker).builtin-classify-runtime-private-intrinsic?
+            true)))]
     [raw-text : String
       (tc-hygiene-name-text-id-for-session
         (tc-context-structural-session ctx)
@@ -79146,10 +79227,14 @@
             (if runtime-head?
               (tc-arena-safe-call-kind-id ctx env raw-name)
               (tc-arena-safe-call-kind-declared ctx declared)))]
-        (when runtime-head? (set! tc-builtin-classify-unshadowed? false))
+        (when
+          runtime-head?
+          (set! (deref tc-worker).builtin-classify-unshadowed? false))
         (when
           runtime-private-head?
-          (set! tc-builtin-classify-runtime-private-intrinsic? false))
+          (set!
+            (deref tc-worker).builtin-classify-runtime-private-intrinsic?
+            false))
         (TcCallBuiltinName
           name
           name-id
@@ -79282,10 +79367,14 @@
                 (tc-arena-safe-call-kind-id ctx env raw-name)
                 (tc-arena-safe-call-kind-declared ctx declared)))
             0)]
-        (when runtime-head? (set! tc-builtin-classify-unshadowed? false))
+        (when
+          runtime-head?
+          (set! (deref tc-worker).builtin-classify-unshadowed? false))
         (when
           runtime-private-head?
-          (set! tc-builtin-classify-runtime-private-intrinsic? false))
+          (set!
+            (deref tc-worker).builtin-classify-runtime-private-intrinsic?
+            false))
         (TcCallBuiltinName
           name
           name-id
@@ -81911,7 +82000,7 @@
                   [(ast.AstType.Never) true]
                   [_ false])
                 (tc-selected-store-aligned? (& own-ty) (& replacement-ty))))
-              (if tc-atomic-arena-owner-seen?
+              (if (deref tc-worker).atomic-arena-owner-seen?
                 (let
                   [owners : TcNameIdList
                     (if direct-var-place?
@@ -82109,7 +82198,7 @@
                     [(ResultTcEnv.Ok next-env)
                       (let
                         [track-owners : TcNameIdList
-                          (if tc-atomic-arena-owner-seen?
+                          (if (deref tc-worker).atomic-arena-owner-seen?
                             (tc-thread-user-atomic-owners
                               ctx
                               next-env
@@ -83135,7 +83224,7 @@
       [(TcSelectedResult.Ok ty occurrence next)
         (if (tc-name-id-list-overlaps?
           (tc-type-collect-regions (& ty))
-          (if tc-shadowed-binder-seen?
+          (if (deref tc-worker).shadowed-binder-seen?
             (tc-let-binding-list-add-bound-lifetime-ids-at
               env
               bindings
@@ -83242,7 +83331,7 @@
                 [(ResultTcLetBinding.Ok next-env binding-ty)
                   (let
                     [erased-func-owners : TcNameIdList
-                      (if tc-atomic-arena-owner-seen?
+                      (if (deref tc-worker).atomic-arena-owner-seen?
                         (tc-erased-func-thread-user-atomic-owners
                           ctx
                           next-env
@@ -83250,7 +83339,7 @@
                           (& binding-ty))
                         Nil)]
                     [track-owners : TcNameIdList
-                      (if tc-atomic-arena-owner-seen?
+                      (if (deref tc-worker).atomic-arena-owner-seen?
                         (tc-thread-user-atomic-owners
                           ctx
                           next-env
@@ -83566,7 +83655,9 @@
       (if (= end-kind (tc-arena-safe-call-kind-none))
         (let
           [marked-env : TcTypeEnv
-            (if (or tc-atomic-arena-owner-seen? tc-ordinary-arena-owner-seen?)
+            (if (or
+              (deref tc-worker).atomic-arena-owner-seen?
+              (deref tc-worker).ordinary-arena-owner-seen?)
               (tc-bind-branded-arena-owner-id ctx env name (& ty) false)
               env)]
           (ResultTcEnv.Ok
@@ -92714,7 +92805,7 @@
               (and
                 (not
                   (and
-                    tc-shadowed-binder-seen?
+                    (deref tc-worker).shadowed-binder-seen?
                     (= key lifetime-id)
                     (tc-env-head-is-key?
                       rest
@@ -92859,7 +92950,7 @@
     [(TcSelectedSink.Query)
       (when
         (and
-          tc-lambda-query-exit-atomic-active?
+          (deref tc-worker).lambda-query-exit-atomic-active?
           (not (tc-name-id-list-empty? regions)))
         (let
           [cursor : TcNameIdList (tc-name-id-list-without-program regions)]
@@ -92869,9 +92960,9 @@
               (when
                 (tc-atomic-arena-owner-active-id? env region)
                 (set!
-                  tc-lambda-query-exit-atomic-regions
+                  (deref tc-worker).lambda-query-exit-atomic-regions
                   (tc-name-id-list-add
-                    tc-lambda-query-exit-atomic-regions
+                    (deref tc-worker).lambda-query-exit-atomic-regions
                     region))))
             (set! cursor (tc-name-id-list-rest cursor)))))
       TcSelectedSink.Query]
@@ -93199,7 +93290,7 @@
                                     check-views?
                                     "return value"
                                     next)]
-                                (if tc-atomic-arena-owner-seen?
+                                (if (deref tc-worker).atomic-arena-owner-seen?
                                   (match (tc-selected-with-unjoined-thread-users
                                     ctx
                                     env
@@ -94839,7 +94930,7 @@
   (if (tc-call-temporary-borrow-arg? ctx env arg)
     (let
       [ty (try (tc-call-temporary-borrow-type ctx env arg want))]
-      (set! tc-call-temporary-borrow-typed true)
+      (set! (deref tc-worker).call-temporary-borrow-typed true)
       (ResultTcType.Ok ty))
     failed))
 
@@ -94851,8 +94942,8 @@
   [ret : ast.AstType]
   [outer : bool]) : ResultTcUnit
   (let
-    [typed? : bool tc-call-temporary-borrow-typed]
-    (set! tc-call-temporary-borrow-typed outer)
+    [typed? : bool (deref tc-worker).call-temporary-borrow-typed]
+    (set! (deref tc-worker).call-temporary-borrow-typed outer)
     (if typed?
       (let
         [ret-lifetimes : TcNameIdList TcNameIdList.Nil]
@@ -102241,7 +102332,7 @@
     [cursor : TcNameIdList targets]
     [marker : ast.AstType (ast.AstType.Var scratch-region)]
     (while (not (tc-name-id-list-empty? cursor))
-      (set! tc-escape-rewound-region-seen? true)
+      (set! (deref tc-worker).escape-rewound-region-seen? true)
       (set!
         out-env
         (tc-bind-runtime-marker-id
@@ -102332,7 +102423,7 @@
 ;; Whether any enclosing `with-escape` has registered a rewound target region.
 (define (tc-env-has-escape-rewound-region? [env : TcTypeEnv]) : bool
   (if (or
-    (not tc-escape-rewound-region-seen?)
+    (not (deref tc-worker).escape-rewound-region-seen?)
     (not (tc-env-has-marker-id? env (tc-region-marker-id))))
     false
     (if (tc-type-env-scoped-runtime-active? env)
@@ -102979,12 +103070,16 @@
               [(ast.AstMaybeType.No) ast.AstType.Never]))]
         [macro-unsafe-save : TcMacroUnsafeSave
           (tc-macro-unsafe-enter-lambda! ctx)]
-        [saved-exit-active? : bool tc-lambda-query-exit-atomic-active?]
-        [saved-exit-regions : TcNameIdList tc-lambda-query-exit-atomic-regions]
+        [saved-exit-active? : bool
+          (deref tc-worker).lambda-query-exit-atomic-active?]
+        [saved-exit-regions : TcNameIdList
+          (deref tc-worker).lambda-query-exit-atomic-regions]
         [_enter-exit : unit
           (begin
-            (set! tc-lambda-query-exit-atomic-active? true)
-            (set! tc-lambda-query-exit-atomic-regions TcNameIdList.Nil))]
+            (set! (deref tc-worker).lambda-query-exit-atomic-active? true)
+            (set!
+              (deref tc-worker).lambda-query-exit-atomic-regions
+              TcNameIdList.Nil))]
         [raw-result : ResultTcType
           (match (& input.ret)
             [(ast.AstMaybeType.Some want)
@@ -102994,11 +103089,16 @@
                 input.body-id
                 want)]
             [(ast.AstMaybeType.No) (tc-expr-id ctx lambda-env input.body-id)])]
-        [exit-atomic-regions : TcNameIdList tc-lambda-query-exit-atomic-regions]
+        [exit-atomic-regions : TcNameIdList
+          (deref tc-worker).lambda-query-exit-atomic-regions]
         [_leave-exit : unit
           (begin
-            (set! tc-lambda-query-exit-atomic-active? saved-exit-active?)
-            (set! tc-lambda-query-exit-atomic-regions saved-exit-regions))]
+            (set!
+              (deref tc-worker).lambda-query-exit-atomic-active?
+              saved-exit-active?)
+            (set!
+              (deref tc-worker).lambda-query-exit-atomic-regions
+              saved-exit-regions))]
         [_macro-unsafe-restore : unit
           (tc-macro-unsafe-leave! ctx macro-unsafe-save)]
         [result (try raw-result)]
@@ -104675,7 +104775,7 @@
                         [(TcSelectedPlaceResult.Err message after)
                           (TcSelectedResult.Err message after)]
                         [(TcSelectedPlaceResult.Ok _ place after)
-                          (if tc-atomic-arena-owner-seen?
+                          (if (deref tc-worker).atomic-arena-owner-seen?
                             (let
                               [owners : TcNameIdList
                                 (tc-store-thread-user-atomic-owners
@@ -104737,7 +104837,7 @@
                           (tc-selected-occ-none)
                           next))]
                     [else
-                      (if tc-atomic-arena-owner-seen?
+                      (if (deref tc-worker).atomic-arena-owner-seen?
                         (tc-selected-with-unjoined-thread-users
                           ctx
                           env
@@ -136497,7 +136597,7 @@
                             source-name-id
                             macro-name
                             (< reference-depth 0)
-                            tc-macro-hygiene-call-head?)]
+                            (deref tc-worker).macro-hygiene-call-head?)]
                         [resolved : i64
                           (cond
                             [(< reference-depth 0)
@@ -136566,7 +136666,7 @@
                                         leading-id)
                                       source-id)]
                                   [(and
-                                      tc-macro-hygiene-call-head?
+                                      (deref tc-worker).macro-hygiene-call-head?
                                       (cbi.compiler-builtin-private-intrinsic-id?
                                         source-id))
                                     (if (tc-private-intrinsic-provider-admitted?
@@ -136584,7 +136684,7 @@
                                         depth
                                         source-id))]
                                   [(and
-                                      tc-macro-hygiene-call-head?
+                                      (deref tc-worker).macro-hygiene-call-head?
                                       (let
                                         [ctx : TcContext macro-name.use-context]
                                         (or
@@ -136655,7 +136755,7 @@
                                           (not
                                             (and
                                               (or
-                                                tc-macro-hygiene-call-head?
+                                                (deref tc-worker).macro-hygiene-call-head?
                                                 env.operand?)
                                               (macro-call-callee-maybe-macro-ref?
                                                 (tc-context-expr-bases ctx)
@@ -136690,7 +136790,7 @@
                                         [(and
                                             use-site-alias?
                                             (not lexical?)
-                                            tc-macro-hygiene-call-head?
+                                            (deref tc-worker).macro-hygiene-call-head?
                                             (not env.operand?))
                                           (macro-hygiene-global-id
                                             (macro-hygiene-env-structural-session
@@ -137200,10 +137300,6 @@
           (ast.ast-settled-syntax-origin origin pending?)
           macro-name)))))
 
-;; True while hygiene renames the head of a call in a macro's output.
-(define tc-macro-hygiene-call-head? : bool
-  false)
-
 ;; The identity of a free template name that names nothing at the definition
 ;; site. Template binders use the expansion depth itself, so this lane cannot
 ;; collide with one, even for the same macro at the same depth (expansion depth
@@ -137315,7 +137411,7 @@
   [source-id : i64]) : i64
   (if (and
     (or
-      tc-macro-hygiene-call-head?
+      (deref tc-worker).macro-hygiene-call-head?
       (and (= macro-name.declaration-id -2) env.operand?))
     (cbi.compiler-builtin-private-intrinsic-id? source-id))
     (if (tc-private-intrinsic-provider-admitted?
@@ -137336,7 +137432,7 @@
           (cond
             [(!= macro-name.declaration-id -2) source-id]
             [(macro-hygiene-builtin-spelling? source-id) source-id]
-            [(or tc-macro-hygiene-call-head? env.operand?)
+            [(or (deref tc-worker).macro-hygiene-call-head? env.operand?)
               (if (csym.compiler-symbols-handle-found?
                 (csym.compiler-symbols-lookup-macro-in-module-id-or
                   (tc-context-symbols ctx)
@@ -137385,7 +137481,7 @@
                       macro-name
                       source-id)
                     (and
-                      tc-macro-hygiene-call-head?
+                      (deref tc-worker).macro-hygiene-call-head?
                       (macro-call-callee-maybe-macro-ref?
                         (tc-context-expr-bases ctx)
                         state
@@ -137461,13 +137557,14 @@
             [(or
                 protected?
                 (and
-                  tc-macro-hygiene-call-head?
+                  (deref tc-worker).macro-hygiene-call-head?
                   (= source-id cbi.compiler-builtin-id-string-length)))
               (cond
                 ;; Only a call head, or a nested macro operand that may splice
                 ;; the name into call position, can mean a builtin or prelude
                 ;; macro. In ordinary value position the name is a free local.
-                [(not (or tc-macro-hygiene-call-head? env.operand?))
+                [(not
+                    (or (deref tc-worker).macro-hygiene-call-head? env.operand?))
                   (macro-hygiene-free-local-id env macro-name depth source-id)]
                 [else
                   (when
@@ -139475,7 +139572,7 @@
                 (macro-hygiene-operand-types head-src env.types env.generated?))]
             [_head : unit
               (set!
-                tc-macro-hygiene-call-head?
+                (deref tc-worker).macro-hygiene-call-head?
                 (match (& plain-func)
                   [(Var _) true]
                   [_ false]))]
@@ -139494,7 +139591,8 @@
                   head-env
                   macro-name
                   depth))]
-            [_done : unit (set! tc-macro-hygiene-call-head? false)]
+            [_done : unit
+              (set! (deref tc-worker).macro-hygiene-call-head? false)]
             (ast.ast-expr-call-with-pools
               env.pools
               renamed-head
@@ -152445,31 +152543,33 @@
           [macro-state : TcMacroState (tc-context-macro-state ctx)]
           [scratch-mark : i64
             (tc-macro-scratch-without-expected-count macro-state)]
-          [saved-shadow : bool tc-shadowed-binder-seen?]
-          [saved-persistent-shadow : bool tc-persistent-shadowed-binder-seen?]
-          [saved-atomic : bool tc-atomic-arena-owner-seen?]
-          [saved-ordinary : bool tc-ordinary-arena-owner-seen?]
-          [saved-escape-rewound : bool tc-escape-rewound-region-seen?]
+          [saved-shadow : bool (deref tc-worker).shadowed-binder-seen?]
+          [saved-persistent-shadow : bool
+            (deref tc-worker).persistent-shadowed-binder-seen?]
+          [saved-atomic : bool (deref tc-worker).atomic-arena-owner-seen?]
+          [saved-ordinary : bool (deref tc-worker).ordinary-arena-owner-seen?]
+          [saved-escape-rewound : bool
+            (deref tc-worker).escape-rewound-region-seen?]
           [_reset-shadow : unit
             (begin
-              (set! tc-shadowed-binder-seen? false)
-              (set! tc-persistent-shadowed-binder-seen? false)
+              (set! (deref tc-worker).shadowed-binder-seen? false)
+              (set! (deref tc-worker).persistent-shadowed-binder-seen? false)
               (set!
-                tc-atomic-arena-owner-seen?
+                (deref tc-worker).atomic-arena-owner-seen?
                 (and
                   saved-atomic
                   (tc-env-has-marker-id?
                     global-env
                     (tc-atomic-arena-owner-marker-id))))
               (set!
-                tc-ordinary-arena-owner-seen?
+                (deref tc-worker).ordinary-arena-owner-seen?
                 (and
                   saved-ordinary
                   (tc-env-has-marker-id?
                     global-env
                     (tc-ordinary-arena-owner-marker-id))))
               (set!
-                tc-escape-rewound-region-seen?
+                (deref tc-worker).escape-rewound-region-seen?
                 (and
                   saved-escape-rewound
                   (tc-env-has-marker-id? global-env (tc-region-marker-id)))))]
@@ -152508,11 +152608,15 @@
               (ast.AstMaybeType.Some resolved-ret))]
           [_restore : unit
             (begin
-              (set! tc-shadowed-binder-seen? saved-shadow)
-              (set! tc-persistent-shadowed-binder-seen? saved-persistent-shadow)
-              (set! tc-atomic-arena-owner-seen? saved-atomic)
-              (set! tc-ordinary-arena-owner-seen? saved-ordinary)
-              (set! tc-escape-rewound-region-seen? saved-escape-rewound)
+              (set! (deref tc-worker).shadowed-binder-seen? saved-shadow)
+              (set!
+                (deref tc-worker).persistent-shadowed-binder-seen?
+                saved-persistent-shadow)
+              (set! (deref tc-worker).atomic-arena-owner-seen? saved-atomic)
+              (set! (deref tc-worker).ordinary-arena-owner-seen? saved-ordinary)
+              (set!
+                (deref tc-worker).escape-rewound-region-seen?
+                saved-escape-rewound)
               (tc-macro-walk-set!
                 macro-state
                 macro-bool-operands-main-checked
@@ -152765,7 +152869,7 @@
                       last))
                   (set! (deref data).macro-cache-len last)))
               unit)
-            (set! tc-module-view-pending-name -1)
+            (set! (deref tc-worker).module-view-pending-name -1)
             ;; The persistent environment store allocates appended nodes in
             ;; the top environment's owner arena. Do not switch the ambient
             ;; macro-generation arena here: doing so breaks the generation's
@@ -152789,7 +152893,7 @@
                         state
                         module-id
                         env
-                        tc-module-view-pending-name
+                        (deref tc-worker).module-view-pending-name
                         (if carry?
                           (tc-macro-module-env-seen-own top-env (& seen))
                           (tc-macro-module-env-empty-seen top-env))
@@ -152805,7 +152909,7 @@
                   state
                   module-id
                   env
-                  tc-module-view-pending-name
+                  (deref tc-worker).module-view-pending-name
                   (tc-macro-module-env-empty-seen top-env)
                   0)
                 (Ok env)))))))))
@@ -156821,7 +156925,7 @@
               (set! (deref data).macro-cache-store top-env.store)
               (set! (deref data).macro-cache-head top-env.head)
               (set! (deref data).macro-cache-len 0)
-              (set! tc-module-view-pending-name -1)
+              (set! (deref tc-worker).module-view-pending-name -1)
               (match (macro-module-env-add-rows
                 module-ctx
                 replayed
@@ -156833,7 +156937,7 @@
                     state
                     module-id
                     (tc-env-with-cache-layer-over-explicit rows-env)
-                    tc-module-view-pending-name
+                    (deref tc-worker).module-view-pending-name
                     continued
                     2)]))))))))
 
@@ -162146,13 +162250,13 @@
               (ast.ast-type-list-get (& types) index (ast.ast-type-id-fallback))]
             (when
               (tc-walk-fan
-                tc-walk-visits-6
-                tc-walk-serial-6
+                (deref tc-worker).walk-visits-6
+                (deref tc-worker).walk-serial-6
                 6
                 (tc-context-job-state ctx).address
                 (tc-type-reaches-cleanup? ctx (tc-context-type-get ctx id))
                 (tc-walk-memo-bool
-                  tc-walk-serial-6
+                  (deref tc-worker).walk-serial-6
                   6
                   id
                   (tc-type-reaches-cleanup? ctx (tc-context-type-get ctx id))))
@@ -163439,8 +163543,8 @@
                 ;; A cut or memo hit never descends. Only a new declaration's
                 ;; fields and payloads need their own walk serial.
                 (tc-walk-frame
-                  tc-walk-visits-7
-                  tc-walk-serial-7
+                  (deref tc-worker).walk-visits-7
+                  (deref tc-worker).walk-serial-7
                   (if enum?
                     (match (tc-enum-decl-id ctx name)
                       [(ResultTcEnumDecl.Ok decl)
@@ -163520,8 +163624,8 @@
       (set!
         found
         (tc-walk-fan
-          tc-walk-visits-7
-          tc-walk-serial-7
+          (deref tc-worker).walk-visits-7
+          (deref tc-worker).walk-serial-7
           7
           (tc-context-job-state ctx).address
           (tc-selected-holds-reference-in?
@@ -163531,11 +163635,11 @@
           (let
             [id : i64 (ast.ty-node-list-get types index)]
             [code : i64
-              (if (> tc-walk-serial-7 0)
-                (tc-walk-probe-table! 7 tc-walk-serial-7 id)
+              (if (> (deref tc-worker).walk-serial-7 0)
+                (tc-walk-probe-table! 7 (deref tc-worker).walk-serial-7 id)
                 0)]
             (if (= code 2)
-              (= tc-walk-hit 1)
+              (= (deref tc-worker).walk-hit 1)
               (let
                 [answer : bool
                   (tc-selected-holds-reference-in?
@@ -163545,7 +163649,7 @@
                 (when
                   (= code 1)
                   (tc-walk-store!
-                    tc-walk-serial-7
+                    (deref tc-worker).walk-serial-7
                     id
                     (if answer
                       1
@@ -163570,13 +163674,13 @@
             (set!
               found
               (tc-walk-fan
-                tc-walk-visits-10
-                tc-walk-serial-10
+                (deref tc-worker).walk-visits-10
+                (deref tc-worker).walk-serial-10
                 10
                 0
                 (tc-selected-type-contains-view? (ast.ty-node-get id))
                 (tc-walk-memo-bool
-                  tc-walk-serial-10
+                  (deref tc-worker).walk-serial-10
                   10
                   id
                   (tc-selected-type-contains-view? (ast.ty-node-get id))))))
@@ -163590,7 +163694,7 @@
       (tc-selected-type-contains-view? (ast.ty-node-get elem))]
     [(ast.AstType.Ref _ inner)
       (tc-walk-memo-bool
-        tc-walk-serial-10
+        (deref tc-worker).walk-serial-10
         10
         inner
         (tc-selected-type-contains-view? (ast.ty-node-get inner)))]
@@ -163805,13 +163909,13 @@
           [id : i64 (ast.ty-node-list-get elems index)]
           (when
             (tc-walk-fan
-              tc-walk-visits-4
-              tc-walk-serial-4
+              (deref tc-worker).walk-visits-4
+              (deref tc-worker).walk-serial-4
               4
               (tc-context-job-state ctx).address
               (tc-selected-arena-tagged? ctx regions (ast.ty-node-get id))
               (tc-walk-memo-bool
-                tc-walk-serial-4
+                (deref tc-worker).walk-serial-4
                 4
                 id
                 (tc-selected-arena-tagged? ctx regions (ast.ty-node-get id))))
@@ -163822,7 +163926,7 @@
          (ast.AstType.MutPtr elem) (ast.AstType.Ref _ elem)
          (ast.AstType.MutRef _ elem))
       (tc-walk-memo-bool
-        tc-walk-serial-4
+        (deref tc-worker).walk-serial-4
         4
         elem
         (tc-selected-arena-tagged? ctx regions (ast.ty-node-get elem)))]
@@ -163861,8 +163965,8 @@
     (ast.ast-type-cons
       (&
         (tc-walk-fan
-          tc-walk-visits-5
-          tc-walk-serial-5
+          (deref tc-worker).walk-visits-5
+          (deref tc-worker).walk-serial-5
           5
           (tc-context-job-state ctx).address
           (tc-selected-arena-erase
@@ -163872,17 +163976,20 @@
           (let
             [id : i64 (ast.ty-node-list-get types index)]
             [code : i64
-              (if (> tc-walk-serial-5 0)
-                (tc-walk-probe-table! 5 tc-walk-serial-5 id)
+              (if (> (deref tc-worker).walk-serial-5 0)
+                (tc-walk-probe-table! 5 (deref tc-worker).walk-serial-5 id)
                 0)]
             (if (= code 2)
-              (ast.ty-node-get tc-walk-hit)
+              (ast.ty-node-get (deref tc-worker).walk-hit)
               (let
                 [answer : ast.AstType
                   (tc-selected-arena-erase ctx regions (ast.ty-node-get id))]
                 (when
                   (= code 1)
-                  (tc-walk-store-type! tc-walk-serial-5 id (& answer)))
+                  (tc-walk-store-type!
+                    (deref tc-worker).walk-serial-5
+                    id
+                    (& answer)))
                 answer)))))
       (& (tc-selected-arena-erase-list-at ctx regions types (+ index 1))))))
 
@@ -163948,13 +164055,13 @@
           [id : i64 (ast.ty-node-list-get elems index)]
           (unless
             (tc-walk-fan
-              tc-walk-visits-2
-              tc-walk-serial-2
+              (deref tc-worker).walk-visits-2
+              (deref tc-worker).walk-serial-2
               2
               0
               (tc-selected-type-loan-free? (ast.ty-node-get id))
               (tc-walk-memo-bool
-                tc-walk-serial-2
+                (deref tc-worker).walk-serial-2
                 2
                 id
                 (tc-selected-type-loan-free? (ast.ty-node-get id))))
@@ -165511,7 +165618,9 @@
   [ty : ast.AstType]
   [out : (&mut out ownership_normalize.OwnershipNormalizeVariances)]
   [depth : i64]) : unit
-  (when (> depth tc-walk-variance-reach) (set! tc-walk-variance-reach depth))
+  (when
+    (> depth (deref tc-worker).walk-variance-reach)
+    (set! (deref tc-worker).walk-variance-reach depth))
   (if (> depth (ownership_normalize.ownership-normalize-depth-limit))
     (set! out.incomplete? true)
     (match ty
@@ -165525,8 +165634,8 @@
       [(ast.AstType.Func args ret)
         (tc-selected-nominal-variances-list! ctx args out (+ depth 1))
         (tc-walk-fan
-          tc-walk-visits-9
-          tc-walk-serial-9
+          (deref tc-worker).walk-visits-9
+          (deref tc-worker).walk-serial-9
           9
           (tc-context-job-state ctx).address
           (tc-selected-nominal-variances-in!
@@ -165553,8 +165662,8 @@
     [index : i64 0]
     (while (< index (ast.ty-node-list-len types))
       (tc-walk-fan
-        tc-walk-visits-9
-        tc-walk-serial-9
+        (deref tc-worker).walk-visits-9
+        (deref tc-worker).walk-serial-9
         9
         (tc-context-job-state ctx).address
         (tc-selected-nominal-variances-in!
@@ -165569,9 +165678,6 @@
           depth))
       (set! index (+ index 1)))))
 
-(define tc-walk-variance-reach : i64
-  0)
-
 (define (tc-selected-nominal-variances-id!
   [ctx : TcContext]
   [id : i64]
@@ -165579,34 +165685,34 @@
   [depth : i64]) : unit
   (let
     [code : i64
-      (if (> tc-walk-serial-9 0)
-        (tc-walk-probe-table! 9 tc-walk-serial-9 id)
+      (if (> (deref tc-worker).walk-serial-9 0)
+        (tc-walk-probe-table! 9 (deref tc-worker).walk-serial-9 id)
         0)]
-    (if (and (= code 2) (>= depth (shr tc-walk-hit 12)))
+    (if (and (= code 2) (>= depth (shr (deref tc-worker).walk-hit 12)))
       (let
-        [height : i64 (bit-and tc-walk-hit 4095)]
+        [height : i64 (bit-and (deref tc-worker).walk-hit 4095)]
         (when
           (>
             (+ depth height)
             (ownership_normalize.ownership-normalize-depth-limit))
           (set! out.incomplete? true))
         (when
-          (> (+ depth height) tc-walk-variance-reach)
-          (set! tc-walk-variance-reach (+ depth height))))
+          (> (+ depth height) (deref tc-worker).walk-variance-reach)
+          (set! (deref tc-worker).walk-variance-reach (+ depth height))))
       (let
-        [outer : i64 tc-walk-variance-reach]
-        (set! tc-walk-variance-reach depth)
-        (when (= code 2) (tc-walk-reopen! tc-walk-serial-9 id))
+        [outer : i64 (deref tc-worker).walk-variance-reach]
+        (set! (deref tc-worker).walk-variance-reach depth)
+        (when (= code 2) (tc-walk-reopen! (deref tc-worker).walk-serial-9 id))
         (tc-selected-nominal-variances-in! ctx (ast.ty-node-get id) out depth)
         (when
           (> code 0)
           (tc-walk-store!
-            tc-walk-serial-9
+            (deref tc-worker).walk-serial-9
             id
-            (+ (* depth 4096) (- tc-walk-variance-reach depth))))
+            (+ (* depth 4096) (- (deref tc-worker).walk-variance-reach depth))))
         (when
-          (> outer tc-walk-variance-reach)
-          (set! tc-walk-variance-reach outer))))))
+          (> outer (deref tc-worker).walk-variance-reach)
+          (set! (deref tc-worker).walk-variance-reach outer))))))
 
 (define (tc-selected-nominal-variance-add!
   [ctx : TcContext]
@@ -168671,7 +168777,7 @@
                           (and
                             allow-tile?
                             (= st.lender-sites 0)
-                            (not tc-poison-observed)
+                            (not (deref tc-worker).poison-observed)
                             (not (tc-tile-flow-failed? ctx))
                             (= sy 0)
                             (match (& rf)
@@ -168956,34 +169062,43 @@
                   (ResultTcUnit.Err (tc-selected-error error))]
                 [(typed.TypedStoreResult.Ok store)
                   (let
-                    [saved-shadow : bool tc-shadowed-binder-seen?]
-                    [saved-shadow-used : bool tc-shadowed-binder-lifetime-used?]
+                    [saved-shadow : bool
+                      (deref tc-worker).shadowed-binder-seen?]
+                    [saved-shadow-used : bool
+                      (deref tc-worker).shadowed-binder-lifetime-used?]
                     [saved-persistent-shadow : bool
-                      tc-persistent-shadowed-binder-seen?]
-                    [saved-atomic : bool tc-atomic-arena-owner-seen?]
-                    [saved-ordinary : bool tc-ordinary-arena-owner-seen?]
-                    [saved-escape-rewound : bool tc-escape-rewound-region-seen?]
+                      (deref tc-worker).persistent-shadowed-binder-seen?]
+                    [saved-atomic : bool
+                      (deref tc-worker).atomic-arena-owner-seen?]
+                    [saved-ordinary : bool
+                      (deref tc-worker).ordinary-arena-owner-seen?]
+                    [saved-escape-rewound : bool
+                      (deref tc-worker).escape-rewound-region-seen?]
                     [_reset-shadow : unit
                       (begin
-                        (set! tc-shadowed-binder-seen? false)
-                        (set! tc-shadowed-binder-lifetime-used? false)
-                        (set! tc-persistent-shadowed-binder-seen? false)
+                        (set! (deref tc-worker).shadowed-binder-seen? false)
                         (set!
-                          tc-atomic-arena-owner-seen?
+                          (deref tc-worker).shadowed-binder-lifetime-used?
+                          false)
+                        (set!
+                          (deref tc-worker).persistent-shadowed-binder-seen?
+                          false)
+                        (set!
+                          (deref tc-worker).atomic-arena-owner-seen?
                           (and
                             saved-atomic
                             (tc-env-has-marker-id?
                               global-env
                               (tc-atomic-arena-owner-marker-id))))
                         (set!
-                          tc-ordinary-arena-owner-seen?
+                          (deref tc-worker).ordinary-arena-owner-seen?
                           (and
                             saved-ordinary
                             (tc-env-has-marker-id?
                               global-env
                               (tc-ordinary-arena-owner-marker-id))))
                         (set!
-                          tc-escape-rewound-region-seen?
+                          (deref tc-worker).escape-rewound-region-seen?
                           (and
                             saved-escape-rewound
                             (tc-env-has-marker-id?
@@ -169003,18 +169118,26 @@
                         tile)]
                     [_note-shadow : unit
                       (when
-                        tc-shadowed-binder-lifetime-used?
+                        (deref tc-worker).shadowed-binder-lifetime-used?
                         (tc-body-shadowed-binder-note!
                           (tc-context-body-state ctx)
                           body-box))]
-                    (set! tc-shadowed-binder-seen? saved-shadow)
-                    (set! tc-shadowed-binder-lifetime-used? saved-shadow-used)
+                    (set! (deref tc-worker).shadowed-binder-seen? saved-shadow)
                     (set!
-                      tc-persistent-shadowed-binder-seen?
+                      (deref tc-worker).shadowed-binder-lifetime-used?
+                      saved-shadow-used)
+                    (set!
+                      (deref tc-worker).persistent-shadowed-binder-seen?
                       saved-persistent-shadow)
-                    (set! tc-atomic-arena-owner-seen? saved-atomic)
-                    (set! tc-ordinary-arena-owner-seen? saved-ordinary)
-                    (set! tc-escape-rewound-region-seen? saved-escape-rewound)
+                    (set!
+                      (deref tc-worker).atomic-arena-owner-seen?
+                      saved-atomic)
+                    (set!
+                      (deref tc-worker).ordinary-arena-owner-seen?
+                      saved-ordinary)
+                    (set!
+                      (deref tc-worker).escape-rewound-region-seen?
+                      saved-escape-rewound)
                     body-result)])]))]
       [scratch-head : i64 (arena.tl_arena_current)]
       (unsafe
@@ -170366,7 +170489,7 @@
   (let
     [bd (tc-job-state-error-budget (tc-context-job-state c))]
     [n (+ di 1)]
-    (if tc-poison-observed
+    (if (deref tc-worker).poison-observed
       (begin
         (cdiag.compiler-error-budget-note-suppressed! bd)
         n)
@@ -170872,7 +170995,7 @@
                   (when
                     (and
                       pass?
-                      (not tc-poison-observed)
+                      (not (deref tc-worker).poison-observed)
                       (match (& checked)
                         [(Ok) true]
                         [_ false]))
@@ -170897,7 +171020,7 @@
                           ci
                           (tc-decl-err! ctx decls (&mut diags) ci dp msg end))
                         true])
-                    tc-poison-observed)
+                    (deref tc-worker).poison-observed)
                     (begin
                       (set! tiling? false)
                       (tc-poison! le ge pn mid decl))
