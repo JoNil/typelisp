@@ -38355,8 +38355,7 @@
                         physical
                         (deref signature))))))
               (ir.CompilerIrReturnStorage.None)))]
-        [_ (ir.CompilerIrReturnStorage.None)])]
-    [_ (ir.CompilerIrReturnStorage.None)]))
+        [_ (ir.CompilerIrReturnStorage.None)])]))
 
 ;; The internal type leaf also traverses structural Tuple/Array values and
 ;; admits TypeLisp handles. Nominal layouts share the SysV walk above, while
