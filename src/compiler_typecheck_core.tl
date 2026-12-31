@@ -11423,9 +11423,6 @@
     (TcSelectedSink store lease intern bind))
   (Err String (TcSelectedSink store lease intern bind)))
 
-;; `tc-selected-failed` for a scrutinee.
-;; Whether `expr` forms a place, through span and expansion wrappers. A field
-;; of an array element is a field place of the element (Rust's `v[i].f`), not a
 ;; A by-value scrutinee type: no outer region and no reference.
 ;; A region tag on a Copy scrutinee (read through a reference) is dropped: it
 ;; is matched by value like any Copy value.
@@ -13176,7 +13173,7 @@
 
 ;; E0212 when an end's argument (each of `origins`, -1 for none) is a place
 ;; rooted at a binder the enclosing closure captures (`o`, `state.arena`, a
-;; deeper projection or a deref, `tc-selected-place-root-name`): the end
+;; deeper projection or a deref, the origin's `root-name`): the end
 ;; would be invisible to the closure's callers, which still hold the arena's
 ;; values. The closure takes the arena as an `(:invalidate r)` parameter
 ;; instead.
@@ -94388,9 +94385,6 @@
               (Place)
               "typecheck: expression is not a storage place"))]))))
 
-;; The target of a place reached through `(&mut lifetime referent)`: its
-;; references must outlive `lifetime`, except those whose lifetimes appear in
-;; `referent`, which outlive the reference itself.
 (define (tc-store-place-receiver-target
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -94410,6 +94404,9 @@
                 (Place)
                 "typecheck: expression is not a storage place"))])))))
 
+;; The target of a place reached through `(&mut lifetime referent)`: its
+;; references must outlive `lifetime`, except those whose lifetimes appear in
+;; `referent`, which outlive the reference itself.
 (define (tc-store-place-reference-target
   [ctx : TcContext]
   [lifetime : i64]
