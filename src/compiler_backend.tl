@@ -2846,29 +2846,6 @@ tl_shared_object_init:
           (arena.tl_arena_destroy mir-handle))
         res))))
 
-(define (compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
-  [backend-state : be_state.CompilerBackendState]
-  [pools : compiler_ast_types.AstNodePoolContext]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [target : be_state.CompilerBackendTarget]
-  [mode : be_state.CompilerBackendMode]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackend
-  (match (compiler-backend-emit-program-mir-asm-buf-with-pools-and-crt-and-profile-state-backend-state
-    backend-state
-    pools
-    program
-    target
-    mode
-    spans
-    emit-entry
-    crt-entry
-    profile-state)
-    [(Ok buf) (be_state.ResultCompilerBackend.Ok (text_buf.render buf))]
-    [(Err diagnostic) (be_state.ResultCompilerBackend.Err diagnostic)]))
-
 ;; Last, over the final bodies: identical functions share one body
 ;; (compiler_x64_mir_shrink) in every complete native link without debug info,
 ;; -O1 included. First, in every compile, located abort calls share their

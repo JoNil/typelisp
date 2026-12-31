@@ -13,6 +13,7 @@
 (import compiler_linux_asm_reader as reader)
 (import compiler_linux_asm_symbols as sym)
 (import compiler_object_archive as archive)
+(import compiler_object_identity as identity)
 (import compiler_x64_encode_bytes as enc)
 (import compiler_x64_encode_vector_forms as forms)
 (import compiler_x64_mir_debug as mir_dbg)
@@ -5345,20 +5346,34 @@
 (define (mir-object-unit-assemble
   [object-unit : (& MirObjectUnit)]
   [archive? : bool]) : archive.ResultObject
+  (mir-object-unit-assemble-member object-unit archive? true ""))
+
+;; BUILD-REF names the identity guard symbol of the member's package build, or
+;; is "". Without LINE-TABLES? an ELF object keeps its frames but no
+;; `.debug_line`.
+(define (mir-object-unit-assemble-member
+  [object-unit : (& MirObjectUnit)]
+  [archive? : bool]
+  [line-tables? : bool]
+  [build-ref : (& str)]) : archive.ResultObject
   (let
     [parser (mir-object-new-reader object-unit)]
     (try (mir-object-populate-reader! (&mut parser) object-unit))
-    (when
+    (unless line-tables? (set! parser.debug.lines false))
+    (unless
       object-unit.coff
-      (return
-        (windows_asm.assemble-windows-image
-          (&mut parser.image)
-          (& parser.unwind)
-          (& parser.codeview)
-          archive?)))
-    (try
-      (asm.select-section! (&mut parser.image) ".note.GNU-stack" 0 0 0 -1 ""))
-    (linux_asm.assemble-image (&mut parser.image) (& parser.debug) archive?)))
+      (try
+        (asm.select-section! (&mut parser.image) ".note.GNU-stack" 0 0 0 -1 "")))
+    (when
+      (> (string.string-length build-ref) 0)
+      (try (identity.reference! (&mut parser.image) build-ref)))
+    (if object-unit.coff
+      (windows_asm.assemble-windows-image
+        (&mut parser.image)
+        (& parser.unwind)
+        (& parser.codeview)
+        archive?)
+      (linux_asm.assemble-image (&mut parser.image) (& parser.debug) archive?))))
 
 (define (emit-obj
   [object-unit : (& MirObjectUnit)]
