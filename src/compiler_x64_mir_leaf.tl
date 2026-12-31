@@ -1794,6 +1794,28 @@
             (and (var-val? v vars) (= (elem-bytes (elem-of (& p.ty))) 4))]
           [(No) (= (elem-bytes (elem-of (& p.ty))) 8)])
         (gp-arg-ok? (& p.active-lanes) vars))]
+    [(VectorConvert p)
+      (let
+        [from : i64 (elem-of (& p.from))]
+        [to : i64 (elem-of (& p.to))]
+        [mask? : bool (and (= from el-bool) (= to el-bool))]
+        (and
+          (var-ok? p.dst vars)
+          (var-val? (& p.low) vars)
+          (match (& p.high)
+            [(Some v)
+              (and
+                (var-val? v vars)
+                (= p.half 0)
+                (or
+                  mask?
+                  (and
+                    (el-in? from el-int)
+                    (= (elem-bytes from) 8)
+                    (el-in? to el-int)
+                    (= (elem-bytes to) 4)
+                    (!= (vec-ty p.lanes (& p.to)) 0))))]
+            [(No) (and mask? (or (= p.half 0) (= p.half 1)))])))]
     [(LaneId d _ ty) (and (var-ok? d vars) (el-in? (elem-of ty) el-int))]
     [(or (MaskNot d v _) (MaskReduce d _ v _))
       (and (var-ok? d vars) (var-val? v vars))]
@@ -2177,7 +2199,8 @@
          (VectorUnOp _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (TailMask _ _ _ _)
          (PredicatedLoad _) (PredicatedStore _) (VectorPrefix _) (LaneId _ _ _)
-         (MaskReduce _ _ _ _) (GatherLoad _) (VectorShuffle _))
+         (MaskReduce _ _ _ _) (GatherLoad _) (VectorShuffle _)
+         (VectorConvert _))
       (set! (deref vec?) true)
       (not last?)]))
 
@@ -2196,6 +2219,7 @@
     [(PredicatedLoad p) (val-ty p.lanes (& p.ty) vw)]
     [(GatherLoad p) (vec-ty p.lanes (& p.ty))]
     [(VectorShuffle p) (vec-ty p.lanes (& p.ty))]
+    [(VectorConvert p) (val-ty p.lanes (& p.to) vw)]
     [(PredicatedStore p) (val-ty p.lanes (& p.ty) vw)]
     [(Select p) (val-ty p.lanes (& p.ty) vw)]
     [(or (MaskBinOp _ _ _ _ lanes) (TailMask _ _ _ lanes) (MaskNot _ _ lanes)
@@ -2229,7 +2253,8 @@
          (VectorUnOp _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (TailMask _ _ _ _)
          (PredicatedLoad _) (PredicatedStore _) (VectorPrefix _) (LaneId _ _ _)
-         (MaskReduce _ _ _ _) (GatherLoad _) (VectorShuffle _))
+         (MaskReduce _ _ _ _) (GatherLoad _) (VectorShuffle _)
+         (VectorConvert _))
       true]
     [(Select sp) (> sp.lanes 0)]
     [(SpmdCall p) (not (spmd-scalar? p))]
@@ -3149,6 +3174,7 @@
                   [(VectorBinOp p) (array p.dst (vec-ty p.lanes (& p.ty)))]
                   [(GatherLoad p) (array p.dst (vec-ty p.lanes (& p.ty)))]
                   [(VectorShuffle p) (array p.dst (vec-ty p.lanes (& p.ty)))]
+                  [(VectorConvert p) (array p.dst (val-ty p.lanes (& p.to) vw))]
                   [(VectorUnOp p) (array p.dst (vec-ty p.lanes (& p.ty)))]
                   [(VectorPrefix p) (array p.dst (val-ty p.lanes (& p.ty) vw))]
                   [(VectorCompare p) (array p.dst (mask-ty p.lanes vw))]
@@ -3316,6 +3342,17 @@
             [(Some v) (same-vreg? (vec-of vt v) st)]
             [(No) true])
           (= (vec-of vt (& p.active-lanes)) 0)))]
+    [(VectorConvert p)
+      (let
+        [t : i64
+          (if (= (elem-of (& p.from)) el-bool)
+            (vec-of vt (& (ir.CompilerIrValue.Var p.dst)))
+            (vec-ty (ir.compiler-ir-vector-convert-source-lanes p) (& p.from)))]
+        (and
+          (same-vreg? (vec-of vt (& p.low)) t)
+          (match (& p.high)
+            [(Some v) (same-vreg? (vec-of vt v) t)]
+            [(No) true])))]
     [(VectorLoad _ base idx _ _)
       (and (= (vec-of vt base) 0) (= (vec-of vt idx) 0))]
     [(VectorStore p)
@@ -3982,7 +4019,7 @@
                 [(or (VectorBinOp _) (VectorUnOp _) (VectorCompare _)
                      (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (TailMask _ _ _ _)
                      (PredicatedLoad _) (VectorPrefix _) (GatherLoad _)
-                     (VectorShuffle _))
+                     (VectorShuffle _) (VectorConvert _))
                   (let
                     [ins : (& fn ir.CompilerIrInstr)
                       (& (array-ref instrs.slots ii))]
@@ -4585,7 +4622,7 @@
       [(Splat _ v _ _) (when (var-is? v d) (return -1))]
       [(or (VectorBinOp _) (VectorUnOp _) (VectorCompare _)
            (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (VectorPrefix _)
-           (LaneId _ _ _))
+           (VectorConvert _) (LaneId _ _ _))
         unit]
       [(or (VectorReduce g _ _ _ _) (MaskReduce g _ _ _)) (set! dst g)]
       [(Call _ cname args _)
@@ -16092,6 +16129,7 @@
       [(VectorPrefix _) (vec-prefix! b ctx ins d kd)]
       [(GatherLoad _) (vec-gather! b ctx pi ins d)]
       [(VectorShuffle _) (vec-shuffle! b ctx ins d)]
+      [(VectorConvert _) (vec-convert! b ctx ins (pick k? kd d))]
       [(VectorReduce _ _ _ _ _) (vec-reduce! b ctx ins)]
       [(MaskReduce _ _ _ _) (vec-mask-reduce! b ctx ins)]
       [_ false])))
@@ -16801,6 +16839,85 @@
         true)]
     [_ false]))
 
+;; `d` = the low halves of the 64-bit lanes of `low`, then those of `high`, in
+;; vectors of type `t`.
+(define (vec-narrow-64!
+  [b : (&mut mo.MirFnBuilder)]
+  [t : i64]
+  [d : i64]
+  [low : i64]
+  [high : i64]) : unit
+  (cond
+    [(ty-vz? t)
+      (zop! b vf.vpmovqd-z 0 low 0)
+      (zop! b vf.vpmovqd-z 1 high 0)
+      (vec-ins! b mo.mir-fp-evex-width vf.vinserti64x4-z-i d 0 1 1)]
+    [else
+      (vec3! b t (pick (ty-vy? t) vf.vshufps-i vf.shufps) false d low high 136)
+      (when (ty-vy? t) (yimm! b vf.vpermq-i d d 216))]))
+
+;; Lower the `VectorConvert` `ins` into vector or opmask `d`. A lane of a vector
+;; mask has equal bytes, so packing or widening its bytes serves every width.
+(define (vec-convert!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [ins : (& c ir.CompilerIrInstr)]
+  [d : i64]) : bool
+  (match ins
+    [(VectorConvert p)
+      (let
+        [t : i64 (array-ref ctx.tys p.dst)]
+        [k? : bool (ty-vk? t)]
+        [low : i64
+          (if k?
+            (kin! b ctx ins (& p.low))
+            (vin! b ctx ins (& p.low)))]
+        (when (or (< d 0) (< low 0)) (return false))
+        (match (& p.high)
+          [(Some v)
+            (let
+              [high : i64
+                (if k?
+                  (kin! b ctx ins v)
+                  (vin! b ctx ins v))]
+              (when (< high 0) (return false))
+              (cond
+                [k?
+                  (vec-ins! b 64 vf.kshiftlq 0 high 0 (/ p.lanes 2))
+                  (zop! b vf.korq d low 0)]
+                [(!= (elem-of (& p.to)) el-bool)
+                  (vec-narrow-64! b t d low high)]
+                [else
+                  (vec3!
+                    b
+                    t
+                    (pick (ty-vy? t) vf.vpacksswb vf.packsswb)
+                    false
+                    d
+                    low
+                    high
+                    0)
+                  ;; The pack leaves each half's lanes in that half.
+                  (when (ty-vy? t) (yimm! b vf.vpermq-i d d 216))]))]
+          [(No)
+            (cond
+              [(and k? (= p.half 0))
+                (zop!
+                  b
+                  (k-row p.lanes vf.kmovb-kk vf.kmovw-kk vf.kmovd-kk -1)
+                  d
+                  low
+                  0)]
+              [k? (vec-ins! b 64 vf.kshiftrq d low 0 p.lanes)]
+              [(ty-vy? t)
+                (when (= p.half 1) (yimm! b vf.vextracti128 d low 1))
+                (yop! b vf.vpmovsxbw d (pick (= p.half 1) d low) 0)]
+              [else
+                (vmov! b t d low)
+                (vop! b (pick (= p.half 1) vf.punpckhbw vf.punpcklbw) d d)])])
+        true)]
+    [_ false]))
+
 ;; Lower the `VectorShuffle` `ins`, whose selectors `shuffle-check!` accepted,
 ;; into `d`: narrow them to a lane number for each lane of `vpermd`, or for each
 ;; 64-bit lane of AVX2 the numbers of its two halves.
@@ -16821,14 +16938,7 @@
             (let
               [high : i64 (vin! b ctx ins v)]
               (when (< high 0) (return false))
-              (if z?
-                (begin
-                  (zop! b vf.vpmovqd-z 0 low 0)
-                  (zop! b vf.vpmovqd-z 1 high 0)
-                  (vec-ins! b mo.mir-fp-evex-width vf.vinserti64x4-z-i 0 0 1 1))
-                (begin
-                  (vec-ins! b 32 vf.vshufps-i 0 low high 136)
-                  (yimm! b vf.vpermq-i 0 0 216))))]
+              (vec-narrow-64! b (vec-of (& ctx.tys) (& p.source)) 0 low high))]
           [(No)
             (if z?
               (set! index low)
@@ -16870,7 +16980,7 @@
          (VectorUnOp _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (TailMask _ _ _ _)
          (PredicatedLoad _) (PredicatedStore _) (VectorPrefix _) (LaneId _ _ _)
-         (MaskReduce _ _ _ _) (GatherLoad _))
+         (MaskReduce _ _ _ _) (GatherLoad _) (VectorConvert _))
       (ok-next (lower-vec! b ctx pi instrs ii) ii)]
     [(VectorShuffle _)
       (ok-next
@@ -18635,6 +18745,7 @@
         [(VectorBinOp p) (pick (var-is? (& p.lhs) id) 0 1)]
         [(VectorCompare p) (pick (var-is? (& p.lhs) id) 0 1)]
         [(MaskBinOp _ _ l _ _) (pick (var-is? l id) 0 1)]
+        [(VectorConvert p) (pick (var-is? (& p.low) id) 0 1)]
         [(PredicatedStore p) (pick (var-is? (& p.value) id) 0 1)]
         [(PredicatedLoad _) 1]
         [(VectorShuffle p)
@@ -18657,7 +18768,8 @@
     ;; itself (`vin-at!`).
     [k-second? : bool
       (match ins
-        [(or (MaskBinOp _ _ _ _ _) (VectorCompare _)) (= at 1)]
+        [(or (MaskBinOp _ _ _ _ _) (VectorCompare _) (VectorConvert _))
+          (= at 1)]
         [(PredicatedStore p) (and (= at 1) (= (elem-of (& p.ty)) el-bool))]
         [(VectorPrefix _) (= at 1)]
         [(Select p) (= (elem-of (& p.ty)) el-bool)]

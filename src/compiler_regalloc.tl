@@ -7684,6 +7684,10 @@
         [_ (live.compiler-live-set-insert set payload.dst)])]
     [(GatherLoad payload) (live.compiler-live-set-insert set payload.dst)]
     [(VectorShuffle payload) (live.compiler-live-set-insert set payload.dst)]
+    [(VectorConvert payload)
+      (match (& payload.to)
+        [(Bool) set]
+        [_ (live.compiler-live-set-insert set payload.dst)])]
     [(SpmdCall payload)
       (match payload.backend
         [(or (Avx512) (Avx2) (Sse2))
@@ -7700,6 +7704,10 @@
     [(VectorCompare payload) (live.compiler-live-set-insert set payload.dst)]
     [(or (MaskBinOp dst _ _ _ _) (MaskNot dst _ _) (TailMask dst _ _ _))
       (live.compiler-live-set-insert set dst)]
+    [(VectorConvert payload)
+      (match (& payload.to)
+        [(Bool) (live.compiler-live-set-insert set payload.dst)]
+        [_ set])]
     [(VectorPrefix payload)
       (match (& payload.ty)
         [(Bool) (live.compiler-live-set-insert set payload.dst)]
@@ -31283,8 +31291,9 @@
                                  (VectorLoad _ _ _ _ _) (VectorBinOp _)
                                  (VectorUnOp _) (VectorPrefix _)
                                  (PredicatedLoad _) (GatherLoad _)
-                                 (VectorShuffle _) (VectorCompare _)
-                                 (MaskBinOp _ _ _ _ _) (MaskNot _ _ _))
+                                 (VectorShuffle _) (VectorConvert _)
+                                 (VectorCompare _) (MaskBinOp _ _ _ _ _)
+                                 (MaskNot _ _ _))
                               (set! has-vm? true)]
                             [(Select payload-box)
                               (when
@@ -33760,6 +33769,15 @@
         payload.dst
         payload.lanes
         (& payload.ty))]
+    [(VectorConvert payload)
+      (match (& payload.to)
+        [(Bool) (compiler-reg-vector-stack-words-set-mask! words payload.dst)]
+        [_
+          (compiler-reg-vector-stack-words-set!
+            words
+            payload.dst
+            payload.lanes
+            (& payload.to))])]
     [(SpmdCall payload)
       (match payload.backend
         [(or (Avx512) (Avx2) (Sse2))

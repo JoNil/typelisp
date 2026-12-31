@@ -1,0 +1,14 @@
+# Conditions on `i64` lanes in bodies whose lanes are 4, 2 and 1 bytes wide: the
+# mask changes width, whole and under another mask, for masks without a lane, with
+# every lane, alternating lanes and a single lane, and for every rest of a gang. A
+# read out of bounds in a lane that is turned away does not trap.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+case mask-widths
+source tests/spmd/mask_widths.tl
+do link-run
+exit 0
+stdout is 28864 checks, 0 failures
+stderr empty

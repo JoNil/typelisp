@@ -102,53 +102,13 @@
 (define (compiler-backend-extern-call-info-fixed-count [info : i64]) : i64
   (- (/ info 4) 1))
 
-(define (compiler-backend-runtime-param-types-id [name-id : i64]) : compiler_ast_types.AstTypeList
-  (cond
-    [(cbi.compiler-builtin-backend-tl-array-zero-id? name-id)
-      (compiler_ast_types.ast-type-cons
-        (& (compiler_ast_types.ast-ty-mut-ptr (& (U8))))
-        (&
-          (compiler_ast_types.ast-type-cons
-            (& (I64))
-            (& (compiler_ast_types.ast-type-list-new)))))]
-    [(cbi.compiler-builtin-backend-tl-mem-fill8-id? name-id)
-      (compiler_ast_types.ast-type-cons
-        (& (compiler_ast_types.ast-ty-mut-ptr (& (U8))))
-        (&
-          (compiler_ast_types.ast-type-cons
-            (& (I64))
-            (&
-              (compiler_ast_types.ast-type-cons
-                (& (U64))
-                (& (compiler_ast_types.ast-type-list-new)))))))]
-    [(cbi.compiler-builtin-backend-tl-mem-copy-fwd-id? name-id)
-      (compiler_ast_types.ast-type-cons
-        (& (compiler_ast_types.ast-ty-mut-ptr (& (U8))))
-        (&
-          (compiler_ast_types.ast-type-cons
-            (& (compiler_ast_types.ast-ty-ptr (& (U8))))
-            (&
-              (compiler_ast_types.ast-type-cons
-                (& (I64))
-                (& (compiler_ast_types.ast-type-list-new)))))))]
-    [(cbi.compiler-builtin-backend-tl-mem-copy8-fwd-id? name-id)
-      (compiler_ast_types.ast-type-cons
-        (& (compiler_ast_types.ast-ty-mut-ptr (& (U8))))
-        (&
-          (compiler_ast_types.ast-type-cons
-            (& (compiler_ast_types.ast-ty-ptr (& (U8))))
-            (&
-              (compiler_ast_types.ast-type-cons
-                (& (I64))
-                (& (compiler_ast_types.ast-type-list-new)))))))]
-    [else (compiler_ast_types.ast-type-list-new)]))
-
+;; None for a runtime helper, which takes integer words.
 (define (compiler-backend-call-param-types-index
   [name : i64]
   [index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
   (match (be_facts.compiler-backend-index-signature index name)
     [(Some param-types _) param-types]
-    [(No) (compiler-backend-runtime-param-types-id name)]))
+    [(No) (compiler_ast_types.ast-type-list-new)]))
 
 (define (compiler-backend-stack-slots-for-size [size : i64]) : i64
   (if (<= size 0)

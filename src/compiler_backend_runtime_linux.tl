@@ -360,6 +360,16 @@ tl_alloc_aligned:
   [arena-debug : bool]) : String
   (runtime_common.compiler-backend-runtime-replace-ref
     (str_cat.str-cat
+      (if atomic?
+        ""
+        "    xorl %eax, %eax
+    cmpq %rax, .L_tl_arena_spare(%rip)
+    je .L_tl_arena_make_map
+    xchgq %rax, .L_tl_arena_spare(%rip)
+    testq %rax, %rax
+    jnz .L_tl_arena_make_ready
+.L_tl_arena_make_map:
+")
       "    xorq %rdi, %rdi
     movq $3, %rdx
     movq $0x22, %r10
@@ -369,7 +379,11 @@ tl_alloc_aligned:
     syscall
     testq %rax, %rax
     js ABORT
-    movq %rax, 40(%rax)
+"
+      (if atomic?
+        ""
+        ".L_tl_arena_make_ready:\n")
+      "    movq %rax, 40(%rax)
 "
       (if atomic?
         "    movq $1, 48(%rax)\n"
@@ -443,6 +457,13 @@ PFX_unmap:
               profile
               ""
               ""))
+          (if (and destroy? (not retired?))
+            (runtime_common.compiler-backend-runtime-arena-keep-spare
+              "%rbx"
+              (& (compiler-backend-runtime-usable-end-offset))
+              "0x40000"
+              ".L_tl_arena_destroy_loop")
+            "")
           (if destroy?
             (str_cat.str-cat
               "    push NEXT\n"
@@ -599,8 +620,6 @@ tl_arena_destroy:
     testq %rbx, %rbx
     jz .L_tl_arena_destroy_active_done
     movq 40(%rbx), %r12
-    testq %r12, %r12
-    jz .L_tl_arena_destroy_loop
 "
     (if arena-debug
       "    testq $8, 48(%r12)
@@ -612,11 +631,6 @@ tl_arena_destroy:
 "
       "")
     "    movq 56(%r12), %rbx
-    testq %rbx, %rbx
-    jnz .L_tl_arena_destroy_head_ready
-    movq %r12, %rbx
-.L_tl_arena_destroy_head_ready:
-.L_tl_arena_destroy_retired_ready:
     movq 32(%r12), %r12
 "
     (linux-unmap-loop true false profile)
@@ -786,13 +800,8 @@ tl_region_reset:
     xorq %rbx, %rbx
     testq %r8, %r8
     jz .L_tl_region_reset_done
-    movq %r8, %r10
+    movq 40(%r8), %r10
     movq 56(%r10), %r8
-    testq %r8, %r8
-    jnz .L_tl_region_reset_all_head_ready
-    movq %r10, %r8
-.L_tl_region_reset_all_head_ready:
-.L_tl_region_reset_all_retired_ready:
     movq 32(%r10), %rbx
 "
     (linux-unmap-loop false false profile)
