@@ -49239,54 +49239,49 @@
       [(Block _ prev-instrs)
         (let
           [n : i64 prev-instrs.len]
-          (cond
-            [else
-              (match (ir.compiler-ir-instr-seq-borrow prev-instrs (- n 1))
-                [(Jump target) (= target b-label)]
-                [(or (Branch _ t f) (TotalEnumBranch _ t f))
-                  (if (or (= t b-label) (= f b-label))
-                    (let
-                      [other : i64
-                        (if (= t b-label)
-                          f
-                          t)]
-                      [other-same-twin? : bool
-                        (match (opt-cfg-index-id index other)
-                          [(Some oid)
-                            (let
-                              [r : i64 (array-ref remap oid)]
-                              (=
-                                (if (>= r 0)
-                                  r
-                                  oid)
-                                twin))]
-                          [(None) false])]
-                      (if other-same-twin?
-                        false
+          (match (ir.compiler-ir-instr-seq-borrow prev-instrs (- n 1))
+            [(Jump target) (= target b-label)]
+            [(or (Branch _ t f) (TotalEnumBranch _ t f))
+              (if (or (= t b-label) (= f b-label))
+                (let
+                  [other : i64
+                    (if (= t b-label)
+                      f
+                      t)]
+                  [other-same-twin? : bool
+                    (match (opt-cfg-index-id index other)
+                      [(Some oid)
                         (let
-                          [tailcall? : bool
+                          [r : i64 (array-ref remap oid)]
+                          (=
+                            (if (>= r 0)
+                              r
+                              oid)
+                            twin))]
+                      [(None) false])]
+                  (if other-same-twin?
+                    false
+                    (let
+                      [tailcall? : bool
+                        (match (ir.compiler-ir-instr-seq-borrow
+                          b-instrs
+                          (- b-instrs.len 1))
+                          [(or (TailCall _ _ _) (TailCallIndirect _ _ _)) true]
+                          [_ false])]
+                      (if tailcall?
+                        true
+                        (let
+                          [next-id : i64 (+ b-id 1)]
+                          (not
                             (and
-                              (> b-instrs.len 0)
-                              (match (ir.compiler-ir-instr-seq-borrow
-                                b-instrs
-                                (- b-instrs.len 1))
-                                [(or (TailCall _ _ _) (TailCallIndirect _ _ _))
-                                  true]
-                                [_ false]))]
-                          (if tailcall?
-                            true
-                            (let
-                              [next-id : i64 (+ b-id 1)]
-                              (not
-                                (and
-                                  (< next-id seq.len)
-                                  (< (array-ref remap next-id) 0)
-                                  (match (ir.compiler-ir-block-seq-borrow
-                                    seq
-                                    next-id)
-                                    [(Block next-label _) (= next-label other)]))))))))
-                    false)]
-                [_ false])]))])))
+                              (< next-id seq.len)
+                              (< (array-ref remap next-id) 0)
+                              (match (ir.compiler-ir-block-seq-borrow
+                                seq
+                                next-id)
+                                [(Block next-label _) (= next-label other)]))))))))
+                false)]
+            [_ false]))])))
 
 (define (opt-bm-candidate-eligible?
   [index : (& OptCfgIndex)]

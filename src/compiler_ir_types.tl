@@ -14041,7 +14041,7 @@
     (text_buf.render buf)))
 
 ;; The instructions that end a block: control never reaches an instruction
-;; after one, and a block that does not end in one falls through to the next.
+;; after one, and every block ends in exactly one.
 (define (compiler-ir-instr-terminator? [instr : (& instr CompilerIrInstr)]) : bool
   (match instr
     [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _)

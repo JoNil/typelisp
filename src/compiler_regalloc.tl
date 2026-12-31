@@ -18571,11 +18571,9 @@
   [t : i64]) : bool
   (let
     [instrs (compiler-reg-loop-park-block-instrs seq t)]
-    (if (<= (ir.compiler-ir-instr-seq-count instrs) 0)
-      true
-      (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-        [(Phi _ _ _) true]
-        [_ false]))))
+    (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+      [(Phi _ _ _) true]
+      [_ false])))
 
 (define (compiler-reg-loop-park-all-preds-inside?
   [nest : (& nest CompilerRegLoopNest)]

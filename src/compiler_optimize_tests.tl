@@ -111230,7 +111230,25 @@ other:
     (test.assert-i64-eq
       (cast (array-ref index.succs.edges 0) : i64)
       2
-      "explicit jump target recorded")))
+      "explicit jump target recorded"))
+  ;; A tail-only build does not record malformed blocks, so its index makes the
+  ;; verifier scan the blocks.
+  (let
+    [open : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           branch %0, body, exit
+         body:
+           %1 = mov 1 : i64
+         exit:
+           return 3")]
+    (test.assert-true
+      (match (opt.opt-verify-structure
+        (& (opt.opt-cfg-index-build-tail-only (& open)))
+        (& open))
+        [(Ok) false]
+        [(Err _) true])
+      "the verifier rejects an open block on a tail-only index")))
 
 (define (c361-first-block-instr-at
   [func : (& ir.CompilerIrFunction)]

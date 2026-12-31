@@ -13135,16 +13135,14 @@
   (for [k (it.range bi seq.len)]
     (match (& (array-ref seq.slots k))
       [(Block _ instrs)
-        (when
-          (> instrs.len 0)
-          (let
-            [back? : bool
-              (match (& (array-ref instrs.slots (- instrs.len 1)))
-                [(Jump t) (<= (lbl-blk ctx t) bi)]
-                [(or (Branch _ t f) (TotalEnumBranch _ t f))
-                  (or (<= (lbl-blk ctx t) bi) (<= (lbl-blk ctx f) bi))]
-                [_ false])]
-            (when back? (return true))))]))
+        (let
+          [back? : bool
+            (match (& (array-ref instrs.slots (- instrs.len 1)))
+              [(Jump t) (<= (lbl-blk ctx t) bi)]
+              [(or (Branch _ t f) (TotalEnumBranch _ t f))
+                (or (<= (lbl-blk ctx t) bi) (<= (lbl-blk ctx f) bi))]
+              [_ false])]
+          (when back? (return true)))]))
   false)
 
 ;; `src` and `dst` are the base registers the thunk reads; see
@@ -13550,11 +13548,9 @@
       (any? [k (it.range 0 nb)]
         (let
           [ins (blk-instrs seq k)]
-          (and
-            (> ins.len 0)
-            (match (& (array-ref ins.slots (- ins.len 1)))
-              [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
-              [_ false]))))
+          (match (& (array-ref ins.slots (- ins.len 1)))
+            [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
+            [_ false])))
       (return (__tl_make-array i64 0)))
     (while (not done?)
       (set! done? true)
@@ -13566,11 +13562,9 @@
           [pe : i64 (array-ref ctx.blk-phi-end k)]
           [m : i64 0]
           (set! to.len 0)
-          (when
-            (> ins.len 0)
-            (ir.compiler-ir-instr-labels-into!
-              (& (array-ref ins.slots (- ins.len 1)))
-              (&mut to)))
+          (ir.compiler-ir-instr-labels-into!
+            (& (array-ref ins.slots (- ins.len 1)))
+            (&mut to))
           (for [e (it.range 0 to.len)]
             (let
               [t : i64 (lbl-blk ctx (array-ref to.slots e))]
@@ -21032,21 +21026,19 @@
   (for [k (it.range 0 seq.len)]
     (let
       [bk (blk-instrs seq k)]
-      (when
-        (> bk.len 0)
-        (match (& (array-ref bk.slots (- bk.len 1)))
-          [(Jump t) (mark-hot! lbls hot t)]
-          [(or (Branch c t f) (TotalEnumBranch c t f))
-            (when (hot-edge? bk (& c) true) (mark-hot! lbls hot t))
-            (when
-              (and (!= f t) (hot-edge? bk (& c) false))
-              (mark-hot! lbls hot f))]
-          [(or (Switch _ _ cases dl _) (TotalEnumSwitch _ _ cases dl _))
-            (mark-hot! lbls hot dl)
-            (for [c (it.range 0 cases.len)]
-              (match (ir.compiler-ir-switch-case-seq-borrow cases c)
-                [(Case _ cl) (mark-hot! lbls hot cl)]))]
-          [_ unit])))))
+      (match (& (array-ref bk.slots (- bk.len 1)))
+        [(Jump t) (mark-hot! lbls hot t)]
+        [(or (Branch c t f) (TotalEnumBranch c t f))
+          (when (hot-edge? bk (& c) true) (mark-hot! lbls hot t))
+          (when
+            (and (!= f t) (hot-edge? bk (& c) false))
+            (mark-hot! lbls hot f))]
+        [(or (Switch _ _ cases dl _) (TotalEnumSwitch _ _ cases dl _))
+          (mark-hot! lbls hot dl)
+          (for [c (it.range 0 cases.len)]
+            (match (ir.compiler-ir-switch-case-seq-borrow cases c)
+              [(Case _ cl) (mark-hot! lbls hot cl)]))]
+        [_ unit]))))
 
 ;; Whether block `bi` is a sentinel arm (the legacy layout's
 ;; `region-sentinel`): only a `jump` to its IR successor, a Phi join that
@@ -21074,7 +21066,6 @@
       (and
         (not (array-ref hot bi))
         (= ins.len 1)
-        (> prev.len 0)
         (match (& (array-ref ins.slots 0))
           [(Jump t) (= t jl)]
           [_ false])
