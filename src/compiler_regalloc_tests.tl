@@ -25280,6 +25280,64 @@ entry:
       (live.compiler-live-label-map-build-seq seq)]
     (reg.compiler-reg-call-hole-flow-cfg-build-with-ids seq (& ids))))
 
+;; A call that never comes back writes nothing a later read here sees, by its result
+;; type alone. The same callee with a result may write every cell. For register
+;; clobbers only the runtime's own aborts are left out.
+(test
+  regalloc-never-call-is-no-write
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [never? (array true false)]
+    (let
+      [blocks
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:
+               branch %0, stop, go
+             stop:
+               %1 = call die() : "
+            (if never?
+              "never
+             "
+              "unit
+               jump go
+             ")
+            "go:
+               %2 = load &@cell : i64
+               return %2"))]
+      [func : ir.CompilerIrFunction
+        (Function
+          (ir.compiler-ir-test-symbol "never_call_write")
+          (irt.params "stop=%0:i64")
+          (I64)
+          3
+          blocks
+          Ordinary
+          false)]
+      [call
+        (irt.instr
+          (if never?
+            "%1 = call die() : never"
+            "%1 = call die() : unit"))]
+      (test.assert-true
+        (= (ir.compiler-ir-instr-never-returns? (& call)) never?)
+        "the result type says whether a call comes back")
+      (test.assert-true
+        (= (ir.compiler-ir-instr-terminator? (& call)) never?)
+        "a call that never comes back ends its block")
+      (test.assert-true
+        (not (reg.compiler-reg-noreturn-call-instr? (& call)))
+        "a function of the program clobbers registers either way")
+      (test.assert-true
+        (= (reg.compiler-reg-remat-invariant-loads-ok? (& func)) never?)
+        "only a call that comes back writes")
+      (test.assert-true
+        (=
+          (reg.compiler-reg-invariant-facts-build
+            (& func)
+            (compiler-reg-function-var-types func)).cells-clean
+          never?)
+        "only a call that comes back can change a cell"))))
+
 ;; Whether reads in a function of `text` may be repeated anywhere in it.
 (define (compiler-reg-test-reads-repeatable? [text : String]) : bool
   (reg.compiler-reg-remat-invariant-loads-ok?

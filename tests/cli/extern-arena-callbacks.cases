@@ -1,0 +1,655 @@
+# A package gets the verdict of one file when a library calls, in an arena, C code
+# that may call a function value of the application back, or a dependency's
+# function that calls a stored one (#13226).
+
+do none
+target -
+opt -
+
+# The application owns the arena. `variadic` and `callback` are the externs that
+# may call back.
+case extern-callback-in-caller-arena
+each variadic callback
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file relay/typelisp.pkg
+(package (name "relay") (version "1") (kind lib) (entry "src/lib.tl") (dependencies (dep "../dep")))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl") (dependencies (dep "../dep") (relay "../relay")))
+end-file
+file -x dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(unsafe (extern (raw [n : i64] ...) : unit))
+(unsafe (extern (visit [cb : (CFunc nullable (-> unit))]) : unit))
+(define (variadic) : unit (unsafe (raw 1)))
+(define (callback) : unit (unsafe (visit (ptr-null : (CFunc nullable (-> unit))))))
+(define (call) : unit ({{each}}))
+(define (call-in [a : (& arena.Arena)]) : unit (in-arena (deref a) (call)))
+(define (ignored [a : (& arena.Arena)]) : unit (call))
+(define (guarded [a : (& arena.Arena)]) : unit
+  (if (arena.eq? (deref a) (arena.current)) unit (call)))
+(define kept : String "")
+(define (mixed [a : (& arena.Arena)] [b : (& arena.Arena)]) : unit
+  (in-arena (deref a) (set! kept (string.append "a" "b")))
+  (in-arena (deref b) (call)))
+end-file
+file relay/src/lib.tl
+(module relay.src.lib)
+(import stdlib.arena)
+(import dep.src.lib as dep)
+(define (call) : unit (dep.call))
+(define (call-in [a : (& arena.Arena)]) : unit (dep.call-in a))
+end-file
+file app/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as dep)
+(import relay.src.lib as relay)
+(define saved : String "")
+(define (store) (:export-symbol "store_cb") : unit
+  (set! saved (cfg literal "ab" (string.append "a" "b"))))
+(define callback : (-> unit) store)
+(define (feed [a : (& arena.Arena)]) : unit
+  (in-arena (deref a) (cfg feed (dep.call) unit)))
+(define (main) : i64
+  (let [a (arena.make)] [b (arena.current)]
+    (feed (& a))
+    (cfg direct (in-arena a (dep.call)))
+    (cfg relayed (in-arena a (relay.call)))
+    (cfg handed (dep.call-in (& a)))
+    (cfg handed-on (relay.call-in (& a)))
+    (cfg other (begin (dep.call-in b) (relay.call-in b)))
+    (cfg ignored (dep.ignored (& a)))
+    (cfg guarded (dep.guarded (& a)))
+    (cfg exempt (in-arena a (unsafe (dep.call))))
+    (cfg mixed-ended (dep.mixed b (& a)))
+    (cfg mixed-kept (dep.mixed (& a) b))
+    (arena.destroy-safe! a))
+  (string.string-length (& saved)))
+end-file
+step feed
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg feed
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step feed-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg feed --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step direct
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg direct
+exit 1
+stderr contains error[E0205]: typecheck: cannot call `call` here
+step direct-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg direct --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: cannot call `call` here
+step relayed
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg relayed
+exit 1
+stderr contains error[E0205]: typecheck: cannot call `call` here
+step relayed-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg relayed --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: cannot call `call` here
+step handed
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg handed
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step handed-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg handed --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step handed-on
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg handed-on
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step handed-on-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg handed-on --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step mixed-ended
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg mixed-ended
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step mixed-ended-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg mixed-ended --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step mixed-kept
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg mixed-kept --cfg literal
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step mixed-kept-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg mixed-kept --cfg literal --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step exempt-and-not
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg exempt --cfg feed
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step exempt-and-not-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg exempt --cfg feed --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step literal
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg literal --cfg feed --cfg direct --cfg relayed --cfg handed --cfg handed-on --cfg mixed-ended
+exit 0
+step literal-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg literal --cfg feed --cfg direct --cfg relayed --cfg handed --cfg handed-on --cfg mixed-ended --no-prebuilt-stdlib
+exit 0
+step safe
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg other --cfg ignored --cfg guarded --cfg exempt
+exit 0
+step safe-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg other --cfg ignored --cfg guarded --cfg exempt --no-prebuilt-stdlib
+exit 0
+
+# The library owns the arena. An `unsafe` block answers for its own call only,
+# whichever comes first.
+case extern-callback-in-library-arena
+each scoped visited dispatched in-lambda ended exempt-first exempt-last
+file -x dep/typelisp.pkg
+(package (name "dep") (cfg "{{each}}") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file relay/typelisp.pkg
+(package (name "relay") (version "1") (kind lib) (entry "src/lib.tl") (dependencies (dep "../dep")))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl") (dependencies (dep "../dep") (relay "../relay")))
+end-file
+file -x dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(unsafe (extern (raw [n : i64] ...) : unit))
+(unsafe (extern (visit [cb : (CFunc nullable (-> unit))]) : unit))
+(define (call) : unit (unsafe (raw 1)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit (f))
+(define (one) : unit (call))
+(defdispatch pick (scalar one))
+(define (call-in [a : (& arena.Arena)]) : unit (in-arena (deref a) (call)))
+
+(cfg scoped
+  (define (go) : unit (with-arena z (call))))
+(cfg visited
+  (define (go) : unit
+    (with-arena z (unsafe (visit (ptr-null : (CFunc nullable (-> unit))))))))
+(cfg dispatched
+  (define (go) : unit (with-arena z (pick))))
+(cfg in-lambda
+  (define (go) : unit (with-arena z (run (lambda () : unit (call))))))
+(cfg ended
+  (define (go) : unit
+    (let [a (arena.make)] (call-in (& a)) (arena.destroy-safe! a))))
+(cfg exempt-first
+  (define (go) : unit (with-arena z (begin (unsafe (call)) (call)))))
+(cfg exempt-last
+  (define (go) : unit (with-arena z (begin (call) (unsafe (call))))))
+(cfg exempt-only
+  (define (go) : unit (with-arena z (unsafe (call)))))
+(cfg outside
+  (define (go) : unit (call) (with-arena z unit)))
+(cfg safe-lambda
+  (define (go) : unit (with-arena z (run (lambda () : unit unit))) (call)))
+(cfg persistent (define home : arena.Arena (arena.make)))
+(cfg persistent (define (go) : unit (in-arena home (call))))
+end-file
+file relay/src/lib.tl
+(module relay.src.lib)
+(import dep.src.lib as dep)
+(define (go) : unit (dep.go))
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(import dep.src.lib as dep)
+(import relay.src.lib as relay)
+(define saved : String "")
+(define (store [n : i64]) (:export-symbol "store_cb") : unit
+  (set! saved (cfg literal "ab" (string.append "a" "b"))))
+(define callback : (-> i64 unit) store)
+(define (main) : i64
+  (cfg relayed (relay.go) (dep.go))
+  (string.string-length (& saved)))
+end-file
+step store
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `store` may store an allocation where it would outlive an arena, and a package dependency calls
+step store-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: `store` may store an allocation where it would outlive an arena, and a package dependency calls
+step relayed
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg relayed
+exit 1
+stderr contains error[E0205]: typecheck: `store` may store an allocation where it would outlive an arena, and a package dependency calls
+step relayed-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg relayed --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: `store` may store an allocation where it would outlive an arena, and a package dependency calls
+step literal
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg literal
+exit 0
+step literal-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg literal --no-prebuilt-stdlib
+exit 0
+
+# No arena ends after the call, or an `unsafe` block answers for it.
+case extern-callback-in-library-arena-safe
+each exempt-only outside safe-lambda persistent
+file -x dep/typelisp.pkg
+(package (name "dep") (cfg "{{each}}") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file relay/typelisp.pkg
+(package (name "relay") (version "1") (kind lib) (entry "src/lib.tl") (dependencies (dep "../dep")))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl") (dependencies (dep "../dep") (relay "../relay")))
+end-file
+file -x dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(unsafe (extern (raw [n : i64] ...) : unit))
+(unsafe (extern (visit [cb : (CFunc nullable (-> unit))]) : unit))
+(define (call) : unit (unsafe (raw 1)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit (f))
+(define (one) : unit (call))
+(defdispatch pick (scalar one))
+(define (call-in [a : (& arena.Arena)]) : unit (in-arena (deref a) (call)))
+
+(cfg scoped
+  (define (go) : unit (with-arena z (call))))
+(cfg visited
+  (define (go) : unit
+    (with-arena z (unsafe (visit (ptr-null : (CFunc nullable (-> unit))))))))
+(cfg dispatched
+  (define (go) : unit (with-arena z (pick))))
+(cfg in-lambda
+  (define (go) : unit (with-arena z (run (lambda () : unit (call))))))
+(cfg ended
+  (define (go) : unit
+    (let [a (arena.make)] (call-in (& a)) (arena.destroy-safe! a))))
+(cfg exempt-first
+  (define (go) : unit (with-arena z (begin (unsafe (call)) (call)))))
+(cfg exempt-last
+  (define (go) : unit (with-arena z (begin (call) (unsafe (call))))))
+(cfg exempt-only
+  (define (go) : unit (with-arena z (unsafe (call)))))
+(cfg outside
+  (define (go) : unit (call) (with-arena z unit)))
+(cfg safe-lambda
+  (define (go) : unit (with-arena z (run (lambda () : unit unit))) (call)))
+(cfg persistent (define home : arena.Arena (arena.make)))
+(cfg persistent (define (go) : unit (in-arena home (call))))
+end-file
+file relay/src/lib.tl
+(module relay.src.lib)
+(import dep.src.lib as dep)
+(define (go) : unit (dep.go))
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(import dep.src.lib as dep)
+(import relay.src.lib as relay)
+(define saved : String "")
+(define (store [n : i64]) (:export-symbol "store_cb") : unit
+  (set! saved (cfg literal "ab" (string.append "a" "b"))))
+(define callback : (-> i64 unit) store)
+(define (main) : i64
+  (cfg relayed (relay.go) (dep.go))
+  (string.string-length (& saved)))
+end-file
+step store
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 0
+step store-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+
+# The library ends an arena of its own. In `kept` it calls the C code in the
+# arena of its caller, in `ended` in the one that ends, or may: `either` may
+# return any of the two.
+case extern-callback-beside-ended-arena
+each direct helper swapped dependency unknown
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file -x kept/typelisp.pkg
+(package (name "kept") (cfg "{{each}}") (version "1") (kind lib) (entry "src/lib.tl") (dependencies (dep "../dep")))
+end-file
+file -x ended/typelisp.pkg
+(package (name "ended") (cfg "{{each}}") (version "1") (kind lib) (entry "src/lib.tl") (dependencies (dep "../dep")))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl") (dependencies (kept "../kept") (ended "../ended")))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(unsafe (extern (raw [n : i64] ...) : unit))
+(define (put [h : (& arena.Arena)]) : unit (in-arena (deref h) (unsafe (raw 1))))
+end-file
+file kept/src/lib.tl
+(module kept.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as dep)
+(unsafe (extern (raw [n : i64] ...) : unit))
+(define (put [h : (& arena.Arena)]) : unit (in-arena (deref h) (unsafe (raw 1))))
+(define (swap [x : (& arena.Arena)] [y : (& arena.Arena)]) : unit (put y))
+(define (either [x : arena.Arena] [y : arena.Arena]) : arena.Arena
+  (if (arena.eq? x y) x y))
+(define (into [out : (& arena.Arena)]) : unit
+  (let [a (arena.make)]
+    (let [t (in-arena a (string.append "a" "b"))]
+      (in-arena (deref out) (unsafe (raw 1))))
+    (arena.destroy-safe! a)))
+(define (go) : unit
+  (let [a (arena.make)] [b (arena.current)]
+    (cfg direct (into (& b)))
+    (cfg helper (put (& b)))
+    (cfg swapped (swap (& a) (& b)))
+    (cfg dependency (dep.put (& b)))
+    (cfg unknown (let [c (either b b)] (put (& c))))
+    (arena.destroy-safe! a)))
+end-file
+file ended/src/lib.tl
+(module ended.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as dep)
+(unsafe (extern (raw [n : i64] ...) : unit))
+(define (put [h : (& arena.Arena)]) : unit (in-arena (deref h) (unsafe (raw 1))))
+(define (swap [x : (& arena.Arena)] [y : (& arena.Arena)]) : unit (put y))
+(define (either [x : arena.Arena] [y : arena.Arena]) : arena.Arena
+  (if (arena.eq? x y) x y))
+(define (into [out : (& arena.Arena)]) : unit
+  (let [a (arena.make)]
+    (let [t (in-arena a (string.append "a" "b"))]
+      (in-arena a (unsafe (raw 1))))
+    (arena.destroy-safe! a)))
+(define (go) : unit
+  (let [a (arena.make)] [b (arena.current)]
+    (cfg direct (into (& b)))
+    (cfg helper (put (& a)))
+    (cfg swapped (swap (& b) (& a)))
+    (cfg dependency (dep.put (& a)))
+    (cfg unknown (let [c (either b a)] (put (& c))))
+    (arena.destroy-safe! a)))
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(cfg ended (import ended.src.lib as library))
+(cfg (not ended) (import kept.src.lib as library))
+(define saved : String "")
+(define (store) (:export-symbol "store_cb") : unit
+  (set! saved (cfg literal "ab" (string.append "a" "b"))))
+(define callback : (-> unit) store)
+(define (main) : i64 (library.go) (string.string-length (& saved)))
+end-file
+step kept
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 0
+step kept-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step ended
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg ended
+exit 1
+stderr contains error[E0205]: typecheck: `store` may store an allocation where it would outlive an arena, and a package dependency calls C code
+step ended-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg ended --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: `store` may store an allocation where it would outlive an arena, and a package dependency calls C code
+step literal
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg ended --cfg literal
+exit 0
+step literal-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg ended --cfg literal --no-prebuilt-stdlib
+exit 0
+
+# The library calls C code and a function value of its own in one arena: the
+# function values it names are still checked for stores through an argument.
+case extern-callback-beside-function-value
+each both named
+file -x dep/typelisp.pkg
+(package (name "dep") (cfg "{{each}}") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file relay/typelisp.pkg
+(package (name "relay") (version "1") (kind lib) (entry "src/lib.tl") (dependencies (dep "../dep")))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl") (dependencies (dep "../dep") (relay "../relay")))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(unsafe (extern (raw [n : i64] ...) : unit))
+(define (call) : unit (unsafe (raw 1)))
+(defstruct Cell (text String))
+(define (noop [s : (Box Cell)]) : unit unit)
+(defstruct Slot (f (-> (Box Cell) unit)))
+(define slot : Slot (Slot noop))
+(define (install [f : (-> (Box Cell) unit)]) : unit (set! slot.f f))
+(define (fill [s : (Box Cell)]) : unit
+  (with-arena z (begin (slot.f s) (cfg both (call) unit))))
+end-file
+file relay/src/lib.tl
+(module relay.src.lib)
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(import dep.src.lib as dep)
+(define (store [s : (Box dep.Cell)]) : unit
+  (set! (deref s).text (cfg literal "ab" (string.append "a" "b"))))
+(define (main) : i64
+  (dep.install store)
+  (let [s (box (dep.Cell ""))]
+    (dep.fill s)
+    0))
+end-file
+step store
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains a package dependency calls function values of its type inside an arena of its own
+step store-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains a package dependency calls function values of its type inside an arena of its own
+step literal
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg literal
+exit 0
+step literal-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg literal --no-prebuilt-stdlib
+exit 0
+
+# The library calls C code in its arena and the application's callback outside
+# it: beside that arena, or in another function (`other`). A callback that calls
+# C code or formats stores nothing; one that stores in a global is refused.
+case extern-callback-outside-library-arena
+each beside other
+file -x relay/typelisp.pkg
+(package (name "relay") (cfg "{{each}}") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl") (dependencies (relay "../relay")))
+end-file
+file relay/src/lib.tl
+(module relay.src.lib)
+(import stdlib.arena)
+(unsafe (extern (raw [n : i64] ...) : unit))
+(define (call) : unit (unsafe (raw 1)))
+(cfg other
+  (define (own) : unit (with-arena z (call))))
+(define (run [f : (-> i64 unit)]) : unit
+  (begin (cfg beside (with-arena z (call)) unit) (f 1)))
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(import stdlib.format)
+(import stdlib.text_buf)
+(import relay.src.lib as relay)
+(unsafe (extern (raw2 [n : i64] ...) : unit))
+(define saved : String "")
+(define (callback [n : i64]) : unit
+  (cfg store (set! saved (string.append "a" "b"))
+    (cfg calls (unsafe (raw2 n))
+      (let [buf (text_buf.empty)] [_q (format.write! buf "{:?}" n)] [_t (text_buf.render buf)] unit))))
+(define (main) : i64 (begin (relay.run callback) 0))
+end-file
+step formats
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 0
+step formats-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step calls
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg calls
+exit 0
+step calls-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg calls --no-prebuilt-stdlib
+exit 0
+step store
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg store
+exit 1
+stderr contains `callback` may store an allocation where it would outlive an arena, and a package dependency calls C code, which may call back any function value,
+step store-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg store --no-prebuilt-stdlib
+exit 1
+stderr contains `callback` may store an allocation where it would outlive an arena, and a package dependency calls C code, which may call back any function value,
+
+# A second library calls a dependency's function in its arena, and that function
+# calls a function value the application has stored.
+case stored-callback-in-library-arena
+each direct relay wrapped in-lambda
+file hooks/typelisp.pkg
+(package (name "hooks") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file -x user/typelisp.pkg
+(package (name "user") (cfg "{{each}}") (version "1") (kind lib) (entry "src/lib.tl") (dependencies (hooks "../hooks")))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl") (dependencies (hooks "../hooks") (user "../user")))
+end-file
+file hooks/src/lib.tl
+(module hooks.src.lib)
+(define (noop [n : i64]) : unit unit)
+(define hook : (-> i64 unit) noop)
+(define (set-hook [f : (-> i64 unit)]) : unit (set! hook f))
+(define (fire) : unit (hook 1))
+(define (quiet) : unit unit)
+end-file
+file -x user/src/lib.tl
+(module user.src.lib)
+(import stdlib.arena)
+(import hooks.src.lib as hooks)
+(define (run [f : (-> unit)]) : unit (f))
+(define (wrapper) : unit (hooks.fire))
+(cfg direct (define (go) : unit (with-arena z (hooks.fire))))
+(cfg relay (define (go) : unit (with-arena z (run hooks.fire))))
+(cfg wrapped (define (go) : unit (with-arena z (wrapper))))
+(cfg in-lambda
+  (define (go) : unit (with-arena z (run (lambda () : unit (hooks.fire))))))
+(cfg outside (define (go) : unit (hooks.fire) (with-arena z unit)))
+(cfg other (define (go) : unit (hooks.fire) (with-arena z (run hooks.quiet))))
+(cfg exempt (define (go) : unit (with-arena z (unsafe (hooks.fire)))))
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(import hooks.src.lib as hooks)
+(import user.src.lib as user)
+(define saved : String "")
+(define (store [n : i64]) : unit
+  (set! saved (cfg literal "ab" (string.append "a" "b"))))
+(define (main) : i64
+  (cfg lambda
+    (hooks.set-hook (lambda ([n : i64]) : unit (set! saved (string.append "a" "b"))))
+    (hooks.set-hook store))
+  (user.go)
+  (string.string-length (& saved)))
+end-file
+step store
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step store-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step lambda
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg lambda
+exit 1
+stderr contains may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step lambda-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg lambda --no-prebuilt-stdlib
+exit 1
+stderr contains may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step literal
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg literal
+exit 0
+step literal-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg literal --no-prebuilt-stdlib
+exit 0
+
+# The arena does not see the stored function value.
+case stored-callback-in-library-arena-safe
+each outside other exempt
+file hooks/typelisp.pkg
+(package (name "hooks") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file -x user/typelisp.pkg
+(package (name "user") (cfg "{{each}}") (version "1") (kind lib) (entry "src/lib.tl") (dependencies (hooks "../hooks")))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl") (dependencies (hooks "../hooks") (user "../user")))
+end-file
+file hooks/src/lib.tl
+(module hooks.src.lib)
+(define (noop [n : i64]) : unit unit)
+(define hook : (-> i64 unit) noop)
+(define (set-hook [f : (-> i64 unit)]) : unit (set! hook f))
+(define (fire) : unit (hook 1))
+(define (quiet) : unit unit)
+end-file
+file -x user/src/lib.tl
+(module user.src.lib)
+(import stdlib.arena)
+(import hooks.src.lib as hooks)
+(define (run [f : (-> unit)]) : unit (f))
+(define (wrapper) : unit (hooks.fire))
+(cfg direct (define (go) : unit (with-arena z (hooks.fire))))
+(cfg relay (define (go) : unit (with-arena z (run hooks.fire))))
+(cfg wrapped (define (go) : unit (with-arena z (wrapper))))
+(cfg in-lambda
+  (define (go) : unit (with-arena z (run (lambda () : unit (hooks.fire))))))
+(cfg outside (define (go) : unit (hooks.fire) (with-arena z unit)))
+(cfg other (define (go) : unit (hooks.fire) (with-arena z (run hooks.quiet))))
+(cfg exempt (define (go) : unit (with-arena z (unsafe (hooks.fire)))))
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(import hooks.src.lib as hooks)
+(import user.src.lib as user)
+(define saved : String "")
+(define (store [n : i64]) : unit
+  (set! saved (cfg literal "ab" (string.append "a" "b"))))
+(define (main) : i64
+  (cfg lambda
+    (hooks.set-hook (lambda ([n : i64]) : unit (set! saved (string.append "a" "b"))))
+    (hooks.set-hook store))
+  (user.go)
+  (string.string-length (& saved)))
+end-file
+step store
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 0
+step store-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
