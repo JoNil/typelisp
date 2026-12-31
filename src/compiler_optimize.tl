@@ -76517,10 +76517,11 @@
     [(Dense _ _)
       (let
         [label : i64 (opt-label-ref body-labels 0)]
-        (if (opt-cfg-block-exists?
-          blocks
-          (ir.compiler-ir-label
-            (& (str_cat.str-cat (ir.compiler-ir-label-text label) "__bce_fast"))))
+        ;; A spelling never interned names no block.
+        [fast : i64
+          (ir.compiler-ir-label-existing
+            (& (str_cat.str-cat (ir.compiler-ir-label-text label) "__bce_fast")))]
+        (if (and (>= fast 0) (opt-cfg-block-exists? blocks fast))
           false
           (opt-bce-mb-fast-labels-fresh? blocks (opt-label-tail body-labels))))]))
 
