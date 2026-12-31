@@ -6841,21 +6841,23 @@
 
 ;; Flags for comparing the result to zero. Only ZF and SF describe it
 ;; independently of overflow: signed < and >= need S and NS, not L and GE.
-;; alu-rm also encodes imul, whose ZF and SF are undefined.
+;; alu-rm also encodes imul, whose ZF and SF are undefined. `adc` and `sbb`,
+;; which read a flag, would do as well, but that would change code.
 (define (result-zero-cc [ins : (& mo.MirInstr)] [cc : i64]) : i64
   (let
     [op : i64 (cast ins.op : i64)]
+    [flags : fx.MirFlags (fx.mir-instr-flags ins)]
     (unless
-      (or
-        (= op mo.mir-op-inc)
-        (= op mo.mir-op-dec)
-        (and
-          (or
-            (= op mo.mir-op-alu-rr)
-            (= op mo.mir-op-alu-rm)
-            (= op mo.mir-op-alu-rm-sym)
-            (= op mo.mir-op-alu-ri))
-          (<= (cast ins.cc : i64) mo.mir-alu-xor)))
+      (and
+        (or
+          (= op mo.mir-op-inc)
+          (= op mo.mir-op-dec)
+          (= op mo.mir-op-alu-rr)
+          (= op mo.mir-op-alu-rm)
+          (= op mo.mir-op-alu-rm-sym)
+          (= op mo.mir-op-alu-ri))
+        (= flags.reads 0)
+        (!= (bit-and flags.sets fx.zf) 0))
       (return -1))
     (match cc
       [4 4]
@@ -24411,7 +24413,8 @@
                 (let
                   [d0 : i64 (- (mo.mir-instr-disp ins) ds.bias)]
                   ;; At least 8, so a narrow read keeps the word after it too.
-                  [d1 : i64 (+ d0 (fx.mir-instr-mem-bytes (& ins)))]
+                  [bytes : i64 (fx.mir-instr-mem-bytes (& ins))]
+                  [d1 : i64 (+ d0 (pick (< bytes 8) 8 bytes))]
                   [lo : i64 (pick (< d0 0) 0 d0)]
                   [hi : i64 (pick (> d1 (* words 8)) (* words 8) d1)]
                   (when
