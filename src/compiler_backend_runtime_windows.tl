@@ -390,7 +390,19 @@ tl_boot_pool:
     (str_cat.str-cat
       (if atomic?
         ""
-        "    movq %rsi, 40(%rsp)\n")
+        "    xorl %ebx, %ebx
+    cmpq %rbx, .L_tl_arena_spare(%rip)
+    je .L_tl_arena_make_win_map
+    xchgq %rbx, .L_tl_arena_spare(%rip)
+    testq %rbx, %rbx
+    jz .L_tl_arena_make_win_map
+    movq 24(%rbx), %rsi
+    subq %rbx, %rsi
+    movq %rsi, 40(%rsp)
+    jmp .L_tl_arena_make_win_ready
+.L_tl_arena_make_win_map:
+    movq %rsi, 40(%rsp)
+")
       "    xorq %rcx, %rcx
     movq RSIZE, %rdx
     movq $0x2000, %r8
@@ -406,6 +418,7 @@ tl_boot_pool:
     call VirtualAlloc
     testq %rax, %rax
     jz PREFIX_initial_commit_os_fail
+PREFIX_ready:
     movq $0, 0(%rbx)
     movq $0, 32(%rbx)
     movq %rbx, 40(%rbx)
@@ -540,8 +553,6 @@ tl_arena_destroy:
     testq %rsi, %rsi
     jz .L_tl_arena_destroy_win_active_done
     movq 40(%rsi), %r12
-    testq %r12, %r12
-    jz .L_tl_arena_destroy_win_loop
 "
     (if arena-debug
       "    testq $8, 48(%r12)
@@ -553,11 +564,6 @@ tl_arena_destroy:
 "
       "")
     "    movq 56(%r12), %rsi
-    testq %rsi, %rsi
-    jnz .L_tl_arena_destroy_win_head_ready
-    movq %r12, %rsi
-.L_tl_arena_destroy_win_head_ready:
-.L_tl_arena_destroy_win_retired_ready:
     movq 32(%r12), %r12
 .L_tl_arena_destroy_win_loop:
     testq %rsi, %rsi
@@ -570,6 +576,11 @@ tl_arena_destroy:
       profile
       "%r11"
       ".L_tl_arena_destroy_win_profile_done")
+    (runtime_common.compiler-backend-runtime-arena-keep-spare
+      "%rsi"
+      (& (compiler-backend-runtime-usable-end-offset))
+      "0x400000"
+      ".L_tl_arena_destroy_win_loop")
     "    movq %rsi, %rcx
     xorq %rdx, %rdx
     movq $0x8000, %r8
@@ -1538,14 +1549,7 @@ tl_region_reset:
     testq %r14, %r14
     jz .L_tl_region_reset_win_done
     movq 40(%r14), %r12
-    testq %r12, %r12
-    jz .L_tl_region_reset_win_all_drop
     movq 56(%r12), %r14
-    testq %r14, %r14
-    jnz .L_tl_region_reset_win_all_head_ready
-    movq %r12, %r14
-.L_tl_region_reset_win_all_head_ready:
-.L_tl_region_reset_win_all_retired_ready:
     movq 32(%r12), %r12
 .L_tl_region_reset_win_all_drop:
     testq %r14, %r14

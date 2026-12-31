@@ -1,0 +1,11 @@
+# A gather index that goes through 32 bits reads at the low half of each key.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+case gather-narrowed-index
+source tests/spmd/gather_narrowed_index.tl
+do link-run
+exit 0
+stdout is 5100 checks, 0 failures
+stderr empty

@@ -2101,10 +2101,6 @@
       compiler-builtin-id-tl-mem-copy-fwd
       compiler-builtin-id-tl-mem-copy8-fwd)))
 
-(define (compiler-builtin-backend-tl-array-zero-id? [name-id : i64]) : bool
-  (compiler-builtin-refresh!)
-  (= name-id compiler-builtin-id-tl-array-zero))
-
 (define (compiler-builtin-backend-tl-alloc-zeroed-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)
   (= name-id compiler-builtin-id-tl-alloc-zeroed))

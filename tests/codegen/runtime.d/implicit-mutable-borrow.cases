@@ -1,0 +1,247 @@
+# A builtin such as `slice-mut-view` borrows its operand mutably without a written `&mut` (SPEC,
+# "Checked Slice subviews"). A write through such a view reaches the operand and nothing else: no
+# copy made before it, by whatever form, and no caller's argument (#13379). Every row of `forms`
+# is a value that must keep its 2 while 100 is written through a view; the rows under
+# "neighbours" were right before and read the written side or go through a written `&mut`.
+do none
+target -
+opt 0 2
+each prebuilt source
+
+case implicit-mutable-borrow-forms
+file forms.tl
+(import stdlib.io)
+
+(defstruct Holder (n i64) (arr (Array i64 4)))
+(defstruct Small (arr (Array i32 2)))
+(defstruct Part (arr (Array i64 4)) (owner (Box i64)))
+(defstruct Whole (n i64) (part Part))
+(defenum Choice (Neither) (Both (Array i64 4)))
+
+(define (four) : (Array i64 4) (array 1 2 3 4))
+(define (fill! [s : (&mut (Slice i64))]) : unit (set! (array-ref s 1) 100))
+(define (second [p : (Array i64 4)] [z : i64]) : i64 (+ (array-ref p 1) z))
+(define (second-small [p : Small] [z : i64]) : i64 (+ (cast (array-ref p.arr 1) : i64) z))
+(define (done [x : (Array i64 4)]) : unit unit)
+(defmacro (poke! [place : Expr]) : Expr
+  `(let [s (slice-mut-view ,place 0 2)] (set! (array-ref s 1) 100)))
+
+(define (source-written) : i64
+  (let [a (four)] [k a] [s (slice-mut-view a 0 2)] (set! (array-ref s 1) 100) (array-ref k 1)))
+(define (copy-written) : i64
+  (let [a (four)] [k a] [s (slice-mut-view k 0 2)] (set! (array-ref s 1) 100) (array-ref a 1)))
+(define (view-of-view) : i64
+  (let [a (four)] [k a] [v (slice-mut-view a 0 4)] [s (slice-mut-view v 0 2)]
+    (set! (array-ref s 1) 100) (array-ref k 1)))
+(define (split-view) : i64
+  (let [a (four)] [k a]
+    (match (slice-split-at-mut (slice-mut-view a 0 4) 1) [(tuple l r) (set! (array-ref r 0) 100)])
+    (array-ref k 1)))
+(define (byte-elements) : i64
+  (let [a : (Array u8 4) (array 1 2 3 4)] [k a] [s (slice-mut-view a 0 2)]
+    (set! (array-ref s 1) (cast 100 : u8)) (cast (array-ref k 1) : i64)))
+(define (macro-form) : i64
+  (let [a (four)] [k a] (poke! a) (array-ref k 1)))
+(define (call-argument) : i64
+  (let [a (four)] [k a] (fill! (slice-mut-view a 0 2)) (array-ref k 1)))
+(define (inside-tuple) : i64
+  (let [a (four)] [k a] [t (tuple (slice-mut-view a 0 2) 0)]
+    (set! (array-ref (tuple-ref t 0) 1) 100) (array-ref k 1)))
+(define (inside-scratch) : i64
+  (let [a (four)] [k a]
+    (with-scratch (let [s (slice-mut-view a 0 2)] (set! (array-ref s 1) 100)))
+    (array-ref k 1)))
+(define (struct-field) : i64
+  (let [h (Holder 7 (four))] [k h.arr] [s (slice-mut-view h.arr 0 2)]
+    (set! (array-ref s 1) 100) (array-ref k 1)))
+(define (whole-struct) : i64
+  (let [h (Holder 7 (four))] [k h] [s (slice-mut-view h.arr 0 2)]
+    (set! (array-ref s 1) 100) (array-ref k.arr 1)))
+(define (word-struct) : i64
+  (let [h (Small (array 1 2))] [k h] [s (slice-mut-view h.arr 0 2)]
+    (set! (array-ref s 1) 100) (cast (array-ref k.arr 1) : i64)))
+(define (tuple-part) : i64
+  (let [h (tuple 7 (four))] [k h] [s (slice-mut-view (tuple-ref h 1) 0 2)]
+    (set! (array-ref s 1) 100) (array-ref (tuple-ref k 1) 1)))
+(define (nested-element) : i64
+  (let [a (array (four) (four))] [k a] [s (slice-mut-view (array-ref a 0) 0 2)]
+    (set! (array-ref s 1) 100) (array-ref (array-ref k 0) 1)))
+(define (moved-part) : i64
+  (let [h (Whole 1 (Part (four) (box 3)))] [k h.part.arr] [v h.part] [s (slice-mut-view v.arr 0 2)]
+    (set! (array-ref s 1) 100) (array-ref k 1)))
+(define (field-pattern) : i64
+  (let [h (Holder 7 (four))]
+    (match h [(Holder n x) (let [s (slice-mut-view x 0 2)] (set! (array-ref s 1) 100))])
+    (array-ref h.arr 1)))
+(define (matched-value) : i64
+  (let [h (Holder 7 (four))]
+    (match h
+      [(Holder n x)
+        (let [s (slice-mut-view h.arr 0 2)] (set! (array-ref s 1) 100) (array-ref x 1))])))
+(define (variant-pattern) : i64
+  (let [h (Choice.Both (four))]
+    (match h [(Both x) (let [s (slice-mut-view x 0 2)] (set! (array-ref s 1) 100))] [(Neither) unit])
+    (match h [(Both x) (array-ref x 1)] [(Neither) 0])))
+(define (name-pattern) : i64
+  (let [a (four)]
+    (match a [x (let [s (slice-mut-view x 0 2)] (set! (array-ref s 1) 100))])
+    (array-ref a 1)))
+(define (moved-pattern) : i64
+  (let [h (Whole 1 (Part (four) (box 3)))] [k h.part.arr]
+    (match h [(Whole n p) (let [s (slice-mut-view p.arr 0 2)] (set! (array-ref s 1) 100))])
+    (array-ref k 1)))
+(define (write-parameter [p : Holder]) (:cold) : i64
+  (let [s (slice-mut-view p.arr 0 2)] (set! (array-ref s 1) 100) (array-ref p.arr 1)))
+(define (parameter) : i64
+  (let [h (Holder 7 (four))] [written (write-parameter h)]
+    (if (= written 100) (array-ref h.arr 1) 0)))
+(define (write-word-parameter [p : Small]) (:cold) : i64
+  (let [s (slice-mut-view p.arr 0 2)] (set! (array-ref s 1) 100) (cast (array-ref p.arr 1) : i64)))
+(define (word-parameter) : i64
+  (let [h (Small (array 1 2))] [written (write-word-parameter h)]
+    (if (= written 100) (cast (array-ref h.arr 1) : i64) 0)))
+(define (parameter-copy [p : (Array i64 4)]) (:cold) : i64
+  (let [k p] [s (slice-mut-view p 0 2)] (set! (array-ref s 1) 100) (array-ref k 1)))
+(define (operand) : i64
+  (let [a (four)]
+    (second a (let [s (slice-mut-view a 0 2)] (set! (array-ref s 1) 100) 0))))
+(define (function-value-operand) : i64
+  (let [a (four)] [f second]
+    (f a (let [s (slice-mut-view a 0 2)] (set! (array-ref s 1) 100) 0))))
+(define (word-operand) : i64
+  (let [h (Small (array 1 2))]
+    (second-small h (let [s (slice-mut-view h.arr 0 2)] (set! (array-ref s 1) 100) 0))))
+(define (constructor-operand) : i64
+  (let [a (four)]
+    [t (tuple 0 (Whole 1 (Part a (box (let [s (slice-mut-view a 0 2)] (set! (array-ref s 1) 100) 0)))))]
+    (array-ref (tuple-ref t 1).part.arr 1)))
+(define (loop-over-array) : i64
+  (let [a (four)] [t : i64 0]
+    (for [x a]
+      (let [s (slice-mut-view a 0 4)] (set! (array-ref s 1) 100) (set! (array-ref s 3) 100))
+      (set! t (+ t x)))
+    (- t 8)))
+(define (loop-copy) : i64
+  (let [a (four)] [n : i64 0] [last : i64 0]
+    (while (< n 3)
+      (let [k a] [_ (set! last (array-ref k 1))] [s (slice-mut-view k 0 2)]
+        (set! (array-ref s 1) 100))
+      (set! n (+ n 1)))
+    last))
+(define (gang-written) : i64
+  (let [a (four)] [k a]
+    (let [s (slice-mut-view a 0 4)] (foreach ([i : i64 0 4]) (set! (array-ref s i) 100)))
+    (array-ref k 1)))
+
+;; Neighbours.
+(define (written-borrow) : i64
+  (let [a (four)] [k a] [s (slice-mut-view (&mut a) 0 2)]
+    (set! (array-ref s 1) 100) (array-ref k 1)))
+(define (shared-view) : i64
+  (let [a (four)] [k a] [s (slice-view a 0 2)] (- (+ (array-ref k 1) (array-ref s 1)) 2)))
+(define (reaches-operand) : i64
+  (let [a (four)] [k a] [s (slice-mut-view a 0 2)] (set! (array-ref s 1) 100) (- (array-ref a 1) 98)))
+(define (through-reference [r : (&mut (Array i64 4))]) (:cold) : i64
+  (let [k : (Array i64 4) (deref r)] [s (slice-mut-view r 0 2)]
+    (set! (array-ref s 1) 100) (array-ref k 1)))
+(define (through-box) : i64
+  (let [b (box (four))] [k : (Array i64 4) (deref b)] [s (slice-mut-view (deref b) 0 2)]
+    (set! (array-ref s 1) 100) (array-ref k 1)))
+(define (resource) : i64
+  (let [a (four)]
+    (with ([k a done]) (let [s (slice-mut-view k 0 2)] (set! (array-ref s 1) 100)))
+    (array-ref a 1)))
+(define (closure-copy) : i64
+  (let [a (four)]
+    [f (lambda () : i64 (let [c a] [s (slice-mut-view c 0 2)]
+      (set! (array-ref s 1) (+ (array-ref s 1) 1)) (array-ref c 1)))]
+    (- (+ (f) (f)) 4)))
+(define (owned-elements) : i64
+  (let [a : (Array (Box i64) 2) (array (box 1) (box 2))] [k a]
+    (set! a (array (box 3) (box 4)))
+    (let [s (slice-mut-view a 0 2)] (set! (array-ref s 1) (box 100)))
+    (deref (array-ref k 1))))
+
+(define (main) : i64
+  (let [a (four)]
+    (io.println "source-written={} copy-written={} view-of-view={}" (source-written) (copy-written) (view-of-view))
+    (io.println "split-view={} byte-elements={} macro-form={}" (split-view) (byte-elements) (macro-form))
+    (io.println "call-argument={} inside-tuple={} inside-scratch={}" (call-argument) (inside-tuple) (inside-scratch))
+    (io.println "struct-field={} whole-struct={} word-struct={}" (struct-field) (whole-struct) (word-struct))
+    (io.println "tuple-part={} nested-element={} moved-part={}" (tuple-part) (nested-element) (moved-part))
+    (io.println "field-pattern={} matched-value={} variant-pattern={}" (field-pattern) (matched-value) (variant-pattern))
+    (io.println "name-pattern={} moved-pattern={}" (name-pattern) (moved-pattern))
+    (io.println "parameter={} word-parameter={} parameter-copy={}" (parameter) (word-parameter) (parameter-copy a))
+    (io.println "operand={} function-value-operand={}" (operand) (function-value-operand))
+    (io.println "word-operand={} constructor-operand={}" (word-operand) (constructor-operand))
+    (io.println "loop-over-array={} loop-copy={} gang-written={}" (loop-over-array) (loop-copy) (gang-written))
+    (io.println "written-borrow={} shared-view={} reaches-operand={}" (written-borrow) (shared-view) (reaches-operand))
+    (io.println "through-reference={} through-box={} resource={}" (through-reference (&mut a)) (through-box) (resource))
+    (io.println "closure-copy={} owned-elements={}" (closure-copy) (owned-elements))
+    0))
+end-file
+sh if [ "{{each}}" = source ]; then CCV_route=--no-prebuilt-stdlib; else CCV_route=; fi
+exec "{{compiler}}" build --opt-level {{opt}} {{route}} "{{dir}}/forms.tl" -o "{{dir}}/forms{{exe}}"
+exit 0
+exec "{{dir}}/forms{{exe}}"
+exit 0
+stdout contains source-written=2 copy-written=2 view-of-view=2
+stdout contains split-view=2 byte-elements=2 macro-form=2
+stdout contains call-argument=2 inside-tuple=2 inside-scratch=2
+stdout contains struct-field=2 whole-struct=2 word-struct=2
+stdout contains tuple-part=2 nested-element=2 moved-part=2
+stdout contains field-pattern=2 matched-value=2 variant-pattern=2
+stdout contains name-pattern=2 moved-pattern=2
+stdout contains parameter=2 word-parameter=2 parameter-copy=2
+stdout contains operand=2 function-value-operand=2
+stdout contains word-operand=2 constructor-operand=2
+stdout contains loop-over-array=2 loop-copy=2 gang-written=2
+stdout contains written-borrow=2 shared-view=2 reaches-operand=2
+stdout contains through-reference=2 through-box=2 resource=2
+stdout contains closure-copy=2 owned-elements=2
+
+# The copy is a payload whose variant the write replaces. Sharing it called the integer 16 as a
+# function, and read it as a reference: a memory error in safe code.
+case implicit-mutable-borrow-variant
+file variant.tl
+(import stdlib.io)
+(import stdlib.string)
+
+(defenum Slot (Num (Array i64 2)) (Fn (Array (-> i64) 2)))
+(defenum Text (:lifetimes r) (Raw (Array i64 2)) (Str (Array (& r str) 2)))
+(defstruct Holder (n i64) (slots (Array Slot 1)))
+
+(define (two) : i64 2)
+(define (wreck [h : Holder]) (:cold) : unit
+  (let [s (slice-mut-view h.slots 0 1)] (set! (array-ref s 0) (Slot.Num (array 16 16)))))
+
+(define (function-payload) : i64
+  (let [a : (Array Slot 1) (array (Slot.Fn (array two two)))]
+    (match (array-ref a 0)
+      [(Fn x)
+        (let [s (slice-mut-view a 0 1)] (set! (array-ref s 0) (Slot.Num (array 16 16))))
+        ((array-ref x 1))]
+      [(Num _) 0])))
+(define (reference-payload) : i64
+  (let [t : String (string.append "y" "y")] [a (array (Text.Str (array (& t) (& t))))]
+    (match (array-ref a 0)
+      [(Str x)
+        (let [s (slice-mut-view a 0 1)] (set! (array-ref s 0) (Text.Raw (array 16 16))))
+        (string.string-length (array-ref x 1))]
+      [(Raw _) 0])))
+(define (callee-write) : i64
+  (let [h (Holder 1 (array (Slot.Fn (array two two))))]
+    (match (array-ref h.slots 0)
+      [(Fn x) (wreck h) ((array-ref x 1))]
+      [(Num _) 0])))
+
+(define (main) : i64
+  (io.println "function={} reference={} callee={}" (function-payload) (reference-payload) (callee-write))
+  0)
+end-file
+sh if [ "{{each}}" = source ]; then CCV_route=--no-prebuilt-stdlib; else CCV_route=; fi
+exec "{{compiler}}" build --opt-level {{opt}} {{route}} "{{dir}}/variant.tl" -o "{{dir}}/variant{{exe}}"
+exit 0
+exec "{{dir}}/variant{{exe}}"
+exit 0
+stdout contains function=2 reference=2 callee=2

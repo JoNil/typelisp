@@ -28213,7 +28213,8 @@
 ;;      `r` (`lower-snapshot-writes-root?`), and the function body contains no
 ;;      `ptr-addr-of`. Safe code can change a local only by naming it in a
 ;;      writing position: `set!`, `replace!`, a store, push or take into its
-;;      places and `(&mut r ...)`; call-site auto-borrowing is immutable, and
+;;      places, `(&mut r ...)` and a builtin that borrows its operand mutably
+;;      (`lower-place-write`); call-site auto-borrowing is immutable, and
 ;;      closures capture by value (SPEC 3.4, 3.10, 4.x). A read of `r` changes
 ;;      nothing. The one unnamed alias of a local is a raw address, excluded
 ;;      per body.
@@ -28223,6 +28224,70 @@
 ;; The scans are bounded; exhausting the budget answers "not proven".
 (define lower-snapshot-scan-budget : i64
   4096)
+
+;; What evaluating one expression writes itself, apart from its operands. A
+;; mutable borrow or an exposed address counts as a write of its place.
+(defenum LowerPlaceWrite
+  (None)
+  ;; The variable of this name.
+  (Name i64)
+  ;; The place this operand names.
+  (Place i64)
+  ;; The storage behind the box or reference this operand names, which keeps
+  ;; its own value.
+  (Behind i64)
+  ;; State the form binds or updates itself, which no operand shows.
+  (Hidden))
+
+;; The one classification of writing forms, which every scan for writes reads.
+;; It names every form, so a new one does not compile until it is classified.
+(define (lower-place-write
+  [ctx : (& tc_core.TcContext)]
+  [expr : (& ast.AstExpr)]) : LowerPlaceWrite
+  (match expr
+    [(Set name _) (Name name)]
+    [(or (Replace place _) (StructSet place _ _) (ArraySet place _ _)
+         (ArrayTake place _ _) (ArrayPush place _) (PtrAddrOf place)
+         (Borrow true _ place))
+      (Place place)]
+    [(or (BoxSet place _) (BoxTake place)) (Behind place)]
+    [(ArrayData place)
+      (if (lower-array-data-no-local-address? ctx place)
+        (None)
+        (Place place))]
+    ;; A builtin such as `slice-mut-view` borrows its operand as `(&mut ...)`
+    ;; does. Any other call takes values and shared borrows.
+    [(Call callee args)
+      (match (ast.ast-expr-segment-bases-get-unspanned
+        (tc_core.tc-context-expr-bases (deref ctx))
+        callee)
+        [(Var head)
+          (if (and (> args.len 0) (tc_core.tc-call-head-borrows-mutably? head))
+            (Place (ast.ast-expr-list-get args 0 -1))
+            (None))]
+        [_ (None)])]
+    [(or (Foreach _) (ForeachActive _ _) (SpmdReduce _) (SpmdScan _)
+         (SpmdCompact _) (WithResource _) (ForOwnedState _) (ForOwnedStep _))
+      (Hidden)]
+    ;; A raw pointer or a system call reaches a local only through an address,
+    ;; whose taking is the write above.
+    [(or (PtrWrite _ _) (Syscall _)) (None)]
+    [(or (Spanned _ _) (Literal _) (Var _) (Binary _ _ _) (Unary _ _) (If _ _ _)
+         (Let _) (Lambda _) (Tuple _) (TupleRef _ _) (Array _) (DynArray _)
+         (FixedMakeArray _ _) (MakeArray _ _) (MakeArrayUninit _ _)
+         (ArrayRef _ _) (StringRef _ _) (While _ _) (Begin _) (Unsafe _)
+         (Ann _ _) (Cast _ _) (Borrow false _ _) (Match _) (SpmdBroadcast _ _)
+         (SpmdShuffle _ _) (SpmdProgramIndex) (SpmdProgramCount) (StructGet _ _)
+         (WithRegion _ _) (WithEscape _ _) (WithScratch _) (InArena _ _) (Box _)
+         (BoxGet _) (TypeLiteral _) (Comptime _) (Quote _) (Quasiquote _)
+         (Unquote _) (UnquoteSplicing _) (BracketClause _) (Try _) (Return _)
+         (Break) (Continue) (PtrNull _) (PtrNullCheck _) (PtrRead _)
+         (PtrOffset _ _) (PtrCast _ _) (PtrToInt _) (IntToPtr _ _)
+         (StringData _) (StringFromBytes _ _) (BinaryData _) (ProgramArgc)
+         (ProgramArgv) (ProgramEnvp) (CpuIdEax _ _) (CpuIdEbx _ _)
+         (CpuIdEcx _ _) (CpuIdEdx _ _) (Xgetbv _) (MacroExpansion _ _ _)
+         (LaneValue _) (CloneOut _ _))
+      (None)]))
 
 (define (lower-snapshot-effect-free?
   [ctx : tc_core.TcContext]
@@ -28319,34 +28384,6 @@
           (match (& expr)
             ;; A read of `r` leaves it unchanged.
             [(ast.AstExpr.Var _) false]
-            [(ast.AstExpr.Set name value)
-              (or
-                (lower-snapshot-name-may-denote-root? (& ctx) name root)
-                (lower-snapshot-writes-root?
-                  ctx
-                  type-env
-                  value
-                  root
-                  budget
-                  moved?))]
-            [(or (ast.AstExpr.Replace place-box _)
-                 (ast.AstExpr.StructSet place-box _ _)
-                 (ast.AstExpr.ArraySet place-box _ _)
-                 (ast.AstExpr.ArrayTake place-box _ _)
-                 (ast.AstExpr.ArrayPush place-box _)
-                 (ast.AstExpr.BoxSet place-box _)
-                 (ast.AstExpr.BoxTake place-box)
-                 (ast.AstExpr.PtrAddrOf place-box))
-              (or
-                (lower-snapshot-place-roots-at? ctx type-env place-box root)
-                (lower-snapshot-writes-root-children?
-                  ctx
-                  type-env
-                  (ast.ast-expr-ref-child-ids (& expr))
-                  0
-                  root
-                  budget
-                  moved?))]
             [(ast.AstExpr.PtrRead p)
               (lower-snapshot-writes-root?
                 ctx
@@ -28355,33 +28392,26 @@
                 root
                 budget
                 moved?)]
-            [(ast.AstExpr.ArrayData p)
+            [_
               (or
-                (and
-                  (not (lower-array-data-no-local-address? (& ctx) p))
-                  (lower-snapshot-place-roots-at? ctx type-env p root))
-                (lower-snapshot-writes-root? ctx type-env p root budget moved?))]
-            [(ast.AstExpr.Borrow mutable? _ place-box)
-              (or
-                (and
-                  mutable?
-                  (lower-snapshot-place-roots-at? ctx type-env place-box root))
-                (lower-snapshot-writes-root?
-                  ctx
-                  type-env
-                  place-box
-                  root
-                  budget
-                  moved?))]
-            ;; Forms that bind or update state through payload fields other
-            ;; than expression children are not decomposed.
-            [(ast.AstExpr.Foreach _) true]
-            [(ast.AstExpr.SpmdReduce _) true]
-            [(ast.AstExpr.SpmdScan _) true]
-            [(ast.AstExpr.SpmdCompact _) true]
-            [(ast.AstExpr.WithResource _)
-              (or
-                (not moved?)
+                (match (lower-place-write (& ctx) (& expr))
+                  [(None) false]
+                  [(Name name)
+                    (lower-snapshot-name-may-denote-root? (& ctx) name root)]
+                  [(or (Place place) (Behind place))
+                    (lower-snapshot-place-roots-at? ctx type-env place root)]
+                  ;; Forms that bind or update state through payload fields
+                  ;; other than expression children are not decomposed.
+                  [(Hidden)
+                    (match (& expr)
+                      [(ast.AstExpr.WithResource _) (not moved?)]
+                      ;; A `for` over an owned array assigns only its hidden
+                      ;; state, a `foreach-active` only its own lane name.
+                      [(or (ast.AstExpr.ForOwnedState _)
+                           (ast.AstExpr.ForOwnedStep _)
+                           (ast.AstExpr.ForeachActive _ _))
+                        false]
+                      [_ true])])
                 (lower-snapshot-writes-root-children?
                   ctx
                   type-env
@@ -28389,18 +28419,7 @@
                   0
                   root
                   budget
-                  moved?))]
-            ;; A `for` over an owned array (`ForOwnedState`, `ForOwnedStep`)
-            ;; assigns only its hidden state.
-            [_
-              (lower-snapshot-writes-root-children?
-                ctx
-                type-env
-                (ast.ast-expr-child-ids expr)
-                0
-                root
-                budget
-                moved?)]))))))
+                  moved?))]))))))
 
 ;; Whether the place at `place-box` is storage of `root`: a name that may
 ;; denote it, through inline projections. A place reached through a
@@ -28684,8 +28703,9 @@
 ;; The set of names a function body may write through: every name mentioned in
 ;; the place operand of a place-writing form. The forms are `set!` (its target
 ;; name), `set!` of a field or element, `replace!`, box stores and takes,
-;; dynamic-array push/take, `(&mut place)` and `ptr-addr-of` (whose address
-;; could be written through). Any form not known to be write-free counts every
+;; dynamic-array push/take, `(&mut place)`, a builtin that borrows its operand
+;; mutably and `ptr-addr-of` (whose address could be written through):
+;; `lower-place-write`. Any form not known to be write-free counts every
 ;; name mentioned inside it as written. Safe code writes a binding's storage
 ;; only through such a form naming it, or through a raw address, which the
 ;; raw-address proof excludes separately; call-site auto-borrowing is
@@ -29114,6 +29134,14 @@
             (lower-body-proof-node-id! ctx right ce cl cw scan)))]
       [(ast.AstExpr.Call callee args)
         (unless
+          count-mentions?
+          (match (lower-place-write (& ctx) expr)
+            [(Place place)
+              (unless
+                (lower-written-roots-note-mentions-id! ctx place scan)
+                (return false))]
+            [_ unit]))
+        (unless
           (lower-body-proof-node-id! ctx callee ce cl cw scan)
           (return false))
         (for [index (iterator.range 0 args.len)]
@@ -29175,7 +29203,13 @@
            (ast.AstExpr.CpuIdEcx _ _) (ast.AstExpr.CpuIdEdx _ _)
            (ast.AstExpr.Xgetbv _) (ast.AstExpr.WithResource _))
         (set! cw (CountMentions))]
-      [_ unit])
+      [_
+        (match (lower-place-write (& ctx) expr)
+          [(None) unit]
+          [(Name name) (lower-body-proof-note-name! ctx name scan)]
+          [(or (Place place) (Behind place))
+            (unless count-mentions? (set! write-place place))]
+          [(Hidden) (set! cw (CountMentions))])])
     (when
       (and
         (>= write-place 0)
@@ -30389,22 +30423,14 @@
       [_
         (let
           [own : i64
-            (match (& expr)
-              [(Set target-name _)
+            (match (lower-place-write (& ctx) (& expr))
+              [(None) 0]
+              [(Name target-name)
                 (lower-call-arg-name-write-code name target-name)]
-              [(or (Replace place-box _) (StructSet place-box _ _)
-                   (ArraySet place-box _ _) (ArrayPush place-box _)
-                   (ArrayTake place-box _ _) (PtrAddrOf place-box))
+              [(Place place-box)
                 (lower-call-arg-place-write-code ctx name place-box)]
-              [(ArrayData place-box)
-                (if (lower-array-data-no-local-address? (& ctx) place-box)
-                  0
-                  (lower-call-arg-place-write-code ctx name place-box))]
-              [(Borrow mutable _ place-box)
-                (if mutable
-                  (lower-call-arg-place-write-code ctx name place-box)
-                  0)]
-              [_ 0])]
+              [(Behind _) 1]
+              [(Hidden) 0])]
           (if (= own 2)
             2
             (let
@@ -41730,6 +41756,8 @@
           origin
           "lower: imported SPMD helper does not have function type"))]))
 
+;; In a scalar loop, an imported `:spmd-callable` helper runs as the scalar
+;; variant its package ships. Every other helper is an ordinary call.
 (define (lower-spmd-scalar-call-maybe
   [scope : LowerExprScope]
   [state : LowerState]
@@ -41753,125 +41781,6 @@
           (LowerMaybeSpmdCall.Err message)]
         [(ResultLowerSpmdInlineHelper.Ok helper)
           (match helper
-            [(LowerSpmdInlineHelper.Some handle params ret body)
-              (let
-                [bound (lower-spmd-scalar-bound (& scope) state (& index) args)]
-                [pre-a (lower-spmd-scalar-call-analysis scope state)]
-                (if (and
-                  (lower-spmd-helper-out-of-line?-ref scope.ctx (& body))
-                  (>
-                    (lower-spmd-expr-list-lanes (& pre-a) index (& bound) args)
-                    0))
-                  (match (lower-call-args-as-needed
-                    scope
-                    state
-                    args
-                    (& (tc_core.tc-param-type-list scope.ctx (& params))))
-                    [(ResultLowerCallArgs.Ok args-state values writebacks)
-                      (match (lower-state-fresh-lambda-name args-state)
-                        [(LowerLambdaName.Name named-state hidden-name)
-                          (let
-                            [call-analysis : LowerSpmdAnalysis
-                              (lower-spmd-scalar-call-analysis
-                                scope
-                                named-state)]
-                            [call-args : ir.CompilerIrSpmdCallArgSeq
-                              (lower-spmd-call-args-from-values
-                                (& call-analysis)
-                                (& index)
-                                (& bound)
-                                args
-                                (& params)
-                                values)]
-                            [helper-function-state : CompilerLowerFunctionState
-                              (compiler-lower-function-state-new-with-stack
-                                (lower-state-owner named-state)
-                                (compiler-lower-function-state-inline-helper-stack
-                                  (lower-state-function-state named-state)))]
-                            [result-varying : bool
-                              (>
-                                (lower-spmd-direct-call-result-lanes
-                                  (& call-analysis)
-                                  index
-                                  (& bound)
-                                  func
-                                  args)
-                                0)]
-                            (match (let
-                              [helper-ctx : tc_core.TcContext
-                                (lower-spmd-helper-context scope.ctx handle)]
-                              (lower-with-state-caches
-                                named-state
-                                _owner-address
-                                saved-type-cache
-                                saved-names
-                                (lower-spmd-build-helper-function
-                                  helper-ctx
-                                  (tc_core.tc-spmd-inline-helper-env
-                                    helper-ctx
-                                    scope.type-env
-                                    (tc_core.tc-context-module helper-ctx)
-                                    (tc_core.tc-context-module-id helper-ctx))
-                                  saved-type-cache
-                                  helper-function-state
-                                  hidden-name
-                                  params
-                                  ret
-                                  result-varying
-                                  (lower-spmd-helper-body-id helper-ctx handle)
-                                  (ir.CompilerIrSpmdBackend.Scalar)
-                                  call-args
-                                  1
-                                  -1
-                                  -1
-                                  (lower-state-empty-spans named-state)
-                                  saved-names
-                                  (lower-state-mode named-state))))
-                              [(ResultLowerFunction.Ok functions helper-spans)
-                                (match (lower-spmd-generated-helper-abi
-                                  (& functions)
-                                  hidden-name)
-                                  [(ir.CompilerIrFunctionAbi.SpmdPrivate
-                                      helper-abi)
-                                    (match (lower-avx512-emit-spmd-call
-                                      scope.ctx
-                                      (lower-state-add-functions
-                                        named-state
-                                        functions
-                                        helper-spans)
-                                      hidden-name
-                                      (ir.CompilerIrSpmdBackend.Scalar)
-                                      (ir.CompilerIrValue.Bool true)
-                                      1
-                                      call-args
-                                      (deref result-ty)
-                                      result-varying
-                                      origin
-                                      (ir.CompilerIrSpmdCallOrigin.Private
-                                        helper-abi))
-                                      [(ResultLowerExpr.Ok
-                                          (LowerExpr.Expr call-state value ty))
-                                        (LowerMaybeSpmdCall.Some
-                                          (LowerExpr.Expr
-                                            (lower-apply-arg-writebacks
-                                              scope.ctx
-                                              call-state
-                                              writebacks)
-                                            value
-                                            ty))]
-                                      [(ResultLowerExpr.Err message)
-                                        (LowerMaybeSpmdCall.Err message)])]
-                                  [_
-                                    (LowerMaybeSpmdCall.Err
-                                      (lower-err-at-id
-                                        scope.ctx
-                                        origin
-                                        "lower: generated SPMD helper has no private ABI descriptor"))])]
-                              [(ResultLowerFunction.Err message)
-                                (LowerMaybeSpmdCall.Err message)]))])]
-                    [(ResultLowerCallArgs.Err message)
-                      (LowerMaybeSpmdCall.Err message)])
-                  (LowerMaybeSpmdCall.No)))]
             [(LowerSpmdInlineHelper.Imported
                 owner
                 version
@@ -41893,11 +41802,10 @@
                   args
                   (deref result-ty)
                   origin))]
-            [(or (LowerSpmdInlineHelper.No) (LowerSpmdInlineHelper.Scalar))
-              (LowerMaybeSpmdCall.No)])])]))
+            [_ (LowerMaybeSpmdCall.No)])])]))
 
-;; A call of a named function that no builtin claims: an SPMD scalar call, or
-;; a direct call of `lowered-name`.
+;; A call of a named function that no builtin claims: of an imported SPMD
+;; helper's scalar variant, or a direct call of `lowered-name`.
 (define (lower-call-ordinary
   [scope : LowerExprScope]
   [state : LowerState]
@@ -47950,26 +47858,12 @@
                               in-call?
                               budget
                               child-ids))))]
-                    [(or (ast.AstExpr.Replace place _)
-                         (ast.AstExpr.StructSet place _ _)
-                         (ast.AstExpr.ArraySet place _ _)
-                         (ast.AstExpr.ArrayTake place _ _)
-                         (ast.AstExpr.ArrayPush place _)
-                         (ast.AstExpr.BoxSet place _)
-                         (ast.AstExpr.BoxTake place)
-                         (ast.AstExpr.PtrAddrOf place)
-                         (ast.AstExpr.Borrow _ _ place))
+                    ;; A borrow can read the binding after a later write.
+                    [(ast.AstExpr.Borrow false _ place)
                       (when
                         (lower-alias-place-roots-at? proof place)
                         (return -1))
                       (set! writes? true)]
-                    [(ast.AstExpr.ArrayData place)
-                      (unless
-                        (lower-array-data-no-local-address? (& proof.ctx) place)
-                        (when
-                          (lower-alias-place-roots-at? proof place)
-                          (return -1))
-                        (set! writes? true))]
                     [(or (ast.AstExpr.PtrWrite _ _) (ast.AstExpr.Call _ _)
                          (ast.AstExpr.Syscall _))
                       (set! children-in-call? true)
@@ -48082,13 +47976,15 @@
                     [(ast.AstExpr.Lambda _)
                       (set! children-in-call? true)
                       (set! captures? true)]
-                    [(or (ast.AstExpr.Foreach _) (ast.AstExpr.SpmdReduce _)
-                         (ast.AstExpr.SpmdScan _) (ast.AstExpr.SpmdCompact _)
-                         (ast.AstExpr.WithResource _)
-                         (ast.AstExpr.ForOwnedState _)
-                         (ast.AstExpr.ForOwnedStep _))
-                      (return -1)]
-                    [_ unit])
+                    [_
+                      (match (lower-place-write (& proof.ctx) (& expr))
+                        [(None) unit]
+                        [(or (Place place) (Behind place))
+                          (when
+                            (lower-alias-place-roots-at? proof place)
+                            (return -1))
+                          (set! writes? true)]
+                        [(or (Name _) (Hidden)) (return -1)])])
                   (let
                     [start : i64 child-ids.len]
                     (ast.ast-expr-ref-child-ids-into! (& expr) child-ids)
@@ -58033,6 +57929,31 @@
     [v : i64 (lower-fresh-var-id state)]
     (Expr (lower-state-emit state (MaskNot v (deref src) lanes)) (Var v) (Bool))))
 
+;; Change the element width of lanes: `CompilerIrInstrVectorConvertPayload`.
+(define (lower-emit-vector-convert
+  [state : LowerState]
+  [low : (& ir.CompilerIrValue)]
+  [high : ir.CompilerIrMaybeValue]
+  [half : i64]
+  [lanes : i64]
+  [from : (& ast.AstType)]
+  [to : (& ast.AstType)]) : LowerExpr
+  (let
+    [v : i64 (lower-fresh-var-id state)]
+    (Expr
+      (lower-state-emit
+        state
+        (ir.ir-instr-vector-convert
+          v
+          (deref low)
+          high
+          half
+          lanes
+          (deref from)
+          (deref to)))
+      (Var v)
+      (deref to))))
+
 (define (lower-emit-mask-reduce
   [state : LowerState]
   [op : ir.CompilerIrMaskReduceOp]
@@ -60690,6 +60611,31 @@
           elem-ty
           location))]))
 
+;; Emit `plan` for the `piece-lanes` lanes of `map-site` from lane `offset` on, as a
+;; vector of `piece-ty`. `cache` holds array data only.
+(define (lower-emit-vector-map-piece
+  [map-site : (& LowerVectorMapSite)]
+  [state : LowerState]
+  [piece-ty : (& ast.AstType)]
+  [piece-lanes : i64]
+  [offset : i64]
+  [plan : (& LowerVectorMapValue)]
+  [cache : (& LowerVectorMapValueCache)]) : LowerVectorMapCachedEmit
+  (let
+    [piece-guards : checked.GuardedArrays
+      (checked.guarded-arrays-part
+        (& (lower-gang-element state (& map-site.guards) offset))
+        piece-lanes)]
+    [piece-site : LowerVectorMapSite
+      (lower-vector-map-site-piece map-site piece-guards offset)]
+    (lower-emit-vector-map-value
+      (& piece-site)
+      state
+      piece-ty
+      plan
+      (& (Vector (Full)))
+      (lower-clone-vector-map-value-cache cache))))
+
 ;; Emit `plan` for the full gang of `map-site` in narrower vector pieces of type
 ;; `piece-ty`. When `scratch-opt` is `Some`, each piece vector is spilled
 ;; contiguously into that frame scratch buffer, which holds the gang.
@@ -60704,44 +60650,37 @@
   (let
     [s : LowerState state]
     [lanes : i64 (checked.gang-lanes (& map-site.guards))]
-    [pieces : i64 (/ lanes piece-lanes)]
-    [piece-base-cache : LowerVectorMapValueCache
+    [piece-cache : LowerVectorMapValueCache
       (lower-vector-map-value-cache-array-data-only cache)]
-    (for [piece (iterator.range 0 pieces)]
+    (for [piece (iterator.range 0 (/ lanes piece-lanes))]
       (let
         [offset : i64 (* piece piece-lanes)]
-        [piece-guards : checked.GuardedArrays
-          (checked.guarded-arrays-part
-            (& (lower-gang-element s (& map-site.guards) offset))
-            piece-lanes)]
-        (let
-          [piece-site : LowerVectorMapSite
-            (lower-vector-map-site-piece map-site piece-guards offset)]
-          (match (lower-emit-vector-map-value
-            (& piece-site)
-            s
-            piece-ty
-            plan
-            (& (Vector (Full)))
-            (lower-clone-vector-map-value-cache (& piece-base-cache)))
-            [(Emit piece-state piece-vec _)
-              (set!
-                s
-                (match scratch-opt
-                  [(Some scratch)
-                    (lower-emit-active-store
-                      piece-state
-                      (&
-                        (lower-buffer-access
-                          scratch
-                          lanes
-                          offset
-                          piece-lanes
-                          (No)
-                          piece-ty))
-                      piece-vec
-                      piece-ty)]
-                  [(No) piece-state]))]))))
+        (match (lower-emit-vector-map-piece
+          map-site
+          s
+          piece-ty
+          piece-lanes
+          offset
+          plan
+          (& piece-cache))
+          [(Emit piece-state piece-vec _)
+            (set!
+              s
+              (match scratch-opt
+                [(Some scratch)
+                  (lower-emit-active-store
+                    piece-state
+                    (&
+                      (lower-buffer-access
+                        scratch
+                        lanes
+                        offset
+                        piece-lanes
+                        (No)
+                        piece-ty))
+                    piece-vec
+                    piece-ty)]
+                [(No) piece-state]))])))
     s))
 
 ;; Convert `lanes` scalar elements from `src-buf` (`from-ty`) into `dst-buf`
@@ -60925,8 +60864,9 @@
       cache)))
 
 ;; Emit a vector `Cast` from `from-ty` to `elem-ty`. Equal-width integer casts
-;; reinterpret the packed register at zero cost; width-changing casts convert
-;; through a frame scratch without reading past the lanes of `map-site`.
+;; reinterpret the packed register at zero cost; 64 to 32 bits narrows the two
+;; halves of the gang into one vector; other width-changing casts convert through a
+;; frame scratch without reading past the lanes of `map-site`.
 (define (lower-emit-vector-map-cast
   [map-site : (& LowerVectorMapSite)]
   [state : LowerState]
@@ -60951,6 +60891,51 @@
               src
               (& (Vector (Full)))
               cache)))
+        (when
+          (and
+            (= from-bytes 8)
+            (= dst-bytes 4)
+            (=
+              (checked.gang-lanes (& map-site.guards))
+              (*
+                2
+                (lower-simd-lanes-for-elem-type
+                  (lower-state-mode state)
+                  from-ty)))
+            (lower-integer-type? from-ty)
+            (lower-integer-type? elem-ty))
+          (let
+            [half-lanes : i64 (/ (checked.gang-lanes (& map-site.guards)) 2)]
+            [piece-cache : LowerVectorMapValueCache
+              (lower-vector-map-value-cache-array-data-only (& cache))]
+            (match (lower-emit-vector-map-piece
+              map-site
+              state
+              from-ty
+              half-lanes
+              0
+              src
+              (& piece-cache))
+              [(Emit low-state low _)
+                (match (lower-emit-vector-map-piece
+                  map-site
+                  low-state
+                  from-ty
+                  half-lanes
+                  half-lanes
+                  src
+                  (& piece-cache))
+                  [(Emit high-state high _)
+                    (match (lower-emit-vector-convert
+                      high-state
+                      (& low)
+                      (Some high)
+                      0
+                      (* 2 half-lanes)
+                      from-ty
+                      elem-ty)
+                      [(Expr converted vec _)
+                        (return (Emit converted vec cache))])])])))
         (let
           [s : LowerState state]
           [lanes : i64 (checked.gang-lanes (& map-site.guards))]
@@ -66485,117 +66470,84 @@
                           (lower-spmd-numeric-backend (lower-state-mode state)))))))]))]
         [(Err _) (lower-avx512-masked-unsupported ctx origin-id "this cast")]))))
 
+;; The mask of `lanes` lanes of the bool tree `expr-id`, from lane `offset` of the
+;; gang on, whose leaves compare `i64` elements: each vector of these gives a mask
+;; of its own lanes, and the halves are joined to the mask of the body's lanes.
+;; `active` is the part of the active mask for the same lanes.
 (define (lower-avx512-masked-i64-piece-bool-expr
   [m : (& LowerMaskedEmitCtx)]
   [state : LowerState]
   [expr-id : i64]
-  [i64-lanes : i64]) : ResultLowerExpr
+  [i64-lanes : i64]
+  [offset : i64]
+  [lanes : i64]
+  [active : ir.CompilerIrMaybeValue]) : ResultLowerExpr
   (let
-    [lanes : i64 (lower-mctx-lanes m)]
-    [pieces : i64 (/ lanes i64-lanes)]
     [s : LowerState state]
-    [result-buf : ir.CompilerIrValue Unit]
-    [piece-all-true : ir.CompilerIrValue Unit]
-    [full-all-true : ir.CompilerIrValue Unit]
-    [active-buf : ir.CompilerIrValue Unit]
-    [has-active : bool false]
-    (lower-spmd-bind-value!
-      s
-      result-buf
-      (try (lower-reserve-inline-storage s lanes (& (U64)))))
-    (lower-spmd-bind-value!
-      s
-      piece-all-true
-      (lower-emit-tail-mask s (& (I64 0)) (& (I64 i64-lanes)) i64-lanes))
-    (lower-spmd-bind-value!
-      s
-      full-all-true
-      (lower-emit-tail-mask s (& (I64 0)) (& (I64 lanes)) lanes))
-    (match (& m.active-mask)
-      [(Some parent-mask)
-        (set! has-active true)
-        (lower-spmd-bind-value!
-          s
-          active-buf
-          (try (lower-reserve-inline-storage s lanes (& (U64)))))
-        (set!
-          s
-          (lower-emit-active-store
-            s
-            (&
-              (lower-buffer-access
-                active-buf
-                lanes
-                0
-                lanes
-                (Some full-all-true)
-                (& (Bool))))
-            parent-mask
-            (& (Bool))))]
-      [(No) unit])
-    (lower-masked-load-cache-invalidate! s)
-    (for [piece (iterator.range 0 pieces)]
+    [halves : (Array ir.CompilerIrValue 2) (array Unit Unit)]
+    (when
+      (= lanes i64-lanes)
+      (lower-masked-load-cache-invalidate! s)
       (let
-        [offset : i64 (* piece i64-lanes)]
-        [piece-guards : checked.GuardedArrays
-          (checked.guarded-arrays-part
-            (& (lower-gang-element s (& m.site.guards) offset))
-            i64-lanes)]
-        [piece-active-mask : ir.CompilerIrMaybeValue (No)]
-        (when
-          has-active
-          (match (lower-emit-active-load
-            s
-            (&
-              (lower-buffer-access
-                active-buf
-                lanes
-                offset
-                i64-lanes
-                (Some piece-all-true)
-                (& (Bool))))
-            (& (Bool)))
-            [(Expr next-s pmask _)
-              (set! s next-s)
-              (set! piece-active-mask (Some pmask))]))
-        (let
-          [piece-m : LowerMaskedEmitCtx
-            (LowerMaskedEmitCtx
-              (LowerMaskedSpmdSite (lower-mctx-scope m) piece-guards)
-              (lower-id-set-empty)
-              (string.copy (& m.index))
-              piece-active-mask
-              -1)]
-          (match (lower-avx512-masked-expr (& piece-m) s expr-id)
-            [(Err message) (return (Err message))]
-            [(Ok (Expr next-s piece-mask _))
-              (set!
+        [piece-m : LowerMaskedEmitCtx
+          (LowerMaskedEmitCtx
+            (LowerMaskedSpmdSite
+              (lower-mctx-scope m)
+              (checked.guarded-arrays-part
+                (& (lower-gang-element s (& m.site.guards) offset))
+                lanes))
+            (lower-id-set-empty)
+            (string.copy (& m.index))
+            active
+            -1)]
+        [piece : LowerExpr
+          (try (lower-avx512-masked-expr (& piece-m) s expr-id))]
+        (match piece
+          [(Expr next-s mask _)
+            (lower-masked-load-cache-invalidate! next-s)
+            (return (Ok (Expr next-s mask (Bool))))])))
+    (for [half (iterator.range 0 2)]
+      (let
+        [half-lanes : i64 (/ lanes 2)]
+        [half-active : ir.CompilerIrMaybeValue (No)]
+        (match (& active)
+          [(Some mask)
+            (let
+              [part : ir.CompilerIrValue Unit]
+              (lower-spmd-bind-value!
                 s
-                (lower-emit-active-store
-                  next-s
-                  (&
-                    (lower-buffer-access
-                      result-buf
-                      lanes
-                      offset
-                      i64-lanes
-                      (Some piece-all-true)
-                      (& (Bool))))
-                  piece-mask
-                  (& (Bool))))]))
-        (lower-masked-load-cache-invalidate! s)))
-    (match (lower-emit-active-load
-      s
-      (&
-        (lower-buffer-access
-          result-buf
-          lanes
-          0
-          lanes
-          (Some full-all-true)
-          (& (Bool))))
-      (& (Bool)))
-      [(Expr next-s combined-mask _) (Ok (Expr next-s combined-mask (Bool)))])))
+                part
+                (lower-emit-vector-convert
+                  s
+                  mask
+                  (No)
+                  half
+                  half-lanes
+                  (& (Bool))
+                  (& (Bool))))
+              (set! half-active (Some part)))]
+          [(No) unit])
+        (match (try
+          (lower-avx512-masked-i64-piece-bool-expr
+            m
+            s
+            expr-id
+            i64-lanes
+            (+ offset (* half half-lanes))
+            half-lanes
+            half-active))
+          [(Expr next-s mask _)
+            (set! s next-s)
+            (set! (array-ref halves half) mask)])))
+    (Ok
+      (lower-emit-vector-convert
+        s
+        (& (array-ref halves 0))
+        (Some (array-ref halves 1))
+        0
+        lanes
+        (& (Bool))
+        (& (Bool))))))
 
 (define (lower-avx512-masked-expr
   [m : (& LowerMaskedEmitCtx)]
@@ -66678,7 +66630,10 @@
                   m
                   state
                   expr-id
-                  i64-lanes)))
+                  i64-lanes
+                  0
+                  lanes
+                  (deref (& m.active-mask)))))
             (when (!= status 3) (set! check-i64-piece false))))))
     (match (& unspanned)
       [(Literal lit)

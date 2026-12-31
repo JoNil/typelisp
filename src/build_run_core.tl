@@ -5790,15 +5790,17 @@
             target)
           (Ok active)))]))
 
-;; Enter the session of a package graph and settle its one stdlib: the root
-;; manifest, first in MANIFESTS, adds its stdlib roots for every package. When
-;; they override a bundled module, the whole graph reads the source stdlib, as
-;; under `--no-prebuilt-stdlib`: prebuilt code never links with a source copy of
-;; a module it was built from (#12393).
-(define (source-tool-enter-package-session!
+;; Settle a package graph's one stdlib route on OPTIONS and MANIFESTS: the root
+;; manifest, first in MANIFESTS, adds its stdlib roots for every package. Any
+;; package's custom stdlib cfg makes the whole graph read the source stdlib.
+;; When the roots override a bundled module, the whole graph reads the source
+;; stdlib, as under `--no-prebuilt-stdlib`: prebuilt code never links with a
+;; source copy of a module it was built from (#12393). Dependency manifests
+;; keep their own package's test dependency view.
+(define (source-tool-settle-package-route!
   [options : (&mut cli_option.CliCompileOptions)]
   [manifests : (__tl_dyn-array load.CompilerPackageManifestInput)])
-  (:cold) : load.CompilerCommandSession
+  (:cold) : (__tl_dyn-array load.CompilerPackageManifestInput)
   (when
     (> (array-length manifests) 0)
     (match (& (array-ref manifests 0).value)
@@ -5855,9 +5857,19 @@
         (& options.stdlib-roots.slots)
         (cli_svec.len (& options.stdlib-roots))
         (& options.paths.sysroot.environment-stdlib-root))))
-  (load.compiler-command-session-enter-with-manifests
-    (& options.paths)
-    manifests))
+  manifests)
+
+;; Enter the session of a package graph after settling its one stdlib route.
+(define (source-tool-enter-package-session!
+  [options : (&mut cli_option.CliCompileOptions)]
+  [manifests : (__tl_dyn-array load.CompilerPackageManifestInput)])
+  (:cold) : load.CompilerCommandSession
+  (let
+    [settled : (__tl_dyn-array load.CompilerPackageManifestInput)
+      (source-tool-settle-package-route! options manifests)]
+    (load.compiler-command-session-enter-with-manifests
+      (& options.paths)
+      settled)))
 
 (define (source-tool-build-package-deps-only!
   [manifest-path : (& str)]
