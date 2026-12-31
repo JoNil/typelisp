@@ -1028,6 +1028,35 @@
                       "\n    movq "
                       reg
                       ", %fs:tl_current_arena@tpoff")))))]
+          [(= cc 5)
+            (line2
+              "movq"
+              (str_cat.str-cat "%fs:" (string.copy sym-name) "@tpoff")
+              (reg-name dst 8))]
+          [(and (= cc 6) (= dst mir_obj.mir-no-reg))
+            (line2
+              "movq"
+              (reg-name src2 8)
+              (str_cat.str-cat "%fs:" (string.copy sym-name) "@tpoff"))]
+          [(= cc 6)
+            (str_cat.str-cat
+              (line2
+                "movq"
+                (str_cat.str-cat (string.copy sym-name) "@gottpoff(%rip)")
+                (reg-name dst 8))
+              "\n    "
+              (line2
+                "movq"
+                (reg-name src2 8)
+                (str_cat.str-cat "%fs:(" (reg-name dst 8) ")")))]
+          [(= cc 7)
+            (str_cat.str-cat
+              (line2 "movq" "%fs:0" (reg-name dst 8))
+              "\n    "
+              (line2
+                "addq"
+                (str_cat.str-cat "$" (string.copy sym-name) "@tpoff")
+                (reg-name dst 8)))]
           [else ""])]
       [(= opcode mir_obj.mir-op-rep-stosq) "rep stosq"]
       [(= opcode mir_obj.mir-op-atomic)
@@ -1814,7 +1843,7 @@
       (mark-symbol-name! interned (& fn-unit.symbol))
       (push-str!
         out
-        (if (mir_obj.mir-local-function? (& fn-unit.symbol))
+        (if fn-unit.local?
           ".section .text,\"xr\",discard,"
           ".section .text,\"xr\",one_only,"))
       (push-str! out (& fn-unit.symbol))
@@ -1959,10 +1988,7 @@
           (push-str! out (& fn-unit.readable-symbol))
           (push-nl! out))
         (when
-          (not
-            (or
-              (string.eq (& fn-sym) "__tl$c_entry")
-              (mir_obj.mir-local-function? (& fn-sym))))
+          (not fn-unit.local?)
           (push-str! out ".globl ")
           (push-str! out (& fn-sym))
           (push-nl! out)
@@ -2509,7 +2535,7 @@
       (push-str! out ".section .text,\"xr\",one_only,")
       (push-str! out key)
       (push-nl! out)]
-    [(Named name flags link)
+    [(Named name ty flags link)
       (push-str! out ".section ")
       (push-str! out name)
       (push-str! out ",\"")
@@ -2524,7 +2550,13 @@
           (when (!= (bit-and flags 1) 0) (push-char! out 'w'))
           (when (!= (bit-and flags 128) 0) (push-char! out 'o'))))
       (push-char! out '"')
-      (unless coff (push-str! out ",@progbits"))
+      (unless
+        coff
+        (push-str!
+          out
+          (if (= ty 14)
+            ",@init_array"
+            ",@progbits")))
       (when
         (> (string.string-length link) 0)
         (push-char! out ',')
@@ -2575,6 +2607,11 @@
         [(Global name)
           (mark-symbol-name! interned name)
           (push-str! out ".globl ")
+          (push-str! out name)
+          (push-nl! out)]
+        [(Weak name)
+          (mark-symbol-name! interned name)
+          (push-str! out ".weak ")
           (push-str! out name)
           (push-nl! out)]
         [(Hidden name)

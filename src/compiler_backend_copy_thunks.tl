@@ -334,6 +334,8 @@
       0
       0
       0)
+    (set! b.local? true)
+    (set! b.keep-shape? true)
     (mir_obj.mir-fn-builder-commit!
       sink
       (& (str_cat.str-cat "tl_copy_chunks_" (string.int->string index)))
