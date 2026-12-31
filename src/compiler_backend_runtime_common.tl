@@ -1,6 +1,7 @@
 ;; compiler_backend_runtime_common.tl - Target-neutral backend runtime recipes.
 (import stdlib.string)
 (import compiler_str_cat as str_cat)
+(import compiler_x64_mir_object as mir_obj)
 
 (defstruct CompilerBackendRuntimeFeatures
   (alloc bool)
@@ -50,23 +51,69 @@
 (define (compiler-backend-runtime-arena-debug-text? [_arena-debug : bool]) : bool
   (cfg (any compiler-arena-debug test) _arena-debug false))
 
-(define (compiler-backend-runtime-arena-poison-data [arena-debug : bool]) : String
-  (str_cat.str-cat
-    "    .section .bss
-    .balign 8
-.L_tl_arena_poison_enabled:
-    .zero 8
-.L_tl_arena_spare:
-    .zero 8
+;; Runtime data is leading data of the object unit: it is laid out ahead of the
+;; runtime's text.
+(define (compiler-backend-runtime-end-data!
+  [sink : mir_obj.MirDataSinkHandle]
+  [section : mir_obj.MirSectionSpec]
+  [start : i64]) : unit
+  (mir_obj.mir-data-sink-end-unit! sink (& section) -1 start))
 
-"
-    (if arena-debug
-      "    .balign 8
-.L_tl_arena_debug_roots:
-    .zero 32768
+(define (compiler-backend-runtime-global-label!
+  [sink : mir_obj.MirDataSinkHandle]
+  [name : (& str)]) : unit
+  (mir_obj.mir-data-sink-push-global! sink name)
+  (mir_obj.mir-data-sink-push-label! sink name))
 
-"
-      "")))
+;; A COFF runtime keeps its constants in a section of this name.
+(define (compiler-backend-runtime-rodata-section
+  [sink : mir_obj.MirDataSinkHandle]) : mir_obj.MirSectionSpec
+  (if (mir_obj.mir-data-sink-coff? sink)
+    (Named ".rodata" 1 1 "")
+    (Rodata)))
+
+;; An aligned cell of SIZE zero bytes.
+(define (compiler-backend-runtime-emit-bss!
+  [sink : mir_obj.MirDataSinkHandle]
+  [name : (& str)]
+  [size : i64]) : unit
+  (let
+    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    (mir_obj.mir-data-sink-push-align! sink 8)
+    (mir_obj.mir-data-sink-push-label! sink name)
+    (mir_obj.mir-data-sink-push-zero! sink size)
+    (compiler-backend-runtime-end-data! sink (Bss) start)))
+
+(define (compiler-backend-runtime-emit-message!
+  [sink : mir_obj.MirDataSinkHandle]
+  [name : (& str)]
+  [text : (& str)]) : unit
+  (let
+    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    [raw : i64 (mir_obj.mir-data-sink-append-raw-str! sink text)]
+    (mir_obj.mir-data-sink-push-label! sink name)
+    (mir_obj.mir-data-sink-push-bytes! sink raw (string.string-length text))
+    (compiler-backend-runtime-end-data!
+      sink
+      (compiler-backend-runtime-rodata-section sink)
+      start)))
+
+;; The quarantine leaf (64) starts a program with poisoning on.
+(define (compiler-backend-runtime-emit-poison-data!
+  [sink : mir_obj.MirDataSinkHandle]
+  [features : (& CompilerBackendRuntimeFeatures)]) : unit
+  (if (compiler-backend-runtime-features-leaf? features 64)
+    (let
+      [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-label! sink ".L_tl_arena_poison_enabled")
+      (mir_obj.mir-data-sink-push-word-const! sink 1 8)
+      (compiler-backend-runtime-end-data! sink (Data) start))
+    (compiler-backend-runtime-emit-bss! sink ".L_tl_arena_poison_enabled" 8))
+  (compiler-backend-runtime-emit-bss! sink ".L_tl_arena_spare" 8)
+  (when
+    (compiler-backend-runtime-arena-debug-text? features.arena-debug)
+    (compiler-backend-runtime-emit-bss! sink ".L_tl_arena_debug_roots" 32768)))
 
 ;; The process keeps one destroyed arena mapped in `.L_tl_arena_spare` for the
 ;; next `tl_arena_make`. Only an arena of one segment that never outgrew its
@@ -379,92 +426,80 @@ tl_arena_debug_retire_protected:
     "_SFX"
     suffix))
 
-(define (compiler-backend-runtime-startup-profile-data [startup-profile : bool]) : String
-  (if startup-profile
-    "    .section .bss
-    .balign 8
-.L_tl_startup_profile_process_entry_tick:
-    .zero 8
-.L_tl_startup_profile_timespec:
-    .zero 16
-
-"
-    ""))
-
-(define (compiler-backend-runtime-region-reset-data) : String
-  "    .section .rodata
-.L_tl_region_reset_msg:
-    .byte 116,108,58,32,105,110,118,97,108,105,100,32,114,101,103,105,111,110,32,109,97,114,107,10
-    .set .L_tl_region_reset_msg_len, . - .L_tl_region_reset_msg
-
-")
-
-(define (compiler-backend-runtime-entry-data) : String
-  "    .data
-    .balign 8
-    .globl __tl_argc
-__tl_argc:
-.L_tl_argc:
-    .quad 0
-    .globl __tl_argv
-__tl_argv:
-.L_tl_argv:
-    .quad 0
-
-    .data
-    .balign 8
-    .globl __tl_envp
-__tl_envp:
-.L_tl_envp:
-    .quad 0
-
-")
+(define (compiler-backend-runtime-emit-entry-data!
+  [sink : mir_obj.MirDataSinkHandle]) : unit
+  (let
+    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    (mir_obj.mir-data-sink-push-align! sink 8)
+    (for [name (array "_tl_argc" "_tl_argv" "_tl_envp")]
+      (compiler-backend-runtime-global-label!
+        sink
+        (& (str_cat.str-cat "_" name)))
+      (mir_obj.mir-data-sink-push-label! sink (& (str_cat.str-cat ".L" name)))
+      (mir_obj.mir-data-sink-push-word-const! sink 0 8))
+    (compiler-backend-runtime-end-data! sink (Data) start)))
 
 ;; The private root uses the ordinary arena header, with a separate static
 ;; buffer. Its Windows committed bound equals capacity: exhaustion grows a new
 ;; segment rather than trying to commit image storage. Linux ignores that word.
-(define (compiler-backend-runtime-global-data
+(define (compiler-backend-runtime-emit-global-data!
+  [sink : mir_obj.MirDataSinkHandle]
   [features : (& features CompilerBackendRuntimeFeatures)]
-  [member? : bool]) : String
-  (if (and features.alloc (compiler-backend-runtime-features-leaf? features 32))
-    (str_cat.str-cat
-      "    .section .data\n    .balign 8\n"
-      (if member?
-        "    .globl __tl_global_aggregate_arena\n__tl_global_aggregate_arena:\n"
-        "")
-      ".L_tl_global_aggregate_arena:
-    .quad 0
-    .quad .L_tl_global_aggregate_storage
-    .quad .L_tl_global_aggregate_storage
-    .quad .L_tl_global_aggregate_storage_end
-    .quad 0
-    .quad .L_tl_global_aggregate_arena
-    .quad 1
-    .quad .L_tl_global_aggregate_arena
-    .quad .L_tl_global_aggregate_storage_end
-    .section .bss
-    .balign 4096
-.L_tl_global_aggregate_storage:
-    .zero 4096
-.L_tl_global_aggregate_storage_end:
+  [member? : bool]) : unit
+  (when
+    (and features.alloc (compiler-backend-runtime-features-leaf? features 32))
+    (let
+      [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+      [arena : String ".L_tl_global_aggregate_arena"]
+      [storage : String ".L_tl_global_aggregate_storage"]
+      [end : String ".L_tl_global_aggregate_storage_end"]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (when
+        member?
+        (compiler-backend-runtime-global-label!
+          sink
+          "__tl_global_aggregate_arena"))
+      (mir_obj.mir-data-sink-push-label! sink (& arena))
+      (mir_obj.mir-data-sink-push-word-const! sink 0 8)
+      (mir_obj.mir-data-sink-push-word-symbol! sink (& storage) 0 8)
+      (mir_obj.mir-data-sink-push-word-symbol! sink (& storage) 0 8)
+      (mir_obj.mir-data-sink-push-word-symbol! sink (& end) 0 8)
+      (mir_obj.mir-data-sink-push-word-const! sink 0 8)
+      (mir_obj.mir-data-sink-push-word-symbol! sink (& arena) 0 8)
+      (mir_obj.mir-data-sink-push-word-const! sink 1 8)
+      (mir_obj.mir-data-sink-push-word-symbol! sink (& arena) 0 8)
+      (mir_obj.mir-data-sink-push-word-symbol! sink (& end) 0 8)
+      (compiler-backend-runtime-end-data! sink (Data) start)
+      (let
+        [bss : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+        (mir_obj.mir-data-sink-push-align! sink 4096)
+        (mir_obj.mir-data-sink-push-label! sink (& storage))
+        (mir_obj.mir-data-sink-push-zero! sink 4096)
+        (mir_obj.mir-data-sink-push-label! sink (& end))
+        (compiler-backend-runtime-end-data! sink (Bss) bss)))))
 
-")
-    ""))
-
-(define (compiler-backend-runtime-common-data
+(define (compiler-backend-runtime-emit-common-data!
+  [sink : mir_obj.MirDataSinkHandle]
   [features : (& features CompilerBackendRuntimeFeatures)]
-  [member? : bool]
-  [arena-data : String]) : String
-  (str_cat.str-cat
-    arena-data
-    (compiler-backend-runtime-global-data features member?)
-    (compiler-backend-runtime-startup-profile-data features.startup-profile)
-    (if features.region-reset
-      (compiler-backend-runtime-region-reset-data)
-      "")
-    (if member?
-      ""
-      (compiler-backend-runtime-entry-data))))
+  [member? : bool]) : unit
+  (compiler-backend-runtime-emit-global-data! sink features member?)
+  (when
+    features.startup-profile
+    (compiler-backend-runtime-emit-bss!
+      sink
+      ".L_tl_startup_profile_process_entry_tick"
+      8)
+    (compiler-backend-runtime-emit-bss!
+      sink
+      ".L_tl_startup_profile_timespec"
+      16))
+  (when
+    features.region-reset
+    (compiler-backend-runtime-emit-message!
+      sink
+      ".L_tl_region_reset_msg"
+      "tl: invalid region mark\n"))
+  (unless member? (compiler-backend-runtime-emit-entry-data! sink)))
 
 ;; Implicit global storage must survive the caller's temporary arena. The
 ;; private atomic root starts with one static page and reuses ordinary arena
@@ -682,19 +717,29 @@ tl_startup_profile_process_entry_tick:
 ;; `tl_arena_set` stores it for 0, so arena handles keep 0 for "none". Every thread installs it before its first
 ;; allocation, so no reader tests for 0; allocators test the null bit only on
 ;; the shared-arena branch the shared bit already sent them to.
-(define (compiler-backend-runtime-null-arena-data [in-bss : bool]) : String
-  (str_cat.str-cat
+(define (compiler-backend-runtime-emit-null-arena!
+  [sink : mir_obj.MirDataSinkHandle]
+  [in-bss : bool]) : unit
+  (let
+    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    (mir_obj.mir-data-sink-push-align! sink 8)
+    (compiler-backend-runtime-global-label! sink "__tl_null_arena")
+    (mir_obj.mir-data-sink-push-label! sink ".L_tl_null_arena")
     (if in-bss
-      "    .section .bss\n"
-      "    .section .rodata\n")
-    "    .balign 8
-    .globl __tl_null_arena
-__tl_null_arena:
-.L_tl_null_arena:
-"
-    (if in-bss
-      "    .zero 64\n\n"
-      "    .quad 0, 0, 0, 0, 0, 0, 17, 0\n\n")))
+      (begin
+        (mir_obj.mir-data-sink-push-zero! sink 64)
+        (compiler-backend-runtime-end-data! sink (Bss) start))
+      (begin
+        (compiler-backend-runtime-null-arena-words! sink)
+        (compiler-backend-runtime-end-data!
+          sink
+          (compiler-backend-runtime-rodata-section sink)
+          start)))))
+
+(define (compiler-backend-runtime-null-arena-words!
+  [sink : mir_obj.MirDataSinkHandle]) : unit
+  (for [word (array (cast 0 : i64) 0 0 0 0 0 17 0)]
+    (mir_obj.mir-data-sink-push-word-const! sink word 8)))
 
 (define (compiler-backend-runtime-fast-alloc-function
   [current-arena-load : (& current-arena-load str)]

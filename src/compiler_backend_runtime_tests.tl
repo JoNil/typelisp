@@ -4,6 +4,7 @@
 (import compiler_backend_runtime_linux as runtime_linux)
 (import compiler_backend_runtime_windows as runtime_windows)
 (import compiler_backend_state as be_state)
+(import compiler_backend_test_support as test_support)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_str_cat as str_cat)
@@ -163,9 +164,17 @@
     [features : runtime_common.CompilerBackendRuntimeFeatures
       (compiler-backend-runtime-test-full-features)]
     [linux : String
-      (runtime_linux.compiler-backend-runtime-data (& features) false false)]
+      (test_support.compiler-backend-runtime-data-text
+        (be_state.CompilerBackendTarget.Linux)
+        (& features)
+        false
+        false)]
     [windows : String
-      (runtime_windows.compiler-backend-runtime-data (& features) false)]
+      (test_support.compiler-backend-runtime-data-text
+        (be_state.CompilerBackendTarget.Windows)
+        (& features)
+        false
+        false)]
     [header : String
       ".L_tl_global_aggregate_arena:
     .quad 0
@@ -177,7 +186,7 @@
     .quad 1
     .quad .L_tl_global_aggregate_arena
     .quad .L_tl_global_aggregate_storage_end
-    .section .bss
+.section .bss
     .balign 4096
 .L_tl_global_aggregate_storage:
     .zero 4096
@@ -185,7 +194,9 @@
     (test.assert-true
       (and
         (string.contains (& linux) (& header))
-        (string.contains (& windows) (& header)))
+        (string.contains
+          (& windows)
+          (& (string.replace header ".section .bss\n" ".section .bss,\"bw\"\n"))))
       "both targets start with a fully committed atomic page and a self-owned root")))
 
 (test
@@ -227,17 +238,41 @@
     [full : runtime_common.CompilerBackendRuntimeFeatures
       (compiler-backend-runtime-test-full-features)]
     [linux-min-data : String
-      (runtime_linux.compiler-backend-runtime-data (& minimal) false false)]
+      (test_support.compiler-backend-runtime-data-text
+        (be_state.CompilerBackendTarget.Linux)
+        (& minimal)
+        false
+        false)]
     [linux-freestanding-data : String
-      (runtime_linux.compiler-backend-runtime-data (& minimal) true false)]
+      (test_support.compiler-backend-runtime-data-text
+        (be_state.CompilerBackendTarget.Linux)
+        (& minimal)
+        true
+        false)]
     [linux-member-data : String
-      (runtime_linux.compiler-backend-runtime-data (& minimal) true true)]
+      (test_support.compiler-backend-runtime-data-text
+        (be_state.CompilerBackendTarget.Linux)
+        (& minimal)
+        true
+        true)]
     [windows-min-data : String
-      (runtime_windows.compiler-backend-runtime-data (& minimal) false)]
+      (test_support.compiler-backend-runtime-data-text
+        (be_state.CompilerBackendTarget.Windows)
+        (& minimal)
+        false
+        false)]
     [linux-full-data : String
-      (runtime_linux.compiler-backend-runtime-data (& full) false false)]
+      (test_support.compiler-backend-runtime-data-text
+        (be_state.CompilerBackendTarget.Linux)
+        (& full)
+        false
+        false)]
     [windows-full-data : String
-      (runtime_windows.compiler-backend-runtime-data (& full) false)]
+      (test_support.compiler-backend-runtime-data-text
+        (be_state.CompilerBackendTarget.Windows)
+        (& full)
+        false
+        false)]
     [linux-min-functions : String
       (runtime_linux.compiler-backend-runtime-functions-for-executable
         (& minimal)
@@ -256,12 +291,6 @@
       (runtime_windows.compiler-backend-runtime-functions-for-executable
         (& full)
         true)]
-    [linux-externs : String
-      (runtime_linux.compiler-backend-runtime-externs (& full))]
-    [windows-min-externs : String
-      (runtime_windows.compiler-backend-runtime-externs (& minimal))]
-    [windows-full-externs : String
-      (runtime_windows.compiler-backend-runtime-externs (& full))]
     [linux-ordinary-alloc : String
       (runtime_linux.compiler-backend-runtime-linux-alloc-functions-base
         false
@@ -319,16 +348,16 @@
         (and
           (compiler-backend-runtime-test-contains?
             (& linux-min-data)
-            "    .section .tdata,\"awT\",@progbits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .quad .L_tl_null_arena\n    .globl tl_thread_local_word\ntl_thread_local_word:\n    .zero 8\n")
+            ".section .tdata,\"awT\",@progbits\n    .balign 8\n.globl tl_current_arena\ntl_current_arena:\n    .quad .L_tl_null_arena\n.globl tl_thread_local_word\ntl_thread_local_word:\n    .zero 8\n")
           (compiler-backend-runtime-test-contains?
             (& linux-full-data)
-            "tl_current_arena:\n    .quad .L_tl_null_arena\n    .globl tl_thread_local_word\ntl_thread_local_word:\n    .zero 8\n    .globl tl_backtrace_stack_low\n")
+            "tl_current_arena:\n    .quad .L_tl_null_arena\n.globl tl_thread_local_word\ntl_thread_local_word:\n    .zero 8\n.globl tl_backtrace_stack_low\n")
           (compiler-backend-runtime-test-contains?
             (& linux-freestanding-data)
-            "    .section .tbss,\"awT\",@nobits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .zero 8\n    .globl tl_thread_local_word\ntl_thread_local_word:\n    .zero 8\n")
+            ".section .tbss,\"awT\",@nobits\n    .balign 8\n.globl tl_current_arena\ntl_current_arena:\n    .zero 8\n.globl tl_thread_local_word\ntl_thread_local_word:\n    .zero 8\n")
           (compiler-backend-runtime-test-contains?
             (& linux-member-data)
-            "    .weak tl_current_arena\ntl_current_arena:\n    .quad __tl_null_arena\n    .weak tl_thread_local_word\ntl_thread_local_word:\n    .zero 8\n"))
+            ".weak tl_current_arena\ntl_current_arena:\n    .quad __tl_null_arena\n.weak tl_thread_local_word\ntl_thread_local_word:\n    .zero 8\n"))
         "every Linux layout keeps the private word directly after the arena slot")
       (test.assert-true
         (not
@@ -382,15 +411,25 @@
           (& windows-full-data)
           ".L_tl_region_reset_msg")
         "full Windows data emits region-reset diagnostics")
-      (test.assert-true
-        (and
-          (compiler-backend-runtime-test-contains?
-            (& windows-min-data)
-            "typelisp runtime: 1 GiB main-stack reservation failed")
-          (compiler-backend-runtime-test-contains?
-            (& windows-min-data)
-            "typelisp runtime: stack overflow"))
-        "minimal Windows data keeps the main-stack diagnostics")
+      (let
+        [unit-out
+          (test_support.compiler-backend-runtime-data-unit
+            (be_state.CompilerBackendTarget.Windows)
+            (& minimal)
+            false
+            false)]
+        (match (mir_obj.mir-object-unit-assemble (& unit-out) false)
+          [(Ok object)
+            (test.assert-true
+              (and
+                (string.contains
+                  (& object.bytes)
+                  "typelisp runtime: 1 GiB main-stack reservation failed\n")
+                (string.contains
+                  (& object.bytes)
+                  "typelisp runtime: stack overflow\n"))
+              "minimal Windows data keeps the main-stack diagnostics")]
+          [(Err reason) (test.assert-true false reason)]))
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& linux-min-functions)
@@ -874,44 +913,47 @@
             "debug mode preserves the atomic 1/3 lock protocol"))
         unit)
       (test.assert-true
-        (string.eq linux-externs "")
+        (not
+          (compiler-backend-runtime-test-contains?
+            (& linux-full-data)
+            ".extern"))
         "Linux leaf has no backend runtime extern set")
       (test.assert-true
         (compiler-backend-runtime-test-contains?
-          (& windows-min-externs)
+          (& windows-min-data)
           ".extern WriteFile")
         "minimal Windows externs keep startup failure write support")
       (test.assert-true
         (and
           (compiler-backend-runtime-test-contains?
-            (& windows-min-externs)
+            (& windows-min-data)
             ".extern ConvertThreadToFiber")
           (compiler-backend-runtime-test-contains?
-            (& windows-min-externs)
+            (& windows-min-data)
             ".extern CreateFiberEx")
           (compiler-backend-runtime-test-contains?
-            (& windows-min-externs)
+            (& windows-min-data)
             ".extern SwitchToFiber")
           (compiler-backend-runtime-test-contains?
-            (& windows-min-externs)
+            (& windows-min-data)
             ".extern SetThreadStackGuarantee")
           (compiler-backend-runtime-test-contains?
-            (& windows-min-externs)
+            (& windows-min-data)
             ".extern SetUnhandledExceptionFilter"))
         "minimal Windows externs include the fiber stack API")
       (test.assert-true
         (compiler-backend-runtime-test-contains?
-          (& windows-full-externs)
+          (& windows-full-data)
           ".extern QueryPerformanceCounter")
         "full Windows externs include the entry clock dependency")
       (test.assert-true
         (and
           (not
             (compiler-backend-runtime-test-contains?
-              (& windows-min-externs)
+              (& windows-min-data)
               ".extern TlsAlloc"))
           (compiler-backend-runtime-test-contains?
-            (& windows-full-externs)
+            (& windows-full-data)
             ".extern TlsAlloc")
           (not
             (compiler-backend-runtime-test-contains?
@@ -919,7 +961,7 @@
               "tl_profile_tls_offset:"))
           (compiler-backend-runtime-test-contains?
             (& windows-full-data)
-            "tl_profile_tls_offset:\n    .zero 4\n    .balign 8\ntl_profile_main_counters:\n    .zero 24")
+            "tl_profile_tls_offset:\n    .zero 4\n.section .bss,\"bw\"\n    .balign 8\ntl_profile_main_counters:\n    .zero 24")
           (not
             (compiler-backend-runtime-test-contains?
               (& windows-min-functions)
@@ -935,7 +977,7 @@
             "movl tl_profile_tls_offset(%rip), %ecx")
           (compiler-backend-runtime-test-contains?
             (& linux-full-data)
-            "tl_backtrace_stack_high:\n    .zero 8\n    .globl tl_profile_alloc_total_bytes\ntl_profile_alloc_total_bytes:\n    .zero 8")
+            "tl_backtrace_stack_high:\n    .zero 8\n.globl tl_profile_alloc_total_bytes\ntl_profile_alloc_total_bytes:\n    .zero 8")
           (compiler-backend-runtime-test-contains?
             (& linux-full-functions)
             "%fs:tl_profile_alloc_total_bytes@tpoff")

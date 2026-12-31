@@ -5468,9 +5468,7 @@ entry:
 (define (compiler-backend-final-windows-stack-probe-ok?) : bool
   (match (mir_obj.mir-object-unit-assemble
     (&
-      (runtime_windows.compiler-backend-runtime-windows-stack-probe-unit
-        ""
-        false))
+      (runtime_windows.compiler-backend-runtime-windows-stack-probe-unit false))
     false)
     [(Err message) (io.panic message)]
     [(Ok object)
@@ -17626,7 +17624,7 @@ entry:
     ;; needs no `.tdata` initial value.
     (has
       ".section .tbss,\"awT\",@nobits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .zero 8\n"
-      "    .section .bss\n    .balign 8\n    .globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"
+      "    .balign 8\n.globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"
       "_tl_start:\n    movb $17, .L_tl_null_arena+48(%rip)\n"
       "    leaq .L_tl_null_arena(%rip), %rsi\n    movq %rsi, %fs:tl_current_arena@tpoff\n    ret\n"
       "tl_thread_init:\n"
@@ -19993,39 +19991,44 @@ entry:
         (compiler-backend-runtime-helper-full-plan)
         false)]
     [freestanding : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Linux)
-        release-features
-        true)]
+        (& release-features)
+        true
+        false)]
     [freestanding-debug : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Linux)
-        debug-features
-        true)]
+        (& debug-features)
+        true
+        false)]
     [hosted : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Linux)
-        release-features
+        (& release-features)
+        false
         false)]
     [win-freestanding : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Windows)
-        release-features
-        true)]
+        (& release-features)
+        true
+        false)]
     [win-debug : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Windows)
-        debug-features
-        true)]
+        (& debug-features)
+        true
+        false)]
     [bss-null : String
-      "    .section .bss\n    .balign 8\n    .globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"]
+      "    .balign 8\n.globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"]
     [rodata-null : String
-      "    .section .rodata\n    .balign 8\n    .globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .quad 0, 0, 0, 0, 0, 0, 17, 0\n"]
+      "    .balign 8\n.globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad 17\n    .quad 0\n"]
     (and
       (not (string.contains (& freestanding) ".tdata"))
       (string.contains
         (& freestanding)
-        "    .section .tbss,\"awT\",@nobits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .zero 8\n")
+        ".section .tbss,\"awT\",@nobits\n    .balign 8\n.globl tl_current_arena\ntl_current_arena:\n    .zero 8\n")
       (string.contains (& freestanding) (& bss-null))
       (string.contains (& win-freestanding) (& bss-null))
       (string.contains (& freestanding-debug) (& rodata-null))
@@ -20033,7 +20036,7 @@ entry:
       (string.contains (& hosted) (& rodata-null))
       (string.contains
         (& hosted)
-        "    .section .tdata,\"awT\",@progbits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .quad .L_tl_null_arena\n"))))
+        ".section .tdata,\"awT\",@progbits\n    .balign 8\n.globl tl_current_arena\ntl_current_arena:\n    .quad .L_tl_null_arena\n"))))
 
 (test
   backend-freestanding-arena-tbss

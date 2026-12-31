@@ -44,8 +44,8 @@
   (CoffComdatData String)
   (CoffComdatBss String)
   (CoffComdatText String)
-  ;; An initialized section by name, ELF section type and section flags; an ELF
-  ;; SHF_LINK_ORDER one (flag 128) with the section it follows.
+  ;; A section by name, ELF section type and section flags; an ELF SHF_LINK_ORDER
+  ;; one (flag 128) with the section it follows.
   (Named String i64 i64 String)
   (NoSection))
 
@@ -670,6 +670,10 @@
 (define (mir-data-sink-home-arena [ptr : (MutPtr MirDataSinkData)]) : arena.Arena
   (unsafe
     (arena.from-raw-handle (deref ptr).home-arena)))
+
+(define (mir-data-sink-coff? [handle : MirDataSinkHandle]) : bool
+  (unsafe
+    (deref (mir-data-sink-ptr handle)).coff))
 
 (define (mir-data-sink-raw-len [handle : MirDataSinkHandle]) : i64
   (unsafe
