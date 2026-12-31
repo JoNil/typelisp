@@ -650,7 +650,7 @@
           2
           "f=%6:(CFunc nullable (-> SretValue))"
           (private-body "%4 = call_c* %6([sret arg 0] %3) : (-> u64 u64)")
-          -1))
+          1))
       17]
     [(not
         (case?
@@ -738,8 +738,8 @@
           6
           ""
           (private-body
-            "%6 = load &@make : (CFunc non-null (-> SretValue))\n%4 = call_c* %6([sret arg 0] %3) : (-> u64 u64)")
-          -1))
+            "%6 = load &@make : (CFunc nullable (-> SretValue))\n%4 = call_c* %6([sret arg 0] %3) : (-> u64 u64)")
+          1))
       37]
     [(not
         (case?
