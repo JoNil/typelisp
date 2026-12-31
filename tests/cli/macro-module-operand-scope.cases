@@ -25,6 +25,7 @@ file g.tl
     (define (get) : i64 ,v)))
 end-file
 file main.tl
+(import stdlib.string)
 (import g)
 (define (helper) : i64 2)
 (define k : i64 3)
@@ -256,6 +257,7 @@ file g.tl
     (define (get) : i64 (,v "hello"))))
 end-file
 file main.tl
+(import stdlib.string)
 (import g)
 (import (g.mk-bare-fn helper) as mf)
 (import (g.mk-bare-type P) as mt)

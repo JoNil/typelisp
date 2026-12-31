@@ -313,7 +313,7 @@ exit 80
 # macro expands: in expressions, nested macros, declaration and module outputs
 # and inside a dependency. An operand keeps the caller's meaning.
 case string-helper-macro-template
-each char_at string_ref eq string_eq string_eqq length append nested decls module module_own item renamed local operand operand_both operand_only dependency
+each char_at string_ref eq string_eq string_eqq length append nested decls module module_own item renamed local operand operand_both operand_only operand_kept dependency
 file char_at_mac.tl
 (import stdlib.string)
 
@@ -536,6 +536,23 @@ file operand_only.tl
 (define (main) : i64
   (operand_only_mac.go (cast (char-at "Pair" 0) : i64)))
 end-file
+file operand_kept_mac.tl
+(defmacro (go [x : Expr]) : Module
+  `(begin
+    (module made_mod)
+    (define (string-length [_s : (& str)]) : i64
+      1)
+    (define (made) : i64
+      ,x)))
+end-file
+file operand_kept.tl
+(import stdlib.string)
+(import operand_kept_mac)
+(import (operand_kept_mac.go (* (string-length "Pair") 20)) as gen)
+
+(define (main) : i64
+  (gen.made))
+end-file
 file dependency_user.tl
 (import char_at_mac)
 
@@ -565,9 +582,10 @@ exec "{{dir}}/{{each}}-source{{exe}}"
 exit 80
 
 # The mirror: the caller has the import, but the macro's module does not. In
-# `operand` the macro's module has it, and the caller writes the helper itself.
+# `operand` the macro's module has it, and the caller writes the helper itself. In
+# `operand_kept` the generated module declares that name, which an operand never means.
 case string-helper-macro-template-unimported
-each char_at string_ref eq string_eq string_eqq length nested decls module operand length_unimported
+each char_at string_ref eq string_eq string_eqq length nested decls module operand operand_kept length_unimported
 file char_at_mac.tl
 (defmacro (go) : Expr
   `(cast (char-at "Pair" 0) : i64))
@@ -688,6 +706,22 @@ file operand.tl
 
 (define (main) : i64
   (operand_mac.go (cast (char-at "Pair" 0) : i64)))
+end-file
+file operand_kept_mac.tl
+(defmacro (go [x : Expr]) : Module
+  `(begin
+    (module made_mod)
+    (define (string-length [_s : (& str)]) : i64
+      1)
+    (define (made) : i64
+      ,x)))
+end-file
+file operand_kept.tl
+(import operand_kept_mac)
+(import (operand_kept_mac.go (* (string-length "Pair") 20)) as gen)
+
+(define (main) : i64
+  (gen.made))
 end-file
 file length_unimported_mac.tl
 (defmacro (go) : Expr

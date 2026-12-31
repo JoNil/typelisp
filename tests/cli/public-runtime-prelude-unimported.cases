@@ -40,6 +40,13 @@ file module.tl
 (define (main) : i64
   (dep.f))
 end-file
+file template.tl
+(defmacro (size [text : Expr]) : Expr
+  `(string-length ,text))
+
+(define (main) : i64
+  (size "abc"))
+end-file
 file exit.tl
 (define (main) : i64
   (begin
@@ -161,6 +168,18 @@ exit 1
 stderr contains error[E0201]: typecheck: unbound name string-length
 stderr contains dep.tl:2:4
 stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+step template-check-prebuilt
+run check "{{dir}}/template.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains template.tl:2:5
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+step template-build-prebuilt
+run build "{{dir}}/template.tl" -o "{{dir}}/template{{exe}}" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains template.tl:2:5
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
 step exit-check-prebuilt
 run check "{{dir}}/exit.tl" --stdlib-root "{{root}}/stdlib"
 exit 1
@@ -246,7 +265,7 @@ stderr contains error[E0201]: typecheck: unbound name __tl_string_length
 stderr contains private.tl:2:4
 stderr not-contains (import
 step same-text-prebuilt
-sh for program in direct direct_array direct_slice direct_temp module exit exit_template exit_template_shadow exit_cross_shadow int_template int_template_shadow private; do ! "{{compiler}}" check "{{dir}}/$program.tl" --stdlib-root "{{root}}/stdlib" 2> "{{dir}}/check.err" && ! "{{compiler}}" build "{{dir}}/$program.tl" -o "{{dir}}/$program{{exe}}" --stdlib-root "{{root}}/stdlib" 2> "{{dir}}/build.err" && cmp "{{dir}}/check.err" "{{dir}}/build.err" || exit 1; done
+sh for program in direct direct_array direct_slice direct_temp module template exit exit_template exit_template_shadow exit_cross_shadow int_template int_template_shadow private; do ! "{{compiler}}" check "{{dir}}/$program.tl" --stdlib-root "{{root}}/stdlib" 2> "{{dir}}/check.err" && ! "{{compiler}}" build "{{dir}}/$program.tl" -o "{{dir}}/$program{{exe}}" --stdlib-root "{{root}}/stdlib" 2> "{{dir}}/build.err" && cmp "{{dir}}/check.err" "{{dir}}/build.err" || exit 1; done
 step direct-check-source
 run check "{{dir}}/direct.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 1
@@ -308,6 +327,18 @@ run build "{{dir}}/module.tl" -o "{{dir}}/module{{exe}}" --stdlib-root "{{root}}
 exit 1
 stderr contains error[E0201]: typecheck: unbound name string-length
 stderr contains dep.tl:2:4
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+step template-check-source
+run check "{{dir}}/template.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains template.tl:2:5
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+step template-build-source
+run build "{{dir}}/template.tl" -o "{{dir}}/template{{exe}}" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains template.tl:2:5
 stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
 step exit-check-source
 run check "{{dir}}/exit.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
@@ -394,10 +425,10 @@ stderr contains error[E0201]: typecheck: unbound name __tl_string_length
 stderr contains private.tl:2:4
 stderr not-contains (import
 step same-text-source
-sh for program in direct direct_array direct_slice direct_temp module exit exit_template exit_template_shadow exit_cross_shadow int_template int_template_shadow private; do ! "{{compiler}}" check "{{dir}}/$program.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib 2> "{{dir}}/check.err" && ! "{{compiler}}" build "{{dir}}/$program.tl" -o "{{dir}}/$program{{exe}}" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib 2> "{{dir}}/build.err" && cmp "{{dir}}/check.err" "{{dir}}/build.err" || exit 1; done
+sh for program in direct direct_array direct_slice direct_temp module template exit exit_template exit_template_shadow exit_cross_shadow int_template int_template_shadow private; do ! "{{compiler}}" check "{{dir}}/$program.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib 2> "{{dir}}/check.err" && ! "{{compiler}}" build "{{dir}}/$program.tl" -o "{{dir}}/$program{{exe}}" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib 2> "{{dir}}/build.err" && cmp "{{dir}}/check.err" "{{dir}}/build.err" || exit 1; done
 
 # What names the function still does: an import, an own definition, and the
-# builtin `length`. A macro template's `string-length` is the builtin as well.
+# builtin `length`.
 case runtime-prelude-accepted
 file imported.tl
 (import stdlib.string)
@@ -465,13 +496,6 @@ file bare_length.tl
 (define (main) : i64
   (length "abc"))
 end-file
-file template.tl
-(defmacro (size [text : Expr]) : Expr
-  `(string-length ,text))
-
-(define (main) : i64
-  (size "abc"))
-end-file
 step imported-check-prebuilt
 run check "{{dir}}/imported.tl" --stdlib-root "{{root}}/stdlib"
 exit 0
@@ -521,13 +545,6 @@ step bare_length-run-prebuilt
 run run "{{dir}}/bare_length.tl" --stdlib-root "{{root}}/stdlib"
 exit 3
 stderr empty
-step template-check-prebuilt
-run check "{{dir}}/template.tl" --stdlib-root "{{root}}/stdlib"
-exit 0
-step template-run-prebuilt
-run run "{{dir}}/template.tl" --stdlib-root "{{root}}/stdlib"
-exit 3
-stderr empty
 step imported-check-source
 run check "{{dir}}/imported.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 0
@@ -575,12 +592,5 @@ run check "{{dir}}/bare_length.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt
 exit 0
 step bare_length-run-source
 run run "{{dir}}/bare_length.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
-exit 3
-stderr empty
-step template-check-source
-run check "{{dir}}/template.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
-exit 0
-step template-run-source
-run run "{{dir}}/template.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 3
 stderr empty

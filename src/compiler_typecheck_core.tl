@@ -134238,10 +134238,12 @@
   [macro-name : MacroHygieneContext]
   [source-id : i64]) : i64
   (if (not
-    (macro-caller-name-pending-in-module?
-      macro-name.use-context
-      macro-name.definition-module-id
-      source-id))
+    (or
+      (macro-hygiene-string-helper-ref? env source-id)
+      (macro-caller-name-pending-in-module?
+        macro-name.use-context
+        macro-name.definition-module-id
+        source-id)))
     source-id
     (begin
       (tc-macro-walk-set! env.state macro-caller-deferred-seen true)
@@ -136126,6 +136128,7 @@
                               global-id]
                             [(and
                                 env.generated?
+                                (!= macro-name.declaration-id -2)
                                 (macro-hygiene-string-helper-ref?
                                   env
                                   source-name-id)
@@ -157233,7 +157236,23 @@
                       hygiene
                       record.source-name-id)))
                   resolved
-                  record.source-name-id))]
+                  ;; A string helper the caller's module does not see stays
+                  ;; unbound, whatever the output declares.
+                  (if (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id?
+                    record.source-name-id)
+                    (macro-hygiene-builtin-ref-id
+                      session
+                      (macro-hygiene-definition-context
+                        ctx
+                        def-rec.definition-module-id)
+                      (tc-context-provider-id ctx)
+                      record.source-name-id
+                      (macro-hygiene-local-id
+                        session
+                        hygiene
+                        8192
+                        record.source-name-id))
+                    record.source-name-id)))]
             [(No) record.source-name-id]))]
       [(No) id])))
 
