@@ -35,17 +35,9 @@ contains error[E0711]
 case c360-helper-index-shadow-ref-runtime
 source tests/spmd/c360_helper_index_shadow_ref.tl
 opt 0 2
-mode scalar
+mode scalar sse2 avx2 avx512
 do link-run
 exit 42
-
-case c360-helper-index-shadow-ref-reject
-source tests/spmd/c360_helper_index_shadow_ref.tl
-opt 0 2
-mode sse2 avx2 avx512
-exit nonzero
-in stderr
-contains error[E0711]
 
 case c360-helper-index-shadow-mod-runtime
 source tests/spmd/c360_helper_index_shadow_mod.tl
@@ -65,17 +57,9 @@ contains error[E0711]
 case c360-helper-index-shadow-match-runtime
 source tests/spmd/c360_helper_index_shadow_match.tl
 opt 0 2
-mode scalar
+mode scalar sse2 avx2 avx512
 do link-run
 exit 42
-
-case c360-helper-index-shadow-match-reject
-source tests/spmd/c360_helper_index_shadow_match.tl
-opt 0 2
-mode sse2 avx2 avx512
-exit nonzero
-in stderr
-contains error[E0711]
 
 case c360-helper-index-unshadowed-runtime
 source tests/spmd/c360_helper_index_unshadowed.tl

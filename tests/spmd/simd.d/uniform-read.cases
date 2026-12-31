@@ -132,7 +132,8 @@ mode avx2
 opt 2
 do compile
 in fn _tl_root_scale
-contains vsqrtpd %ymm
+contains sqrtsd
+not-contains vsqrtpd
 contains vmulpd %ymm
 in fn _tl_root_cast_bits
 contains vmulpd %ymm

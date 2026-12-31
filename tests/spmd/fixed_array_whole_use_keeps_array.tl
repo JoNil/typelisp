@@ -1,8 +1,7 @@
 ;; A fixed array used whole inside a `foreach` body keeps the array binding
 ;; (#8346): here it is also borrowed as `(& table)` for a call, so the body is
-;; not given a Slice view where the callee expects the array. AVX2 and AVX-512
-;; report the ordinary shape diagnostic. Scalar mode and the SSE2 fallback
-;; both exit 23.
+;; not given a Slice view where the callee expects the array. Every mode exits
+;; 23; the SIMD modes run the loop in gangs.
 (define table : (Array i64 8)
   (array 10 11 12 13 14 15 16 17))
 

@@ -5,13 +5,19 @@
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_data as be_data)
 (import compiler_backend_program_facts as be_facts)
+(import compiler_backend_runtime_common as runtime_common)
+(import compiler_backend_runtime_linux as runtime_linux)
+(import compiler_backend_runtime_windows as runtime_windows)
 (import compiler_backend_state as be_state)
 (import compiler_builtin_ids as cbi)
 (import compiler_ir_types)
 (import compiler_lower)
+(import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_print as mir_print)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
 (import stdlib.string)
+(import stdlib.text_buf)
 
 (define (compiler-backend-lower-source-for-target
   [src : String]
@@ -237,3 +243,40 @@
   ;; Three i64 lanes plus one String handle per slot.  This observation is
   ;; intentionally explicit rather than exposing the backing arrays.
   (* (compiler-backend-state-user-symbol-cache-capacity state) 32))
+
+;; The runtime data and extern declarations of TARGET.
+(define (compiler-backend-runtime-data-unit
+  [target : be_state.CompilerBackendTarget]
+  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]
+  [freestanding : bool]
+  [member? : bool]) : mir_obj.MirObjectUnit
+  (let
+    [sink
+      (mir_obj.mir-data-sink-new
+        (be_state.compiler-backend-target-coff? target)
+        false)]
+    (match target
+      [(Linux)
+        (runtime_linux.compiler-backend-runtime-emit-data!
+          sink
+          features
+          freestanding
+          member?)]
+      [(Windows)
+        (runtime_windows.compiler-backend-runtime-emit-data!
+          sink
+          features
+          freestanding
+          member?)
+        (runtime_windows.compiler-backend-runtime-emit-externs! sink features)])
+    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
+
+(define (compiler-backend-runtime-data-text
+  [target : be_state.CompilerBackendTarget]
+  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]
+  [freestanding : bool]
+  [member? : bool]) : String
+  (let
+    [unit-out
+      (compiler-backend-runtime-data-unit target features freestanding member?)]
+    (mir_print.mir-object-unit-print-asm (& unit-out))))

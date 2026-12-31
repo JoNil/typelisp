@@ -17,11 +17,12 @@ file vz.tl
 (define (heavy [x : f64]) : f64
   (+ (+ (+ (+ (+ (+ (+ x 1.0) 2.0) 3.0) 4.0) 5.0) 6.0) 7.0))
 
-;; Writes 256-bit registers, calls the helper, then calls C and returns.
+;; Writes 256-bit registers, calls the helper, then calls C and returns. The loop names its
+;; lane, or it would take in the helper's code.
 (define (scale [xs : (&mut xs (__tl_dyn-array f64))] [n : i64]) : f64
   (foreach
     ([i : i64 0 n])
-    (set! (array-ref xs i) (heavy (array-ref xs i))))
+    (let [_ (program-index)] (set! (array-ref xs i) (heavy (array-ref xs i)))))
   (+ (let [x : f64 (array-ref xs 0)] (unsafe (observe x))) 1.0))
 
 ;; Scalar float code only.

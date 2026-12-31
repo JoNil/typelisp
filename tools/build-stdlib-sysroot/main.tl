@@ -26,6 +26,8 @@
 (import compiler_tli_types as tli)
 (import compiler_typecheck_api as api)
 (import compiler_typecheck_core as tc)
+(import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_print as mir_print)
 (import compiler_x64_mir_shrink as mir_shrink)
 (import source_text_core as source)
 (import stdlib.crypto_sha256 as sha)
@@ -245,7 +247,8 @@
     name
     "(%rip), %r11\n    jmp .L_tl_host_call\n"))
 
-(define (windows-runtime-member
+;; The text of the Windows member: host entries and runtime helpers.
+(define (windows-runtime-text
   [features : (& common.CompilerBackendRuntimeFeatures)]) : String
   (let
     [body
@@ -258,7 +261,6 @@
         "%gs:0x28"
         "%r15")]
     (str_cat.str-cat
-      (windows.compiler-backend-runtime-data features false)
       "    .section .CRT$XCB,\"dr\"
     .balign 8
     .quad .L_tl_host_args
@@ -420,22 +422,51 @@
         false
         false
         63)]
+    [coff? : bool (be_state.compiler-backend-target-coff? backend-target)]
+    [sink (mir_obj.mir-data-sink-new coff? false)]
     [text
-      (if (be_state.compiler-backend-target-coff? backend-target)
-        (windows-runtime-member (& features))
-        (common.compiler-backend-runtime-replace-ref
-          (str_cat.str-cat
-            (linux.compiler-backend-runtime-data (& features) true true)
+      (if coff?
+        (begin
+          (windows.compiler-backend-runtime-emit-data!
+            sink
+            (& features)
+            false
+            false)
+          (windows-runtime-text (& features)))
+        (begin
+          (linux.compiler-backend-runtime-emit-data!
+            sink
+            (& features)
+            true
+            true)
+          (common.compiler-backend-runtime-replace-ref
             (be_data.compiler-backend-runtime-functions-for-target
               backend-target
               features
               false
               (= pass 1)
               true
-              true))
-          ".L_tl_null_arena"
-          "__tl_null_arena"))]
-    (text-member backend-target "tl_runtime.s" (& text))))
+              true)
+            ".L_tl_null_arena"
+            "__tl_null_arena")))]
+    [unit-out
+      (mir_obj.mir-data-sink-finish
+        sink
+        (text_buf.append (text_buf.empty) text))]
+    [code
+      (match (mir_print.mir-object-unit-assemble-member-verified
+        (& unit-out)
+        true
+        "")
+        [(Ok object) object]
+        [(Err reason) (io.panic reason)])]
+    (match (object.member
+      (build_run.source-tool-archive-member-name "tl_runtime.s" backend-target)
+      backend-target
+      code
+      archive.max-archive-bytes)
+      [(Ok member) member]
+      [(Err reason) (io.panic reason)])))
 
 (define (text-member
   [target : be_state.CompilerBackendTarget]

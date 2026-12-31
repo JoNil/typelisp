@@ -282,19 +282,3 @@ tl_arena_sanitize_enable:
     movq %r12, 64(%r13)
 "
     1))
-
-(define (runtime-sanitize-data [text : String]) : String
-  (runtime-sanitize-replace
-    text
-    "    .section .bss
-    .balign 8
-.L_tl_arena_poison_enabled:
-    .zero 8
-"
-    "    .section .data
-    .balign 8
-.L_tl_arena_poison_enabled:
-    .quad 1
-    .section .bss
-"
-    1))

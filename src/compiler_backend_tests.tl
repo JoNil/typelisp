@@ -1201,7 +1201,10 @@
       (compiler-backend-smoke-function-call-ok? asm))
     (and
       (asm-has? asm "    jg .Lf2_while_body.1\n")
-      (asm-has? asm "    jge .Lf2_if_else.4\n")
+      ;; Either arm of the `if` may follow its test.
+      (or
+        (asm-has? asm "    jge .Lf2_if_else.4\n")
+        (asm-has? asm "    jl .Lf2_if_then.3\n"))
       (asm-has? asm "    jmp .Lf2_while_header.0\n")
       true)))
 
@@ -1784,11 +1787,20 @@
     (for [index (iterator.range 0 24)]
       (let
         [op (% index 6)]
+        ;; The operator that holds when `op` does not: either arm may follow.
+        [other : i64
+          (if (< op 2)
+            (- 1 op)
+            (- 7 op))]
         [target : be_state.CompilerBackendTarget
           (if (< index 12)
             (Linux)
             (Windows))]
         [zero? (>= (% index 12) 6)]
+        [f : String
+          (if (< index 12)
+            " .Lf1"
+            " .Lf0")]
         (match (mir_text.emit-source-for-target
           (compiler-backend-object-branch-flags-source
             (string.copy (& (array-ref ops op)))
@@ -1805,15 +1817,25 @@
                       (& body)
                       "    cmpq ")
                     1)
-                  (asm-has?
-                    body
-                    (str_cat.str-cat
-                      "    "
-                      (if zero?
-                        (string.copy (& (array-ref swapped op)))
-                        (string.copy (& (array-ref inverse op))))
-                      " .Lf")
-                    "_if_else")
+                  (or
+                    (asm-has?
+                      body
+                      (str_cat.str-cat
+                        "    "
+                        (if zero?
+                          (string.copy (& (array-ref swapped op)))
+                          (string.copy (& (array-ref inverse op))))
+                        (string.copy (& f))
+                        "_if_else.1\n"))
+                    (asm-has?
+                      body
+                      (str_cat.str-cat
+                        "    "
+                        (if zero?
+                          (string.copy (& (array-ref swapped other)))
+                          (string.copy (& (array-ref inverse other))))
+                        (string.copy (& f))
+                        "_if_then.0\n")))
                   (asm-lacks? body "    set" "    movzb"))
                 (return false)))])))
     true))
@@ -2909,7 +2931,7 @@
           (asm-lacks? asm ".L_tl_abort:\n")
           (asm-lacks? asm ".L_tl_arg_oob_msg:\n")
           (asm-lacks? asm "    call .L_tl_abort\n")
-          (asm-lacks? asm "    .extern _write\n")
+          (asm-lacks? asm ".extern _write\n")
           (asm-lacks? asm ".extern .L_tl_abort\n"))]
       [(Err _) false])))
 
@@ -4067,9 +4089,14 @@
         ;; The chain became one bit test.
         (asm-has? asm "    btq ")
         ;; The mask is built once, before the loop, never at the test itself.
-        (asm-has?
-          asm
-          "    movabsq $146028910097, %r10\n    xorl %eax, %eax\n.Lf1_while_body.1:\n")
+        ;; The loop may be entered at its first block or by a `jmp` to it.
+        (or
+          (asm-has?
+            asm
+            "    movabsq $146028910097, %r10\n    xorl %eax, %eax\n.Lf1_while_body.1:\n")
+          (asm-has?
+            asm
+            "    movabsq $146028910097, %r10\n    xorl %eax, %eax\n    jmp .Lf1_while_body.1\n"))
         (= (test_support.compiler-backend-string-count asm "$146028910097") 1))]
     [(Err _) false]))
 
@@ -4178,10 +4205,13 @@
 ;; the loop is not a leaf region and the constant hoister must not carry the
 ;; `% 3` magic across it in %r8 (#8198). A declined hoist rematerializes the
 ;; magic at its use; `movabsq` then sits right before the unsigned `mulq`
-;; (since `cvp_range` proves `k >= 0`), never at the preheader label.
+;; (since `cvp_range` proves `k >= 0`), never at the preheader label. `while` in `leaf`
+;; keeps `leaf` out of the gangs, so that the loop calls it.
 (define compiler-backend-spmd-call-loop-divmod-source : String
   "(define (leaf [x : i64] [k : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2)))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2))))
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
   (let
     [k : i64 0]
@@ -5468,9 +5498,7 @@ entry:
 (define (compiler-backend-final-windows-stack-probe-ok?) : bool
   (match (mir_obj.mir-object-unit-assemble
     (&
-      (runtime_windows.compiler-backend-runtime-windows-stack-probe-unit
-        ""
-        false))
+      (runtime_windows.compiler-backend-runtime-windows-stack-probe-unit false))
     false)
     [(Err message) (io.panic message)]
     [(Ok object)
@@ -6944,7 +6972,7 @@ entry:
         [entry-shape : bool
           (and
             (asm-has? asm "    movq %rcx, .L_tl_argc(%rip)\n")
-            (asm-has? asm "    .extern VirtualAlloc\n")
+            (asm-has? asm ".extern VirtualAlloc\n")
             (asm-lacks? asm "syscall\n")
             (asm-lacks? asm ".globl _start\n"))]
         [private-file-handles : bool
@@ -7014,7 +7042,7 @@ entry:
           (asm-lacks?
             asm
             "    push %r14\n    sub $8, %rsp\n    movq %rcx, %r12\n"))
-        (asm-lacks? asm "syscall\n" "    .extern _write\n" "    .extern exit\n"))]
+        (asm-lacks? asm "syscall\n" ".extern _write\n" ".extern exit\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-syscall-source) : String
@@ -13815,7 +13843,11 @@ entry:
         ;; Each cell is read once, the second one by the compare itself.
         (asm-has?
           asm
-          "    movq _tl_g_next(%rip), %rcx\n    cmpq %rcx, _tl_g_cap(%rip)\n    jg ")
+          "    movq _tl_g_next(%rip), %rcx\n    cmpq %rcx, _tl_g_cap(%rip)\n    j")
+        ;; Either arm may follow it.
+        (or
+          (asm-has? asm "    jg .Lf1_ok\n")
+          (asm-has? asm "    jle .Lf1_full\n"))
         ;; A full-word compare, not the byte one the `bool` result type would
         ;; suggest.
         (asm-lacks? asm "    cmpb "))]
@@ -17625,8 +17657,8 @@ entry:
     ;; The freestanding entry stores the null arena itself, so its arena word
     ;; needs no `.tdata` initial value.
     (has
-      ".section .tbss,\"awT\",@nobits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .zero 8\n"
-      "    .section .bss\n    .balign 8\n    .globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"
+      ".section .tbss,\"awT\",@nobits\n    .balign 8\n.globl tl_current_arena\ntl_current_arena:\n    .zero 8\n"
+      "    .balign 8\n.globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"
       "_tl_start:\n    movb $17, .L_tl_null_arena+48(%rip)\n"
       "    leaq .L_tl_null_arena(%rip), %rsi\n    movq %rsi, %fs:tl_current_arena@tpoff\n    ret\n"
       "tl_thread_init:\n"
@@ -19993,39 +20025,44 @@ entry:
         (compiler-backend-runtime-helper-full-plan)
         false)]
     [freestanding : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Linux)
-        release-features
-        true)]
+        (& release-features)
+        true
+        false)]
     [freestanding-debug : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Linux)
-        debug-features
-        true)]
+        (& debug-features)
+        true
+        false)]
     [hosted : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Linux)
-        release-features
+        (& release-features)
+        false
         false)]
     [win-freestanding : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Windows)
-        release-features
-        true)]
+        (& release-features)
+        true
+        false)]
     [win-debug : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Windows)
-        debug-features
-        true)]
+        (& debug-features)
+        true
+        false)]
     [bss-null : String
-      "    .section .bss\n    .balign 8\n    .globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"]
+      "    .balign 8\n.globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"]
     [rodata-null : String
-      "    .section .rodata\n    .balign 8\n    .globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .quad 0, 0, 0, 0, 0, 0, 17, 0\n"]
+      "    .balign 8\n.globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad 17\n    .quad 0\n"]
     (and
       (not (string.contains (& freestanding) ".tdata"))
       (string.contains
         (& freestanding)
-        "    .section .tbss,\"awT\",@nobits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .zero 8\n")
+        ".section .tbss,\"awT\",@nobits\n    .balign 8\n.globl tl_current_arena\ntl_current_arena:\n    .zero 8\n")
       (string.contains (& freestanding) (& bss-null))
       (string.contains (& win-freestanding) (& bss-null))
       (string.contains (& freestanding-debug) (& rodata-null))
@@ -20033,7 +20070,7 @@ entry:
       (string.contains (& hosted) (& rodata-null))
       (string.contains
         (& hosted)
-        "    .section .tdata,\"awT\",@progbits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .quad .L_tl_null_arena\n"))))
+        ".section .tdata,\"awT\",@progbits\n    .balign 8\n.globl tl_current_arena\ntl_current_arena:\n    .quad .L_tl_null_arena\n"))))
 
 (test
   backend-freestanding-arena-tbss
@@ -23257,7 +23294,8 @@ entry:
 ;; The only returning calls in `fill` are the `foreach` body's `SpmdCall`s. They
 ;; are what allows a shared copy thunk: the pre-emission scan counts the two
 ;; same-sized copies, and the emitter may turn each into a `call`, only in a
-;; function that already has a returning call.
+;; function that already has a returning call. The remainder keeps the loop out of the
+;; gangs, which would copy `leaf` and have no call.
 (define compiler-backend-spmd-call-copy-thunk-source : String
   "(defstruct Wide
   (a i64)
@@ -23271,7 +23309,7 @@ entry:
   (i i64)
   (j i64))
 (define (leaf [x : i64] [k : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2)))
+  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (% x 3)))
 (define (fill
   [x : (&mut x Wide)]
   [y : (& y Wide)]

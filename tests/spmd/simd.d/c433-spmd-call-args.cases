@@ -6,8 +6,10 @@ opt 0 1 2 s
 # varying arguments, whose homes include %zmm2..%zmm13 (#12513).
 
 # seven, eight and nine uniform f64 arguments, permuted and spilled
-case c433-call-args-f64
+case c433-call-args-f64-{{each}}
 source tests/spmd/c433_call_args_f64.tl
+each gangs call
+args --cfg {{each}}
 mode scalar sse2 avx2 avx512
 do link-run
 exit 42
@@ -19,40 +21,42 @@ do link-run
 exit 42
 
 # uniform floats and integers with varying floats and integers
-case c433-call-args-mixed
+case c433-call-args-mixed-{{each}}
 source tests/spmd/c433_call_args_mixed.tl
+each gangs call
+args --cfg {{each}}
 mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
 # a store guarded by a varying argument wrote past the end of the array
-case c433-call-args-guard
+case c433-call-args-guard-{{each}}
 source tests/spmd/c433_call_args_guard.tl
+each gangs call
+args --cfg {{each}}
 mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
-# The helpers above stay out of line at every level, so the cases test the call.
+# The helpers above stay out of line at every level, so the cases test the call. The loops
+# over f32 take in the helpers' code.
 case c433-call-args-f64-call
 source tests/spmd/c433_call_args_f64.tl
-mode sse2 avx2 avx512
-do compile
-match call .*__tl_spmd_ret_varying_
-
-case c433-call-args-f32-call
-source tests/spmd/c433_call_args_f32.tl
+args --cfg call
 mode sse2 avx2 avx512
 do compile
 match call .*__tl_spmd_ret_varying_
 
 case c433-call-args-mixed-call
 source tests/spmd/c433_call_args_mixed.tl
+args --cfg call
 mode sse2 avx2 avx512
 do compile
 match call .*__tl_spmd_ret_varying_
 
 case c433-call-args-guard-call
 source tests/spmd/c433_call_args_guard.tl
+args --cfg call
 mode sse2 avx2 avx512
 do compile
 match call .*__tl_spmd_
