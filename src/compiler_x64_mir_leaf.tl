@@ -1778,7 +1778,7 @@
       (and
         (var-ok? p.dst vars)
         (>= (elem-bytes (elem-of (& p.ty))) 4)
-        (ty-vw? (vec-ty p.lanes (& p.ty)))
+        (!= (vec-ty p.lanes (& p.ty)) 0)
         (vec-index-ok? (& p.base) (& p.index) vars)
         (or (= p.lane 0) (var-val? (& p.into) vars)))]
     [(VectorShuffle p)
@@ -14511,16 +14511,16 @@
       (addr-add-disp (sym-addr! b (& label)) (* row (pick (ty-vz? t) 64 32))))
     true))
 
-;; Lower the `MaskReduce` `ins`: whether all or any lanes are active.
-(define (vec-mask-reduce!
+;; Set the flags by whether all or any lanes of the `MaskReduce` `ins` are active, with
+;; `r` as scratch, and return the condition code of a yes, or -1.
+(define (vec-mask-flags!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
-  [ins : (& c ir.CompilerIrInstr)]) : bool
+  [ins : (& c ir.CompilerIrInstr)]
+  [r : i64]) : i64
   (match ins
-    [(MaskReduce d op src lanes)
+    [(MaskReduce _ op src lanes)
       (let
-        [dr : i64 (array-ref ctx.regs d)]
-        [r : i64 (pick (gp-reg? dr) dr ctx.s1)]
         [t : i64 (vec-of (& ctx.tys) src)]
         [k? : bool (ty-vk? t)]
         [m : i64
@@ -14531,7 +14531,7 @@
           (match op
             [(All) true]
             [(Any) false])]
-        (when (or (< r 0) (< m 0)) (return false))
+        (when (or (< r 0) (< m 0)) (return -1))
         (cond
           ;; `kortest` sets the carry flag for all ones.
           [k?
@@ -14549,10 +14549,23 @@
           [k? unit]
           [all? (cmp! b mo.mir-op-cmp-ri 4 r 0 (pick (ty-vy? t) -1 65535))]
           [else (cmp! b mo.mir-op-test-rr 4 r r 0)])
-        (alu! b mo.mir-op-setcc 1 (cond [(not all?) 5] [k? 2] [else 4]) r 0 0)
-        (mov! b mo.mir-op-mov-zx 1 r r 0 0)
-        (store-var! b ctx d r))]
-    [_ false]))
+        (cond [(not all?) 5] [k? 2] [else 4]))]
+    [_ -1]))
+
+;; Lower the `MaskReduce` `ins`: whether all or any lanes are active.
+(define (vec-mask-reduce!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [ins : (& c ir.CompilerIrInstr)]) : bool
+  (let
+    [d : i64 (ir.compiler-ir-instr-dst ins)]
+    [dr : i64 (array-ref ctx.regs d)]
+    [r : i64 (pick (gp-reg? dr) dr ctx.s1)]
+    [cc : i64 (vec-mask-flags! b ctx ins r)]
+    (when (< cc 0) (return false))
+    (alu! b mo.mir-op-setcc 1 cc r 0 0)
+    (mov! b mo.mir-op-mov-zx 1 r r 0 0)
+    (store-var! b ctx d r)))
 
 ;; The register holding vector or opmask var `v`: its home, or `x` loaded from
 ;; its slot. -1 for no such var.
@@ -16722,6 +16735,28 @@
     (br! b mo.mir-op-jcc-local 4 skip)
     skip))
 
+;; `d` = `into` with the element at `a` in lane `lane`, in 128 bits. The lanes behind it
+;; are zero.
+(define (vec-gather-sse!
+  [b : (&mut mo.MirFnBuilder)]
+  [t : i64]
+  [d : i64]
+  [into : i64]
+  [lane : i64]
+  [dword? : bool]
+  [a : MirAddr]) : unit
+  (let
+    [w : i64 (pick dword? 4 8)]
+    (when (= lane 0) (fp-load-addr! b w d a) (return unit))
+    (fp-load-addr! b w 1 a)
+    (vmov! b t d into)
+    (cond
+      [(or (not dword?) (= lane 2)) (vop! b vf.punpcklqdq d 1)]
+      [(= lane 1) (vop! b vf.punpckldq d 1)]
+      [else
+        (vimm! b vf.pslldq-i 1 1 12)
+        (vop3! b t vop-or el-i64 d d 1)])))
+
 ;; Lower the `GatherLoad` `ins`, one lane, into `d`: broadcast the element, then
 ;; blend it into the lanes before it. The upper half of 512 bits has no blend by
 ;; immediate: the lower one moves up, then each element comes in at the top and
@@ -16744,6 +16779,17 @@
         [into : i64 (pick first? 0 (vin! b ctx ins (& p.into)))]
         [x : i64 (pick first? d 1)]
         (when (or (< d 0) (< elems 0) (< index 0) (< into 0)) (return false))
+        (when
+          (= ctx.vw 16)
+          (vec-gather-sse!
+            b
+            (array-ref ctx.tys p.dst)
+            d
+            into
+            p.lane
+            dword?
+            (MirAddr true false elems index (pick dword? 2 3) 0))
+          (return true))
         (vec-mem!
           b
           (pick z? mo.mir-fp-evex-width 32)
@@ -16976,11 +17022,33 @@
   [cur : i64]) : i64
   (match (& (array-ref instrs.slots ii))
     [(Phi _ _ _) (+ ii 1)]
+    ;; A branch on lanes right after they are tested takes the flags.
+    [(MaskReduce d _ _ _)
+      (let
+        [ins : (& c ir.CompilerIrInstr) (& (array-ref instrs.slots ii))]
+        [next : i64 (+ ii 1)]
+        (when
+          (and (< next instrs.len) (= (array-ref ctx.uses d) 1) (>= ctx.s1 0))
+          (match (& (array-ref instrs.slots next))
+            [(Branch (Var c) tl fl)
+              (when
+                (= c d)
+                (let
+                  [tb : i64 (lbl-blk ctx tl)]
+                  [fb : i64 (lbl-blk ctx fl)]
+                  [cc : i64 (vec-mask-flags! b ctx ins ctx.s1)]
+                  (when (or (< tb 0) (< fb 0) (< cc 0)) (return -1))
+                  (return
+                    (ok-next
+                      (emit-phi-br! b ctx pi seq tramps from-lbl cc tb fb cur)
+                      next))))]
+            [_ unit]))
+        (ok-next (lower-vec! b ctx pi instrs ii) ii))]
     [(or (VectorLoad _ _ _ _ _) (Splat _ _ _ _) (VectorStore _) (VectorBinOp _)
          (VectorUnOp _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (TailMask _ _ _ _)
          (PredicatedLoad _) (PredicatedStore _) (VectorPrefix _) (LaneId _ _ _)
-         (MaskReduce _ _ _ _) (GatherLoad _) (VectorConvert _))
+         (GatherLoad _) (VectorConvert _))
       (ok-next (lower-vec! b ctx pi instrs ii) ii)]
     [(VectorShuffle _)
       (ok-next

@@ -1634,6 +1634,8 @@
   157)
 (define pslld-i : i64
   158)
+(define pslldq-i : i64
+  160)
 (define psllq-i : i64
   161)
 (define psllw-i : i64

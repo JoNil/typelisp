@@ -68109,6 +68109,7 @@
                     (owned_view.compiler-owned-element-view
                       (& (deref gang-loop).blocks.slots)
                       i)))
+                (+= (deref data).frame-words (deref gang-loop).frame-words)
                 (set! (deref data).next-var (deref gang-loop).next-var)
                 (set! (deref data).next-label (deref gang-loop).next-label)
                 (lower-spmd-select!

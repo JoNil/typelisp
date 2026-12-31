@@ -544,3 +544,46 @@
           (checked.array-view-length! (& rect) (&mut instrs) (&mut next-var)))
         7
         "span"))))
+
+(test
+  access-parts-start-at-their-first-lane
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 50]
+    [guards : checked.GuardedArrays (gang)]
+    [element : checked.GangElement
+      (checked.gang-element! (& guards) (&mut instrs) (&mut next-var) 0)]
+    [whole : checked.CheckedAccess
+      (match (checked.guard-access (& element) (Var 1) (Var 21) (No) 8)
+        [(Some access) access]
+        [(No) (checked.check-lane! (Var 21) (Var 5) (No) 8)])]
+    [first : checked.CheckedAccess
+      (checked.access-part (& whole) (&mut instrs) (&mut next-var) 0 4 (No))]
+    [last : checked.CheckedAccess
+      (checked.access-part
+        (& whole)
+        (&mut instrs)
+        (&mut next-var)
+        3
+        4
+        (Some (Var 9)))]
+    (test.assert-i64-eq
+      (var-of (deref (checked.access-first (& first))))
+      5
+      "the first part starts at the access")
+    (test.assert-i64-eq
+      (var-of (deref (checked.access-first (& last))))
+      50
+      "the last part starts behind it")
+    (test.assert-i64-eq
+      (checked.access-lanes (& last))
+      4
+      "a part has its own lanes")
+    (test.assert-true
+      (match (checked.access-active (& last))
+        [(Some _) true]
+        [(No) false])
+      "a part has its own mask")
+    (match (& (array-ref instrs.slots 0))
+      [(BinOp 50 (Add) (Var 5) (I64 12) _) unit]
+      [_ (test.assert-true false "the last part is twelve lanes behind")])))

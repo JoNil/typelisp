@@ -767,6 +767,7 @@
       (NamedRow forms.por 16 "por %xmm10, %xmm9" "66450febca")
       (NamedRow forms.pshufd 16 "pshufd $156, %xmm10, %xmm9" "66450f70ca9c")
       (NamedRow forms.pslld-i 16 "pslld $156, %xmm9" "66410f72f19c")
+      (NamedRow forms.pslldq-i 16 "pslldq $156, %xmm9" "66410f73f99c")
       (NamedRow forms.psllq-i 16 "psllq $156, %xmm9" "66410f73f19c")
       (NamedRow forms.psllw-i 16 "psllw $156, %xmm9" "66410f71f19c")
       (NamedRow forms.psrad-i 16 "psrad $156, %xmm9" "66410f72e19c")
