@@ -2151,8 +2151,8 @@
         [n : i64 units.len]
         [data : (Ptr u8) (string-data legacy-asm)]
         [length : i64 (string.string-length legacy-asm)]
-        ;; Collect skip ranges (bundle, literal) in `legacy-asm` and record
-        ;; bundle fragment ranges so chains through runtime text and MIR stay
+        ;; Collect the skip ranges (bundles) in `legacy-asm` and record bundle
+        ;; fragment ranges so chains through runtime text and MIR stay
         ;; transitively live.
         [skip-starts : mir_i64s.Vec (mir_i64s.new)]
         [skip-ends : mir_i64s.Vec (mir_i64s.new)]
@@ -2198,26 +2198,6 @@
                   (mir_i64s.push-ref! (&mut opt-starts) bundle-start)
                   (mir_i64s.push-ref! (&mut opt-ends) pos))
                 (set! bundle-start pos)]
-              [(and
-                (= open-kind 0)
-                (mir-prune-has-prefix?
-                  data
-                  pos
-                  end
-                  "# typelisp literal bundle begin\n"))
-                (set! open-kind 3)
-                (set! open-start pos)]
-              [(and
-                (= open-kind 3)
-                (mir-prune-has-prefix?
-                  data
-                  pos
-                  end
-                  "# typelisp literal bundle end\n"))
-                (mir_i64s.push-ref! (&mut skip-starts) open-start)
-                (mir_i64s.push-ref! (&mut skip-ends) end)
-                (set! open-kind 0)
-                (set! open-start -1)]
               [else unit])
             (set! pos end)))
         (when (!= open-kind 0) (return unit))
