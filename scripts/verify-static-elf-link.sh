@@ -219,7 +219,7 @@ sysroot=${TL%/*}
 if [ ! -s "$sysroot/lib/x86_64-unknown-linux-gnu/stdlib.tli" ] ||
     [ ! -s "$sysroot/lib/x86_64-unknown-linux-gnu/libstdlib.a" ]; then
     sysroot="$RUN/sysroot"
-    scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target linux-x86_64 --jobs 1
+    scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target linux-x86_64
 fi
 # Inspect the generated ELF objects with readelf, including members whose
 # names use the GNU archive's long-name table.
