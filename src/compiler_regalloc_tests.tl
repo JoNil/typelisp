@@ -74,6 +74,7 @@
     (& (ir.compiler-ir-representation-index-empty))
     (reg.compiler-reg-assignment-table-empty)
     false
+    false
     false).plan)
 
 (define (compiler-reg-plan-function-scalar-for-abi
@@ -1776,7 +1777,8 @@
           (- 0 1)
           type-info
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new)).split]
+          (cdiag.compiler-advisory-sink-new)
+          false).split]
       [split-plan : reg.CompilerRegPlan
         (reg.compiler-reg-call-hole-split-plan split-res)]
       [rw : reg.CompilerRegCallSaveRewrite
@@ -2275,6 +2277,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [a-blk : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-blk.plan))]
@@ -2326,6 +2329,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [a-ok : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-ok.plan))]
@@ -2390,6 +2394,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [a-cu : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-cu.plan))]
@@ -2451,6 +2456,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [a-mm : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-mm.plan))]
@@ -2531,6 +2537,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [pa : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& init.plan))]
@@ -2653,6 +2660,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [a-ctl : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-ctl.plan))]
@@ -2683,6 +2691,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [a-sh : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-sh.plan))]
@@ -2806,6 +2815,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [p-end : i64 (array-ref i-at.base.interval-index.ends 0)]
       [a-at : reg.CompilerRegAssignmentTable
@@ -2884,6 +2894,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [a-after : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-after.plan))]
@@ -2986,6 +2997,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [pa : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& init.plan))]
@@ -3214,6 +3226,7 @@
               (& (ir.compiler-ir-representation-index-empty))
               (reg.compiler-reg-assignment-table-empty)
               true
+              false
               false)]
           [asgn : reg.CompilerRegAssignmentTable
             (reg.compiler-reg-assignment-table-merge
@@ -5681,7 +5694,8 @@
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new)).split]
+          (cdiag.compiler-advisory-sink-new)
+          false).split]
       (match (& sp)
         [(Split _ _ splan _ _) (test-rewritten-ir-no-interference? func splan)]))))
 
@@ -8187,11 +8201,9 @@
       [(Function _ _ _ vars _ _ _)
         (let
           [coalesce-map (reg.CompilerRegCoalesceMap (__tl_make-array i64 0))]
-          [info (reg.compiler-reg-function-spill-weights-raw func)]
           [combined : reg.CompilerRegSpillWeights
             (reg.compiler-reg-spill-weights-from-raw
-              (& info)
-              (& info.raw)
+              (& (reg.compiler-reg-function-spill-weights-raw func))
               coalesce-map
               vars)]
           combined.weights)])))
@@ -15555,13 +15567,15 @@
                   target
                   (& func)
                   (& (ir.compiler-ir-representation-index-empty))
-                  (reg.compiler-reg-profile-metrics-new))
+                  (reg.compiler-reg-profile-metrics-new)
+                  false)
                 (reg.compiler-reg-plan-function-with-type-segment-bases-for-abi-and-representations-and-metrics
                   (ast.ast-node-pool-reader-type-segment-bases)
                   target
                   (& func)
                   (& (ir.compiler-ir-representation-index-empty))
-                  (reg.compiler-reg-profile-metrics-new)))]
+                  (reg.compiler-reg-profile-metrics-new)
+                  false))]
             ;; A spill-only control exercises width admission independently
             ;; from call-span exclusions, with the same real scalar types.
             [plan : reg.CompilerRegPlan
@@ -18364,6 +18378,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-make 0)
           false
+          false
           false).plan]
       (test.assert-i64-eq
         (compiler-reg-liveness-census-baseline-count metrics)
@@ -19334,7 +19349,8 @@
     target-abi
     (& func)
     (& representations)
-    (reg.compiler-reg-profile-metrics-new)))
+    (reg.compiler-reg-profile-metrics-new)
+    false))
 
 (define (compiler-reg-plan-function-with-type-segment-bases-for-abi
   [type-segment-bases : i64]
@@ -19367,7 +19383,8 @@
     target-abi
     (& func)
     (& representations)
-    (reg.compiler-reg-profile-metrics-new)))
+    (reg.compiler-reg-profile-metrics-new)
+    false))
 
 (define (compiler-reg-plan-function-avx2-with-type-segment-bases-for-abi
   [type-segment-bases : i64]
@@ -23060,7 +23077,8 @@
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new)).split]
+          (cdiag.compiler-advisory-sink-new)
+          false).split]
       [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
       [found-x : bool false]
@@ -23170,7 +23188,8 @@
           (- 0 1)
           (compiler-reg-function-var-types (& f-call))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new)).split]
+          (cdiag.compiler-advisory-sink-new)
+          false).split]
       [p-c (reg.compiler-reg-call-hole-split-plan sp-c)]
       [le-c (reg.compiler-reg-plan-caller-save-loop-edit (& p-c))]
       [sp-a : reg.CompilerRegCallHoleSplit
@@ -23181,7 +23200,8 @@
           (- 0 1)
           (compiler-reg-function-var-types (& f-addr))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new)).split]
+          (cdiag.compiler-advisory-sink-new)
+          false).split]
       [p-a (reg.compiler-reg-call-hole-split-plan sp-a)]
       [le-a (reg.compiler-reg-plan-caller-save-loop-edit (& p-a))]
       [c-has-xmm : bool false]
@@ -23276,7 +23296,8 @@
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new)).split]
+          (cdiag.compiler-advisory-sink-new)
+          false).split]
       [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
       [found-xmm : bool false]
@@ -23341,7 +23362,8 @@
           (- 0 1)
           (compiler-reg-function-var-types (& func))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new)).split]
+          (cdiag.compiler-advisory-sink-new)
+          false).split]
       [p (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& p))]
       (test.assert-true
