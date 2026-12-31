@@ -252,6 +252,10 @@
           [err2 : i64
             (clone-closure linux-clone-flags 0 control non-capturing-child)]
           (when (!= err2 -22) (return 15)))
+        (let
+          [err4 : i64
+            (clone-closure linux-clone-flags 47 control non-capturing-child)]
+          (when (!= err4 -22) (return 17)))
         ;; 7. A null closure slot fails closed as well.
         (let
           [err3 : i64

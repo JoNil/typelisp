@@ -23,7 +23,7 @@ contains foreach_gang_ready
 
 # The table changes while the loop runs, or an element that all indexes use does. The
 # scalar loop gives the values, and AVX2 and AVX-512 have none.
-case gather-helpers-{{each}}
+case gather-helpers-{{each}}-scalar
 source tests/spmd/gather_helpers.tl
 each store-global store-fixed store-owner store-one
 do link-run

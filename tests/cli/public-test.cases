@@ -1398,11 +1398,10 @@ stderr contains error[E0206]
 stderr contains | (define (snapshot-prelude-bad) : i64 (+ 1 true))
 stderr not-contains DISPLAY-PATH-DECOY
 
-# #8813: a rootless prelude reads its modules from the embedded stdlib, whose
-# inline tests are blanked. Testing a prelude module itself must read the named
-# file, so core-macros-api is discovered and runs in list, check, run and batch
-# modes. A configured root that already resolves the module is used as given.
-case prelude-module-inline-test-rootless
+# #8813: testing a module of the prelude reads it from the root that supplies it,
+# not from the embedded stdlib, whose inline tests are blanked. So core-macros-api
+# is discovered and runs in list, check, run and batch modes.
+case prelude-module-inline-test
 file -x prelude.list
 stdlib/core_macros.tl
 {{native-dir}}/after.tl
@@ -1412,33 +1411,28 @@ file after.tl
 end-file
 cwd {{root}}
 step prelude-list
-run test --list stdlib/core_macros.tl
-stderr empty
-stdout contains core-macros-api stdlib/core_macros.tl:
-stdout contains TypeLisp tests listed: 1 test(s)
-step prelude-check
-run test --check stdlib/core_macros.tl --target {{host-target}}
-stderr empty
-stdout contains TypeLisp test typecheck passed: 1 test(s)
-step prelude-run
-run test stdlib/core_macros.tl --target {{host-target}}
-stdout empty
-stderr contains ok core-macros-api
-stderr contains TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
-step prelude-batch
-run test --batch "{{dir}}/prelude.list" --target {{host-target}}
-stderr contains ok core-macros-api
-stderr contains ok after-prelude
-stdout contains TypeLisp test batch passed: 2 test(s) in 2 file(s)
-step prelude-batch-check
-run test --check --batch "{{dir}}/prelude.list" --target {{host-target}}
-stdout contains TypeLisp test file: stdlib/core_macros.tl (1 test(s))
-stdout contains TypeLisp test batch typecheck passed: 2 test(s) in 2 file(s)
-step prelude-configured-root
 run test --list stdlib/core_macros.tl --stdlib-root stdlib
 stderr empty
 stdout contains core-macros-api stdlib/core_macros.tl:
 stdout contains TypeLisp tests listed: 1 test(s)
+step prelude-check
+run test --check stdlib/core_macros.tl --target {{host-target}} --stdlib-root stdlib
+stderr empty
+stdout contains TypeLisp test typecheck passed: 1 test(s)
+step prelude-run
+run test stdlib/core_macros.tl --target {{host-target}} --stdlib-root stdlib
+stdout empty
+stderr contains ok core-macros-api
+stderr contains TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
+step prelude-batch
+run test --batch "{{dir}}/prelude.list" --target {{host-target}} --stdlib-root stdlib
+stderr contains ok core-macros-api
+stderr contains ok after-prelude
+stdout contains TypeLisp test batch passed: 2 test(s) in 2 file(s)
+step prelude-batch-check
+run test --check --batch "{{dir}}/prelude.list" --target {{host-target}} --stdlib-root stdlib
+stdout contains TypeLisp test file: stdlib/core_macros.tl (1 test(s))
+stdout contains TypeLisp test batch typecheck passed: 2 test(s) in 2 file(s)
 
 # The prelude fix keeps the package contradiction: a source whose text has an
 # inline test marker but whose loaded program has no inline tests still fails.

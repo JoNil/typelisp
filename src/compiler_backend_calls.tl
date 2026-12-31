@@ -100,7 +100,7 @@
           (+ position 1))))))
 
 (define (compiler-backend-extern-call-info-fixed-count [info : i64]) : i64
-  (- (/ info 4) 1))
+  (- (/ info 2) 1))
 
 ;; None for a runtime helper, which takes integer words.
 (define (compiler-backend-call-param-types-index

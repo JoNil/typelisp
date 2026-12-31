@@ -14486,6 +14486,74 @@
       (set! ok? false))
     ok?))
 
+;; A `with` owner is guarded alike whether or not its name shadows an outer
+;; binding or an outer owner (#13444). Each guard rejects its body in every scope.
+(define (compiler-typecheck-shadowed-owner-guards-ok?) : bool
+  (let
+    [guards : (Array (Tuple String String) 9)
+      (array
+        (tuple
+          "(let [f : (-> i64) (lambda () : i64 h)] (f))"
+          "typecheck: lambda cannot capture cleanup-required resource; resource value would escape")
+        (tuple
+          "(let [copy h] 0)"
+          "typecheck: ordinary let cannot own cleanup-required resource; use with")
+        (tuple
+          "(let [t : (Tuple i64 i64) (tuple h 2)] 0)"
+          "typecheck: cannot store cleanup-required resource in ordinary aggregate")
+        (tuple
+          "(let [items : (Array i64 2) (array h 2)] 0)"
+          "typecheck: cannot store cleanup-required resource in ordinary aggregate")
+        (tuple
+          "(let [b : Box (Box h)] 0)"
+          "typecheck: cannot store cleanup-required resource in ordinary aggregate")
+        (tuple
+          "(replace! h 3)"
+          "typecheck: replace! cannot replace an active cleanup owner")
+        (tuple
+          "(with ([copy h close]) 0)"
+          "typecheck: cleanup-required resource already has a cleanup owner")
+        (tuple
+          "(begin (set! slot h) 0)"
+          "typecheck: cannot store cleanup-required resource in longer-lived binding")
+        (tuple
+          "h"
+          "typecheck: cleanup-required resource would escape with scope"))]
+    ;; The first scope shadows nothing.
+    [scopes : (Array String 6)
+      (array
+        "(define (f [n : i64]) : i64 @)"
+        "(define (f [h : i64]) : i64 @)"
+        "(define (f [n : i64]) : i64 (let [h 2] @))"
+        "(define (f [n : i64]) : i64 (match (tuple n 2) [(tuple h _) @]))"
+        "(define (f [n : i64]) : i64 (match (Maybe.Some n) [(Some h) @] [_ 0]))"
+        "(define (f [n : i64]) : i64 (with ([h 2 close]) @))")]
+    [ok? : bool true]
+    (for [scope (iterator.range 0 (array-length scopes))]
+      (for [guard (iterator.range 0 (array-length guards))]
+        (let
+          [row (& (array-ref guards guard))]
+          [source : String
+            (compiler-typecheck-with-name
+              "(defstruct Box (value i64))
+(defenum Maybe (Some i64) (None))
+(define (close [h : i64]) : unit unit)
+@"
+              (&
+                (compiler-typecheck-with-name
+                  (& (array-ref scopes scope))
+                  (&
+                    (compiler-typecheck-with-name
+                      "(let [slot : i64 0] (with ([h 1 close]) @))"
+                      (& (tuple-ref row 0)))))))]
+          (unless
+            (compiler-typecheck-error-ok?
+              source
+              (string.copy (tuple-ref row 1)))
+            (io.println "shadowed owner guard {} fails in scope {}" guard scope)
+            (set! ok? false)))))
+    ok?))
+
 ;; Every hidden marker as a name a macro makes, in each position a name can
 ;; take: the macro call is rejected before the name can mean anything (#12591).
 (define (compiler-typecheck-macro-made-markers-ok?) : bool
@@ -14567,6 +14635,9 @@
   (if (compiler-typecheck-macro-made-markers-ok?)
     unit
     (io.panic "typecheck: macro-made hidden marker test failed"))
+  (if (compiler-typecheck-shadowed-owner-guards-ok?)
+    unit
+    (io.panic "typecheck: shadowed owner guard test failed"))
   (if (compiler-typecheck-hidden-markers-ok?)
     unit
     (io.panic "typecheck: hidden marker name test failed"))

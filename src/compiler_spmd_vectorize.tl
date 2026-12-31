@@ -186,18 +186,21 @@
   (older i64))
 
 (import (vector.vector Computed core) as computed_vec)
+(import (vector.vector i64 core) as i64_vec)
 
 ;; WHY is the first reason to give up, or empty. MASKED says that the body branches.
 ;; MASKS, YES and NO have the lanes that run each block and that leave it by its first
-;; and second successor; `No` stands for all lanes. GATHERS says which blocks check a
-;; computed index. WAYS has the successors that a gang takes from each block: 1 for the
-;; first, 2 for the second, 0 for none if no gang runs the block. SAVED has the stores
-;; that put back what the gang replaced so far. SCALAR-TAIL says that a gang reads lanes
-;; one by one, and that the scalar loop runs the last ones. UNIFORM-KEYS and
-;; COMPUTED-KEYS lead from the operands to the last definition that has them. In a loop
-;; with a fold, a gang that leaves goes to FOLDED first, which puts SUMS, the registers
-;; that the gangs fold into, back in the accumulator. A group runs COPIES gangs from one
-;; index on, of which PART is open, and each has its own registers.
+;; and second successor; `No` stands for all lanes. GATHERS has the first block from
+;; each one on that checks a computed index, or the number of blocks. WAYS has the
+;; successors that a gang takes from each block: 1 for the first, 2 for the second, 0 for
+;; none if no gang runs the block. SAVED has the stores that put back what the gang
+;; replaced so far, and SPARE where in BODY the loads for them are that no way out of the
+;; gang needs yet. SCALAR-TAIL says that a gang reads lanes one by one, and that the
+;; scalar loop runs the last ones. UNIFORM-KEYS and COMPUTED-KEYS lead from the operands
+;; to the last definition that has them. In a loop with a fold, a gang that leaves goes to
+;; FOLDED first, which puts SUMS, the registers that the gangs fold into, back in the
+;; accumulator. A group runs COPIES gangs from one index on, of which PART is open, and
+;; each has its own registers.
 (defstruct Gangs
   (loop ScalarLoop)
   (why String)
@@ -218,13 +221,12 @@
   (computed computed_vec.Vec)
   (computed-keys key_map.Map)
   (saved ir.CompilerIrInstrBuilder)
+  (spare i64_vec.Vec)
   (guards checked.GuardedArrays)
   (body ir.CompilerIrInstrBuilder)
   (blocks ir.CompilerIrBlockBuilder)
   (restores ir.CompilerIrBlockBuilder)
   (label i64)
-  (at i64)
-  (last-check i64)
   (block i64)
   (masks (__tl_dyn-array ir.CompilerIrMaybeValue))
   (yes (__tl_dyn-array ir.CompilerIrMaybeValue))
@@ -233,7 +235,7 @@
   ;; closest one behind it that every path from it runs, or the number of blocks.
   (doms (__tl_dyn-array i64))
   (postdoms (__tl_dyn-array i64))
-  (gathers (__tl_dyn-array bool))
+  (gathers (__tl_dyn-array i64))
   (ways (__tl_dyn-array i64))
   (masked bool)
   (scalar-tail bool)
@@ -276,12 +278,14 @@
 (define (emit! [g : (&mut Gangs)] [instr : ir.CompilerIrInstr]) : unit
   (ir.compiler-ir-instr-builder-push! (&mut g.body) instr))
 
-;; End the open block of the gang body with TERMINATOR and open NEXT.
+;; End the open block of the gang body with TERMINATOR and open NEXT. TERMINATOR may leave
+;; the gang, which needs all that is saved so far.
 (define (end-block!
   [g : (&mut Gangs)]
   [terminator : ir.CompilerIrInstr]
   [next : i64]) : unit
   (emit! g terminator)
+  (set! g.spare.len 0)
   (ir.compiler-ir-block-builder-push!
     (&mut g.blocks)
     (ir.CompilerIrBlock.Block
@@ -1729,13 +1733,12 @@
             (let
               [one : checked.CheckedAccess
                 (access-part! g (& access) masks part ty)]
-              (when
-                (< g.at g.last-check)
-                (let
-                  [old : ir.CompilerIrValue (load-lanes! g (& one) ty)]
-                  (ir.compiler-ir-instr-builder-push!
-                    (&mut g.saved)
-                    (lanes-store (& one) old ty))))
+              (i64_vec.push-ref! (&mut g.spare) g.body.len)
+              (let
+                [old : ir.CompilerIrValue (load-lanes! g (& one) ty)]
+                (ir.compiler-ir-instr-builder-push!
+                  (&mut g.saved)
+                  (lanes-store (& one) old ty)))
               (emit! g (lanes-store (& one) (value-at g (+ lanes part)) ty)))))])
     (forget-loads! g data)))
 
@@ -2661,29 +2664,14 @@
             [(Unknown) (deref value)]
             [_ (choose! g mask value (& old) ty)])))]))
 
-;; Whether a block that checks a computed index, and that not every gang runs, may follow
-;; if the open one goes to TARGET.
+;; Whether a block that checks a computed index follows if the open one goes to TARGET,
+;; before the ways of the open block meet again.
 (define (gathers-from? [g : (& Gangs)] [target : i64]) : bool
-  (let
-    [count : i64 (array-length g.loop.blocks)]
-    [reached : (__tl_dyn-array bool) (__tl_make-array bool count)]
-    (for [to (iterator.range (+ g.block 1) count)]
-      (let
-        [reaches : bool (= (block-label g to) target)]
-        (for [from (iterator.range (+ g.block 1) to)]
-          (when
-            (array-ref reached from)
-            (let
-              [edges : Edges (edges-to g from (block-label g to))]
-              (when (or edges.yes edges.no) (set! reaches true)))))
-        (set! (array-ref reached to) reaches)
-        (when
-          (and
-            reaches
-            (array-ref g.gathers to)
-            (not (postdominates? g to g.block)))
-          (return true))))
-    false))
+  (for [to (iterator.range (+ g.block 1) (array-ref g.postdoms g.block))]
+    (when
+      (= (block-label g to) target)
+      (return (< (array-ref g.gathers to) (array-ref g.postdoms g.block)))))
+  false)
 
 ;; Lanes that load one by one are slower under a mask than the scalar loop. If such loads
 ;; depend on COND, a gang goes the way that has them, and leaves for the scalar loop
@@ -2743,6 +2731,20 @@
         (end-block! g (Branch test leave next) next)
         (end-block! g (Branch test next leave) next))
       true)))
+
+;; Drop the loads that save what the gang replaced after its last way out.
+(define (drop-spare! [g : (&mut Gangs)]) : unit
+  (when
+    (> g.spare.len 0)
+    (let
+      [all : ir.CompilerIrInstrBuilder
+        (replace! g.body (ir.compiler-ir-instr-builder-new))]
+      [next : i64 0]
+      (for [i (iterator.range 0 all.len)]
+        (if (and (< next g.spare.len) (= (array-ref g.spare.slots next) i))
+          (+= next 1)
+          (emit! g (owned_view.compiler-owned-element-view (& all.slots) i))))
+      (set! g.spare.len 0))))
 
 (define (instruction! [g : (&mut Gangs)] [instr : (& ir.CompilerIrInstr)]) : unit
   (match instr
@@ -2950,7 +2952,6 @@
   (set! g.computed (computed_vec.new))
   (set! g.computed-keys (key_map.new))
   (set! g.saved (ir.compiler-ir-instr-builder-new))
-  (set! g.at 0)
   (for [block (iterator.range 1 (array-length g.loop.blocks))]
     (set! g.block block)
     (match (& g.loop.fold)
@@ -2960,12 +2961,12 @@
           (fold-gang! g fold)
           (return unit))]
       [(No) unit])
-    (if (enter-block! g entry)
+    (when
+      (enter-block! g entry)
       (for [i (iterator.range 0 (instr-count g block))]
         (instruction! g (& (instr-at g block i)))
-        (+= g.at 1)
-        (when (gave-up? g) (return unit)))
-      (+= g.at (instr-count g block)))))
+        (when (gave-up? g) (return unit)))))
+  (drop-spare! g))
 
 (define (copy-backend [backend : (& numeric.CompilerSpmdNumericBackend)]) : numeric.CompilerSpmdNumericBackend
   (match backend
@@ -2997,19 +2998,16 @@
           [_ unit])))
     result))
 
-;; Count the definitions of each variable, find the last instruction that may check its
-;; lanes, and take the gang's width from the first store. Such a check is one of a shift
-;; count that is no literal, or of an index that is COMPUTED: more than a sum with the
-;; loop's own index, which VARIES has. A load counts, even if it is the same in every lane. A
-;; count is a literal if that is the only definition of its variable.
+;; Count the definitions of each variable, fill GATHERS, and take the gang's width from the
+;; first store. An index is COMPUTED if it is more than a sum with the loop's own index,
+;; which VARIES has. A load counts, even if it is the same in every lane.
 (define (scan! [g : (&mut Gangs)]) : unit
   (let
-    [literal : (__tl_dyn-array bool) (__tl_make-array bool g.loop.next-var)]
+    [count : i64 (array-length g.loop.blocks)]
     [varies : (__tl_dyn-array bool) (__tl_make-array bool g.loop.next-var)]
     [computed : (__tl_dyn-array bool) (__tl_make-array bool g.loop.next-var)]
     [uses : ir.CompilerIrUseList
       (ir.CompilerIrUseList (__tl_make-array ir.CompilerIrUse 0) 0)]
-    [at : i64 0]
     (set! (array-ref varies g.loop.index) true)
     (for [block (iterator.range 1 (array-length g.loop.blocks))]
       (for [i (iterator.range 0 (instr-count g block))]
@@ -3041,7 +3039,6 @@
                   [_ from-index]))
               (set! (array-ref computed dst) true)))
           (match (& instr)
-            [(Mov var (I64 _) _) (set! (array-ref literal var) true)]
             [(StorePtr _ _ ty)
               (when
                 (= g.lanes 0)
@@ -3056,27 +3053,26 @@
           (set! g.bytes (lane-bytes (& ty)))
           (set! g.lanes (native-lanes (& g.loop) (& ty))))]
       [(No) unit])
-    (for [block (iterator.range 1 (array-length g.loop.blocks))]
-      (for [i (iterator.range 0 (instr-count g block))]
-        (let
-          [instr : ir.CompilerIrInstr (instr-at g block i)]
-          (match (& instr)
-            [(BinOp _ op _ (Var count) _)
+    (for [step (iterator.range 1 count)]
+      (let
+        [block : i64 (- count step)]
+        [first : i64 count]
+        (for [i (iterator.range 0 (instr-count g block))]
+          (let
+            [instr : ir.CompilerIrInstr (instr-at g block i)]
+            (match (& instr)
+              [(BoundsCheck (Var index) _ _)
+                (when (array-ref computed index) (set! first block))]
+              [_ unit])))
+        (when
+          (= first count)
+          (for [to (iterator.range (+ block 1) count)]
+            (let
+              [edges : Edges (edges-to g block (block-label g to))]
               (when
-                (and
-                  (ir.compiler-ir-binop-shift? op)
-                  (not
-                    (and
-                      (array-ref literal count)
-                      (= (array-ref g.defines count) 1))))
-                (set! g.last-check at))]
-            [(BoundsCheck (Var index) _ _)
-              (when
-                (array-ref computed index)
-                (set! g.last-check at)
-                (set! (array-ref g.gathers block) true))]
-            [_ unit]))
-        (+= at 1)))
+                (and (or edges.yes edges.no) (< (array-ref g.gathers to) first))
+                (set! first (array-ref g.gathers to))))))
+        (set! (array-ref g.gathers block) first)))
     (when (<= g.lanes 1) (give-up! g "no store that sets the gang's width"))))
 
 ;; How many registers of their own the gangs of a group have to fold into.
@@ -3533,20 +3529,19 @@
         (computed_vec.new)
         (key_map.new)
         (ir.compiler-ir-instr-builder-new)
+        (i64_vec.new)
         (checked.guarded-arrays-empty index 1)
         (ir.compiler-ir-instr-builder-new)
         (ir.compiler-ir-block-builder-new)
         (ir.compiler-ir-block-builder-new)
         0
         0
-        -1
-        0
         (__tl_make-array ir.CompilerIrMaybeValue count)
         (__tl_make-array ir.CompilerIrMaybeValue count)
         (__tl_make-array ir.CompilerIrMaybeValue count)
         (__tl_make-array i64 count)
         (__tl_make-array i64 count)
-        (__tl_make-array bool count)
+        (__tl_make-array i64 count)
         (__tl_make-array i64 count)
         false
         false

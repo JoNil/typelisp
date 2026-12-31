@@ -11,7 +11,6 @@
 (import compiler_abi)
 (import compiler_regalloc)
 (import compiler_profile_state as profile_state)
-(import stdlib.text_buf)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as backend_string_i64_map)
 (import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
@@ -220,82 +219,6 @@
             inner)))]
     [_ false]))
 
-(define (compiler-backend-octal-digit [n : i64]) : String
-  (cond
-    [(= n 0) "0"]
-    [(= n 1) "1"]
-    [(= n 2) "2"]
-    [(= n 3) "3"]
-    [(= n 4) "4"]
-    [(= n 5) "5"]
-    [(= n 6) "6"]
-    [else "7"]))
-
-(define (compiler-backend-octal-escape [n : i64]) : String
-  (str_cat.str-cat
-    "\\"
-    (compiler-backend-octal-digit (/ n 64))
-    (compiler-backend-octal-digit (% (/ n 8) 8))
-    (compiler-backend-octal-digit (% n 8))))
-
-(define (compiler-backend-escape-string-byte
-  [text : (& text str)]
-  [idx : i64]
-  [c : char]) : String
-  (cond
-    [(= c '"') "\\\""]
-    [(= c '\\') "\\\\"]
-    [(= c '\n') "\\n"]
-    [(= c '\t') "\\t"]
-    [(= c '\r') "\\r"]
-    [(and (>= c ' ') (<= c '~')) (string.substring text idx 1)]
-    [else
-      (compiler-backend-octal-escape (be_state.compiler-backend-char-code c))]))
-
-(define (compiler-backend-string-byte-raw? [c : char]) : bool
-  (cond
-    [(= c '"') false]
-    [(= c '\\') false]
-    [(< c ' ') false]
-    [(> c '~') false]
-    [else true]))
-
-(define (compiler-backend-escape-string [text : String]) : String
-  (let
-    [i : i64 0]
-    [n : i64 (string.string-length text)]
-    [buf : text_buf.TextBuf (text_buf.empty)]
-    [start : i64 0]
-    [escaped : bool false]
-    (while (< i n)
-      (let
-        [c : char (string.string-ref text i)]
-        (if (compiler-backend-string-byte-raw? c)
-          (+= i 1)
-          (begin
-            (if (< start i)
-              (set!
-                buf
-                (text_buf.append buf (string.substring text start (- i start))))
-              unit)
-            (set!
-              buf
-              (text_buf.append
-                buf
-                (compiler-backend-escape-string-byte text i c)))
-            (+= i 1)
-            (set! start i)
-            (set! escaped true)))))
-    (if escaped
-      (begin
-        (if (< start n)
-          (set!
-            buf
-            (text_buf.append buf (string.substring text start (- n start))))
-          unit)
-        (text_buf.render buf))
-      text)))
-
 (define (compiler-backend-string-data-label [text : (& text str)]) : String
   (str_cat.str-cat
     ".L_tl_str_data_"
@@ -425,18 +348,6 @@
   [abi : compiler_ast_types.AstExternAbi]) : i64
   (let
     [c-abi? : bool (compiler_ast_types.ast-extern-abi-c? (& abi))]
-    [aggregate-params? : bool
-      (if c-abi?
-        (match ty
-          [(Func args _)
-            (compiler-backend-type-list-has-aggregate?
-              type-segment-bases
-              (&
-                (compiler_ast_types.ast-type-list-from-store
-                  type-segment-bases
-                  args)))]
-          [_ false])
-        false)]
     [fixed-count : i64
       (if (compiler_ast_types.ast-extern-abi-c-varargs? (& abi))
         (match ty
@@ -445,14 +356,10 @@
           [_ -1])
         -1)]
     (+
-      (+
-        (if c-abi?
-          1
-          0)
-        (if aggregate-params?
-          2
-          0))
-      (* (+ fixed-count 1) 4))))
+      (if c-abi?
+        1
+        0)
+      (* (+ fixed-count 1) 2))))
 
 (define (compiler-backend-program-index-extern-signature-seq-into
   [type-segment-bases : i64]
@@ -467,7 +374,19 @@
   (if (>= seq-index (compiler_ir_types.compiler-ir-extern-seq-count externs))
     signature-ids
     (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs seq-index)
-      [(Extern extern-name-id _ extern-name ty abi link-symbol-id _ _ _ _ _ _)
+      [(Extern
+          extern-name-id
+          _
+          extern-name
+          ty
+          abi
+          link-symbol-id
+          _
+          _
+          storage
+          _
+          _
+          _)
         (let
           [call-info : i64
             (compiler-backend-program-index-extern-call-info
@@ -477,9 +396,20 @@
           (set! (array-ref names out-index) (string.copy extern-name))
           (set!
             (array-ref signatures out-index)
-            (compiler-backend-program-index-extern-signature
+            (match (compiler-backend-program-index-extern-signature
               type-segment-bases
-              ty))
+              ty)
+              [(Some params ret)
+                (Some
+                  ;; The declared type leaves out a hidden result pointer of C.
+                  (match storage
+                    [(Some abi)
+                      (compiler_ast_types.ast-type-list-slice
+                        (& abi.physical-params)
+                        0)]
+                    [(None) params])
+                  ret)]
+              [(No) (No)]))
           (set! (array-ref call-infos out-index) call-info)
           (when
             (be_operand.compiler-backend-extern-call-info-c-abi? call-info)
@@ -962,12 +892,6 @@
           ty)
         (compiler-backend-group-word-sse-bit word-index))
       0)))
-
-;; May a C call pass a struct in memory? A declared parameter says so; a
-;; variadic call may also pass one after its declared parameters. Bits 2 and up
-;; hold the fixed argument count plus one, and are zero otherwise.
-(define (compiler-backend-extern-call-info-memory-args? [info : i64]) : bool
-  (>= info 2))
 
 (define (compiler-backend-index-function-signature
   [index : be_state.CompilerBackendProgramIndex]
@@ -1488,32 +1412,6 @@
           runtime-index
           (& collections.references.seen))])))
 
-(define (compiler-backend-type-list-has-aggregate?
-  [type-segment-bases : i64]
-  [types : (& types compiler_ast_types.AstTypeList)]) : bool
-  (compiler-backend-type-list-has-aggregate-at? type-segment-bases (& types)))
-
-(define (compiler-backend-type-list-has-aggregate-at?
-  [type-segment-bases : i64]
-  [types : (& types compiler_ast_types.AstTypeList)]) : bool
-  (for [index (iterator.range 0 (compiler_ast_types.ast-type-list-len types))]
-    (when
-      (not
-        (string.eq
-          (compiler-backend-aggregate-type-name
-            type-segment-bases
-            (&
-              (compiler_ast_types.ast-type-segment-bases-get
-                type-segment-bases
-                (compiler_ast_types.ast-type-list-get
-                  types
-                  index
-                  (compiler_ast_types.ast-type-id-fallback)))))
-          ""))
-      (return true))
-    unit)
-  false)
-
 ;; Byte offset from %rsp where the `stack-idx`-th stack-passed OUTGOING argument
 ;; is stored. Stack args are numbered sequentially in argument order (0,
 ;; 1, ...) independent of which register bank overflowed. System V and Windows
@@ -1694,14 +1592,17 @@
 
 ;; Upper bound on unrolled SysV Memory-class stack-copy bytes for a direct call
 ;; to `callee`, summed across every parameter whose ABI type encodes a memory
-;; aggregate size (`__tl_abi_mem_<N>__`).
+;; aggregate size (`__tl_internal_abi_mem_s<N>__`) or, if more, every struct in
+;; memory in `args`: a variadic call can pass one that nothing declares.
 (define (compiler-backend-compact-switch-sig-mem-bytes
   [type-segment-bases : i64]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [callee : i64]) : i64
+  [callee : i64]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]) : i64
   (match (compiler-backend-index-signature program-index callee)
     [(Some param-types _)
       (let
+        [passed : i64 (compiler-backend-compact-switch-c-mem-args-bytes args)]
         [n : i64 (compiler_ast_types.ast-type-list-len (& param-types))]
         [total : i64 0]
         [i : i64 0]
@@ -1720,8 +1621,10 @@
               (compiler-backend-abi-memory-size-ref type-segment-bases (& ty))]
             (+= total (compiler-backend-compact-switch-mem-copy-bytes mem-size)))
           (+= i 1))
-        total)]
-    [(No) 0]))
+        (if (> passed total)
+          passed
+          total))]
+    [(No) (compiler-backend-compact-switch-c-mem-args-bytes args)]))
 
 ;; Maximum SysV Memory-class aggregate size among `fn-name`'s parameters or
 ;; values defined inside `blocks`, used to bound indirect closure calls.
@@ -1843,8 +1746,8 @@
         (compiler-backend-compact-switch-sig-mem-bytes
           type-segment-bases
           program-index
-          callee)
-        (compiler-backend-compact-switch-c-mem-args-bytes args))]
+          callee
+          args))]
     [(TailCallIndirect _ args _)
       (let
         [arg-count : i64 (compiler_ir_types.compiler-ir-call-args-count args)]
@@ -1875,8 +1778,7 @@
         (compiler-backend-compact-switch-sig-mem-bytes
           type-segment-bases
           program-index
-          (deref payload-box).name)
-        (compiler-backend-compact-switch-c-mem-args-bytes
+          (deref payload-box).name
           (& (deref payload-box).args))
         32)]
     [(CallIndirectCAbiStoreResult payload-box)

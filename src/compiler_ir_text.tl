@@ -10,7 +10,8 @@
 ;; skipped. A line ending in `:` starts a block. Names are resolved the way the
 ;; hand-built fixtures resolve them: labels through `compiler-ir-label`,
 ;; symbols through `compiler-ir-test-symbol`, and nominal types through the
-;; intern pool. Types are rebuilt with the `ast-ty-*` constructors.
+;; intern pool, except the `__tl_internal_abi_` ones, which are the IR's own.
+;; Types are rebuilt with the `ast-ty-*` constructors.
 ;;
 ;; Where the renderer drops information, the reader picks the common case: a
 ;; shift's count type is its operand type, `branch` and `switch` read back as
@@ -223,6 +224,8 @@
     [(string.eq name "never") (Never)]
     [(string.eq name "Expr") (Expr)]
     [(string.eq name "ExprList") (ExprList)]
+    [(string.is-string-prefix-at name "__tl_internal_abi_" 0)
+      (Struct (ir.compiler-ir-symbol (string.copy name)))]
     [else (Struct (ci.intern (string.copy name)))]))
 
 (define (ir-text-type-id! [cur : (&mut cur IrTextCursor)]) : i64

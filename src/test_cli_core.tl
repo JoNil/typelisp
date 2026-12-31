@@ -630,16 +630,13 @@
             resolved.stdlib-bindings
             values.opt-level
             test-mode)
-          (let
-            [roots : cli_svec.Vec
-              (tltest-source-roots (& source) resolved.stdlib-bindings)]
-            (File source target mode roots values.opt-level test-mode)))))))
-
-;; Testing a module of the implicit prelude reads the prelude from that file
-;; rather than the test-blanked embedded copy (#8813).
-(define (tltest-source-roots [source : (& source str)] [roots : cli_svec.Vec])
-  (:cold) : cli_svec.Vec
-  (compiler_load.compiler-load-roots-with-implicit-prelude-source source roots))
+          (File
+            source
+            target
+            mode
+            resolved.stdlib-bindings
+            values.opt-level
+            test-mode))))))
 
 (define (tltest-check-mode? [mode : TestMode])
   (:cold) : bool
@@ -7074,11 +7071,10 @@
     (let
       [marks : TltestInlineMarks (tltest-source-inline-marks (& source))]
       (unless (or marks.direct marks.call) (return (Ok 0 0)))))
+  (when
+    (tltest-refuse-unrooted-prelude! (& source) (& run.roots))
+    (return (Err 1)))
   (let
-    [roots : cli_svec.Vec
-      (if integration?
-        (cli_svec.clone-vec (& run.roots))
-        (tltest-source-roots (& source) (cli_svec.clone-vec (& run.roots))))]
     [backend-target : be_state.CompilerBackendTarget
       (be_state.clone-compiler-backend-target (& run.backend-target))]
     [test-mode : TestMode
@@ -7091,7 +7087,7 @@
     (match (tltest-package-open-tli-and-deps!
       (& source)
       target-cfg
-      (& roots)
+      (& run.roots)
       (& run.manifest-dir)
       (& run.deps)
       cfgs
@@ -7109,7 +7105,7 @@
           [result : ResultTestPackageTotals
             (match (driver.compiler-driver-load-package-file-with-runtime-owned-cfg
               (string.copy (& source))
-              (cli_svec.clone-vec (& roots))
+              (cli_svec.clone-vec (& run.roots))
               (string.copy (& run.manifest-dir))
               (string.copy (& run.owner))
               (compiler_load.clone-compiler-pkg-deps (& run.deps))
@@ -7131,7 +7127,7 @@
                     source
                     decls
                     paths
-                    roots
+                    (cli_svec.clone-vec (& run.roots))
                     run
                     backend-target
                     invocation)
@@ -7139,12 +7135,12 @@
                     (compiler_load.compiler-load-package-owned-path
                       (string.copy (& run.owner))
                       (& run.manifest-dir)
-                      (& roots)
+                      (& run.roots)
                       (string.copy (& source))
                       "")
                     (tltest-diagnostic-source source (& decls) (& paths))
                     (string.copy (& run.target))
-                    roots
+                    (cli_svec.clone-vec (& run.roots))
                     run.opt-level
                     (be_state.clone-compiler-backend-mode (& run.backend-mode))
                     test-mode
@@ -7154,6 +7150,27 @@
                     invocation))])]
           (tltest-package-release-tli-and-deps!)
           result)])))
+
+;; Report SOURCE when it is a prelude module that no root supplies. The load
+;; would take the bundled copy, whose tests are blanked, and skip the file.
+(define (tltest-refuse-unrooted-prelude!
+  [source : (& str)]
+  [roots : (& cli_svec.Vec)])
+  (:cold) : bool
+  (let
+    [module : String
+      (compiler_load.compiler-load-unrooted-prelude-module source roots)]
+    (when (string.eq (& module) "") (return false))
+    (io.print-error
+      (cdiag.compiler-diagnostic-tool-message
+        (ToolUsage)
+        (str_cat.str-cat
+          "test: '"
+          (string.copy source)
+          "' is a stdlib module that no stdlib root supplies; test it as "
+          module
+          " with --stdlib-root stdlib\n")))
+    true))
 
 ;; A test entry borrows its inputs from the caller and owns every temporary
 ;; compiler carrier. Serial selectors are a scoped compatibility bridge: they
@@ -7740,17 +7757,14 @@
   [batch? : bool]
   [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestFileCheck
+  (when (tltest-refuse-unrooted-prelude! (& source) roots) (return (Err 1)))
   (let
-    [source-roots : cli_svec.Vec
-      (if batch?
-        (tltest-source-roots (& source) (cli_svec.clone-vec roots))
-        (cli_svec.clone-vec roots))]
     [test-cfgs : sym_i64_env.SymI64Env (tltest-cfgs backend-target invocation)]
     (match (tltest-open-stdlib-tli-for-session!
       (& source)
       true
       (driver.compiler-driver-target-cfg-from-backend backend-target)
-      (& source-roots)
+      roots
       test-cfgs
       opt-level
       (not checking?))
@@ -7764,13 +7778,13 @@
           [result : ResultTestFileCheck
             (match (driver.compiler-driver-load-file-with-runtime
               (& source)
-              (& source-roots)
+              roots
               test-cfgs)
               [(Ok decls paths _ _)
                 (tltest-run-file-loaded
                   source
                   (string.copy target)
-                  source-roots
+                  (cli_svec.clone-vec roots)
                   opt-level
                   backend-mode
                   backend-target
@@ -8074,19 +8088,6 @@
           (begin
             (tltest_name_map.insert-if-absent-ref! used-names key 1)
             candidate))))))
-
-(define (tltest-combined-effective-roots
-  [paths : (& cli_svec.Vec)]
-  [roots : (& cli_svec.Vec)])
-  (:cold) : cli_svec.Vec
-  (let
-    [acc : cli_svec.Vec (cli_svec.clone-vec roots)]
-    [count : i64 (cli_svec.len paths)]
-    (for [i (iterator.range 0 count)]
-      (let
-        [source : String (cli_svec.get paths i "")]
-        (set! acc (tltest-source-roots (& source) acc))))
-    acc))
 
 (define (tltest-combined-register-path-alias!
   [map : (&mut tltest_name_map.Map)]
@@ -8703,18 +8704,16 @@
   (:cold) : i64
   (let
     [cwd : String (string.copy (& invocation.compiler.paths.cwd))]
-    [effective-roots : cli_svec.Vec
-      (tltest-combined-effective-roots paths roots)]
     [cfgs : sym_i64_env.SymI64Env (tltest-cfgs backend-target invocation)]
     [first-source : String (cli_svec.get paths 0 "")]
     [allow-prebuilt : bool (not (tltest-any-stdlib-source-path? paths))]
     [target-map : tltest_name_map.Map
-      (tltest-combined-target-map paths (& cwd) (& effective-roots))]
+      (tltest-combined-target-map paths (& cwd) roots)]
     (match (tltest-open-stdlib-tli-for-session!
       (& first-source)
       allow-prebuilt
       (driver.compiler-driver-target-cfg-from-backend backend-target)
-      (& effective-roots)
+      roots
       cfgs
       opt-level
       true)
@@ -8729,7 +8728,7 @@
             (match (tltest-combined-load
               paths
               (& cwd)
-              (& effective-roots)
+              roots
               (& target-map)
               cfgs)
               [(CombinedLoadErr message)
@@ -8748,7 +8747,7 @@
                   (tltest-expand-for-discovery
                     loaded-decls
                     loaded-paths
-                    (cli_svec.clone-vec (& effective-roots))
+                    (cli_svec.clone-vec roots)
                     (& (compiler_load.compiler-load-dirname (& first-source)))
                     cfgs)
                   (tc_core.ResultMacroExpand.Ok
@@ -8780,7 +8779,7 @@
                             test-file-indices)
                           (tltest-combined-compile-tests
                             paths
-                            (& effective-roots)
+                            roots
                             files
                             per-file-tests
                             (& first-source)
@@ -8864,7 +8863,21 @@
   (:cold) : i64
   (let
     [count : i64 (cli_svec.len (& paths))]
-    (if (<= count 1)
+    [separate? : bool (<= count 1)]
+    ;; One at a time, the batch reports a refused file and stops there.
+    (for [index (iterator.range 0 count)]
+      (unless
+        separate?
+        (set!
+          separate?
+          (not
+            (string.eq
+              (&
+                (compiler_load.compiler-load-unrooted-prelude-module
+                  (& (cli_svec.get (& paths) index ""))
+                  (& roots)))
+              "")))))
+    (if separate?
       (tltest-run-batch-run-paths
         paths
         target

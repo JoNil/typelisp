@@ -25,11 +25,11 @@ args --verify-ir
 exit 0
 if-mode sse2 avx2 avx512
 in fn _tl_casted_literal_fill
-narrow ranges:foreach_gang_ready~foreach_tail_header
+narrow ranges:foreach_gang_ready~foreach_tail_header[.][0-9]+:$
 not-contains addpd
 match ^[[:space:]]+v?movups .*%[xyz]mm[0-9]+, [(]
 in fn _tl_casted_literal_letters
-narrow ranges:foreach_gang_ready~foreach_tail_header
+narrow ranges:foreach_gang_ready~foreach_tail_header[.][0-9]+:$
 not-contains paddq
 match ^[[:space:]]+v?movdqu(64)? .*%[xyz]mm[0-9]+, [(]
 in fn _tl_casted_literal_masked

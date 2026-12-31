@@ -12381,6 +12381,13 @@
                     "fill"
                     lanes
                     (I64))]
+                ;; The width that counts are compared with, as unsigned numbers.
+                [width-count : i64
+                  (lower-test-function-vector-shape-count
+                    functions
+                    "fill"
+                    lanes
+                    (U64))]
                 (unless
                   (= shl-count 2)
                   (io.panic "lower: masked shift shl IR count mismatch"))
@@ -12394,8 +12401,17 @@
                   (= abort-count 0)
                   (io.panic "lower: masked shift abort call count mismatch"))
                 (unless
-                  (= shape-count 14)
-                  (io.panic "lower: masked shift vector shape count mismatch"))
+                  (= width-count 1)
+                  (io.panic
+                    (str_cat.str-cat
+                      "lower: masked shift width splat count mismatch: "
+                      (string.int->string width-count))))
+                (unless
+                  (= shape-count 13)
+                  (io.panic
+                    (str_cat.str-cat
+                      "lower: masked shift vector shape count mismatch: "
+                      (string.int->string shape-count))))
                 true)])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
@@ -12439,6 +12455,13 @@
                     "fill"
                     lanes
                     (I16))]
+                ;; The width that counts are compared with, as unsigned numbers.
+                [width-count : i64
+                  (lower-test-function-vector-shape-count
+                    functions
+                    "fill"
+                    lanes
+                    (U16))]
                 (unless
                   (= shl-count 2)
                   (io.panic
@@ -12461,7 +12484,13 @@
                       "lower: narrow masked shift abort call count mismatch: "
                       (string.int->string abort-count))))
                 (unless
-                  (= shape-count 14)
+                  (= width-count 1)
+                  (io.panic
+                    (str_cat.str-cat
+                      "lower: narrow masked shift width splat count mismatch: "
+                      (string.int->string width-count))))
+                (unless
+                  (= shape-count 13)
                   (io.panic
                     (str_cat.str-cat
                       "lower: narrow masked shift vector shape count mismatch: "
@@ -12611,15 +12640,21 @@
       (lower.CompilerLowerMode.Avx512)
       (lower.lower-spmd-shuffle-diagnostic))))
 
+;; A `while` keeps a helper out of the gangs of a loop that calls it, so the loop makes a
+;; private call. Its condition varies, since a call under a mask takes no uniform `while`.
+;; The sources of the private ABI tests all have it.
 (define (compiler-lower-spmd-out-of-line-value-source) : String
   "(define (heavy [x : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64]) : unit
   (foreach ([i : i64 0 n]) (set! (array-ref out i) (heavy i))))")
 
 (define (compiler-lower-spmd-out-of-line-unit-source) : String
   "(define (touch-heavy [x : i64]) : unit
   (begin
+    (while (< x 0) unit)
     (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)
     unit))
 (define (fill [n : i64]) : unit
@@ -12627,7 +12662,9 @@
 
 (define (compiler-lower-spmd-out-of-line-masked-source) : String
   "(define (heavy [x : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
@@ -12679,7 +12716,9 @@
 
 (define (compiler-lower-spmd-varying-local-call-source) : String
   "(define (heavy [x : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
@@ -12689,7 +12728,9 @@
 
 (define (compiler-lower-spmd-uniform-arg-call-source) : String
   "(define (heavy [x : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64] [offset : i64]) : unit
   (foreach
     ([i : i64 0 n])
@@ -13217,32 +13258,41 @@
 ;; Uniform `&mut` reference, varying i64, and two mask (varying bool) sources.
 (define (compiler-lower-spmd-private-abi-mask-arg-source) : String
   "(define (heavy-store [out : (&mut out (__tl_dyn-array i64))] [i : i64] [take0 : bool] [take1 : bool]) : unit
-  (if take0
-    (if take1
-      (set! (array-ref out i) (+ (+ (+ (+ (+ (+ (+ i 1) 2) 3) 4) 5) 6) 7))
-      (set! (array-ref out i) (- (- (- (- (- (- (- i 1) 2) 3) 4) 5) 6) 7)))
-    (set! (array-ref out i) 0)))
+  (begin
+    (while (< i 0) unit)
+    (if take0
+      (if take1
+        (set! (array-ref out i) (+ (+ (+ (+ (+ (+ (+ i 1) 2) 3) 4) 5) 6) 7))
+        (set! (array-ref out i) (- (- (- (- (- (- (- i 1) 2) 3) 4) 5) 6) 7)))
+      (set! (array-ref out i) 0))))
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
   (foreach ([i : i64 0 n]) (heavy-store out i (< i 7) (= (% i 3) 0))))")
 
 ;; A varying bool result is a mask.
 (define (compiler-lower-spmd-private-abi-bool-result-source) : String
   "(define (large-enough? [x : i64]) : bool
-  (> (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7) 30))
+  (begin
+    (while (< x 0) unit)
+    (> (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7) 30)))
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
   (foreach ([i : i64 0 n]) (if (large-enough? i) (set! (array-ref out i) 1) (set! (array-ref out i) 0))))")
 
-;; The result depends only on the uniform argument.
+;; The result depends only on the uniform argument, and so does the `while`: a varying one
+;; would make the result varying.
 (define (compiler-lower-spmd-private-abi-uniform-result-source) : String
   "(define (heavy [x : i64] [k : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ k 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< k 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ k 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64] [k : i64]) : unit
   (foreach ([i : i64 0 n]) (set! (array-ref out i) (heavy i k))))")
 
 ;; f64 sources and result, and a varying argument that is not the index.
 (define (compiler-lower-spmd-private-abi-f64-source) : String
   "(define (heavy [x : f64] [s : f64]) : f64
-  (+ (+ (+ (+ (+ (+ (+ (* x s) 1.0) 2.0) 3.0) 4.0) 5.0) 6.0) 7.0))
+  (begin
+    (while (< x 0.0) unit)
+    (+ (+ (+ (+ (+ (+ (+ (* x s) 1.0) 2.0) 3.0) 4.0) 5.0) 6.0) 7.0)))
 (define (fill [out : (__tl_dyn-array f64)] [xs : (__tl_dyn-array f64)] [n : i64] [s : f64]) : unit
   (foreach ([i : i64 0 n]) (set! (array-ref out i) (heavy (array-ref xs i) s))))")
 
@@ -22079,6 +22129,98 @@
 (define (lower-test-fn-param-count [func : (& ir.CompilerIrFunction)]) : i64
   (match func
     [(ir.CompilerIrFunction.Function _ params _ _ _ _ _) params.len]))
+
+;; The part of an ABI type's name that says how it is passed. A key of the struct,
+;; which depends on what else the process interned, follows it.
+(define (lower-test-abi-type-text [ty : (& ast.AstType)]) : String
+  (let
+    [text : String (lower-test-ir-type-text ty)]
+    [prefix : String "__tl_internal_abi_"]
+    [end : i64 (string.string-length prefix)]
+    (if (string.is-string-prefix-at text prefix 0)
+      (begin
+        (while (not (string.is-string-prefix-at text "__" end))
+          (+= end 1))
+        (string.substring text 0 end))
+      text)))
+
+;; The parameters of the extern named `name`, each followed by a space.
+(define (lower-test-extern-params
+  [externs : (& ir.CompilerIrExternSeq)]
+  [name : (& str)]) : String
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [out : String ""]
+    (for [i (iterator.range 0 (ir.compiler-ir-extern-seq-count externs))]
+      (match (ir.compiler-ir-extern-seq-borrow externs i)
+        [(Extern _ _ symbol (Func params _) _ _ _ _ _ _ _ _)
+          (when
+            (string.eq symbol name)
+            (let
+              [types : ast.AstTypeList
+                (ast.ast-type-list-from-store bases params)]
+              (for [at (iterator.range 0 types.len)]
+                (set!
+                  out
+                  (str_cat.str-cat
+                    out
+                    (lower-test-abi-type-text
+                      (&
+                        (ast.ast-type-segment-bases-get
+                          bases
+                          (array-ref types.slots at))))
+                    " ")))))]
+        [_ unit]))
+    out))
+
+;; An extern lists what a call passes: the backend places arguments by it.
+(define (lower-test-c-extern-types
+  [abi : lower.LowerModeAbi]
+  [want : (Array String 4)]) : unit
+  (let
+    [src : String
+      "(defstruct Pair (:repr c) (i i64) (f f64))
+(defstruct Big (:repr c) (a i64) (b i64) (c i64))
+(unsafe (extern (scalars [a : u8] [b : i16] [c : bool] [d : f32] [e : u32]) : i64))
+(unsafe (extern (structs [a : Pair] [b : Big] [c : f32]) : i64))
+(unsafe (extern (fifth [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [p : Pair] [g : i64]) : i64))
+(unsafe (extern (stored [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [p : Pair] [g : i64]) : Big))
+(define (main) : i64 0)"]
+    [names : (Array String 4) (array "scalars" "structs" "fifth" "stored")]
+    (match (lower.lower-compiler-source-with-mode
+      src
+      (lower.lower-mode-of abi (lower.LowerModeSimd.Scalar)))
+      [(Ok program _ _)
+        (match (& program)
+          [(ir.CompilerIrProgram.Program _ _ externs _)
+            (for [i (iterator.range 0 4)]
+              (test.assert-owned-string-eq
+                (lower-test-extern-params externs (& (array-ref names i)))
+                (string.copy (array-ref want i))
+                (string.copy (array-ref names i))))])]
+      [(Err diagnostic)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-render (& (deref diagnostic))))])))
+
+(test
+  compiler-lower-c-extern-physical-parameters
+  (lower-test-c-extern-types
+    (lower.LowerModeAbi.Linux)
+    (array
+      "i32 i32 bool f32 u32 "
+      "u64 f64 __tl_internal_abi_mem_s24 f32 "
+      ;; The last integer register is free for the pair unless the hidden result
+      ;; pointer takes one.
+      "i64 i64 i64 i64 i64 u64 f64 i64 "
+      "i64 i64 i64 i64 i64 __tl_internal_abi_group_m2 i64 "))
+  (lower-test-c-extern-types
+    (lower.LowerModeAbi.Windows)
+    (array
+      "u8 i16 bool f32 u32 "
+      "u64 u64 f32 "
+      "i64 i64 i64 i64 i64 u64 i64 "
+      "i64 i64 i64 i64 i64 u64 i64 ")))
 
 (test
   compiler-lower-c-export-bool-and-struct-wrappers

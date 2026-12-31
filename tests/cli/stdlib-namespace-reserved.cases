@@ -308,17 +308,17 @@ exit 0
 step test-check
 run test --check stdlib/eq.tl
 exit 0
-run test --check stdlib/clone.tl
+run test --check stdlib/clone.tl --stdlib-root stdlib
 exit 0
-run test --check stdlib/clone.tl --no-prebuilt-stdlib
+run test --check stdlib/clone.tl --no-prebuilt-stdlib --stdlib-root stdlib
 exit 0
-run test --check stdlib/core_macros.tl
+run test --check stdlib/core_macros.tl --stdlib-root stdlib
 exit 0
-run test --check stdlib/core_macros.tl --no-prebuilt-stdlib
+run test --check stdlib/core_macros.tl --no-prebuilt-stdlib --stdlib-root stdlib
 exit 0
-run test --check stdlib/comptime.tl
+run test --check stdlib/comptime.tl --stdlib-root stdlib
 exit 0
-run test --check ./stdlib/runtime.tl
+run test --check ./stdlib/runtime.tl --stdlib-root stdlib
 exit 0
 step doctest
 run doc --test stdlib/vector.tl

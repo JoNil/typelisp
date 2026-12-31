@@ -1033,22 +1033,11 @@
               "movq"
               (str_cat.str-cat "%fs:" (string.copy sym-name) "@tpoff")
               (reg-name dst 8))]
-          [(and (= cc 6) (= dst mir_obj.mir-no-reg))
+          [(= cc 6)
             (line2
               "movq"
               (reg-name src2 8)
               (str_cat.str-cat "%fs:" (string.copy sym-name) "@tpoff"))]
-          [(= cc 6)
-            (str_cat.str-cat
-              (line2
-                "movq"
-                (str_cat.str-cat (string.copy sym-name) "@gottpoff(%rip)")
-                (reg-name dst 8))
-              "\n    "
-              (line2
-                "movq"
-                (reg-name src2 8)
-                (str_cat.str-cat "%fs:(" (reg-name dst 8) ")")))]
           [(= cc 7)
             (str_cat.str-cat
               (line2 "movq" "%fs:0" (reg-name dst 8))
@@ -1963,6 +1952,9 @@
       (push-str! out "    .balign ")
       (push-i64! out fn-unit.align)
       (push-nl! out))
+    (when
+      (mir_obj.mir-function-line-0? object-unit fn-unit)
+      (push-str! out "    .loc 1 0 0\n"))
     (let
       [helper? : bool (>= fn-unit.helper 0)]
       [fn-sym : String
@@ -2548,15 +2540,17 @@
         (begin
           (push-char! out 'a')
           (when (!= (bit-and flags 1) 0) (push-char! out 'w'))
-          (when (!= (bit-and flags 128) 0) (push-char! out 'o'))))
+          (when (!= (bit-and flags 128) 0) (push-char! out 'o'))
+          (when (!= (bit-and flags 1024) 0) (push-char! out 'T'))))
       (push-char! out '"')
       (unless
         coff
         (push-str!
           out
-          (if (= ty 14)
-            ",@init_array"
-            ",@progbits")))
+          (cond
+            [(= ty 8) ",@nobits"]
+            [(= ty 14) ",@init_array"]
+            [else ",@progbits"])))
       (when
         (> (string.string-length link) 0)
         (push-char! out ',')

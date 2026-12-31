@@ -1,0 +1,1254 @@
+# A signature may name a type before a macro makes that type or the import that
+# leads to it. The name starts to mean something when the declaration, module or
+# import arrives, and only then; a name that nothing makes, or that two modules
+# offer, is still rejected. Each program first adds two unrelated types, so the
+# signature already waits when its own event comes.
+do none
+opt -
+target -
+# A type that a splice of the same module declares.
+case splice-waiting-declared
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(define (sum [x : Late]) : i64 (+ x.a x.b))
+(g.one)
+(g.two)
+(g.late)
+(define (main) : i64
+  (if (and
+      (= (sum (Late 40 2)) 42)
+      (or (> (sum (Late 40 2)) 41) (< (sum (Late 40 2)) 0)))
+    42
+    1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# An enum that a splice of the same module declares.
+case splice-waiting-declared-enum
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(define (sum [x : Choice]) : i64 (match x [(A n) n] [(B) 0]))
+(g.one)
+(g.two)
+(g.choice)
+(define (main) : i64
+  (if (and
+      (= (sum (A 42)) 42)
+      (or (> (sum (A 42)) 41) (< (sum (A 42)) 0)))
+    42
+    1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# A declaration made for a type argument.
+case splice-waiting-typed-output
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(define (sum [x : Pair]) : i64 (+ x.a x.b))
+(g.one)
+(g.two)
+(g.typed Pair i64)
+(define (main) : i64
+  (if (and
+      (= (sum (Pair 40 2)) 42)
+      (or (> (sum (Pair 40 2)) 41) (< (sum (Pair 40 2)) 0)))
+    42
+    1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# A type of a macro-made module, through its alias.
+case splice-waiting-made-module
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(define (sum [x : m.T]) : i64 (+ x.a x.b))
+(g.one)
+(g.two)
+(import (g.made) as m)
+(define (main) : i64
+  (if (and
+      (= (sum (m.new)) 42)
+      (or (> (sum (m.new)) 41) (< (sum (m.new)) 0)))
+    42
+    1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# Two aliases of one macro-made module.
+case splice-waiting-made-module-twice
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(define (sum [x : m.T]) : i64 (+ x.a x.b))
+(define (sum-again [x : n.T]) : i64 (sum x))
+(import (g.made) as m)
+(g.one)
+(g.two)
+(import (g.made) as n)
+(define (both [x : n.T]) : bool (and (= (sum-again x) 42) (= (sum x) 42)))
+(define (main) : i64
+  (if (and
+      (= (sum (if (both (n.T 40 2)) (m.T 40 2) (m.T 0 0))) 42)
+      (or (> (sum (if (both (n.T 40 2)) (m.T 40 2) (m.T 0 0))) 41) (< (sum (if (both (n.T 40 2)) (m.T 40 2) (m.T 0 0))) 0)))
+    42
+    1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# A macro-made module that imports another one after its use.
+case splice-waiting-nested-made-module
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(g.one)
+(g.two)
+(import (g.outer) as o)
+(define (sum [x : i64]) : i64 (if (and (o.get-both (o.new)) (= x 42)) x 0))
+(define (main) : i64
+  (if (and
+      (= (sum (o.get (o.new))) 42)
+      (or (> (sum (o.get (o.new))) 41) (< (sum (o.get (o.new))) 0)))
+    42
+    1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# An item import that a splice adds under another name.
+case splice-waiting-item-other-name
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(import lib)
+(define (sum [x : Shape]) : i64 (+ x.a x.b))
+(g.one)
+(g.two)
+(g.item)
+(define (main) : i64
+  (if (and
+      (= (sum (lib.new)) 42)
+      (or (> (sum (lib.new)) 41) (< (sum (lib.new)) 0)))
+    42
+    1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# A wildcard import that a splice adds.
+case splice-waiting-wildcard
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(import lib)
+(define (sum [x : T]) : i64 (+ x.a x.b))
+(g.one)
+(g.two)
+(g.wild)
+(define (main) : i64
+  (if (and
+      (= (sum (lib.new)) 42)
+      (or (> (sum (lib.new)) 41) (< (sum (lib.new)) 0)))
+    42
+    1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# A module alias that a splice adds.
+case splice-waiting-module-alias
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(define (sum [x : l.T]) : i64 (+ x.a x.b))
+(g.one)
+(g.two)
+(g.aliased)
+(define (main) : i64
+  (if (and
+      (= (sum (l.new)) 42)
+      (or (> (sum (l.new)) 41) (< (sum (l.new)) 0)))
+    42
+    1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# A type inside a reference to an array.
+case splice-waiting-compound
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(define (first [xs : (& (Array m.T 2))]) : i64
+  (+ (array-ref xs 0).a (array-ref xs 1).b))
+(g.one)
+(g.two)
+(import (g.made) as m)
+(define (sum [x : i64]) : i64 x)
+(define (main) : i64
+  (if (and
+      (= (sum (first (& (array (m.T 40 1) (m.T 1 2))))) 42)
+      (or (> (sum (first (& (array (m.T 40 1) (m.T 1 2))))) 41) (< (sum (first (& (array (m.T 40 1) (m.T 1 2))))) 0)))
+    42
+    1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# A container instance that is made after its use.
+case splice-waiting-container
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(import stdlib.vector)
+(define (count [xs : (& v.Vec)]) : i64 (v.len xs))
+(g.one)
+(g.two)
+(import (vector.vector i64) as v)
+(define (sum [x : i64]) : i64 x)
+(define (main) : i64
+  (if (and
+      (= (sum (let [xs (v.new)] (+ 42 (count (& xs))))) 42)
+      (or (> (sum (let [xs (v.new)] (+ 42 (count (& xs))))) 41) (< (sum (let [xs (v.new)] (+ 42 (count (& xs))))) 0)))
+    42
+    1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# A generated type of another module, used before it is made.
+case splice-waiting-other-module
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file user.tl
+(import g)
+(define (second [x : Late]) : i64 (if (and (> x.b 0) true) x.b 0))
+(g.late)
+end-file
+file main.tl
+(import g)
+(import user)
+(define (sum [x : user.Late]) : i64 (+ x.a (user.second x)))
+(g.one)
+(g.two)
+(define (main) : i64
+  (let
+    [value (user.Late 40 2)]
+    (if (and (= (sum value) 42) (or (> (sum value) 41) (< (sum value) 0)))
+      42
+      1)))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# No splice declares the name.
+case splice-waiting-never-declared
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(define (sum [x : Later]) : i64 x.a)
+(g.late)
+(define (main) : i64 (if (and true (= (Late 1 2).a 1)) 42 1))
+end-file
+step prebuilt
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains unknown type Later
+step source-stdlib
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains unknown type Later
+
+# Another module has the type, but the splice adds only a module alias.
+case splice-waiting-not-imported
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(define (sum [x : Only]) : i64 x.a)
+(g.one)
+(g.two)
+(g.aliased)
+(define (main) : i64 (if (and true (= (l.new).a 40)) 42 1))
+end-file
+step prebuilt
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains unknown type Only
+step source-stdlib
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains unknown type Only
+
+# Another module has the type, but the macro-made one does not.
+case splice-waiting-not-in-made-module
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(import lib)
+(define (sum [x : m.Only]) : i64 x.a)
+(g.one)
+(g.two)
+(import (g.made) as m)
+(define (main) : i64 (if (and true (= (lib.new).a 40)) 42 1))
+end-file
+step prebuilt
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains unknown type m.Only
+step source-stdlib
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains unknown type m.Only
+
+# Two wildcard imports that splices add offer the name.
+case splice-waiting-ambiguous-wildcards
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(define (sum [x : T]) : i64 x.a)
+(g.one)
+(g.two)
+(g.wild)
+(g.wild-other)
+(define (main) : i64 (sum (new)))
+end-file
+step prebuilt
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains ambiguous unqualified import 'T' between modules 'lib' and 'other'
+step source-stdlib
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains ambiguous unqualified import 'T' between modules 'lib' and 'other'
+
+# A wildcard import that a splice adds collides with a declaration.
+case splice-waiting-shadowed-wildcard
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(define (sum [x : T]) : i64 x.z)
+(g.one)
+(g.two)
+(g.wild)
+(defstruct T (z i64))
+(define (main) : i64 (if (and true (= (sum (T 42)) 42)) 42 1))
+end-file
+step prebuilt
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains unqualified import 'T' from module 'lib' collides with the declaration of 'T'
+step source-stdlib
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains unqualified import 'T' from module 'lib' collides with the declaration of 'T'
+
+# The name means the macro-made type, not a like-named one.
+case splice-waiting-type-of-other-module
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(import other)
+(define (sum [x : m.T]) : i64 x.a)
+(g.one)
+(g.two)
+(import (g.made) as m)
+(define (main) : i64 (if (and true (= (sum (other.T 42 1 1)) 42)) 42 1))
+end-file
+step prebuilt
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains expected made/T, found other/T
+step source-stdlib
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains expected made/T, found other/T
+
+# An alias inside a macro-made module is no alias of its importer.
+case splice-waiting-alias-of-made-module
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct Only (a i64))
+(define (new) : T (T 40 2))
+end-file
+file other.tl
+(defstruct T (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct Late (a i64) (b i64)))
+(defmacro (choice) : Decls `(defenum Choice (A i64) (B)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+(defmacro (wild) : Decls `(import lib.*))
+(defmacro (wild-other) : Decls `(import other.*))
+(defmacro (aliased) : Decls `(import lib as l))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+(defmacro (outer) : Module
+  `(begin
+    (module outer)
+    (define (get [x : in.T]) : i64 (+ x.a x.b))
+    (define (get-both [x : in.T]) : bool (and (= (get x) 42) (> x.a x.b)))
+    (import (g.made) as in)
+    (define (new) : in.T (in.T 40 2))))
+(defmacro (typed [name : Expr] [t : type]) : Decls
+  `(begin (defstruct ,name (a ,t) (b ,t))))
+end-file
+file main.tl
+(import g)
+(define (sum [x : in.T]) : i64 x.a)
+(import (g.outer) as o)
+(define (main) : i64 (if (and true (= (sum (o.new)) 40)) 42 1))
+end-file
+step prebuilt
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains unknown qualified name in.T
+step source-stdlib
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains unknown qualified name in.T
+
+# A type that another module gets from an instantiation it imports without an
+# alias. The reader names that module, which does not declare the type.
+case splice-waiting-reexported-instantiation
+file m.tl
+(import stdlib.vector)
+(import (vector.vector i64) as v)
+(import (vector.vector i64))
+(define (mk) : v.Vec (v.new))
+end-file
+file k.tl
+(import m)
+(define (len2 [x : m.Vec]) : i64 42)
+end-file
+file main.tl
+(import k)
+(import m)
+(define (main) : i64
+  (if (and (= (k.len2 (m.mk)) 42) (or (> (k.len2 (m.mk)) 41) false)) 42 1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# The same through a generated import that renames the type.
+case splice-waiting-reexported-item
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (item) : Decls `(import lib.T as Shape))
+end-file
+file lib.tl
+(defstruct T (a i64) (b i64))
+end-file
+file m.tl
+(import g)
+(import lib)
+(g.one)
+(g.two)
+(g.item)
+(define (mk) : lib.T (lib.T 40 2))
+end-file
+file k.tl
+(import m)
+(define (sum [x : m.Shape]) : i64 (+ x.a x.b))
+end-file
+file main.tl
+(import k)
+(import m)
+(define (main) : i64
+  (if (and (= (k.sum (m.mk)) 42) (or (> (k.sum (m.mk)) 41) false)) 42 1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# The same through a generated wildcard import.
+case splice-waiting-reexported-wildcard
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (wild) : Decls `(import lib.*))
+end-file
+file lib.tl
+(defstruct T (a i64) (b i64))
+end-file
+file m.tl
+(import g)
+(import lib)
+(g.one)
+(g.two)
+(g.wild)
+(define (mk) : lib.T (lib.T 40 2))
+end-file
+file k.tl
+(import m)
+(define (sum [x : m.T]) : i64 (+ x.a x.b))
+end-file
+file main.tl
+(import k)
+(import m)
+(define (main) : i64
+  (if (and (= (k.sum (m.mk)) 42) (or (> (k.sum (m.mk)) 41) false)) 42 1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# And through a macro-made module that is imported without an alias.
+case splice-waiting-reexported-made-module
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (made) : Module `(begin (module made) (defstruct T (a i64) (b i64)) (define (new) : T (T 40 2))))
+end-file
+file m.tl
+(import g)
+(g.one)
+(import (g.made) as in)
+(g.two)
+(import (g.made))
+(define (mk) : in.T (in.new))
+end-file
+file k.tl
+(import m)
+(define (sum [x : m.T]) : i64 (+ x.a x.b))
+end-file
+file main.tl
+(import k)
+(import m)
+(define (main) : i64
+  (if (and (= (k.sum (m.mk)) 42) (or (> (k.sum (m.mk)) 41) false)) 42 1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# An import row that comes before its type: `n` gains T after `m` imports it
+# under another name.
+case splice-waiting-late-renamed-item
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct T (a i64) (b i64)))
+end-file
+file n.tl
+(import g)
+(g.one)
+(g.two)
+(g.late)
+(define (mk) : T (T 40 2))
+end-file
+file m.tl
+(import n.T as Shape)
+(define (sum [x : Shape]) : i64 (+ x.a x.b))
+end-file
+file main.tl
+(import m)
+(import n)
+(define (main) : i64
+  (if (and (= (m.sum (n.mk)) 42) (or (> (m.sum (n.mk)) 41) false)) 42 1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# The same through two modules: `k` names m.Shape, `m` has it from `n`.
+case splice-waiting-late-renamed-item-chain
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct T (a i64) (b i64)))
+end-file
+file n.tl
+(import g)
+(g.one)
+(g.two)
+(g.late)
+(define (mk) : T (T 40 2))
+end-file
+file m.tl
+(import n.T as Shape)
+end-file
+file k.tl
+(import m)
+(define (sum [x : m.Shape]) : i64 (+ x.a x.b))
+end-file
+file main.tl
+(import k)
+(import n)
+(define (main) : i64
+  (if (and (= (k.sum (n.mk)) 42) (or (> (k.sum (n.mk)) 41) false)) 42 1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# And through a wildcard import.
+case splice-waiting-late-wildcard-chain
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (late) : Decls `(defstruct T (a i64) (b i64)))
+end-file
+file n.tl
+(import g)
+(g.one)
+(g.two)
+(g.late)
+(define (mk) : T (T 40 2))
+end-file
+file m.tl
+(import n.*)
+end-file
+file k.tl
+(import m)
+(define (sum [x : m.T]) : i64 (+ x.a x.b))
+end-file
+file main.tl
+(import k)
+(import n)
+(define (main) : i64
+  (if (and (= (k.sum (n.mk)) 42) (or (> (k.sum (n.mk)) 41) false)) 42 1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+stderr empty
+
+# A type that `n` itself only imports is not an item of `n`, and that is what
+# the error says, not that the two types differ.
+case splice-waiting-late-item-of-wildcard
+file g.tl
+(defmacro (one) : Decls `(defstruct One (a i64)))
+(defmacro (two) : Decls `(defstruct Two (a i64)))
+(defmacro (wild) : Decls `(import lib.*))
+end-file
+file lib.tl
+(defstruct T (a i64) (b i64))
+end-file
+file n.tl
+(import g)
+(import lib)
+(g.one)
+(g.two)
+(g.wild)
+(define (mk) : lib.T (lib.T 40 2))
+end-file
+file m.tl
+(import n.T as Shape)
+(define (sum [x : Shape]) : i64 (+ x.a x.b))
+end-file
+file main.tl
+(import m)
+(import n)
+(define (main) : i64
+  (if (and (= (m.sum (n.mk)) 42) (or (> (m.sum (n.mk)) 41) false)) 42 1))
+end-file
+step prebuilt
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains module 'n' has no selected item 'T'
+step source-stdlib
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains module 'n' has no selected item 'T'

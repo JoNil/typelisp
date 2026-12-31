@@ -6,6 +6,7 @@
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_ast_types as ast)
 (import compiler_backend as backend)
+(import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_state as be_state)
 (import compiler_intern as ci)
 (import compiler_lower as lower)
@@ -13,6 +14,7 @@
 (import compiler_object_layout as layout)
 (import compiler_profile_state as profile_state)
 (import compiler_x64_mir_debug as mir_dbg)
+(import compiler_x64_mir_entry as mir_entry)
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_print as mir_print)
@@ -334,6 +336,18 @@ f2:
 
 (define (elf-section-offset [view : (& ElfView)] [section : i64]) : i64
   (cast (array-ref view.sections section).file-offset : i64))
+
+(define (elf-function-offset
+  [obj : (& str)]
+  [view : (& ElfView)]
+  [wanted : (& str)]) : i64
+  (for [i (iterator.range 0 (array-length view.symbols))]
+    (let
+      [name (array-ref view.symbols i).name]
+      (when
+        (string.eq (& (string.substring obj name.offset name.size)) wanted)
+        (return (cast (array-ref view.symbols i).value : i64)))))
+  (io.panic "missing ELF function"))
 
 ;; The place the relocation at `offset` of `section` resolves to, packed as
 ;; `section << 32 | offset`.
@@ -1068,6 +1082,14 @@ f2:
       [_ (io.panic "COFF reader rejected debug object")])
     facts))
 
+;; The program entry and the typed runtime functions of Linux have no source.
+(define (linux-runtime-symbol? [symbol : (& str)]) : bool
+  (or
+    (string.eq symbol "_tl_start")
+    (string.eq symbol "tl_linux_clone")
+    (string.is-string-prefix-at symbol "tl_thread_" 0)
+    (string.is-string-prefix-at symbol "tl_backtrace_" 0)))
+
 (define (check-debug-source!
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]
@@ -1134,9 +1156,8 @@ f2:
                 (for [k (iterator.range 0 mir-out.fn-units.len)]
                   (let
                     [symbol (& (array-ref mir-out.fn-units.slots k).symbol)]
-                    ;; The program entry has no source.
                     (unless
-                      (string.eq symbol "_tl_start")
+                      (linux-runtime-symbol? symbol)
                       (names.push-ref!
                         (&mut mir-fns)
                         (mir_obj.mir-unquote-symbol symbol)))))
@@ -1218,7 +1239,7 @@ f2:
                         "Linux unoptimized MirDebugUnit must record DWARF members"))))
                 ;; Debug functions run on MIR, each with its own
                 ;; record (Win64 <=4-word C-entry leaf stubs, synthetic COMDAT
-                ;; abort jump thunks and the program entry carry none).
+                ;; abort jump thunks and the Linux runtime carry none).
                 (let
                   [expected-dbg : i64 0]
                   (for [k (iterator.range 0 mir-out.fn-units.len)]
@@ -1226,7 +1247,7 @@ f2:
                       [fu (& (array-ref mir-out.fn-units.slots k))]
                       (unless
                         (or
-                          (string.eq (& fu.symbol) "_tl_start")
+                          (linux-runtime-symbol? (& fu.symbol))
                           (string.is-string-prefix-at
                             (& fu.symbol)
                             "tl_abort_thunk."
@@ -1829,7 +1850,7 @@ main main debug_parity.tl:44:3 | 44:3 45:17 45:37 47:7 47:23 47:26 48:7 48:17 48
 
 ;; `f` (a.tl:7:3): on Linux the debug %rbp frame with a saved %rbx, rows at
 ;; the prologue and at each add; `ret` closes it.
-(define (debug-fn-unit [coff : bool]) : mir_obj.MirObjectUnit
+(define (debug-fn-sink [coff : bool]) : mir_obj.MirDataSinkHandle
   (let
     [sink (mir_obj.mir-data-sink-new coff false)]
     [dbg-sink (mir_obj.mir-data-sink-debug sink)]
@@ -1874,7 +1895,10 @@ main main debug_parity.tl:44:3 | 44:3 45:17 45:37 47:7 47:23 47:26 48:7 48:17 48
         dbg-sink
         (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 (not coff) 0 0 0 "" 0 0))))
     (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
-    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
+    sink))
+
+(define (debug-fn-unit [coff : bool]) : mir_obj.MirObjectUnit
+  (mir_obj.mir-data-sink-finish (debug-fn-sink coff) (text_buf.empty)))
 
 (define (assert-line-row!
   [table : (& LineTable)]
@@ -1958,6 +1982,82 @@ f:
     (test.assert-true
       (string.eq (& obj.bytes) (& ref.bytes))
       "MIR .loc rows, .cfi frame and backtrace row must match reference assembly")))
+
+;; A copy thunk has no debug function and a closure entry adapter has one
+;; without rows; the thread functions of the runtime have none either. The last
+;; row of `f` must end where they start.
+(test
+  mir-debug-linux-function-without-rows-starts-at-line-0
+  (let
+    [sink (debug-fn-sink false)]
+    (for [thunk? (array true false)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-rr! (&mut b) mir_obj.mir-op-ret 0 0 0)
+        (unless
+          thunk?
+          (set!
+            b.debug-fn
+            (mir_dbg.mir-debug-sink-push-fn!
+              (mir_obj.mir-data-sink-debug sink)
+              (& (mir_dbg.MirDebugFn 0 "g" "a.tl" 0 0 false 0 0 0 "" 0 0)))))
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (&
+            (string.copy
+              (if thunk?
+                "tl_copy_chunks_0"
+                "adapter")))
+          false
+          false
+          1
+          (& b))))
+    (mir_entry.commit-linux-runtime!
+      sink
+      (&
+        (runtime_common.CompilerBackendRuntimeFeatures
+          false
+          false
+          false
+          false
+          false
+          false
+          false
+          false
+          0))
+      false
+      false
+      ".L_tl_null_arena")
+    (let
+      [unit-out (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [obj
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) false))]
+      [printed (mir_print.mir-object-unit-print-asm (& unit-out))]
+      [again
+        (unwrap-object (linux_asm.assemble-linux-x64-object (& printed) false))]
+      [view (elf-view (& obj.bytes))]
+      [table (decode-line-rows (& obj.bytes) (& view))]
+      [runtime
+        (array "tl_thread_init" "tl_thread_local_word_addr" "tl_linux_clone")]
+      (test.assert-i64-eq table.rows.len 8 "three rows of f, one per follower")
+      ;; `f` ends with popq, popq, ret behind its second three-byte addq.
+      (assert-line-row! (& table) 2 8 9 5 "last row of f")
+      (assert-line-row! (& table) 3 14 0 0 "thunk")
+      (assert-line-row! (& table) 4 15 0 0 "adapter")
+      (for [i (iterator.range 0 3)]
+        (let
+          [name (& (array-ref runtime i))]
+          (assert-line-row!
+            (& table)
+            (+ i 5)
+            (elf-function-offset (& obj.bytes) (& view) name)
+            0
+            0
+            (string.copy name))))
+      (test.assert-true
+        (string.eq (& obj.bytes) (& again.bytes))
+        "the printed assembly has the same rows"))))
 
 (define (push-branch!
   [b : (&mut mir_obj.MirFnBuilder)]

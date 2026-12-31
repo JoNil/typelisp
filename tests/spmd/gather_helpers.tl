@@ -1,7 +1,6 @@
 ;; Helpers that read an array at a computed index, and index with an element that a
 ;; helper reads, next to stores that reach the same array by another path. One `--cfg`
 ;; names the body of the loop. The gangs have to leave what the `for` loop leaves.
-(import stdlib.io)
 (import stdlib.iterator)
 
 (defstruct Owner

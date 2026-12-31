@@ -3005,6 +3005,7 @@ fb:
       (push-fn! "opt_dead" "helper_dropped" true 2)
       (push-fn! "opt_dead_panic" "helper_dropped_p" true 8)
       (push-fn! "opt_data_live" "" true 0)
+      (push-fn! "opt_leading_live" "helper_leading" true 0)
       (push-fn! "opt_legacy_live" "" true 0)
       (push-fn! "opt_dead_via_frag" "" true 0)
       ;; Root static data relocation keeps `opt_data_live` alive.
@@ -3014,6 +3015,13 @@ fb:
         (mir_obj.mir-data-sink-push-label! sink "root_tbl")
         (mir_obj.mir-data-sink-push-word-symbol! sink "opt_data_live" 0 8)
         (mir_obj.mir-data-sink-end-unit! sink (& data-sec) 0 du))
+      ;; So does leading data, such as a closure descriptor.
+      (let
+        [du : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+        [data-sec : mir_obj.MirSectionSpec (mir_obj.MirSectionSpec.Rodata)]
+        (mir_obj.mir-data-sink-push-label! sink "leading_tbl")
+        (mir_obj.mir-data-sink-push-word-symbol! sink "opt_leading_live" 0 8)
+        (mir_obj.mir-data-sink-end-unit! sink (& data-sec) -1 du))
       (test.assert-true
         (mir_obj.mir-data-sink-has-optional? sink.address)
         "sink reports optional MIR functions before pruning")
@@ -3044,11 +3052,13 @@ fb:
         (let
           [syms (mir_obj.mir-data-sink-fn-syms-at sink.address)]
           [has-kept : bool false]
+          [has-leading : bool false]
           [has-dropped : bool false]
           (for [i (iterator.range 0 syms.len)]
             (let
               [s (& (array-ref syms.slots i))]
               (when (string.eq s "helper_kept") (set! has-kept true))
+              (when (string.eq s "helper_leading") (set! has-leading true))
               (when
                 (or
                   (string.eq s "helper_dropped")
@@ -3058,6 +3068,9 @@ fb:
             has-kept
             "live optional callee symbol stays in roots")
           (test.assert-true
+            has-leading
+            "leading data keeps the optional function it names")
+          (test.assert-true
             (not has-dropped)
             "dead optional callee symbols are excluded from roots"))
         (let
@@ -3065,8 +3078,8 @@ fb:
           [names : String ""]
           (test.assert-i64-eq
             ou.fn-units.len
-            5
-            "exactly 5 live units survive optional pruning")
+            6
+            "exactly 6 live units survive optional pruning")
           (for [i (iterator.range 0 ou.fn-units.len)]
             (set!
               names
