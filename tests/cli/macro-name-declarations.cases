@@ -77,6 +77,71 @@ step local-prebuilt
 run run "{{dir}}/local.tl" --target {{host-target}} --opt-level {{opt}}
 exit 42
 
+# A result without a slot to forward, whose callee also returns it early.
+case macro-name-tail-call-results
+file dep.tl
+(module dep)
+(defenum Step (Small i64) (Large i64))
+(define (step [n : i64]) : Step
+  (if (> n 5)
+    (Large n)
+    (Small n)))
+(define (words [n : i64]) : (Array i64 6)
+  (match (step n)
+    [(Small v) (array v 2 3 4 5 6)]
+    [(Large v) (return (array v 9 9 9 9 9))]))
+(define (four [n : i64]) : (Tuple i64 i64 i64 i64)
+  (match (step n)
+    [(Small v) (tuple v 2 3 4)]
+    [(Large v) (return (tuple v 9 9 9))]))
+end-file
+file main.tl
+(import dep as m)
+(define (words [n : i64]) : (Array i64 6)
+  (m.words n))
+(define (four [n : i64]) : (Tuple i64 i64 i64 i64)
+  (m.four n))
+(define (main) : i64
+  (let
+    [a (words 1)]
+    [b (words 7)]
+    [c (four 1)]
+    [d (four 7)]
+    (if (and
+      (= (+ (* 10 (array-ref a 0)) (array-ref a 5)) 16)
+      (= (+ (* 10 (array-ref b 0)) (array-ref b 5)) 79)
+      (= (+ (* 10 (tuple-ref c 0)) (tuple-ref c 3)) 14)
+      (= (+ (* 10 (tuple-ref d 0)) (tuple-ref d 3)) 79))
+      42
+      1)))
+end-file
+step run-source
+run run "{{dir}}/main.tl" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+step run-prebuilt
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+
+# A stdlib call that is inline code stays inline in tail position.
+case macro-name-tail-call-inline
+file main.tl
+(import stdlib.math)
+(define (bits [x : f64]) : u64
+  (math.f64-to-bits x))
+(define (fused [x : f64] [y : f64] [z : f64]) : f64
+  (math.f64-mul-add x y z))
+(define (main) : i64
+  (if (and (= (bits 0.0) (cast 0 : u64)) (= (fused 2.0 3.0 1.0) 7.0)) 42 1))
+end-file
+step compile-source
+run compile "{{dir}}/main.tl" --target {{host-target}} --no-prebuilt-stdlib --backend-mode avx2 --opt-level {{opt}} -o "{{dir}}/source.s"
+exit 0
+sh ! grep -Eq "(jmp|call)[[:space:]]+_tl_stdlib_math_stdlib_math_f64_(to_bits|mul_add)" "{{dir}}/source.s"
+step compile-prebuilt
+run compile "{{dir}}/main.tl" --target {{host-target}} --backend-mode avx2 --opt-level {{opt}} -o "{{dir}}/prebuilt.s"
+exit 0
+sh ! grep -Eq "(jmp|call)[[:space:]]+_tl_stdlib_math_stdlib_math_f64_(to_bits|mul_add)" "{{dir}}/prebuilt.s"
+
 case macro-name-foreach-global
 file dep.tl
 (module dep)
