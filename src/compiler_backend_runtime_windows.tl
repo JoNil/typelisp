@@ -4,6 +4,7 @@
 (import compiler_backend_runtime_sanitize as sanitize)
 (import compiler_x64_mir_object as mir_obj)
 (import stdlib.str_cat_runtime as str_cat)
+(import stdlib.string)
 (import stdlib.text_buf)
 
 (define (compiler-backend-current-arena-load [dst : String]) : String
@@ -33,57 +34,54 @@
   (runtime_common.compiler-backend-runtime-region-mark-functions
     (compiler-backend-current-arena-load "%rax")))
 
-(define (compiler-backend-runtime-base-data
+(define main-stack-reservation-message : String
+  "typelisp runtime: 1 GiB main-stack reservation failed\n")
+(define stack-overflow-message : String
+  "typelisp runtime: stack overflow\n")
+(define profile-tls-message : String
+  "typelisp runtime: profile TLS slot allocation failed\n")
+
+(define (compiler-backend-runtime-emit-data!
+  [sink : mir_obj.MirDataSinkHandle]
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
   [freestanding : bool]
-  [member? : bool]) : String
-  (str_cat.str-cat
-    (runtime_common.compiler-backend-runtime-common-data
-      features
-      member?
-      (runtime_common.compiler-backend-runtime-arena-poison-data
-        (runtime_common.compiler-backend-runtime-arena-debug-text?
-          features.arena-debug)))
-    (runtime_common.compiler-backend-runtime-null-arena-data
-      (and freestanding (not features.arena-debug)))
-    "    .section .rodata
-.L_tl_main_stack_reservation_msg:
-    .ascii \"typelisp runtime: 1 GiB main-stack reservation failed\\n\"
-    .set .L_tl_main_stack_reservation_msg_len, . - .L_tl_main_stack_reservation_msg
-.L_tl_stack_overflow_msg:
-    .ascii \"typelisp runtime: stack overflow\\n\"
-    .set .L_tl_stack_overflow_msg_len, . - .L_tl_stack_overflow_msg
-"
-    (if features.profile
-      ".L_tl_profile_tls_msg:
-    .ascii \"typelisp runtime: profile TLS slot allocation failed\\n\"
-    .set .L_tl_profile_tls_msg_len, . - .L_tl_profile_tls_msg
-"
-      "")
-    "
-    .section .bss
-    .balign 8
-.L_tl_main_stack_written:
-    .zero 8
-"
-    (if features.profile
-      "tl_profile_tls_offset:
-    .zero 4
-    .balign 8
-tl_profile_main_counters:
-    .zero 24
-"
-      "")
-    "\n"))
-
-(define (compiler-backend-runtime-data
-  [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
-  [freestanding : bool]) : String
-  (let
-    [data (compiler-backend-runtime-base-data features freestanding false)]
-    (if (runtime_common.compiler-backend-runtime-features-leaf? features 64)
-      (sanitize.runtime-sanitize-data data)
-      data)))
+  [member? : bool]) : unit
+  (runtime_common.compiler-backend-runtime-emit-poison-data! sink features)
+  (runtime_common.compiler-backend-runtime-emit-common-data!
+    sink
+    features
+    member?)
+  (runtime_common.compiler-backend-runtime-emit-null-arena!
+    sink
+    (and freestanding (not features.arena-debug)))
+  (runtime_common.compiler-backend-runtime-emit-message!
+    sink
+    ".L_tl_main_stack_reservation_msg"
+    (& main-stack-reservation-message))
+  (runtime_common.compiler-backend-runtime-emit-message!
+    sink
+    ".L_tl_stack_overflow_msg"
+    (& stack-overflow-message))
+  (when
+    features.profile
+    (runtime_common.compiler-backend-runtime-emit-message!
+      sink
+      ".L_tl_profile_tls_msg"
+      (& profile-tls-message)))
+  (runtime_common.compiler-backend-runtime-emit-bss!
+    sink
+    ".L_tl_main_stack_written"
+    8)
+  (when
+    features.profile
+    (runtime_common.compiler-backend-runtime-emit-bss!
+      sink
+      "tl_profile_tls_offset"
+      4)
+    (runtime_common.compiler-backend-runtime-emit-bss!
+      sink
+      "tl_profile_main_counters"
+      24)))
 
 ;; One instruction of a runtime function: `src` is its first source or its
 ;; memory base.
@@ -197,14 +195,13 @@ tl_profile_main_counters:
       1
       (& b))))
 
-;; An object that holds `text` and the stack probe.
+;; An object that holds the stack probe.
 (define (compiler-backend-runtime-windows-stack-probe-unit
-  [text : String]
   [function-section : bool]) : mir_obj.MirObjectUnit
   (let
     [sink (mir_obj.mir-data-sink-new true false)]
     (compiler-backend-runtime-windows-commit-stack-probe! sink function-section)
-    (mir_obj.mir-data-sink-finish sink (text_buf.append (text_buf.empty) text))))
+    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
 ;; The OS command line has at most 32767 UTF-16 code units. Its narrow UTF-8
 ;; copy plus 32768 pointers fits the 524288-byte boot pool. Decoding compacts
@@ -410,7 +407,10 @@ _tl_start:
     call GetStdHandle
     movq %rax, %rcx
     leaq .L_tl_main_stack_reservation_msg(%rip), %rdx
-    movl $.L_tl_main_stack_reservation_msg_len, %r8d
+    movl $"
+    (string.int->string
+      (string.string-length (& main-stack-reservation-message)))
+    ", %r8d
     leaq .L_tl_main_stack_written(%rip), %r9
     movq $0, 32(%rsp)
     call WriteFile
@@ -418,18 +418,21 @@ _tl_start:
     call ExitProcess
 "
     (if profile
-      ".L_tl_profile_tls_failed:
+      (str_cat.str-cat
+        ".L_tl_profile_tls_failed:
     movl $-12, %ecx
     call GetStdHandle
     movq %rax, %rcx
     leaq .L_tl_profile_tls_msg(%rip), %rdx
-    movl $.L_tl_profile_tls_msg_len, %r8d
+    movl $"
+        (string.int->string (string.string-length (& profile-tls-message)))
+        ", %r8d
     leaq .L_tl_main_stack_written(%rip), %r9
     movq $0, 32(%rsp)
     call WriteFile
     movl $134, %ecx
     call ExitProcess
-"
+")
       "")
     "    .seh_endproc
 
@@ -460,7 +463,9 @@ _tl_start:
     call GetStdHandle
     movq %rax, %rcx
     leaq .L_tl_stack_overflow_msg(%rip), %rdx
-    movl $.L_tl_stack_overflow_msg_len, %r8d
+    movl $"
+    (string.int->string (string.string-length (& stack-overflow-message)))
+    ", %r8d
     leaq .L_tl_main_stack_written(%rip), %r9
     movq $0, 32(%rsp)
     call WriteFile
@@ -2217,27 +2222,27 @@ tl_tlci_call_macro_entry:
           profile)
         ""))))
 
-(define (compiler-backend-runtime-externs
-  [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]) : String
-  (str_cat.str-cat
-    "    .extern VirtualAlloc
-    .extern VirtualFree
-    .extern GetLastError
-    .extern ExitProcess
-    .extern ConvertThreadToFiber
-    .extern CreateFiberEx
-    .extern SwitchToFiber
-    .extern SetThreadStackGuarantee
-    .extern SetUnhandledExceptionFilter
-    .extern GetStdHandle
-    .extern WriteFile
-"
-    (if features.profile
-      "    .extern TlsAlloc
-"
-      "")
-    (if features.startup-profile
-      "    .extern QueryPerformanceCounter
-"
-      "")
-    ""))
+(define (compiler-backend-runtime-emit-externs!
+  [sink : mir_obj.MirDataSinkHandle]
+  [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]) : unit
+  (let
+    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    (for [name
+      (array
+        "VirtualAlloc"
+        "VirtualFree"
+        "GetLastError"
+        "ExitProcess"
+        "ConvertThreadToFiber"
+        "CreateFiberEx"
+        "SwitchToFiber"
+        "SetThreadStackGuarantee"
+        "SetUnhandledExceptionFilter"
+        "GetStdHandle"
+        "WriteFile")]
+      (mir_obj.mir-data-sink-push-extern! sink name))
+    (when features.profile (mir_obj.mir-data-sink-push-extern! sink "TlsAlloc"))
+    (when
+      features.startup-profile
+      (mir_obj.mir-data-sink-push-extern! sink "QueryPerformanceCounter"))
+    (runtime_common.compiler-backend-runtime-end-data! sink (NoSection) start)))

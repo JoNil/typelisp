@@ -94,11 +94,19 @@ case latch-sink-for-range
 source tests/integration/latch_sink_for_loops.tl
 in fn latch_sink_count_if_for
 count = 2 ^[[:space:]]+jl \.L
-not-match ^[[:space:]]+jge \.L
+# The other exit test falls into the loop's head.
+count = 2 ^[[:space:]]+jge \.L[^ ]*_while_exit\.2$
+count = 2 ^[[:space:]]+jge \.L
+after ^[[:space:]]+jge \.L
+next-line ^\.L[^ ]*_while_body\.1(__bce_fast)?:$
 not-match ^[[:space:]]+leaq 1\(%r[a-z0-9]+\), %r
 in fn latch_sink_count_if_while
 count = 2 ^[[:space:]]+jl \.L
-not-match ^[[:space:]]+jge \.L
+# The other exit test falls into the loop's head.
+count = 2 ^[[:space:]]+jge \.L[^ ]*_while_exit\.2$
+count = 2 ^[[:space:]]+jge \.L
+after ^[[:space:]]+jge \.L
+next-line ^\.L[^ ]*_while_body\.1(__bce_fast)?:$
 
 # Counter sink: a loop that advances its counter before the body, as the prelude
 # `for` expansions do, is rewritten before the loop passes so that it closes

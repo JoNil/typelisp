@@ -1,6 +1,7 @@
-# A closed image keeps every function that only typed data refers to: a closure
-# descriptor names a function's entry adapter, a switch table the labels of its
-# cases, and a copy thunk has callers only in other functions.
+# A closed image keeps closure descriptors with the functions behind their entry
+# adapters, switch tables, and copy thunks, which only other functions call. None
+# of these functions is optional, so the scan of typed data in the prune is not
+# tested here: mir-object-optional-runtime-pruning-and-abort-rows does that.
 file data_only_references.tl
 (import stdlib.iterator)
 

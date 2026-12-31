@@ -241,6 +241,13 @@ stage0_is_retryable_gh_error() {
     if grep -Eq '^gh: (.* \(HTTP 4[0-9]{2}\)|HTTP 4[0-9]{2})$' "$_irge_err"; then
         return 1
     fi
+    if ! LC_ALL=C grep -q '[^[:space:]]' "$_irge_err" 2>/dev/null; then
+        return 0
+    fi
+    if grep -Eiq 'unexpected end of JSON input|parse error|empty GitHub API reply' \
+        "$_irge_err" "$_irge_out" 2>/dev/null; then
+        return 0
+    fi
     # Retry only recognized transport failures when no HTTP error is given.
     api_transport='connection reset by peer|connection refused|i/o timeout|TLS handshake timeout|timeout awaiting response headers|context deadline exceeded|temporary failure in name resolution'
     grep -Eq \
@@ -257,6 +264,7 @@ stage0_api() (
     api_attempts=3
     api_return_retryable=false
     api_retry_after_file=
+    api_expect_output=false
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --allow-not-found) api_allow_not_found=true; shift ;;
@@ -264,6 +272,7 @@ stage0_api() (
             --attempts) api_attempts=$2; shift 2 ;;
             --return-retryable) api_return_retryable=true; shift ;;
             --retry-after-file) api_retry_after_file=$2; shift 2 ;;
+            --expect-output) api_expect_output=true; shift ;;
             *) break ;;
         esac
     done
@@ -273,22 +282,32 @@ stage0_api() (
     api_attempt=1
     api_delay=2
     while :; do
-        if gh api "$@" >"$api_tmp/out" 2>"$api_tmp/err"; then
-            cat "$api_tmp/err" >&2
-            cat "$api_tmp/out"
-            return $?
-        fi
-        if [ "$api_allow_not_found" = true ] &&
-            grep -Eq '^gh: (.* \(HTTP 404\)|HTTP 404)$' "$api_tmp/err"; then
-            return "$STAGE0_API_NOT_FOUND"
-        fi
+        api_rc=0
+        gh api "$@" >"$api_tmp/out" 2>"$api_tmp/err" || api_rc=$?
+        if [ "$api_rc" -eq 0 ]; then
+            if [ "$api_expect_output" != true ] ||
+                LC_ALL=C grep -q '[^[:space:]]' "$api_tmp/out" 2>/dev/null; then
+                cat "$api_tmp/err" >&2
+                cat "$api_tmp/out"
+                return $?
+            fi
+            echo "[stage0-publish] gh api $api_endpoint returned an empty reply (attempt $api_attempt/$api_attempts)" >&2
+            if [ -s "$api_tmp/err" ]; then
+                tail -n 20 "$api_tmp/err" | sed 's/^/[stage0-publish]   /' >&2
+            fi
+        else
+            if [ "$api_allow_not_found" = true ] &&
+                grep -Eq '^gh: (.* \(HTTP 404\)|HTTP 404)$' "$api_tmp/err"; then
+                return "$STAGE0_API_NOT_FOUND"
+            fi
 
-        echo "[stage0-publish] gh api $api_endpoint failed (attempt $api_attempt/$api_attempts)" >&2
-        if [ -s "$api_tmp/err" ]; then
-            tail -n 20 "$api_tmp/err" | sed 's/^/[stage0-publish]   /' >&2
-        fi
-        if ! stage0_is_retryable_gh_error "$api_tmp/err" "$api_tmp/out"; then
-            return 1
+            echo "[stage0-publish] gh api $api_endpoint failed (attempt $api_attempt/$api_attempts)" >&2
+            if [ -s "$api_tmp/err" ]; then
+                tail -n 20 "$api_tmp/err" | sed 's/^/[stage0-publish]   /' >&2
+            fi
+            if ! stage0_is_retryable_gh_error "$api_tmp/err" "$api_tmp/out"; then
+                return 1
+            fi
         fi
         api_hint=$(stage0_extract_header_hint "$api_tmp/err" "$api_tmp/out")
         if [ -n "$api_retry_after_file" ]; then
@@ -331,13 +350,13 @@ stage0_api() (
 # Live API adapters. The self-test replaces some of these with deterministic
 # fixtures and exercises the same orchestration below.
 current_main_sha() {
-    stage0_api "repos/$REPO/git/ref/heads/main" --jq '.object.sha'
+    stage0_api --expect-output "repos/$REPO/git/ref/heads/main" --jq '.object.sha'
 }
 
 # GitHub's compare status of HEAD relative to BASE: ahead (BASE is an ancestor
 # of HEAD), identical, behind, or diverged.
 commit_relation() {
-    stage0_api "repos/$1/compare/$2...$3" --jq '.status'
+    stage0_api --expect-output "repos/$1/compare/$2...$3" --jq '.status'
 }
 
 validate_alias_sha() {
@@ -353,7 +372,7 @@ validate_alias_sha() {
 # The Git tag remains authoritative when its release is draft or missing.
 # The public releases/tags endpoint hides drafts and cannot prove absence.
 current_latest_target_sha() {
-    if latest_ref=$(stage0_api --allow-not-found "repos/$REPO/git/ref/tags/$FINAL_TAG" \
+    if latest_ref=$(stage0_api --expect-output --allow-not-found "repos/$REPO/git/ref/tags/$FINAL_TAG" \
         --jq '[.object.type, .object.sha] | join("|")'); then
         IFS='|' read -r latest_kind latest_sha <<EOF
 $latest_ref
@@ -364,7 +383,7 @@ EOF
             tag)
                 # Resolve the explicit tag, including nested annotated tags;
                 # a same-named branch must not become the comparison base.
-                latest_sha=$(stage0_api "repos/$REPO/commits/refs%2Ftags%2F$FINAL_TAG" \
+                latest_sha=$(stage0_api --expect-output "repos/$REPO/commits/refs%2Ftags%2F$FINAL_TAG" \
                     --jq '.sha') || return 1
                 validate_alias_sha "$latest_sha" || return 1
                 ;;
@@ -386,7 +405,7 @@ find_candidate_draft() {
 
 create_candidate_release() {
     notes=$(cat "$NOTES_FILE") || return 1
-    stage0_api --reconcile find_candidate_draft "repos/$REPO/releases" --method POST \
+    stage0_api --expect-output --reconcile find_candidate_draft "repos/$REPO/releases" --method POST \
         -f tag_name="$CANDIDATE_TAG" \
         -f target_commitish="$EXPECTED_SHA" \
         -f name="Stage0 latest candidate" \
@@ -474,7 +493,7 @@ upload_candidate_asset() (
 )
 
 candidate_asset_records() {
-    records=$(stage0_api "repos/$REPO/releases/$CANDIDATE_ID" \
+    records=$(stage0_api --expect-output "repos/$REPO/releases/$CANDIDATE_ID" \
         --jq '.assets[] | [ .name, .state, (.size | tostring) ] | join("|")') || return 1
     printf '%s\n' "$records" | LC_ALL=C sort
 }
@@ -536,7 +555,7 @@ delete_candidate_tag() {
 promote_candidate_release() {
     notes=$(cat "$NOTES_FILE") || return 1
     if [ -n "$STAGE0_PROMOTE_RETRY_AFTER_FILE" ]; then
-        stage0_api --attempts 1 --return-retryable --retry-after-file "$STAGE0_PROMOTE_RETRY_AFTER_FILE" \
+        stage0_api --expect-output --attempts 1 --return-retryable --retry-after-file "$STAGE0_PROMOTE_RETRY_AFTER_FILE" \
             "repos/$REPO/releases/$CANDIDATE_ID" --method PATCH \
             -f tag_name="$FINAL_TAG" \
             -f target_commitish="$EXPECTED_SHA" \
@@ -546,7 +565,7 @@ promote_candidate_release() {
             -F prerelease=false \
             --jq "$RELEASE_RECORD_JQ"
     else
-        stage0_api --attempts 1 --return-retryable \
+        stage0_api --expect-output --attempts 1 --return-retryable \
             "repos/$REPO/releases/$CANDIDATE_ID" --method PATCH \
             -f tag_name="$FINAL_TAG" \
             -f target_commitish="$EXPECTED_SHA" \
@@ -610,7 +629,7 @@ candidate_newer_than_latest() {
             recovery_id=$1
         fi
         [ -n "$recovery_id" ] || return 0
-        latest_target=$(stage0_api "repos/$REPO/releases/$recovery_id" \
+        latest_target=$(stage0_api --expect-output "repos/$REPO/releases/$recovery_id" \
             --jq '.target_commitish') || return 2
         validate_alias_sha "$latest_target" || return 2
         [ "$latest_target" != "$EXPECTED_SHA" ] || return 1

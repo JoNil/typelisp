@@ -131,9 +131,13 @@ args --no-entry
 target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl_c257_placement_park_mix_carry
-match ^[.]L[^ ]*[.]backphi:$
-match ^[[:space:]]+jl [.]L[^ ]*[.]backphi$
-order __bce_fast.backphi: || _while_body.1__bce_fast: || _if_merge.6__bce_fast:
+# The likelier arm, the latch and the copies of the back edge fall into the
+# loop's head; only the other arm jumps.
+order _if_then.4__bce_fast: || _if_merge.6__bce_fast: || _while_body.1__bce_fast: || _if_else.5__bce_fast:
+narrow ranges:^[.]L.*_if_merge[.]6__bce_fast:$~^[.]L.*_while_body[.]1__bce_fast:$
+count = 1 ^[[:space:]]+jge [.]L[^ ]*_while_exit[.]2$
+count = 1 ^[[:space:]]+j
+count = 3 ^[[:space:]]+movq %r[a-z0-9]+, %r[a-z0-9]+$
 
 case c257-backedge-phi-off-non-opt2
 source {{work}}/c257_placement_park.tl
@@ -149,9 +153,14 @@ args --no-entry
 target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl_c257_placement_park_scan_rare_escape
-after ^[[:space:]]+je [.]L.*_if_then[.]4$
-next-line ^[.]L.*_if_else[.]5:$
-order _if_else.5: || _while_exit.2: || _if_then.4:
+# The hot arm, the latch and the test are one run without a `jmp`; the rare
+# arm follows it.
+after ^[[:space:]]+jne [.]L.*_if_else[.]5$
+next-line ^[.]L.*_if_then[.]4:$
+order _if_else.5: || _if_merge.6: || _while_body.1: || _if_then.4: || _while_exit.2:
+narrow ranges:^[.]L.*_if_else[.]5:$~^[.]L.*_if_then[.]4:$
+count = 2 ^[[:space:]]+j(ae|ne) [.]L
+count = 2 ^[[:space:]]+j
 
 case c257-backedge-phi-enum-match
 source {{work}}/c257_placement_park.tl
@@ -159,9 +168,11 @@ args --no-entry
 target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl_c257_placement_park_enum_backedge_carry
-match ^[.]L[^ ]*[.]backphi:$
-match ^[[:space:]]+jl [.]L[^ ]*[.]backphi$
-order _if_merge.9.backphi: || _while_header.0: || _if_merge.9:
+order _if_then.7: || _if_merge.9: || _while_header.0: || _if_else.8:
+narrow ranges:^[.]L.*_if_merge[.]9:$~^[.]L.*_while_header[.]0:$
+count = 1 ^[[:space:]]+jge [.]L[^ ]*_while_exit[.]2$
+count = 1 ^[[:space:]]+j
+count = 3 ^[[:space:]]+movq %r[a-z0-9]+, %r[a-z0-9]+$
 
 case c257-backedge-phi-enum-match-run
 source {{work}}/c257_placement_park_enum_run.tl

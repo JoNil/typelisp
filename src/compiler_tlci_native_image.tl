@@ -94,7 +94,6 @@
           (&mut parser)
           (&
             (runtime_windows.compiler-backend-runtime-windows-stack-probe-unit
-              ""
               false)))))
     ;; With no external linker, give global commons a concrete BSS position.
     ;; The reader already normalizes their size and alignment for ELF/COFF.

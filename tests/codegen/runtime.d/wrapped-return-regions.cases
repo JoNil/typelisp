@@ -1,0 +1,42 @@
+# Blocks that run without the frame come before the framed ones at every level.
+# At opt 0 one that returns stood last, so the framed test that skips to the
+# same value ran it: no epilogue, and a register the call had overwritten.
+target -
+opt 0 1 2 s
+
+file wrapped_return_regions.tl
+(import stdlib.io)
+
+(define (clobber [a : i64] [b : i64] [c : i64] [d : i64])
+  (:cold) : i64
+  (+ (* a 1000) (+ (* b 100) (+ (* c 10) d))))
+
+(define (mode [kept : i64] [set? : bool] [level : i64])
+  (:cold) : i64
+  (if (and (not set?) (= (clobber level 0 0 0) 2000))
+    7
+    kept))
+
+(define (either [kept : i64] [other : i64] [set? : bool] [level : i64])
+  (:cold) : i64
+  (if (or set? (= (clobber level 0 0 other) 2006))
+    kept
+    (+ other (clobber 0 0 0 level))))
+
+(define (main) : i64
+  (io.println
+    "{} {} {} {} {} {}"
+    (mode 5 true 2)
+    (mode 5 false 2)
+    (mode 5 false 3)
+    (either 5 6 true 2)
+    (either 5 6 false 2)
+    (either 5 6 false 3))
+  0)
+end-file
+
+case wrapped-return-regions
+source {{work}}/wrapped_return_regions.tl
+do build-run
+exit 0
+stdout contains 5 7 5 5 5 9

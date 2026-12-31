@@ -1,6 +1,8 @@
 ;; Focused semantic-cache tests live outside the unified CLI import closure.
 (cfg test (import stdlib.iterator))
 (cfg test (import stdlib.arena))
+(cfg test (import stdlib.byte_buf))
+(cfg test (import stdlib.fs))
 (cfg test (import stdlib.io))
 (cfg test (import stdlib.string))
 (cfg test (import stdlib.vector))
@@ -12,6 +14,7 @@
 (cfg test (import lsp_frame_core as lsp))
 (cfg test (import lsp_frame_core_tests as lsp_tests))
 (cfg test (import lsp_vector_families as lvf))
+(cfg test (import (vector.vector lvf.LspDeclEntry core) as lsp_decl_vec))
 (cfg test (import (vector.vector lvf.LspDocument core) as lsp_document_vec))
 
 (cfg
@@ -792,8 +795,252 @@
     (lsp-workspace-semantic-cache-overlay-smoke-ok?)
     (io.panic "lsp-workspace-semantic-cache-overlay failed")))
 
+(cfg
+  test
+  (define (lsp-workspace-semantic-cache-absent-and-unreadable-ok?) : bool
+    (compiler_load.compiler-load-session-cache-disable-for-test!)
+    (lsp.lsp-frame-session-cache-enable!)
+    (let
+      [root : String "target/lsp_sem_cache_absent_unreadable"]
+      [main-path : String (string.concat (string.copy (& root)) "/main.tl")]
+      [lib-path : String (string.concat (string.copy (& root)) "/lib.tl")]
+      [helper-path : String (string.concat (string.copy (& root)) "/helper.tl")]
+      [main-src : String "(import lib.*)\n(define (main) : i64 (bar))\n"]
+      [lib-src : String "(module lib)\n(define (bar) : i64 42)\n"]
+      [helper-src : String "(module helper)\n(define (id) : i64 99)\n"]
+      [owners-before : i64
+        (sem_tests.compiler-semantic-source-index-live-owner-count)]
+      [_mkdir (fs.try-mkdir-if-missing (& root))]
+      [_rm-dir (fs.try-remove-dir-if-exists (& helper-path))]
+      [_w1
+        (io.try-write-file (& main-path) (byte_buf.str-as-bytes (& main-src)))]
+      [_w2 (io.try-write-file (& lib-path) (byte_buf.str-as-bytes (& lib-src)))]
+      [_w3
+        (io.try-write-file
+          (& helper-path)
+          (byte_buf.str-as-bytes (& helper-src)))]
+      (let
+        [root-abs : String (lsp.lsp-normalized-absolute-path (& root))]
+        [root-uri : String (lsp.lsp-resolved-path-to-file-uri (& root-abs))]
+        [main-abs : String (lsp.lsp-normalized-absolute-path (& main-path))]
+        [main-uri : String (lsp.lsp-resolved-path-to-file-uri (& main-abs))]
+        [lib-abs : String (lsp.lsp-normalized-absolute-path (& lib-path))]
+        [helper-abs : String (lsp.lsp-normalized-absolute-path (& helper-path))]
+        [helper-uri : String (lsp.lsp-resolved-path-to-file-uri (& helper-abs))]
+        [roots : lsp_svec.Vec (lsp_svec.new)]
+        [initial-state : lvf.LspServerState
+          (lsp_tests.lsp-freshness-test-init-state (& root-uri))]
+        (match (sem_tests.compiler-check-source-index-with-roots-and-cfg
+          (string.copy (& main-abs))
+          (string.copy (& main-src))
+          (lsp_svec.new)
+          (lsp_tests.lsp-test-default-cfgs))
+          [(Ok _ main-index)
+            (let
+              [open-state : lvf.LspServerState
+                (let
+                  [previous : i64 (arena.tl_arena_current)]
+                  [owner : i64 (arena.tl_arena_make)]
+                  [_install : unit
+                    (unsafe
+                      (arena.tl_arena_set owner))]
+                  [draft : lvf.LspServerState
+                    (lsp.lsp-server-state-copy-in-current (& initial-state))]
+                  (lsp.lsp-documents-set-versioned!
+                    (&mut draft.documents)
+                    (string.copy (& main-uri))
+                    (string.copy (& main-abs))
+                    (string.copy (& main-src))
+                    1
+                    (lsp.lsp-diagnostic-uris-empty))
+                  (lsp.lsp-document-install-semantic-index!
+                    (&mut (array-ref draft.documents.slots 0))
+                    1
+                    main-index)
+                  (lsp.lsp-workspace-index-refresh-path!
+                    (&mut draft.workspace)
+                    (& draft.documents)
+                    (& main-abs)
+                    false)
+                  (lsp.lsp-server-state-finish-swap
+                    (& initial-state)
+                    draft
+                    owner
+                    previous))]
+              [warm-state : lvf.LspServerState
+                (lsp.lsp-server-state-refresh-semantic-cache-ref
+                  (& open-state)
+                  (& roots))]
+              [doc-view : (& warm-state (Slice lvf.LspDocument))
+                (lsp_document_vec.view (& warm-state.documents))]
+              [doc : (& warm-state lvf.LspDocument) (& (array-ref doc-view 0))]
+              [def-index : i64
+                (sem_tests.compiler-semantic-source-index-find-definition
+                  (& doc.semantic.index)
+                  lib-abs
+                  "bar")]
+              [def-record : sem.CompilerSemanticRecord
+                (sem.compiler-semantic-source-index-get
+                  (& doc.semantic.index)
+                  def-index)]
+              [canonical-key : String
+                (sem.compiler-semantic-source-index-record-canonical-key
+                  (& doc.semantic.index)
+                  (& def-record))]
+              ;; 1. Silent deletion of helper.tl retires the row and stays complete.
+              [_del (fs.try-remove-file (& helper-path))]
+              [status-after-del : lsp.LspWorkspaceSemanticCacheStatus
+                (lsp.lsp-workspace-semantic-cache-status
+                  (& warm-state)
+                  (& roots))]
+              [after-del : lvf.LspServerState
+                (lsp.lsp-server-state-refresh-semantic-cache-ref
+                  (& warm-state)
+                  (& roots))]
+              [query-after-del : lsp.LspWorkspaceSemanticQuery
+                (lsp.lsp-workspace-semantic-query
+                  (& after-del)
+                  (& roots)
+                  (& canonical-key))]
+              [status-still-del : lsp.LspWorkspaceSemanticCacheStatus
+                (lsp.lsp-workspace-semantic-cache-status
+                  (& after-del)
+                  (& roots))]
+              [helper-idx-del : i64
+                (lsp.lsp-workspace-sources-find-uri
+                  (& after-del.workspace.sources)
+                  (& helper-uri))]
+              [retired-ok? : bool
+                (and
+                  (>= helper-idx-del 0)
+                  (let
+                    [row : lvf.LspWorkspaceSource
+                      (lsp.lsp-workspace-sources-get
+                        (& after-del.workspace.sources)
+                        helper-idx-del)]
+                    (and row.absent (= (lsp_decl_vec.len (& row.decls)) 0))))]
+              ;; 2. Silent return rebuilds helper.tl cleanly.
+              [_ret
+                (io.try-write-file
+                  (& helper-path)
+                  (byte_buf.str-as-bytes (& helper-src)))]
+              [status-after-ret : lsp.LspWorkspaceSemanticCacheStatus
+                (lsp.lsp-workspace-semantic-cache-status
+                  (& after-del)
+                  (& roots))]
+              [after-ret : lvf.LspServerState
+                (lsp.lsp-server-state-refresh-semantic-cache-ref
+                  (& after-del)
+                  (& roots))]
+              [query-after-ret : lsp.LspWorkspaceSemanticQuery
+                (lsp.lsp-workspace-semantic-query
+                  (& after-ret)
+                  (& roots)
+                  (& canonical-key))]
+              [helper-idx-ret : i64
+                (lsp.lsp-workspace-sources-find-uri
+                  (& after-ret.workspace.sources)
+                  (& helper-uri))]
+              [rebuilt-ok? : bool
+                (and
+                  (>= helper-idx-ret 0)
+                  (let
+                    [row : lvf.LspWorkspaceSource
+                      (lsp.lsp-workspace-sources-get
+                        (& after-ret.workspace.sources)
+                        helper-idx-ret)]
+                    (and
+                      (not row.absent)
+                      (> (lsp_decl_vec.len (& row.decls)) 0))))]
+              ;; 3. Present-unreadable (directory replacing helper.tl) reports
+              ;; LspWorkspaceCacheIncomplete / completeness 2 rather than
+              ;; silently dropping.
+              [_del2 (fs.try-remove-file (& helper-path))]
+              [_mkunr (fs.try-mkdir-if-missing (& helper-path))]
+              [after-unr : lvf.LspServerState
+                (lsp.lsp-server-state-refresh-semantic-cache-ref
+                  (& after-ret)
+                  (& roots))]
+              [query-after-unr : lsp.LspWorkspaceSemanticQuery
+                (lsp.lsp-workspace-semantic-query-run
+                  (& after-unr)
+                  (& roots)
+                  (& canonical-key)
+                  false)]
+              [status-unr : lsp.LspWorkspaceSemanticCacheStatus
+                (lsp.lsp-workspace-semantic-cache-status
+                  (& after-unr)
+                  (& roots))]
+              [query-unr-verify : lsp.LspWorkspaceSemanticQuery
+                (lsp.lsp-workspace-semantic-query
+                  (& after-unr)
+                  (& roots)
+                  (& canonical-key))]
+              ;; 4. Removing directory restores confirmed-absent completeness.
+              [_rmdir2 (fs.try-remove-dir-if-exists (& helper-path))]
+              [status-recovered : lsp.LspWorkspaceSemanticCacheStatus
+                (lsp.lsp-workspace-semantic-cache-status
+                  (& after-unr)
+                  (& roots))]
+              [after-rec : lvf.LspServerState
+                (lsp.lsp-server-state-refresh-semantic-cache-ref
+                  (& after-unr)
+                  (& roots))]
+              [query-rec : lsp.LspWorkspaceSemanticQuery
+                (lsp.lsp-workspace-semantic-query
+                  (& after-rec)
+                  (& roots)
+                  (& canonical-key))]
+              [ok : bool
+                (and
+                  (>= def-index 0)
+                  (match status-after-del
+                    [(LspWorkspaceCacheRefreshable) true]
+                    [_ false])
+                  (= query-after-del.completeness 0)
+                  (match status-still-del
+                    [(LspWorkspaceCacheFresh) true]
+                    [_ false])
+                  retired-ok?
+                  (match status-after-ret
+                    [(LspWorkspaceCacheRefreshable) true]
+                    [_ false])
+                  (= query-after-ret.completeness 0)
+                  rebuilt-ok?
+                  (= query-after-unr.completeness 2)
+                  (match status-unr
+                    [(LspWorkspaceCacheIncomplete) true]
+                    [_ false])
+                  (= query-unr-verify.completeness 2)
+                  (match status-recovered
+                    [(LspWorkspaceCacheRefreshable) true]
+                    [_ false])
+                  (= query-rec.completeness 0))]
+              (lsp.lsp-server-state-destroy! after-rec)
+              (lsp.lsp-frame-fresh-session-reset!)
+              (and
+                ok
+                (=
+                  owners-before
+                  (sem_tests.compiler-semantic-source-index-live-owner-count))))]
+          [(Partial _ partial)
+            (sem.compiler-semantic-source-index-release! (&mut partial))
+            (lsp.lsp-server-state-destroy! initial-state)
+            (lsp.lsp-frame-fresh-session-reset!)
+            false]
+          [(Err _)
+            (lsp.lsp-server-state-destroy! initial-state)
+            (lsp.lsp-frame-fresh-session-reset!)
+            false])))))
+
 (test
   lsp-workspace-semantic-cache-compaction
   (unless
     (lsp-workspace-semantic-cache-compaction-ok?)
     (io.panic "lsp-workspace-semantic-cache-compaction failed")))
+
+(test
+  lsp-workspace-semantic-cache-absent-and-unreadable
+  (unless
+    (lsp-workspace-semantic-cache-absent-and-unreadable-ok?)
+    (io.panic "lsp-workspace-semantic-cache-absent-and-unreadable failed")))

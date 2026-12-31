@@ -2,6 +2,7 @@
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_runtime_sanitize as sanitize)
+(import compiler_x64_mir_object as mir_obj)
 (import stdlib.str_cat_runtime as str_cat)
 
 ;; `tl_thread_init` maps a zeroed TLS block for the freestanding Linux entry
@@ -15,71 +16,71 @@
 ;; code starts a thread. Its slot therefore starts at a null arena that is complete
 ;; and read-only. A TypeLisp executable's own cells override these weak ones, which
 ;; have sections of their own so that the linker can drop them.
-(define (compiler-backend-runtime-arena-data
-  [arena-debug : bool]
-  [backtrace : bool]
-  [profile : bool]
+(define (compiler-backend-runtime-emit-arena-data!
+  [sink : mir_obj.MirDataSinkHandle]
+  [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
   [freestanding : bool]
-  [null-arena-in-bss : bool]
-  [member? : bool]) : String
-  (when
-    member?
-    (return
-      (str_cat.str-cat
-        "    .section .tdata.tl_current_arena,\"awT\",@progbits
-    .balign 8
-    .weak tl_current_arena
-tl_current_arena:
-    .quad __tl_null_arena
-    .weak tl_thread_local_word
-tl_thread_local_word:
-    .zero 8
-    .section .rodata.tl_null_arena,\"a\",@progbits
-    .balign 8
-    .weak __tl_null_arena
-__tl_null_arena:
-    .quad 0, 0, 0, 0, 0, 0, 17, 0
-"
-        (runtime_common.compiler-backend-runtime-arena-poison-data arena-debug))))
-  (str_cat.str-cat
-    (if freestanding
-      "    .section .tbss,\"awT\",@nobits\n"
-      "    .section .tdata,\"awT\",@progbits\n")
-    "    .balign 8
-    .globl tl_current_arena
-tl_current_arena:
-"
-    (if freestanding
-      "    .zero 8\n"
-      "    .quad .L_tl_null_arena\n")
-    "    .globl tl_thread_local_word
-tl_thread_local_word:
-    .zero 8
-"
-    (if backtrace
-      "    .globl tl_backtrace_stack_low
-tl_backtrace_stack_low:
-    .zero 8
-    .globl tl_backtrace_stack_high
-tl_backtrace_stack_high:
-    .zero 8
-"
-      "")
-    (if profile
-      "    .globl tl_profile_alloc_total_bytes
-tl_profile_alloc_total_bytes:
-    .zero 8
-    .globl tl_profile_alloc_live_bytes
-tl_profile_alloc_live_bytes:
-    .zero 8
-    .globl tl_profile_alloc_peak_bytes
-tl_profile_alloc_peak_bytes:
-    .zero 8
-"
-      "")
-    "\n"
-    (runtime_common.compiler-backend-runtime-null-arena-data null-arena-in-bss)
-    (runtime_common.compiler-backend-runtime-arena-poison-data arena-debug)))
+  [member? : bool]) : unit
+  (let
+    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    [cell!
+      (lambda ([name : (& str)]) : unit
+        (if member?
+          (begin
+            (mir_obj.mir-data-sink-push-weak! sink name)
+            (mir_obj.mir-data-sink-push-label! sink name))
+          (runtime_common.compiler-backend-runtime-global-label! sink name)))]
+    (mir_obj.mir-data-sink-push-align! sink 8)
+    (cell! "tl_current_arena")
+    (cond
+      [member?
+        (mir_obj.mir-data-sink-push-word-symbol! sink "__tl_null_arena" 0 8)]
+      [freestanding (mir_obj.mir-data-sink-push-zero! sink 8)]
+      [else
+        (mir_obj.mir-data-sink-push-word-symbol! sink ".L_tl_null_arena" 0 8)])
+    (cell! "tl_thread_local_word")
+    (mir_obj.mir-data-sink-push-zero! sink 8)
+    (when
+      (and features.backtrace (not member?))
+      (for [name (array "tl_backtrace_stack_low" "tl_backtrace_stack_high")]
+        (cell! name)
+        (mir_obj.mir-data-sink-push-zero! sink 8)))
+    (when
+      (and features.profile (not member?))
+      (for [name
+        (array
+          "tl_profile_alloc_total_bytes"
+          "tl_profile_alloc_live_bytes"
+          "tl_profile_alloc_peak_bytes")]
+        (cell! name)
+        (mir_obj.mir-data-sink-push-zero! sink 8)))
+    (runtime_common.compiler-backend-runtime-end-data!
+      sink
+      (Named
+        (cond
+          [member? ".tdata.tl_current_arena"]
+          [freestanding ".tbss"]
+          [else ".tdata"])
+        (if (and freestanding (not member?))
+          8
+          1)
+        1027
+        "")
+      start)
+    (if member?
+      (let
+        [null : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+        (mir_obj.mir-data-sink-push-align! sink 8)
+        (cell! "__tl_null_arena")
+        (runtime_common.compiler-backend-runtime-null-arena-words! sink)
+        (runtime_common.compiler-backend-runtime-end-data!
+          sink
+          (ElfSectionedRodata "tl_null_arena")
+          null))
+      (runtime_common.compiler-backend-runtime-emit-null-arena!
+        sink
+        (and freestanding (not features.arena-debug))))
+    (runtime_common.compiler-backend-runtime-emit-poison-data! sink features)))
 
 (define (compiler-backend-current-arena-load [dst : String]) : String
   (str_cat.str-cat "    movq %fs:tl_current_arena@tpoff, " dst "\n"))
@@ -120,26 +121,16 @@ tl_profile_alloc_peak_bytes:
       (compiler-backend-current-arena-load "%rax"))
     "    .size tl_region_mark, . - tl_region_mark\n"))
 
-(define (compiler-backend-runtime-data
+(define (compiler-backend-runtime-emit-data!
+  [sink : mir_obj.MirDataSinkHandle]
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
   [freestanding : bool]
-  [member? : bool]) : String
-  (let
-    [data : String
-      (runtime_common.compiler-backend-runtime-common-data
-        features
-        member?
-        (compiler-backend-runtime-arena-data
-          (runtime_common.compiler-backend-runtime-arena-debug-text?
-            features.arena-debug)
-          features.backtrace
-          features.profile
-          freestanding
-          (and freestanding (not features.arena-debug))
-          member?))]
-    (if (runtime_common.compiler-backend-runtime-features-leaf? features 64)
-      (sanitize.runtime-sanitize-data data)
-      data)))
+  [member? : bool]) : unit
+  (compiler-backend-runtime-emit-arena-data! sink features freestanding member?)
+  (runtime_common.compiler-backend-runtime-emit-common-data!
+    sink
+    features
+    member?))
 
 ;; `tl_alloc` keeps only the ordinary bump inline. A shared or null arena, an
 ;; exhausted segment and every `tl_alloc_aligned` call share
@@ -1298,7 +1289,3 @@ tl_alloc_zeroed:
             (compiler-backend-runtime-region-reset-functions profile debug-text))
           (compiler-backend-runtime-region-reset-functions profile debug-text))
         ""))))
-
-(define (compiler-backend-runtime-externs
-  [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]) : String
-  "")

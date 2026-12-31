@@ -1,0 +1,76 @@
+# A rank-2 `foreach` that stores to the rows of a global fixed array and reads its
+# element 0 or 1 by another name: in a macro of the module, or by an import. The names
+# are one array, so every read has the elements stored before it (SPEC section 5.15).
+target -
+mode scalar sse2 avx2 avx512
+opt 0 2
+
+file row_names.tl
+(import row_names as me)
+(define G : (Array i64 64) (make-array i64 64))
+(defmacro (element [i : Expr]) : Expr `(array-ref G ,i))
+(defmacro (put [i : Expr] [v : Expr]) : Expr `(set! (array-ref G ,i) ,v))
+(define (macro-read [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([y : i64 0 n] [i : i64 0 8])
+    (set! (array-ref G (+ (* y 8) i)) (+ (array-ref a i) (element 0)))))
+(define (macro-write [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([y : i64 0 n] [i : i64 0 8])
+    (put (+ (* y 8) i) (+ (array-ref a i) (array-ref G 0)))))
+(define (import-read [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([y : i64 0 n] [i : i64 0 8])
+    (set! (array-ref G (+ (* y 8) i)) (+ (array-ref a i) (array-ref me.G 0)))))
+(define (read-before
+  [a : (& (Slice i64))]
+  [o : (&mut (Slice i64))]
+  [n : i64]) (:cold) : unit
+  (foreach ([y : i64 0 n] [i : i64 0 8])
+    (let [x : i64 (element 1)]
+      (set! (array-ref G (+ (* y 8) i)) (+ (array-ref a i) y))
+      (set! (array-ref o (+ (* y 8) i)) x))))
+(define (read-after
+  [a : (& (Slice i64))]
+  [o : (&mut (Slice i64))]
+  [n : i64]) (:cold) : unit
+  (foreach ([y : i64 0 n] [i : i64 0 8])
+    (begin
+      (put (+ (* y 8) i) (+ (array-ref a i) y))
+      (set! (array-ref o (+ (* y 8) i)) (array-ref G 1)))))
+(define (clear!) (:cold) : unit
+  (let [k : i64 0] (while (< k 64) (set! (array-ref G k) 0) (set! k (+ k 1)))))
+(define (rows?) (:cold) : bool
+  (let [k : i64 1]
+    (while (< k 32)
+      (when (!= (array-ref G k) (+ (% k 8) 10)) (return false))
+      (set! k (+ k 1)))
+    (= (array-ref G 0) 5)))
+(define (read? [o : (& (Slice i64))] [first : i64]) (:cold) : bool
+  (let [k : i64 0]
+    (while (< k 32)
+      (when (!= (array-ref o k) (if (< k first) 0 6)) (return false))
+      (set! k (+ k 1)))
+    (= (array-ref G 31) 15)))
+(define (check) (:cold) : i64
+  (let [a (make-array i64 8)] [o (make-array i64 64)] [k : i64 0]
+    (while (< k 8) (set! (array-ref a k) (+ k 5)) (set! k (+ k 1)))
+    (macro-read (& a) 4)
+    (when (not (rows?)) (return 1))
+    (clear!) (macro-write (& a) 4)
+    (when (not (rows?)) (return 2))
+    (clear!) (import-read (& a) 4)
+    (when (not (rows?)) (return 3))
+    (clear!) (read-before (& a) (&mut o) 4)
+    (when (not (read? (& o) 2)) (return 4))
+    (clear!) (read-after (& a) (&mut o) 4)
+    (when (not (read? (& o) 1)) (return 5))
+    42))
+end-file
+
+file row_names_main.tl
+(import row_names as f)
+(define (main) : i64 (f.check))
+end-file
+
+case row-array-names
+source {{work}}/row_names_main.tl
+do link-run
+exit 42
