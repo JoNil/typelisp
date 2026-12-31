@@ -60,8 +60,16 @@ in fn _tl_fallthrough_jmp_chain_chain_drop_probe
 match ^\.L[^ ]*_if_then\.[0-9.]+:$
 match ^\.L[^ ]*_if_else\.[0-9.]+:$
 match ^\.L[^ ]*_if_merge\.[0-9.]+:$
-count = 0 ^[[:space:]]+jmp \.L[^ ]*_if_merge\.[0-9.]+$
+count = 1 ^[[:space:]]+jmp \.L[^ ]*_if_merge\.7$
+count = 1 ^[[:space:]]+jmp \.L[^ ]*_if_merge\.[0-9.]+$
 metric backward-branches >= 1
+# The arm falls into the merge; the one jump there skips the arm.
+order _if_then.5: || _if_else.6: || _if_merge.7: || _while_body.3:
+narrow ranges:^\.L[^ ]*_if_then\.5:$~^\.L[^ ]*_if_merge\.7:$
+count = 0 ^[[:space:]]+j
+in fn _tl_fallthrough_jmp_chain_chain_drop_probe
+narrow ranges:^\.L[^ ]*_while_body\.3:$~^[[:space:]]+jmp 
+count = 1 ^[[:space:]]+jl \.L[^ ]*_if_then\.5$
 in fn _tl_fallthrough_jmp_chain_chain_keep_probe
 count = 1 ^[[:space:]]+jmp \.L[^ ]*_if_merge\.[0-9.]+$
 metric backward-branches >= 1
@@ -82,7 +90,9 @@ after ^[[:space:]]+movzbl .*, %(e[a-z]+|r[0-9]+d)$
 next-line ^[.]L.*_if_merge[.][0-9.]+
 after ^[[:space:]]+movq [$]-1, %r[a-z0-9]+$
 next-line ^[[:space:]]+jmp [.]L.*_if_merge[.][0-9]
-count >= 2 ^[[:space:]]+j[a-z]+ \.L[^ ]*_if_else\.[0-9.]+$
+after ^[[:space:]]+jb \.L[^ ]*_if_then\.5$
+next-line ^\.L[^ ]*_if_else\.6:$
+order _if_then.5: || _if_merge.7: || _while_body.3: || _if_else.6: || _while_exit.4:
 in fn _tl_block_layout_dup_probe
 count <= 1 ^[[:space:]]+jmp \.L[^ ]*_while_exit\.[0-9.]+$
 match ^\.L[^ ]*_while_exit\.[0-9.]+:$

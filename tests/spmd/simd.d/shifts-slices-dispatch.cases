@@ -135,7 +135,7 @@ mode avx2 avx512
 in fn _tl_byte_shift_value_types_run_direct_i8
 narrow ranges:foreach_avx2_body~foreach_gang_rest[.]
 match ^[[:space:]]+jne [.]L[^ ]*_foreach_(tail_header|gang_restore)[.][0-9]+$
-not-match ^[[:space:]]+(sal|sar|shr)b[[:space:]]
+not-match ^[[:space:]]+(sal|sar|shl|shr)b[[:space:]]
 not-match vpackusdw|vperm|vpmov[sz]x
 if-mode avx2
 contains vpsllvd
@@ -147,7 +147,7 @@ end-if
 in fn _tl_byte_shift_value_types_run_direct_u8
 narrow ranges:foreach_avx2_body~foreach_gang_rest[.]
 match ^[[:space:]]+jne [.]L[^ ]*_foreach_(tail_header|gang_restore)[.][0-9]+$
-not-match ^[[:space:]]+(sal|sar|shr)b[[:space:]]
+not-match ^[[:space:]]+(sal|sar|shl|shr)b[[:space:]]
 not-match vpackusdw|vperm|vpmov[sz]x
 if-mode avx2
 contains vpsllvd
@@ -165,7 +165,7 @@ mode avx2 avx512
 in fn _tl_word_shift_value_types_run_direct_i16
 narrow ranges:foreach_avx2_body~foreach_gang_rest[.]
 match ^[[:space:]]+jne [.]L[^ ]*_foreach_(tail_header|gang_restore)[.][0-9]+$
-not-match ^[[:space:]]+(sal|sar|shr)w[[:space:]]
+not-match ^[[:space:]]+(sal|sar|shl|shr)w[[:space:]]
 not-match vpackusdw|vperm|vpmov[sz]x
 if-mode avx2
 contains vpsllvd
@@ -177,7 +177,7 @@ end-if
 in fn _tl_word_shift_value_types_run_direct_u16
 narrow ranges:foreach_avx2_body~foreach_gang_rest[.]
 match ^[[:space:]]+jne [.]L[^ ]*_foreach_(tail_header|gang_restore)[.][0-9]+$
-not-match ^[[:space:]]+(sal|sar|shr)w[[:space:]]
+not-match ^[[:space:]]+(sal|sar|shl|shr)w[[:space:]]
 not-match vpackusdw|vperm|vpmov[sz]x
 if-mode avx2
 contains vpsllvd

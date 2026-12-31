@@ -1,0 +1,45 @@
+# A loop whose back edge swaps two values and whose exit lies elsewhere must make
+# the swap on every trip, whichever arm of its test takes the jump. The jump
+# back entered the loop below the block that makes the moves, and safe code
+# printed 213678.
+target -
+opt 0 1 2 s
+
+file back_edge_moves.tl
+(import stdlib.io)
+
+(define seen : i64 0)
+
+(define (note! [x : i64])
+  (:cold) : unit
+  (set! seen (+ (* seen 3) x)))
+
+(define (swap-loop [n : i64] [p : i64] [q : i64])
+  (:export-symbol "swap_loop") : i64
+  (let
+    [a : i64 p]
+    [b : i64 q]
+    [i : i64 0]
+    (while (< i n)
+      (note! a)
+      (let
+        [t : i64 b]
+        (set! b (+ a b))
+        (set! a t))
+      (set! i (+ i 1)))
+    (set! seen (+ seen 1000))
+    (if (> n 3)
+      (set! seen (* seen 7))
+      (set! seen (+ seen 11)))
+    (+ seen n)))
+
+(define (main) : i64
+  (io.println "{}" (swap-loop (+ 9 (io.arg-count)) (io.arg-count) 1))
+  0)
+end-file
+
+case back-edge-moves
+source {{work}}/back_edge_moves.tl
+do build-run
+exit 0
+stdout contains 254565
