@@ -1,7 +1,13 @@
 ;; What each typed MIR instruction does, by `compiler_x64_mir_effects`, against a
-;; second source: its encoded bytes, taken apart here, and what the Intel manual
-;; (volume 2, "Instruction Operand Encoding" and "Flags Affected") says of that
-;; opcode. Neither MIR's opcodes nor the rows of the vector form table are.
+;; second source: all the bytes emitted for it, taken apart here, and what the
+;; Intel manual (volume 2, "Instruction Operand Encoding" and "Flags Affected")
+;; says of each opcode in them. Neither MIR's opcodes nor the rows of the vector
+;; form table are.
+(import compiler_backend_program_data as be_data)
+(import compiler_diagnostic as cdiag)
+(import compiler_linux_asm_layout as asm)
+(import compiler_linux_asm_reader as reader)
+(import compiler_linux_asm_symbols as sym)
 (import compiler_x64_encode_bytes as enc)
 (import compiler_x64_encode_operands as op)
 (import compiler_x64_encode_vector as vector)
@@ -13,10 +19,15 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
+(import stdlib.text_buf)
+(import stdlib.vector as vec)
+(import (vec.vector String core) as strings)
+(import (vec.vector i64 core) as ints)
 
 ;; An instruction taken apart. `kind` is 'L' (legacy), 'V' (VEX) or 'E' (EVEX);
 ;; `pp` is 0 to 3 for no prefix, 66, F3 and F2; `mod` is -1 without a ModRM byte,
-;; and `base` and `index` are -1 without a register.
+;; and `base` and `index` are -1 without a register. `end` is where the next one
+;; starts.
 (defstruct Decoded
   (kind char)
   (pp i64)
@@ -31,7 +42,8 @@
   (vvvv i64)
   (length i64)
   (mask i64)
-  (last i64))
+  (last i64)
+  (end i64))
 
 (define (bit [value : i64] [n : i64]) : i64
   (bit-and (shr value n) 1))
@@ -49,29 +61,89 @@
           (and (>= opcode 0x50) (< opcode 0x60))
           (or
             (and (>= opcode 0xa8) (< opcode 0xc0))
-            (or (= opcode 0x99) (or (= opcode 0xc3) (= opcode 0xc9)))))))
+            (any? [other (array (cast 0x99 : i64) 0xc3 0xc9 0xe8 0xe9 0xeb)]
+              (= opcode other))))
+        (= (shr opcode 4) 7)))
     (not
-      (and (= map 1) (or (= opcode 0x05) (or (= opcode 0x0b) (= opcode 0xa2)))))))
+      (and
+        (= map 1)
+        (or
+          (= (shr opcode 4) 8)
+          (any? [other (array (cast 0x05 : i64) 0x0b 0xa2)]
+            (= opcode other)))))))
 
-(define (decode [code : (& (Slice u8))] [size : i64]) : Decoded
+;; The bytes of immediate or branch offset that follow the operands.
+(define (immediate-bytes [d : (& Decoded)]) : i64
   (let
-    [d : Decoded (Decoded 'L' 0 0 0 0 -1 0 0 -1 -1 0 0 0 0)]
-    [i : i64 0]
+    [o : i64 d.opcode]
+    [wide : i64
+      (if (and (= d.pp 1) (= d.w 0))
+        2
+        4)]
+    (match d.map
+      [0
+        (cond
+          [(< o 0x40)
+            (match (bit-and o 7)
+              [4 1]
+              [5 wide]
+              [_ 0])]
+          [(or (= (shr o 4) 7) (= o 0xeb)) 1]
+          [(or (= o 0xe8) (= o 0xe9)) 4]
+          [(any? [byte (array (cast 0x6b : i64) 0x80 0x83 0xa8 0xc0 0xc1 0xc6)]
+              (= o byte))
+            1]
+          [(any? [full (array (cast 0x69 : i64) 0x81 0xa9 0xc7)]
+              (= o full))
+            wide]
+          [(= (shr o 3) 0x17)
+            (if (= d.w 1)
+              8
+              wide)]
+          ;; Only `test` of this group has one.
+          [(and (or (= o 0xf6) (= o 0xf7)) (= (bit-and d.reg 7) 0))
+            (if (= o 0xf6)
+              1
+              wide)]
+          [else 0])]
+      [1
+        (cond
+          [(and (= d.kind 'L') (= (shr o 4) 8)) 4]
+          [(any? [byte
+              (array (cast 0x70 : i64) 0x71 0x72 0x73 0xba 0xc2 0xc4 0xc5 0xc6)]
+              (= o byte))
+            1]
+          [else 0])]
+      [3 1]
+      [_ 0])))
+
+(define (byte-at [code : (& (Slice u8))] [at : i64]) : i64
+  (if (< at (length code))
+    (cast (array-ref code at) : i64)
+    0))
+
+;; The instruction at `start`.
+(define (decode [code : (& (Slice u8))] [start : i64]) : Decoded
+  (let
+    [d : Decoded (Decoded 'L' 0 0 0 0 -1 0 0 -1 -1 0 0 0 0 0)]
+    [i : i64 start]
     [r : i64 0]
     [x : i64 0]
     [b : i64 0]
     (while (let
-      [c : i64 (cast (array-ref code i) : i64)]
-      (or (= c 0x66) (or (= c 0xf0) (or (= c 0xf2) (= c 0xf3)))))
-      (match (cast (array-ref code i) : i64)
+      [c : i64 (byte-at code i)]
+      ;; 64 and 65 are %fs and %gs.
+      (any? [prefix (array (cast 0x64 : i64) 0x65 0x66 0xf0 0xf2 0xf3)]
+        (= c prefix)))
+      (match (byte-at code i)
         [0x66 (set! d.pp 1)]
         [0xf3 (set! d.pp 2)]
         [0xf2 (set! d.pp 3)]
         [_ unit])
       (+= i 1))
     (let
-      [c : i64 (cast (array-ref code i) : i64)]
-      [p1 : i64 (cast (array-ref code (+ i 1)) : i64)]
+      [c : i64 (byte-at code i)]
+      [p1 : i64 (byte-at code (+ i 1))]
       (cond
         [(= c 0xc5)
           (set! d.kind 'V')
@@ -83,7 +155,7 @@
           (+= i 2)]
         [(or (= c 0xc4) (= c 0x62))
           (let
-            [p2 : i64 (cast (array-ref code (+ i 2)) : i64)]
+            [p2 : i64 (byte-at code (+ i 2))]
             (set! d.map (bit-and p1 7))
             (set! d.pp (bit-and p2 3))
             (set! d.w (bit p2 7))
@@ -97,7 +169,7 @@
                 (set! d.length (bit p2 2))
                 (+= i 3))
               (let
-                [p3 : i64 (cast (array-ref code (+ i 3)) : i64)]
+                [p3 : i64 (byte-at code (+ i 3))]
                 (set! d.kind 'E')
                 (set! d.length (bit-and (shr p3 5) 3))
                 (set! d.mask (+ (bit-and p3 7) (* 8 (bit p3 7))))
@@ -111,9 +183,9 @@
             (set! b (bit c 0))
             (+= i 1))
           (when
-            (= (cast (array-ref code i) : i64) 0x0f)
+            (= (byte-at code i) 0x0f)
             (+= i 1)
-            (match (cast (array-ref code i) : i64)
+            (match (byte-at code i)
               [0x38
                 (set! d.map 2)
                 (+= i 1)]
@@ -121,28 +193,39 @@
                 (set! d.map 3)
                 (+= i 1)]
               [_ (set! d.map 1)]))]))
-    (set! d.opcode (cast (array-ref code i) : i64))
-    (set! d.last (cast (array-ref code (- size 1)) : i64))
+    (set! d.opcode (byte-at code i))
+    (+= i 1)
     (set! d.rm (+ (bit-and d.opcode 7) (* 8 b)))
     (when
-      (or (!= d.kind 'L') (modrm? d.map d.opcode))
+      (if (= d.kind 'L')
+        (modrm? d.map d.opcode)
+        ;; vzeroupper.
+        (not (and (= d.map 1) (= d.opcode 0x77))))
       (let
-        [m : i64 (cast (array-ref code (+ i 1)) : i64)]
+        [m : i64 (byte-at code i)]
         (set! d.mod (shr m 6))
         (set! d.reg (+ (bit-and (shr m 3) 7) (* 8 r)))
         (set! d.rm (+ (bit-and m 7) (* 8 b)))
+        (+= i 1)
         (cond
           [(= d.mod 3) unit]
           [(= (bit-and m 7) 4)
             (let
-              [sib : i64 (cast (array-ref code (+ i 2)) : i64)]
+              [sib : i64 (byte-at code i)]
               [index : i64 (+ (bit-and (shr sib 3) 7) (* 8 x))]
+              (+= i 1)
               (when (!= index 4) (set! d.index index))
-              (unless
-                (and (= d.mod 0) (= (bit-and sib 7) 5))
+              (if (and (= d.mod 0) (= (bit-and sib 7) 5))
+                (+= i 4)
                 (set! d.base (+ (bit-and sib 7) (* 8 b)))))]
-          [(and (= d.mod 0) (= (bit-and m 7) 5)) unit]
-          [else (set! d.base d.rm)])))
+          [(and (= d.mod 0) (= (bit-and m 7) 5)) (+= i 4)]
+          [else (set! d.base d.rm)])
+        (match d.mod
+          [1 (+= i 1)]
+          [2 (+= i 4)]
+          [_ unit])))
+    (set! d.end (+ i (immediate-bytes (& d))))
+    (set! d.last (byte-at code (- d.end 1)))
     d))
 
 ;; Vector and opmask opcodes. `kinds` and `pps` list the encodings and prefixes
@@ -577,6 +660,13 @@
             (use-reg! (&mut f) 1 1)
             (shift-manual! (&mut f) digit size -1)]
           [0xc3 (set! f (Facts 0x10 0x10 0 0 0 1 8))]
+          ;; A call stores its return address; %rsp is as before after it, and a
+          ;; callee may leave any flags.
+          [0xe8 (set! f (Facts 0x10 0 0 0 all-flags 2 8))]
+          [(or 0xe9 0xeb) unit]
+          [(or 0x70 0x71 0x72 0x73 0x74 0x75 0x76 0x77 0x78 0x79 0x7a 0x7b 0x7c
+               0x7d 0x7e 0x7f)
+            (set! f.flag-reads (condition-reads (bit-and o 15)))]
           [(or 0xc6 0xc7) (use-rm! (&mut f) d 2 size)]
           ;; leave: %rbp to %rsp, then pop %rbp.
           [0xc9 (set! f (Facts 0x20 0x30 0 0 0 1 8))]
@@ -622,6 +712,7 @@
         (use-rm! (&mut f) d 1 wide)
         (use-reg! (&mut f) d.reg 3)
         (set! f.flag-reads (condition-reads (bit-and o 15)))]
+      [(= (shr o 4) 8) (set! f.flag-reads (condition-reads (bit-and o 15)))]
       [(= (shr o 4) 9)
         (use-rm! (&mut f) d 2 1)
         (set! f.flag-reads (condition-reads (bit-and o 15)))]
@@ -677,16 +768,69 @@
           [_ (set! f.access -1)])])
     f))
 
-(define (manual-facts [code : (& (Slice u8))] [size : i64]) : Facts
+(define (decoded-facts [d : (& Decoded)]) : Facts
   (let
-    [d : Decoded (decode code size)]
-    [row : i64 (manual-row (& d))]
+    [row : i64 (manual-row d)]
     (cond
-      [(>= row 0) (vector-facts (& d) (& (array-ref manual row)))]
-      [(= d.kind 'L') (general-facts (& d))]
+      [(>= row 0) (vector-facts d (& (array-ref manual row)))]
+      [(= d.kind 'L') (general-facts d)]
       ;; vzeroupper only clears what no mask counts, the upper halves.
       [(and (= d.map 1) (= d.opcode 0x77)) (Facts 0 0 0 0 0 0 0)]
       [else (Facts 0 0 0 0 0 -1 0)])))
+
+;; `f`, and after it `next`: a register or flag that `f` has given a value is no
+;; input any more, and two memory operands have no one size.
+(define (then! [f : (&mut Facts)] [next : (& Facts)]) : unit
+  (let
+    [changed : i64 (bit-or f.flag-sets f.flag-spoils)]
+    [kept : i64 (bit-not (bit-or next.flag-sets next.flag-spoils))]
+    (set! f.reads (bit-or f.reads (bit-and next.reads (bit-not f.writes))))
+    (set! f.writes (bit-or f.writes next.writes))
+    (set!
+      f.flag-reads
+      (bit-or f.flag-reads (bit-and next.flag-reads (bit-not changed))))
+    (set! f.flag-sets (bit-or (bit-and f.flag-sets kept) next.flag-sets))
+    (set! f.flag-spoils (bit-or (bit-and f.flag-spoils kept) next.flag-spoils))
+    (cond
+      [(= next.access 0) unit]
+      [(= f.access 0)
+        (set! f.access next.access)
+        (set! f.bytes next.bytes)]
+      ;; Not bits: -1 is an unknown opcode.
+      [(or (< f.access 0) (< next.access 0)) (set! f.access -1)]
+      [else
+        (set! f.access (bit-or f.access next.access))
+        (set! f.bytes -1)])))
+
+;; What the instructions in the first `size` bytes of `code` do, one after the
+;; other. `loader-words` are the offsets of fields that name a word only the
+;; loader writes: reading it does not count.
+(define (sequence-facts
+  [code : (& (Slice u8))]
+  [size : i64]
+  [loader-words : (& ints.Vec)]) : Facts
+  (let
+    [f : Facts (Facts 0 0 0 0 0 0 0)]
+    [at : i64 0]
+    (while (< at size)
+      (let
+        [d : Decoded (decode code at)]
+        [next : Facts (decoded-facts (& d))]
+        (when
+          (any? [i (iterator.range 0 loader-words.len)]
+            (let
+              [field : i64 (array-ref loader-words.slots i)]
+              (and (>= field at) (< field d.end))))
+          (set! next.access 0)
+          (set! next.bytes 0))
+        (then! (&mut f) (& next))
+        (set! at d.end)))
+    ;; The last one ends where the code does, or its length is wrong here.
+    (when (!= at size) (set! f.access -1))
+    f))
+
+(define (manual-facts [code : (& (Slice u8))] [size : i64]) : Facts
+  (sequence-facts code size (& (ints.new))))
 
 (define (show-facts [f : (& Facts)]) : String
   (str_cat.str-cat
@@ -841,45 +985,172 @@
       "23 24 36 37 44 45 49 50 55 "
       "opcodes without an encoding of their own")))
 
+;; What the code of the first section of `image` does.
+(define (image-facts [image : (&mut asm.Image)]) : Facts
+  (let
+    [table (& image.table)]
+    [section (&mut (array-ref image.items.slots 0))]
+    [words : ints.Vec (ints.new)]
+    (match (asm.relax! section 0 table)
+      [(Ok _) unit]
+      [(Err reason) (test.assert-string-eq reason "" "layout")])
+    (let
+      [code (asm.materialize! section 0 table)]
+      [bytes : (Array u8 64) (make-array u8 64)]
+      (for [i (iterator.range 0 code.len)]
+        (set! (array-ref bytes i) (array-ref code.slots i)))
+      (for [i (iterator.range 0 section.fixups.len)]
+        (let
+          [field (& (array-ref section.fixups.slots i))]
+          [modifier (& field.expression.modifier)]
+          (when
+            (or (string.eq modifier "GOTPCREL") (string.eq modifier "GOTTPOFF"))
+            (ints.push-ref!
+              (&mut words)
+              (+
+                (array-ref section.runs.slots field.fragment).address
+                field.delta)))))
+      (sequence-facts (& bytes) code.len (& words)))))
+
+;; What the object writer emits for `ins`, whose block, helper, symbol or local
+;; label is number 0. A `near?` one is defined just before, so that a branch to it
+;; is short.
+(define (direct-facts [ins : (& mo.MirInstr)] [coff? : bool] [near? : bool]) : Facts
+  (let
+    [image : asm.Image
+      (if coff?
+        (asm.new-coff-image)
+        (asm.new-image))]
+    [label : i64
+      (if (= (cast ins.op : i64) mo.mir-op-jcc-local)
+        (sym.intern! (&mut image.table) (& (mo.mir-local-name 0)))
+        (sym.named! (&mut image.table) "sym"))]
+    [names : strings.Vec (strings.new)]
+    [ids (__tl_make-array i64 1)]
+    (strings.push-ref! (&mut names) "sym")
+    (set! (array-ref ids 0) label)
+    (when
+      near?
+      (match (asm.define-label-id! (&mut image) label)
+        [(Ok _) unit]
+        [(Err reason) (test.assert-string-eq reason "" "label")]))
+    (match (mo.mir-emit-instr! (&mut image) ins (& ids) (& ids) (& names))
+      [(Ok _) unit]
+      [(Err reason) (test.assert-string-eq reason "" "emit")])
+    (image-facts (&mut image))))
+
+;; What the text printed for `ins` assembles to, for a shared object after the
+;; pass that changes how it finds `sym` and the arena variable.
+(define (text-facts [ins : (& mo.MirInstr)] [coff? : bool] [shared? : bool]) : Facts
+  (let
+    [text : String
+      (str_cat.str-cat
+        "    .extern sym\nprobe:\n    "
+        (mir_print.format-non-layout-instr ins "sym" 0)
+        "\n")]
+    [source : reader.Reader
+      (if coff?
+        (reader.new-windows-reader)
+        (reader.new-reader))]
+    (when
+      shared?
+      (match (be_data.compiler-backend-shared-object-assembly
+        (string.copy (& text)))
+        [(Ok out) (set! text (text_buf.render out))]
+        [(Err diag)
+          (test.assert-string-eq
+            (cdiag.compiler-diagnostic-message (& (deref diag)))
+            ""
+            "shared object")]))
+    (match (reader.parse-final! (&mut source) (& text))
+      [(Ok _) unit]
+      [(Err reason) (test.assert-string-eq reason "" "assemble")])
+    (image-facts (&mut source.image))))
+
+(define (assert-facts [ins : (& mo.MirInstr)] [right : Facts] [what : String]) : unit
+  (test.assert-string-eq
+    (show-facts (& (table-facts ins)))
+    (show-facts (& right))
+    what))
+
 (test
   x64-mir-effects-layout-forms-match-manual
+  ;; Labels, and branches and calls, short and long.
   (for [op
     (array
       mo.mir-op-jmp
+      mo.mir-op-jcc
+      mo.mir-op-call-sym
       mo.mir-op-jmp-sym
       mo.mir-op-label
       mo.mir-op-blk-label
-      mo.mir-op-local)]
-    (test.assert-string-eq
-      (show-facts (& (table-facts (& (mk op 8 4 1 2 3 0 0 0)))))
-      (show-facts (& (Facts 0 0 0 0 0 0 0)))
-      (string.int->string op)))
-  (for [op (array mo.mir-op-call-sym mo.mir-op-call-helper)]
-    (test.assert-string-eq
-      (show-facts (& (table-facts (& (mk op 8 4 1 2 3 0 0 0)))))
-      (show-facts (& (Facts 0x10 0 0 0 all-flags 2 8)))
-      (string.int->string op)))
-  (for [op (array mo.mir-op-jcc mo.mir-op-jcc-local)]
-    (for [cc (iterator.range 0 16)]
-      (test.assert-string-eq
-        (show-facts (& (table-facts (& (mk op 8 cc 1 2 3 0 0 0)))))
-        (show-facts (& (Facts 0 0 (condition-reads cc) 0 0 0 0)))
-        (string.int->string cc))))
-  (test.assert-i64-eq
-    (fx.mir-instr-flags
-      (& (mk mo.mir-op-jcc-local 8 mo.mir-cc-jmp-local 0 0 0 0 0 0))).reads
-    0
-    "an unconditional local jump")
-  ;; The current arena: `movq %fs:a, %rax`, and `leaq null, %r11; testq r, r;
-  ;; cmovzq %r11, r; movq r, %fs:a`.
-  (test.assert-string-eq
-    (show-facts (& (table-facts (& (mk mo.mir-op-sys 8 3 0 0 0 0 0 0)))))
-    (show-facts (& (Facts 0 1 0 0 0 1 8)))
-    "arena load")
-  (test.assert-string-eq
-    (show-facts (& (table-facts (& (mk mo.mir-op-sys 8 4 0 7 0 0 0 0)))))
-    (show-facts (& (Facts 0x80 0x880 0 0x8c5 0x10 2 8)))
-    "arena store"))
+      mo.mir-op-jcc-local
+      mo.mir-op-local
+      mo.mir-op-call-helper)]
+    (for [cc (iterator.range 0 17)]
+      (for [coff? (array false true)]
+        (for [near? (array false true)]
+          (when
+            (and
+              (or (< cc 16) (= op mo.mir-op-jcc-local))
+              (not (and near? (= op mo.mir-op-label))))
+            (let
+              [ins : mo.MirInstr (mk op 8 cc 1 2 3 0 0 0)]
+              (assert-facts
+                (& ins)
+                (direct-facts (& ins) coff? near?)
+                (str_cat.str-cat
+                  (string.int->string op)
+                  "/"
+                  (string.int->string cc))))))))))
+
+(test
+  x64-mir-effects-arena-sequences-match-manual
+  ;; The load and store of the current arena take several instructions, others on
+  ;; Windows (`flags` 1) and in a shared object (4); 2 names another null arena.
+  ;; The store's register is an argument's: not %r11, nor %rax, which it borrows.
+  (for [flags (iterator.range 0 8)]
+    (let
+      [windows? : bool (!= (bit-and flags 1) 0)]
+      [shared? : bool (!= (bit-and flags 4) 0)]
+      (unless
+        (and windows? shared?)
+        (for [reg (array (cast 1 : i64) 2 6 7 8 9)]
+          (for [cc (array (cast 3 : i64) 4)]
+            (let
+              [ins : mo.MirInstr (mk mo.mir-op-sys 8 cc 0 reg 0 0 flags 0)]
+              [name : String
+                (str_cat.str-cat
+                  (if (= cc 3)
+                    "arena load, flags "
+                    "arena store, flags ")
+                  (string.int->string flags))]
+              (assert-facts
+                (& ins)
+                (text-facts (& ins) windows? shared?)
+                (str_cat.str-cat (string.copy (& name)) ", text"))
+              ;; A shared object is always made from text.
+              (unless
+                shared?
+                (assert-facts
+                  (& ins)
+                  (direct-facts (& ins) windows? false)
+                  name)))))))))
+
+(test
+  x64-mir-effects-shared-object-externs-match-manual
+  ;; An extern's address or value comes by a word of the loader's.
+  (for [ins
+    (array
+      (mk mo.mir-op-lea-sym 8 0 3 0 0 0 0 0)
+      (mk mo.mir-op-load-sym 8 0 3 0 0 0 0 0)
+      (mk mo.mir-op-lea-idx 8 0 3 mo.mir-rip-reg mo.mir-no-reg 0 0 0)
+      (mk mo.mir-op-load 8 0 3 mo.mir-rip-reg mo.mir-no-reg 0 0 0))]
+    (for [shared? (array false true)]
+      (assert-facts
+        (& ins)
+        (text-facts (& ins) false shared?)
+        (mir_print.format-non-layout-instr (& ins) "sym" 0)))))
 
 (test
   x64-mir-effects-flags-a-branch-can-reuse

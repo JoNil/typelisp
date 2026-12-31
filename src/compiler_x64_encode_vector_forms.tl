@@ -17,6 +17,11 @@
 ;; displacement: -1 the full vector width, -2 half and -3 a quarter of it, for a
 ;; gather one element, and 1 without a memory form. The last operand is the
 ;; result, but see `effect`.
+;;
+;; A result that is overwritten may keep some of its bytes, which `effect` does
+;; not say: register `movss` and `movsd`, and `sqrtss`, `sqrtsd`, `cvtss2sd`,
+;; `cvtsd2ss` and `cvtsi2s*`, write only the low 4 or 8, and no legacy form writes
+;; bits 128 and up.
 (defenum VectorPrefix
   (Legacy)
   (Vex)

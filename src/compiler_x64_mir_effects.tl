@@ -1,7 +1,7 @@
 ;; compiler_x64_mir_effects.tl - What each typed x86-64 MIR instruction does with
-;; registers, flags, memory and opmasks: the one place that says so, from the
-;; bytes `mir-encode-instr!` emits and the x86 manual. For a vector instruction
-;; its row of `forms.vector-forms` does.
+;; registers, flags, memory and opmasks: the one place that says so, from all the
+;; bytes `mir-emit-instr!` emits for it and the x86 manual. For a vector
+;; instruction its row of `forms.vector-forms` does.
 ;;
 ;; A set of registers is a mask with bit r for general register r, 16 + r for
 ;; vector register r and 32 + r for opmask r. What a callee or the kernel does
@@ -65,7 +65,8 @@
 
 ;; `dst`, `src1` and `src2` are the roles of the registers those fields name;
 ;; `reads` and `writes` the implicit general registers. `mem` is the role of its
-;; memory, wherever that is, and `bytes` its size: 0 for `width`, -1 for any.
+;; memory, wherever that is, and `bytes` its size: 0 for `width`, -1 for any or
+;; for several places.
 (defstruct OpRow
   (op i64)
   (dst i64)
@@ -149,11 +150,12 @@
     (OpRow mo.mir-op-atomic no no no 0 0 (Keep) no 0)
     (OpRow mo.mir-op-fp no no no 0 0 (Keep) no 0)
     ;; syscall, cpuid, xgetbv, and load and store of the current arena in %fs.
-    ;; The store replaces a null `src1`.
+    ;; The load reads the variable, a flag of the arena it names (`testb`) and the
+    ;; null arena's first word, for `cmovnz`. The store replaces a null `src1`.
     (OpRow 0 no no no 0x7c5 0x803 (Spoil) no 0)
     (OpRow 1 no no no 0x3 0xf (Keep) no 0)
     (OpRow 2 no no no 0x2 0x5 (Keep) no 0)
-    (OpRow 3 no no no 0 0x1 (Keep) rd 8)
+    (OpRow 3 no no no 0 0x1 (Logic) rd -1)
     (OpRow 4 no rw no 0 0x800 (Logic) wr 8)
     ;; xchg, lock add, lock xadd, lock cmpxchg.
     (OpRow 0 rw ad ad 0 0 (Keep) rw 0)
@@ -182,6 +184,8 @@
     (OpRow mo.mir-fp-bts-ri rw no no 0 0 (Bit) no 0)
     (OpRow mo.mir-fp-vec no no no 0 0 (Keep) no 0)
     (OpRow mo.mir-fp-vec-mem no no no 0 0 (Keep) no 0)
+    ;; Clears bits 128 and up of all sixteen vector registers, which no field here
+    ;; can say: no 256-bit value survives it.
     (OpRow mo.mir-fp-vzeroupper no no no 0 0 (Keep) no 0)))
 
 ;; The `flags` bits of `fp` sub-op `cc` that make its source memory, its address
@@ -223,7 +227,13 @@
     [_ no]))
 
 ;; The role of field `field` of `ins`: 0 to 2 for `src2`, `src1` and `dst`. A
-;; `dst` it reads and writes is a source that must be in the same register.
+;; `dst` it reads and writes is a source that must be in the same register. One
+;; it only writes keeps the bytes that `setcc`, a `movss` between registers and
+;; the others `mir-instr-reads` lists do not write.
+;;
+;; These fields are not all the registers of a vector instruction: the vvvv
+;; register of a memory form is in `scale` and an /is4 register in `imm`. The
+;; masks below include both; what renames registers field by field misses them.
 (define (mir-field-role [ins : (& mo.MirInstr)] [field : i64]) : i64
   (cond
     [(< (cast ins.op : i64) mo.mir-op-sys)
@@ -261,8 +271,10 @@
     0
     (shl 1 (+ reg (* 2 (bit-and role 24))))))
 
-;; The registers `ins` writes, all or in part. Several passes ask about every
-;; instruction, so the common ones take the first arm.
+;; The registers `ins` writes, all or in part, but for `vzeroupper`: that has
+;; none here although it clears bits 128 and up of every vector register, so what
+;; keeps a 256-bit value across instructions must look for it by itself. Several
+;; passes ask about every instruction, so the common ones take the first arm.
 (define (mir-instr-writes [ins : (& mo.MirInstr)]) : i64
   (let
     [op : i64 (cast ins.op : i64)]
@@ -316,7 +328,9 @@
 
 ;; The registers whose value `ins` takes: also of a zero idiom its source, and of
 ;; a merging opmask the old result. Not `dst` where it writes only some of its
-;; bytes, as `setcc` and `sqrtsd` do, and keeps the others.
+;; bytes and keeps the others: `setcc`, and between registers `movss`, `movsd`,
+;; `sqrtss`, `sqrtsd`, `cvtss2sd`, `cvtsd2ss` and `cvtsi2s*`, the last five from
+;; memory too.
 (define (mir-instr-reads [ins : (& mo.MirInstr)]) : i64
   (if (vec? ins)
     (vec-regs ins rd)
@@ -468,7 +482,9 @@
 
 ;; Whether `ins` reads (`rd`), writes (`wr`) or updates (`rw`) memory: its operand,
 ;; a global's cell, the stack, the arena variable, or for `rep stosq` and
-;; `vmaskmovdqu` what %rdi points to.
+;; `vmaskmovdqu` what %rdi points to. `call-m` reports the read of its target, not
+;; the push of the return address. The words through which a shared object finds
+;; a symbol are left out: only the loader writes them.
 (define (mir-instr-mem-access [ins : (& mo.MirInstr)]) : i64
   (cond
     [(vec? ins)
@@ -486,7 +502,7 @@
     [else (array-ref op-rows (row-of ins)).mem]))
 
 ;; The most bytes that memory access covers, whatever an opmask leaves out: 0 for
-;; none, -1 for any number.
+;; none, -1 for any number or for several places.
 (define (mir-instr-mem-bytes [ins : (& mo.MirInstr)]) : i64
   (let
     [op : i64 (cast ins.op : i64)]
