@@ -195,6 +195,29 @@ verify_win_main_init() {
     ' "$1"
 }
 
+# The shared copy thunk that `open` and `seal-operation` call at O2 is one
+# straight run of fixed-offset XMM moves, none through the stack pointer.
+verify_copy_thunk() {
+    awk '
+    { sub(/\r$/, ""); sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+    $0 == "tl_copy_chunks_0:" { active = 1; bodies++; next }
+    !active { next }
+    $0 == "ret" { active = 0; next }
+    /\(%rsp\)/ || !/^mov(ups|sd) (-?[0-9]*\(%r[a-z0-9]+\), %xmm[0-9]+|%xmm[0-9]+, -?[0-9]*\(%r[a-z0-9]+\))$/ {
+        print "tl_copy_chunks_0: disallowed instruction in copy thunk: " $0 > "/dev/stderr"
+        failed = 1
+        exit
+    }
+    END {
+        if (!failed && (bodies != 1 || active)) {
+            print "tl_copy_chunks_0: expected one complete copy thunk, found " bodies + 0 > "/dev/stderr"
+            failed = 1
+        }
+        exit failed
+    }
+    ' "$1"
+}
+
 verify_shape() {
     v_assembly=$1
     v_work=$2
@@ -804,7 +827,7 @@ verify_shape() {
                             in_open_tag_win, open_tag_cmp16, open_tag_back, open_tag_early_jcc,
                             seen_lbl, open_tag_lbl, calls_seen, call_seq, call_n,
                             allowed, req_arr, opt_arr, n, i, c, status, A, G, H, S, K, B,
-                            is_open_opt2, is_ctor_opt2, scrubbed, bare_exits, exits, jumps) {
+                            is_open_opt2, scrubs_exits, scrubbed, bare_exits, exits, jumps) {
         A = "_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_"
         G = "_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_"
         H = "_tl_stdlib_crypto_ghash_core_stdlib_crypto_ghash_core_"
@@ -814,7 +837,7 @@ verify_shape() {
 
         is_open_opt2 = (family == "gcm" && opt == "2" && sym == G "open")
 
-        is_ctor_opt2 = (family == "gcm" && opt == "2" && sym == G "construct_key")
+        scrubs_exits = (family == "gcm" && opt == "2" && (sym == G "construct_key" || sym == G "open"))
         scrubbed = 0; bare_exits = 0; exits = 0
         delete jumps
 
@@ -1043,7 +1066,7 @@ verify_shape() {
             check_order(sym, call_seq, call_n, S "next_generation," S "storage_new," A "expand_bang")
         }
         for (lbl in jumps) if (!(lbl in seen_lbl)) bare_exits++
-        if (is_ctor_opt2 && (exits < 1 || bare_exits > 0)) {
+        if (scrubs_exits && (exits < 1 || bare_exits > 0)) {
             fail(sym ": returns without a final stack scrub count=" bare_exits)
         }
         if (sym == A "cipher_bang") {
@@ -1080,6 +1103,7 @@ verify_shape() {
         }
         if (is_open_opt2) {
             check_order(sym, call_seq, call_n, B "with_capacity," G "prepare_bang," H "authenticate_bang," G "gctr_bang," S "storage_close," K "tree_bang")
+            if ("tl_copy_chunks_0" in calls_seen) check_order(sym, call_seq, call_n, "tl_copy_chunks_0," K "tree_bang")
             if (!open_tag_cmp16 || open_tag_back < 1) {
                 fail(sym ": missing inlined 16-byte constant-time tag comparison loop between authenticate_bang and gctr_bang")
             }
@@ -1110,6 +1134,9 @@ verify_shape() {
         exit failed
     }
     ' "$v_work/sorted-symbols" || return 1
+    if [ "$v_family/$v_opt" = gcm/2 ]; then
+        verify_copy_thunk "$v_assembly" || return 1
+    fi
     if [ "$v_opt" = 2 ]; then
         verify_generation "$v_assembly" "$v_target" "$v_opt"
     fi
