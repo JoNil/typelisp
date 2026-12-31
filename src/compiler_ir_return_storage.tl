@@ -692,13 +692,7 @@
               (and (>= expected-c 0) (!= decl.c-abi? (> expected-c 0)))
               (not
                 (match (& decl.signature)
-                  [(ast.AstType.CFunc _ mode)
-                    (and
-                      (= expected-c 2)
-                      (match mode
-                        [(ast.AstCFunctionMode.NonNull) true]
-                        [(ast.AstCFunctionMode.UnsafeNonNull) true]
-                        [_ false]))]
+                  [(ast.AstType.CFunc _ _) (= expected-c 2)]
                   [_ (!= expected-c 2)])))
               (ReturnStorageProof.Invalid
                 "sret callee uses a different calling convention")
@@ -773,8 +767,9 @@
           (ir.compiler-ir-spmd-private-abi-eq-ref? bases a b)]
         [_ false])]))
 
-;; Only a canonical non-null CFunc value signature establishes an indirect C
-;; calling convention. Consumers must not supply a type manufactured by a raw
+;; Only a canonical CFunc value signature establishes an indirect C calling
+;; convention. A nullable one does too: the null check before the call leaves no
+;; trace in the type. Consumers must not supply a type manufactured by a raw
 ;; cast. An erased/unknown function value supplies no storage-reuse proof.
 (define (indirect-c
   [bases : i64]
@@ -800,65 +795,59 @@
       (return
         (ReturnStorageProof.Invalid "invalid indirect sret type identity")))
     (match callee-type
-      [(ast.AstType.CFunc signature-id mode)
-        (if (match mode
-          [(ast.AstCFunctionMode.NonNull) true]
-          [(ast.AstCFunctionMode.UnsafeNonNull) true]
-          [_ false])
-          (let
-            [signature : ast.AstType
-              (ast.ast-type-segment-bases-get bases signature-id)]
-            [found : ReturnStorageProof (ReturnStorageProof.Unavailable)]
-            [i : i64 0]
-            (match (& signature)
-              [(ast.AstType.Func _ result-id)
-                (let
-                  [source-result : ast.AstType
-                    (ast.ast-type-segment-bases-get bases result-id)]
-                  (if (not (ir.compiler-ir-return-storage-type? source-result))
-                    (ReturnStorageProof.Invalid
-                      "indirect sret signature does not return an inline aggregate")
-                    (begin
-                      (while (< i catalog.len)
-                        (let
-                          [decl (& (array-ref catalog.declarations i))]
-                          (match (& decl.storage)
-                            [(ir.CompilerIrReturnStorage.None) unit]
-                            [(ir.CompilerIrReturnStorage.Some abi)
-                              (when
-                                (and
-                                  decl.c-abi?
-                                  (ast.ast-type-eq-with-seg-bases?
-                                    bases
-                                    signature
-                                    (deref (& abi.source-signature))))
-                                (match (& found)
-                                  [(ReturnStorageProof.Known previous)
-                                    (unless
-                                      (ir.compiler-ir-return-storage-abi-equal?
-                                        bases
-                                        previous
-                                        abi)
-                                      (return
-                                        (ReturnStorageProof.Invalid
-                                          "conflicting indirect sret ABI declarations")))]
-                                  [_
-                                    (set!
-                                      found
-                                      (ReturnStorageProof.Known
-                                        (box
-                                          (ir.clone-compiler-ir-return-storage-abi
-                                            abi))))]))])
-                          (set! i (+ i 1))))
-                      (match found
-                        [(ReturnStorageProof.Known abi)
-                          (call-shape bases args result abi)]
-                        [_ (ReturnStorageProof.Unavailable)]))))]
-              [_
-                (ReturnStorageProof.Invalid
-                  "indirect sret callee has a malformed CFunc signature")]))
-          (ReturnStorageProof.Invalid
-            "indirect sret requires a non-null CFunc signature"))]
+      [(ast.AstType.CFunc signature-id _)
+        (let
+          [signature : ast.AstType
+            (ast.ast-type-segment-bases-get bases signature-id)]
+          [found : ReturnStorageProof (ReturnStorageProof.Unavailable)]
+          [i : i64 0]
+          (match (& signature)
+            [(ast.AstType.Func _ result-id)
+              (let
+                [source-result : ast.AstType
+                  (ast.ast-type-segment-bases-get bases result-id)]
+                (if (not (ir.compiler-ir-return-storage-type? source-result))
+                  (ReturnStorageProof.Invalid
+                    "indirect sret signature does not return an inline aggregate")
+                  (begin
+                    (while (< i catalog.len)
+                      (let
+                        [decl (& (array-ref catalog.declarations i))]
+                        (match (& decl.storage)
+                          [(ir.CompilerIrReturnStorage.None) unit]
+                          [(ir.CompilerIrReturnStorage.Some abi)
+                            (when
+                              (and
+                                decl.c-abi?
+                                (ast.ast-type-eq-with-seg-bases?
+                                  bases
+                                  signature
+                                  (deref (& abi.source-signature))))
+                              (match (& found)
+                                [(ReturnStorageProof.Known previous)
+                                  (unless
+                                    (ir.compiler-ir-return-storage-abi-equal?
+                                      bases
+                                      previous
+                                      abi)
+                                    (return
+                                      (ReturnStorageProof.Invalid
+                                        "conflicting indirect sret ABI declarations")))]
+                                [_
+                                  (set!
+                                    found
+                                    (ReturnStorageProof.Known
+                                      (box
+                                        (ir.clone-compiler-ir-return-storage-abi
+                                          abi))))]))])
+                        (set! i (+ i 1))))
+                    (match found
+                      [(ReturnStorageProof.Known abi)
+                        (call-shape bases args result abi)]
+                      [_ (ReturnStorageProof.Unavailable)]))))]
+            [_
+              (ReturnStorageProof.Invalid
+                "indirect sret callee has a malformed CFunc signature")]))]
       [_ (ReturnStorageProof.Unavailable)])))
 
 (defenum CalleeEvidence
@@ -953,9 +942,14 @@
           [(fields callee args ty)
             (indirect bases catalog facts callee false args ty)])]
       [(ir.CompilerIrInstr.CallIndirectC payload)
-        (match payload
-          [(fields callee args ty)
-            (indirect bases catalog facts callee true args ty)])]
+        (indirect
+          bases
+          catalog
+          facts
+          (deref (& payload.callee))
+          true
+          (& payload.args)
+          (ir.compiler-ir-c-call-result payload))]
       [_ (ReturnStorageProof.Unavailable)])))
 
 (define (marked-pointer [instr : (& instr ir.CompilerIrInstr)]) : ir.CompilerIrMaybeValue

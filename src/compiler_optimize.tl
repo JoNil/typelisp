@@ -8966,7 +8966,10 @@
                                     (& ,a-place)
                                     (& ,b-place))]
                                 ["ir-type"
-                                  `(opt-ir-type-eq ,bases ,a-place ,b-place)]
+                                  `(opt-ir-type-eq
+                                    ,bases
+                                    (deref (& ,a-place))
+                                    (deref (& ,b-place)))]
                                 ["binop"
                                   `(opt-binop-eq (& ,a-place) (& ,b-place))]
                                 ["unop"
@@ -9108,7 +9111,7 @@
       (VectorStore value value value = type)
       (PredicatedStore value value value value = type)
       (CallCAbiStoreResult value symbol call-args c-abi-slots)
-      (CallIndirectCAbiStoreResult value value call-args c-abi-slots)
+      (CallIndirectCAbiStoreResult value value call-args c-abi-slots ir-type)
       (TailCall symbol call-args type)
       (Store symbol value type)
       (Jump =)
@@ -9129,7 +9132,7 @@
       (VectorShuffle = value value maybe-value value = type)
       (VectorConvert = value maybe-value = = type type)
       (CallIndirect = value call-args type type)
-      (CallIndirectC = value call-args type)
+      (CallIndirectC = value call-args ir-type)
       (SpmdCall))))
 
 (define (opt-instr-seq-eq
@@ -11095,7 +11098,7 @@
                         [(ast.AstType.Never) (set! step-term? true)]
                         [_ unit])]
                     [(CallIndirectC payload)
-                      (match (& payload.ty)
+                      (match (ir.compiler-ir-c-call-result payload)
                         [(ast.AstType.Never) (set! step-term? true)]
                         [_ unit])]
                     [_ unit])
@@ -13685,7 +13688,7 @@
         proof
         (& payload.callee)
         (& payload.args)
-        (& payload.ty)
+        (& (ir.compiler-ir-c-call-result payload))
         block-id
         pos
         check-dominance?)]
@@ -14155,7 +14158,7 @@
 ;; A direct call names only its callee, so its arguments are checked against the
 ;; callee's own parameters. Their type codes are computed once per program. A check
 ;; only reads them: it can run in a scratch arena, which would take back a row added
-;; there. A closure call carries a signature.
+;; there. A call through a closure or a C function value carries a signature.
 ;;
 ;; Every stage check from lowering up to argument specialization
 ;; (`opt-lga-specialize-program`) judges calls. That pass and later ones change
@@ -14166,7 +14169,6 @@
 ;;
 ;; Not judged, for want of a stated type:
 ;; - a callee that is neither in the program nor in `opt-call-helper-params`;
-;; - a call through a C function value, whose signature the call does not carry;
 ;; - what a variadic C call passes after its declared parameters;
 ;; - arguments of a private SPMD helper, whose lanes its ABI alone names.
 ;; The code of a System V C struct in memory.
@@ -14395,9 +14397,10 @@
   (Err
     (str_cat.str-cat
       reason
-      " in a call to `"
-      (ir.compiler-ir-symbol-text callee)
-      "`")))
+      " in a call to "
+      (if (< callee 0)
+        "a function value"
+        (str_cat.str-cat "`" (ir.compiler-ir-symbol-text callee) "`")))))
 
 (define (opt-verify-call-arg
   [types : (& OptOperandTypes)]
@@ -14544,35 +14547,52 @@
                 (+= at 1)))))
         (Ok))]))
 
-;; The arguments of a closure call against the signature it carries.
-(define (opt-verify-closure-call
+;; The arguments of a call against the signature it carries.
+(define (opt-verify-signature-call
   [types : (& OptOperandTypes)]
+  [c? : bool]
   [signature : (& ast.AstType)]
   [args : (& ir.CompilerIrCallArgs)]) : ResultCompilerOptimizeVerify
   (match signature
     [(Func params _)
       (let
-        [count : i64 (ast.ast-type-list-store-len types.bases params)]
-        (unless
-          (= count (ir.compiler-ir-call-args-count args))
-          (return
-            (Err
-              "optimizer verify: a closure call and its signature differ in length")))
-        (for [index (iterator.range 0 count)]
+        [count : i64 (ir.compiler-ir-call-args-count args)]
+        [at : i64 0]
+        (for [index
+          (iterator.range 0 (ast.ast-type-list-store-len types.bases params))]
           (let
-            [value : ir.CompilerIrValue (opt-call-arg args index)]
-            (try
-              (opt-verify-operand-type
-                types
-                (opt-vty-of
-                  types.bases
-                  (&
-                    (ast.ast-type-segment-bases-get
-                      types.bases
-                      (ast.ast-type-list-store-get types.bases params index))))
-                (& value)))))
-        (Ok))]
-    [_ (Ok)]))
+            [code : i64
+              (opt-call-param-code
+                types.bases
+                c?
+                (&
+                  (ast.ast-type-segment-bases-get
+                    types.bases
+                    (ast.ast-type-list-store-get types.bases params index))))]
+            [struct? : bool (= code opt-vty-c-memory)]
+            [next : i64
+              (+
+                at
+                (if struct?
+                  3
+                  1))]
+            (when
+              (<= next count)
+              (try
+                (if struct?
+                  (opt-verify-call-struct types -1 args at)
+                  (opt-verify-call-arg types -1 code args at))))
+            (set! at next)))
+        (if (= at count)
+          (Ok)
+          (Err
+            (if c?
+              "optimizer verify: a C call and its signature differ in length"
+              "optimizer verify: a closure call and its signature differ in length"))))]
+    [_
+      (if c?
+        (Err "optimizer verify: a C call without a signature")
+        (Ok))]))
 
 ;; What an instruction that `opt-verify-instr-types` does not list states for an
 ;; operand in `role`.
@@ -14675,10 +14695,29 @@
         (& payload.args))]
     [(CallIndirect payload)
       (try (opt-verify-operand-type types 0 (& payload.callee)))
-      (opt-verify-closure-call types (& payload.signature) (& payload.args))]
+      (opt-verify-signature-call
+        types
+        false
+        (& payload.signature)
+        (& payload.args))]
     [(TailCallIndirect callee args signature)
       (try (opt-verify-operand-type types 0 callee))
-      (opt-verify-closure-call types (& (ir-ty signature)) args)]
+      (opt-verify-signature-call types false (& (ir-ty signature)) args)]
+    [(CallIndirectC payload)
+      (try (opt-verify-operand-type types 0 (& payload.callee)))
+      (opt-verify-signature-call
+        types
+        true
+        (& (ir-ty (deref (& payload.signature))))
+        (& payload.args))]
+    [(CallIndirectCAbiStoreResult payload)
+      (try (opt-verify-operand-type types 0 (& payload.base)))
+      (try (opt-verify-operand-type types 0 (& payload.callee)))
+      (opt-verify-signature-call
+        types
+        true
+        (& (ir-ty (deref (& payload.signature))))
+        (& payload.args))]
     ;; The kernel reads whole registers.
     [(Syscall _ args)
       (for [index (iterator.range 0 (ir.compiler-ir-call-args-count args))]
@@ -26846,7 +26885,10 @@
     [(CallIndirect payload)
       (opt-ssa-var-types-set! types payload.dst (deref (& payload.ty)))]
     [(CallIndirectC payload)
-      (opt-ssa-var-types-set! types payload.dst (deref (& payload.ty)))]
+      (opt-ssa-var-types-set!
+        types
+        payload.dst
+        (ir.compiler-ir-c-call-result payload))]
     [(AddrOf dst _ _ ty)
       (match ty
         [(or (Ref _ _) (MutRef _ _) (Ptr _) (MutPtr _) (Region _ _)) unit]
@@ -126986,7 +127028,7 @@
                           (&mut masks)
                           (&mut free-masks)
                           payload.dst
-                          (& payload.ty)
+                          (& (ir.compiler-ir-c-call-result payload))
                           representations)]
                       ;; Never an object that holds a reference: lowering makes
                       ;; that a `u64`.

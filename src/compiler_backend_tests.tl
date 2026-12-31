@@ -19567,7 +19567,7 @@ entry:
          }"
         "function @conv_cfp(fp=%0:i64, x=%1:i64) -> i64 vars 3 {
          entry:
-           %2 = call_c* %0(%1, 11, 12, 13, 14, 15) : i64
+           %2 = call_c* %0(%1, 11, 12, 13, 14, 15) : (-> i64 i64 i64 i64 i64 i64 i64)
            return %2
          }"
         "function @conv_va(x=%0:i64) -> i64 vars 2 {
@@ -21971,7 +21971,7 @@ entry:
         "entry:
            switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0 : i64
          c0:
-           %1 = call_c* %0(%0, 16384, unit) : i64
+           %1 = call_c* %0(%0, 16384, unit) : (-> __tl_internal_abi_mem_s16384__Wide i64)
            return %1
          c1:
            return 1

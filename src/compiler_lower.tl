@@ -39434,6 +39434,26 @@
             origin
             message)))]))
 
+;; What a call of a C function value passes, a hidden result pointer first.
+(define (lower-c-call-params
+  [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
+  [source : (& ast.AstTypeList)]
+  [result-ty : (& ast.AstType)]) : ast.AstTypeList
+  (let
+    [physical : ast.AstTypeList (ast.ast-type-list-new)]
+    [hidden? : bool
+      (match (lower-c-abi-return-aggregate-class ctx mode result-ty)
+        [(Sret _) true]
+        [_ false])]
+    (when
+      hidden?
+      (ast.ast-type-list-push
+        (&mut physical)
+        (tc_core.tc-context-type-push-value ctx (U64))))
+    (lower-c-physical-params! ctx mode hidden? source (&mut physical))
+    physical))
+
 (define (lower-direct-c-abi-call
   [scope : LowerExprScope]
   [state : LowerState]
@@ -39461,16 +39481,24 @@
 (defenum LowerCallTarget
   ;; Spelling id, the typechecker's resolved key (or -1), and display.
   (Direct sym_i64_env.SymI64Env i64 i64 String)
-  ;; The function value and, under the internal ABI, its physical signature.
-  (Indirect ir.CompilerIrValue ast.AstType))
+  ;; A closure and its physical signature.
+  (Indirect ir.CompilerIrValue ast.AstType)
+  ;; A C function value and its physical parameters.
+  (C ir.CompilerIrValue ast.AstTypeList))
 
-;; The call instruction for `target`: `Call` for a named callee and, for a
-;; function value, `CallIndirectC` under the C ABI or `CallIndirect` under the
-;; internal one.
+;; The physical signature of a C call that defines a `ty`.
+(define (lower-c-call-signature
+  [ctx : tc_core.TcContext]
+  [params : ast.AstTypeList]
+  [ty : (& ast.AstType)]) : ir.CompilerIrType
+  (ir.ir-type-pack
+    (ast.ast-ty-func-with-pools (tc_core.tc-context-pools ctx) params ty)))
+
+;; The call instruction for `target`.
 (define (lower-call-target-instr
+  [ctx : tc_core.TcContext]
   [state : LowerState]
   [target : LowerCallTarget]
-  [c-abi? : bool]
   [dst : i64]
   [args : ir.CompilerIrCallArgs]
   [ty : (& ast.AstType)]) : ir.CompilerIrInstr
@@ -39487,11 +39515,16 @@
         args
         (deref ty))]
     [(Indirect func-value signature)
-      (if c-abi?
-        (ir.ir-instr-call-indirect-c dst func-value args (deref ty))
-        (ir.ir-instr-call-indirect dst func-value args (deref ty) signature))]))
+      (ir.ir-instr-call-indirect dst func-value args (deref ty) signature)]
+    [(C func-value params)
+      (ir.ir-instr-call-indirect-c
+        dst
+        func-value
+        args
+        (lower-c-call-signature ctx params ty))]))
 
 (define (lower-call-target-store-result-instr
+  [ctx : tc_core.TcContext]
   [state : LowerState]
   [target : LowerCallTarget]
   [base : (& ir.CompilerIrValue)]
@@ -39509,12 +39542,14 @@
           name)
         args
         slots)]
-    [(Indirect func-value _)
+    [(C func-value params)
       (ir.ir-instr-call-indirect-cabi-store-result
         (deref base)
         func-value
         args
-        slots)]))
+        slots
+        (lower-c-call-signature ctx params (& (Unit))))]
+    [(Indirect _ _) (io.panic "lower: a closure has no C struct result")]))
 
 (define (lower-c-abi-call-scalar-value
   [ctx : tc_core.TcContext]
@@ -39530,9 +39565,9 @@
       (let
         [instr : ir.CompilerIrInstr
           (lower-call-target-instr
+            ctx
             allocated
             target
-            true
             var-id
             (ir.compiler-ir-call-args-from-seq values)
             call-ty)]
@@ -39615,6 +39650,7 @@
                 (let
                   [instr : ir.CompilerIrInstr
                     (lower-call-target-store-result-instr
+                      ctx
                       base-state
                       target
                       (& base)
@@ -39655,9 +39691,9 @@
               (let
                 [instr : ir.CompilerIrInstr
                   (lower-call-target-instr
+                    ctx
                     allocated
                     target
-                    true
                     var-id
                     (ir.compiler-ir-call-args-sret-from-seq
                       (& (ir.compiler-ir-value-seq-prepend (& base) (& values)))
@@ -39706,9 +39742,9 @@
                     ctx
                     allocated
                     (lower-call-target-instr
+                      ctx
                       allocated
                       target
-                      false
                       call-var
                       (ir.compiler-ir-call-args-sret-from-seq
                         (& (lower-value-seq-prepend-one sret-pointer values))
@@ -39990,9 +40026,9 @@
                       ctx
                       allocated
                       (lower-call-target-instr
+                        ctx
                         allocated
                         target
-                        false
                         call-var
                         (ir.compiler-ir-call-args-from-seq (& physical-values))
                         physical-ret)
@@ -40381,9 +40417,9 @@
                 [_ -1])]
             [instr : ir.CompilerIrInstr
               (lower-call-target-instr
+                ctx
                 allocated
                 target
-                false
                 var-id
                 (ir.compiler-ir-call-args-from-seq (& values))
                 result-ir-ty)]
@@ -40570,28 +40606,35 @@
                 origin
                 "lower: invalid C function signature"))]))]
     [(ast.AstType.Func param-types declared-result)
-      (match (lower-c-abi-args-as
-        scope
-        state
-        args
-        (tc_core.tc-resolve-type-list
-          scope.ctx
-          (tc_core.tc-context-type-list scope.ctx param-types))
-        (tc_core.tc-context-type-list-len scope.ctx param-types)
-        (&
-          (lower-call-declared-result-type scope.ctx declared-result result-ty)))
-        [(ResultLowerArgs.Ok args-state values)
-          (lower-c-abi-call-values
+      (let
+        [source : ast.AstTypeList
+          (tc_core.tc-resolve-type-list
             scope.ctx
-            args-state
-            (LowerCallTarget.Indirect func-value func-ty)
-            values
-            (lower-call-declared-result-type
+            (tc_core.tc-context-type-list scope.ctx param-types))]
+        [call-result-ty : ast.AstType
+          (lower-call-declared-result-type scope.ctx declared-result result-ty)]
+        [params : ast.AstTypeList
+          (lower-c-call-params
+            scope.ctx
+            (lower-state-mode state)
+            (& source)
+            (& call-result-ty))]
+        (match (lower-c-abi-args-as
+          scope
+          state
+          args
+          source
+          (tc_core.tc-context-type-list-len scope.ctx param-types)
+          (& call-result-ty))
+          [(ResultLowerArgs.Ok args-state values)
+            (lower-c-abi-call-values
               scope.ctx
-              declared-result
-              result-ty)
-            origin)]
-        [(ResultLowerArgs.Err message) (ResultLowerExpr.Err message)])]
+              args-state
+              (LowerCallTarget.C func-value params)
+              values
+              call-result-ty
+              origin)]
+          [(ResultLowerArgs.Err message) (ResultLowerExpr.Err message)]))]
     [_
       ;; The calling dispatcher already selected the callable.
       (lower-indirect-call-captured

@@ -7601,7 +7601,7 @@
   (let
     [indirect : ir.CompilerIrInstr (irt.instr "%7 = call* fn@callee() : i64")]
     [indirect-c : ir.CompilerIrInstr
-      (irt.instr "%8 = call_c* fn@extern_callee() : i64")]
+      (irt.instr "%8 = call_c* fn@extern_callee() : (-> i64)")]
     [direct-store : ir.CompilerIrInstr
       (ir.ir-instr-call-cabi-store-result
         (I64 0)
@@ -7617,7 +7617,8 @@
         Nil
         (ir.CompilerIrCAbiReturnSlotSeq
           (__tl_make-array ir.CompilerIrCAbiReturnSlot 0)
-          0))]
+          0)
+        (ir.ir-type-pack (Unit)))]
     [tail : ir.CompilerIrInstr (irt.instr "tailcall* fn@tail_callee() : i64")]
     (cond
       [(not (opt-indirect-call-def-is? indirect 7)) 1]
@@ -7642,7 +7643,7 @@
                   (irt.func
                     "function @indirect_c_def() -> i64 vars 9 {
                  entry:
-                   %8 = call_c* fn@extern_callee() : i64
+                   %8 = call_c* fn@extern_callee() : (-> i64)
                    return %8
                  }"))))))
         4]
@@ -65893,7 +65894,7 @@ done:
       (opt-load-cse-barrier-blocked? (irt.instr "%9 = call* fn@touch() : i64"))]
     [extern-call : bool
       (opt-load-cse-barrier-blocked?
-        (irt.instr "%9 = call_c* fn@ffi_touch() : i64"))]
+        (irt.instr "%9 = call_c* fn@ffi_touch() : (-> i64)"))]
     [volatile-call : bool
       (opt-load-cse-barrier-blocked?
         (irt.instr "%9 = call tl_volatile_i64_load_ptr(%0) : i64"))]
@@ -93340,7 +93341,7 @@ return
         "function @branch() -> unit vars 1 {\nentry:\n %0 = call make() : u64\nreturn\n}"
         "function @branch() -> unit vars 3 {\nentry:\n %1 = addr_of %0 storage 1 : i64\n%2 = call make([sret arg 0] %1) : u64\nreturn\n}"
         "function @branch() -> unit vars 5 {\nentry:\n %1 = addr_of %0 storage 1 : i64\n%4 = load &@make : i64\n%2 = call* %4([sret arg 0] %1) : u64\nreturn\n}"
-        "function @branch() -> unit vars 6 {\nentry:\n %1 = addr_of %0 storage 1 : i64\n%5 = load &@make : i64\n%2 = call_c* %5([sret arg 0] %1) : u64\nreturn\n}"
+        "function @branch() -> unit vars 6 {\nentry:\n %1 = addr_of %0 storage 1 : i64\n%5 = load &@make : i64\n%2 = call_c* %5([sret arg 0] %1) : (-> u64 u64)\nreturn\n}"
         "function @branch() -> unit vars 2 {\nentry:\n %0 = mov 0 : u64\n%1 = call make([sret arg 0] %0) : u64\nreturn\n}"
         "function @branch() -> unit vars 1 {\nentry:\n %0 = call make([sret arg 0] 0) : u64\nreturn\n}"
         "function @branch() -> unit vars 1 {\nentry:\n %0 = mov 0 : i64\n%0 = mov 1 : i64\nreturn\n}"
@@ -93351,7 +93352,7 @@ return
         "function @branch() -> unit vars 2 {\nentry:\n %0 = mov %1 : i64\n%0 = mov 1 : i64\nreturn\n}"
         "function @branch() -> unit vars 2 {\nentry:\n %1 = addr_of %0 storage -1 : i64\nreturn %2\n}"
         "function @branch(output=%0:u64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 24 output SretValue result u64 params (u64) source (-> SretValue) {\nentry:\n %1 = mov %2 : i64\nreturn 0\n}"
-        "function @branch() -> unit vars 7 {\nentry:\n %6 = load &@make : i64\n%0 = call_c* %6() : u64\nreturn\n}")]
+        "function @branch() -> unit vars 7 {\nentry:\n %6 = load &@make : i64\n%0 = call_c* %6() : (-> u64)\nreturn\n}")]
     [expected : (Array String 20)
       (array
         "Ok"
@@ -93437,10 +93438,10 @@ return
         "function @term() -> unit vars 1 {\nentry:\n%0 = mov 1 : i64\njump exit\n%0 = mov 2 : i64\nexit:\nreturn\n}"
         "function @term() -> unit vars 1 {\nentry:\n%0 = call stop() : never\nreturn\n}"
         "function @term(cb=%0:(-> never)) -> unit vars 2 {\nentry:\n%1 = call* %0() : never\nreturn\n}"
-        "function @term(cb=%0:(CFunc non-null (-> never))) -> unit vars 2 {\nentry:\n%1 = call_c* %0() : never\nreturn\n}"
+        "function @term(cb=%0:(CFunc non-null (-> never))) -> unit vars 2 {\nentry:\n%1 = call_c* %0() : (-> never)\nreturn\n}"
         "function @term() -> unit vars 1 {\nentry:\n%0 = call stop() : never\n}"
         "function @term(cb=%0:(-> never)) -> unit vars 2 {\nentry:\n%1 = call* %0() : never\n}"
-        "function @term(cb=%0:(CFunc non-null (-> never))) -> unit vars 2 {\nentry:\n%1 = call_c* %0() : never\n}"
+        "function @term(cb=%0:(CFunc non-null (-> never))) -> unit vars 2 {\nentry:\n%1 = call_c* %0() : (-> never)\n}"
         "function @term() -> unit vars 1 {\nentry:\n%0 = call resume() : unit\nreturn\n}"
         "function @term(c=%0:bool) -> unit vars 1 {\nentry:\nbranch %0, next, exit\nnext:\nexit:\nreturn\n}"
         "function @term() -> unit vars 0 {\nentry:\nreturn\nnext:\n}"
@@ -93602,7 +93603,7 @@ return
       (array
         "function @make(output=%0:u64) -> u64 vars 1 abi return-storage internal-leading arg 0 bytes 24 output SretValue result u64 params (u64) source (-> SretValue) {\nentry:\nreturn %0\n}\nfunction @proof() -> unit vars 5 {\nentry:\n%3 = addr_of %2 storage 3 : SretValue\n%4 = call make([sret arg 0] %3, 0) : u64\nreturn\n}"
         "function @proof(cb=%0:(CFunc non-null (-> SretValue))) -> unit vars 4 {\nentry:\n%2 = addr_of %1 storage 1 : i64\n%3 = call* %0([sret arg 0] %2) : u64\nreturn\n}"
-        "function @proof(cb=%0:u64) -> unit vars 4 {\nentry:\n%2 = addr_of %1 storage 1 : i64\n%3 = call_c* %0([sret arg 0] %2) : u64\nreturn\n}")]
+        "function @proof(cb=%0:u64) -> unit vars 4 {\nentry:\n%2 = addr_of %1 storage 1 : i64\n%3 = call_c* %0([sret arg 0] %2) : (-> u64 u64)\nreturn\n}")]
     [expected : (Array String 3)
       (array
         "function @proof: block entry instruction 1: optimizer verify: sret physical argument count differs from callee ABI"
@@ -93635,7 +93636,7 @@ return
       (array
         "function @make(output=%0:u64) -> u64 vars 1 abi return-storage internal-leading arg 0 bytes 24 output SretValue result u64 params (u64) source (-> SretValue) {\nentry:\nreturn %0\n}\nfunction @proof(p=%0:u64, cb=%1:u64) -> unit vars 4 {\nentry:\n%2 = mov 0 : i64\n%2 = mov 1 : i64\n%3 = call make([sret arg 0] %0) : u64\nreturn\n}"
         "function @proof(p=%0:u64, cb=%1:u64) -> unit vars 4 {\nentry:\n%2 = mov 0 : i64\n%2 = mov 1 : i64\n%3 = call* %1([sret arg 0] %0) : u64\nreturn\n}"
-        "function @proof(p=%0:u64, cb=%1:u64) -> unit vars 4 {\nentry:\n%2 = mov 0 : i64\n%2 = mov 1 : i64\n%3 = call_c* %1([sret arg 0] %0) : u64\nreturn\n}")]
+        "function @proof(p=%0:u64, cb=%1:u64) -> unit vars 4 {\nentry:\n%2 = mov 0 : i64\n%2 = mov 1 : i64\n%3 = call_c* %1([sret arg 0] %0) : (-> u64 u64)\nreturn\n}")]
     (for [i (iterator.range 0 (array-length cases))]
       (let
         [program
@@ -104732,7 +104733,7 @@ i0.cont:
                 9
                 (opt-reach-test-value only 2)
                 (opt-reach-test-two only)
-                (I64))
+                (ir.ir-type-pack (I64)))
               (ir.ir-tail-call-indirect
                 (opt-reach-test-value only 2)
                 (opt-reach-test-two only)
@@ -104750,7 +104751,8 @@ i0.cont:
                 (One (opt-reach-test-value only 1))
                 (ir.CompilerIrCAbiReturnSlotSeq
                   (__tl_make-array ir.CompilerIrCAbiReturnSlot 0)
-                  0))
+                  0)
+                (ir.ir-type-pack (Unit)))
               (ir.ir-instr-select
                 9
                 (opt-reach-test-value only 0)

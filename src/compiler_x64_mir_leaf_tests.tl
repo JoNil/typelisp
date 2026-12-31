@@ -16474,18 +16474,18 @@ entry:
 }
 function @call_c_bool(f=%0:(Ptr u8), a=%1:i64, b=%2:i64, c=%3:i64, d=%4:i64, e=%5:i64) -> bool vars 8 {
 entry:
-  %6 = call_c* %0(%1, %2, %3, %4, %5) : bool
+  %6 = call_c* %0(%1, %2, %3, %4, %5) : (-> i64 i64 i64 i64 i64 bool)
   return %6
 }
 function @call_c_store(f=%0:(Ptr u8), dst=%1:(MutPtr i64), a=%2:i64, b=%3:i64) -> i64 vars 8 {
 entry:
-  call_c_store* %0(%2, %3) -> %1 [i64 @ 0, i64 @ 8]
+  call_c_store* %0(%2, %3) -> %1 [i64 @ 0, i64 @ 8] abi (-> i64 i64 unit)
   %4 = load %1 : i64
   return %4
 }
 function @call_c_float(f=%0:(Ptr u8), dst=%1:(MutPtr i64), a=%2:i64) -> i64 vars 6 {
 entry:
-  call_c_store* %0(%2) -> %1 [f64 @ 0]
+  call_c_store* %0(%2) -> %1 [f64 @ 0] abi (-> i64 unit)
   %3 = load %1 : i64
   return %3
 }"]

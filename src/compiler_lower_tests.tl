@@ -5024,7 +5024,7 @@
                                   ok?
                                   (compiler-lower-never-call-args-ok?
                                     (& payload.args)
-                                    (deref (& payload.ty)))))]
+                                    (ir.compiler-ir-c-call-result payload))))]
                             [_ unit])
                           (set! i (+ i 1)))))])
                 (set! b (+ b 1))))
