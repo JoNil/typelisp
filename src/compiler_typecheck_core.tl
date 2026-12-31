@@ -127835,7 +127835,10 @@
 (defstruct MacroDeclListEvents
   (events (__tl_dyn-array i64))
   ;; Pre-decoded triples per event: kind/module id, qualifier id, target id.
-  (aliases (__tl_dyn-array i64)))
+  (aliases (__tl_dyn-array i64))
+  ;; The markers of each module (macro-module-chain-push!).
+  (chain-next (__tl_dyn-array i64))
+  (chain-heads (__tl_dyn-array i64)))
 
 (defstruct MacroProgramSegmentNodeData
   (decls ast.AstDeclList)
@@ -127847,6 +127850,8 @@
   ;; the slice are ignored.
   (events (__tl_dyn-array i64))
   (aliases (__tl_dyn-array i64))
+  (chain-next (__tl_dyn-array i64))
+  (chain-heads (__tl_dyn-array i64))
   ;; All rows of one splice have the same expansion depth, including rows
   ;; after a module marker. The suspended suffix keeps its own depth.
   (expansion-depth i64)
@@ -127875,6 +127880,8 @@
   ;; and these arrays live in.
   (prefix-events (__tl_dyn-array i64))
   (prefix-event-count i64)
+  (prefix-chain-next (__tl_dyn-array i64))
+  (prefix-chain-heads (__tl_dyn-array i64))
   (prefix-scanned i64)
   (storage i64))
 
@@ -127923,9 +127930,17 @@
     [aliases : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [found : i64 0]
     [alias-found : i64 0]
+    [chain-next : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [chain-heads : (__tl_dyn-array i64) (macro-module-chain-heads-new)]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (when
         (macro-decl-list-event-at? decls index)
+        (set! chain-next (macro-positions-push chain-next (/ found 2) -1))
+        (macro-module-chain-push!
+          (&mut chain-next)
+          (&mut chain-heads)
+          (/ found 2)
+          (macro-decl-list-event-module-at decls index))
         (set! buf (macro-positions-push buf found (+ decls.offset index)))
         (set!
           buf
@@ -127959,7 +127974,85 @@
           (+= alias-found 3))))
     (MacroDeclListEvents
       (macro-array-trim buf found)
-      (macro-array-trim aliases alias-found))))
+      (macro-array-trim aliases alias-found)
+      chain-next
+      chain-heads)))
+
+;; The markers of one module in an event list are chained in order.
+;; `chain-heads` is word 0 the number of modules, word 1 the last marker's
+;; event index or -1, and then an open-addressed table of (module id + 1, first
+;; marker, last marker) event indices, at most half full. `chain-next` holds
+;; per event the module's next marker, or -1.
+(define (macro-module-chain-heads-new) : (__tl_dyn-array i64)
+  (let
+    [heads : (__tl_dyn-array i64) (__tl_make-array i64 (+ 2 (* 8 3)))]
+    (set! (array-ref heads 1) -1)
+    heads))
+
+;; The table word of MODULE-ID's row, or of the free row where it belongs.
+(define (macro-module-chain-row
+  [heads : (& heads (__tl_dyn-array i64))]
+  [module-id : i64]) : i64
+  (let
+    [mask : i64 (- (/ (- (array-length heads) 2) 3) 1)]
+    [cursor : i64 (bit-and (* (+ module-id 1) 40503) mask)]
+    (while (let
+      [key : i64 (array-ref heads (+ 2 (* cursor 3)))]
+      (and (!= key 0) (!= key (+ module-id 1))))
+      (set! cursor (bit-and (+ cursor 1) mask)))
+    (+ 2 (* cursor 3))))
+
+;; Chain event EVENT, the newest of its list, whose `next` word is -1.
+;; MODULE-ID is macro-event-no-module when it is no marker.
+(define (macro-module-chain-push!
+  [next : (&mut next (__tl_dyn-array i64))]
+  [heads : (&mut heads (__tl_dyn-array i64))]
+  [event : i64]
+  [module-id : i64]) : unit
+  (when
+    (!= module-id macro-event-no-module)
+    (let
+      [row : i64 (macro-module-chain-row heads module-id)]
+      [known? : bool (!= (array-ref (deref heads) row) 0)]
+      (if known?
+        (set!
+          (array-ref (deref next) (array-ref (deref heads) (+ row 2)))
+          event)
+        (begin
+          (set! (array-ref (deref heads) row) (+ module-id 1))
+          (set! (array-ref (deref heads) (+ row 1)) event)
+          (set!
+            (array-ref (deref heads) 0)
+            (+ (array-ref (deref heads) 0) 1))))
+      (set! (array-ref (deref heads) (+ row 2)) event)
+      (set! (array-ref (deref heads) 1) event)
+      (when
+        (>
+          (* (array-ref (deref heads) 0) 6)
+          (- (array-length (deref heads)) 2))
+        (macro-module-chain-grow! heads)))))
+
+(define (macro-module-chain-grow!
+  [heads : (&mut heads (__tl_dyn-array i64))]) : unit
+  (let
+    [size : i64 (- (array-length (deref heads)) 2)]
+    [grown : (__tl_dyn-array i64) (__tl_make-array i64 (+ 2 (* size 2)))]
+    (set! (array-ref grown 0) (array-ref (deref heads) 0))
+    (set! (array-ref grown 1) (array-ref (deref heads) 1))
+    (for [index (iterator.range 0 (/ size 3))]
+      (let
+        [from : i64 (+ 2 (* index 3))]
+        [key : i64 (array-ref (deref heads) from)]
+        (when
+          (!= key 0)
+          (let
+            [row : i64 (macro-module-chain-row (& grown) (- key 1))]
+            (set! (array-ref grown row) key)
+            (set! (array-ref grown (+ row 1)) (array-ref (deref heads) (+ from 1)))
+            (set!
+              (array-ref grown (+ row 2))
+              (array-ref (deref heads) (+ from 2)))))))
+    (set! (deref heads) grown)))
 
 ;; The second half of an event pair: an event that is not a bare module
 ;; marker.
@@ -127979,6 +128072,8 @@
   [paths : ast.AstDeclPathList]
   [events : (__tl_dyn-array i64)]
   [aliases : (__tl_dyn-array i64)]
+  [chain-next : (__tl_dyn-array i64)]
+  [chain-heads : (__tl_dyn-array i64)]
   [expansion-depth : i64]
   [expansion-generation : i64]
   [parent-expansion : i64]
@@ -127993,6 +128088,8 @@
         paths
         events
         aliases
+        chain-next
+        chain-heads
         expansion-depth
         expansion-generation
         parent-expansion
@@ -128033,6 +128130,8 @@
                   paths
                   events.events
                   events.aliases
+                  events.chain-next
+                  events.chain-heads
                   0
                   0
                   0
@@ -128050,6 +128149,8 @@
               0
               (__tl_make-array i64 0)
               0
+              (__tl_make-array i64 0)
+              (macro-module-chain-heads-new)
               0
               storage))
           (cast
@@ -128330,6 +128431,8 @@
           (macro-segmented-path-drop node-paths next-index)
           node.events
           node.aliases
+          node.chain-next
+          node.chain-heads
           node.expansion-depth
           node.expansion-generation
           node.parent-expansion
@@ -128387,6 +128490,8 @@
           stable-paths
           middle-events
           middle-event-data.aliases
+          middle-event-data.chain-next
+          middle-event-data.chain-heads
           (if macro-expansion?
             (+ node.expansion-depth 1)
             0)
@@ -128668,6 +128773,32 @@
           _reason))
       out)))
 
+;; The import row of the current module piece that names TARGET-ID: that id when
+;; a row has it exactly, else FOUND or the first row equal to it by name.
+(define (macro-segmented-piece-import-target
+  [session : cis.InternStructuralSessionHandle]
+  [pieces : (& pieces MacroSegmentedPieces)]
+  [decls : (& decls ast.AstDeclList)]
+  [events : (& events (__tl_dyn-array i64))]
+  [target-id : i64]
+  [found : i64]) : i64
+  (let
+    [out : i64 found]
+    (for [event (iterator.range pieces.event-lo pieces.event-hi)]
+      (match (ast.ast-decl-list-ref-borrowed
+        decls
+        (macro-segmented-piece-row
+          pieces
+          decls
+          (array-ref events (* event 2))))
+        [(Import _ (Spec _ _ (Some target) _ _))
+          (when (= target target-id) (return target))
+          (when
+            (and (< out 0) (tc-module-identity-id-eq? session target target-id))
+            (set! out target))]
+        [_ unit]))
+    out))
+
 (define (macro-segmented-imported-module-target-id
   [session : cis.InternStructuralSessionHandle]
   [state : TcJobState]
@@ -128676,54 +128807,57 @@
   (let
     [data : MacroSegmentedProgramViewData
       (macro-segmented-prefix-events-sync! state)]
-    [decls : ast.AstDeclList data.prefix-rev]
-    [events : (__tl_dyn-array i64) data.prefix-events]
-    [ev : i64 0]
-    [ev-end : i64 data.prefix-event-count]
-    [pos-end : i64 (ast.ast-decl-list-len (& decls))]
-    [prefix? : bool true]
-    [module-id : i64 cbi.compiler-builtin-id-fix-empty]
+    [pieces : MacroSegmentedPieces (macro-segmented-pieces-new)]
     [found : i64 -1]
     [node-address : i64 data.head]
     [start : i64 data.cursor]
-    [active? : bool true]
-    (while active?
-      (while (and (< ev ev-end) (< (array-ref events (* ev 2)) pos-end))
-        (let
-          [ev-mod : i64 (array-ref events (+ (* ev 2) 1))]
-          (if (!= ev-mod macro-event-no-module)
-            (set! module-id ev-mod)
-            (when
-              (= module-id current-module-id)
-              (let
-                [pos : i64 (array-ref events (* ev 2))]
-                [row : i64
-                  (if prefix?
-                    (- (- pos-end 1) pos)
-                    (- pos decls.offset))]
-                (match (ast.ast-decl-list-ref-borrowed (& decls) row)
-                  [(Import _ (Spec _ _ (Some target) _ _))
-                    (when (= target target-id) (return target))
-                    (when
-                      (and
-                        (< found 0)
-                        (tc-module-identity-id-eq? session target target-id))
-                      (set! found target))]
-                  [_ unit])))))
-        (+= ev 1))
-      (if (> node-address 0)
-        (let
-          [node : MacroProgramSegmentNodeData
-            (macro-program-segment-node-data node-address)]
-          (set! decls node.decls)
-          (set! events node.events)
-          (set! pos-end (+ decls.offset (ast.ast-decl-list-len (& decls))))
-          (set! ev-end (/ (array-length events) 2))
-          (set! ev (macro-events-lower-bound (& events) (+ decls.offset start)))
-          (set! prefix? false)
-          (set! node-address node.next)
-          (set! start 0))
-        (set! active? false)))
+    (macro-segmented-pieces-enter-prefix!
+      (&mut pieces)
+      (& data)
+      current-module-id)
+    (while (and
+      (!= found target-id)
+      (macro-segmented-pieces-next!
+        (&mut pieces)
+        (& data.prefix-events)
+        (& data.prefix-chain-next)
+        current-module-id))
+      (set!
+        found
+        (macro-segmented-piece-import-target
+          session
+          (& pieces)
+          (& data.prefix-rev)
+          (& data.prefix-events)
+          target-id
+          found)))
+    (while (and (!= found target-id) (> node-address 0))
+      (let
+        [node : MacroProgramSegmentNodeData
+          (macro-program-segment-node-data node-address)]
+        (macro-segmented-pieces-enter-node!
+          (&mut pieces)
+          (& node)
+          start
+          current-module-id)
+        (while (and
+          (!= found target-id)
+          (macro-segmented-pieces-next!
+            (&mut pieces)
+            (& node.events)
+            (& node.chain-next)
+            current-module-id))
+          (set!
+            found
+            (macro-segmented-piece-import-target
+              session
+              (& pieces)
+              (& node.decls)
+              (& node.events)
+              target-id
+              found)))
+        (set! node-address node.next)
+        (set! start 0)))
     found))
 
 ;; Extend the prefix's event positions over the rows emitted since the last
@@ -128766,6 +128900,11 @@
         (let
           [restart? : bool (< len data.prefix-scanned)]
           [events : (__tl_dyn-array i64) data.prefix-events]
+          [chain-next : (__tl_dyn-array i64) data.prefix-chain-next]
+          [chain-heads : (__tl_dyn-array i64)
+            (if restart?
+              (macro-module-chain-heads-new)
+              data.prefix-chain-heads)]
           [count : i64
             (if restart?
               0
@@ -128777,6 +128916,12 @@
           (while (< position len)
             (when
               (macro-decl-list-event-at? prefix (- (- len 1) position))
+              (set! chain-next (macro-positions-push chain-next count -1))
+              (macro-module-chain-push!
+                (&mut chain-next)
+                (&mut chain-heads)
+                count
+                (macro-decl-list-event-module-at prefix (- (- len 1) position)))
               (set! events (macro-positions-push events (* count 2) position))
               (set!
                 events
@@ -128790,6 +128935,8 @@
             (set! position (+ position 1)))
           (set! data.prefix-events events)
           (set! data.prefix-event-count count)
+          (set! data.prefix-chain-next chain-next)
+          (set! data.prefix-chain-heads chain-heads)
           (set! data.prefix-scanned len)
           (macro-segmented-program-view-data-set! address data)
           (macro-segmented-program-view-data address))))))
@@ -128814,31 +128961,56 @@
 ;; logical positions, or one segment in slot positions) that yields the pieces
 ;; of one module. A piece is the rows `[lo, hi)` between bare module markers;
 ;; `marker?` says a marker of the module ends right before it.
-;; `current-module` carries from one list to the next. The cursor reads only
-;; the list's event pairs (macro-decl-list-events): imports and the markers of
-;; other modules are passed by their pairs alone, so a walk that needs one
-;; module's rows reads no other row.
+;; `current-module` carries from one list to the next. The cursor follows the
+;; module's marker chain (macro-module-chain-push!), so it reads neither rows
+;; nor events of other modules. `[event-lo, event-hi)` are the piece's own
+;; events, all of them imports.
 (defstruct MacroSegmentedPieces
   (prefix? bool)
   (event-end i64)
   (next-event i64)
+  ;; The module's first marker at or after `next-event`, or -1.
+  (next-marker i64)
+  ;; The module after the list's last row.
+  (last-module i64)
   (position i64)
   (end i64)
   (after-marker? bool)
   (current-module i64)
   (lo i64)
   (hi i64)
+  (event-lo i64)
+  (event-hi i64)
   (marker? bool))
 
-;; Start the list whose rows are positions `[start, end)`; its event pairs
-;; `[next-event, event-end)` are the candidates.
+;; Start the list whose rows are positions `[start, end)` and whose event pairs
+;; are `[next-event, event-end)`, for the pieces of `module-id`.
 (define (macro-segmented-pieces-enter!
   [pieces : (&mut pieces MacroSegmentedPieces)]
   [prefix? : bool]
   [start : i64]
   [end : i64]
   [next-event : i64]
-  [event-end : i64]) : unit
+  [event-end : i64]
+  [events : (& events (__tl_dyn-array i64))]
+  [chain-next : (& chain-next (__tl_dyn-array i64))]
+  [chain-heads : (& chain-heads (__tl_dyn-array i64))]
+  [module-id : i64]) : unit
+  (let
+    [row : i64 (macro-module-chain-row chain-heads module-id)]
+    [marker : i64
+      (if (= (array-ref chain-heads row) 0)
+        -1
+        (array-ref chain-heads (+ row 1)))]
+    [last-marker : i64 (array-ref chain-heads 1)]
+    (while (and (>= marker 0) (< marker next-event))
+      (set! marker (array-ref chain-next marker)))
+    (set! pieces.next-marker marker)
+    (set!
+      pieces.last-module
+      (if (< last-marker next-event)
+        pieces.current-module
+        (array-ref events (+ (* last-marker 2) 1)))))
   (set! pieces.prefix? prefix?)
   (set! pieces.position start)
   (set! pieces.end end)
@@ -128860,79 +129032,50 @@
 (define (macro-segmented-pieces-next!
   [pieces : (&mut pieces MacroSegmentedPieces)]
   [events : (& events (__tl_dyn-array i64))]
+  [chain-next : (& chain-next (__tl_dyn-array i64))]
   [module-id : i64]) : bool
+  (when (> pieces.position pieces.end) (return false))
+  (unless
+    (= pieces.current-module module-id)
+    (let
+      [marker : i64 pieces.next-marker]
+      (when
+        (< marker 0)
+        (set! pieces.current-module pieces.last-module)
+        (set! pieces.position (+ pieces.end 1))
+        (return false))
+      (set! pieces.current-module module-id)
+      (set! pieces.after-marker? true)
+      (set! pieces.position (+ (array-ref events (* marker 2)) 1))
+      (set! pieces.next-event (+ marker 1))
+      (set! pieces.next-marker (array-ref chain-next marker))))
+  ;; The piece runs to the next marker of any module.
   (let
-    [found : bool false]
-    [end : i64 pieces.end]
-    [max-pairs : i64 (/ (array-length events) 2)]
-    [next-ev : i64 pieces.next-event]
-    [ev-end : i64
-      (if (< next-ev 0)
-        next-ev
-        (if (<= pieces.event-end max-pairs)
-          pieces.event-end
-          max-pairs))]
-    [pos : i64 pieces.position]
-    [cur-mod : i64 pieces.current-module]
-    [after-marker? : bool pieces.after-marker?]
-    [ev-ptr : (MutPtr i64)
-      (unsafe
-        (__tl_array-data (deref events)))]
-    (while (and (not found) (<= pos end))
-      (if (= cur-mod module-id)
-        ;; The piece runs to the next marker of any module.
-        (while (and
-          (< next-ev ev-end)
-          (unsafe
-            (and
-              (< (ptr-read (ptr-offset ev-ptr (* next-ev 2))) end)
-              (=
-                (ptr-read (ptr-offset ev-ptr (+ (* next-ev 2) 1)))
-                macro-event-no-module))))
-          (+= next-ev 1))
-        ;; Pass imports and the markers of other modules.
-        (while (and
-          (< next-ev ev-end)
-          (unsafe
-            (and
-              (< (ptr-read (ptr-offset ev-ptr (* next-ev 2))) end)
-              (!= (ptr-read (ptr-offset ev-ptr (+ (* next-ev 2) 1))) module-id))))
-          (+= next-ev 1)))
-      (let
-        [at : i64
-          (if (< next-ev ev-end)
-            (let
-              [ev-pos : i64
-                (unsafe
-                  (ptr-read (ptr-offset ev-ptr (* next-ev 2))))]
-              (if (< ev-pos end)
-                ev-pos
-                end))
-            end)]
+    [event : i64 pieces.next-event]
+    (while (and
+      (< event pieces.event-end)
+      (= (array-ref events (+ (* event 2) 1)) macro-event-no-module))
+      (+= event 1))
+    (set! pieces.lo pieces.position)
+    (set! pieces.marker? pieces.after-marker?)
+    (set! pieces.event-lo pieces.next-event)
+    (set! pieces.event-hi event)
+    (if (< event pieces.event-end)
+      (begin
+        (set! pieces.hi (array-ref events (* event 2)))
+        (set! pieces.current-module (array-ref events (+ (* event 2) 1)))
+        (set! pieces.after-marker? true)
         (when
-          (= cur-mod module-id)
-          (set! pieces.lo pos)
-          (set! pieces.hi at)
-          (set! pieces.marker? after-marker?)
-          (set! found true))
-        ;; Step over the marker that ends this stretch, if any.
-        (if (< at end)
-          (begin
-            (set!
-              cur-mod
-              (unsafe
-                (ptr-read (ptr-offset ev-ptr (+ (* next-ev 2) 1)))))
-            (set! after-marker? true)
-            (set! pos (+ at 1))
-            (+= next-ev 1))
-          (begin
-            (set! after-marker? false)
-            (set! pos (+ end 1))))))
-    (set! pieces.next-event next-ev)
-    (set! pieces.position pos)
-    (set! pieces.current-module cur-mod)
-    (set! pieces.after-marker? after-marker?)
-    found))
+          (= event pieces.next-marker)
+          (set! pieces.next-marker (array-ref chain-next event)))
+        (set! pieces.position (+ pieces.hi 1))
+        (set! pieces.next-event (+ event 1)))
+      (begin
+        (set! pieces.hi pieces.end)
+        (set! pieces.after-marker? false)
+        (set! pieces.next-event event)
+        (set! pieces.position (+ pieces.end 1)))))
+  true)
 
 ;; One pass of a module's local environment build over the segmented program,
 ;; in program order: the rows of module `interest` are added to the environment
@@ -129009,28 +129152,52 @@
     true
     0
     0
+    -1
+    cbi.compiler-builtin-id-fix-empty
     1
     0
     false
     cbi.compiler-builtin-id-fix-empty
     0
     0
+    0
+    0
     false))
+
+(define (macro-segmented-pieces-enter-prefix!
+  [pieces : (&mut pieces MacroSegmentedPieces)]
+  [data : (& data MacroSegmentedProgramViewData)]
+  [module-id : i64]) : unit
+  (macro-segmented-pieces-enter!
+    pieces
+    true
+    0
+    (ast.ast-decl-list-len (& data.prefix-rev))
+    0
+    data.prefix-event-count
+    (& data.prefix-events)
+    (& data.prefix-chain-next)
+    (& data.prefix-chain-heads)
+    module-id))
 
 (define (macro-segmented-pieces-enter-node!
   [pieces : (&mut pieces MacroSegmentedPieces)]
-  [decls : (& decls ast.AstDeclList)]
-  [events : (& events (__tl_dyn-array i64))]
-  [start : i64]) : unit
+  [node : (& node MacroProgramSegmentNodeData)]
+  [start : i64]
+  [module-id : i64]) : unit
   (let
-    [first : i64 (+ decls.offset start)]
+    [first : i64 (+ node.decls.offset start)]
     (macro-segmented-pieces-enter!
       pieces
       false
       first
-      (+ decls.offset (ast.ast-decl-list-len decls))
-      (macro-events-lower-bound events first)
-      (/ (array-length events) 2))))
+      (+ node.decls.offset (ast.ast-decl-list-len (& node.decls)))
+      (macro-events-lower-bound (& node.events) first)
+      (/ (array-length (& node.events)) 2)
+      (& node.events)
+      (& node.chain-next)
+      (& node.chain-heads)
+      module-id)))
 
 (define (macro-segmented-module-walk!
   [ctx : TcContext]
@@ -129041,20 +129208,13 @@
   (let
     [cur-env : TcTypeEnv env]
     [pieces : MacroSegmentedPieces (macro-segmented-pieces-new)]
-    [prefix : ast.AstDeclList data.prefix-rev]
-    [prefix-events : (__tl_dyn-array i64) data.prefix-events]
     [node-address : i64 data.head]
     [start : i64 data.cursor]
-    (macro-segmented-pieces-enter!
-      (&mut pieces)
-      true
-      0
-      (ast.ast-decl-list-len (& prefix))
-      0
-      data.prefix-event-count)
+    (macro-segmented-pieces-enter-prefix! (&mut pieces) data walk.interest)
     (while (macro-segmented-pieces-next!
       (&mut pieces)
-      (& prefix-events)
+      (& data.prefix-events)
+      (& data.prefix-chain-next)
       walk.interest)
       (set!
         cur-env
@@ -129064,21 +129224,20 @@
           seen
           cur-env
           (& pieces)
-          (& prefix))))
+          (& data.prefix-rev))))
     (while (> node-address 0)
       (let
         [node : MacroProgramSegmentNodeData
           (macro-program-segment-node-data node-address)]
-        [decls : ast.AstDeclList node.decls]
-        [events : (__tl_dyn-array i64) node.events]
         (macro-segmented-pieces-enter-node!
           (&mut pieces)
-          (& decls)
-          (& events)
-          start)
+          (& node)
+          start
+          walk.interest)
         (while (macro-segmented-pieces-next!
           (&mut pieces)
-          (& events)
+          (& node.events)
+          (& node.chain-next)
           walk.interest)
           (set!
             cur-env
@@ -129088,7 +129247,7 @@
               seen
               cur-env
               (& pieces)
-              (& decls))))
+              (& node.decls))))
         (set! node-address node.next)
         (set! start 0)))
     cur-env))
@@ -130881,12 +131040,13 @@
   [decls : (& decls ast.AstDeclList)]
   [paths : (& paths ast.AstDeclPathList)]
   [events : (& events (__tl_dyn-array i64))]
+  [chain-next : (& chain-next (__tl_dyn-array i64))]
   [target : i64]
   [prov : i64]
   [out : (&mut out ast.AstDeclList)]) : bool
   (let
     [found : bool false]
-    (while (macro-segmented-pieces-next! pieces events target)
+    (while (macro-segmented-pieces-next! pieces events chain-next target)
       (when
         pieces.marker?
         (let
@@ -130928,13 +131088,10 @@
     [start : i64 data.cursor]
     [out : ast.AstDeclList (ast.ast-decl-list-new)]
     [found : bool false]
-    (macro-segmented-pieces-enter!
+    (macro-segmented-pieces-enter-prefix!
       (&mut pieces)
-      true
-      0
-      (ast.ast-decl-list-len (& data.prefix-rev))
-      0
-      data.prefix-event-count)
+      (& data)
+      target-module-id)
     (set!
       found
       (macro-segmented-module-body-walk!
@@ -130942,6 +131099,7 @@
         (& data.prefix-rev)
         (& data.prefix-paths-rev)
         (& data.prefix-events)
+        (& data.prefix-chain-next)
         target-module-id
         prov
         (&mut out)))
@@ -130951,15 +131109,16 @@
           (macro-program-segment-node-data node-address)]
         (macro-segmented-pieces-enter-node!
           (&mut pieces)
-          (& node.decls)
-          (& node.events)
-          start)
+          (& node)
+          start
+          target-module-id)
         (when
           (macro-segmented-module-body-walk!
             (&mut pieces)
             (& node.decls)
             (& node.paths)
             (& node.events)
+            (& node.chain-next)
             target-module-id
             prov
             (&mut out))
