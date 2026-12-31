@@ -61,8 +61,20 @@
       code.valid
       (and
         (= op mo.mir-op-sys)
-        (or (= (cast ins.cc : i64) 3) (< (cast ins.src1 : i64) 16)))
+        (match (cast ins.cc : i64)
+          [3 true]
+          [4 (< (cast ins.src1 : i64) 16)]
+          [_ (tls-valid? ins)]))
       (layout? op))))
+
+;; Whether `ins`, a `sys` sub-op from 5 on, is an access to a thread-local.
+(define (tls-valid? [ins : (& mo.MirInstr)]) : bool
+  (let
+    [parts (mo.mir-tls-symbol-code ins)]
+    (and
+      (= (cast ins.src1 : i64) mo.mir-rip-reg)
+      (tuple-ref parts 0).valid
+      (tuple-ref parts 1).valid)))
 
 (define (reg-bit [r : i64]) : i64
   (if (< r 16)
@@ -139,7 +151,7 @@
         (= op condition))
       16]
     [(= op mo.mir-op-jcc-local) (+ mo.mir-cc-jmp-local 1)]
-    [(= op mo.mir-op-sys) 5]
+    [(= op mo.mir-op-sys) 8]
     [(= op mo.mir-op-fp) mo.mir-fp-count]
     [else 1]))
 
@@ -292,9 +304,10 @@
           [0 0x07c5]
           [1 0x0003]
           [2 0x0002]
-          [3 0]
           ;; The arena store reads the arena.
-          [_ (reg-bit (cast ins.src1 : i64))])))
+          [4 (reg-bit (cast ins.src1 : i64))]
+          [6 (reg-bit (cast ins.src2 : i64))]
+          [_ 0])))
     ;; Printed as an `xor`.
     (when (or (= op mo.mir-op-mov-ri) (= op mo.mir-op-xorps-zero)) (return 0))
     (for [i (iterator.range operands n)]
@@ -505,7 +518,7 @@
   ;; `x64-mir-fp-all-subops-match-text-encoder`, where they encode. Each sub-op
   ;; is seen, but for the `imul` the encoder has only as opcode 27.
   (let
-    [regs : (Array (Array i64 3) 12)
+    [regs : (Array (Array i64 3) 13)
       (array
         (array 0 1 2)
         (array 4 5 6)
@@ -515,6 +528,7 @@
         (array 15 7 255)
         (array 1 mo.mir-rip-reg 255)
         (array 255 mo.mir-rip-reg 9)
+        (array 10 mo.mir-rip-reg 9)
         (array 6 13 255)
         (array 12 4 255)
         (array 255 4 11)
@@ -528,7 +542,7 @@
           [wrong : String ""]
           (for [w (array (cast 1 : i64) 2 4 8)]
             (for [flags (iterator.range 0 17)]
-              (for [r (iterator.range 0 12)]
+              (for [r (iterator.range 0 13)]
                 (for [imm (array (cast 0 : i64) 1 7 -16 0x800000010)]
                   (let
                     [t (array-ref regs r)]
@@ -977,6 +991,22 @@
     (spot-reads
       (mk mo.mir-op-sys 8 4 0 7 0 0 4 0)
       "leaq .L_tl_null_arena(%rip), %r11\n    testq %rdi, %rdi\n    cmovzq %r11, %rdi\n    movq %rdi, %fs:tl_current_arena@tpoff | %rdi > %rax %rdi %r11")
+    ;; A thread-local: load, store, the store of a shared object, address.
+    (spot-reads
+      (mk mo.mir-op-sys 8 5 3 mo.mir-rip-reg no-reg 0 0 0x100000000)
+      "movq %fs:sym@tpoff, %rbx | > %rbx")
+    (spot-reads
+      (mk mo.mir-op-sys 8 6 no-reg mo.mir-rip-reg 9 0 0 0x100000000)
+      "movq %r9, %fs:sym@tpoff | %r9 >")
+    (spot-reads
+      (mk mo.mir-op-sys 8 6 10 mo.mir-rip-reg 9 0 0 0x100000000)
+      "movq sym@gottpoff(%rip), %r10\n    movq %r9, %fs:(%r10) | %r9 > %r10")
+    (for [dst (array (cast 0 : i64) 9)]
+      (spot-reads
+        (mk mo.mir-op-sys 8 7 dst mo.mir-rip-reg no-reg 0 0 0x100000000)
+        (if (= dst 0)
+          "movq %fs:0, %rax\n    addq $sym@tpoff, %rax | > %rax"
+          "movq %fs:0, %r9\n    addq $sym@tpoff, %r9 | > %r9")))
     (spot-reads
       (mk mo.mir-op-push-r 8 0 0 3 0 0 0 0)
       "pushq %rbx | %rbx %rsp > %rsp")

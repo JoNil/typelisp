@@ -1838,286 +1838,6 @@
                 (mir_obj.mir-data-sink-end-unit! sink (& section) 0 item-start))))]))
     (Ok (text_buf.empty))))
 
-(define (compiler-backend-peephole-register-operand?
-  [operand : (& operand str)]) : bool
-  (and
-    (> (string.string-length operand) 0)
-    (= (string.string-ref operand 0) '%')))
-
-(define (asm2-op [op : (& str)] [src : (& str)] [dst : (& str)]) : String
-  (str_cat.str-cat (str_cat.str-cat "    " op " ") src ", " dst "\n"))
-
-;; Move one word of a value between two homes: registers of either bank, or a
-;; register and memory.
-(define (compiler-backend-emit-group-word-move
-  [src : (& src str)]
-  [dst : (& dst str)]
-  [sse? : bool]) : String
-  (if (string.eq src dst)
-    ""
-    (let
-      [cross-gp? : bool
-        (and
-          sse?
-          (or
-            (and
-              (compiler-backend-peephole-register-operand? src)
-              (not (string.is-string-prefix-at src "%xmm" 0)))
-            (and
-              (compiler-backend-peephole-register-operand? dst)
-              (not (string.is-string-prefix-at dst "%xmm" 0)))))]
-      (asm2-op
-        (&
-          (if (and sse? (not cross-gp?))
-            "movsd"
-            "movq"))
-        src
-        dst))))
-
-(define (compiler-backend-group-return-reg
-  [type-segment-bases : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [ty : (& compiler_ast_types.AstType)]
-  [word-index : i64]) : String
-  (if (be_facts.compiler-backend-group-word-sse?
-    type-segment-bases
-    program-index
-    ty
-    word-index)
-    (if (and
-      (= word-index 1)
-      (be_facts.compiler-backend-group-word-sse?
-        type-segment-bases
-        program-index
-        ty
-        0))
-      "%xmm1"
-      "%xmm0")
-    (if (and
-      (= word-index 1)
-      (not
-        (be_facts.compiler-backend-group-word-sse?
-          type-segment-bases
-          program-index
-          ty
-          0)))
-      "%rdx"
-      "%rax")))
-
-(define (compiler-backend-global-init-group-word-store
-  [type-segment-bases : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [ty : (& compiler_ast_types.AstType)]
-  [word-index : i64]
-  [cell : (& str)]) : String
-  (compiler-backend-emit-group-word-move
-    (compiler-backend-group-return-reg
-      type-segment-bases
-      program-index
-      ty
-      word-index)
-    cell
-    (be_facts.compiler-backend-group-word-sse?
-      type-segment-bases
-      program-index
-      ty
-      word-index)))
-
-(define (compiler-backend-global-init-call
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [name : i64]
-  [init : i64]
-  [ty : (& compiler_ast_types.AstType)]
-  [storage : (& storage compiler_ir_types.CompilerIrGlobalStorage)]
-  [program-index : be_state.CompilerBackendProgramIndex]) : String
-  (let
-    [symbol : String
-      (be_state.compiler-backend-state-user-symbol-id
-        program-index.backend-state
-        name)]
-    [init-symbol : String
-      (be_state.compiler-backend-state-user-symbol-id
-        program-index.backend-state
-        init)]
-    [inline? : bool
-      (match storage
-        [(Inline _ _) true]
-        [(Word) false])]
-    (str_cat.str-cat
-      ;; An inline cell is the initializer's leading sret argument: it writes
-      ;; the aggregate in place, and its returned pointer needs no copy.
-      (if inline?
-        (str_cat.str-cat
-          "    leaq "
-          symbol
-          "(%rip), "
-          (if (be_state.compiler-backend-target-elf? target)
-            "%rdi"
-            "%rcx")
-          "\n")
-        "")
-      "    call "
-      init-symbol
-      "\n"
-      (cond
-        [inline? ""]
-        ;; Store each word of a register-group result from the register its
-        ;; class returns in.
-        [(be_facts.compiler-backend-group-type?
-            type-segment-bases
-            program-index
-            ty)
-          (str_cat.str-cat
-            (compiler-backend-global-init-group-word-store
-              type-segment-bases
-              program-index
-              ty
-              0
-              (str_cat.str-cat symbol "(%rip)"))
-            (compiler-backend-global-init-group-word-store
-              type-segment-bases
-              program-index
-              ty
-              1
-              (str_cat.str-cat symbol "+8(%rip)")))]
-        [(be_operand.compiler-backend-float-type? ty)
-          (str_cat.str-cat
-            "    "
-            (be_operand.compiler-backend-float-move ty)
-            " %xmm0, "
-            symbol
-            "(%rip)\n")]
-        [else (str_cat.str-cat "    movq %rax, " symbol "(%rip)\n")])
-      "")))
-
-(define (compiler-backend-global-initializers-from
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [index : i64]
-  [selection : i64]) : String
-  (let
-    [buf : text_buf.TextBuf (text_buf.empty)]
-    (for [i (iterator.range index globals.len)]
-      (match (compiler_ir_types.compiler-ir-global-seq-borrow globals i)
-        [(Global name ty initial storage)
-          (match initial
-            [(Runtime init)
-              (when
-                (compiler-backend-global-init-selected?
-                  program-index.backend-state
-                  name
-                  selection)
-                (set!
-                  buf
-                  (text_buf.append
-                    buf
-                    (compiler-backend-global-init-call
-                      type-segment-bases
-                      target
-                      name
-                      init
-                      ty
-                      (& storage)
-                      program-index))))]
-            [_ unit])]))
-    (text_buf.render buf)))
-
-;; Initializer selection: 0 every global, 1 source-loaded stdlib globals, 2
-;; every other global.
-(define (compiler-backend-global-init-selected?
-  [backend-state : be_state.CompilerBackendState]
-  [name : i64]
-  [selection : i64]) : bool
-  (if (= selection 0)
-    true
-    (let
-      [text : String
-        (be_state.compiler-backend-symbol-text-state backend-state name)]
-      [stdlib? : bool
-        (or
-          (be_operand.compiler-backend-string-prefix-at? text "stdlib." 0)
-          (be_operand.compiler-backend-string-prefix-at? text "stdlib/" 0)
-          (be_operand.compiler-backend-string-prefix-at? text "stdlib\\" 0))]
-      (if (= selection 1)
-        stdlib?
-        (not stdlib?)))))
-
-(define (compiler-backend-startup-init-calls
-  [backend-state : be_state.CompilerBackendState]) : String
-  (let
-    [symbols : (__tl_dyn-array String)
-      (be_state.compiler-backend-state-startup-init-symbols backend-state)]
-    [count : i64 (array-length symbols)]
-    (if (= count 0)
-      ""
-      (let
-        [buf : text_buf.TextBuf (text_buf.empty)]
-        (for [i (iterator.range 0 count)]
-          (let
-            [sym : String (string.copy (& (array-ref symbols i)))]
-            (set!
-              buf
-              (text_buf.append buf (str_cat.str-cat "    call " sym "\n")))))
-        (text_buf.render buf)))))
-
-(define (compiler-backend-program-initializers
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
-  [program-index : be_state.CompilerBackendProgramIndex]) : String
-  (let
-    [startup : String
-      (compiler-backend-startup-init-calls program-index.backend-state)]
-    (if (= (string.string-length (& startup)) 0)
-      (compiler-backend-global-initializers-from
-        type-segment-bases
-        target
-        globals
-        program-index
-        0
-        0)
-      ;; Hydrated module initializers may read stdlib globals: a stdlib loaded
-      ;; from source (no prebuilt stdlib) initializes before them, and the
-      ;; program's own globals after them.
-      (str_cat.str-cat
-        (compiler-backend-global-initializers-from
-          type-segment-bases
-          target
-          globals
-          program-index
-          0
-          1)
-        startup
-        (compiler-backend-global-initializers-from
-          type-segment-bases
-          target
-          globals
-          program-index
-          0
-          2)))))
-
-;; The selector is consumed before initializers from either source or hydrated
-;; packages. Only the test executable emission route enables this call.
-(define (compiler-backend-global-initializers
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
-  [program-index : be_state.CompilerBackendProgramIndex]) : String
-  (let
-    [initializers : String
-      (compiler-backend-program-initializers
-        type-segment-bases
-        target
-        globals
-        program-index)]
-    (if (be_state.compiler-backend-state-test-harness-entry?
-      program-index.backend-state)
-      (str_cat.str-cat "    call __tl_test_harness_bootstrap\n" initializers)
-      initializers)))
-
 (define (compiler-backend-runtime-prelude-leaf-eq?
   [name : (& str)]
   [start : i64]
@@ -2648,83 +2368,64 @@
           (& final-index))]
       (CompilerBackendPreemitPlan plan final-index collections))))
 
-(define (compiler-backend-emit-startup-init-externs-into
+(define (compiler-backend-emit-externs!
+  [sink : mir_obj.MirDataSinkHandle]
   [backend-state : be_state.CompilerBackendState]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
+  [plan : be_state.CompilerBackendRuntimePlan]
+  [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
+  [referenced-functions : (& backend_i64_i64_map.Map)]) : unit
   (let
-    [symbols : (__tl_dyn-array String)
+    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    [startup : (__tl_dyn-array String)
       (be_state.compiler-backend-state-startup-init-symbols backend-state)]
-    [count : i64 (array-length symbols)]
-    [out : text_buf.TextBuf buf]
-    (for [i (iterator.range 0 count)]
-      (set!
-        out
-        (text_buf.append
-          (text_buf.append out ".extern ")
-          (str_cat.str-cat (string.copy (& (array-ref symbols i))) "\n" ""))))
-    out))
-
-(define (compiler-backend-emit-externs-into
-  [backend-state : be_state.CompilerBackendState]
-  [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [runtime-index : be_state.CompilerBackendRuntimeIndex]
-  [referenced-functions : (& backend_i64_i64_map.Map)]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
-  (compiler-backend-emit-startup-init-externs-into
-    backend-state
-    (compiler-backend-emit-extern-seq-into
-      backend-state
-      externs
-      plan
-      runtime-index
-      referenced-functions
-      buf
-      0)))
-
-(define (compiler-backend-emit-extern-seq-into
-  [backend-state : be_state.CompilerBackendState]
-  [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [runtime-index : (& runtime-index be_state.CompilerBackendRuntimeIndex)]
-  [referenced-functions : (& referenced-functions backend_i64_i64_map.Map)]
-  [buf : text_buf.TextBuf]
-  [seq-index : i64]) : text_buf.TextBuf
-  (if (>= seq-index (compiler_ir_types.compiler-ir-extern-seq-count externs))
-    buf
-    (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs seq-index)
-      [(Extern name-id source-name-id _ _ abi link-symbol-id _ provided _ _ _ _)
-        (compiler-backend-emit-extern-seq-into
-          backend-state
-          externs
-          plan
-          runtime-index
-          referenced-functions
-          (if (and
-            (be_facts.compiler-backend-emits-extern-symbol?
-              backend-state
-              name-id
-              link-symbol-id
-              provided
-              plan)
-            (be_facts.compiler-backend-extern-symbol-referenced?
-              runtime-index
-              referenced-functions
-              name-id
-              source-name-id
-              link-symbol-id))
-            (text_buf.append
-              (text_buf.append buf ".extern ")
-              (str_cat.str-cat
+    (for [index
+      (iterator.range
+        0
+        (compiler_ir_types.compiler-ir-extern-seq-count externs))]
+      (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs index)
+        [(Extern
+            name-id
+            source-name-id
+            _
+            _
+            abi
+            link-symbol-id
+            _
+            provided
+            _
+            _
+            _
+            _)
+          (when
+            (and
+              (be_facts.compiler-backend-emits-extern-symbol?
+                backend-state
+                name-id
+                link-symbol-id
+                provided
+                plan)
+              (be_facts.compiler-backend-extern-symbol-referenced?
+                runtime-index
+                referenced-functions
+                name-id
+                source-name-id
+                link-symbol-id))
+            (mir_obj.mir-data-sink-push-extern!
+              sink
+              (&
                 (be_operand.compiler-backend-link-symbol-id
                   link-symbol-id
                   plan
                   backend-state
-                  (compiler_ast_types.ast-extern-abi-c? abi))
-                "\n"
-                ""))
-            buf)
-          (+ seq-index 1))])))
+                  (compiler_ast_types.ast-extern-abi-c? abi)))))]))
+    (for [symbol (& startup)]
+      (mir_obj.mir-data-sink-push-extern! sink symbol))
+    (mir_obj.mir-data-sink-end-unit!
+      sink
+      (& (mir_obj.MirSectionSpec.NoSection))
+      -1
+      start)))
 
 ;; `tl_current_arena` is the stable first-segment root handle shared by tl_alloc,
 ;; the region runtime, and the first-class arena builtins. Physical growth heads
@@ -2985,7 +2686,6 @@
         [(be_state.CompilerBackendTarget.Windows)
           (runtime_windows.compiler-backend-runtime-functions-for-executable
             features
-            closed
             freestanding)])]
     (if archives
       (compiler-backend-runtime-sectioned-functions target (& body))
@@ -3000,46 +2700,6 @@
     [(be_state.CompilerBackendTarget.Windows)
       (runtime_windows.compiler-backend-runtime-externs features)]))
 
-;; Linux inline entry text selects backend `_tl_start` or CRT `main`.
-;; Windows declares user `main` here; its selected runtime bundle supplies
-;; the freestanding `_tl_start` image entry.
-(define (compiler-backend-target-entry-text-with-crt
-  [target : be_state.CompilerBackendTarget]
-  [emit-entry : bool]
-  [crt-entry : bool]) : String
-  (if emit-entry
-    (match target
-      [(be_state.CompilerBackendTarget.Linux)
-        (if crt-entry
-          ".text\n.globl main\n"
-          ".text\n.globl _tl_start\n")]
-      [(be_state.CompilerBackendTarget.Windows) ".text\n.globl main\n"])
-    ".text\n"))
-
-;; `_tl_start` is the freestanding Linux entry and the only function this
-;; module writes as text, so it carries the ELF symbol typing itself. This
-;; text is emitted only from the Linux arm of
-;; compiler-backend-entry-for-target-with-crt, so neither needs a target test.
-;; The label line itself is untouched: scripts detect the freestanding entry by
-;; grepping for `^_tl_start:$`.
-;;
-;; The size closes the entry at the exit syscall rather than after the
-;; mmap-failure stub, because that stub re-enters `.text` by name. In a debug
-;; build the entry itself sits in `.text.typelisp_runtime` (the debug trailer
-;; parks the runtime there), and `. - _tl_start` spanning two sections is not
-;; an assemble-time constant.
-(define (compiler-backend-entry-label) : String
-  "    .type _tl_start,@function\n_tl_start:\n")
-
-;; Run main on a fresh 1 GiB mmap'd stack, then exit(main()). The compiler
-;; recurses far deeper than the default 8 MiB stack rlimit allows -- type-directed
-;; `clone` of large IR values during arena escapes is the worst case -- so
-;; a self-hosted compiler segfaults compiling a large program on the default
-;; stack. argc/argv/envp are already captured into globals before this runs, so
-;; switching %rsp is safe (main reads them from globals, not the stack). Do not
-;; silently continue on the original small stack when mmap fails: report the
-;; failed reservation and exit 134 so a runner constraint cannot masquerade as
-;; an unrelated compiler SIGSEGV.
 ;; --- Shared-object code model (#8257) ---------------------------------------
 ;; A Linux shared object needs object code with no text relocation, no
 ;; local-exec TLS and no exported internal symbol. The emission keeps the
@@ -3646,162 +3306,6 @@
               out
               (string.substring (& text) copied (- length copied)))))))))
 
-(define (compiler-backend-entry-call-main
-  [global-inits : String]
-  [debug? : bool]) : String
-  (str_cat.str-cat
-    "    xorl %edi, %edi
-    movl $0x40010000, %esi
-    xorl %edx, %edx
-    movl $0x22, %r10d
-    movq $-1, %r8
-    xorl %r9d, %r9d
-    movl $9, %eax
-    syscall
-    testq %rax, %rax
-    js .L_tl_main_stack_abort
-    leaq 65536(%rax), %r8
-    movq %r8, %rdi
-    movl $0x40000000, %esi
-    movl $3, %edx
-    movl $10, %eax
-    syscall
-    testq %rax, %rax
-    js .L_tl_main_stack_protect_abort
-"
-    (if debug?
-      "    movq %r8, %fs:tl_backtrace_stack_low@tpoff
-"
-      "")
-    "    leaq 0x40000000(%r8), %rax
-    andq $-16, %rax
-"
-    (if debug?
-      "    movq %rax, %fs:tl_backtrace_stack_high@tpoff
-"
-      "")
-    "    movq %rax, %rsp
-"
-    (if debug?
-      "    xorl %ebp, %ebp
-"
-      "")
-    global-inits
-    "    call main
-    movq %rax, %rdi
-    movl $231, %eax
-    syscall
-"
-    "    .size _tl_start, . - _tl_start
-    .section .rodata
-.L_tl_main_stack_mmap_error:
-    .ascii \"tl: main-stack reservation failed\\n\"
-    .text
-.L_tl_main_stack_abort:
-    movl $1, %eax
-    movl $2, %edi
-    leaq .L_tl_main_stack_mmap_error(%rip), %rsi
-    movl $34, %edx
-    syscall
-    movl $231, %eax
-    movl $134, %edi
-    syscall
-.L_tl_main_stack_protect_abort:
-    leaq -65536(%r8), %rdi
-    movl $0x40010000, %esi
-    movl $11, %eax
-    syscall
-    jmp .L_tl_main_stack_abort
-"))
-
-(define (compiler-backend-entry
-  [capture-argv : bool]
-  [capture-env : bool]
-  [startup-profile : bool]
-  [init-null-arena : bool]
-  [external-runtime? : bool]
-  [global-inits : String]
-  [debug? : bool]) : String
-  (let
-    [null-arena-init-asm : String
-      (if init-null-arena
-        (if external-runtime?
-          "    movb $17, __tl_null_arena+48(%rip)\n"
-          "    movb $17, .L_tl_null_arena+48(%rip)\n")
-        "")]
-    [startup-profile-asm : String
-      (if startup-profile
-        "    movq $228, %rax
-    movq $1, %rdi
-    leaq .L_tl_startup_profile_timespec(%rip), %rsi
-    syscall
-    testq %rax, %rax
-    js .L_tl_startup_profile_process_entry_done
-    movq .L_tl_startup_profile_timespec(%rip), %rax
-    imulq $1000000000, %rax
-    addq .L_tl_startup_profile_timespec+8(%rip), %rax
-    movq %rax, .L_tl_startup_profile_process_entry_tick(%rip)
-.L_tl_startup_profile_process_entry_done:
-"
-        "")]
-    (if (or capture-argv capture-env)
-      (str_cat.str-cat
-        (compiler-backend-entry-label)
-        null-arena-init-asm
-        startup-profile-asm
-        "    movq (%rsp), %rax\n"
-        (if capture-argv
-          "    movq %rax, .L_tl_argc(%rip)\n"
-          "")
-        (if capture-env
-          "    leaq 16(%rsp,%rax,8), %rax
-    movq %rax, .L_tl_envp(%rip)
-"
-          "")
-        (if capture-argv
-          "    leaq 8(%rsp), %rax
-    movq %rax, .L_tl_argv(%rip)
-"
-          "")
-        "    call tl_thread_init\n"
-        (compiler-backend-entry-call-main global-inits debug?))
-      (str_cat.str-cat
-        (compiler-backend-entry-label)
-        null-arena-init-asm
-        startup-profile-asm
-        "    call tl_thread_init\n"
-        (compiler-backend-entry-call-main global-inits debug?)))))
-
-(define (compiler-backend-entry-for-target-with-crt
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
-  [crt-entry : bool]
-  [program-index : be_state.CompilerBackendProgramIndex]) : String
-  (match target
-    [(be_state.CompilerBackendTarget.Linux)
-      (if crt-entry
-        ""
-        (compiler-backend-entry
-          true
-          true
-          (be_state.compiler-backend-runtime-tail-startup-profile?
-            (be_state.compiler-backend-runtime-plan-tail plan))
-          (not
-            (be_state.compiler-backend-runtime-tail-arena-debug?
-              (be_state.compiler-backend-runtime-plan-tail plan)))
-          (be_state.compiler-backend-state-external-runtime?
-            program-index.backend-state)
-          (compiler-backend-global-initializers
-            type-segment-bases
-            target
-            globals
-            program-index)
-          (be_state.compiler-backend-state-debug-info?
-            program-index.backend-state)))]
-    [(be_state.CompilerBackendTarget.Windows) ""]))
-
 (define (compiler-backend-emit-program-prefix-buffer
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -3832,6 +3336,8 @@
     [sink-addr : i64
       (be_state.compiler-backend-state-mir-data-sink-address
         program-index.backend-state)]
+    [sink : mir_obj.MirDataSinkHandle
+      (mir_obj.mir-data-sink-from-address sink-addr)]
     [direct-data? : bool
       (and
         (!= sink-addr 0)
@@ -3917,155 +3423,105 @@
                       bytes-buf)
                     true)
                   false))]
-            [lane-id-buf : text_buf.TextBuf
-              (be_facts.compiler-backend-emit-lane-id-rodata-into
-                uses-avx2-i64-lane-id
-                uses-avx512-i64-lane-id
-                uses-tail-mask-table
-                target
-                f32-buf)]
-            (begin
+            (be_facts.compiler-backend-emit-lane-id-rodata!
+              sink
+              uses-avx2-i64-lane-id
+              uses-avx512-i64-lane-id
+              uses-tail-mask-table)
+            (cfg
+              compile-profile
+              (be_state.compiler-backend-profile-finish
+                program-index.profile-state
+                "compose.float_rodata"))
+            (cfg
+              compile-profile
+              (be_state.compiler-backend-profile-start
+                program-index.profile-state))
+            (be_facts.compiler-backend-emit-closure-descriptors!
+              sink
+              closure-names
+              program-index)
+            (cfg
+              compile-profile
+              (be_state.compiler-backend-profile-finish
+                program-index.profile-state
+                "compose.closure_descriptors"))
+            (cfg
+              compile-profile
+              (be_state.compiler-backend-profile-start
+                program-index.profile-state))
+            (be_facts.compiler-backend-emit-switch-tables!
+              sink
+              type-segment-bases
+              target
+              functions
+              switch-functions
+              program-index)
+            (compiler-backend-emit-externs!
+              sink
+              program-index.backend-state
+              externs
+              plan
+              (& runtime-index)
+              (& referenced-symbols.seen))
+            (cfg
+              compile-profile
+              (be_state.compiler-backend-profile-finish
+                program-index.profile-state
+                "compose.externs"))
+            (cfg
+              compile-profile
+              (be_state.compiler-backend-profile-start
+                program-index.profile-state))
+            (let
+              [runtime-data : String
+                (cond
+                  [(not emit-entry) ""]
+                  [(and
+                      runtime-member?
+                      (be_state.compiler-backend-target-coff? target))
+                    (str_cat.str-cat
+                      (runtime_common.compiler-backend-runtime-global-data
+                        (& runtime-features)
+                        false)
+                      (runtime_common.compiler-backend-runtime-entry-data))]
+                  [runtime-member?
+                    (str_cat.str-cat
+                      (runtime_common.compiler-backend-runtime-entry-data)
+                      (runtime_linux.compiler-backend-runtime-arena-data
+                        false
+                        false
+                        false
+                        true
+                        true
+                        false))]
+                  [else
+                    (compiler-backend-runtime-data-for-target
+                      target
+                      runtime-features
+                      (not
+                        (or
+                          crt-entry
+                          (be_state.compiler-backend-state-emission-target-policy
+                            program-index.backend-state).shared-object)))])]
+              [runtime-externs : String
+                (cond
+                  [(not emit-entry) ""]
+                  ;; Declare the archived allocator's dependency
+                  ;; for the same link signal as inline allocators.
+                  [runtime-member? ".extern tl_oom_abort\n"]
+                  [else
+                    (compiler-backend-runtime-externs-for-target
+                      target
+                      runtime-features)])]
               (cfg
                 compile-profile
                 (be_state.compiler-backend-profile-finish
                   program-index.profile-state
-                  "compose.float_rodata"))
-              (cfg
-                compile-profile
-                (be_state.compiler-backend-profile-start
-                  program-index.profile-state))
-              (let
-                [descriptor-buf : text_buf.TextBuf
-                  (be_facts.compiler-backend-emit-closure-descriptors-into
-                    closure-names
-                    functions
-                    externs
-                    program-index
-                    target
-                    lane-id-buf)]
-                (begin
-                  (cfg
-                    compile-profile
-                    (be_state.compiler-backend-profile-finish
-                      program-index.profile-state
-                      "compose.closure_descriptors"))
-                  (cfg
-                    compile-profile
-                    (be_state.compiler-backend-profile-start
-                      program-index.profile-state))
-                  (let
-                    [switch-buf : text_buf.TextBuf
-                      (be_facts.compiler-backend-emit-switch-tables-functions-into
-                        type-segment-bases
-                        target
-                        functions
-                        switch-functions
-                        program-index
-                        (be_state.compiler-backend-state-absolute-switch-ok?
-                          program-index.backend-state)
-                        descriptor-buf)]
-                    [runtime-data-buf : text_buf.TextBuf
-                      (text_buf.append
-                        switch-buf
-                        (cond
-                          [(not emit-entry) ""]
-                          [(and
-                              runtime-member?
-                              (be_state.compiler-backend-target-coff? target))
-                            (str_cat.str-cat
-                              (runtime_common.compiler-backend-runtime-global-data
-                                (& runtime-features)
-                                false)
-                              (runtime_common.compiler-backend-runtime-entry-data))]
-                          [runtime-member?
-                            (str_cat.str-cat
-                              (runtime_common.compiler-backend-runtime-entry-data)
-                              (runtime_linux.compiler-backend-runtime-arena-data
-                                false
-                                false
-                                false
-                                true
-                                true
-                                false))]
-                          [else
-                            (compiler-backend-runtime-data-for-target
-                              target
-                              runtime-features
-                              (not
-                                (or
-                                  crt-entry
-                                  (be_state.compiler-backend-state-emission-target-policy
-                                    program-index.backend-state).shared-object)))]))]
-                    (begin
-                      (cfg
-                        compile-profile
-                        (be_state.compiler-backend-profile-finish
-                          program-index.profile-state
-                          "compose.runtime_data"))
-                      (cfg
-                        compile-profile
-                        (be_state.compiler-backend-profile-start
-                          program-index.profile-state))
-                      (let
-                        [externs-buf : text_buf.TextBuf
-                          (compiler-backend-emit-externs-into
-                            program-index.backend-state
-                            externs
-                            plan
-                            runtime-index
-                            (& referenced-symbols.seen)
-                            runtime-data-buf)]
-                        (begin
-                          (cfg
-                            compile-profile
-                            (be_state.compiler-backend-profile-finish
-                              program-index.profile-state
-                              "compose.externs"))
-                          (cfg
-                            compile-profile
-                            (be_state.compiler-backend-profile-start
-                              program-index.profile-state))
-                          (let
-                            [runtime-externs-buf : text_buf.TextBuf
-                              (text_buf.append
-                                externs-buf
-                                (cond
-                                  [(not emit-entry) ""]
-                                  ;; Declare the archived allocator's dependency
-                                  ;; for the same link signal as inline allocators.
-                                  [runtime-member? ".extern tl_oom_abort\n"]
-                                  [else
-                                    (compiler-backend-runtime-externs-for-target
-                                      target
-                                      runtime-features)]))]
-                            (begin
-                              (cfg
-                                compile-profile
-                                (be_state.compiler-backend-profile-finish
-                                  program-index.profile-state
-                                  "compose.runtime_externs"))
-                              (cfg
-                                compile-profile
-                                (be_state.compiler-backend-profile-start
-                                  program-index.profile-state))
-                              (let
-                                [prefix-buf : text_buf.TextBuf
-                                  (text_buf.append
-                                    runtime-externs-buf
-                                    (if (be_state.compiler-backend-state-emission-target-policy
-                                      program-index.backend-state).shared-object
-                                      ".text\n"
-                                      (compiler-backend-target-entry-text-with-crt
-                                        target
-                                        emit-entry
-                                        crt-entry)))]
-                                (begin
-                                  (cfg
-                                    compile-profile
-                                    (be_state.compiler-backend-profile-finish
-                                      program-index.profile-state
-                                      "compose.entry_text"))
-                                  prefix-buf)))))))))))))))))
+                  "compose.runtime_data"))
+              (text_buf.append
+                f32-buf
+                (str_cat.str-cat runtime-data runtime-externs ".text\n")))))))))
 
 (defenum ResultCompilerBackendGlobals
   (:must-use)

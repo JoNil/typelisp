@@ -15,18 +15,6 @@
 (import stdlib.option)
 (import (option.option i64) as option_i64)
 
-(define (compiler-backend-total-switch-trap-instrs?
-  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
-  [label : i64]) : bool
-  (and
-    (= (compiler_ir_types.compiler-ir-instr-seq-count instrs) 2)
-    (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs 0)
-      [(Call _ name _ _) (cbi.compiler-builtin-backend-tl-oob-abort-id? name)]
-      [_ false])
-    (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs 1)
-      [(Jump target) (= target label)]
-      [_ false])))
-
 (define (compiler-backend-switch-cases-contain-label?
   [cases : (& cases compiler_ir_types.CompilerIrSwitchCaseSeq)]
   [label : i64]) : bool
@@ -49,7 +37,8 @@
   (when
     (or
       (= block-index 0)
-      (not (compiler-backend-total-switch-trap-instrs? instrs label)))
+      (not
+        (compiler_ir_types.compiler-ir-total-switch-trap-instrs? instrs label)))
     (return false))
   (let
     [count : i64 (compiler_ir_types.compiler-ir-block-seq-count blocks)]

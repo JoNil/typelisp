@@ -44,6 +44,10 @@
 ;; - Whoever calls a raw load helper (`lower-emit-predicated-load-data` and the like)
 ;;   with an address of its own: `lower-emit-vector-sequence-for-mode` (lane tables) and
 ;;   a `LaneOffsets` gather table.
+;; - `check-index!`: DATA has LENGTH elements: a fixed array, or both words of one slice.
+;; - `check-array-index!`: DESCRIPTOR is that of a dynamic array of ELEM-SIZE elements.
+;; - Whoever makes an address from an `element-offset`: the store places with a field,
+;;   tuple or nested array offset.
 ;; - `check-row-origin!`, `check-rectangle!`: DATA and LENGTH come from one read of an
 ;;   array that nothing replaces while the view is used, which is only where OK holds.
 ;; - `check-rectangle!`: REQUIRED is the end of the last row, without overflow. FIRST
@@ -118,6 +122,12 @@
   (shift i64 (:opaque))
   (offset i64 (:opaque))
   (first i64 (:opaque)))
+
+;; The index of one element, widened to 64 bits: the value to check, and its i64 cast
+;; for the address. The check reads a u64 index as it is.
+(defstruct ElementIndex
+  (value ir.CompilerIrValue (:opaque))
+  (offset ir.CompilerIrValue (:opaque)))
 
 ;; Elements `origin .. origin + length` of the array at DATA, all of them in the array.
 ;; With `to-end`, LENGTH is still the array's own and `array-view-length!` subtracts.
@@ -556,6 +566,89 @@
     element.guards.lanes
     active
     elem-size))
+
+;; Whether an index of type TY is as wide as the length it is compared with. A check
+;; must never read a narrower one: the upper bits of its register are unspecified.
+(define (index-width-64? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (I64) (U64)) true]
+    [_ false]))
+
+;; VALUE of integer type TY as an element index. It is not checked yet.
+(define (element-index!
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]
+  [value : ir.CompilerIrValue]
+  [ty : ast.AstType]) : ElementIndex
+  (let
+    [cast-var : i64 (deref next-var)]
+    (set! (deref next-var) (+ cast-var 1))
+    (ir.compiler-ir-instr-builder-push!
+      instrs
+      (ir.ir-cast cast-var value ty (I64)))
+    (if (index-width-64? (& ty))
+      (ElementIndex value (Var cast-var))
+      (element-index! instrs next-var (Var cast-var) (I64)))))
+
+(define (element-value [index : (& ElementIndex)]) : ir.CompilerIrValue
+  (deref (& index.value)))
+
+(define (element-offset [index : (& ElementIndex)]) : ir.CompilerIrValue
+  (deref (& index.offset)))
+
+;; The access to element INDEX of the LENGTH elements at DATA, checked here. The code
+;; after the check gets block LABEL.
+(define (check-index!
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [label : i64]
+  [index : (& ElementIndex)]
+  [length : ir.CompilerIrValue]
+  [data : ir.CompilerIrValue]
+  [elem-size : i64]) : CheckedAccess
+  (ir.compiler-ir-instr-builder-push!
+    instrs
+    (BoundsCheck (element-value index) length label))
+  (CheckedAccess data (element-offset index) 1 (No) elem-size))
+
+;; Word INDEX, of type TY, of the dynamic array descriptor at DESCRIPTOR.
+(define (push-descriptor-word!
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]
+  [descriptor : (& ir.CompilerIrValue)]
+  [index : i64]
+  [ty : ast.AstType]) : ir.CompilerIrValue
+  (let
+    [address : i64 (deref next-var)]
+    [word : i64 (+ address 1)]
+    (set! (deref next-var) (+ word 1))
+    (ir.compiler-ir-instr-builder-push!
+      instrs
+      (ir.ir-gep address (deref descriptor) (I64 index) (I64)))
+    (ir.compiler-ir-instr-builder-push! instrs (Load word (Var address) ty))
+    (Var word)))
+
+;; The access to element INDEX of the dynamic array at DESCRIPTOR, whose length and data
+;; pointer are both read here. The typed words let the optimizer tell them apart from
+;; element stores, so a loop can keep them in registers.
+(define (check-array-index!
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]
+  [label : i64]
+  [index : (& ElementIndex)]
+  [descriptor : (& ir.CompilerIrValue)]
+  [elem-size : i64]) : CheckedAccess
+  (let
+    [length : ir.CompilerIrValue
+      (push-descriptor-word! instrs next-var descriptor 1 (I64))]
+    (ir.compiler-ir-instr-builder-push!
+      instrs
+      (BoundsCheck (element-value index) length label))
+    (CheckedAccess
+      (push-descriptor-word! instrs next-var descriptor 0 (ElemPtr elem-size))
+      (element-offset index)
+      1
+      (No)
+      elem-size)))
 
 (define (access-data [access : (& access CheckedAccess)]) : (&
     access

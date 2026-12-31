@@ -1082,7 +1082,7 @@
   (spawn-call-set i64)
   ;; The slot of every call through a function value (`TliFnSummary.call-set`).
   (call-set i64)
-  (call-flow (Array i64 4))
+  (call-flow (Array i64 5))
   (link-symbol-id i64)
   (call-memory i64)
   (call-clean u8)
@@ -1232,7 +1232,10 @@
   (write-set-base i64)
   ;; Every projected record's `generated`, and (module, name) -> its slot.
   (generated generated_vec.Vec)
-  (generated-slots tli_i64_map.Map))
+  (generated-slots tli_i64_map.Map)
+  ;; Canonical function id -> the callback flags the `foreign-callbacks` of
+  ;; every projected record give it.
+  (foreign-callbacks tli_i64_map.Map))
 
 ;: The slot in `facts.generated` of what an interface generated as NAME-ID in
 ;: the module, or -1.
@@ -1323,6 +1326,7 @@
     (write_set_vec.new)
     0
     (generated_vec.new)
+    (tli_i64_map.with-capacity 0)
     (tli_i64_map.with-capacity 0)))
 
 (define (tli-link-slot [facts : (& TliHydratedFacts)] [link-id : i64]) : i64
@@ -1386,6 +1390,21 @@
   [facts : (& facts TliHydratedFacts)]
   [slot : i64]) : (& facts (__tl_dyn-array i64))
   (& (array-ref facts.arena-call-sets.slots slot)))
+
+;; Whether the assumed call set in `slot` stands for any function value: it
+;; names the type `unit` (`TliModuleRecord.assumed-call-set`).
+(define (tli-hydrated-facts-assumes-any?
+  [facts : (& TliHydratedFacts)]
+  [slot : i64]) : bool
+  (let
+    [calls (tli-hydrated-facts-arena-call-set facts slot)]
+    (for [entry (iterator.range 0 (array-length (deref calls)))]
+      (match (tli-hydrated-facts-arena-call-type
+        facts
+        (array-ref (deref calls) entry))
+        [(tli.TliType.Unit) (return true)]
+        [_ unit]))
+    false))
 
 (define (tli-hydrated-facts-arena-call-type
   [facts : (& facts TliHydratedFacts)]
@@ -2452,6 +2471,11 @@
           program-shadowed
           record-index
           fn-index)]
+      (set!
+        row.effect-flags
+        (bit-or
+          row.effect-flags
+          (tli_i64_map.get-value-or (& facts.foreign-callbacks) canonical-id 0)))
       (when program-shadowed (set! facts.any-fn-program-shadow true))
       (fn_summary_vec.push-ref! (&mut facts.fn-summaries) row)
       (tli_i64_map.insert-ref! (&mut facts.fn-summary-slots) canonical-id slot)
@@ -3016,6 +3040,33 @@
             [(= (% i 2) 0) (+ facts.write-set-base slot)]
             [else (+ facts.arena-call-set-base slot)]))))))
 
+;; Flag the functions the record uses as values, whether their own record was
+;; projected before it, comes later or is loaded from source.
+(define (tli-hydrate-foreign-callbacks!
+  [facts : (&mut TliHydratedFacts)]
+  [record : (& tli.TliModuleRecord)]) : unit
+  (for [i (iterator.range 0 (array-length record.foreign-callbacks))]
+    (let
+      [row (& (array-ref record.foreign-callbacks i))]
+      [bits : i64 (cast row.flags : i64)]
+      [name-id : i64 (tli-hydrate-name (& row.symbol))]
+      [id : i64
+        (csym.compiler-symbol-module-key-id-by-id
+          (intern.intern-qualified-module-id name-id)
+          name-id)]
+      [flags : i64
+        (bit-or
+          (tli_i64_map.get-value-or (& facts.foreign-callbacks) id 0)
+          (* (bit-and bits 1) tli.tli-fn-arena-callback)
+          (* (shr bits 1) tli.tli-fn-spawn-callback))]
+      [slot : i64 (tli_i64_map.get-value-or (& facts.fn-summary-slots) id -1)]
+      (tli_i64_map.insert-ref! (&mut facts.foreign-callbacks) id flags)
+      (when
+        (>= slot 0)
+        (set!
+          (array-ref facts.fn-summaries.slots slot).effect-flags
+          (bit-or (array-ref facts.fn-summaries.slots slot).effect-flags flags))))))
+
 (define (tli-demand-cleanup!
   [facts : (&mut TliHydratedFacts)]
   [cleanup : (& tli.TliCleanup)]) : unit
@@ -3104,7 +3155,8 @@
           mod-id
           1))
       (tli-hydrate-record-call-sets! facts record)
-      (tli-hydrate-generated! facts record prov-id))
+      (tli-hydrate-generated! facts record prov-id)
+      (tli-hydrate-foreign-callbacks! facts record))
     (tli-hydrate-push-decl!
       decls
       paths

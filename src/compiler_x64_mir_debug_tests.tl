@@ -1132,10 +1132,14 @@ f2:
                     0
                     "every -O0 function lowers through MIR"))
                 (for [k (iterator.range 0 mir-out.fn-units.len)]
-                  (names.push-ref!
-                    (&mut mir-fns)
-                    (mir_obj.mir-unquote-symbol
-                      (& (array-ref mir-out.fn-units.slots k).symbol))))
+                  (let
+                    [symbol (& (array-ref mir-out.fn-units.slots k).symbol)]
+                    ;; The program entry has no source.
+                    (unless
+                      (string.eq symbol "_tl_start")
+                      (names.push-ref!
+                        (&mut mir-fns)
+                        (mir_obj.mir-unquote-symbol symbol)))))
                 (if coff?
                   (begin
                     (test.assert-true
@@ -1213,8 +1217,8 @@ f2:
                         (> mir-out.debug.dwarf-members.len 0)
                         "Linux unoptimized MirDebugUnit must record DWARF members"))))
                 ;; Debug functions run on MIR, each with its own
-                ;; record (Win64 <=4-word C-entry leaf stubs and synthetic
-                ;; COMDAT abort jump thunks carry none).
+                ;; record (Win64 <=4-word C-entry leaf stubs, synthetic COMDAT
+                ;; abort jump thunks and the program entry carry none).
                 (let
                   [expected-dbg : i64 0]
                   (for [k (iterator.range 0 mir-out.fn-units.len)]
@@ -1222,6 +1226,7 @@ f2:
                       [fu (& (array-ref mir-out.fn-units.slots k))]
                       (unless
                         (or
+                          (string.eq (& fu.symbol) "_tl_start")
                           (string.is-string-prefix-at
                             (& fu.symbol)
                             "tl_abort_thunk."

@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  36)
+  38)
 (define tli-header-size : i64
   144)
 
@@ -237,7 +237,8 @@
     out))
 
 ;; `flags`: 1 the function writes the global, 2 a callee does, 3 either reads
-;; it; of a borrow (`borrowed-calls`), 1 a write conflicts, 3 a read does.
+;; it; of a borrow (`borrowed-calls`), 1 a write conflicts, 3 a read does. A row
+;; of `foreign-callbacks` names a function and has its own bits.
 (defstruct TliGlobalWrite
   (symbol String)
   (flags u8))
@@ -307,8 +308,12 @@
 ;; handle, or call a function there.
 (define tli-fn-hides-arena-store : i64
   4194304)
+
+;; Wire only: the row holds `TliFnSummary.call-flow`'s last fact, which is not 0.
+(define tli-fn-has-foreign-flow : i64
+  8388608)
 (define tli-fn-effect-flags-mask : i64
-  8388607)
+  16777215)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64
@@ -340,10 +345,10 @@
   576460752303423488)
 
 ;; The `call-flow` of a function nothing is known of.
-(define (tli-call-flow-opaque) : (Array i64 4)
+(define (tli-call-flow-opaque) : (Array i64 5)
   (let
-    [facts : (Array i64 4) (make-array i64 4)]
-    (for [role (iterator.range 0 4)]
+    [facts : (Array i64 5) (make-array i64 5)]
+    (for [role (iterator.range 0 5)]
       (set! (array-ref facts role) tli-call-flow-unknown))
     facts))
 
@@ -372,8 +377,9 @@
   (call-set i64)
   ;; Whose content (`tli-call-flow-own`) the function may store into a global,
   ;; store through an argument and return, and which parameters it calls
-  ;; (#11653).
-  (call-flow (Array i64 4))
+  ;; (#11653). Last, whose content it also keeps if a function value of the
+  ;; program that C code may call back stores what it allocates (#13226).
+  (call-flow (Array i64 5))
   (call-memory i64)
   (call-clean u8)
   (return-alias i64)
@@ -509,7 +515,8 @@
   (arena-call-sets (__tl_dyn-array (__tl_dyn-array i64)))
   ;; The `arena-call-sets` row of the function values the library's arena
   ;; checks took to store nothing where it would outlive an arena of its own,
-  ;; or -1 (#11694).
+  ;; or -1 (#11694). It names at least one type; `unit` there means any function
+  ;; value, as C code called there may call back every one (#13226).
   (assumed-call-set i64)
   ;; The borrows of globals the library holds across calls of function values,
   ;; which may be the importing program's (#12551): of each, its
@@ -518,6 +525,10 @@
   ;; Each distinct non-empty list of globals a summary writes or reads, once.
   (global-write-sets (__tl_dyn-array (__tl_dyn-array TliGlobalWrite)))
   (generated (__tl_dyn-array TliGeneratedRow))
+  ;; The functions of other modules this one uses as values, each named
+  ;; `module/name`; bit 1 stands for its `tli-fn-arena-callback`, bit 2 for its
+  ;; `tli-fn-spawn-callback` (#12790).
+  (foreign-callbacks (__tl_dyn-array TliGlobalWrite))
   (templates TliTemplatePayload))
 
 ;; The wire function count, decoded or skimmed.

@@ -544,3 +544,128 @@
           (checked.array-view-length! (& rect) (&mut instrs) (&mut next-var)))
         7
         "span"))))
+
+(define (value-is? [value : ir.CompilerIrValue] [var : i64]) : bool
+  (= (var-of value) var))
+
+;; ACCESS is to one element, unmasked, of 8 bytes, at index FIRST from pointer DATA.
+(define (assert-element
+  [access : (& checked.CheckedAccess)]
+  [data : i64]
+  [first : i64]) : unit
+  (test.assert-i64-eq (var-of (deref (checked.access-data access))) data "data")
+  (test.assert-i64-eq
+    (var-of (deref (checked.access-first access)))
+    first
+    "index")
+  (test.assert-i64-eq (checked.access-lanes access) 1 "one lane")
+  (test.assert-i64-eq (checked.access-elem-size access) 8 "element size")
+  (test.assert-true
+    (match (checked.access-active access)
+      [(No) true]
+      [(Some _) false])
+    "no mask"))
+
+;; The check reads a 64-bit index as it is and a narrow one widened, never the i64
+;; cast that the address uses.
+(test
+  element-index-checks-the-widened-index
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 30]
+    [unsigned
+      (checked.element-index! (&mut instrs) (&mut next-var) (Var 4) (U64))]
+    [narrow
+      (checked.element-index! (&mut instrs) (&mut next-var) (Var 5) (I32))]
+    [seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-builder-to-seq instrs)]
+    (test.assert-i64-eq
+      (var-of (checked.element-value (& unsigned)))
+      4
+      "u64 value")
+    (test.assert-i64-eq
+      (var-of (checked.element-offset (& unsigned)))
+      30
+      "u64 offset")
+    (test.assert-i64-eq
+      (var-of (checked.element-value (& narrow)))
+      31
+      "i32 value")
+    (test.assert-i64-eq
+      (var-of (checked.element-offset (& narrow)))
+      32
+      "i32 offset")
+    (test.assert-i64-eq seq.len 3 "casts")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 1)
+        [(Cast 31 (Var 5) from to)
+          (and
+            (= from.bits (ir.ir-type-pack (I32)).bits)
+            (= to.bits (ir.ir-type-pack (I64)).bits))]
+        [_ false])
+      "%31 = i64 %5")))
+
+(test
+  check-index-checks-what-it-gives
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 30]
+    [index (checked.element-index! (&mut instrs) (&mut next-var) (Var 4) (U64))]
+    [access
+      (checked.check-index! (&mut instrs) 70 (& index) (Var 6) (Var 21) 8)]
+    [seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-builder-to-seq instrs)]
+    (assert-element (& access) 21 30)
+    (test.assert-i64-eq seq.len 2 "cast and check")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 1)
+        [(BoundsCheck index length 70)
+          (and (value-is? (deref (& index)) 4) (value-is? (deref (& length)) 6))]
+        [_ false])
+      "%4 < %6")))
+
+;; The length and the data pointer are read from the one descriptor, and the pointer
+;; only after the check.
+(test
+  check-array-index-reads-both-words-of-one-descriptor
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 30]
+    [index (checked.element-index! (&mut instrs) (&mut next-var) (Var 4) (I64))]
+    [access
+      (checked.check-array-index!
+        (&mut instrs)
+        (&mut next-var)
+        70
+        (& index)
+        (& (Var 7))
+        8)]
+    [seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-builder-to-seq instrs)]
+    (assert-element (& access) 34 30)
+    (test.assert-i64-eq seq.len 6 "cast, length, check, data")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 1)
+        [(Gep 31 (Var 7) (I64 1) _) true]
+        [_ false])
+      "%31 = &%7.length")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 2)
+        [(Load 32 (Var 31) (I64)) true]
+        [_ false])
+      "%32 = length")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 3)
+        [(BoundsCheck index length 70)
+          (and
+            (value-is? (deref (& index)) 4)
+            (value-is? (deref (& length)) 32))]
+        [_ false])
+      "%4 < %32")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 4)
+        [(Gep 33 (Var 7) (I64 0) _) true]
+        [_ false])
+      "%33 = &%7.data")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 5)
+        [(Load 34 (Var 33) (ElemPtr 8)) true]
+        [_ false])
+      "%34 = data")))
