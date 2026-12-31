@@ -3781,6 +3781,61 @@
   [place : i64]) : NormalizeUnit
   (normalize-owned-value! w (normalize-child-id (& w.store) node index) place 0))
 
+;; When `source-place` is a writable `let` view binder (`local-referents`)
+;; crossing a join (`if`/`match`) or primitive (`in-arena`, `cast`, etc.) where
+;; single-origin tracking cannot follow it, emit a shared reborrow of its
+;; referent onto a fresh temporary and flow it into `dest` so `dest` keeps
+;; borrow provenance without being marked a single-origin binder (#12909).
+(define (normalize-reborrow-view-into!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [source-place : i64]
+  [dest : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeBool
+  (let
+    [ref-loan : i64 (normalize-local-referent-loan (& state) source-place)]
+    (if (and
+      (>= ref-loan 0)
+      (normalize-i64-member? (& state.view-loans) ref-loan)
+      (normalize-writable-loan? (& state) ref-loan))
+      (let
+        [loan : i64 state.loan-count]
+        [place : i64 (array-ref state.body.loans ref-loan).place]
+        [tmp : i64
+          (try
+            (normalize-local!
+              state
+              (array-ref state.body.places source-place).type
+              false
+              source))]
+        [at : own.OwnershipSource (try (normalize-source-copy! state source))]
+        (try (normalize-charge! state 1 1 0))
+        (normalize-loan-append!
+          state
+          (own.OwnershipLoan place ref-loan false false false)
+          at)
+        (try
+          (normalize-borrow-emit! state block loan ref-loan source-place source))
+        (normalize-emit-op! Assign state block tmp source)
+        (try (normalize-note-origin! state tmp loan))
+        (try (normalize-note-flow! state tmp dest))
+        (Ok true))
+      (Ok false))))
+
+(define (normalize-join-transfer!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [source-place : i64]
+  [dest : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (if (try (normalize-reborrow-view-into! state block source-place dest source))
+    (begin
+      ;; `dest` also takes the loans `source-place` holds itself.
+      (try (normalize-note-flow! state source-place dest))
+      (normalize-emit-op! Assign state block dest source)
+      (Ok unit))
+    (normalize-transfer! state block source-place dest source)))
+
 (define (normalize-if!
   [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
@@ -3849,7 +3904,7 @@
           (when
             (>= left.block 0)
             (try
-              (normalize-transfer!
+              (normalize-join-transfer!
                 w.state
                 left.block
                 left.place
@@ -3863,7 +3918,7 @@
           (when
             (>= right.block 0)
             (try
-              (normalize-transfer!
+              (normalize-join-transfer!
                 w.state
                 right.block
                 right.place
@@ -8955,14 +9010,27 @@
             [_ false]))]
       [(typed.TypedTypeValueResult.Err error) (Err (normalize-err-typed error))])))
 
+;; Whether `ty` is one or more `AstType.Region` tags wrapping an exclusive
+;; reference (`AstType.MutRef`).
+(define (normalize-region-mut-ref? [ty : (& ty ast.AstType)]) : bool
+  (match ty
+    [(ast.AstType.Region _ inner)
+      (let
+        [inner-ty : ast.AstType (ast.ty-node-get inner)]
+        (match (& inner-ty)
+          [(ast.AstType.MutRef _ _) true]
+          [(ast.AstType.Region _ _) (normalize-region-mut-ref? (& inner-ty))]
+          [_ false]))]
+    [_ false]))
+
 ;; Whether `place` is a binder that owns an arena-branded handle: it owns its
 ;; value (`typed.typed-binder-owns?`: a parameter, or a local typing noted) and
-;; is typed `(in r (&mut r T))` of an arena region `r`. This is the shape
-;; typing reads as the exclusive reference itself
-;; (`tc-selected-owned-handle-binder?` in compiler_typecheck_core.tl), so it is
-;; no view, where it is bound or when reassigned. A class erases only an
-;; arena's tag, so a region-tagged record of exclusive-reference class has an
-;; arena region.
+;; is a region-tagged exclusive reference whose arena tags were erased by its
+;; class (`reference == 2`). This is the shape typing reads as the exclusive
+;; reference itself (`tc-selected-owned-handle-binder?` in
+;; compiler_typecheck_core.tl), so it is no view, where it is bound or when
+;; reassigned. A class erases only arena tags, so a region-tagged record of
+;; exclusive-reference class has only arena regions outside its `&mut`.
 (define (normalize-owned-handle-binder!
   [w : (&mut w (NormalizeWalk s st l i))]
   [place : i64]) : NormalizeBool
@@ -8988,15 +9056,7 @@
               (return (Err (normalize-err-typed error)))])]
         (match (typed.typed-type-value-at! w.store w.lease type)
           [(typed.TypedTypeValueResult.Ok value)
-            (Ok
-              (and
-                owns?
-                (match value
-                  [(ast.AstType.Region region inner)
-                    (match (ast.ty-node-get inner)
-                      [(ast.AstType.MutRef lifetime _) (= lifetime region)]
-                      [_ false])]
-                  [_ false])))]
+            (Ok (and owns? (normalize-region-mut-ref? (& value))))]
           [(typed.TypedTypeValueResult.Err error)
             (Err (normalize-err-typed error))])))))
 
@@ -9431,13 +9491,13 @@
             (array-ref w.state.classes child-typed).referent
             (array-ref w.state.classes node.typed).referent)
           (match (typed.typed-type-value-at! w.store w.lease child-typed)
-            [(typed.TypedTypeValueResult.Ok (ast.AstType.Ref _ _)) true]
-            [(typed.TypedTypeValueResult.Ok (ast.AstType.MutRef _ _)) true]
-            [(typed.TypedTypeValueResult.Ok (ast.AstType.Region _ inner))
-              (match (ast.ty-node-get inner)
-                [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) true]
-                [_ false])]
-            [(typed.TypedTypeValueResult.Ok _) false]
+            [(typed.TypedTypeValueResult.Ok value)
+              (or
+                (match (& value)
+                  [(ast.AstType.MutRef _ _) true]
+                  [_ false])
+                (normalize-shared-reference-ast-type? (& value))
+                (normalize-region-mut-ref? (& value)))]
             [(typed.TypedTypeValueResult.Err error)
               (return (NormalizeRefPinResult.Err (normalize-err-typed error)))]))
         (return (NormalizeRefPinResult.Ok plain)))
@@ -10896,11 +10956,20 @@
                 [_ false])
               (set! index 0)
               (while (< index (array-length operands))
-                (try
-                  (normalize-note-flow!
-                    w.state
-                    (array-ref operands index)
-                    result.place))
+                (let
+                  [op : i64 (array-ref operands index)]
+                  (try (normalize-note-flow! w.state op result.place))
+                  (when
+                    (not (normalize-primitive-type? node.type))
+                    (begin
+                      (try
+                        (normalize-reborrow-view-into!
+                          w.state
+                          result.block
+                          op
+                          result.place
+                          (& node.source)))
+                      unit)))
                 (set! index (+ index 1))))))
         (match (& node.operation)
           [(NormalizeOperation.Call _ _ _ _ _ _)
@@ -12253,22 +12322,34 @@
       (unless
         (normalize-i64-member? (& w.state.view-loans) view)
         (normalize-push! w.state.unowned-loans view))
-      ;; A view of unknown owner: a shared loan of the scrutinee, not written.
+      ;; A view of unknown owner: a shared loan of the scrutinee's referent
+      ;; when the scrutinee names a local view (`local-referents`), else of the
+      ;; scrutinee itself, not written (#12909).
       (when
         (< known 0)
         (let
+          [ref-loan : i64 (normalize-local-referent-loan (& w.state) scrutinee)]
+          [loan-place : i64
+            (if (>= ref-loan 0)
+              (array-ref w.state.body.loans ref-loan).place
+              scrutinee)]
           [at (try (normalize-source-copy-at! w.state 0 binder))]
           (try (normalize-charge! w.state 1 1 0))
           (normalize-loan-append!
             w.state
-            (own.OwnershipLoan scrutinee -1 false false false)
+            (own.OwnershipLoan loan-place ref-loan false false false)
             at)
           (try
-            (normalize-emit!
+            (normalize-borrow-emit!
               w.state
               block
-              (own.OwnershipInstruction.Borrow view)
-              source))))
+              view
+              ref-loan
+              scrutinee
+              source))
+          (when
+            (>= ref-loan 0)
+            (try (normalize-note-origin! w.state binder view)))))
       (normalize-push! w.state.opaque-route-loans (- -2 binder))
       (normalize-push! w.state.opaque-route-parents view))
     (Ok unit)))
@@ -13356,7 +13437,7 @@
               (when
                 (>= result 0)
                 (try
-                  (normalize-transfer!
+                  (normalize-join-transfer!
                     w.state
                     body.block
                     body.place

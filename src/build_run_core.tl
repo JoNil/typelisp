@@ -43,6 +43,9 @@
 (import compiler_backend as backend)
 (import compiler_archive as archive)
 (import compiler_object_archive as archive_object)
+(import compiler_object_identity as object_identity)
+(import compiler_tli_extract as tli_extract)
+(import (vector.vector tli_extract.TliPartitionMember core) as partition_members)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import linker_elf_static as static_elf)
 (import compiler_opt_level as opt_level)
@@ -3981,37 +3984,6 @@
               (source-tool-target-name target)
               reason))))]))
 
-(define (source-tool-assemble-archive-member-with-suffix
-  [target : be_state.CompilerBackendTarget]
-  [name : String]
-  [asm-path : (& str)]
-  [asm-suffix : (& str)])
-  (:cold) : archive_object.ResultMember
-  (with-scratch
-    (match (io.try-read-file asm-path)
-      [(ErrIoBytes error)
-        (Err
-          (str_cat.str-cat
-            (cdiag.compiler-diagnostic-tool-message
-              (ToolRead)
-              "cannot read assembly ")
-            (string.copy asm-path)
-            ": "
-            (io.error-message error)))]
-      [(OkIoBytes contents)
-        (source-tool-assemble-archive-member-text
-          target
-          name
-          asm-path
-          (& (str_cat.str-cat (byte_buf.to-string contents) asm-suffix)))])))
-
-(define (source-tool-assemble-archive-member
-  [target : be_state.CompilerBackendTarget]
-  [name : String]
-  [asm-path : (& str)])
-  (:cold) : archive_object.ResultMember
-  (source-tool-assemble-archive-member-with-suffix target name asm-path ""))
-
 ;; The members an archive's manifest lists, in its order.
 (define (source-tool-lower-archive!
   [target : be_state.CompilerBackendTarget]
@@ -4064,41 +4036,6 @@
               ": "
               (io.error-message error)))])]))
 
-(define (source-tool-assemble-and-archive-staged
-  [target : be_state.CompilerBackendTarget]
-  [member-name : String]
-  [asm-path : String]
-  [obj-path : String]
-  [archive-path : String])
-  (:cold) : SourceToolCommandStatus
-  (let
-    [member
-      (try
-        (source-tool-assemble-archive-member target member-name (& asm-path)))]
-    [members (__tl_make-array archive_object.Member 1)]
-    (try
-      (source-tool-write-file
-        (& obj-path)
-        (& member.object.bytes)
-        "Error: cannot write staged archive object"))
-    (set! (array-ref members 0) member)
-    (source-tool-write-owned-archive target members (& archive-path))))
-
-(define (source-tool-assemble-and-archive
-  [target : be_state.CompilerBackendTarget]
-  [member-name : String]
-  [asm-path : String]
-  [obj-path : String]
-  [archive-path : String])
-  (:cold) : SourceToolCommandStatus
-  (with-scratch
-    (source-tool-assemble-and-archive-staged
-      target
-      member-name
-      asm-path
-      obj-path
-      archive-path)))
-
 ;; Encode one identity guard entry as "<name>:<16-hex-digest>".
 (define (source-tool-identity-entry [name : (& str)] [sha256-hex : (& str)]) : String
   (str_cat.str-cat name ":" (string.substring sha256-hex 0 16)))
@@ -4125,11 +4062,21 @@
                     (bit-and (cast ch : i64) 255)))])))))
     escaped))
 
-;; Define one hidden (on ELF) global byte symbol for an identity guard.
-(define (source-tool-identity-sym-def [windows? : bool] [sym : (& str)]) : String
-  (let
-    [vis (cond [windows? ""] [else (str_cat.str-cat ".hidden " sym "\n")])]
-    (str_cat.str-cat vis ".globl " sym "\n" sym ":\n.byte 0\n")))
+(define source-tool-identity-digest-len : i64
+  16)
+
+;; Stands for the package digest in the members of an archive whose text is
+;; not complete yet. It has the length of a digest and is none.
+(define source-tool-identity-pending : String
+  "................")
+
+;; The guard symbol of one build of package NAME, which its members need.
+(define (source-tool-package-build-symbol [name : (& str)] [digest : (& str)]) : String
+  (str_cat.str-cat
+    "__tl_pkg_build_"
+    (source-tool-identity-escape name)
+    "_"
+    digest))
 
 (defenum ResultSourceToolArchiveMembers
   (:must-use)
@@ -4142,18 +4089,23 @@
     [(Ok names) (Ok (cli_svec.clone-vec names))]
     [(Err message) (Err (string.copy message))]))
 
-(define (source-tool-assemble-module-archive-staged
+(define (source-tool-write-module-archive-staged
   [target : be_state.CompilerBackendTarget]
-  [asm-dir : (& dir str)]
-  [asm-files : (& files (__tl_dyn-array String))]
-  [empty-name : String]
-  [archive-path : (& path str)]
+  [modules : (& partition_members.Vec)]
+  [empty-name : (& str)]
+  [archive-path : (& str)]
   [identity-entries : (& cli_svec.Vec)])
   (:cold) : ResultSourceToolArchiveMembers
   (let
-    [count (array-length asm-files)]
-    [id-count (cond [(= count 0) 0] [else (cli_svec.len identity-entries)])]
-    [member-count (cond [(= count 0) 1] [else (+ count id-count)])]
+    [count modules.len]
+    [id-count
+      (if (= count 0)
+        0
+        (cli_svec.len identity-entries))]
+    [member-count
+      (if (= count 0)
+        1
+        (+ count id-count))]
     (when
       (> member-count native_lower.max-members)
       (return (Err "Error: cannot archive: more than 65535 archive members")))
@@ -4162,83 +4114,96 @@
       [bytes-left archive.max-archive-bytes]
       [symbols-left archive_object.max-symbols]
       [names-left archive_object.max-name-bytes]
-      [windows? (be_facts.compiler-backend-target-windows? target)]
-      [digest-len : i64 16]
-      [guard-sec
-        (cond
-          [windows? ".section .rdata,\"dr\"\n"]
-          [else ".section .rodata.tl_pkg_id,\"a\",@progbits\n"])]
-      [guard-tail
-        (cond
-          [windows? ""]
-          [else "\n.section .note.GNU-stack,\"\",@progbits\n"])]
-      [ref-head
-        (cond
-          [windows? "\n.section .drectve,\"yn\"\n.ascii \" /INCLUDE:"]
-          [else
-            "\n.section .rodata.tl_pkg_ref,\"a\",@progbits\n.balign 4\n.long "])]
-      [ref-tail (cond [windows? " \"\n"] [else "-.\n"])]
-      [pkg-ref-suffix ""]
-      [stdlib-refs ""]
+      [stdlib-refs : cli_svec.Vec (cli_svec.new)]
+      [package-build ""]
+      [pending ""]
       ;; Entries are "<name>:<16-hex-digest>", stdlib modules then package last.
       (for [id-index (iterator.range 0 id-count)]
         (let
           [is-pkg? (= id-index (- id-count 1))]
           [entry-spec (cli_svec.get identity-entries id-index "")]
-          [name-end (- (string.string-length (& entry-spec)) (+ digest-len 1))]
-          [escaped
-            (source-tool-identity-escape
-              (& (string.substring (& entry-spec) 0 name-end)))]
-          [digest (string.substring (& entry-spec) (+ name-end 1) digest-len)]
-          [prefix (cond [is-pkg? "__tl_pkg_"] [else "__tl_stdlib_"])]
-          [id-sym (str_cat.str-cat prefix "id_" (& escaped))]
+          [name-end
+            (-
+              (string.string-length (& entry-spec))
+              (+ source-tool-identity-digest-len 1))]
+          [entry-name (string.substring (& entry-spec) 0 name-end)]
+          [escaped (source-tool-identity-escape (& entry-name))]
+          [digest
+            (string.substring
+              (& entry-spec)
+              (+ name-end 1)
+              source-tool-identity-digest-len)]
           [build-sym
-            (str_cat.str-cat prefix "build_" (& escaped) "_" (& digest))]
-          [asm-name
+            (if is-pkg?
+              (source-tool-package-build-symbol (& entry-name) (& digest))
+              (str_cat.str-cat "__tl_stdlib_build_" (& escaped) "_" (& digest)))]
+          [guard-name
             (str_cat.str-cat
-              (cond [is-pkg? "zzz_package_id_"] [else "zzz_stdlib_id_"])
+              (if is-pkg?
+                "zzz_package_id_"
+                "zzz_stdlib_id_")
               (& escaped)
               ".s")]
-          [guard-asm
+          [defined : cli_svec.Vec (cli_svec.new)]
+          [referenced : cli_svec.Vec (cli_svec.new)]
+          (cli_svec.push-ref!
+            (&mut defined)
             (str_cat.str-cat
-              (& guard-sec)
-              (source-tool-identity-sym-def windows? (& id-sym))
-              (source-tool-identity-sym-def windows? (& build-sym))
-              (cond [is-pkg? (string.copy (& stdlib-refs))] [else ""])
-              (& guard-tail))]
-          [ref-asm (str_cat.str-cat (& ref-head) (& build-sym) (& ref-tail))]
+              (if is-pkg?
+                "__tl_pkg_id_"
+                "__tl_stdlib_id_")
+              (& escaped)))
+          (cli_svec.push-ref! (&mut defined) (string.copy (& build-sym)))
+          (when is-pkg? (set! referenced (cli_svec.clone-vec (& stdlib-refs))))
           (set!
             (array-ref members (+ count id-index))
             (try
-              (source-tool-assemble-archive-member-text
+              (object_identity.member
                 target
-                (source-tool-archive-member-name (& asm-name) target)
-                (& asm-name)
-                (& guard-asm))))
-          (cond
-            [is-pkg? (set! pkg-ref-suffix ref-asm)]
-            [else (set! stdlib-refs (str_cat.str-cat stdlib-refs ref-asm))])))
-      (if (= count 0)
+                (source-tool-archive-member-name (& guard-name) target)
+                (& defined)
+                (& referenced)
+                archive.max-archive-bytes)))
+          (if is-pkg?
+            (begin
+              (set!
+                pending
+                (source-tool-package-build-symbol
+                  (& entry-name)
+                  (& source-tool-identity-pending)))
+              (set! package-build build-sym))
+            (cli_svec.push-ref! (&mut stdlib-refs) build-sym))))
+      (when
+        (= count 0)
         (set!
           (array-ref members 0)
           (try
-            (source-tool-assemble-archive-member-text
+            (object_identity.member
               target
-              (source-tool-archive-member-name (& empty-name) target)
-              (& empty-name)
-              ".text\n")))
-        (for [i (iterator.range 0 count)]
-          (let
-            [asm-name : (& files str) (& (array-ref asm-files i))]
-            [path (fs.path-join asm-dir asm-name)]
-            (set!
-              (array-ref members i)
-              (try
-                (source-tool-assemble-archive-member-with-suffix
-                  target
-                  (source-tool-archive-member-name asm-name target)
-                  (& path)
-                  (& pkg-ref-suffix)))))))
+              (source-tool-archive-member-name empty-name target)
+              (& (cli_svec.new))
+              (& (cli_svec.new))
+              archive.max-archive-bytes))))
+      (for [i (iterator.range 0 count)]
+        (let
+          [module (& (array-ref modules.slots i))]
+          [object (archive_object.clone-object (& module.object))]
+          (when
+            (> id-count 0)
+            (try
+              (object_identity.stamp!
+                (&mut object)
+                target
+                (& pending)
+                (& package-build))))
+          (set!
+            (array-ref members i)
+            (try
+              (archive_object.member
+                (source-tool-archive-member-name (& module.file) target)
+                target
+                object
+                archive.max-archive-bytes)))))
       (let
         [names : cli_svec.Vec (cli_svec.with-capacity member-count)]
         (for [i (iterator.range 0 member-count)]
@@ -4256,19 +4221,19 @@
         (try (source-tool-write-owned-archive target members archive-path))
         (Ok names)))))
 
-(define (source-tool-assemble-module-archive
+;; Archive the objects of a library's modules with one identity guard member
+;; per entry. Each module names its package build with a pending digest.
+(define (source-tool-write-module-archive
   [target : be_state.CompilerBackendTarget]
-  [asm-dir : (& dir str)]
-  [asm-files : (& files (__tl_dyn-array String))]
-  [empty-name : String]
-  [archive-path : (& path str)]
+  [modules : (& partition_members.Vec)]
+  [empty-name : (& str)]
+  [archive-path : (& str)]
   [identity-entries : (& cli_svec.Vec)])
   (:cold) : ResultSourceToolArchiveMembers
   (with-scratch
-    (source-tool-assemble-module-archive-staged
+    (source-tool-write-module-archive-staged
       target
-      asm-dir
-      asm-files
+      modules
       empty-name
       archive-path
       identity-entries)))
