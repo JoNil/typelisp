@@ -10,6 +10,7 @@
 (import compiler_backend_win64_unwind as be_unwind)
 (import compiler_backend_program_data as be_data)
 (import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_entry as mir_entry)
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_print as mir_print)
 (import compiler_x64_mir_shrink as mir_shrink)
@@ -54,7 +55,7 @@
       [copy-thunk-owner : i64 (deref data).copy-thunk-arena]
       [representation-owner : i64 (deref data).representation-arena]
       (set! (deref data).copy-thunks (backend_string_i64_map.with-capacity 1))
-      (set! (deref data).copy-thunk-bodies (__tl_make-array String 0))
+      (set! (deref data).copy-thunk-keys (__tl_make-array String 0))
       (set! (deref data).copy-thunk-xmm-masks (__tl_make-array i64 0))
       (set! (deref data).copy-thunk-count 0)
       (set! (deref data).copy-thunk-size-counts (__tl_make-array i64 0))
@@ -209,14 +210,14 @@
         (let
           [fresh : backend_string_i64_map.Map
             (backend_string_i64_map.with-capacity 1)]
-          [bodies : (__tl_dyn-array String) (__tl_make-array String 0)]
+          [keys : (__tl_dyn-array String) (__tl_make-array String 0)]
           [xmm-masks : (__tl_dyn-array i64) (__tl_make-array i64 0)]
           [counts : (__tl_dyn-array i64)
             (__tl_make-array
               i64
               (+ be_state.compiler-backend-copy-thunk-size-bucket-max 1))]
           (set! (deref data).copy-thunks fresh)
-          (set! (deref data).copy-thunk-bodies bodies)
+          (set! (deref data).copy-thunk-keys keys)
           (set! (deref data).copy-thunk-xmm-masks xmm-masks)
           (set! (deref data).copy-thunk-size-counts counts)
           unit))
@@ -1491,68 +1492,6 @@
     (be_state.compiler-backend-target-triple target)
     " has none"))
 
-;; The shared object's one initializer: the program's global initializers,
-;; which an executable runs from `_tl_start`. A host calls it once, through an
-;; export shim, before any other entry; #8194's lifecycle child owns that
-;; contract. The initializers only call ABI-conforming functions and copy
-;; results into globals through %rax, %rdx, %r10 and %xmm0, so the wrapper only
-;; realigns the stack for those calls.
-(define (compiler-backend-shared-object-init [global-inits : String]) : String
-  (str_cat.str-cat
-    "    .text
-    .globl tl_shared_object_init
-    .type tl_shared_object_init,@function
-tl_shared_object_init:
-    subq $8, %rsp
-"
-    global-inits
-    "    addq $8, %rsp
-    ret
-    .size tl_shared_object_init, . - tl_shared_object_init
-"))
-
-(define (compiler-backend-c-export?
-  [externs : (& compiler_ir_types.CompilerIrExternSeq)])
-  (:cold) : bool
-  (for [i (iterator.range 0 externs.len)]
-    (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs i)
-      [(Extern _ _ _ _ (C) _ _ provided _ _ _ _) (when provided (return true))]
-      [_ unit]))
-  false)
-
-;; Run CALLS, the initializers of a library with a C export, when its image
-;; loads (#12406); "" without either. The table slot, GCC priority 101 or MSVC
-;; `init_seg(lib)`, precedes ordinary C and C++ constructors, which may already
-;; call an export. `_tl_start` never ran, so the constructor saves `main`'s
-;; arguments, which glibc passes to it, in cells that yield to an executable's own.
-;; Only this object defines them: a library without a constructor that reads them
-;; fails to link instead of finding none. Nothing reads the last two slots: only
-;; glibc defines the first and only the startup files the second, so an ELF object
-;; does not link where the constructor would not run. The loader always runs a
-;; shared object's, so that model omits the second.
-(define (compiler-backend-library-init
-  [target : be_state.CompilerBackendTarget]
-  [shared-object? : bool]
-  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
-  [calls : (& str)])
-  (:cold) : String
-  (cond
-    [(or (string.eq calls "") (not (compiler-backend-c-export? externs))) ""]
-    [(be_state.compiler-backend-target-elf? target)
-      (str_cat.str-cat
-        "    .section .init_array.00101,\"aw\",@init_array\n    .balign 8\n    .quad tl_library_init\n    .section .bss.tl_host_args,\"aw\",@nobits\n    .balign 8\n    .weak __tl_argc\n__tl_argc:\n    .zero 8\n    .weak __tl_argv\n__tl_argv:\n    .zero 8\n    .weak __tl_envp\n__tl_envp:\n    .zero 8\n    .data\n    .balign 8\n.L_tl_library_init_host:\n    .quad __tl_argc, __tl_argv, __tl_envp, gnu_get_libc_version"
-        (if shared-object?
-          ""
-          ", _init")
-        "\n    .text\ntl_library_init:\n    subq $8, %rsp\n    movslq %edi, %rdi\n    movq .L_tl_library_init_host(%rip), %rax\n    movq %rdi, (%rax)\n    movq .L_tl_library_init_host+8(%rip), %rax\n    movq %rsi, (%rax)\n    movq .L_tl_library_init_host+16(%rip), %rax\n    movq %rdx, (%rax)\n"
-        calls
-        "    addq $8, %rsp\n    ret\n")]
-    [else
-      (str_cat.str-cat
-        "    .section .rdata,\"dr\"\n    .balign 8\n    .quad __xc_a\n    .section .CRT$XCL,\"dr\"\n    .balign 8\n    .quad tl_library_init\n    .text\n.seh_proc tl_library_init\ntl_library_init:\n    pushq %rsi\n    .seh_pushreg %rsi\n    pushq %rdi\n    .seh_pushreg %rdi\n    subq $8, %rsp\n    .seh_stackalloc 8\n    .seh_endprologue\n"
-        calls
-        "    addq $8, %rsp\n    popq %rdi\n    popq %rsi\n    ret\n    .seh_endproc\n")]))
-
 (define (compiler-backend-uses-raw-thread-init?
   [name : i64]
   [plan : be_state.CompilerBackendRuntimePlan]
@@ -1806,6 +1745,14 @@ tl_shared_object_init:
             program-index
             (& span-index)
             backtrace?)]
+        [_backtrace-bounds : unit
+          (when
+            backtrace?
+            (be_debug.compiler-backend-emit-backtrace-bounds!
+              (mir_obj.mir-data-sink-from-address sink)
+              target
+              (be_state.compiler-backend-state-library-object? backend-state)
+              target-policy.shared-object))]
         [_record-dwarf-unit : unit
           (be_debug.compiler-backend-record-dwarf-unit!
             target
@@ -1814,18 +1761,12 @@ tl_shared_object_init:
         [prefix-buf : text_buf.TextBuf
           (text_buf.append
             base-prefix-buf
-            (str_cat.str-cat
-              (be_debug.compiler-backend-backtrace-map-prefix
-                target
-                (be_state.compiler-backend-state-library-object? backend-state)
-                target-policy.shared-object
-                backtrace?)
-              (be_debug.compiler-backend-abort-table-prefix
-                target
-                (be_state.compiler-backend-state-function-sections?
-                  backend-state
-                  target)
-                target-policy.shared-object)))]
+            (be_debug.compiler-backend-abort-table-prefix
+              target
+              (be_state.compiler-backend-state-function-sections?
+                backend-state
+                target)
+              target-policy.shared-object))]
         [function-input : text_buf.TextBuf
           (if streaming?
             (begin
@@ -1854,6 +1795,33 @@ tl_shared_object_init:
             compile-profile
             (be_state.compiler-backend-profile-start
               program-index.profile-state))
+          ;; First in `.text`, ahead of the program's own functions.
+          (cond
+            [(be_state.compiler-backend-state-library-object? backend-state)
+              (mir_entry.commit-library-init!
+                type-segment-bases
+                target-policy
+                backend-state
+                program-index
+                globals
+                externs)]
+            [(or (not emit-entry) crt-entry) unit]
+            [target-policy.shared-object
+              (mir_entry.commit-shared-object-init!
+                type-segment-bases
+                target-policy
+                backend-state
+                program-index
+                globals)]
+            [target-policy.linux
+              (mir_entry.commit-linux-start!
+                type-segment-bases
+                target-policy
+                backend-state
+                program-index
+                plan
+                globals)]
+            [else unit])
           (compiler-backend-cold-callees-install! functions externs)
           (match (compiler-backend-emit-functions-buffer-into
             type-segment-bases
@@ -1914,14 +1882,6 @@ tl_shared_object_init:
                                 backend-state
                                 target-policy
                                 externs))))
-                        (if defer-so-trailers?
-                          ""
-                          (be_debug.compiler-backend-backtrace-map-trailer
-                            target
-                            (be_state.compiler-backend-state-library-object?
-                              backend-state)
-                            target-policy.shared-object
-                            backtrace?))
                         (be_debug.compiler-backend-debug-trailer
                           target
                           debug?
@@ -1964,81 +1924,48 @@ tl_shared_object_init:
                           compile-profile
                           (be_state.compiler-backend-profile-start
                             program-index.profile-state))
+                        (be_copy.compiler-backend-commit-copy-thunks!
+                          backend-state)
+                        (when
+                          (and inline-runtime? target-policy.windows)
+                          (runtime_windows.compiler-backend-runtime-windows-commit-functions!
+                            (mir_obj.mir-data-sink-from-address sink)
+                            (& runtime-features)))
                         (let
                           [buf : text_buf.TextBuf
                             (text_buf.append
-                              (text_buf.append
-                                with-adapters
-                                (str_cat.str-cat
-                                  (be_copy.compiler-backend-copy-thunk-text
-                                    program-index)
-                                  (if inline-runtime?
-                                    (be_data.compiler-backend-runtime-functions-for-target
-                                      target
-                                      runtime-features
-                                      (and
-                                        (be_state.compiler-backend-target-elf?
-                                          target)
-                                        (be_state.compiler-backend-state-closed-executable?
-                                          backend-state))
-                                      (be_state.compiler-backend-state-optimize-for-size?
-                                        backend-state)
-                                      ;; COFF skips the assembly-level runtime
-                                      ;; prune, so each helper gets its own
-                                      ;; COMDAT (with associative `.pdata`) for
-                                      ;; the linker's section GC to drop.
-                                      (or
-                                        (be_state.compiler-backend-target-coff?
-                                          target)
-                                        archive-runtime?)
-                                      (not
-                                        (or
-                                          crt-entry
-                                          target-policy.shared-object)))
-                                    (if (and
-                                      runtime-member?
-                                      target-policy.windows)
-                                      (be_data.compiler-backend-runtime-sectioned-functions
-                                        target
-                                        (&
-                                          (runtime_windows.compiler-backend-runtime-global-alloc
-                                            (& runtime-features))))
-                                      ""))))
-                              (cond
-                                ;; An archive member's globals belong to the
-                                ;; wrappers among the startup symbols.
-                                [(be_state.compiler-backend-state-library-object?
-                                    backend-state)
-                                  (compiler-backend-library-init
+                              with-adapters
+                              (str_cat.str-cat
+                                (if inline-runtime?
+                                  (be_data.compiler-backend-runtime-functions-for-target
                                     target
-                                    target-policy.shared-object
-                                    externs
-                                    (&
-                                      (if (be_state.compiler-backend-state-no-entry?
-                                        backend-state)
-                                        (be_data.compiler-backend-global-initializers
-                                          type-segment-bases
-                                          target
-                                          globals
-                                          program-index)
-                                        (be_data.compiler-backend-startup-init-calls
-                                          backend-state))))]
-                                [(not emit-entry) ""]
-                                [target-policy.shared-object
-                                  (compiler-backend-shared-object-init
-                                    (be_data.compiler-backend-global-initializers
-                                      type-segment-bases
+                                    runtime-features
+                                    (and
+                                      (be_state.compiler-backend-target-elf?
+                                        target)
+                                      (be_state.compiler-backend-state-closed-executable?
+                                        backend-state))
+                                    (be_state.compiler-backend-state-optimize-for-size?
+                                      backend-state)
+                                    ;; COFF skips the assembly-level runtime
+                                    ;; prune, so each helper gets its own
+                                    ;; COMDAT (with associative `.pdata`) for
+                                    ;; the linker's section GC to drop.
+                                    (or
+                                      (be_state.compiler-backend-target-coff?
+                                        target)
+                                      archive-runtime?)
+                                    (not
+                                      (or crt-entry target-policy.shared-object)))
+                                  (if (and
+                                    runtime-member?
+                                    target-policy.windows)
+                                    (be_data.compiler-backend-runtime-sectioned-functions
                                       target
-                                      globals
-                                      program-index))]
-                                [else
-                                  (be_data.compiler-backend-entry-for-target-with-crt
-                                    type-segment-bases
-                                    target
-                                    plan
-                                    globals
-                                    crt-entry
-                                    program-index)]))]
+                                      (&
+                                        (runtime_windows.compiler-backend-runtime-global-alloc
+                                          (& runtime-features))))
+                                    ""))))]
                           (begin
                             (cfg
                               compile-profile
@@ -2601,20 +2528,14 @@ tl_shared_object_init:
   [unit-out : (& mir_obj.MirObjectUnit)]) : String
   (let
     [debug? : bool (be_state.compiler-backend-state-debug-info? backend-state)]
-    (str_cat.str-cat
-      (be_debug.compiler-backend-abort-table-trailer
-        target
-        true
-        unit-out.fn-rows.len
-        0
-        debug?
-        debug?
-        false)
-      (be_debug.compiler-backend-backtrace-map-trailer
-        target
-        (be_state.compiler-backend-state-library-object? backend-state)
-        true
-        debug?))))
+    (be_debug.compiler-backend-abort-table-trailer
+      target
+      true
+      unit-out.fn-rows.len
+      0
+      debug?
+      debug?
+      false)))
 
 (define (compiler-backend-print-mir-asm-buf
   [backend-state : be_state.CompilerBackendState]
@@ -2629,8 +2550,6 @@ tl_shared_object_init:
       (unsafe
         (arena.set! tmp))
       (let
-        [tb : text_buf.TextBuf
-          (mir_print.mir-object-unit-print-asm-buf-with-mode unit-out true)]
         [trailers : String
           (compiler-backend-shared-object-mir-trailers
             backend-state
@@ -2639,9 +2558,10 @@ tl_shared_object_init:
         [res : be_state.ResultCompilerBackendBuffer
           (be_data.compiler-backend-shared-object-assembly
             (text_buf.render
-              (if (> (string.string-length (& trailers)) 0)
-                (text_buf.append tb trailers)
-                tb)))]
+              (mir_print.mir-object-unit-print-asm-buf-with-mode
+                unit-out
+                true
+                (& trailers))))]
         (unsafe
           (arena.set! caller-arena))
         (let

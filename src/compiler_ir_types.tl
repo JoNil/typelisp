@@ -14156,15 +14156,13 @@
                     "\n"))))))))
     (text_buf.render buf)))
 
-;; The instructions that end a block: control never reaches an instruction
-;; after one, and every block ends in exactly one.
-(define (compiler-ir-instr-terminator? [instr : (& instr CompilerIrInstr)]) : bool
+;; Whether `instr` is a call that never comes back, by its result type. Nothing in
+;; this activation runs after it, so nothing here sees what the callee writes. The
+;; callee itself can still read whatever was written before.
+(define (compiler-ir-instr-never-returns? [instr : (& instr CompilerIrInstr)]) : bool
   (match instr
-    [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _)
-         (TailCall _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
-         (TotalEnumSwitch _ _ _ _ _))
-      true]
     [(Call _ _ _ ty) (ir-type-never? ty)]
+    [(TailCall _ _ (Never)) true]
     [(CallIndirect payload)
       (match (& payload.ty)
         [(ast.AstType.Never) true]
@@ -14174,6 +14172,32 @@
         [(ast.AstType.Never) true]
         [_ false])]
     [_ false]))
+
+;; The late trap block of a TotalEnumSwitch, as the optimizer makes it:
+;; `call tl_oob_abort : unit; jump self`. It is a case of its own, and no call that
+;; `compiler-ir-instr-never-returns?` knows: with a `never` call it would be no loop,
+;; and the register allocator plans a function with one more loop differently.
+(define (compiler-ir-total-switch-trap-instrs?
+  [instrs : (& instrs CompilerIrInstrSeq)]
+  [label : i64]) : bool
+  (and
+    (= instrs.len 2)
+    (match (& (array-ref instrs.slots 0))
+      [(Call _ name _ _) (cbi.compiler-builtin-backend-tl-oob-abort-id? name)]
+      [_ false])
+    (match (& (array-ref instrs.slots 1))
+      [(Jump target) (= target label)]
+      [_ false])))
+
+;; The instructions that end a block: control never reaches an instruction
+;; after one, and every block ends in exactly one.
+(define (compiler-ir-instr-terminator? [instr : (& instr CompilerIrInstr)]) : bool
+  (match instr
+    [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _)
+         (TailCall _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
+         (TotalEnumSwitch _ _ _ _ _))
+      true]
+    [_ (compiler-ir-instr-never-returns? instr)]))
 
 ;; Canonical IR-level CFG coldness analysis shared by the optimizer and backend.
 ;; Least fixed point over direct calls/tail calls to `is_cold` functions/externs

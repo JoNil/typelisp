@@ -271,16 +271,6 @@
   (plain i32)
   (contextual i32))
 
-(defstruct TcCheckedNominalFact
-  (name-id i64)
-  (module-id i64)
-  (type-module-id i64)
-  ;; Zero is empty, -1 is inconsistent, 1 is Struct, and 2 is Enum.
-  (tag i64)
-  (resolved-id i64)
-  (symbol-revision csym.CompilerSymbolMapRevision)
-  (field-revision csym.CompilerSymbolMapRevision))
-
 (defstruct TcCheckedLetBindingFactStateData
   (enabled bool)
   (complete-required bool)
@@ -298,11 +288,6 @@
   (binary-fact-arena i64)
   (binary-pool-cell i64)
   (binary-expr-limit i64)
-  (nominal-facts (__tl_dyn-array TcCheckedNominalFact))
-  (nominal-fact-count i64)
-  (nominal-fact-arena i64)
-  (nominal-session-owner i64)
-  (nominal-generation i64)
   ;; One slot per expression id (`tc-checked-expr-type-fact-store!`);
   ;; results not encoded in their slot live in the overflow list.
   (expr-type-slots (__tl_dyn-array i64))
@@ -415,7 +400,6 @@
 
 (defstruct TcTypeResolutionCacheStateData
   (owner-arena i64)
-  (slots (__tl_dyn-array i64))
   (epoch i64)
   (observed-next-type-revision i64)
   (type-pool-revision i64)
@@ -483,17 +467,39 @@
 (defstruct TcTypeHandleCacheState
   (address i64))
 
-;; Nominal owner names and the one-entry type-name lookup memo can retain
-;; scratch-owned strings and negative answers. Keep their compact storage in
-;; one compiler job so another job's declaration or scratch reset cannot clear
-;; or expose those entries.
+;; The answer for `name` read in type module `module-id`: the canonical name of
+;; its struct, or the complement of its enum's.
+(defstruct TcNameTypeEntry
+  (epoch i64)
+  (module-id i64)
+  (name i64)
+  (resolved i64))
+
+;; One job's table from a type name to its struct or enum. The stamp holds
+;; every resolution input outside the entry's own key: a change to any part
+;; advances `epoch`, and no older entry matches.
+(defstruct TcNameTypeTable
+  (owner-arena i64)
+  (entries (__tl_dyn-array TcNameTypeEntry))
+  (epoch i64)
+  ;; A splice is adding declarations: its answers are not final yet.
+  (paused bool)
+  (generation i64)
+  (session-owner i64)
+  (session-generation i64)
+  (intern-table-id i64)
+  (intern-generation i64)
+  (program-decls u64)
+  (symbol-revision csym.CompilerSymbolMapRevision)
+  (field-revision csym.CompilerSymbolMapRevision))
+
+;; Nominal owner names can retain scratch-owned strings. Keep their compact
+;; storage in one compiler job so another job's declaration or scratch reset
+;; cannot clear or expose those entries.
 (defstruct TcNominalCacheStateData
   (owner-handles (__tl_dyn-array i64))
   (owner-names (__tl_dyn-array String))
-  (type-name-valid bool)
-  (type-name-found bool)
-  (type-name-key i64)
-  (type-name-handle i64)
+  (name-types-address i64)
   (type-handles TcTypeHandleCacheState))
 
 (defstruct TcNominalCacheState
@@ -989,11 +995,6 @@
         0
         0
         0
-        (__tl_make-array TcCheckedNominalFact 0)
-        0
-        0
-        0
-        -1
         (__tl_make-array i64 0)
         (__tl_make-array ast.AstType 0)
         0
@@ -1085,7 +1086,6 @@
       (array-ref cell 0)
       (TcTypeResolutionCacheStateData
         (arena.tl_arena_current)
-        (__tl_make-array i64 0)
         1
         0
         0
@@ -2654,10 +2654,16 @@
         (TcNominalCacheStateData
           handles
           names
-          false
-          false
-          -1
-          0
+          (let
+            [table : (__tl_dyn-array TcNameTypeTable)
+              (__tl_make-array TcNameTypeTable 1)]
+            (set! (array-ref table 0).owner-arena owner)
+            (set! (array-ref table 0).epoch 1)
+            (cast
+              (unsafe
+                (ptr->int
+                  (ptr-cast (__tl_array-data table) : (Ptr TcNameTypeTable))))
+              : i64))
           (in-arena
             (unsafe
               (arena.from-raw-handle owner))
@@ -2964,9 +2970,6 @@
             (set!
               (deref data).binary-facts
               (__tl_make-array TcCheckedBinaryFact 0))
-            (set!
-              (deref data).nominal-facts
-              (__tl_make-array TcCheckedNominalFact 0))
             (set! (deref data).expr-type-slots (__tl_make-array i64 0))
             (set!
               (deref data).expr-type-overflow
@@ -2978,13 +2981,6 @@
             (arena.tl_arena_destroy (deref data).binary-fact-arena)
             (set! (deref data).binary-fact-arena 0))
           (set! (deref data).binary-expr-limit 0)
-          (set! (deref data).nominal-session-owner 0)
-          (set! (deref data).nominal-fact-count 0)
-          (when
-            (!= (deref data).nominal-fact-arena 0)
-            (arena.tl_arena_destroy (deref data).nominal-fact-arena)
-            (set! (deref data).nominal-fact-arena 0))
-          (set! (deref data).nominal-generation -1)
           (set! (deref data).expr-type-overflow-len 0)
           (set! (deref data).expr-type-pool-cell 0)
           (set! (deref data).expr-type-expr-limit 0)
@@ -3108,11 +3104,6 @@
                 data.binary-fact-arena
                 data.binary-pool-cell
                 data.binary-expr-limit
-                data.nominal-facts
-                data.nominal-fact-count
-                data.nominal-fact-arena
-                data.nominal-session-owner
-                data.nominal-generation
                 data.expr-type-slots
                 data.expr-type-overflow
                 data.expr-type-overflow-len
@@ -3605,6 +3596,7 @@
 ;; not tear down caller-owned inlay or retained-let-fact generations active for
 ;; the whole request. The explicit compiler file reset releases both.
 (define (tc-job-state-reset-derived-caches! [state : TcJobState]) : unit
+  (tc-name-type-table-pause! state false)
   (tc-type-handle-cache-reset! (tc-job-state-nominal-cache state))
   (tc-global-call-effects-finish! state)
   (tc-source-key-cache-state-reset! (tc-job-state-source-key-cache state))
@@ -3930,7 +3922,9 @@
   ;; sources, and whether it named none of them.
   (provenance i64)
   (provenance-skips bool)
-  (tile-buf i64))
+  (tile-buf i64)
+  ;; The path rows of the checked program.
+  (rows ast.AstDeclPathList))
 
 (define (tc-semantic-observer-new
   [context : i64]
@@ -3951,7 +3945,8 @@
           false
           -1
           true
-          0)))
+          0
+          (ast.ast-decl-path-list-new))))
     (TcSemanticObserver
       (cast
         (unsafe
@@ -4002,6 +3997,21 @@
   (and
     (!= observer.address 0)
     (not (tc-semantic-observer-discard-only? observer))))
+
+;; Give an installed observer its own copy of the final rows; typechecking
+;; consumes the original.
+(define (tc-obs-rows! [a : i64] [ps : (& ast.AstDeclPathList)]) : unit
+  (when
+    (> a 1)
+    (let
+      [rows
+        (ast.ast-decl-path-list-with-capacity (ast.ast-decl-path-list-len ps))]
+      (ast.ast-decl-path-list-append-from (&mut rows) ps 0)
+      (unsafe
+        (set! (deref (tc-state-cell-ptr a TcSemanticObserverData)).rows rows)))))
+
+(define (tc-obs-rows [o : TcSemanticObserver]) : ast.AstDeclPathList
+  (tc-state-cell-read o.address TcSemanticObserverData).rows)
 
 (define (tc-obs-tile! [a : i64] [b : i64]) : unit
   (when
@@ -30808,11 +30818,6 @@
   (TcTryResult)
   (TcTryOption))
 
-(defenum TcTypeNameLookupCache
-  (Miss)
-  (Found i64)
-  (Missing))
-
 (defenum TcResultInfo
   (TcResultInfo TcTryKind i64 i64 ast.AstType i64 ast.AstType))
 
@@ -31056,11 +31061,8 @@
   (module-id i64)
   (env TcTypeEnv))
 
-;; Value semantics matter here: every insert publishes a fresh right-sized array
-;; so a caller still holding the shorter cache never observes a later branch's
-;; entry (tc-check-decls-with-paths-in-module-env deliberately re-resolves from
-;; the pre-insert cache to obtain a second owned env). Inserts only happen on a
-;; miss, so the copy is bounded by the distinct module count, not program size.
+;; One entry per module whose view was built. An insert happens only on a miss
+;; and returns the grown cache, which its owner stores back.
 (defstruct TcModuleLocalEnvCache
   (slots (__tl_dyn-array TcModuleLocalEnvEntry))
   (len i64))
@@ -33124,14 +33126,6 @@
       "typecheck.resolve.typecheck.unresolved_varargs_calls")
     (tc-profile-resolve-unresolved-composite-calls
       "typecheck.resolve.typecheck.unresolved_composite_calls")
-    (tc-profile-resolve-name-lookup-calls
-      "typecheck.resolve.typecheck.name_lookup_calls")
-    (tc-profile-resolve-name-cache-hits
-      "typecheck.resolve.typecheck.name_cache_hits")
-    (tc-profile-resolve-name-cache-misses
-      "typecheck.resolve.typecheck.name_cache_misses")
-    (tc-profile-resolve-type-symbol-probes
-      "typecheck.resolve.typecheck.type_symbol_probes")
     (tc-profile-type-handle-lookups
       "typecheck.resolve.typecheck.type_handle_lookups")
     (tc-profile-type-handle-cache-hits
@@ -45918,7 +45912,7 @@
 
 (define (tc-hygiene-definition-env-id-inner
   [ctx : TcContext]
-  [module : String]
+  [module : (& str)]
   [module-id : i64]) : ResultTcEnv
   (let
     [state : TcMacroState (tc-context-macro-state ctx)]
@@ -49566,37 +49560,9 @@
       (tc-resolve-type-list-ref ctx (& types))
       types)))
 
-;; Per-type-node memo for the resolution predicate: type nodes are immutable
-;; and hash-consed, so the answer is a pure function of the node id within one
-;; pool revision. Context and compatibility readers can share one live cursor.
-;; One slot packs the job's fill epoch with the answer bit. The epoch advances
-;; when the cursor revision or segment table changes, or when the job resets.
-;; Fixed storage is allocated lazily in the job owner arena. IDs beyond it fall
-;; back to the uncached walk over the same bound segment table.
-(define tc-type-resolution-cache-capacity : i64
-  131072)
-
-(define (tc-type-resolution-cache-storage-ensure-for-state!
-  [state : TcTypeResolutionCacheState]) : unit
-  (let
-    [data : (MutPtr TcTypeResolutionCacheStateData)
-      (tc-type-resolution-cache-state-ptr state)]
-    (unsafe
-      (if (=
-        (array-length (deref data).slots)
-        tc-type-resolution-cache-capacity)
-        unit
-        (in-arena
-          (arena.from-raw-handle (deref data).owner-arena)
-          (set!
-            (deref data).slots
-            (__tl_make-array i64 tc-type-resolution-cache-capacity)))))))
-
-(define (tc-type-needs-resolution-storage-ensure-for-job!
-  [job-state : TcJobState]) : unit
-  (tc-type-resolution-cache-storage-ensure-for-state!
-    (tc-job-state-type-resolution-cache job-state)))
-
+;; The epoch advances when the type pool's cursor revision or segment table
+;; changes, or when the job resets. Context and compatibility readers can share
+;; one live cursor.
 (define (tc-type-resolution-cache-bind!
   [state : TcTypeResolutionCacheState]
   [type-pool-revision : i64]
@@ -49657,90 +49623,16 @@
               (deref data).observed-next-type-revision
               ast.ast-type-pool-next-revision)))))))
 
-(define (tc-type-list-needs-resolution-at-for-state?
-  [state : TcTypeResolutionCacheState]
-  [types : (& types ast.AstTypeList)]
-  [index : i64]) : bool
-  (if (>= index (ast.ast-type-list-len types))
-    false
-    (if (tc-type-needs-resolution-id-for-state?
-      state
-      (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
-      true
-      (tc-type-list-needs-resolution-at-for-state? state types (+ index 1)))))
-
-;; Whether an item of list `list` of the cache's type pool needs resolution.
-(define (tc-type-list-id-needs-resolution-for-state?
-  [state : TcTypeResolutionCacheState]
-  [list : i64]) : bool
-  (let
-    [bases : i64
-      (unsafe
-        (deref (tc-type-resolution-cache-state-ptr state)).type-segment-bases)]
-    (for [index (iterator.range 0 (ast.ast-type-list-store-len bases list))]
-      (when
-        (tc-type-needs-resolution-id-for-state?
-          state
-          (ast.ast-type-list-store-get bases list index))
-        (return true)))
-    false))
-
-(define (tc-type-needs-resolution-id-for-state?
-  [state : TcTypeResolutionCacheState]
-  [ty-id : i64]) : bool
-  (let
-    [data : (MutPtr TcTypeResolutionCacheStateData)
-      (tc-type-resolution-cache-state-ptr state)]
-    (unsafe
-      (when
-        (= (array-length (deref data).slots) 0)
-        (tc-type-resolution-cache-storage-ensure-for-state! state))
-      (when
-        (>= ty-id (array-length (deref data).slots))
-        (return
-          (tc-type-needs-resolution-for-state?
-            state
-            (&
-              (ast.ast-type-segment-bases-get
-                (deref data).type-segment-bases
-                ty-id)))))
-      (let
-        [slot : i64 (array-ref (deref data).slots ty-id)]
-        [epoch : i64 (deref data).epoch]
-        (if (= (shr slot 1) epoch)
-          (= (bit-and slot 1) 1)
-          (let
-            [answer : bool
-              (tc-type-needs-resolution-for-state?
-                state
-                (&
-                  (ast.ast-type-segment-bases-get
-                    (deref data).type-segment-bases
-                    ty-id)))]
-            (set!
-              (array-ref (deref data).slots ty-id)
-              (bit-or
-                (shl epoch 1)
-                (if answer
-                  1
-                  0)))
-            answer))))))
-
 (define (tc-type-needs-resolution-for-state?
   [state : TcTypeResolutionCacheState]
   [ty : (& ast.AstType)]) : bool
-  (match ty
-    [(Func args ret)
-      (if (tc-type-list-id-needs-resolution-for-state? state args)
-        true
-        (tc-type-needs-resolution-id-for-state? state ret))]
-    [(Tuple elems) (tc-type-list-id-needs-resolution-for-state? state elems)]
-    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (CFunc elem _)
-         (Ptr elem) (MutPtr elem) (Ref _ elem) (MutRef _ elem) (Region _ elem)
-         (Invalidate _ elem))
-      (tc-type-needs-resolution-id-for-state? state elem)]
-    [(or (VarArgs _ _) (Var _)) true]
-    [_ false]))
+  (!=
+    (bit-and
+      (ast.ast-type-ref-flags
+        (tc-type-resolution-cache-state-data state).type-segment-bases
+        ty)
+      ast.ast-type-flag-has-var)
+    0))
 
 (define (tc-type-list-needs-resolution-for-job-and-pools?
   [job-state : TcJobState]
@@ -49754,7 +49646,17 @@
       state
       (ast.ast-node-pool-context-type-live-revision pools)
       type-bases)
-    (tc-type-list-needs-resolution-at-for-state? state types 0)))
+    (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+      (when
+        (!=
+          (bit-and
+            (ast.ast-type-segment-bases-flags-get
+              type-bases
+              (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+            ast.ast-type-flag-has-var)
+          0)
+        (return true)))
+    false))
 
 ;; `tc-type-list-needs-resolution-for-job-and-pools?` on list `list` of the
 ;; resolution pool, read in place.
@@ -49810,12 +49712,8 @@
       ty)))
 
 ;; The ordinary resolver reads and appends through the installed reader rather
-;; than through an explicit `AstNodePoolContext`. Bind the job-owned memo to
-;; that reader's live cursor revision and segment table: copying a pool context
-;; for every composite type would cost more than the rebuilds this predicate
-;; avoids. Reader segment tables are stable across pool growth, and rebinding
-;; advances only this job's cache epoch when the reader starts using a different
-;; pool revision.
+;; than through an explicit `AstNodePoolContext`: copying a pool context for
+;; every composite type would cost more than the rebuilds this avoids.
 (define (tc-type-needs-resolution-for-reader-context?
   [_ctx : TcContext]
   [ty : (& ast.AstType)]) : bool
@@ -53588,54 +53486,16 @@
 ;; scratch arena (per-function typecheck arenas): clear them to the
 ;; static empty string as well, so no slot can compare against freed memory
 ;; after the owning arena is destroyed.
-(define (tc-resolve-type-name-cache-reset-for-state!
-  [state : TcNominalCacheState]) : unit
-  (let
-    [data : (MutPtr TcNominalCacheStateData) (tc-nominal-cache-state-ptr state)]
-    (unsafe
-      (set! (deref data).type-name-valid false)
-      (set! (deref data).type-name-key -1))))
-
 (define (tc-nominal-owner-cache-reset-for-state! [state : TcNominalCacheState]) : unit
   (let
     [data : (MutPtr TcNominalCacheStateData) (tc-nominal-cache-state-ptr state)]
     (unsafe
       (for [index (iterator.range 0 8)]
         (set! (array-ref (deref data).owner-handles index) -1)
-        (set! (array-ref (deref data).owner-names index) ""))
-      (set! (deref data).type-name-valid false)
-      (set! (deref data).type-name-key -1))))
+        (set! (array-ref (deref data).owner-names index) "")))))
 
 (define (tc-nominal-owner-cache-reset-for-job! [state : TcJobState]) : unit
   (tc-nominal-owner-cache-reset-for-state! (tc-job-state-nominal-cache state)))
-
-(define (tc-resolve-type-name-cache-lookup
-  [state : TcNominalCacheState]
-  [lookup-id : i64]) : TcTypeNameLookupCache
-  (let
-    [data : (Ptr TcNominalCacheStateData)
-      (tc-state-cell-view state.address TcNominalCacheStateData)]
-    (unsafe
-      (if (and
-        (deref data).type-name-valid
-        (= (deref data).type-name-key lookup-id))
-        (if (deref data).type-name-found
-          (Found (deref data).type-name-handle)
-          (Missing))
-        (Miss)))))
-
-(define (tc-resolve-type-name-cache-store!
-  [state : TcNominalCacheState]
-  [lookup-id : i64]
-  [found : bool]
-  [handle : i64]) : unit
-  (let
-    [data : (MutPtr TcNominalCacheStateData) (tc-nominal-cache-state-ptr state)]
-    (unsafe
-      (set! (deref data).type-name-key lookup-id)
-      (set! (deref data).type-name-found found)
-      (set! (deref data).type-name-handle handle)
-      (set! (deref data).type-name-valid true))))
 
 ;; Direct-mapped: a slot taken by another name drops its handle and move-kind
 ;; answer, so the capacity keeps the live names a small fraction of the slots,
@@ -53893,51 +53753,6 @@
   `(begin
     (cfg compile-profile (compiler-tc-type-handle-profile-note-lookup ,_caller))
     (tc-type-handle-cache-lookup-id ,nominal-state ,symbols ,lookup-id)))
-
-(define (tc-resolve-type-name-symbol-lookup-id
-  [state : TcNominalCacheState]
-  [symbols : (& symbols csym.CompilerSymbols)]
-  [lookup-id : i64]) : i64
-  (match (tc-resolve-type-name-cache-lookup state lookup-id)
-    [(Found handle)
-      (begin
-        (cfg
-          compile-profile
-          (begin
-            (counters.bump! tc-profile-resolve-name-lookup-calls)
-            (counters.bump! tc-profile-resolve-name-cache-hits)))
-        handle)]
-    [(Missing)
-      (begin
-        (cfg
-          compile-profile
-          (begin
-            (counters.bump! tc-profile-resolve-name-lookup-calls)
-            (counters.bump! tc-profile-resolve-name-cache-hits)))
-        (csym.compiler-symbols-missing-handle))]
-    [(Miss)
-      (let
-        [handle : i64
-          (tc-type-handle-lookup-id
-            state
-            symbols
-            lookup-id
-            tc-type-handle-lookup-caller-resolver)]
-        (begin
-          (cfg
-            compile-profile
-            (begin
-              (counters.bump! tc-profile-resolve-name-lookup-calls)
-              (counters.bump! tc-profile-resolve-name-cache-misses)
-              (counters.bump! tc-profile-resolve-type-symbol-probes)))
-          (tc-resolve-type-name-cache-store!
-            state
-            lookup-id
-            (csym.compiler-symbols-handle-found? handle)
-            (if (csym.compiler-symbols-handle-found? handle)
-              handle
-              0))
-          handle))]))
 
 (define (tc-nominal-owner-cache-slot [handle : i64]) : i64
   (% (csym.compiler-symbol-handle-index handle) 8))
@@ -54222,10 +54037,11 @@
         source-id)]
     [handle : i64
       (if (>= lookup-id 0)
-        (tc-resolve-type-name-symbol-lookup-id
+        (tc-type-handle-lookup-id
           (tc-job-state-nominal-cache (tc-context-job-state ctx))
           symbols
-          lookup-id)
+          lookup-id
+          tc-type-handle-lookup-caller-resolver)
         (csym.compiler-symbols-missing-handle))]
     (cond
       [(csym.compiler-symbols-handle-found? handle)
@@ -54475,209 +54291,166 @@
           name-text
           name
           (ast.ty-node-lifetimes lifetimes)))]
-    [(Var name) (tc-resolve-checked-nominal ctx name)]
+    [(Var name) (tc-resolve-nominal-name ctx name)]
     [_ ty]))
 
-;; The tables contain no deletions and grow past half load, so a probe
-;; always reaches the matching key or an empty bucket.
-(define (tc-checked-nominal-fact-slot
-  [slots : (Ptr TcCheckedNominalFact)]
-  [mask : i64]
-  [module-id : i64]
-  [type-module-id : i64]
-  [name : i64]) : (Ptr TcCheckedNominalFact)
-  (unsafe
-    (let
-      [key (+ (* 4099 module-id) (* 2029 type-module-id) name (shr name 22))]
-      [hash (shr (* key -7046029254386353131) 32)]
-      [index (bit-and hash mask)]
-      [fact (ptr-offset slots index)]
-      (while (and
-        (!= (deref fact).tag 0)
-        (or
-          (!= (deref fact).name-id name)
-          (!= (deref fact).module-id module-id)
-          (!= (deref fact).type-module-id type-module-id)))
-        (set! index (bit-and (+ index 1) mask))
-        (set! fact (ptr-offset slots index)))
-      fact)))
+;; Direct-mapped, doubling on a collision up to this many entries.
+(define tc-name-type-table-capacity-max : i64
+  16384)
 
-;; The table only records pointer-free results with their resolution revisions.
-;; Recording and consuming both return a fact recorded at the current
-;; revisions; recording re-resolves only a missing, stale or poisoned key.
-(define (tc-resolve-checked-nominal [ctx : TcContext] [name : i64]) : ast.AstType
+(define (tc-name-type-table [state : TcJobState]) : (MutPtr TcNameTypeTable)
+  (tc-state-cell-ptr
+    (tc-nominal-cache-state-data (tc-job-state-nominal-cache state)).name-types-address
+    TcNameTypeTable))
+
+;; No answer enters or leaves the table while a splice adds its declarations.
+(define (tc-name-type-table-pause! [state : TcJobState] [paused : bool]) : unit
+  (unsafe
+    (set! (deref (tc-name-type-table state)).paused paused)))
+
+;; The key is complete: a name resolves through its own text (session and
+;; intern stamps), the type module, the declarations and symbol maps CTX names,
+;; and the import aliases, module rows and lazy stubs behind the resolution
+;; generation. Nothing else is read.
+(define (tc-name-type-table-bind!
+  [table : (MutPtr TcNameTypeTable)]
+  [ctx : TcContext]) : unit
   (let
     [session (tc-context-structural-session ctx)]
-    [state (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
-    [data (tc-checked-let-binding-fact-state-ptr state)]
+    [session-owner : i64 (cis.intern-structural-session-owner session)]
+    [session-generation : i64
+      (cis.intern-structural-session-current-reset-generation session)]
+    [lease
+      (csym.compiler-resolution-lease-capture
+        (tc-context-symbols ctx)
+        (tc-context-registries ctx))]
     (unsafe
-      (when
-        (and (deref data).enabled (not (deref data).complete-required))
+      (unless
+        (and
+          (= (deref table).generation tc-top-env-resolution-generation)
+          (= (deref table).session-owner session-owner)
+          (= (deref table).session-generation session-generation)
+          (= (deref table).intern-table-id (ci.intern-active-table-id))
+          (= (deref table).intern-generation (ci.intern-generation))
+          (= (deref table).program-decls ctx.program-decls)
+          (= (deref table).symbol-revision.owner lease.symbol-revision.owner)
+          (=
+            (deref table).symbol-revision.revision
+            lease.symbol-revision.revision)
+          (= (deref table).field-revision.owner lease.field-revision.owner)
+          (=
+            (deref table).field-revision.revision
+            lease.field-revision.revision))
+        (set! (deref table).epoch (+ (deref table).epoch 1))
+        (set! (deref table).generation tc-top-env-resolution-generation)
+        (set! (deref table).session-owner session-owner)
+        (set! (deref table).session-generation session-generation)
+        (set! (deref table).intern-table-id (ci.intern-active-table-id))
+        (set! (deref table).intern-generation (ci.intern-generation))
+        (set! (deref table).program-decls ctx.program-decls)
+        (set! (deref table).symbol-revision lease.symbol-revision)
+        (set! (deref table).field-revision lease.field-revision)))))
+
+(defmacro (tc-name-type-slot [capacity : Expr] [module-id : Expr] [name : Expr]) : Expr
+  `(bit-and
+    (shr (* (bit-xor ,name (* ,module-id 4099)) 6364136223846793005) 40)
+    (- ,capacity 1)))
+
+(define (tc-name-type-lookup
+  [table : (MutPtr TcNameTypeTable)]
+  [module-id : i64]
+  [name : i64]) : ast.AstMaybeType
+  (unsafe
+    (let
+      [capacity : i64 (array-length (deref table).entries)]
+      (when (= capacity 0) (return (No)))
+      (let
+        [entry : TcNameTypeEntry
+          (array-ref
+            (deref table).entries
+            (tc-name-type-slot capacity module-id name))]
+        (cond
+          [(or
+              (!= entry.name name)
+              (!= entry.module-id module-id)
+              (!= entry.epoch (deref table).epoch))
+            (No)]
+          [(< entry.resolved 0) (Some (Enum (bit-not entry.resolved)))]
+          [else (Some (Struct entry.resolved))])))))
+
+;; Keeps a struct or enum answer. A name that stays unresolved is not kept: it
+;; may be a comptime parameter, a macro-free name or a later import's.
+(define (tc-name-type-insert!
+  [table : (MutPtr TcNameTypeTable)]
+  [module-id : i64]
+  [name : i64]
+  [ty : (& ast.AstType)]) : unit
+  (let
+    [resolved : i64
+      (match ty
+        [(Struct id) id]
+        [(Enum id) (bit-not id)]
+        [_ (return unit)])]
+    (unsafe
+      (let
+        [capacity : i64 (array-length (deref table).entries)]
+        [grow? : bool
+          (or
+            (= capacity 0)
+            (and
+              (< capacity tc-name-type-table-capacity-max)
+              (=
+                (array-ref
+                  (deref table).entries
+                  (tc-name-type-slot capacity module-id name)).epoch
+                (deref table).epoch)))]
         (when
-          (and
-            (deref data).recording
-            (= (deref data).nominal-session-owner 0)
-            (> session.address 0))
-          (set! (deref data).nominal-fact-arena (arena.tl_arena_make))
+          grow?
           (in-arena
-            (arena.from-raw-handle (deref data).nominal-fact-arena)
+            (arena.from-raw-handle (deref table).owner-arena)
             (set!
-              (deref data).nominal-facts
-              (__tl_make-array TcCheckedNominalFact 256)))
-          (set!
-            (deref data).nominal-session-owner
-            (cis.intern-structural-session-owner session))
-          (set!
-            (deref data).nominal-generation
-            (cis.intern-structural-session-current-reset-generation session)))
-        (when
-          (and
-            (> (deref data).nominal-session-owner 0)
-            (cis.intern-structural-session-stamp-current?
-              session
-              (deref data).nominal-session-owner
-              (deref data).nominal-generation))
-          (let
-            [fact
-              (tc-checked-nominal-fact-slot
-                (ptr-cast
-                  (__tl_array-data (deref data).nominal-facts)
-                  : (Ptr TcCheckedNominalFact))
-                (- (array-length (deref data).nominal-facts) 1)
-                ctx.module-id
-                ctx.type-module-id
-                name)]
-            (when
-              (and
-                (> (deref fact).tag 0)
-                (match (tc-context-symbols ctx)
-                  [(CompilerSymbols _ types _ _ _ _)
-                    (let
-                      [revision (deref fact).symbol-revision]
-                      (csym.compiler-symbol-map-revision-current?
-                        types
-                        (& revision)))])
-                (match (tc-context-registries ctx)
-                  [(CompilerRegistries _ fields _)
-                    (let
-                      [revision (deref fact).field-revision]
-                      (csym.compiler-symbol-map-revision-current?
-                        fields
-                        (& revision)))]))
-              (return
-                (if (= (deref fact).tag 2)
-                  (Enum (deref fact).resolved-id)
-                  (Struct (deref fact).resolved-id)))))
-          (when
-            (deref data).recording
-            (return
-              (let
-                [lease
-                  (csym.compiler-resolution-lease-capture
-                    (tc-context-symbols ctx)
-                    (tc-context-registries ctx))]
-                [ty
-                  (tc-resolve-type-name
-                    ctx
-                    (tc-hygiene-name-text-id-for-session session name)
-                    name)]
-                (match (& ty)
-                  [(or (Struct resolved) (Enum resolved))
-                    (when
-                      (>= resolved 0)
-                      (unsafe
-                        (let
-                          [capacity (array-length (deref data).nominal-facts)]
-                          [fact
-                            (ptr-cast
-                              (tc-checked-nominal-fact-slot
-                                (ptr-cast
-                                  (__tl_array-data (deref data).nominal-facts)
-                                  : (Ptr TcCheckedNominalFact))
-                                (- capacity 1)
-                                ctx.module-id
-                                ctx.type-module-id
-                                name)
-                              : (MutPtr TcCheckedNominalFact))]
-                          [prior (deref fact).tag]
-                          [tag : i64
-                            (match (& ty)
-                              [(Enum _) 2]
-                              [_ 1])]
-                          (if (or
-                            (= prior 0)
-                            (and
-                              (= prior tag)
-                              (= (deref fact).resolved-id resolved)))
-                            (ptr-write!
-                              fact
-                              (TcCheckedNominalFact
-                                name
-                                ctx.module-id
-                                ctx.type-module-id
-                                tag
-                                resolved
-                                lease.symbol-revision
-                                lease.field-revision))
-                            (set! (deref fact).tag -1))
-                          (when
-                            (= prior 0)
-                            (let
-                              [count (+ (deref data).nominal-fact-count 1)]
-                              (set! (deref data).nominal-fact-count count)
-                              (when
-                                (> count (shr capacity 1))
-                                (unsafe
-                                  (let
-                                    [old-arena (deref data).nominal-fact-arena]
-                                    [fresh (arena.tl_arena_make)]
-                                    [old (deref data).nominal-facts]
-                                    [capacity (* 2 (array-length old))]
-                                    (in-arena
-                                      (arena.from-raw-handle fresh)
-                                      (set!
-                                        (deref data).nominal-facts
-                                        (let
-                                          [next
-                                            (__tl_make-array
-                                              TcCheckedNominalFact
-                                              capacity)]
-                                          [old-capacity (array-length old)]
-                                          (unsafe
-                                            (let
-                                              [slots
-                                                (ptr-cast
-                                                  (__tl_array-data next)
-                                                  : (Ptr TcCheckedNominalFact))]
-                                              (for [index
-                                                (iterator.range 0 old-capacity)]
-                                                (let
-                                                  [fact (array-ref old index)]
-                                                  (when
-                                                    (!= fact.tag 0)
-                                                    (let
-                                                      [destination
-                                                        (tc-checked-nominal-fact-slot
-                                                          slots
-                                                          (- capacity 1)
-                                                          fact.module-id
-                                                          fact.type-module-id
-                                                          fact.name-id)]
-                                                      (ptr-write!
-                                                        (ptr-cast
-                                                          destination
-                                                          : (MutPtr
-                                                            TcCheckedNominalFact))
-                                                        fact)))))))
-                                          next)))
-                                    (set! (deref data).nominal-fact-arena fresh)
-                                    (arena.tl_arena_destroy old-arena)))))))))]
-                  [_ unit])
-                ty))))))
-    (tc-resolve-type-name
-      ctx
-      (tc-hygiene-name-text-id-for-session session name)
-      name)))
+              (deref table).entries
+              (__tl_make-array
+                TcNameTypeEntry
+                (if (= capacity 0)
+                  256
+                  (* capacity 2))))))
+        (set!
+          (array-ref
+            (deref table).entries
+            (tc-name-type-slot
+              (array-length (deref table).entries)
+              module-id
+              name))
+          (TcNameTypeEntry (deref table).epoch module-id name resolved))))))
+
+(define (tc-resolve-nominal-name [ctx : TcContext] [name : i64]) : ast.AstType
+  (let
+    [table : (MutPtr TcNameTypeTable)
+      (tc-name-type-table (tc-context-job-state ctx))]
+    [open? : bool
+      (unsafe
+        (not (deref table).paused))]
+    (when
+      open?
+      (tc-name-type-table-bind! table ctx)
+      (match (tc-name-type-lookup table ctx.type-module-id name)
+        [(Some ty) (return ty)]
+        [(No) unit]))
+    (let
+      [ty : ast.AstType
+        (tc-resolve-type-name
+          ctx
+          (tc-hygiene-name-text-id-for-session
+            (tc-context-structural-session ctx)
+            name)
+          name)]
+      ;; Resolving can record a lazy import, which moves the stamp.
+      (when
+        open?
+        (tc-name-type-table-bind! table ctx)
+        (tc-name-type-insert! table ctx.type-module-id name (& ty)))
+      ty)))
 
 ;; True when `tc-resolve-type` would give back a type equal to `ty` in the
 ;; current state. The walk follows tc-resolve-type-rebuild exactly -- the same
@@ -54723,6 +54496,7 @@
 ;; one entry: equal means the leaf resolves to itself under the same type-name
 ;; resolution generation, structural session and intern table. Every expansion
 ;; walk advances the generation, so no entry crosses a program boundary.
+;; It answers "still unresolved", which the name-type table never keeps.
 (define tc-type-resolution-leaf-memo-capacity : i64
   1024)
 
@@ -64959,11 +64733,15 @@
               env
               (let
                 [n : i64 cache.len]
-                [src : (__tl_dyn-array TcModuleLocalEnvEntry) cache.slots]
-                [slots : (__tl_dyn-array TcModuleLocalEnvEntry)
-                  (__tl_make-array TcModuleLocalEnvEntry (+ n 1))]
-                (for [i (iterator.range 0 n)]
-                  (set! (array-ref slots i) (array-ref src i)))
+                [slots : (__tl_dyn-array TcModuleLocalEnvEntry) cache.slots]
+                (when
+                  (= n (array-length slots))
+                  (let
+                    [next : (__tl_dyn-array TcModuleLocalEnvEntry)
+                      (__tl_make-array TcModuleLocalEnvEntry (+ (* n 2) 4))]
+                    (for [i (iterator.range 0 n)]
+                      (set! (array-ref next i) (array-ref slots i)))
+                    (set! slots next)))
                 (set! (array-ref slots n) (TcModuleLocalEnvEntry module-id env))
                 (TcModuleLocalEnvCache slots (+ n 1))))))])))
 
@@ -97471,7 +97249,7 @@
       (array-ref tc-bare-variant-index-names ,name-id))
     (tc-bare-variant-declared-name? ,ctx ,name-id)))
 
-(define (tc-bare-variant-declared-name? [ctx : TcContext] [name-id : i64]) : bool
+(define (tc-bare-variant-index-ensure! [ctx : TcContext]) : unit
   (if (and
     tc-bare-variant-index-ready
     (= tc-bare-variant-index-revision csym.compiler-symbols-revision)
@@ -97528,7 +97306,10 @@
           (unsafe
             (arena.tl_arena_set prev-arena))))
       (set! tc-bare-variant-index-revision csym.compiler-symbols-revision)
-      (set! tc-bare-variant-index-shared ctx.shared)))
+      (set! tc-bare-variant-index-shared ctx.shared))))
+
+(define (tc-bare-variant-declared-name? [ctx : TcContext] [name-id : i64]) : bool
+  (tc-bare-variant-index-ensure! ctx)
   (and
     (>= name-id 0)
     (< name-id (array-length tc-bare-variant-index-names))
@@ -109409,7 +109190,10 @@
   ;; do not overwrite a wrapped parameter call head.
   (param-mutated i64)
   (param-calls effect_words.Vec)
-  (call-head-peeled i64))
+  (call-head-peeled i64)
+  ;; Of each function the arena or spawn scan found used as a value:
+  ;; `declaration` * the declaration count + the function.
+  (callback-refs effect_words.Vec))
 
 ;; A collector that has scanned nothing.
 (define (tc-global-effect-collector
@@ -109475,7 +109259,8 @@
       1
       0
       (effect_words.new)
-      -1)))
+      -1
+      (effect_words.new))))
 
 ;; A runtime global initializer checked once every body has supplied its
 ;; inferred temporary cleanup edges (#7994).
@@ -109567,6 +109352,8 @@
   ;; values the checks took to store nothing where it would outlive an arena
   ;; (`tc-arena-store-assume!`).
   (arena-assumed effect_words.Vec)
+  ;; When emitting a module interface, the arena scans' `callback-refs`.
+  (arena-callback-refs effect_words.Vec)
   ;; The address of its `TcCallFlow`.
   (call-flow i64))
 
@@ -109579,8 +109366,8 @@
   (arena i64)
   ;; `tc-flow-parts!` by type id (odd: behind a shared reference).
   (parts tc_i64_i64_map.Map)
-  ;; What the checks take calls to move: 0 and 3 all that their types allow, 1
-  ;; nothing, 2 what `facts` say.
+  ;; What the checks take calls to move: 0 and 2 all that their types allow, 1
+  ;; nothing, 3 what `facts` say, 4 also `tc-flow-foreign`.
   (moves i64)
   ;; Whether a body of the declaration being checked passed only with 1, and
   ;; the declarations of the final check that had one.
@@ -113563,6 +113350,16 @@
       collector.address-only
       (tc-global-effect-add-read! (&mut collector.graph) node code))))
 
+;; The declaration being scanned uses function `target` as a value.
+(define (tc-global-effect-callback-ref!
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [target : i64]) : unit
+  (when
+    (>= collector.declaration 0)
+    (effect_words.push-ref!
+      (&mut collector.callback-refs)
+      (+ (* collector.declaration collector.graph.indirect) target))))
+
 ;; A function used as a value, not called: it may run wherever the value goes.
 (define (tc-global-effect-function-value!
   [ctx : (& ctx TcContext)]
@@ -113585,6 +113382,7 @@
             (>= bucket (array-length collector.graph.callers))
             (global_effects.reserve-node! (&mut collector.graph) bucket))
           (global_effects.add-call! (&mut collector.graph) bucket target)
+          (tc-global-effect-callback-ref! collector target)
           (when
             (!= (array-ref collector.collected indirect) 0)
             (tc-global-effect-enqueue! collector target)))
@@ -115489,6 +115287,43 @@
                   (tc-arena-store-argument-key collector.graph.indirect)))))
           true)))))
 
+;; A module interface may name a function checked here from source among those
+;; it uses as values (`foreign-callbacks`): scan that use as the function's own.
+(define (tc-tli-foreign-callback!
+  [owner : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [index : i64]
+  [module-id : i64]
+  [name : i64]) : unit
+  (let
+    [address : i64 (tc-job-state-tli-facts-ptr (tc-context-job-state owner))]
+    (when (or (= address 0) collector.prefix-only) (return unit))
+    (let
+      [callbacks : tc_i64_i64_map.Map
+        (unsafe
+          (deref
+            (int->ptr (cast address : u64) : (Ptr tli_hydrate.TliHydratedFacts))).foreign-callbacks)]
+      (when (= (tc_i64_i64_map.iter-end (& callbacks)) 0) (return unit))
+      (let
+        [flags : i64
+          (tc_i64_i64_map.get-value-or
+            (& callbacks)
+            (tc-module-name-id-by-id module-id name)
+            0)]
+        (cond
+          [(!= collector.spawn-state 0)
+            (when
+              (!= (bit-and flags tli.tli-fn-spawn-callback) 0)
+              (tc-spawn-global-scan-var! (& owner) collector index name false))]
+          [(= (bit-and flags tli.tli-fn-arena-callback) 0) unit]
+          [(>= collector.foreign 0)
+            (tc-arena-store-foreign-decl! owner collector index)]
+          [else
+            (tc-global-effect-function-value!
+              (& owner)
+              collector
+              (tc-global-effect-collector-handle! (& owner) collector name))])))))
+
 (define (tc-global-effect-scan-declaration!
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -115539,7 +115374,7 @@
                 [(No) true]
                 [_ false])))
           (match (ast.ast-decl-unwrapped-ref decl)
-            [(DefFn _ _ params _ body metadata)
+            [(DefFn _ name params _ body metadata)
               ;; Foreign code calls a C export (C277).
               (when
                 (and
@@ -115553,6 +115388,7 @@
               (set! collector.param-calls.len 0)
               (set! collector.scoped 0)
               (set! collector.arena-pure true)
+              (tc-tli-foreign-callback! owner collector index module-id name)
               (tc-global-effect-bind-params! collector params)
               (if (> collector.flowing 0)
                 (tc-flow-function! (& owner) collector index params.len body)
@@ -115646,7 +115482,8 @@
                           collector
                           index
                           collector.graph.indirect))))))]
-            [(DefDispatch _ _ variants)
+            [(DefDispatch _ name variants)
+              (tc-tli-foreign-callback! owner collector index module-id name)
               (if (> collector.flowing 0)
                 (tc-flow-dispatch-scan! owner collector index variants)
                 (for [variant (iterator.range 0 variants.len)]
@@ -115812,6 +115649,7 @@
               1
               (tc_i64_i64_map.with-capacity 0)
               (__tl_make-array TcGlobalEffectScan count)
+              (effect_words.new)
               (effect_words.new)
               (effect_words.new)
               (tc-call-flow-new storage count)))
@@ -116203,12 +116041,20 @@
                 [remap : effect_words.Vec
                   (unsafe
                     (deref state).arena-bucket-to-tli)]
+                [refs : effect_words.Vec
+                  (unsafe
+                    (deref state).arena-callback-refs)]
                 (tc-arena-store-append-remapped!
                   (&mut tli-graph)
                   (& collector.graph)
                   (& remap))
+                (for [i (iterator.range 0 collector.callback-refs.len)]
+                  (effect_words.push-ref!
+                    (&mut refs)
+                    (array-ref collector.callback-refs.slots i)))
                 (unsafe
-                  (set! (deref state).arena-graph tli-graph))))
+                  (set! (deref state).arena-graph tli-graph)
+                  (set! (deref state).arena-callback-refs refs))))
             (unsafe
               (set! (deref state).arena-in-collect false)
               (arena.tl_arena_set enclosing)
@@ -119253,6 +119099,21 @@
                           (!= f.external 0)
                           (tc-fnflow-value? ow (& (ast.ty-node-get ret))))
                         (set! (array-ref f.ext nx) 8))
+                      ;; Its row says that it calls function values other than
+                      ;; its parameters: the interface of a caller names them.
+                      (when
+                        (and
+                          (!= f.external 0)
+                          (!=
+                            (bit-and
+                              cf0
+                              (bit-or
+                                tli.tli-call-flow-values
+                                tli.tli-call-flow-unknown))
+                            0))
+                        (set!
+                          (array-ref f.ext nx)
+                          (bit-or (array-ref f.ext nx) 1)))
                       (when
                         has-row?
                         (let
@@ -119338,7 +119199,7 @@
 ;; call is made where no type names the selected arena, what the locals of the function, or around the call, hold, what a
 ;; `let` binding or scrutinee (`tc-flow-slot-key`) holds, and what may have been
 ;; stored through a local reference. The last is the clock of a declaration's
-;; newest change.
+;; newest change. `tc-flow-foreign` has a place of its own (`tc-flow-at`).
 ;; Call flow is the same scan asked where the content of a function's
 ;; parameters goes when it is called (`tc-call-flow-moves!`); it differs only in
 ;; `outside`.
@@ -119354,6 +119215,12 @@
   6)
 (define tc-flow-changed : i64
   7)
+
+;; Of a function or call: what it may keep, besides role 0, if C code it calls
+;; calls back a function value of the program that stores what it allocates
+;; (#13226).
+(define tc-flow-foreign : i64
+  8)
 
 ;; Every origin; beyond it, the mark of a fact the scan has read.
 (define tc-flow-all : i64
@@ -119373,6 +119240,14 @@
   2305843009213693952)
 (define tc-flow-seen : i64
   4611686018427387904)
+
+;; Where `flow` keeps `role` of `key`. `tc-flow-foreign` takes a role that is
+;; not used: of a lambda the last, else one of the key `tc-flow-wanted` past it.
+(define (tc-flow-at [key : i64] [role : i64]) : i64
+  (cond
+    [(!= role tc-flow-foreign) (+ (* key 8) role)]
+    [(< key 0) (+ (* key 8) tc-flow-changed)]
+    [else (+ (* (+ key tc-flow-wanted) 8) 1)]))
 
 (define (tc-flow-raw-get [c : (& c TcGlobalEffectCollector)] [at : i64]) : i64
   (if (< (cast at : u64) (cast (array-length c.flow-decls) : u64))
@@ -119398,7 +119273,7 @@
   [c : (& c TcGlobalEffectCollector)]
   [key : i64]
   [role : i64]) : i64
-  (bit-and (tc-flow-raw-get c (+ (* key 8) role)) tc-flow-all))
+  (bit-and (tc-flow-raw-get c (tc-flow-at key role)) tc-flow-all))
 
 ;; `tc-flow-get`, for the scan: when what it read here grows later, the scan is
 ;; run again. What it reads of another declaration has `reads` for that.
@@ -119407,7 +119282,7 @@
   [key : i64]
   [role : i64]) : i64
   (let
-    [at : i64 (+ (* key 8) role)]
+    [at : i64 (tc-flow-at key role)]
     [known : i64 (tc-flow-raw-get c at)]
     (when
       (and (>= known 0) (or (= key c.declaration) (< key 0) (>= key 16777216)))
@@ -119421,15 +119296,17 @@
   [origin : i64]) : unit
   (when (= origin 0) (return unit))
   (let
-    [at : i64 (+ (* key 8) role)]
+    [at : i64 (tc-flow-at key role)]
     [known : i64 (tc-flow-raw-get c at)]
     (when
       (!= (bit-or known origin) known)
       (tc-flow-raw-set! c at (bit-or (bit-and known tc-flow-all) origin))
       (when (< known 0) (set! c.flowing 2))
-      ;; What the callers of a declaration read: its first four roles.
+      ;; What the callers of a declaration read.
       (when
-        (and (= key c.declaration) (< role tc-flow-locals))
+        (and
+          (= key c.declaration)
+          (or (< role tc-flow-locals) (= role tc-flow-foreign)))
         (+= c.clock 1)
         (tc-flow-raw-set! c (+ (* key 8) tc-flow-changed) c.clock)))))
 
@@ -119924,7 +119801,9 @@
                   [kind (tc-flow-kind! owner c callee)]
                   (cond
                     [(= kind 1)
-                      (for [role (iterator.range 0 (+ tc-flow-result 1))]
+                      (for [role
+                        : i64
+                        (array (cast 0 : i64) 1 tc-flow-result tc-flow-foreign)]
                         (tc-flow-add!
                           c
                           index
@@ -119950,21 +119829,19 @@
                           c
                           index
                           callee
-                          (!= params 0)
-                          true))])))))]))
+                          (!= params 0)))])))))]))
     (set! c.selected selected)))
 
 ;; Record what an unfollowed declared function `decl` (>= 0) may keep of what
-;; it allocates in the selected arena, into `target` role 0. When `check-open?`
-;; is true (cleanups and dispatch scans), also propagate `tli-call-flow-values`
-;; for open externs when an arena beyond `tc-flow-own` is selected.
+;; it allocates in the selected arena, into `target` role 0, or into
+;; `tc-flow-foreign` where only a function value of the program that imports
+;; this module would keep it.
 (define (tc-flow-unfollowed-decl!
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
   [target : i64]
   [decl : i64]
-  [through? : bool]
-  [check-open? : bool]) : unit
+  [through? : bool]) : unit
   (when
     (!= (bit-and c.selected tc-flow-seen) 0)
     (let
@@ -119974,23 +119851,33 @@
       (cond
         [(tc-arena-store-stores? state c.graph.indirect decl through?)
           (tc-flow-add! c target 0 (tc-flow-allocated c))]
-        [(= c.subject -2)
+        [(unsafe
+          (deref state).plain-split)
+          (tc-global-call-effects-collect! ctx state decl false)
+          (when
+            (>
+              (effect_words.len
+                (&
+                  (tc-global-effect-witness!
+                    state
+                    decl
+                    tc-plain-effect-open-key)))
+              0)
+            (tc-flow-add! c target tc-flow-foreign (tc-flow-allocated c)))
+          ;; Of a C function that says all.
           (when
             (and
-              check-open?
-              (!= (bit-and (tc-flow-allocated c) (- -1 tc-flow-own)) 0))
-            (tc-global-call-effects-collect! ctx state decl false)
-            (when
-              (>
-                (effect_words.len
-                  (&
-                    (tc-global-effect-witness!
-                      state
-                      decl
-                      tc-plain-effect-open-key)))
-                0)
-              (tc-flow-add! c target 0 tli.tli-call-flow-values)))]
-        [else (tc-arena-store-assume! state decl)]))))
+              (!= c.subject -2)
+              (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+                (tc-context-symbols ctx)
+                decl)
+                [(Extern _ _ _ metadata _)
+                  (match (& (deref metadata))
+                    [(Metadata (TypeLisp) _ _ _ _) true]
+                    [_ false])]
+                [_ true]))
+            (tc-arena-store-assume! state decl))]
+        [else unit]))))
 
 ;; Whether node `node` may store an allocation into a global, or `through?`
 ;; through an argument.
@@ -120026,7 +119913,10 @@
 ;; The checks took the function values of arena-store node `node` to store
 ;; nothing where it would outlive an arena. Which they are is up to the
 ;; program, so a module interface names them for the program that imports it
-;; to check its own (`tc-arena-store-assumed-diagnostics!`, #11694).
+;; to check its own (`tc-arena-store-assumed-diagnostics!`, #11694). Node -1:
+;; C code that may call back any of them took them to store nothing in a global.
+;; Node `-2 - n`: of node `n` only that was asked, not what it stores through
+;; an argument.
 (define (tc-arena-store-assume!
   [state : (MutPtr TcGlobalCallEffects)]
   [node : i64]) : unit
@@ -120133,7 +120023,7 @@
         (tli_hydrate.tli-hydrated-facts-fn-summary-slot
           (& facts)
           (tc-tli-hydrated-decl-canonical-id ctx index))]
-      [row : (Array i64 4)
+      [row : (Array i64 5)
         (if (or (< slot 0) (!= c.outside 0))
           (tli.tli-call-flow-opaque)
           (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot).call-flow)]
@@ -120189,6 +120079,18 @@
                         (set! keeps? true)
                         (break))))))
               (when keeps? (tc-flow-add! c index 0 tc-flow-unknown))))
+          (let
+            [foreign : i64 (array-ref row 4)]
+            [indirect : i64 c.graph.indirect]
+            (when
+              (!= foreign 0)
+              (tc-flow-add!
+                c
+                index
+                (if (tc-flow-node-keeps? ctx indirect indirect false)
+                  0
+                  tc-flow-foreign)
+                foreign)))
           0)
         3))))
 
@@ -120219,9 +120121,9 @@
         (tc-flow-opaque! c c.function)
         (begin
           (tc-flow-add! c c.function 0 value)
-          (tc-flow-unfollowed-decl! ctx c c.function cleanup (!= value 0) true)))
+          (tc-flow-unfollowed-decl! ctx c c.function cleanup (!= value 0))))
       (begin
-        (for [role (iterator.range 0 2)]
+        (for [role : i64 (array (cast 0 : i64) 1 tc-flow-foreign)]
           (let
             [origin : i64 (tc-flow-callee c cleanup role)]
             [moved : i64 (tc-flow-at-call c origin (& args) 0)]
@@ -120276,10 +120178,10 @@
 ;; What calls of each of the first `count` declarations do in any program, for
 ;; its interface row.
 (define (tc-call-flow-rows [ctx : TcContext] [count : i64]) : (__tl_dyn-array
-    (Array i64 4))
+    (Array i64 5))
   (let
-    [rows : (__tl_dyn-array (Array i64 4))
-      (__tl_make-array (Array i64 4) count)]
+    [rows : (__tl_dyn-array (Array i64 5))
+      (__tl_make-array (Array i64 5) count)]
     (with-scratch
       ;; unsafe: what a scan caches chooses its own arena, not this one.
       (unsafe
@@ -120303,11 +120205,16 @@
             (set! (array-ref rows index) (tli.tli-call-flow-opaque))
             (when
               (!= (tc-flow-kind! ctx (&mut c) index) 3)
-              (for [role (iterator.range 0 4)]
+              (for [role (iterator.range 0 5)]
                 (set!
                   (array-ref (array-ref rows index) role)
                   (bit-and
-                    (tc-flow-get (& c) index role)
+                    (tc-flow-get
+                      (& c)
+                      index
+                      (if (= role 4)
+                        tc-flow-foreign
+                        role))
                     tli.tli-call-flow-mask))))))))
     rows))
 
@@ -120458,7 +120365,7 @@
   [args : (& args effect_words.Vec)]
   [rest : i64]) : unit
   (when (>= callee 0) (effect_words.push-ref! (&mut c.reads) callee))
-  (for [role (iterator.range 0 (+ tc-flow-result 1))]
+  (for [role : i64 (array (cast 0 : i64) 1 tc-flow-result tc-flow-foreign)]
     (let
       [origin : i64 (tc-flow-callee c callee role)]
       (tc-flow-add! c at role (tc-flow-at-call c origin args rest)))))
@@ -120641,7 +120548,7 @@
                 true)]
             [(>= function 0)
               (tc-flow-unfollowed! c at held true)
-              (tc-flow-unfollowed-decl! ctx c at function false false)]
+              (tc-flow-unfollowed-decl! ctx c at function false)]
             [builtin?
               (tc-flow-unfollowed!
                 c
@@ -120727,6 +120634,11 @@
                 (tc-flow-unfollowed! c at held keeps?))])))
       (unless (= kind 2) (tc-flow-add! c c.function tc-flow-locals held))
       (tc-flow-add! c c.function tc-flow-called own)
+      (tc-flow-add!
+        c
+        c.function
+        tc-flow-foreign
+        (tc-flow-read! c at tc-flow-foreign))
       (for [sink (iterator.range 0 2)]
         (tc-flow-add! c at sink tc-flow-seen)
         (let
@@ -121490,12 +121402,18 @@
                     (cdiag.compiler-diagnostic-with-fallback-path
                       (tc-diag-at-start located)
                       query.source-path)))))
-            ;; A module interface names what passed (#11694).
+            ;; A module interface names what passed (#11694), not what an
+            ;; `unsafe` block answers for.
             (unless
               (or
                 rewound?
+                (>= query.exempt 0)
                 (= (tc_i64_i64_map.get-value-or (& queued) key 0) -1))
-              (tc-arena-store-assume! state node))))))
+              (tc-arena-store-assume!
+                state
+                (if (or (= query.kind 1) query.reach)
+                  node
+                  (- -2 node))))))))
     (tc-arena-store-assumed-diagnostics! ctx state (&mut out))
     ;; Each query is answered once, by the check that queued it.
     (tc-cache-map-clear! (&mut queued))
@@ -121584,11 +121502,24 @@
             (effect_words.push-ref! o d))]
         [_ unit]))))
 
+;; The node of assumed bucket `at`: the whole union for -1, any function value.
+(define (tc-arena-store-assumed-node
+  [buckets : (& buckets effect_words.Vec)]
+  [at : i64]
+  [indirect : i64]) : i64
+  (let
+    [bucket : i64 (effect_words.get buckets at 0)]
+    (if (< bucket 0)
+      indirect
+      bucket)))
+
 ;; A module interface names the buckets whose function values its arena checks
 ;; took to store nothing where it would outlive an arena (`tc-arena-store-assume!`).
 ;; Which they are is up to the program, so this one checks its own functions
 ;; and lambdas such a value may be, as one package checks them in the
-;; library's bodies (#11694, #11953). The library checked its own.
+;; library's bodies (#11694, #11953). The library checked its own. Where it
+;; names any function value, C code may call back every one, so none may store
+;; an allocation in a global (#13226).
 (define (tc-arena-store-assumed-diagnostics!
   [ctx : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
@@ -121603,26 +121534,36 @@
       [buckets : effect_words.Vec (effect_words.new)]
       [own : effect_words.Vec (effect_words.new)]
       [marker : i64 (- -1 (shl 1 50))]
+      [any? : bool false]
       (for [at (iterator.range 0 facts.arena-assumed.len)]
         (let
           [slot : i64 (array-ref facts.arena-assumed.slots at)]
           [calls : (& facts (__tl_dyn-array i64))
             (tli_hydrate.tli-hydrated-facts-arena-call-set (& facts) slot)]
+          (when
+            (tli_hydrate.tli-hydrated-facts-assumes-any? (& facts) slot)
+            (set! any? true))
           (for [entry (iterator.range 0 (array-length (deref calls)))]
-            (effect_words.push-ref!
-              (&mut buckets)
-              (tc-tli-arena-call-node
-                ctx
-                state
-                (& facts)
-                (array-ref (deref calls) entry)
-                true)))))
+            (match (tli_hydrate.tli-hydrated-facts-arena-call-type
+              (& facts)
+              (array-ref (deref calls) entry))
+              [(tli.TliType.Unit) unit]
+              [_
+                (effect_words.push-ref!
+                  (&mut buckets)
+                  (tc-tli-arena-call-node
+                    ctx
+                    state
+                    (& facts)
+                    (array-ref (deref calls) entry)
+                    true))]))))
+      (when any? (effect_words.push-ref! (&mut buckets) -1))
       (when (= (effect_words.len (& buckets)) 0) (return unit))
       (for [at (iterator.range 0 (effect_words.len (& buckets)))]
         (tc-global-call-effects-collect!
           ctx
           state
-          (effect_words.get (& buckets) at 0)
+          (tc-arena-store-assumed-node (& buckets) at indirect)
           true))
       (for [index (iterator.range 0 indirect)]
         (match (csym.compiler-symbols-decl-at-index
@@ -121659,11 +121600,14 @@
               (arena.tl_arena_set enclosing)))))
       (for [at (iterator.range 0 (effect_words.len (& buckets)))]
         (let
+          [any? : bool (< (effect_words.get (& buckets) at 0) 0)]
           [path : effect_words.Vec
             (tc-arena-store-witness!
               state
-              (effect_words.get (& buckets) at 0)
-              marker)]
+              (tc-arena-store-assumed-node (& buckets) at indirect)
+              (if any?
+                (tc-arena-store-global-key indirect)
+                marker))]
           [found : i64
             (effect_words.get (& path) (- (effect_words.len (& path)) 1) -1)]
           (if (< found 0)
@@ -121675,7 +121619,11 @@
                   (str_cat.str-cat
                     "typecheck: `"
                     (tc-global-effect-node-name ctx found)
-                    "` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own (via "
+                    "` may store an allocation where it would outlive an arena, and a package dependency calls "
+                    (if any?
+                      "C code, which may call back any function value,"
+                      "function values of its type")
+                    " inside an arena of its own (via "
                     (tc-arena-store-chain ctx (& path))
                     "); region value would escape"))]
               (cdiag.compiler-diagnostic-list-push!
@@ -121834,10 +121782,7 @@
   (wild i64)
   (next-bucket i64)
   (track-unsafe bool)
-  (exempt-unsafes (__tl_dyn-array TcSpawnExemptUnsafe))
-  ;; Per declaration: whether safe code or TLI hydration registered it as an
-  ;; escaping spawn callback (not merely called directly from a lambda).
-  (callbacks (__tl_dyn-array bool)))
+  (exempt-unsafes (__tl_dyn-array TcSpawnExemptUnsafe)))
 
 (define (tc-spawn-scan-ptr [addr : i64]) : (MutPtr TcSpawnScanState)
   (unsafe
@@ -121846,15 +121791,6 @@
 (define (tc-spawn-scan-wild [addr : i64]) : i64
   (unsafe
     (deref (tc-spawn-scan-ptr addr)).wild))
-
-(define (tc-spawn-global-mark-callback! [addr : i64] [target : i64]) : unit
-  (let
-    [callbacks : (__tl_dyn-array bool)
-      (unsafe
-        (deref (tc-spawn-scan-ptr addr)).callbacks)]
-    (when
-      (and (>= target 0) (< target (array-length callbacks)))
-      (set! (array-ref callbacks target) true))))
 
 (define (tc-spawn-query-read [addr : i64]) : TcSpawnGlobalQuery
   (unsafe
@@ -122422,7 +122358,7 @@
                 (let
                   [bucket : i64
                     (tc-spawn-global-decl-bucket! (deref ctx) collector target)]
-                  (tc-spawn-global-mark-callback! collector.spawn-state target)
+                  (tc-global-effect-callback-ref! collector target)
                   (global_effects.add-call!
                     (&mut collector.graph)
                     bucket
@@ -122527,7 +122463,6 @@
                 collector
                 ty
                 (tc-spawn-scan-wild collector.spawn-state))]
-            (tc-spawn-global-mark-callback! collector.spawn-state index)
             (global_effects.add-call! (&mut collector.graph) bucket index))))
       true)))
 
@@ -122821,8 +122756,7 @@
           (+ count 1)
           (+ (+ count 2) queries)
           track-unsafe
-          (__tl_make-array TcSpawnExemptUnsafe 0)
-          (__tl_make-array bool count)))]
+          (__tl_make-array TcSpawnExemptUnsafe 0)))]
     [scan-addr : i64
       (cast
         (unsafe
@@ -124070,6 +124004,8 @@
   (macro-expand-program-structurally-changed bool)
   (macro-active-decl-owner-id i64)
   (macro-active-decl-provenance-id i64)
+  ;; The owner id of the latest `Module` marker the walk passed.
+  (macro-active-module-owner-id i64)
   ;; What a program that imports the entry file calls it.
   (macro-entry-module-id i64)
   (macro-dependency-catalog-handle cload.CompilerLoadDependencyCatalogHandle)
@@ -124264,6 +124200,7 @@
     false
     false
     cbi.compiler-builtin-id-fix-empty
+    -1
     cbi.compiler-builtin-id-fix-empty
     cbi.compiler-builtin-id-fix-empty
     (cload.compiler-load-session-state-dependency-catalog-handle
@@ -127797,17 +127734,7 @@
     [out : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity index)]
     (while (> index 0)
       (-= index 1)
-      (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-        (&mut out)
-        (ast.ast-decl-path-list-get items index "")
-        (ast.ast-decl-path-list-owner-id
-          items
-          index
-          cbi.compiler-builtin-id-fix-empty)
-        (ast.ast-decl-path-list-provenance-id
-          items
-          index
-          cbi.compiler-builtin-id-fix-empty)))
+      (ast.ast-decl-path-list-push-row-from! (&mut out) items index))
     out))
 
 (define (macro-decl-path-list-reverse [items : (& ast.AstDeclPathList)]) : ast.AstDeclPathList
@@ -127851,78 +127778,6 @@
   (if (and (>= items.offset reserve) items.prependable)
     items
     (macro-decl-path-list-with-prefix-reserve-ref (& items) reserve)))
-
-(define (macro-decl-path-list-append-from
-  [out : (&mut out ast.AstDeclPathList)]
-  [items : (& items ast.AstDeclPathList)]) : unit
-  (let
-    [count : i64 (ast.ast-decl-path-list-len items)]
-    (for [index (iterator.range 0 count)]
-      (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-        out
-        (ast.ast-decl-path-list-get items index "")
-        (ast.ast-decl-path-list-owner-id
-          items
-          index
-          cbi.compiler-builtin-id-fix-empty)
-        (ast.ast-decl-path-list-provenance-id
-          items
-          index
-          cbi.compiler-builtin-id-fix-empty)))))
-
-(define (macro-decl-path-list-append
-  [left : ast.AstDeclPathList]
-  [right : ast.AstDeclPathList]) : ast.AstDeclPathList
-  (let
-    [left-len : i64 (ast.ast-decl-path-list-len (& left))]
-    [right-len : i64 (ast.ast-decl-path-list-len (& right))]
-    [left-capacity : i64 (array-length left.slots)]
-    [right-capacity : i64 (array-length right.slots)]
-    (if (and
-      (<= left-len right.offset)
-      right.prependable
-      (not
-        (unsafe
-          (=
-            (ptr->int (ptr-cast (__tl_array-data left.slots) : (Ptr u8)))
-            (ptr->int (ptr-cast (__tl_array-data right.slots) : (Ptr u8)))))))
-      (let
-        [new-offset : i64 (- right.offset left-len)]
-        [right-slots : (__tl_dyn-array String) right.slots]
-        [right-owner-ids : (__tl_dyn-array i64) right.owner-ids]
-        (ast.ast-decl-path-list-copy-to
-          (&mut right-slots)
-          (& left.slots)
-          left.offset
-          new-offset
-          0
-          left-len)
-        (ast.ast-decl-module-list-copy-to
-          (&mut right-owner-ids)
-          (& left.owner-ids)
-          left.offset
-          new-offset
-          0
-          left-len)
-        (ast.ast-decl-module-list-copy-to
-          (&mut right-owner-ids)
-          (& left.owner-ids)
-          (+ left-capacity left.offset)
-          (+ right-capacity new-offset)
-          0
-          left-len)
-        (ast.AstDeclPathList
-          right-slots
-          right-owner-ids
-          new-offset
-          (+ left-len right-len)
-          true))
-      (let
-        [out : ast.AstDeclPathList
-          (ast.ast-decl-path-list-with-capacity (+ left-len right-len))]
-        (macro-decl-path-list-append-from (&mut out) (& left))
-        (macro-decl-path-list-append-from (&mut out) (& right))
-        out))))
 
 (defstruct MacroDeclListEvents
   (events (__tl_dyn-array i64))
@@ -128446,30 +128301,11 @@
     [middle-events-empty? : bool (= (array-length middle-events) 0)]
     [stable-paths : ast.AstDeclPathList
       (let
-        [decl-count : i64 middle-count]
-        [capacity : i64
-          (if (< decl-count 1)
-            1
-            decl-count)]
-        [slots : (__tl_dyn-array String) (__tl_make-array String capacity)]
-        [owner-ids : (__tl_dyn-array i64) (__tl_make-array i64 (* capacity 2))]
-        (for [index (iterator.range 0 decl-count)]
-          (set!
-            (array-ref slots index)
-            (ast.ast-decl-path-list-get middle-paths index ""))
-          (set!
-            (array-ref owner-ids index)
-            (ast.ast-decl-path-list-owner-id
-              middle-paths
-              index
-              cbi.compiler-builtin-id-fix-empty))
-          (set!
-            (array-ref owner-ids (+ capacity index))
-            (ast.ast-decl-path-list-provenance-id
-              middle-paths
-              index
-              cbi.compiler-builtin-id-fix-empty)))
-        (ast.AstDeclPathList slots owner-ids 0 decl-count true))]
+        [out : ast.AstDeclPathList
+          (ast.ast-decl-path-list-with-capacity middle-count)]
+        (for [index (iterator.range 0 middle-count)]
+          (ast.ast-decl-path-list-push-row-from! (&mut out) middle-paths index))
+        out)]
     [next-head : i64
       (if (> middle-count 0)
         (macro-program-segment-node-new-current
@@ -128669,8 +128505,8 @@
         count)]
     [decl-slots : (__tl_dyn-array ast.AstDecl)
       (__tl_make-array ast.AstDecl capacity)]
-    [path-slots : (__tl_dyn-array String) (__tl_make-array String capacity)]
-    [owner-ids : (__tl_dyn-array i64) (__tl_make-array i64 (* capacity 2))]
+    [out-paths : ast.AstDeclPathList
+      (ast.ast-decl-path-list-with-capacity capacity)]
     [data : MacroSegmentedProgramViewData
       (macro-segmented-program-view-data
         (tc-job-state-macro-program-view-address state))]
@@ -128685,24 +128521,10 @@
       (set!
         (array-ref decl-slots index)
         (ast.ast-decl-list-ref prefix-decls (- (- prefix-count 1) index)))
-      (set!
-        (array-ref path-slots index)
-        (ast.ast-decl-path-list-get
-          (& prefix-paths)
-          (- (- prefix-count 1) index)
-          ""))
-      (set!
-        (array-ref owner-ids index)
-        (ast.ast-decl-path-list-owner-id
-          (& prefix-paths)
-          (- (- prefix-count 1) index)
-          cbi.compiler-builtin-id-fix-empty))
-      (set!
-        (array-ref owner-ids (+ capacity index))
-        (ast.ast-decl-path-list-provenance-id
-          (& prefix-paths)
-          (- (- prefix-count 1) index)
-          cbi.compiler-builtin-id-fix-empty))
+      (ast.ast-decl-path-list-push-row-from!
+        (&mut out-paths)
+        (& prefix-paths)
+        (- (- prefix-count 1) index))
       (+= index 1))
     (let
       [node-address : i64 data.head]
@@ -128718,28 +128540,17 @@
             (set!
               (array-ref decl-slots index)
               (ast.ast-decl-list-ref decls node-index))
-            (set!
-              (array-ref path-slots index)
-              (ast.ast-decl-path-list-get (& paths) node-index ""))
-            (set!
-              (array-ref owner-ids index)
-              (ast.ast-decl-path-list-owner-id
-                (& paths)
-                node-index
-                cbi.compiler-builtin-id-fix-empty))
-            (set!
-              (array-ref owner-ids (+ capacity index))
-              (ast.ast-decl-path-list-provenance-id
-                (& paths)
-                node-index
-                cbi.compiler-builtin-id-fix-empty))
+            (ast.ast-decl-path-list-push-row-from!
+              (&mut out-paths)
+              (& paths)
+              node-index)
             (+= index 1)
             (+= node-index 1))
           (set! node-address node.next)
           (set! node-index 0))))
     (MacroSegmentedProgramFlatView
       (ast.AstDeclList decl-slots 0 count true)
-      (ast.AstDeclPathList path-slots owner-ids 0 count true))))
+      out-paths)))
 
 ;; Intermediate materialization is reserved for the documented conservative
 ;; source-file/alias fallback. Ordinary marker and generated-module splices
@@ -129241,6 +129052,24 @@
           (tc-macro-walk-field state macro-active-decl-provenance-id)
           cbi.compiler-builtin-id-fix-empty)))
     out))
+
+;; The last `Module` marker of an expansion resumes the module of the call, so
+;; it takes the owner of the marker that opened that module.
+(define (macro-restore-module-owner!
+  [state : TcMacroState]
+  [decls : (& ast.AstDeclList)]
+  [ps : (&mut ast.AstDeclPathList)]) : unit
+  (let
+    [i : i64 (ast.ast-decl-list-len decls)]
+    (while (> i 0)
+      (-= i 1)
+      (when
+        (!= (ast.ast-decl-list-module-id-at decls i -2) -2)
+        (ast.ast-decl-path-list-set-owner-id!
+          ps
+          i
+          (tc-macro-walk-field state macro-active-module-owner-id))
+        (return unit)))))
 
 (define (macro-set-prov! [ps : (&mut ast.AstDeclPathList)] [i : i64] [p : i64]) : unit
   (when
@@ -140806,11 +140635,10 @@
       target-id))
   (Some target-id))
 
-(define (macro-import-alias-target-cached-id
+;; Index every aliased import of `decls`, or only those past the indexed prefix.
+(define (macro-alias-cache-index-ensure!
   [state : TcMacroState]
-  [decls : (& ast.AstDeclList)]
-  [current-module-id : i64]
-  [qualifier-id : i64]) : TcMaybeNameId
+  [decls : (& ast.AstDeclList)]) : unit
   (macro-alias-cache-ensure! state)
   (if (= (tc-macro-import-index-control state 4) 1)
     unit
@@ -140838,7 +140666,14 @@
           (tc-macro-import-index-control-set! state 3 0)
           (macro-alias-cache-ensure! state)
           (macro-alias-cache-build! state decls)))
-      unit))
+      unit)))
+
+(define (macro-import-alias-target-cached-id
+  [state : TcMacroState]
+  [decls : (& ast.AstDeclList)]
+  [current-module-id : i64]
+  [qualifier-id : i64]) : TcMaybeNameId
+  (macro-alias-cache-index-ensure! state decls)
   (let
     [cached : i64 (macro-alias-cache-get state current-module-id qualifier-id)]
     (cond
@@ -153126,6 +152961,10 @@
         (& expanded)
         (tc-macro-call-site-state-active-path-id
           (tc-job-state-macro-call-sites (tc-context-job-state ctx))))]
+    (macro-restore-module-owner!
+      (tc-context-macro-state ctx)
+      (& expanded)
+      (&mut paths))
     (Ok expanded paths)))
 
 ;: The alias of an import; -1 for a flat one, a macro import without `as` or a
@@ -153939,6 +153778,10 @@
                                         (tc-macro-call-site-state-active-path-id
                                           (tc-job-state-macro-call-sites
                                             (tc-context-job-state call-ctx))))]
+                                    (macro-restore-module-owner!
+                                      (tc-context-macro-state call-ctx)
+                                      (& expanded)
+                                      (&mut expanded-paths))
                                     (try
                                       (macro-admit-target!
                                         call-ctx
@@ -154553,17 +154396,11 @@
       (let
         [path : String (ast.ast-decl-path-list-get (& paths) index "")]
         [owned-path : String (string.copy (& path))]
-        (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+        (ast.ast-decl-path-list-push-row-as!
           (&mut out)
           owned-path
-          (ast.ast-decl-path-list-owner-id
-            (& paths)
-            index
-            cbi.compiler-builtin-id-fix-empty)
-          (ast.ast-decl-path-list-provenance-id
-            (& paths)
-            index
-            cbi.compiler-builtin-id-fix-empty))))
+          (& paths)
+          index)))
     out))
 
 ;; Copy the only values allowed to cross the macro scratch boundary into the
@@ -155724,17 +155561,10 @@
                 (&mut out)
                 (& decls.slots)
                 (+ decls.offset index))
-              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+              (ast.ast-decl-path-list-push-row-from!
                 (&mut out-paths)
-                (ast.ast-decl-path-list-get (& paths) index "")
-                (ast.ast-decl-path-list-owner-id
-                  (& paths)
-                  index
-                  cbi.compiler-builtin-id-fix-empty)
-                (ast.ast-decl-path-list-provenance-id
-                  (& paths)
-                  index
-                  cbi.compiler-builtin-id-fix-empty)))
+                (& paths)
+                index))
             (begin
               ;; Each kept run keeps its rows' source positions.
               (when
@@ -156712,12 +156542,9 @@
     [alias-retained? : bool
       (macro-alias-cache-segmented-current? (tc-context-job-state cur-ctx) 0)]
     ;; Existing symbol handles and their cached owner names remain stable
-    ;; across an append-only splice. The one-entry type lookup also caches a
-    ;; missing result, so additions invalidate that entry alone. Cloneability
-    ;; is reset at expansion entry and populated only after expansion; a
-    ;; per-splice reset cannot change its state.
-    (tc-resolve-type-name-cache-reset-for-state!
-      (tc-job-state-nominal-cache (tc-context-job-state cur-ctx)))
+    ;; across an append-only splice. Cloneability is reset at expansion entry
+    ;; and populated only after expansion; a per-splice reset cannot change
+    ;; its state.
     ;; Retain only the exact segmented alias relation when the splice preserved
     ;; every proof stamp and declaration event. Every other derived cache keeps
     ;; its independent invalidation, including flat-program indexes on fallback.
@@ -156729,6 +156556,7 @@
       (macro-import-derived-cache-reset-except-alias! state)
       (macro-import-derived-cache-reset-for-state! state))
     (tc-job-state-reset-derived-caches! (tc-context-job-state cur-ctx))
+    (tc-name-type-table-pause! (tc-context-job-state cur-ctx) true)
     ;; Do not reset ctfe-module-macro-export here: the export set is stable
     ;; across the splice (additive-inert) and is owned by macro-live-prescan-
     ;; ensure!, which repopulates it when the prescan is recomputed. Clearing it
@@ -156808,6 +156636,9 @@
                   ;; returned to the continuing walk refers to the
                   ;; replaced symbol/registry generation.
                   (macro-live-symbols-reclaim-retired! state)
+                  (tc-name-type-table-pause!
+                    (tc-context-job-state cur-ctx)
+                    false)
                   (Ok
                     (tc-context-with-module-id next-ctx module module-id)
                     top-env)]
@@ -159301,6 +159132,10 @@
                     (macro-expand-decls-share-run! walk-state (+ run 1))
                     (set! cur-module (tc-env-key-name-text next-module))
                     (set! cur-module-id next-module)
+                    (tc-macro-walk-set!
+                      macro-state
+                      macro-active-module-owner-id
+                      decl-owner-id)
                     (set! cur-module-prov-id decl-provenance-id))]
                 [_
                   (cond
@@ -159401,6 +159236,7 @@
                                           (macro-decl-module-import-placeholder?
                                             (macro-segmented-program-current-decl
                                               state))))]
+                                    (tc-name-type-table-pause! walk-state true)
                                     (match (let
                                       [extend-result : ResultTcEnv
                                         (macro-extend-top-env-with-module-marker
@@ -160120,16 +159956,6 @@
   (program ast.AstProgram)
   (paths ast.AstDeclPathList))
 
-(define (macro-cycle-path-push-from!
-  [out : (&mut out ast.AstDeclPathList)]
-  [paths : (& paths ast.AstDeclPathList)]
-  [index : i64]) : unit
-  (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-    out
-    (ast.ast-decl-path-list-get paths index "")
-    (ast.ast-decl-path-list-owner-id paths index -1)
-    (ast.ast-decl-path-list-provenance-id paths index -1)))
-
 ;; The loader flattens imports depth first and skips an import of a module it
 ;; is still loading, so in an import cycle the rest of that module, including
 ;; its declaration-generator calls, follows the importer's body. The expansion
@@ -160200,6 +160026,8 @@
             [out-paths : ast.AstDeclPathList
               (ast.ast-decl-path-list-with-capacity (+ count 8))]
             [moved : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 8)]
+            ;; The rows of the markers that govern `cur-module`, `scan-module`.
+            [cur-marker : i64 0]
             (set! cur-module cbi.compiler-builtin-id-fix-empty)
             (tc-cache-map-clear! (&mut entered))
             (for [index (iterator.range 0 count)]
@@ -160209,7 +160037,10 @@
                   (&mut out-decls)
                   (& decls.slots)
                   (+ decls.offset index))
-                (macro-cycle-path-push-from! (&mut out-paths) paths index)
+                (ast.ast-decl-path-list-push-row-from!
+                  (&mut out-paths)
+                  paths
+                  index)
                 (let
                   [next-module : i64
                     (ast.ast-decl-list-module-id-at decls index -1)]
@@ -160221,6 +160052,7 @@
                   (if (>= next-module 0)
                     (begin
                       (set! cur-module next-module)
+                      (set! cur-marker index)
                       (tc_i64_i64_map.insert-ref! (&mut entered) next-module 1))
                     (when
                       (and
@@ -160229,13 +160061,16 @@
                         (tc_i64_i64_map.contains? (& entered) target))
                       (let
                         [scan-module : i64 cur-module]
+                        [scan-marker : i64 cur-marker]
                         [framed? : bool false]
                         (for [later (iterator.range (+ index 1) (+ last 1))]
                           (let
                             [later-module : i64
                               (ast.ast-decl-list-module-id-at decls later -1)]
                             (if (>= later-module 0)
-                              (set! scan-module later-module)
+                              (begin
+                                (set! scan-module later-module)
+                                (set! scan-marker later))
                               (when
                                 (and
                                   (= scan-module target)
@@ -160247,16 +160082,16 @@
                                   (ast.ast-decl-list-push
                                     (&mut out-decls)
                                     (ast.ast-decl-module-id target))
-                                  (macro-cycle-path-push-from!
+                                  (ast.ast-decl-path-list-push-row-from!
                                     (&mut out-paths)
                                     paths
-                                    later)
+                                    scan-marker)
                                   (set! framed? true))
                                 (ast.ast-decl-list-push-from
                                   (&mut out-decls)
                                   (& decls.slots)
                                   (+ decls.offset later))
-                                (macro-cycle-path-push-from!
+                                (ast.ast-decl-path-list-push-row-from!
                                   (&mut out-paths)
                                   paths
                                   later)
@@ -160269,10 +160104,10 @@
                           (ast.ast-decl-list-push
                             (&mut out-decls)
                             (ast.ast-decl-module-id cur-module))
-                          (macro-cycle-path-push-from!
+                          (ast.ast-decl-path-list-push-row-from!
                             (&mut out-paths)
                             paths
-                            index))))))))
+                            cur-marker))))))))
             (MacroCycleGeneratorOrder
               true
               (ast.ast-program out-decls)
@@ -160555,7 +160390,7 @@
       (let
         [decl-path : String (ast.ast-decl-path-list-get paths index "")]
         [decl-owner-id : i64
-          (ast.ast-decl-path-list-owner-id paths index empty)]
+          (ast.ast-decl-path-list-marker-owner-id paths decls index)]
         (when
           (and
             (!= decl-owner-id bound-owner)
@@ -160744,7 +160579,6 @@
         [out-decls : ast.AstDeclList (ast.ast-decl-list-with-capacity n)]
         [out-paths : ast.AstDeclPathList
           (ast.ast-decl-path-list-with-capacity n)]
-        [empty : i64 cbi.compiler-builtin-id-fix-empty]
         [skip? : bool false]
         (for [i (iterator.range 0 n)]
           (let
@@ -160758,11 +160592,10 @@
                 (&mut out-decls)
                 (& decls.slots)
                 (+ decls.offset i))
-              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+              (ast.ast-decl-path-list-push-row-from!
                 (&mut out-paths)
-                (ast.ast-decl-path-list-get (& paths) i "")
-                (ast.ast-decl-path-list-owner-id (& paths) i empty)
-                (ast.ast-decl-path-list-provenance-id (& paths) i empty)))))
+                (& paths)
+                i))))
         (Ok out-decls out-paths)))))
 
 (define (macro-materialize-generated-import-with-provenance
@@ -160967,6 +160800,9 @@
                         decl-path
                         decl-provenance-id
                         decl-owner-id
+                        (tc-macro-walk-field
+                          (tc-job-state-macro-state job-state)
+                          macro-active-module-owner-id)
                         alias
                         (& imported-decls)
                         (ast.ast-decl-path-list-new))]
@@ -160976,7 +160812,9 @@
                       (macro-set-prov! (&mut tail-paths) 0 module-prov-id))
                     (Ok
                       (macro-decl-list-append imported-decls tail-decls)
-                      (macro-decl-path-list-append imported-paths tail-paths)
+                      (cload.compiler-load-decl-path-list-append-onto
+                        (& imported-paths)
+                        tail-paths)
                       next-seen))]
                 [(Err diag)
                   ;; Keep the dependency's primary error and attach the actual
@@ -161120,11 +160958,10 @@
                   (&mut out)
                   (& input.slots)
                   (+ input.offset i))
-                (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                (ast.ast-decl-path-list-push-row-from!
                   (&mut out-paths)
-                  (ast.ast-decl-path-list-get (& paths) i "")
-                  (ast.ast-decl-path-list-owner-id (& paths) i -1)
-                  (ast.ast-decl-path-list-provenance-id (& paths) i -1))))
+                  (& paths)
+                  i)))
             (let
               [failure : String (tli_hydrate.tli-deferred-failure addr)]
               (when
@@ -165020,18 +164857,13 @@
             [(ResultTcField.Err _) (return empty)])]
         ;; A field of a view is itself a view (a Copy part of the view's
         ;; copy, or a view of a move-only part); a part a view cannot tag
-        ;; keeps the struct unshaped. A container whose class carries no loan
-        ;; (an arena region tag, which the graph erases) is the owned struct,
-        ;; whose parts are its own (#9509).
+        ;; keeps the struct unshaped.
         [field-ty : ast.AstType
           (tc-project-from-region-container (deref container) selected.type)]
         [_view-part : unit
           (when
             (and
               view?
-              (match container
-                [(ast.AstType.Region _ _) true]
-                [_ false])
               (not (tc-type-copyable-ref? ctx (& field-ty)))
               (not
                 (tc-selected-view-type?
@@ -165182,8 +165014,17 @@
       (match (typed.typed-type-value-at! store lease container)
         [(typed.TypedTypeValueResult.Ok value) (tc-resolve-type ctx value)]
         [(typed.TypedTypeValueResult.Err _) ast.AstType.Never])]
-    ;; Whether the container's class carries loans (a reference, view or holder).
-    [view? : bool (> (array-ref table.classes container).reference 0)]
+    ;; Whether the container is a view. An arena's region tag, which the graph
+    ;; erases, makes none: the value there is the owned struct, whose parts are
+    ;; its own (#9509), also when it holds loans (#12965).
+    [view? : bool
+      (and
+        (> (array-ref table.classes container).reference 0)
+        (or
+          (= (array-ref store.types container).view (typed.typed-view-loan))
+          (match (tc-selected-canonical-type-in ctx (& table.arena-regions) ty)
+            [(ast.AstType.Region _ _) true]
+            [_ false])))]
     ;; A region-tagged view of a struct has the struct's fields as views.
     [stripped : ast.AstType (tc-selected-layout-type ctx (& ty))]
     (match stripped
@@ -165906,14 +165747,22 @@
         limits)]
     (match first
       [(ownership_normalize.OwnershipNormalizeResult.Err failure)
-        (if (unsafe
-          (!= (deref flow).moves 0))
-          (ownership_normalize.OwnershipNormalizeResult.Err failure)
-          (begin
-            ;; The body may fail only for moves its calls do not make.
+        (let
+          [mode : i64
             (unsafe
-              (set! (deref flow).moves 1))
+              (deref flow).moves)]
+          (if (and (!= mode 0) (!= mode 4))
+            (ownership_normalize.OwnershipNormalizeResult.Err failure)
             (let
+              ;; The body may fail only for moves its calls do not make, or make
+              ;; only if C code calls back a function value that keeps them.
+              [_ : unit
+                (unsafe
+                  (set!
+                    (deref flow).moves
+                    (if (= mode 0)
+                      1
+                      3)))]
               [plain : ownership_normalize.OwnershipNormalizeResult
                 (tc-selected-normalize-body-once
                   ctx
@@ -165923,10 +165772,14 @@
                   return-type
                   limits)]
               (unsafe
-                (set! (deref flow).moves 0)
+                (set! (deref flow).moves mode)
                 (match (& plain)
                   [(ownership_normalize.OwnershipNormalizeResult.Ok _)
-                    (set! (deref flow).failed true)]
+                    (if (= mode 0)
+                      (set! (deref flow).failed true)
+                      (tc-arena-store-assume!
+                        (tc-global-call-effects-ensure! ctx)
+                        -1))]
                   [_ unit]))
               plain)))]
       [_ first])))
@@ -166665,7 +166518,7 @@
               (not (tc-call-flow-end? ctx cleanup))
               (or
                 (= mode 0)
-                (tc-call-flow-keeps? ctx (&mut facts) cleanup (No) 1)))
+                (tc-call-flow-keeps? ctx (&mut facts) mode cleanup (No))))
             (set! (array-ref out (+ (* 6 store.call-count) at)) 1)))))
     out))
 
@@ -166723,8 +166576,8 @@
       (set!
         (deref flow).moves
         (if (= kind 1)
-          2
-          3))
+          4
+          2))
       (arena.tl_arena_set enclosing))))
 
 ;; Fill in call record `record`, of occurrence `node`.
@@ -166762,7 +166615,7 @@
           [functions : i64 0]
           ;; The scan follows each call that is given content of an arena.
           [kind : i64
-            (if (and (= mode 2) (>= callee 0) (< callee indirect))
+            (if (and (>= mode 3) (>= callee 0) (< callee indirect))
               (array-ref c.collected callee)
               3)]
           [known? : bool (= kind 1)]
@@ -166816,7 +166669,7 @@
           (set!
             (array-ref out (* 6 record))
             (if known?
-              (bit-and fits (tc-call-flow-fact c callee tc-flow-result -1))
+              (bit-and fits (tc-call-flow-fact c mode callee tc-flow-result -1))
               fits))
           (let
             [site : i64 (tc-call-flow-site ctx c store node)]
@@ -166829,17 +166682,20 @@
               (cond
                 [(and
                     (not known?)
-                    (= mode 2)
+                    (>= mode 3)
                     (= callee indirect)
-                    (not (tc-call-flow-site-keeps? c site)))
+                    (not (tc-call-flow-site-keeps? c mode site)))
                   0]
                 [(not known?)
                   (if (= functions 0)
                     (bit-not owners)
                     -1)]
-                [(tc-call-flow-passes? ctx c store node callee functions) -1]
+                [(tc-call-flow-passes? ctx c mode store node callee functions)
+                  -1]
                 [else
-                  (bit-and (tc-call-flow-fact c callee 0 held) (bit-not owners))])]
+                  (bit-and
+                    (tc-call-flow-fact c mode callee 0 held)
+                    (bit-not owners))])]
             ;; Where a type names the arena selected, the arena-store queries
             ;; answer for what the callee keeps of its own.
             [own? : bool
@@ -166860,7 +166716,7 @@
                   own?
                   (or
                     (= mode 0)
-                    (!= (bit-and (tc-flow-get c site sink) seen) 0)))
+                    (!= (bit-and (tc-call-flow-get c mode site sink) seen) 0)))
                 (set! flags (bit-or flags (shl 2 sink)))))
             (when
               (and (= callee indirect) (!= kept 0))
@@ -166870,7 +166726,7 @@
           (set!
             (array-ref out (+ (* 6 record) 2))
             (if known?
-              (tc-call-flow-fact c callee 1 held)
+              (tc-call-flow-fact c mode callee 1 held)
               held))
           (set! (array-ref out (+ (* 6 record) 3)) written)
           (set! (array-ref out (+ (* 6 record) 4)) handles))]
@@ -166890,27 +166746,43 @@
         [_ -1])]
     [(typed.TypedSyntax.Generated) -1]))
 
+;; `tc-flow-get`, by what the checks take calls to move in `mode`.
+(define (tc-call-flow-get
+  [c : (& c TcGlobalEffectCollector)]
+  [mode : i64]
+  [key : i64]
+  [role : i64]) : i64
+  (bit-or
+    (tc-flow-get c key role)
+    (if (and (= mode 4) (= role 0))
+      (tc-flow-get c key tc-flow-foreign)
+      0)))
+
 ;; Whether the scan found that the call with flow key `site`, of a function value,
 ;; may keep content, or put it in the captures of a lambda of this body.
 (define (tc-call-flow-site-keeps?
   [c : (& c TcGlobalEffectCollector)]
+  [mode : i64]
   [site : i64]) : bool
   (or
     (= site -1)
     (!=
       (bit-and
-        (bit-or (tc-flow-get c site 0) (tc-flow-get c site tc-flow-called))
+        (bit-or
+          (tc-call-flow-get c mode site 0)
+          (tc-flow-get c site tc-flow-called))
         (bit-not (bit-or tc-flow-own tc-flow-seen)))
       0)))
 
 ;; Which of the parameters `held` have content in `role` of `callee`.
 (define (tc-call-flow-fact
   [c : (& c TcGlobalEffectCollector)]
+  [mode : i64]
   [callee : i64]
   [role : i64]
   [held : i64]) : i64
   (let
-    [origin : i64 (tc-flow-get c callee role)]
+    [origin : i64 (tc-call-flow-get c mode callee role)]
     (if (= (bit-and origin tc-flow-unknown) 0)
       (bit-and origin held)
       held)))
@@ -166928,13 +166800,14 @@
     [_ false]))
 
 ;; Whether `function` (`tc-flow-function`), else some function value of type
-;; `ty`, may put content it is given or captured in a role up to `last`.
+;; `ty`, may keep content it is given or captured, or store it through an
+;; argument.
 (define (tc-call-flow-keeps?
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
+  [mode : i64]
   [function : i64]
-  [ty : ast.AstMaybeType]
-  [last : i64]) : bool
+  [ty : ast.AstMaybeType]) : bool
   (if (= function -1)
     (tc-flow-value-keeps? ctx ty 1 true)
     (begin
@@ -166943,11 +166816,11 @@
           (!= (tc-flow-kind! ctx c function) 1)
           (!= (tc-flow-get c function tc-flow-called) 0))
         (return true))
-      (for [role (iterator.range 0 (+ last 1))]
+      (for [role (iterator.range 0 2)]
         (when
           (!=
             (bit-and
-              (tc-flow-get c function role)
+              (tc-call-flow-get c mode function role)
               (bit-or tc-flow-unknown (- tc-flow-owner 1)))
             0)
           (return true)))
@@ -166958,12 +166831,13 @@
 (define (tc-call-flow-passes?
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
+  [mode : i64]
   [store : (& store typed.TypedStore)]
   [node : i64]
   [callee : i64]
   [functions : i64]) : bool
   (let
-    [called : i64 (tc-call-flow-fact c callee tc-flow-called functions)]
+    [called : i64 (tc-call-flow-fact c mode callee tc-flow-called functions)]
     (for [at
       (iterator.range
         0
@@ -166988,14 +166862,14 @@
             (tc-call-flow-keeps?
               ctx
               c
+              mode
               passed
               (Some
                 (tc-type-strip-region-ref
                   (&
                     (array-ref
                       store.types
-                      (array-ref store.occurrences child).type.handle.index).value)))
-              1)
+                      (array-ref store.occurrences child).type.handle.index).value))))
             (return true)))))
     false))
 
@@ -167213,7 +167087,7 @@
                     where))]))
           (cond
             [(or (= diagnostic.status 4) (= diagnostic.status 8))
-              (tc-selected-with-owner-moved-help diagnostic.status)]
+              (tc-selected-with-owner-moved-help diagnostic.status false)]
             [(= diagnostic.exit -2)
               "store a whole new value into the owner, or move the part before the owner moves"]
             [invalidate?
@@ -167742,23 +167616,32 @@
           name)
         (tc-safe-invalidation-cleanup-owner-help)))))
 
-(define (tc-selected-with-owner-moved-message [name : (& str)] [status : i64]) : String
+(define (tc-selected-with-owner-moved-message
+  [name : (& str)]
+  [status : i64]
+  [ended? : bool]) : String
   (if (= status 4)
     (tc-move-cleanup-owner-exit-message name)
     (str_cat.str-cat
       (cdiag.compiler-diagnostic-typecheck-tag (ResourceOwnership))
       "typecheck: cleanup owner `"
       name
-      "` is not whole where its scope cleans it")))
+      (if ended?
+        "` ended before its scope cleans it"
+        "` is not whole where its scope cleans it"))))
 
-(define (tc-selected-with-owner-moved-help [status : i64]) : String
-  (if (= status 4)
-    (tc-move-help)
-    "put the moved part back before the scope ends, or pass the whole owner by name as a call argument"))
+(define (tc-selected-with-owner-moved-help [status : i64] [ended? : bool]) : String
+  (cond
+    [(= status 4) (tc-move-help)]
+    [ended?
+      "end the arena or phase it belongs to after this scope, or first pass the owner by name to a function that takes it"]
+    [else
+      "put the moved part back before the scope ends, or pass the whole owner by name as a call argument"]))
 
 ;; A `with` owner moved out before its scope's cleanup (obligation status 4),
 ;; or a move-aware one (as `for` binds an item) not whole where its scope
-;; cleans it (8), at the move, in the legacy move checker's wording and labels.
+;; cleans it (8), at the move or the end of the arena or phase it belongs to, in
+;; the legacy move checker's wording and labels.
 (define (tc-selected-with-owner-moved-failure
   [ctx : TcContext]
   [name : (& str)]
@@ -167771,26 +167654,35 @@
           move.move.expansion
           (tc-rich-error-two-secondaries
             (tc-selected-source-span (& move.move))
-            (& (tc-selected-with-owner-moved-message name diagnostic.status))
-            (tc-selected-with-owner-moved-help diagnostic.status)
+            (&
+              (tc-selected-with-owner-moved-message
+                name
+                diagnostic.status
+                move.ended?))
+            (tc-selected-with-owner-moved-help diagnostic.status move.ended?)
             (tc-selected-source-span (& diagnostic.bound))
             (str_cat.str-cat
               "cleanup owner `"
               name
               "` is bound for this with scope here")
             (tc-selected-source-span (& move.move))
-            (str_cat.str-cat
-              "move of `"
-              (tc-selected-path-text ctx move.name (& move.moved-fields))
-              "` happened here"))))]
+            (if (and move.ended? (= diagnostic.status 8))
+              (str_cat.str-cat
+                "the arena or phase `"
+                name
+                "` belongs to ends here")
+              (str_cat.str-cat
+                "move of `"
+                (tc-selected-path-text ctx move.name (& move.moved-fields))
+                "` happened here")))))]
     [(ownership_normalize.NormalizeMoveDiagnosticResult.No)
       (ResultTcUnit.Err
         (tc-selected-expansion-framed
           diagnostic.source.expansion
           (tc-rich-error-with-help
             (tc-selected-source-span (& diagnostic.source))
-            (tc-selected-with-owner-moved-message name diagnostic.status)
-            (tc-selected-with-owner-moved-help diagnostic.status))))]))
+            (tc-selected-with-owner-moved-message name diagnostic.status false)
+            (tc-selected-with-owner-moved-help diagnostic.status false))))]))
 
 ;; Temporary checked bridge from the context's explicit source session to the
 ;; installed full intern state. Owner AND generation must agree before creating
@@ -169264,7 +169156,8 @@
       summary
       ""
       cbi.compiler-builtin-id-fix-empty
-      (tc-empty-module-local-env-cache))))
+      (&
+        (tc-check-indexes-fill! ctx decls paths 0 (ast.ast-decl-list-len decls))))))
 
 (define (tc-check-decls-with-prefix-hit-core
   [ctx : TcContext]
@@ -169281,6 +169174,7 @@
   (let
     [total : i64 (ast.ast-decl-list-len decls)]
     [start : i64 (cond [(<= count 0) 0] [(>= count total) total] [else count])]
+    [inert-runs (tc-check-indexes-fill! ctx decls paths start total)]
     (tc-check-decls-with-paths-in-module
       ctx
       top-env
@@ -169291,7 +169185,7 @@
       summary
       module
       module-id
-      (tc-empty-module-local-env-cache))))
+      (& inert-runs))))
 
 (define (tc-check-decls-with-prefix-miss
   [prefix-cache : (& TcPrefixSnapshotCacheState)]
@@ -169312,6 +169206,7 @@
       [total : i64 (ast.ast-decl-list-len decls)]
       [prefix-end : i64
         (cond [(<= count 0) 0] [(>= count total) total] [else count])]
+      [inert-runs (tc-check-indexes-fill! ctx decls paths 0 total)]
       (match (tc-check-decls-with-paths-in-module
         ctx
         top-env
@@ -169322,7 +169217,7 @@
         (CompilerTypecheckSummary 0 0 0)
         ""
         cbi.compiler-builtin-id-fix-empty
-        (tc-empty-module-local-env-cache))
+        (& inert-runs))
         [(Ok prefix-summary)
           (begin
             (tc-prefix-snapshot-cache-store-persistent-for-state
@@ -169345,7 +169240,7 @@
               prefix-summary
               module
               module-id
-              (tc-empty-module-local-env-cache)))]
+              (& inert-runs)))]
         ;; Prefix snapshots only store successful summaries. If an imported
         ;; prefix is invalid, rerun the complete walk so diagnostic recovery can
         ;; continue through later imports and the entry source.
@@ -169748,30 +169643,20 @@
     [(Import _ _) true]
     [_ false]))
 
-;; `count` is the number of declarations stepped over, or -1 when the module
-;; must be entered and checked instead.
-(defstruct TcInertRunSkip
-  (count i64)
-  (summary CompilerTypecheckSummary))
-
-;; Step over the declarations that follow the marker of MODULE-ID, up to the
-;; next module marker, when the module is inert: each still counts in the
-;; summary and keeps its checked-let ordinal.
-(define (tc-check-decls-skip-inert-run
+;; The number of declarations that follow the marker of MODULE-ID, up to the
+;; next module marker, when the module is inert, or -1 when it must be entered
+;; and checked.
+(define (tc-inert-run-count
   [ctx : TcContext]
   [module-id : i64]
   [decls : (& decls ast.AstDeclList)]
   [paths : (& paths ast.AstDeclPathList)]
   [marker-index : i64]
-  [end : i64]
-  [summary : CompilerTypecheckSummary]) : TcInertRunSkip
+  [end : i64]) : i64
   (let
-    [facts : TcCheckedLetBindingFactState
-      (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
     [prov : i64 (tc-tli-hydrated-module-provenance-id ctx module-id)]
-    [run-summary : CompilerTypecheckSummary summary]
     [first : i64 (+ marker-index 1)]
-    [run-end : i64 0]
+    [count : i64 0]
     (unless
       (and
         (>= prov 0)
@@ -169780,20 +169665,82 @@
           (tc-semantic-observer-expression-active?
             (tc-context-semantic-observer ctx)))
         (not (macro-segmented-program-active? (tc-context-job-state ctx)))
-        (not (tc-checked-let-binding-facts-complete-required? facts)))
-      (return (TcInertRunSkip -1 run-summary)))
-    (while (< (+ first run-end) end)
-      (match (ast.ast-decl-list-ref-borrowed decls (+ first run-end))
-        [(Module _) (break)]
+        (not
+          (tc-checked-let-binding-facts-complete-required?
+            (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx)))))
+      (return -1))
+    (while (< (+ first count) end)
+      (match (ast.ast-decl-list-ref-borrowed decls (+ first count))
+        [(Module _) (return count)]
         [_
           (if (and
             (=
-              (ast.ast-decl-path-list-provenance-id paths (+ first run-end) -1)
+              (ast.ast-decl-path-list-provenance-id paths (+ first count) -1)
               prov)
             (tc-hydrated-decl-check-inert?
-              (ast.ast-decl-list-ref-borrowed decls (+ first run-end))))
-            (+= run-end 1)
-            (return (TcInertRunSkip -1 run-summary)))]))
+              (ast.ast-decl-list-ref-borrowed decls (+ first count))))
+            (+= count 1)
+            (return -1))]))
+    count))
+
+;; Build what every body reads and none owns, before the first body of
+;; [START, END) is checked: the module declaration index, the bare variant and
+;; enum indexes, the import alias index, and the view of each module the walk
+;; enters.
+;; An inert module's view is left to the first body that asks for it. A view
+;; that cannot be built is reported by the walk, at the module's marker.
+;; Returns, by the declaration index of each inert module's marker, one more
+;; than the number of declarations the walk steps over; 0 elsewhere.
+(define (tc-check-indexes-fill!
+  [ctx : TcContext]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
+  [start : i64]
+  [end : i64]) : (__tl_dyn-array i64)
+  (let
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    [runs : (__tl_dyn-array i64)
+      (__tl_make-array i64 (ast.ast-decl-list-len decls))]
+    [index : i64 start]
+    (tc-module-decl-index-ensure! state decls)
+    (tc-bare-variant-index-ensure! ctx)
+    (tc-program-enum-index-ensure! decls)
+    (macro-alias-cache-index-ensure! state decls)
+    (while (< index end)
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module module-id)
+          (let
+            [inert : i64
+              (tc-inert-run-count ctx module-id decls paths index end)]
+            (if (>= inert 0)
+              (begin
+                (set! (array-ref runs index) (+ inert 1))
+                (+= index inert))
+              (match (tc-hygiene-definition-env-id-inner
+                ctx
+                (tc-env-key-name-text module-id)
+                module-id)
+                [(Ok _) unit]
+                [(Err _) (return runs)])))]
+        [_ unit])
+      (+= index 1))
+    runs))
+
+;; Step over the RUN-END declarations that follow the marker of the inert
+;; module MODULE-ID: each still counts in the summary and keeps its checked-let
+;; ordinal.
+(define (tc-check-decls-skip-inert-run
+  [ctx : TcContext]
+  [module-id : i64]
+  [decls : (& decls ast.AstDeclList)]
+  [marker-index : i64]
+  [run-end : i64]
+  [summary : CompilerTypecheckSummary]) : CompilerTypecheckSummary
+  (let
+    [facts : TcCheckedLetBindingFactState
+      (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [run-summary : CompilerTypecheckSummary summary]
+    [first : i64 (+ marker-index 1)]
     (for [count (iterator.range 0 run-end)]
       (let
         [decl-index : i64 (+ first count)]
@@ -169808,7 +169755,7 @@
     (tc-poison-observation-reset!)
     (tc-nominal-owner-cache-reset-for-job! (tc-context-job-state ctx))
     (tc-macro-helper-env-cache-reset! (tc-context-macro-state ctx))
-    (TcInertRunSkip run-end run-summary)))
+    run-summary))
 
 (define (tc-check-decls-with-paths-in-module
   [ctx : TcContext]
@@ -169820,9 +169767,9 @@
   [summary : CompilerTypecheckSummary]
   [module : String]
   [module-id : i64]
-  [cache : TcModuleLocalEnvCache]) : ResultCompilerTypecheck
-  (match (tc-module-local-env-cached-id ctx top-env module module-id cache)
-    [(Ok local-env next-cache)
+  [inert-runs : (& (__tl_dyn-array i64))]) : ResultCompilerTypecheck
+  (match (tc-hygiene-definition-env-id-inner ctx module module-id)
+    [(Ok local-env)
       (tc-check-decls-with-paths-in-module-env
         ctx
         top-env
@@ -169833,7 +169780,7 @@
         summary
         module
         module-id
-        next-cache
+        inert-runs
         local-env
         (tc-hygiene-global-env local-env))]
     [(Err message)
@@ -170217,7 +170164,7 @@
   [summary : CompilerTypecheckSummary]
   [module : String]
   [module-id : i64]
-  [cache : TcModuleLocalEnvCache]
+  [inert-runs : (& (__tl_dyn-array i64))]
   [local-env : TcTypeEnv]
   [global-env : TcTypeEnv]) : ResultCompilerTypecheck
   ;; This walks every expanded top-level declaration during self-compile.
@@ -170235,7 +170182,6 @@
     [sum : CompilerTypecheckSummary summary]
     [mid : i64 module-id]
     [cur-module : String (string.copy module)]
-    [cur-cache : TcModuleLocalEnvCache cache]
     [le : TcTypeEnv local-env]
     [ge : TcTypeEnv global-env]
     [pn : TcPoisonNameList
@@ -170311,26 +170257,24 @@
               (when (> tile.len 0) (set! flush? true) (continue))
               (tc-context-capture-active-pools! ctx)
               (let
-                [run : TcInertRunSkip
-                  (tc-check-decls-skip-inert-run
-                    ctx
-                    next-module
-                    decls
-                    paths
-                    ci
-                    end
-                    sum)]
-                (if (>= run.count 0)
+                [run : i64 (array-ref inert-runs ci)]
+                (if (> run 0)
                   (begin
-                    (set! ci (+ ci 1 run.count))
-                    (set! sum run.summary))
-                  (match (tc-module-local-env-cached-id
+                    (set!
+                      sum
+                      (tc-check-decls-skip-inert-run
+                        ctx
+                        next-module
+                        decls
+                        ci
+                        (- run 1)
+                        sum))
+                    (+= ci run))
+                  (match (tc-hygiene-definition-env-id-inner
                     ctx
-                    top-env
                     (tc-env-key-name-text next-module)
-                    next-module
-                    cur-cache)
-                    [(Ok next-local-env next-cache)
+                    next-module)
+                    [(Ok next-local-env)
                       (let
                         [entered : TcPoisonModuleEnv
                           (tc-poison-module-envs-enter!
@@ -170342,7 +170286,6 @@
                         (+= ci 1)
                         (set! cur-module (tc-env-key-name-text next-module))
                         (set! mid next-module)
-                        (set! cur-cache next-cache)
                         (set! ge entered.global-env)
                         (set! le entered.local-env))]
                     [(Err message)
