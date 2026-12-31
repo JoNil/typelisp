@@ -46,8 +46,8 @@ min_div_neg1_trap|all|-|tests/integration/min_div_neg1_trap.tl|135|-|-|-|expecte
 legacy_dotted_enum|all|-|tests/integration/legacy_dotted_enum_main.tl|42|-|-|legacy_dotted_enum_bridge.tl legacy_dotted_enum_provider.tl|-
 opt2_f32_mandelbrot_loop|all|-,0,2|tests/integration/opt2_f32_mandelbrot_loop.tl|42|-|-|-|-
 write_file_invalid_trap|all|-|tests/integration/write_file_invalid_trap.tl|134|-|-|-|expected-stderr:tl: write-file failed: io: not found: tests/integration/missing-parent-zzz/output.txt\n
-selfhost_argv_oob|all|-|tests/integration/selfhost_argv_oob.tl|134|-|-|-|expected-stderr:tl: @loc{stdlib/io.tl;8;      (panic "tl: argv index out of bounds\n")}: panic: tl: argv index out of bounds\n
-stdin_bytes_negative_trap|all|-|tests/integration/stdin_bytes_negative_trap.tl|134|-|-|-|expected-stderr:tl: @loc{stdlib/io.tl;22;  (when (< count 0) (panic "tl: stdin failed\n"))}: panic: tl: stdin failed\n
+selfhost_argv_oob|all|-|tests/integration/selfhost_argv_oob.tl|134|-|-|-|expected-stderr:tl: @loc{stdlib/io.tl;7;      (panic "tl: argv index out of bounds\n")}: panic: tl: argv index out of bounds\n
+stdin_bytes_negative_trap|all|-|tests/integration/stdin_bytes_negative_trap.tl|134|-|-|-|expected-stderr:tl: @loc{stdlib/io.tl;21;  (when (< count 0) (panic "tl: stdin failed\n"))}: panic: tl: stdin failed\n
 rem_zero_trap|all|-|tests/integration/rem_zero_trap.tl|135|-|-|-|expected-stderr:tl: $SRC:3:5: integer division or remainder error: dividend=1 divisor=0\n
 shl_count_width_trap|all|-,2|tests/integration/shl_count_width_trap.tl|129|-|-|-|expected-stderr:tl: $SRC:3:5: shift count out of range: count=64 width=32\n
 shr_u64_high_count_trap|all|2,-|tests/integration/shr_u64_high_count_trap.tl|129|-|-|-|expected-stderr:tl: $SRC:3:5: shift count out of range: count=18446744073709551615 width=64\n
@@ -75,7 +75,7 @@ serialize_module_scopes|all|0,1,2|tests/integration/serialize_module_scopes.tl|4
 legacy_box_get_public_deref|all|0,1,2|tests/integration/legacy_box_get_public_deref.tl|0|via-ref=[hello]\n|-|stdlib/io.tl|-
 legacy_box_get_owned_template|all|0,1,2|tests/integration/legacy_box_get_owned_template.tl|0|via-ref=[hello]\n|-|stdlib/io.tl|-
 legacy_box_get_owned_places|all|0,1,2|tests/integration/legacy_box_get_owned_places.tl|42|-|-|-|-
-divrem_addr_taken|all|0,1,2|tests/integration/divrem_addr_taken.tl|135|-|-|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:14:12: integer division or remainder error: dividend=10 divisor=0\n
+divrem_addr_taken|all|0,1,2|tests/integration/divrem_addr_taken.tl|135|-|-|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:14:9: integer division or remainder error: dividend=10 divisor=0\n
 induction_addr_taken|all|0,1,2|tests/integration/induction_addr_taken.tl|42|-|-|stdlib/io.tl stdlib/string.tl|-
 dynarray_loop_continue|all|0,1,2|tests/integration/dynarray_loop_continue.tl|13|-|-|-|-
 reborrow_reference_projection|all|0,1,2|tests/integration/reborrow_reference_projection.tl|42|-|-|-|-

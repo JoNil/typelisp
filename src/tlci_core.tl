@@ -689,11 +689,10 @@
   compiler-comptime-host-callback-expr-call
   compiler-comptime-host-callback-expr-shared-call1
   compiler-comptime-host-callback-commit-result
-  ;; Template source spans. The parser wraps every expression it reads in an
-  ;; `AstExpr.Spanned`, and the interpreted quasiquote reconstructs that
-  ;; wrapper around every template node it rebuilds, so a natively produced
-  ;; expansion only matches the interpreted one when it rebuilds the wrappers
-  ;; too. Both ops re-wrap the stack top and take the span in their
+  ;; Template source spans. The parser gives every expression it reads its
+  ;; span, and the interpreted quasiquote gives every template node it rebuilds
+  ;; the same one, so a natively produced expansion only matches the interpreted
+  ;; one when it does so too. Both ops give the stack top the span in their
   ;; immediates: `a` is the start line, `b` the start column, `c` the end line
   ;; and column packed `(line << 32) | column`. expr-span is the
   ;; template-origin form and always wraps. expr-span-unquoted covers a

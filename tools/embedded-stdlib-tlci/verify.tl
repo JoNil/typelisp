@@ -53,8 +53,8 @@
       (<= (* compressed-len 100) (* raw-len 40))
       (tlci_core.tlci-bytes-eq? (& raw) (& expanded)))))
 
-;; The expansion carries the template's `Spanned` wrappers, the way the
-;; interpreted quote leaves them, so the shape probe reads through them.
+;; A node of the expansion can be a `Spanned` view, the way the interpreted
+;; quote leaves it, so the shape probe reads through it.
 (define (embedded-verify-expr-get
   [pools : compiler_ast_types.AstNodePoolContext]
   [node : i64]) : compiler_ast_types.AstExpr

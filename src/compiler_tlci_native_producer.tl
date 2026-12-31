@@ -1366,13 +1366,13 @@
   (native-walked-node! context node "template-node:")
   (native-template-spanned-ops context params node ops ops-count))
 
-;; The parser wraps every expression it reads, and `ctfe-quote-expr` rebuilds
-;; that wrapper around every template node it reconstructs. A native expansion
-;; that dropped the wrappers handed lowering a differently spanned tree than
-;; the interpreted one -- same instructions, different located runtime-abort
-;; sites -- so rebuild each wrapper here in the same order and leave the node
-;; kinds themselves to `native-template-ops-inner`. A MacroExpansion
-;; wrapper stays transparent, as the reconstruction has always treated it.
+;; `ctfe-quote-expr` puts every template node it reconstructs at the node's own
+;; span. A native expansion that dropped the spans handed lowering a differently
+;; spanned tree than the interpreted one -- same instructions, different located
+;; runtime-abort sites -- so give each node its span here in the same order and
+;; leave the node kinds themselves to `native-template-ops-inner`. A
+;; MacroExpansion marker stays transparent, as the reconstruction has always
+;; treated it.
 (define (native-template-spanned-ops
   [context : (& context TlciNativeSourceContext)]
   [params : (& params ast.AstMacroParamList)]
@@ -1380,11 +1380,21 @@
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (match (ast.ast-node-pool-context-expr-get context.pools node)
-    [(Spanned inner span)
+  (match (ast.ast-node-pool-context-expr-direct-span (& context.pools) node)
+    [(Some span)
       (let
+        [wrapped : i64
+          (match (ast.ast-node-pool-context-expr-get context.pools node)
+            [(Spanned inner _) inner]
+            [_ -1])]
+        [inner : i64
+          (if (>= wrapped 0)
+            wrapped
+            node)]
         [inner-opened : i64
-          (native-template-spanned-ops context params inner ops ops-count)]
+          (if (>= wrapped 0)
+            (native-template-spanned-ops context params inner ops ops-count)
+            (native-template-ops-inner context params node ops ops-count))]
         (if (< inner-opened 0)
           -1
           (begin
@@ -1401,9 +1411,11 @@
                   (shl (ast.ast-source-span-end-line span) 32)
                   (ast.ast-source-span-end-col span))))
             (+ inner-opened 1))))]
-    [(MacroExpansion inner _ _)
-      (native-template-spanned-ops context params inner ops ops-count)]
-    [_ (native-template-ops-inner context params node ops ops-count)]))
+    [(No)
+      (match (ast.ast-node-pool-context-expr-get context.pools node)
+        [(MacroExpansion inner _ _)
+          (native-template-spanned-ops context params inner ops ops-count)]
+        [_ (native-template-ops-inner context params node ops ops-count)])]))
 
 ;; Stage each child in order and skip the remaining operations on the first
 ;; unsupported child. Expansion retains the unrolled, straight-line staging.

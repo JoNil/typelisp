@@ -4344,8 +4344,8 @@
           (& (CapturedExpr value-node (Bool) pools)))
         list-name
         (& (CapturedExprList values pools)))]
-    [expr-var : ast.AstExpr (Var expr-name)]
-    [list-var : ast.AstExpr (Var list-name)]
+    [expr-var : i64 (ctfe.ctfe-ast-push env (Var expr-name))]
+    [list-var : i64 (ctfe.ctfe-ast-push env (Var list-name))]
     [foreign-pools : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new
         (& (ast_tests.ast-expr-node-pool-state-create 2))
@@ -4356,16 +4356,16 @@
       (ctfe.ctfe-node-pools-share-storage? pools pools)
       (not (ctfe.ctfe-node-pools-share-storage? pools foreign-pools))
       (match (ctfe.ctfe-eval-unquote-expr
-        (& expr-var)
-        (& expr-var)
+        expr-var
+        expr-var
         env
         (ctfe.ctfe-fuel-limit))
         [(Ok node ty _)
           (and (= node value-node) (ctfe.ctfe-type-eq (& ty) (& (Bool))))]
         [(Err _) false])
       (match (ctfe.ctfe-eval-unquote-splice
-        (& list-var)
-        (& list-var)
+        list-var
+        list-var
         env
         (ctfe.ctfe-fuel-limit))
         [(Ok quoted _)

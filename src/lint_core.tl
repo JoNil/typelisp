@@ -875,7 +875,7 @@
 
 ;: Sentinel span for a finding whose AST node carried no source location (a
 ;: synthesized or in-memory expression). Parsed ladders carry the span from
-;: their `AstExpr.Spanned` wrapper instead.
+;: their nodes instead.
 (define (lint-no-span) : ast.AstSourceSpan
   (ast.ast-source-span 0 0 0 0))
 
@@ -1444,10 +1444,27 @@
     (lint-name-case-upper-camel-suggestion (string.copy name))
     span))
 
+;: The source span of expression `id`, when it has one.
 (define (lint-no-effect-span-id [id : i64]) : ast.AstSourceSpan
   (match (ast.ast-expr-view-span id)
     [(No) (lint-no-span)]
     [(Some span) span]))
+
+;: The span of expression `id`, or that of the enclosing form, `outer`.
+(define (lint-span-or [id : i64] [outer : ast.AstSourceSpan]) : ast.AstSourceSpan
+  (match (ast.ast-expr-view-span id)
+    [(No) outer]
+    [(Some span) span]))
+
+;: The span of the form under the wrappers of `id`: a match-arm body is wrapped
+;: once more with its arm's pattern location.
+(define (lint-form-span [id : i64]) : ast.AstSourceSpan
+  (match (ast.ast-node-get id)
+    [(Spanned inner span)
+      (match (ast.ast-expr-view-span inner)
+        [(Some _) (lint-form-span inner)]
+        [(No) span])]
+    [_ (lint-no-effect-span-id id)]))
 
 (define (lint-terminal-callee-name? [text : (& str)]) : bool
   (or
@@ -5365,8 +5382,8 @@
   [state : (&mut state LintUnusedAssignmentState)]
   [span : ast.AstSourceSpan]) : unit
   (match (ast.ast-node-get node-id)
-    [(Spanned inner-box inner-span)
-      (lint-unused-assignment-expr inner-box state inner-span)]
+    [(Spanned inner-box _)
+      (lint-unused-assignment-expr inner-box state (lint-span-or node-id span))]
     [(Let let-box)
       (match (__tl-box-place let-box)
         [(Let bindings body)
@@ -5398,7 +5415,10 @@
           (lint-unused-assignment-expr-list (& body) state)])]
     [(Set target value)
       (lint-unused-assignment-note-reads value state)
-      (lint-unused-assignment-write-name! state (ci.intern-str target) span)]
+      (lint-unused-assignment-write-name!
+        state
+        (ci.intern-str target)
+        (lint-span-or node-id span))]
     [_ (lint-unused-assignment-note-reads node-id state)]))
 
 ;; Each body starts from no locals but its parameters and nothing pending.
@@ -6314,7 +6334,7 @@
       exprs
       (+ index 1)
       (lint-redundant-function-name-quoted-expr
-        (ast.ast-node-get (ast.ast-expr-list-get exprs index 0))
+        (ast.ast-expr-list-get exprs index 0)
         state))))
 
 (define (lint-redundant-function-name-macro-expr-list
@@ -6363,46 +6383,29 @@
     [else (lint-redundant-function-name-quoted-expr-list args state)]))
 
 (define (lint-redundant-function-name-quoted-expr
-  [expr : ast.AstExpr]
+  [id : i64]
   [state : (LintRedundantFunctionNameState source)]) : (LintRedundantFunctionNameState
     source)
-  (match expr
-    [(Spanned inner span)
-      (match (ast.ast-node-get inner)
-        [(Call func args)
-          (lint-redundant-function-name-quoted-call
-            (lint-redundant-function-name-callee (ast.ast-node-get func))
-            args
-            span
-            state)]
-        [_
-          (lint-redundant-function-name-quoted-expr
-            (ast.ast-node-get inner)
-            state)])]
+  (match (ast.ast-expr-get-unspanned id)
     [(Call func args)
       (lint-redundant-function-name-quoted-call
         (lint-redundant-function-name-callee (ast.ast-node-get func))
         args
-        (lint-no-span)
+        (lint-form-span id)
         state)]
     [(or (Begin exprs) (Unsafe exprs))
       (lint-redundant-function-name-quoted-expr-list exprs state)]
     [(If cond then-branch else-branch)
       (lint-redundant-function-name-quoted-expr
-        (ast.ast-node-get else-branch)
+        else-branch
         (lint-redundant-function-name-quoted-expr
-          (ast.ast-node-get then-branch)
-          (lint-redundant-function-name-quoted-expr
-            (ast.ast-node-get cond)
-            state)))]
+          then-branch
+          (lint-redundant-function-name-quoted-expr cond state)))]
     [(Let let-box)
       (match (__tl-box-place let-box)
-        [(Let _ body)
-          (lint-redundant-function-name-quoted-expr
-            (ast.ast-node-get body)
-            state)])]
+        [(Let _ body) (lint-redundant-function-name-quoted-expr body state)])]
     [(or (Quote inner) (Quasiquote inner))
-      (lint-redundant-function-name-quoted-expr (ast.ast-node-get inner) state)]
+      (lint-redundant-function-name-quoted-expr inner state)]
     [(or (Unquote _) (UnquoteSplicing _)) state]
     [_ state]))
 
@@ -6414,7 +6417,7 @@
     [(Spanned inner _)
       (lint-redundant-function-name-macro-expr (ast.ast-node-get inner) state)]
     [(or (Quote inner) (Quasiquote inner))
-      (lint-redundant-function-name-quoted-expr (ast.ast-node-get inner) state)]
+      (lint-redundant-function-name-quoted-expr inner state)]
     [(Call func args)
       (lint-redundant-function-name-macro-expr-list
         args
@@ -6631,34 +6634,34 @@
   [options : (& options LintBooleanIfOptions)]
   [covered? : bool]
   [acc : LintFindings]) : LintFindings
-  (match (ast.ast-node-get id)
-    [(Spanned inner span)
-      (let
-        [start : i64 acc.len]
-        [checked : LintFindings
-          (lint-boolean-if-form-check source inner span options covered? acc)]
-        [inner-covered? : bool
-          (or covered? (lint-findings-fix-added-since? (& checked) start))]
-        (lint-boolean-if-forms-in-id
-          source
-          inner
-          options
-          inner-covered?
-          checked))]
+  (match (ast.ast-expr-get-unspanned id)
     [(or (Quote _) (Quasiquote _) (MacroExpansion _ _ _)) acc]
     [_
       (let
+        [start : i64 acc.len]
         [children : ast.AstExprList
-          (ast.ast-expr-child-ids (ast.ast-node-get id))]
-        (for [index (iterator.range 0 (ast.ast-expr-list-len (& children)))]
-          (set!
-            acc
-            (lint-boolean-if-forms-in-id
-              source
-              (ast.ast-expr-list-get (& children) index 0)
-              options
-              covered?
-              acc)))
+          (ast.ast-expr-child-ids (ast.ast-expr-get-unspanned id))]
+        (set!
+          acc
+          (lint-boolean-if-form-check
+            source
+            id
+            (lint-form-span id)
+            options
+            covered?
+            acc))
+        (let
+          [inner-covered? : bool
+            (or covered? (lint-findings-fix-added-since? (& acc) start))]
+          (for [index (iterator.range 0 (ast.ast-expr-list-len (& children)))]
+            (set!
+              acc
+              (lint-boolean-if-forms-in-id
+                source
+                (ast.ast-expr-list-get (& children) index 0)
+                options
+                inner-covered?
+                acc))))
         acc)]))
 
 ;: The source text covered by `span`, or "" when it is not editable text.
@@ -6689,12 +6692,6 @@
 
 (define (lint-source-delimiter-byte? [c : char]) : bool
   (or (= c ' ') (= c '\t') (= c '\n') (= c '\r')))
-
-;: The source span carried by expression `id`, when it has one.
-(define (lint-expr-id-span [id : i64]) : ast.AstSourceSpan
-  (match (ast.ast-node-get id)
-    [(Spanned _ span) span]
-    [_ (lint-no-span)]))
 
 ;: Index of the last byte of the atom starting at `start`: a string or char
 ;: literal through its closing quote, otherwise up to the next delimiter or
@@ -6738,7 +6735,7 @@
 ;: first byte; extend those over the whole atom.
 (define (lint-expr-id-text [source : (& source str)] [id : i64]) : String
   (let
-    [span : ast.AstSourceSpan (lint-expr-id-span id)]
+    [span : ast.AstSourceSpan (lint-no-effect-span-id id)]
     [start : i64 (lint-source-span-start-index source span)]
     (cond
       [(<= (ast.ast-source-span-start-line span) 0) ""]
@@ -6774,37 +6771,40 @@
   [options : (& options LintBooleanIfOptions)]
   [covered? : bool]
   [acc : LintFindings]) : LintFindings
-  (match (ast.ast-node-get id)
+  (match (ast.ast-expr-get-unspanned id)
     [(Unary (Not) operand)
       (if (and
         options.boolean?
         (lint-source-span-form-head? source span "(not"))
-        (match (ast.ast-node-get operand)
-          [(Spanned inner-box inner-span)
-            (match (ast.ast-node-get inner-box)
-              [(Binary (Eq) left right)
-                (if (lint-source-span-form-head? source inner-span "(=")
-                  (lint-noncanonical-boolean-add
-                    source
-                    span
-                    "(!="
-                    (lint-expr-id-text source left)
-                    (lint-expr-id-text source right)
-                    covered?
-                    acc)
-                  acc)]
-              [(Binary (Ne) left right)
-                (if (lint-source-span-form-head? source inner-span "(!=")
-                  (lint-noncanonical-boolean-add
-                    source
-                    span
-                    "(="
-                    (lint-expr-id-text source left)
-                    (lint-expr-id-text source right)
-                    covered?
-                    acc)
-                  acc)]
-              [_ acc])]
+        (match (ast.ast-expr-get-unspanned operand)
+          [(Binary (Eq) left right)
+            (if (lint-source-span-form-head?
+              source
+              (lint-form-span operand)
+              "(=")
+              (lint-noncanonical-boolean-add
+                source
+                span
+                "(!="
+                (lint-expr-id-text source left)
+                (lint-expr-id-text source right)
+                covered?
+                acc)
+              acc)]
+          [(Binary (Ne) left right)
+            (if (lint-source-span-form-head?
+              source
+              (lint-form-span operand)
+              "(!=")
+              (lint-noncanonical-boolean-add
+                source
+                span
+                "(="
+                (lint-expr-id-text source left)
+                (lint-expr-id-text source right)
+                covered?
+                acc)
+              acc)]
           [_ acc])
         acc)]
     [(If cond-id then-id else-id)
@@ -6934,7 +6934,7 @@
 ;: is widened over its single-line `text`.
 (define (lint-identical-if-condition-label [id : i64] [text : (& text str)]) : cdiag.CompilerDiagnosticLabelList
   (let
-    [span : ast.AstSourceSpan (lint-expr-id-span id)]
+    [span : ast.AstSourceSpan (lint-no-effect-span-id id)]
     [start-line : i64 (ast.ast-source-span-start-line span)]
     [start-col : i64 (ast.ast-source-span-start-col span)]
     [point? : bool
@@ -6970,7 +6970,7 @@
   [cond-id : i64]) : bool
   (let
     [cond-start : i64
-      (lint-source-span-start-index source (lint-expr-id-span cond-id))]
+      (lint-source-span-start-index source (lint-no-effect-span-id cond-id))]
     [from : i64
       (if (>= cond-start 0)
         (+ cond-start (string.string-length (lint-expr-id-text source cond-id)))
@@ -7820,10 +7820,10 @@
 
 (define (lint-match-body-source-id [body : i64]) : i64
   (match (ast.ast-node-get body)
-    [(Spanned inner-box _)
-      (match (ast.ast-node-get inner-box)
-        [(Spanned _ _) inner-box]
-        [_ body])]
+    [(Spanned inner _)
+      (match (ast.ast-expr-view-span inner)
+        [(Some _) inner]
+        [(No) body])]
     [_ body]))
 
 (define (lint-unused-variable-match-arms-at
@@ -8031,14 +8031,19 @@
 (define (lint-unused-variable-expr
   [node-id : i64]
   [state : (LintUnusedVariableState lint-text)]
+  [outer : ast.AstSourceSpan]) : (LintUnusedVariableState lint-text)
+  (lint-unused-variable-node node-id state (lint-span-or node-id outer)))
+
+(define (lint-unused-variable-node
+  [node-id : i64]
+  [state : (LintUnusedVariableState lint-text)]
   [span : ast.AstSourceSpan]) : (LintUnusedVariableState lint-text)
   ;; The arms below read names, open binding scopes, walk list items without
   ;; an enclosing span, track unsafe blocks and walk quoted syntax as a
   ;; template; every other variant's expression and type-id children are
   ;; walked through the AstExpr child list.
   (match (ast.ast-node-get node-id)
-    [(Spanned inner inner-span)
-      (lint-unused-variable-expr inner state inner-span)]
+    [(Spanned inner _) (lint-unused-variable-expr inner state span)]
     [(Var name)
       (when
         (>= (lint-unused-unsafe-block-top-index) 0)
@@ -8520,28 +8525,23 @@
     (lint-walk-expr-list
       exprs
       threshold
-      (lint-walk-expr
-        (& (ast.ast-node-get (ast.ast-expr-list-get exprs index 0)))
-        threshold
-        acc)
+      (lint-walk-expr (ast.ast-expr-list-get exprs index 0) threshold acc)
       (+ index 1))))
 
 ;: Walk `expr` in a tail (TAIL?) or value position.
 (define (lint-walk-positioned-expr
-  [expr : (& ast.AstExpr)]
+  [id : i64]
   [tail? : bool]
   [threshold : i64]
   [acc : LintFindings]) : LintFindings
   (if tail?
-    (lint-walk-tail-expr expr threshold acc)
-    (lint-walk-expr expr threshold acc)))
+    (lint-walk-tail-expr id threshold acc)
+    (lint-walk-expr id threshold acc)))
 
 ;: True for the sequence forms whose own items are checked for discarded
-;: values; UNWRAP? looks through one source span.
-(define (lint-sequence-form? [expr : (& ast.AstExpr)] [unwrap? : bool]) : bool
+;: values.
+(define (lint-sequence-form? [expr : (& ast.AstExpr)]) : bool
   (match expr
-    [(Spanned inner-box _)
-      (and unwrap? (lint-sequence-form? (& (ast.ast-node-get inner-box)) false))]
     [(or (Begin _) (WithRegion _ _) (WithEscape _ _) (WithScratch _)
          (InArena _ _) (WithResource _))
       true]
@@ -8552,10 +8552,10 @@
   [threshold : i64]
   [acc : LintFindings]) : LintFindings
   (let
-    [expr : ast.AstExpr (ast.ast-node-get expr-id)]
-    [walked : LintFindings (lint-walk-expr (& expr) threshold acc)]
+    [expr : ast.AstExpr (ast.ast-expr-get-unspanned expr-id)]
+    [walked : LintFindings (lint-walk-expr expr-id threshold acc)]
     (if (and
-      (not (lint-sequence-form? (& expr) true))
+      (not (lint-sequence-form? (& expr)))
       (lint-no-effect-pure-expr? (& expr)))
       (lint-findings-add
         (lint-no-effect-finding (lint-no-effect-span-id expr-id))
@@ -8589,14 +8589,10 @@
           [walked : LintFindings
             (cond
               [last?
-                (lint-walk-positioned-expr
-                  (& head)
-                  tail?
-                  threshold
-                  with-padding)]
+                (lint-walk-positioned-expr head-id tail? threshold with-padding)]
               [discard?
                 (lint-walk-discarded-expr head-id threshold with-padding)]
-              [else (lint-walk-expr (& head) threshold with-padding)])]
+              [else (lint-walk-expr head-id threshold with-padding)])]
           (lint-walk-sequence
             exprs
             tail?
@@ -8622,7 +8618,7 @@
         (lint-walk-let-bindings
           bindings
           threshold
-          (lint-walk-expr (& (ast.ast-node-get init-box)) threshold acc)
+          (lint-walk-expr init-box threshold acc)
           (+ index 1))])))
 
 (define (lint-let-bindings-contain-name-at?
@@ -8669,20 +8665,21 @@
 
 (define (lint-walk-let
   [bindings : (& ast.AstLetBindingList)]
-  [body : (& ast.AstExpr)]
+  [body-id : i64]
   [span : ast.AstSourceSpan]
   [tail? : bool]
   [threshold : i64]
   [acc : LintFindings]) : LintFindings
   (let
+    [body : ast.AstExpr (ast.ast-expr-get-unspanned body-id)]
     [next : LintFindings
       (if (and
-        (lint-nested-let-body? body)
-        (not (lint-nested-let-shadows? bindings body)))
+        (lint-nested-let-body? (& body))
+        (not (lint-nested-let-shadows? bindings (& body))))
         (lint-findings-add (lint-nested-let-finding span) acc)
         acc)]
     (lint-walk-positioned-expr
-      body
+      body-id
       tail?
       threshold
       (lint-walk-let-bindings bindings threshold next 0))))
@@ -8705,9 +8702,9 @@
           bindings
           threshold
           (lint-walk-expr
-            (& (ast.ast-node-get cleanup-box))
+            cleanup-box
             threshold
-            (lint-walk-expr (& (ast.ast-node-get init-box)) threshold acc))
+            (lint-walk-expr init-box threshold acc))
           (+ index 1))])))
 
 ;: Descend an if/else-`if` ladder whose head has already been flagged: walk
@@ -8715,56 +8712,45 @@
 ;: inside one of those still flags), but follow the else-chain here WITHOUT
 ;: re-flagging the inner `if`s, and walk the final non-`if` else normally.
 (define (lint-walk-ladder
-  [expr : (& ast.AstExpr)]
+  [id : i64]
   [threshold : i64]
   [tail-return-path : bool]
   [acc : LintFindings]) : LintFindings
-  (match expr
-    [(Spanned inner-box _)
-      (lint-walk-ladder
-        (& (ast.ast-node-get inner-box))
-        threshold
-        tail-return-path
-        acc)]
+  (match (ast.ast-expr-get-unspanned id)
     [(If cond-box then-branch-box else-branch-box)
       (lint-walk-ladder
-        (& (ast.ast-node-get else-branch-box))
+        else-branch-box
         threshold
         tail-return-path
         (lint-walk-positioned-expr
-          (& (ast.ast-node-get then-branch-box))
+          then-branch-box
           tail-return-path
           threshold
-          (lint-walk-expr (& (ast.ast-node-get cond-box)) threshold acc)))]
-    [_ (lint-walk-positioned-expr expr tail-return-path threshold acc)]))
+          (lint-walk-expr cond-box threshold acc)))]
+    [_ (lint-walk-positioned-expr id tail-return-path threshold acc)]))
 
 (define (lint-walk-return-path-chain
-  [expr : (& ast.AstExpr)]
+  [id : i64]
   [threshold : i64]
   [acc : LintFindings]) : LintFindings
-  (match expr
-    [(Spanned inner-box _)
-      (lint-walk-return-path-chain
-        (& (ast.ast-node-get inner-box))
-        threshold
-        acc)]
+  (match (ast.ast-expr-get-unspanned id)
     [(If cond-box then-branch-box else-branch-box)
       (lint-walk-return-path-chain
-        (& (ast.ast-node-get then-branch-box))
+        then-branch-box
         threshold
         (lint-walk-expr
-          (& (ast.ast-node-get else-branch-box))
+          else-branch-box
           threshold
-          (lint-walk-expr (& (ast.ast-node-get cond-box)) threshold acc)))]
-    [_ (lint-walk-tail-expr expr threshold acc)]))
+          (lint-walk-expr cond-box threshold acc)))]
+    [_ (lint-walk-tail-expr id threshold acc)]))
 
-;: Walk the `if` expression `expr` with children `cond-box`, `then-box` and
+;: Walk the `if` expression `id` with children `cond-box`, `then-box` and
 ;: `else-box` whose source span is `span` (`lint-no-span` when unspanned):
 ;: while the nested-if-ladder rule is dormant, a maximal ladder of length >=
 ;: `threshold` descends through the else-chain without emitting a ladder
 ;: finding; otherwise this performs ordinary recursion into cond/then/else.
 (define (lint-walk-if
-  [expr : (& ast.AstExpr)]
+  [id : i64]
   [cond-box : i64]
   [then-box : i64]
   [else-box : i64]
@@ -8792,23 +8778,23 @@
               (lint-not-call? (& cond))
               (lint-side-effect-branch? (& else-branch)))))
         (lint-walk-positioned-expr
-          (& else-branch)
+          else-box
           tail-return-path
           threshold
           (lint-findings-add
             (lint-unit-if-guard-finding true span)
-            (lint-walk-expr (& cond) threshold acc)))]
+            (lint-walk-expr cond-box threshold acc)))]
       [(and else-unit (not then-unit) then-return)
         (lint-walk-positioned-expr
-          (& then-branch)
+          then-box
           tail-return-path
           threshold
           (lint-findings-add
             (lint-unit-if-guard-finding false span)
-            (lint-walk-expr (& cond) threshold acc)))]
+            (lint-walk-expr cond-box threshold acc)))]
       [(and tail-return-path (>= return-chain threshold))
         (lint-walk-return-path-chain
-          expr
+          id
           threshold
           (lint-findings-add
             (lint-return-path-chain-finding return-chain span)
@@ -8821,10 +8807,10 @@
           (>= ladder threshold)
           then-return
           (lint-all-exit-ladder-tail? (& else-branch)))
-        (lint-walk-ladder expr threshold tail-return-path acc)]
+        (lint-walk-ladder id threshold tail-return-path acc)]
       [(>= ladder threshold)
         (lint-walk-ladder
-          expr
+          id
           threshold
           tail-return-path
           (lint-findings-add
@@ -8832,14 +8818,14 @@
             acc))]
       [else
         (lint-walk-positioned-expr
-          (& else-branch)
+          else-box
           tail-return-path
           threshold
           (lint-walk-positioned-expr
-            (& then-branch)
+            then-box
             tail-return-path
             threshold
-            (lint-walk-expr (& cond) threshold acc)))])))
+            (lint-walk-expr cond-box threshold acc)))])))
 
 ;;; Walk match arms whose bodies are in tail position, from `index`.
 (define (lint-walk-tail-match-arms
@@ -8854,25 +8840,24 @@
         (lint-walk-tail-match-arms
           arms
           threshold
-          (lint-walk-tail-expr (& (ast.ast-node-get body-box)) threshold acc)
+          (lint-walk-tail-expr body-box threshold acc)
           (+ index 1))])))
 
-;; The forms whose findings take the span of the `Spanned` wrapping them, in a
-;; tail (TAIL?) or value position; any other EXPR is walked as usual.
+;; The forms whose findings take their own span, in a tail (TAIL?) or value
+;; position; any other expression ID is walked as usual.
 (define (lint-walk-spanned-form
-  [expr : (& ast.AstExpr)]
-  [span : ast.AstSourceSpan]
+  [id : i64]
   [tail? : bool]
   [threshold : i64]
   [acc : LintFindings]) : LintFindings
-  (match expr
+  (match (ast.ast-expr-get-unspanned id)
     [(If cond-box then-branch-box else-branch-box)
       (lint-walk-if
-        expr
+        id
         cond-box
         then-branch-box
         else-branch-box
-        span
+        (lint-form-span id)
         tail?
         threshold
         acc)]
@@ -8881,13 +8866,13 @@
         [(Let bindings body-box)
           (lint-walk-let
             bindings
-            (& (ast.ast-node-get body-box))
-            span
+            body-box
+            (lint-form-span id)
             tail?
             threshold
             acc)])]
     [(Call func-box args)
-      (lint-walk-call (& (ast.ast-node-get func-box)) args span threshold acc)]
+      (lint-walk-call func-box args (lint-form-span id) threshold acc)]
     [(Begin exprs)
       (lint-walk-sequence
         exprs
@@ -8895,57 +8880,48 @@
         true
         threshold
         (if (= exprs.len 1)
-          (lint-findings-add (lint-single-begin-finding span) acc)
+          (lint-findings-add
+            (lint-single-begin-finding (lint-form-span id))
+            acc)
           acc)
         false
         0)]
-    [_ (lint-walk-positioned-expr expr tail? threshold acc)]))
+    [_ (lint-walk-positioned-expr id tail? threshold acc)]))
 
 ;;; Walk `expr` in a function/lambda/test tail context. The return-path-chain
 ;;; rule is only valid here: in non-tail value contexts, introducing
 ;;; `(return ...)` would change the surrounding expression's behavior.
-(define (lint-walk-tail-expr
-  [expr : (& ast.AstExpr)]
-  [threshold : i64]
-  [acc : LintFindings]) : LintFindings
-  (match expr
-    [(Spanned inner-box span)
-      (lint-walk-spanned-form
-        (& (ast.ast-node-get inner-box))
-        span
-        true
-        threshold
-        acc)]
+(define (lint-walk-tail-expr [id : i64] [threshold : i64] [acc : LintFindings]) : LintFindings
+  (match (ast.ast-expr-get-unspanned id)
     [(or (If _ _ _) (Let _) (Call _ _) (Begin _))
-      (lint-walk-spanned-form expr (lint-no-span) true threshold acc)]
+      (lint-walk-spanned-form id true threshold acc)]
     [(Lambda lambda-box)
       (match (& (deref lambda-box))
-        [(Lambda _ _ body-box)
-          (lint-walk-tail-expr (& (ast.ast-node-get body-box)) threshold acc)])]
+        [(Lambda _ _ body-box) (lint-walk-tail-expr body-box threshold acc)])]
     [(Unsafe exprs) (lint-walk-sequence exprs true false threshold acc false 0)]
     [(or (Ann inner-box _) (Cast inner-box _) (Try inner-box))
-      (lint-walk-tail-expr (& (ast.ast-node-get inner-box)) threshold acc)]
+      (lint-walk-tail-expr inner-box threshold acc)]
     [(Match match-box)
       (match (& (deref match-box))
         [(Match scrutinee-box arms)
           (lint-walk-tail-match-arms
             arms
             threshold
-            (lint-walk-expr (& (ast.ast-node-get scrutinee-box)) threshold acc)
+            (lint-walk-expr scrutinee-box threshold acc)
             0)])]
     [(or (WithRegion _ _) (WithScratch _) (WithEscape _ _) (InArena _ _)
          (WithResource _))
-      (lint-walk-scoped-body expr true threshold acc)]
-    [_ (lint-walk-expr expr threshold acc)]))
+      (lint-walk-scoped-body id true threshold acc)]
+    [_ (lint-walk-expr id threshold acc)]))
 
 ;: Walk a region, scratch, escape, arena or resource form: its scope operand
 ;: and then its body sequence in a tail (TAIL?) or value position.
 (define (lint-walk-scoped-body
-  [expr : (& ast.AstExpr)]
+  [id : i64]
   [tail? : bool]
   [threshold : i64]
   [acc : LintFindings]) : LintFindings
-  (match expr
+  (match (ast.ast-expr-get-unspanned id)
     [(or (WithRegion _ body) (WithScratch body))
       (lint-walk-sequence body tail? true threshold acc false 0)]
     [(or (WithEscape operand-box body) (InArena operand-box body))
@@ -8954,7 +8930,7 @@
         tail?
         true
         threshold
-        (lint-walk-expr (& (ast.ast-node-get operand-box)) threshold acc)
+        (lint-walk-expr operand-box threshold acc)
         false
         0)]
     [(WithResource wr-box)
@@ -8972,21 +8948,15 @@
 
 (define (lint-walk-and-or-skip-expr
   [op : (& str)]
-  [expr : (& ast.AstExpr)]
+  [id : i64]
   [threshold : i64]
   [acc : LintFindings]) : LintFindings
-  (match expr
-    [(Spanned inner-box _)
-      (let
-        [inner : ast.AstExpr (ast.ast-node-get inner-box)]
-        (if (lint-and-or-call-kind? op (& inner))
-          (lint-walk-and-or-skip-expr op (& inner) threshold acc)
-          (lint-walk-expr expr threshold acc)))]
+  (match (ast.ast-expr-get-unspanned id)
     [(Call func-box args)
       (if (string.eq (lint-and-or-func-op (& (ast.ast-node-get func-box))) op)
         (lint-walk-and-or-skip-args op args threshold acc 0)
-        (lint-walk-expr expr threshold acc))]
-    [_ (lint-walk-expr expr threshold acc)]))
+        (lint-walk-expr id threshold acc))]
+    [_ (lint-walk-expr id threshold acc)]))
 
 (define (lint-walk-and-or-skip-args
   [op : (& str)]
@@ -9002,7 +8972,7 @@
       threshold
       (lint-walk-and-or-skip-expr
         op
-        (& (ast.ast-node-get (ast.ast-expr-list-get args index 0)))
+        (ast.ast-expr-list-get args index 0)
         threshold
         acc)
       (+ index 1))))
@@ -9036,18 +9006,19 @@
     [_ false]))
 
 (define (lint-walk-call
-  [func : (& ast.AstExpr)]
+  [func-id : i64]
   [args : (& ast.AstExprList)]
   [span : ast.AstSourceSpan]
   [threshold : i64]
   [acc : LintFindings]) : LintFindings
   (let
-    [op : String (lint-and-or-func-op func)]
-    [walked-func : LintFindings (lint-walk-expr func threshold acc)]
+    [func : ast.AstExpr (ast.ast-expr-get-unspanned func-id)]
+    [op : String (lint-and-or-func-op (& func))]
+    [walked-func : LintFindings (lint-walk-expr func-id threshold acc)]
     [with-macro : LintFindings
-      (lint-transitional-core-macro-add func span walked-func)]
+      (lint-transitional-core-macro-add (& func) span walked-func)]
     [callee-findings : LintFindings
-      (if (lint-raw-arena-op-callee? func)
+      (if (lint-raw-arena-op-callee? (& func))
         (lint-findings-add (lint-raw-arena-op-finding span) with-macro)
         with-macro)]
     (cond
@@ -9057,10 +9028,14 @@
           args
           threshold
           (lint-findings-add
-            (lint-cascading-and-or-finding op (lint-expr-render func) args span)
+            (lint-cascading-and-or-finding
+              op
+              (lint-expr-render (& func))
+              args
+              span)
             callee-findings)
           0)]
-      [(and (lint-str-cat-func? func) (lint-str-cat-args-have-nested? args))
+      [(and (lint-str-cat-func? (& func)) (lint-str-cat-args-have-nested? args))
         (lint-walk-expr-list
           args
           threshold
@@ -9081,80 +9056,53 @@
     [_ false]))
 
 (define (lint-walk-borrow-target
-  [expr : (& ast.AstExpr)]
-  [span : ast.AstSourceSpan]
+  [id : i64]
   [threshold : i64]
   [acc : LintFindings]) : LintFindings
-  (match expr
-    [(Spanned inner-box inner-span)
-      (lint-walk-borrow-target
-        (& (ast.ast-node-get inner-box))
-        inner-span
-        threshold
-        acc)]
+  (match (ast.ast-expr-get-unspanned id)
     [(Begin exprs)
       (if (and
         (= exprs.len 1)
         (lint-borrow-place-expr?
           (& (ast.ast-node-get (ast.ast-expr-list-get exprs 0 0)))))
         (lint-walk-sequence exprs false true threshold acc false 0)
-        (lint-walk-spanned-form expr span false threshold acc))]
-    [_ (lint-walk-spanned-form expr span false threshold acc)]))
+        (lint-walk-spanned-form id false threshold acc))]
+    [_ (lint-walk-spanned-form id false threshold acc)]))
 
 ;: Walk `expr`, collecting active lint findings while recursing into all
-;: sub-expressions. Spanned expressions pass their wrapper span to rules that
-;: need source locations.
-(define (lint-walk-expr
-  [expr : (& ast.AstExpr)]
-  [threshold : i64]
-  [acc : LintFindings]) : LintFindings
+;: sub-expressions.
+(define (lint-walk-expr [id : i64] [threshold : i64] [acc : LintFindings]) : LintFindings
   ;; The arms below apply the rules and walk sequences and quoted syntax;
   ;; every other variant's children are walked through the AstExpr child
   ;; list.
-  (match expr
-    [(Spanned inner-box span)
-      (lint-walk-spanned-form
-        (& (ast.ast-node-get inner-box))
-        span
-        false
-        threshold
-        acc)]
+  (match (ast.ast-expr-get-unspanned id)
     [(or (If _ _ _) (Let _) (Call _ _) (Begin _))
-      (lint-walk-spanned-form expr (lint-no-span) false threshold acc)]
-    [(Borrow _ _ target-id)
-      (lint-walk-borrow-target
-        (& (ast.ast-node-get target-id))
-        (lint-no-span)
-        threshold
-        acc)]
+      (lint-walk-spanned-form id false threshold acc)]
+    [(Borrow _ _ target-id) (lint-walk-borrow-target target-id threshold acc)]
     [(ForOwnedState payload)
       (lint-walk-expr
-        (& (ast.ast-node-get (ast.ast-for-owned-state-body payload)))
+        (ast.ast-for-owned-state-body payload)
         threshold
-        (lint-walk-expr
-          (& (ast.ast-node-get (ast.ast-for-owned-state-source payload)))
-          threshold
-          acc))]
+        (lint-walk-expr (ast.ast-for-owned-state-source payload) threshold acc))]
     [(ForOwnedStep payload)
       (let
         [expected-type : i64 (ast.ast-for-owned-step-expected-type payload)]
         (lint-walk-expr
-          (& (ast.ast-node-get (ast.ast-for-owned-step-body payload)))
+          (ast.ast-for-owned-step-body payload)
           threshold
           (if (>= expected-type 0)
-            (lint-walk-expr (& (ast.ast-node-get expected-type)) threshold acc)
+            (lint-walk-expr expected-type threshold acc)
             acc)))]
     [(Unsafe exprs)
       (lint-walk-sequence exprs false false threshold acc false 0)]
     [(or (WithRegion _ _) (WithScratch _) (WithEscape _ _) (InArena _ _)
          (WithResource _))
-      (lint-walk-scoped-body expr false threshold acc)]
+      (lint-walk-scoped-body id false threshold acc)]
     [(or (Quote _) (Quasiquote _)) acc]
-    [(MacroExpansion inner-box _ _)
-      (lint-walk-expr (& (ast.ast-node-get inner-box)) threshold acc)]
+    [(MacroExpansion inner-box _ _) (lint-walk-expr inner-box threshold acc)]
     [_
       (lint-walk-expr-list
-        (& (ast.ast-expr-ref-child-ids expr))
+        (& (ast.ast-expr-child-ids (ast.ast-expr-get-unspanned id)))
         threshold
         acc
         0)]))
@@ -9165,11 +9113,10 @@
   [threshold : i64]
   [acc : LintFindings]) : LintFindings
   (match decl
-    [(Def decl-meta _ _ body-box)
-      (lint-walk-expr (& (ast.ast-node-get body-box)) threshold acc)]
+    [(Def decl-meta _ _ body-box) (lint-walk-expr body-box threshold acc)]
     [(or (DefFn _ _ _ _ body-box _) (DefMacro _ _ _ _ body-box)
          (Test _ body-box _ _))
-      (lint-walk-tail-expr (& (ast.ast-node-get body-box)) threshold acc)]
+      (lint-walk-tail-expr body-box threshold acc)]
     [(Unsafe inner-box) (lint-walk-decl inner-box threshold acc)]
     [(ModuleBody _ body-box) (lint-walk-decl-list body-box threshold acc)]
     [(or (Module _) (Extern _ _ _ _ _) (DefEnum _ _ _ _)

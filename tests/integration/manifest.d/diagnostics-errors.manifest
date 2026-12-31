@@ -13,8 +13,8 @@ checked_post_multi_call_abort|all|-,2|tests/integration/checked_post_multi_call_
 checked_dispatch_arm|all|-|tests/integration/checked_dispatch_arm.tl|42|-|-|-|-
 checked_dispatch_arm_abort|all|-,2|tests/integration/checked_dispatch_arm_abort.tl|134|-|8 64|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:31:29: array index out of bounds: index=15 length=8\n
 overflow_casts|all|-|tests/integration/overflow_casts.tl|0|-|-|-|-
-fatal_backtrace|all|-|tests/integration/fatal_backtrace.tl|134|-|-|stdlib/io.tl|expected-stderr:tl: $SRC:8:6: panic: fatal backtrace fixture\n
-fatal_backtrace_thread|all|-|tests/integration/fatal_backtrace_thread.tl|134|-|-|stdlib/io.tl stdlib/thread.tl|expected-stderr:tl: $SRC:6:6: panic: worker backtrace fixture\n
+fatal_backtrace|all|-|tests/integration/fatal_backtrace.tl|134|-|-|stdlib/io.tl|expected-stderr:tl: $SRC:8:5: panic: fatal backtrace fixture\n
+fatal_backtrace_thread|all|-|tests/integration/fatal_backtrace_thread.tl|134|-|-|stdlib/io.tl stdlib/thread.tl|expected-stderr:tl: $SRC:6:5: panic: worker backtrace fixture\n
 signed_division_flags|all|0,1,2|tests/integration/signed_division_flags.tl|42|-|-|stdlib/io.tl stdlib/string.tl|stage-stdlib
 signed_div_8_overflow|all|0,2|tests/integration/signed_division_flags.tl|135|-|8 -128 -1 0|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:7:24: integer division or remainder error: dividend=-128 divisor=-1\n
 signed_rem_8_overflow|all|0,2|tests/integration/signed_division_flags.tl|135|-|8 -128 -1 1|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:14:24: integer division or remainder error: dividend=-128 divisor=-1\n

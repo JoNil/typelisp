@@ -88,9 +88,8 @@
     use
     ")\n(module main)\n(define (main) : i64 0)\n"))
 
-;; The error names PLACE in the program, where USE starts at 8:3. The tree keeps
-;; no place for a name that is an argument, so its error names the body of the
-;; function around it.
+;; The error names PLACE in the program, where USE starts at 8:3: the call, or
+;; the name itself where it is an argument.
 (define (agreement-test-check [use : (& str)] [place : (& str)]) : unit
   (let
     [source : String (agreement-test-program use)]
@@ -115,8 +114,8 @@
 
 (test
   lowered-tail-call-disagrees-with-the-checked-one
-  (agreement-test-check "(m.right 1)" "8:4"))
+  (agreement-test-check "(m.right 1)" "8:3"))
 
 (test
   lowered-value-disagrees-with-the-checked-one
-  (agreement-test-check "(apply m.right)" "8:3"))
+  (agreement-test-check "(apply m.right)" "8:10"))
