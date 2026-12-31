@@ -4276,6 +4276,11 @@
                                 (& request-range)
                                 version
                                 "lint")]
+                            [disk-inputs-changed? : bool
+                              (if (or has-compiler has-lint)
+                                (compiler_load.compiler-load-disk-inputs-evict-changed!
+                                  (& doc.disk-inputs))
+                                false)]
                             [compiler-actions : json.JsonSeq
                               (if has-compiler
                                 (lsp-code-action-compiler
@@ -4295,11 +4300,12 @@
                             [actions : json.JsonSeq
                               (match (& doc.lint)
                                 [(LspLintCacheReady result identity)
-                                  ;; Only the result of this exact version and
-                                  ;; configured lint (policy, baseline bytes,
-                                  ;; cfgs) offers lint edits.
+                                  ;; Only the result of this exact version,
+                                  ;; disk inputs, and configured lint (policy,
+                                  ;; baseline bytes, cfgs) offers lint edits.
                                   (if (and
                                     has-lint
+                                    (not disk-inputs-changed?)
                                     (lsp-lint-identity-current?
                                       identity
                                       lint-input
@@ -16154,7 +16160,6 @@
             [state : lvf.LspServerState
               (if (or
                 (string.eq method "tl/check")
-                (string.eq method "textDocument/codeAction")
                 (string.eq method "textDocument/definition")
                 (string.eq method "textDocument/hover")
                 (string.eq method "textDocument/inlayHint")

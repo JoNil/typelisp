@@ -5663,6 +5663,207 @@
       (arena.destroy-safe! transport)
       (lsp.lsp-frame-fresh-session-reset!))))
 
+;; Silent disk edits on imported modules must neither let compiler code actions
+;; read stale program-cache entries nor let lint code actions serve a cached
+;; lint result from prior disk inputs (or emit unsolicited diagnostics).
+(test
+  lsp-silent-disk-edit-code-action-freshness
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [root : String "target/lsp_silent_disk_code_action"]
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    [comp-src : String
+      "(import util as u)\n(define (render-value [value : i64]) : i64 value)\n(define (main) : i64\n  (let [_ : i64 (u.two)]\n    (render-vaule 42)))\n"]
+    [lint-src : String
+      "(import util2 as u) (define (main) : i64\n  1\n  (u.two))\n"]
+    (lsp-freshness-test-mkdir (& root))
+    (lsp-freshness-test-write
+      (string.concat (string.copy (& root)) "/util.tl")
+      "(define (two) : i64 2)\n")
+    (lsp-freshness-test-write
+      (string.concat (string.copy (& root)) "/comp_main.tl")
+      (& comp-src))
+    (lsp-freshness-test-write
+      (string.concat (string.copy (& root)) "/util2.tl")
+      "(define (two) : i64 2)\n")
+    (lsp-freshness-test-write
+      (string.concat (string.copy (& root)) "/lint_main.tl")
+      (& lint-src))
+    (let
+      [root-abs : String (lsp.lsp-normalized-absolute-path (& root))]
+      [root-uri : String (lsp.lsp-resolved-path-to-file-uri (& root-abs))]
+      [comp-uri : String
+        (lsp.lsp-resolved-path-to-file-uri
+          (string.concat (string.copy (& root-abs)) "/comp_main.tl"))]
+      [lint-uri : String
+        (lsp.lsp-resolved-path-to-file-uri
+          (string.concat (string.copy (& root-abs)) "/lint_main.tl"))]
+      [util2-uri : String
+        (lsp.lsp-resolved-path-to-file-uri
+          (string.concat (string.copy (& root-abs)) "/util2.tl"))]
+      [state : lvf.LspServerState (lsp-freshness-test-init-state (& root-uri))]
+      [comp-range : json.Json
+        (lsp.lsp-json-obj
+          "start"
+          (lsp.lsp-position 5 5)
+          "end"
+          (lsp.lsp-position 5 6))]
+      [comp-diag : json.Json
+        (lsp.lsp-json-obj
+          "range"
+          (json.clone-json (& comp-range))
+          "severity"
+          (lsp.lsp-json-number 1)
+          "source"
+          (JsonString "typelisp")
+          "code"
+          (JsonString "E0201")
+          "data"
+          (lsp.lsp-json-obj
+            "version"
+            (lsp.lsp-json-number 1)
+            "kind"
+            (JsonString "compiler")
+            "index"
+            (lsp.lsp-json-number 0)))]
+      [comp-action-req : json.Json
+        (lsp.lsp-json-obj
+          "jsonrpc"
+          (JsonString "2.0")
+          "id"
+          (lsp.lsp-json-number 31)
+          "method"
+          (JsonString "textDocument/codeAction")
+          "params"
+          (lsp.lsp-json-obj
+            "textDocument"
+            (lsp.lsp-json-obj "uri" (JsonString (string.copy (& comp-uri))))
+            "range"
+            comp-range
+            "context"
+            (lsp.lsp-json-obj
+              "diagnostics"
+              (lsp.lsp-json-array
+                (lsp.lsp-json-list-cons comp-diag (json.list-empty))))))]
+      ;; 1. Compiler code action: evicts stale program-cache on silent disk edit.
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-test-document-event
+            "textDocument/didOpen"
+            (& comp-uri)
+            (& comp-src)
+            1)
+          (& roots)
+          transport
+          job))
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (json.clone-json (& comp-action-req))
+          (& roots)
+          transport
+          job))
+      (unless
+        (string.contains (& (lsp.lsp-frame-memory-copy-stdout)) "render-value")
+        (io.panic "initial compiler code action did not offer render-value fix"))
+      (lsp-freshness-test-write
+        (string.concat (string.copy (& root)) "/util.tl")
+        "(define (three) : i64 3)\n")
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          comp-action-req
+          (& roots)
+          transport
+          job))
+      (let
+        [after-comp : String (lsp.lsp-frame-memory-copy-stdout)]
+        (when
+          (or
+            (string.contains (& after-comp) "render-value")
+            (string.contains (& after-comp) "publishDiagnostics"))
+          (io.panic
+            "compiler code action read stale program cache or published diagnostics")))
+      ;; 2. Lint code action: refuses stale doc.lint on silent disk edit until watched refresh.
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-test-document-event
+            "textDocument/didOpen"
+            (& lint-uri)
+            (& lint-src)
+            3)
+          (& roots)
+          transport
+          job))
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-lint-test-code-action (& lint-uri) "no-effect")
+          (& roots)
+          transport
+          job))
+      (unless
+        (string.contains
+          (& (lsp.lsp-frame-memory-copy-stdout))
+          "Suppress no-effect for this form")
+        (io.panic "initial lint code action did not offer suppression"))
+      (lsp-freshness-test-write
+        (string.concat (string.copy (& root)) "/util2.tl")
+        "(define (two) : i64 3)\n")
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-lint-test-code-action (& lint-uri) "no-effect")
+          (& roots)
+          transport
+          job))
+      (let
+        [after-lint : String (lsp.lsp-frame-memory-copy-stdout)]
+        (when
+          (or
+            (string.contains (& after-lint) "Suppress no-effect for this form")
+            (string.contains (& after-lint) "publishDiagnostics"))
+          (io.panic
+            "lint code action used stale disk inputs or published diagnostics")))
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-configured-lint-test-watch (& util2-uri))
+          (& roots)
+          transport
+          job))
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-lint-test-code-action (& lint-uri) "no-effect")
+          (& roots)
+          transport
+          job))
+      (unless
+        (string.contains
+          (& (lsp.lsp-frame-memory-copy-stdout))
+          "Suppress no-effect for this form")
+        (io.panic
+          "lint code action did not recover after watched refresh of disk input"))
+      (lsp.lsp-server-state-destroy! state))
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
 (test
   lsp-frame-new-identifier-edits-preserve-intern-floor
   (compiler_load.compiler-load-session-cache-disable-for-test!)
