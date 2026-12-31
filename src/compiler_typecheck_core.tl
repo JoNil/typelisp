@@ -18385,7 +18385,7 @@
               [(TcSelectedClosedResult.Err message)
                 (ResultTcType.Err (string.copy message))]
               [(TcSelectedClosedResult.Ok body-ty _)
-                (tc-lambda-return-type ctx inner-env ret body-ty)])]
+                (tc-lambda-return-type ctx inner-env ret body-id body-ty)])]
           (tc-type-env-scoped-runtime-restore! entered)
           (match return-result
             [(ResultTcType.Err message)
@@ -102537,24 +102537,97 @@
         (TcLambdaSignature.Ok out-params out-ret)]
       [(TcLambdaSignature.Err message) (TcLambdaSignature.Err message)])))
 
+;; Whether KEY names a real value binder in `TcTypeEnv` rather than a checker
+;; marker. Internal markers use negative ids, newline-prefixed names
+;; (`compiler_builtin_ids.tl`), or structural arena-phase records; user names
+;; (including wildcard `_`) and hygienic local binders pass.
+(define (tc-env-value-binder-key?
+  [session : cis.InternStructuralSessionHandle]
+  [key : i64]) : bool
+  (cond
+    [(< key 0) false]
+    [(ci.intern-renderable-id? key)
+      (let
+        [text : String (ci.intern-str key)]
+        (or
+          (= (string.string-length text) 0)
+          (!= (cast (string.string-ref text 0) : i64) 10)))]
+    [else
+      (match (cis.intern-structural-session-arena-phase-record-for-raw
+        session
+        key)
+        [(cis.InternMaybeArenaPhaseRecord.Some _) false]
+        [(cis.InternMaybeArenaPhaseRecord.No) true])]))
+
+;; Whether ENV's local real value binders use REGION as an arena's brand and no
+;; loan's, so no view in scope has its tag.
+(define (tc-arena-only-lifetime?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [region : i64]
+  [owned? : bool]) : bool
+  (match (tc-type-env-marker-step env)
+    [(Done) owned?]
+    [(Cache rest) (tc-arena-only-lifetime? ctx rest region owned?)]
+    [(Bind key ty rest)
+      (if (tc-env-value-binder-key? (tc-type-env-structural-session env) key)
+        (let
+          [used? (tc-type-lifetime-use? ctx (& ty) region (Brand) Nil)]
+          (and
+            (not (tc-type-lifetime-use? ctx (& ty) region (Reference) Nil))
+            (tc-arena-only-lifetime? ctx rest region (or owned? used?))))
+        (tc-arena-only-lifetime? ctx rest region owned?))]))
+
+;; Reject any region tag in BODY-TY that could name a borrowed view unless RET
+;; names it, is Copy, or TAG is an arena-only lifetime in ENV.
+(define (tc-lambda-return-tags-ok
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ret : (& ret ast.AstType)]
+  [body-id : i64]
+  [body-ty : (& body-ty ast.AstType)]) : ResultTcUnit
+  (let
+    [tags (tc-type-collect-names-into 0 body-ty 2 Nil Nil)]
+    [named (tc-type-collect-names-into 0 ret 2 Nil Nil)]
+    (for [index (iterator.range 0 (tc-name-id-list-len tags))]
+      (let
+        [tag (tc-name-id-list-head (tc-name-id-list-skip tags index))]
+        (unless
+          (or
+            (tc-type-copyable-ref? ctx ret)
+            (tc-selected-arena-region? env tag)
+            (tc-region-can-flow-into-any env tag named false)
+            (tc-arena-only-lifetime? ctx env tag false))
+          (return
+            (ResultTcUnit.Err
+              (tc-ctx-locate-error
+                ctx
+                body-id
+                (tc-kind-message
+                  (RegionEscape)
+                  (str_cat.str-cat
+                    "typecheck: the declared result does not name the view the lambda body gives; declare `(in "
+                    (tc-lifetime-name-render tag)
+                    " T)`"))))))))
+    ResultTcUnit.Ok))
+
 (define (tc-lambda-return-type
   [ctx : TcContext]
   [env : TcTypeEnv]
   [declared : ast.AstMaybeType]
+  [body-id : i64]
   [body-ty : ast.AstType]) : ResultTcType
   (if (and
     (tc-type-contains-any-region (& body-ty))
     (not (tc-type-regions-all-atomic-arena-owners? env body-ty))
-    ;; A reference result tied to an input is already governed by its
-    ;; signature and the ordinary return-lifetime checks.
+    ;; A result that can hold a reference is checked against its tags below.
     (not
       (match (& declared)
         [(ast.AstMaybeType.Some ret) (tc-type-contains-reference? (& ret))]
         [(ast.AstMaybeType.No) false])))
-    (ResultTcType.Err
-      (tc-kind-message
-        (RegionEscape)
-        "typecheck: lambda return value has region-tagged type; region value would escape"))
+    (tc-err-type
+      (RegionEscape)
+      "typecheck: lambda return value has region-tagged type; region value would escape")
     (match declared
       [(ast.AstMaybeType.Some ret)
         (match (tc-expect-noting-shadow
@@ -102564,7 +102637,46 @@
           (& ret)
           "typecheck: lambda return type mismatch")
           [(ResultTcUnit.Ok)
-            (ResultTcType.Ok (tc-contextual-result-type ret body-ty))]
+            (match (tc-lambda-return-tags-ok
+              ctx
+              env
+              (& ret)
+              body-id
+              (& body-ty))
+              [(ResultTcUnit.Ok)
+                (begin
+                  ;; Expected-type var checking strips outer region tags on
+                  ;; parameter-arena binders (`tc-infer-selected-var`); recover
+                  ;; them via an unobserved uncontextualized check so mixed
+                  ;; arena/loan brands fail identically in `check` and `build`.
+                  (when
+                    (and
+                      (not (tc-type-contains-region-tag-ref? (& body-ty)))
+                      (tc-type-contains-reference? (& ret))
+                      (not (tc-type-copyable-ref? ctx (& ret))))
+                    (let
+                      [hints : i64 (tc-inlay-hint-mark ctx)]
+                      [unstripped : ResultTcType
+                        (tc-unused-unsafe-suspended
+                          ctx
+                          (tc-semantic-unobserved
+                            ctx
+                            (tc-expr-id ctx env body-id)))]
+                      (tc-inlay-hint-rewind! ctx hints)
+                      (match unstripped
+                        [(ResultTcType.Ok raw-ty)
+                          (match (tc-lambda-return-tags-ok
+                            ctx
+                            env
+                            (& ret)
+                            body-id
+                            (& raw-ty))
+                            [(ResultTcUnit.Ok) unit]
+                            [(ResultTcUnit.Err message)
+                              (return (ResultTcType.Err message))])]
+                        [(ResultTcType.Err _) unit])))
+                  (ResultTcType.Ok (tc-contextual-result-type ret body-ty)))]
+              [(ResultTcUnit.Err message) (ResultTcType.Err message)])]
           [(ResultTcUnit.Err text)
             (ResultTcType.Err
               (if (tc-type-names-lambda-own-lifetime? (& ret))
@@ -102641,7 +102753,6 @@
             (set! tc-lambda-query-exit-atomic-regions saved-exit-regions))]
         [_macro-unsafe-restore : unit
           (tc-macro-unsafe-leave! ctx macro-unsafe-save)]
-        [result (try raw-result)]
         [return-ty
           (tc-preserve-region-tags
             (try
@@ -102649,7 +102760,8 @@
                 ctx
                 lambda-env
                 (deref (& input.ret))
-                result))
+                input.body-id
+                (try raw-result)))
             exit-atomic-regions)]
         (tc-infer-adapt-result
           ctx
