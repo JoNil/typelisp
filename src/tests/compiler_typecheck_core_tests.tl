@@ -1528,61 +1528,151 @@
       [_ (io.panic "raw field store changed the variant expression form")])
     (tc_core.tc-hygiene-clear-active-top-env! macro-state)))
 
+(cfg
+  test
+  (define (tc-name-type-test-assert
+    [ctx : tc_core.TcContext]
+    [name : i64]
+    [struct? : bool]
+    [message : String]) : unit
+    (match (tc_core.tc-resolve-type ctx (Var name))
+      [(Struct _) (test.assert-true struct? message)]
+      [(Enum _) (test.assert-true (not struct?) message)]
+      [_ (io.panic message)])))
+
+;; Points alias `a` of module `app` at `target`.
+(define (tc-name-type-test-import! [job : tc_core.TcJobState] [target : String]) : unit
+  (tc_core.tc-lazy-import-stub-record-for-job!
+    job
+    (ci.intern "app")
+    (ci.intern "a")
+    (ci.intern target)
+    false))
+
+(define (tc-name-type-test-app-context
+  [pools : ast.AstNodePoolContext]
+  [job : tc_core.TcJobState]) : tc_core.TcContext
+  (tc_core.tc-context-with-module-id
+    (tc-checked-nominal-test-context
+      pools
+      job
+      "(module left)\n(defstruct Thing (x i64))\n(module right)\n(defenum Thing (Empty))")
+    "app"
+    (ci.intern "app")))
+
 (test
-  checked-nominal-facts-reject-replaced-symbol-owners
+  name-type-table-follows-the-resolution-generation
   (let
     [pools (ast.ast-node-pool-context-capture-active)]
     [job (tc_core.tc-job-state-new)]
-    [struct-ctx
-      (tc-checked-nominal-test-context
-        pools
-        job
-        "(defstruct CheckedOwner (x i64))")]
-    [enum-ctx
-      (tc-checked-nominal-test-context
-        pools
-        job
-        "(defenum CheckedOwner (Empty))")]
-    [facts (tc_core.tc-job-state-checked-let-binding-facts job)]
-    [name (ci.intern "CheckedOwner")]
-    (tc_core.tc-checked-let-binding-facts-begin! facts false)
-    (match (tc_core.tc-resolve-type-rebuild struct-ctx (Var name))
-      [(Struct _) unit]
-      [_ (io.panic "checked nominal fixture did not resolve its struct")])
-    (tc_core.tc-checked-let-binding-facts-freeze! facts)
-    ;; Reset the older name-to-handle cache so the fallback sees the new map.
-    (tc_core.tc-resolve-type-name-cache-reset-for-state!
-      (tc_core.tc-job-state-nominal-cache job))
-    (match (tc_core.tc-resolve-type-rebuild enum-ctx (Var name))
-      [(Enum _) unit]
-      [_ (io.panic "checked nominal fact crossed symbol map owners")])
-    (tc_core.tc-checked-let-binding-facts-begin! facts false)
-    (tc_core.tc-resolve-type-name-cache-reset-for-state!
-      (tc_core.tc-job-state-nominal-cache job))
-    (tc_core.tc-resolve-type-rebuild struct-ctx (Var name))
-    (tc_core.tc-resolve-type-name-cache-reset-for-state!
-      (tc_core.tc-job-state-nominal-cache job))
-    (tc_core.tc-resolve-type-rebuild enum-ctx (Var name))
-    (tc_core.tc-resolve-type-name-cache-reset-for-state!
-      (tc_core.tc-job-state-nominal-cache job))
-    (tc_core.tc-resolve-type-rebuild struct-ctx (Var name))
-    (tc_core.tc-checked-let-binding-facts-freeze! facts)
-    (unsafe
+    [ctx (tc-name-type-test-app-context pools job)]
+    [name (ci.intern "a.Thing")]
+    (tc-name-type-test-import! job "left")
+    (tc-name-type-test-assert ctx name true "alias reads module left")
+    (tc-name-type-test-assert ctx name true "a kept answer is the same")
+    (tc-name-type-test-import! job "right")
+    (tc-name-type-test-assert
+      ctx
+      name
+      false
+      "a new import target is read again")))
+
+(test
+  name-type-table-pauses-while-a-splice-is-open
+  (let
+    [pools (ast.ast-node-pool-context-capture-active)]
+    [job (tc_core.tc-job-state-new)]
+    [ctx (tc-name-type-test-app-context pools job)]
+    [name (ci.intern "a.Thing")]
+    (tc-name-type-test-import! job "left")
+    (let
+      [generation : i64 tc_core.tc-top-env-resolution-generation]
+      (tc_core.tc-name-type-table-pause! job true)
+      (tc-name-type-test-assert
+        ctx
+        name
+        true
+        "an open splice reads module left")
+      ;; The splice changes the target before it moves the generation.
       (let
-        [data (tc_core.tc-checked-let-binding-fact-state-view facts)]
-        [fact
-          (tc_core.tc-checked-nominal-fact-slot
-            (ptr-cast
-              (__tl_array-data (deref data).nominal-facts)
-              : (Ptr tc_core.TcCheckedNominalFact))
-            (- (array-length (deref data).nominal-facts) 1)
-            struct-ctx.module-id
-            struct-ctx.type-module-id
-            name)]
-        (unless
-          (= (deref fact).tag -1)
-          (io.panic "checked nominal disagreement became usable again"))))
-    (tc_core.tc-checked-let-binding-facts-finish! facts)))
+        [macro-state (tc_core.tc-job-state-macro-state job)]
+        [stubs
+          (tc_core.tc-lazy-import-state-view
+            (tc_core.tc-macro-state-lazy-import macro-state))]
+        [slot : i64
+          (tc_core.tc-lazy-import-stub-index-slot-for-data
+            stubs
+            (ci.intern "app")
+            (ci.intern "a"))]
+        [targets : (__tl_dyn-array i64)
+          (unsafe
+            (deref stubs).index-slots)]
+        (set! (array-ref targets (+ (* slot 3) 2)) (ci.intern "right"))
+        (tc_core.macro-alias-index-invalidate! macro-state))
+      (test.assert-i64-eq
+        tc_core.tc-top-env-resolution-generation
+        generation
+        "the generation has not moved")
+      (tc_core.tc-name-type-table-pause! job false)
+      (tc-name-type-test-assert
+        ctx
+        name
+        false
+        "an answer from an open splice was kept"))))
+
+;; Two packages checked in one process can use the same names and module ids.
+(test
+  name-type-table-follows-symbol-map-owners
+  (let
+    [pools (ast.ast-node-pool-context-capture-active)]
+    [job (tc_core.tc-job-state-new)]
+    [name (ci.intern "Shared")]
+    [struct-ctx
+      (tc-checked-nominal-test-context pools job "(defstruct Shared (x i64))")]
+    [enum-ctx
+      (tc_core.tc-context-with-program
+        (tc-checked-nominal-test-context pools job "(defenum Shared (Empty))")
+        (tc_core.tc-context-program struct-ctx))]
+    (tc-name-type-test-assert struct-ctx name true "first package")
+    (tc-name-type-test-assert enum-ctx name false "second package")
+    (tc-name-type-test-assert struct-ctx name true "first package again")))
+
+;; Replaces the kept answer of NAME with a wrong one, to show who reads it.
+(define (tc-name-type-test-plant! [ctx : tc_core.TcContext] [name : i64]) : unit
+  (tc_core.tc-name-type-insert!
+    (tc_core.tc-name-type-table (tc_core.tc-context-job-state ctx))
+    ctx.type-module-id
+    name
+    (& (ast.AstType.Enum name))))
+
+(test
+  name-type-table-follows-the-intern-session
+  (let
+    [pools (ast.ast-node-pool-context-capture-active)]
+    [job (tc_core.tc-job-state-new)]
+    [name (ci.intern "Shared")]
+    [ctx
+      (tc-checked-nominal-test-context pools job "(defstruct Shared (x i64))")]
+    [session : (MutPtr ci.InternSourceNameSession)
+      (unsafe
+        (int->ptr
+          (cast (tc_core.tc-context-source-names ctx).address : u64)
+          : (MutPtr ci.InternSourceNameSession)))]
+    (tc-name-type-test-assert ctx name true "first session")
+    (tc-name-type-test-plant! ctx name)
+    (tc-name-type-test-assert ctx name false "a session reads its own entry")
+    (unsafe
+      (set!
+        (deref session).structural-owner
+        (+ (deref session).structural-owner 1)))
+    (tc-name-type-test-assert ctx name true "another session owner")
+    (tc-name-type-test-plant! ctx name)
+    (unsafe
+      (set! (deref session).reset-generation-snapshotted true)
+      (set!
+        (deref session).reset-generation
+        (+ (deref session).reset-generation 1)))
+    (tc-name-type-test-assert ctx name true "a reset session")))
 
 (test
   tc-checked-let-binding-facts-freeze-compacts
@@ -4202,10 +4292,20 @@
     [state : tc_core.TcTypeResolutionCacheState
       (tc_core.tc-job-state-type-resolution-cache (tc_core.tc-serial-job-state))]
     (tc_core.tc-type-resolution-cache-bind-active-for-state! state)
-    (tc_core.tc-type-needs-resolution-id-for-state? state ty-id)))
+    (tc-type-needs-resolution-id-for-state? state ty-id)))
 
-;; Uncached explicit-pool compatibility twin. Production contexts use the
-;; job-owned memo below; standalone pool-isolation tests retain this raw worker.
+(define (tc-type-needs-resolution-id-for-state?
+  [state : tc_core.TcTypeResolutionCacheState]
+  [ty-id : i64]) : bool
+  (tc_core.tc-type-needs-resolution-for-state?
+    state
+    (&
+      (ast.ast-type-segment-bases-get
+        (tc_core.tc-type-resolution-cache-state-data state).type-segment-bases
+        ty-id))))
+
+;; Structural twin of the type-node flag that production contexts read;
+;; standalone pool-isolation tests retain this raw worker.
 (define (tc-type-list-needs-resolution-with-bases?
   [type-bases : i64]
   [types : ast.AstTypeList]) : bool
@@ -9637,10 +9737,7 @@
       (tc_core.tc-job-state-nominal-cache job-b)]
     [owner-handle : i64 73]
     [owner-slot : i64 (tc_core.tc-nominal-owner-cache-slot owner-handle)]
-    ;; The same numeric lookup key and symbol handle deliberately carry
-    ;; different answers in the two jobs.
-    (tc_core.tc-resolve-type-name-cache-store! nominal-a 41 true 101)
-    (tc_core.tc-resolve-type-name-cache-store! nominal-b 41 false 0)
+    ;; The same symbol handle carries a different owner in the two jobs.
     (tc_core.tc-nominal-owner-cache-store-if-safe!
       nominal-a
       owner-handle
@@ -9656,12 +9753,9 @@
       [nominal-b-after : tc_core.TcNominalCacheStateData
         (tc_core.tc-nominal-cache-state-data nominal-b)]
       (and
-        (match (tc_core.tc-resolve-type-name-cache-lookup nominal-a 41)
-          [(Miss) true]
-          [_ false])
-        (match (tc_core.tc-resolve-type-name-cache-lookup nominal-b 41)
-          [(Missing) true]
-          [_ false])
+        (!=
+          nominal-a-after.name-types-address
+          nominal-b-after.name-types-address)
         (= (array-ref nominal-a-after.owner-handles owner-slot) -1)
         (string.eq (& (array-ref nominal-a-after.owner-names owner-slot)) "")
         (= (array-ref nominal-b-after.owner-handles owner-slot) owner-handle)
@@ -13104,20 +13198,12 @@
     [caller : arena.Arena (arena.current)]
     [scratch : arena.Arena (arena.make)]
     [job-state : tc_core.TcJobState (tc_core.tc-serial-job-state)]
-    [resolution-state : tc_core.TcTypeResolutionCacheState
-      (tc_core.tc-job-state-type-resolution-cache job-state)]
     [scalar-state : tc_core.TcAggScalarCacheState
       (tc_core.tc-job-state-agg-scalar-caches job-state)]
     [layout-state : tc_core.TcAggLayoutCacheState
       (tc_core.tc-job-state-agg-layout-cache job-state)]
     [initially-lazy? : bool
       (and
-        (=
-          (array-length
-            (__tl-project-field
-              (tc_core.tc-type-resolution-cache-state-data resolution-state)
-              slots))
-          0)
         (=
           (array-length
             (__tl-project-field
@@ -13149,23 +13235,16 @@
     [_set-scratch : unit
       (unsafe
         (arena.set! scratch))]
-    [_resolution : unit
-      (tc_core.tc-type-needs-resolution-storage-ensure-for-job! job-state)]
     [_size : unit (tc-agg-size-cache-storage-ensure!)]
     [_align : unit (tc-agg-align-cache-storage-ensure!)]
     [_regwords : unit (tc-agg-regwords-cache-storage-ensure!)]
     [scalar-data : tc_core.TcAggScalarCacheStateData
       (tc_core.tc-agg-scalar-cache-state-data scalar-state)]
-    [resolution-data : tc_core.TcTypeResolutionCacheStateData
-      (tc_core.tc-type-resolution-cache-state-data resolution-state)]
     [_layout : unit
       (tc_core.tc-agg-layout-cache-table-storage-ensure-for-state! layout-state)]
     [restored-caller? : bool (arena.eq? (arena.current) scratch)]
     [exact-capacities? : bool
       (and
-        (=
-          (array-length resolution-data.slots)
-          tc_core.tc-type-resolution-cache-capacity)
         (=
           (array-length scalar-data.size-cache)
           tc_core.tc-agg-scalar-cache-length)
@@ -13185,7 +13264,6 @@
       (arena.set! caller))
     (unsafe
       (arena.destroy scratch))
-    (set! (array-ref resolution-data.slots 0) 17)
     (set! (array-ref scalar-data.size-cache 0) 29)
     (set! (array-ref scalar-data.align-cache 0) 31)
     (set! (array-ref scalar-data.regwords-cache 0) 37)
@@ -13201,14 +13279,12 @@
         (tc_core.tc-agg-layout-cache-state-data layout-state)]
       [survived? : bool
         (and
-          (= (array-ref resolution-data.slots 0) 17)
           (= (array-ref scalar-data.size-cache 0) 29)
           (= (array-ref scalar-data.align-cache 0) 31)
           (= (array-ref scalar-data.regwords-cache 0) 37)
           (match (& (array-ref layout-data.agg-layout-cache 0))
             [(Empty) true]
             [_ false]))]
-      (set! (array-ref resolution-data.slots 0) 0)
       (set! (array-ref scalar-data.size-cache 0) 0)
       (set! (array-ref scalar-data.align-cache 0) 0)
       (set! (array-ref scalar-data.regwords-cache 0) 0)
@@ -13258,16 +13334,6 @@
           (Var (ci.intern "resolution-owner-b")))]
       [parent-b : i64
         (ast.ast-node-pool-context-type-push pools-b (Array child-b 3))]
-      [initially-lazy? : bool
-        (and
-          (=
-            (array-length
-              (tc_core.tc-type-resolution-cache-state-data state-a).slots)
-            0)
-          (=
-            (array-length
-              (tc_core.tc-type-resolution-cache-state-data state-b).slots)
-            0))]
       [scratch : arena.Arena (arena.make)]
       (unsafe
         (arena.set! scratch))
@@ -13284,16 +13350,12 @@
             pools-b
             (ast.ast-node-pool-context-type-segment-bases pools-b)
             (ast.ast-node-pool-context-type-get pools-b parent-b))]
-        [hit-a : bool
-          (tc_core.tc-type-needs-resolution-id-for-state? state-a parent-a)]
-        [hit-b : bool
-          (tc_core.tc-type-needs-resolution-id-for-state? state-b parent-b)]
+        [hit-a : bool (tc-type-needs-resolution-id-for-state? state-a parent-a)]
+        [hit-b : bool (tc-type-needs-resolution-id-for-state? state-b parent-b)]
         [data-a : tc_core.TcTypeResolutionCacheStateData
           (tc_core.tc-type-resolution-cache-state-data state-a)]
         [data-b : tc_core.TcTypeResolutionCacheStateData
           (tc_core.tc-type-resolution-cache-state-data state-b)]
-        [slot-a : i64 (array-ref data-a.slots parent-a)]
-        [slot-b : i64 (array-ref data-b.slots parent-b)]
         [restored-scratch? : bool (arena.eq? (arena.current) scratch)]
         (unsafe
           (arena.set! caller))
@@ -13306,10 +13368,9 @@
           [intact-b : tc_core.TcTypeResolutionCacheStateData
             (tc_core.tc-type-resolution-cache-state-data state-b)]
           [b-after-a-reset? : bool
-            (tc_core.tc-type-needs-resolution-id-for-state? state-b parent-b)]
+            (tc-type-needs-resolution-id-for-state? state-b parent-b)]
           [isolated? : bool
             (and
-              initially-lazy?
               (not (= state-a.address state-b.address))
               (= child-a child-b)
               (= parent-a parent-b)
@@ -13318,29 +13379,18 @@
               (not hit-a)
               hit-b
               restored-scratch?
-              (=
-                (array-length data-a.slots)
-                tc_core.tc-type-resolution-cache-capacity)
-              (=
-                (array-length data-b.slots)
-                tc_core.tc-type-resolution-cache-capacity)
-              (= (shr slot-a 1) data-a.epoch)
-              (= (bit-and slot-a 1) 0)
-              (= (shr slot-b 1) data-b.epoch)
-              (= (bit-and slot-b 1) 1)
               (= reset-a.type-pool-revision 0)
               (= reset-a.type-segment-bases 0)
               (> reset-a.epoch data-a.epoch)
               (= intact-b.type-pool-revision data-b.type-pool-revision)
               (= intact-b.type-segment-bases data-b.type-segment-bases)
               (= intact-b.epoch data-b.epoch)
-              (= (array-ref intact-b.slots parent-b) slot-b)
               b-after-a-reset?)]
           (unsafe
             (arena.destroy owner-a))
           (let
             [b-after-a-destroy? : bool
-              (tc_core.tc-type-needs-resolution-id-for-state? state-b parent-b)]
+              (tc-type-needs-resolution-id-for-state? state-b parent-b)]
             (unsafe
               (arena.destroy owner-b))
             (if (and isolated? b-after-a-destroy?)
@@ -13397,8 +13447,7 @@
           (ast.ast-node-pool-context-install! pools))]
       [_bind-alias : unit
         (tc_core.tc-type-resolution-cache-bind-pools-for-job! job alias)]
-      [before? : bool
-        (tc_core.tc-type-needs-resolution-id-for-state? cache child)]
+      [before? : bool (tc-type-needs-resolution-id-for-state? cache child)]
       [epoch : i64 (tc_core.tc-type-resolution-cache-state-data cache).epoch]
       [_append : i64 (ast.ty-node-push (& (Bool)))]
       [_bind-installed : unit
@@ -13410,8 +13459,7 @@
       ;; The alias predates the rollback. Its live cursor still changed.
       [_rebind-alias : unit
         (tc_core.tc-type-resolution-cache-ensure-bound-for-state! cache)]
-      [after? : bool
-        (tc_core.tc-type-needs-resolution-id-for-state? cache reissued)]
+      [after? : bool (tc-type-needs-resolution-id-for-state? cache reissued)]
       [new-epoch : i64
         (tc_core.tc-type-resolution-cache-state-data cache).epoch]
       [_rebind-installed : unit

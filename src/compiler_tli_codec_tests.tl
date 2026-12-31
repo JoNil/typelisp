@@ -371,6 +371,7 @@
       (__tl_make-array
         (tli.TliGeneratedRow "fixture" "get" 7)
         (tli.TliGeneratedRow "stdlib.eq.generated.i64" "import x" -5))
+      (tli-test-foreign-callbacks reversed?)
       (tli.tli-template-payload-empty))))
 
 ;; Row 0 is written in either order; row 1 is a single write.
@@ -428,6 +429,7 @@
       (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
       (__tl_make-array tli.TliGeneratedRow 0)
+      (__tl_make-array tli.TliGlobalWrite 0)
       (tli.tli-template-payload-empty))))
 
 (define (tli-test-bundle [reversed? : bool]) : tli.TliBundle
@@ -1138,7 +1140,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v36-wire-tags-and-digests
+  tli-v37-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -1147,8 +1149,8 @@
       (codec.tli-write-context-new
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
-    (test.assert-i64-eq (array-length wire) 435 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 36 "wire schema")
+    (test.assert-i64-eq (array-length wire) 439 "runtime-only exemplar length")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 37 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1161,7 +1163,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "e83ac122b59dcd766457592b53c5374308ba19dd9e337eb4be7cf1568515ec68"
+            "0cd53ec548c775cfb3c965a1031922df52d95173b412471f417e80ab3057e3a3"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1171,11 +1173,11 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "fdf92809b7e0bf28d2dea291521974eaa1e31ac8744ccd9aefb30e64ce27aefb"
+              "e3e12c14b8d4b45c1ffdade4d7e37e5a100536d0a9fb8718b901a16235445eeb"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
-            "717b08a6fbcabc413e93b652631423dd24f2faed266e04a2ecf4918c38b091e3"
+            "f434d6cdd3c435498ce9f4fafc4ea8c8b7d67366a2a68338b5958cee31713146"
             "independently computed module digest"))])
     (for [tag (iterator.range 0 (array-length types))]
       (let
@@ -2683,3 +2685,46 @@
               (test.assert-true
                 false
                 "skim accepted extern with switches-arena flag")]))))))
+
+(define (tli-test-foreign-callbacks [reversed? : bool]) : (__tl_dyn-array
+    tli.TliGlobalWrite)
+  (if reversed?
+    (__tl_make-array
+      (tli.TliGlobalWrite "other/g" (cast 1 : u8))
+      (tli.TliGlobalWrite "a.lib/f" (cast 3 : u8)))
+    (__tl_make-array
+      (tli.TliGlobalWrite "a.lib/f" (cast 3 : u8))
+      (tli.TliGlobalWrite "other/g" (cast 1 : u8)))))
+
+(test
+  tli-foreign-callbacks-round-trip-and-reject-bad-bits
+  (for [order (iterator.range 0 2)]
+    (let
+      [bundle : tli.TliBundle (tli-test-bundle (= order 1))]
+      [decoded : tli.TliBundle
+        (tli-test-round-trip (& (codec.tli-encode-bundle (& bundle))))]
+      [rows (& (array-ref decoded.modules 0).foreign-callbacks)]
+      (test.assert-i64-eq (array-length (deref rows)) 2 "two rows")
+      (test.assert-string-eq
+        (& (array-ref (deref rows) 0).symbol)
+        "a.lib/f"
+        "canonical order")
+      (test.assert-i64-eq
+        (cast (array-ref (deref rows) 0).flags : i64)
+        3
+        "arena and spawn bits")
+      (test.assert-i64-eq
+        (cast (array-ref (deref rows) 1).flags : i64)
+        1
+        "arena bit alone")))
+  (for [bits (iterator.range 0 5)]
+    (let
+      [bundle : tli.TliBundle (tli-test-bundle false)]
+      (set!
+        (array-ref (array-ref bundle.modules 0).foreign-callbacks 0).flags
+        (cast bits : u8))
+      (match (codec.tli-decode-bundle (& (codec.tli-encode-bundle (& bundle))))
+        [(codec.TliBundleResult.Ok _)
+          (test.assert-true (and (> bits 0) (< bits 4)) "accepted bad bits")]
+        [(codec.TliBundleResult.Err _)
+          (test.assert-true (or (= bits 0) (= bits 4)) "rejected good bits")]))))

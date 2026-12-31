@@ -10687,13 +10687,7 @@
         [(Block label _) (opt_string_i64_map.insert-ref! (&mut known) label 1)]))
     (for [i (iterator.range 0 n)]
       (let
-        [next-label : i64
-          (if (< (+ i 1) n)
-            (match (& (array-ref view (+ i 1)))
-              [(Block lbl _) lbl])
-            (ir.compiler-ir-label-none))]
-        [succs : OptLabelSet
-          (opt-cfg-block-successors-with-next (& (array-ref view i)) next-label)]
+        [succs : OptLabelSet (opt-cfg-block-successors (& (array-ref view i)))]
         (for [j (iterator.range 0 (opt-label-count succs))]
           (unless
             (opt_string_i64_map.contains? (& known) (opt-label-ref succs j))
@@ -10710,11 +10704,7 @@
         [(Block block-label _)
           (let
             [tail : OptLabelSet (opt-cfg-predecessors-scan rest label)]
-            (if (opt-label-contains
-              (opt-cfg-block-successors-with-next
-                block
-                (opt-cfg-slice-entry-label rest))
-              label)
+            (if (opt-label-contains (opt-cfg-block-successors block) label)
               (opt-label-add tail block-label)
               tail))])]))
 
@@ -10843,11 +10833,12 @@
 ;; `targets-known` and `post-terminator-state` are two of the optimizer
 ;; verifier's structural CFG checks. Both fall out of `opt-cfg-index-build-csr`
 ;; for free during its single pass over instructions: an unresolved target sets
-;; `targets-known` to false, and a mid-block terminator records `label + 1` in
-;; `post-terminator-state[0]` (0 means clean; -1 marks the cache dirty after
-;; `opt-cfg-index-refresh-blocks!` sees the numbered list rewritten). Slots 1..4 of
-;; `post-terminator-state` hold the refresh memo `(storage, count, valid?,
-;; epoch)` so redundant consecutive refreshes early-out in O(1) while every
+;; `targets-known` to false, and a block that does not end in its only
+;; terminator records `label + 1` in `post-terminator-state[0]` (0 means clean;
+;; -1 marks the cache dirty after `opt-cfg-index-refresh-blocks!` sees the
+;; numbered list rewritten). Slots 1..4 of `post-terminator-state` hold the
+;; refresh memo `(storage, count, valid?, epoch)` so redundant consecutive
+;; refreshes early-out in O(1) while every
 ;; CFG-preserving commit force-refreshes and bumps `epoch` (invalidating cached
 ;; loop-body lists as well). The third check is `opt-cfg-index-labels-unique?`.
 ;; The index holds no blocks: a reader borrows them from the list it numbers,
@@ -10907,7 +10898,7 @@
         unique)]))
 
 ;; The two CSRs of an index, written directly. A successor row holds the ids of
-;; the labels `opt-cfg-block-successors-with-next` collects for the block, in
+;; the labels `opt-cfg-block-successors` collects for the block, in
 ;; its order (first occurrence), with labels that name no block dropped; a
 ;; predecessor row holds its sources in increasing block order. A short
 ;; successor row is exactly an unknown target.
@@ -10915,7 +10906,7 @@
   (succs OptCfgCsr)
   (preds OptCfgCsr)
   (targets-known bool)
-  (post-terminator-block i64))
+  (malformed-block i64))
 
 (define (opt-cfg-edges-grow [edges : (& (__tl_dyn-array i32))] [used : i64]) : (__tl_dyn-array
     i32)
@@ -11010,15 +11001,10 @@
     [switch-seen : (__tl_dyn-array i32) (__tl_make-array i32 0)]
     [end : i64 0]
     [known : bool true]
-    [post-terminator-block : i64 (ir.compiler-ir-label-none)]
+    [malformed-block : i64 (ir.compiler-ir-label-none)]
     (for [b (iterator.range 0 count)]
       (let
         [start : i64 end]
-        [next-label : i64
-          (if (< (+ b 1) count)
-            (array-ref labels (+ b 1))
-            (ir.compiler-ir-label-none))]
-        [fallthrough? : bool true]
         (set! (array-ref succ-offsets b) (cast start : i32))
         (match (& (array-ref blocks b))
           [(Block block-label instrs)
@@ -11030,6 +11016,9 @@
                 (if (and tail-only? (> n 0))
                   last
                   0)]
+              (when
+                (and (= n 0) (< malformed-block 0))
+                (set! malformed-block block-label))
               (while (< i n)
                 (let
                   [step-term? : bool false]
@@ -11117,23 +11106,10 @@
                         [(ast.AstType.Never) (set! step-term? true)]
                         [_ unit])]
                     [_ unit])
-                  (set! fallthrough? (not step-term?))
                   (when
-                    (and step-term? (< i last) (< post-terminator-block 0))
-                    (set! post-terminator-block block-label)))
-                (+= i 1))
-              (when
-                (and (ir.compiler-ir-label-some? next-label) fallthrough?)
-                (let
-                  [id : i64
-                    (ir.compiler-ir-label-id-find id-map labels next-label)]
-                  (if (< id 0)
-                    (set! known false)
-                    (begin
-                      (when
-                        (>= end (array-length edges))
-                        (set! edges (opt-cfg-edges-grow (& edges) end)))
-                      (set! end (opt-cfg-row-push! (&mut edges) start end id)))))))])))
+                    (and (!= step-term? (= i last)) (< malformed-block 0))
+                    (set! malformed-block block-label)))
+                (+= i 1)))])))
     (set! (array-ref succ-offsets count) (cast end : i32))
     (let
       ;; `pred-offsets` stays zeroed (incremented); `pred-edges[0..end]` written below.
@@ -11170,7 +11146,7 @@
         (OptCfgCsr succ-offsets edges)
         (OptCfgCsr pred-offsets pred-edges)
         known
-        post-terminator-block))))
+        malformed-block))))
 
 ;; Only for arrays being *re*-initialised. `make-array` already hands back
 ;; zeroed memory -- `tl_array_zero` either fills the allocation or skips the
@@ -11323,10 +11299,8 @@
       [pred-csr : OptCfgCsr rows.preds]
       (set! targets-known rows.targets-known)
       (when
-        (and (not tail-only?) (>= rows.post-terminator-block 0))
-        (set!
-          (array-ref post-terminator-state 0)
-          (+ rows.post-terminator-block 1))
+        (and (not tail-only?) (>= rows.malformed-block 0))
+        (set! (array-ref post-terminator-state 0) (+ rows.malformed-block 1))
         (set! (array-ref post-terminator-state 5) 0))
       (if (> count 0)
         (set!
@@ -12335,16 +12309,11 @@
                     [alabel
                       (match ablk
                         [(Block l _) l])]
-                    [next-label : i64
-                      (if (< (+ i 1) count)
-                        (match (ir.compiler-ir-block-seq-borrow bseq (+ i 1))
-                          [(Block l _) l])
-                        (ir.compiler-ir-label-none))]
                     (when (!= blabel alabel) (return false))
                     (unless
                       (opt-label-set-eq?
-                        (opt-cfg-block-successors-with-next bblk next-label)
-                        (opt-cfg-block-successors-with-next ablk next-label))
+                        (opt-cfg-block-successors bblk)
+                        (opt-cfg-block-successors ablk))
                       (return false))))
                 true))])])))
 
@@ -12496,16 +12465,11 @@
             [alabel
               (match ablk
                 [(Block l _) l])]
-            [next-label : i64
-              (if (< (+ index 1) aseq.len)
-                (match (ir.compiler-ir-block-seq-borrow aseq (+ index 1))
-                  [(Block l _) l])
-                (ir.compiler-ir-label-none))]
             (when (!= blabel alabel) (return false))
             (unless
               (opt-label-set-eq?
-                (opt-cfg-block-successors-with-next (& entry.block) next-label)
-                (opt-cfg-block-successors-with-next ablk next-label))
+                (opt-cfg-block-successors (& entry.block))
+                (opt-cfg-block-successors ablk))
               (return false))))
         true])))
 
@@ -15559,18 +15523,37 @@
           (opt-verify-no-dead-phis vars blocks)
           (Ok)))]))
 
-(define (opt-verify-scan-post-terminator [blocks : (& ir.CompilerIrBlockList)]) : i64
-  (match blocks
-    [(Array seq)
-      (for [block (iterator.range 0 seq.len)]
-        (match (& (array-ref seq.slots block))
-          [(Block label instrs)
-            (for [i (iterator.range 0 (- instrs.len 1))]
-              (when
+;; Every block ends in exactly one terminator, its last instruction.
+(define (opt-verify-terminators [blocks : (& ir.CompilerIrBlockList)]) : ResultCompilerOptimizeVerify
+  (for [block (ir.compiler-ir-block-list-view blocks)]
+    (match block
+      [(Block label instrs)
+        (when
+          (= instrs.len 0)
+          (return (opt-verify-terminator-error "empty block " label)))
+        (for [i (iterator.range 0 instrs.len)]
+          (let
+            [last? : bool (= (+ i 1) instrs.len)]
+            (when
+              (!=
+                last?
                 (ir.compiler-ir-instr-terminator?
-                  (& (array-ref instrs.slots i)))
-                (return label)))]))])
-  (ir.compiler-ir-label-none))
+                  (& (array-ref instrs.slots i))))
+              (return
+                (opt-verify-terminator-error
+                  (if last?
+                    "no terminator at the end of block "
+                    "instruction after terminator in block ")
+                  label)))))]))
+  (Ok))
+
+(define (opt-verify-terminator-error [problem : String] [label : i64])
+  (:cold) : ResultCompilerOptimizeVerify
+  (Err
+    (str_cat.str-cat
+      "optimizer verify: "
+      problem
+      (ir.compiler-ir-label-text label))))
 
 ;; The address an instruction writes through, if it writes memory itself.
 (define (opt-verify-written-address [instr : (& instr ir.CompilerIrInstr)]) : i64
@@ -15845,9 +15828,9 @@
       " "
       problem)))
 
-;; Fresh indices record any mid-block terminator during `opt-cfg-index-build-csr`,
+;; Fresh indices record a malformed block during `opt-cfg-index-build-csr`,
 ;; keeping this check O(1). In-place refreshes via `opt-cfg-index-refresh-blocks!`
-;; mark `post-terminator-state[0]` as -1, falling back to a rescan of `blocks`.
+;; mark `post-terminator-state[0]` as -1, falling back to a scan of `blocks`.
 (define (opt-verify-structure
   [index : (& index OptCfgIndex)]
   [blocks : (& ir.CompilerIrBlockList)]) : ResultCompilerOptimizeVerify
@@ -15856,21 +15839,8 @@
       (Err "optimizer verify: duplicate block label")]
     [(not index.targets-known)
       (Err "optimizer verify: unknown successor label")]
-    [else
-      (let
-        [raw : i64 (array-ref index.post-terminator-state 0)]
-        [bad-label : i64
-          (if (= raw 0)
-            (ir.compiler-ir-label-none)
-            (if (> raw 0)
-              (- raw 1)
-              (opt-verify-scan-post-terminator blocks)))]
-        (if (>= bad-label 0)
-          (Err
-            (str_cat.str-cat
-              "optimizer verify: instruction after terminator in block "
-              (ir.compiler-ir-label-text bad-label)))
-          (Ok)))]))
+    [(= (array-ref index.post-terminator-state 0) 0) (Ok)]
+    [else (opt-verify-terminators blocks)]))
 
 ;; Test-only defects are applied to actual pass outputs. The full verifier
 ;; remains the oracle and each named output is probed once per matrix run.
@@ -21474,26 +21444,9 @@
         [_ unit]))
     out))
 
-(define (opt-cfg-instr-seq-can-fallthrough?
-  [instrs : (& ir.CompilerIrInstrSeq)]) : bool
-  (or
-    (= instrs.len 0)
-    (not
-      (ir.compiler-ir-instr-terminator?
-        (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))))))
-
-(define (opt-cfg-block-successors-with-next
-  [block : (& ir.CompilerIrBlock)]
-  [next-label : i64]) : OptLabelSet
+(define (opt-cfg-block-successors [block : (& ir.CompilerIrBlock)]) : OptLabelSet
   (match block
-    [(Block _ instrs)
-      (let
-        [explicit : OptLabelSet (opt-cfg-instr-seq-successors (Nil) instrs)]
-        (if (and
-          (ir.compiler-ir-label-some? next-label)
-          (opt-cfg-instr-seq-can-fallthrough? instrs))
-          (opt-label-add explicit next-label)
-          explicit))]))
+    [(Block _ instrs) (opt-cfg-instr-seq-successors (Nil) instrs)]))
 
 (define (opt-cfg-blocks-successors-scan
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
@@ -21504,9 +21457,7 @@
       (match block
         [(Block block-label _)
           (if (= block-label label)
-            (opt-cfg-block-successors-with-next
-              block
-              (opt-cfg-slice-entry-label rest))
+            (opt-cfg-block-successors block)
             (opt-cfg-blocks-successors-scan rest label))])]))
 
 (defenum OptLoopPreheader
@@ -23901,38 +23852,23 @@
 
 (define (opt-loop-preheaders-redirect
   [instrs : ir.CompilerIrInstrSeq]
-  [targets : (& (OptPreheaderTargets cfg plans))]
-  [jump : i64]) : ir.CompilerIrInstrSeq
+  [targets : (& (OptPreheaderTargets cfg plans))]) : ir.CompilerIrInstrSeq
   (let
-    [count : i64 instrs.len]
-    [total : i64
-      (if (ir.compiler-ir-label-some? jump)
-        (+ count 1)
-        count)]
     [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr total)]
-    (for [i (iterator.range 0 count)]
+      (__tl_make-array ir.CompilerIrInstr instrs.len)]
+    (for [i (iterator.range 0 instrs.len)]
       (set!
         (array-ref slots i)
         (opt-loop-preheaders-retarget-instr
           (ir.compiler-ir-instr-seq-take! (&mut instrs) i)
           targets)))
-    (when
-      (> total count)
-      (set! (array-ref slots count) (ir.CompilerIrInstr.Jump jump)))
-    (ir.CompilerIrInstrSeq slots total)))
+    (ir.CompilerIrInstrSeq slots instrs.len)))
 
 (define (opt-loop-preheaders-retarget-instrs
   [instrs : ir.CompilerIrInstrSeq]
   [header : i64]
-  [preheader : i64]
-  [jump? : bool]) : ir.CompilerIrInstrSeq
-  (opt-loop-preheaders-redirect
-    instrs
-    (& (One header preheader))
-    (if jump?
-      preheader
-      (ir.compiler-ir-label-none))))
+  [preheader : i64]) : ir.CompilerIrInstrSeq
+  (opt-loop-preheaders-redirect instrs (& (One header preheader))))
 
 (define (opt-loop-preheaders-insert?
   [batch : (& OptLoopPreheadersBatch)]
@@ -23942,14 +23878,6 @@
     (match (& (array-ref batch.headers id))
       [(Synthesize _ _) true]
       [(No) false])))
-
-(define (opt-loop-preheaders-fallthrough?
-  [batch : (& OptLoopPreheadersBatch)]
-  [id : i64]
-  [instrs : (& ir.CompilerIrInstrSeq)]) : bool
-  (and
-    (opt-loop-preheaders-insert? batch (+ id 1))
-    (opt-cfg-instr-seq-can-fallthrough? instrs)))
 
 ;; Under `cfg test`, a block whose instructions are about to move out must not
 ;; share its instruction array with another block of the list, or the move
@@ -23974,8 +23902,7 @@
                 [moves?
                   (or
                     (opt-loop-preheaders-insert? batch id)
-                    (array-ref batch.preds id)
-                    (opt-loop-preheaders-fallthrough? batch id instrs))]
+                    (array-ref batch.preds id))]
                 [prior (opt_i64_i64_map.get-value-or (& seen) address -1)]
                 (when
                   (and (>= prior 0) (or moves? (= prior 1)))
@@ -24119,24 +24046,15 @@
                 (ir.compiler-ir-instr-seq-empty))))])
       (match (ir.compiler-ir-block-seq-take! (&mut seq) id)
         [(Block label instrs)
-          (let
-            [fallthrough?
-              (opt-loop-preheaders-fallthrough? batch id (& instrs))]
-            (ir.compiler-ir-block-builder-push!
-              (&mut out)
-              (Block
-                label
-                (if (or (array-ref batch.preds id) fallthrough?)
-                  (let
-                    [targets (OptPreheaderTargets.Batch doms batch id)]
-                    [jump
-                      (if fallthrough?
-                        (opt-loop-preheaders-retarget-label
-                          (& targets)
-                          (opt-cfg-index-label (& doms.index) (+ id 1)))
-                        (ir.compiler-ir-label-none))]
-                    (opt-loop-preheaders-redirect instrs (& targets) jump))
-                  instrs))))]))
+          (ir.compiler-ir-block-builder-push!
+            (&mut out)
+            (Block
+              label
+              (if (array-ref batch.preds id)
+                (opt-loop-preheaders-redirect
+                  instrs
+                  (& (OptPreheaderTargets.Batch doms batch id)))
+                instrs)))]))
     (OptLoopPreheadersApplyResult
       (ir.compiler-ir-block-builder-to-list out)
       next-var)))
@@ -33936,7 +33854,6 @@
   (for [i (iterator.range 0 (opt-loop-body-block-count body))]
     (match (opt-loop-body-block-at blocks index body i)
       [(Block _ instrs)
-        (when (opt-cfg-instr-seq-can-fallthrough? (& instrs)) (return false))
         (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
           (unless
             (opt-licm-unswitch-instr-supported?
@@ -49826,20 +49743,9 @@
               (ir.clone-compiler-ir-block
                 (ir.compiler-ir-block-seq-borrow seq b-id)))
             (let
-              [fallthrough-canon : i64
-                (if (and
-                  (< (+ b-id 1) count)
-                  (>= (array-ref remap (+ b-id 1)) 0)
-                  (opt-cfg-instr-seq-can-fallthrough? instrs))
-                  (array-ref remap (+ b-id 1))
-                  -1)]
               [n : i64 instrs.len]
-              [extra : i64
-                (if (>= fallthrough-canon 0)
-                  1
-                  0)]
               [slots : (__tl_dyn-array ir.CompilerIrInstr)
-                (__tl_make-array ir.CompilerIrInstr (+ n extra))]
+                (__tl_make-array ir.CompilerIrInstr n)]
               (for [i (iterator.range 0 n)]
                 (set!
                   (array-ref slots i)
@@ -49847,14 +49753,9 @@
                     index
                     remap
                     (ir.compiler-ir-instr-seq-borrow instrs i))))
-              (when
-                (>= fallthrough-canon 0)
-                (set!
-                  (array-ref slots n)
-                  (Jump (opt-cfg-index-label index fallthrough-canon))))
               (ir.compiler-ir-block-builder-push!
                 (&mut out)
-                (Block label (ir.CompilerIrInstrSeq slots (+ n extra))))))]))
+                (Block label (ir.CompilerIrInstrSeq slots n)))))]))
     (ir.compiler-ir-block-builder-to-list out)))
 
 (define (opt-bm-bump-local-use!
@@ -49867,7 +49768,7 @@
 
 ;; True when deleting `b-id` (merging it into `twin`) would deprive its
 ;; immediately preceding block of fallthrough and force an extra `jmp`:
-;; - `prev` falls through implicitly or ends in `(Jump b-label)`, or
+;; - `prev` ends in `(Jump b-label)`, or
 ;; - `prev` ends in `(Branch / TotalEnumBranch _ t f)` targeting `b-label`,
 ;;   unless either (a) its other arm ALSO resolves to `twin` (folding the
 ;;   Branch into an unconditional Jump), or (b) `b-id` is not a TailCall arm
@@ -49887,56 +49788,49 @@
       [(Block _ prev-instrs)
         (let
           [n : i64 prev-instrs.len]
-          (cond
-            [(<= n 0) true]
-            [(opt-cfg-instr-seq-can-fallthrough? prev-instrs) true]
-            [else
-              (match (ir.compiler-ir-instr-seq-borrow prev-instrs (- n 1))
-                [(Jump target) (= target b-label)]
-                [(or (Branch _ t f) (TotalEnumBranch _ t f))
-                  (if (or (= t b-label) (= f b-label))
-                    (let
-                      [other : i64
-                        (if (= t b-label)
-                          f
-                          t)]
-                      [other-same-twin? : bool
-                        (match (opt-cfg-index-id index other)
-                          [(Some oid)
-                            (let
-                              [r : i64 (array-ref remap oid)]
-                              (=
-                                (if (>= r 0)
-                                  r
-                                  oid)
-                                twin))]
-                          [(None) false])]
-                      (if other-same-twin?
-                        false
+          (match (ir.compiler-ir-instr-seq-borrow prev-instrs (- n 1))
+            [(Jump target) (= target b-label)]
+            [(or (Branch _ t f) (TotalEnumBranch _ t f))
+              (if (or (= t b-label) (= f b-label))
+                (let
+                  [other : i64
+                    (if (= t b-label)
+                      f
+                      t)]
+                  [other-same-twin? : bool
+                    (match (opt-cfg-index-id index other)
+                      [(Some oid)
                         (let
-                          [tailcall? : bool
+                          [r : i64 (array-ref remap oid)]
+                          (=
+                            (if (>= r 0)
+                              r
+                              oid)
+                            twin))]
+                      [(None) false])]
+                  (if other-same-twin?
+                    false
+                    (let
+                      [tailcall? : bool
+                        (match (ir.compiler-ir-instr-seq-borrow
+                          b-instrs
+                          (- b-instrs.len 1))
+                          [(or (TailCall _ _ _) (TailCallIndirect _ _ _)) true]
+                          [_ false])]
+                      (if tailcall?
+                        true
+                        (let
+                          [next-id : i64 (+ b-id 1)]
+                          (not
                             (and
-                              (> b-instrs.len 0)
-                              (match (ir.compiler-ir-instr-seq-borrow
-                                b-instrs
-                                (- b-instrs.len 1))
-                                [(or (TailCall _ _ _) (TailCallIndirect _ _ _))
-                                  true]
-                                [_ false]))]
-                          (if tailcall?
-                            true
-                            (let
-                              [next-id : i64 (+ b-id 1)]
-                              (not
-                                (and
-                                  (< next-id seq.len)
-                                  (< (array-ref remap next-id) 0)
-                                  (match (ir.compiler-ir-block-seq-borrow
-                                    seq
-                                    next-id)
-                                    [(Block next-label _) (= next-label other)]))))))))
-                    false)]
-                [_ false])]))])))
+                              (< next-id seq.len)
+                              (< (array-ref remap next-id) 0)
+                              (match (ir.compiler-ir-block-seq-borrow
+                                seq
+                                next-id)
+                                [(Block next-label _) (= next-label other)]))))))))
+                false)]
+            [_ false]))])))
 
 (define (opt-bm-candidate-eligible?
   [index : (& OptCfgIndex)]
@@ -49950,8 +49844,6 @@
     [n : i64 instrs.len]
     [frame : i64 ctx.frame]
     [stamp : i64 ctx.stamp]
-    (when (<= n 0) (return false))
-    (when (opt-cfg-instr-seq-can-fallthrough? instrs) (return false))
     ;; Preserve single-instruction fallthrough Jump blocks (e.g. loop
     ;; preheaders sitting right before their header), and skip bare single-
     ;; instruction Branch/Switch blocks. Non-fallthrough Jump trampolines,
@@ -66733,9 +66625,7 @@
                   cap)])]))]
     [_ false]))
 
-;; P's terminator must be a Jump/Branch (or a fallthrough into B, which the
-;; guard insertion right before B preserves); retargeting a Switch is not
-;; supported.
+;; P's terminator must be a Jump/Branch; retargeting a Switch is not supported.
 (define (opt-unroll-pred-retargetable?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [pred-label : i64]) : bool
@@ -66744,13 +66634,9 @@
     [(Some block)
       (match block
         [(Block _ instrs)
-          (let
-            [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-            (if (= count 0)
-              true
-              (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
-                [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) false]
-                [_ true])))])]))
+          (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))
+            [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) false]
+            [_ true])])]))
 
 ;; What the guard asks of `seed`, and the unrolled group's own latch asks of
 ;; its end-of-group counter: exactly the loop's own latch predicate, against
@@ -76986,9 +76872,9 @@
 ;; resolution every other value identity in this pass uses.
 ;;
 ;; Every predecessor of `label`, over the WHOLE successor relation: switch cases
-;; and positional fallthrough included. The dominance claim below is a claim
-;; about the complete set, and a predecessor a Jump/Branch-only reading did not
-;; see is a path the fact does not hold on.
+;; included. The dominance claim below is a claim about the complete set, and a
+;; predecessor a Jump/Branch-only reading did not see is a path the fact does
+;; not hold on.
 (define (opt-bce-mb-all-preds
   [remaining : (& remaining (Slice ir.CompilerIrBlock))]
   [label : i64]
@@ -77001,11 +76887,7 @@
           (opt-bce-mb-all-preds
             rest
             label
-            (if (opt-label-contains
-              (opt-cfg-block-successors-with-next
-                block
-                (opt-cfg-slice-entry-label rest))
-              label)
+            (if (opt-label-contains (opt-cfg-block-successors block) label)
               (opt-label-add acc block-label)
               acc))])]))
 
@@ -77964,8 +77846,7 @@
                     (opt-loop-preheaders-retarget-instrs
                       instrs
                       plan.header
-                      guard-label
-                      false)]
+                      guard-label)]
                   [(or
                       (opt-label-contains plan.labels label)
                       (= (opt-unroll-phi-prefix-count (& instrs) 0) 0))
@@ -81708,8 +81589,7 @@
             [_ false])])]
     [(No) false]))
 
-;; True when `block-id` has `target-id` as its sole CFG successor (including
-;; empty or non-empty fallthrough predecessors).
+;; True when `block-id` has `target-id` as its sole CFG successor.
 (define (opt-phi-pre-block-single-succ?
   [index : (& OptCfgIndex)]
   [block-id : i64]
@@ -81719,44 +81599,17 @@
     [e : i64 (opt-i32-at index.succs.offsets (+ block-id 1))]
     (and (= (- e s) 1) (= (opt-i32-at index.succs.edges s) target-id))))
 
-;; True when `block-id` ends in an explicit retargetable terminator targeting
-;; `target-label` and the last block of the function ends in a terminator.
+;; True when `block-id` ends in a retargetable terminator targeting
+;; `target-label`.
 (define (opt-phi-pre-block-can-split-edge?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [block-id : i64]
   [target-label : i64]) : bool
-  (let
-    [bcount : i64 (opt-cfg-index-block-count index)]
-    (when (<= bcount 0) (return false))
-    (match (opt-cfg-index-block-in blocks index (- bcount 1))
-      [(Some opt-blk)
-        (match opt-blk
-          [(Block _ last-instrs)
-            (when
-              (or
-                (= last-instrs.len 0)
-                (not
-                  (ir.compiler-ir-instr-terminator?
-                    (ir.compiler-ir-instr-seq-borrow
-                      last-instrs
-                      (- last-instrs.len 1)))))
-              (return false))])]
-      [(No) (return false)])
-    (match (opt-cfg-index-block-in blocks index block-id)
-      [(Some opt-blk)
-        (match opt-blk
-          [(Block _ instrs)
-            (if (= instrs.len 0)
-              false
-              (let
-                [last (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))]
-                (and
-                  (ir.compiler-ir-instr-terminator? last)
-                  (opt-label-contains
-                    (opt-cfg-instr-successors (Nil) last)
-                    target-label))))])]
-      [(No) false])))
+  (match (opt-cfg-index-block-in blocks index block-id)
+    [(Some block)
+      (opt-label-contains (opt-cfg-block-successors block) target-label)]
+    [(No) false]))
 
 ;; `prefix` is moved out and left as placeholders.
 (define (opt-phi-pre-prepend-instrs
@@ -82497,8 +82350,7 @@
                             (opt-loop-preheaders-retarget-instrs
                               cur
                               mat-tgt-lbl
-                              split-lbl
-                              false)
+                              split-lbl)
                             (opt-instr-seq-insert-before-terminator
                               (& mat-seq)
                               cur))))
@@ -94811,10 +94663,7 @@
     best))
 
 (define (opt-bg-block-eligible? [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
-  (and
-    (> (ir.compiler-ir-instr-seq-count instrs) 0)
-    (not (opt-cfg-instr-seq-can-fallthrough? instrs))
-    (not (opt-bg-check-run-block? instrs))))
+  (not (opt-bg-check-run-block? instrs)))
 
 (define (opt-bg-offset-extremum
   [count : i64]

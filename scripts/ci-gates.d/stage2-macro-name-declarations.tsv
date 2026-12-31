@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-macro-name-declarations	2	all	stage2 macro name declarations	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/macro-name-declarations.cases	linux-1	windows-2	compiler,stdlib,corpus	Checks that a name a macro template writes, or an imported m.f, is lowered as the declaration it denotes: tail calls that replace the frame, string.slice-view, and foreach gathers from a global, also under a use-site local of the same name.

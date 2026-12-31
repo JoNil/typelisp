@@ -6151,12 +6151,10 @@
             (set! (array-ref bounds (+ block 1)) point)
             (set! (array-ref use-ends block) (reg_ids.len (& use-ids)))
             (set! (array-ref def-ends block) (reg_ids.len (& def-ids)))
-            (when
-              (> m 0)
-              (compiler-reg-push-terminator-succs!
-                (& idmap)
-                (ir.compiler-ir-instr-seq-borrow instrs (- m 1))
-                (&mut succ-ids)))
+            (compiler-reg-push-terminator-succs!
+              (& idmap)
+              (ir.compiler-ir-instr-seq-borrow instrs (- m 1))
+              (&mut succ-ids))
             (set! (array-ref succ-ends block) (reg_ids.len (& succ-ids))))]))
     (when
       (> (reg_ids.len (& use-ids)) 0)
@@ -11467,77 +11465,41 @@
       (match (ir.compiler-ir-block-seq-borrow seq index)
         [(Block _ instrs)
           (let
-            [icount : i64 (ir.compiler-ir-instr-seq-count instrs)]
-            (if (<= icount 0)
-              (when
-                (< (+ index 1) count)
-                (set! (array-ref targets write) (+ index 1))
-                (+= write 1))
-              (let
-                [last (ir.compiler-ir-instr-seq-borrow instrs (- icount 1))]
-                (match last
-                  [(Jump target)
+            [last (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))]
+            (match last
+              [(Jump target)
+                (set!
+                  (array-ref targets write)
+                  (live.compiler-live-label-id-map-get ids target))
+                (+= write 1)]
+              [(or (Branch _ true-label false-label)
+                   (TotalEnumBranch _ true-label false-label))
+                (if (= true-label false-label)
+                  (begin
                     (set!
                       (array-ref targets write)
-                      (live.compiler-live-label-id-map-get ids target))
-                    (+= write 1)]
-                  [(or (Branch _ true-label false-label)
-                       (TotalEnumBranch _ true-label false-label))
-                    (if (= true-label false-label)
-                      (begin
-                        (set!
-                          (array-ref targets write)
-                          (live.compiler-live-label-id-map-get ids true-label))
-                        (+= write 1))
-                      (begin
-                        ;; Match CompilerLiveLabelSet head-first order: false then true.
-                        (set!
-                          (array-ref targets write)
-                          (live.compiler-live-label-id-map-get ids false-label))
-                        (set!
-                          (array-ref targets (+ write 1))
-                          (live.compiler-live-label-id-map-get ids true-label))
-                        (+= write 2)))]
-                  [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+                      (live.compiler-live-label-id-map-get ids true-label))
+                    (+= write 1))
+                  (begin
+                    ;; Match CompilerLiveLabelSet head-first order: false then true.
                     (set!
-                      write
-                      (compiler-reg-loop-nest-fill-labels!
-                        ids
-                        targets
-                        write
-                        (&
-                          (live.compiler-live-block-successors
-                            (ir.compiler-ir-block-seq-borrow seq index)))))]
-                  [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _))
-                    unit]
-                  [(Call _ _ _ ty)
-                    (unless
-                      (ir.ir-type-never? ty)
-                      (when
-                        (< (+ index 1) count)
-                        (set! (array-ref targets write) (+ index 1))
-                        (+= write 1)))]
-                  [(CallIndirect payload)
-                    (match (& payload.ty)
-                      [(ast.AstType.Never) unit]
-                      [_
-                        (when
-                          (< (+ index 1) count)
-                          (set! (array-ref targets write) (+ index 1))
-                          (+= write 1))])]
-                  [(CallIndirectC payload)
-                    (match (& payload.ty)
-                      [(ast.AstType.Never) unit]
-                      [_
-                        (when
-                          (< (+ index 1) count)
-                          (set! (array-ref targets write) (+ index 1))
-                          (+= write 1))])]
-                  [_
-                    (when
-                      (< (+ index 1) count)
-                      (set! (array-ref targets write) (+ index 1))
-                      (+= write 1))]))))])
+                      (array-ref targets write)
+                      (live.compiler-live-label-id-map-get ids false-label))
+                    (set!
+                      (array-ref targets (+ write 1))
+                      (live.compiler-live-label-id-map-get ids true-label))
+                    (+= write 2)))]
+              [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+                (set!
+                  write
+                  (compiler-reg-loop-nest-fill-labels!
+                    ids
+                    targets
+                    write
+                    (&
+                      (live.compiler-live-block-successors
+                        (ir.compiler-ir-block-seq-borrow seq index)))))]
+              [_ unit]))])
       (for [edge (iterator.range (array-ref offsets index) write)]
         (if (and
           (>= (array-ref targets edge) 0)
@@ -11894,9 +11856,7 @@
 ;; The header's one predecessor from OUTSIDE its loop: -1 when it has none (an
 ;; entry-block header), -2 when it has several, which is a loop no single place
 ;; dominates. MEMBERSHIP is what "outside" means here, so a latch laid out
-;; anywhere at all still reads as inside; and the unnamed fall-through edge
-;; counts like any other, because a block that runs into the header without
-;; naming it is an entry too.
+;; anywhere at all still reads as inside.
 (define (compiler-reg-loop-nest-outside-pred
   [nest : (& nest CompilerRegLoopNest)]
   [header : i64]
@@ -18226,8 +18186,7 @@
 ;;     from the latches, which in an IRREDUCIBLE CFG can collect a member that is
 ;;     itself reachable from outside L without passing h -- and the store would
 ;;     then not dominate it. So every member other than h is re-proved to have
-;;     all of its predecessors inside L, on the nest's own predecessor CSR
-;;     (which counts the unnamed fall-through edge as well).
+;;     all of its predecessors inside L, on the nest's own predecessor CSR.
 ;;
 ;;   * RESIDENTS. residents(L) is every var MENTIONED in a block of L: uses,
 ;;     defs, phi inputs and phi results alike (`compiler-live-instr-use-ids!`
@@ -18613,11 +18572,9 @@
   [t : i64]) : bool
   (let
     [instrs (compiler-reg-loop-park-block-instrs seq t)]
-    (if (<= (ir.compiler-ir-instr-seq-count instrs) 0)
-      true
-      (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-        [(Phi _ _ _) true]
-        [_ false]))))
+    (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+      [(Phi _ _ _) true]
+      [_ false])))
 
 (define (compiler-reg-loop-park-all-preds-inside?
   [nest : (& nest CompilerRegLoopNest)]
@@ -19069,7 +19026,7 @@
 ;;
 ;;   * A switch CASE edge. The backend renders every jump table into the
 ;;     assembly prefix from the function's IR BEFORE this rewrite runs
-;;     (`compiler-backend-emit-switch-tables-functions-into`), so a table entry
+;;     (`compiler-backend-emit-switch-tables!`), so a table entry
 ;;     keeps naming the case's original target. A redirected case would leave
 ;;     the table jumping past the reloads into the unspliced target, or, when
 ;;     that target opens with a phi, naming a `_switch_case_N` edge block that

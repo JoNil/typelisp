@@ -1,6 +1,7 @@
 ;; compiler_lower_tests.tl - Selfhost lowering fixtures split from production.
 (import stdlib.iterator)
 (import compiler_lower as lower)
+(import compiler_checked_access as checked)
 (import compiler_dirty_arena_test_support as dirty_support)
 (import compiler_allocation_profile as alloc_profile)
 (import compiler_optimize as optimize)
@@ -16962,31 +16963,31 @@
 ;; lowering the same source again reaches the identical shape.
 (define (compiler-lower-bounds-operand-idempotent-ok?) : bool
   (and
-    (lower.lower-bounds-operand-width-64? (& (U64)))
+    (checked.index-width-64? (& (U64)))
     (compiler-lower-bounds-operand-shape-ok?)))
 
 (define (compiler-lower-bounds-operand-width-predicate-ok?) : bool
   (let
     [ok : bool true]
-    (if (lower.lower-bounds-operand-width-64? (& (I64)))
+    (if (checked.index-width-64? (& (I64)))
       unit
       (set! ok false))
-    (if (lower.lower-bounds-operand-width-64? (& (U64)))
+    (if (checked.index-width-64? (& (U64)))
       unit
       (set! ok false))
-    (if (lower.lower-bounds-operand-width-64? (& (I32)))
+    (if (checked.index-width-64? (& (I32)))
       (set! ok false)
       unit)
-    (if (lower.lower-bounds-operand-width-64? (& (U32)))
+    (if (checked.index-width-64? (& (U32)))
       (set! ok false)
       unit)
-    (if (lower.lower-bounds-operand-width-64? (& (U8)))
+    (if (checked.index-width-64? (& (U8)))
       (set! ok false)
       unit)
-    (if (lower.lower-bounds-operand-width-64? (& (F64)))
+    (if (checked.index-width-64? (& (F64)))
       (set! ok false)
       unit)
-    (if (lower.lower-bounds-operand-width-64? (& (Bool)))
+    (if (checked.index-width-64? (& (Bool)))
       (set! ok false)
       unit)
     ok))
@@ -20610,6 +20611,7 @@
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
+        (__tl_make-array tli.TliGlobalWrite 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -20656,6 +20658,7 @@
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
+        (__tl_make-array tli.TliGlobalWrite 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -23730,6 +23733,7 @@
     (__tl_make-array i64 0)
     (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
     (__tl_make-array tli.TliGeneratedRow 0)
+    (__tl_make-array tli.TliGlobalWrite 0)
     (tli.tli-template-payload-empty)))
 
 (define (lower-test-hydrated-export-ownership-wire

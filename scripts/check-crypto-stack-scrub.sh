@@ -426,9 +426,13 @@ function emit_prologue_zero(n,  idx) {
     out("    movq _tl_scrub_probe_zero_r10(%rip), %r10")
     out("    movq _tl_scrub_probe_zero_r11(%rip), %r11")
 }
-function instrument_call(line,n,kind,required,high,  top,d,idx,w,badphase,after,original,plant_off,skip_plant,skip_restore,load_sentinel) {
+# A tail jump leaves the return address on top of the stack. Popping it lets a
+# call reclaim exactly the bytes that the jump does and return here, where RSP
+# moves back below the retired caller frame for the same checks.
+function instrument_call(line,n,kind,required,high,retired,  top,d,idx,w,badphase,after,original,plant_off,skip_plant,skip_restore,load_sentinel) {
     site++
     top=-high+8
+    if (retired) { out("    popq _tl_scrub_probe_return(%rip)"); sub(/jmp/, "call", line) }
     # Preserve %r10/%r11 across instrumentation: scrub_*_bang are IPRA-eligible
     # so -O2 callers may keep live values in registers untouched by scrub.
     out("    movq %r10, _tl_scrub_probe_save_r10(%rip)")
@@ -449,7 +453,8 @@ function instrument_call(line,n,kind,required,high,  top,d,idx,w,badphase,after,
         if (mutant_mode=="shrink")
             for (d=top;d<top+64;d+=8) out("    movq $0, -" d "(%rsp)")
         out("    jmp " after); out(original ":"); out(line); out(after ":")
-    } else if (mutant_mode=="caller" || mutant_mode=="caller_unaligned") {
+    } else if (!retired && (mutant_mode=="caller" || mutant_mode=="caller_unaligned")) {
+        # A retired frame is reclaimed, so only a live one can hold the plant.
         badphase=mutant_phase
         if (mutant_mode=="caller") {
             plant_off=(reserve[n]>=8 ? int((reserve[n]/2)/8)*8 : 0)
@@ -479,6 +484,7 @@ function instrument_call(line,n,kind,required,high,  top,d,idx,w,badphase,after,
         out("    addq $1, _tl_scrub_probe_failures(%rip)")
         out(".Lscrub_probe_clean_" site "_" d ":")
     }
+    if (retired) out("    leaq -" retired "(%rsp), %rsp")
     for (idx=1;idx<=local_wipe_count[n]+0;idx++) {
         for (w=0;w<local_wipe_words[n,idx];w++) {
             d=local_wipe_off[n,idx]+8*w
@@ -497,7 +503,7 @@ function instrument_call(line,n,kind,required,high,  top,d,idx,w,badphase,after,
         out("    popq %rdx")
         out("    popq %rcx")
     }
-    if (mutant_mode=="caller" || mutant_mode=="caller_unaligned") {
+    if (!retired && (mutant_mode=="caller" || mutant_mode=="caller_unaligned")) {
         skip_restore=".Lscrub_probe_norestore_" site
         out("    movq " phase "(%rip), %r10")
         out("    cmpq $" badphase ", %r10")
@@ -508,6 +514,11 @@ function instrument_call(line,n,kind,required,high,  top,d,idx,w,badphase,after,
     }
     out("    movq _tl_scrub_probe_save_r10(%rip), %r10")
     out("    movq _tl_scrub_probe_save_r11(%rip), %r11")
+    if (retired) {
+        out("    leaq " retired "(%rsp), %rsp")
+        out("    pushq _tl_scrub_probe_return(%rip)")
+        out("    ret")
+    }
 }
 BEGIN {
     if (mutant=="0") { mutant_mode="none"; mutant_phase=0 }
@@ -607,17 +618,20 @@ BEGIN {
     }
     if (!in_body[current] && s ~ /^(movq %rsp|leaq [0-9]*\(%rsp\)), %rbp$/) bad_caller_frame[current]=1
     if (s ~ /^leaveq?$/) bad_caller_frame[current]=1
+    scrub_jump=(s ~ /^jmp _tl_stdlib_crypto_stack_scrub_/)
     if (in_epilogue[current]) {
         if (s ~ /^popq /) {
             ep_pops[current]++
             if (ep_pops[current]>prologue_push[current]) bad_caller_frame[current]=1
-        } else if (s=="ret") {
+        } else if (s=="ret" || scrub_jump) {
             if (ep_pops[current]!=prologue_push[current]) bad_caller_frame[current]=1
             in_epilogue[current]=0
         } else {
             bad_caller_frame[current]=1
             in_epilogue[current]=0
         }
+    } else if (scrub_jump && reserve[current]+prologue_push[current]>0) {
+        bad_caller_frame[current]=1
     } else if (s ~ /^popq /) {
         if (reserve[current]==0 && prologue_push[current]>0) {
             in_epilogue[current]=1
@@ -732,7 +746,7 @@ BEGIN {
         split(s,a,/ +/); i=++edge_count[current]; edge_target[current,i]=a[2]; edge_tail[current,i]=(a[1]=="jmp")
         if (a[2] ~ /^_tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_(block|setup|tree)_bang$/) {
             k=a[2]; sub(/^.*_scrub_/,"",k); sub(/_bang$/,"",k)
-            has_scrub[current]=1; call_kind[NR]=k
+            has_scrub[current]=1; call_kind[NR]=k; call_tail[NR]=scrub_jump
         }
     }
     cls=""
@@ -818,12 +832,16 @@ END {
     print "caller\tline\tkind\tderived-depth\trequired-depth" > (output "/coverage.tsv")
     for (line_number=1;line_number<=NR;line_number++) {
         if (!(line_number in call_kind)) continue
-        n=owner[line_number]; k=call_kind[line_number]; depth=0
+        n=owner[line_number]; k=call_kind[line_number]
+        # The scrubber starts above the frame and return address that a tail
+        # jump retired, so its window must reach that much deeper.
+        retired=(call_tail[line_number] ? frame[n]+8 : 0)
+        depth=(retired ? retired+red[n] : 0)
         for (j=1;j<=edge_count[n];j++) {
             c=edge_target[n,j]
             if (!selected(c) || reclaim(c) || !(c in defined)) continue
             if (k=="setup" && c !~ /^_tl_stdlib_crypto_aes_core_/) continue
-            d=(edge_tail[n,j] ? -frame[n] : 8)+extent(c)
+            d=retired+(edge_tail[n,j] ? -frame[n] : 8)+extent(c)
             if (d>depth) depth=d
         }
         floor=(k=="block" ? (target ~ /windows/ ? 816 : 728) : k=="setup" ? (target ~ /windows/ ? 1456 : 1304) : (target ~ /windows/ ? 5360 : 5144))
@@ -836,7 +854,8 @@ END {
         line=source[line_number]; s=trim(line)
         if (line_number in call_kind) {
             k=call_kind[line_number]
-            instrument_call(line,owner[line_number],k,required[line_number],high[k])
+            n=owner[line_number]
+            instrument_call(line,n,k,required[line_number],high[k],call_tail[line_number] ? frame[n]+8 : 0)
             continue
         }
         if (owner[line_number]=="main" && s=="ret") {
@@ -892,6 +911,7 @@ END {
     out("    ret")
     out(".data"); out(".p2align 3"); out("_tl_scrub_probe_failures:"); out("    .quad 0")
     out("_tl_scrub_probe_saved_slot:"); out("    .quad 0")
+    out("_tl_scrub_probe_return:"); out("    .quad 0")
     out("_tl_scrub_probe_save_r10:"); out("    .quad 0")
     out("_tl_scrub_probe_save_r11:"); out("    .quad 0")
     out("_tl_scrub_probe_zero_r10:"); out("    .quad 0")
