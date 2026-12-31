@@ -12381,6 +12381,13 @@
                     "fill"
                     lanes
                     (I64))]
+                ;; The width that counts are compared with, as unsigned numbers.
+                [width-count : i64
+                  (lower-test-function-vector-shape-count
+                    functions
+                    "fill"
+                    lanes
+                    (U64))]
                 (unless
                   (= shl-count 2)
                   (io.panic "lower: masked shift shl IR count mismatch"))
@@ -12394,8 +12401,17 @@
                   (= abort-count 0)
                   (io.panic "lower: masked shift abort call count mismatch"))
                 (unless
-                  (= shape-count 14)
-                  (io.panic "lower: masked shift vector shape count mismatch"))
+                  (= width-count 1)
+                  (io.panic
+                    (str_cat.str-cat
+                      "lower: masked shift width splat count mismatch: "
+                      (string.int->string width-count))))
+                (unless
+                  (= shape-count 13)
+                  (io.panic
+                    (str_cat.str-cat
+                      "lower: masked shift vector shape count mismatch: "
+                      (string.int->string shape-count))))
                 true)])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
@@ -12439,6 +12455,13 @@
                     "fill"
                     lanes
                     (I16))]
+                ;; The width that counts are compared with, as unsigned numbers.
+                [width-count : i64
+                  (lower-test-function-vector-shape-count
+                    functions
+                    "fill"
+                    lanes
+                    (U16))]
                 (unless
                   (= shl-count 2)
                   (io.panic
@@ -12461,7 +12484,13 @@
                       "lower: narrow masked shift abort call count mismatch: "
                       (string.int->string abort-count))))
                 (unless
-                  (= shape-count 14)
+                  (= width-count 1)
+                  (io.panic
+                    (str_cat.str-cat
+                      "lower: narrow masked shift width splat count mismatch: "
+                      (string.int->string width-count))))
+                (unless
+                  (= shape-count 13)
                   (io.panic
                     (str_cat.str-cat
                       "lower: narrow masked shift vector shape count mismatch: "
