@@ -2046,6 +2046,15 @@
         -1
         (address-offset place)))))
 
+(define (c-output-bytes [x : (& Exec)] [index : i64] [sret : i64]) : i64
+  (if (and
+    (>= index 0)
+    (>= sret 0)
+    (array-ref x.callees index).c-abi?
+    (= sret (array-ref x.callees index).output))
+    (smaller (array-ref x.callees index).output-bytes open-size)
+    -1))
+
 (define (scan-effects!
   [x : (&mut Exec)]
   [f : (& ExecFn)]
@@ -2120,13 +2129,20 @@
       ;; Code without a body can read and write what its arguments point at.
       [(= op op-call)
         (set! own.event true)
-        (for [i (iterator.range 1 n)]
-          (let
-            [place (moved (operand-place! x f places (+ o (* 2 i))) -1)]
-            (add-effect! own 0 place -1)
-            (when
-              (has? (array-ref f.code (+ (+ e 2) i)) t-mut)
-              (add-effect! own 1 place -1))))]
+        (let
+          [sret (array-ref f.code (+ e 2))]
+          [bytes (c-output-bytes x (array-ref f.code (+ e 1)) sret)]
+          (for [i (iterator.range 1 n)]
+            (let
+              [place (operand-place! x f places (+ o (* 2 i)))]
+              (if (and (= i (+ sret 1)) (>= bytes 0))
+                (add-effect! own 1 place bytes)
+                (let
+                  [all (moved place -1)]
+                  (add-effect! own 0 all -1)
+                  (when
+                    (has? (array-ref f.code (+ (+ e 2) i)) t-mut)
+                    (add-effect! own 1 all -1)))))))]
       [else unit])))
 
 ;; The last instruction from `from` up to `pc` that gives `var` a value, or -1.
@@ -2890,7 +2906,7 @@
           (shr (array-ref x.arg-mask i) 8))))
     (if (known? x index)
       (known-call! x index n id)
-      (opaque-call! x name n sret id))
+      (opaque-call! x name index n sret id))
     (when
       (and x.measuring? (known? x index) (>= sret 0))
       (shape-result! x index sret id))
@@ -2985,11 +3001,13 @@
 (define (opaque-call!
   [x : (&mut Exec)]
   [name : i64]
+  [index : i64]
   [n : i64]
   [sret : i64]
   [id : i64]) : unit
   (let
     [first x.canon-count]
+    [bytes (c-output-bytes x index sret)]
     (for [i (iterator.range 0 n)]
       (when
         (and (!= i sret) (live-slot? x (address-slot (array-ref x.args i))))
@@ -3015,13 +3033,15 @@
           (replaced!
             x
             address
-            (if (has? ty 4294901760)
-              (+
-                (bit-and (shr ty 16) 255)
-                (if (has? ty 16777216)
-                  truth-size
-                  0))
-              -1)
+            (cond
+              [(and (= i sret) (>= bytes 0)) bytes]
+              [(has? ty 4294901760)
+                (+
+                  (bit-and (shr ty 16) 255)
+                  (if (has? ty 16777216)
+                    truth-size
+                    0))]
+              [else -1])
             id
             (slot-address (+ param-slots i))))))))
 

@@ -2461,17 +2461,21 @@
       0
       "the variadic tail has no declared type")))
 
+(define (with-c-forward [caller : String]) : String
+  (str_cat.str-cat
+    "extern @target symbol \"target\" : (-> (MutPtr i64) f32 Big) abi c return-storage sysv arg 0 bytes 24 align 8 output Big result u64 params (u64 (MutPtr i64) f32) source (-> (MutPtr i64) f32 Big)
+     function @forward(r=%0:u64, p=%1:(MutPtr i64)) -> u64 vars 3 abi return-storage internal-leading arg 0 bytes 24 align 8 output Big result u64 params (u64 (MutPtr i64)) source (-> (MutPtr i64) Big) {
+     entry:
+       %2 = call target(%0, %1, float-bits:1069547520) : u64
+       return %2
+     }
+     "
+    caller))
+
 (test
   ir-exec-c-forwarded-output
   (let
-    [cell
-      (program
-        "extern @target symbol \"target\" : (-> (MutPtr i64) f32 Big) abi c return-storage sysv arg 0 bytes 24 align 8 output Big result u64 params (u64 (MutPtr i64) f32) source (-> (MutPtr i64) f32 Big)
-         function @f(r=%0:u64, p=%1:(MutPtr i64)) -> u64 vars 3 abi return-storage internal-leading arg 0 bytes 24 align 8 output Big result u64 params (u64 (MutPtr i64)) source (-> (MutPtr i64) Big) {
-         entry:
-           %2 = call target(%0, %1, float-bits:1069547520) : u64
-           return %2
-         }")]
+    [cell (program (with-c-forward ""))]
     [x (&mut (array-ref cell 0))]
     (run-caller! x 0)
     (test.assert-true
@@ -2497,6 +2501,97 @@
       (array-ref x.arg-types 2)
       (+ 4 exec.t-float)
       "the float follows the pointer")))
+
+(test
+  ir-exec-c-output-write
+  (let
+    [caller
+      "function @f(p=%0:(MutPtr i64)) -> i64 vars 5 {
+       entry:
+         %2 = addr_of %1 storage 3 : Big
+         store_ptr %2, 13 : i64
+         %3 = call forward([sret arg 0] %2, %0) : u64
+         %4 = load %2 : i64
+         return "]
+    (differs!
+      "the forwarded result replaces the first word"
+      "return"
+      (with-c-forward (str_cat.str-cat (& caller) "%4
+       }"))
+      (str_cat.str-cat caller "13
+       }"))))
+
+(test
+  ir-exec-c-output-place
+  (let
+    [cell
+      (program
+        (with-c-forward
+          "function @f(r=%0:(MutPtr u8), p=%1:(MutPtr i64)) -> unit vars 4 {
+           entry:
+             %2 = gep %0, 8 : u8
+             %3 = call target([sret arg 0] %2, %1, float-bits:1069547520) : u64
+             return
+           }"))]
+    [caller (& (array-ref (array-ref cell 0).callees 1))]
+    (test.assert-true
+      (any? [i (iterator.range 0 caller.effect-count)]
+        (and
+          (= (exec.effect caller i 0) 1)
+          (=
+            (exec.effect caller i 1)
+            (+ (exec.slot-address exec.param-slots) 8))
+          (= (exec.effect caller i 2) 24)))
+      "the result write keeps its offset and size")
+    (test.assert-false
+      (any? [i (iterator.range 0 caller.effect-count)]
+        (and
+          (= (exec.effect caller i 0) 0)
+          (= (exec.address-slot (exec.effect caller i 1)) exec.param-slots)))
+      "the old result is not read")))
+
+(define (check-c-result! [callee : String] [tail : String] [mark : String]) : unit
+  (let
+    [caller
+      "function @f(p=%0:(MutPtr i64)) -> i64 vars 8 {
+       entry:
+         %2 = addr_of %1 storage 4 : (Array i64 4)
+         %3 = gep %2, 24 : u8
+         store_ptr %3, 37 : i64
+         "]
+    (same!
+      (str_cat.str-cat (& callee) " preserves the word after its result")
+      (with-c-forward
+        (str_cat.str-cat
+          (& caller)
+          "%5 = addr_of %4 storage 3 : Big
+           %6 = call "
+          (& callee)
+          "([sret arg 0] %5, "
+          (& tail)
+          ") : u64
+           copy_bytes %2, %5, 24
+           %7 = load %3 : i64
+           return %7
+         }"))
+      (str_cat.str-cat
+        caller
+        "%6 = call "
+        callee
+        "("
+        mark
+        "%2, "
+        tail
+        ") : u64
+         %7 = load %3 : i64
+         return %7
+       }"))))
+
+(test
+  ir-exec-c-output-bounds
+  (check-c-result! "target" "%0, float-bits:1069547520" "")
+  (check-c-result! "target" "%0, float-bits:1069547520" "[sret arg 0] ")
+  (check-c-result! "forward" "%0" ""))
 
 (test
   ir-exec-c-memory-argument
