@@ -1,0 +1,200 @@
+# The language server settles a package graph's stdlib route exactly as
+# `check` does: every admitted dependency manifest leaves the stdlib to the
+# root package, root stdlib roots serve the whole graph, and a custom stdlib
+# cfg in a dependency reads the source route.
+do none
+target -
+opt -
+
+case lsp-package-dep-stdlib-root
+file private/keep.txt
+keep
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "lib") (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(define (answer) : i64 7)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file unimported/typelisp.pkg
+(package (name "unimported") (version "1") (kind "bin") (dependencies (dep "../dep")))
+end-file
+file unimported/src/main.tl
+(define (main) : i64 7)
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+rel=$2
+text_file=$3
+mode=${4:-}
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+text=$(sed 's/\\/\\\\/g; s/"/\\"/g' "$text_file" | tr '\n' ' ')
+uri="$root/$rel"
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$uri\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"$text\"}}}"
+if [ "$mode" = close ]; then
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"$uri\"}}}"
+fi
+frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit"}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}/app" "src/main.tl" "{{dir}}/app/src/main.tl" > "{{dir}}/app.in"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}/unimported" "src/main.tl" "{{dir}}/unimported/src/main.tl" close > "{{dir}}/unimported.in"
+step app-check-default
+exec env TYPELISP_SYSROOT= TYPELISP_STDLIB_ROOT= "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0404]:
+stderr contains dependency `dep` at
+stderr contains /dep/typelisp.pkg sets `stdlib-root`; only the root package chooses the stdlib.
+step app-check-source
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0404]:
+stderr contains /dep/typelisp.pkg sets `stdlib-root`; only the root package chooses the stdlib.
+step app-lsp-default
+exec env TYPELISP_SYSROOT= TYPELISP_STDLIB_ROOT= "{{compiler}}" lsp < "{{dir}}/app.in"
+exit 0
+stdout contains "code":"E0404"
+stdout contains "uri":"{{root-uri}}/dep/typelisp.pkg"
+stdout contains sets `stdlib-root`; only the root package chooses the stdlib.
+step app-lsp-source
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lsp < "{{dir}}/app.in"
+exit 0
+stdout contains "code":"E0404"
+stdout contains "uri":"{{root-uri}}/dep/typelisp.pkg"
+step unimported-check-default
+exec env TYPELISP_SYSROOT= TYPELISP_STDLIB_ROOT= "{{compiler}}" check --manifest-path "{{dir}}/unimported/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0404]:
+stderr contains /dep/typelisp.pkg sets `stdlib-root`; only the root package chooses the stdlib.
+step unimported-check-source
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check --manifest-path "{{dir}}/unimported/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0404]:
+stderr contains /dep/typelisp.pkg sets `stdlib-root`; only the root package chooses the stdlib.
+step unimported-lsp-default
+exec env TYPELISP_SYSROOT= TYPELISP_STDLIB_ROOT= "{{compiler}}" lsp < "{{dir}}/unimported.in"
+exit 0
+stdout contains "code":"E0404"
+stdout contains "uri":"{{root-uri}}/dep/typelisp.pkg"
+stdout contains "uri":"{{root-uri}}/dep/typelisp.pkg","diagnostics":[]
+step unimported-lsp-source
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lsp < "{{dir}}/unimported.in"
+exit 0
+stdout contains "code":"E0404"
+stdout contains "uri":"{{root-uri}}/dep/typelisp.pkg"
+stdout contains "uri":"{{root-uri}}/dep/typelisp.pkg","diagnostics":[]
+
+case lsp-package-root-stdlib-root
+file private/keep.txt
+keep
+end-file
+sh sed '1s/^/;; root stdlib copy.\n/' "{{root}}/stdlib/string.tl" > "{{dir}}/private/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "lib"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (stdlib-root "../private") (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.string) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (string.string-length "ab")))
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+rel=$2
+text_file=$3
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+text=$(sed 's/\\/\\\\/g; s/"/\\"/g' "$text_file" | tr '\n' ' ')
+uri="$root/$rel"
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$uri\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"$text\"}}}"
+frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit"}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}/app" "src/main.tl" "{{dir}}/app/src/main.tl" > "{{dir}}/app.in"
+step check-default
+exec env TYPELISP_SYSROOT= TYPELISP_STDLIB_ROOT= "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 0
+step check-source
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step lsp-default
+exec env TYPELISP_SYSROOT= TYPELISP_STDLIB_ROOT= "{{compiler}}" lsp < "{{dir}}/app.in"
+exit 0
+stdout contains "method":"textDocument/publishDiagnostics"
+stdout contains "uri":"{{root-uri}}/app/src/main.tl","diagnostics":[]
+stdout not-contains "code":"E0404"
+stdout not-contains "code":"E0305"
+step lsp-source
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lsp < "{{dir}}/app.in"
+exit 0
+stdout contains "method":"textDocument/publishDiagnostics"
+stdout contains "uri":"{{root-uri}}/app/src/main.tl","diagnostics":[]
+stdout not-contains "code":"E0404"
+stdout not-contains "code":"E0305"
+
+case lsp-package-dep-custom-stdlib-cfg
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "lib") (cfg "compiler-build-identity" "embedded-stdlib-tlci"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.string) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (string.string-length "ab")))
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+rel=$2
+text_file=$3
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+text=$(sed 's/\\/\\\\/g; s/"/\\"/g' "$text_file" | tr '\n' ' ')
+uri="$root/$rel"
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$uri\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"$text\"}}}"
+frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit"}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}/app" "src/main.tl" "{{dir}}/app/src/main.tl" > "{{dir}}/app.in"
+step check-default
+exec env TYPELISP_SYSROOT= TYPELISP_STDLIB_ROOT= "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step check-source
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step lsp-default
+exec env TYPELISP_SYSROOT= TYPELISP_STDLIB_ROOT= "{{compiler}}" lsp < "{{dir}}/app.in"
+exit 0
+stdout contains "code":"E0305"
+stdout contains incompatible sources for module stdlib.string
+step lsp-source
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lsp < "{{dir}}/app.in"
+exit 0
+stdout contains "code":"E0305"
+stdout contains incompatible sources for module stdlib.string
