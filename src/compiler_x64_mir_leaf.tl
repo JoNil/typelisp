@@ -980,35 +980,6 @@
     (bf.compiler-backend-abi-memory-size-ref bases ty)
     0))
 
-(define (private-mem-arg-size
-  [bases : i64]
-  [sysv? : bool]
-  [c-abi? : bool]
-  [ptypes : (& ast.AstTypeList)]
-  [idx : i64]) : i64
-  (if (and sysv? (not c-abi?) (< idx ptypes.len))
-    (let
-      [pt : ast.AstType
-        (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots idx))]
-      (bf.compiler-backend-abi-memory-size-ref bases (& pt)))
-    0))
-
-(define (private-memory-args?
-  [bases : i64]
-  [fa : abi.CompilerRegTargetAbi]
-  [conv : abi.CompilerCallConvention]
-  [c-abi? : bool]
-  [ptypes : (& ast.AstTypeList)]
-  [ac : i64]) : bool
-  (let
-    [sysv? : bool (abi.compiler-abi-aggregate-eightbyte-classes? fa conv)]
-    (when (or (not sysv?) c-abi?) (return false))
-    (for [i (it.range 0 ac)]
-      (when
-        (> (private-mem-arg-size bases sysv? c-abi? ptypes i) 0)
-        (return true))))
-  false)
-
 (define (pos-is-gp? [c : i64]) : bool
   (and (>= c 0) (< c 64)))
 
@@ -1026,8 +997,7 @@
 
 ;; Assign placement codes for one scalar, 2-word group, or SysV private-memory
 ;; argument of packed type `t` (and byte size `mem-size` when private-memory),
-;; updating `cur = [int_or_pos_idx, flt_idx, stk_idx]`, writing word 0/1
-;; codes into `pos[2*idx]` and `pos[2*idx + 1]` when `pos` is long enough.
+;; updating `cur = [int_or_pos_idx, flt_idx, stk_idx, word 0 code, word 1 code]`.
 (define (arg-step!
   [indep? : bool]
   [sysv? : bool]
@@ -1035,9 +1005,7 @@
   [fp-rcnt : i64]
   [t : i64]
   [mem-size : i64]
-  [cur : (&mut cur (Array i64 3))]
-  [pos : (&mut (__tl_dyn-array i64))]
-  [idx : i64]) : unit
+  [cur : (&mut (Array i64 5))]) : unit
   (let
     [c0 : i64 0]
     [c1 : i64 0]
@@ -1133,183 +1101,164 @@
               [s : i64 (array-ref cur 2)]
               (set! c0 (+ 128 s))
               (set! (array-ref cur 2) (+ s 1)))))])
-    (when
-      (< (+ (* idx 2) 1) (array-length pos))
-      (set! (array-ref pos (* idx 2)) c0)
-      (set! (array-ref pos (+ (* idx 2) 1)) c1))))
+    (set! (array-ref cur 3) c0)
+    (set! (array-ref cur 4) c1)))
 
+;; The type of an argument that no declaration states. A runtime helper takes
+;; integer words.
 (define (arg-val-ty
+  [c-abi? : bool]
   [tys : (& (__tl_dyn-array i64))]
   [v : (& ir.CompilerIrValue)]) : i64
   (match v
     [(Var id)
-      (if (and (var-ok? id (array-length tys)) (!= (array-ref tys id) 0))
-        (array-ref tys id)
-        24)]
+      (let
+        [t : i64 (pick (var-ok? id (array-length tys)) (array-ref tys id) 0)]
+        (pick (and (!= t 0) (or c-abi? (grp? t) (ty-f? t))) t 24))]
     [(F64 _) ty-f64]
+    [(Char _) (pick c-abi? 17 24)]
+    [(Bool _) (pick c-abi? 65 24)]
     [_ 24]))
 
-;; The size of the struct that C argument `i` passes by value in memory, or 0.
-;; Lowering writes one as three values: its address, its size and `(Unit)`; no
-;; other C argument is `(Unit)`.
-(define (c-mem-arg-size
-  [sysv? : bool]
-  [c-abi? : bool]
-  [args : (& ir.CompilerIrCallArgs)]
-  [i : i64]
-  [ac : i64]) : i64
-  (when (or (not sysv?) (not c-abi?) (>= (+ i 2) ac)) (return 0))
-  (let
-    [mark : ir.CompilerIrValue (call-arg-at args (+ i 2))]
-    [size : ir.CompilerIrValue (call-arg-at args (+ i 1))]
-    (match (& mark)
-      [(Unit)
-        (match (& size)
-          [(I64 n) n]
-          [_ 0])]
-      [_ 0])))
+;; What places the arguments of one call: its convention and the types of its
+;; physical parameters. An argument past `types` is placed by its own type.
+(defstruct CallAbi
+  (conv abi.CompilerCallConvention)
+  (c-abi? bool)
+  (types ast.AstTypeList)
+  ;; The first argument register: 1 for a closure call.
+  (start-reg i64))
 
-;; The parameter types that place the arguments of a direct call: the declared
-;; ones, or none when the values' own types do, as for a C call that can pass a
-;; struct in memory or is variadic.
-(define (direct-call-ptypes
+(define (call-convention [ca : (& CallAbi)]) : abi.CompilerCallConvention
+  (match ca.conv
+    [(Internal) (Internal)]
+    [(Platform) (Platform)]))
+
+;; One argument of a call, as `call-arg-next!` reads it.
+(defstruct CallArg
+  ;; Its index in the call, that of its parameter, and how many values it is.
+  (at i64)
+  (param i64)
+  (values i64)
+  ;; The packed type it is passed as.
+  (ty i64)
+  ;; The bytes of a struct passed by value in memory, or 0.
+  (mem i64)
+  ;; As `arg-step!` keeps it: elements 3 and 4 are the placement codes of its
+  ;; words, and element 2 counts the stack words up to its end.
+  (cur (Array i64 5)))
+
+;; A C struct in memory is three values in a call.
+(define (call-param-values [c-abi? : bool] [mem : i64]) : i64
+  (pick (and c-abi? (> mem 0)) 3 1))
+
+;; The placement of a direct call: by the callee's declared parameters, or by the
+;; values where those do not cover the arguments, as in a variadic call.
+(define (direct-call-abi
+  [bases : i64]
   [pi : bs.CompilerBackendProgramIndex]
   [name : i64]
-  [ac : i64]) : ast.AstTypeList
+  [args : (& ir.CompilerIrCallArgs)]) : CallAbi
   (let
-    [ptypes : ast.AstTypeList
-      (bc.compiler-backend-call-param-types-index name pi)]
-    (if (and
-      (= ptypes.len ac)
-      (not
-        (bf.compiler-backend-extern-call-info-memory-args?
-          (bo.compiler-backend-index-extern-call-info pi name))))
-      ptypes
-      (ast.ast-type-list-new))))
-
-;; Word codes (2 per arg) into `pos` (when long enough), starting at GP/pos
-;; index `start-reg` (1 for closure calls). Returns the outgoing stack-slot count.
-(define (call-words-from
-  [bases : i64]
-  [fa : abi.CompilerRegTargetAbi]
-  [conv : abi.CompilerCallConvention]
-  [c-abi? : bool]
-  [pi : bs.CompilerBackendProgramIndex]
-  [ptypes : (& ast.AstTypeList)]
-  [args : (& ir.CompilerIrCallArgs)]
-  [tys : (& (__tl_dyn-array i64))]
-  [ac : i64]
-  [start-reg : i64]
-  [pos : (&mut (__tl_dyn-array i64))]) : i64
-  (let
-    [gp-rcnt : i64 (abi.compiler-abi-gp-arg-register-count fa conv)]
-    [fp-rcnt : i64 (abi.compiler-abi-float-arg-register-count fa conv)]
-    [indep? : bool (abi.compiler-abi-arg-banks-independent? fa conv)]
-    [sysv? : bool (abi.compiler-abi-aggregate-eightbyte-classes? fa conv)]
-    [cur : (Array i64 3) (array start-reg 0 0)]
-    ;; Arguments below `next` belong to the C memory argument before them.
-    [next : i64 0]
-    (for [i (it.range 0 ac)]
-      (when
-        (< i next)
-        (when
-          (< (+ (* i 2) 1) (array-length pos))
-          (set! (array-ref pos (* i 2)) -1)
-          (set! (array-ref pos (+ (* i 2) 1)) -1))
-        (continue))
-      (let
-        [c-mem : i64 (c-mem-arg-size sysv? c-abi? args i ac)]
-        [t : i64
-          (if (< i ptypes.len)
-            (ty-of
-              bases
-              pi
-              (&
-                (ast.ast-type-segment-bases-get
-                  bases
-                  (array-ref ptypes.slots i)))
-              false)
-            (let
-              [av : ir.CompilerIrValue (call-arg-at args i)]
-              (arg-val-ty tys (& av))))]
-        [msz : i64
-          (if (> c-mem 0)
-            c-mem
-            (private-mem-arg-size bases sysv? c-abi? ptypes i))]
-        (when (> c-mem 0) (set! next (+ i 3)))
-        (arg-step! indep? sysv? gp-rcnt fp-rcnt t msz (&mut cur) pos i)))
-    (array-ref cur 2)))
-
-(define (call-words
-  [bases : i64]
-  [fa : abi.CompilerRegTargetAbi]
-  [pi : bs.CompilerBackendProgramIndex]
-  [name : i64]
-  [args : (& ir.CompilerIrCallArgs)]
-  [tys : (& (__tl_dyn-array i64))]
-  [ac : i64]
-  [pos : (&mut (__tl_dyn-array i64))]) : i64
-  (let
-    [ptypes : ast.AstTypeList (direct-call-ptypes pi name ac)]
     [c-abi? : bool
       (bo.compiler-backend-extern-call-info-c-abi?
         (bo.compiler-backend-index-extern-call-info pi name))]
-    (call-words-from
-      bases
-      fa
+    [types : ast.AstTypeList
+      (bc.compiler-backend-call-param-types-index name pi)]
+    [values : i64 types.len]
+    (when
+      c-abi?
+      (for [i (it.range 0 types.len)]
+        (let
+          [ty : ast.AstType
+            (ast.ast-type-segment-bases-get bases (array-ref types.slots i))]
+          (when
+            (> (bf.compiler-backend-abi-memory-size-ref bases (& ty)) 0)
+            (+= values 2)))))
+    (CallAbi
       (regalloc.compiler-reg-direct-call-convention name)
       c-abi?
-      pi
-      (& ptypes)
-      args
-      tys
-      ac
-      0
-      pos)))
+      (if (= values (ir.compiler-ir-call-args-count args))
+        types
+        (ast.ast-type-list-new))
+      0)))
 
-(define (direct-call-stack
+(define (closure-call-abi [bases : i64] [sig : (& ast.AstType)]) : CallAbi
+  (CallAbi
+    (Internal)
+    false
+    (bc.compiler-backend-closure-call-param-types bases sig)
+    1))
+
+(define (spmd-call-abi [p : (& ir.CompilerIrInstrSpmdCallPayload)]) : CallAbi
+  (CallAbi (Internal) false (bc.compiler-backend-spmd-internal-arg-types p) 0))
+
+;; A call through a C function value, which carries no signature.
+(define (c-value-call-abi) : CallAbi
+  (CallAbi (Platform) true (ast.ast-type-list-new) 0))
+
+(define (call-arg-first [ca : (& CallAbi)]) : CallArg
+  (CallArg 0 -1 0 0 0 (array ca.start-reg 0 0 0 0)))
+
+;; Moves `arg` to the next argument of the call. False after the last one.
+(define (call-arg-next!
   [bases : i64]
   [fa : abi.CompilerRegTargetAbi]
   [pi : bs.CompilerBackendProgramIndex]
-  [name : i64]
+  [ca : (& CallAbi)]
+  [args : (& ir.CompilerIrCallArgs)]
+  [tys : (& (__tl_dyn-array i64))]
+  [arg : (&mut CallArg)]) : bool
+  (+= arg.at arg.values)
+  (+= arg.param 1)
+  (when (>= arg.at (ir.compiler-ir-call-args-count args)) (return false))
+  (let
+    [conv : abi.CompilerCallConvention (call-convention ca)]
+    [sysv? : bool (abi.compiler-abi-aggregate-eightbyte-classes? fa conv)]
+    (if (< arg.param ca.types.len)
+      (let
+        [ty : ast.AstType
+          (ast.ast-type-segment-bases-get
+            bases
+            (array-ref ca.types.slots arg.param))]
+        [t : i64
+          (match (& ty)
+            [(Char) (pick ca.c-abi? 17 33)]
+            [_ (ty-of bases pi (& ty) false)])]
+        (set! arg.ty (pick (!= t 0) t 24))
+        (set! arg.mem (private-mem-size bases sysv? (& ty))))
+      (let
+        [value : ir.CompilerIrValue (call-arg-at args arg.at)]
+        (set! arg.ty (arg-val-ty ca.c-abi? tys (& value)))
+        (set!
+          arg.mem
+          (if ca.c-abi?
+            (ir.compiler-ir-call-args-c-memory-size args arg.at)
+            0))))
+    (set! arg.values (call-param-values ca.c-abi? arg.mem))
+    (arg-step!
+      (abi.compiler-abi-arg-banks-independent? fa conv)
+      sysv?
+      (abi.compiler-abi-gp-arg-register-count fa conv)
+      (abi.compiler-abi-float-arg-register-count fa conv)
+      arg.ty
+      arg.mem
+      (&mut arg.cur)))
+  true)
+
+;; The outgoing stack words of a call.
+(define (call-stack
+  [bases : i64]
+  [fa : abi.CompilerRegTargetAbi]
+  [pi : bs.CompilerBackendProgramIndex]
+  [ca : (& CallAbi)]
   [args : (& ir.CompilerIrCallArgs)]
   [tys : (& (__tl_dyn-array i64))]) : i64
   (let
-    [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (call-words
-      bases
-      fa
-      pi
-      name
-      args
-      tys
-      (ir.compiler-ir-call-args-count args)
-      (&mut none))))
-
-(define (indirect-call-stack
-  [bases : i64]
-  [fa : abi.CompilerRegTargetAbi]
-  [conv : abi.CompilerCallConvention]
-  [c-abi? : bool]
-  [pi : bs.CompilerBackendProgramIndex]
-  [ptypes : (& ast.AstTypeList)]
-  [args : (& ir.CompilerIrCallArgs)]
-  [tys : (& (__tl_dyn-array i64))]
-  [start-reg : i64]) : i64
-  (let
-    [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (call-words-from
-      bases
-      fa
-      conv
-      c-abi?
-      pi
-      ptypes
-      args
-      tys
-      (ir.compiler-ir-call-args-count args)
-      start-reg
-      (&mut none))))
+    [arg : CallArg (call-arg-first ca)]
+    (while (call-arg-next! bases fa pi ca args tys (&mut arg))
+      unit)
+    (array-ref arg.cur 2)))
 
 (define (indirect-call-ok?
   [bases : i64]
@@ -1460,13 +1409,12 @@
       (return
         (and (not tail?) (!= name cbi.compiler-builtin-id-tl-alloc-global))))
     (let
-      [ptypes : ast.AstTypeList (direct-call-ptypes pi name ac)]
-      (for [i (it.range 0 ptypes.len)]
+      [ca : CallAbi (direct-call-abi bases pi name args)]
+      (all? [i (it.range 0 ca.types.len)]
         (let
           [pt : ast.AstType
-            (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i))]
-          (unless (arg-ty-ok? bases pi (& pt)) (return false))))
-      true)))
+            (ast.ast-type-segment-bases-get bases (array-ref ca.types.slots i))]
+          (arg-ty-ok? bases pi (& pt)))))))
 
 (define (c-result-slots-ok?
   [bases : i64]
@@ -1722,6 +1670,7 @@
           (or
             (= fw tw)
             (and (ty-f? ft) (= fw 4) (not (ty-f? tt)) (= tw 8))
+            (and (ty-f? ft) (= fw 8) (ty-f? tt))
             (and (not (ty-f? ft)) (= fw 8) (ty-f? tt) (= tw 4)))
           (val-ok? s vars)))]
     [(BoundsCheck i l _) (and (val-ok? i vars) (val-ok? l vars))]
@@ -2685,33 +2634,36 @@
         fb-precheck-sym-runtime
         fb-ok)]))
 
-;; A jump to a C function: it needs no shadow space, leaves nothing in %rax to
-;; extend, and takes no aggregate.
+;; A jump to a C function: it needs no shadow space and leaves nothing in %rax to
+;; extend.
 (define (c-tail-ok?
-  [bases : i64]
   [fa : abi.CompilerRegTargetAbi]
   [pi : bs.CompilerBackendProgramIndex]
-  [name : i64]
-  [ptypes : (& ast.AstTypeList)]
-  [ac : i64]) : bool
+  [name : i64]) : bool
   (and
     (= (abi.compiler-abi-outgoing-shadow-space fa (Platform)) 0)
     (match (bf.compiler-backend-index-signature pi name)
       [(Some _ (Bool)) false]
       [(Some _ _) true]
-      [(No) false])
-    (not
-      (bf.compiler-backend-extern-call-info-memory-args?
-        (bo.compiler-backend-index-extern-call-info pi name)))
-    (all? [i (it.range 0 (pick (< ac ptypes.len) ac ptypes.len))]
-      (not
-        (grp?
-          (ty-of
-            bases
-            pi
-            (&
-              (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i)))
-            false))))))
+      [(No) false])))
+
+;; Whether a jump can pass every argument: none is a struct in memory, or for C
+;; two words.
+(define (tail-args-ok?
+  [bases : i64]
+  [fa : abi.CompilerRegTargetAbi]
+  [pi : bs.CompilerBackendProgramIndex]
+  [ca : (& CallAbi)]
+  [args : (& ir.CompilerIrCallArgs)]
+  [tys : (& (__tl_dyn-array i64))]) : bool
+  (let
+    [internal? : bool (abi.compiler-abi-internal? (call-convention ca))]
+    [arg : CallArg (call-arg-first ca)]
+    (while (call-arg-next! bases fa pi ca args tys (&mut arg))
+      (when
+        (or (> arg.mem 0) (and (not internal?) (grp? arg.ty)))
+        (return false)))
+    true))
 
 (define (direct-tail-ok?
   [bases : i64]
@@ -2721,27 +2673,22 @@
   [in-stack-args : i64]
   [has-mem-param? : bool]
   [name : i64]
-  [ac : i64]
+  [args : (& ir.CompilerIrCallArgs)]
+  [tys : (& (__tl_dyn-array i64))]
   [tstack : i64]) : bool
+  (when
+    (or frame? (> tstack in-stack-args) (and has-mem-param? (> tstack 0)))
+    (return false))
   (let
-    [conv : abi.CompilerCallConvention
-      (regalloc.compiler-reg-direct-call-convention name)]
-    [c-abi? : bool
-      (bo.compiler-backend-extern-call-info-c-abi?
-        (bo.compiler-backend-index-extern-call-info pi name))]
-    [ptypes : ast.AstTypeList
-      (bc.compiler-backend-call-param-types-index name pi)]
+    [ca : CallAbi (direct-call-abi bases pi name args)]
     (and
-      (not frame?)
       ;; A C export of this program has C facts too, but its body is ours.
       (or
         (and
-          (abi.compiler-abi-internal? conv)
+          (abi.compiler-abi-internal? ca.conv)
           (bo.compiler-backend-index-function-defines? pi name))
-        (and c-abi? (c-tail-ok? bases fa pi name (& ptypes) ac)))
-      (<= tstack in-stack-args)
-      (not (and has-mem-param? (> tstack 0)))
-      (not (private-memory-args? bases fa conv c-abi? (& ptypes) ac)))))
+        (and ca.c-abi? (c-tail-ok? fa pi name)))
+      (tail-args-ok? bases fa pi (& ca) args tys))))
 
 (define (call-out-bytes-from
   [fa : abi.CompilerRegTargetAbi]
@@ -2839,42 +2786,20 @@
     [(Var id) (and (var-ok? id (array-length tys)) (grp? (array-ref tys id)))]
     [_ false]))
 
-(define (args-grp-ok-list?
-  [bases : i64]
-  [pi : bs.CompilerBackendProgramIndex]
-  [tys : (& (__tl_dyn-array i64))]
-  [ptypes : (& ast.AstTypeList)]
-  [args : (& ir.CompilerIrCallArgs)]) : bool
-  (for [i (it.range 0 (ir.compiler-ir-call-args-count args))]
-    (let
-      [av : ir.CompilerIrValue (call-arg-at args i)]
-      (when
-        (and
-          (< i ptypes.len)
-          (!=
-            (vgrp? tys (& av))
-            (grp?
-              (ty-of
-                bases
-                pi
-                (&
-                  (ast.ast-type-segment-bases-get
-                    bases
-                    (array-ref ptypes.slots i)))
-                false))))
-        (return false))))
-  true)
-
 (define (args-grp-ok?
   [bases : i64]
+  [fa : abi.CompilerRegTargetAbi]
   [pi : bs.CompilerBackendProgramIndex]
   [tys : (& (__tl_dyn-array i64))]
-  [name : i64]
+  [ca : (& CallAbi)]
   [args : (& ir.CompilerIrCallArgs)]) : bool
   (let
-    [ptypes : ast.AstTypeList
-      (direct-call-ptypes pi name (ir.compiler-ir-call-args-count args))]
-    (args-grp-ok-list? bases pi tys (& ptypes) args)))
+    [arg : CallArg (call-arg-first ca)]
+    (while (call-arg-next! bases fa pi ca args tys (&mut arg))
+      (let
+        [av : ir.CompilerIrValue (call-arg-at args arg.at)]
+        (when (!= (vgrp? tys (& av)) (grp? arg.ty)) (return false))))
+    true))
 
 (define (no-grp-args?
   [tys : (& (__tl_dyn-array i64))]
@@ -2889,6 +2814,7 @@
 ;; and a lent group is its own one-var range (16-byte slot).
 (define (groups-ok?
   [bases : i64]
+  [fa : abi.CompilerRegTargetAbi]
   [pi : bs.CompilerBackendProgramIndex]
   [tys : (& (__tl_dyn-array i64))]
   [fstack : (& (__tl_dyn-array bool))]
@@ -2932,37 +2858,52 @@
               [(Word d src _ _)
                 (and (vgrp? tys src) (not (grp? (array-ref tys d))))]
               [(or (Call _ name args _) (TailCall name args _))
-                (args-grp-ok? bases pi tys name args)]
+                (args-grp-ok?
+                  bases
+                  fa
+                  pi
+                  tys
+                  (& (direct-call-abi bases pi name args))
+                  args)]
               [(CallIndirect p)
-                (let
-                  [pt : ast.AstTypeList
-                    (bc.compiler-backend-closure-call-param-types
-                      bases
-                      (& p.signature))]
-                  (and
-                    (not (vgrp? tys (& p.callee)))
-                    (args-grp-ok-list? bases pi tys (& pt) (& p.args))))]
+                (and
+                  (not (vgrp? tys (& p.callee)))
+                  (args-grp-ok?
+                    bases
+                    fa
+                    pi
+                    tys
+                    (& (closure-call-abi bases (& p.signature)))
+                    (& p.args)))]
               [(TailCallIndirect f args sig)
-                (let
-                  [pt : ast.AstTypeList
-                    (bc.compiler-backend-closure-call-param-types
-                      bases
-                      (& (ir-ty sig)))]
-                  (and
-                    (not (vgrp? tys f))
-                    (args-grp-ok-list? bases pi tys (& pt) args)))]
+                (and
+                  (not (vgrp? tys f))
+                  (args-grp-ok?
+                    bases
+                    fa
+                    pi
+                    tys
+                    (& (closure-call-abi bases (& (ir-ty sig))))
+                    args))]
               [(SpmdCall p)
-                (let
-                  [pt : ast.AstTypeList
-                    (bc.compiler-backend-spmd-internal-arg-types p)]
-                  [args : ir.CompilerIrCallArgs
-                    (bc.compiler-backend-spmd-internal-args p)]
-                  (args-grp-ok-list? bases pi tys (& pt) (& args)))]
+                (args-grp-ok?
+                  bases
+                  fa
+                  pi
+                  tys
+                  (& (spmd-call-abi p))
+                  (& (bc.compiler-backend-spmd-internal-args p)))]
               [(CallIndirectC p) (not (vgrp? tys (& p.callee)))]
               [(CallCAbiStoreResult p)
                 (and
                   (not (vgrp? tys (& p.base)))
-                  (args-grp-ok? bases pi tys p.name (& p.args)))]
+                  (args-grp-ok?
+                    bases
+                    fa
+                    pi
+                    tys
+                    (& (direct-call-abi bases pi p.name (& p.args)))
+                    (& p.args)))]
               [(CallIndirectCAbiStoreResult p)
                 (and
                   (not (vgrp? tys (& p.base)))
@@ -3022,7 +2963,7 @@
     [fp-rcnt : i64 (abi.compiler-abi-float-arg-register-count fa (Internal))]
     [indep? : bool (abi.compiler-abi-arg-banks-independent? fa (Internal))]
     [sysv? : bool (abi.compiler-abi-aggregate-eightbyte-classes? fa (Internal))]
-    [cur : (Array i64 3) (array 0 0 0)]
+    [cur : (Array i64 5) (array 0 0 0 0 0)]
     (for [p (it.range 0 params.len)]
       (match (& (array-ref params.slots p))
         [(Param _ pty _)
@@ -3039,9 +2980,9 @@
             fp-rcnt
             (ty-of bases pi pty false)
             (private-mem-size bases sysv? pty)
-            (&mut cur)
-            ppos
-            p)]))
+            (&mut cur))
+          (set! (array-ref ppos (* p 2)) (array-ref cur 3))
+          (set! (array-ref ppos (+ (* p 2) 1)) (array-ref cur 4))]))
     (array-ref cur 2)))
 
 ;; Room for the MIR of `seq`: about two machine instructions per IR
@@ -3425,9 +3366,7 @@
   [tys : (& (__tl_dyn-array i64))]
   [extra : i64]) : i64
   (let
-    [empty-pt : ast.AstTypeList (ast.ast-type-list-new)]
-    [st : i64
-      (indirect-call-stack bases fa (Platform) true pi (& empty-pt) args tys 0)]
+    [st : i64 (call-stack bases fa pi (& (c-value-call-abi)) args tys)]
     (+ (call-out-bytes-from fa (Platform) st) extra)))
 
 (define (scan-fn-with-tail
@@ -3568,7 +3507,13 @@
                         (set! has-atomic true))))
                   (let
                     [st : i64
-                      (direct-call-stack bases tp.abi pi name args (& tys))]
+                      (call-stack
+                        bases
+                        tp.abi
+                        pi
+                        (& (direct-call-abi bases pi name args))
+                        args
+                        (& tys))]
                     [ob : i64 (call-out-bytes tp.abi pi name st)]
                     (when (> ob max-out) (set! max-out ob))
                     (mark-args! (&mut refs) (&mut uses) args))
@@ -3582,9 +3527,14 @@
                     (set! ok false))]
                 [(TailCall name args _)
                   (let
-                    [ac : i64 (ir.compiler-ir-call-args-count args)]
                     [st : i64
-                      (direct-call-stack bases tp.abi pi name args (& tys))]
+                      (call-stack
+                        bases
+                        tp.abi
+                        pi
+                        (& (direct-call-abi bases pi name args))
+                        args
+                        (& tys))]
                     [fr : bool
                       (tail-frame! (&mut tframe) (&mut esc) seq bi no-tail?)]
                     (mark-args! (&mut refs) (&mut uses) args)
@@ -3597,7 +3547,8 @@
                         in-stack
                         has-mem-param?
                         name
-                        ac
+                        args
+                        (& tys)
                         st)
                       (set! has-calls true)
                       (set! has-real-calls true)
@@ -3610,21 +3561,14 @@
                   (mark-val! (&mut refs) (&mut uses) (& p.callee))
                   (mark-args! (&mut refs) (&mut uses) (& p.args))
                   (let
-                    [pt : ast.AstTypeList
-                      (bc.compiler-backend-closure-call-param-types
-                        bases
-                        (& p.signature))]
                     [st : i64
-                      (indirect-call-stack
+                      (call-stack
                         bases
                         tp.abi
-                        (Internal)
-                        false
                         pi
-                        (& pt)
+                        (& (closure-call-abi bases (& p.signature)))
                         (& p.args)
-                        (& tys)
-                        1)]
+                        (& tys))]
                     [ob : i64 (call-out-bytes-from tp.abi (Internal) st)]
                     (when (> ob max-out) (set! max-out ob))
                     (unless
@@ -3641,19 +3585,14 @@
                   (let
                     [args : ir.CompilerIrCallArgs
                       (bc.compiler-backend-spmd-internal-args p)]
-                    [pt : ast.AstTypeList
-                      (bc.compiler-backend-spmd-internal-arg-types p)]
                     [st : i64
-                      (indirect-call-stack
+                      (call-stack
                         bases
                         tp.abi
-                        (Internal)
-                        false
                         pi
-                        (& pt)
+                        (& (spmd-call-abi p))
                         (& args)
-                        (& tys)
-                        0)]
+                        (& tys))]
                     [ob : i64 (spmd-out-bytes p st)]
                     (when (> ob max-out) (set! max-out ob))
                     (mark-args! (&mut refs) (&mut uses) (& args))
@@ -3681,21 +3620,14 @@
                   (mark-val! (&mut refs) (&mut uses) func)
                   (mark-args! (&mut refs) (&mut uses) args)
                   (let
-                    [pt : ast.AstTypeList
-                      (bc.compiler-backend-closure-call-param-types
-                        bases
-                        (& (ir-ty sig)))]
                     [st : i64
-                      (indirect-call-stack
+                      (call-stack
                         bases
                         tp.abi
-                        (Internal)
-                        false
                         pi
-                        (& pt)
+                        (& (closure-call-abi bases (& (ir-ty sig))))
                         args
-                        (& tys)
-                        1)]
+                        (& tys))]
                     [fr : bool
                       (tail-frame! (&mut tframe) (&mut esc) seq bi no-tail?)]
                     (when
@@ -3735,11 +3667,11 @@
                   (mark-args! (&mut refs) (&mut uses) (& p.args))
                   (let
                     [st : i64
-                      (direct-call-stack
+                      (call-stack
                         bases
                         tp.abi
                         pi
-                        p.name
+                        (& (direct-call-abi bases pi p.name (& p.args)))
                         (& p.args)
                         (& tys))]
                     ;; The result address waits above the arguments.
@@ -3992,7 +3924,15 @@
       (and
         ok
         (not
-          (groups-ok? bases pi (& tys) (& fstack) (& awords) (grp? ret-t) seq)))
+          (groups-ok?
+            bases
+            tp.abi
+            pi
+            (& tys)
+            (& fstack)
+            (& awords)
+            (grp? ret-t)
+            seq)))
       (set! ok false))
     (ScanInfo
       ok
@@ -11080,12 +11020,9 @@
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
   [fa : abi.CompilerRegTargetAbi]
-  [conv : abi.CompilerCallConvention]
   [pi : bs.CompilerBackendProgramIndex]
-  [ptypes : (& ast.AstTypeList)]
-  [c-abi? : bool]
+  [ca : (& CallAbi)]
   [args : (& c ir.CompilerIrCallArgs)]
-  [start-reg : i64]
   [stack-base : i64]
   [clob-gp : i64]
   [callee : (& c ir.CompilerIrValue)]
@@ -11094,34 +11031,13 @@
   [save-base-off : i64]) : bool
   (let
     [ac : i64 (ir.compiler-ir-call-args-count args)]
-    [sysv? : bool (abi.compiler-abi-aggregate-eightbyte-classes? fa conv)]
     [pm : ParMoves (par-new (+ (* ac 2) 2))]
-    [pos : (__tl_dyn-array i64)
-      (if (> ac 0)
-        (__tl_make-array i64 (* ac 2))
-        (__tl_make-array i64 0))]
-    (when
-      (> ac 0)
+    [conv : abi.CompilerCallConvention (call-convention ca)]
+    [arg : CallArg (call-arg-first ca)]
+    (while (call-arg-next! ctx.bases fa pi ca args (& ctx.tys) (&mut arg))
       (let
-        [_ : i64
-          (call-words-from
-            ctx.bases
-            fa
-            conv
-            c-abi?
-            pi
-            ptypes
-            args
-            (& ctx.tys)
-            ac
-            start-reg
-            (&mut pos))]
-        unit))
-    (for [i (it.range 0 ac)]
-      (let
-        [p0 : i64 (array-ref pos (* i 2))]
-        [av : ir.CompilerIrValue (call-arg-at args i)]
-        (when (= p0 -1) (continue))
+        [p0 : i64 (array-ref arg.cur 3)]
+        [av : ir.CompilerIrValue (call-arg-at args arg.at)]
         (match (& av)
           [(Var id)
             (when
@@ -11130,22 +11046,17 @@
           [_ unit])
         (when
           (pos-is-mem? p0)
-          (let
-            [msz : i64
-              (if c-abi?
-                (c-mem-arg-size sysv? c-abi? args i ac)
-                (private-mem-arg-size ctx.bases sysv? c-abi? ptypes i))]
-            (unless
-              (and
-                (> msz 0)
-                (emit-private-memory-call-arg!
-                  b
-                  ctx
-                  pi
-                  (& av)
-                  (+ stack-base (* (pos-mem-idx p0) 8))
-                  msz))
-              (return false)))
+          (unless
+            (and
+              (> arg.mem 0)
+              (emit-private-memory-call-arg!
+                b
+                ctx
+                pi
+                (& av)
+                (+ stack-base (* (pos-mem-idx p0) 8))
+                arg.mem))
+            (return false))
           (continue))
         (when
           (vgrp? (& ctx.tys) (& av))
@@ -11153,7 +11064,7 @@
             [(Var sid)
               (for [k (it.range 0 2)]
                 (let
-                  [ck : i64 (array-ref pos (+ (* i 2) k))]
+                  [ck : i64 (array-ref arg.cur (+ 3 k))]
                   [dk : i64 (pos-loc-kind ck false)]
                   [dv : i64 (pos-loc-val fa conv ck stack-base)]
                   (unless
@@ -11164,36 +11075,11 @@
             [_ (return false)])
           (continue))
         (let
-          [arg-t : i64
-            (cond
-              [(< i ptypes.len)
-                (let
-                  [pt : ast.AstType
-                    (ast.ast-type-segment-bases-get
-                      ctx.bases
-                      (array-ref ptypes.slots i))]
-                  [tt : i64
-                    (match (& pt)
-                      [(Char) (pick c-abi? 17 33)]
-                      [_ (ty-of ctx.bases pi (& pt) false)])]
-                  (pick (!= tt 0) tt 24))]
-              [c-abi?
-                (match (& av)
-                  [(Var id)
-                    (pick
-                      (!= (array-ref ctx.tys id) 0)
-                      (array-ref ctx.tys id)
-                      24)]
-                  [(F64 _) ty-f64]
-                  [(Char _) 17]
-                  [(Bool _) 65]
-                  [_ 24])]
-              [else 24])]
-          [dki : i64 (pos-loc-kind p0 (and (ty-f? arg-t) (= (ty-w arg-t) 4)))]
+          [dki : i64 (pos-loc-kind p0 (and (ty-f? arg.ty) (= (ty-w arg.ty) 4)))]
           [dvi : i64 (pos-loc-val fa conv p0 stack-base)]
           (when (and (or (= dki 0) (= dki 2)) (< dvi 0)) (return false))
           (unless
-            (par-add-val! (&mut pm) ctx dki dvi arg-t (resolve-val ctx (& av)))
+            (par-add-val! (&mut pm) ctx dki dvi arg.ty (resolve-val ctx (& av)))
             (return false)))))
     (when
       load-callee?
@@ -11246,13 +11132,6 @@
   [base : (& c ir.CompilerIrValue)]
   [save-base-off : i64]) : bool
   (let
-    [conv : abi.CompilerCallConvention
-      (regalloc.compiler-reg-direct-call-convention name)]
-    [ptypes : ast.AstTypeList
-      (direct-call-ptypes pi name (ir.compiler-ir-call-args-count args))]
-    [c-abi? : bool
-      (bo.compiler-backend-extern-call-info-c-abi?
-        (bo.compiler-backend-index-extern-call-info pi name))]
     [clob-gp : i64
       (if tail-direct?
         caller-gp-mask
@@ -11264,12 +11143,9 @@
       b
       ctx
       fa
-      conv
       pi
-      (& ptypes)
-      c-abi?
+      (& (direct-call-abi ctx.bases pi name args))
       args
-      0
       stack-base
       clob-gp
       (& no-val)
@@ -11293,19 +11169,18 @@
         (bo.compiler-backend-index-extern-call-info pi name))]
     (when (< fixed 0) (return unit))
     (let
-      [ac : i64 (ir.compiler-ir-call-args-count args)]
       [al? : bool (abi.compiler-abi-varargs-vector-count-in-al? fa (Platform))]
-      [pos : (__tl_dyn-array i64) (__tl_make-array i64 (* ac 2))]
-      [_ : i64 (call-words ctx.bases fa pi name args (& ctx.tys) ac (&mut pos))]
+      [ca : CallAbi (direct-call-abi ctx.bases pi name args)]
+      [arg : CallArg (call-arg-first (& ca))]
       [vecs : i64 0]
-      (for [i (it.range 0 ac)]
+      (while (call-arg-next! ctx.bases fa pi (& ca) args (& ctx.tys) (&mut arg))
         (let
-          [c : i64 (array-ref pos (* i 2))]
+          [c : i64 (array-ref arg.cur 3)]
           (when
             (pos-is-xmm? c)
             (+= vecs 1)
             (when
-              (and (not al?) (>= i fixed))
+              (and (not al?) (>= arg.at fixed))
               (fp-x2g!
                 b
                 8
@@ -11496,33 +11371,28 @@
           (match (& (array-ref ins.slots ci))
             [(Call _ name args _)
               (let
-                [conv : abi.CompilerCallConvention
-                  (regalloc.compiler-reg-direct-call-convention name)]
-                [ac : i64 (ir.compiler-ir-call-args-count args)]
-                [pos : (__tl_dyn-array i64) (__tl_make-array i64 (* ac 2))]
-                [_ : i64
-                  (call-words
-                    ctx.bases
-                    fa
-                    pi
-                    name
-                    args
-                    (& ctx.tys)
-                    ac
-                    (&mut pos))]
+                [ca : CallAbi (direct-call-abi ctx.bases pi name args)]
+                [arg : CallArg (call-arg-first (& ca))]
                 ;; A bump allocation's size is a constant: no Var to home.
-                (for [i (it.range 0 ac)]
-                  (match (call-arg-at args i)
+                (while (call-arg-next!
+                  ctx.bases
+                  fa
+                  pi
+                  (& ca)
+                  args
+                  (& ctx.tys)
+                  (&mut arg))
+                  (match (call-arg-at args arg.at)
                     [(Var v)
                       (let
-                        [p0 : i64 (array-ref pos (* i 2))]
+                        [p0 : i64 (array-ref arg.cur 3)]
                         (if (grp? (array-ref ctx.tys v))
                           (when
                             (and
                               (> ci (array-ref ctx.blk-phi-end bi))
                               (= (array-ref ctx.uses v) 1)
                               (pos-is-gp? p0)
-                              (pos-is-gp? (array-ref pos (+ (* i 2) 1))))
+                              (pos-is-gp? (array-ref arg.cur 4)))
                             (when
                               (= (array-length defs) 0)
                               (set!
@@ -11537,12 +11407,12 @@
                               ins
                               ci
                               args
-                              ac
-                              i
+                              (ir.compiler-ir-call-args-count args)
+                              arg.at
                               v
                               p0
                               fa
-                              conv))
+                              ca.conv))
                           (when
                             (pos-is-gp? p0)
                             (arg-home!
@@ -11551,7 +11421,10 @@
                               (array-ref ctx.blk-phi-end bi)
                               ci
                               v
-                              (abi.compiler-abi-gp-arg-register-id fa conv p0)))))]
+                              (abi.compiler-abi-gp-arg-register-id
+                                fa
+                                ca.conv
+                                p0)))))]
                     [_ unit])))]
             [_ unit]))))))
 
@@ -11962,7 +11835,7 @@
   [p : (& c ir.CompilerIrInstrSpmdCallPayload)]) : bool
   (let
     [args : ir.CompilerIrCallArgs (bc.compiler-backend-spmd-internal-args p)]
-    [ptypes : ast.AstTypeList (bc.compiler-backend-spmd-internal-arg-types p)]
+    [ca : CallAbi (spmd-call-abi p)]
     [no-val : ir.CompilerIrValue (ir.CompilerIrValue.Unit)]
     [csym : String (bo.compiler-backend-call-symbol-index p.callee plan pi)]
     [width : i64 (spmd-width (& p.backend))]
@@ -11973,17 +11846,7 @@
     (when
       (> width 0)
       (let
-        [st : i64
-          (indirect-call-stack
-            ctx.bases
-            fa
-            (Internal)
-            false
-            pi
-            (& ptypes)
-            (& args)
-            (& ctx.tys)
-            0)]
+        [st : i64 (call-stack ctx.bases fa pi (& ca) (& args) (& ctx.tys))]
         [off : i64 (spmd-block-off st)]
         (set! block off)
         (unless
@@ -12008,12 +11871,9 @@
         b
         ctx
         fa
-        (Internal)
         pi
-        (& ptypes)
-        false
+        (& ca)
         (& args)
-        0
         0
         caller-gp-mask
         (& no-val)
@@ -12097,7 +11957,14 @@
           (return false))
         (return (finish-call! b ctx pi dst rt tail?))))
     (let
-      [st : i64 (direct-call-stack ctx.bases fa pi name args (& ctx.tys))]
+      [st : i64
+        (call-stack
+          ctx.bases
+          fa
+          pi
+          (& (direct-call-abi ctx.bases pi name args))
+          args
+          (& ctx.tys))]
       [csym : String (bo.compiler-backend-call-symbol-index name plan pi)]
       [sid : i64 (mo.mir-fn-builder-intern-sym! b (& csym))]
       ;; What an abort writes never reaches the caller of this function.
@@ -12118,7 +11985,8 @@
             ctx.in-stack-args
             ctx.has-mem-param?
             name
-            (ir.compiler-ir-call-args-count args)
+            args
+            (& ctx.tys)
             st))
         (let
           [in-base : i64
@@ -12193,20 +12061,9 @@
   [tail-at : i64]) : bool
   (let
     [tail? : bool (>= tail-at 0)]
-    [ptypes : ast.AstTypeList
-      (bc.compiler-backend-closure-call-param-types ctx.bases sig)]
+    [ca : CallAbi (closure-call-abi ctx.bases sig)]
     [env-reg : i64 (abi.compiler-abi-gp-arg-register-id fa (Internal) 0)]
-    [st : i64
-      (indirect-call-stack
-        ctx.bases
-        fa
-        (Internal)
-        false
-        pi
-        (& ptypes)
-        args
-        (& ctx.tys)
-        1)]
+    [st : i64 (call-stack ctx.bases fa pi (& ca) args (& ctx.tys))]
     [reg-only? : bool
       (and
         tail?
@@ -12226,12 +12083,9 @@
         b
         ctx
         fa
-        (Internal)
         pi
-        (& ptypes)
-        false
+        (& ca)
         args
-        1
         0
         caller-gp-mask
         callee
@@ -12318,7 +12172,14 @@
   [clob : (&mut ClobberAcc)]
   [p : (& c ir.CompilerIrInstrCallCAbiStoreResultPayload)]) : bool
   (let
-    [st : i64 (direct-call-stack ctx.bases fa pi p.name (& p.args) (& ctx.tys))]
+    [st : i64
+      (call-stack
+        ctx.bases
+        fa
+        pi
+        (& (direct-call-abi ctx.bases pi p.name (& p.args)))
+        (& p.args)
+        (& ctx.tys))]
     [save-off : i64 (call-out-bytes-from fa (Platform) st)]
     [direct-base : i64 (callee-saved-var-reg ctx (& p.base))]
     [csym : String (bo.compiler-backend-call-symbol-index p.name plan pi)]
@@ -12357,18 +12218,8 @@
   [store-result? : bool]) : bool
   (let
     [sh : i64 (abi.compiler-abi-outgoing-shadow-space fa (Platform))]
-    [empty-pt : ast.AstTypeList (ast.ast-type-list-new)]
-    [st : i64
-      (indirect-call-stack
-        ctx.bases
-        fa
-        (Platform)
-        true
-        pi
-        (& empty-pt)
-        args
-        (& ctx.tys)
-        0)]
+    [ca : CallAbi (c-value-call-abi)]
+    [st : i64 (call-stack ctx.bases fa pi (& ca) args (& ctx.tys))]
     [save-off : i64 (call-out-bytes-from fa (Platform) st)]
     [direct-callee : i64 (callee-saved-var-reg ctx callee)]
     [direct-base : i64
@@ -12381,12 +12232,9 @@
         b
         ctx
         fa
-        (Platform)
         pi
-        (& empty-pt)
-        true
+        (& ca)
         args
-        0
         sh
         (pick ctx.win? 0x0f07 caller-gp-mask)
         callee
@@ -16992,7 +16840,7 @@
                   (return -1)))
               (fp-g2x! b tw dx (pick (>= sr 0) sr ctx.s1))
               (ok-next (store-fp-var! b ctx dst tt dx) ii))]
-          ;; float -> float (same-width move).
+          ;; float -> float: a move, of the low half for f64 -> f32.
           [(and (ty-f? ft) (ty-f? tt))
             (let
               [dx : i64 (pick (xmm-reg? dr) (xmm-idx dr) 0)]
@@ -21750,20 +21598,24 @@
          (Lend _ _ _) (BoundsCheck _ _ _) (VectorShuffle _))
       true]
     [(TailCall name args _)
-      (let
-        [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-        [ac : i64 (ir.compiler-ir-call-args-count args)]
-        (not
-          (direct-tail-ok?
+      (not
+        (direct-tail-ok?
+          bases
+          fa
+          pi
+          (array-ref scan.tail-frame bi)
+          0
+          scan.has-mem-param?
+          name
+          args
+          (& scan.var-tys)
+          (call-stack
             bases
             fa
             pi
-            (array-ref scan.tail-frame bi)
-            0
-            scan.has-mem-param?
-            name
-            ac
-            (call-words bases fa pi name args (& scan.var-tys) ac (&mut none)))))]
+            (& (direct-call-abi bases pi name args))
+            args
+            (& scan.var-tys))))]
     [(BinOp _ op _ (I64 _) _)
       (or (> (divmod-kind op) 0) (const-shift-traps? bases ins))]
     [(BinOp _ op _ _ _)

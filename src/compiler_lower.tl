@@ -38337,18 +38337,18 @@
       (= words 2))))
 
 ;; Record the physical C parameter list using the classifier that emits those
-;; arguments. A memory argument has the existing pointer/size/Unit carrier;
-;; this declaration records that carrier, not a guessed source argument count.
-(define (lower-return-storage-c-params!
+;; arguments. A struct in memory is one parameter of a type that names its size.
+;; A hidden result pointer, if there is one, takes the first integer register.
+(define (lower-c-physical-params!
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
+  [hidden? : bool]
   [source : (& source ast.AstTypeList)]
   [physical : (&mut physical ast.AstTypeList)]) : bool
   (let
-    [i : i64 0]
     [used : (Array i64 2) (make-array i64 2)]
-    (set! (array-ref used 0) 1)
-    (while (< i (ast.ast-type-list-len source))
+    (when hidden? (set! (array-ref used 0) 1))
+    (for [i (iterator.range 0 (ast.ast-type-list-len source))]
       (let
         [ty : ast.AstType
           (tc_core.tc-context-type-get
@@ -38362,11 +38362,11 @@
           [(LowerCAbiAggregate.No)
             (ast.ast-type-list-push
               physical
-              (tc_core.tc-context-type-push-value ctx ty))]
-          [(LowerCAbiAggregate.Integer scalar _)
-            (ast.ast-type-list-push
-              physical
-              (tc_core.tc-context-type-push-value ctx scalar))]
+              (tc_core.tc-context-type-push-value
+                ctx
+                (match (lower-c-abi-extended-type mode false (& ty))
+                  [(Some _) (I32)]
+                  [(No) ty])))]
           [(LowerCAbiAggregate.Register slots _)
             (if on-stack?
               (ast.ast-type-list-push
@@ -38374,36 +38374,24 @@
                 (tc_core.tc-context-type-push-value
                   ctx
                   (lower-internal-register-group-type ctx (& ty) slots)))
-              (let
-                [slot : i64 0]
-                (while (< slot (lower-c-abi-slot-list-count slots))
-                  (begin
-                    (match (lower-c-abi-slot-list-ref slots slot)
-                      [(LowerCAbiSlot.Slot scalar _)
-                        (ast.ast-type-list-push
-                          physical
-                          (tc_core.tc-context-type-push-value ctx scalar))])
-                    (set! slot (+ slot 1))))))]
-          [(LowerCAbiAggregate.ByRef _)
+              (for [slot (iterator.range 0 (lower-c-abi-slot-list-count slots))]
+                (match (lower-c-abi-slot-list-ref slots slot)
+                  [(LowerCAbiSlot.Slot scalar _)
+                    (ast.ast-type-list-push
+                      physical
+                      (tc_core.tc-context-type-push-value ctx scalar))])))]
+          [(or (LowerCAbiAggregate.Integer _ _) (LowerCAbiAggregate.ByRef _)
+               (LowerCAbiAggregate.Memory _))
             (ast.ast-type-list-push
               physical
-              (tc_core.tc-context-type-push-value ctx (ast.AstType.U64)))]
-          [(LowerCAbiAggregate.Memory _)
-            (ast.ast-type-list-push
-              physical
-              (tc_core.tc-context-type-push-value ctx (ast.AstType.U64)))
-            (ast.ast-type-list-push
-              physical
-              (tc_core.tc-context-type-push-value ctx (ast.AstType.I64)))
-            (ast.ast-type-list-push
-              physical
-              (tc_core.tc-context-type-push-value ctx (ast.AstType.Unit)))]
-          [_ (return false)])
-        (set! i (+ i 1))))
+              (tc_core.tc-context-type-push-value
+                ctx
+                (lower-internal-transport-type ctx (& ty) (& class))))]
+          [_ (return false)])))
     true))
 
-;; The type of a C extern in IR. The backend places arguments by it, so a Win64
-;; struct or `String` parameter is the word that a call passes.
+;; The type of a C extern in IR: the backend places arguments by it, so it lists
+;; what a call passes, except a hidden result pointer.
 (define (lower-c-extern-type
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
@@ -38412,17 +38400,19 @@
     [(Func args ret-id)
       (let
         [params : ast.AstTypeList (ast.ast-type-list-new)]
-        (if (and
-          (lower-mode-windows-c-abi? mode)
-          (lower-return-storage-c-params!
-            ctx
-            mode
-            (& (tc_core.tc-context-type-list ctx args))
-            (&mut params)))
+        [ret : ast.AstType (tc_core.tc-context-type-get ctx ret-id)]
+        (if (lower-c-physical-params!
+          ctx
+          mode
+          (match (lower-c-abi-return-aggregate-class ctx mode (& ret))
+            [(Sret _) true]
+            [_ false])
+          (& (tc_core.tc-context-type-list ctx args))
+          (&mut params))
           (ast.ast-ty-func-with-pools
             (tc_core.tc-context-pools ctx)
             params
-            (& (tc_core.tc-context-type-get ctx ret-id)))
+            (& ret))
           ty))]
     [_ ty]))
 
@@ -38432,7 +38422,7 @@
   [signature : (& ast.AstType)]
   [abi : ast.AstExternAbi]) : ir.CompilerIrReturnStorage
   (match abi
-    [(ast.AstExternAbi.C)
+    [(or (C) (CVarargsOpen) (CVarargsTyped _))
       (match (deref signature)
         [(ast.AstType.CFunc inner _)
           (lower-return-storage-extern
@@ -38450,9 +38440,10 @@
                   (ast.ast-type-list-push
                     (&mut physical)
                     (tc_core.tc-context-type-push-value ctx (ast.AstType.U64)))
-                  (if (lower-return-storage-c-params!
+                  (if (lower-c-physical-params!
                     ctx
                     mode
+                    true
                     (& (tc_core.tc-context-type-list ctx source))
                     (&mut physical))
                     (ir.CompilerIrReturnStorage.Some
@@ -38527,8 +38518,7 @@
                         physical
                         (deref signature))))))
               (ir.CompilerIrReturnStorage.None)))]
-        [_ (ir.CompilerIrReturnStorage.None)])]
-    [_ (ir.CompilerIrReturnStorage.None)]))
+        [_ (ir.CompilerIrReturnStorage.None)])]))
 
 ;; The internal type leaf also traverses structural Tuple/Array values and
 ;; admits TypeLisp handles. Nominal layouts share the SysV walk above, while
@@ -39051,9 +39041,18 @@
     [(Char) (Some (I8))]
     [_ (No)]))
 
+;; The narrow type that a call extends `ty` to an `i32` from. Win64 callees extend
+;; a narrow fixed argument themselves.
+(define (lower-c-abi-extended-type
+  [mode : CompilerLowerMode]
+  [variadic? : bool]
+  [ty : (& ast.AstType)]) : ast.AstMaybeType
+  (if (or variadic? (not (lower-mode-windows-c-abi? mode)))
+    (lower-c-abi-narrow-type ty)
+    (No)))
+
 ;; A scalar argument as the C callee reads it. C promotes a variadic `float` to
-;; `double` and a narrow integer to `int`. A fixed `f32` stays a single, and
-;; Win64 callees extend a narrow fixed argument themselves.
+;; `double` and a narrow integer to `int`. A fixed `f32` stays a single.
 (define (lower-c-abi-promoted-arg
   [state : LowerState]
   [value : (& ir.CompilerIrValue)]
@@ -39065,11 +39064,7 @@
         (lower-cast-value state value ty (F64))
         (Expr state (deref value) (F32)))]
     [_
-      (match (if (or
-        variadic?
-        (not (lower-mode-windows-c-abi? (lower-state-mode state))))
-        (lower-c-abi-narrow-type ty)
-        (ast.AstMaybeType.No))
+      (match (lower-c-abi-extended-type (lower-state-mode state) variadic? ty)
         [(Some narrow) (lower-cast-value state value (& narrow) (I32))]
         [(No) (Expr state (deref value) (deref ty))])]))
 
@@ -39280,6 +39275,20 @@
                       (lower-state-mode arg-state)
                       arg-ty)))])])))))
 
+;; One slot of a register group. A group keeps a lone trailing `f32` as the low
+;; half of an `f64` word.
+(define (lower-c-abi-group-slot
+  [state : LowerState]
+  [group : (& ir.CompilerIrValue)]
+  [index : i64]
+  [scalar-ty : (& ast.AstType)]) : LowerExpr
+  (match scalar-ty
+    [(F32)
+      (match (lower-emit-word state group index (& (F64)))
+        [(Expr word-state word _)
+          (lower-bitcast-value word-state word (F64) (F32))])]
+    [_ (lower-emit-word state group index scalar-ty)]))
+
 (define (lower-c-abi-register-arg-slot-values-from
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -39294,7 +39303,7 @@
       [(Slot scalar-ty offset)
         (match (if (lower-type-register-resident? ctx arg-ty)
           (if (lower-type-register-group? ctx arg-ty)
-            (lower-emit-word state value (/ offset 8) scalar-ty)
+            (lower-c-abi-group-slot state value (/ offset 8) scalar-ty)
             (Expr state (deref value) scalar-ty))
           (lower-abi-load-slot state value offset size scalar-ty))
           [(Expr slot-state slot-value _)
@@ -80946,12 +80955,8 @@
             (ci.intern-id-value (ast.ast-extern-metadata-symbol-id metadata)))
             (Scalar)
             mode)]
-        [signature : ast.AstType
-          (if c-abi?
-            (lower-c-extern-type decl-ctx c-mode source-ty)
-            source-ty)]
         [storage : ir.CompilerIrReturnStorage
-          (lower-return-storage-extern decl-ctx c-mode (& signature) abi)]
+          (lower-return-storage-extern decl-ctx c-mode (& source-ty) abi)]
         ;; Another object's global: a memory-class value is that object's inline
         ;; cell.
         [cell : ir.CompilerIrGlobalStorage
@@ -80963,7 +80968,7 @@
             [(Function) (ir.CompilerIrGlobalStorage.Word)])]
         [ir-ty : ast.AstType
           (if c-abi?
-            signature
+            (lower-c-extern-type decl-ctx c-mode source-ty)
             (lower-internal-extern-type decl-ctx mode resolved-ty))]
         (ir.compiler-ir-extern-builder-push!
           cur-externs

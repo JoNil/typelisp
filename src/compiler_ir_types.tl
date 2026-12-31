@@ -5325,6 +5325,7 @@
   (name i64)
   (signature ast.AstType)
   (c-abi? bool)
+  (variadic? bool)
   (storage CompilerIrReturnStorage))
 
 (defstruct CompilerIrLane
@@ -5843,6 +5844,7 @@
   (and
     (= left.name right.name)
     (= left.c-abi? right.c-abi?)
+    (= left.variadic? right.variadic?)
     (ast.ast-type-eq-with-seg-bases?
       bases
       (deref (& left.signature))
@@ -5869,45 +5871,44 @@
     [(ast.AstType.CFunc inner _) (ast.ast-type-segment-bases-get bases inner)]
     [_ signature]))
 
-(define (compiler-ir-return-storage-internal-extern-matches?
+;; Whether the declared type of an extern and its return storage describe one
+;; physical signature. The type of a C extern leaves out the hidden pointer and
+;; keeps the source result; that of external data is a source `CFunc`.
+(define (compiler-ir-return-storage-extern-matches?
   [bases : i64]
   [signature : (& ast.AstType)]
   [decl : (& CompilerIrReturnStorageAbi)]) : bool
   (match signature
-    [(ast.AstType.Func phys-params phys-ret-id)
+    [(ast.AstType.CFunc source _)
+      (and
+        (compiler-ir-return-storage-c? decl)
+        (ast.ast-type-eq-with-seg-bases?
+          bases
+          (ast.ast-type-segment-bases-get bases source)
+          (deref (& decl.source-signature))))]
+    [(ast.AstType.Func params ret-id)
       (let
-        [phys-list : ast.AstTypeList
-          (ast.ast-type-list-from-store bases phys-params)]
-        [param-count : i64 (ast.ast-type-list-len (& phys-list))]
-        (if (or
-          (!= param-count (ast.ast-type-list-len (& decl.physical-params)))
-          (not
+        [hidden : i64
+          (if (compiler-ir-return-storage-c? decl)
+            1
+            0)]
+        [listed : ast.AstTypeList (ast.ast-type-list-from-store bases params)]
+        [ret : ast.AstType (ast.ast-type-segment-bases-get bases ret-id)]
+        (and
+          (= (+ listed.len hidden) decl.physical-params.len)
+          (ast.ast-type-eq-with-seg-bases?
+            bases
+            ret
+            (if (= hidden 1)
+              (deref (& decl.output))
+              (deref (& decl.physical-result))))
+          (all? [i (iterator.range 0 listed.len)]
             (ast.ast-type-eq-with-seg-bases?
               bases
-              (ast.ast-type-segment-bases-get bases phys-ret-id)
-              (deref (& decl.physical-result)))))
-          false
-          (let
-            [i : i64 0]
-            (while (< i param-count)
-              (unless
-                (ast.ast-type-eq-with-seg-bases?
-                  bases
-                  (ast.ast-type-segment-bases-get
-                    bases
-                    (ast.ast-type-list-get
-                      (& phys-list)
-                      i
-                      (ast.ast-type-id-fallback)))
-                  (ast.ast-type-segment-bases-get
-                    bases
-                    (ast.ast-type-list-get
-                      (& decl.physical-params)
-                      i
-                      (ast.ast-type-id-fallback))))
-                (return false))
-              (set! i (+ i 1)))
-            true)))]
+              (ast.ast-type-segment-bases-get bases (array-ref listed.slots i))
+              (ast.ast-type-segment-bases-get
+                bases
+                (array-ref decl.physical-params.slots (+ i hidden)))))))]
     [_ false]))
 
 (define (compiler-ir-return-storage-index-claims
@@ -5975,6 +5976,7 @@
                       name
                       (deref (& declaration.source-signature))
                       false
+                      false
                       (CompilerIrReturnStorage.Some
                         (box (clone-compiler-ir-return-storage-abi declaration))))))]
               [_
@@ -5984,6 +5986,7 @@
                   (CompilerIrReturnStorageDeclaration
                     name
                     (ast.AstType.Unit)
+                    false
                     false
                     (CompilerIrReturnStorage.None)))])])
         (set! i (+ i 1))))
@@ -6033,30 +6036,20 @@
                         [(> (string.string-length problem) 0)
                           (set! index.problem problem)
                           (return index)]
-                        [(ast.ast-extern-abi-c? (& abi))
-                          (when
-                            (or
-                              (not (compiler-ir-return-storage-c? decl))
-                              (not
-                                (ast.ast-type-eq-with-seg-bases?
-                                  bases
-                                  (compiler-ir-return-storage-foreign-signature
-                                    bases
-                                    signature)
-                                  (deref (& decl.source-signature)))))
-                            (set!
-                              index.problem
-                              "return-storage differs from foreign declaration"))]
-                        [(or
-                            (compiler-ir-return-storage-c? decl)
-                            (not
-                              (compiler-ir-return-storage-internal-extern-matches?
+                        [(not
+                            (and
+                              (=
+                                (ast.ast-extern-abi-c? (& abi))
+                                (compiler-ir-return-storage-c? decl))
+                              (compiler-ir-return-storage-extern-matches?
                                 bases
                                 (& signature)
                                 decl)))
                           (set!
                             index.problem
-                            "return-storage differs from internal extern declaration")]
+                            (if (ast.ast-extern-abi-c? (& abi))
+                              "return-storage differs from foreign declaration"
+                              "return-storage differs from internal extern declaration"))]
                         [else unit]))])
                 (let
                   [decl-signature : ast.AstType
@@ -6073,6 +6066,7 @@
                       name
                       decl-signature
                       (ast.ast-extern-abi-c? abi)
+                      (ast.ast-extern-abi-c-varargs? abi)
                       (clone-compiler-ir-return-storage storage))))))])
         (set! i (+ i 1))))
     index))
@@ -6106,6 +6100,7 @@
             ;; independently of the live producer's cursor.
             (deref (& item.signature))
             item.c-abi?
+            item.variadic?
             (clone-compiler-ir-return-storage (& item.storage))))
         (set! i (+ i 1))))
     out))
@@ -9077,6 +9072,7 @@
     decl.name
     (deref (& decl.signature))
     decl.c-abi?
+    decl.variadic?
     (clone-compiler-ir-return-storage (& decl.storage))))
 
 (define (clone-compiler-ir-return-storage-index
@@ -9556,6 +9552,24 @@
     [(Two _) 2]
     [(Array values) (array-length values)]
     [(Sret sret) (array-length sret.values)]))
+
+;; The size of the struct that argument `index` of a C call passes by value in
+;; memory, or 0. Lowering writes one as three values: its address, its size and
+;; `(Unit)`; no other C argument is `(Unit)`.
+(define (compiler-ir-call-args-c-memory-size
+  [args : (& CompilerIrCallArgs)]
+  [index : i64]) : i64
+  (match (compiler-ir-call-args-slice args)
+    [(Some values)
+      (if (>= (+ index 2) (array-length values))
+        0
+        (match (& (array-ref values (+ index 2)))
+          [(Unit)
+            (match (& (array-ref values (+ index 1)))
+              [(I64 size) size]
+              [_ 0])]
+          [_ 0]))]
+    [(None) 0]))
 
 (define (compiler-ir-spmd-backend-render [backend : CompilerIrSpmdBackend]) : String
   (match backend
