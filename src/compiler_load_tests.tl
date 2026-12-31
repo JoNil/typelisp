@@ -8688,3 +8688,53 @@
       (unless
         (and (>= id 0) (not before) after)
         (io.panic "tli-stdlib by-id negative cache was not invalidated")))))
+
+;; A name reset gives the id of a dropped path to the next one. A file record
+;; found by id is the new path's, in the session that reset the names and in
+;; one that stood aside meanwhile.
+(test
+  compiler-load-file-record-follows-a-reused-path-id
+  (load.compiler-load-session-cache-disable-for-test!)
+  (load.compiler-load-session-cache-enable!)
+  (load.compiler-load-test-mkdir "target/exp")
+  (load.compiler-load-test-mkdir "target/exp/compiler-load-path-ids")
+  (compiler-load-write-file-text
+    "target/exp/compiler-load-path-ids/std.tl"
+    "(define (v) : i64 1)\n")
+  (load.compiler-load-session-note-persistent!)
+  (let
+    [root : String "target/exp/compiler-load-path-ids"]
+    [std : String "target/exp/compiler-load-path-ids/std.tl"]
+    [parent : load.CompilerLoadSessionState
+      load.compiler-load-active-session-state]
+    (for [aside? (array false true)]
+      (load.compiler-load-session-state-note-stdlib-root! (& parent) (& root))
+      (let
+        [std-id : i64 (ci.intern (string.copy (& std)))]
+        (unless
+          (load.compiler-load-file-id-kind? std-id 6)
+          (io.panic "a file below a root has stdlib rights"))
+        (if aside?
+          (let
+            [child : load.CompilerLoadSessionState
+              (load.compiler-load-session-state-new)]
+            (load.compiler-load-session-state-use! (& child))
+            (ci.intern-reset-to! std-id)
+            (load.compiler-load-session-state-restore! parent))
+          (begin
+            (load.compiler-load-session-reset-interns!)
+            (load.compiler-load-session-state-note-stdlib-root!
+              (& parent)
+              (& root))))
+        (let
+          [user-id : i64 (ci.intern "target/exp/user.tl")]
+          [late-id : i64 (ci.intern (string.copy (& std)))]
+          (unless (= user-id std-id) (io.panic "the user path takes the id"))
+          (unless
+            (not (load.compiler-load-file-id-kind? user-id 6))
+            (io.panic "a user file has none, whatever its id was"))
+          (unless
+            (load.compiler-load-file-id-kind? late-id 6)
+            (io.panic "a stdlib file has them under a new id"))))
+      (load.compiler-load-session-reset-interns!)))
+  (load.compiler-load-session-cache-disable-for-test!))

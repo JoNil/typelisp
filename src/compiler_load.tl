@@ -834,7 +834,9 @@
   (records (__tl_dyn-array CompilerLoadFileRecord))
   (by-key load_path_map.Map)
   (by-path load_path_map.Map)
+  ;; Slots by path id, for the ids of one intern generation.
   (by-id load_i64_i64_map.Map)
+  (ids-generation i64)
   (dir-ids (__tl_dyn-array String))
   (dir-by-path load_path_map.Map))
 
@@ -5982,6 +5984,7 @@
             (load_path_map.with-capacity 32)
             (load_path_map.with-capacity 32)
             (load_i64_i64_map.with-capacity 32)
+            (ci.intern-generation)
             (__tl_make-array String 0)
             (load_path_map.with-capacity 16))))
       (compiler-load-file-table-ensure! s)]))
@@ -6389,6 +6392,16 @@
     (when
       (not (ci.intern-renderable-id? id))
       (return (CompilerLoadFileHit t -1)))
+    ;; A reset gives a dropped id to another path.
+    (when
+      (!= t.ids-generation (ci.intern-generation))
+      (in-arena
+        (compiler-load-file-arena s)
+        (begin
+          (set! t.by-id (load_i64_i64_map.with-capacity 32))
+          (set! t.ids-generation (ci.intern-generation))
+          (compiler-load-file-table-put! s t)))
+      (return (compiler-load-file-id-hit! s id)))
     (let
       [rc (compiler-load-file-roots-len s)]
       [i (load_i64_i64_map.get-value-or (& t.by-id) id -2)]

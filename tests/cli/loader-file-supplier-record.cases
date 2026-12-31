@@ -876,3 +876,40 @@ exit 0
 step source
 exec sh "{{dir}}/copies.sh" "{{compiler}}" "{{root}}" "{{dir}}" --no-prebuilt-stdlib
 exit 0
+
+# Between the files of a batch the names are dropped, and a later path takes the
+# id of an earlier one. Files with and without stdlib rights alternate, opened
+# and imported; the opened one has one more new name in each round, so that in
+# one of them the import takes its id. Each file keeps its own rights.
+case loader-file-record-batch-reused-path-id
+file batch.sh
+set -eu
+export TYPELISP_STDLIB_ROOT=
+compiler=$1; work=$2; shift 2
+mkdir -p "$work/ids/root" "$work/ids/user"; cd "$work/ids"
+private='(define (size [s : (& str)]) : i64 (__tl_string_length s))'
+names=; : > inputs; : > want; i=0
+while [ "$i" -lt 32 ]; do
+    names="$names(define path-id-name-$i : i64 1)
+"
+    printf '%s\n' "$private" > "root/std$i.tl"
+    printf '%s\n' "$private" > "user/own$i.tl"
+    printf '%s\n%s' "$private" "$names" > "root/a$i.tl"
+    printf '(import own%s)\n' "$i" > "user/b$i.tl"
+    printf '%s\n%s' "$private" "$names" > "user/c$i.tl"
+    printf '(import stdlib.std%s)\n' "$i" > "user/d$i.tl"
+    printf '%s\n' "root/a$i.tl" "user/b$i.tl" "user/c$i.tl" "user/d$i.tl" >> inputs
+    printf '%s\n' "0 root/a$i.tl" "1 user/b$i.tl" "1 user/c$i.tl" "0 user/d$i.tl" >> want
+    i=$((i + 1))
+done
+"$compiler" check --batch inputs --stdlib-root root "$@" > out 2>&1 || true
+sed -n 's/^CHECK_BATCH_ENTRY|[0-9]*|\([01]\)|[0-9]*|[0-9]*|/\1 /p' out > got
+cmp want got || { diff want got; exit 1; }
+[ "$(grep -c '^error\[E0201\].*unbound name __tl_string_length' out)" -eq 64 ]
+end-file
+step prebuilt
+exec sh "{{dir}}/batch.sh" "{{compiler}}" "{{dir}}"
+exit 0
+step source
+exec sh "{{dir}}/batch.sh" "{{compiler}}" "{{dir}}" --no-prebuilt-stdlib
+exit 0

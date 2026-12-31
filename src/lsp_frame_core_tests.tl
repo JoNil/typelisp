@@ -5182,3 +5182,135 @@
                   "re-recording already admitted key raised intern-floor"))))))))
   (compiler_load.compiler-load-session-cache-disable-for-test!)
   (lsp.lsp-frame-fresh-session-reset!))
+
+;; A check drops the names of the one before, and later paths take their ids.
+;; What the loader knew of a file by its id is not the next file's. An opened
+;; file is looked up by path and an imported one by id, so each round opens a
+;; file of one kind and then one that imports a file of the other kind. The
+;; first has one more new name in each round: in one of them the import takes
+;; the id that the first file had.
+(cfg
+  test
+  (define (lsp-path-id-test-open
+    [state : lvf.LspServerState]
+    [job : tc.TcJobState]
+    [transport : arena.Arena]
+    [name : String]
+    [source : String]
+    [rights? : bool]) : lvf.LspServerState
+    (let
+      [roots : lsp_svec.Vec (lsp_svec.new)]
+      [path : String
+        (compiler_load.compiler-load-canonical-path
+          (& (cat.str-cat "target/lsp_path_ids/" name)))]
+      [slot : i64 (lsp_document_vec.len (& state.documents))]
+      (lsp_svec.push-ref! (&mut roots) "target/lsp_path_ids/root")
+      (lsp_svec.push-ref! (&mut roots) "stdlib")
+      (lsp-dep-view-test-write (& path) (& source))
+      (in-arena
+        transport
+        (lsp-test-install-message
+          (&
+            (lsp-test-document-event
+              "textDocument/didOpen"
+              (lsp.lsp-resolved-path-to-file-uri (& path))
+              source
+              1))
+          transport))
+      (let
+        [next : lvf.LspServerState (lsp-test-next state (& roots) job)]
+        (match (& (array-ref next.documents.slots slot).check-cache)
+          [(LspCheckCacheOk)
+            (unless
+              rights?
+              (io.panic "a user file took a stdlib file's rights"))]
+          [(LspCheckCacheErr message)
+            (when rights? (io.panic "a stdlib file has no rights"))
+            (unless
+              (string.contains message "unbound name __tl_string_length")
+              (io.panic "unexpected diagnostic"))]
+          [_ (io.panic "not checked")])
+        next))))
+
+(test
+  lsp-frame-reused-path-id-has-its-own-stdlib-rights
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+    [private : String
+      "(define (size [s : (& str)]) : i64 (__tl_string_length s))\n"]
+    [names : String ""]
+    (for [dir
+      (array
+        "target/lsp_path_ids"
+        "target/lsp_path_ids/root"
+        "target/lsp_path_ids/user")]
+      (lsp-dep-view-test-mkdir dir))
+    (for [i (iterator.range 0 32)]
+      (let
+        [n : String (string.int->string i)]
+        (set!
+          names
+          (cat.str-cat
+            names
+            "(define path-id-name-"
+            (string.copy (& n))
+            " : i64 1)\n"))
+        (lsp-dep-view-test-write
+          (&
+            (cat.str-cat
+              "target/lsp_path_ids/user/own"
+              (string.copy (& n))
+              ".tl"))
+          (& private))
+        (lsp-dep-view-test-write
+          (&
+            (cat.str-cat
+              "target/lsp_path_ids/root/std"
+              (string.copy (& n))
+              ".tl"))
+          (& private))
+        (set!
+          state
+          (lsp-path-id-test-open
+            state
+            job
+            transport
+            (cat.str-cat "root/a" (string.copy (& n)) ".tl")
+            (cat.str-cat (string.copy (& private)) (string.copy (& names)))
+            true))
+        (set!
+          state
+          (lsp-path-id-test-open
+            state
+            job
+            transport
+            (cat.str-cat "user/b" (string.copy (& n)) ".tl")
+            (cat.str-cat "(import own" (string.copy (& n)) ")\n")
+            false))
+        (set!
+          state
+          (lsp-path-id-test-open
+            state
+            job
+            transport
+            (cat.str-cat "user/c" (string.copy (& n)) ".tl")
+            (cat.str-cat (string.copy (& private)) (string.copy (& names)))
+            false))
+        (set!
+          state
+          (lsp-path-id-test-open
+            state
+            job
+            transport
+            (cat.str-cat "user/d" (string.copy (& n)) ".tl")
+            (cat.str-cat "(import stdlib.std" n ")\n")
+            true))))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
