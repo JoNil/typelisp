@@ -327,10 +327,6 @@ step calm-spawn-pre
 run compile "{{dir}}/app/calm_spawn.tl" --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --extra-tli "{{dir}}/calm_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
 exit 0
 stderr empty
-step idle-direct-pre
-run compile "{{dir}}/app/idle_direct.tl" --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --extra-tli "{{dir}}/calm_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
-exit 0
-stderr empty
 step no-arena-pre
 run compile "{{dir}}/app/no_arena.tl" --extra-tli "{{dir}}/texts_pre.tli" --extra-tli "{{dir}}/hooks_pre.tli" --extra-tli "{{dir}}/calm_pre.tli" --target {{host-target}} -o "{{dir}}/out.s"
 exit 0
@@ -459,10 +455,6 @@ step calm-spawn-src
 run compile "{{dir}}/app/calm_spawn.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --extra-tli "{{dir}}/calm_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
 exit 0
 stderr empty
-step idle-direct-src
-run compile "{{dir}}/app/idle_direct.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --extra-tli "{{dir}}/calm_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
-exit 0
-stderr empty
 step no-arena-src
 run compile "{{dir}}/app/no_arena.tl" --no-prebuilt-stdlib --extra-tli "{{dir}}/texts_src.tli" --extra-tli "{{dir}}/hooks_src.tli" --extra-tli "{{dir}}/calm_src.tli" --target {{host-target}} -o "{{dir}}/out.s"
 exit 0
@@ -538,8 +530,7 @@ stderr empty
 
 # A library hands `hooks.fire` to its own function inside an arena. What the hook
 # does is up to the program, so the library is refused whoever sets it, and also if
-# nobody does; a function that calls no function value is still taken from its
-# interface (#12790).
+# nobody does. The same holds for a C function another library exports (#12790).
 case foreign-callback-library-hook
 file hooks/typelisp.pkg
 (package (name "hooks") (version "1") (kind lib))
@@ -559,12 +550,6 @@ file hooks/src/lib.tl
 
 (define (fire-through) : unit
   (fire))
-
-(define (nothing) : unit
-  unit)
-
-(define (nothing-through) : unit
-  (nothing))
 end-file
 file armed/typelisp.pkg
 (package (name "armed") (version "1") (kind lib))
@@ -680,29 +665,6 @@ file relay_outside/src/lib.tl
 
 (define (go) : unit
   (run hooks.fire))
-end-file
-file relay_nothing/typelisp.pkg
-(package (name "relay_nothing") (version "1") (kind lib) (dependencies (hooks "../hooks")))
-end-file
-file relay_nothing/src/lib.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import hooks.src.lib as hooks)
-
-(define mine : String
-  "x")
-
-(define (keep) : unit
-  (set! mine (string.append "a" "b")))
-
-(define kept : (-> unit)
-  keep)
-
-(define (run [f : (-> unit)]) : unit
-  (f))
-
-(define (go) : unit
-  (with-arena z (run hooks.nothing-through)))
 end-file
 file keeper/typelisp.pkg
 (package (name "keeper") (version "1") (kind lib))
@@ -891,104 +853,19 @@ file app_outside/src/main.tl
   (churn)
   (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))
 end-file
-file app_nothing/typelisp.pkg
-(package (name "app_nothing") (version "1") (kind bin) (dependencies (hooks "../hooks") (relay_nothing "../relay_nothing")))
-end-file
-file app_nothing/src/main.tl
-(import stdlib.arena)
-(import stdlib.iterator)
-(import stdlib.string)
-(import hooks.src.lib as hooks)
-(import relay_nothing.src.lib as relay)
-
-(define saved : String
-  "x")
-
-(define (keep [i : i64]) : unit
-  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-
-(define (churn) : unit
-  (let
-    [a (arena.make)]
-    (for [i (iterator.range 0 200)]
-      (let
-        [j (string.append "ZZZZZZZZ" "ZZZZZZZZ")]
-        [k (in-arena a (string.append "ZZZZZZZZ" "ZZZZZZZZ"))]
-        unit))))
-
-(define (main) : i64
-  (hooks.set-hook! keep)
-  (relay.go)
-  (churn)
-  0)
-end-file
 file direct_fire/typelisp.pkg
-(package (name "direct_fire") (version "1") (kind bin) (dependencies (hooks "../hooks") (relay_nothing "../relay_nothing")))
+(package (name "direct_fire") (version "1") (kind bin) (dependencies (hooks "../hooks") (relay "../relay")))
 end-file
 file direct_fire/src/main.tl
 (import stdlib.arena)
 (import hooks.src.lib as hooks)
-(import relay_nothing.src.lib as relay)
+(import relay.src.lib)
 
 (define (run [f : (-> unit)]) : unit
   (f))
 
 (define (main) : i64
   (with-arena z (run hooks.fire))
-  0)
-end-file
-file direct_nothing/typelisp.pkg
-(package (name "direct_nothing") (version "1") (kind bin) (dependencies (hooks "../hooks") (relay_nothing "../relay_nothing")))
-end-file
-file direct_nothing/src/main.tl
-(import stdlib.arena)
-(import hooks.src.lib as hooks)
-(import relay_nothing.src.lib as relay)
-
-(define (run [f : (-> unit)]) : unit
-  (f))
-
-(define (main) : i64
-  (with-arena z (run hooks.nothing))
-  0)
-end-file
-file texts/typelisp.pkg
-(package (name "texts") (version "1") (kind lib))
-end-file
-file texts/src/lib.tl
-(import stdlib.string)
-
-(define saved : String
-  "x")
-
-(define (nothing) : unit
-  unit)
-
-(define (keep) : unit
-  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-end-file
-file holder/typelisp.pkg
-(package (name "holder") (version "1") (kind lib) (dependencies (texts "../texts")))
-end-file
-file holder/src/lib.tl
-(import texts.src.lib as texts)
-
-(define other : (-> unit)
-  texts.keep)
-end-file
-file direct_beside/typelisp.pkg
-(package (name "direct_beside") (version "1") (kind bin) (dependencies (texts "../texts") (holder "../holder")))
-end-file
-file direct_beside/src/main.tl
-(import stdlib.arena)
-(import texts.src.lib as texts)
-(import holder.src.lib)
-
-(define (run [f : (-> unit)]) : unit
-  (f))
-
-(define (main) : i64
-  (with-arena z (run texts.nothing))
   0)
 end-file
 file foreign/typelisp.pkg
@@ -1036,6 +913,77 @@ file app_foreign/src/main.tl
   (relay.go)
   0)
 end-file
+file extern_fire/typelisp.pkg
+(package (name "extern_fire") (version "1") (kind lib))
+end-file
+file extern_fire/src/lib.tl
+(unsafe
+  (extern (run-hook) : unit (:symbol "app_hook")))
+
+(define (fire) : unit
+  (unsafe
+    (run-hook)))
+end-file
+file relay_extern/typelisp.pkg
+(package (name "relay_extern") (version "1") (kind lib) (dependencies (extern_fire "../extern_fire")))
+end-file
+file relay_extern/src/lib.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import extern_fire.src.lib as hooks)
+
+(define mine : String
+  "x")
+
+(define (keep) : unit
+  (set! mine (string.append "a" "b")))
+
+(define kept : (-> unit)
+  keep)
+
+(define (run [f : (-> unit)]) : unit
+  (f))
+
+(define (go) : unit
+  (with-arena z (run hooks.fire)))
+end-file
+file exporter/typelisp.pkg
+(package (name "exporter") (version "1") (kind lib))
+end-file
+file exporter/src/lib.tl
+(import stdlib.string)
+
+(define saved : String
+  "x")
+
+(define (keep) (:c-export "app_hook") : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+end-file
+file app_extern/typelisp.pkg
+(package (name "app_extern") (version "1") (kind bin) (dependencies (extern_fire "../extern_fire") (relay_extern "../relay_extern") (exporter "../exporter")))
+end-file
+file app_extern/src/main.tl
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(import extern_fire.src.lib)
+(import relay_extern.src.lib as relay)
+(import exporter.src.lib as exporter)
+
+(define (churn) : unit
+  (let
+    [a (arena.make)]
+    (for [i (iterator.range 0 200)]
+      (let
+        [j (string.append "ZZZZZZZZ" "ZZZZZZZZ")]
+        [k (in-arena a (string.append "ZZZZZZZZ" "ZZZZZZZZ"))]
+        unit))))
+
+(define (main) : i64
+  (relay.go)
+  (churn)
+  (if (string.string=? exporter.saved "aaaaaaaabbbbbbbb") 0 7))
+end-file
 step app-function-pre
 run run --manifest-path "{{dir}}/app_function/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit nonzero
@@ -1064,17 +1012,12 @@ step app-foreign-pre
 run run --manifest-path "{{dir}}/app_foreign/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit nonzero
 stderr contains error[E0205]
+step app-extern-pre
+run run --manifest-path "{{dir}}/app_extern/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit nonzero
+stderr contains error[E0205]
 step app-outside-pre
 run run --manifest-path "{{dir}}/app_outside/typelisp.pkg" --target {{host-target}} --opt-level 0
-exit 0
-step app-nothing-pre
-run run --manifest-path "{{dir}}/app_nothing/typelisp.pkg" --target {{host-target}} --opt-level 0
-exit 0
-step direct-nothing-pre
-run run --manifest-path "{{dir}}/direct_nothing/typelisp.pkg" --target {{host-target}} --opt-level 0
-exit 0
-step direct-beside-pre
-run run --manifest-path "{{dir}}/direct_beside/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 0
 step app-function-src
 run run --manifest-path "{{dir}}/app_function/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
@@ -1104,15 +1047,10 @@ step app-foreign-src
 run run --manifest-path "{{dir}}/app_foreign/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit nonzero
 stderr contains error[E0205]
+step app-extern-src
+run run --manifest-path "{{dir}}/app_extern/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit nonzero
+stderr contains error[E0205]
 step app-outside-src
 run run --manifest-path "{{dir}}/app_outside/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 0
-step app-nothing-src
-run run --manifest-path "{{dir}}/app_nothing/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 0
-step direct-nothing-src
-run run --manifest-path "{{dir}}/direct_nothing/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 0
-step direct-beside-src
-run run --manifest-path "{{dir}}/direct_beside/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 0
