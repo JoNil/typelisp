@@ -306,6 +306,12 @@
   (numeric.compiler-spmd-numeric-integer-lane?
     (numeric.compiler-spmd-numeric-lane (deref ty))))
 
+;; The type of the lanes that hold elements of TY. A `bool` is a byte, 0 or 1.
+(define (element-lanes [ty : (& ast.AstType)]) : ast.AstType
+  (match ty
+    [(Bool) (U8)]
+    [_ (deref ty)]))
+
 (define (bool-type? [ty : (& ast.AstType)]) : bool
   (match ty
     [(Bool) true]
@@ -2372,9 +2378,32 @@
         (add-value! g into)))
     first))
 
+;; The elements of an array of `bool`, as a mask.
+(define (load-flags!
+  [g : (&mut Gangs)]
+  [data : i64]
+  [shift : i64]
+  [offset : i64]) : Fact
+  (let
+    [ty : ast.AstType (U8)]
+    [zero : Fact (Uniform (I64 0))]
+    (when
+      (> g.bytes 1)
+      (return (unsupported! g "a flag narrower than the gang's lanes")))
+    (match (load-element! g data shift offset (& ty))
+      [(Lanes at _)
+        (let
+          [mask : i64
+            (compare-lanes! g Ne at (lanes-of! g (& zero) (& ty)) (& ty))]
+          (Mask (value-at g mask)))]
+      [_ (Unknown)])))
+
 (define (load! [g : (&mut Gangs)] [address : (& Fact)] [ty : (& ast.AstType)]) : Fact
   (match address
-    [(Element data shift offset) (load-element! g data shift offset ty)]
+    [(Element data shift offset)
+      (if (bool-type? ty)
+        (load-flags! g data shift offset)
+        (load-element! g data shift offset ty))]
     [(One data index bytes)
       (if (= bytes (lane-bytes ty))
         (load-one! g data index ty)
@@ -2437,7 +2466,13 @@
         [(Linear shift offset)
           (let
             [data : i64
-              (array-at! g (& at) (ir.ir-type-unpack ty) (& Unit) shift offset)]
+              (array-at!
+                g
+                (& at)
+                (element-lanes (& (ir.ir-type-unpack ty)))
+                (& Unit)
+                shift
+                offset)]
             (if (< data 0)
               (unsupported! g "an element of another width")
               (Element data shift offset)))]
@@ -2694,6 +2729,11 @@
         (match (& g.loop.backend)
           [(Sse2) (give-up! g "a gather that a condition of each lane guards")]
           [_ unit])])
+    ;; The scalar loop would do the gangs before this one in its group again. After a
+    ;; check that fails it does so too, but then it ends in a trap.
+    (when
+      (> (array-length g.sums) 0)
+      (give-up! g "a fold that a gang leaves without a trap"))
     (when (gave-up? g) (return true))
     (let
       [test : ir.CompilerIrValue
@@ -2990,11 +3030,13 @@
       (for [i (iterator.range 0 (instr-count g block))]
         (match (instr-at g block i)
           [(Load _ _ ty)
-            (when
-              (and
-                (> (lane-bytes (& ty)) 0)
-                (< (lane-bytes (& ty)) (lane-bytes (& result))))
-              (set! result ty))]
+            (let
+              [lanes : ast.AstType (element-lanes (& ty))]
+              (when
+                (and
+                  (> (lane-bytes (& lanes)) 0)
+                  (< (lane-bytes (& lanes)) (lane-bytes (& result))))
+                (set! result lanes)))]
           [_ unit])))
     result))
 

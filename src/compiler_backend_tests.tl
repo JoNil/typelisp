@@ -9783,8 +9783,8 @@ entry:
                   (asm-has? asm op)
                   (asm-has? asm store)
                   (asm-has? asm "%ymm")
-                  (asm-has? asm "spmd_reduce_avx2")
-                  (asm-has? asm "spmd_reduce_tail"))
+                  (asm-has? asm "foreach_avx2_body")
+                  (asm-has? asm "foreach_gang_fold"))
                 (asm-lacks? asm "vector/mask IR emission is not implemented"))]
             [(Err _) false])]
         (lower.compiler-lower-arena-state-release!
@@ -9811,11 +9811,11 @@ entry:
               spans
               true)
             (has
-              "spmd_reduce_avx2_body"
+              "foreach_avx2_body"
               reduce-op
               result-op
               register
-              "spmd_reduce_tail"))]
+              "foreach_gang_fold"))]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
         result)]
@@ -10041,7 +10041,7 @@ entry:
                   (asm-has? asm store)
                   (asm-has? asm "%zmm")
                   (asm-has? asm "%ymm")
-                  (asm-has? asm "spmd_reduce_avx2")
+                  (asm-has? asm "foreach_avx2_body")
                   true)
                 (asm-lacks? asm "vector/mask IR emission is not implemented"))]
             [(Err _) false])]

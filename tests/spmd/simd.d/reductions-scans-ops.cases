@@ -6,7 +6,7 @@ opt -
 
 # --------------------------------------------------------------- reductions
 
-# AVX2 sums accumulate four full gangs independently. The remainder updates
+# Sums accumulate four full gangs independently. The remainder updates
 # one vector, and horizontal reduction stays outside both loops.
 case reduce-accumulator
 source tests/integration/spmd_reduce_scalar.tl
@@ -14,17 +14,15 @@ mode avx2 avx512
 opt 2
 in fn _tl_spmd_reduce_scalar_reduce_sum
 match vextract|vpsrldq
-narrow ranges:spmd_reduce_avx2_body~spmd_reduce_tail
+narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_fold[.][0-9]+:$
 count-fixed = 1 vpaddq
 not-match vextract|vpsrldq
-if-mode avx2
 in fn _tl_spmd_reduce_scalar_reduce_sum
-narrow ranges:spmd_reduce_group_body~spmd_reduce_group_merge
+narrow ranges:^[.]L[^ ]*_foreach_group_body[.][0-9]+:$~^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$
 count-fixed = 4 vpaddq
 not-match vextract|vpsrldq
-end-if
 in fn _tl_spmd_reduce_scalar_reduce_min
-contains spmd_reduce_avx2_body
+contains foreach_avx2_body
 if-mode avx2
 contains vextracti128
 contains vpcmpgtq
@@ -33,7 +31,7 @@ else
 contains vpminsq
 end-if
 in fn _tl_spmd_reduce_scalar_reduce_max
-contains spmd_reduce_avx2_body
+contains foreach_avx2_body
 if-mode avx2
 contains vextracti128
 contains vpcmpgtq
@@ -42,40 +40,37 @@ else
 contains vpmaxsq
 end-if
 in fn _tl_spmd_reduce_scalar_reduce_all_bool
-contains spmd_reduce_avx2_body
+contains foreach_avx2_body
 if-mode avx2
 contains vpmovmskb
-contains sete
 else
 contains kortestq
-match ^[[:space:]]+set[bc] %
 end-if
+contains foreach_gang_undecided
 in fn _tl_spmd_reduce_scalar_reduce_any_bool
-contains spmd_reduce_avx2_body
-contains setne
+contains foreach_avx2_body
+contains foreach_gang_undecided
 if-mode avx2
 contains vpmovmskb
 else
 contains kortestq
 end-if
 
-# The counted-loop unroller emits sixteen map+accumulator pairs and keeps one
-# original pair as the remainder loop.
+# What is the same in each iteration is added once, after the loop, so the
+# gangs only load and accumulate.
 case map-fused-reduce
 source tests/spmd/map_fused_reduce_i64.tl
 mode avx2 avx512
 opt 2
 in fn _tl_map_fused_reduce_i64_reduce_map_fused
 match vextract|vpsrldq
-narrow ranges:spmd_reduce_value_body~spmd_reduce_value_tail_init
-count-fixed = 34 vpaddq
+narrow ranges:^[.]L[^ ]*_foreach_group_body[.][0-9]+:$~^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$
+count-fixed = 4 vpaddq
 not-match vextract|vpsrldq
-if-mode avx2
 in fn _tl_map_fused_reduce_i64_reduce_map_fused
-narrow ranges:spmd_reduce_group_body~spmd_reduce_group_merge
-count-fixed = 8 vpaddq
+narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_fold[.][0-9]+:$
+count-fixed = 1 vpaddq
 not-match vextract|vpsrldq
-end-if
 in fn _tl_map_fused_reduce_i64_reduce_map_surface
 contains vpsubq
 contains vpor

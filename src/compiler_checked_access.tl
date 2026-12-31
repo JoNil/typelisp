@@ -191,11 +191,7 @@
 (define (guarded-arrays-tail
   [guards : GuardedArrays]
   [mask : ir.CompilerIrValue]) : GuardedArrays
-  (GuardedArrays
-    guards.index
-    guards.lanes
-    (Some mask)
-    guards.entries))
+  (GuardedArrays guards.index guards.lanes (Some mask) guards.entries))
 
 (define (gang-index [guards : (& GuardedArrays)]) : i64
   guards.index)
@@ -360,11 +356,7 @@
       (< lanes 1)
       (> lanes (- whole.lanes first.offset)))
       (guarded-arrays-empty first.first lanes)
-      (GuardedArrays
-        first.first
-        lanes
-        (deref (& whole.tail))
-        whole.entries))))
+      (GuardedArrays first.first lanes (deref (& whole.tail)) whole.entries))))
 
 (define (mask-allowed?
   [guards : (& GuardedArrays)]

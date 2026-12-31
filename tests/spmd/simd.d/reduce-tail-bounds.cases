@@ -12,26 +12,26 @@ args --verify-ir
 exit 0
 if-mode sse2
 in fn _tl_reduce_tail_bounds_reduce_dynamic_sum
-contains spmd_reduce_group_body
+contains foreach_group_body
 contains paddq
 in fn _tl_reduce_tail_bounds_reduce_slice_sum
-contains spmd_reduce_group_body
+contains foreach_group_body
 contains paddq
 end-if
 if-mode avx2
 in fn _tl_reduce_tail_bounds_reduce_dynamic_sum
-contains spmd_reduce_group_body
+contains foreach_group_body
 contains vpaddq
 in fn _tl_reduce_tail_bounds_reduce_slice_sum
-contains spmd_reduce_group_body
+contains foreach_group_body
 contains vpaddq
 end-if
 if-mode avx512
 in fn _tl_reduce_tail_bounds_reduce_dynamic_sum
-contains spmd_reduce_avx2_body
+contains foreach_group_body
 contains vpaddq
 in fn _tl_reduce_tail_bounds_reduce_slice_sum
-contains spmd_reduce_avx2_body
+contains foreach_group_body
 contains vpaddq
 end-if
 
