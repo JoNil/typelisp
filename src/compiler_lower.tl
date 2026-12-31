@@ -2396,9 +2396,9 @@
   (serialized-range-mask i64)
   (serialized-remaining i64)
   (serialized-gang LowerSpmdLaneGang)
-  ;; Whether an instruction emitted after a terminator opened a block nothing
-  ;; branches to (`lower-state-leave-terminated-block!`): building the
-  ;; function's blocks then drops the unreachable ones.
+  ;; Whether lowering opened a block nothing branches to
+  ;; (`lower-state-open-dead-block`): building the function's blocks then drops
+  ;; the unreachable ones.
   (dead-blocks? bool)
   (terminated? bool)
   ;; The words of the function's frame objects.
@@ -16471,13 +16471,19 @@
 ;; blocks control cannot reach, so none of it reaches a pass or a backend.
 (define (lower-state-leave-terminated-block! [state : LowerState])
   (:cold) : unit
+  (match (lower-state-fresh-label state "exit_dead")
+    [(Label labeled label)
+      (lower-state-open-dead-block labeled label)
+      unit]))
+
+;; Continues in block `label`, which nothing branches to: the block after a
+;; terminator, or the join of an `if` or `match` whose every arm leaves.
+(define (lower-state-open-dead-block [state : LowerState] [label : i64])
+  (:cold) : LowerState
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    (match (lower-state-fresh-label state "exit_dead")
-      [(Label labeled label)
-        (let
-          [_opened : LowerState (lower-state-finish-block labeled label)]
-          (__tl-project-set-field (__tl-box-place data) dead-blocks? true))])))
+    (__tl-project-set-field (__tl-box-place data) dead-blocks? true)
+    (lower-state-finish-block state label)))
 
 (define (lower-state-emit [state : LowerState] [instr : ir.CompilerIrInstr]) : LowerState
   (let
@@ -16670,26 +16676,15 @@
 (define (lower-state-build-blocks [state : LowerState]) : ir.CompilerIrBlockBuilder
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    [current-instrs : ir.CompilerIrInstrBuilder
-      (replace!
-        (deref data).current-instrs
-        (ir.compiler-ir-instr-builder-with-capacity 0))]
-    [current-block : ir.CompilerIrBlock
-      (Block
-        (__tl-project-field (__tl-box-place data) current-label)
-        (ir.compiler-ir-instr-builder-to-seq current-instrs))]
-    (__tl-project-set-field (__tl-box-place data) terminated? false)
-    (ir.compiler-ir-block-builder-push!
-      (&mut (__tl-project-field (__tl-box-place data) blocks))
-      current-block)
+    (lower-state-finish-block state (lower-state-current-label state))
     (let
-      [next-blocks : ir.CompilerIrBlockBuilder
+      [blocks : ir.CompilerIrBlockBuilder
         (replace!
           (deref data).blocks
           (ir.compiler-ir-block-builder-with-capacity 0))]
       (if (__tl-project-field (__tl-box-place data) dead-blocks?)
-        (lower-reachable-blocks next-blocks)
-        next-blocks))))
+        (lower-reachable-blocks blocks)
+        blocks))))
 
 ;; Marks the block labelled `label` reached and queues it, once; returns the
 ;; new queue length.
@@ -16758,9 +16753,7 @@
               (ir.CompilerIrInstr.Phi phi-dst phi-inputs phi-ty)))))
       (set! (deref block) (Block label instrs))]))
 
-;; The blocks control reaches from the entry (the first), in order. A block's
-;; successors are its branch targets and, when it does not end in a
-;; terminator, the next block (`ir.compiler-ir-instr-terminator?`). A dropped
+;; The blocks control reaches from the entry (the first), in order. A dropped
 ;; block is never a phi's predecessor.
 (define (lower-reachable-blocks [blocks : ir.CompilerIrBlockBuilder]) : ir.CompilerIrBlockBuilder
   (when (<= blocks.len 1) (return blocks))
@@ -16790,7 +16783,6 @@
       (match (& (array-ref blocks.slots (array-ref pending top)))
         [(Block _ instrs)
           (let
-            [at : i64 (array-ref pending top)]
             [step : i64 0]
             (while (< step instrs.len)
               (match (& (array-ref instrs.slots step))
@@ -16847,19 +16839,7 @@
                               label))])
                       (set! slot (+ slot 1))))]
                 [_ unit])
-              (set! step (+ step 1)))
-            (when
-              (and
-                (< (+ at 1) count)
-                (not (array-ref reached (+ at 1)))
-                (or
-                  (= instrs.len 0)
-                  (not
-                    (ir.compiler-ir-instr-terminator?
-                      (& (array-ref instrs.slots (- instrs.len 1)))))))
-              (set! (array-ref reached (+ at 1)) true)
-              (set! (array-ref pending top) (+ at 1))
-              (set! top (+ top 1))))]))
+              (set! step (+ step 1))))]))
     (set! index 0)
     (while (< index count)
       (when (array-ref reached index) (set! kept (+ kept 1)))
@@ -50056,7 +50036,8 @@
   [expr-ty : ast.AstType]) : ResultLowerExpr
   (if (tc_core.tc-never-type? then-ty)
     (if (tc_core.tc-never-type? else-ty)
-      (Ok (Expr (lower-state-finish-block else-state merge-label) Unit (Never)))
+      (Ok
+        (Expr (lower-state-open-dead-block else-state merge-label) Unit (Never)))
       (lower-if-single-merge else-state else-value merge-label expr-ty))
     (if (tc_core.tc-never-type? else-ty)
       (Ok
@@ -71732,27 +71713,27 @@
   [merge-label : i64]
   [expr-ty : ast.AstType]
   [phi-inputs : ir.CompilerIrPhiInputSeq]) : ResultLowerExpr
+  (when
+    (lower-phi-input-seq-empty? (& phi-inputs))
+    (return
+      (Ok (Expr (lower-state-open-dead-block state merge-label) Unit (Never)))))
   (let
     [merge-start : LowerState (lower-state-finish-block state merge-label)]
     [expr-ir-ty : ast.AstType
       (lower-one-word-register-storage-type ctx expr-ty)]
-    (if (lower-phi-input-seq-empty? (& phi-inputs))
-      (Ok (Expr merge-start Unit (Never)))
-      (match (& expr-ty)
-        [(Unit) (Ok (Expr merge-start Unit expr-ty))]
-        [_
-          (match (lower-state-alloc-var merge-start)
-            [(Alloc allocated var-id)
-              (when
-                (lower-inline-aggregate-abi-copy-needed? ctx (& expr-ty))
-                (lower-state-storage-note-phi! allocated var-id (& phi-inputs)))
-              (Ok
-                (Expr
-                  (lower-state-emit
-                    allocated
-                    (Phi var-id phi-inputs expr-ir-ty))
-                  (Var var-id)
-                  expr-ty))])]))))
+    (match (& expr-ty)
+      [(Unit) (Ok (Expr merge-start Unit expr-ty))]
+      [_
+        (match (lower-state-alloc-var merge-start)
+          [(Alloc allocated var-id)
+            (when
+              (lower-inline-aggregate-abi-copy-needed? ctx (& expr-ty))
+              (lower-state-storage-note-phi! allocated var-id (& phi-inputs)))
+            (Ok
+              (Expr
+                (lower-state-emit allocated (Phi var-id phi-inputs expr-ir-ty))
+                (Var var-id)
+                expr-ty))])])))
 
 (define (lower-tail-call-var-unshadowed?
   [env : sym_i64_env.SymI64Env]
@@ -71879,7 +71860,9 @@
     [(LowerMatchCont.Place merge-label expr-ty reachable?)
       (ResultLowerExpr.Ok
         (LowerExpr.Expr
-          (lower-state-finish-block body-state merge-label)
+          (if reachable?
+            (lower-state-finish-block body-state merge-label)
+            (lower-state-open-dead-block body-state merge-label))
           ir.CompilerIrValue.Unit
           (if reachable?
             expr-ty
