@@ -2909,7 +2909,7 @@
           (asm-lacks? asm ".L_tl_abort:\n")
           (asm-lacks? asm ".L_tl_arg_oob_msg:\n")
           (asm-lacks? asm "    call .L_tl_abort\n")
-          (asm-lacks? asm "    .extern _write\n")
+          (asm-lacks? asm ".extern _write\n")
           (asm-lacks? asm ".extern .L_tl_abort\n"))]
       [(Err _) false])))
 
@@ -6942,7 +6942,7 @@ entry:
         [entry-shape : bool
           (and
             (asm-has? asm "    movq %rcx, .L_tl_argc(%rip)\n")
-            (asm-has? asm "    .extern VirtualAlloc\n")
+            (asm-has? asm ".extern VirtualAlloc\n")
             (asm-lacks? asm "syscall\n")
             (asm-lacks? asm ".globl _start\n"))]
         [private-file-handles : bool
@@ -7012,7 +7012,7 @@ entry:
           (asm-lacks?
             asm
             "    push %r14\n    sub $8, %rsp\n    movq %rcx, %r12\n"))
-        (asm-lacks? asm "syscall\n" "    .extern _write\n" "    .extern exit\n"))]
+        (asm-lacks? asm "syscall\n" ".extern _write\n" ".extern exit\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-syscall-source) : String
@@ -17623,7 +17623,7 @@ entry:
     ;; The freestanding entry stores the null arena itself, so its arena word
     ;; needs no `.tdata` initial value.
     (has
-      ".section .tbss,\"awT\",@nobits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .zero 8\n"
+      ".section .tbss,\"awT\",@nobits\n    .balign 8\n.globl tl_current_arena\ntl_current_arena:\n    .zero 8\n"
       "    .balign 8\n.globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"
       "_tl_start:\n    movb $17, .L_tl_null_arena+48(%rip)\n"
       "    leaq .L_tl_null_arena(%rip), %rsi\n    movq %rsi, %fs:tl_current_arena@tpoff\n    ret\n"
