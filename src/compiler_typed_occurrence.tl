@@ -171,9 +171,8 @@
   (WithOwner i64)
   ;; A move-aware `with` binding (as `for` binds a cleanup-owning item): an
   ;; ordinary local whose cleanup runs at an exit while it still owns its
-  ;; value; the cleanup function's expression id as for `WithOwner`, and
-  ;; whether it is a handle a whole read moves, as for `Affine`.
-  (MoveAwareOwner i64 bool)
+  ;; value; the cleanup function's expression id as for `WithOwner`.
+  (MoveAwareOwner i64)
   ;; A direct arena owner annotated with the bare `Arena` type, or an arena
   ;; phase token (SPEC 5.16): a Copy handle tracked as an owner, so a read of
   ;; the whole binder moves it. Borrowing reads go through a reference.

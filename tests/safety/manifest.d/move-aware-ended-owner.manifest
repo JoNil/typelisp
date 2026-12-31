@@ -1,5 +1,14 @@
 # A move-aware scope whose owner ended with its arena or phase (#13415).
-macro_scope_parent_ended_reject|check-fail|tests/safety/macro_scope_parent_ended_reject.tl|-|cleanup owner `k` is not whole where its scope cleans it
-macro_scope_parent_ended_branch_reject|check-fail|tests/safety/macro_scope_parent_ended_branch_reject.tl|-|cleanup owner `k` is not whole where its scope cleans it
-macro_scope_parent_ended_call_reject|check-fail|tests/safety/macro_scope_parent_ended_call_reject.tl|-|cleanup owner `k` is not whole where its scope cleans it
+macro_scope_parent_ended_reject|check-fail|tests/safety/macro_scope_parent_ended_reject.tl|-|cleanup owner `k` ended before its scope cleans it
+macro_scope_parent_ended_branch_reject|check-fail|tests/safety/macro_scope_parent_ended_branch_reject.tl|-|cleanup owner `k` ended before its scope cleans it
+macro_scope_parent_ended_call_reject|check-fail|tests/safety/macro_scope_parent_ended_call_reject.tl|-|cleanup owner `k` ended before its scope cleans it
+macro_scope_parent_ended_read_reject|check-fail|tests/safety/macro_scope_parent_ended_read_reject.tl|-|cleanup owner `k` ended before its scope cleans it
+macro_scope_parent_ended_let_reject|check-fail|tests/safety/macro_scope_parent_ended_let_reject.tl|-|cleanup owner `k` ended before its scope cleans it
+macro_scope_parent_ended_tuple_reject|check-fail|tests/safety/macro_scope_parent_ended_tuple_reject.tl|-|cleanup owner `k` ended before its scope cleans it
+macro_scope_parent_ended_closure_reject|check-fail|tests/safety/macro_scope_parent_ended_closure_reject.tl|-|cleanup owner `k` ended before its scope cleans it
+macro_scope_parent_ended_argument_reject|check-fail|tests/safety/macro_scope_parent_ended_argument_reject.tl|-|cleanup owner `k` ended before its scope cleans it
+macro_scope_parent_ended_with_reject|check-fail|tests/safety/macro_scope_parent_ended_with_reject.tl|-|cleanup owner `k` ended before its scope cleans it
+macro_scope_parent_ended_foreign_reject|check-fail|tests/safety/macro_scope_parent_ended_foreign_reject.tl|-|cleanup owner `k` ended before its scope cleans it
+macro_scope_parent_ended_c_pointer_reject|check-fail|tests/safety/macro_scope_parent_ended_c_pointer_reject.tl|-|cleanup owner `k` ended before its scope cleans it
 macro_scope_moved_before_parent_end_ok|run-exit|tests/safety/macro_scope_moved_before_parent_end_ok.tl|33|-
+macro_scope_copied_owner_ok|run-exit|tests/safety/macro_scope_copied_owner_ok.tl|42|-
