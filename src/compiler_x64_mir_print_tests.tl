@@ -1041,6 +1041,7 @@
         0
         0)
       (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (set! b.local? true)
       (mir_obj.mir-fn-builder-commit! sink "__tl$c_entry" false false 1 (& b)))
     (let
       [b (mir_obj.mir-fn-builder-new)]
@@ -1091,6 +1092,7 @@
       (set! b.debug-fn df-idx)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (set! b.local? true)
       (mir_obj.mir-fn-builder-commit! sink "__tl$c_entry" false false 1 (& b)))
     (let
       [b (mir_obj.mir-fn-builder-new)]
@@ -2442,3 +2444,99 @@
           (if coff?
             "tls-arena-coff"
             "tls-arena-elf"))))))
+
+;; The access to a thread-local by name, whose registers need every prefix.
+(define (tls-unit [coff : bool] [offset : i64]) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new coff false)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [no-reg : i64 mir_obj.mir-no-reg]
+    [name : i64 (mir_obj.mir-fn-builder-intern-sym! (&mut b) "tl_tls_var")]
+    [imm : i64 (+ (shl (+ name 1) 32) offset)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (for [reg (array (cast 0 : i64) 3 4 5 9 12 13)]
+      (for [access
+        (array
+          (array (cast 5 : i64) reg no-reg)
+          (array 6 no-reg reg)
+          (array 6 reg 1)
+          (array 6 1 reg)
+          (array 7 reg no-reg))]
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-sys
+          8
+          (array-ref access 0)
+          (array-ref access 1)
+          mir_obj.mir-rip-reg
+          (array-ref access 2)
+          0
+          0
+          imm)))
+    (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+    (mir_obj.mir-fn-builder-commit! sink "tls_access" false false 16 (& b))
+    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
+
+(test
+  mir-print-thread-local-symbol-parity
+  (assert-roundtrip-identical! (& (tls-unit false 0)) false "tls-symbol")
+  ;; An offset and a COFF object have no such form.
+  (for [bad (array (tls-unit false 8) (tls-unit true 0))]
+    (match (mir_obj.mir-object-unit-assemble (& bad) false)
+      [(Ok _) (test.assert-true false "takes no such access")]
+      [(Err _) unit])))
+
+(test
+  mir-print-weak-symbol-and-init-array-parity
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [cell (mir_obj.mir-data-sink-begin-unit sink)]
+    (mir_obj.mir-data-sink-push-align! sink 8)
+    (mir_obj.mir-data-sink-push-weak! sink "weak_cell")
+    (mir_obj.mir-data-sink-push-label! sink "weak_cell")
+    (mir_obj.mir-data-sink-push-zero! sink 8)
+    (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Data)) 0 cell)
+    (let
+      [slot (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-word-symbol! sink "weak_cell" 0 8)
+      (mir_obj.mir-data-sink-end-unit!
+        sink
+        (& (mir_obj.MirSectionSpec.Named ".init_array.00101" 14 3 ""))
+        0
+        slot))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [printed (mir_print.mir-object-unit-print-asm (& u))]
+      (test.assert-true
+        (string.contains (& printed) ".weak weak_cell\n")
+        "weak")
+      (test.assert-true
+        (string.contains
+          (& printed)
+          ".section .init_array.00101,\"aw\",@init_array\n")
+        "section type")
+      (assert-roundtrip-identical! (& u) false "weak-init-array"))))
+
+(test
+  mir-merge-tails-leaves-kept-shape
+  ;; Two blocks with one tail merge, but not where the function keeps its shape.
+  (for [keep? (array false true)]
+    (let
+      [sink (mir_obj.mir-data-sink-new false false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-cmp-ri 8 0 0 7 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-jcc 0 4 0 0 0 0 0 2)
+      (for [arm (iterator.range 0 2)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 (+ 10 arm))
+        (for [reg (array (cast 1 : i64) 2 6 8 9)]
+          (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 reg 0 0 0 0 0x12345678))
+        (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0))
+      (set! b.keep-shape? keep?)
+      (mir_obj.mir-fn-builder-commit! sink "two_tails" false false 16 (& b))
+      (mir_shrink.merge-tails! sink.address true true)
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        (test.assert-bool-eq (> u.fn-tail.len 0) (not keep?) "tails merge")))))

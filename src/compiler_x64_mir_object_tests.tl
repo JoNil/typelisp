@@ -2453,6 +2453,7 @@ fb:
             32)
           (mir_leaf.pop-reg! (&mut b) 3)
           (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+          (set! b.keep-shape? (< i 2))
           (when (and (>= i 6) (< i 8)) (set! b.debug-fn 0))
           (mir_obj.mir-fn-builder-commit!
             sink

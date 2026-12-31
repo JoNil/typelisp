@@ -2109,7 +2109,7 @@
         (cond
           [(not rodata?) (Text)]
           [elf? (Rodata)]
-          [else (Named ".rodata" 1 "")])]
+          [else (Named ".rodata" 1 1 "")])]
       [(and rodata? elf?) (ElfSectionedRodata symbol)]
       [elf? (ElfSectionedText symbol)]
       ;; COFF case-minus-base / table expressions stay inside the same COMDAT

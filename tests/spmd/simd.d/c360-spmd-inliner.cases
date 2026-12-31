@@ -511,15 +511,7 @@ exit 0
 
 case c360-r1-fresh-local-index-mod
 source {{work}}/c360_r1_fresh_local_index.tl
-mode scalar sse2
+mode scalar sse2 avx2 avx512
 do link-run
 exit 0
 
-case c360-r1-fresh-local-index-mod-avx
-source {{work}}/c360_r1_fresh_local_index.tl
-opt 0 2
-mode avx2 avx512
-do compile
-exit 1
-in stderr
-contains error[E0711]

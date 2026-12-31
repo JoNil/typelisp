@@ -196,9 +196,16 @@ mode scalar sse2
 do link-run
 exit 32
 
-case c420-several-stores-reject
+# Every access is to the lane's own element, so gangs keep the scalar order.
+case c420-several-stores-own-element-run
 source {{work}}/several_{{each}}.tl
-each same_lane gathered repeated
+each same_lane repeated
+mode avx2 avx512
+do link-run
+exit 32
+
+case c420-several-stores-reject
+source {{work}}/several_gathered.tl
 mode avx2 avx512
 do compile
 exit 1

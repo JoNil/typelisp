@@ -17,7 +17,7 @@ source tests/spmd/vector_cell_reads.tl
 opt 0
 mode avx2
 in fn _tl_vector_cell_reads_fill
-after ^[[:space:]]+movq _tl_vector_cell_reads_g4[(]%rip[)], %rax$
+after ^[[:space:]]+movq _tl_vector_cell_reads_g7[(]%rip[)], %rax$
 next-line ^[[:space:]]+movq %rax, 96[(]%rsp[)]$
 match ^[[:space:]]+vpbroadcastq 96[(]%rsp[)], %ymm[0-9]+$
 

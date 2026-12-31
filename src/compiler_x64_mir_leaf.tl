@@ -2187,7 +2187,9 @@
     (= (ir.compiler-ir-symbol-id fname) cbi.compiler-builtin-id-fix-main)
     (str.eq sym "main")))
 
-(define (main-global-init-selected?
+;; Whether `sel` takes global `name`: 0 every global, 1 source-loaded stdlib
+;; globals, 2 every other global.
+(define (global-init-selected?
   [st : bs.CompilerBackendState]
   [name : i64]
   [sel : i64]) : bool
@@ -2227,7 +2229,7 @@
       [(Param _ pty _) (when (= (ty-of bases pi pty false) 65) (return true))]))
   false)
 
-(define (emit-main-global-inits-sel!
+(define (emit-global-inits!
   [b : (&mut mo.MirFnBuilder)]
   [bases : i64]
   [tp : bs.CompilerBackendTargetPolicy]
@@ -2239,7 +2241,7 @@
     (match (ir.compiler-ir-global-seq-borrow globals i)
       [(Global gname ty (Runtime init) storage)
         (when
-          (main-global-init-selected? st gname sel)
+          (global-init-selected? st gname sel)
           (let
             [gsym : String (bs.compiler-backend-state-user-symbol-id st gname)]
             [isym : String (bs.compiler-backend-state-user-symbol-id st init)]
@@ -2311,6 +2313,41 @@
                   [else (mem! b mo.mir-op-store-sym 8 0 0 r-rax 0 0 gsid)])))))]
       [_ unit])))
 
+(define (call-sym! [b : (&mut mo.MirFnBuilder)] [callee : (& str)]) : unit
+  (br! b mo.mir-op-call-sym 0 (mo.mir-fn-builder-intern-sym! b callee)))
+
+;; Call the initializers of hydrated modules and archive members.
+(define (emit-startup-calls!
+  [b : (&mut mo.MirFnBuilder)]
+  [st : bs.CompilerBackendState]) : unit
+  (let
+    [startup : (__tl_dyn-array String)
+      (bs.compiler-backend-state-startup-init-symbols st)]
+    (for [k (it.range 0 (array-length startup))]
+      (call-sym! b (& (array-ref startup k))))))
+
+;; Initialize the program, before `main` or in place of it. The test selector is
+;; consumed before initializers from either source or hydrated packages. Hydrated
+;; module initializers may read stdlib globals: a stdlib loaded from source (no
+;; prebuilt stdlib) initializes before them, and the program's own globals after
+;; them. Every callee takes an aligned stack.
+(define (emit-init-calls!
+  [b : (&mut mo.MirFnBuilder)]
+  [bases : i64]
+  [tp : bs.CompilerBackendTargetPolicy]
+  [st : bs.CompilerBackendState]
+  [pi : bs.CompilerBackendProgramIndex]
+  [globals : (& ir.CompilerIrGlobalSeq)]) : unit
+  (when
+    (bs.compiler-backend-state-test-harness-entry? st)
+    (call-sym! b "__tl_test_harness_bootstrap"))
+  (if (= (array-length (bs.compiler-backend-state-startup-init-symbols st)) 0)
+    (emit-global-inits! b bases tp st pi globals 0)
+    (begin
+      (emit-global-inits! b bases tp st pi globals 1)
+      (emit-startup-calls! b st)
+      (emit-global-inits! b bases tp st pi globals 2))))
+
 (define (emit-main-prologue-body!
   [b : (&mut mo.MirFnBuilder)]
   [bases : i64]
@@ -2339,25 +2376,7 @@
       (mem! b mo.mir-op-store-sym 8 0 0 abi.compiler-reg-id-rdx 0 0 s-envp)))
   (when
     (or tp.windows (and crt-entry tp.linux))
-    (when
-      (bs.compiler-backend-state-test-harness-entry? st)
-      (let
-        [s-th : i64
-          (mo.mir-fn-builder-intern-sym! b "__tl_test_harness_bootstrap")]
-        (br! b mo.mir-op-call-sym 0 s-th)))
-    (let
-      [startup : (__tl_dyn-array String)
-        (bs.compiler-backend-state-startup-init-symbols st)]
-      (if (= (array-length startup) 0)
-        (emit-main-global-inits-sel! b bases tp st pi globals 0)
-        (begin
-          (emit-main-global-inits-sel! b bases tp st pi globals 1)
-          (for [k (it.range 0 (array-length startup))]
-            (let
-              [s-st : i64
-                (mo.mir-fn-builder-intern-sym! b (& (array-ref startup k)))]
-              (br! b mo.mir-op-call-sym 0 s-st)))
-          (emit-main-global-inits-sel! b bases tp st pi globals 2))))))
+    (emit-init-calls! b bases tp st pi globals)))
 
 (define (c-entry-debug-fn! [st : bs.CompilerBackendState]) : i64
   (if (bs.compiler-backend-state-debug-info? st)
@@ -2382,6 +2401,7 @@
     (pop-reg! (&mut b) abi.compiler-reg-id-rsi)
     (br! (&mut b) mo.mir-op-ret 0 0)
     (set! b.debug-fn (c-entry-debug-fn! st))
+    (set! b.local? true)
     (mo.mir-fn-builder-commit!
       (mo.mir-data-sink-from-address
         (bs.compiler-backend-state-mir-data-sink-address st))
@@ -23387,7 +23407,7 @@
     (set!
       b.readable-symbol
       (bo.compiler-backend-function-readable-symbol pi ctx.fname))
-    (set! b.crypto? ctx.crypto?)
+    (set! b.keep-shape? ctx.crypto?)
     (let
       [sink-handle : mo.MirDataSinkHandle
         (mo.mir-data-sink-from-address

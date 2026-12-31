@@ -1388,8 +1388,8 @@
           (unwrap-object (mir_obj.mir-object-unit-assemble (& mir-out) false))]
         (test.assert-i64-eq
           mir-out.fn-units.len
-          4
-          "all 3 leaf IR functions plus main must emit via MIR")
+          5
+          "all 3 leaf IR functions plus main and the entry must emit via MIR")
         (let
           [_mk (fs.mkdir-status "target")]
           [_mk2 (fs.mkdir-status "target/exp")]
@@ -1794,12 +1794,12 @@
                         (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
                     (if (= opt-lvl 1)
                       (test.assert-true
-                        (>= fn-cnt 8)
-                        "framed/calling/phi/alloc/tailcall/indirect functions plus main must route through -O1 MIR")
+                        (>= fn-cnt 9)
+                        "framed/calling/phi/alloc/tailcall/indirect functions plus main and the entry must route through -O1 MIR")
                       (test.assert-i64-eq
                         fn-cnt
-                        10
-                        "-O2 routes the framed, indirect-call functions, the entry of `seven` as a value, and main through MIR"))
+                        11
+                        "-O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, and the program entry through MIR"))
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -2131,24 +2131,26 @@
       [asm (& u.legacy-asm)]
       (test.assert-i64-eq
         u.fn-units.len
-        (+ 2 i)
-        "both typed function and main emit via MIR, and the Win64 stack probe")
+        3
+        "typed function, main, and the Linux entry or Win64 stack probe")
       (test.assert-true
         (and
           (not (string.contains asm "\nmain:\n"))
-          (string.contains asm "\ntl_memcpy:\n")
-          (string.contains asm "\n_tl_start:\n"))
-        "runtime and startup must survive the flush while main uses MIR")
+          (string.contains asm "\ntl_memcpy:\n"))
+        "the runtime must survive the flush while main uses MIR")
       (match target
         [(be_state.CompilerBackendTarget.Linux)
           (test.assert-true
             (and
-              (string.contains asm "js .L_tl_main_stack_protect_abort\n")
-              (string.contains asm "movq %rax, %rsp\n    call main\n"))
-            "Linux keeps the guarded stack switch before main")]
+              (not (string.contains asm "_tl_start:"))
+              (string.contains
+                (& (mir_print.mir-object-unit-print-asm (& u)))
+                "    movq %rax, %rsp\n    call main\n"))
+            "Linux switches the stack before main")]
         [(be_state.CompilerBackendTarget.Windows)
           (test.assert-true
             (and
+              (string.contains asm "\n_tl_start:\n")
               (string.contains asm "call ExitProcess\n    ud2\n.L_tl_seh_end_")
               (string.contains
                 asm
@@ -22330,9 +22332,10 @@ _tl_start:
 
 ;; C392: SSE2 i64x2 masked kernels -- sign-bit plan compares (bits 0, 2 and
 ;; 33, both polarities) with select-add/sub factoring, a plain lane compare,
-;; and the 37-lane trip's tail mask, mask and, and predicated load/store --
-;; lower through typed MIR at -O2 and run like their scalar loops, leaving the
-;; elements past the trip untouched.
+;; and a varying `while` with its mask test and the 37-lane trip's tail mask,
+;; mask and, and predicated load/store -- lower through typed MIR at -O2 and run
+;; like their scalar loops, leaving the elements past the trip untouched. The
+;; other kernels run their odd tail in the scalar loop.
 (define (spmd-mask-program-source) : String
   "(define (stub-exit [code : i64]) : never
   (cfg windows unit (unsafe (syscall 231 code)))
@@ -22358,6 +22361,13 @@ _tl_start:
 (define (mk-eq [a : (& (Slice i64))] [b : (& (Slice i64))] [out : (&mut (Slice i64))] [r : i64]) : unit
   (foreach ([i : i64 0 37])
     (set! (array-ref out i) (if (= (array-ref a i) (array-ref b i)) r (array-ref b i)))))
+(define (mk-while [w : (&mut (Slice i64))] [out : (&mut (Slice i64))]) : unit
+  (foreach ([i : i64 0 37])
+    (if (> (array-ref w i) 0)
+      (while (> (array-ref w i) 0)
+        (set! (array-ref out i) (+ (array-ref out i) 2))
+        (set! (array-ref w i) (+ (array-ref w i) -1)))
+      (set! (array-ref out i) -1))))
 (define (want [k : i64] [x : i64] [y : i64]) : i64
   (if (= k 0) (if (= (bit-and x 1) 1) (+ x 5) (- x 5))
     (if (= k 1) (if (= (bit-and x 4) 0) (- x 5) (+ x 5))
@@ -22367,6 +22377,7 @@ _tl_start:
   (let [a : (Array i64 40) (make-array i64 40)]
        [b : (Array i64 40) (make-array i64 40)]
        [o : (Array i64 40) (make-array i64 40)]
+       [w : (Array i64 40) (make-array i64 40)]
        [bad : i64 0]
        [i : i64 0]
        [k : i64 0]
@@ -22390,6 +22401,19 @@ _tl_start:
           unit)
         (set! i (+ i 1)))
       (set! k (+ k 1)))
+    (set! i 0)
+    (while (< i 40)
+      (set! (array-ref w i) (- (% i 5) 1))
+      (set! (array-ref o i) -555)
+      (set! i (+ i 1)))
+    (mk-while (&mut w) (&mut o))
+    (set! i 0)
+    (while (< i 40)
+      (if (!= (array-ref o i)
+            (if (>= i 37) -555 (if (> (% i 5) 1) (+ -555 (* 2 (- (% i 5) 1))) -1)))
+        (set! bad (bit-or bad 16))
+        unit)
+      (set! i (+ i 1)))
     (if (= bad 0) 42 bad)))
 ")
 
@@ -22409,7 +22433,7 @@ _tl_start:
           u.fn-fallbacks.len
           0
           "SSE2 mask program has zero MIR fallbacks")
-        (for [f (array "mk_odd" "mk_zero" "mk_hi" "mk_eq")]
+        (for [f (array "mk_odd" "mk_zero" "mk_hi" "mk_eq" "mk_while")]
           (test.assert-true
             (>= (unit-fn-frame (& u) f) 0)
             (str_cat.str-cat f " lowers through MIR")))
