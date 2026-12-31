@@ -470,6 +470,61 @@ step literal-source
 run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg literal --no-prebuilt-stdlib
 exit 0
 
+# The library calls C code in its arena and the application's callback outside
+# it: beside that arena, or in another function (`other`). A callback that calls
+# C code or formats stores nothing; one that stores in a global is refused.
+case extern-callback-outside-library-arena
+each beside other
+file -x relay/typelisp.pkg
+(package (name "relay") (cfg "{{each}}") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl") (dependencies (relay "../relay")))
+end-file
+file relay/src/lib.tl
+(module relay.src.lib)
+(import stdlib.arena)
+(unsafe (extern (raw [n : i64] ...) : unit))
+(define (call) : unit (unsafe (raw 1)))
+(cfg other
+  (define (own) : unit (with-arena z (call))))
+(define (run [f : (-> i64 unit)]) : unit
+  (begin (cfg beside (with-arena z (call)) unit) (f 1)))
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(import stdlib.format)
+(import stdlib.text_buf)
+(import relay.src.lib as relay)
+(unsafe (extern (raw2 [n : i64] ...) : unit))
+(define saved : String "")
+(define (callback [n : i64]) : unit
+  (cfg store (set! saved (string.append "a" "b"))
+    (cfg calls (unsafe (raw2 n))
+      (let [buf (text_buf.empty)] [_q (format.write! buf "{:?}" n)] [_t (text_buf.render buf)] unit))))
+(define (main) : i64 (begin (relay.run callback) 0))
+end-file
+step formats
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 0
+step formats-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step calls
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg calls
+exit 0
+step calls-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg calls --no-prebuilt-stdlib
+exit 0
+step store
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg store
+exit 1
+stderr contains `callback` may store an allocation where it would outlive an arena, and a package dependency calls C code, which may call back any function value,
+step store-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg store --no-prebuilt-stdlib
+exit 1
+stderr contains `callback` may store an allocation where it would outlive an arena, and a package dependency calls C code, which may call back any function value,
+
 # A second library calls a dependency's function in its arena, and that function
 # calls a function value the application has stored.
 case stored-callback-in-library-arena

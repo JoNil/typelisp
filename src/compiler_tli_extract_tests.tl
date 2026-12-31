@@ -1880,7 +1880,21 @@
   (extract-assert-assumed
     "(define (use) : unit (with-arena z (begin (relay) (unsafe (relay)))))"
     1
-    0))
+    0)
+  ;; A signature called elsewhere is named only where the arena's call was also
+  ;; asked for stores through an argument.
+  (extract-assert-assumed
+    "(define (fire) : unit (slot.f))
+(define (use) : unit (with-arena z (relay)))"
+    1
+    0)
+  (extract-assert-assumed
+    "(define (fire) : unit (slot.f))
+(defstruct Cell (text String))
+(define (give [c : (&mut c Cell)]) : unit (relay))
+(define (use [c : (&mut c Cell)]) : unit (with-arena z (give c)))"
+    1
+    1))
 
 (test
   tli-fnflow-r1-regressions

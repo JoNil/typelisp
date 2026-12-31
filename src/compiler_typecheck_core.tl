@@ -119893,6 +119893,8 @@
 ;; program, so a module interface names them for the program that imports it
 ;; to check its own (`tc-arena-store-assumed-diagnostics!`, #11694). Node -1:
 ;; C code that may call back any of them took them to store nothing in a global.
+;; Node `-2 - n`: of node `n` only that was asked, not what it stores through
+;; an argument.
 (define (tc-arena-store-assume!
   [state : (MutPtr TcGlobalCallEffects)]
   [node : i64]) : unit
@@ -121385,7 +121387,11 @@
                 rewound?
                 (>= query.exempt 0)
                 (= (tc_i64_i64_map.get-value-or (& queued) key 0) -1))
-              (tc-arena-store-assume! state node))))))
+              (tc-arena-store-assume!
+                state
+                (if (or (= query.kind 1) query.reach)
+                  node
+                  (- -2 node))))))))
     (tc-arena-store-assumed-diagnostics! ctx state (&mut out))
     ;; Each query is answered once, by the check that queued it.
     (tc-cache-map-clear! (&mut queued))
