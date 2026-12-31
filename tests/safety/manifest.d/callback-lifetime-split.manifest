@@ -1,0 +1,21 @@
+# Safety corpus cases: callback coercions must not split a source lifetime
+# across distinct target lifetimes when the borrow can escape (not both
+# contravariant), regardless of local declaration order (#13408).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+callback_lifetime_split_repro_hg_reject|check-fail|tests/safety/callback_lifetime_split_repro_hg_reject.tl|tests/safety/callback_lifetime_split_repro_hg_reject.tl:25:14|error[E0206]:
+callback_lifetime_split_repro_gh_reject|check-fail|tests/safety/callback_lifetime_split_repro_gh_reject.tl|tests/safety/callback_lifetime_split_repro_gh_reject.tl:25:14|error[E0206]:
+callback_lifetime_split_renamed_swapped_reject|check-fail|tests/safety/callback_lifetime_split_renamed_swapped_reject.tl|tests/safety/callback_lifetime_split_renamed_swapped_reject.tl:25:14|error[E0206]:
+callback_lifetime_split_covariant_return_reject|check-fail|tests/safety/callback_lifetime_split_covariant_return_reject.tl|tests/safety/callback_lifetime_split_covariant_return_reject.tl:25:14|error[E0206]:
+callback_lifetime_split_fixed_lambda_contra_reject|check-fail|tests/safety/callback_lifetime_split_fixed_lambda_contra_reject.tl|tests/safety/callback_lifetime_split_fixed_lambda_contra_reject.tl:24:9|error[E0206]:
+callback_lifetime_split_fixed_lambda_cov_reject|check-fail|tests/safety/callback_lifetime_split_fixed_lambda_cov_reject.tl|tests/safety/callback_lifetime_split_fixed_lambda_cov_reject.tl:24:9|error[E0206]:
+callback_lifetime_split_single_view_reject|check-fail|tests/safety/callback_lifetime_split_single_view_reject.tl|tests/safety/callback_lifetime_split_single_view_reject.tl:25:14|error[E0206]:
+callback_lifetime_split_nested_view_reject|check-fail|tests/safety/callback_lifetime_split_nested_view_reject.tl|tests/safety/callback_lifetime_split_nested_view_reject.tl:31:11|error[E0206]:
+callback_lifetime_split_nested_view_same_names_reject|check-fail|tests/safety/callback_lifetime_split_nested_view_same_names_reject.tl|tests/safety/callback_lifetime_split_nested_view_same_names_reject.tl:31:11|error[E0206]:
+callback_lifetime_split_nominal_return_reject|check-fail|tests/safety/callback_lifetime_split_nominal_return_reject.tl|tests/safety/callback_lifetime_split_nominal_return_reject.tl:29:15|error[E0206]:
+callback_lifetime_split_mutref_return_reject|check-fail|tests/safety/callback_lifetime_split_mutref_return_reject.tl|tests/safety/callback_lifetime_split_mutref_return_reject.tl:25:14|error[E0206]:
+callback_lifetime_split_mutref_out_param_reject|check-fail|tests/safety/callback_lifetime_split_mutref_out_param_reject.tl|tests/safety/callback_lifetime_split_mutref_out_param_reject.tl:30:11|error[E0206]:
+callback_lifetime_split_nested_take_cb_reject|check-fail|tests/safety/callback_lifetime_split_nested_take_cb_reject.tl|tests/safety/callback_lifetime_split_nested_take_cb_reject.tl:27:11|error[E0206]:
+callback_lifetime_split_nested_return_cb_reject|check-fail|tests/safety/callback_lifetime_split_nested_return_cb_reject.tl|tests/safety/callback_lifetime_split_nested_return_cb_reject.tl:28:14|error[E0206]:
+callback_lifetime_split_generic_hof_reject|check-fail|tests/safety/callback_lifetime_split_generic_hof_reject.tl|tests/safety/callback_lifetime_split_generic_hof_reject.tl:33:24|error[E0206]:
+callback_lifetime_split_ok|run-exit|tests/safety/callback_lifetime_split_ok.tl|39|-
