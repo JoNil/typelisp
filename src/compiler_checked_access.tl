@@ -23,8 +23,16 @@
 ;;   between guard and access.
 ;;   `lower-spmd-log-accesses!` / `lower-spmd-log-call!` sends loops with effectful
 ;;   calls to scalar order (#12959), so no gang body can replace an array.
+;; - `guarded-arrays-move!`: ELEM-TY has the size of the array's elements, the index of
+;;   GUARDS keeps its value while the view is used, and the index of a part of the view,
+;;   which counts from the view, goes only to `guard-access`. The one caller,
+;;   `lower-avx2-reduce-groups`, steps the index after the last gang, and moves only a
+;;   plain array or a plan that `lower-reduce-group-relative?` accepts: elements of one
+;;   size, and no other use of the gang index.
 ;; - `guard-access` under a tail guard: ACTIVE is a part of the tail mask. It starts as
-;;   that mask in `lower-avx512-masked-map-body`, and only `lower-mctx-with-mask`
+;;   that mask in a direct map (`lower-spmd-foreach-emit-predicated-tail`), where nothing
+;;   narrows it and `lower-emit-shuffle-selector-half` makes each half a tail mask of its
+;;   own, and in `lower-avx512-masked-map-body`, where only `lower-mctx-with-mask`
 ;;   changes it: `lower-masked-active-intersect` (`if`), `lower-masked-split-active-mask`
 ;;   (`match`) and `lower-avx512-masked-while` narrow it with `And`, and a 64-bit piece
 ;;   (`lower-avx512-masked-i64-piece-bool-expr`) reads its own lanes of it.
