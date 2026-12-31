@@ -38,9 +38,9 @@
 ;;   changes it: `lower-masked-active-intersect` (`if`), `lower-masked-split-active-mask`
 ;;   (`match`) and `lower-avx512-masked-while` narrow it with `And`, and a 64-bit piece
 ;;   (`lower-avx512-masked-i64-piece-bool-expr`) reads its own lanes of it.
-;; - `check-lane!`: the caller has compared the index of every active lane with the length
-;;   of the array at DATA and left the gang if one is not below it. CONDITION is true only
-;;   in an active lane. Its one caller is compiler_spmd_vectorize.tl.
+;; - `check-lane!`: the caller has compared the index of every lane with the length of the
+;;   array at DATA and left the gang if one is not below it. Its one caller is
+;;   compiler_spmd_vectorize.tl.
 ;; - `access-part`: ACTIVE has no lane that the mask of ACCESS does not have.
 ;; - `buffer-access`: the buffer at DATA has COUNT elements. The range is not trusted.
 ;; - `lane-access`: CONDITION is true only if the lane is active. It is the lane's bit of
@@ -563,13 +563,11 @@
     elem-size))
 
 ;; The access of element INDEX, which one lane of a gang computed, of the array at DATA.
-;; The lane runs where CONDITION holds, or always.
 (define (check-lane!
   [data : ir.CompilerIrValue]
   [index : ir.CompilerIrValue]
-  [condition : ir.CompilerIrMaybeValue]
   [elem-size : i64]) : CheckedAccess
-  (CheckedAccess data index 1 condition elem-size))
+  (CheckedAccess data index 1 (No) elem-size))
 
 ;; Of ACCESS cut into parts of LANES lanes, part PART, for the lanes of ACTIVE. A part that
 ;; ACCESS does not have ends the compiler.

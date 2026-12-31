@@ -762,6 +762,7 @@
       (NamedRow forms.pcmpgtb 16 "pcmpgtb %xmm10, %xmm9" "66450f64ca")
       (NamedRow forms.pcmpgtd 16 "pcmpgtd %xmm10, %xmm9" "66450f66ca")
       (NamedRow forms.pcmpgtw 16 "pcmpgtw %xmm10, %xmm9" "66450f65ca")
+      (NamedRow forms.pinsrw-i 16 "pinsrw $156, %r10d, %xmm9" "66450fc4ca9c")
       (NamedRow forms.pmullw 16 "pmullw %xmm10, %xmm9" "66450fd5ca")
       (NamedRow forms.pmuludq 16 "pmuludq %xmm10, %xmm9" "66450ff4ca")
       (NamedRow forms.por 16 "por %xmm10, %xmm9" "66450febca")

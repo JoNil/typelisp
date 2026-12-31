@@ -1777,7 +1777,9 @@
     [(GatherLoad p)
       (and
         (var-ok? p.dst vars)
-        (>= (elem-bytes (elem-of (& p.ty))) 4)
+        (or
+          (>= (elem-bytes (elem-of (& p.ty))) 4)
+          (and (= (elem-bytes (elem-of (& p.ty))) 2) (= p.lanes 8)))
         (!= (vec-ty p.lanes (& p.ty)) 0)
         (vec-index-ok? (& p.base) (& p.index) vars)
         (or (= p.lane 0) (var-val? (& p.into) vars)))]
@@ -16758,7 +16760,8 @@
         (vop3! b t vop-or el-i64 d d 1)])))
 
 ;; Lower the `GatherLoad` `ins`, one lane, into `d`: broadcast the element, then
-;; blend it into the lanes before it. The upper half of 512 bits has no blend by
+;; blend it into the lanes before it. SSE2 inserts it, also if it has 16 bits, which
+;; the others do not take. The upper half of 512 bits has no blend by
 ;; immediate: the lower one moves up, then each element comes in at the top and
 ;; moves the rest down.
 (define (vec-gather!
@@ -16779,6 +16782,16 @@
         [into : i64 (pick first? 0 (vin! b ctx ins (& p.into)))]
         [x : i64 (pick first? d 1)]
         (when (or (< d 0) (< elems 0) (< index 0) (< into 0)) (return false))
+        (when
+          (= (elem-bytes (elem-of (& p.ty))) 2)
+          (when (or (!= ctx.vw 16) (< ctx.s1 0)) (return false))
+          (mem! b mo.mir-op-load 2 ctx.s1 elems index 1 0 0)
+          (if first?
+            (fp-g2x! b 4 d ctx.s1)
+            (begin
+              (vmov! b (array-ref ctx.tys p.dst) d into)
+              (vec-ins! b 16 vf.pinsrw-i d ctx.s1 0 p.lane)))
+          (return true))
         (when
           (= ctx.vw 16)
           (vec-gather-sse!

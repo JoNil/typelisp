@@ -1624,6 +1624,8 @@
   137)
 (define pcmpgtw : i64
   138)
+(define pinsrw-i : i64
+  147)
 (define pmullw : i64
   153)
 (define pmuludq : i64

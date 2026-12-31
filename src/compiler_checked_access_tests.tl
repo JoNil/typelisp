@@ -556,7 +556,7 @@
     [whole : checked.CheckedAccess
       (match (checked.guard-access (& element) (Var 1) (Var 21) (No) 8)
         [(Some access) access]
-        [(No) (checked.check-lane! (Var 21) (Var 5) (No) 8)])]
+        [(No) (checked.check-lane! (Var 21) (Var 5) 8)])]
     [first : checked.CheckedAccess
       (checked.access-part (& whole) (&mut instrs) (&mut next-var) 0 4 (No))]
     [last : checked.CheckedAccess
