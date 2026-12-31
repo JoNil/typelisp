@@ -3263,17 +3263,11 @@
           (let
             [path : String (ast.ast-decl-path-list-get (& paths) index "")]
             [owned-path : String (string.copy (& path))]
-            (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+            (ast.ast-decl-path-list-push-row-as!
               (&mut out)
               owned-path
-              (ast.ast-decl-path-list-owner-id
-                (& paths)
-                index
-                cbi.compiler-builtin-id-fix-empty)
-              (ast.ast-decl-path-list-provenance-id
-                (& paths)
-                index
-                cbi.compiler-builtin-id-fix-empty))))
+              (& paths)
+              index)))
         out))))
 
 (define (lower-clear-macro-expanded-source-caches-into-pools!
@@ -14015,17 +14009,7 @@
     (for [index (iterator.range 0 limit)]
       (when
         (not (= (array-ref keep index) 0))
-        (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-          (&mut out)
-          (ast.ast-decl-path-list-get (& paths) index "")
-          (ast.ast-decl-path-list-owner-id
-            (& paths)
-            index
-            cbi.compiler-builtin-id-fix-empty)
-          (ast.ast-decl-path-list-provenance-id
-            (& paths)
-            index
-            cbi.compiler-builtin-id-fix-empty))))
+        (ast.ast-decl-path-list-push-row-from! (&mut out) (& paths) index)))
     out))
 
 ;; Functions with an `(:export-symbol ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦)` declaration publish a fixed
