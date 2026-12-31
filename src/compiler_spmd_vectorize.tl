@@ -1140,7 +1140,11 @@
         (end-block! g (Branch (Var past) leave next) next)))
     ;; A few lanes stay in registers for the loads. The rest is read again.
     (when
-      (<= g.lanes 4)
+      (<=
+        g.lanes
+        (if (= (lane-bytes from) 8)
+          8
+          4))
       (for [i (iterator.range 0 g.scalars.len)]
         (when
           (and
@@ -2008,7 +2012,7 @@
     (when
       (>= (lane-bytes from) g.bytes)
       (when
-        (and (checks-each? g from) (<= g.lanes 4))
+        (and (checks-each? g from) (<= g.lanes 8))
         (set! indexes.lanes (loaded-each! g at from)))
       (when (< indexes.lanes 0) (set! indexes.buffer (to-buffer! g at from))))
     (scalars_vec.push-ref! (&mut g.scalars) indexes)
