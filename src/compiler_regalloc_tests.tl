@@ -6513,6 +6513,48 @@
 
 (cfg
   test
+  ;; A System V C struct in memory takes no argument register, so the arguments
+  ;; after it take the first ones.
+  (define (compiler-reg-memory-struct-arg-prefs-ok?) : bool
+    (let
+      [pool : reg.CompilerRegIdSeq
+        (reg.compiler-reg-greedy-integer-pool-for-abi Linux)]
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @memory_struct_arg_prefs(f=%0:i64, s=%1:i64, a=%2:i64, b=%3:i64) -> i64 vars 5 {
+       entry:
+         %4 = call_c* %0(%1, 24, unit, %2, %3) : i64
+         return %4
+       }")]
+      [identity-coalesce (compiler-reg-test-identity-coalesce 5)]
+      [cache (reg.compiler-reg-plan-lazy-cache-empty)]
+      [prefs : (__tl_dyn-array i64)
+        (reg.compiler-reg-function-arg-prefs-cached
+          Linux
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (compiler-reg-function-var-types (& func))
+          (& (ir.compiler-ir-representation-index-empty))
+          (& func)
+          (& identity-coalesce)
+          5
+          (&mut cache))]
+      (and
+        (= (array-ref prefs 1) -1)
+        (=
+          (array-ref prefs 2)
+          (reg.compiler-reg-id-seq-index-of-ref
+            (& pool)
+            cabi.compiler-reg-id-rdi
+            0))
+        (=
+          (array-ref prefs 3)
+          (reg.compiler-reg-id-seq-index-of-ref
+            (& pool)
+            cabi.compiler-reg-id-rsi
+            0))))))
+
+(cfg
+  test
   (define (compiler-reg-scalar-linux-param-registers-ok?) : bool
     (match (compiler-reg-plan-function-scalar-for-abi
       Linux
@@ -17594,6 +17636,7 @@
     (cfg test (compiler-reg-scalar-windows-rsi-rdi-pool-ok?) true)
     (cfg test (compiler-reg-win64-arg-result-prefs-ok?) true)
     (cfg test (compiler-reg-indirect-call-arg-prefs-ok?) true)
+    (cfg test (compiler-reg-memory-struct-arg-prefs-ok?) true)
     (cfg test (compiler-reg-scalar-param-clobber-ok?) true)
     (cfg test (compiler-reg-scalar-param-const-shift-pin-ok?) true)
     (cfg test (compiler-reg-scalar-param-var-shift-pin-ok?) true)

@@ -1149,26 +1149,6 @@
     [(F64 _) ty-f64]
     [_ 24]))
 
-;; The size of the struct that C argument `i` passes by value in memory, or 0.
-;; Lowering writes one as three values: its address, its size and `(Unit)`; no
-;; other C argument is `(Unit)`.
-(define (c-mem-arg-size
-  [sysv? : bool]
-  [c-abi? : bool]
-  [args : (& ir.CompilerIrCallArgs)]
-  [i : i64]
-  [ac : i64]) : i64
-  (when (or (not sysv?) (not c-abi?) (>= (+ i 2) ac)) (return 0))
-  (let
-    [mark : ir.CompilerIrValue (call-arg-at args (+ i 2))]
-    [size : ir.CompilerIrValue (call-arg-at args (+ i 1))]
-    (match (& mark)
-      [(Unit)
-        (match (& size)
-          [(I64 n) n]
-          [_ 0])]
-      [_ 0])))
-
 ;; The parameter types that place the arguments of a direct call: the declared
 ;; ones, or none when the values' own types do, as for a C call that can pass a
 ;; struct in memory or is variadic.
@@ -1218,7 +1198,10 @@
           (set! (array-ref pos (+ (* i 2) 1)) -1))
         (continue))
       (let
-        [c-mem : i64 (c-mem-arg-size sysv? c-abi? args i ac)]
+        [c-mem : i64
+          (if c-abi?
+            (ir.compiler-ir-call-args-c-memory-size args i)
+            0)]
         [t : i64
           (if (< i ptypes.len)
             (ty-of
@@ -11113,7 +11096,7 @@
           (let
             [msz : i64
               (if c-abi?
-                (c-mem-arg-size sysv? c-abi? args i ac)
+                (ir.compiler-ir-call-args-c-memory-size args i)
                 (private-mem-arg-size ctx.bases sysv? c-abi? ptypes i))]
             (unless
               (and

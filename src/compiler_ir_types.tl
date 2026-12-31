@@ -9540,6 +9540,24 @@
     [(Array values) (array-length values)]
     [(Sret sret) (array-length sret.values)]))
 
+;; The size of the struct that argument `index` of a C call passes by value in
+;; memory, or 0. Lowering writes one as three values: its address, its size and
+;; `(Unit)`; no other C argument is `(Unit)`.
+(define (compiler-ir-call-args-c-memory-size
+  [args : (& CompilerIrCallArgs)]
+  [index : i64]) : i64
+  (match (compiler-ir-call-args-slice args)
+    [(Some values)
+      (if (>= (+ index 2) (array-length values))
+        0
+        (match (& (array-ref values (+ index 2)))
+          [(Unit)
+            (match (& (array-ref values (+ index 1)))
+              [(I64 size) size]
+              [_ 0])]
+          [_ 0]))]
+    [(None) 0]))
+
 (define (compiler-ir-spmd-backend-render [backend : CompilerIrSpmdBackend]) : String
   (match backend
     [(Scalar) "scalar"]
