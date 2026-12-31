@@ -1,0 +1,38 @@
+# Safety corpus cases: place-origin view provenance across wrapper and control-flow forms (#12909).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+place_origin_12909_begin_scrutinee_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:50:9|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+place_origin_12909_let_scrutinee_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:63:9|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+place_origin_12909_if_scrutinee_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:76:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+place_origin_12909_match_scrutinee_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:88:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+place_origin_12909_with_scrutinee_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:99:9|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+place_origin_12909_with_arena_scrutinee_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:109:9|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+place_origin_12909_in_arena_scrutinee_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:120:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+place_origin_12909_unsafe_scrutinee_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:130:9|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+place_origin_12909_ann_scrutinee_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:142:9|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+place_origin_12909_nested_wrapper_scrutinee_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:160:17|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+place_origin_12909_reversed_begin_scrutinee_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:176:9|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+place_origin_12909_let_if_enum_join_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:189:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+place_origin_12909_let_if_struct_join_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:205:18|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.k.v`
+place_origin_12909_let_if_box_join_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:215:24|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.k.b`
+place_origin_12909_borrow_begin_shared_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:221:7|error[E0207]: typecheck: a borrowed temporary must be a direct function-call argument
+place_origin_12909_borrow_begin_mut_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:234:7|error[E0207]: typecheck: a borrowed temporary must be a direct function-call argument
+place_origin_12909_borrow_begin_call_arg_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:249:9|error[E0208]: typecheck: cannot move a `V` out of a mutable reference; `V` is not Copy
+place_origin_12909_let_in_arena_enum_alias_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:259:14|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+place_origin_12909_let_in_arena_struct_alias_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:270:18|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.k.v`
+place_origin_12909_let_mixed_if_left_alias_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:279:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+place_origin_12909_let_mixed_if_right_alias_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:296:9|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e2`
+place_origin_12909_let_mixed_if_struct_alias_reject|check-fail|tests/safety/place_origin_scrutinee_reject.tl|tests/safety/place_origin_scrutinee_reject.tl:308:18|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.k.v`
+place_origin_12909_scrutinee_ok|run-exit|tests/safety/place_origin_scrutinee_ok.tl|42|-
+place_origin_12909_view_join_if_reject|check-fail|tests/safety/place_origin_join_reject.tl|tests/safety/place_origin_join_reject.tl:90:18|error[E0207]: typecheck: cannot mutably borrow borrowed place `g1.k.v`
+place_origin_12909_view_join_cond_reject|check-fail|tests/safety/place_origin_join_reject.tl|tests/safety/place_origin_join_reject.tl:108:18|error[E0207]: typecheck: cannot mutably borrow borrowed place `g2.k.v`
+place_origin_12909_view_join_match_reject|check-fail|tests/safety/place_origin_join_reject.tl|tests/safety/place_origin_join_reject.tl:126:18|error[E0207]: typecheck: cannot mutably borrow borrowed place `g1.k.v`
+place_origin_12909_view_join_enum_if_reject|check-fail|tests/safety/place_origin_join_reject.tl|tests/safety/place_origin_join_reject.tl:143:27|error[E0207]: typecheck: cannot mutably borrow borrowed place `g1.k.v`
+place_origin_12909_inner_ref_if_reject|check-fail|tests/safety/place_origin_join_reject.tl|tests/safety/place_origin_join_reject.tl:161:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `v1`
+place_origin_12909_inner_ref_cond_reject|check-fail|tests/safety/place_origin_join_reject.tl|tests/safety/place_origin_join_reject.tl:179:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `v3`
+place_origin_12909_inner_ref_match_reject|check-fail|tests/safety/place_origin_join_reject.tl|tests/safety/place_origin_join_reject.tl:196:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `v2`
+place_origin_12909_inner_mut_ref_if_reject|check-fail|tests/safety/place_origin_join_reject.tl|tests/safety/place_origin_join_reject.tl:212:26|error[E0207]: typecheck: cannot mutably borrow borrowed place `v1`
+place_origin_12909_inner_ref_enum_if_reject|check-fail|tests/safety/place_origin_join_reject.tl|tests/safety/place_origin_join_reject.tl:227:23|error[E0207]: typecheck: cannot mutably borrow borrowed place `v1`
+place_origin_12909_inner_ref_enum_match_reject|check-fail|tests/safety/place_origin_join_reject.tl|tests/safety/place_origin_join_reject.tl:243:23|error[E0207]: typecheck: cannot mutably borrow borrowed place `v1`
+place_origin_12909_inner_held_mut_if_reject|check-fail|tests/safety/place_origin_join_reject.tl|tests/safety/place_origin_join_reject.tl:260:26|error[E0207]: typecheck: cannot mutably borrow borrowed place `hg1.h.r`
+place_origin_12909_join_ok|run-exit|tests/safety/place_origin_join_ok.tl|42|-
