@@ -1,3 +1,4 @@
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 (import stdlib.math)
 
 (define (fill
@@ -6,7 +7,9 @@
   [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (set! (array-ref out i) (math.f64-clamp (array-ref xs i) -3.0 3.0))))
+    (let
+      [_ (program-index)]
+      (set! (array-ref out i) (math.f64-clamp (array-ref xs i) -3.0 3.0)))))
 
 (define (main) : i64
   (let

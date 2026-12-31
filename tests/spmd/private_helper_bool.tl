@@ -1,3 +1,4 @@
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 ;; Out-of-line direct SPMD helper call with a varying bool result.
 (define (large-enough? [x : i64]) : bool
   (> (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7) 30))
@@ -5,9 +6,11 @@
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (if (large-enough? i)
-      (set! (array-ref out i) 1)
-      (set! (array-ref out i) 0))))
+    (let
+      [_ (program-index)]
+      (if (large-enough? i)
+        (set! (array-ref out i) 1)
+        (set! (array-ref out i) 0)))))
 
 (define (sum-array [xs : (& xs (__tl_dyn-array i64))] [n : i64]) : i64
   (let

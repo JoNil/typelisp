@@ -1,3 +1,4 @@
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 ;; #12808: the helpers and closures of a `defdispatch` variant have the variant's
 ;; SIMD mode, whatever the build's. Each kernel is dispatched twice: to AVX2 at
 ;; most, and to the best mode there is. `main` returns the number of the first
@@ -36,28 +37,34 @@
   (foreach
     ([i : i64 0 n])
     (let
-      [x : i64 (array-ref a i)]
-      (set!
-        (array-ref out i)
-        (+ (varying-h x 7) (* 1000 (stack-h n 2 3 4 x 5 6 7 8)))))))
+      [_ (program-index)]
+      (let
+        [x : i64 (array-ref a i)]
+        (set!
+          (array-ref out i)
+          (+ (varying-h x 7) (* 1000 (stack-h n 2 3 4 x 5 6 7 8))))))))
 
 (define (masks! [out : (&mut (Slice i64))] [a : (& (Slice i64))] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
     (let
-      [x : i64 (array-ref a i)]
-      (set!
-        (array-ref out i)
-        (+
-          (mask-h x (< x 6) 7)
-          (if (test-h x 33)
-            1000
-            2000))))))
+      [_ (program-index)]
+      (let
+        [x : i64 (array-ref a i)]
+        (set!
+          (array-ref out i)
+          (+
+            (mask-h x (< x 6) 7)
+            (if (test-h x 33)
+              1000
+              2000)))))))
 
 (define (nests! [out : (&mut (Slice i64))] [a : (& (Slice i64))] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (set! (array-ref out i) (nested-h (array-ref a i) 7))))
+    (let
+      [_ (program-index)]
+      (set! (array-ref out i) (nested-h (array-ref a i) 7)))))
 
 (define (closure! [out : (&mut (Slice i64))] [a : (& (Slice i64))] [n : i64]) : unit
   (let
@@ -65,7 +72,9 @@
       (lambda ([o : (&mut (Slice i64))] [b : (& (Slice i64))] [k : i64]) : unit
         (foreach
           ([i : i64 0 k])
-          (set! (array-ref o i) (varying-h (array-ref b i) 7))))]
+          (let
+            [_ (program-index)]
+            (set! (array-ref o i) (varying-h (array-ref b i) 7)))))]
     (run out a 3)
     (run out a n)))
 

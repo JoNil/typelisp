@@ -43,9 +43,14 @@
   (:cold) : unit
   (foreach ([i : i64 0 n]) (forward a i)))
 
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 (define (add-here [a : (&mut (__tl_dyn-array i64))] [n : i64])
   (:cold) : unit
-  (foreach ([i : i64 0 n]) (add-at a i (array-ref a i))))
+  (foreach
+    ([i : i64 0 n])
+    (let
+      [_ (program-index)]
+      (add-at a i (array-ref a i)))))
 
 (define (check [n : i64]) : bool
   (let

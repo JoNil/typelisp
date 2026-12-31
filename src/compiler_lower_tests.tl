@@ -18836,6 +18836,7 @@
     [(UnsupportedMap) "UnsupportedMap"]
     [(ForeachActive) "ForeachActive"]
     [(PrivateHelper) "PrivateHelper"]
+    [(HelperSize) "HelperSize"]
     [(NotLowered) "NotLowered"]
     [(UnsupportedSource) "UnsupportedSource"]))
 
@@ -19122,6 +19123,227 @@
           (compiler-lower-spmd-facts-text (& facts))
           expected
           "backend and native lane shape")))))
+
+;; A loop that no gang may run, as its helper stores what the next iteration reads. The
+;; helpers are lowered for the attempt, and again as functions of the program.
+(define (lower-test-dropped-gang-source) : String
+  "(defstruct P (x i64) (y i64))
+(define (step [k : i64] [x : i64]) : i64 (if (> x 3) (+ x k) (- x k)))
+(define (push [o : (&mut (Slice i64))] [i : i64] [k : i64] [x : i64]) : unit
+  (set! (array-ref o (+ i 1)) (+ (array-ref o i) (step k x))))
+(define (grow [q : (&mut P)] [t : i64]) : unit (set! q.y (+ q.y t)))
+(define (run [a : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64]) : i64
+  (let [p : P (P n 2)] [t : i64 5]
+    (foreach ([i : i64 0 n]) (push o i t (array-ref a i)))
+    (grow (&mut p) t)
+    (let [f (lambda ([x : i64]) : i64 (+ x n))] [j : i64 0]
+      (while (< j n) (set! t (+ t (f (array-ref o j)))) (set! j (+ j 1)))
+      (match (array-ref o 0) [0 t] [v (+ v p.y)]))))
+(define (after [p : (& P)]) : i64 (step p.x p.y))
+(define (main) : i64
+  (let [a (make-array i64 9)] [o (make-array i64 9)] (+ (run (& a) (&mut o) 8) (after (& (P 1 2))))))")
+
+;; TEXT with the variables and labels of each function numbered in the order they come
+;; in, and without its count of variables.
+(define (lower-test-renumbered-ir [text : String]) : String
+  (let
+    [out : String ""]
+    [done : i64 0]
+    [numbers : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 64)]
+    [end : i64 (string.string-length (& text))]
+    [at : i64 0]
+    (while (< at end)
+      (let
+        [ch : char (string.char-at (& text) at)]
+        [vars? : bool (string.is-string-prefix-at (& text) " vars " (- at 5))]
+        [mark? : bool (or vars? (= ch '%') (= ch '.'))]
+        [value : i64 0]
+        [digits : i64 0]
+        (+= at 1)
+        (when (= ch '}') (set! numbers (lower_i64_i64_map.with-capacity 64)))
+        (while (and
+          mark?
+          (< at end)
+          (>= (string.char-at (& text) at) '0')
+          (<= (string.char-at (& text) at) '9'))
+          (set!
+            value
+            (+ (* value 10) (- (cast (string.char-at (& text) at) : i64) 48)))
+          (+= digits 1)
+          (+= at 1))
+        (when
+          (> digits 0)
+          (let
+            [key : i64
+              (+
+                (* value 2)
+                (if (= ch '%')
+                  1
+                  0))]
+            (unless
+              (lower_i64_i64_map.contains? (& numbers) key)
+              (lower_i64_i64_map.insert-ref!
+                (&mut numbers)
+                key
+                (lower_i64_i64_map.len (& numbers))))
+            (set!
+              out
+              (str_cat.str-cat
+                out
+                (string.substring (& text) done (- (- at digits) done))
+                (if vars?
+                  ""
+                  (string.int->string
+                    (lower_i64_i64_map.get-value-or (& numbers) key -1)))))
+            (set! done at)))))
+    (str_cat.str-cat out (string.substring (& text) done (- end done)))))
+
+(define (lower-test-gang-ir
+  [source : String]
+  [mode : lower.CompilerLowerMode]
+  [debug-records : (&mut i64)]) : String
+  (let
+    [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
+    (lower.compiler-lower-state-set-debug-info! owner true)
+    (let
+      [text : String
+        (match (lower.lower-compiler-source-with-path-mode-and-state
+          owner
+          "app.tl"
+          source
+          mode)
+          [(Ok program _ _)
+            (lower-test-renumbered-ir (irt.program-text program))]
+          [(Err message) (string.copy (& (deref message).message))])]
+      (set!
+        (deref debug-records)
+        (lower.compiler-lower-state-debug-bindings owner).len)
+      (lower.compiler-lower-arena-state-release!
+        (lower.compiler-lower-state-arenas owner))
+      text)))
+
+(test
+  compiler-lower-gang-attempt-leaves-no-trace
+  (let
+    [records : i64 0]
+    [tried-records : i64 0]
+    [plain : String
+      (lower-test-gang-ir
+        (lower-test-dropped-gang-source)
+        (lower.CompilerLowerMode.LinuxScalar)
+        (&mut records))]
+    [tried : String
+      (lower-test-gang-ir
+        (lower-test-dropped-gang-source)
+        (lower.lower-mode-of
+          (lower.LowerModeAbi.Linux)
+          (lower.LowerModeSimd.Sse2))
+        (&mut tried-records))]
+    (test.assert-true (string.contains (& plain) "call") "the loop calls")
+    (test.assert-owned-string-eq tried plain "the IR of scalar mode")
+    (test.assert-i64-eq tried-records records "its debug records")))
+
+;; The proof input takes each function of the program once.
+(define (lower-test-gang-helper-proof-ok? [source : String]) : bool
+  (let
+    [input : proof.PointerProofInput (proof.pointer-proof-input-new)]
+    [request : lower.CompilerLowerRequest
+      (lower.compiler-lower-request (lower.CompilerLowerMode.LinuxAvx2))]
+    (set! request.pointer-proof (Requested input))
+    (let
+      [lowered : lower.ResultCompilerLower
+        (lower.lower-compiler-source-with-request "app.tl" source (& request))]
+      [ok : bool
+        (match (lower.lower-compiler-pointer-proof-result (& request) lowered)
+          [(Err _) false]
+          [(Ok _ _ _ _) true])]
+      (proof.pointer-proof-input-release! input)
+      ok)))
+
+(define (lower-test-gang-helper-source) : String
+  "(define (add [x : i64]) : i64 (if (> x 3) (+ (+ (+ (+ x 1) 2) 3) 4) (- (- (- (- x 5) 6) 7) 8))) (define (f [xs : (__tl_dyn-array i64)] [n : i64]) : unit (foreach ([i : i64 0 n]) (set! (array-ref xs i) (add (array-ref xs i))))) (define (main) : i64 0)")
+
+(test
+  compiler-lower-gang-helper-recorded-once
+  (test.assert-true
+    (lower-test-gang-helper-proof-ok? (lower-test-gang-helper-source))
+    "the pointer proof has the helper once")
+  (let
+    [records : i64 0]
+    [gang-records : i64 0]
+    [plain : String
+      (lower-test-gang-ir
+        (lower-test-gang-helper-source)
+        (lower.CompilerLowerMode.LinuxScalar)
+        (&mut records))]
+    [gangs : String
+      (lower-test-gang-ir
+        (lower-test-gang-helper-source)
+        (lower.CompilerLowerMode.LinuxAvx2)
+        (&mut gang-records))]
+    (test.assert-true
+      (not (string.contains (& plain) "foreach_gang_ready"))
+      "no gangs in scalar mode")
+    (test.assert-true
+      (string.contains (& gangs) "foreach_gang_ready")
+      "the loop runs in gangs")
+    (test.assert-i64-eq gang-records records "and so do the debug records")))
+
+;; DEPTH helpers that each call the next one twice, around a loop.
+(define (lower-test-doubling-helpers [depth : i64]) : String
+  (let
+    [out : String "(define (h0 [x : i32]) : i32 (- (* x 3) 1))\n"]
+    (for [i (iterator.range 1 (+ depth 1))]
+      (let
+        [n : String (string.int->string i)]
+        [below : String (string.int->string (- i 1))]
+        (set!
+          out
+          (str_cat.str-cat
+            out
+            "(define (h"
+            (string.copy (& n))
+            " [x : i32]) : i32 (if (> x "
+            (string.copy (& n))
+            ") (h"
+            (string.copy (& below))
+            " (+ x 1)) (h"
+            (string.copy (& below))
+            " x)))\n"))))
+    (str_cat.str-cat
+      out
+      "(define (f [xs : (& (Slice i32))] [out : (&mut (Slice i32))] [n : i64]) : unit (foreach ([i : i64 0 n]) (set! (array-ref out i) (h"
+      (string.int->string depth)
+      " (array-ref xs i)))))")))
+
+(test
+  compiler-lower-gang-helper-size
+  (let
+    [sse2 : lower.CompilerLowerMode
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Linux)
+        (lower.LowerModeSimd.Sse2))]
+    ;; 761 and 1,529 instructions of helpers, and 3,065.
+    (test.assert-owned-string-eq
+      (compiler-lower-spmd-decisions-text
+        (lower-test-doubling-helpers 6)
+        (lower.CompilerLowerMode.LinuxAvx2))
+      "0:foreach:native:MaskedMap:8:-1\n"
+      "six levels are gangs, whatever their number of blocks")
+    (test.assert-owned-string-eq
+      (compiler-lower-spmd-decisions-text (lower-test-doubling-helpers 7) sse2)
+      "0:foreach:native:MaskedMap:4:-1\n"
+      "seven levels are within the size limit")
+    (test.assert-owned-string-eq
+      (compiler-lower-spmd-decisions-text (lower-test-doubling-helpers 8) sse2)
+      "0:foreach:native:HelperSize:4:-1\n"
+      "eight levels in SSE2, by another route")
+    (test.assert-owned-string-eq
+      (compiler-lower-spmd-decisions-text
+        (lower-test-doubling-helpers 8)
+        (lower.CompilerLowerMode.LinuxAvx2))
+      "0:foreach:native:HelperSize:8:-1\n"
+      "eight levels in AVX2, by another route")))
 
 (test
   compiler-lower-spmd-decisions-atomic

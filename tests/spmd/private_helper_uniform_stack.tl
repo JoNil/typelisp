@@ -1,3 +1,4 @@
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 ;; Private varying helper with enough leading uniform arguments to use the
 ;; platform stack ABI. The helper is deliberately too large to inline.
 (define (heavy-uniform-stack
@@ -14,7 +15,9 @@
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (set! (array-ref out i) (heavy-uniform-stack 1 2 3 4 5 6 7 i))))
+    (let
+      [_ (program-index)]
+      (set! (array-ref out i) (heavy-uniform-stack 1 2 3 4 5 6 7 i)))))
 
 (define (sum-array [xs : (& xs (__tl_dyn-array i64))] [n : i64]) : i64
   (let

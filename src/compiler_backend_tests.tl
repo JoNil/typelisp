@@ -23248,7 +23248,8 @@ entry:
 ;; The only returning calls in `fill` are the `foreach` body's `SpmdCall`s. They
 ;; are what allows a shared copy thunk: the pre-emission scan counts the two
 ;; same-sized copies, and the emitter may turn each into a `call`, only in a
-;; function that already has a returning call.
+;; function that already has a returning call. The remainder keeps the loop out of the
+;; gangs, which would copy `leaf` and have no call.
 (define compiler-backend-spmd-call-copy-thunk-source : String
   "(defstruct Wide
   (a i64)
@@ -23262,7 +23263,7 @@ entry:
   (i i64)
   (j i64))
 (define (leaf [x : i64] [k : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2)))
+  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (% x 3)))
 (define (fill
   [x : (&mut x Wide)]
   [y : (& y Wide)]

@@ -1,3 +1,4 @@
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 ;; Varying bool parameters of out-of-line foreach helpers (#12514). The active
 ;; mask and a mask last read by the helper's first instruction shared one opmask
 ;; register, which the backend reported as a duplicate entry destination.
@@ -159,63 +160,75 @@
     [(= which 0)
       (foreach
         ([i : i64 0 n])
-        (set!
-          (array-ref o i)
-          (+
-            (one (< i 19) (* (array-ref x i) (cast 23 : f64)) u)
-            (array-ref x i))))]
+        (let
+          [_ (program-index)]
+          (set!
+            (array-ref o i)
+            (+
+              (one (< i 19) (* (array-ref x i) (cast 23 : f64)) u)
+              (array-ref x i)))))]
     [(= which 1)
       (foreach
         ([i : i64 0 n])
-        (set!
-          (array-ref o i)
-          (+
-            (unread (< i 19) (> i 6) (* (array-ref x i) (cast 23 : f64)) u)
-            (array-ref x i))))]
+        (let
+          [_ (program-index)]
+          (set!
+            (array-ref o i)
+            (+
+              (unread (< i 19) (> i 6) (* (array-ref x i) (cast 23 : f64)) u)
+              (array-ref x i)))))]
     [(= which 2)
       (foreach
         ([i : i64 0 n])
-        (set!
-          (array-ref o i)
-          (+
-            (late (< i 19) (> i 6) (* (array-ref x i) (cast 23 : f64)) u)
-            (array-ref x i))))]
+        (let
+          [_ (program-index)]
+          (set!
+            (array-ref o i)
+            (+
+              (late (< i 19) (> i 6) (* (array-ref x i) (cast 23 : f64)) u)
+              (array-ref x i)))))]
     [(= which 3)
       (foreach
         ([i : i64 0 n])
-        (set!
-          (array-ref o i)
-          (+
-            (arms
-              (< i 19)
-              (> i 6)
-              (!= (bit-and i 3) 2)
-              (* (array-ref x i) (cast 23 : f64))
-              u)
-            (array-ref x i))))]
+        (let
+          [_ (program-index)]
+          (set!
+            (array-ref o i)
+            (+
+              (arms
+                (< i 19)
+                (> i 6)
+                (!= (bit-and i 3) 2)
+                (* (array-ref x i) (cast 23 : f64))
+                u)
+              (array-ref x i)))))]
     [(= which 4)
       (foreach
         ([i : i64 0 n])
-        (set!
-          (array-ref o i)
-          (+
-            (across (< i 19) (> i 6) (* (array-ref x i) (cast 23 : f64)) u)
-            (array-ref x i))))]
+        (let
+          [_ (program-index)]
+          (set!
+            (array-ref o i)
+            (+
+              (across (< i 19) (> i 6) (* (array-ref x i) (cast 23 : f64)) u)
+              (array-ref x i)))))]
     [else
       (foreach
         ([i : i64 0 n])
-        (set!
-          (array-ref o i)
-          (+
-            (five
-              (< i 19)
-              (> i 6)
-              (!= (bit-and i 3) 2)
-              (!= (bit-and i 5) 4)
-              (< (array-ref x i) (cast 500 : f64))
-              (* (array-ref x i) (cast 23 : f64))
-              u)
-            (array-ref x i))))]))
+        (let
+          [_ (program-index)]
+          (set!
+            (array-ref o i)
+            (+
+              (five
+                (< i 19)
+                (> i 6)
+                (!= (bit-and i 3) 2)
+                (!= (bit-and i 5) 4)
+                (< (array-ref x i) (cast 500 : f64))
+                (* (array-ref x i) (cast 23 : f64))
+                u)
+              (array-ref x i)))))]))
 
 (define (scalars
   [which : i64]

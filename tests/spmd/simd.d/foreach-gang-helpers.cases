@@ -1,0 +1,325 @@
+# Loops whose helpers are copied into the gangs as scalar IR. Exit codes are those of the
+# loop in scalar mode. The scalar loop behind the gangs still calls the helpers.
+target -
+opt 0 1 2 s
+
+file arms.tl
+(define (pick [x : i32] [k : i32]) : i32
+  (if (> x 60) (- x k) (if (< x 7) (* x k) (let [y : i32 (+ x 1)] (if (= y 33) 9 (+ y y))))))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (pick (array-ref a i) 5))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file order.tl
+(define (bump [o : (&mut (Slice i32))] [i : i64] [k : i32]) : i32
+  (begin (set! (array-ref o i) (+ (* (array-ref o i) 3) k)) (array-ref o i)))
+(define (mix [x : i32] [y : i32] [z : i32]) : i32 (- (* x 7) (+ y (* z 2))))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (> (array-ref a i) 40)
+      (let [m : i32 (mix (bump o i 1) (bump o i 2) (bump o i 3))] (set! (array-ref o i) (+ (array-ref o i) m)))
+      (set! (array-ref o i) 2))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file put.tl
+(define (put [o : (&mut (Slice i32))] [i : i64] [x : i32]) : unit
+  (if (> x 50) (set! (array-ref o i) (- x 50)) (set! (array-ref o i) (* x 2))))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (put o i (array-ref a i))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file ahead.tl
+(define (pull [o : (&mut (Slice i32))] [i : i64] [x : i32]) : unit
+  (set! (array-ref o i) (+ (array-ref o (+ i 1)) x)))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (pull o i (array-ref a i))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file behind.tl
+(define (push [o : (&mut (Slice i32))] [i : i64] [x : i32]) : unit
+  (set! (array-ref o (+ i 1)) (+ (array-ref o i) x)))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (push o i (array-ref a i))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file unseen.tl
+(defstruct Cell (p (MutPtr i64)))
+(define (get [c : (& Cell)]) : i64 (unsafe (ptr-read c.p)))
+(define (run [c : (& Cell)] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref o i) (+ (get c) (array-ref o i)))))
+(define (main) : i64
+  (let [o : (Array i64 40) (make-array i64 40)] [k : i64 0] [s : i64 0]
+    (while (< k 40) (set! (array-ref o k) k) (set! k (+ k 1)))
+    (run (& (Cell (unsafe (ptr-addr-of (array-ref o 3))))) (&mut o) 40)
+    (set! k 0)
+    (while (< k 40) (set! s (+ s (array-ref o k))) (set! k (+ k 1)))
+    (% s 251)))
+end-file
+
+file trap.tl
+(define (at [a : (& (Slice i32))] [i : i64] [x : i32]) : i32
+  (if (< x 9) x (array-ref a (+ i 3))))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (at a i (array-ref a i)))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file chain6.tl
+(define (h0 [x : i32]) : i32 (- (* x 3) 1))
+(define (h1 [x : i32]) : i32 (if (> x 1) (h0 (+ x 1)) (h0 x)))
+(define (h2 [x : i32]) : i32 (if (> x 2) (h1 (+ x 1)) (h1 x)))
+(define (h3 [x : i32]) : i32 (if (> x 3) (h2 (+ x 1)) (h2 x)))
+(define (h4 [x : i32]) : i32 (if (> x 4) (h3 (+ x 1)) (h3 x)))
+(define (h5 [x : i32]) : i32 (if (> x 5) (h4 (+ x 1)) (h4 x)))
+(define (h6 [x : i32]) : i32 (if (> x 6) (h5 (+ x 1)) (h5 x)))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (h6 (array-ref a i)))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file chain8.tl
+(define (h0 [x : i32]) : i32 (- (* x 3) 1))
+(define (h1 [x : i32]) : i32 (if (> x 1) (h0 (+ x 1)) (h0 x)))
+(define (h2 [x : i32]) : i32 (if (> x 2) (h1 (+ x 1)) (h1 x)))
+(define (h3 [x : i32]) : i32 (if (> x 3) (h2 (+ x 1)) (h2 x)))
+(define (h4 [x : i32]) : i32 (if (> x 4) (h3 (+ x 1)) (h3 x)))
+(define (h5 [x : i32]) : i32 (if (> x 5) (h4 (+ x 1)) (h4 x)))
+(define (h6 [x : i32]) : i32 (if (> x 6) (h5 (+ x 1)) (h5 x)))
+(define (h7 [x : i32]) : i32 (if (> x 7) (h6 (+ x 1)) (h6 x)))
+(define (h8 [x : i32]) : i32 (if (> x 8) (h7 (+ x 1)) (h7 x)))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (h8 (array-ref a i)))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file lib2.tl
+(define k : i32 3)
+(define (inner [x : i32]) : i32 (* x k))
+end-file
+
+file lib.tl
+(import lib2 as deep)
+(define k : i32 40)
+(define (inner [x : i32]) : i32 (- x k))
+(define (outer [x : i32]) : i32 (if (> x 30) (inner x) (+ (deep.inner 1) x)))
+(define (at [a : (& (Slice i32))] [i : i64]) : i32
+  (inner (array-ref a (+ i 3))))
+end-file
+
+file imported.tl
+(import lib as m)
+(define k : i32 1000)
+(define (inner [x : i32]) : i32 (* x 7))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (+ (inner 2) (m.outer (array-ref a i))))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file imported_trap.tl
+(import lib as m)
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (m.at a i))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+file uniform.tl
+(define (mix [x : i32] [k : i64] [on : bool]) : i32 (if on (+ x (cast k : i32)) x))
+(define (run [a : (& (Slice i32))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (mix (array-ref a i) (* n 3) true))))
+(define (main) : i64
+  (let [a (make-array i32 101)] [o (make-array i32 101)] [k : i64 0] [h : i64 7]
+    (while (< k 101) (set! (array-ref a k) (cast (- (* k 2) 9) : i32)) (set! (array-ref o k) 5) (set! k (+ k 1)))
+    (run (& a) (&mut o) 100)
+    (set! k 0)
+    (while (< k 101) (set! h (% (+ (* h 31) (cast (array-ref o k) : i64)) 1000003)) (set! k (+ k 1)))
+    (% h 251)))
+end-file
+
+# Several returns under a varying `if`; arguments with an effect, from left to right in
+# the active lanes; a unit helper; a store behind a read of the next element, both in a
+# helper; names that three modules share; six levels that each call the next one twice.
+case gang-helper-arms
+source {{work}}/arms.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 202
+
+case gang-helper-order
+source {{work}}/order.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 242
+
+case gang-helper-put
+source {{work}}/put.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 15
+
+case gang-helper-ahead
+source {{work}}/ahead.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 113
+
+case gang-helper-imported
+source {{work}}/imported.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 16
+
+case gang-helper-chain6
+source {{work}}/chain6.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 98
+
+case gang-helper-gang
+source {{work}}/{{each}}.tl
+each arms order put ahead imported chain6
+do compile
+opt 0
+mode sse2 avx2 avx512
+in fn _tl_{{each}}_run
+contains foreach_gang_ready
+
+# The gang blends the two arms by the mask of the first one. The three complements are the
+# mask itself, ahead of the loop, and two in the tail.
+case gang-helper-uniform
+source {{work}}/uniform.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 51
+
+case gang-helper-one-mask
+source {{work}}/uniform.tl
+do compile
+opt 2
+mode avx2
+in fn _tl_uniform_run
+contains foreach_gang_ready
+count = 3 vpcmpeqd %ymm0, %ymm0, %ymm0
+
+# Each iteration reads what the last one stored.
+case gang-helper-behind
+source {{work}}/behind.tl
+mode scalar sse2
+do link-run
+exit 115
+
+# The helper's body reads through a raw pointer, which may lead to an element that the
+# loop stores.
+case gang-helper-unseen
+source {{work}}/unseen.tl
+mode scalar sse2
+do link-run
+exit 4
+
+case gang-helper-no-gang
+source {{work}}/{{each}}.tl
+each behind unseen
+do compile
+opt 0
+mode sse2
+in asm
+not-contains foreach_gang_ready
+
+# Past the size limit, another route takes the loop.
+case gang-helper-large
+source {{work}}/chain8.tl
+opt 0 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 147
+
+case gang-helper-trap
+source {{work}}/trap.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 134
+in stderr
+match trap\.tl:2:30: array index out of bounds: index=101 length=101
+
+# Scalar mode inlines a helper this small, and then names the caller's file.
+case gang-helper-imported-trap
+source {{work}}/imported_trap.tl
+mode sse2 avx2 avx512
+do link-run
+exit 134
+in stderr
+match lib\.tl:6:[0-9]+: array index out of bounds: index=101 length=101

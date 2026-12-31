@@ -1,3 +1,4 @@
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 ;; Seven or more uniform f64 arguments of one foreach helper call reach %xmm6
 ;; and %xmm7, where varying arguments of the same call can live (#12513).
 (define (sum7
@@ -58,32 +59,36 @@
     (if twice?
       (foreach
         ([i : i64 0 n])
-        (set!
-          (array-ref out i)
-          (twice7
-            a0
-            a1
-            a2
-            a3
-            a4
-            a5
-            a6
-            (array-ref x i)
-            (* (array-ref x i) (cast 10 : f64)))))
+        (let
+          [_ (program-index)]
+          (set!
+            (array-ref out i)
+            (twice7
+              a0
+              a1
+              a2
+              a3
+              a4
+              a5
+              a6
+              (array-ref x i)
+              (* (array-ref x i) (cast 10 : f64))))))
       (foreach
         ([i : i64 0 n])
-        (set!
-          (array-ref out i)
-          (swap7
-            a0
-            a1
-            a2
-            a3
-            a4
-            a5
-            a6
-            (array-ref x i)
-            (* (array-ref x i) (cast 10 : f64))))))))
+        (let
+          [_ (program-index)]
+          (set!
+            (array-ref out i)
+            (swap7
+              a0
+              a1
+              a2
+              a3
+              a4
+              a5
+              a6
+              (array-ref x i)
+              (* (array-ref x i) (cast 10 : f64)))))))))
 
 (define (sum8
   [a0 : f64]
@@ -151,34 +156,38 @@
     (if twice?
       (foreach
         ([i : i64 0 n])
-        (set!
-          (array-ref out i)
-          (twice8
-            a0
-            a1
-            a2
-            a3
-            a4
-            a5
-            a6
-            a7
-            (array-ref x i)
-            (* (array-ref x i) (cast 10 : f64)))))
+        (let
+          [_ (program-index)]
+          (set!
+            (array-ref out i)
+            (twice8
+              a0
+              a1
+              a2
+              a3
+              a4
+              a5
+              a6
+              a7
+              (array-ref x i)
+              (* (array-ref x i) (cast 10 : f64))))))
       (foreach
         ([i : i64 0 n])
-        (set!
-          (array-ref out i)
-          (swap8
-            a0
-            a1
-            a2
-            a3
-            a4
-            a5
-            a6
-            a7
-            (array-ref x i)
-            (* (array-ref x i) (cast 10 : f64))))))))
+        (let
+          [_ (program-index)]
+          (set!
+            (array-ref out i)
+            (swap8
+              a0
+              a1
+              a2
+              a3
+              a4
+              a5
+              a6
+              a7
+              (array-ref x i)
+              (* (array-ref x i) (cast 10 : f64)))))))))
 
 (define (sum9
   [a0 : f64]
@@ -252,36 +261,40 @@
     (if twice?
       (foreach
         ([i : i64 0 n])
-        (set!
-          (array-ref out i)
-          (twice9
-            a0
-            a1
-            a2
-            a3
-            a4
-            a5
-            a6
-            a7
-            a8
-            (array-ref x i)
-            (* (array-ref x i) (cast 10 : f64)))))
+        (let
+          [_ (program-index)]
+          (set!
+            (array-ref out i)
+            (twice9
+              a0
+              a1
+              a2
+              a3
+              a4
+              a5
+              a6
+              a7
+              a8
+              (array-ref x i)
+              (* (array-ref x i) (cast 10 : f64))))))
       (foreach
         ([i : i64 0 n])
-        (set!
-          (array-ref out i)
-          (swap9
-            a0
-            a1
-            a2
-            a3
-            a4
-            a5
-            a6
-            a7
-            a8
-            (array-ref x i)
-            (* (array-ref x i) (cast 10 : f64))))))))
+        (let
+          [_ (program-index)]
+          (set!
+            (array-ref out i)
+            (swap9
+              a0
+              a1
+              a2
+              a3
+              a4
+              a5
+              a6
+              a7
+              a8
+              (array-ref x i)
+              (* (array-ref x i) (cast 10 : f64)))))))))
 
 (define (check [arity : i64] [twice? : bool] [scale : i64] [plus : i64]) : bool
   (let

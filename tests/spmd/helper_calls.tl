@@ -1,3 +1,4 @@
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 ;; Calls of out-of-line foreach helpers: in tail position of another helper, as
 ;; arguments of each other, and with uniforms passed on the stack beside varying
 ;; ones. `s` and the array live across all of them. `want` computes the same
@@ -31,18 +32,20 @@
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64] [s : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (set!
-      (array-ref out i)
-      (nine
-        s
-        2
-        (leaf i s)
-        4
-        (tail i s)
-        6
-        7
-        s
-        (nine 1 i 3 (leaf i 4) 5 s 7 8 (tail s i))))))
+    (let
+      [_ (program-index)]
+      (set!
+        (array-ref out i)
+        (nine
+          s
+          2
+          (leaf i s)
+          4
+          (tail i s)
+          6
+          7
+          s
+          (nine 1 i 3 (leaf i 4) 5 s 7 8 (tail s i)))))))
 
 (define (leaf-of [x : i64] [k : i64]) : i64
   (+ (+ (* x 3) k) 15))

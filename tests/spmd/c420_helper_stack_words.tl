@@ -1,3 +1,4 @@
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 ;; Uniform integers use up the argument registers of a foreach helper, so a slice
 ;; and the integer after it arrive on the stack (#12477).
 (define (put
@@ -20,12 +21,18 @@
   [b : (& (Slice i64))]
   [n : i64]
   [end : i64]) : unit
-  (foreach ([i : i64 0 n]) (put 1 2 n 4 5 a b end i (+ i 40)))
+  (foreach
+    ([i : i64 0 n])
+    (let
+      [_ (program-index)]
+      (put 1 2 n 4 5 a b end i (+ i 40))))
   (foreach
     ([i : i64 16 (+ 16 n)])
-    (if (< i end)
-      (put 1 2 n 4 5 a b end i (+ i 40))
-      unit)))
+    (let
+      [_ (program-index)]
+      (if (< i end)
+        (put 1 2 n 4 5 a b end i (+ i 40))
+        unit))))
 
 (define (main) : i64
   (let

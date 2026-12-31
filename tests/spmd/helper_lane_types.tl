@@ -1,3 +1,4 @@
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 ;; Calls of out-of-line foreach helpers with lanes of every integer width,
 ;; `f32` and `bool` as arguments and results. More values and lane masks live
 ;; across the calls than there are vector registers, and shifts of narrow lanes,
@@ -575,9 +576,11 @@
   (:cold) : unit
   (foreach
     ([i : i64 0 n])
-    (set!
-      (array-ref out i)
-      (body (array-ref a i) (array-ref b i) k mix-i64 pick-i64 both-i64 i64))))
+    (let
+      [_ (program-index)]
+      (set!
+        (array-ref out i)
+        (body (array-ref a i) (array-ref b i) k mix-i64 pick-i64 both-i64 i64)))))
 
 (define (scalar-i64
   [out : (&mut (Slice i64))]

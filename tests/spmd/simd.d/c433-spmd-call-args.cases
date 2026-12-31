@@ -32,15 +32,10 @@ mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
-# The helpers above stay out of line at every level, so the cases test the call.
+# The helpers above stay out of line at every level, so the cases test the call. The loops
+# over f32 take in the helpers' code.
 case c433-call-args-f64-call
 source tests/spmd/c433_call_args_f64.tl
-mode sse2 avx2 avx512
-do compile
-match call .*__tl_spmd_ret_varying_
-
-case c433-call-args-f32-call
-source tests/spmd/c433_call_args_f32.tl
 mode sse2 avx2 avx512
 do compile
 match call .*__tl_spmd_ret_varying_

@@ -28,7 +28,8 @@
 
 ;; BLOCKS are the loop's header and its body in textual order, INDEX its variable, and
 ;; FIRST-VAR the first variable that lowering the loop made. TAIL-MASKS says whether the
-;; backend runs the last lanes as a masked gang.
+;; backend runs the last lanes as a masked gang. HELPERS are the functions with a known
+;; body that the loop calls, and those that they call.
 (defstruct ScalarLoop
   (blocks (__tl_dyn-array ir.CompilerIrBlock))
   (index i64)
@@ -39,7 +40,8 @@
   (next-var i64)
   (next-label i64)
   (backend numeric.CompilerSpmdNumericBackend)
-  (tail-masks bool))
+  (tail-masks bool)
+  (helpers ir.CompilerIrFunctionBuilder))
 
 ;; ENTRY ends the block that jumped to the scalar loop's header. BLOCKS follow it: the
 ;; gangs and then the scalar loop.
@@ -51,8 +53,10 @@
   (next-var i64)
   (next-label i64))
 
+;; HELPER-SIZE: the loop's helpers are past `helper-budget`.
 (defenum GangResult
   (Unsupported String)
+  (HelperSize)
   (Vectorized (Box GangLoop)))
 
 ;; What a variable of the region holds.
@@ -141,6 +145,8 @@
   (masks (__tl_dyn-array ir.CompilerIrMaybeValue))
   (yes (__tl_dyn-array ir.CompilerIrMaybeValue))
   (no (__tl_dyn-array ir.CompilerIrMaybeValue))
+  ;; The closest block in front of each one that every path to it runs, or -1, and the
+  ;; closest one behind it that every path from it runs, or the number of blocks.
   (doms (__tl_dyn-array i64))
   (postdoms (__tl_dyn-array i64))
   (masked bool)
@@ -367,9 +373,12 @@
         [uses : ir.CompilerIrUseList
           (ir.CompilerIrUseList (__tl_make-array ir.CompilerIrUse 0) 0)]
         (match (& def.instr)
-          [(Load _ _ _)
+          [(Load _ from _)
             (unless
-              (or (header-load? g (& def.instr)) (and (not guard) def.always))
+              (or
+                (header-load? g (& def.instr))
+                (in-global? (& (place-of g (& from))))
+                (and (not guard) def.always))
               (give-up! g "a load that may not run"))]
           [_ unit])
         (ir.compiler-ir-instr-uses-into! (& def.instr) (&mut uses))
@@ -405,6 +414,11 @@
 
 (define (same-place? [a : (& Place)] [b : (& Place)]) : bool
   (and (= a.bytes b.bytes) (same-value? (& a.base) (& b.base))))
+
+(define (in-global? [place : (& Place)]) : bool
+  (match (& place.base)
+    [(GlobalAddr _) true]
+    [_ false]))
 
 ;; Whether a place in the storage of a variable from outside the loop or of a global.
 (define (outside? [g : (& Gangs)] [place : (& Place)]) : bool
@@ -596,11 +610,18 @@
   (array-ref g.masks g.block))
 
 (define (dominates? [g : (& Gangs)] [a : i64] [b : i64]) : bool
-  (!= (bit-and (array-ref g.doms b) (shl 1 a)) 0))
+  (while (> b a)
+    (set! b (array-ref g.doms b)))
+  (= a b))
+
+(define (postdominates? [g : (& Gangs)] [a : i64] [b : i64]) : bool
+  (while (< b a)
+    (set! b (array-ref g.postdoms b)))
+  (= a b))
 
 ;; Whether every iteration runs the open block.
 (define (runs-always? [g : (& Gangs)]) : bool
-  (!= (bit-and (array-ref g.postdoms 1) (shl 1 g.block)) 0))
+  (postdominates? g g.block 1))
 
 ;; Whether BLOCK leaves by its first successor to TARGET, and by its second.
 (defstruct Edges
@@ -655,10 +676,8 @@
     (when
       (> block 1)
       (let
-        [above : i64 (- block 1)]
-        (while (not (dominates? g above block))
-          (set! above (- above 1)))
-        (if (!= (bit-and (array-ref g.postdoms above) (shl 1 block)) 0)
+        [above : i64 (array-ref g.doms block)]
+        (if (postdominates? g block above)
           (set! mask (array-ref g.masks above))
           (let
             [some : bool false]
@@ -690,11 +709,10 @@
   (let
     [count : i64 (array-length g.loop.blocks)]
     [header : i64 (block-label g 0)]
-    (when (or (< count 2) (> count 62)) (return false))
+    (when (< count 2) (return false))
     (for [block (iterator.range 1 count)]
       (let
-        [doms : i64 -1]
-        [some : bool (= block 1)]
+        [dom : i64 -1]
         [back : Edges (edges-to g block header)]
         (when (or back.no (!= back.yes (= block (- count 1)))) (return false))
         (for [from (iterator.range 1 count)]
@@ -703,20 +721,20 @@
             (when
               (or edges.yes edges.no)
               (when (>= from block) (return false))
-              (set! some true)
-              (set! doms (bit-and doms (array-ref g.doms from))))))
-        (unless some (return false))
-        (set!
-          (array-ref g.doms block)
-          (bit-or
-            (shl 1 block)
-            (if (= block 1)
-              0
-              doms)))))
-    (for [step (iterator.range 1 count)]
+              (when (< dom 0) (set! dom from))
+              (let
+                [other : i64 from]
+                (while (!= dom other)
+                  (if (> dom other)
+                    (set! dom (array-ref g.doms dom))
+                    (set! other (array-ref g.doms other))))))))
+        (when (and (< dom 0) (!= block 1)) (return false))
+        (set! (array-ref g.doms block) dom)))
+    (set! (array-ref g.postdoms (- count 1)) count)
+    (for [step (iterator.range 2 count)]
       (let
         [block : i64 (- count step)]
-        [doms : i64 -1]
+        [dom : i64 count]
         [leaves : i64 0]
         (for [to (iterator.range (+ block 1) count)]
           (let
@@ -725,10 +743,15 @@
             (when edges.no (+= leaves 1))
             (when
               (or edges.yes edges.no)
-              (set! doms (bit-and doms (array-ref g.postdoms to))))))
-        (when (= step 1) (set! doms 0))
-        (when (and (!= step 1) (!= leaves (successors g block))) (return false))
-        (set! (array-ref g.postdoms block) (bit-or (shl 1 block) doms))))
+              (when (= dom count) (set! dom to))
+              (let
+                [other : i64 to]
+                (while (!= dom other)
+                  (if (< dom other)
+                    (set! dom (array-ref g.postdoms dom))
+                    (set! other (array-ref g.postdoms other))))))))
+        (when (!= leaves (successors g block)) (return false))
+        (set! (array-ref g.postdoms block) dom)))
     true))
 
 ;; --- checks and accesses ---------------------------------------------------
@@ -1350,6 +1373,24 @@
           [_ (unsupported! g "an operation on a bool")])]
       [_ (unsupported! g "an operation without a packed form")])))
 
+;; The mask that LANES is the complement of, if LANES are all lanes that leave a block that
+;; every lane runs by its second edge.
+(define (complement-of [g : (& Gangs)] [lanes : ir.CompilerIrValue]) : ir.CompilerIrMaybeValue
+  (match lanes
+    [(Var var)
+      (for [block (iterator.range 1 g.block)]
+        (match (array-ref g.no block)
+          [(Some (Var no))
+            (when
+              (= no var)
+              (return
+                (match (array-ref g.masks block)
+                  [(No) (array-ref g.yes block)]
+                  [_ (No)])))]
+          [_ unit]))
+      (No)]
+    [_ (No)]))
+
 ;; A in the lanes of MASK and B in the rest.
 (define (choose!
   [g : (&mut Gangs)]
@@ -1372,7 +1413,11 @@
           [x : ir.CompilerIrValue (lanes-of! g a ty)]
           [y : ir.CompilerIrValue (lanes-of! g b ty)]
           [var : i64 (fresh-var! g)]
-          (emit! g (ir.ir-instr-select var lanes x y g.lanes (deref ty)))
+          (emit!
+            g
+            (match (complement-of g lanes)
+              [(Some rest) (ir.ir-instr-select var rest y x g.lanes (deref ty))]
+              [(No) (ir.ir-instr-select var lanes x y g.lanes (deref ty))]))
           (Lanes (Var var) (deref ty))))]))
 
 (define (phi!
@@ -1658,7 +1703,297 @@
                 (set! stop (guard-min! g guard stop end))))))))
     stop))
 
+;; --- helper calls -----------------------------------------------------------
+;; The gangs run a copy of the loop in which the body of each helper stands in place of
+;; its call. The scalar loop keeps its calls, so a check that fails in a helper is
+;; reported by the helper itself.
+;; The most instructions of helpers that a loop may take in. A helper that calls the next
+;; one twice doubles the code at each level, and copying stops here. The largest loop of
+;; the test programs takes in 299.
+(define helper-budget : i64
+  2000)
+
+;; BLOCKS are done, and INSTRS are those of the open block LABEL. COUNT has the
+;; instructions that came out of helpers, and STACK the helpers around the open block.
+(defstruct Splice
+  (blocks ir.CompilerIrBlockBuilder)
+  (instrs ir.CompilerIrInstrBuilder)
+  (label i64)
+  (count i64)
+  (stack (__tl_dyn-array i64))
+  (depth i64)
+  (next-var i64)
+  (next-label i64)
+  (why String))
+
+;; Where a copied body goes: its variables start at BASE (0 for the loop itself), its
+;; result is VAR, and a return leaves to block JOIN, or stays in the open block if that
+;; is -1.
+(defstruct Frame
+  (base i64)
+  (var i64)
+  (join i64))
+
+(define (splice-emit! [s : (&mut Splice)] [instr : ir.CompilerIrInstr]) : unit
+  (ir.compiler-ir-instr-builder-push! (&mut s.instrs) instr))
+
+(define (splice-end! [s : (&mut Splice)] [next : i64]) : unit
+  (ir.compiler-ir-block-builder-push!
+    (&mut s.blocks)
+    (ir.CompilerIrBlock.Block
+      s.label
+      (ir.compiler-ir-instr-builder-to-seq
+        (replace! s.instrs (ir.compiler-ir-instr-builder-new)))))
+  (set! s.label next))
+
+(define (moved-value [frame : (& Frame)] [value : (& ir.CompilerIrValue)]) : ir.CompilerIrValue
+  (match value
+    [(Var var) (Var (+ frame.base var))]
+    [_ (deref value)]))
+
+;; Put a helper's result where the code after its call reads it, and go there.
+(define (splice-return!
+  [s : (&mut Splice)]
+  [frame : (& Frame)]
+  [value : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]) : unit
+  (unless (unit-type? ty) (splice-emit! s (Mov frame.var value (deref ty))))
+  (when (>= frame.join 0) (splice-emit! s (Jump frame.join))))
+
+(define (splice-call!
+  [s : (&mut Splice)]
+  [helpers : (& ir.CompilerIrFunctionBuilder)]
+  [caller : (& Frame)]
+  [dst : i64]
+  [name : i64]
+  [args : (& ir.CompilerIrCallArgs)]) : unit
+  (for [i (iterator.range 0 s.depth)]
+    (when
+      (= (array-ref s.stack i) name)
+      (set! s.why "a recursive helper")
+      (return unit)))
+  (for [i (iterator.range 0 helpers.len)]
+    (match (& (array-ref helpers.slots i))
+      [(Function symbol params ret vars (Array body) _ _)
+        (when
+          (ir.compiler-ir-symbol-eq? symbol name)
+          (let
+            [frame : Frame (Frame s.next-var dst -1)]
+            [count : i64 body.len]
+            [returns : i64 0]
+            (when
+              (!= params.len (ir.compiler-ir-call-args-count args))
+              (set! s.why "a helper with a hidden argument")
+              (return unit))
+            (+= s.next-var vars)
+            (for [p (iterator.range 0 params.len)]
+              (match (& (array-ref params.slots p))
+                [(Param _ ty var)
+                  (splice-emit!
+                    s
+                    (Mov
+                      (+ frame.base var)
+                      (moved-value caller (& (call-arg args p)))
+                      ty))]))
+            (for [b (iterator.range 0 count)]
+              (match (& (array-ref body.slots b))
+                [(Block _ instrs)
+                  (when
+                    (> instrs.len 0)
+                    (match (& (array-ref instrs.slots (- instrs.len 1)))
+                      [(or (Return _) (TailCall _ _ _))
+                        (+= returns 1)
+                        (when (!= b (- count 1)) (+= returns 1))]
+                      [_ unit]))]))
+            ;; One return at the end needs no block of its own to go on in.
+            (when
+              (!= returns 1)
+              (set! frame.join s.next-label)
+              (+= s.next-label 1)
+              (set!
+                frame.join
+                (ir.compiler-ir-label-prefixed "foreach_helper_join" frame.join)))
+            (if (= s.depth (array-length s.stack))
+              (__tl_array-push! s.stack name)
+              (set! (array-ref s.stack s.depth) name))
+            (+= s.depth 1)
+            (splice-blocks! s helpers (& body.slots) count (& frame) (& ret))
+            (-= s.depth 1)
+            (when
+              (>= frame.join 0)
+              ;; The open block is the one after the last jump, and is empty.
+              (set! s.label frame.join))
+            (when (unit-type? (& ret)) (splice-emit! s (Mov dst Unit ret))))
+          (return unit))]))
+  (set! s.why "a call of a function whose body is not known"))
+
+(define (call-arg [args : (& ir.CompilerIrCallArgs)] [at : i64]) : ir.CompilerIrValue
+  (match args
+    [(Nil) (Unit)]
+    [(One value) value]
+    [(Two pair)
+      (if (= at 0)
+        pair.first
+        pair.second)]
+    [(Array values) (array-ref values at)]
+    [(Sret sret) (array-ref sret.values at)]))
+
+;; Copy COUNT blocks of BODY behind the open block. The first one goes on in it.
+(define (splice-blocks!
+  [s : (&mut Splice)]
+  [helpers : (& ir.CompilerIrFunctionBuilder)]
+  [body : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [count : i64]
+  [frame : (& Frame)]
+  [ret : (& ast.AstType)]) : unit
+  (let
+    [helper? : bool (> s.depth 0)]
+    ;; The label each block starts with here, and the one of the block it ends in.
+    [starts : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [ends : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
+    (for [b (iterator.range 0 count)]
+      (match (& (array-ref body b))
+        [(Block label _)
+          (set!
+            (array-ref starts b)
+            (if helper?
+              (let
+                [number : i64 s.next-label]
+                (+= s.next-label 1)
+                (ir.compiler-ir-label-prefixed "foreach_helper" number))
+              label))]))
+    (for [b (iterator.range 0 count)]
+      (match (& (array-ref body b))
+        [(Block _ instrs)
+          (if (= b 0)
+            (if helper?
+              (set! (array-ref starts b) s.label)
+              (set! s.label (array-ref starts b)))
+            (set! s.label (array-ref starts b)))
+          (for [i (iterator.range 0 instrs.len)]
+            (when helper? (+= s.count 1))
+            (when
+              (> s.count helper-budget)
+              (set! s.why "helpers past the size limit"))
+            (when (> (string.string-length (& s.why)) 0) (return unit))
+            (let
+              [instr (& (array-ref instrs.slots i))]
+              (match instr
+                [(Call dst name args _)
+                  (splice-call! s helpers frame (+ frame.base dst) name args)]
+                [(TailCall name args ty)
+                  (let
+                    [var : i64 s.next-var]
+                    (+= s.next-var 1)
+                    (splice-call! s helpers frame var name args)
+                    (splice-return! s frame (Var var) ret))]
+                [(Return value)
+                  (splice-return!
+                    s
+                    frame
+                    (match value
+                      [(Some result) (moved-value frame (& result))]
+                      [(No) Unit])
+                    ret)]
+                [_
+                  (ir.compiler-ir-instr-rewrite-begin! (&mut rw) instr)
+                  (when
+                    (> frame.base 0)
+                    (for [u (iterator.range 0 rw.uses.len)]
+                      (ir.compiler-ir-instr-rewrite-use!
+                        (&mut rw)
+                        u
+                        (moved-value
+                          frame
+                          (&
+                            (ir.compiler-ir-use-value
+                              (& (ir.compiler-ir-instr-rewrite-use-at (& rw) u)))))))
+                    (when
+                      (>= (ir.compiler-ir-instr-dst instr) 0)
+                      (ir.compiler-ir-instr-rewrite-def!
+                        (&mut rw)
+                        (+ frame.base (ir.compiler-ir-instr-dst instr)))))
+                  (ir.compiler-ir-instr-rewrite-labels! (&mut rw) instr)
+                  (let
+                    [phi? : bool
+                      (match instr
+                        [(Phi _ _ _) true]
+                        [_ false])]
+                    (for [l (iterator.range 0 rw.labels.len)]
+                      (for [t (iterator.range 0 count)]
+                        (match (& (array-ref body t))
+                          [(Block label _)
+                            (when
+                              (= label (array-ref rw.labels.slots l))
+                              (ir.compiler-ir-instr-rewrite-label!
+                                (&mut rw)
+                                l
+                                (if phi?
+                                  (array-ref ends t)
+                                  (array-ref starts t)))
+                              (break))]))))
+                  (splice-emit!
+                    s
+                    (ir.compiler-ir-instr-rewrite-finish
+                      (&mut rw)
+                      (owned_view.compiler-owned-element-view
+                        (& instrs.slots)
+                        i)))])))
+          (when (> (string.string-length (& s.why)) 0) (return unit))
+          (set! (array-ref ends b) s.label)
+          (unless
+            (and helper? (= b (- count 1)) (< frame.join 0))
+            (splice-end! s -1))]))))
+
+;; The loop with its helper calls replaced, or the reason why not.
+(define (with-helpers [loop : (& ScalarLoop)]) : Splice
+  (let
+    [s : Splice
+      (Splice
+        (ir.compiler-ir-block-builder-new)
+        (ir.compiler-ir-instr-builder-new)
+        -1
+        0
+        (__tl_make-array i64 0)
+        0
+        loop.next-var
+        loop.next-label
+        "")]
+    (splice-blocks!
+      (&mut s)
+      (& loop.helpers)
+      (& loop.blocks)
+      (array-length loop.blocks)
+      (& (Frame 0 -1 -1))
+      (& (ast.AstType.Unit)))
+    s))
+
 (define (vectorize [loop : ScalarLoop]) : GangResult
+  (let
+    [splice : Splice (with-helpers (& loop))]
+    (when (> splice.count helper-budget) (return (HelperSize)))
+    (when
+      (> (string.string-length (& splice.why)) 0)
+      (return (Unsupported splice.why)))
+    (let
+      [scalar-count : i64 (array-length loop.blocks)]
+      [scalar-blocks : (__tl_dyn-array ir.CompilerIrBlock)
+        (replace!
+          loop.blocks
+          (__tl_make-array ir.CompilerIrBlock splice.blocks.len))]
+      (for [i (iterator.range 0 splice.blocks.len)]
+        (set!
+          (array-ref loop.blocks i)
+          (owned_view.compiler-owned-element-view (& splice.blocks.slots) i)))
+      (set! loop.next-var splice.next-var)
+      (set! loop.next-label splice.next-label)
+      (vectorize-region loop scalar-blocks scalar-count))))
+
+(define (vectorize-region
+  [loop : ScalarLoop]
+  [scalar-blocks : (__tl_dyn-array ir.CompilerIrBlock)]
+  [scalar-count : i64]) : GangResult
   (let
     [count : i64 (array-length loop.blocks)]
     [index : i64 loop.index]
@@ -1802,10 +2137,10 @@
               (ir.compiler-ir-block-builder-push!
                 (&mut g.blocks)
                 (owned_view.compiler-owned-element-view (& g.restores.slots) i)))
-            (for [i (iterator.range 0 count)]
+            (for [i (iterator.range 0 scalar-count)]
               (ir.compiler-ir-block-builder-push!
                 (&mut g.blocks)
-                (owned_view.compiler-owned-element-view (& g.loop.blocks) i)))
+                (owned_view.compiler-owned-element-view (& scalar-blocks) i)))
             (Vectorized
               (box
                 (GangLoop

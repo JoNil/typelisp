@@ -1,3 +1,4 @@
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 ;; #9301: varying x precedes ten uniform floats in an out-of-line helper.
 ;; Loading x must preserve every unread incoming uniform XMM argument. Eleven
 ;; lanes also exercise the partial final gang in AVX2 and AVX-512.
@@ -45,7 +46,9 @@
   [j : f64]) : unit
   (foreach
     ([k : i64 0 n])
-    (set! (array-ref out k) (heavy (array-ref xs k) a b c d e f g h i j))))
+    (let
+      [_ (program-index)]
+      (set! (array-ref out k) (heavy (array-ref xs k) a b c d e f g h i j)))))
 
 (define (main) : i64
   (let

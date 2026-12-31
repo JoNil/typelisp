@@ -241,7 +241,8 @@ assemble
 in fn _tl_spmd_inline_helper_composition_fill
 contains foreach_avx512_mask_body
 match ^[[:space:]]+vpaddq .*%[yz]mm
-not-match call .*(_bump|_compose|_combine)
+contains foreach_gang_ready
+not-match call .*__tl_spmd_
 
 # ------------------------------------------------------ private SPMD helpers
 

@@ -1,3 +1,4 @@
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 ;; Out-of-line direct SPMD helper call with a varying f64 argument/result.
 (define (heavy-f64 [x : f64]) : f64
   (+ (+ (+ (+ (+ (+ (+ x 1.0) 2.0) 3.0) 4.0) 5.0) 6.0) 7.0))
@@ -8,7 +9,9 @@
   [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (set! (array-ref out i) (heavy-f64 (array-ref xs i)))))
+    (let
+      [_ (program-index)]
+      (set! (array-ref out i) (heavy-f64 (array-ref xs i))))))
 
 (define (sum-array [xs : (& xs (__tl_dyn-array f64))] [n : i64]) : f64
   (let

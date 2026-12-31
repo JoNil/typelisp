@@ -11115,6 +11115,7 @@
   (UnsupportedMap)
   (ForeachActive)
   (PrivateHelper)
+  (HelperSize)
   (NotLowered)
   (UnsupportedSource))
 
@@ -11206,6 +11207,7 @@
       [(UnsupportedMap) (UnsupportedMap)]
       [(ForeachActive) (ForeachActive)]
       [(PrivateHelper) (PrivateHelper)]
+      [(HelperSize) (HelperSize)]
       [(NotLowered) (NotLowered)]
       [(UnsupportedSource) (UnsupportedSource)])
     (clone-compiler-source-location (& item.primary))

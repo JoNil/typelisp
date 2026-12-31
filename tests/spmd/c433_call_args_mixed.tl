@@ -1,3 +1,4 @@
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 ;; Nine uniform floats and nine uniform integers share a call with varying floats
 ;; and integers (#12513). `o` hands its arguments to `g` in another order. `main`
 ;; holds the expected values.
@@ -166,31 +167,33 @@
   [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (set!
-      (array-ref z i)
-      (o
-        u0
-        u1
-        u2
-        u3
-        u4
-        u5
-        u6
-        u7
-        u8
-        u9
-        u10
-        u11
-        u12
-        u13
-        u14
-        u15
-        u16
-        u17
-        (array-ref x0f64 i)
-        (array-ref x1i64 i)
-        (array-ref x2f64 i)
-        (array-ref x3i64 i)))))
+    (let
+      [_ (program-index)]
+      (set!
+        (array-ref z i)
+        (o
+          u0
+          u1
+          u2
+          u3
+          u4
+          u5
+          u6
+          u7
+          u8
+          u9
+          u10
+          u11
+          u12
+          u13
+          u14
+          u15
+          u16
+          u17
+          (array-ref x0f64 i)
+          (array-ref x1i64 i)
+          (array-ref x2f64 i)
+          (array-ref x3i64 i))))))
 
 (define (main) : i64
   (let

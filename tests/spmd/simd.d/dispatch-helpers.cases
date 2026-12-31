@@ -28,6 +28,15 @@ source {{work}}/values.tl
 do link-run
 exit 42
 
+# The variant's own mode decides whether the loop runs as gangs.
+case dispatch-helper-gangs
+target -
+mode scalar
+source {{work}}/values.tl
+do compile
+in asm
+contains foreach_gang_ready
+
 # Varying, mask and stack arguments, mask results, nested helpers and closures,
 # in AVX2 variants and in the best ones the machine has.
 case dispatch-helpers-run

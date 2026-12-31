@@ -37,16 +37,16 @@ mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
-# A mask result and its caller: 4 f32 lanes are one SSE2 register.
+# A mask result and its caller.
 case helper-float-lanes-typed
 source tests/spmd/helper_float_lanes.tl
 opt 0 2
 mode sse2 avx2 avx512
 args --debug
-in fn _tl___tl_spmd_ret_varying___tl_lambda_helper_float_lanes_fill_f32_0
+in fn _tl___tl_spmd_ret_varying___tl_lambda_helper_float_lanes_fill_f64_0
 contains call _tl___tl_spmd_ret_mask_
 contains .Lmir_fn_end
-in fn _tl___tl_spmd_ret_mask___tl_lambda___tl_spmd_ret_varying___tl_lambda_helper_float_lanes_fill_f32_0_1
+in fn _tl___tl_spmd_ret_mask___tl_lambda___tl_spmd_ret_varying___tl_lambda_helper_float_lanes_fill_f64_0_1
 contains .Lmir_fn_end
 
 # A vector helper is typed MIR. It reads its arguments from the block at %r10
@@ -171,8 +171,8 @@ run build --manifest-path "{{dir}}/app/typelisp.pkg" --backend-mode {{mode}} --o
 exit 0
 sh simd_execute {{mode}} "{{dir}}/app/target/dev/app{{exe}}"; test "$?" = 42
 
-# Helpers with lanes of every integer width, f32 and bool, on typed MIR on both
-# sides of the call.
+# Helpers with lanes of every integer width, f32 and bool, on typed MIR. The loop over i64
+# calls them; the others take in their code.
 case helper-lane-types-run
 source tests/spmd/helper_lane_types.tl
 opt 0 1 2 s
@@ -186,10 +186,12 @@ opt 0 2
 mode avx2 avx512
 args --debug
 in fn _tl_helper_lane_types_kernel_i8
-contains call _tl___tl_spmd_ret_varying_
-contains call _tl___tl_spmd_ret_mask_
+contains foreach_gang_ready
 contains .Lmir_fn_end
 in fn _tl_helper_lane_types_kernel_u16
+contains foreach_gang_ready
+contains .Lmir_fn_end
+in fn _tl_helper_lane_types_kernel_i64
 contains call _tl___tl_spmd_ret_varying_
 contains call _tl___tl_spmd_ret_mask_
 contains .Lmir_fn_end

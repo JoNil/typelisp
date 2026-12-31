@@ -1,17 +1,24 @@
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 ;; Out-of-line foreach helpers read through a (& (Slice T)) parameter, in the
 ;; plain body and under a masked `if` (#12477).
 (define (get-i64 [b : (& (Slice i64))] [i : i64]) : i64
   (+ (+ (+ (+ (+ (+ (+ (array-ref b i) 1) 2) 3) 4) 5) 6) 7))
 
 (define (plain-i64 [a : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64]) : unit
-  (foreach ([i : i64 0 n]) (set! (array-ref a i) (get-i64 b i))))
+  (foreach
+    ([i : i64 0 n])
+    (let
+      [_ (program-index)]
+      (set! (array-ref a i) (get-i64 b i)))))
 
 (define (masked-i64 [a : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (if (< i 9)
-      (set! (array-ref a i) (get-i64 b i))
-      (set! (array-ref a i) 0))))
+    (let
+      [_ (program-index)]
+      (if (< i 9)
+        (set! (array-ref a i) (get-i64 b i))
+        (set! (array-ref a i) 0)))))
 
 (define (check-i64 [masked? : bool] [end : i64]) : bool
   (let
@@ -87,14 +94,20 @@
     (cast 7 : f64)))
 
 (define (plain-f64 [a : (&mut (Slice f64))] [b : (& (Slice f64))] [n : i64]) : unit
-  (foreach ([i : i64 0 n]) (set! (array-ref a i) (get-f64 b i))))
+  (foreach
+    ([i : i64 0 n])
+    (let
+      [_ (program-index)]
+      (set! (array-ref a i) (get-f64 b i)))))
 
 (define (masked-f64 [a : (&mut (Slice f64))] [b : (& (Slice f64))] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (if (< i 9)
-      (set! (array-ref a i) (get-f64 b i))
-      (set! (array-ref a i) (cast 0 : f64)))))
+    (let
+      [_ (program-index)]
+      (if (< i 9)
+        (set! (array-ref a i) (get-f64 b i))
+        (set! (array-ref a i) (cast 0 : f64))))))
 
 (define (check-f64 [masked? : bool] [end : i64]) : bool
   (let

@@ -1,3 +1,4 @@
+;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
 ;; A foreach helper takes a struct by value between two slices (#12477): one
 ;; word, two integer, float or mixed words, a slice view, and a 32-byte struct
 ;; passed in memory. The plain helper reads the struct through a scalar call. The
@@ -54,9 +55,11 @@
   (foreach ([i : i64 0 n]) (put-one a g b i (array-ref b i)))
   (foreach
     ([i : i64 16 (+ 16 n)])
-    (if (< i end)
-      (skip-one a g b i (array-ref b i))
-      unit)))
+    (let
+      [_ (program-index)]
+      (if (< i end)
+        (skip-one a g b i (array-ref b i))
+        unit))))
 
 (defstruct Ints
   (x i64)
@@ -113,9 +116,11 @@
   (foreach ([i : i64 0 n]) (put-ints a g b i (array-ref b i)))
   (foreach
     ([i : i64 16 (+ 16 n)])
-    (if (< i end)
-      (skip-ints a g b i (array-ref b i))
-      unit)))
+    (let
+      [_ (program-index)]
+      (if (< i end)
+        (skip-ints a g b i (array-ref b i))
+        unit))))
 
 (defstruct Floats
   (x f64)
@@ -172,9 +177,11 @@
   (foreach ([i : i64 0 n]) (put-floats a g b i (array-ref b i)))
   (foreach
     ([i : i64 16 (+ 16 n)])
-    (if (< i end)
-      (skip-floats a g b i (array-ref b i))
-      unit)))
+    (let
+      [_ (program-index)]
+      (if (< i end)
+        (skip-floats a g b i (array-ref b i))
+        unit))))
 
 (defstruct Mixed
   (x f64)
@@ -231,9 +238,11 @@
   (foreach ([i : i64 0 n]) (put-mixed a g b i (array-ref b i)))
   (foreach
     ([i : i64 16 (+ 16 n)])
-    (if (< i end)
-      (skip-mixed a g b i (array-ref b i))
-      unit)))
+    (let
+      [_ (program-index)]
+      (if (< i end)
+        (skip-mixed a g b i (array-ref b i))
+        unit))))
 
 (defstruct Big
   (x i64)
@@ -290,9 +299,11 @@
   (foreach ([i : i64 0 n]) (put-big a g b i (array-ref b i)))
   (foreach
     ([i : i64 16 (+ 16 n)])
-    (if (< i end)
-      (skip-big a g b i (array-ref b i))
-      unit)))
+    (let
+      [_ (program-index)]
+      (if (< i end)
+        (skip-big a g b i (array-ref b i))
+        unit))))
 
 (defstruct View
   (:lifetimes r)
@@ -349,9 +360,11 @@
   (foreach ([i : i64 0 n]) (put-view a g b i (array-ref b i)))
   (foreach
     ([i : i64 16 (+ 16 n)])
-    (if (< i end)
-      (skip-view a g b i (array-ref b i))
-      unit)))
+    (let
+      [_ (program-index)]
+      (if (< i end)
+        (skip-view a g b i (array-ref b i))
+        unit))))
 
 (define (main) : i64
   (unless (check-one) (return 1))
