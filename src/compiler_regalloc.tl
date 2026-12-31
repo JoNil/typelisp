@@ -6151,12 +6151,10 @@
             (set! (array-ref bounds (+ block 1)) point)
             (set! (array-ref use-ends block) (reg_ids.len (& use-ids)))
             (set! (array-ref def-ends block) (reg_ids.len (& def-ids)))
-            (when
-              (> m 0)
-              (compiler-reg-push-terminator-succs!
-                (& idmap)
-                (ir.compiler-ir-instr-seq-borrow instrs (- m 1))
-                (&mut succ-ids)))
+            (compiler-reg-push-terminator-succs!
+              (& idmap)
+              (ir.compiler-ir-instr-seq-borrow instrs (- m 1))
+              (&mut succ-ids))
             (set! (array-ref succ-ends block) (reg_ids.len (& succ-ids))))]))
     (when
       (> (reg_ids.len (& use-ids)) 0)
@@ -6258,7 +6256,7 @@
     ;; pin rule would pay an entry copy plus a callee-saved save for every
     ;; handle param of a zero-clobber leaf. Floats keep the XMM exclusion;
     ;; two-word register groups occupy two ABI slots and keep a stack home; genuinely
-    ;; by-reference/address-taken params are excluded upstream by
+    ;; by-reference params and lent ones are excluded upstream by
     ;; base-ineligible (compiler-reg-param-pin-safe?).
     (compiler-reg-register-eligible-type? ty)
     (not (compiler-reg-float-type? ty))
@@ -7465,7 +7463,7 @@
         out)]))
 
 ;; Ineligible variables are computed structurally (non-scalar/non-handle types,
-;; register-group call arguments, address-taken/memory targets). A value live across a call
+;; register-group call arguments, frame objects and lent vars). A value live across a call
 ;; is NOT structurally ineligible: the primary integer pool admits only
 ;; callee-saved registers (%r12-%r15/%rbx) which the callee (TypeLisp function
 ;; prologue/epilogue, or a runtime helper that push/pops them) preserves across
@@ -7684,6 +7682,10 @@
         [_ (live.compiler-live-set-insert set payload.dst)])]
     [(GatherLoad payload) (live.compiler-live-set-insert set payload.dst)]
     [(VectorShuffle payload) (live.compiler-live-set-insert set payload.dst)]
+    [(VectorConvert payload)
+      (match (& payload.to)
+        [(Bool) set]
+        [_ (live.compiler-live-set-insert set payload.dst)])]
     [(SpmdCall payload)
       (match payload.backend
         [(or (Avx512) (Avx2) (Sse2))
@@ -7700,6 +7702,10 @@
     [(VectorCompare payload) (live.compiler-live-set-insert set payload.dst)]
     [(or (MaskBinOp dst _ _ _ _) (MaskNot dst _ _) (TailMask dst _ _ _))
       (live.compiler-live-set-insert set dst)]
+    [(VectorConvert payload)
+      (match (& payload.to)
+        [(Bool) (live.compiler-live-set-insert set payload.dst)]
+        [_ set])]
     [(VectorPrefix payload)
       (match (& payload.ty)
         [(Bool) (live.compiler-live-set-insert set payload.dst)]
@@ -10948,10 +10954,8 @@
 ;; `TailCallIndirect` (computed callee) are the whole set -- there is no
 ;; tail C-ABI form (CallCAbiStoreResult / CallIndirectCAbiStoreResult store a
 ;; returned aggregate into a local buffer and are therefore resuming calls by
-;; construction), and `SpmdCall` likewise returns. Both carry
-;; CompilerIrEffect.ControlFlow in the IR effect model
-;; (compiler-ir-instr-effect) and both are block TERMINATORS: the backend
-;; emits them as "restore callee-saved regs; leave; jmp target", and the
+;; construction), and `SpmdCall` likewise returns. Both are block TERMINATORS:
+;; the backend emits them as "restore callee-saved regs; leave; jmp target", and the
 ;; cold-call region builder already classifies them as control flow
 ;; (compiler-reg-call-region-control-flow-instr?).
 (define (compiler-reg-tail-call-instr? [instr : (& ir.CompilerIrInstr)]) : bool
@@ -11461,77 +11465,41 @@
       (match (ir.compiler-ir-block-seq-borrow seq index)
         [(Block _ instrs)
           (let
-            [icount : i64 (ir.compiler-ir-instr-seq-count instrs)]
-            (if (<= icount 0)
-              (when
-                (< (+ index 1) count)
-                (set! (array-ref targets write) (+ index 1))
-                (+= write 1))
-              (let
-                [last (ir.compiler-ir-instr-seq-borrow instrs (- icount 1))]
-                (match last
-                  [(Jump target)
+            [last (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))]
+            (match last
+              [(Jump target)
+                (set!
+                  (array-ref targets write)
+                  (live.compiler-live-label-id-map-get ids target))
+                (+= write 1)]
+              [(or (Branch _ true-label false-label)
+                   (TotalEnumBranch _ true-label false-label))
+                (if (= true-label false-label)
+                  (begin
                     (set!
                       (array-ref targets write)
-                      (live.compiler-live-label-id-map-get ids target))
-                    (+= write 1)]
-                  [(or (Branch _ true-label false-label)
-                       (TotalEnumBranch _ true-label false-label))
-                    (if (= true-label false-label)
-                      (begin
-                        (set!
-                          (array-ref targets write)
-                          (live.compiler-live-label-id-map-get ids true-label))
-                        (+= write 1))
-                      (begin
-                        ;; Match CompilerLiveLabelSet head-first order: false then true.
-                        (set!
-                          (array-ref targets write)
-                          (live.compiler-live-label-id-map-get ids false-label))
-                        (set!
-                          (array-ref targets (+ write 1))
-                          (live.compiler-live-label-id-map-get ids true-label))
-                        (+= write 2)))]
-                  [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+                      (live.compiler-live-label-id-map-get ids true-label))
+                    (+= write 1))
+                  (begin
+                    ;; Match CompilerLiveLabelSet head-first order: false then true.
                     (set!
-                      write
-                      (compiler-reg-loop-nest-fill-labels!
-                        ids
-                        targets
-                        write
-                        (&
-                          (live.compiler-live-block-successors
-                            (ir.compiler-ir-block-seq-borrow seq index)))))]
-                  [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _))
-                    unit]
-                  [(Call _ _ _ ty)
-                    (unless
-                      (ir.ir-type-never? ty)
-                      (when
-                        (< (+ index 1) count)
-                        (set! (array-ref targets write) (+ index 1))
-                        (+= write 1)))]
-                  [(CallIndirect payload)
-                    (match (& payload.ty)
-                      [(ast.AstType.Never) unit]
-                      [_
-                        (when
-                          (< (+ index 1) count)
-                          (set! (array-ref targets write) (+ index 1))
-                          (+= write 1))])]
-                  [(CallIndirectC payload)
-                    (match (& payload.ty)
-                      [(ast.AstType.Never) unit]
-                      [_
-                        (when
-                          (< (+ index 1) count)
-                          (set! (array-ref targets write) (+ index 1))
-                          (+= write 1))])]
-                  [_
-                    (when
-                      (< (+ index 1) count)
-                      (set! (array-ref targets write) (+ index 1))
-                      (+= write 1))]))))])
+                      (array-ref targets write)
+                      (live.compiler-live-label-id-map-get ids false-label))
+                    (set!
+                      (array-ref targets (+ write 1))
+                      (live.compiler-live-label-id-map-get ids true-label))
+                    (+= write 2)))]
+              [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+                (set!
+                  write
+                  (compiler-reg-loop-nest-fill-labels!
+                    ids
+                    targets
+                    write
+                    (&
+                      (live.compiler-live-block-successors
+                        (ir.compiler-ir-block-seq-borrow seq index)))))]
+              [_ unit]))])
       (for [edge (iterator.range (array-ref offsets index) write)]
         (if (and
           (>= (array-ref targets edge) 0)
@@ -11888,9 +11856,7 @@
 ;; The header's one predecessor from OUTSIDE its loop: -1 when it has none (an
 ;; entry-block header), -2 when it has several, which is a loop no single place
 ;; dominates. MEMBERSHIP is what "outside" means here, so a latch laid out
-;; anywhere at all still reads as inside; and the unnamed fall-through edge
-;; counts like any other, because a block that runs into the header without
-;; naming it is an entry too.
+;; anywhere at all still reads as inside.
 (define (compiler-reg-loop-nest-outside-pred
   [nest : (& nest CompilerRegLoopNest)]
   [header : i64]
@@ -13252,7 +13218,7 @@
     (for [index (iterator.range 0 count)]
       (match (ir.compiler-ir-instr-seq-borrow instrs index)
         [(Mov dst value ty)
-          ;; flags[dst]: 0 = not remat, 1 = remat, 2 = poisoned (address-taken,
+          ;; flags[dst]: 0 = not remat, 1 = remat, 2 = poisoned (lent,
           ;; must keep a real slot). A poisoned var never becomes remat.
           (when
             (if (if (compiler-reg-remat-recompute-value? (& value) (& ty))
@@ -13455,11 +13421,15 @@
           unit))
       (+= var 1))))
 
+;; May `instr` change what a later read in this function sees? A tail call may write,
+;; but it ends the activation, so none of its writes comes before such a read.
 (define (compiler-reg-remat-instr-mutates-memory?
   [instr : (& ir.CompilerIrInstr)]) : bool
-  (match (ir.compiler-ir-instr-effect instr)
-    [(or (MemoryWrite) (Unknown)) true]
-    [_ false]))
+  (and
+    (not (compiler-reg-tail-call-instr? instr))
+    (match (ir.compiler-ir-instr-effect instr)
+      [(or (MemoryWrite) (Unknown)) true]
+      [_ false])))
 
 (define (compiler-reg-remat-instrs-mutates-memory?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
@@ -13595,15 +13565,6 @@
     (set! (array-ref items index) value)
     unit))
 
-;; Does an instruction that is not one of the classified shapes below write
-;; memory? `Load`/`Gep`/`Mov`/`Cast`/`Bitcast`/`Phi` are pure; `TailCall` and the
-;; other terminators end the activation, so nothing they do can reach a use in
-;; this function.
-(define (compiler-reg-invariant-opaque-write? [instr : (& ir.CompilerIrInstr)]) : bool
-  (match (ir.compiler-ir-instr-effect instr)
-    [(or (MemoryWrite) (Unknown)) true]
-    [_ false]))
-
 ;; Copy one var's address classification onto another (a `mov`/`cast` of a
 ;; pointer keeps naming the same memory).
 (define (compiler-reg-invariant-copy-addr!
@@ -13708,7 +13669,7 @@
           (and element? (compiler-reg-invariant-word-store-type? (& ty)))
           (set! (array-ref writes 0) 1)))]
     [_
-      (if (compiler-reg-invariant-opaque-write? instr)
+      (if (compiler-reg-remat-instr-mutates-memory? instr)
         (set! (array-ref writes 0) 1)
         unit)]))
 
@@ -18225,8 +18186,7 @@
 ;;     from the latches, which in an IRREDUCIBLE CFG can collect a member that is
 ;;     itself reachable from outside L without passing h -- and the store would
 ;;     then not dominate it. So every member other than h is re-proved to have
-;;     all of its predecessors inside L, on the nest's own predecessor CSR
-;;     (which counts the unnamed fall-through edge as well).
+;;     all of its predecessors inside L, on the nest's own predecessor CSR.
 ;;
 ;;   * RESIDENTS. residents(L) is every var MENTIONED in a block of L: uses,
 ;;     defs, phi inputs and phi results alike (`compiler-live-instr-use-ids!`
@@ -18612,11 +18572,9 @@
   [t : i64]) : bool
   (let
     [instrs (compiler-reg-loop-park-block-instrs seq t)]
-    (if (<= (ir.compiler-ir-instr-seq-count instrs) 0)
-      true
-      (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-        [(Phi _ _ _) true]
-        [_ false]))))
+    (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+      [(Phi _ _ _) true]
+      [_ false])))
 
 (define (compiler-reg-loop-park-all-preds-inside?
   [nest : (& nest CompilerRegLoopNest)]
@@ -28933,7 +28891,7 @@
 ;;    stages both source words before writing either destination, so this is
 ;;    safe and admits phi-adjacent group values.
 ;;  * NOT tail-call args (restore-order analysis kept out of v1), NOT params
-;;    (entry marshalling), NOT address-taken/memory-targeted vars.
+;;    (entry marshalling), NOT frame objects or lent vars.
 ;;  * Call results, returns, Pack/Word and switch dispatch all read through
 ;;    the backend's group words, which know pairs. Group arguments to ordinary
 ;;    direct and indirect calls may use a CSR pair, but not r8:r9, until their
@@ -31290,8 +31248,9 @@
                                  (VectorLoad _ _ _ _ _) (VectorBinOp _)
                                  (VectorUnOp _) (VectorPrefix _)
                                  (PredicatedLoad _) (GatherLoad _)
-                                 (VectorShuffle _) (VectorCompare _)
-                                 (MaskBinOp _ _ _ _ _) (MaskNot _ _ _))
+                                 (VectorShuffle _) (VectorConvert _)
+                                 (VectorCompare _) (MaskBinOp _ _ _ _ _)
+                                 (MaskNot _ _ _))
                               (set! has-vm? true)]
                             [(Select payload-box)
                               (when
@@ -33767,6 +33726,15 @@
         payload.dst
         payload.lanes
         (& payload.ty))]
+    [(VectorConvert payload)
+      (match (& payload.to)
+        [(Bool) (compiler-reg-vector-stack-words-set-mask! words payload.dst)]
+        [_
+          (compiler-reg-vector-stack-words-set!
+            words
+            payload.dst
+            payload.lanes
+            (& payload.to))])]
     [(SpmdCall payload)
       (match payload.backend
         [(or (Avx512) (Avx2) (Sse2))
@@ -36029,14 +35997,12 @@
   [instr : (& ir.CompilerIrInstr)]
   [vars : i64]
   [empty-assignments? : bool]
-  [addr-taken : (&mut addr-taken (__tl_dyn-array bool))]
+  [lent : (&mut lent (__tl_dyn-array bool))]
   [var-uses : (&mut var-uses (__tl_dyn-array i64))]
   [uses : (&mut uses ir.CompilerIrUseList)]) : unit
   (match instr
-    [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
-      (when
-        (and (>= src 0) (< src vars))
-        (set! (array-ref addr-taken src) true))]
+    [(Lend _ (Var src) _)
+      (when (and (>= src 0) (< src vars)) (set! (array-ref lent src) true))]
     [_ unit])
   (when
     empty-assignments?
@@ -36101,7 +36067,7 @@
     (let
       [out : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars (- 0 1))]
       [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-      [addr-taken : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+      [lent : (__tl_dyn-array bool) (__tl_make-array bool vars)]
       [var-uses : (__tl_dyn-array i64)
         (if empty-assignments?
           (__tl_make-array i64 vars)
@@ -36122,7 +36088,7 @@
                       (ir.compiler-ir-instr-seq-borrow instrs i)
                       vars
                       empty-assignments?
-                      (&mut addr-taken)
+                      (&mut lent)
                       (&mut var-uses)
                       (&mut uses))))]))])
       (match blocks
@@ -36143,7 +36109,7 @@
                             (>= src 0)
                             (< src vars)
                             (= (array-ref defs dst) 1)
-                            (not (array-ref addr-taken dst))
+                            (not (array-ref lent dst))
                             (not
                               (live.compiler-live-set-contains?
                                 identity-pinned

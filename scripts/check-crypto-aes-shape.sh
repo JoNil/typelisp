@@ -195,6 +195,29 @@ verify_win_main_init() {
     ' "$1"
 }
 
+# The shared copy thunk that `open` and `seal-operation` call at O2 is one
+# straight run of fixed-offset XMM moves, none through the stack pointer.
+verify_copy_thunk() {
+    awk '
+    { sub(/\r$/, ""); sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+    $0 == "tl_copy_chunks_0:" { active = 1; bodies++; next }
+    !active { next }
+    $0 == "ret" { active = 0; next }
+    /\(%rsp\)/ || !/^mov(ups|sd) (-?[0-9]*\(%r[a-z0-9]+\), %xmm[0-9]+|%xmm[0-9]+, -?[0-9]*\(%r[a-z0-9]+\))$/ {
+        print "tl_copy_chunks_0: disallowed instruction in copy thunk: " $0 > "/dev/stderr"
+        failed = 1
+        exit
+    }
+    END {
+        if (!failed && (bodies != 1 || active)) {
+            print "tl_copy_chunks_0: expected one complete copy thunk, found " bodies + 0 > "/dev/stderr"
+            failed = 1
+        }
+        exit failed
+    }
+    ' "$1"
+}
+
 verify_shape() {
     v_assembly=$1
     v_work=$2
@@ -584,7 +607,11 @@ verify_shape() {
                     A "check_fixed," A "encrypt_checked_bang", "@abort:shift,@abort:oob")
                 # remainder copy of a constant-distance unrolled loop is dead and folded (#10747)
                 add_spec(G "seal_operation", 6, 2, -1, 0, 0, 0, 0, "none", 12, 0,
-                    B "with_capacity," G "gctr_bang," G "prepare_bang," G "validate_lengths," H "authenticate_bang," S "fixed_zero," S "storage_close", "@abort:oob")
+                    B "with_capacity," G "gctr_bang," G "prepare_bang," G "validate_lengths," H "authenticate_bang," S "fixed_zero," S "storage_close", "@abort:oob,tl_copy_chunks_0")
+                # open_operation is inlined here. The copy thunk moves the
+                # finished result to the caller, as in seal_operation.
+                add_spec(G "open", 4, 1, -1, 0, 0, 0, 0, "none", 2, 0,
+                    B "with_capacity," G "gctr_bang," G "prepare_bang," G "validate_lengths," H "authenticate_bang," K "tree_bang," S "fixed_zero," S "storage_close", "tl_copy_chunks_0")
                 add_spec(G "validate_lengths", 3, 0, -1, 0, 0, 0, 0, "none", 0, 0, "", "")
 
                 add_spec(H "absorb_bang", 23, 10, -1, 0, 0, 0, 0, "none", 42, 0, H "multiply_bang", "")
@@ -597,18 +624,16 @@ verify_shape() {
 
                 if (is_win) {
                     add_spec("gcm_audit_open", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, "gcm_audit_open$typelisp", "")
-                    add_spec("gcm_audit_open$typelisp", 4, 1, -1, 0, 0, 0, 0, "none", 2, 0,
-                        B "with_capacity," G "gctr_bang," G "prepare_bang," G "validate_lengths," H "authenticate_bang," K "tree_bang," S "fixed_zero," S "storage_close", "")
+                    add_spec("gcm_audit_open$typelisp", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "open", "")
                     add_spec("gcm_audit_seal", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, "gcm_audit_seal$typelisp", "")
                     add_spec("gcm_audit_seal$typelisp", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "seal", "")
-                    add_spec("main", 10, 1, -1, 0, 0, 0, 1, "win_main_str", 2, 0,
-                        F "states," F "keys," B "with_capacity," G "close," G "construct_key," G "gctr_bang," G "prepare_bang," G "seal," G "validate_lengths," H "authenticate_bang," K "tree_bang," S "fixed_zero," S "storage_close", "@abort:oob")
+                    add_spec("main", 6, 0, -1, 0, 0, 0, 1, "win_main_str", 0, 0,
+                        F "states," F "keys," G "close," G "construct_key," G "open," G "seal," S "fixed_zero", "@abort:oob")
                 } else {
-                    add_spec("gcm_audit_open", 4, 1, -1, 0, 0, 0, 0, "none", 2, 0,
-                        B "with_capacity," G "gctr_bang," G "prepare_bang," G "validate_lengths," H "authenticate_bang," K "tree_bang," S "fixed_zero," S "storage_close", "")
+                    add_spec("gcm_audit_open", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "open", "")
                     add_spec("gcm_audit_seal", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "seal", "")
-                    add_spec("main", 10, 1, -1, 0, 0, 0, 0, "str", 2, 0,
-                        B "with_capacity," G "close," G "construct_key," G "gctr_bang," G "prepare_bang," G "seal," G "validate_lengths," H "authenticate_bang," K "tree_bang," S "fixed_zero," S "storage_close", "@abort:oob")
+                    add_spec("main", 6, 0, -1, 0, 0, 0, 0, "str", 0, 0,
+                        G "close," G "construct_key," G "open," G "seal," S "fixed_zero", "@abort:oob")
                 }
             }
         }
@@ -802,7 +827,7 @@ verify_shape() {
                             in_open_tag_win, open_tag_cmp16, open_tag_back, open_tag_early_jcc,
                             seen_lbl, open_tag_lbl, calls_seen, call_seq, call_n,
                             allowed, req_arr, opt_arr, n, i, c, status, A, G, H, S, K, B,
-                            is_open_opt2, is_ctor_opt2, scrubbed, bare_exits, exits, jumps) {
+                            is_open_opt2, scrubs_exits, scrubbed, bare_exits, exits, jumps) {
         A = "_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_"
         G = "_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_"
         H = "_tl_stdlib_crypto_ghash_core_stdlib_crypto_ghash_core_"
@@ -810,9 +835,9 @@ verify_shape() {
         K = "_tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_"
         B = "_tl_stdlib_byte_buf_stdlib_byte_buf_"
 
-        is_open_opt2 = (family == "gcm" && opt == "2" && ((target == "linux-x86_64" && sym == "gcm_audit_open") || (target == "windows-x86_64" && sym == "gcm_audit_open$typelisp")))
+        is_open_opt2 = (family == "gcm" && opt == "2" && sym == G "open")
 
-        is_ctor_opt2 = (family == "gcm" && opt == "2" && sym == G "construct_key")
+        scrubs_exits = (family == "gcm" && opt == "2" && (sym == G "construct_key" || sym == G "open"))
         scrubbed = 0; bare_exits = 0; exits = 0
         delete jumps
 
@@ -1041,7 +1066,7 @@ verify_shape() {
             check_order(sym, call_seq, call_n, S "next_generation," S "storage_new," A "expand_bang")
         }
         for (lbl in jumps) if (!(lbl in seen_lbl)) bare_exits++
-        if (is_ctor_opt2 && (exits < 1 || bare_exits > 0)) {
+        if (scrubs_exits && (exits < 1 || bare_exits > 0)) {
             fail(sym ": returns without a final stack scrub count=" bare_exits)
         }
         if (sym == A "cipher_bang") {
@@ -1070,7 +1095,7 @@ verify_shape() {
                 check_order(sym, call_seq, call_n, B "with_capacity," G "prepare_bang," G "gctr_bang," H "authenticate_bang," S "storage_close")
             }
         }
-        if (sym == G "open") {
+        if (opt == "1" && sym == G "open") {
             check_order(sym, call_seq, call_n, G "open_operation," K "tree_bang")
         }
         if (sym == G "open_operation") {
@@ -1078,6 +1103,7 @@ verify_shape() {
         }
         if (is_open_opt2) {
             check_order(sym, call_seq, call_n, B "with_capacity," G "prepare_bang," H "authenticate_bang," G "gctr_bang," S "storage_close," K "tree_bang")
+            if ("tl_copy_chunks_0" in calls_seen) check_order(sym, call_seq, call_n, "tl_copy_chunks_0," K "tree_bang")
             if (!open_tag_cmp16 || open_tag_back < 1) {
                 fail(sym ": missing inlined 16-byte constant-time tag comparison loop between authenticate_bang and gctr_bang")
             }
@@ -1108,6 +1134,9 @@ verify_shape() {
         exit failed
     }
     ' "$v_work/sorted-symbols" || return 1
+    if [ "$v_family/$v_opt" = gcm/2 ]; then
+        verify_copy_thunk "$v_assembly" || return 1
+    fi
     if [ "$v_opt" = 2 ]; then
         verify_generation "$v_assembly" "$v_target" "$v_opt"
     fi

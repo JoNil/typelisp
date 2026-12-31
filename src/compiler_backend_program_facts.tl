@@ -2004,6 +2004,9 @@
     [(VectorShuffle payload-box)
       (compiler-backend-compact-switch-simd-byte-bound
         (deref payload-box).lanes)]
+    [(VectorConvert payload-box)
+      (compiler-backend-compact-switch-simd-byte-bound
+        (deref payload-box).lanes)]
     [_ 48]))
 
 (define (compiler-backend-compact-switch-blocks?
@@ -2771,6 +2774,11 @@
       (compiler-backend-collect-value-collections!
         collections
         (& payload.active-lanes))]
+    [(VectorConvert payload)
+      (compiler-backend-collect-value-collections! collections (& payload.low))
+      (compiler-backend-collect-maybe-value-collections!
+        collections
+        (& payload.high))]
     [(TailMask _ index length lanes)
       (compiler-backend-collect-2-values! collections index length)
       (be_state.compiler-backend-program-collections-mark-tail-mask-table!

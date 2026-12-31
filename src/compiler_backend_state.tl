@@ -205,9 +205,8 @@
 
 ;; Copy `n` bytes of `src` into `dst` at byte offset `off`, INLINE.
 ;;
-;; Uses `string.string-bytes-copy!` (overlapping word/u32/u16/u8 moves) so short
-;; assembly operands copy in 2 instructions instead of a signed division and
-;; byte-by-byte tail loop.
+;; Uses `string.string-bytes-copy!`: one byte moves in place, the runtime copy
+;; does the rest.
 (defmacro (compiler-backend-asm-copy-part!
   [dst : (MutPtr u8)]
   [off : i64]
@@ -357,7 +356,7 @@
 ;; so `compiler-backend-target-policy-new` stays the one place a target is
 ;; mapped to its ABI, unwind, object format and runtime choices.
 ;; `scripts/check-codegen-target-dispatch.sh` keeps every other shared scope
-;; free of Linux/Windows tests (src/TESTING.md, Cross-Target Codegen Parity).
+;; free of Linux/Windows tests.
 (define (compiler-backend-target-object-format [target : CompilerBackendTarget]) : CompilerBackendObjectFormatPolicy
   (compiler-backend-target-policy-new target).object-format)
 

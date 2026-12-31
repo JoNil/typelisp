@@ -192,56 +192,13 @@
 
 ;: Expand to a copy of the `len` bytes at the `(Ptr u8)` `sp` to the
 ;: `(MutPtr u8)` `dp`. The expansion belongs inside `unsafe`: both ranges must
-;: hold `len >= 0` bytes and must not overlap. Aligned 8-byte pairs copy whole
-;: words followed by a non-overlapping aligned u32/u16/u8 tail; short unaligned
-;: lengths (<=4) copy inline byte-by-byte and longer unaligned pairs delegate to
-;: `string-runtime-copy-bytes!` so no misaligned typed load or store is emitted.
+;: hold `len >= 0` bytes and must not overlap. One byte moves inline; the
+;: runtime copy dispatches every other length and accepts any alignment. The
+;: arguments may be evaluated twice.
 (defmacro (string-bytes-copy! [dp : Expr] [sp : Expr] [len : Expr]) : unit
-  `(let
-    [copy-dp : (MutPtr u8) ,dp]
-    [copy-sp : (Ptr u8) ,sp]
-    [copy-len : i64 ,len]
-    (cond
-      [(<= copy-len 0) unit]
-      [(= copy-len 1) (ptr-write! copy-dp (ptr-read copy-sp))]
-      [(=
-          (bit-and
-            (bit-or (ptr->int copy-dp) (ptr->int copy-sp))
-            (cast 7 : u64))
-          (cast 0 : u64))
-        (let
-          [copy-off : i64 0]
-          (when
-            (>= copy-len 8)
-            (let
-              [copy-dw : (MutPtr i64) (ptr-cast copy-dp : (MutPtr i64))]
-              [copy-sw : (Ptr i64) (ptr-cast copy-sp : (Ptr i64))]
-              [copy-words : i64 (shr copy-len 3)]
-              [copy-i : i64 0]
-              (while (< copy-i copy-words)
-                (ptr-write!
-                  (ptr-offset copy-dw copy-i)
-                  (ptr-read (ptr-offset copy-sw copy-i)))
-                (set! copy-i (+ copy-i 1)))
-              (set! copy-off (shl copy-words 3))))
-          (when
-            (!= (bit-and copy-len 4) 0)
-            (ptr-write!
-              (ptr-cast (ptr-offset copy-dp copy-off) : (MutPtr u32))
-              (ptr-read (ptr-cast (ptr-offset copy-sp copy-off) : (Ptr u32))))
-            (set! copy-off (+ copy-off 4)))
-          (when
-            (!= (bit-and copy-len 2) 0)
-            (ptr-write!
-              (ptr-cast (ptr-offset copy-dp copy-off) : (MutPtr u16))
-              (ptr-read (ptr-cast (ptr-offset copy-sp copy-off) : (Ptr u16))))
-            (set! copy-off (+ copy-off 2)))
-          (when
-            (!= (bit-and copy-len 1) 0)
-            (ptr-write!
-              (ptr-offset copy-dp copy-off)
-              (ptr-read (ptr-offset copy-sp copy-off)))))]
-      [else (string-runtime-copy-bytes! copy-dp copy-sp copy-len)])))
+  `(if (= ,len 1)
+    (ptr-write! ,dp (ptr-read ,sp))
+    (string-runtime-copy-bytes! ,dp ,sp ,len)))
 
 ;: Copy `n` bytes from owned `chunk` into `dst` at byte offset `start`.
 ;: Unsafe: `0 <= n <= string-length(chunk)` and the destination range must be
@@ -649,66 +606,75 @@
           -1
           (+ start offset))))))
 
-;; Every read lies inside [0, len) and satisfies SPEC 5.20 alignment. Dispatch
-;; on length first so known-length comparisons fold to their width arm; each
-;; wide arm checks pointer alignment before typed loads and finishes remaining
-;; or unaligned bytes with alignment-1 reads.
-;: Expand to whether the `len` bytes at the `(Ptr u8)` expressions `lp` and `rp`
+;; The little-endian u32 at byte offset `i` of `p`, where `i1`, `i2` and `i3`
+;; are `i` plus 1, 2 and 3 and `bits` is 8. Reading bytes is legal at any
+;; address (SPEC 5.20). The optimizer's `load_combine` pass turns the four
+;; loads into one.
+(defmacro (string-bytes-u32
+  [p : Expr]
+  [i : Expr]
+  [i1 : Expr]
+  [i2 : Expr]
+  [i3 : Expr]
+  [bits : Expr]) : u32
+  `(bit-or
+    (cast (ptr-read (ptr-offset ,p ,i)) : u32)
+    (shl
+      (bit-or
+        (cast (ptr-read (ptr-offset ,p ,i1)) : u32)
+        (shl
+          (bit-or
+            (cast (ptr-read (ptr-offset ,p ,i2)) : u32)
+            (shl (cast (ptr-read (ptr-offset ,p ,i3)) : u32) ,bits))
+          ,bits))
+      ,bits)))
+
+;; Compares from the end, four bytes at a time, then the first `len % 4` bytes
+;; one by one. Every read lies inside [0, len). The word loop tests at the
+;; bottom, so a known length below 8 leaves one word compare and no loop. `eq`
+;; is inlined at comparisons with literals only while its unoptimized body is
+;; small, so both sides share the offsets and the shift count.
+;: Expand to whether the `len` bytes at the `(Ptr u8)` variables `lp` and `rp`
 ;: are equal. The expansion belongs inside `unsafe` in a function returning
 ;: bool: both ranges must hold `len >= 0` readable bytes, and a mismatch returns
 ;: false from that function.
 (defmacro (string-bytes-eq [lp : Expr] [rp : Expr] [len : Expr]) : bool
   `(let
-    [eq-lp : (Ptr u8) ,lp]
-    [eq-rp : (Ptr u8) ,rp]
-    [eq-len : i64 ,len]
-    [eq-la : u64 (ptr->int eq-lp)]
-    [eq-ra : u64 (ptr->int eq-rp)]
-    (if (= eq-la eq-ra)
-      true
-      (let
-        [eq-or : u64 (bit-or eq-la eq-ra)]
-        [eq-i : i64 0]
-        (cond
-          [(and (>= eq-len 8) (= (bit-and eq-or (cast 7 : u64)) (cast 0 : u64)))
-            (let
-              [eq-lw : (Ptr i64) (ptr-cast eq-lp : (Ptr i64))]
-              [eq-rw : (Ptr i64) (ptr-cast eq-rp : (Ptr i64))]
-              [eq-words : i64 (shr eq-len 3)]
-              (while (< eq-i eq-words)
-                (if (!=
-                  (ptr-read (ptr-offset eq-lw eq-i))
-                  (ptr-read (ptr-offset eq-rw eq-i)))
-                  (return false)
-                  (set! eq-i (+ eq-i 1))))
-              (set! eq-i (shl eq-words 3)))]
-          [(and (>= eq-len 4) (= (bit-and eq-or (cast 3 : u64)) (cast 0 : u64)))
-            (if (!=
-              (ptr-read (ptr-cast eq-lp : (Ptr u32)))
-              (ptr-read (ptr-cast eq-rp : (Ptr u32))))
-              (return false)
-              (set! eq-i 4))]
-          [else unit])
-        (while (< eq-i eq-len)
-          (if (!=
-            (ptr-read (ptr-offset eq-lp eq-i))
-            (ptr-read (ptr-offset eq-rp eq-i)))
-            (return false)
-            (set! eq-i (+ eq-i 1))))
-        true))))
+    [at : i64 ,len]
+    (when
+      (> at 3)
+      (while (begin
+        (set! at (- at 4))
+        (let
+          [i1 : i64 (+ at 1)]
+          [i2 : i64 (+ at 2)]
+          [i3 : i64 (+ at 3)]
+          [bits : u32 (cast 8 : u32)]
+          (when
+            (!=
+              (string-bytes-u32 ,lp at i1 i2 i3 bits)
+              (string-bytes-u32 ,rp at i1 i2 i3 bits))
+            (return false)))
+        (> at 3))
+        unit))
+    (while (> at 0)
+      (set! at (- at 1))
+      (when
+        (!= (ptr-read (ptr-offset ,lp at)) (ptr-read (ptr-offset ,rp at)))
+        (return false)))
+    true))
 
 ;: Compare two borrowed strings byte-for-byte without allocating.
 (define (eq [left : (& left str)] [right : (& right str)]) : bool
   (let
-    [left-len : i64 (__tl_string_length left)]
     [right-len : i64 (__tl_string_length right)]
-    (if (not (= left-len right-len))
+    (if (!= (__tl_string_length left) right-len)
       false
       (unsafe
         (let
           [lp : (Ptr u8) (string-data left)]
           [rp : (Ptr u8) (string-data right)]
-          (string-bytes-eq lp rp left-len))))))
+          (string-bytes-eq lp rp right-len))))))
 
 ;: Alias for `eq`.
 ;; lint-allow: function-name-case -- compatibility API spelling

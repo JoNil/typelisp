@@ -982,6 +982,45 @@
       (compiler-live-label-map-dirty-ok?)
       "label map new/insert/get ignore dirty key storage and keep zero metadata")))
 
+;; `%0` is defined in `body` and used two blocks on: the jump at the end of `body`
+;; is what keeps it live out of that block.
+(cfg
+  test
+  (test
+    compiler-live-value-crosses-a-jump
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @loop() -> i64 vars 1 {
+           entry:
+             jump header
+           header:
+             branch false, body, exit
+           body:
+             %0 = mov 1 : i64
+             jump tail
+           tail:
+             store @g, %0 : i64
+             jump latch
+           latch:
+             jump header
+           exit:
+             return 0
+           }")]
+      [live-in-body : live.CompilerFunctionLiveness
+        (live.compiler-live-analyze-function (& func))]
+      (for [index (iterator.range 0 6)]
+        (test.assert-true
+          (live.compiler-live-set-eq?
+            (live.clone-compiler-live-i64-set
+              (live.compiler-live-function-block-live-out-borrow
+                (& live-in-body)
+                index))
+            (if (= index 2)
+              (live.compiler-live-set1 0)
+              (live.compiler-live-set-empty)))
+          "only `body` has a live-out value")))))
+
 (define (compiler-live-set-remove [set : live.CompilerLiveI64Set] [value : i64]) : live.CompilerLiveI64Set
   (if (< value 0)
     set

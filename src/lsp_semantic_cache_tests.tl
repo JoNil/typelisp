@@ -7,6 +7,8 @@
 (cfg test (import (vector.vector String) as lsp_svec))
 (cfg test (import compiler_semantic_index as sem))
 (cfg test (import compiler_semantic_index_tests as sem_tests))
+(cfg test (import compiler_load))
+(cfg test (import read as reader))
 (cfg test (import lsp_frame_core as lsp))
 (cfg test (import lsp_frame_core_tests as lsp_tests))
 (cfg test (import lsp_vector_families as lvf))
@@ -551,6 +553,227 @@
           false]
         [(Err _) false]))))
 
+(cfg
+  test
+  (define (lsp-workspace-semantic-cache-compaction-with-open
+    [owners-before : i64]
+    [shared-path : String]
+    [shared-text : String]
+    [open-path : String]
+    [open-text : String]
+    [closed-path : String]
+    [closed-text : String]
+    [noise-path : String]
+    [noise-text : String]
+    [shared-index : sem.CompilerSemanticSourceIndex]
+    [open-index : sem.CompilerSemanticSourceIndex]) : bool
+    (let
+      [shared-uri : String (lsp.lsp-path-to-file-uri (& shared-path))]
+      [open-uri : String (lsp.lsp-path-to-file-uri (& open-path))]
+      [docs : lsp_document_vec.Vec
+        (lsp_tests.lsp-semantic-smoke-install
+          (lsp_tests.lsp-semantic-smoke-install
+            (lsp_document_vec.new)
+            (& shared-uri)
+            (& shared-path)
+            (& shared-text)
+            1
+            shared-index)
+          (& open-uri)
+          (& open-path)
+          (& open-text)
+          1
+          open-index)]
+      [empty-state : lvf.LspServerState (lsp.lsp-server-state-new)]
+      [document-state : lvf.LspServerState
+        (match (lsp.lsp-server-state-copy-document-result
+          empty-state
+          (Continue docs)
+          false)
+          [(Continue next) next]
+          [(Exit next) next])]
+      [workspace-state : lvf.LspServerState
+        (lsp-workspace-semantic-smoke-workspace-state
+          document-state
+          (& shared-path)
+          (& shared-text)
+          (& open-path)
+          (& open-text)
+          (& closed-path)
+          (& closed-text)
+          (& noise-path)
+          (& noise-text))]
+      [roots : lsp_svec.Vec (lsp_svec.new)]
+      [cold-state : lvf.LspServerState
+        (lsp.lsp-server-state-refresh-semantic-cache-ref
+          workspace-state
+          (& roots))]
+      [rows-after-cold : i64 (reader.sp-node-pool-len)]
+      [shared-doc-index : i64
+        (lsp.lsp-documents-find-index (& cold-state.documents) (& shared-uri))]
+      [shared-doc-view : (& cold-state (Slice lvf.LspDocument))
+        (lsp_document_vec.view (& cold-state.documents))]
+      [shared-doc : (& cold-state lvf.LspDocument)
+        (& (array-ref shared-doc-view shared-doc-index))]
+      [definition-index : i64
+        (sem_tests.compiler-semantic-source-index-find-definition
+          (& shared-doc.semantic.index)
+          shared-path
+          "target-value")]
+      [definition : sem.CompilerSemanticRecord
+        (sem.compiler-semantic-source-index-get
+          (& shared-doc.semantic.index)
+          definition-index)]
+      [canonical-key : String
+        (sem.compiler-semantic-source-index-record-canonical-key
+          (& shared-doc.semantic.index)
+          (& definition))]
+      [invalidated-state : lvf.LspServerState
+        (lsp-workspace-semantic-smoke-invalidate-state
+          cold-state
+          (& closed-path))]
+      [admitted-state : lvf.LspServerState
+        (lsp.lsp-server-state-refresh-semantic-cache-ref
+          invalidated-state
+          (& roots))]
+      [admitted-checks : i64 admitted-state.semantic-cache.source-checks]
+      [rows-after-admit : i64 (reader.sp-node-pool-len)]
+      [reinvalidated-state : lvf.LspServerState
+        (lsp-workspace-semantic-smoke-invalidate-state
+          admitted-state
+          (& closed-path))]
+      [rechecked-state : lvf.LspServerState
+        (lsp.lsp-server-state-refresh-semantic-cache-ref
+          reinvalidated-state
+          (& roots))]
+      [rows-after-recheck : i64 (reader.sp-node-pool-len)]
+      [rechecked-query : lsp.LspWorkspaceSemanticQuery
+        (lsp.lsp-workspace-semantic-query
+          (& rechecked-state)
+          roots
+          canonical-key)]
+      [rechecked-checks : i64 rechecked-state.semantic-cache.source-checks]
+      [rechecked-owners : i64
+        (lsp-workspace-semantic-test-retained-owners (& rechecked-state))]
+      [warm-state : lvf.LspServerState
+        (lsp.lsp-server-state-refresh-semantic-cache-ref
+          rechecked-state
+          (& roots))]
+      [rows-after-warm : i64 (reader.sp-node-pool-len)]
+      [warm-query : lsp.LspWorkspaceSemanticQuery
+        (lsp.lsp-workspace-semantic-query (& warm-state) roots canonical-key)]
+      (unless (>= definition-index 0) (io.panic "compaction: missing def"))
+      (unless
+        (>= rows-after-admit rows-after-cold)
+        (io.panic "compaction: reader rows dropped across admission"))
+      (unless (= admitted-checks 1) (io.panic "compaction: admit count"))
+      (unless (= rechecked-checks 1) (io.panic "compaction: recheck count"))
+      (unless
+        (= rows-after-recheck rows-after-admit)
+        (io.panic
+          (string.concat3-borrowed
+            "compaction: reader rows grew from "
+            (string.int->string rows-after-admit)
+            (string.concat3-borrowed
+              " to "
+              (string.int->string rows-after-recheck)
+              ""))))
+      (unless (= rechecked-owners 4) (io.panic "compaction: recheck owners"))
+      (unless
+        (and
+          (lsp-workspace-semantic-smoke-query-complete? (& rechecked-query))
+          (= rechecked-query.len 3)
+          (lsp-workspace-semantic-smoke-fact-at?
+            (& rechecked-query)
+            shared-path
+            Definition)
+          (lsp-workspace-semantic-smoke-fact-at?
+            (& rechecked-query)
+            open-path
+            Use)
+          (lsp-workspace-semantic-smoke-fact-at?
+            (& rechecked-query)
+            closed-path
+            Use))
+        (io.panic "compaction: rechecked query mismatch"))
+      (unless
+        (= warm-state.semantic-cache.source-checks 0)
+        (io.panic "compaction: warm rechecked"))
+      (unless
+        (= rows-after-warm rows-after-admit)
+        (io.panic "compaction: warm reader rows changed"))
+      (unless
+        (and
+          (= (lsp-workspace-semantic-test-retained-owners (& warm-state)) 4)
+          (lsp-workspace-semantic-smoke-query-complete? (& warm-query))
+          (= warm-query.len 3))
+        (io.panic "compaction: warm query mismatch"))
+      (lsp.lsp-server-state-destroy! warm-state)
+      (lsp.lsp-frame-fresh-session-reset!)
+      (unless
+        (=
+          owners-before
+          (sem_tests.compiler-semantic-source-index-live-owner-count))
+        (io.panic "compaction: leaked semantic index owners"))
+      true)))
+
+(cfg
+  test
+  (define (lsp-workspace-semantic-cache-compaction-ok?) : bool
+    (compiler_load.compiler-load-session-cache-disable-for-test!)
+    (lsp.lsp-frame-session-cache-enable!)
+    (let
+      [shared-path : String "src/tests/semantic/lsp_cache/shared.tl"]
+      [open-path : String "src/tests/lsp_semantic_cache_open_consumer.tl"]
+      [closed-path : String "src/tests/lsp_semantic_cache_closed_consumer.tl"]
+      [noise-path : String "src/tests/semantic/lsp_cache/noise.tl"]
+      [shared-text : String (lsp.lsp-read-file-text-or (& shared-path) "")]
+      [open-text : String (lsp.lsp-read-file-text-or (& open-path) "")]
+      [closed-text : String (lsp.lsp-read-file-text-or (& closed-path) "")]
+      [noise-text : String (lsp.lsp-read-file-text-or (& noise-path) "")]
+      [owners-before : i64
+        (sem_tests.compiler-semantic-source-index-live-owner-count)]
+      (match (sem_tests.compiler-check-source-index-with-roots-and-cfg
+        (string.copy (& shared-path))
+        (string.copy (& shared-text))
+        (lsp_svec.new)
+        (lsp_tests.lsp-test-default-cfgs))
+        [(Ok _ shared-index)
+          (match (sem_tests.compiler-check-source-index-with-roots-and-cfg
+            (string.copy (& open-path))
+            (string.copy (& open-text))
+            (lsp_svec.new)
+            (lsp_tests.lsp-test-default-cfgs))
+            [(Ok _ open-index)
+              (lsp-workspace-semantic-cache-compaction-with-open
+                owners-before
+                shared-path
+                shared-text
+                open-path
+                open-text
+                closed-path
+                closed-text
+                noise-path
+                noise-text
+                shared-index
+                open-index)]
+            [(Partial _ partial)
+              (sem.compiler-semantic-source-index-release! (&mut partial))
+              (sem.compiler-semantic-source-index-release! (&mut shared-index))
+              (lsp.lsp-frame-fresh-session-reset!)
+              false]
+            [(Err _)
+              (sem.compiler-semantic-source-index-release! (&mut shared-index))
+              (lsp.lsp-frame-fresh-session-reset!)
+              false])]
+        [(Partial _ partial)
+          (sem.compiler-semantic-source-index-release! (&mut partial))
+          (lsp.lsp-frame-fresh-session-reset!)
+          false]
+        [(Err _)
+          (lsp.lsp-frame-fresh-session-reset!)
+          false]))))
+
 (test
   lsp-workspace-semantic-cache
   (unless
@@ -568,3 +791,9 @@
   (unless
     (lsp-workspace-semantic-cache-overlay-smoke-ok?)
     (io.panic "lsp-workspace-semantic-cache-overlay failed")))
+
+(test
+  lsp-workspace-semantic-cache-compaction
+  (unless
+    (lsp-workspace-semantic-cache-compaction-ok?)
+    (io.panic "lsp-workspace-semantic-cache-compaction failed")))

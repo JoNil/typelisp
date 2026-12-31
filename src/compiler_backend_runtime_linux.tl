@@ -2,8 +2,6 @@
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_runtime_sanitize as sanitize)
-(import compiler_x64_executable_template as x64_template)
-(import compiler_x64_executable_template_catalog as x64_catalog)
 (import stdlib.str_cat_runtime as str_cat)
 
 ;; `tl_thread_init` maps a zeroed TLS block for the freestanding Linux entry
@@ -362,6 +360,16 @@ tl_alloc_aligned:
   [arena-debug : bool]) : String
   (runtime_common.compiler-backend-runtime-replace-ref
     (str_cat.str-cat
+      (if atomic?
+        ""
+        "    xorl %eax, %eax
+    cmpq %rax, .L_tl_arena_spare(%rip)
+    je .L_tl_arena_make_map
+    xchgq %rax, .L_tl_arena_spare(%rip)
+    testq %rax, %rax
+    jnz .L_tl_arena_make_ready
+.L_tl_arena_make_map:
+")
       "    xorq %rdi, %rdi
     movq $3, %rdx
     movq $0x22, %r10
@@ -371,7 +379,11 @@ tl_alloc_aligned:
     syscall
     testq %rax, %rax
     js ABORT
-    movq %rax, 40(%rax)
+"
+      (if atomic?
+        ""
+        ".L_tl_arena_make_ready:\n")
+      "    movq %rax, 40(%rax)
 "
       (if atomic?
         "    movq $1, 48(%rax)\n"
@@ -445,6 +457,13 @@ PFX_unmap:
               profile
               ""
               ""))
+          (if (and destroy? (not retired?))
+            (runtime_common.compiler-backend-runtime-arena-keep-spare
+              "%rbx"
+              (& (compiler-backend-runtime-usable-end-offset))
+              "0x40000"
+              ".L_tl_arena_destroy_loop")
+            "")
           (if destroy?
             (str_cat.str-cat
               "    push NEXT\n"
@@ -601,8 +620,6 @@ tl_arena_destroy:
     testq %rbx, %rbx
     jz .L_tl_arena_destroy_active_done
     movq 40(%rbx), %r12
-    testq %r12, %r12
-    jz .L_tl_arena_destroy_loop
 "
     (if arena-debug
       "    testq $8, 48(%r12)
@@ -614,11 +631,6 @@ tl_arena_destroy:
 "
       "")
     "    movq 56(%r12), %rbx
-    testq %rbx, %rbx
-    jnz .L_tl_arena_destroy_head_ready
-    movq %r12, %rbx
-.L_tl_arena_destroy_head_ready:
-.L_tl_arena_destroy_retired_ready:
     movq 32(%r12), %r12
 "
     (linux-unmap-loop true false profile)
@@ -788,13 +800,8 @@ tl_region_reset:
     xorq %rbx, %rbx
     testq %r8, %r8
     jz .L_tl_region_reset_done
-    movq %r8, %r10
+    movq 40(%r8), %r10
     movq 56(%r10), %r8
-    testq %r8, %r8
-    jnz .L_tl_region_reset_all_head_ready
-    movq %r10, %r8
-.L_tl_region_reset_all_head_ready:
-.L_tl_region_reset_all_retired_ready:
     movq 32(%r10), %rbx
 "
     (linux-unmap-loop false false profile)
@@ -1197,23 +1204,10 @@ tl_alloc_zeroed:
     .size tl_alloc_zeroed, . - tl_alloc_zeroed
 "))
 
-(define (compiler-backend-runtime-linux-render
-  [closed : bool]
-  [enabled : bool]
-  [id : x64_template.CompilerX64ExecutableTemplateId]
-  [text : String]) : String
-  (if enabled
-    (let
-      [body : String
-        (x64_catalog.compiler-x64-template-render-assembly id (LinuxX64) text)]
-      (if closed
-        (match id
-          [(or (LinuxRuntimeMemcpy) (LinuxRuntimeArrayZero) (LinuxRuntimeArena)
-               (LinuxRuntimeAlloc) (LinuxRuntimeAllocSize))
-            (runtime_prune.optional-bundle body)]
-          [_ body])
-        body))
-    ""))
+(define (compiler-backend-runtime-bundle [marked? : bool] [text : String]) : String
+  (if marked?
+    (runtime_prune.optional-bundle text)
+    text))
 
 (define (compiler-backend-runtime-functions-for-executable
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
@@ -1222,140 +1216,88 @@ tl_alloc_zeroed:
   (let
     [profile : bool features.profile]
     [arena-debug : bool features.arena-debug]
+    [sanitize? : bool
+      (runtime_common.compiler-backend-runtime-features-leaf? features 64)]
+    [plain? : bool (and closed (not (or profile arena-debug)))]
     [compact? : bool
       (and
         opt-size?
         (not
           (or profile arena-debug features.backtrace features.startup-profile))
-        (not
-          (runtime_common.compiler-backend-runtime-features-leaf? features 64)))]
+        (not sanitize?))]
     [debug-text : bool
       (runtime_common.compiler-backend-runtime-arena-debug-text? arena-debug)]
     (str_cat.str-cat
-      (compiler-backend-runtime-linux-render
+      (compiler-backend-runtime-bundle
         closed
-        true
-        (LinuxRuntimeMemcpy)
         (compiler-backend-runtime-memcpy-functions))
-      (compiler-backend-runtime-linux-render
+      (if (runtime_common.compiler-backend-runtime-features-leaf? features 4)
+        (compiler-backend-runtime-copy-fwd-functions)
+        "")
+      (if (runtime_common.compiler-backend-runtime-features-leaf? features 8)
+        (compiler-backend-runtime-copy8-fwd-functions)
+        "")
+      (if (runtime_common.compiler-backend-runtime-features-leaf? features 1)
+        (compiler-backend-runtime-memchr-functions)
+        "")
+      (compiler-backend-runtime-bundle
         closed
-        (runtime_common.compiler-backend-runtime-features-leaf? features 4)
-        (LinuxRuntimeCopyFwd)
-        (compiler-backend-runtime-copy-fwd-functions))
-      (compiler-backend-runtime-linux-render
-        closed
-        (runtime_common.compiler-backend-runtime-features-leaf? features 8)
-        (LinuxRuntimeCopy8Fwd)
-        (compiler-backend-runtime-copy8-fwd-functions))
-      (compiler-backend-runtime-linux-render
-        closed
-        (runtime_common.compiler-backend-runtime-features-leaf? features 1)
-        (LinuxRuntimeMemchr)
-        (compiler-backend-runtime-memchr-functions))
-      (compiler-backend-runtime-linux-render
-        closed
-        true
-        (LinuxRuntimeArrayZero)
         (compiler-backend-runtime-array-zero-functions))
-      (compiler-backend-runtime-linux-render
-        closed
-        (runtime_common.compiler-backend-runtime-features-leaf? features 16)
-        (LinuxRuntimeMemFill8)
-        (compiler-backend-runtime-mem-fill8-functions))
-      (compiler-backend-runtime-linux-render
-        closed
-        (runtime_common.compiler-backend-runtime-features-leaf? features 2)
-        (LinuxRuntimeTlciImage)
-        (compiler-backend-runtime-tlci-entry-functions))
-      (compiler-backend-runtime-linux-render
-        closed
-        features.tlci-macro-entry
-        (LinuxRuntimeTlciMacro)
-        (compiler-backend-runtime-tlci-macro-entry-functions))
-      (compiler-backend-runtime-linux-render
-        closed
-        features.backtrace
-        (LinuxRuntimeBacktrace)
-        (compiler-backend-runtime-backtrace-functions))
-      (compiler-backend-runtime-linux-render
-        closed
-        true
-        (x64_catalog.compiler-x64-template-with-sanitizer
-          (x64_catalog.compiler-x64-template-select-four
-            (LinuxRuntimeArena)
-            (LinuxRuntimeArenaDebug)
-            (LinuxRuntimeArenaProfile)
-            (LinuxRuntimeArenaProfileDebug)
-            profile
-            arena-debug)
-          (runtime_common.compiler-backend-runtime-features-leaf? features 64))
-        (if (runtime_common.compiler-backend-runtime-features-leaf? features 64)
+      (if (runtime_common.compiler-backend-runtime-features-leaf? features 16)
+        (compiler-backend-runtime-mem-fill8-functions)
+        "")
+      (if (runtime_common.compiler-backend-runtime-features-leaf? features 2)
+        (compiler-backend-runtime-tlci-entry-functions)
+        "")
+      (if features.tlci-macro-entry
+        (compiler-backend-runtime-tlci-macro-entry-functions)
+        "")
+      (if features.backtrace
+        (compiler-backend-runtime-backtrace-functions)
+        "")
+      (compiler-backend-runtime-bundle
+        (and plain? (not sanitize?))
+        (if sanitize?
           (sanitize.runtime-sanitize-linux-arena
             (compiler-backend-runtime-linux-arena-functions profile debug-text))
           (compiler-backend-runtime-linux-arena-functions profile debug-text)))
-      (compiler-backend-runtime-linux-render
-        closed
-        profile
-        (LinuxRuntimeProfile)
-        (runtime_common.compiler-backend-runtime-profile-functions false))
-      (compiler-backend-runtime-linux-render
-        closed
-        features.startup-profile
-        (CommonStartupProfile)
-        (runtime_common.compiler-backend-runtime-startup-profile-functions true))
-      (compiler-backend-runtime-linux-render
-        closed
+      (if profile
+        (runtime_common.compiler-backend-runtime-profile-functions false)
+        "")
+      (if features.startup-profile
+        (runtime_common.compiler-backend-runtime-startup-profile-functions true)
+        "")
+      (if features.alloc
+        (compiler-backend-runtime-bundle
+          plain?
+          (str_cat.str-cat
+            (compiler-backend-runtime-linux-alloc-functions-base
+              profile
+              debug-text)
+            (compiler-backend-runtime-linux-aligned-alloc-functions-base)
+            (if compact?
+              (compiler-backend-runtime-linux-compact-alloc-zeroed)
+              (compiler-backend-runtime-linux-alloc-zeroed-functions profile))
+            (compiler-backend-runtime-linux-alloc-tail-functions profile)))
+        "")
+      (if (and
         features.alloc
-        (x64_catalog.compiler-x64-template-select-four
-          (if compact?
-            (LinuxRuntimeAllocSize)
-            (LinuxRuntimeAlloc))
-          (LinuxRuntimeAllocDebug)
-          (LinuxRuntimeAllocProfile)
-          (LinuxRuntimeAllocProfileDebug)
-          profile
-          arena-debug)
-        (str_cat.str-cat
-          (compiler-backend-runtime-linux-alloc-functions-base
-            profile
-            debug-text)
-          (compiler-backend-runtime-linux-aligned-alloc-functions-base)
-          (if compact?
-            (compiler-backend-runtime-linux-compact-alloc-zeroed)
-            (compiler-backend-runtime-linux-alloc-zeroed-functions profile))
-          (compiler-backend-runtime-linux-alloc-tail-functions profile)))
-      (compiler-backend-runtime-linux-render
-        closed
-        (and
-          features.alloc
-          (runtime_common.compiler-backend-runtime-features-leaf? features 32))
-        (LinuxRuntimeGlobalAlloc)
+        (runtime_common.compiler-backend-runtime-features-leaf? features 32))
         (runtime_common.compiler-backend-runtime-global-alloc-functions
           (compiler-backend-current-arena-load "%r13")
           (compiler-backend-current-arena-store "%rbx")
           (compiler-backend-current-arena-store "%r13")
-          true))
-      (compiler-backend-runtime-linux-render
-        closed
-        features.region-mark
-        (LinuxRuntimeRegionMark)
-        (compiler-backend-runtime-region-mark-functions))
-      (compiler-backend-runtime-linux-render
-        closed
-        features.region-reset
-        (x64_catalog.compiler-x64-template-with-sanitizer
-          (x64_catalog.compiler-x64-template-select-four
-            (LinuxRuntimeRegionReset)
-            (LinuxRuntimeRegionResetDebug)
-            (LinuxRuntimeRegionResetProfile)
-            (LinuxRuntimeRegionResetProfileDebug)
-            profile
-            arena-debug)
-          (runtime_common.compiler-backend-runtime-features-leaf? features 64))
-        (if (runtime_common.compiler-backend-runtime-features-leaf? features 64)
+          true)
+        "")
+      (if features.region-mark
+        (compiler-backend-runtime-region-mark-functions)
+        "")
+      (if features.region-reset
+        (if sanitize?
           (sanitize.runtime-sanitize-linux-reset
             (compiler-backend-runtime-region-reset-functions profile debug-text))
-          (compiler-backend-runtime-region-reset-functions profile debug-text))))))
+          (compiler-backend-runtime-region-reset-functions profile debug-text))
+        ""))))
 
 (define (compiler-backend-runtime-externs
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]) : String

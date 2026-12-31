@@ -185,7 +185,7 @@
     arr))
 
 ;; Bitmask of packable params: kind in {1, 2}, distinct var IDs, never redefined
-;; or addr-taken in `blocks`.
+;; or lent in `blocks`.
 (define (ipa-pack-compute-packable-mask
   [bases : i64]
   [params : (& params ir.CompilerIrParamSeq)]
@@ -228,7 +228,7 @@
                         mask
                         (bit-not (ipa-mask-bit (array-ref var-to-p dst))))))
                   (match instr
-                    [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
+                    [(Lend _ (Var src) _)
                       (when
                         (and
                           (>= src 0)
@@ -1298,7 +1298,7 @@
       1
       0)))
 
-;; Per-var single-def block map: -3 unseen, -2 multi/addr-taken, -1 param, >=0 blk.
+;; Per-var single-def block map: -3 unseen, -2 multi/lent, -1 param, >=0 blk.
 (define (ipa-build-def-blocks
   [params : (& params ir.CompilerIrParamSeq)]
   [vars : i64]
@@ -1334,7 +1334,7 @@
                         b
                         -2)))
                   (match instr
-                    [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
+                    [(Lend _ (Var src) _)
                       (when
                         (and (>= src 0) (< src vars))
                         (set! (array-ref def-blk src) -2))]
@@ -2101,7 +2101,7 @@
     [mask : i64 (array-ref plan.fn-mask f)]
     [slot-count : i64 (array-ref plan.fn-slot-count f)]
     [is-loop-kind? : bool (= (array-ref plan.fn-kind f) ipa-pack-kind-loop)]
-    [addr-taken : (__tl_dyn-array bool) (__tl_make-array bool (+ vars 1))]
+    [lent : (__tl_dyn-array bool) (__tl_make-array bool (+ vars 1))]
     [def-count : (__tl_dyn-array i64) (__tl_make-array i64 (+ vars 1))]
     [single-def : (__tl_dyn-array bool) (__tl_make-array bool (+ vars 1))]
     [loop-has-call : (__tl_dyn-array bool)
@@ -2124,7 +2124,7 @@
       (let
         [pv : i64 (ipa-pack-param-var new-params p)]
         (when (and (>= pv 0) (< pv vars)) (set! (array-ref def-count pv) 2))))
-    ;; Pass A: calls per loop, addr-taken vars, and per-var def-count.
+    ;; Pass A: calls per loop, lent vars, and per-var def-count.
     (match body
       [(Array seq)
         (for [b (iterator.range 0 seq.len)]
@@ -2148,10 +2148,10 @@
                         (set! (array-ref loop-has-call cur-l) true)
                         (set! cur-l (array-ref cfg.loop-parent cur-l)))))
                   (match instr
-                    [(or (AddrOf _ src _ _) (Lend _ (Var src) _))
+                    [(Lend _ (Var src) _)
                       (when
                         (and (>= src 0) (< src vars))
-                        (set! (array-ref addr-taken src) true))]
+                        (set! (array-ref lent src) true))]
                     [_ unit])))]))])
     ;; Pass B: effective use blocks (Phi inputs attribute use to pred).
     (match body
@@ -2220,7 +2220,7 @@
                                     (>= dst 0)
                                     (< dst vars)
                                     (= (array-ref def-count dst) 1)
-                                    (not (array-ref addr-taken dst)))
+                                    (not (array-ref lent dst)))
                                   (ipa-arr-push!
                                     IpaWordSite
                                     word-sites
@@ -2313,8 +2313,8 @@
     (for [v (iterator.range 0 vars)]
       (set!
         (array-ref single-def v)
-        (and (= (array-ref def-count v) 1) (not (array-ref addr-taken v)))))
-    ;; Direct var substitution ONLY for single-def non-param non-addr-taken dst.
+        (and (= (array-ref def-count v) 1) (not (array-ref lent v)))))
+    ;; Direct var substitution ONLY for single-def non-param non-lent dst.
     (for [k (iterator.range 0 ws-len)]
       (let
         [ws (& (array-ref word-sites k))]
@@ -3007,15 +3007,7 @@
       (let
         [out : ir.CompilerIrInstrBuilder
           (ir.compiler-ir-instr-builder-with-capacity (+ instrs.len 8))]
-        [has-term? : bool
-          (and
-            (> instrs.len 0)
-            (ir.compiler-ir-instr-terminator?
-              (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))))]
-        [body-end : i64
-          (if has-term?
-            (- instrs.len 1)
-            instrs.len)]
+        [body-end : i64 (- instrs.len 1)]
         (when
           (= b 0)
           (for [g (iterator.range 0 group-count)]
@@ -3084,12 +3076,10 @@
                             rep-args)]
                         [_ unit])])]))
             (set! g (array-ref group-next g))))
-        (when
-          has-term?
-          (ir.compiler-ir-instr-builder-push!
-            (&mut out)
-            (ir.clone-compiler-ir-instr
-              (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1)))))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut out)
+          (ir.clone-compiler-ir-instr
+            (ir.compiler-ir-instr-seq-borrow instrs body-end)))
         (ir.CompilerIrBlock.Block lbl (ir.compiler-ir-instr-builder-to-seq out)))]))
 
 (defenum IpaCallerRewrite

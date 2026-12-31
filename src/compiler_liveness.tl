@@ -1463,39 +1463,37 @@
     [(Block _ instrs)
       (let
         [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-        (if (<= count 0)
-          Nil
-          (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
-            [(Jump target)
+        (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
+          [(Jump target)
+            (let
+              [items : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+              (set! (array-ref items 0) target)
+              (Dense items 1))]
+          [(or (Branch _ true-label false-label)
+               (TotalEnumBranch _ true-label false-label))
+            (if (= true-label false-label)
               (let
                 [items : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-                (set! (array-ref items 0) target)
-                (Dense items 1))]
-            [(or (Branch _ true-label false-label)
-                 (TotalEnumBranch _ true-label false-label))
-              (if (= true-label false-label)
-                (let
-                  [items : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-                  (set! (array-ref items 0) true-label)
-                  (Dense items 1))
-                (let
-                  [items : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-                  (set! (array-ref items 0) true-label)
-                  (set! (array-ref items 1) false-label)
-                  (Dense items 2)))]
-            [(Switch _ _ cases default-label _)
-              (compiler-live-switch-case-successors
+                (set! (array-ref items 0) true-label)
+                (Dense items 1))
+              (let
+                [items : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+                (set! (array-ref items 0) true-label)
+                (set! (array-ref items 1) false-label)
+                (Dense items 2)))]
+          [(Switch _ _ cases default-label _)
+            (compiler-live-switch-case-successors
+              (compiler-live-label-set-cons default-label Nil)
+              (& cases))]
+          [(TotalEnumSwitch _ _ cases default-label trap-label)
+            (compiler-live-switch-case-successors
+              (if (= trap-label (ir.compiler-ir-label-none))
                 (compiler-live-label-set-cons default-label Nil)
-                (& cases))]
-            [(TotalEnumSwitch _ _ cases default-label trap-label)
-              (compiler-live-switch-case-successors
-                (if (= trap-label (ir.compiler-ir-label-none))
+                (compiler-live-label-set-insert
                   (compiler-live-label-set-cons default-label Nil)
-                  (compiler-live-label-set-insert
-                    (compiler-live-label-set-cons default-label Nil)
-                    trap-label))
-                (& cases))]
-            [_ Nil])))]))
+                  trap-label))
+              (& cases))]
+          [_ Nil]))]))
 
 (define (compiler-live-label-id-map-get
   [ids : (& ids CompilerLiveLabelMap)]
@@ -1869,14 +1867,12 @@
       [(Block label instrs)
         (let
           [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-          (if (<= count 0)
-            true
-            (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
-              [(Jump target) (!= target label)]
-              [(or (Branch _ t f) (TotalEnumBranch _ t f))
-                (and (!= t label) (!= f label))]
-              [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) false]
-              [_ true])))])))
+          (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
+            [(Jump target) (!= target label)]
+            [(or (Branch _ t f) (TotalEnumBranch _ t f))
+              (and (!= t label) (!= f label))]
+            [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) false]
+            [_ true]))])))
 
 (define (compiler-live-analyze-function [func : (& ir.CompilerIrFunction)]) : CompilerFunctionLiveness
   (match func

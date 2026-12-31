@@ -3294,7 +3294,7 @@
       [else 0])))
 
 (define compiler-ir-smoke-operand-sample-count : i64
-  56)
+  57)
 
 ;; 0, or 100 * the sample index plus the failed check.
 (define (compiler-ir-smoke-operand-api-failure) : i64
@@ -3555,6 +3555,15 @@
         (operand-var 11)
         (operand-var 12)
         (F64))]
+    [(= index 57)
+      (compiler_ir_types.ir-instr-vector-convert
+        1
+        (operand-var 10)
+        (Some (operand-var 11))
+        0
+        4
+        (I64)
+        (I32))]
     [else (Jump 0)]))
 
 (define (compiler-ir-smoke-operand-expect [index : i64]) : String
@@ -3615,6 +3624,7 @@
     [(= index 54) " D10 | dst -1 | succ 72 73 70 71"]
     [(= index 55) " V10 M11 | dst 1 | succ"]
     [(= index 56) " S10 S11 S12 | dst 1 | succ | typed"]
+    [(= index 57) " V10 V11 | dst 1 | succ"]
     [else ""]))
 
 ;; Exhaustive variant-to-sample table: a new `CompilerIrInstr` case does not
@@ -3675,6 +3685,7 @@
     [(compiler_ir_types.CompilerIrInstr.PredicatedLoad _) 27]
     [(compiler_ir_types.CompilerIrInstr.GatherLoad _) 28]
     [(compiler_ir_types.CompilerIrInstr.VectorShuffle _) 29]
+    [(compiler_ir_types.CompilerIrInstr.VectorConvert _) 57]
     [(compiler_ir_types.CompilerIrInstr.CallIndirect _) 38]
     [(compiler_ir_types.CompilerIrInstr.CallIndirectC _) 39]
     [(compiler_ir_types.CompilerIrInstr.SpmdCall _) 42]))
@@ -3737,6 +3748,7 @@
     [(compiler_ir_types.CompilerIrInstr.PredicatedLoad _) true]
     [(compiler_ir_types.CompilerIrInstr.GatherLoad _) true]
     [(compiler_ir_types.CompilerIrInstr.VectorShuffle _) true]
+    [(compiler_ir_types.CompilerIrInstr.VectorConvert _) true]
     [(compiler_ir_types.CompilerIrInstr.CallIndirect _) true]
     [(compiler_ir_types.CompilerIrInstr.CallIndirectC _) true]
     [(compiler_ir_types.CompilerIrInstr.SpmdCall _) true]))
@@ -3745,7 +3757,7 @@
 ;; call-argument forms, a wide phi, mixed SPMD arguments, repeated ids, symbol
 ;; operands beside constants and AddrOf's storage operand.
 (define compiler-ir-smoke-extra-sample-count : i64
-  18)
+  19)
 
 (define (compiler-ir-smoke-operand-mixed-call-slots) : (__tl_dyn-array
     compiler_ir_types.CompilerIrValue)
@@ -3867,6 +3879,15 @@
     [(= index 16) (StoreOwned (GlobalAddr 307) (Function 308) (I64))]
     [(= index 17) (compiler_ir_types.ir-gep 1 (Function 309) (I64 3) (I64))]
     [(= index 18) (AddrOf 1 65 2 (I64))]
+    [(= index 19)
+      (compiler_ir_types.ir-instr-vector-convert
+        1
+        (Var 66)
+        (No)
+        1
+        4
+        (Bool)
+        (Bool))]
     [else (Jump 0)]))
 
 (define (compiler-ir-smoke-operand-extra-uses-expect [index : i64]) : String
@@ -3889,6 +3910,7 @@
     [(= index 16) " Aa307 Sf308"]
     [(= index 17) " Af309"]
     [(= index 18) ""]
+    [(= index 19) " Vv66"]
     [else ""]))
 
 (define (compiler-ir-smoke-operand-extra-var-ids-expect [index : i64]) : String
@@ -3911,6 +3933,7 @@
     [(= index 16) ""]
     [(= index 17) ""]
     [(= index 18) ""]
+    [(= index 19) " 66"]
     [else ""]))
 
 (define (compiler-ir-smoke-operand-extra-symbols-expect [index : i64]) : String
@@ -3933,6 +3956,7 @@
     [(= index 16) " Aa307 Sf308"]
     [(= index 17) " Af309"]
     [(= index 18) ""]
+    [(= index 19) ""]
     [else ""]))
 
 (define (compiler-ir-smoke-operand-use-kind-letter
@@ -4567,7 +4591,13 @@
         (compiler_ir_types.compiler-ir-test-symbol "fact_loop")
         (compiler_ir_types.compiler-ir-call-args-two (Var 3) (I64 1))
         (I64))
-      ControlFlow)
+      Unknown)
+    (compiler-ir-effect-is?
+      (TailCallIndirect
+        (Var 2)
+        (compiler_ir_types.compiler-ir-call-args-two (Var 3) (I64 1))
+        (compiler_ir_types.ir-type-pack (ast.AstType.Func 11 22)))
+      Unknown)
     (compiler-ir-effect-is?
       (Jump (compiler_ir_types.compiler-ir-label "done"))
       ControlFlow)
@@ -4723,7 +4753,7 @@
   (and
     (string.eq
       (compiler-ir-smoke-instr-fault-rows)
-      "NNNNNNNNKNNNNNNNNNNNNNNNNNNNKNNNNNNCCCCCCCCNNNNNNNNCNNNN")
+      "NNNNNNNNKNNNNNNNNNNNNNNNNNNNKNNNNNNCCCCCCCCNNNNNNNNCNNNNN")
     (string.eq (compiler-ir-smoke-binop-fault-rows) "NNNOOOONNNNNNNNNNNNNOO")
     ;; A vector operator carries the scalar operator's row.
     (string.eq
@@ -4822,6 +4852,26 @@
       (MaskBinOp 4 (Or) (Var 3) (Var 3) 4)
       "  %4 = mask_or %3, %3 lanes 4")
     (compiler-ir-renders-as? (MaskNot 5 (Var 4) 4) "  %5 = mask_not %4 lanes 4")
+    (compiler-ir-renders-as?
+      (compiler_ir_types.ir-instr-vector-convert
+        5
+        (Var 4)
+        (Some (Var 3))
+        0
+        8
+        (I64)
+        (I32))
+      "  %5 = vector_convert %4, %3 lanes 8 : i64 to i32")
+    (compiler-ir-renders-as?
+      (compiler_ir_types.ir-instr-vector-convert
+        5
+        (Var 4)
+        (No)
+        1
+        4
+        (Bool)
+        (Bool))
+      "  %5 = vector_convert %4 half 1 lanes 4 : bool to bool")
     (compiler-ir-renders-as?
       (MaskReduce 9 (Any) (Var 5) 4)
       "  %9 = mask_reduce_any %5 lanes 4")
@@ -6557,6 +6607,7 @@
     [(PredicatedLoad p) p.dst]
     [(GatherLoad p) p.dst]
     [(VectorShuffle p) p.dst]
+    [(VectorConvert p) p.dst]
     [(CallIndirect p) p.dst]
     [(CallIndirectC p) p.dst]
     [(SpmdCall p)

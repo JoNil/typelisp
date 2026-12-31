@@ -124,7 +124,7 @@
     [case-id : i64 0]
     [ok : bool true]
     (gathers-init-offsets! offsets-view)
-    (if (or (= width 1) (= width 8) (= width 16))
+    (if (or (= width 1) (= width 4) (= width 8) (= width 16))
       unit
       (set! ok false))
     (while (and ok (< case-id 7))
