@@ -7128,8 +7128,8 @@
               (& snapshot))
               [(Ok (I64)) true]
               [_ false])
-            (tc_core.tc-type-env-scoped-carrier-cleanup-owner-active?
-              (& snapshot)
+            (tc_core.tc-cleanup-owner-active-id?
+              (tc_core.tc-type-env-scoped-carrier-env (& snapshot))
               _resource-id)
             (tc-type-env-scoped-carrier-ordinary-arena-owner-active?
               (& snapshot)
