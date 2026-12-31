@@ -164952,18 +164952,13 @@
             [(ResultTcField.Err _) (return empty)])]
         ;; A field of a view is itself a view (a Copy part of the view's
         ;; copy, or a view of a move-only part); a part a view cannot tag
-        ;; keeps the struct unshaped. A container whose class carries no loan
-        ;; (an arena region tag, which the graph erases) is the owned struct,
-        ;; whose parts are its own (#9509).
+        ;; keeps the struct unshaped.
         [field-ty : ast.AstType
           (tc-project-from-region-container (deref container) selected.type)]
         [_view-part : unit
           (when
             (and
               view?
-              (match container
-                [(ast.AstType.Region _ _) true]
-                [_ false])
               (not (tc-type-copyable-ref? ctx (& field-ty)))
               (not
                 (tc-selected-view-type?
@@ -165114,8 +165109,17 @@
       (match (typed.typed-type-value-at! store lease container)
         [(typed.TypedTypeValueResult.Ok value) (tc-resolve-type ctx value)]
         [(typed.TypedTypeValueResult.Err _) ast.AstType.Never])]
-    ;; Whether the container's class carries loans (a reference, view or holder).
-    [view? : bool (> (array-ref table.classes container).reference 0)]
+    ;; Whether the container is a view. An arena's region tag, which the graph
+    ;; erases, makes none: the value there is the owned struct, whose parts are
+    ;; its own (#9509), also when it holds loans (#12965).
+    [view? : bool
+      (and
+        (> (array-ref table.classes container).reference 0)
+        (or
+          (= (array-ref store.types container).view (typed.typed-view-loan))
+          (match (tc-selected-canonical-type-in ctx (& table.arena-regions) ty)
+            [(ast.AstType.Region _ _) true]
+            [_ false])))]
     ;; A region-tagged view of a struct has the struct's fields as views.
     [stripped : ast.AstType (tc-selected-layout-type ctx (& ty))]
     (match stripped
