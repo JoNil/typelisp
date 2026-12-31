@@ -7337,10 +7337,12 @@
   [path : String]
   [module : (& str)]) : String
   (if (and
-    (lower-normalized-paths-equal? lower-state entry-path (& path))
-    (not (load.compiler-load-file-imported-from-root? (& path))))
-    path
-    (load.compiler-load-stdlib-decl-path path module)))
+    (load.compiler-load-file-stdlib? (& path))
+    (or
+      (not (lower-normalized-paths-equal? lower-state entry-path (& path)))
+      (load.compiler-load-file-imported-from-root? (& path))))
+    (load.compiler-load-stdlib-decl-path path module)
+    path))
 
 (define (lower-module-id
   [lower-state : CompilerLowerState]

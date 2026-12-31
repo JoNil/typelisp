@@ -6385,6 +6385,10 @@
 (define (compiler-load-bundled? [p : (& str)]) : bool
   (compiler-load-file-has? (& compiler-load-active-session-state) p 1))
 
+;; Whether PATH has a stdlib name, `stdlib/<suffix>`.
+(define (compiler-load-file-stdlib? [p : (& str)]) : bool
+  (compiler-load-file-has? (& compiler-load-active-session-state) p 2))
+
 ;; Whether an import of this load resolved PATH from a stdlib root.
 (define (compiler-load-file-imported-from-root? [p : (& str)]) : bool
   (let
