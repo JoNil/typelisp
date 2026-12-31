@@ -157165,9 +157165,71 @@
     (and (>= scope-id 1024) (< scope-id 2048))
     (and (>= scope-id 3072) (< scope-id 4096))))
 
+;; Bind DECL on ENV as a splice of its own would, but leave its cache layer to
+;; `macro-decl-output-close-layer`: the bindings of one publishing step share
+;; it, and only the first of them (`open?` false) resolves the layers below. A
+;; global of inferred type is typed in ENV, so it closes the layer at once.
+(define (macro-decl-output-bind-settled-decl!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [open? : (&mut bool)]
+  [decl : (& ast.AstDecl)]
+  [module-id : i64]) : ResultTcEnv
+  (let
+    [splice : ast.AstDeclList
+      (ast.ast-decl-list-singleton (ast.clone-ast-decl decl))]
+    [empty-paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+    [start-slot : i64 (tc-pending-globals-count env)]
+    (tc-job-state-clear-top-env-error-diag! (tc-context-job-state ctx))
+    (unless
+      (deref open?)
+      (tc-top-env-reresolve-caches! ctx env)
+      (set! (deref open?) true))
+    (tc-pending-globals-set-ready! env false)
+    (let
+      [bound : ResultTcEnv
+        (tc-build-top-env-list-explicit-in-module
+          ctx
+          (& splice)
+          (& empty-paths)
+          env
+          (tc-env-key-name-text module-id)
+          module-id)]
+      (tc-pending-globals-set-ready! env true)
+      (match bound
+        [(Err message) (Err message)]
+        [(Ok next-env)
+          (if (= (tc-pending-globals-count next-env) start-slot)
+            (Ok next-env)
+            (let
+              [closed : TcTypeEnv
+                (try
+                  (macro-decl-output-close-layer
+                    ctx
+                    next-env
+                    (& splice)
+                    start-slot))]
+              (set! (deref open?) false)
+              (Ok closed)))]))))
+
+;; Put the open bindings of ENV under one cache layer and type the inferred
+;; globals of SPLICE, whose slots begin at START-SLOT.
+(define (macro-decl-output-close-layer
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [splice : (& ast.AstDeclList)]
+  [start-slot : i64]) : ResultTcEnv
+  (tc-pending-globals-resolve-range!
+    ctx
+    (tc-env-with-cache-layer-over-explicit env)
+    (parser.compiler-parse-decl-list-storage-key splice)
+    splice.offset
+    start-slot))
+
 (define (macro-decl-output-sync-settled-decl!
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [open? : (&mut bool)]
   [decl : (& ast.AstDecl)]
   [module-id : i64]) : ResultTcEnv
   (let
@@ -157238,12 +157300,7 @@
                 decl))))))
     (if macro?
       (Ok env)
-      (tc-extend-top-env-for-splice
-        ctx
-        env
-        (& (ast.ast-decl-list-singleton (ast.clone-ast-decl decl)))
-        (tc-env-key-name-text module-id)
-        module-id))))
+      (macro-decl-output-bind-settled-decl! ctx env open? decl module-id))))
 
 (define (macro-caller-deferred-settle-decls!
   [ctx : TcContext]
@@ -157262,6 +157319,7 @@
     [cur-env : TcTypeEnv env]
     [cur-module-id : i64 cbi.compiler-builtin-id-fix-empty]
     [any-changed : bool false]
+    [open? : bool false]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (match (ast.ast-decl-list-unwrapped-ref-at decls index)
         [(Module next) (set! cur-module-id next)]
@@ -157301,10 +157359,20 @@
                   (match (macro-decl-output-sync-settled-decl!
                     ctx
                     cur-env
+                    (&mut open?)
                     (& (array-ref decls.slots (+ decls.offset index)))
                     cur-module-id)
                     [(Ok next-env) (set! cur-env next-env)]
                     [(Err _) unit])))))]))
+    (when
+      open?
+      (match (macro-decl-output-close-layer
+        ctx
+        cur-env
+        (& (ast.ast-decl-list-new))
+        (tc-pending-globals-count cur-env))
+        [(Ok next-env) (set! cur-env next-env)]
+        [(Err _) unit]))
     (when
       any-changed
       (tc-ctfe-env-retry-layouts! ctx)
@@ -158407,6 +158475,7 @@
     [entry : i64 (deref next)]
     [count : i64 (/ (effect_words.len deferred) 3)]
     [stuck? : bool false]
+    [open? : bool false]
     (while (< entry count)
       (let
         [scope : i64 (effect_words.get deferred (+ (* entry 3) 2) -1)]
@@ -158471,12 +158540,19 @@
                     (macro-decl-output-sync-settled-decl!
                       ctx
                       env
+                      (&mut open?)
                       (& (array-ref emitted.slots slot))
                       module-id)))))))
         (when (not stuck?) (set! (deref next) (+ entry 1)))
         (set! entry (+ entry 1))))
     (when any-type? (tc-ctfe-env-retry-layouts! ctx))
-    (Ok env)))
+    (if open?
+      (macro-decl-output-close-layer
+        ctx
+        env
+        (& (ast.ast-decl-list-new))
+        (tc-pending-globals-count env))
+      (Ok env))))
 
 (define (macro-decl-output-enter-and-settle!
   [ctx : TcContext]
