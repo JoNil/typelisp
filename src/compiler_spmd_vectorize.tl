@@ -16,6 +16,7 @@
 ;; raw pointer, which the caller sorts out.
 ;;
 ;; A loop this module does not cover is `Unsupported`, and nothing of it is emitted.
+(import stdlib.hashmap)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.vector)
@@ -25,6 +26,7 @@
 (import compiler_owned_view as owned_view)
 (import compiler_spmd_logical_gang as spmd_gang)
 (import compiler_spmd_numeric_policy as numeric)
+(import (hashmap.hashmap i64 i64) as key_map)
 
 ;; BLOCKS are the loop's header and its body in textual order, INDEX its variable, and
 ;; FIRST-VAR the first variable that lowering the loop made. TAIL-MASKS says whether the
@@ -73,7 +75,8 @@
   (Mask ir.CompilerIrValue))
 
 ;; An instruction whose result is the same in every gang. It runs once before the loop,
-;; if something needs it. ALWAYS says that every iteration runs it.
+;; if something needs it. ALWAYS says that every iteration runs it. OLDER is the
+;; definition before it with the same operands, or -1.
 (defstruct UniformDef
   (instr ir.CompilerIrInstr)
   (var i64)
@@ -81,7 +84,8 @@
   (used bool)
   (emitted bool)
   ;; The variable that has the value again in the masked tail, or -1.
-  (tail i64))
+  (tail i64)
+  (older i64))
 
 ;; Element SHIFT + OFFSET from the index is compared with LENGTH. If UNIFORM, the
 ;; variable or constant INDEX is, instead.
@@ -101,7 +105,8 @@
   (store bool)
   (masked bool))
 
-;; The lanes that a load or a store left in VALUE, while no store changes them.
+;; The lanes of a load that VALUE still has: no store to an array that may be the one
+;; behind DATA came after it. One array can have several data pointers.
 (defstruct Loaded
   (data i64)
   (shift i64)
@@ -114,20 +119,23 @@
 (import (vector.vector Access core) as access_vec)
 (import (vector.vector Loaded core) as loaded_vec)
 
-;; The packed operation X OP Y of the gang, whose result is VAR.
+;; The packed operation X OP Y of the gang, whose result is VAR. OLDER is the one before
+;; it with the same operands, or -1.
 (defstruct Computed
   (op ir.CompilerIrBinOp)
   (x ir.CompilerIrValue)
   (y ir.CompilerIrValue)
   (ty ast.AstType)
-  (var i64))
+  (var i64)
+  (older i64))
 
 (import (vector.vector Computed core) as computed_vec)
 
 ;; WHY is the first reason to give up, or empty. MASKED says that the body branches.
 ;; MASKS, YES and NO have the lanes that run each block and that leave it by its first
 ;; and second successor; `No` stands for all lanes. DOMS and POSTDOMS have a bit per
-;; block. SAVED has the stores that put back what the gang replaced so far.
+;; block. SAVED has the stores that put back what the gang replaced so far. UNIFORM-KEYS
+;; and COMPUTED-KEYS lead from the operands to the last definition that has them.
 (defstruct Gangs
   (loop ScalarLoop)
   (why String)
@@ -136,10 +144,12 @@
   (facts (__tl_dyn-array Fact))
   (defines (__tl_dyn-array i64))
   (uniforms uniform_vec.Vec)
+  (uniform-keys key_map.Map)
   (checks check_vec.Vec)
   (accesses access_vec.Vec)
   (loads loaded_vec.Vec)
   (computed computed_vec.Vec)
+  (computed-keys key_map.Map)
   (saved ir.CompilerIrInstrBuilder)
   (guards checked.GuardedArrays)
   (body ir.CompilerIrInstrBuilder)
@@ -247,6 +257,7 @@
       (match b
         [(Bool y) (= x y)]
         [_ false])]
+    [Unit (unit-value? b)]
     [_ false]))
 
 (define (unit-value? [value : (& ir.CompilerIrValue)]) : bool
@@ -267,7 +278,26 @@
     [(I64 n) n]
     [_ other]))
 
+;; A number for the operands X and Y. Other operands may have it too.
+(define (operands-key [x : (& ir.CompilerIrValue)] [y : (& ir.CompilerIrValue)]) : i64
+  (+ (* 1000003 (value-key x)) (value-key y)))
+
+(define (value-key [value : (& ir.CompilerIrValue)]) : i64
+  (match value
+    [(Var var) (* 2 var)]
+    [(I64 n) (+ (* 2 n) 1)]
+    [(F64 bits) (cast bits : i64)]
+    [_ -1]))
+
 ;; --- values that are the same in every lane --------------------------------
+;; The key of the operands that `same-uniform?` compares.
+(define (uniform-key [instr : (& ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(or (Word _ x _ _) (Load _ x _) (Cast _ x _ _) (Splat _ x _ _))
+      (operands-key x (& Unit))]
+    [(or (Gep _ x y _) (BinOp _ _ x y _)) (operands-key x y)]
+    [_ -1]))
+
 ;; Whether A and B compute one value. Their results may differ.
 (define (same-uniform?
   [a : (& ir.CompilerIrInstr)]
@@ -323,14 +353,19 @@
 (define (uniform! [g : (&mut Gangs)] [var : i64] [instr : ir.CompilerIrInstr]) : ir.CompilerIrValue
   (let
     [always : bool (runs-always? g)]
-    (for [i (iterator.range 0 g.uniforms.len)]
+    [key : i64 (uniform-key (& instr))]
+    [older : i64 (key_map.get-value-or (& g.uniform-keys) key -1)]
+    [i : i64 older]
+    (while (>= i 0)
       (when
         (same-uniform? (& (array-ref g.uniforms.slots i).instr) (& instr))
         (when always (set! (array-ref g.uniforms.slots i).always true))
-        (return (Var (array-ref g.uniforms.slots i).var))))
+        (return (Var (array-ref g.uniforms.slots i).var)))
+      (set! i (array-ref g.uniforms.slots i).older))
+    (key_map.insert-ref! (&mut g.uniform-keys) key g.uniforms.len)
     (uniform_vec.push-ref!
       (&mut g.uniforms)
-      (UniformDef instr var always false false -1))
+      (UniformDef instr var always false false -1 older))
     (Var var)))
 
 ;; The definition of VAR in the uniforms, which are in the order of their variables.
@@ -393,7 +428,7 @@
         (set! (array-ref g.uniforms.slots at).emitted true)
         (ir.compiler-ir-instr-builder-push! out def.instr)))))
 
-;; Where a uniform address leads: BYTES from BASE, over constant steps.
+;; Where a uniform address leads: BYTES from BASE, over constant steps of a known size.
 (defstruct Place
   (base ir.CompilerIrValue)
   (bytes i64))
@@ -405,12 +440,11 @@
     (while (>= at 0)
       (match (& (array-ref g.uniforms.slots at).instr)
         [(Gep _ base (I64 n) ty)
-          (set!
-            place
-            (Place
-              base
-              (+ place.bytes (* n (lane-bytes (& (ir.ir-type-unpack ty)))))))
-          (set! at (uniform-at g (var-of (& base))))]
+          (let
+            [size : i64 (lane-bytes (& (ir.ir-type-unpack ty)))]
+            (when (= size 0) (return place))
+            (set! place (Place base (+ place.bytes (* n size))))
+            (set! at (uniform-at g (var-of (& base)))))]
         [_ (set! at -1)]))
     place))
 
@@ -444,6 +478,20 @@
         [(or (Word _ from 0 (ElemPtr _)) (Load _ from (ElemPtr _)))
           (place-of g from)]
         [_ (Place Unit 0)]))))
+
+;; Whether the data pointers A and B may lead to one array: they have one home, or one
+;; of them has none that is known. The header of an array can be read more than once, so
+;; this has to answer whether two accesses meet, not a comparison of the pointers.
+(define (same-array? [g : (& Gangs)] [a : i64] [b : i64]) : bool
+  (or
+    (= a b)
+    (let
+      [x : Place (home-of g a)]
+      [y : Place (home-of g b)]
+      (or
+        (not (outside? g (& x)))
+        (not (outside? g (& y)))
+        (same-place? (& x) (& y))))))
 
 ;; Whether LENGTH is the length of the array behind the data pointer DATA: they are
 ;; the two words of one slice, or stand side by side in the header of one array.
@@ -936,10 +984,20 @@
               (&mut g.saved)
               (lanes-store (& access) old ty))))
         (emit! g (lanes-store (& access) lanes ty))])
+    (forget-loads! g data)))
+
+;; Drop the loads that a store to the array behind DATA may have changed.
+(define (forget-loads! [g : (&mut Gangs)] [data : i64]) : unit
+  (let
+    [kept : i64 0]
     (for [i (iterator.range 0 g.loads.len)]
-      (when
-        (= (array-ref g.loads.slots i).data data)
-        (set! (array-ref g.loads.slots i).data -1)))))
+      (let
+        [load : Loaded (array-ref g.loads.slots i)]
+        (unless
+          (same-array? g load.data data)
+          (set! (array-ref g.loads.slots kept) load)
+          (+= kept 1))))
+    (set! g.loads.len kept)))
 
 ;; Leave the gang for the scalar loop if a lane of BAD that runs the open block is set.
 (define (check-lanes! [g : (&mut Gangs)] [bad : ir.CompilerIrValue]) : unit
@@ -969,10 +1027,6 @@
             (ir.compiler-ir-instr-builder-to-seq instrs)))))
     (end-block! g (Branch (Var any) restore next) next)))
 
-;; Whether A and B may be one array. Both have a home.
-(define (same-array? [g : (& Gangs)] [a : i64] [b : i64]) : bool
-  (or (= a b) (same-place? (& (home-of g a)) (& (home-of g b)))))
-
 ;; A gang runs an access for all of its lanes before the next access, so a pair on one
 ;; element is out of order if the later one is 1 to LANES - 1 elements ahead. Two masked
 ;; stores at different offsets are no such pair at any distance: SPEC section 5.15
@@ -987,13 +1041,13 @@
         (when
           (and
             (or a.store b.store)
-            (same-array? g a.data b.data)
             (or
               a.uniform
               b.uniform
               (!= a.shift b.shift)
               (and a.store b.store a.masked b.masked (!= ahead 0))
-              (and (> ahead 0) (< ahead g.lanes))))
+              (and (> ahead 0) (< ahead g.lanes)))
+            (same-array? g a.data b.data))
           (return true)))))
   false)
 
@@ -1044,28 +1098,30 @@
   [x : ir.CompilerIrValue]
   [y : ir.CompilerIrValue]
   [ty : (& ast.AstType)]) : ir.CompilerIrValue
-  (begin
-    (for [i (iterator.range 0 g.computed.len)]
+  (let
+    [key : i64 (operands-key (& x) (& y))]
+    [older : i64 (key_map.get-value-or (& g.computed-keys) key -1)]
+    [i : i64 older]
+    [var : i64 (fresh-var! g)]
+    (while (>= i 0)
       (let
         [old : Computed (array-ref g.computed.slots i)]
         (when
           (and
+            (same-value? (& old.x) (& x))
+            (same-value? (& old.y) (& y))
             (string.eq
               (ir.compiler-ir-binop-name (& old.op))
               (ir.compiler-ir-binop-name op))
-            (same-value? (& old.x) (& x))
-            (same-value? (& old.y) (& y))
             (ast.ast-type-eq? old.ty (deref ty)))
-          (return (Var old.var)))))
-    (let
-      [var : i64 (fresh-var! g)]
-      (computed_vec.push-ref!
-        (&mut g.computed)
-        (Computed (deref op) x y (deref ty) var))
-      (emit!
-        g
-        (ir.ir-instr-vector-bin-op var (deref op) x y g.lanes (deref ty)))
-      (Var var))))
+          (return (Var old.var)))
+        (set! i old.older)))
+    (key_map.insert-ref! (&mut g.computed-keys) key g.computed.len)
+    (computed_vec.push-ref!
+      (&mut g.computed)
+      (Computed (deref op) x y (deref ty) var older))
+    (emit! g (ir.ir-instr-vector-bin-op var (deref op) x y g.lanes (deref ty)))
+    (Var var)))
 
 (define (shift!
   [g : (&mut Gangs)]
@@ -1517,6 +1573,7 @@
   (set! g.facts (__tl_make-array Fact g.loop.next-var))
   (set! g.loads (loaded_vec.new))
   (set! g.computed (computed_vec.new))
+  (set! g.computed-keys (key_map.new))
   (set! g.saved (ir.compiler-ir-instr-builder-new))
   (set! g.at 0)
   (for [block (iterator.range 1 (array-length g.loop.blocks))]
@@ -1540,7 +1597,8 @@
     (numeric.compiler-spmd-numeric-lane (deref ty))))
 
 ;; Count the definitions of each variable, find the last shift whose count is no
-;; literal, and take the gang's width from the first store.
+;; literal, and take the gang's width from the first store. A count is a literal if
+;; that is the only definition of its variable.
 (define (scan! [g : (&mut Gangs)]) : unit
   (let
     [literal : (__tl_dyn-array bool) (__tl_make-array bool g.loop.next-var)]
@@ -1555,20 +1613,29 @@
             (set! (array-ref g.defines dst) (+ (array-ref g.defines dst) 1)))
           (match (& instr)
             [(Mov var (I64 _) _) (set! (array-ref literal var) true)]
-            [(BinOp _ op _ (Var count) _)
-              (when
-                (and
-                  (ir.compiler-ir-binop-shift? op)
-                  (not (array-ref literal count)))
-                (set! g.last-check at))]
             [(StorePtr _ _ ty)
               (when
                 (= g.lanes 0)
                 (set! g.bytes (lane-bytes ty))
                 (set! g.lanes (native-lanes (& g.loop) (& ty))))]
             [(Branch _ _ _) (set! g.masked true)]
-            [_ unit])
-          (+= at 1))))
+            [_ unit]))))
+    (for [block (iterator.range 1 (array-length g.loop.blocks))]
+      (for [i (iterator.range 0 (instr-count g block))]
+        (let
+          [instr : ir.CompilerIrInstr (instr-at g block i)]
+          (match (& instr)
+            [(BinOp _ op _ (Var count) _)
+              (when
+                (and
+                  (ir.compiler-ir-binop-shift? op)
+                  (not
+                    (and
+                      (array-ref literal count)
+                      (= (array-ref g.defines count) 1))))
+                (set! g.last-check at))]
+            [_ unit]))
+        (+= at 1)))
     (when (<= g.lanes 1) (give-up! g "no store that sets the gang's width"))))
 
 ;; Instructions in front of the gang loop.
@@ -1706,10 +1773,12 @@
         (__tl_make-array Fact 0)
         (__tl_make-array i64 vars)
         (uniform_vec.new)
+        (key_map.new)
         (check_vec.new)
         (access_vec.new)
         (loaded_vec.new)
         (computed_vec.new)
+        (key_map.new)
         (ir.compiler-ir-instr-builder-new)
         (checked.guarded-arrays-empty index 1)
         (ir.compiler-ir-instr-builder-new)
