@@ -5629,6 +5629,14 @@
   (compiler-load-session-state-embedded-provenance-clear! state)
   (compiler-load-session-state-load-resolution-end! state))
 
+;; Forget STATE's file records only; the caller's noted roots stay.
+(define (compiler-load-session-state-files-reset!
+  [state : (& state CompilerLoadSessionState)]) : unit
+  (owned_view.compiler-owned-cell-set!
+    (compiler-load-session-data state).embedded-stdlib-provenance.files
+    0
+    CompilerLoadFileTableSlot.Empty))
+
 ;; Reset STATE's embedded provenance and destroy its owner arena, touching no
 ;; other session.
 (define (compiler-load-session-state-embedded-provenance-clear!

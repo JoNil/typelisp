@@ -84363,7 +84363,7 @@
     (lower-reset-file-state!)
     (tc_core.compiler-typecheck-reset-file-state!)
     ;; The loader's file records are keyed by the ids this frees.
-    (load.compiler-load-session-state-embedded-provenance-reset!
+    (load.compiler-load-session-state-files-reset!
       (& load.compiler-load-active-session-state))
     (ci.intern-reset!)
     (lower-reset-intern-owned-state!)
