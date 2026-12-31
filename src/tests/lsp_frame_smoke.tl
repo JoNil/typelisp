@@ -174,7 +174,8 @@
       state
       (Continue docs)
       uri
-      false)
+      false
+      (& (lsp_svec.new)))
       [(Continue next) next]
       [(Exit next) next])))
 
@@ -189,7 +190,8 @@
       state
       (Continue docs)
       uri
-      false)
+      false
+      (& (lsp_svec.new)))
       [(Continue next) next]
       [(Exit next) next])))
 

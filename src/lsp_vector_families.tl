@@ -121,6 +121,7 @@
   (module String)
   (explicit-module bool)
   (overlay bool)
+  (absent bool)
   (decls lsp_decl_vec.Vec))
 
 ;; Hand-grown dense collections avoid two generated vector-family
