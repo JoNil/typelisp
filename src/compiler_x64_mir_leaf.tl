@@ -21025,9 +21025,9 @@
 ;; counts twice), an arm that rejoins the other one counting both its edges.
 ;; Chains keep IR order, and each loop turns to where it falls through the
 ;; most. Blocks that only lead to an abort or a cold call come last. Phi edges
-;; and trampolines follow from MIR block ids, so they need nothing here. -O0
-;; keeps IR order. `:cold` functions and those built for size keep it too, but
-;; their loops turn, which takes no space.
+;; and trampolines follow from MIR block ids, so they need nothing here. -O0,
+;; `:cold` functions and those built for size keep IR order, but their loops
+;; turn, which takes no space.
 ;; The edges out of block `b` are `off[b] .. off[b + 1]`; odds are of 1024.
 ;; `num` is the place of a block in the reverse postorder `rpo`, `turn` the
 ;; odds that a loop header runs again, `looped` whether a block is in a loop,
@@ -21607,13 +21607,11 @@
   [ir-order? : bool]
   [seq : (& c ir.CompilerIrBlockSeq)]) : unit
   (let
+    [o0? : bool (bs.compiler-backend-state-unoptimized? pi.backend-state)]
+    [ir-order? : bool (or o0? ir-order?)]
     [n : i64 (pick ir-order? 0 seq.len)]
     [cold-arm : (__tl_dyn-array bool) (__tl_make-array bool n)]
     [void : (__tl_dyn-array bool) (__tl_make-array bool n)]
-    (when
-      (bs.compiler-backend-state-unoptimized? pi.backend-state)
-      (ir-order! (& ctx.wr.group) ctx.wr.entry (&mut ctx.order) (&mut ctx.pos))
-      (return unit))
     (for [bi (it.range 0 n)]
       (set!
         (array-ref cold-arm bi)
@@ -21636,18 +21634,20 @@
                       (blk-label seq bi)
                       d))))]
             [_ false]))))
-    (set!
-      ctx.flow
-      (layout-blocks-core!
-        seq
-        (& ctx.wr.group)
-        ctx.wr.entry
-        (& ctx.lbls)
-        (& cold-arm)
-        (& void)
-        ir-order?
-        (&mut ctx.order)
-        (&mut ctx.pos)))))
+    (let
+      [flow : (__tl_dyn-array i64)
+        (layout-blocks-core!
+          seq
+          (& ctx.wr.group)
+          ctx.wr.entry
+          (& ctx.lbls)
+          (& cold-arm)
+          (& void)
+          ir-order?
+          (&mut ctx.order)
+          (&mut ctx.pos))]
+      ;; Without it no block is copied, which -O0 keeps from.
+      (unless o0? (set! ctx.flow flow)))))
 
 ;; Lay out just before each loop header `h` with Phis a block for the moves of
 ;; the back edge `jcc` from the last block X laid out at or after it whose

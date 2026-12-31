@@ -55,9 +55,9 @@ verify_generation() {
             again = (win ? 8 : -48) "(%rsp)"
             save = "movq %rax, %r8\nmovq %r8, " ticket "\n"
             want = "movq $1, " first "\nmovq " first ", " increment "\n" reserve_loaded() save
-            want = want "@test\nmovq $0, " zero "\nmovq " ticket ", %r8\ncmpq " zero ", %r8\n"
-            want = want "jne @done\nmovq $1, " again "\nmovq " again ", " increment "\n" reserve_loaded()
-            want = want save "jmp @test\n@done\nmovq " ticket ", %rax\n"
+            want = want "jmp @test\n@retry\nmovq $1, " again "\nmovq " again ", " increment "\n" reserve_loaded()
+            want = want save "@test\nmovq $0, " zero "\nmovq " ticket ", %r8\ncmpq " zero ", %r8\n"
+            want = want "je @retry\nmovq " ticket ", %rax\n"
             want = (win ? "subq $56, %rsp\n" : "") want (win ? "addq $56, %rsp\n" : "") "ret"
         } else {
             ticket = (win ? 16 : -16) "(%rsp)"
