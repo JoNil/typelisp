@@ -7,10 +7,24 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_str_cat as str_cat)
+(import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_print as mir_print)
 (import stdlib.hash)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
+(import stdlib.text_buf)
+
+;; The typed MIR functions of the Windows runtime, printed.
+(define (windows-mir-functions
+  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]) : String
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    (runtime_windows.compiler-backend-runtime-windows-commit-functions!
+      sink
+      features)
+    (mir_print.mir-object-unit-print-asm
+      (& (mir_obj.mir-data-sink-finish sink (text_buf.empty))))))
 
 (test
   compiler-builtin-global-allocator-lifecycle
@@ -232,7 +246,6 @@
     [windows-min-functions : String
       (runtime_windows.compiler-backend-runtime-functions-for-executable
         (& minimal)
-        false
         true)]
     [linux-full-functions : String
       (runtime_linux.compiler-backend-runtime-functions-for-executable
@@ -242,7 +255,6 @@
     [windows-full-functions : String
       (runtime_windows.compiler-backend-runtime-functions-for-executable
         (& full)
-        false
         true)]
     [linux-externs : String
       (runtime_linux.compiler-backend-runtime-externs (& full))]
@@ -397,7 +409,7 @@
               "tl_backtrace_map_begin"))
           (not
             (compiler-backend-runtime-test-contains?
-              (& windows-min-functions)
+              (& (windows-mir-functions (& minimal)))
               "tl_backtrace_map_begin")))
         "minimal runtimes omit backtrace accessors")
       (test.assert-true
@@ -406,8 +418,8 @@
             (& linux-full-functions)
             "tl_backtrace_map_begin")
           (compiler-backend-runtime-test-contains?
-            (& windows-full-functions)
-            "tl_backtrace_map_begin"))
+            (& (windows-mir-functions (& full)))
+            "tl_backtrace_map_begin:\n    leaq tl_backtrace_map_data_begin(%rip), %rax\n    ret\n"))
         "backtrace runtimes emit map accessors")
       (test.assert-true
         (compiler-backend-runtime-test-contains?
@@ -998,7 +1010,6 @@
         [windows : String
           (runtime_windows.compiler-backend-runtime-functions-for-executable
             (& features)
-            false
             true)]
         (test.assert-true
           (string.contains (& linux) "tl_arena_sanitize_enable:")
@@ -1053,7 +1064,6 @@
     [windows : String
       (runtime_windows.compiler-backend-runtime-functions-for-executable
         (& features)
-        false
         true)]
     (test.assert-true
       (and

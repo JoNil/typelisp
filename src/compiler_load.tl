@@ -130,23 +130,75 @@
     (compiler-load-file-bytes-to-source-core contents count)))
 
 (define (compiler-load-try-read-disk-text [path : (& source str)]) : io.ResultIoString
-  (let
-    [contents (try (io.try-read-file path))]
-    (OkIoString (compiler-load-file-bytes-to-source contents))))
+  (match (io.try-read-file path)
+    [(OkIoBytes contents)
+      (let
+        [text : String (compiler-load-file-bytes-to-source contents)]
+        (when
+          (compiler-load-disk-observer-active?)
+          (compiler-load-disk-observer-note-present!
+            path
+            (compiler-load-disk-fingerprint-text (& text))))
+        (OkIoString text))]
+    [(ErrIoBytes error)
+      (when
+        (compiler-load-disk-observer-active?)
+        (compiler-load-disk-observer-note-absent! path))
+      (ErrIoString error)]))
 
 (define (compiler-load-try-read-disk-text-for-state
   [state : (& state CompilerLoadSessionState)]
   [path : (& source str)]) : io.ResultIoString
-  (let
-    [contents (try (io.try-read-file path))]
-    (OkIoString (compiler-load-file-bytes-to-source-for-state state contents))))
+  (match (io.try-read-file path)
+    [(OkIoBytes contents)
+      (let
+        [text : String
+          (compiler-load-file-bytes-to-source-for-state state contents)]
+        (when
+          (or
+            (compiler-load-session-state-disk-observer-active? state)
+            (compiler-load-session-state-program-cache-verify-disk? state))
+          (let
+            [fp : CompilerLoadDiskFingerprint
+              (compiler-load-disk-fingerprint-text (& text))]
+            (when
+              (compiler-load-session-state-program-cache-verify-disk? state)
+              (owned_view.compiler-owned-cell-set!
+                (compiler-load-session-data state).last-disk-read-fingerprint
+                0
+                fp))
+            (when
+              (compiler-load-session-state-disk-observer-active? state)
+              (compiler-load-session-state-disk-observer-note-present!
+                state
+                path
+                fp))))
+        (OkIoString text))]
+    [(ErrIoBytes error)
+      (when
+        (compiler-load-session-state-disk-observer-active? state)
+        (compiler-load-session-state-disk-observer-note-absent! state path))
+      (ErrIoString error)]))
 
 ;; Only a confirmed absence permits fallback. Let the checked reader
 ;; diagnose a failed probe.
-(define (compiler-load-source-absent? [path : (& path str)]) : bool
+(define (compiler-load-source-absent-with-state?
+  [state : (& CompilerLoadSessionState)]
+  [path : (& path str)]) : bool
   (match (io.try-file-exists? path)
-    [(OkIoBool exists) (not exists)]
+    [(OkIoBool exists)
+      (when
+        (and
+          (not exists)
+          (compiler-load-session-state-disk-observer-active? state))
+        (compiler-load-session-state-disk-observer-note-absent! state path))
+      (not exists)]
     [(ErrIoBool _) false]))
+
+(define (compiler-load-source-absent? [path : (& path str)]) : bool
+  (compiler-load-source-absent-with-state?
+    (& compiler-load-active-session-state)
+    path))
 
 ;; The message for a PATH no source supplies. A stdlib module's spelling is also
 ;; a path a `stdlib/` directory may hold, which is not searched (#12744).
@@ -703,6 +755,26 @@
     ast.AstDeclModuleList
     sym_i64_env.SymI64Env))
 
+(defstruct CompilerLoadDiskFingerprint
+  (byte-len i64)
+  (hash-a i64)
+  (hash-b i64))
+
+(defstruct CompilerLoadDiskInput
+  (path String)
+  (present bool)
+  (fingerprint CompilerLoadDiskFingerprint))
+
+(defstruct CompilerLoadDiskInputs
+  (slots (__tl_dyn-array CompilerLoadDiskInput))
+  (len i64))
+
+(defstruct CompilerLoadDiskObserver
+  (active bool)
+  (owner-arena i64)
+  (cwd String)
+  (inputs CompilerLoadDiskInputs))
+
 (defenum CompilerLoadProgramCacheLookup
   (CompilerLoadProgramCacheMiss)
   (CompilerLoadProgramCacheHit ast.AstProgram))
@@ -718,7 +790,10 @@
 
 (defenum CompilerLoadProgramCacheSlot
   (CompilerLoadProgramCacheEmpty)
-  (CompilerLoadProgramCacheFull CompilerLoadProgramCacheKey ast.AstProgram))
+  (CompilerLoadProgramCacheFull
+    CompilerLoadProgramCacheKey
+    ast.AstProgram
+    CompilerLoadDiskFingerprint))
 
 (defenum CompilerLoadProgramAdmissionSlot
   (CompilerLoadProgramAdmissionEmpty)
@@ -1234,7 +1309,10 @@
   ;; CompilerLoadParsedProgramSlot. Slot storage lives in `owner-arena`.
   (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms))
   (entry-sources (__tl_dyn-array i64))
-  (file-modules (__tl_dyn-array i64)))
+  (file-modules (__tl_dyn-array i64))
+  (program-cache-verify-disk (__tl_dyn-array bool))
+  (last-disk-read-fingerprint (__tl_dyn-array CompilerLoadDiskFingerprint))
+  (disk-observer (__tl_dyn-array CompilerLoadDiskObserver)))
 
 ;; Process-lifetime arena (`0`) captured at module startup so persistent slot
 ;; tables and free lists never allocate inside transient compile/job arenas.
@@ -1304,7 +1382,10 @@
     (__tl_make-array cdiag.CompilerDiagnosticList 0)
     (__tl_make-array CompilerLoadParsedPrograms 0)
     (__tl_make-array i64 0)
-    (__tl_make-array i64 0)))
+    (__tl_make-array i64 0)
+    (__tl_make-array bool 0)
+    (__tl_make-array CompilerLoadDiskFingerprint 0)
+    (__tl_make-array CompilerLoadDiskObserver 0)))
 
 (define (compiler-load-session-slots-make [cap : i64]) : (__tl_dyn-array
     CompilerLoadSessionData)
@@ -1727,7 +1808,10 @@
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
         (__tl_make-array (compiler-load-parsed-programs-empty))
         (compiler-load-session-state-i64-cell 0)
-        (compiler-load-session-state-i64-cell 0))]
+        (compiler-load-session-state-i64-cell 0)
+        (compiler-load-session-state-bool-cell false)
+        (__tl_make-array (CompilerLoadDiskFingerprint 0 0 0))
+        (__tl_make-array (compiler-load-disk-observer-empty)))]
     (compiler-load-session-slot-alloc! initial)))
 
 (define (compiler-load-session-state-new-with-standalone-reset-safety
@@ -1755,7 +1839,8 @@
 ;; both selectors inside the invocation, then restore their previous owners.
 (defstruct CompilerCommandSession
   (active CompilerLoadSessionState)
-  (previous-default CompilerLoadSessionState))
+  (previous-default CompilerLoadSessionState)
+  (inherited-disk-observer bool))
 
 (define (compiler-command-session-enter
   [paths : (& cli_option.CompilerInvocationPaths)]) : CompilerCommandSession
@@ -1772,16 +1857,34 @@
     [_default-installed : unit (compiler-load-default-session-use!)]
     [previous-default : CompilerLoadSessionState
       (compiler-load-serial-test-session-state)]
-    (compiler-load-default-session-state-set!
+    [child : CompilerLoadSessionState
       (compiler-load-session-state-new-with-reset-safety-and-catalog
         true
         (compiler-load-dependency-catalog-registry-new)
         true
         (pkg_profile.package-default-profile)
         (cli_option.clone-compiler-invocation-paths paths)
-        manifests))
+        manifests)]
+    [inherited-observer : bool
+      (if (compiler-load-session-state-disk-observer-active? (& active))
+        (let
+          [obs : CompilerLoadDiskObserver
+            (owned_view.compiler-owned-element-view
+              (compiler-load-session-data active).disk-observer
+              0)]
+          (owned_view.compiler-owned-cell-set!
+            (compiler-load-session-data active).disk-observer
+            0
+            (compiler-load-disk-observer-empty))
+          (owned_view.compiler-owned-cell-set!
+            (compiler-load-session-data child).disk-observer
+            0
+            obs)
+          true)
+        false)]
+    (compiler-load-default-session-state-set! child)
     (compiler-load-default-session-use!)
-    (CompilerCommandSession active previous-default)))
+    (CompilerCommandSession active previous-default inherited-observer)))
 
 (define (compiler-command-session-finish
   [previous : CompilerCommandSession]
@@ -1800,6 +1903,28 @@
       (compiler-load-session-state-surface-summaries-reset! (& child))
       (compiler-load-session-state-embedded-provenance-reset! (& child))
       (compiler-load-session-state-dotted-path-cache-reset! child)
+      (when
+        (and
+          previous.inherited-disk-observer
+          (compiler-load-session-state-disk-observer-active? (& child)))
+        (let
+          [obs : CompilerLoadDiskObserver
+            (owned_view.compiler-owned-element-view
+              (compiler-load-session-data child).disk-observer
+              0)]
+          (owned_view.compiler-owned-cell-set!
+            (compiler-load-session-data child).disk-observer
+            0
+            (compiler-load-disk-observer-empty))
+          (when
+            (>
+              (array-length
+                (compiler-load-session-data previous.active).disk-observer)
+              0)
+            (owned_view.compiler-owned-cell-set!
+              (compiler-load-session-data previous.active).disk-observer
+              0
+              obs))))
       (compiler-load-default-session-state-set! previous.previous-default)
       (compiler-load-session-state-restore! previous.active)
       (compiler-load-session-state-retire! (& child))
@@ -2601,7 +2726,7 @@
   [resolved : (& str)]) : bool
   (or
     (compiler-load-session-state-tli-has-handwritten-module? state import-path)
-    (compiler-load-module-source-on-disk? resolved)
+    (compiler-load-module-source-on-disk-with-state? state resolved)
     (match (compiler-load-embedded-stdlib-source-for-path resolved)
       [(CompilerEmbeddedStdlibSomeSource _) true]
       [(CompilerEmbeddedStdlibNoSource) false])))
@@ -3752,6 +3877,7 @@
           (=
             (array-ref compiler-load-slot-registry.session-slots state.slot).shared-address
             state.shared-address))
+        (compiler-load-session-state-disk-observer-cancel! state)
         (let
           [owns-catalog : bool
             (array-ref compiler-load-slot-registry.session-slots state.slot).owns-dependency-catalog]
@@ -4631,6 +4757,452 @@
     key.path-id
     (compiler-load-cfg-key-copy (& key.cfgs))))
 
+(define (compiler-load-disk-fingerprint-empty) : CompilerLoadDiskFingerprint
+  (CompilerLoadDiskFingerprint 0 0 0))
+
+(define (compiler-load-disk-fingerprint-eq?
+  [left : (& CompilerLoadDiskFingerprint)]
+  [right : (& CompilerLoadDiskFingerprint)]) : bool
+  (and
+    (= left.byte-len right.byte-len)
+    (= left.hash-a right.hash-a)
+    (= left.hash-b right.hash-b)))
+
+(define (compiler-load-disk-fingerprint-text [text : (& str)]) : CompilerLoadDiskFingerprint
+  (let
+    [n : i64 (string.string-length text)]
+    [mod-a1 : i64 2147483647]
+    [mod-a2 : i64 2147483629]
+    [mod-b1 : i64 2147483587]
+    [mod-b2 : i64 2147483579]
+    [h-a1 : i64 17]
+    [h-a2 : i64 29]
+    [h-b1 : i64 43]
+    [h-b2 : i64 59]
+    (for [index (iterator.range 0 n)]
+      (let
+        [value : i64 (cast (string.string-ref text index) : i64)]
+        (set! h-a1 (% (+ (* h-a1 131) value) mod-a1))
+        (set! h-a2 (% (+ (* h-a2 137) value) mod-a2))
+        (set! h-b1 (% (+ (* h-b1 149) value) mod-b1))
+        (set! h-b2 (% (+ (* h-b2 151) value) mod-b2))))
+    (CompilerLoadDiskFingerprint
+      n
+      (+ (* h-a1 mod-a2) h-a2)
+      (+ (* h-b1 mod-b2) h-b2))))
+
+(define (compiler-load-disk-fingerprint-matches-path?
+  [path : (& str)]
+  [expected : (& CompilerLoadDiskFingerprint)]) : bool
+  (with-scratch
+    (match (io.try-read-file path)
+      [(ErrIoBytes _) false]
+      [(OkIoBytes contents)
+        (let
+          [count : i64 (byte_buf.len contents)]
+          (if (!= count expected.byte-len)
+            false
+            (let
+              [text : String
+                (compiler-load-file-bytes-to-source-core contents count)]
+              [actual : CompilerLoadDiskFingerprint
+                (compiler-load-disk-fingerprint-text (& text))]
+              (compiler-load-disk-fingerprint-eq? (& actual) expected))))])))
+
+(define (compiler-load-disk-inputs-empty) : CompilerLoadDiskInputs
+  (CompilerLoadDiskInputs (__tl_make-array CompilerLoadDiskInput 0) 0))
+
+(define (compiler-load-disk-inputs-copy
+  [inputs : (& inputs CompilerLoadDiskInputs)]) : CompilerLoadDiskInputs
+  (let
+    [n : i64 inputs.len]
+    [slots : (__tl_dyn-array CompilerLoadDiskInput)
+      (__tl_make-array CompilerLoadDiskInput n)]
+    (for [i (iterator.range 0 n)]
+      (let
+        [entry : (& inputs CompilerLoadDiskInput)
+          (& (array-ref inputs.slots i))]
+        (set!
+          (array-ref slots i)
+          (CompilerLoadDiskInput
+            (string.copy (& entry.path))
+            entry.present
+            (CompilerLoadDiskFingerprint
+              entry.fingerprint.byte-len
+              entry.fingerprint.hash-a
+              entry.fingerprint.hash-b)))))
+    (CompilerLoadDiskInputs slots n)))
+
+(define (compiler-load-disk-input-changed? [entry : (& CompilerLoadDiskInput)]) : bool
+  (if entry.present
+    (not
+      (compiler-load-disk-fingerprint-matches-path?
+        (& entry.path)
+        (& entry.fingerprint)))
+    (with-scratch
+      (match (io.try-file-exists? (& entry.path))
+        [(OkIoBool exists) exists]
+        [(ErrIoBool _) true]))))
+
+(define (compiler-load-disk-inputs-changed?
+  [inputs : (& inputs CompilerLoadDiskInputs)]) : bool
+  (for [i (iterator.range 0 inputs.len)]
+    (when
+      (compiler-load-disk-input-changed? (& (array-ref inputs.slots i)))
+      (return true)))
+  false)
+
+(define (compiler-load-path-eq? [left : (& str)] [right : (& str)]) : bool
+  (source_overlay.compiler-source-path-eq? left right))
+
+(define (compiler-load-disk-inputs-contains-path?
+  [inputs : (& inputs CompilerLoadDiskInputs)]
+  [path : (& str)]) : bool
+  (with-scratch
+    (let
+      [wanted : String (compiler-load-canonical-path path)]
+      (for [i (iterator.range 0 inputs.len)]
+        (when
+          (source_overlay.compiler-source-path-eq?
+            (& (array-ref inputs.slots i).path)
+            (& wanted))
+          (return true)))
+      false)))
+
+(define (compiler-load-disk-inputs-evict-changed!
+  [inputs : (& inputs CompilerLoadDiskInputs)]) : bool
+  (let
+    [changed : bool false]
+    (for [i (iterator.range 0 inputs.len)]
+      (let
+        [entry : (& inputs CompilerLoadDiskInput)
+          (& (array-ref inputs.slots i))]
+        (when
+          (compiler-load-disk-input-changed? entry)
+          (set! changed true)
+          (compiler-load-program-cache-evict-path! (& entry.path)))))
+    ;; The changed file may have been another file's supplier.
+    (when
+      changed
+      (compiler-load-session-state-files-reset!
+        (& compiler-load-active-session-state)))
+    changed))
+
+(define (compiler-load-session-state-program-cache-verify-disk?
+  [state : (& CompilerLoadSessionState)]) : bool
+  (and
+    (>
+      (array-length
+        (compiler-load-session-data state).program-cache-verify-disk)
+      0)
+    (array-ref (compiler-load-session-data state).program-cache-verify-disk 0)))
+
+(define (compiler-load-program-cache-verify-disk-set! [enabled : bool]) : unit
+  (when
+    (>
+      (array-length
+        (compiler-load-session-data compiler-load-active-session-state).program-cache-verify-disk)
+      0)
+    (set!
+      (array-ref
+        (compiler-load-session-data compiler-load-active-session-state).program-cache-verify-disk
+        0)
+      enabled)))
+
+;; Request-scoped disk-input observer cell stored on `CompilerLoadSessionData`
+;; (a 1-element cell holding a transient per-analysis arena). Keeping the
+;; observer payload in its own transient arena lets low-level existence probes
+;; record paths without growing the session owner arena or aliasing `&mut`
+;; session state.
+(define (compiler-load-disk-observer-empty) : CompilerLoadDiskObserver
+  (CompilerLoadDiskObserver
+    false
+    0
+    ""
+    (CompilerLoadDiskInputs (__tl_make-array CompilerLoadDiskInput 0) 0)))
+
+(define (compiler-load-session-state-disk-observer-active?
+  [state : (& CompilerLoadSessionState)]) : bool
+  (and
+    (> (array-length (compiler-load-session-data state).disk-observer) 0)
+    (array-ref (compiler-load-session-data state).disk-observer 0).active))
+
+(define (compiler-load-disk-observer-active?) : bool
+  (compiler-load-session-state-disk-observer-active?
+    (& compiler-load-active-session-state)))
+
+(define (compiler-load-session-state-disk-observer-cancel!
+  [state : (& CompilerLoadSessionState)]) : unit
+  (when
+    (compiler-load-session-state-disk-observer-active? state)
+    (let
+      [owner-arena : i64
+        (array-ref (compiler-load-session-data state).disk-observer 0).owner-arena]
+      (owned_view.compiler-owned-cell-set!
+        (compiler-load-session-data state).disk-observer
+        0
+        (compiler-load-disk-observer-empty))
+      (when
+        (> owner-arena 0)
+        (unsafe
+          (arena.tl_arena_destroy owner-arena))))))
+
+(define (compiler-load-disk-observer-cancel!) : unit
+  (compiler-load-session-state-disk-observer-cancel!
+    (& compiler-load-active-session-state)))
+
+(define (compiler-load-disk-observer-begin!) : unit
+  (compiler-load-disk-observer-cancel!)
+  (when
+    (>
+      (array-length
+        (compiler-load-session-data compiler-load-active-session-state).disk-observer)
+      0)
+    (let
+      [owner : i64 (arena.tl_arena_make_small)]
+      [owner-handle : arena.Arena
+        (unsafe
+          (arena.from-raw-handle owner))]
+      [cwd : String
+        (in-arena
+          owner-handle
+          (string.copy
+            (&
+              (compiler-load-session-invocation-paths-ref
+                compiler-load-active-session-state).cwd)))]
+      [inputs : CompilerLoadDiskInputs
+        (in-arena owner-handle (compiler-load-disk-inputs-empty))]
+      (owned_view.compiler-owned-cell-set!
+        (compiler-load-session-data compiler-load-active-session-state).disk-observer
+        0
+        (CompilerLoadDiskObserver true owner cwd inputs)))))
+
+(define (compiler-load-disk-observer-take-into-current!) : CompilerLoadDiskInputs
+  (if (not (compiler-load-disk-observer-active?))
+    (compiler-load-disk-inputs-empty)
+    (let
+      [obs : CompilerLoadDiskObserver
+        (owned_view.compiler-owned-element-view
+          (compiler-load-session-data compiler-load-active-session-state).disk-observer
+          0)]
+      [copied : CompilerLoadDiskInputs
+        (compiler-load-disk-inputs-copy (& obs.inputs))]
+      (owned_view.compiler-owned-cell-set!
+        (compiler-load-session-data compiler-load-active-session-state).disk-observer
+        0
+        (compiler-load-disk-observer-empty))
+      (when
+        (> obs.owner-arena 0)
+        (unsafe
+          (arena.tl_arena_destroy obs.owner-arena)))
+      copied)))
+
+(define (compiler-load-disk-observer-slots-ensure
+  [slots : (__tl_dyn-array CompilerLoadDiskInput)]
+  [n : i64]) : (__tl_dyn-array CompilerLoadDiskInput)
+  (if (< n (array-length slots))
+    slots
+    (let
+      [next-cap : i64
+        (if (< (array-length slots) 8)
+          8
+          (* (array-length slots) 2))]
+      [grown : (__tl_dyn-array CompilerLoadDiskInput)
+        (__tl_make-array CompilerLoadDiskInput next-cap)]
+      (for [j (iterator.range 0 n)]
+        (set!
+          (array-ref grown j)
+          (owned_view.compiler-owned-element-view slots j)))
+      grown)))
+
+(define (compiler-load-session-state-disk-observer-record-in-owner!
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]
+  [present : bool]
+  [fp : CompilerLoadDiskFingerprint]) : unit
+  (let
+    [obs : CompilerLoadDiskObserver
+      (owned_view.compiler-owned-element-view
+        (compiler-load-session-data state).disk-observer
+        0)]
+    [canonical : String (compiler-load-canonical-path-at (& obs.cwd) path)]
+    [n : i64 obs.inputs.len]
+    (for [i (iterator.range 0 n)]
+      (when
+        (source_overlay.compiler-source-path-eq?
+          (& (array-ref obs.inputs.slots i).path)
+          (& canonical))
+        (when
+          present
+          (set!
+            (array-ref obs.inputs.slots i)
+            (CompilerLoadDiskInput
+              (string.copy (& (array-ref obs.inputs.slots i).path))
+              true
+              fp)))
+        (return unit)))
+    (let
+      [slots : (__tl_dyn-array CompilerLoadDiskInput)
+        (compiler-load-disk-observer-slots-ensure obs.inputs.slots n)]
+      (set! (array-ref slots n) (CompilerLoadDiskInput canonical present fp))
+      (owned_view.compiler-owned-cell-set!
+        (compiler-load-session-data state).disk-observer
+        0
+        (CompilerLoadDiskObserver
+          true
+          obs.owner-arena
+          obs.cwd
+          (CompilerLoadDiskInputs slots (+ n 1)))))))
+
+(define (compiler-load-session-state-disk-observer-record!
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]
+  [present : bool]
+  [fp : CompilerLoadDiskFingerprint]) : unit
+  (when
+    (and
+      (compiler-load-session-state-disk-observer-active? state)
+      (not (compiler-load-synthetic-provenance-path? path)))
+    (let
+      [owner-arena : i64
+        (array-ref (compiler-load-session-data state).disk-observer 0).owner-arena]
+      (when
+        (> owner-arena 0)
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle owner-arena))
+          (compiler-load-session-state-disk-observer-record-in-owner!
+            state
+            path
+            present
+            fp))))))
+
+(define (compiler-load-session-state-disk-observer-note-present!
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]
+  [fp : CompilerLoadDiskFingerprint]) : unit
+  (compiler-load-session-state-disk-observer-record! state path true fp))
+
+(define (compiler-load-session-state-disk-observer-note-absent!
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]) : unit
+  (compiler-load-session-state-disk-observer-record!
+    state
+    path
+    false
+    (compiler-load-disk-fingerprint-empty)))
+
+(define (compiler-load-disk-observer-note-present!
+  [path : (& str)]
+  [fp : CompilerLoadDiskFingerprint]) : unit
+  (compiler-load-session-state-disk-observer-note-present!
+    (& compiler-load-active-session-state)
+    path
+    fp))
+
+(define (compiler-load-disk-observer-note-absent! [path : (& str)]) : unit
+  (compiler-load-session-state-disk-observer-note-absent!
+    (& compiler-load-active-session-state)
+    path))
+
+(define (compiler-load-session-state-program-cache-evict-path!
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]) : unit
+  (compiler-load-session-state-program-cache-ensure! state)
+  (compiler-load-session-state-program-admission-ensure! state)
+  (let
+    [cwd (& (compiler-load-session-invocation-paths-ref state).cwd)]
+    [write-cache : i64 0]
+    [end-cache : i64 0]
+    (for [read-index (iterator.range 0 compiler-load-program-cache-capacity)]
+      (let
+        [slot : CompilerLoadProgramCacheSlot
+          (owned_view.compiler-owned-element-view
+            (compiler-load-session-data state).program-cache
+            read-index)]
+        (match slot
+          [(CompilerLoadProgramCacheEmpty) (break)]
+          [(CompilerLoadProgramCacheFull slot-key program slot-fp)
+            (set! end-cache (+ read-index 1))
+            (let
+              [drop? : bool
+                (match (& slot-key.kind)
+                  [(CompilerLoadProgramFile)
+                    (with-scratch
+                      (source_overlay.compiler-source-path-eq?
+                        (&
+                          (compiler-load-canonical-path-at
+                            cwd
+                            (& (ci.intern-str slot-key.path-id))))
+                        (& (compiler-load-canonical-path-at cwd path))))]
+                  [_ false])]
+              (unless
+                drop?
+                (when
+                  (!= write-cache read-index)
+                  (in-arena
+                    (compiler-load-session-data state).owner-arena-handle
+                    (owned_view.compiler-owned-cell-set!
+                      (compiler-load-session-data state).program-cache
+                      write-cache
+                      (CompilerLoadProgramCacheFull slot-key program slot-fp))))
+                (+= write-cache 1)))])))
+    (for [clear-index (iterator.range write-cache end-cache)]
+      (in-arena
+        (compiler-load-session-data state).owner-arena-handle
+        (owned_view.compiler-owned-cell-set!
+          (compiler-load-session-data state).program-cache
+          clear-index
+          (CompilerLoadProgramCacheEmpty))))
+    (let
+      [write-adm : i64 0]
+      [end-adm : i64 0]
+      (for [read-index (iterator.range 0 compiler-load-program-cache-capacity)]
+        (let
+          [slot : CompilerLoadProgramAdmissionSlot
+            (owned_view.compiler-owned-element-view
+              (compiler-load-session-data state).program-admission
+              read-index)]
+          (match slot
+            [(CompilerLoadProgramAdmissionEmpty) (break)]
+            [(CompilerLoadProgramAdmissionFull slot-key)
+              (set! end-adm (+ read-index 1))
+              (let
+                [drop? : bool
+                  (match (& slot-key.kind)
+                    [(CompilerLoadProgramFile)
+                      (with-scratch
+                        (source_overlay.compiler-source-path-eq?
+                          (&
+                            (compiler-load-canonical-path-at
+                              cwd
+                              (& (ci.intern-str slot-key.path-id))))
+                          (& (compiler-load-canonical-path-at cwd path))))]
+                    [_ false])]
+                (unless
+                  drop?
+                  (when
+                    (!= write-adm read-index)
+                    (in-arena
+                      (compiler-load-session-data state).owner-arena-handle
+                      (owned_view.compiler-owned-cell-set!
+                        (compiler-load-session-data state).program-admission
+                        write-adm
+                        (CompilerLoadProgramAdmissionFull slot-key))))
+                  (+= write-adm 1)))])))
+      (for [clear-index (iterator.range write-adm end-adm)]
+        (in-arena
+          (compiler-load-session-data state).owner-arena-handle
+          (owned_view.compiler-owned-cell-set!
+            (compiler-load-session-data state).program-admission
+            clear-index
+            (CompilerLoadProgramAdmissionEmpty)))))))
+
+(define (compiler-load-program-cache-evict-path! [path : (& str)]) : unit
+  (compiler-load-session-state-program-cache-evict-path!
+    (& compiler-load-active-session-state)
+    path))
+
 (define (compiler-load-session-state-program-cache-lookup-from
   [state : (& CompilerLoadSessionState)]
   [key : (& key CompilerLoadProgramCacheKey)]) : CompilerLoadProgramCacheLookup
@@ -4638,9 +5210,34 @@
     (match (&
       (array-ref (compiler-load-session-data state).program-cache index))
       [(CompilerLoadProgramCacheEmpty) (break)]
-      [(CompilerLoadProgramCacheFull slot-key program)
+      [(CompilerLoadProgramCacheFull slot-key program slot-fp)
         (when
           (compiler-load-program-cache-key-equal? (& slot-key) key)
+          (let
+            [is-file : bool
+              (match (& slot-key.kind)
+                [(CompilerLoadProgramFile) true]
+                [_ false])]
+            (when
+              (and
+                is-file
+                (compiler-load-session-state-program-cache-verify-disk? state))
+              (unless
+                (compiler-load-disk-fingerprint-matches-path?
+                  (& (ci.intern-str slot-key.path-id))
+                  (& slot-fp))
+                (compiler-load-session-state-program-cache-evict-path!
+                  state
+                  (& (ci.intern-str slot-key.path-id)))
+                (return (CompilerLoadProgramCacheMiss))))
+            (when
+              (and
+                is-file
+                (compiler-load-session-state-disk-observer-active? state))
+              (compiler-load-session-state-disk-observer-note-present!
+                state
+                (& (ci.intern-str slot-key.path-id))
+                slot-fp)))
           (return (CompilerLoadProgramCacheHit (ast.clone-ast-program program))))]))
   (CompilerLoadProgramCacheMiss))
 
@@ -4683,19 +5280,31 @@
         (match (&
           (array-ref (compiler-load-session-data state).program-cache index))
           [(CompilerLoadProgramCacheEmpty) true]
-          [(CompilerLoadProgramCacheFull slot-key _)
+          [(CompilerLoadProgramCacheFull slot-key _ _)
             (compiler-load-program-cache-key-equal? (& slot-key) (& key))])]
       (when
         store?
-        (in-arena
-          (compiler-load-session-data state).owner-arena-handle
-          (owned_view.compiler-owned-cell-set!
-            (compiler-load-session-data state).program-cache
-            index
-            (CompilerLoadProgramCacheFull
-              key
-              (compiler-load-program-cache-copy program)))
-          (compiler-load-session-state-program-cache-note-store! state))
+        (let
+          [slot-fp : CompilerLoadDiskFingerprint
+            (match (& key.kind)
+              [(CompilerLoadProgramFile)
+                (if (compiler-load-session-state-program-cache-verify-disk?
+                  state)
+                  (array-ref
+                    (compiler-load-session-data state).last-disk-read-fingerprint
+                    0)
+                  (compiler-load-disk-fingerprint-empty))]
+              [_ (compiler-load-disk-fingerprint-empty)])]
+          (in-arena
+            (compiler-load-session-data state).owner-arena-handle
+            (owned_view.compiler-owned-cell-set!
+              (compiler-load-session-data state).program-cache
+              index
+              (CompilerLoadProgramCacheFull
+                key
+                (compiler-load-program-cache-copy program)
+                slot-fp))
+            (compiler-load-session-state-program-cache-note-store! state)))
         (return true))))
   false)
 
@@ -4723,7 +5332,7 @@
     (match (&
       (array-ref (compiler-load-session-data state).program-cache index))
       [(CompilerLoadProgramCacheEmpty) (return true)]
-      [(CompilerLoadProgramCacheFull slot-key _)
+      [(CompilerLoadProgramCacheFull slot-key _ _)
         (when
           (compiler-load-program-cache-key-equal? (& slot-key) key)
           (return true))]))
@@ -6095,6 +6704,32 @@
             (& (compiler-load-canonical-path-at cwd candidate)))))]
     [(ErrIoBool _) true]))
 
+;; Probe PATH, which decides another file's supplier. Nothing need read it, so
+;; the observer notes it here, present or absent.
+(define (compiler-load-probe-supplier-file
+  [s : (& CompilerLoadSessionState)]
+  [path : (& str)]) : io.ResultIoBool
+  (let
+    [probe (io.try-file-exists? path)]
+    (when
+      (compiler-load-session-state-disk-observer-active? s)
+      (match (& probe)
+        [(OkIoBool false)
+          (compiler-load-session-state-disk-observer-note-absent! s path)]
+        [(OkIoBool true)
+          (match (io.try-read-file path)
+            [(OkIoBytes bytes)
+              (let
+                [count (byte_buf.len bytes)]
+                [text (compiler-load-file-bytes-to-source-core bytes count)]
+                (compiler-load-session-state-disk-observer-note-present!
+                  s
+                  path
+                  (compiler-load-disk-fingerprint-text (& text))))]
+            [_ unit])]
+        [_ unit]))
+    probe))
+
 ;; Whether the import of REL takes another file than FILE, which lies at REL
 ;; below root INDEX: the first of ROOTS that holds REL supplies it.
 (define (compiler-load-file-shadowed?
@@ -6112,7 +6747,7 @@
           s
           root
           (& other)
-          (& (io.try-file-exists? (& other))))
+          (& (compiler-load-probe-supplier-file s (& other))))
         (return (!= (compiler-load-same-disk-file (& other) file) 1)))))
   false)
 
@@ -6159,10 +6794,14 @@
                     (cond
                       [shadowed? 8]
                       [(or
-                          (io.file-exists?
-                            (compiler-load-join-root-path rt "core_macros.tl"))
                           (compiler-load-embedded-stdlib-contains?
-                            (string.copy (& rel))))
+                            (string.copy (& rel)))
+                          (match (compiler-load-probe-supplier-file
+                            s
+                            (&
+                              (compiler-load-join-root-path rt "core_macros.tl")))
+                            [(OkIoBool found) found]
+                            [_ false]))
                         4]
                       [else 0]))))
               (break)))))
@@ -7766,7 +8405,14 @@
   [stdlib-roots : (& svec.Vec)]
   [_stdlib-fallback : (& str)]) : bool
   (compiler-load-session-state-note-configured-stdlib-roots! state stdlib-roots)
-  (compiler-load-file-in-stdlib-root? state path))
+  ;; A user's own file in a root can change under an editor session, so there
+  ;; only a real stdlib's source qualifies.
+  (compiler-load-file-has?
+    state
+    path
+    (if (compiler-load-session-state-program-cache-verify-disk? state)
+      5
+      6)))
 
 (define (compiler-load-root-source-path
   [root : (& str)]
@@ -7815,6 +8461,12 @@
             [candidate : String
               (compiler-load-join-root-path (& root) (string.copy suffix))]
             [probe : io.ResultIoBool (io.try-file-exists? (& candidate))]
+            (match (& probe)
+              [(OkIoBool false)
+                (compiler-load-session-state-disk-observer-note-absent!
+                  state
+                  (& candidate))]
+              [_ unit])
             (when
               (compiler-load-root-holds? state (& root) (& candidate) (& probe))
               (let
@@ -7932,7 +8584,15 @@
       (and
         (not bundled?)
         (match (io.try-file-exists? (& joined))
-          [(OkIoBool exists) exists]
+          [(OkIoBool exists)
+            (when
+              (and
+                (not exists)
+                (compiler-load-session-state-disk-observer-active? state))
+              (compiler-load-session-state-disk-observer-note-absent!
+                state
+                (& joined)))
+            exists]
           [(ErrIoBool _) (return (Err joined))]))]
     (if (and
       (not exists?)
@@ -7949,7 +8609,9 @@
           (Ok
             (if (or
               beside-bundled?
-              (compiler-load-module-source-on-disk? (& resolved))
+              (compiler-load-module-source-on-disk-with-state?
+                state
+                (& resolved))
               (compiler-load-embedded-stdlib-contains-path? (& resolved)))
               resolved
               primary))]
@@ -8197,7 +8859,7 @@
   [path : (& str)]) : bool
   (or
     (compiler-load-tli-addr-contains-path? tli-addr path)
-    (compiler-load-module-source-on-disk? path)
+    (compiler-load-module-source-on-disk-with-state? state path)
     (compiler-load-embedded-stdlib-contains-path? path)))
 
 (define (compiler-load-import-module-id [module-name : (& module-name str)]) : i64
@@ -8502,11 +9164,18 @@
 
 ;; Whether the loader reads PATH from disk. A bundled file's path never names
 ;; one, whatever the cwd holds (#10843), nor does another synthetic tag.
-(define (compiler-load-module-source-on-disk? [path : (& str)]) : bool
+(define (compiler-load-module-source-on-disk-with-state?
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]) : bool
   (not
     (or
       (compiler-load-synthetic-provenance-path? path)
-      (compiler-load-source-absent? path))))
+      (compiler-load-source-absent-with-state? state path))))
+
+(define (compiler-load-module-source-on-disk? [path : (& str)]) : bool
+  (compiler-load-module-source-on-disk-with-state?
+    (& compiler-load-active-session-state)
+    path))
 
 ;; Whether two paths name one file on disk: 1, 0, or -1 when a path has none.
 (define (compiler-load-same-disk-file [a : (& str)] [b : (& str)]) : i64
@@ -8571,9 +9240,15 @@
 
 ;; Probe a resolver candidate without aborting: a failed host probe (such as
 ;; an overlong path or a permission error) is neither a hit nor an absence.
-(define (compiler-load-probe-candidate [path : String]) : CompilerLoadRootPath
+(define (compiler-load-probe-candidate
+  [state : (& CompilerLoadSessionState)]
+  [path : String]) : CompilerLoadRootPath
   (match (io.try-file-exists? (& path))
-    [(OkIoBool false) (RootAbsent)]
+    [(OkIoBool false)
+      (when
+        (compiler-load-session-state-disk-observer-active? state)
+        (compiler-load-session-state-disk-observer-note-absent! state (& path)))
+      (RootAbsent)]
     [(OkIoBool true) (RootFound path)]
     [(ErrIoBool _) (RootProbeFailed path)]))
 
@@ -8631,7 +9306,7 @@
         (compiler-load-normalize-path
           (compiler-load-join-root-path import-root (string.copy module-path)))]
       (if (compiler-load-nested-import-root? import-root)
-        (match (compiler-load-probe-candidate (string.copy root-primary))
+        (match (compiler-load-probe-candidate state (string.copy root-primary))
           [(RootAbsent)
             (let
               [importer-dir : String (compiler-load-dirname importer-path)]
@@ -8645,7 +9320,7 @@
                 (if (and
                   (not (string.eq importer-dir import-root))
                   (compiler-load-nested-import-root? importer-dir))
-                  (compiler-load-probe-candidate importer-primary)
+                  (compiler-load-probe-candidate state importer-primary)
                   (RootAbsent))
                 (& module-path)
                 stdlib-roots
@@ -8755,9 +9430,10 @@
   (compiler-load-resolve-candidate-or-root-with-state
     state
     (match (if (compiler-load-nested-import-root? importer-dir)
-      (compiler-load-probe-candidate primary)
+      (compiler-load-probe-candidate state primary)
       (RootAbsent))
-      [(RootAbsent) (compiler-load-probe-candidate (string.copy fallback))]
+      [(RootAbsent)
+        (compiler-load-probe-candidate state (string.copy fallback))]
       [(RootFound path) (RootFound path)]
       [(RootProbeFailed path) (RootProbeFailed path)])
     module-path
@@ -8859,7 +9535,10 @@
                 (match (& local)
                   [(Ok cand)
                     (if (and
-                      (not (compiler-load-module-source-on-disk? cand))
+                      (not
+                        (compiler-load-module-source-on-disk-with-state?
+                          state
+                          cand))
                       (compiler-load-transitive-dep-alias? state (& first)))
                       (Err
                         (str_cat.str-cat
@@ -9509,8 +10188,11 @@
         [(OutsideCheckout)
           ;; An embedded importer has no dictionary beside it on disk.
           (if (or
-            (not (compiler-load-module-source-on-disk? importer-path))
-            (compiler-load-source-absent? (& dictionary)))
+            (not
+              (compiler-load-module-source-on-disk-with-state?
+                state
+                importer-path))
+            (compiler-load-source-absent-with-state? state (& dictionary)))
             (OkIoString "")
             (compiler-load-session-state-try-read-source-text
               state
@@ -9587,7 +10269,8 @@
             (& (compiler-load-session-invocation-paths-ref state))
             resolved)
             [(OutsideCheckout)
-              (if (not (compiler-load-module-source-on-disk? resolved))
+              (if (not
+                (compiler-load-module-source-on-disk-with-state? state resolved))
                 (return
                   (compiler-load-include-embedded-contents
                     state
@@ -12034,7 +12717,7 @@
   (:cold) : bool
   (if (or
     skip
-    (compiler-load-module-source-on-disk? resolved)
+    (compiler-load-module-source-on-disk-with-state? state resolved)
     (match (compiler-load-embedded-stdlib-source-for-path
       (& (string.copy resolved)))
       [(CompilerEmbeddedStdlibSomeSource _) true]
@@ -12672,7 +13355,7 @@
       (compiler-load-session-state-parsed-programs-serve? load-state true)]
     [consumer : CompilerLoadParsedProgramConsumer
       (compiler-load-parsed-program-reader)]
-    (match (if (compiler-load-module-source-on-disk? path)
+    (match (if (compiler-load-module-source-on-disk-with-state? load-state path)
       (compiler-load-session-state-parse-shared
         load-state
         serve
@@ -18608,7 +19291,10 @@
                 seen
                 (string.copy module-id-fallback)
                 parse-identity.module-fallback-id)]
-            [disk? : bool (compiler-load-module-source-on-disk? (& path))]
+            [disk? : bool
+              (compiler-load-module-source-on-disk-with-state?
+                load-state
+                (& path))]
             [source : String
               (if disk?
                 ""
@@ -24749,7 +25435,7 @@
                   (& (array-ref (compiler-load-session-data state).manifests i))
                   (& dir))]
               (when (>= present 0) (return (= present 1))))))))
-    (not (compiler-load-source-absent? path))))
+    (not (compiler-load-source-absent-with-state? state path))))
 
 (define (compiler-load-manifest-present? [path : (& str)]) : bool
   (compiler-load-manifest-present-with-state
@@ -24925,7 +25611,7 @@
               (string.copy alias)
               (box diag)
               rendered
-              (not (compiler-load-source-absent? path))))]))))
+              (not (compiler-load-source-absent-with-state? state path))))]))))
 
 (define (compiler-load-admit-manifest-input
   [path : (& str)]
