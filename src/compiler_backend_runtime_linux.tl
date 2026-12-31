@@ -72,14 +72,17 @@
         [null : i64 (mir_obj.mir-data-sink-begin-unit sink)]
         (mir_obj.mir-data-sink-push-align! sink 8)
         (cell! "__tl_null_arena")
-        (runtime_common.compiler-backend-runtime-null-arena-words! sink)
+        (runtime_common.compiler-backend-runtime-null-arena-words!
+          sink
+          "__tl_null_arena")
         (runtime_common.compiler-backend-runtime-end-data!
           sink
-          (ElfSectionedRodata "tl_null_arena")
+          (Named ".data.rel.ro.tl_null_arena" 1 3 "")
           null))
       (runtime_common.compiler-backend-runtime-emit-null-arena!
         sink
-        (and freestanding (not features.arena-debug))))
+        (and freestanding (not features.arena-debug))
+        (not freestanding)))
     (runtime_common.compiler-backend-runtime-emit-poison-data! sink features)))
 
 (define (compiler-backend-current-arena-load [dst : String]) : String
@@ -88,18 +91,12 @@
 (define (compiler-backend-current-arena-store [src : String]) : String
   (str_cat.str-cat "    movq " src ", %fs:tl_current_arena@tpoff\n"))
 
-;; Offset in an arena segment header of the bound an inline bump allocation
-;; must stay below: the segment's fixed end.
-(define (compiler-backend-runtime-usable-end-offset) : String
-  "24")
-
 (define (compiler-backend-runtime-fast-alloc-functions
   [size-reg : String]
   [next-reg : String]
   [profile : bool]) : String
   (runtime_common.compiler-backend-runtime-fast-alloc-functions
     (& (compiler-backend-current-arena-load "%r8"))
-    (& (compiler-backend-runtime-usable-end-offset))
     (& size-reg)
     (& next-reg)
     profile
@@ -132,10 +129,11 @@
     features
     member?))
 
-;; `tl_alloc` keeps only the ordinary bump inline. A shared or null arena, an
-;; exhausted segment and every `tl_alloc_aligned` call share
+;; `tl_alloc` bumps a private or shared segment that has room. A request above
+;; 2 GiB (below it, no sum of a cursor and a size can turn negative), the null
+;; arena, an exhausted segment and every `tl_alloc_aligned` call share
 ;; `.L_tl_alloc_slow`: arena in %r8, rounded payload in %rdi, alignment mask in
-;; %r11 (0 for `tl_alloc`); an exhausted private segment goes straight to
+;; %r11 (0 for `tl_alloc`); the null arena goes on to
 ;; `.L_tl_alloc_map`. It bumps the current segment by CAS (also correct for a
 ;; private arena); a full segment of a shared arena takes the 1/3
 ;; spinlock (%esi = 3 while held) and retries once before mapping. A new
@@ -143,8 +141,8 @@
 ;; is cleared last. A mapping is page aligned, so its first slot aligned to at
 ;; most 4096 bytes is past the 64-byte header at `mask & -64`. Profiling charges the payload to `total` and the claimed
 ;; bytes, padding included, to `live`.
-;; `.L_tl_arena_map_chunk` maps the segment: previous segment in %rdi (zero for
-;; the null arena), space needed in %rsi; it leaves the mapping in %rax and its
+;; `.L_tl_arena_map_chunk` maps the segment: previous segment in %rdi (its end is
+;; 0 for the null arena), space needed in %rsi; it leaves the mapping in %rax and its
 ;; page-rounded length in %rsi, and a failed or overflowing request aborts. The
 ;; implicit thread arena starts at its steady-state 64 MiB; explicit arenas
 ;; double their previous mapping, up to 64 MiB. fd -1 in %r8 is for
@@ -158,28 +156,29 @@
     "    .globl tl_alloc
     .type tl_alloc,@function
 tl_alloc:
+    cmpq $0x7fffffff, %rdi
+    ja .L_tl_alloc_large
+    addq $7, %rdi
+    andq $-8, %rdi
+    movq %fs:tl_current_arena@tpoff, %r8
+    movq 56(%r8), %r9
+    movq 16(%r9), %rax
+.L_tl_alloc_retry:
+    leaq (%rax,%rdi), %rcx
+"
+    (runtime_common.compiler-backend-runtime-bump
+      ".L_tl_alloc"
+      "%rcx"
+      ".L_tl_alloc_exhausted"
+      "%rdi"
+      profile
+      "")
+    ".L_tl_alloc_large:
     addq $7, %rdi
     jc .L_tl_alloc_abort
     andq $-8, %rdi
     movq %fs:tl_current_arena@tpoff, %r8
-    testq $1, 48(%r8)
-    jnz .L_tl_alloc_atomic
-    movq 56(%r8), %r9
-    movq 16(%r9), %rcx
-    movq %rcx, %rax
-    addq %rdi, %rcx
-    jc .L_tl_alloc_abort
-    cmpq 24(%r9), %rcx
-    ja .L_tl_alloc_new_arena
-    movq %rcx, 16(%r9)
-"
-    (runtime_common.compiler-backend-runtime-profile-alloc-account
-      "%rdi"
-      ".L_tl_alloc_profile_fast_done"
-      profile
-      "")
-    "    ret
-.L_tl_alloc_atomic:
+.L_tl_alloc_exhausted:
     xorl %r11d, %r11d
 .L_tl_alloc_slow:
     testb $16, 48(%r8)
@@ -197,7 +196,7 @@ tl_alloc:
     movq %rcx, %r10
     addq %rdi, %r10
     jc .L_tl_alloc_abort
-    cmpq 24(%r9), %r10
+    cmpq 8(%r9), %r10
     ja .L_tl_alloc_full
     lock cmpxchgq %r10, 16(%r9)
     jne .L_tl_alloc_cas
@@ -228,8 +227,6 @@ tl_alloc:
     je .L_tl_alloc_bump
     pause
     jmp .L_tl_alloc_lock
-.L_tl_alloc_new_arena:
-    xorl %r11d, %r11d
 .L_tl_alloc_map:
     leaq 64(%r11), %rsi
     addq %rdi, %rsi
@@ -238,7 +235,8 @@ tl_alloc:
     pushq %r11
     movq 56(%r8), %rdi
 .L_tl_arena_map_chunk:
-    testq %rdi, %rdi
+    movq 8(%rdi), %rcx
+    testq %rcx, %rcx
     jnz .L_tl_arena_map_grow
     cmpq $0x4000000, %rsi
     ja .L_tl_arena_map_round
@@ -278,9 +276,11 @@ tl_alloc:
     movl 48(%r8), %r9d
     andl $1, %r9d
     movq %r9, 48(%rax)
-    movq %rcx, 24(%rax)
-    leaq 64(%rax), %rcx
     movq %rcx, 8(%rax)
+    negq %r9
+    orq %rcx, %r9
+    movq %r9, 24(%rax)
+    leaq 64(%rax), %rcx
     andq $-64, %r11
     addq %r11, %rcx
     leaq (%rcx,%rdx), %rdi
@@ -289,7 +289,7 @@ tl_alloc:
     andb $-3, 48(%r8)
 "
     (if profile
-      "    subq 8(%rax), %rdi\n"
+      "    subq %rax, %rdi\n    subq $64, %rdi\n"
       "")
     (runtime_common.compiler-backend-runtime-profile-aligned-alloc-account
       "%rdx"
@@ -303,7 +303,6 @@ tl_alloc:
     ret
 .L_tl_arena_map_grow:
     movl $0x4000000, %eax
-    movq 24(%rdi), %rcx
     subq %rdi, %rcx
     xorl %edi, %edi
     cmpq $0x2000000, %rcx
@@ -381,11 +380,13 @@ tl_alloc_aligned:
         "")
       "    movq %rax, 56(%rax)
     leaq 64(%rax), %rcx
-    movq %rcx, 8(%rax)
     movq %rcx, 16(%rax)
     leaq (%rax,%rsi), %rcx
-    movq %rcx, 24(%rax)
+    movq %rcx, 8(%rax)
 "
+      (if atomic?
+        "    movq $-1, 24(%rax)\n"
+        "    movq %rcx, 24(%rax)\n")
       (compiler-backend-runtime-linux-register-root-hook arena-debug)
       "    ret
 ABORT:
@@ -415,14 +416,14 @@ ABORT:
     [poison : String
       "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
     je PFX_unmap
-    movq 8(CUR), %rdi
-    movq 24(CUR), %rcx
+    leaq 64(CUR), %rdi
+    movq 8(CUR), %rcx
     subq %rdi, %rcx
     jbe PFX_unmap
     movb $0xA5, %al
     rep stosb
 PFX_unmap:
-    movq 24(CUR), %rsi
+    movq 8(CUR), %rsi
     subq CUR, %rsi
     movq CUR, %rdi
 "]
@@ -451,7 +452,6 @@ PFX_unmap:
           (if (and destroy? (not retired?))
             (runtime_common.compiler-backend-runtime-arena-keep-spare
               "%rbx"
-              (& (compiler-backend-runtime-usable-end-offset))
               "0x40000"
               ".L_tl_arena_destroy_loop")
             "")
@@ -611,10 +611,10 @@ tl_region_reset:
     "    movq %r8, %r12
     movq 56(%r12), %r8
 .L_tl_region_reset_find:
-    movq 8(%r8), %r9
+    leaq 64(%r8), %r9
     cmpq %r9, %rbx
     jb .L_tl_region_reset_next
-    movq 24(%r8), %r9
+    movq 8(%r8), %r9
     cmpq %r9, %rbx
     jbe .L_tl_region_reset_found
 .L_tl_region_reset_next:
@@ -638,7 +638,7 @@ tl_region_reset:
       "")
     "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
     jne .L_tl_region_reset_drop_newer_poison
-    movq 24(%r9), %rsi
+    movq 8(%r9), %rsi
     subq %r9, %rsi
     movq %r9, %rdi
     movq $11, %rax
@@ -646,8 +646,8 @@ tl_region_reset:
     movq %r10, %r9
     jmp .L_tl_region_reset_drop_newer
 .L_tl_region_reset_drop_newer_poison:
-    movq 8(%r9), %rdi
-    movq 24(%r9), %rcx
+    leaq 64(%r9), %rdi
+    movq 8(%r9), %rcx
     subq %rdi, %rcx
     jbe .L_tl_region_reset_drop_newer_retire
     movb $0xA5, %al
@@ -978,21 +978,16 @@ tl_tlci_call_macro_entry:
 (define (compiler-backend-runtime-linux-alloc-tail-functions [profile : bool]) : String
   (runtime_common.compiler-backend-runtime-alloc-tail-function
     (& (compiler-backend-current-arena-load "%r8"))
-    (& (compiler-backend-runtime-usable-end-offset))
-    (& "%rdi")
-    (& "%rsi")
+    "%rdi"
+    "%rsi"
     true
     profile
-    (& ".L_tl_alloc_tail_fail")
     ""))
 
 ;; `tl_alloc_zeroed(bytes)`: the backend fuses an allocation and its zero fill
-;; into this one entry. An exhausted segment tail-jumps into `tl_alloc`'s
-;; new-segment path: its buffer comes from a fresh, zero-filled mapping, so it
-;; needs no fill. A shared or null arena calls `tl_alloc`'s slow path, keeping
-;; the byte count on the stack (which also keeps that entry at `tl_alloc`'s
-;; stack alignment), and then clears the buffer or skips a virgin segment like
-;; `tl_array_zero`.
+;; into this one entry. Its slow path calls `tl_alloc`, keeping the byte count on
+;; the stack (which also keeps that entry at `tl_alloc`'s stack alignment), and
+;; then clears the buffer or skips a virgin segment like `tl_array_zero`.
 (define (compiler-backend-runtime-linux-alloc-zeroed-functions [profile : bool]) : String
   (str_cat.str-cat
     "    .globl tl_alloc_zeroed
@@ -1000,18 +995,14 @@ tl_tlci_call_macro_entry:
 "
     (runtime_common.compiler-backend-runtime-alloc-zeroed-function
       (& (compiler-backend-current-arena-load "%r8"))
-      (& (compiler-backend-runtime-usable-end-offset))
       (& "%rdi")
       false
       profile
       false
-      (& ".L_tl_alloc_abort")
-      (& ".L_tl_alloc_zeroed_atomic")
-      (& ".L_tl_alloc_new_arena")
       (str_cat.str-cat
-        ".L_tl_alloc_zeroed_atomic:
+        ".L_tl_alloc_zeroed_slow:
     pushq %rdx
-    call .L_tl_alloc_atomic
+    call tl_alloc
     popq %rdx
 "
         (compiler-backend-current-arena-load "%r9")

@@ -429,7 +429,7 @@ end-file
 file main.c
 #include <pthread.h>
 long long c427_zeroed(long long), c427_text(long long);
-extern unsigned char __tl_null_arena[64];
+extern long long __tl_null_arena[8];
 static long long (*call)(long long);
 static int wrong;
 static void *use(void *n) {
@@ -442,7 +442,8 @@ int main(int argc, char **argv) {
   if (argc == 2) use((void *)1234L);
   for (int i = 0; argc > 2 && i < 8; i++) if (pthread_create(&thread[i], 0, use, (void *)(1000L + i))) return 4;
   for (int i = 0; argc > 2 && i < 8; i++) pthread_join(thread[i], 0);
-  for (int i = 0; i < 64; i++) if (__tl_null_arena[i] != (i == 48 ? 17 : 0)) return 5;
+  for (int i = 0; i < 8; i++)
+    if (__tl_null_arena[i] != (i == 3 ? -1 : i == 6 ? 17 : i == 7 ? (long long)__tl_null_arena : 0)) return 5;
   return wrong ? 6 : 42;
 }
 end-file

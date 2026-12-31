@@ -1247,10 +1247,19 @@
       (asm-has? asm needle))
     (compiler-backend-string-contains-inline-alloc-size? asm size)))
 
+;; `tl_alloc` calls of the program: the slow path of the Linux runtime's
+;; `tl_alloc_zeroed` has one of its own.
+(define (compiler-backend-tl-alloc-call-count [asm : (& asm str)]) : i64
+  (-
+    (test_support.compiler-backend-string-count asm "    call tl_alloc\n")
+    (test_support.compiler-backend-string-count
+      asm
+      ".L_tl_alloc_zeroed_slow:\n    pushq %rdx\n    call tl_alloc\n")))
+
 (define (compiler-backend-alloc-call-count [asm : (& asm str)]) : i64
   (+
     (+
-      (test_support.compiler-backend-string-count asm "    call tl_alloc\n")
+      (compiler-backend-tl-alloc-call-count asm)
       (test_support.compiler-backend-string-count
         asm
         "    call tl_alloc_zeroed\n"))
@@ -6997,13 +7006,12 @@ entry:
     [(Ok asm)
       (and
         (and
-          (asm-has? asm "tl_alloc:\n")
+          ;; Only a zero size becomes a slot: a size with the sign bit set
+          ;; is above the guard, not below one.
           (asm-has?
             asm
-            "    testq %rcx, %rcx\n    jnz .L_tl_alloc_win_size_ready\n")
-          (asm-lacks?
-            asm
-            "    testq %rcx, %rcx\n    jg .L_tl_alloc_win_size_ready\n")
+            "tl_alloc:\n    cmpq $0x7fffffff, %rcx\n    ja .L_tl_alloc_win_large\n    cmpq $1, %rcx\n    adcq $7, %rcx\n    andq $-8, %rcx\n"
+            ".L_tl_alloc_win_large:\n    addq $7, %rcx\n    jc .L_tl_alloc_enter_abort\n")
           (asm-has? asm "    jc .L_tl_alloc_enter_abort\n")
           (asm-has?
             asm
@@ -11697,19 +11705,19 @@ entry:
   [target : be_state.CompilerBackendTarget]
   [asm : (& asm str)]) : bool
   (and
-    ;; Linux tl_alloc/tl_alloc_aligned share one CAS and one spinlock;
-    ;; tl_alloc_tail adds one CAS on each target.
+    ;; Every bump entry and tl_alloc_tail have one CAS on each target. Linux
+    ;; tl_alloc/tl_alloc_aligned share one more and one spinlock.
     (=
       (test_support.compiler-backend-string-count asm "    lock ")
       (if (be_facts.compiler-backend-target-windows? target)
         15
-        11))
+        12))
     (if (be_facts.compiler-backend-target-windows? target)
       (and
         ;; tl_array_zero, tl_alloc_zeroed's bump and tl_alloc_tail each read
         ;; the current arena once; the remaining reads are the allocator/region
         ;; paths.
-        (= (test_support.compiler-backend-string-count asm "%gs:0x28") 25)
+        (= (test_support.compiler-backend-string-count asm "%gs:0x28") 26)
         (=
           (test_support.compiler-backend-string-count
             asm
@@ -11720,9 +11728,9 @@ entry:
           (test_support.compiler-backend-string-count
             asm
             "%fs:tl_current_arena@tpoff")
-          ;; tl_alloc_zeroed reads it for its bump and again after the CAS path,
-          ;; and tl_alloc_tail once.
-          23)
+          ;; tl_alloc_zeroed reads it for its bump and again after its slow path,
+          ;; tl_alloc twice, and tl_alloc_tail once.
+          24)
         (= (test_support.compiler-backend-string-count asm "%gs:0x28") 0)))))
 
 (define (compiler-backend-test-runtime-functions-for-target
@@ -11976,7 +11984,7 @@ entry:
     (and
       (asm-has?
         asm
-        "    movq %r10, 0(%rax)\n    movq %r8, 40(%rax)\n    movq $0, 48(%rax)\n    movq %rax, 56(%r8)\n    movq %r8, %gs:0x28\n    movq -40(%rbp), %rdx\n    addq %rax, %rdx\n    movq %rdx, 64(%rax)\n    movq 8(%rax), %r8\n"
+        "    movq %r10, 0(%rax)\n    movq %r8, 40(%rax)\n    movq $0, 48(%rax)\n    movq %rax, 56(%r8)\n    movq %r8, %gs:0x28\n    movq -40(%rbp), %rdx\n    addq %rax, %rdx\n    movq %rdx, 64(%rax)\n    movq %rdx, 24(%rax)\n    leaq 72(%rax), %r8\n"
         "    movq 56(%r12), %rsi\n    movq 32(%r12), %r12\n"
         "    movq %r12, 16(%r13)\n    movq %r13, 56(%r11)\n")
       (asm-lacks? asm "    movq %r13, %gs:0x28\n")
@@ -11995,7 +12003,8 @@ entry:
       "tl_arena_make_small:\n    movq $0x40000, %rsi\n.L_tl_arena_make_sized:\n"
       "tl_arena_make_atomic:\n    movq $0x40000, %rsi\n"
       "    movq %rax, 40(%rax)\n    movq %rax, 56(%rax)\n"
-      "    leaq (%rax,%rsi), %rcx\n    movq %rcx, 24(%rax)\n")))
+      "    leaq (%rax,%rsi), %rcx\n    movq %rcx, 8(%rax)\n    movq %rcx, 24(%rax)\n"
+      "    movq %rcx, 8(%rax)\n    movq $-1, 24(%rax)\n")))
 
 (define (compiler-backend-runtime-small-arena-windows-ok?) : bool
   (let
@@ -12006,7 +12015,7 @@ entry:
       asm
       "tl_arena_make_small:\n    push %rbp\n    mov %rsp, %rbp\n    push %rbx\n    push %rsi\n    sub $48, %rsp\n    movq $0x1000000, %rsi\n"
       "    movq %rsi, 40(%rsp)\n    xorq %rcx, %rcx\n    movq %rsi, %rdx\n"
-      "    movq %rbx, %rcx\n    addq 40(%rsp), %rcx\n    movq %rcx, 24(%rbx)\n")))
+      "    movq %rsi, 64(%rbx)\n    movq %rsi, 24(%rbx)\n    movq %rbx, %rcx\n    addq 40(%rsp), %rcx\n    movq %rcx, 8(%rbx)\n")))
 
 (define (compiler-backend-runtime-small-arena-ok?) : bool
   (and
@@ -14731,7 +14740,7 @@ entry:
             2)
           (asm-has? asm "    call _tl_write_i64" "    call _tl_read_i64"))
         (asm-has? asm "main:\n")
-        (asm-has? asm "    call tl_alloc\n")
+        (> (compiler-backend-tl-alloc-call-count asm) 0)
         (asm-has? asm "tl_alloc:")
         (asm-has? asm "    movq (%rdi,%rsi,8), %rdx\n")
         (not
@@ -14774,10 +14783,8 @@ entry:
     (mir_text.emit-source (compiler-backend-box-source))
     (has
       "    call .L_tl_alloc8\n"
-      "    movq 16(%r9), %rax\n    leaq 8(%rax), %rcx\n")
-    (lacks
-      ".L_tl_alloc8:\n    movq %fs:tl_current_arena@tpoff, %r8\n    testq %r8, %r8\n    jz .L_tl_alloc8_slow\n    movq 40(%r8), %r9\n"
-      "    movq %rax, %rcx\n    addq $8, %rcx\n")))
+      ".L_tl_alloc8:\n    movq %fs:tl_current_arena@tpoff, %r8\n    movq 56(%r8), %r9\n    movq 16(%r9), %rax\n.L_tl_alloc8_retry:\n    leaq 8(%rax), %rcx\n    cmpq 24(%r9), %rcx\n    jg .L_tl_alloc8_shared\n    movq %rcx, 16(%r9)\n    ret\n")
+    (lacks "    movq %rax, %rcx\n    addq $8, %rcx\n")))
 
 (define (compiler-backend-loop-alloc-program) : ir.CompilerIrProgram
   (Program
@@ -14928,7 +14935,7 @@ entry:
         (asm-has? asm (compiler-backend-alloc-fixed-call-text expected))
         (=
           (compiler-backend-alloc-call-count asm)
-          (test_support.compiler-backend-string-count asm "    call tl_alloc\n")))]
+          (compiler-backend-tl-alloc-call-count asm)))]
     [(Err _) false]))
 
 (define (compiler-backend-outlined-alloc-alias-target-ok?
@@ -17435,7 +17442,7 @@ entry:
           (asm-lacks? asm "tl_process_output:\n")
           (asm-lacks? asm "tl_random_system_seed:\n"))
         (and
-          (asm-has? asm "    call tl_alloc\n")
+          (> (compiler-backend-tl-alloc-call-count asm) 0)
           (asm-lacks? asm ".extern tl_alloc\n")
           (asm-lacks? asm ".extern tl_substring\n")
           (asm-lacks? asm ".extern tl_string_concat\n"))
@@ -17637,14 +17644,13 @@ entry:
     (has
       ".section .tbss,\"awT\",@nobits\n    .balign 8\n.globl tl_current_arena\ntl_current_arena:\n    .zero 8\n"
       "    .balign 8\n.globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"
-      "_tl_start:\n    movb $17, .L_tl_null_arena+48(%rip)\n"
+      "_tl_start:\n    leaq .L_tl_null_arena(%rip), %rax\n    movq $-1, 24(%rax)\n    movb $17, 48(%rax)\n    movq %rax, 56(%rax)\n"
       "    leaq .L_tl_null_arena(%rip), %rsi\n    movq %rsi, %fs:tl_current_arena@tpoff\n    ret\n"
       "tl_thread_init:\n"
       "tl_arena_make_atomic:\n"
       "    movq %fs:tl_current_arena@tpoff, %r8\n"
-      ".L_tl_alloc_new_arena:\n"
-      ".L_tl_arena_map_chunk:\n    testq %rdi, %rdi\n    jnz .L_tl_arena_map_grow\n    cmpq $0x4000000, %rsi\n    ja .L_tl_arena_map_round\n    movl $0x4000000, %esi\n"
-      ".L_tl_arena_map_grow:\n    movl $0x4000000, %eax\n    movq 24(%rdi), %rcx\n    subq %rdi, %rcx\n    xorl %edi, %edi\n    cmpq $0x2000000, %rcx\n    jae .L_tl_arena_map_len\n    leaq (%rcx,%rcx), %rax\n"
+      ".L_tl_arena_map_chunk:\n    movq 8(%rdi), %rcx\n    testq %rcx, %rcx\n    jnz .L_tl_arena_map_grow\n    cmpq $0x4000000, %rsi\n    ja .L_tl_arena_map_round\n    movl $0x4000000, %esi\n"
+      ".L_tl_arena_map_grow:\n    movl $0x4000000, %eax\n    subq %rdi, %rcx\n    xorl %edi, %edi\n    cmpq $0x2000000, %rcx\n    jae .L_tl_arena_map_len\n    leaq (%rcx,%rcx), %rax\n"
       ".L_tl_arena_map_len:\n    cmpq %rax, %rsi\n    cmovbq %rax, %rsi\n    jbe .L_tl_arena_mmap\n.L_tl_arena_map_round:\n    addq $4095, %rsi\n    jc .L_tl_alloc_abort\n    andq $-4096, %rsi\n    jmp .L_tl_arena_mmap\n"
       "    leaq 64(%r11), %rsi\n    addq %rdi, %rsi\n"
       "    popq %rdx\n    movq %fs:tl_current_arena@tpoff, %r8\n    leaq (%rax,%rsi), %rcx\n"
@@ -17667,14 +17673,14 @@ entry:
         (and
           (asm-has? asm "    addq $7, %rdi\n")
           (asm-has? asm "    andq $-8, %rdi\n")
-          (asm-has? asm "    movq 16(%r9), %rcx\n")
+          (asm-has? asm "    leaq (%rax,%rdi), %rcx\n")
           (asm-has? asm "    movq %rcx, 16(%r9)\n")
           (asm-has? asm "    movl $9, %eax\n")
           (asm-has? asm "    movl $0x22, %r10d\n")
           (asm-has? asm "    jc .L_tl_alloc_abort\n")
           (asm-has? asm "    js .L_tl_alloc_abort\n"))
         (and
-          (asm-has? asm "    testq $1, 48(%r8)\n")
+          (asm-has? asm "    lock cmpxchgq %rcx, 16(%r9)\n")
           (asm-has? asm "    lock cmpxchgq %r10, 16(%r9)\n")
           (asm-has? asm "    lock cmpxchgq %rsi, 48(%r8)\n")
           (asm-has? asm "    movq %rax, 56(%r8)\n"))
@@ -18107,7 +18113,7 @@ user_fn:
             8
             6)
           (if profile
-            71
+            74
             0)))
       (asm-lacks? rewritten "@tpoff" "ERR"))))
 
@@ -20032,7 +20038,7 @@ entry:
     [bss-null : String
       "    .balign 8\n.globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"]
     [rodata-null : String
-      "    .balign 8\n.globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad 17\n    .quad 0\n"]
+      "    .balign 8\n.globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad -1\n    .quad 0\n    .quad 0\n    .quad 17\n    .quad .L_tl_null_arena\n"]
     (and
       (not (string.contains (& freestanding) ".tdata"))
       (string.contains
@@ -20042,7 +20048,9 @@ entry:
       (string.contains (& win-freestanding) (& bss-null))
       (string.contains (& freestanding-debug) (& rodata-null))
       (string.contains (& win-debug) (& rodata-null))
-      (string.contains (& hosted) (& rodata-null))
+      (string.contains
+        (& hosted)
+        ".section .data.rel.ro,\"aw\",@progbits\n    .balign 8\n.globl __tl_null_arena\n")
       (string.contains
         (& hosted)
         ".section .tdata,\"awT\",@progbits\n    .balign 8\n.globl tl_current_arena\ntl_current_arena:\n    .quad .L_tl_null_arena\n"))))
