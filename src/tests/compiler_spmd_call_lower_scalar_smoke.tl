@@ -1,4 +1,4 @@
-;; compiler_spmd_call_lower_scalar_smoke.tl - Scalar private SPMD-call lowering.
+;; compiler_spmd_call_lower_scalar_smoke.tl - Scalar `foreach` helper-call lowering.
 (import compiler_lower_tests)
 
 (define (main) : i64

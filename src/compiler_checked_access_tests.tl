@@ -1,5 +1,5 @@
 ;; Which accesses a loop or tail guard covers, and at which element. The rest get a
-;; check of their own.
+;; check of their own. And which fields of a lane an access gives.
 (import compiler_checked_access as checked)
 (import compiler_ir_types as ir)
 (import stdlib.test)
@@ -119,3 +119,325 @@
           [(BinOp 30 (Add) (Var 5) (I64 2) _) true]
           [_ false])
         "%30 = %5 + 2"))))
+
+;; The element pointer that GUARDS gives the access to BASE at OFFSET, or -1 if it
+;; covers none. The caller passes %21.
+(define (data-of
+  [guards : (& checked.GuardedArrays)]
+  [base : ir.CompilerIrValue]
+  [offset : i64]) : i64
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 60]
+    [element : checked.GangElement
+      (checked.gang-element! guards (&mut instrs) (&mut next-var) offset)]
+    (match (checked.guard-access (& element) base (Var 21) (No) 8)
+      [(Some access) (var-of (deref (checked.access-data (& access))))]
+      [(No) -1])))
+
+;; A view of 64 elements of %1, moved by the index of GUARDS to pointer %40.
+(define (view-of
+  [guards : checked.GuardedArrays]
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]) : checked.GuardedArrays
+  (let
+    [view : checked.GuardedArrays (checked.guarded-arrays-moved 64)]
+    [next-var : i64 40]
+    (checked.guarded-arrays-move!
+      (&mut view)
+      (& guards)
+      instrs
+      (&mut next-var)
+      (Var 1)
+      (Var 21)
+      (I64))
+    view))
+
+(define (group) : checked.GuardedArrays
+  (checked.guarded-arrays-widen (& (gang)) 64))
+
+(test
+  widened-guard-covers-every-gang-of-the-group
+  (let
+    [group : checked.GuardedArrays (group)]
+    [last (part (& group) 48 16)]
+    [past (part (& group) 64 16)]
+    (test.assert-i64-eq (lanes (& last) (Var 1) 0 (No)) 16 "last gang")
+    (test.assert-i64-eq (lanes (& past) (Var 1) 0 (No)) 0 "one gang too many")
+    (test.assert-i64-eq (lanes (& last) (Var 3) 0 (No)) 0 "another array")))
+
+(test
+  view-reads-through-its-moved-pointer
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [view : checked.GuardedArrays (view-of (group) (&mut instrs))]
+    [last (part (& view) 48 16)]
+    [past (part (& view) 64 16)]
+    [seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-builder-to-seq instrs)]
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 0)
+        [(Gep 40 (Var 21) (Var 5) _) true]
+        [_ false])
+      "%40 = %21 + %5")
+    (test.assert-i64-eq (data-of (& last) (Var 1) 0) 40 "moved pointer")
+    (test.assert-i64-eq (data-of (& last) (Var 1) 1) -1 "past the last element")
+    (test.assert-i64-eq (data-of (& last) (Var 2) 0) -1 "array not moved")
+    (test.assert-i64-eq (data-of (& past) (Var 1) 0) -1 "past the group")
+    (test.assert-i64-eq (data-of (& (group)) (Var 1) 0) 21 "not a view")))
+
+;; A view counts from constant 0, so its first gang has an index of its own too.
+(test
+  view-has-constant-indexes
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 50]
+    [view : checked.GuardedArrays (checked.guarded-arrays-moved 64)]
+    [first (checked.gang-element! (& view) (&mut instrs) (&mut next-var) 0)]
+    [second (checked.gang-element! (& view) (&mut instrs) (&mut next-var) 16)]
+    [seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-builder-to-seq instrs)]
+    (test.assert-i64-eq (var-of (checked.element-first (& first))) 50 "first")
+    (test.assert-i64-eq (var-of (checked.element-first (& second))) 51 "second")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 0)
+        [(Mov 50 (I64 0) _) true]
+        [_ false])
+      "%50 = 0")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 1)
+        [(Mov 51 (I64 16) _) true]
+        [_ false])
+      "%51 = 16")))
+
+;; The view is as wide as the group, so one gang or a tail does not cover it.
+(test
+  view-refuses-a-guard-that-does-not-cover-it
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [narrow : checked.GuardedArrays (view-of (gang) (&mut instrs))]
+    [tail : checked.GuardedArrays
+      (view-of (checked.guarded-arrays-tail (group) (Var 9)) (&mut instrs))]
+    [seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-builder-to-seq instrs)]
+    (test.assert-i64-eq (data-of (& narrow) (Var 1) 0) -1 "one gang")
+    (test.assert-i64-eq (data-of (& tail) (Var 1) 0) -1 "a tail")
+    (test.assert-i64-eq seq.len 0 "no pointer")))
+
+;; The lanes of an access to LANES elements from FIRST in a buffer of 16, or 0.
+(define (buffer-lanes [first : i64] [lanes : i64]) : i64
+  (match (checked.buffer-access (Var 7) 16 first lanes (No) 8)
+    [(Some access) (checked.access-lanes (& access))]
+    [(No) 0]))
+
+(test
+  buffer-access-stays-in-its-buffer
+  (begin
+    (test.assert-i64-eq (buffer-lanes 0 16) 16 "all")
+    (test.assert-i64-eq (buffer-lanes 12 4) 4 "last part")
+    (test.assert-i64-eq (buffer-lanes 13 4) 0 "past the end")
+    (test.assert-i64-eq (buffer-lanes -1 4) 0 "before the start")
+    (test.assert-i64-eq (buffer-lanes 0 0) 0 "no lanes")
+    (test.assert-i64-eq (buffer-lanes 9223372036854775807 4) 0 "far away")))
+
+;; 16 checked elements of 24 bytes from index %5 on, in the lanes of mask %9.
+(define (enum-gang) : checked.CheckedAccess
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 30]
+    (checked.check-gang!
+      (&
+        (checked.gang-element!
+          (& (checked.guarded-arrays-empty 5 16))
+          (&mut instrs)
+          (&mut next-var)
+          0))
+      (Var 21)
+      (Some (Var 9))
+      24)))
+
+(define (rebased) : checked.CheckedAccess
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 30]
+    (checked.access-rebase! (& (enum-gang)) (&mut instrs) (&mut next-var))))
+
+;; The byte offset of a field, or -1 if it is refused.
+(define (field-at [lane : i64] [offset : i64] [size : i64]) : i64
+  (match (checked.lane-access (& (rebased)) lane offset size (Var 40))
+    [(Some field) (checked.lane-offset (& field))]
+    [(No) -1]))
+
+(test
+  rebased-access-starts-at-the-address-of-lane-0
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 30]
+    [access : checked.CheckedAccess
+      (checked.access-rebase! (& (enum-gang)) (&mut instrs) (&mut next-var))]
+    [seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-builder-to-seq instrs)]
+    (test.assert-i64-eq next-var 32 "two new variables")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 0)
+        [(BinOp 30 (Mul) (Var 5) (I64 24) _) true]
+        [_ false])
+      "%30 = %5 * 24")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 1)
+        [(Gep 31 (Var 21) (Var 30) _) true]
+        [_ false])
+      "%31 = %21 + %30")
+    (test.assert-i64-eq
+      (var-of (deref (checked.access-data (& access))))
+      31
+      "pointer")
+    (test.assert-true
+      (match (checked.access-first (& access))
+        [(I64 0) true]
+        [_ false])
+      "first element")
+    (test.assert-i64-eq (checked.access-lanes (& access)) 16 "lanes")
+    (test.assert-i64-eq (checked.access-elem-size (& access)) 24 "size")
+    (test.assert-true
+      (match (checked.access-active (& access))
+        [(Some (Var 9)) true]
+        [_ false])
+      "mask")))
+
+(test
+  lane-field-stays-inside-its-element
+  (test.assert-i64-eq (field-at 0 0 8) 0 "tag")
+  (test.assert-i64-eq (field-at 3 8 4) 80 "payload")
+  (test.assert-i64-eq (field-at 15 16 8) 376 "last field of the last lane")
+  (test.assert-i64-eq (field-at 0 17 8) -1 "over the end of the element")
+  (test.assert-i64-eq (field-at 0 24 1) -1 "in the next element")
+  (test.assert-i64-eq (field-at 0 9223372036854775807 8) -1 "no wrap")
+  (test.assert-i64-eq (field-at 0 -1 8) -1 "before the element")
+  (test.assert-i64-eq (field-at 0 0 0) -1 "no size"))
+
+(test
+  lane-stays-inside-its-access
+  (test.assert-i64-eq (field-at 16 0 8) -1 "past the lanes")
+  (test.assert-i64-eq (field-at -1 0 8) -1 "before the lanes"))
+
+(test
+  lane-field-keeps-its-condition
+  (match (checked.lane-access (& (rebased)) 1 8 8 (Var 40))
+    [(Some field)
+      (test.assert-i64-eq
+        (var-of (deref (checked.lane-condition (& field))))
+        40
+        "condition")
+      (test.assert-i64-eq
+        (var-of (deref (checked.lane-base (& field))))
+        31
+        "address of lane 0")]
+    [(No) (test.assert-true false "covered")]))
+
+;; Its offset is no constant before the access starts at its lane 0.
+(test
+  lane-field-needs-a-constant-first-element
+  (match (checked.lane-access (& (enum-gang)) 0 0 8 (Var 40))
+    [(Some _) (test.assert-true false "refused")]
+    [(No) unit]))
+
+;; A view of the array at %40 with length %41: the row of span %7 that a rectangle
+;; checks, or all elements from %42 on.
+(define (view [span : i64] [to-end : bool]) : checked.ArrayView
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 50]
+    [ok : i64 43]
+    (if to-end
+      (checked.check-row-origin!
+        (&mut instrs)
+        (&mut next-var)
+        (&mut ok)
+        40
+        42
+        span)
+      (checked.check-rectangle!
+        (&mut instrs)
+        (&mut next-var)
+        (&mut ok)
+        40
+        42
+        span
+        44
+        41))))
+
+;; Whether a loop from START to END over VIEWS holds variable BASE.
+(define (held?
+  [views : (& checked.RowViews)]
+  [start : ir.CompilerIrValue]
+  [end : ir.CompilerIrValue]
+  [base : i64]) : bool
+  (checked.guard-covers?
+    (& (checked.row-views-guards views 5 16 (& start) (& end)))
+    (& (Var base))
+    0))
+
+(test
+  row-views-guard-only-a-loop-over-their-length
+  (let
+    [views : checked.RowViews (checked.row-views-empty)]
+    (checked.row-views-add! (&mut views) 1 (& (view 7 false)))
+    (checked.row-views-add! (&mut views) 2 (& (view 7 false)))
+    (test.assert-true (held? (& views) (I64 0) (Var 7) 1) "first view")
+    (test.assert-true (held? (& views) (I64 0) (Var 7) 2) "second view")
+    (test.assert-false (held? (& views) (I64 0) (Var 7) 3) "another array")
+    (test.assert-false (held? (& views) (I64 1) (Var 7) 1) "another start")
+    (test.assert-false (held? (& views) (Var 7) (Var 7) 1) "a variable start")
+    (test.assert-false (held? (& views) (I64 0) (Var 8) 1) "another end")
+    (test.assert-false (held? (& views) (I64 0) (I64 7) 1) "a constant end")
+    (checked.row-views-add! (&mut views) 3 (& (view 9 true)))
+    (test.assert-false
+      (held? (& views) (I64 0) (Var 9) 3)
+      "view to the array's end")
+    (test.assert-true
+      (held? (& views) (I64 0) (Var 7) 1)
+      "after a view to the end")
+    (checked.row-views-add! (&mut views) 4 (& (view 8 false)))
+    (test.assert-true
+      (held? (& views) (I64 0) (Var 8) 4)
+      "view of another length")
+    (test.assert-false
+      (held? (& views) (I64 0) (Var 8) 1)
+      "earlier view, new length")
+    (test.assert-false
+      (held? (& views) (I64 0) (Var 7) 1)
+      "earlier view, old length")))
+
+(test
+  view-checks-update-the-condition
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 50]
+    [ok : i64 43]
+    [row
+      (checked.check-row-origin!
+        (&mut instrs)
+        (&mut next-var)
+        (&mut ok)
+        40
+        42
+        41)]
+    (test.assert-i64-eq ok 53 "origin check")
+    (test.assert-i64-eq
+      (var-of
+        (checked.array-view-length! (& row) (&mut instrs) (&mut next-var)))
+      54
+      "length from the origin")
+    (let
+      [rect
+        (checked.check-rectangle!
+          (&mut instrs)
+          (&mut next-var)
+          (&mut ok)
+          40
+          42
+          7
+          44
+          41)]
+      (test.assert-i64-eq ok 56 "rectangle check")
+      (test.assert-i64-eq
+        (var-of
+          (checked.array-view-length! (& rect) (&mut instrs) (&mut next-var)))
+        7
+        "span"))))

@@ -120,6 +120,7 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_tli_compact_ir as compact_ir))
 (import compiler_tli_extract as tli_extract)
+(import (vector.vector tli_extract.TliPartitionMember core) as partition_members)
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_typecheck_api as tc_api))
@@ -5540,8 +5541,6 @@
   [classified : (& link_classify.ClassifiedLinkJob)]
   [opt-level : i64]
   [debug? : bool]
-  [kind : load.CompilerPkgKind]
-  [name : (& str)]
   [target : be_state.CompilerBackendTarget]
   [asm-path : (& str)]
   [obj-path : (& str)]
@@ -5551,33 +5550,19 @@
   [cancel : (& build_run_core.SourceToolCancel)]
   [dynamic : (&mut build_run_core.SourceToolDynamicLink)])
   (:cold) : build_run_core.SourceToolCommandStatus
-  (match kind
-    [(CompilerPkgKindBin)
-      (build_run_core.source-tool-assemble-and-link
-        tools
-        target
-        classified
-        (string.copy asm-path)
-        (string.copy obj-path)
-        (string.copy artifact-path)
-        link-inputs
-        opt-level
-        debug?
-        pdb-name
-        cancel
-        dynamic)]
-    [(CompilerPkgKindLib)
-      (build_run_core.source-tool-assemble-and-archive
-        target
-        (build_run_core.source-tool-archive-member-name
-          (&
-            (str_cat.str-cat
-              "package_"
-              (tli_extract.tli-partition-sanitize-module-filename name)))
-          target)
-        (string.copy asm-path)
-        (string.copy obj-path)
-        (string.copy artifact-path))]))
+  (build_run_core.source-tool-assemble-and-link
+    tools
+    target
+    classified
+    (string.copy asm-path)
+    (string.copy obj-path)
+    (string.copy artifact-path)
+    link-inputs
+    opt-level
+    debug?
+    pdb-name
+    cancel
+    dynamic))
 
 (define (build-package-pdb-path [artifact-path : (& str)])
   (:cold) : String
@@ -8323,8 +8308,6 @@
                             (& classified)
                             opt-level
                             debug
-                            kind
-                            (& name)
                             target
                             (& stage.asm)
                             (& stage.obj)
@@ -9102,6 +9085,30 @@
               cbi.compiler-builtin-id-fix-empty))))
       out)))
 
+;; Every member of the archive needs the guard of this package build. Its
+;; digest covers the package name and the text of all modules, so the members
+;; carry a pending one until the last module is emitted.
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-lib-partition-output
+    [asm-path : (& str)]
+    [name : (& str)])
+    (:cold) : tli_extract.TliPartitionOutput
+    (let
+      [hash : sha256.Sha256State (sha256.new)]
+      [named (str_cat.str-cat name "\n")]
+      (match (sha256.update! (&mut hash) (byte_buf.str-as-bytes (& named)))
+        [(Sha256UpdateOk) unit]
+        [_ (io.panic "build: cannot digest the package name")])
+      (tli_extract.TliPartitionOutput
+        (string.copy asm-path)
+        hash
+        (build_run_core.source-tool-package-build-symbol
+          name
+          (& build_run_core.source-tool-identity-pending))
+        true
+        (partition_members.new)))))
+
 ;; Lower the checked library and emit its module objects. Lowering arenas are
 ;; released here on every path; a failure is rendered while the package
 ;; frontend is still live.
@@ -9114,7 +9121,7 @@
     [job : tc_core.TcJobState]
     [let-facts : tc_core.TcCheckedLetBindingFactState]
     [bundle : (&mut tli.TliBundle)]
-    [mods-dir : (& str)]
+    [asm-path : (& str)]
     [target : be_state.CompilerBackendTarget]
     [mode : be_state.CompilerBackendMode]
     [request : (& BuildPackageEmitRequest)]
@@ -9245,8 +9252,9 @@
                     lower-owner
                     pools
                     job
-                    mods-dir
-                    ""
+                    (build-package-lib-partition-output
+                      asm-path
+                      (& request.manifest.name))
                     target
                     mode
                     (be_facts.compiler-backend-target-windows? target)
@@ -9417,81 +9425,38 @@
     (:cold) : i64
     (let
       [partitions (text_buf.empty)]
-      [combined-asm : text_buf.TextBuf (text_buf.empty)]
-      (if (= (array-length emitted.asm-files) 0)
+      (for [module (& emitted.members)]
         (set!
-          combined-asm
-          (text_buf.append combined-asm "; empty library package\n"))
-        (for [ai (iterator.range 0 (array-length emitted.asm-files))]
-          (let
-            [mod-asm-path : String
-              (fs.path-join (& stage.dir) (& (array-ref emitted.asm-files ai)))]
-            (match (io.try-read-file (& mod-asm-path))
-              [(io.OkIoBytes chunk)
-                (let
-                  [chunk-text : String (byte_buf.to-string chunk)]
-                  (set!
-                    partitions
-                    (text_buf.append
-                      partitions
-                      (str_cat.str-cat
-                        (pg.field
-                          "partition"
-                          (string.copy (& (array-ref emitted.asm-files ai))))
-                        (pg.field
-                          "size"
-                          (string.int->string
-                            (string.string-length (& chunk-text))))
-                        (pg.field "sha256" (pg.digest (& chunk-text))))))
-                  (set! combined-asm (text_buf.append combined-asm chunk-text)))]
-              [(io.ErrIoBytes error)
-                (build-package-clean-stage (& stage))
-                (events.report-error
-                  (str_cat.str-cat
-                    "build: cannot read package module assembly: "
-                    (io.error-message error)))
-                (return 1)]))))
-      (let
-        [asm-text : String (text_buf.render combined-asm)]
-        [providers? : bool emitted.embedded-providers]
-        [hash-buf : text_buf.TextBuf
+          partitions
           (text_buf.append
-            (text_buf.empty)
-            (str_cat.str-cat (& request.manifest.name) "\n"))]
-        [len : i64 (string.string-length (& asm-text))]
-        [pos : i64 0]
+            partitions
+            (str_cat.str-cat
+              (pg.field "partition" (string.copy (& module.file)))
+              (pg.field "size" (string.int->string module.asm-size))
+              (pg.field "sha256" (string.copy (& module.asm-sha256)))))))
+      (when
+        (= emitted.members.len 0)
         (match (build_run_core.source-tool-write-file
           (& stage.asm)
-          (& asm-text)
+          "; empty library package\n"
           "build: failed to stage package library assembly")
           [(Ok) unit]
           [(Err message)
             (build-package-clean-stage (& stage))
             (events.report-error message)
-            (return 1)])
-        (unless providers? (set! identity-entries (cli_svec.new)))
-        (while (< pos len)
-          (let
-            [nl : i64 (string.index-of-byte (& asm-text) pos (cast 10 : u8))]
-            [end : i64 (cond [(< nl 0) len] [else (+ nl 1)])]
-            [line (string.substring-view (& asm-text) pos (- end pos))]
-            [trim (string.trim-view line)]
-            (unless
-              (or
-                (string.is-string-prefix-at trim ".file " 0)
-                (string.is-string-prefix-at trim ".cv_file " 0))
-              (set! hash-buf (text_buf.append hash-buf (string.copy line))))
-            (set! pos end)))
-        (let
-          [hash-input : String (text_buf.render hash-buf)]
-          (match (sha256.digest (byte_buf.str-as-bytes (& hash-input)))
-            [(Sha256FinalizeOk digest)
-              (cli_svec.push-ref!
-                (&mut identity-entries)
-                (build_run_core.source-tool-identity-entry
-                  (& request.manifest.name)
-                  (& (sha256.to-hex (& digest)))))]
-            [_ unit])))
+            (return 1)]))
+      (unless emitted.embedded-providers (set! identity-entries (cli_svec.new)))
+      (match (sha256.finalize! (&mut emitted.asm-hash))
+        [(Sha256FinalizeOk digest)
+          (cli_svec.push-ref!
+            (&mut identity-entries)
+            (build_run_core.source-tool-identity-entry
+              (& request.manifest.name)
+              (& (sha256.to-hex (& digest)))))]
+        [_
+          (build-package-clean-stage (& stage))
+          (events.report-error "build: cannot digest package library assembly")
+          (return 1)])
       (let
         [empty-name
           (str_cat.str-cat
@@ -9511,7 +9476,7 @@
             (pg.field "partitions" (text_buf.render partitions))
             (pg.field
               "identities"
-              (if (= (array-length emitted.asm-files) 0)
+              (if (= emitted.members.len 0)
                 ""
                 (pg.rows "identity" (& identity-entries))))
             (pg.field
@@ -9521,11 +9486,10 @@
         [has-c-abi : bool (not (string.eq (& c-abi-digest) ""))]
         (unless
           (string.eq (& native) (& session.prior.native))
-          (match (build_run_core.source-tool-assemble-module-archive
+          (match (build_run_core.source-tool-write-module-archive
             target
-            (& stage.dir)
-            (& emitted.asm-files)
-            empty-name
+            (& emitted.members)
+            (& empty-name)
             (& stage.artifact)
             (& identity-entries))
             [(Err message)
@@ -9936,7 +9900,7 @@
                       job
                       let-facts
                       (&mut bundle)
-                      (& stage.dir)
+                      (& stage.asm)
                       target
                       mode
                       request
