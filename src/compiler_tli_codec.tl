@@ -884,6 +884,7 @@
       (tli-write-name! ctx (& item.module-name))
       (tli-write-name! ctx (& item.name))
       (tli-write-u64! ctx item.digest)))
+  (tli-write-global-writes! ctx (& row.foreign-callbacks))
   (when
     (!= (bit-and row.flags tli.tli-module-has-templates) 0)
     (tli-write-blob! ctx (& row.templates.identity))
@@ -4024,6 +4025,7 @@
               (tli-read-name! rd pool)
               (tli-read-name! rd pool)
               (tli-read-u64! rd)))
+          (tli-read-global-writes! rd pool)
           (tli-read-template-payload! rd flags directory.flags))]
       (tli-check-arena-call-sets! rd (& record))
       (tli-check-global-write-sets! rd (& record))
