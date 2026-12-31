@@ -10814,45 +10814,33 @@
             externs-sep-buf
             functions)))]))
 
-(defenum CompilerIrEffect
-  (Pure)
-  (MemoryRead)
-  (CpuProbe)
-  (MemoryWrite)
-  (ControlFlow)
-  (Unknown))
+;; Where a write lands.
+(defenum CompilerIrMemLoc
+  ;; The cell of the named global, and nothing else.
+  (Cell i64)
+  ;; The storage a pointer names. A cell only if the program took its address.
+  (Pointer))
 
-(define (compiler-ir-effect-eq? [a : CompilerIrEffect] [b : CompilerIrEffect]) : bool
-  (match a
-    [(Pure)
-      (match b
-        [(Pure) true]
-        [_ false])]
-    [(MemoryRead)
-      (match b
-        [(MemoryRead) true]
-        [_ false])]
-    [(CpuProbe)
-      (match b
-        [(CpuProbe) true]
-        [_ false])]
-    [(MemoryWrite)
-      (match b
-        [(MemoryWrite) true]
-        [_ false])]
-    [(ControlFlow)
-      (match b
-        [(ControlFlow) true]
-        [_ false])]
-    [(Unknown)
-      (match b
-        [(Unknown) true]
-        [_ false])]))
-
-(define (compiler-ir-effect-has-side-effect? [effect : CompilerIrEffect]) : bool
-  (match effect
-    [(or (Pure) (MemoryRead)) false]
-    [(or (CpuProbe) (MemoryWrite) (ControlFlow) (Unknown)) true]))
+;; What one instruction, or one callee, does to memory. This is the only list of
+;; instructions that write: a pass that moves or keeps a read asks here, and adds
+;; only what it knows about the location or the callee.
+(defenum CompilerIrMemAccess
+  ;; Neither reads nor writes, and the next instruction runs. `AddrOf` is one: it
+  ;; writes nothing, but it ends what its object held, so a pass that moves a read
+  ;; of an object down has to stop at it.
+  (None)
+  (Read)
+  (Write CompilerIrMemLoc)
+  ;; Runs code that is not here, which may read and write anything. Who knows the
+  ;; callee can say more.
+  (Call)
+  ;; No access of this thread moves over it, as it may order what other threads see.
+  ;; `cpuid` serializes; a system call may also read and write.
+  (Barrier)
+  ;; Control may leave for good: a check, a jump, a return, a call that never comes
+  ;; back. No later instruction of this activation sees a write, but what runs
+  ;; instead may read all that was written before.
+  (Exit))
 
 ;; Runtime call semantics are keyed by the source-symbol identities installed
 ;; alongside the active interner. Generated or hygienic symbols with identical
@@ -10890,17 +10878,18 @@
       (= name cbi.compiler-builtin-id-tl-div-abort)
       (= name cbi.compiler-builtin-id-tl-shift-abort))))
 
-(define (compiler-ir-direct-call-effect-id [name : i64]) : CompilerIrEffect
+;; What the runtime helper `name` does; `Call` for any other callee.
+(define (compiler-ir-runtime-mem-access [name : i64]) : CompilerIrMemAccess
   (cond
-    [(compiler-ir-runtime-memory-read-id? name) MemoryRead]
-    [(compiler-ir-runtime-memory-write-id? name) MemoryWrite]
-    [(compiler-ir-runtime-control-flow-id? name) ControlFlow]
-    [else Unknown]))
+    [(compiler-ir-runtime-memory-read-id? name) Read]
+    [(compiler-ir-runtime-memory-write-id? name) (Write (Pointer))]
+    [(compiler-ir-runtime-control-flow-id? name) Exit]
+    [else Call]))
 
-;; What an instruction does to memory. A tail call has the effect of its call: the
-;; callee's writes are this function's to its callers. A question about the rest of
-;; this activation has to leave it out itself, because nothing follows it here.
-(define (compiler-ir-instr-effect [instr : (& CompilerIrInstr)]) : CompilerIrEffect
+;; A tail call is a call: the callee's writes are this function's to its callers. A
+;; question about the rest of this activation has to leave it out itself, because
+;; nothing follows it here.
+(define (compiler-ir-instr-mem-access [instr : (& CompilerIrInstr)]) : CompilerIrMemAccess
   (match instr
     [(or (Mov _ _ _) (AddrOf _ _ _ _) (Lend _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _)
@@ -10909,30 +10898,44 @@
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _)
          (FloatMulAdd _) (TailMask _ _ _ _) (VectorConvert _) (Pack _ _ _)
          (Word _ _ _ _))
-      Pure]
+      None]
     [(or (Load _ _ _) (VectorLoad _ _ _ _ _) (PredicatedLoad _) (GatherLoad _)
          (EntryArgc _) (EntryArgv _) (EntryEnvp _))
-      MemoryRead]
-    [(or (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _) (Store _ _ _)
-         (VectorStore _) (PredicatedStore _))
-      MemoryWrite]
-    ;; Selector validation may call the standard nonreturning OOB abort path,
-    ;; but the valid path falls through like an ordinary instruction. Unknown
-    ;; keeps it effectful without classifying it as a CFG terminator.
-    [(or (VectorShuffle _) (Syscall _ _) (CallIndirect _) (CallIndirectC _)
-         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
-         (TailCallIndirect _ _ _))
-      Unknown]
-    [(or (CpuId _ _ _ _) (Xgetbv _ _)) CpuProbe]
+      Read]
+    [(Store name _ _) (Write (Cell name))]
+    [(or (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _) (VectorStore _)
+         (PredicatedStore _))
+      (Write (Pointer))]
     [(or (Call _ name _ _) (TailCall name _ _))
-      (compiler-ir-direct-call-effect-id name)]
-    [(or (BoundsCheck _ _ _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
-         (Return _) (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
-      ControlFlow]))
+      (if (or
+        (compiler-ir-runtime-control-flow-id? name)
+        (compiler-ir-instr-never-returns? instr))
+        Exit
+        Call)]
+    [(or (CallIndirect _) (CallIndirectC _))
+      (if (compiler-ir-instr-never-returns? instr)
+        Exit
+        Call)]
+    [(or (CpuId _ _ _ _) (Xgetbv _ _) (Syscall _ _)) Barrier]
+    [(or (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
+         (TailCallIndirect _ _ _))
+      Call]
+    ;; A shuffle by a selector checks it first.
+    [(or (VectorShuffle _) (BoundsCheck _ _ _) (Jump _) (Branch _ _ _)
+         (TotalEnumBranch _ _ _) (Return _) (Switch _ _ _ _ _)
+         (TotalEnumSwitch _ _ _ _ _))
+      Exit]))
+
+;; Whether memory may differ after `instr` for the rest of this activation, by its own
+;; write or by what it lets this thread see.
+(define (compiler-ir-instr-may-write? [instr : (& CompilerIrInstr)]) : bool
+  (match (compiler-ir-instr-mem-access instr)
+    [(or (Write _) (Call) (Barrier)) true]
+    [(or (None) (Read) (Exit)) false]))
 
 ;; Safe-language faults an instruction can raise. A pass that deletes, skips,
 ;; duplicates, reorders or runs an instruction once has to preserve them. This
-;; is orthogonal to `CompilerIrEffect`: a division is effect-free but can fault.
+;; is orthogonal to `CompilerIrMemAccess`: a division touches no memory but can fault.
 ;; Running out of stack is not a preserved fault, so `AddrOf` is `None` and an
 ;; unused object may be deleted. Both matches below are exhaustive on purpose: a
 ;; new instruction or operator does not compile until it has a fault row.
