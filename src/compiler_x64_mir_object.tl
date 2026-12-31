@@ -13,6 +13,7 @@
 (import compiler_linux_asm_reader as reader)
 (import compiler_linux_asm_symbols as sym)
 (import compiler_object_archive as archive)
+(import compiler_object_identity as identity)
 (import compiler_x64_encode_bytes as enc)
 (import compiler_x64_encode_vector_forms as forms)
 (import compiler_x64_mir_debug as mir_dbg)
@@ -1329,10 +1330,7 @@
 ;; of `width`: the one with that widest vector and a memory operand just when
 ;; `mem?`. MIR has no VSIB operand, no 128- or 256-bit EVEX form, no legacy
 ;; 0F38 or 0F3A form, and no memory form with an immediate.
-(define (mir-vec-signature
-  [form : (& forms.VectorForm)]
-  [width : i64]
-  [mem? : bool]) : MirVecSignature
+(define (mir-vec-signature [form : (& forms.Form)] [width : i64] [mem? : bool]) : MirVecSignature
   (let
     [text (& form.signatures)]
     [n : i64 (string.string-length text)]
@@ -3134,7 +3132,7 @@
             [nlog : i64 0]
             (while (and
               (< nlog 6)
-              (!= (shl (cast 1 : i64) nlog) (cast form.fields.disp-scale : i64)))
+              (!= (shl (cast 1 : i64) nlog) (cast form.fields.memory : i64)))
               (+= nlog 1))
             (set! c.vex (mir-code-evex-vex vvvv m nlog)))])
       (if mem?
@@ -5348,20 +5346,34 @@
 (define (mir-object-unit-assemble
   [object-unit : (& MirObjectUnit)]
   [archive? : bool]) : archive.ResultObject
+  (mir-object-unit-assemble-member object-unit archive? true ""))
+
+;; BUILD-REF names the identity guard symbol of the member's package build, or
+;; is "". Without LINE-TABLES? an ELF object keeps its frames but no
+;; `.debug_line`.
+(define (mir-object-unit-assemble-member
+  [object-unit : (& MirObjectUnit)]
+  [archive? : bool]
+  [line-tables? : bool]
+  [build-ref : (& str)]) : archive.ResultObject
   (let
     [parser (mir-object-new-reader object-unit)]
     (try (mir-object-populate-reader! (&mut parser) object-unit))
-    (when
+    (unless line-tables? (set! parser.debug.lines false))
+    (unless
       object-unit.coff
-      (return
-        (windows_asm.assemble-windows-image
-          (&mut parser.image)
-          (& parser.unwind)
-          (& parser.codeview)
-          archive?)))
-    (try
-      (asm.select-section! (&mut parser.image) ".note.GNU-stack" 0 0 0 -1 ""))
-    (linux_asm.assemble-image (&mut parser.image) (& parser.debug) archive?)))
+      (try
+        (asm.select-section! (&mut parser.image) ".note.GNU-stack" 0 0 0 -1 "")))
+    (when
+      (> (string.string-length build-ref) 0)
+      (try (identity.reference! (&mut parser.image) build-ref)))
+    (if object-unit.coff
+      (windows_asm.assemble-windows-image
+        (&mut parser.image)
+        (& parser.unwind)
+        (& parser.codeview)
+        archive?)
+      (linux_asm.assemble-image (&mut parser.image) (& parser.debug) archive?))))
 
 (define (emit-obj
   [object-unit : (& MirObjectUnit)]

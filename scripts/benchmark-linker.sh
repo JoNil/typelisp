@@ -576,7 +576,7 @@ resolve_or_build_sysroot() {
     done
     SYSROOT_DIR="$_rbs_stage/sysroot"
     echo "[benchmark-linker] building prebuilt stdlib sysroot at $SYSROOT_DIR"
-    "$ROOT/scripts/build-stdlib-sysroot.sh" "$COMPILER" "$SYSROOT_DIR" --target linux-x86_64 --jobs 1 \
+    "$ROOT/scripts/build-stdlib-sysroot.sh" "$COMPILER" "$SYSROOT_DIR" --target linux-x86_64 \
         >"$_rbs_stage/sysroot.build.log" 2>&1 || {
         cat "$_rbs_stage/sysroot.build.log" >&2
         fail "failed to build prebuilt stdlib sysroot"

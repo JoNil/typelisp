@@ -448,10 +448,8 @@ assert_macro_profile_counts \
 # math.f64-to-bits so lazy loading cannot skip the direct stdlib.math import.
 # The exact fused multiply-add in stdlib.math contributes eight two-operand
 # conjunctions and four two-operand disjunctions. The decimal parser adds three
-# two-operand conjunctions and one disjunction; the short-string byte
-# comparison that `string.eq` and `string.is-string-prefix-at` both expand adds
-# two more conjunctions to each, and the prefix check's range test one more
-# disjunction, in imported stdlib source. The text-buffer family's file write
+# two-operand conjunctions and one disjunction, and the range test of
+# `string.is-string-prefix-at` one more disjunction, in imported stdlib source. The text-buffer family's file write
 # path contributes three conjunctions, and its dense-store same-owner test one
 # more. The formatter's public-options
 # validation (negative width or precision) adds one conjunction and one
@@ -462,11 +460,11 @@ assert_macro_profile_counts \
 # stdin adds four conjunctions: the interrupted-read retry, the refill of an
 # empty buffer, the loop of `stdin-read-until-status`, and the byte-count loop
 # of `stdin-read-bytes`.
-CORE_AND_CALLS=100
+CORE_AND_CALLS=96
 if [ "$NL_HOST_OS" = windows ]; then
     # stdlib.io adds one conjunction for the first-writer TLS slot CAS
     # and one for the TlsGetValue error check in every batch entry.
-    CORE_AND_CALLS=102
+    CORE_AND_CALLS=98
 fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/and 2 \
