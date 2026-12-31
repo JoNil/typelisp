@@ -16293,6 +16293,11 @@
           (array-ref identities 23))
           [(Some (SpmdRowView ordinal)) (unless (= ordinal 2) (set! ok false))]
           [_ (set! ok false)])
+        (match (cis_tests.intern-structural-session-lower-private-record-for-raw
+          session-a
+          (array-ref identities 24))
+          [(Some (LoopTarget)) unit]
+          [_ (set! ok false)])
         (for [index (iterator.range 0 700)]
           (compiler-lower-private-identity-raw
             session-a
@@ -16312,10 +16317,10 @@
             (cis_tests.intern-structural-session-kind-count
               session-a
               (ci.intern-structural-kind-lower-private))
-            729)
+            730)
           (set! ok false))
         (unless
-          (= (ci.intern-compat-state-structural-count intern-a) 730)
+          (= (ci.intern-compat-state-structural-count intern-a) 731)
           (set! ok false))
         (unless
           (=
