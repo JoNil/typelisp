@@ -167029,7 +167029,7 @@
                     where))]))
           (cond
             [(or (= diagnostic.status 4) (= diagnostic.status 8))
-              (tc-selected-with-owner-moved-help diagnostic.status)]
+              (tc-selected-with-owner-moved-help diagnostic.status false)]
             [(= diagnostic.exit -2)
               "store a whole new value into the owner, or move the part before the owner moves"]
             [invalidate?
@@ -167558,23 +167558,32 @@
           name)
         (tc-safe-invalidation-cleanup-owner-help)))))
 
-(define (tc-selected-with-owner-moved-message [name : (& str)] [status : i64]) : String
+(define (tc-selected-with-owner-moved-message
+  [name : (& str)]
+  [status : i64]
+  [ended? : bool]) : String
   (if (= status 4)
     (tc-move-cleanup-owner-exit-message name)
     (str_cat.str-cat
       (cdiag.compiler-diagnostic-typecheck-tag (ResourceOwnership))
       "typecheck: cleanup owner `"
       name
-      "` is not whole where its scope cleans it")))
+      (if ended?
+        "` ended before its scope cleans it"
+        "` is not whole where its scope cleans it"))))
 
-(define (tc-selected-with-owner-moved-help [status : i64]) : String
-  (if (= status 4)
-    (tc-move-help)
-    "put the moved part back before the scope ends, or pass the whole owner by name as a call argument"))
+(define (tc-selected-with-owner-moved-help [status : i64] [ended? : bool]) : String
+  (cond
+    [(= status 4) (tc-move-help)]
+    [ended?
+      "end the arena or phase it belongs to after this scope, or first pass the owner by name to a function that takes it"]
+    [else
+      "put the moved part back before the scope ends, or pass the whole owner by name as a call argument"]))
 
 ;; A `with` owner moved out before its scope's cleanup (obligation status 4),
 ;; or a move-aware one (as `for` binds an item) not whole where its scope
-;; cleans it (8), at the move, in the legacy move checker's wording and labels.
+;; cleans it (8), at the move or the end of the arena or phase it belongs to, in
+;; the legacy move checker's wording and labels.
 (define (tc-selected-with-owner-moved-failure
   [ctx : TcContext]
   [name : (& str)]
@@ -167587,26 +167596,35 @@
           move.move.expansion
           (tc-rich-error-two-secondaries
             (tc-selected-source-span (& move.move))
-            (& (tc-selected-with-owner-moved-message name diagnostic.status))
-            (tc-selected-with-owner-moved-help diagnostic.status)
+            (&
+              (tc-selected-with-owner-moved-message
+                name
+                diagnostic.status
+                move.ended?))
+            (tc-selected-with-owner-moved-help diagnostic.status move.ended?)
             (tc-selected-source-span (& diagnostic.bound))
             (str_cat.str-cat
               "cleanup owner `"
               name
               "` is bound for this with scope here")
             (tc-selected-source-span (& move.move))
-            (str_cat.str-cat
-              "move of `"
-              (tc-selected-path-text ctx move.name (& move.moved-fields))
-              "` happened here"))))]
+            (if (and move.ended? (= diagnostic.status 8))
+              (str_cat.str-cat
+                "the arena or phase `"
+                name
+                "` belongs to ends here")
+              (str_cat.str-cat
+                "move of `"
+                (tc-selected-path-text ctx move.name (& move.moved-fields))
+                "` happened here")))))]
     [(ownership_normalize.NormalizeMoveDiagnosticResult.No)
       (ResultTcUnit.Err
         (tc-selected-expansion-framed
           diagnostic.source.expansion
           (tc-rich-error-with-help
             (tc-selected-source-span (& diagnostic.source))
-            (tc-selected-with-owner-moved-message name diagnostic.status)
-            (tc-selected-with-owner-moved-help diagnostic.status))))]))
+            (tc-selected-with-owner-moved-message name diagnostic.status false)
+            (tc-selected-with-owner-moved-help diagnostic.status false))))]))
 
 ;; Temporary checked bridge from the context's explicit source session to the
 ;; installed full intern state. Owner AND generation must agree before creating
