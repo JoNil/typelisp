@@ -798,6 +798,15 @@
     "    call tl_volatile_i32_load_ptr\n"
     "    call tl_volatile_i32_store_ptr\n"))
 
+;; The runtime itself uses `xchgq`, so only the program's functions are searched.
+(define (compiler-backend-volatile-function-ok?
+  [asm : (& asm str)]
+  [symbol : String]
+  [instr : (& str)]) : bool
+  (let
+    [body : String (compiler-backend-asm-function-body asm symbol)]
+    (and (asm-has? body instr) (asm-lacks? body "    xchgq " "    xchgl "))))
+
 (define (compiler-backend-volatile-intrinsic-linux-asm-ok? [asm : String]) : bool
   (and
     (compiler-backend-volatile-no-helper-calls? asm)
@@ -805,7 +814,23 @@
     (compiler-backend-atomic-count-at-least? asm "    movq %rsi, (%rdi)\n" 1)
     (compiler-backend-atomic-count-at-least? asm "    movl (%rdi), %eax\n" 2)
     (compiler-backend-atomic-count-at-least? asm "    movl %esi, (%rdi)\n" 1)
-    (asm-lacks? asm "    xchgq " "    xchgl ")))
+    (compiler-backend-volatile-function-ok?
+      asm
+      "_tl_store64"
+      "    movq %rsi, (%rdi)\n")
+    (compiler-backend-volatile-function-ok?
+      asm
+      "_tl_store32"
+      "    movl %esi, (%rdi)\n")
+    (compiler-backend-volatile-function-ok?
+      asm
+      "_tl_load64"
+      "    movq (%rdi), %rax\n")
+    (compiler-backend-volatile-function-ok?
+      asm
+      "_tl_load32"
+      "    movl (%rdi), %eax\n")
+    (compiler-backend-volatile-function-ok? asm "main" "    ret\n")))
 
 (define (compiler-backend-volatile-intrinsic-windows-asm-ok? [asm : String]) : bool
   (and
@@ -814,7 +839,23 @@
     (compiler-backend-atomic-count-at-least? asm "    movq %rdx, (%rcx)\n" 1)
     (compiler-backend-atomic-count-at-least? asm "    movl (%rcx), %eax\n" 2)
     (compiler-backend-atomic-count-at-least? asm "    movl %edx, (%rcx)\n" 1)
-    (asm-lacks? asm "    xchgq " "    xchgl ")))
+    (compiler-backend-volatile-function-ok?
+      asm
+      "_tl_store64"
+      "    movq %rdx, (%rcx)\n")
+    (compiler-backend-volatile-function-ok?
+      asm
+      "_tl_store32"
+      "    movl %edx, (%rcx)\n")
+    (compiler-backend-volatile-function-ok?
+      asm
+      "_tl_load64"
+      "    movq (%rcx), %rax\n")
+    (compiler-backend-volatile-function-ok?
+      asm
+      "_tl_load32"
+      "    movl (%rcx), %eax\n")
+    (compiler-backend-volatile-function-ok? asm "main" "    ret\n")))
 
 (define (compiler-backend-volatile-intrinsic-shape-ok?) : bool
   (match (mir_text.emit-source-for-target
@@ -4105,24 +4146,48 @@
     (compiler-backend-callful-preheader-wide-literal-target-ok?
       (be_state.CompilerBackendTarget.Windows))))
 
-;; In scalar mode a `foreach` body that calls an out-of-line helper is a loop
-;; around an `SpmdCall`. That call clobbers the caller-saved registers like any
-;; other, so the loop is not a leaf region and the constant hoister must not
-;; carry the `% 3` magic across it in %r8 (#8198). A declined hoist
-;; rematerializes the magic at its use; `movabsq` then sits right before the
-;; unsigned `mulq` (since `cvp_range` proves `i >= 0`), never at the preheader
-;; label.
+;; The AVX2 program's assembly after optimizing at `level`.
+(define (compiler-backend-emit-source-avx2-for-target-and-level
+  [source : String]
+  [target : be_state.CompilerBackendTarget]
+  [level : i64]) : be_state.ResultCompilerBackend
+  (match (lower.lower-compiler-source-with-mode
+    source
+    (backend.compiler-backend-lower-mode-for-target target (Avx2)))
+    [(Ok program spans lower-owner)
+      (let
+        [result : be_state.ResultCompilerBackend
+          (match (opt.optimize-program-with-spans-and-level
+            (& program)
+            spans
+            level)
+            [(Program optimized optimized-spans)
+              (mir_text.emit-program-target-with-mode
+                optimized
+                target
+                (Avx2)
+                optimized-spans
+                true)])]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        result)]
+    [(Err diag) (Err diag)]))
+
+;; In `fill` the `while` loop's only returning call is the `SpmdCall` of its
+;; `foreach`. That call clobbers the caller-saved registers like any other, so
+;; the loop is not a leaf region and the constant hoister must not carry the
+;; `% 3` magic across it in %r8 (#8198). A declined hoist rematerializes the
+;; magic at its use; `movabsq` then sits right before the unsigned `mulq`
+;; (since `cvp_range` proves `k >= 0`), never at the preheader label.
 (define compiler-backend-spmd-call-loop-divmod-source : String
-  "(define (store-flags
-  [out : (&mut out (__tl_dyn-array i64))]
-  [i : i64]
-  [small : bool]
-  [third : bool]) : unit
-  (if small
-    (set! (array-ref out i) (if third 1 2))
-    (set! (array-ref out i) 3)))
+  "(define (leaf [x : i64] [k : i64]) : i64
+  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2)))
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
-  (foreach ([i : i64 0 n]) (store-flags out i (< i 7) (= (% i 3) 0))))
+  (let
+    [k : i64 0]
+    (while (< k n)
+      (foreach ([i : i64 0 n]) (set! (array-ref out i) (leaf i (% k 3))))
+      (set! k (+ k 1)))))
 (define (main) : i64
   (let
     [out : (__tl_dyn-array i64) (__tl_make-array i64 13)]
@@ -4132,15 +4197,14 @@
 
 (define (compiler-backend-spmd-call-loop-divmod-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (compiler-backend-emit-source-opt2-for-target
+  (match (compiler-backend-emit-source-avx2-for-target-and-level
     (string.copy (& compiler-backend-spmd-call-loop-divmod-source))
-    target)
+    target
+    2)
     [(Ok asm)
       (and
         (asm-has? asm "    call _tl_f0\n")
-        (asm-has?
-          asm
-          "    movabsq $-6148914691236517205, %rax\n    mulq %rdi\n")
+        (asm-has? asm "    movabsq $-6148914691236517205, %rax\n    mulq %r")
         (asm-lacks? asm "__preheader:\n    movabsq $-6148914691236517205"))]
     [(Err _) false]))
 
@@ -11884,14 +11948,14 @@ entry:
         asm
         "    movq 56(%r8), %r9\n    movq %r9, 0(%rax)\n    movq %r8, 40(%rax)\n"
         "    movq %rax, 56(%r8)\n    andb $-3, 48(%r8)\n"
-        "    movq 56(%r12), %rbx\n    testq %rbx, %rbx\n    jnz .L_tl_arena_destroy_head_ready\n    movq %r12, %rbx\n.L_tl_arena_destroy_head_ready:\n.L_tl_arena_destroy_retired_ready:\n    movq 32(%r12), %r12\n"
+        "    movq 56(%r12), %rbx\n    movq 32(%r12), %r12\n"
         "    movq %rbx, 16(%r8)\n    movq %r8, 56(%r12)\n")
       (asm-lacks?
         asm
         "    movq %r9, %fs:tl_current_arena@tpoff\n    movq %r9, %rax\n")
       (asm-has?
         asm
-        "    movq 56(%r10), %r8\n    testq %r8, %r8\n    jnz .L_tl_region_reset_all_head_ready\n    movq %r10, %r8\n.L_tl_region_reset_all_head_ready:\n.L_tl_region_reset_all_retired_ready:\n    movq 32(%r10), %rbx\n"))))
+        "    movq 40(%r8), %r10\n    movq 56(%r10), %r8\n    movq 32(%r10), %rbx\n"))))
 
 (define (compiler-backend-runtime-arena-root-current-windows-ok?) : bool
   (let
@@ -11902,12 +11966,12 @@ entry:
       (asm-has?
         asm
         "    movq %r10, 0(%rax)\n    movq %r8, 40(%rax)\n    movq $0, 48(%rax)\n    movq %rax, 56(%r8)\n    movq %r8, %gs:0x28\n    movq -40(%rbp), %rdx\n    addq %rax, %rdx\n    movq %rdx, 64(%rax)\n    movq 8(%rax), %r8\n"
-        "    movq 56(%r12), %rsi\n    testq %rsi, %rsi\n    jnz .L_tl_arena_destroy_win_head_ready\n    movq %r12, %rsi\n.L_tl_arena_destroy_win_head_ready:\n.L_tl_arena_destroy_win_retired_ready:\n    movq 32(%r12), %r12\n"
+        "    movq 56(%r12), %rsi\n    movq 32(%r12), %r12\n"
         "    movq %r12, 16(%r13)\n    movq %r13, 56(%r11)\n")
       (asm-lacks? asm "    movq %r13, %gs:0x28\n")
       (asm-has?
         asm
-        "    movq 56(%r12), %r14\n    testq %r14, %r14\n    jnz .L_tl_region_reset_win_all_head_ready\n    movq %r12, %r14\n.L_tl_region_reset_win_all_head_ready:\n.L_tl_region_reset_win_all_retired_ready:\n    movq 32(%r12), %r12\n"))))
+        "    movq 40(%r14), %r12\n    movq 56(%r12), %r14\n    movq 32(%r12), %r12\n"))))
 
 (define (compiler-backend-runtime-small-arena-linux-ok?) : bool
   (let
@@ -13279,7 +13343,16 @@ entry:
         (asm-has?
           (compiler-backend-asm-function-body asm "_tl_shr64")
           "    sarq %cl, %rax\n")
-        (asm-lacks? asm "    orq ")
+        (asm-lacks?
+          (compiler-backend-asm-function-body asm "_tl_xor64")
+          "    orq ")
+        (asm-lacks?
+          (compiler-backend-asm-function-body asm "_tl_shl64")
+          "    orq ")
+        (asm-lacks?
+          (compiler-backend-asm-function-body asm "_tl_shr64")
+          "    orq ")
+        (asm-lacks? (compiler-backend-asm-function-body asm "main") "    orq ")
         ;; Leaves without a frame: no addition at all.
         (asm-lacks?
           (compiler-backend-asm-function-body asm "_tl_xor64")
@@ -18009,7 +18082,7 @@ user_fn:
       (asm-has?
         rewritten
         "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %r8, %fs:(%rax)\n    movq %rcx, %rax\n"
-        "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n    ret\n    .size tl_arena_set,"
+        "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n    ret\n.L_tl_arena_set_null:"
         "    leaq .L_tl_global_aggregate_arena(%rip), %rbx\n    movq tl_current_arena@gottpoff(%rip), %r11\n    movq %rbx, %fs:(%r11)\n    call tl_alloc\n"
         "    call tl_alloc\n    movq tl_current_arena@gottpoff(%rip), %r11\n    movq %r13, %fs:(%r11)\n    addq $40, %rsp\n"
         "    movq tl_current_arena@gottpoff(%rip), %rbx\n    movq %r9, %fs:(%rbx)\n    xorq %rbx, %rbx\n"
@@ -23222,8 +23295,8 @@ entry:
             [(Err _) false])
           "Windows float minmax asm assembles cleanly")])))
 
-;; The only returning call in `fill` is the `foreach` body's `SpmdCall`. It is
-;; what allows a shared copy thunk: the pre-emission scan counts the two
+;; The only returning calls in `fill` are the `foreach` body's `SpmdCall`s. They
+;; are what allows a shared copy thunk: the pre-emission scan counts the two
 ;; same-sized copies, and the emitter may turn each into a `call`, only in a
 ;; function that already has a returning call.
 (define compiler-backend-spmd-call-copy-thunk-source : String
@@ -23238,14 +23311,8 @@ entry:
   (h i64)
   (i i64)
   (j i64))
-(define (store-flags
-  [out : (&mut out (__tl_dyn-array i64))]
-  [i : i64]
-  [small : bool]
-  [third : bool]) : unit
-  (if small
-    (set! (array-ref out i) (if third 1 2))
-    (set! (array-ref out i) 3)))
+(define (leaf [x : i64] [k : i64]) : i64
+  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2)))
 (define (fill
   [x : (&mut x Wide)]
   [y : (& y Wide)]
@@ -23256,7 +23323,7 @@ entry:
   (begin
     (set! (deref x) (deref y))
     (set! (deref u) (deref v))
-    (foreach ([i : i64 0 n]) (store-flags out i (< i 7) (= (% i 3) 0)))))
+    (foreach ([i : i64 0 n]) (set! (array-ref out i) (leaf i n)))))
 (define (main) : i64
   (let
     [out : (__tl_dyn-array i64) (__tl_make-array i64 13)]
@@ -23269,14 +23336,20 @@ entry:
 
 (define (compiler-backend-spmd-call-copy-thunk-calls
   [target : be_state.CompilerBackendTarget]) : i64
-  (match (compiler-backend-emit-source-stack-only-for-target-and-level
+  (match (compiler-backend-emit-source-avx2-for-target-and-level
     (string.copy (& compiler-backend-spmd-call-copy-thunk-source))
     target
-    1)
+    2)
     [(Ok asm)
-      (test_support.compiler-backend-string-count
-        asm
-        "    call tl_copy_chunks_0\n")]
+      (let
+        [body : String (compiler-backend-asm-function-body asm "_tl_fill")]
+        (if (and
+          (asm-has? body "    call _tl_f0\n")
+          (asm-lacks? body "    call _tl_leaf\n"))
+          (test_support.compiler-backend-string-count
+            body
+            "    call tl_copy_chunks_0\n")
+          -2))]
     [(Err _) -1]))
 
 (test

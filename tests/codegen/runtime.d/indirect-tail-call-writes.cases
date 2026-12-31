@@ -1,0 +1,189 @@
+# A function that ends in a call through a function value may write anything its
+# callee writes (#13369). At -O2 and -Os its callers kept a global's value across
+# the call: `run` and `run-field` read it once, `looped` read it before the loop.
+# Each exit code has one bit for each function that returned a wrong value.
+target -
+opt 0 1 2 s
+args --verify-ir
+
+file indirect_tail.tl
+(define counter : i64
+  0)
+
+(define (bump [x : i64]) : i64
+  (set! counter (+ counter x))
+  x)
+
+(define (same [x : i64]) : i64
+  x)
+
+(define (pick [n : i64])
+  (:cold) : (-> i64 i64)
+  (if (> n 100)
+    same
+    bump))
+
+(define (apply-picked [n : i64] [x : i64])
+  (:cold) : i64
+  ((pick n) x))
+
+(define (run [n : i64])
+  (:cold) : i64
+  (let
+    [before : i64 counter]
+    [r : i64 (apply-picked n 1)]
+    (+ (* 10 (- counter before)) r)))
+
+(defstruct Handler
+  (f (-> i64 i64))
+  (n i64))
+
+(define (make-handler [n : i64])
+  (:cold) : Handler
+  (if (> n 100)
+    (Handler same n)
+    (Handler bump n)))
+
+(define (apply-field [h : (& Handler)] [x : i64])
+  (:cold) : i64
+  (h.f x))
+
+(define (run-field [h : (& Handler)])
+  (:cold) : i64
+  (let
+    [before : i64 counter]
+    [r : i64 (apply-field h 1)]
+    (+ (* 10 (- counter before)) r)))
+
+(define (looped [n : i64] [times : i64])
+  (:cold) : i64
+  (let
+    [sum : i64 0]
+    [i : i64 0]
+    (while (< i times)
+      (+= i (apply-picked n 1))
+      (+= sum counter))
+    sum))
+
+(define (main) : i64
+  (let
+    [h : Handler (make-handler 1)]
+    [bad : i64 0]
+    (when (!= (run 1) 11) (+= bad 1))
+    (when (!= (run-field (& h)) 11) (+= bad 2))
+    ;; The counter is 2 here, so the loop reads 3, 4, 5, 6 and 7.
+    (when (!= (looped 1 5) 25) (+= bad 4))
+    ;; This one writes nothing.
+    (when (!= (run 101) 1) (+= bad 8))
+    (if (= bad 0)
+      42
+      bad)))
+end-file
+
+# The same through the prebuilt stdlib, whose interface stores the summary:
+# `open-for-target` ends in a call to the callback it is given.
+file indirect_tail_stdlib.tl
+(import stdlib.net.http_auth_wire as wire)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_origin_auth as auth)
+(import stdlib.net.url as url)
+(import stdlib.byte_buf)
+
+(define opened : i64
+  0)
+
+(define (count-open [origin : (& r url.HttpOrigin)] [target : (& r bytes)]) : wire.OpenResult
+  (set! opened (+ opened origin.port))
+  (wire.OpenFailed))
+
+(define (refuse-open [origin : (& r url.HttpOrigin)] [target : (& r bytes)]) : wire.OpenResult
+  (wire.OpenFailed))
+
+(define (no-credentials [request : (& request (auth.ProviderRequest r c))]) : auth.ProviderResult
+  (auth.Decline))
+
+(define (go-on [interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
+  (exchange.HttpExchangeContinue))
+
+(define (make-callbacks [n : i64])
+  (:cold) : auth.AuthCallbacks
+  (if (> n 100)
+    (auth.AuthCallbacks no-credentials refuse-open go-on)
+    (auth.AuthCallbacks no-credentials count-open go-on)))
+
+(define (open-one [origin : (& url.HttpOrigin)] [callbacks : (& auth.AuthCallbacks)])
+  (:cold) : i64
+  (let
+    [before : i64 opened]
+    [result (auth.open-for-target origin (byte_buf.str-as-bytes "/") callbacks)]
+    [opens : i64 (- opened before)]
+    (wire.drop-open result)
+    opens))
+
+(define (main) : i64
+  (let
+    [origin (url.HttpOrigin (url.HttpSchemeHttp) (url.UrlHostName "h") 5)]
+    [counting (make-callbacks 1)]
+    [refusing (make-callbacks 101)]
+    (if (=
+      (+ (open-one (& origin) (& counting)) (open-one (& origin) (& refusing)))
+      5)
+      42
+      1)))
+end-file
+
+case indirect-tail-call-writes
+source {{work}}/indirect_tail.tl
+do link-run
+exit 42
+
+case indirect-tail-call-stdlib-writes
+source {{work}}/indirect_tail_stdlib.tl
+do link-run
+exit 42
+
+# The same through a package: once for the package's own global and once for the
+# application's. A package interface has no memory summaries today, so its
+# callers already assume any write.
+case indirect-tail-call-package-writes
+do none
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "staticlib"))
+end-file
+file dep/src/lib.tl
+(define counter : i64 0)
+(define (bump [x : i64]) : i64 (begin (set! counter (+ counter x)) x))
+(define (same [x : i64]) : i64 x)
+(define (pick [n : i64]) (:cold) : (-> i64 i64) (if (> n 100) same bump))
+(define (apply-picked [n : i64] [x : i64]) (:cold) : i64 ((pick n) x))
+(defstruct Handler (f (-> i64 i64)) (n i64))
+(define (apply-field [h : (& Handler)] [x : i64]) (:cold) : i64 (h.f x))
+end-file
+file app/typelisp.pkg
+(package (name "tail_app") (version "0.1.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(define counter : i64 0)
+(define (bump [x : i64]) : i64 (begin (set! counter (+ counter x)) x))
+(define (same [x : i64]) : i64 x)
+(define (make-handler [n : i64]) (:cold) : dep.Handler
+  (if (> n 100) (dep.Handler same n) (dep.Handler bump n)))
+(define (run-theirs [n : i64]) (:cold) : i64
+  (let [before : i64 dep.counter] [r : i64 (dep.apply-picked n 1)]
+    (+ (* 10 (- dep.counter before)) r)))
+(define (run-ours [h : (& dep.Handler)]) (:cold) : i64
+  (let [before : i64 counter] [r : i64 (dep.apply-field h 1)]
+    (+ (* 10 (- counter before)) r)))
+(define (main) : i64
+  (let [h : dep.Handler (make-handler 1)] [bad : i64 0]
+    (when (!= (run-theirs 1) 11) (+= bad 1))
+    (when (!= (run-ours (& h)) 11) (+= bad 2))
+    (if (= bad 0) 42 bad)))
+end-file
+step first-build
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+step first-run
+exec "{{dir}}/app/target/dev/tail_app{{exe}}"
+exit 42

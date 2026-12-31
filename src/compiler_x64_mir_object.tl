@@ -13,6 +13,7 @@
 (import compiler_linux_asm_reader as reader)
 (import compiler_linux_asm_symbols as sym)
 (import compiler_object_archive as archive)
+(import compiler_object_identity as identity)
 (import compiler_x64_encode_bytes as enc)
 (import compiler_x64_encode_vector_forms as forms)
 (import compiler_x64_mir_debug as mir_dbg)
@@ -1329,10 +1330,7 @@
 ;; of `width`: the one with that widest vector and a memory operand just when
 ;; `mem?`. MIR has no VSIB operand, no 128- or 256-bit EVEX form, no legacy
 ;; 0F38 or 0F3A form, and no memory form with an immediate.
-(define (mir-vec-signature
-  [form : (& forms.VectorForm)]
-  [width : i64]
-  [mem? : bool]) : MirVecSignature
+(define (mir-vec-signature [form : (& forms.Form)] [width : i64] [mem? : bool]) : MirVecSignature
   (let
     [text (& form.signatures)]
     [n : i64 (string.string-length text)]
@@ -3134,7 +3132,7 @@
             [nlog : i64 0]
             (while (and
               (< nlog 6)
-              (!= (shl (cast 1 : i64) nlog) (cast form.fields.disp-scale : i64)))
+              (!= (shl (cast 1 : i64) nlog) (cast form.fields.memory : i64)))
               (+= nlog 1))
             (set! c.vex (mir-code-evex-vex vvvv m nlog)))])
       (if mem?
@@ -3914,7 +3912,7 @@
           (= opcode mir-op-jmp-sym)
           (= opcode mir-op-call-helper))
         5]
-      [(and (= opcode mir-op-sys) (= (cast ins.cc : i64) 3)) 21]
+      [(and (= opcode mir-op-sys) (= (cast ins.cc : i64) 3)) 22]
       [(and (= opcode mir-op-sys) (= (cast ins.cc : i64) 4)) 23]
       [(or
           (= opcode mir-op-jmp)
@@ -3935,8 +3933,12 @@
   (str_cat.str-cat ".Lmir_l" (string.int->string k)))
 
 ;; Emit inline `tl_tls_current_arena_load` (cc=3) or `store` (cc=4).
+;; The load returns the arena's root word (40). It is read twice for a real
+;; arena, so that a stale handle to a kept, destroyed one, whose root word is 0,
+;; faults; the null arena is read once and gives 0.
 ;; `flags` bit 0 selects Win64 (`%gs:0x28`) vs Linux (`%fs:tl_current_arena@tpoff`),
-;; and bit 1 selects `__tl_null_arena` (`external-runtime?`) vs `.L_tl_null_arena`.
+;; and for the store bit 1 selects `__tl_null_arena` (`external-runtime?`) vs
+;; `.L_tl_null_arena`.
 (define (mir-emit-tls-arena! [image : (&mut asm.Image)] [ins : (& MirInstr)]) : asm.Status
   (let
     [cc : i64 (cast ins.cc : i64)]
@@ -3988,24 +3990,13 @@
                   tls-id
                   0
                   "TPOFF"))))
-          ;; testb $16, 48(%rax)
+          ;; testb $16, 48(%rax)  /  cmovzq 40(%rax), %rax  /  movq 40(%rax), %rax
           (mir-code-reset! (&mut c))
-          (mir-code-byte! (&mut c) 0xf6)
-          (mir-code-byte! (&mut c) 0x40)
-          (mir-code-byte! (&mut c) 0x30)
-          (mir-code-byte! (&mut c) 0x10)
-          (try (asm.emit-code! image (& c.bytes) c.len -1 (PcRelative) -1 0))
-          ;; cmovnzq null_sym(%rip), %rax
-          (let
-            [null-id : i64 (sym.named! (&mut image.table) (& null-sym))]
-            (when (< null-id 0) (return (Err "mir: invalid null arena symbol")))
-            (mir-code-reset! (&mut c))
-            (mir-code-byte! (&mut c) 0x48)
-            (mir-code-byte! (&mut c) 0x0f)
-            (mir-code-byte! (&mut c) 0x45)
-            (mir-code-byte! (&mut c) 0x05)
-            (mir-code-le! (&mut c) 0 4)
-            (asm.emit-code! image (& c.bytes) c.len 4 (PcRelative) null-id 0)))
+          (mir-code-le! (&mut c) 0x103040f6 4)
+          (mir-code-byte! (&mut c) 0x48)
+          (mir-code-le! (&mut c) 0x2840440f 4)
+          (mir-code-le! (&mut c) 0x28408b48 4)
+          (asm.emit-code! image (& c.bytes) c.len -1 (PcRelative) -1 0))
         (begin
           ;; leaq null_sym(%rip), %r11
           (let
@@ -5348,20 +5339,34 @@
 (define (mir-object-unit-assemble
   [object-unit : (& MirObjectUnit)]
   [archive? : bool]) : archive.ResultObject
+  (mir-object-unit-assemble-member object-unit archive? true ""))
+
+;; BUILD-REF names the identity guard symbol of the member's package build, or
+;; is "". Without LINE-TABLES? an ELF object keeps its frames but no
+;; `.debug_line`.
+(define (mir-object-unit-assemble-member
+  [object-unit : (& MirObjectUnit)]
+  [archive? : bool]
+  [line-tables? : bool]
+  [build-ref : (& str)]) : archive.ResultObject
   (let
     [parser (mir-object-new-reader object-unit)]
     (try (mir-object-populate-reader! (&mut parser) object-unit))
-    (when
+    (unless line-tables? (set! parser.debug.lines false))
+    (unless
       object-unit.coff
-      (return
-        (windows_asm.assemble-windows-image
-          (&mut parser.image)
-          (& parser.unwind)
-          (& parser.codeview)
-          archive?)))
-    (try
-      (asm.select-section! (&mut parser.image) ".note.GNU-stack" 0 0 0 -1 ""))
-    (linux_asm.assemble-image (&mut parser.image) (& parser.debug) archive?)))
+      (try
+        (asm.select-section! (&mut parser.image) ".note.GNU-stack" 0 0 0 -1 "")))
+    (when
+      (> (string.string-length build-ref) 0)
+      (try (identity.reference! (&mut parser.image) build-ref)))
+    (if object-unit.coff
+      (windows_asm.assemble-windows-image
+        (&mut parser.image)
+        (& parser.unwind)
+        (& parser.codeview)
+        archive?)
+      (linux_asm.assemble-image (&mut parser.image) (& parser.debug) archive?))))
 
 (define (emit-obj
   [object-unit : (& MirObjectUnit)]

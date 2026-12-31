@@ -12,7 +12,6 @@
 (import compiler_backend_runtime_linux as runtime_linux)
 (import compiler_backend_runtime_windows as runtime_windows)
 (import compiler_backend_runtime_prune as runtime_prune)
-(import compiler_x64_executable_template_catalog as x64_catalog)
 (import compiler_x64_mir_object as mir_obj)
 (import stdlib.text_buf)
 (import compiler_object as cobj)
@@ -3650,13 +3649,8 @@
 (define (compiler-backend-entry-call-main
   [global-inits : String]
   [debug? : bool]) : String
-  (x64_catalog.compiler-x64-template-render-assembly
-    (if debug?
-      (LinuxStartupTailBacktrace)
-      (LinuxStartupTail))
-    (LinuxX64)
-    (str_cat.str-cat
-      "    xorl %edi, %edi
+  (str_cat.str-cat
+    "    xorl %edi, %edi
     movl $0x40010000, %esi
     xorl %edx, %edx
     movl $0x22, %r10d
@@ -3675,30 +3669,30 @@
     testq %rax, %rax
     js .L_tl_main_stack_protect_abort
 "
-      (if debug?
-        "    movq %r8, %fs:tl_backtrace_stack_low@tpoff
+    (if debug?
+      "    movq %r8, %fs:tl_backtrace_stack_low@tpoff
 "
-        "")
-      "    leaq 0x40000000(%r8), %rax
+      "")
+    "    leaq 0x40000000(%r8), %rax
     andq $-16, %rax
 "
-      (if debug?
-        "    movq %rax, %fs:tl_backtrace_stack_high@tpoff
+    (if debug?
+      "    movq %rax, %fs:tl_backtrace_stack_high@tpoff
 "
-        "")
-      "    movq %rax, %rsp
+      "")
+    "    movq %rax, %rsp
 "
-      (if debug?
-        "    xorl %ebp, %ebp
+    (if debug?
+      "    xorl %ebp, %ebp
 "
-        "")
-      global-inits
-      "    call main
+      "")
+    global-inits
+    "    call main
     movq %rax, %rdi
     movl $231, %eax
     syscall
 "
-      "    .size _tl_start, . - _tl_start
+    "    .size _tl_start, . - _tl_start
     .section .rodata
 .L_tl_main_stack_mmap_error:
     .ascii \"tl: main-stack reservation failed\\n\"
@@ -3718,7 +3712,7 @@
     movl $11, %eax
     syscall
     jmp .L_tl_main_stack_abort
-")))
+"))
 
 (define (compiler-backend-entry
   [capture-argv : bool]
@@ -3752,42 +3746,30 @@
         "")]
     (if (or capture-argv capture-env)
       (str_cat.str-cat
-        (x64_catalog.compiler-x64-template-render-assembly
-          (if startup-profile
-            (LinuxStartupPrefixStartupProfile)
-            (LinuxStartupPrefix))
-          (LinuxX64)
-          (str_cat.str-cat
-            (compiler-backend-entry-label)
-            null-arena-init-asm
-            startup-profile-asm
-            "    movq (%rsp), %rax\n"
-            (if capture-argv
-              "    movq %rax, .L_tl_argc(%rip)\n"
-              "")
-            (if capture-env
-              "    leaq 16(%rsp,%rax,8), %rax
+        (compiler-backend-entry-label)
+        null-arena-init-asm
+        startup-profile-asm
+        "    movq (%rsp), %rax\n"
+        (if capture-argv
+          "    movq %rax, .L_tl_argc(%rip)\n"
+          "")
+        (if capture-env
+          "    leaq 16(%rsp,%rax,8), %rax
     movq %rax, .L_tl_envp(%rip)
 "
-              "")
-            (if capture-argv
-              "    leaq 8(%rsp), %rax
+          "")
+        (if capture-argv
+          "    leaq 8(%rsp), %rax
     movq %rax, .L_tl_argv(%rip)
 "
-              "")
-            "    call tl_thread_init\n"))
+          "")
+        "    call tl_thread_init\n"
         (compiler-backend-entry-call-main global-inits debug?))
       (str_cat.str-cat
-        (x64_catalog.compiler-x64-template-render-assembly
-          (if startup-profile
-            (LinuxStartupPrefixStartupProfile)
-            (LinuxStartupPrefix))
-          (LinuxX64)
-          (str_cat.str-cat
-            (compiler-backend-entry-label)
-            null-arena-init-asm
-            startup-profile-asm
-            "    call tl_thread_init\n"))
+        (compiler-backend-entry-label)
+        null-arena-init-asm
+        startup-profile-asm
+        "    call tl_thread_init\n"
         (compiler-backend-entry-call-main global-inits debug?)))))
 
 (define (compiler-backend-entry-for-target-with-crt

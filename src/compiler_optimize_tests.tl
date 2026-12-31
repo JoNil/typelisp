@@ -35356,6 +35356,99 @@ tailcall pos_other() : i64"))]
     1
     "a call in the loop that may reallocate the array keeps the exit's read"))
 
+;; Functions that end in each kind of tail call, and callers that repeat a call.
+(define (opt-tail-call-writes-program) : ir.CompilerIrFunctionSeq
+  (match (irt.program
+    "function @tail_indirect(f=%0:(-> i64 i64), x=%1:i64) -> i64 vars 2 {
+     entry:
+       tailcall* %0(%1) : (-> i64 i64)
+     }
+     function @tail_of_tail(f=%0:(-> i64 i64), x=%1:i64) -> i64 vars 2 {
+     entry:
+       tailcall tail_indirect(%0, %1) : i64
+     }
+     function @leaf(f=%0:(-> i64 i64), x=%1:i64) -> i64 vars 3 {
+     entry:
+       %2 = add %1, 1 : i64
+       return %2
+     }
+     function @tail_leaf(f=%0:(-> i64 i64), x=%1:i64) -> i64 vars 2 {
+     entry:
+       tailcall leaf(%0, %1) : i64
+     }
+     function @twice_indirect(f=%0:(-> i64 i64), x=%1:i64) -> i64 vars 5 {
+     entry:
+       %2 = call tail_of_tail(%0, %1) : i64
+       %3 = call tail_of_tail(%0, %1) : i64
+       %4 = add %2, %3 : i64
+       return %4
+     }
+     function @twice_leaf(f=%0:(-> i64 i64), x=%1:i64) -> i64 vars 5 {
+     entry:
+       %2 = call tail_leaf(%0, %1) : i64
+       %3 = call tail_leaf(%0, %1) : i64
+       %4 = add %2, %3 : i64
+       return %4
+     }")
+    [(Program _ functions _ _) functions]))
+
+;; The calls left in function `at` after repeated pure calls are merged.
+(define (opt-tail-call-writes-calls
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [rows : (& opt_i64_i64_map.Map)]
+  [at : i64]) : i64
+  (let
+    [func
+      (opt.opt-pure-call-dedupe-function-sites
+        (& (opt.opt-sym-map-from-map rows))
+        (& (opt.opt-pure-call-table-empty))
+        (ir.clone-compiler-ir-function (& (array-ref functions.slots at))))]
+    [calls : i64 0]
+    (match (& func)
+      [(Function _ _ _ _ blocks _ _)
+        (for [block (ir.compiler-ir-block-list-view blocks)]
+          (match block
+            [(Block _ instrs)
+              (for [i (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                  [(Call _ _ _ _) (+= calls 1)]
+                  [_ unit]))]))])
+    calls))
+
+(test
+  indirect-tail-call-may-write
+  (let
+    [functions (opt-tail-call-writes-program)]
+    [rows
+      (opt-call-memory-build
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& functions)
+        16)]
+    [unknown : i64 (opt.opt-call-memory-unknown-bit)]
+    (test.assert-true
+      (opt-call-memory-summary-is?
+        (& rows)
+        (opt-test-symbol "tail_indirect")
+        unknown)
+      "an indirect tail call may write anything")
+    (test.assert-true
+      (opt-call-memory-summary-is?
+        (& rows)
+        (opt-test-symbol "tail_of_tail")
+        unknown)
+      "so may a tail call to a function that ends in one")
+    (test.assert-true
+      (opt-call-memory-summary-is? (& rows) (opt-test-symbol "tail_leaf") 0)
+      "a tail call to a function that writes nothing writes nothing")
+    (test.assert-i64-eq
+      (opt-tail-call-writes-calls (& functions) (& rows) 4)
+      2
+      "calls that may write are both made")
+    (test.assert-i64-eq
+      (opt-tail-call-writes-calls (& functions) (& rows) 5)
+      1
+      "the repeated call that writes nothing is merged")))
+
 (test
   gvn-loop-exit-summarized-header-write
   (let

@@ -17,6 +17,9 @@
 (import compiler_symbols as symbols)
 (import compiler_typecheck_api as api)
 (import compiler_typecheck_core as tc)
+(import compiler_object_archive as archive)
+(import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_print as mir_print)
 (import compiler_x64_mir_shrink as mir_shrink)
 (import compiler_ffi_abi as ffi_abi)
 (import compiler_global_effects as effects)
@@ -26,9 +29,10 @@
 (import compiler_ir_types as ir)
 (import sym_i64_env)
 (import stdlib.math)
+(import stdlib.arena)
 (import stdlib.byte_buf)
+(import stdlib.clone)
 (import stdlib.crypto_sha256 as sha)
-(import stdlib.fs)
 (import stdlib.hash)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as i64_map)
@@ -73,9 +77,39 @@
     (__tl_make-array String 0)
     (i64_map.with-capacity 0)))
 
+;; One module's object. FILE is its member name with the extension `.s`.
+;; ASM-SIZE and ASM-SHA256 describe its text in `TliPartitionOutput.asm-path`.
+(defstruct TliPartitionMember
+  (file String)
+  (object archive.Object)
+  (asm-size i64)
+  (asm-sha256 String))
+
+(clone.gen-clone TliPartitionMember)
+
+(defenum ResultTliPartitionMember
+  (:must-use)
+  (Ok TliPartitionMember)
+  (Err String))
+
+(clone.gen-clone ResultTliPartitionMember)
+
+(import (vector.vector TliPartitionMember core) as members)
+
+;; What the modules of one archive have in common, and the members so far.
+(defstruct TliPartitionOutput
+  ;; The file that takes every module's assembly text, or "" for no text.
+  (asm-path String)
+  ;; Runs over that text without the lines that name source files.
+  (asm-hash sha.Sha256State)
+  ;; The identity guard symbol each member needs, or "".
+  (build-ref String)
+  (line-tables bool)
+  (members members.Vec))
+
 (defstruct TliPartitionedEmitResult
-  (asm-files (__tl_dyn-array String))
-  (emitted-modules i64)
+  (members members.Vec)
+  (asm-hash sha.Sha256State)
   (skipped-modules i64)
   (providers strings.Vec)
   (embedded-providers bool))
@@ -84,7 +118,7 @@
   (Ok TliPartitionedEmitResult)
   (Err String))
 
-(defenum ResultTliPartitionEmitAsm
+(defenum TliPartitionStatus
   (:must-use)
   (Ok)
   (Err String))
@@ -5611,7 +5645,84 @@
     (tli-partition-sanitize-module-filename module-name)
     ".s"))
 
-(define (tli-partition-emit-module-asm!
+;; Append one module's TEXT to the archive's assembly file and digest.
+(define (tli-partition-append-asm!
+  [asm-path : (& str)]
+  [asm-hash : (&mut sha.Sha256State)]
+  [text : (& str)])
+  (:cold) : TliPartitionStatus
+  (let
+    [len : i64 (string.string-length text)]
+    [pos : i64 0]
+    (while (< pos len)
+      (let
+        [nl : i64 (string.index-of-byte text pos (cast 10 : u8))]
+        [end : i64
+          (if (< nl 0)
+            len
+            (+ nl 1))]
+        [line (string.substring-view text pos (- end pos))]
+        [trim (string.trim-view line)]
+        (set! pos end)
+        (unless
+          (or
+            (string.is-string-prefix-at trim ".file " 0)
+            (string.is-string-prefix-at trim ".cv_file " 0))
+          (match (sha.update! asm-hash (byte_buf.str-as-bytes line))
+            [(Sha256UpdateOk) unit]
+            [_ (return (Err "cannot digest module assembly"))]))))
+    (match (io.try-append-file asm-path (byte_buf.str-as-bytes text))
+      [(OkIoUnit) (Ok)]
+      [(ErrIoUnit error)
+        (Err
+          (str_cat.str-cat
+            "cannot write module assembly: "
+            (io.error-message error)))])))
+
+(define (tli-partition-assemble-member!
+  [asm-path : (& str)]
+  [asm-hash : (&mut sha.Sha256State)]
+  [line-tables? : bool]
+  [build-ref : (& str)]
+  [object-unit : (& mir_obj.MirObjectUnit)]
+  [file-name : (& str)]
+  [is-stdlib? : bool])
+  (:cold) : ResultTliPartitionMember
+  (let
+    [member
+      (TliPartitionMember
+        (string.copy file-name)
+        (try
+          (mir_print.mir-object-unit-assemble-member-verified
+            object-unit
+            line-tables?
+            build-ref))
+        0
+        "")]
+    (when
+      (> (string.string-length asm-path) 0)
+      (let
+        [printed : String (mir_print.mir-object-unit-print-asm object-unit)]
+        [text : String
+          (if (or
+            object-unit.coff
+            is-stdlib?
+            (string.contains (& printed) ".note.GNU-stack"))
+            printed
+            (str_cat.str-cat printed (tli-partition-noexecstack-note)))]
+        (match (tli-partition-append-asm! asm-path asm-hash (& text))
+          [(Ok) unit]
+          [(Err message) (return (Err message))])
+        (set! member.asm-size (string.string-length (& text)))
+        (set!
+          member.asm-sha256
+          (match (sha.digest (byte_buf.str-as-bytes (& text)))
+            [(Sha256FinalizeOk digest) (sha.to-hex (& digest))]
+            [_ (return (Err "cannot digest module assembly"))]))))
+    (Ok member)))
+
+;; The object unit lives in its own arena, which is gone before the next module.
+(define (tli-partition-emit-module!
   [be-state-mod : be_state.CompilerBackendState]
   [pools : ast.AstNodePoolContext]
   [program : ir.CompilerIrProgram]
@@ -5619,55 +5730,62 @@
   [backend-target : be_state.CompilerBackendTarget]
   [backend-mode : be_state.CompilerBackendMode]
   [prof : profile_state.CompilerProfileState]
-  [asm-dir : (& str)]
+  [output : (&mut TliPartitionOutput)]
   [file-name : (& str)]
-  [windows? : bool]
   [is-stdlib? : bool])
-  (:cold) : ResultTliPartitionEmitAsm
-  (match (backend.compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
-    be-state-mod
-    pools
-    program
-    backend-target
-    backend-mode
-    spans
-    false
-    false
-    prof)
-    [(Err diag-box)
+  (:cold) : ResultTliPartitionMember
+  (let
+    [caller-arena : arena.Arena (arena.current)]
+    [mir-arena : arena.Arena (arena.make)]
+    [mir-handle : i64 (arena.raw-handle mir-arena)]
+    (unsafe
+      (arena.set! mir-arena))
+    (let
+      [emitted
+        (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+          be-state-mod
+          pools
+          program
+          backend-target
+          backend-mode
+          spans
+          false
+          false
+          prof)]
+      (unsafe
+        (arena.set! caller-arena))
+      (backend.compiler-backend-state-reset-stream-home-arena!
+        be-state-mod
+        caller-arena)
       (let
-        [message : String
-          (diag.compiler-diagnostic-render (& (__tl-box-place diag-box)))]
+        [result : ResultTliPartitionMember
+          (match emitted
+            [(Err diag-box)
+              (Err
+                (str_cat.str-cat
+                  "tli-partition: backend failed for module "
+                  (string.copy file-name)
+                  ": "
+                  (diag.compiler-diagnostic-render
+                    (& (__tl-box-place diag-box)))))]
+            [(Ok object-unit)
+              (with-scratch
+                (tli-partition-assemble-member!
+                  (& output.asm-path)
+                  (&mut output.asm-hash)
+                  output.line-tables
+                  (& output.build-ref)
+                  (& object-unit)
+                  file-name
+                  is-stdlib?))])]
         (backend.compiler-backend-state-release-final-arenas! be-state-mod)
-        (Err
-          (str_cat.str-cat
-            "tli-partition: backend failed for module "
-            (string.copy file-name)
-            ": "
-            message)))]
-    [(Ok asm)
-      (let
-        [asm-path : String (fs.path-join asm-dir file-name)]
-        [final-asm : String
-          (if (and
-            (not windows?)
-            (not is-stdlib?)
-            (not (string.contains (& asm) ".note.GNU-stack")))
-            (str_cat.str-cat asm (tli-partition-noexecstack-note))
-            asm)]
-        (match (io.try-write-file
-          (& asm-path)
-          (byte_buf.str-as-bytes (& final-asm)))
-          [(OkIoUnit)
-            (backend.compiler-backend-state-release-final-arenas! be-state-mod)
-            (Ok)]
-          [(ErrIoUnit _)
-            (backend.compiler-backend-state-release-final-arenas! be-state-mod)
-            (Err (str_cat.str-cat "cannot write module asm: " asm-path))]))]))
+        (unsafe
+          (arena.tl_arena_destroy mir-handle))
+        result))))
 
-;; Emit one archive member with a fresh backend state and append it to the
-;; manifest. Package modules pass WITH-STARTUP-INITS?; provider SCC members
-;; leave it false so only package members own `tl_library_init`.
+;; Emit one archive member with a fresh backend state and append it to OUTPUT.
+;; Package modules pass WITH-STARTUP-INITS?; provider SCC members leave it
+;; false so only package members own `tl_library_init`.
 (define (tli-partition-emit-member!
   [slot : i64]
   [module-name : (& str)]
@@ -5681,13 +5799,9 @@
   [backend-mode : be_state.CompilerBackendMode]
   [prof : profile_state.CompilerProfileState]
   [opt-level : i64]
-  [asm-dir : (& str)]
-  [windows? : bool]
   [is-stdlib? : bool]
-  [manifest-buf : (&mut manifest-buf text_buf.TextBuf)]
-  [emitted-files : (&mut emitted-files strings.Vec)]
-  [emitted-modules : (&mut emitted-modules i64)])
-  (:cold) : ResultTliPartitionEmitAsm
+  [output : (&mut TliPartitionOutput)])
+  (:cold) : TliPartitionStatus
   (let
     [be-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
@@ -5708,7 +5822,7 @@
     (let
       [file-name : String
         (tli-partition-member-file slot module-name is-stdlib?)]
-      (match (tli-partition-emit-module-asm!
+      (match (tli-partition-emit-module!
         be-state
         pools
         program
@@ -5716,19 +5830,11 @@
         backend-target
         backend-mode
         prof
-        asm-dir
+        output
         (& file-name)
-        windows?
         is-stdlib?)
-        [(Ok)
-          (strings.push-ref! emitted-files (string.copy (& file-name)))
-          (let
-            [old-manifest : text_buf.TextBuf
-              (replace! (deref manifest-buf) (text_buf.empty))]
-            (set!
-              (deref manifest-buf)
-              (text_buf.append (text_buf.append old-manifest file-name) "\n")))
-          (set! (deref emitted-modules) (+ (deref emitted-modules) 1))
+        [(Ok member)
+          (members.push-ref! (&mut output.members) member)
           (Ok)]
         [(Err message) (Err message)]))))
 
@@ -5742,8 +5848,7 @@
   [lower-state : lower.CompilerLowerState]
   [pools : ast.AstNodePoolContext]
   [job : tc.TcJobState]
-  [asm-dir : (& str)]
-  [manifest-out : (& str)]
+  [output : TliPartitionOutput]
   [backend-target : be_state.CompilerBackendTarget]
   [backend-mode : be_state.CompilerBackendMode]
   [windows? : bool]
@@ -5987,11 +6092,8 @@
                 type-segment-bases
                 job
                 (ir.compiler-ir-representation-index-empty))]
-            [manifest-buf : text_buf.TextBuf (text_buf.empty)]
-            [emitted-files : strings.Vec (strings.new)]
             ;; Unowned kept references and stdlib imports name its providers.
             [provider-symbols : strings.Vec (strings.new)]
-            [emitted-modules : i64 0]
             [skipped-modules : i64 0]
             (for [i (iterator.range 0 fn-count)]
               (match (& (array-ref whole-functions.slots i))
@@ -6180,8 +6282,8 @@
                     (string.copy (& (array-ref sorted-names m)))
                     (tli-partition-providers-module (- m module-count)))]
                 ;; The backend keeps crypto code in its fixed -O2 shape, so
-                ;; the -Os sysroot archive only lists such a member and the
-                ;; builder script reuses the other archive's object.
+                ;; the -Os sysroot archive only lists such a member, without
+                ;; an object, and the builder reuses the other archive's.
                 [shared? : bool
                   (and
                     (not combined-providers?)
@@ -6220,13 +6322,13 @@
                 (if (or (= (+ g-builder.len f-builder.len) 0) shared?)
                   (if (= (+ g-builder.len f-builder.len) 0)
                     (+= skipped-modules 1)
-                    (set!
-                      manifest-buf
-                      (text_buf.append
-                        (text_buf.append
-                          manifest-buf
-                          (tli-partition-member-file m (& mod-name) is-stdlib?))
-                        "\n")))
+                    (members.push-ref!
+                      (&mut output.members)
+                      (TliPartitionMember
+                        (tli-partition-member-file m (& mod-name) is-stdlib?)
+                        (archive.Object "" (archive.empty-summary))
+                        0
+                        "")))
                   (let
                     [init-globals : ir.CompilerIrGlobalSeq
                       (ir.compiler-ir-global-builder-snapshot-seq (& g-builder))]
@@ -6932,12 +7034,8 @@
                                               backend-mode
                                               group-prof
                                               opt-level
-                                              asm-dir
-                                              windows?
                                               is-stdlib?
-                                              (&mut manifest-buf)
-                                              (&mut emitted-files)
-                                              (&mut emitted-modules))
+                                              (&mut output))
                                               [(Ok) unit]
                                               [(Err message)
                                                 (return (Err message))])))))))])
@@ -6954,32 +7052,14 @@
                               backend-mode
                               prof
                               opt-level
-                              asm-dir
-                              windows?
                               is-stdlib?
-                              (&mut manifest-buf)
-                              (&mut emitted-files)
-                              (&mut emitted-modules))
+                              (&mut output))
                               [(Ok) unit]
                               [(Err message) (return (Err message))]))]))))))
-            (when
-              (> (string.string-length manifest-out) 0)
-              (let
-                [manifest-text : String (text_buf.render manifest-buf)]
-                (match (io.try-write-file
-                  manifest-out
-                  (byte_buf.str-as-bytes (& manifest-text)))
-                  [(OkIoUnit) unit]
-                  [(ErrIoUnit _)
-                    (return
-                      (Err
-                        (str_cat.str-cat
-                          "cannot write manifest: "
-                          (string.copy manifest-out))))])))
             (Ok
               (TliPartitionedEmitResult
-                (tli-partition-strings (& emitted-files))
-                emitted-modules
+                output.members
+                output.asm-hash
                 skipped-modules
                 (tli-partition-providers (& provider-symbols))
                 (> provider-groups 0)))))])))

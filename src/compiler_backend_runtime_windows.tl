@@ -2,8 +2,6 @@
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_runtime_sanitize as sanitize)
-(import compiler_x64_executable_template as x64_template)
-(import compiler_x64_executable_template_catalog as x64_catalog)
 (import stdlib.str_cat_runtime as str_cat)
 
 (define (compiler-backend-current-arena-load [dst : String]) : String
@@ -392,7 +390,19 @@ tl_boot_pool:
     (str_cat.str-cat
       (if atomic?
         ""
-        "    movq %rsi, 40(%rsp)\n")
+        "    xorl %ebx, %ebx
+    cmpq %rbx, .L_tl_arena_spare(%rip)
+    je .L_tl_arena_make_win_map
+    xchgq %rbx, .L_tl_arena_spare(%rip)
+    testq %rbx, %rbx
+    jz .L_tl_arena_make_win_map
+    movq 24(%rbx), %rsi
+    subq %rbx, %rsi
+    movq %rsi, 40(%rsp)
+    jmp .L_tl_arena_make_win_ready
+.L_tl_arena_make_win_map:
+    movq %rsi, 40(%rsp)
+")
       "    xorq %rcx, %rcx
     movq RSIZE, %rdx
     movq $0x2000, %r8
@@ -408,6 +418,7 @@ tl_boot_pool:
     call VirtualAlloc
     testq %rax, %rax
     jz PREFIX_initial_commit_os_fail
+PREFIX_ready:
     movq $0, 0(%rbx)
     movq $0, 32(%rbx)
     movq %rbx, 40(%rbx)
@@ -542,8 +553,6 @@ tl_arena_destroy:
     testq %rsi, %rsi
     jz .L_tl_arena_destroy_win_active_done
     movq 40(%rsi), %r12
-    testq %r12, %r12
-    jz .L_tl_arena_destroy_win_loop
 "
     (if arena-debug
       "    testq $8, 48(%r12)
@@ -555,11 +564,6 @@ tl_arena_destroy:
 "
       "")
     "    movq 56(%r12), %rsi
-    testq %rsi, %rsi
-    jnz .L_tl_arena_destroy_win_head_ready
-    movq %r12, %rsi
-.L_tl_arena_destroy_win_head_ready:
-.L_tl_arena_destroy_win_retired_ready:
     movq 32(%r12), %r12
 .L_tl_arena_destroy_win_loop:
     testq %rsi, %rsi
@@ -572,6 +576,11 @@ tl_arena_destroy:
       profile
       "%r11"
       ".L_tl_arena_destroy_win_profile_done")
+    (runtime_common.compiler-backend-runtime-arena-keep-spare
+      "%rsi"
+      (& (compiler-backend-runtime-usable-end-offset))
+      "0x400000"
+      ".L_tl_arena_destroy_win_loop")
     "    movq %rsi, %rcx
     xorq %rdx, %rdx
     movq $0x8000, %r8
@@ -1540,14 +1549,7 @@ tl_region_reset:
     testq %r14, %r14
     jz .L_tl_region_reset_win_done
     movq 40(%r14), %r12
-    testq %r12, %r12
-    jz .L_tl_region_reset_win_all_drop
     movq 56(%r12), %r14
-    testq %r14, %r14
-    jnz .L_tl_region_reset_win_all_head_ready
-    movq %r12, %r14
-.L_tl_region_reset_win_all_head_ready:
-.L_tl_region_reset_win_all_retired_ready:
     movq 32(%r12), %r12
 .L_tl_region_reset_win_all_drop:
     testq %r14, %r14
@@ -2021,42 +2023,27 @@ tl_tlci_call_macro_entry:
     ret
 ")))
 
-(define (compiler-backend-runtime-windows-render
-  [closed : bool]
-  [enabled : bool]
-  [id : x64_template.CompilerX64ExecutableTemplateId]
-  [text : String]) : String
-  (if enabled
-    (let
-      [body : String
-        (x64_catalog.compiler-x64-template-render-assembly id (WindowsX64) text)]
-      (if closed
-        (match id
-          [(or (WindowsRuntimeMemcpy) (WindowsRuntimeArrayZero)
-               (WindowsRuntimeArena) (WindowsRuntimeAlloc))
-            (runtime_prune.optional-bundle body)]
-          [(or (WindowsRuntimeMemchr) (WindowsRuntimeMemFill8)
-               (WindowsRuntimeTlciImage) (WindowsRuntimeThread)
-               (WindowsRuntimeThreadProfile))
-            (runtime_prune.optional-fragment body)]
-          [_ body])
-        body))
-    ""))
+(define (compiler-backend-runtime-bundle [marked? : bool] [text : String]) : String
+  (if marked?
+    (runtime_prune.optional-bundle text)
+    text))
+
+(define (compiler-backend-runtime-fragment [marked? : bool] [text : String]) : String
+  (if marked?
+    (runtime_prune.optional-fragment text)
+    text))
 
 (define (compiler-backend-runtime-global-alloc
-  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]
-  [closed : bool]) : String
-  (compiler-backend-runtime-windows-render
-    closed
-    (and
-      features.alloc
-      (runtime_common.compiler-backend-runtime-features-leaf? features 32))
-    (WindowsRuntimeGlobalAlloc)
+  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]) : String
+  (if (and
+    features.alloc
+    (runtime_common.compiler-backend-runtime-features-leaf? features 32))
     (runtime_common.compiler-backend-runtime-global-alloc-functions
       (compiler-backend-current-arena-load "%r13")
       (compiler-backend-current-arena-store "%rbx")
       (compiler-backend-current-arena-store "%r13")
-      false)))
+      false)
+    ""))
 
 (define (compiler-backend-runtime-functions-for-executable
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
@@ -2065,148 +2052,83 @@ tl_tlci_call_macro_entry:
   (let
     [profile : bool features.profile]
     [arena-debug : bool features.arena-debug]
+    [sanitize? : bool
+      (runtime_common.compiler-backend-runtime-features-leaf? features 64)]
+    [plain? : bool (and closed (not (or profile arena-debug)))]
     [init-null-arena : bool (and freestanding (not arena-debug))]
     [debug-text : bool
       (runtime_common.compiler-backend-runtime-arena-debug-text? arena-debug)]
     (str_cat.str-cat
-      (compiler-backend-runtime-windows-render
+      (compiler-backend-runtime-bundle
         closed
-        true
-        (WindowsRuntimeMemcpy)
         (compiler-backend-runtime-memcpy-functions))
-      (compiler-backend-runtime-windows-render
+      (compiler-backend-runtime-fragment
         closed
-        true
-        (WindowsRuntimeMemchr)
         (compiler-backend-runtime-memchr-functions))
-      (compiler-backend-runtime-windows-render
+      (compiler-backend-runtime-bundle
         closed
-        true
-        (WindowsRuntimeArrayZero)
         (compiler-backend-runtime-array-zero-functions))
-      (compiler-backend-runtime-windows-render
+      (compiler-backend-runtime-fragment
         closed
-        true
-        (WindowsRuntimeMemFill8)
         (compiler-backend-runtime-mem-fill8-functions))
-      (compiler-backend-runtime-windows-render
+      (compiler-backend-runtime-fragment
         closed
-        true
-        (WindowsRuntimeTlciImage)
         (compiler-backend-runtime-tlci-entry-functions))
-      (compiler-backend-runtime-windows-render
-        closed
-        features.tlci-macro-entry
-        (WindowsRuntimeTlciMacro)
-        (compiler-backend-runtime-tlci-macro-entry-functions))
-      (compiler-backend-runtime-windows-render
-        closed
-        true
-        (x64_catalog.compiler-x64-template-with-sanitizer
-          (x64_catalog.compiler-x64-template-select-four
-            (WindowsRuntimeArena)
-            (WindowsRuntimeArenaDebug)
-            (WindowsRuntimeArenaProfile)
-            (WindowsRuntimeArenaProfileDebug)
-            profile
-            arena-debug)
-          (runtime_common.compiler-backend-runtime-features-leaf? features 64))
-        (if (runtime_common.compiler-backend-runtime-features-leaf? features 64)
+      (if features.tlci-macro-entry
+        (compiler-backend-runtime-tlci-macro-entry-functions)
+        "")
+      (compiler-backend-runtime-bundle
+        (and plain? (not sanitize?))
+        (if sanitize?
           (sanitize.runtime-sanitize-windows-arena
             (compiler-backend-runtime-windows-arena-functions
               profile
               debug-text))
           (compiler-backend-runtime-windows-arena-functions profile debug-text)))
-      (compiler-backend-runtime-windows-render
-        closed
-        profile
-        (WindowsRuntimeProfile)
-        (runtime_common.compiler-backend-runtime-profile-functions true))
-      (compiler-backend-runtime-windows-render
-        closed
-        features.startup-profile
-        (CommonStartupProfile)
-        (runtime_common.compiler-backend-runtime-startup-profile-functions true))
-      (compiler-backend-runtime-windows-render
-        closed
-        features.alloc
-        (x64_catalog.compiler-x64-template-select-four
-          (WindowsRuntimeAlloc)
-          (WindowsRuntimeAllocDebug)
-          (WindowsRuntimeAllocProfile)
-          (WindowsRuntimeAllocProfileDebug)
-          profile
-          arena-debug)
-        (str_cat.str-cat
-          (compiler-backend-runtime-windows-alloc-functions-base
-            profile
-            debug-text)
-          (compiler-backend-runtime-windows-aligned-alloc-functions-base
-            profile
-            debug-text)
-          (compiler-backend-runtime-windows-alloc-zeroed-functions profile)
-          (compiler-backend-runtime-windows-alloc-tail-functions profile)))
-      (compiler-backend-runtime-global-alloc features closed)
-      (compiler-backend-runtime-windows-render
-        closed
-        features.region-mark
-        (WindowsRuntimeRegionMark)
-        (compiler-backend-runtime-region-mark-functions))
-      (compiler-backend-runtime-windows-render
-        closed
-        features.region-reset
-        (x64_catalog.compiler-x64-template-with-sanitizer
-          (x64_catalog.compiler-x64-template-select-four
-            (WindowsRuntimeRegionReset)
-            (WindowsRuntimeRegionResetDebug)
-            (WindowsRuntimeRegionResetProfile)
-            (WindowsRuntimeRegionResetProfileDebug)
-            profile
-            arena-debug)
-          (runtime_common.compiler-backend-runtime-features-leaf? features 64))
-        (if (runtime_common.compiler-backend-runtime-features-leaf? features 64)
+      (if profile
+        (runtime_common.compiler-backend-runtime-profile-functions true)
+        "")
+      (if features.startup-profile
+        (runtime_common.compiler-backend-runtime-startup-profile-functions true)
+        "")
+      (if features.alloc
+        (compiler-backend-runtime-bundle
+          plain?
+          (str_cat.str-cat
+            (compiler-backend-runtime-windows-alloc-functions-base
+              profile
+              debug-text)
+            (compiler-backend-runtime-windows-aligned-alloc-functions-base
+              profile
+              debug-text)
+            (compiler-backend-runtime-windows-alloc-zeroed-functions profile)
+            (compiler-backend-runtime-windows-alloc-tail-functions profile)))
+        "")
+      (compiler-backend-runtime-global-alloc features)
+      (if features.region-mark
+        (compiler-backend-runtime-region-mark-functions)
+        "")
+      (if features.region-reset
+        (if sanitize?
           (sanitize.runtime-sanitize-windows-reset
             (compiler-backend-runtime-windows-region-reset-functions
               profile
               debug-text))
           (compiler-backend-runtime-windows-region-reset-functions
             profile
-            debug-text)))
-      (compiler-backend-runtime-windows-render
+            debug-text))
+        "")
+      (compiler-backend-runtime-fragment
         closed
-        true
-        (if profile
-          (WindowsRuntimeThreadProfile)
-          (WindowsRuntimeThread))
         (compiler-backend-runtime-windows-thread-functions profile))
-      (compiler-backend-runtime-windows-render
-        closed
-        features.backtrace
-        (WindowsRuntimeBacktrace)
-        (compiler-backend-runtime-windows-backtrace-functions))
+      (if features.backtrace
+        (compiler-backend-runtime-windows-backtrace-functions)
+        "")
       (if freestanding
-        (compiler-backend-runtime-windows-render
-          closed
-          true
-          (if profile
-            (x64_catalog.compiler-x64-template-select-four
-              (WindowsRuntimeLibcShimProfile)
-              (WindowsRuntimeLibcShimProfileDebug)
-              (WindowsRuntimeLibcShimProfileStartupProfile)
-              (WindowsRuntimeLibcShimProfileStartupProfileDebug)
-              features.startup-profile
-              arena-debug)
-            (x64_catalog.compiler-x64-template-select-four
-              (WindowsRuntimeLibcShim)
-              (WindowsRuntimeLibcShimDebug)
-              (WindowsRuntimeLibcShimStartupProfile)
-              (WindowsRuntimeLibcShimStartupProfileDebug)
-              features.startup-profile
-              arena-debug))
-          (compiler-backend-runtime-windows-libc-shim-functions
-            features.startup-profile
-            init-null-arena
-            profile))
+        (compiler-backend-runtime-windows-libc-shim-functions
+          features.startup-profile
+          init-null-arena
+          profile)
         (compiler-backend-runtime-windows-stack-probe)))))
 
 (define (compiler-backend-runtime-externs

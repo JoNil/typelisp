@@ -86928,7 +86928,6 @@
     [(Store name _ _) (opt-global-mod-ref-instr-store-mask mod-ref name)]
     [(or (Call _ name _ _) (TailCall name _ _))
       (opt-global-mod-ref-call-mask mod-ref name)]
-    [(TailCallIndirect _ _ _) (opt-global-mod-ref-any)]
     [_ (opt-global-mod-ref-effect-mask (ir.compiler-ir-instr-effect instr))]))
 
 (define (opt-cell-read-note!
@@ -119445,8 +119444,8 @@
 ;; before it can reach here at all. `MemoryWrite` is a write THROUGH A POINTER
 ;; for every instruction except `Store`, which is matched first, and the empty
 ;; address-taken precondition denies every pointer a cell; `ControlFlow` covers
-;; branches, returns, bounds checks and `TailCall`, of which only the last can
-;; reach program code and is likewise matched first. The storage table's walk
+;; branches, returns and bounds checks, none of which reaches program code. A
+;; direct call or tail call is matched first. The storage table's walk
 ;; matches its pointer writes first too, and its escape check has refused every
 ;; remaining `MemoryWrite` whose pointer operand carries a cell address.
 (define (opt-global-mod-ref-effect-mask [effect : ir.CompilerIrEffect]) : i64
@@ -119471,10 +119470,6 @@
           (if (opt-program-function? program name)
             0
             (opt-external-call-write-mask name false)))]
-      ;; The one call form the effect table classifies `ControlFlow` rather
-      ;; than `Unknown`; its target is a function of this program, so name it
-      ;; here.
-      [(TailCallIndirect _ _ _) (opt-global-mod-ref-any)]
       [_ (opt-global-mod-ref-effect-mask (ir.compiler-ir-instr-effect instr))])))
 
 ;; Every function's row: its own writes, closed over its direct calls.
@@ -120189,7 +120184,6 @@
       (if (opt-program-function? program name)
         0
         (opt-external-call-write-mask name true))]
-    [(TailCallIndirect _ _ _) (opt-global-mod-ref-any)]
     [_ (opt-global-mod-ref-effect-mask (ir.compiler-ir-instr-effect instr))]))
 
 ;; --- pass 0: what every call site passes to every parameter ------------------
@@ -125805,15 +125799,11 @@
     [(or (Pure) (MemoryRead) (ControlFlow)) false]
     [(or (CpuProbe) (MemoryWrite) (Unknown)) true]))
 
-;; True when the instruction conservatively clears ALL alias facts. The
-;; call family is listed explicitly because a tail call carries a control-flow
-;; IR effect yet still mutates memory.
+;; True when the instruction conservatively clears ALL alias facts. A direct call is
+;; one whatever its effect says; the other call forms have an unknown effect.
 (define (opt-alias-instr-clears-all? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
-    [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
-         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
-         (TailCall _ _ _) (TailCallIndirect _ _ _))
-      true]
+    [(or (Call _ _ _ _) (TailCall _ _ _)) true]
     [_ (opt-alias-effect-clears-facts? (ir.compiler-ir-instr-effect instr))]))
 
 ;; True for the instruction that creates storage that did not exist before it, a
