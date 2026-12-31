@@ -11755,30 +11755,7 @@
             (= (tc_core.tc-macro-import-index-control state 6) 0)
             "half-load index is incomplete"))
         (let
-          [inert? : bool
-            (tc_core.macro-alias-cache-splice-inert? ctx (& delta) module-id)]
           [complete : i64 (tc_core.tc-macro-import-index-control state 6)]
-          (test.assert-true inert? "fresh function delta is eligible")
-          (test.assert-true
-            (not (tc_core.macro-alias-cache-splice-inert? ctx (& delta) -1))
-            "root additions rebuild")
-          (for [rejected (iterator.range 0 4)]
-            (let
-              [bad-source : String
-                (match rejected
-                  [0 "(define (shadowed) : i64 2)"]
-                  [1 "(define (other.dotted) : i64 2)"]
-                  [2 "(import another as a)"]
-                  [_ "(module changed)"])]
-              [bad : ast.AstDeclList
-                (tc-module-carry-test-decls pools (& bad-source))]
-              (test.assert-true
-                (not
-                  (tc_core.macro-alias-cache-splice-inert?
-                    ctx
-                    (& bad)
-                    module-id))
-                "shadows, dotted names, imports and markers rebuild")))
           (tc_core.macro-segmented-program-splice-current!
             job
             (& delta)
@@ -11808,8 +11785,7 @@
             base
             (& delta)
             (& delta-paths)
-            (No)
-            inert?)
+            (No))
             [(Ok next-ctx next-top)
               (test.assert-true
                 (and
@@ -12035,8 +12011,7 @@
         base
         (& non-event-delta)
         (& flat.paths)
-        (No)
-        false)
+        (No))
         [(Ok next-ctx next-top)
           (set! ctx next-ctx)
           (set! base next-top)]

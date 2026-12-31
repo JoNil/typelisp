@@ -392,7 +392,7 @@
   ;; What this module imports changed: an alias, its target, an item, or a
   ;; wildcard import's names.
   (ModuleImports i64)
-  ;; Anything may have changed: a new walk or a rebuilt symbol table.
+  ;; The symbol table was rebuilt, so any name may resolve now.
   (AnyType))
 
 (defstruct TcTypeResolutionCacheStateData
@@ -52424,7 +52424,6 @@
             (macro-alias-cache-patchable? job-state))]
         [replaced-stub? : bool false]
         (tc-top-env-resolution-inputs-changed!)
-        (tc-type-event-for-state! job-state (ModuleImports importer-module-id))
         (when
           (< (deref data).record-count tc-lazy-import-stub-capacity)
           (let
@@ -63450,7 +63449,6 @@
         (tc-macro-walk-field state macro-live-symbols-value)]
       [count : i64 (csym.compiler-symbols-decl-count (& symbols))]
       [current : TcTypeEnv env]
-      (tc-type-event! ctx (ModuleImports alias))
       (for [i (iterator.range 0 count)]
         (when
           (=
@@ -128356,15 +128354,7 @@
   (let
     [macro-state : TcMacroState (tc-job-state-macro-state state)]
     [storage : i64 (macro-expand-scratch-arena-get macro-state)]
-    ;; The replaced import may have been an alias of its own; rows after the
-    ;; splice change module with it when it doesn't return to MODULE-ID.
-    (match (macro-segmented-program-current-decl state)
-      [(Import _ _) (tc-type-event-for-state! state (ModuleImports module-id))]
-      [_ unit])
     (tc-type-events-for-decls! state middle module-id)
-    (when
-      (!= (macro-decls-final-module-id middle module-id) module-id)
-      (tc-type-event-for-state! state AnyType))
     (in-arena
       (unsafe
         (arena.from-raw-handle storage))
@@ -140201,7 +140191,7 @@
                         symbols
                         cur-module-id
                         row)))])
-              (tc-type-event-for-state! job-state (ModuleImports cur-module-id))
+              (tc-type-event! job-state (ModuleImports cur-module-id))
               (tc-macro-walk-set! state macro-live-symbols-value symbols)))))
       cur-module-id]
     [_ cur-module-id]))
@@ -152524,7 +152514,6 @@
   ;; before this import and so missed the generated-delta replay, are
   ;; published to the importer too (#10604).
   (tc-top-env-resolution-inputs-changed!)
-  (tc-type-event! ctx (ModuleImports module-id))
   (if (<= (ast.ast-decl-list-len decls) 0)
     (Ok top-env)
     (match (ast.ast-decl-list-ref-borrowed decls 0)
@@ -155694,14 +155683,17 @@
 
 ;; --- signatures that wait for a type name ------------------------------------
 ;;
-;; An unresolved type name starts to resolve only when a type of that name is
-;; declared or when the imports of the module that reads it change
-;; (`TcTypeEvent`). So each name is looked up once when the first signature
-;; waits for it and then only after such an event, not at every splice.
-(define (tc-type-event! [ctx : TcContext] [event : TcTypeEvent]) : unit
-  (tc-type-event-for-state! (tc-context-job-state ctx) event))
-
-(define (tc-type-event-for-state! [state : TcJobState] [event : TcTypeEvent]) : unit
+;; A type name is looked up as (module, name). A plain name asks the module that
+;; reads it. `m.T`, or a name that carries its module, asks another module, and
+;; what the reader imports decides which one. Such a key comes from a declaration
+;; of that name or from an import of the module it belongs to (`TcTypeEvent`);
+;; a re-export is an import of the re-exporting module. So each name is looked
+;; up once when the first signature waits for it and then only after an event
+;; that can add its key, not at every splice. A splice reports the declarations
+;; and import rows it brings (`tc-type-events-for-decls!`); what an earlier
+;; import row gains from them is reported when that row is replayed
+;; (`macro-import-replay-at!`).
+(define (tc-type-event! [state : TcJobState] [event : TcTypeEvent]) : unit
   (let
     [data : (MutPtr TcTypeResolutionCacheStateData)
       (tc-type-resolution-cache-state-ptr
@@ -155748,10 +155740,10 @@
     (match (ast.ast-decl-list-unwrapped-ref-at decls index)
       [(Module next-module) (set! module-id next-module)]
       [(ModuleBody name body) (tc-type-events-for-decls! state body name)]
-      [(Import _ _) (tc-type-event-for-state! state (ModuleImports module-id))]
+      [(Import _ _) (tc-type-event! state (ModuleImports module-id))]
       [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _)
            (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _))
-        (tc-type-event-for-state! state (TypeNamed name))]
+        (tc-type-event! state (TypeNamed name))]
       [_ unit])))
 
 ;; The last segment of a type name as it is spelled at its declaration.
@@ -155789,9 +155781,15 @@
   (unsafe
     (ptr-read (tc-type-env-store-field-ptr store type-waits i64))))
 
-(define (tc-type-waits-ensure! [store : i64]) : unit
+;; The table starts at the current event: a name is looked up when it is filed.
+(define (tc-type-waits-ensure! [ctx : TcContext] [store : i64]) : unit
   (let
     [owner : i64 (tc-chain-store-owner store)]
+    [events : TcTypeResolutionCacheStateData
+      (unsafe
+        (ptr-read
+          (tc-type-resolution-cache-state-ptr
+            (tc-job-state-type-resolution-cache (tc-context-job-state ctx)))))]
     (when
       (= (tc-type-waits-address store) 0)
       (in-arena
@@ -155811,8 +155809,8 @@
               0
               (tc_i64_i64_map.new)
               (tc_i64_i64_map.new)
-              0
-              0))
+              events.type-event-count
+              events.type-event-epoch))
           (unsafe
             (ptr-write!
               (tc-type-env-store-field-ptr store type-waits i64)
@@ -156065,6 +156063,17 @@
             (tc-type-wait-refile! ctx waits signature))
           (set! waiter (array-ref waits.waiters (+ row 2))))))))
 
+(define (tc-type-wait-plain?
+  [session : cis.InternStructuralSessionHandle]
+  [name : i64]) : bool
+  (let
+    [source : i64 (macro-hygiene-global-source-name-id-or session name name)]
+    (and
+      (< (tc-name-first-dot-id session source) 0)
+      (not (tc-name-qualified-id? session source)))))
+
+;; An import wakes the plain names of its own module, and once after a run of
+;; events every other name: those may ask that module from anywhere.
 (define (tc-type-waits-see-events!
   [ctx : TcContext]
   [waits : (&mut TcTypeWaits)]) : unit
@@ -156072,44 +156081,56 @@
     [data : (MutPtr TcTypeResolutionCacheStateData)
       (tc-type-resolution-cache-state-ptr
         (tc-job-state-type-resolution-cache (tc-context-job-state ctx)))]
+    [imports? : bool false]
     (unsafe
       (while (or
         (!= waits.event-epoch (deref data).type-event-epoch)
-        (< waits.event-count (deref data).type-event-count))
-        (if (!= waits.event-epoch (deref data).type-event-epoch)
-          (begin
+        (< waits.event-count (deref data).type-event-count)
+        imports?)
+        (cond
+          [(!= waits.event-epoch (deref data).type-event-epoch)
             (set! waits.event-epoch (deref data).type-event-epoch)
             (set! waits.event-count (deref data).type-event-count)
             (for [leaf (iterator.range 0 waits.leaf-count)]
-              (tc-type-wait-wake-leaf! ctx waits (+ leaf 1))))
-          (let
-            [event : i64 waits.event-count]
-            [id : i64 (array-ref (deref data).type-events (+ event 1))]
-            [module? : bool (= (array-ref (deref data).type-events event) 1)]
-            [leaf : i64
-              (tc_i64_i64_map.get-value-or
+              (tc-type-wait-wake-leaf! ctx waits (+ leaf 1)))]
+          [(= waits.event-count (deref data).type-event-count)
+            (set! imports? false)
+            (for [leaf (iterator.range 0 waits.leaf-count)]
+              (unless
+                (tc-type-wait-plain?
+                  (tc-context-structural-session ctx)
+                  (array-ref waits.leaves (+ (* leaf 7) 1)))
+                (tc-type-wait-wake-leaf! ctx waits (+ leaf 1))))]
+          [else
+            (let
+              [event : i64 waits.event-count]
+              [id : i64 (array-ref (deref data).type-events (+ event 1))]
+              [module? : bool (= (array-ref (deref data).type-events event) 1)]
+              [leaf : i64
+                (tc_i64_i64_map.get-value-or
+                  (if module?
+                    (& waits.leaves-of-module)
+                    (& waits.leaves-of-name))
+                  id
+                  0)]
+              [link : i64
                 (if module?
-                  (& waits.leaves-of-module)
-                  (& waits.leaves-of-name))
-                id
-                0)]
-            [link : i64
-              (if module?
-                3
-                4)]
-            (set! waits.event-count (+ event 2))
-            ;; Every row of a splice reports its module; look once.
-            (when
-              (and
-                (< waits.event-count (deref data).type-event-count)
-                (=
-                  (array-ref (deref data).type-events (+ event 2))
-                  (array-ref (deref data).type-events event))
-                (= (array-ref (deref data).type-events (+ event 3)) id))
-              (continue))
-            (while (> leaf 0)
-              (tc-type-wait-wake-leaf! ctx waits leaf)
-              (set! leaf (array-ref waits.leaves (+ (* (- leaf 1) 7) link))))))))))
+                  3
+                  4)]
+              (set! waits.event-count (+ event 2))
+              (when module? (set! imports? true))
+              ;; Every row of a splice reports its module; look once.
+              (when
+                (and
+                  (< waits.event-count (deref data).type-event-count)
+                  (=
+                    (array-ref (deref data).type-events (+ event 2))
+                    (array-ref (deref data).type-events event))
+                  (= (array-ref (deref data).type-events (+ event 3)) id))
+                (continue))
+              (while (> leaf 0)
+                (tc-type-wait-wake-leaf! ctx waits leaf)
+                (set! leaf (array-ref waits.leaves (+ (* (- leaf 1) 7) link)))))])))))
 
 ;; File the signatures of one explicit layer, once. False when it already is.
 (define (tc-type-waits-add-layer!
@@ -156128,7 +156149,7 @@
     (when
       (> count 0)
       (let
-        [_table : unit (tc-type-waits-ensure! env.store)]
+        [_table : unit (tc-type-waits-ensure! ctx env.store)]
         [waits : (&mut env TcTypeWaits) (tc-type-waits-mut (&mut env))]
         (for [index (iterator.range 0 count)]
           (let
@@ -156529,51 +156550,6 @@
           [out : TcTypeEnv (tc-env-with-cache-layer-over-explicit marker-env)]
           (tc-pending-globals-resolve-range! ctx out 0 0 start-slot)))]))
 
-;; Only an unaliased Decls placeholder can disappear without changing an alias
-;; event's meaning. Fresh undotted functions add no events; successful live
-;; symbol/registry insertion below proves the additions committed. Root names
-;; keep the conservative shadowing boundary, as do all other declaration forms.
-(define (macro-alias-cache-splice-inert?
-  [ctx : TcContext]
-  [decls : (& decls ast.AstDeclList)]
-  [module-id : i64]) : bool
-  (let
-    [job-state : TcJobState (tc-context-job-state ctx)]
-    [symbols (tc-context-symbols ctx)]
-    (when
-      (or
-        (csym.compiler-symbol-root-module-id? module-id)
-        (not (macro-segmented-program-active? job-state)))
-      (return false))
-    (unless
-      (match (macro-segmented-program-current-decl job-state)
-        [(Import _ (Spec (MacroDecls _) _ _ (No) _)) true]
-        [_ false])
-      (return false))
-    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-      (unless
-        (match (ast.ast-decl-list-unwrapped-ref-at decls index)
-          [(DefFn _ name _ _ _ _)
-            (and
-              (not (ci.intern-dotted? name))
-              (<
-                (csym.compiler-symbols-lookup-value-in-module-id-or
-                  symbols
-                  cbi.compiler-builtin-id-fix-empty
-                  name
-                  -1)
-                0)
-              (<
-                (csym.compiler-symbols-lookup-type-in-module-id-or
-                  symbols
-                  cbi.compiler-builtin-id-fix-empty
-                  name
-                  -1)
-                0))]
-          [_ false])
-        (return false)))
-    true))
-
 (define (macro-expand-rebuild-context-for-splice
   [cur-ctx : TcContext]
   [next-decls : ast.AstDeclList]
@@ -156583,8 +156559,7 @@
   [base-env : TcTypeEnv]
   [splice-decls : (& ast.AstDeclList)]
   [splice-paths : (& ast.AstDeclPathList)]
-  [generated-ext : MacroMaybeGeneratedModuleExtension]
-  [_alias-inert? : bool]) : ResultMacroSpliceRebuild
+  [generated-ext : MacroMaybeGeneratedModuleExtension]) : ResultMacroSpliceRebuild
   (let
     [state : TcMacroState (tc-context-macro-state cur-ctx)]
     [pools : ast.AstNodePoolContext (tc-context-pools cur-ctx)]
@@ -156609,7 +156584,7 @@
     ;; its state.
     (unless
       reuse-segmented?
-      (tc-type-event! cur-ctx AnyType)
+      (tc-type-event! (tc-context-job-state cur-ctx) AnyType)
       (tc-module-decl-index-reset! state)
       (tc-program-enum-index-reset!))
     ;; The splice itself kept the segmented alias table current or dropped it.
@@ -158717,7 +158692,6 @@
   [spliced-decls : ast.AstDeclList]
   [spliced-paths : ast.AstDeclPathList]
   [generated-ext : MacroMaybeGeneratedModuleExtension]
-  [alias-inert? : bool]
   [from-import? : bool]) : ResultMacroSpliceApply
   (let
     [symbols-inserted : bool
@@ -158824,8 +158798,7 @@
       cur-top-env
       (& spliced-decls)
       (& spliced-paths)
-      generated-ext
-      alias-inert?)
+      generated-ext)
       [(Ok next-ctx next-top-env)
         (when
           incremental?
@@ -158965,10 +158938,7 @@
     ;; of megabytes of obsolete persistent-env bindings.
     [cur-materialize-seen : sym_i64_env.SymI64Env initial-materialize-seen]
     ;; A new walk resolves over a new program: no earlier stamp may hold.
-    [_resolution-inputs : unit
-      (begin
-        (tc-top-env-resolution-inputs-changed!)
-        (tc-type-event! ctx AnyType))]
+    [_resolution-inputs : unit (tc-top-env-resolution-inputs-changed!)]
     [walk-state : TcJobState (tc-context-job-state ctx)]
     [macro-state : TcMacroState (tc-job-state-macro-state walk-state)]
     [_entry : unit
@@ -159465,7 +159435,6 @@
                                       expanded
                                       expanded-paths
                                       generated-ext
-                                      false
                                       false)
                                       [(ResultMacroSpliceApply.Ok
                                         next-ctx
@@ -159558,7 +159527,6 @@
                                   materialized-decls
                                   materialized-paths
                                   (No)
-                                  false
                                   true)
                                   [(ResultMacroSpliceApply.Ok
                                     next-ctx
