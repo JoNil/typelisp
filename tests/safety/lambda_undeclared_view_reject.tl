@@ -248,5 +248,66 @@
           q2))]
     1))
 
+(define (mixed-brand-param-if
+  [_o : (& (arena.Arena r))]
+  [_g : (& r (G p))]
+  [c : bool]) : i64
+  (with-arena
+    z
+    (let
+      [_f
+        (lambda ([q : (in r (Box (&mut p V)))] [m : (&mut p V)]) : (Box
+            (&mut p V))
+          (if c
+            q
+            (box m)))]
+      1)))
+
+(define (mixed-brand-param-if-else
+  [_o : (& (arena.Arena r))]
+  [_g : (& r (G p))]
+  [c : bool]) : i64
+  (with-arena
+    z
+    (let
+      [_f
+        (lambda ([q : (in r (Box (&mut p V)))] [m : (&mut p V)]) : (Box
+            (&mut p V))
+          (if c
+            (box m)
+            q))]
+      1)))
+
+(define (mixed-brand-param-match
+  [_o : (& (arena.Arena r))]
+  [_g : (& r (G p))]
+  [c : bool]) : i64
+  (with-arena
+    z
+    (let
+      [_f
+        (lambda ([q : (in r (Box (&mut p V)))] [m : (&mut p V)]) : (Box
+            (&mut p V))
+          (match c
+            [true q]
+            [false (box m)]))]
+      1)))
+
+(define (mixed-brand-param-return [_o : (& (arena.Arena r))] [_g : (& r (G p))]) : i64
+  (let
+    [_f
+      (lambda ([q : (in r (Box (&mut p V)))]) : (Box (&mut p V))
+        (return q))]
+    1))
+
+(define (with-arena-shadowed-param [_g : (& x (G p))]) : i64
+  (with-arena
+    z
+    (let
+      [_f
+        (lambda ([q : (& z (G p))]) : (Box (&mut p V))
+          (view q))]
+      1)))
+
 (define (main) : i64
   0)
