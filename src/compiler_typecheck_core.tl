@@ -140482,7 +140482,6 @@
     [cur-module-id : i64 cbi.compiler-builtin-id-fix-empty]
     [node-address : i64 data.head]
     [start : i64 data.cursor]
-    [view-address : i64 (tc-job-state-macro-program-view-address job-state)]
     (when
       index-module-aliases?
       ;; Ensuring the stub owner may have invalidated an earlier source's
@@ -156137,22 +156136,21 @@
       (when
         (tc-type-wait-leaf! ctx waits module-id name with-args (&mut leaf))
         (return true))
-      (unsafe
-        (let
-          [link : i64 (+ (* (- leaf 1) 7) 5)]
-          [row : (Array i64 3)
-            (array
-              signature
-              (array-ref waits.signatures (+ (* signature 4) 3))
-              (array-ref waits.leaves link))]
-          (for [word (iterator.range 0 3)]
-            (tc-type-waits-push!
-              waits.owner-arena
-              (&mut waits.waiters)
-              (+ (* waits.waiter-count 3) word)
-              (array-ref row word)))
-          (+= waits.waiter-count 1)
-          (set! (array-ref waits.leaves link) waits.waiter-count)))
+      (let
+        [link : i64 (+ (* (- leaf 1) 7) 5)]
+        [row : (Array i64 3)
+          (array
+            signature
+            (array-ref waits.signatures (+ (* signature 4) 3))
+            (array-ref waits.leaves link))]
+        (for [word (iterator.range 0 3)]
+          (tc-type-waits-push!
+            waits.owner-arena
+            (&mut waits.waiters)
+            (+ (* waits.waiter-count 3) word)
+            (array-ref row word)))
+        (+= waits.waiter-count 1)
+        (set! (array-ref waits.leaves link) waits.waiter-count))
       false)))
 
 (define (tc-type-wait-either [left : bool] [right : bool]) : bool
@@ -156220,32 +156218,31 @@
   [ctx : TcContext]
   [waits : (&mut TcTypeWaits)]
   [leaf : i64]) : unit
-  (unsafe
+  (let
+    [base : i64 (* (- leaf 1) 7)]
+    (when
+      (or
+        (!= (array-ref waits.leaves (+ base 6)) 0)
+        (not
+          (tc-type-wait-resolves?
+            (tc-type-wait-context ctx (array-ref waits.leaves base))
+            (array-ref waits.leaves (+ base 1))
+            (= (array-ref waits.leaves (+ base 2)) 1))))
+      (return unit))
     (let
-      [base : i64 (* (- leaf 1) 7)]
-      (when
-        (or
-          (!= (array-ref waits.leaves (+ base 6)) 0)
-          (not
-            (tc-type-wait-resolves?
-              (tc-type-wait-context ctx (array-ref waits.leaves base))
-              (array-ref waits.leaves (+ base 1))
-              (= (array-ref waits.leaves (+ base 2)) 1))))
-        (return unit))
-      (let
-        [waiter : i64 (array-ref waits.leaves (+ base 5))]
-        (set! (array-ref waits.leaves (+ base 5)) 0)
-        (set! (array-ref waits.leaves (+ base 6)) 1)
-        (while (> waiter 0)
-          (let
-            [row : i64 (* (- waiter 1) 3)]
-            [signature : i64 (array-ref waits.waiters row)]
-            (when
-              (=
-                (array-ref waits.waiters (+ row 1))
-                (array-ref waits.signatures (+ (* signature 4) 3)))
-              (tc-type-wait-refile! ctx waits signature))
-            (set! waiter (array-ref waits.waiters (+ row 2)))))))))
+      [waiter : i64 (array-ref waits.leaves (+ base 5))]
+      (set! (array-ref waits.leaves (+ base 5)) 0)
+      (set! (array-ref waits.leaves (+ base 6)) 1)
+      (while (> waiter 0)
+        (let
+          [row : i64 (* (- waiter 1) 3)]
+          [signature : i64 (array-ref waits.waiters row)]
+          (when
+            (=
+              (array-ref waits.waiters (+ row 1))
+              (array-ref waits.signatures (+ (* signature 4) 3)))
+            (tc-type-wait-refile! ctx waits signature))
+          (set! waiter (array-ref waits.waiters (+ row 2))))))))
 
 (define (tc-type-waits-see-events!
   [ctx : TcContext]
@@ -156313,24 +156310,23 @@
         [_table : unit (tc-type-waits-ensure! env.store)]
         [waits : (&mut env TcTypeWaits) (tc-type-waits-mut (&mut env))]
         (for [index (iterator.range 0 count)]
-          (unsafe
-            (let
-              [pair : i64 (+ capacity 1 (* index 2))]
-              [signature : i64 waits.signature-count]
-              [row : (Array i64 4)
-                (array
-                  layer
-                  (array-ref words (+ pair 1))
-                  (array-ref words pair)
-                  0)]
-              (for [word (iterator.range 0 4)]
-                (tc-type-waits-push!
-                  waits.owner-arena
-                  (&mut waits.signatures)
-                  (+ (* signature 4) word)
-                  (array-ref row word)))
-              (set! waits.signature-count (+ signature 1))
-              (tc-type-wait-refile! ctx waits signature))))))
+          (let
+            [pair : i64 (+ capacity 1 (* index 2))]
+            [signature : i64 waits.signature-count]
+            [row : (Array i64 4)
+              (array
+                layer
+                (array-ref words (+ pair 1))
+                (array-ref words pair)
+                0)]
+            (for [word (iterator.range 0 4)]
+              (tc-type-waits-push!
+                waits.owner-arena
+                (&mut waits.signatures)
+                (+ (* signature 4) word)
+                (array-ref row word)))
+            (set! waits.signature-count (+ signature 1))
+            (tc-type-wait-refile! ctx waits signature)))))
     true))
 
 ;; A splice updates symbols before it updates the type env. Final
