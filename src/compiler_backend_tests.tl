@@ -4105,24 +4105,48 @@
     (compiler-backend-callful-preheader-wide-literal-target-ok?
       (be_state.CompilerBackendTarget.Windows))))
 
-;; In scalar mode a `foreach` body that calls an out-of-line helper is a loop
-;; around an `SpmdCall`. That call clobbers the caller-saved registers like any
-;; other, so the loop is not a leaf region and the constant hoister must not
-;; carry the `% 3` magic across it in %r8 (#8198). A declined hoist
-;; rematerializes the magic at its use; `movabsq` then sits right before the
-;; unsigned `mulq` (since `cvp_range` proves `i >= 0`), never at the preheader
-;; label.
+;; The AVX2 program's assembly after optimizing at `level`.
+(define (compiler-backend-emit-source-avx2-for-target-and-level
+  [source : String]
+  [target : be_state.CompilerBackendTarget]
+  [level : i64]) : be_state.ResultCompilerBackend
+  (match (lower.lower-compiler-source-with-mode
+    source
+    (backend.compiler-backend-lower-mode-for-target target (Avx2)))
+    [(Ok program spans lower-owner)
+      (let
+        [result : be_state.ResultCompilerBackend
+          (match (opt.optimize-program-with-spans-and-level
+            (& program)
+            spans
+            level)
+            [(Program optimized optimized-spans)
+              (mir_text.emit-program-target-with-mode
+                optimized
+                target
+                (Avx2)
+                optimized-spans
+                true)])]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        result)]
+    [(Err diag) (Err diag)]))
+
+;; In `fill` the `while` loop's only returning call is the `SpmdCall` of its
+;; `foreach`. That call clobbers the caller-saved registers like any other, so
+;; the loop is not a leaf region and the constant hoister must not carry the
+;; `% 3` magic across it in %r8 (#8198). A declined hoist rematerializes the
+;; magic at its use; `movabsq` then sits right before the unsigned `mulq`
+;; (since `cvp_range` proves `k >= 0`), never at the preheader label.
 (define compiler-backend-spmd-call-loop-divmod-source : String
-  "(define (store-flags
-  [out : (&mut out (__tl_dyn-array i64))]
-  [i : i64]
-  [small : bool]
-  [third : bool]) : unit
-  (if small
-    (set! (array-ref out i) (if third 1 2))
-    (set! (array-ref out i) 3)))
+  "(define (leaf [x : i64] [k : i64]) : i64
+  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2)))
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
-  (foreach ([i : i64 0 n]) (store-flags out i (< i 7) (= (% i 3) 0))))
+  (let
+    [k : i64 0]
+    (while (< k n)
+      (foreach ([i : i64 0 n]) (set! (array-ref out i) (leaf i (% k 3))))
+      (set! k (+ k 1)))))
 (define (main) : i64
   (let
     [out : (__tl_dyn-array i64) (__tl_make-array i64 13)]
@@ -4132,15 +4156,14 @@
 
 (define (compiler-backend-spmd-call-loop-divmod-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (compiler-backend-emit-source-opt2-for-target
+  (match (compiler-backend-emit-source-avx2-for-target-and-level
     (string.copy (& compiler-backend-spmd-call-loop-divmod-source))
-    target)
+    target
+    2)
     [(Ok asm)
       (and
         (asm-has? asm "    call _tl_f0\n")
-        (asm-has?
-          asm
-          "    movabsq $-6148914691236517205, %rax\n    mulq %rdi\n")
+        (asm-has? asm "    movabsq $-6148914691236517205, %rax\n    mulq %r")
         (asm-lacks? asm "__preheader:\n    movabsq $-6148914691236517205"))]
     [(Err _) false]))
 
@@ -23222,8 +23245,8 @@ entry:
             [(Err _) false])
           "Windows float minmax asm assembles cleanly")])))
 
-;; The only returning call in `fill` is the `foreach` body's `SpmdCall`. It is
-;; what allows a shared copy thunk: the pre-emission scan counts the two
+;; The only returning calls in `fill` are the `foreach` body's `SpmdCall`s. They
+;; are what allows a shared copy thunk: the pre-emission scan counts the two
 ;; same-sized copies, and the emitter may turn each into a `call`, only in a
 ;; function that already has a returning call.
 (define compiler-backend-spmd-call-copy-thunk-source : String
@@ -23238,14 +23261,8 @@ entry:
   (h i64)
   (i i64)
   (j i64))
-(define (store-flags
-  [out : (&mut out (__tl_dyn-array i64))]
-  [i : i64]
-  [small : bool]
-  [third : bool]) : unit
-  (if small
-    (set! (array-ref out i) (if third 1 2))
-    (set! (array-ref out i) 3)))
+(define (leaf [x : i64] [k : i64]) : i64
+  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2)))
 (define (fill
   [x : (&mut x Wide)]
   [y : (& y Wide)]
@@ -23256,7 +23273,7 @@ entry:
   (begin
     (set! (deref x) (deref y))
     (set! (deref u) (deref v))
-    (foreach ([i : i64 0 n]) (store-flags out i (< i 7) (= (% i 3) 0)))))
+    (foreach ([i : i64 0 n]) (set! (array-ref out i) (leaf i n)))))
 (define (main) : i64
   (let
     [out : (__tl_dyn-array i64) (__tl_make-array i64 13)]
@@ -23269,14 +23286,20 @@ entry:
 
 (define (compiler-backend-spmd-call-copy-thunk-calls
   [target : be_state.CompilerBackendTarget]) : i64
-  (match (compiler-backend-emit-source-stack-only-for-target-and-level
+  (match (compiler-backend-emit-source-avx2-for-target-and-level
     (string.copy (& compiler-backend-spmd-call-copy-thunk-source))
     target
-    1)
+    2)
     [(Ok asm)
-      (test_support.compiler-backend-string-count
-        asm
-        "    call tl_copy_chunks_0\n")]
+      (let
+        [body : String (compiler-backend-asm-function-body asm "_tl_fill")]
+        (if (and
+          (asm-has? body "    call _tl_f0\n")
+          (asm-lacks? body "    call _tl_leaf\n"))
+          (test_support.compiler-backend-string-count
+            body
+            "    call tl_copy_chunks_0\n")
+          -2))]
     [(Err _) -1]))
 
 (test

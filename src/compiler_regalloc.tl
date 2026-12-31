@@ -10948,10 +10948,8 @@
 ;; `TailCallIndirect` (computed callee) are the whole set -- there is no
 ;; tail C-ABI form (CallCAbiStoreResult / CallIndirectCAbiStoreResult store a
 ;; returned aggregate into a local buffer and are therefore resuming calls by
-;; construction), and `SpmdCall` likewise returns. Both carry
-;; CompilerIrEffect.ControlFlow in the IR effect model
-;; (compiler-ir-instr-effect) and both are block TERMINATORS: the backend
-;; emits them as "restore callee-saved regs; leave; jmp target", and the
+;; construction), and `SpmdCall` likewise returns. Both are block TERMINATORS:
+;; the backend emits them as "restore callee-saved regs; leave; jmp target", and the
 ;; cold-call region builder already classifies them as control flow
 ;; (compiler-reg-call-region-control-flow-instr?).
 (define (compiler-reg-tail-call-instr? [instr : (& ir.CompilerIrInstr)]) : bool
@@ -13455,11 +13453,15 @@
           unit))
       (+= var 1))))
 
+;; May `instr` change what a later read in this function sees? A tail call may write,
+;; but it ends the activation, so none of its writes comes before such a read.
 (define (compiler-reg-remat-instr-mutates-memory?
   [instr : (& ir.CompilerIrInstr)]) : bool
-  (match (ir.compiler-ir-instr-effect instr)
-    [(or (MemoryWrite) (Unknown)) true]
-    [_ false]))
+  (and
+    (not (compiler-reg-tail-call-instr? instr))
+    (match (ir.compiler-ir-instr-effect instr)
+      [(or (MemoryWrite) (Unknown)) true]
+      [_ false])))
 
 (define (compiler-reg-remat-instrs-mutates-memory?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
@@ -13595,15 +13597,6 @@
     (set! (array-ref items index) value)
     unit))
 
-;; Does an instruction that is not one of the classified shapes below write
-;; memory? `Load`/`Gep`/`Mov`/`Cast`/`Bitcast`/`Phi` are pure; `TailCall` and the
-;; other terminators end the activation, so nothing they do can reach a use in
-;; this function.
-(define (compiler-reg-invariant-opaque-write? [instr : (& ir.CompilerIrInstr)]) : bool
-  (match (ir.compiler-ir-instr-effect instr)
-    [(or (MemoryWrite) (Unknown)) true]
-    [_ false]))
-
 ;; Copy one var's address classification onto another (a `mov`/`cast` of a
 ;; pointer keeps naming the same memory).
 (define (compiler-reg-invariant-copy-addr!
@@ -13708,7 +13701,7 @@
           (and element? (compiler-reg-invariant-word-store-type? (& ty)))
           (set! (array-ref writes 0) 1)))]
     [_
-      (if (compiler-reg-invariant-opaque-write? instr)
+      (if (compiler-reg-remat-instr-mutates-memory? instr)
         (set! (array-ref writes 0) 1)
         unit)]))
 

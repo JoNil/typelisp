@@ -13051,16 +13051,16 @@
 (define (compiler-lower-spmd-scalar-call-shape-ok?) : bool
   (and
     (compiler-lower-imported-spmd-selection-smoke-ok?)
-    (compiler-lower-spmd-scalar-private-abi-descriptors-ok?)
+    (compiler-lower-spmd-scalar-no-private-helper-ok?)
     (match (lower-test-functions
       (lower.lower-compiler-source-with-mode
         (compiler-lower-spmd-scalar-call-shape-source)
         (lower.CompilerLowerMode.Scalar)))
       [(Some functions)
         (and
-          (> (lower-test-function-spmd-call-count functions "fill-value") 0)
-          (> (lower-test-function-spmd-call-count functions "fill-unit") 0)
-          (> (ir.compiler-ir-function-seq-count functions) 4))]
+          (= (lower-test-function-spmd-call-count functions "fill-value") 0)
+          (= (lower-test-function-spmd-call-count functions "fill-unit") 0)
+          (= (ir.compiler-ir-function-seq-count functions) 4))]
       [_ false])))
 
 (define (compiler-lower-spmd-varying-local-call-shape-ok?) : bool
@@ -13304,43 +13304,34 @@
         (lower.CompilerLowerMode.Avx512)
         2))))
 
-;; The scalar backend runs one lane, prepends the active bool, and never maps a
-;; logical index.
-(define (compiler-lower-spmd-scalar-private-abi-descriptors-ok?) : bool
+;; A scalar loop calls the helper itself: lowering makes no private function.
+(define (compiler-lower-spmd-scalar-no-private-helper-ok?) : bool
   (and
     (compiler-lower-spmd-private-abi-case-ok?
       (compiler-lower-spmd-out-of-line-value-source)
       (lower.CompilerLowerMode.Scalar)
       "fill"
-      "scalar lanes 1 [0 active-mask : bool, 1 source 0 varying i64 : i64] index none result varying i64")
+      "")
     (compiler-lower-spmd-private-abi-case-ok?
       (compiler-lower-spmd-out-of-line-unit-source)
       (lower.CompilerLowerMode.Scalar)
       "fill"
-      "scalar lanes 1 [0 active-mask : bool, 1 source 0 varying i64 : i64] index none result unit")
+      "")
     (compiler-lower-spmd-private-abi-case-ok?
       (compiler-lower-spmd-private-abi-mask-arg-source)
       (lower.CompilerLowerMode.Scalar)
       "fill"
-      (str_cat.str-cat
-        "scalar lanes 1 [0 active-mask : bool, "
-        "1 source 0 uniform (&mut out (__tl_dyn-array i64)) : (&mut out (__tl_dyn-array i64)), "
-        "2 source 1 varying i64 : i64, 3 source 2 mask bool : bool, "
-        "4 source 3 mask bool : bool] index none result unit"))
+      "")
     (compiler-lower-spmd-private-abi-case-ok?
       (compiler-lower-spmd-private-abi-bool-result-source)
       (lower.CompilerLowerMode.Scalar)
       "fill"
-      "scalar lanes 1 [0 active-mask : bool, 1 source 0 varying i64 : i64] index none result mask bool")
+      "")
     (compiler-lower-spmd-private-abi-case-ok?
       (compiler-lower-spmd-private-abi-uniform-result-source)
       (lower.CompilerLowerMode.Scalar)
       "fill"
-      "scalar lanes 1 [0 active-mask : bool, 1 source 0 varying i64 : i64, 2 source 1 uniform i64 : i64] index none result uniform i64")
-    (compiler-lower-spmd-private-abi-optimized-ok?
-      (compiler-lower-spmd-private-abi-mask-arg-source)
-      (lower.CompilerLowerMode.Scalar)
-      1)))
+      "")))
 
 (define (compiler-lower-spmd-out-of-line-call-shape-ok?) : bool
   (and
