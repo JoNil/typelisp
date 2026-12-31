@@ -345,7 +345,8 @@
       (& b))))
 
 ;; Commit the emission's thunks, in registration order. They have no debug
-;; function: no `.cfi`, `.loc` or backtrace row describes a thunk.
+;; function: under `--debug` an ELF thunk has only a line-0 row, without
+;; `.cfi` or a backtrace row.
 (define (compiler-backend-commit-copy-thunks!
   [state : be_state.CompilerBackendState]) : unit
   (let

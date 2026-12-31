@@ -4311,6 +4311,23 @@
     fn-unit.cold?
     (not fn-unit.function-section)))
 
+;; Whether an ELF function starts with a line-0 row: in an object with line
+;; tables, a function without rows of its own (a copy thunk, a closure entry
+;; adapter) would otherwise extend the last row of the function before it. One
+;; in a section of its own has none before it.
+(define (mir-function-line-0?
+  [object-unit : (& MirObjectUnit)]
+  [fn-unit : (& MirFunctionUnit)]) : bool
+  (let
+    [fns (& object-unit.debug.fns)]
+    [fn : i64 fn-unit.debug-fn]
+    (and
+      (not object-unit.coff)
+      (> object-unit.debug.files.len 0)
+      (not fn-unit.function-section)
+      (not (string.is-string-prefix-at (& fn-unit.symbol) "tl_abort_thunk." 0))
+      (or (< fn 0) (>= fn fns.len) (= (array-ref fns.slots fn).loc-count 0)))))
+
 (define (mir-select-function-section!
   [image : (&mut asm.Image)]
   [object-unit : (& MirObjectUnit)]
@@ -4945,6 +4962,10 @@
   [fn-ends : (&mut (__tl_dyn-array sym.Position))]) : asm.Status
   (try (mir-select-function-section! image object-unit fn-unit))
   (when (> fn-unit.align 1) (try (asm.emit-align! image fn-unit.align)))
+  (when
+    (mir-function-line-0? object-unit fn-unit)
+    (set! debug.lines true)
+    (dbg.record-action! debug image (dbg.Action.Line 1 0 0)))
   (let
     [fn-id : i64
       (if (< fn-unit.helper 0)

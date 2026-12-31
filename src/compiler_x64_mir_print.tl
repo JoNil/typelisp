@@ -1963,6 +1963,9 @@
       (push-str! out "    .balign ")
       (push-i64! out fn-unit.align)
       (push-nl! out))
+    (when
+      (mir_obj.mir-function-line-0? object-unit fn-unit)
+      (push-str! out "    .loc 1 0 0\n"))
     (let
       [helper? : bool (>= fn-unit.helper 0)]
       [fn-sym : String

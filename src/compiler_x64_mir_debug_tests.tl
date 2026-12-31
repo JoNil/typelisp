@@ -1829,7 +1829,7 @@ main main debug_parity.tl:44:3 | 44:3 45:17 45:37 47:7 47:23 47:26 48:7 48:17 48
 
 ;; `f` (a.tl:7:3): on Linux the debug %rbp frame with a saved %rbx, rows at
 ;; the prologue and at each add; `ret` closes it.
-(define (debug-fn-unit [coff : bool]) : mir_obj.MirObjectUnit
+(define (debug-fn-sink [coff : bool]) : mir_obj.MirDataSinkHandle
   (let
     [sink (mir_obj.mir-data-sink-new coff false)]
     [dbg-sink (mir_obj.mir-data-sink-debug sink)]
@@ -1874,7 +1874,10 @@ main main debug_parity.tl:44:3 | 44:3 45:17 45:37 47:7 47:23 47:26 48:7 48:17 48
         dbg-sink
         (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 (not coff) 0 0 0 "" 0 0))))
     (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
-    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
+    sink))
+
+(define (debug-fn-unit [coff : bool]) : mir_obj.MirObjectUnit
+  (mir_obj.mir-data-sink-finish (debug-fn-sink coff) (text_buf.empty)))
 
 (define (assert-line-row!
   [table : (& LineTable)]
@@ -1958,6 +1961,52 @@ f:
     (test.assert-true
       (string.eq (& obj.bytes) (& ref.bytes))
       "MIR .loc rows, .cfi frame and backtrace row must match reference assembly")))
+
+;; A copy thunk has no debug function and a closure entry adapter has one
+;; without rows. The last row of `f` must end where they start.
+(test
+  mir-debug-linux-function-without-rows-starts-at-line-0
+  (let
+    [sink (debug-fn-sink false)]
+    (for [thunk? (array true false)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-rr! (&mut b) mir_obj.mir-op-ret 0 0 0)
+        (unless
+          thunk?
+          (set!
+            b.debug-fn
+            (mir_dbg.mir-debug-sink-push-fn!
+              (mir_obj.mir-data-sink-debug sink)
+              (& (mir_dbg.MirDebugFn 0 "g" "a.tl" 0 0 false 0 0 0 "" 0 0)))))
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (&
+            (string.copy
+              (if thunk?
+                "tl_copy_chunks_0"
+                "adapter")))
+          false
+          false
+          1
+          (& b))))
+    (let
+      [unit-out (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [obj
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) false))]
+      [printed (mir_print.mir-object-unit-print-asm (& unit-out))]
+      [again
+        (unwrap-object (linux_asm.assemble-linux-x64-object (& printed) false))]
+      [table (decode-line-rows (& obj.bytes) (& (elf-view (& obj.bytes))))]
+      (test.assert-i64-eq table.rows.len 5 "three rows of f, one per follower")
+      ;; `f` ends with popq, popq, ret behind its second three-byte addq.
+      (assert-line-row! (& table) 2 8 9 5 "last row of f")
+      (assert-line-row! (& table) 3 14 0 0 "thunk")
+      (assert-line-row! (& table) 4 15 0 0 "adapter")
+      (test.assert-true
+        (string.eq (& obj.bytes) (& again.bytes))
+        "the printed assembly has the same rows"))))
 
 (define (push-branch!
   [b : (&mut mir_obj.MirFnBuilder)]
