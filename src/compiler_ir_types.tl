@@ -11117,6 +11117,12 @@
 (define (compiler-source-location-lane-selector) : CompilerSourceLocation
   (CompilerSourceLocation 0 (ast.ast-source-span 0 0 0 0)))
 
+;; The site `--verify-ir` gives a trap in a body that came from a `.tli`: the
+;; interface stores no positions, so the abort is a bare one. This is a gap, not
+;; a rule: a position in the interface would replace it.
+(define (compiler-source-location-imported) : CompilerSourceLocation
+  (CompilerSourceLocation 0 (ast.ast-source-span 0 0 0 0)))
+
 (defenum CompilerMaybeSourceLocation
   (No)
   (Some CompilerSourceLocation))

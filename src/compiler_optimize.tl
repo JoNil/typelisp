@@ -16693,6 +16693,146 @@
   [program : ir.CompilerIrProgram]) : ir.CompilerIrProgram
   (compiler-opt-debug-finish-program-with-mode pools interns program true))
 
+;; Whether VALUE is always in `[0, WIDTH)` because its definition masks it.
+(define (opt-verify-masked-count?
+  [blocks : (& ir.CompilerIrBlockSeq)]
+  [value : (& ir.CompilerIrValue)]
+  [width : i64]) : bool
+  (match value
+    [(Var id)
+      (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count blocks))]
+        (match (ir.compiler-ir-block-seq-borrow blocks b)
+          [(Block _ instrs)
+            (for [i (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                [(BinOp dst (BitAnd) _ (I64 mask) _)
+                  (when (= dst id) (return (and (>= mask 0) (< mask width))))]
+                [_ unit]))]))
+      false]
+    [_ false]))
+
+;; Whether INSTR may abort. The other aborts have no site by design:
+;; - a marked divide, a shift by a valid literal and one by a masked count
+;;   have no abort path;
+;; - a vector shuffle's abort has no selector to report;
+;; - a helper that fails calls the bare abort handler itself.
+(define (opt-verify-aborts?
+  [blocks : (& ir.CompilerIrBlockSeq)]
+  [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(BoundsCheck _ _ _) true]
+    [(BinOp _ op _ rhs ty)
+      (and
+        (not (opt-instr-divide-marked? instr))
+        (opt-dce-binop-traps? op rhs ty)
+        (not
+          (and
+            (ir.compiler-ir-binop-shift? op)
+            (opt-verify-masked-count? blocks rhs (ir.ir-type-int-width ty)))))]
+    [(Call _ name _ _) (opt-inline-abort-site-callee? name)]
+    [_ false]))
+
+;; The first instruction of BLOCKS that may abort without a site in SPANS, as a
+;; message, or "".
+(define (opt-verify-abort-sites
+  [name : i64]
+  [blocks : (& ir.CompilerIrBlockSeq)]
+  [spans : (& ir.CompilerSourceSpans)]) : String
+  (let
+    [function : ir.CompilerIrSymbolId (ir.compiler-ir-symbol-typed-id name)]
+    (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count blocks))]
+      (match (ir.compiler-ir-block-seq-borrow blocks b)
+        [(Block label instrs)
+          (for [i (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+            (when
+              (and
+                (opt-verify-aborts?
+                  blocks
+                  (ir.compiler-ir-instr-seq-borrow instrs i))
+                (match (ir.compiler-source-spans-lookup-instr-site
+                  spans
+                  function
+                  (ir.compiler-ir-instr-seq-borrow instrs i))
+                  [(No) true]
+                  [_ false]))
+              (return
+                (str_cat.str-cat
+                  "optimizer verify: function `"
+                  (ir.compiler-ir-symbol-text name)
+                  "`, block `"
+                  (ir.compiler-ir-label-text label)
+                  "`, instruction "
+                  (string.int->string i)
+                  ": an abort has no source position"))))]))
+    ""))
+
+;; SPANS with the site of an imported body for each abort in BLOCKS.
+(define (opt-verify-mark-imported
+  [name : i64]
+  [blocks : (& ir.CompilerIrBlockSeq)]
+  [spans : ir.CompilerSourceSpans]) : ir.CompilerSourceSpans
+  (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count blocks))]
+    (match (ir.compiler-ir-block-seq-borrow blocks b)
+      [(Block _ instrs)
+        (for [i (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+          (when
+            (opt-verify-aborts?
+              blocks
+              (ir.compiler-ir-instr-seq-borrow instrs i))
+            (match (ir.compiler-source-location-imported)
+              [(CompilerSourceLocation path span)
+                (set!
+                  spans
+                  (ir.compiler-source-spans-insert-instr-located
+                    spans
+                    (ir.compiler-ir-symbol-typed-id name)
+                    (ir.compiler-ir-instr-seq-borrow instrs i)
+                    path
+                    span))])))]))
+  spans)
+
+;; SPANS, where under `--verify-ir` each abort in a body from a `.tli` has the
+;; site for that reason. The passes carry it into the callers.
+(define (compiler-opt-debug-mark-imported-sites
+  [program : (& ir.CompilerIrProgram)]
+  [spans : ir.CompilerSourceSpans]) : ir.CompilerSourceSpans
+  (unless compiler-opt-debug-verify-ir (return spans))
+  (match program
+    [(Program _ functions externs _)
+      (let
+        [imported : opt_i64_i64_map.Map (opt-available-externally-set externs)]
+        (for [at (iterator.range 0 functions.len)]
+          (match (ir.compiler-ir-function-seq-borrow functions at)
+            [(Function name _ _ _ (Array blocks) _ _)
+              (when
+                (opt_i64_i64_map.contains?
+                  (& imported)
+                  (ir.compiler-ir-symbol-id name))
+                (set! spans (opt-verify-mark-imported name blocks spans)))]))
+        spans)]))
+
+;; An abort reports the file and line that SPANS has for its instruction. A
+;; pass that copies, renames or rebuilds such an instruction carries its site.
+(define (compiler-opt-debug-verify-abort-sites!
+  [program : (& ir.CompilerIrProgram)]
+  [spans : (& ir.CompilerSourceSpans)]) : unit
+  (when
+    compiler-opt-debug-verify-ir
+    (match program
+      [(Program _ functions _ _)
+        (for [at (iterator.range 0 functions.len)]
+          (when
+            (>
+              (string.string-length
+                (& compiler-opt-owned-state.debug-state.verify-error))
+              0)
+            (break))
+          (match (ir.compiler-ir-function-seq-borrow functions at)
+            [(Function name _ _ _ (Array blocks) _ _)
+              (set!
+                compiler-opt-owned-state.debug-state.verify-error
+                (opt-verify-abort-sites name blocks spans))]))])))
+
 ;; --- register-group word split (pre-SSA) -------------------------------------
 ;;
 ;; SSA renames one value per variable, so a register-group variable (a small
