@@ -25385,3 +25385,40 @@ entry:
     [ids : live.CompilerLiveLabelMap
       (live.compiler-live-label-map-build-seq seq)]
     (reg.compiler-reg-call-hole-flow-cfg-build-with-ids seq (& ids))))
+
+;; Whether reads in a function of `text` may be repeated anywhere in it.
+(define (compiler-reg-test-reads-repeatable? [text : String]) : bool
+  (reg.compiler-reg-remat-invariant-loads-ok?
+    (&
+      (Function
+        (ir.compiler-ir-symbol "cell_reader")
+        (irt.params "f=%0:(-> i64 i64)")
+        (I64)
+        3
+        (irt.blocks text)
+        Ordinary
+        false))))
+
+;; A tail call may write, but no read of this function comes after it.
+(test
+  tail-call-keeps-cell-reads-repeatable
+  (test.assert-true
+    (compiler-reg-test-reads-repeatable?
+      "entry:
+         %1 = load &@cell : i64
+         tailcall callee(%1) : i64")
+    "a direct tail call")
+  (test.assert-true
+    (compiler-reg-test-reads-repeatable?
+      "entry:
+         %1 = load &@cell : i64
+         tailcall* %0(%1) : (-> i64 i64)")
+    "an indirect tail call")
+  (test.assert-true
+    (not
+      (compiler-reg-test-reads-repeatable?
+        "entry:
+           %1 = load &@cell : i64
+           %2 = call* %0(%1) : i64 abi (-> i64 i64)
+           return %2"))
+    "a call that returns may write before a later read"))

@@ -10755,6 +10755,9 @@
     [(compiler-ir-runtime-control-flow-id? name) ControlFlow]
     [else Unknown]))
 
+;; What an instruction does to memory. A tail call has the effect of its call: the
+;; callee's writes are this function's to its callers. A question about the rest of
+;; this activation has to leave it out itself, because nothing follows it here.
 (define (compiler-ir-instr-effect [instr : (& CompilerIrInstr)]) : CompilerIrEffect
   (match instr
     [(or (Mov _ _ _) (AddrOf _ _ _ _) (Lend _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
@@ -10774,13 +10777,14 @@
     ;; but the valid path falls through like an ordinary instruction. Unknown
     ;; keeps it effectful without classifying it as a CFG terminator.
     [(or (VectorShuffle _) (Syscall _ _) (CallIndirect _) (CallIndirectC _)
-         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _))
+         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
+         (TailCallIndirect _ _ _))
       Unknown]
     [(or (CpuId _ _ _ _) (Xgetbv _ _)) CpuProbe]
-    [(Call _ name _ _) (compiler-ir-direct-call-effect-id name)]
-    [(or (BoundsCheck _ _ _) (TailCall _ _ _) (Jump _) (Branch _ _ _)
-         (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+    [(or (Call _ name _ _) (TailCall name _ _))
+      (compiler-ir-direct-call-effect-id name)]
+    [(or (BoundsCheck _ _ _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
+         (Return _) (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       ControlFlow]))
 
 ;; Safe-language faults an instruction can raise. A pass that deletes, skips,

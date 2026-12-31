@@ -28,9 +28,8 @@ set -eu
 #
 # TYPELISP_BOOTSTRAP_SYSROOT_TARGET=<linux-x86_64|windows-x86_64> also builds
 # the opt2 prebuilt stdlib sysroot (scripts/build-stdlib-sysroot.sh) of the
-# converged compiler into the workdir, with TYPELISP_BOOTSTRAP_SYSROOT_JOBS
-# concurrent module assemblies. Stage2 builds it beside stage2 -> stage3.s; see
-# bootstrap_start_sysroot.
+# converged compiler into the workdir. Stage2 builds it beside
+# stage2 -> stage3.s; see bootstrap_start_sysroot.
 #
 # TYPELISP_BOOTSTRAP_OVERLAP=1 (hosted CI lanes) lets the seed build the image
 # stage2 embeds beside stage0 -> stage1.s; see bootstrap_resolve_stage1_image.
@@ -779,9 +778,9 @@ check_stage2_embedded_stdlib() {
     run_stage1_cli_capture \
         stage2-inspect-embedded-stdlib-tlci \
         "$STAGE2_BIN" inspect embedded:stdlib.tlci
-    if ! grep -Fxq "embedded-loader-macro-count: 243" \
+    if ! grep -Fxq "embedded-loader-macro-count: 244" \
         "$WORKDIR/stage2-inspect-embedded-stdlib-tlci.stdout"; then
-        echo "expected exactly 243 embedded stdlib macro identities" >&2
+        echo "expected exactly 244 embedded stdlib macro identities" >&2
         exit 1
     fi
     assert_contains \
@@ -974,10 +973,6 @@ bootstrap_stage3_join_bg() {
 # again with the converged compiler, so the result is always the converged
 # compiler's sysroot in $WORKDIR/lib.
 BOOTSTRAP_SYSROOT_TARGET=${TYPELISP_BOOTSTRAP_SYSROOT_TARGET:-}
-BOOTSTRAP_SYSROOT_JOBS=${TYPELISP_BOOTSTRAP_SYSROOT_JOBS:-1}
-if [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
-    BOOTSTRAP_SYSROOT_JOBS=1
-fi
 BOOTSTRAP_SYSROOT_STAGE2_DIR="$WORKDIR/stage2-sysroot"
 BOOTSTRAP_SYSROOT_BG_STATUS=
 BOOTSTRAP_SYSROOT_STATUS=0
@@ -986,7 +981,7 @@ BOOTSTRAP_SYSROOT_IMAGE_KEY=
 build_bootstrap_sysroot() {
     ci_timing_run bootstrap-sysroot sysroot \
         bootstrap_bg_run "$ROOT/scripts/build-stdlib-sysroot.sh" "$1" "$2" \
-        --target "$BOOTSTRAP_SYSROOT_TARGET" --opt-level 2 --jobs "$BOOTSTRAP_SYSROOT_JOBS"
+        --target "$BOOTSTRAP_SYSROOT_TARGET" --opt-level 2
 }
 
 # The embedded-stdlib image files build-stdlib-sysroot.sh compiles into its

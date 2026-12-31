@@ -1,5 +1,6 @@
 ;; Regression tests for #13260: aligned and unaligned byte spans across
 ;; stdlib.string's equality, prefix, and copy paths.
+(import stdlib.iterator)
 (import stdlib.string)
 
 (define sentinel : u8
@@ -172,6 +173,59 @@
       (set! len (+ len 1)))
     bad))
 
+;; Whether `view` equals the first `len` bytes of "%xmm0 r12d", compared with a
+;; literal so that `eq` is specialized for its length.
+(define (eq-literal-prefix? [view : (& str)] [len : i64]) : bool
+  (cond
+    [(= len 0) (string.eq view "")]
+    [(= len 1) (string.eq view "%")]
+    [(= len 2) (string.eq view "%x")]
+    [(= len 3) (string.eq view "%xm")]
+    [(= len 4) (string.eq view "%xmm")]
+    [(= len 5) (string.eq view "%xmm0")]
+    [(= len 6) (string.eq view "%xmm0 ")]
+    [(= len 7) (string.eq view "%xmm0 r")]
+    [(= len 8) (string.eq view "%xmm0 r1")]
+    [(= len 9) (string.eq view "%xmm0 r12")]
+    [else (string.eq view "%xmm0 r12d")]))
+
+;; Views at every offset against literals of length 0 to 10: equal bytes match
+;; whatever surrounds the view, and a change of any single byte does not.
+(define (check-literal-matrix) : i64
+  (let
+    [bad : i64 0]
+    [text : String "%xmm0 r12d"]
+    [buf : (__tl_dyn-array u8) (__tl_make-array u8 32)]
+    (for [len (iterator.range 0 11)]
+      (for [off (iterator.range 0 8)]
+        (for [flip (iterator.range -1 len)]
+          (for [i (iterator.range 0 32)]
+            (set! (array-ref buf i) sentinel))
+          (for [i (iterator.range 0 len)]
+            (set!
+              (array-ref buf (+ off i))
+              (cast
+                (bit-xor
+                  (cast (string.char-at (& text) i) : i64)
+                  (if (= i flip)
+                    1
+                    0))
+                : u8)))
+          (let
+            [host : String
+              (unsafe
+                (string-from-bytes
+                  (ptr-cast (__tl_array-data buf) : (Ptr u8))
+                  32))]
+            (unless
+              (=
+                (eq-literal-prefix?
+                  (string.substring-view (& host) off len)
+                  len)
+                (< flip 0))
+              (+= bad 1))))))
+    bad))
+
 (define (check-copy-matrix) : i64
   (let
     [bad : i64 0]
@@ -286,7 +340,9 @@
     [bad : i64
       (+
         (check-repro-13260)
-        (+ (check-eq-and-prefix-matrix) (check-copy-matrix)))]
+        (+
+          (check-eq-and-prefix-matrix)
+          (+ (check-literal-matrix) (check-copy-matrix))))]
     (if (= bad 0)
       42
       1)))
