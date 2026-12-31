@@ -42,12 +42,12 @@
 
 (cfg
   masked
-  (defmacro (bump [a : Expr] [i : Expr] [x : Expr]) : Expr
+  (defmacro (bump [a : Expr] [i : Expr]) : Expr
     `(when (!= ,i 2) (set! (array-ref ,a ,i) (+ (array-ref ,a ,i) 1)))))
 
 (cfg
   (not masked)
-  (defmacro (bump [a : Expr] [i : Expr] [x : Expr]) : Expr
+  (defmacro (bump [a : Expr] [i : Expr]) : Expr
     `(set! (array-ref ,a ,i) (+ (array-ref ,a ,i) 1))))
 
 (define (run
@@ -63,7 +63,7 @@
     (let
       [x : i64 (array-ref t (array-ref a i))]
       (begin
-        (bump a i x)
+        (bump a i)
         (set! (array-ref o i) (+ x (array-ref b (last-index i x k))))))))
 
 (define (main) : i64

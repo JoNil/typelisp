@@ -32,7 +32,7 @@ file c420_helper_store_i32.tl
     42))
 end-file
 
-file c420_reject_load_masked_f32.tl
+file c420_load_masked_f32.tl
 (define (get [src : (& (Slice f32))] [i : i64]) : f32
   (+ (+ (+ (+ (+ (+ (+ (array-ref src i) (cast 1 : f32)) (cast 2 : f32)) (cast 3 : f32)) (cast 4 : f32)) (cast 5 : f32)) (cast 6 : f32)) (cast 7 : f32)))
 (define (run [a : (&mut (Slice f32))] [src : (& (Slice f32))] [n : i64]) : unit
@@ -245,20 +245,10 @@ do link-run
 exit 42
 
 # A 4-byte helper result under a masked `if`
-case c420-reject-load-masked-f32
-source {{work}}/c420_reject_load_masked_f32.tl
-opt 0 2
-mode avx2 avx512
-do compile
-exit 1
-in stderr
-contains error[E0711]
-contains SPMD masked if
-
-case c420-reject-load-masked-f32-accepted
-source {{work}}/c420_reject_load_masked_f32.tl
+case c420-load-masked-f32
+source {{work}}/c420_load_masked_f32.tl
 opt 0 1 2 s
-mode scalar sse2
+mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
