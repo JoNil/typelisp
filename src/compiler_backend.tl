@@ -2002,8 +2002,7 @@ tl_shared_object_init:
                                         target
                                         (&
                                           (runtime_windows.compiler-backend-runtime-global-alloc
-                                            (& runtime-features)
-                                            false)))
+                                            (& runtime-features))))
                                       ""))))
                               (cond
                                 ;; An archive member's globals belong to the
