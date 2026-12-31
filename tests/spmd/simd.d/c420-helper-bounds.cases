@@ -70,7 +70,7 @@ file c420_helper_before.tl
   (let [a : (__tl_dyn-array i64) (__tl_make-array i64 18)] (run (&mut a) 16) 7))
 end-file
 
-file c420_helper_reject_fixed.tl
+file c420_helper_fixed.tl
 (define (put [a : (&mut a (Array i64 9))] [i : i64] [v : i64]) : unit
   (if (> v 40) (set! (array-ref a i) v) (set! (array-ref a i) (+ v 0))))
 (define (run [a : (&mut a (Array i64 9))] [n : i64]) : unit
@@ -369,23 +369,14 @@ exit 134
 in stderr
 contains c420_helper_before.tl:2:66: array index out of bounds: index=-1 length=18
 
-# Accepted by the scalar reference, which traps; no gang lowering yet.
-
-case c420-helper-bounds-reject-fixed-gang
-source {{work}}/c420_helper_reject_fixed.tl
-do compile
-mode sse2 avx2 avx512
-exit nonzero
-in stderr
-contains error[E0711]
-
-case c420-helper-bounds-fixed-scalar
-source {{work}}/c420_helper_reject_fixed.tl
+# A helper that takes a whole fixed array.
+case c420-helper-bounds-fixed
+source {{work}}/c420_helper_fixed.tl
 do link-run
-mode scalar
+mode scalar sse2 avx2 avx512
 exit 134
 in stderr
-contains array index out of bounds
+contains array index out of bounds: index=9 length=9
 
 case c420-helper-divide-trap
 source {{work}}/c420_helper_divide.tl

@@ -44,6 +44,7 @@
   (next-label i64)
   (backend numeric.CompilerSpmdNumericBackend)
   (tail-masks bool)
+  (pools ast.AstNodePoolContext)
   (helpers ir.CompilerIrFunctionBuilder))
 
 ;; ENTRY ends the block that jumped to the scalar loop's header. BLOCKS follow it: the
@@ -330,9 +331,12 @@
       (match b
         [(Splat _ y _ t) (and (same-value? x y) (ast.ast-type-eq? s t))]
         [_ false])]
-    [(Mov _ x s)
+    [(Pack _ x _)
       (match b
-        [(Mov _ y t) (and (same-value? x y) (ast.ast-type-eq? s t))]
+        [(Pack _ y _)
+          (and
+            (same-value? (& (array-ref x.slots 0)) (& (array-ref y.slots 0)))
+            (same-value? (& (array-ref x.slots 1)) (& (array-ref y.slots 1))))]
         [_ false])]
     [(LaneId _ _ _)
       (match b
@@ -455,8 +459,30 @@
     (and
       (>= at 0)
       (match (& (array-ref g.uniforms.slots at).instr)
-        [(or (Word _ _ 0 (ElemPtr _)) (Load _ _ (ElemPtr _)) (Mov _ _ _)) true]
+        [(or (Word _ _ 0 (ElemPtr _)) (Load _ _ (ElemPtr _))) true]
         [_ false]))))
+
+;; The address (WORD 0) or the length (WORD 1) of the fixed array that GROUP is a slice of,
+;; if `fixed-array!` made it.
+(define (fixed-words
+  [g : (& Gangs)]
+  [group : (& ir.CompilerIrValue)]
+  [word : i64]) : ir.CompilerIrMaybeValue
+  (let
+    [at : i64 (uniform-at g (var-of group))]
+    (if (< at 0)
+      (No)
+      (match (& (array-ref g.uniforms.slots at).instr)
+        [(Pack _ words _)
+          (let
+            [value : ir.CompilerIrValue (array-ref words.slots word)]
+            [cast : i64 (uniform-at g (var-of (& value)))]
+            (if (< cast 0)
+              (Some value)
+              (match (& (array-ref g.uniforms.slots cast).instr)
+                [(Cast _ array _ _) (Some array)]
+                [_ (Some value)])))]
+        [_ (No)]))))
 
 ;; The home of the array behind the data pointer DATA: the place of its header, or the
 ;; slice it is a word of, or the fixed array itself.
@@ -466,16 +492,20 @@
     (if (< at 0)
       (Place Unit 0)
       (match (& (array-ref g.uniforms.slots at).instr)
-        [(or (Word _ from 0 (ElemPtr _)) (Load _ from (ElemPtr _))
-             (Mov _ from _))
-          (place-of g from)]
+        [(Word _ from 0 (ElemPtr _))
+          (match (fixed-words g from 0)
+            [(Some array) (place-of g (& array))]
+            [(No) (place-of g from)])]
+        [(Load _ from (ElemPtr _)) (place-of g from)]
         [_ (Place Unit 0)]))))
 
-;; The data pointer of the fixed array at the address AT, or -1 if there is none. The
-;; check in front of an access has the array's length, a literal, and the element.
+;; The data pointer of the fixed array of TY at the address AT, or -1 if there is none.
+;; It is a word of a slice of the array, which says how long the array is. The check in
+;; front of an access has the length, a literal, and the element.
 (define (fixed-array!
   [g : (&mut Gangs)]
   [at : (& ir.CompilerIrValue)]
+  [ty : ast.AstType]
   [uniform : bool]
   [index : (& ir.CompilerIrValue)]
   [shift : i64]
@@ -486,18 +516,41 @@
     (= g.latest.uniform uniform)
     (same-element? (& g.latest) index shift offset))
     (let
-      [var : i64 (fresh-var! g)]
-      (var-of (& (uniform! g var (Mov var (deref at) (U64))))))
+      [bytes : i64 (lane-bytes (& ty))]
+      [length : i64 (literal-of (& g.latest.length) -1)]
+      [pool : u64 g.loop.pools.type-pool]
+      [elem : i64 (ast.ast-type-pool-cell-push! pool (& ty))]
+      [array-ty : ast.AstType (Array elem length)]
+      [slice-ty : ast.AstType (Slice elem)]
+      [array : i64 (ast.ast-type-pool-cell-push! pool (& array-ty))]
+      [slice : i64 (ast.ast-type-pool-cell-push! pool (& slice-ty))]
+      [cast : i64 (fresh-var! g)]
+      [address : ir.CompilerIrValue
+        (uniform! g cast (ir.ir-cast cast (deref at) (MutRef -1 array) (U64)))]
+      [pack : i64 (fresh-var! g)]
+      [group : ir.CompilerIrValue
+        (uniform!
+          g
+          pack
+          (Pack
+            pack
+            (ir.compiler-ir-value-seq2 address (I64 length))
+            (MutRef -1 slice)))]
+      [data : i64 (fresh-var! g)]
+      (var-of (& (uniform! g data (Word data group 0 (ElemPtr bytes))))))
     -1))
 
 ;; Whether an element of the array behind DATA may be at PLACE: a fixed array holds its
 ;; elements at its home, and the others hold them elsewhere.
 (define (may-hold? [g : (& Gangs)] [data : i64] [place : (& Place)]) : bool
   (match (& (array-ref g.uniforms.slots (uniform-at g data)).instr)
-    [(Mov _ at _)
-      (let
-        [home : Place (place-of g (& at))]
-        (same-value? (& home.base) (& place.base)))]
+    [(Word _ group _ _)
+      (match (fixed-words g group 0)
+        [(Some at)
+          (let
+            [home : Place (place-of g (& at))]
+            (same-value? (& home.base) (& place.base)))]
+        [(No) false])]
     [_ false]))
 
 ;; Whether LENGTH is the length of the array behind the data pointer DATA: they are
@@ -512,8 +565,10 @@
     (and
       (>= a 0)
       (match (& (array-ref g.uniforms.slots a).instr)
-        ;; `fixed-array!` took DATA from an access behind such a check.
-        [(Mov _ _ _) (return (>= (literal-of length -1) 0))]
+        [(Word _ x 0 (ElemPtr _))
+          (match (fixed-words g x 1)
+            [(Some words) (return (same-value? (& words) length))]
+            [(No) (>= b 0)])]
         [_ (>= b 0)])
       (match (& (array-ref g.uniforms.slots a).instr)
         [(Word _ x 0 (ElemPtr _))
@@ -1417,7 +1472,7 @@
               [data : i64
                 (if (or (= bytes 0) (>= (literal-of (& n) -1) 0))
                   -1
-                  (fixed-array! g (& at) true (& n) -1 0))]
+                  (fixed-array! g (& at) (ir.ir-type-unpack ty) true (& n) -1 0))]
               [var : i64 (fresh-var! g)]
               (if (>= data 0)
                 (One data n bytes)
@@ -1428,7 +1483,15 @@
               (cond
                 [(!= (lane-bytes (& (ir.ir-type-unpack ty))) g.bytes) -1]
                 [(data-pointer? g at) (var-of at)]
-                [else (fixed-array! g at false (& Unit) shift offset)])]
+                [else
+                  (fixed-array!
+                    g
+                    at
+                    (ir.ir-type-unpack ty)
+                    false
+                    (& Unit)
+                    shift
+                    offset)])]
             (if (< data 0)
               (unsupported! g "an element of another width")
               (Element data shift offset)))]

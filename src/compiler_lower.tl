@@ -68300,6 +68300,7 @@
                 (deref data).next-label
                 (lower-spmd-numeric-backend mode)
                 (not (lower-mode-sse2? mode))
+                (tc_core.tc-context-pools binding.scope.ctx)
                 helpers))
               [(Unsupported _) unit]
               [(HelperSize) (lower-spmd-note-helper-size! state)]
