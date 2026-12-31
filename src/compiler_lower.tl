@@ -68477,7 +68477,9 @@
 ;; when each occurrence in the body is the base of an `array-ref` or of an
 ;; element store. Any other occurrence -- a borrow, a whole-array `set!`, a call
 ;; argument, a binder of the same name -- keeps the array binding, and a shared
-;; reference never gets a writable view.
+;; reference never gets a writable view. A global can have several names in one body, by
+;; a macro of its module or an import. They count as one and share one view: the planner
+;; and the vectorizer take two views for two arrays.
 (defenum LowerSpmdArrayViews
   (Views LowerState sym_i64_env.SymI64Env tc_core.TcTypeEnv))
 
@@ -68716,11 +68718,14 @@
           (Unit))]
       [_ (Unit)])))
 
+;; Bind NAME to a view of its array: the one in variable SHARED, or a new one if that
+;; is -1.
 (define (lower-spmd-array-view-bind
   [ctx : tc_core.TcContext]
   [views : LowerSpmdArrayViews]
   [name : i64]
-  [write : bool]) : ResultLowerSpmdArrayViews
+  [write : bool]
+  [shared : i64]) : ResultLowerSpmdArrayViews
   (match views
     [(Views state env type-env)
       (match (lower-lookup-type-id
@@ -68742,6 +68747,14 @@
                   (if write
                     (MutRef -1 slice)
                     (Ref -1 slice))]
+                (when
+                  (>= shared 0)
+                  (return
+                    (Ok
+                      (Views
+                        state
+                        (sym_i64_env.sym-i64-bind-id env name shared)
+                        (tc_core.tc-bind-id type-env name view-ty)))))
                 (match (try
                   (lower-expr-id
                     (LowerExprScope ctx env type-env)
@@ -68802,20 +68815,59 @@
               (set! (array-ref names (/ bits lower-spmd-array-view-order)) name)]
             [(EntryNone) unit])
           (set! slot (lower_i64_i64_map.next-occupied (& flags) (+ slot 1))))
-        (for [at (iterator.range 0 count)]
-          (let
-            [name : i64 (array-ref names at)]
-            [bits : i64 (lower_i64_i64_map.get-value-or (& flags) name 0)]
-            (when
-              (= (bit-and bits lower-spmd-array-view-other) 0)
-              (set!
-                views
-                (try
-                  (lower-spmd-array-view-bind
-                    ctx
-                    views
-                    name
-                    (> (bit-and bits lower-spmd-array-view-write) 0)))))))))
+        (let
+          [globals : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+          [uses : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
+          [made : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
+          (for [at (iterator.range 0 count)]
+            (let
+              [name : i64 (array-ref names at)]
+              [global : i64
+                (if (sym_i64_env.sym-i64-contains-id env name)
+                  -1
+                  (lower-resolve-name-symbol-id state name))]
+              (set! (array-ref globals at) global)
+              (when
+                (>= global 0)
+                (lower_i64_i64_map.insert-ref!
+                  (&mut uses)
+                  global
+                  (bit-or
+                    (lower_i64_i64_map.get-value-or (& uses) global 0)
+                    (lower_i64_i64_map.get-value-or (& flags) name 0))))))
+          (for [at (iterator.range 0 count)]
+            (let
+              [name : i64 (array-ref names at)]
+              [global : i64 (array-ref globals at)]
+              [bits : i64
+                (lower_i64_i64_map.get-value-or
+                  (& uses)
+                  global
+                  (lower_i64_i64_map.get-value-or (& flags) name 0))]
+              (when
+                (= (bit-and bits lower-spmd-array-view-other) 0)
+                (set!
+                  views
+                  (try
+                    (lower-spmd-array-view-bind
+                      ctx
+                      views
+                      name
+                      (> (bit-and bits lower-spmd-array-view-write) 0)
+                      (lower_i64_i64_map.get-value-or (& made) global -1))))
+                (when
+                  (>= global 0)
+                  (match (& views)
+                    [(Views _ view-env _)
+                      (let
+                        [view : i64
+                          (sym_i64_env.sym-i64-lookup-id-or view-env name -1)]
+                        (when
+                          (>= view 0)
+                          (lower_i64_i64_map.insert-ref!
+                            (&mut made)
+                            global
+                            view)))]))))))))
     (Ok views)))
 
 ;; --- Row-origin array views (#7191) ---
