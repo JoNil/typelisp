@@ -11111,6 +11111,12 @@
   (path-id i64)
   (span ast.AstSourceSpan))
 
+;; The site of an SPMD lane-selector check. It names no file, so the abort is a
+;; bare one: a vector shuffle has no selector to report, and every backend mode
+;; prints the same text.
+(define (compiler-source-location-lane-selector) : CompilerSourceLocation
+  (CompilerSourceLocation 0 (ast.ast-source-span 0 0 0 0)))
+
 (defenum CompilerMaybeSourceLocation
   (No)
   (Some CompilerSourceLocation))
