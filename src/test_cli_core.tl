@@ -906,6 +906,13 @@
       module-id
       private-id)))
 
+(define (tltest-owned-test-target-path
+  [source : (& str)]
+  [roots : (& cli_svec.Vec)]) : String
+  (compiler_load.compiler-load-stdlib-owned-path-from-roots
+    (compiler_load.compiler-load-normalize-path source)
+    roots))
+
 (define (tltest-owned-test-path?
   [target-path : (& target-path str)]
   [decl-path : (& decl-path str)])
@@ -1015,9 +1022,14 @@
   [combined? : bool]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
+  [roots : (& cli_svec.Vec)]
   [invocation : (& TestInvocation)])
   (:cold) : InlineCombinedCollect
   (let
+    [target-path : String
+      (if combined?
+        ""
+        (tltest-owned-test-target-path source roots))]
     [runtime-decls : ast.AstDeclList (ast.ast-decl-list-new)]
     [runtime-paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
     [tests : (__tl_dyn-array InlineTest) (__tl_make-array InlineTest 0)]
@@ -1049,7 +1061,7 @@
                 [file-index : i64
                   (if combined?
                     (tltest-combined-path-file-index target-map cwd (& path))
-                    (if (tltest-owned-test-path? source path)
+                    (if (tltest-owned-test-path? (& target-path) (& path))
                       0
                       -1))]
                 (when
@@ -1111,6 +1123,7 @@
   [source : (& str)]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
+  [roots : (& cli_svec.Vec)]
   [invocation : (& TestInvocation)])
   (:cold) : InlineCollect
   (match (tltest-collect-targets
@@ -1120,6 +1133,7 @@
     false
     decls
     paths
+    roots
     invocation)
     [(CombinedCollect runtime-decls runtime-paths tests _)
       (tltest-shuffle-tests! (&mut tests) invocation)
@@ -2386,17 +2400,18 @@
 (define (tltest-decls-have-decl-macro-call-for-source?
   [source : (& str)]
   [decls : (& ast.AstDeclList)]
-  [paths : (& ast.AstDeclPathList)])
+  [paths : (& ast.AstDeclPathList)]
+  [roots : (& cli_svec.Vec)])
   (:cold) : bool
   (let
-    [normalized : String (compiler_load.compiler-load-normalize-path source)]
+    [target-path : String (tltest-owned-test-target-path source roots)]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (when
         (and
           (tltest-decl-is-decl-macro-call?
             (ast.ast-decl-list-ref-borrowed decls index))
           (tltest-owned-test-path?
-            (& normalized)
+            (& target-path)
             (& (ast.ast-decl-path-list-get paths index ""))))
         (return true)))
     false))
@@ -2448,7 +2463,11 @@
   [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env])
   (:cold) : tc_core.ResultMacroExpand
-  (if (tltest-decls-have-decl-macro-call-for-source? source (& decls) (& paths))
+  (if (tltest-decls-have-decl-macro-call-for-source?
+    source
+    (& decls)
+    (& paths)
+    roots)
     (tltest-expand-for-discovery
       decls
       paths
@@ -2486,9 +2505,10 @@
   [source : (& str)]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
+  [roots : (& cli_svec.Vec)]
   [invocation : (& TestInvocation)])
   (:cold) : InlineHarness
-  (match (tltest-collect-file source decls paths invocation)
+  (match (tltest-collect-file source decls paths roots invocation)
     [(Collect runtime-decls runtime-paths tests)
       (let
         [count : i64 (array-length tests)]
@@ -2523,6 +2543,7 @@
     source
     (& decls)
     (& paths)
+    (& (compiler_load.compiler-load-session-stdlib-roots-snapshot))
     (&
       (tltest-invocation-with-paths
         (compiler_load.compiler-load-active-invocation-paths))))
@@ -2603,6 +2624,7 @@
             source
             (& expanded-decls)
             (& expanded-paths)
+            roots
             invocation)
             [(Collect runtime-decls runtime-paths tests)
               (let
@@ -6867,6 +6889,7 @@
           (& source)
           (& expanded-decls)
           (& expanded-paths)
+          (& roots)
           invocation)
           [(Harness program harness-paths count tests)
             (when
@@ -7151,8 +7174,6 @@
           (tltest-package-release-tli-and-deps!)
           result)])))
 
-;; Report SOURCE when it is a prelude module that no root supplies. The load
-;; would take the bundled copy, whose tests are blanked, and skip the file.
 (define (tltest-refuse-unrooted-prelude!
   [source : (& str)]
   [roots : (& cli_svec.Vec)])
@@ -7687,6 +7708,7 @@
             (& source)
             (& expanded-decls)
             (& expanded-paths)
+            (& roots)
             invocation)
             [(Harness program harness-paths count tests)
               (when
@@ -8771,6 +8793,7 @@
                         true
                         (& expanded-decls)
                         (& expanded-paths)
+                        (& roots)
                         invocation)
                         [(CombinedCollect
                             runtime-decls

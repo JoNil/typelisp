@@ -1,0 +1,97 @@
+do none
+target -
+opt -
+
+file run-both.sh
+set -eu
+compiler=$1 rcwant=$2 dir=$3
+shift 3
+checks=
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+  checks="$checks$1
+"
+  shift
+done
+[ "$#" -ge 1 ] || exit 2
+shift
+fail() {
+  for line in "$@"; do printf '%s\n' "$line" >&2; done
+  exit 1
+}
+cd "$dir"
+for route in "" --no-prebuilt-stdlib; do
+  got=0
+  out=$("$compiler" test $route "$@" 2>&1) || got=$?
+  [ "$got" -eq "$rcwant" ] || fail "route [$route]: want exit $rcwant, got $got: $*" "$out"
+  while IFS= read -r expected; do
+    [ -n "$expected" ] || continue
+    case $expected in
+      !*)
+        needle=${expected#?}
+        case $out in *"$needle"*) fail "route [$route]: unwanted '$needle': $*" "$out" ;; esac ;;
+      *)
+        case $out in *"$expected"*) ;; *) fail "route [$route]: missing '$expected': $*" "$out" ;; esac ;;
+    esac
+  done <<EOF
+$checks
+EOF
+done
+end-file
+
+case test-prelude-rooted-inline-forms
+each runtime core_macros
+sh mkdir -p "{{dir}}/p/stdlib" "{{dir}}/p/away"
+sh cp -R "{{root}}/stdlib/." "{{dir}}/p/stdlib/"
+sh printf '\n(test zz-fails (begin (/ 1 0) unit))\n' >> "{{dir}}/p/stdlib/{{each}}.tl"
+sh case "{{each}}" in runtime) CCV_summary='TypeLisp tests: 0 passed; 1 failed; 0 ignored; 0 slow-skipped; 1 total'; CCV_pass='' ;; core_macros) CCV_summary='TypeLisp tests: 1 passed; 1 failed; 0 ignored; 0 slow-skipped; 2 total'; CCV_pass='ok core-macros-api' ;; esac
+cwd {{dir}}/p
+step relative-{{each}}
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 1 "{{dir}}/p" "test zz-fails" "FAILED zz-fails" "{{summary}}" "{{pass}}" -- stdlib/{{each}}.tl --stdlib-root stdlib
+step canonical-{{each}}
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 1 "{{dir}}/p" "test zz-fails" "FAILED zz-fails" "{{summary}}" "{{pass}}" -- ./stdlib/{{each}}.tl --stdlib-root ./stdlib
+step dot-root-{{each}}
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 1 "{{dir}}/p/stdlib" "test zz-fails" "FAILED zz-fails" "{{summary}}" "{{pass}}" -- {{each}}.tl --stdlib-root .
+step absolute-{{each}}
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 1 "{{dir}}/p/away" "test zz-fails" "FAILED zz-fails" "{{summary}}" "{{pass}}" -- "{{native-dir}}/p/stdlib/{{each}}.tl" --stdlib-root "{{native-dir}}/p/stdlib"
+step cross-cwd-{{each}}
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 1 "{{dir}}/p/away" "test zz-fails" "FAILED zz-fails" "{{summary}}" "{{pass}}" -- ../stdlib/{{each}}.tl --stdlib-root ../stdlib
+
+case test-prelude-rooted-inline-combined
+each runtime core_macros
+sh mkdir -p "{{dir}}/p/stdlib" "{{dir}}/p/away"
+sh cp -R "{{root}}/stdlib/." "{{dir}}/p/stdlib/"
+sh printf '\n(test zz-fails (begin (/ 1 0) unit))\n' >> "{{dir}}/p/stdlib/{{each}}.tl"
+sh printf '(define (main) : i64 0)\n(test after-ok unit)\n' > "{{dir}}/after.tl"
+sh printf '%s\n' "{{native-dir}}/p/stdlib/{{each}}.tl" "{{native-dir}}/after.tl" > "{{dir}}/list"
+sh case "{{each}}" in runtime) CCV_pass=''; CCV_batch='TypeLisp test batch failed: 1 of 2 file(s) failed; 2 test(s)' ;; core_macros) CCV_pass='ok core-macros-api'; CCV_batch='TypeLisp test batch failed: 1 of 2 file(s) failed; 3 test(s)' ;; esac
+step combined-{{each}}
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 1 "{{dir}}/p/away" "test zz-fails" "FAILED zz-fails" "ok after-ok" "{{pass}}" "{{batch}}" -- --batch "{{native-dir}}/list" --combined --stdlib-root "{{native-dir}}/p/stdlib"
+
+case test-prelude-rooted-inline-passing-and-ignored
+sh mkdir -p "{{dir}}/p/stdlib" "{{dir}}/p/away"
+sh cp -R "{{root}}/stdlib/." "{{dir}}/p/stdlib/"
+sh printf '\n(test rooted-ok unit)\n(test rooted-ignored (:ignore "rooted ignored") unit)\n' >> "{{dir}}/p/stdlib/runtime.tl"
+step default
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 0 "{{dir}}/p/away" "ok rooted-ok" "!test rooted-ignored" "TypeLisp tests: 1 passed; 0 failed; 1 ignored; 0 slow-skipped; 2 total" -- "{{native-dir}}/p/stdlib/runtime.tl" --stdlib-root "{{native-dir}}/p/stdlib"
+step include-ignored
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 0 "{{dir}}/p/stdlib" "ok rooted-ok" "ok rooted-ignored" "TypeLisp tests: 2 passed; 0 failed; 0 ignored; 0 slow-skipped; 2 total" -- runtime.tl --stdlib-root . --include-ignored
+
+case test-prelude-rooted-inline-excluded-sources
+sh mkdir -p "{{dir}}/p/stdlib" "{{dir}}/local/stdlib" "{{dir}}/other" "{{dir}}/r1/stdlib" "{{dir}}/r2/stdlib" "{{dir}}/unrooted/stdlib"
+sh cp -R "{{root}}/stdlib/." "{{dir}}/p/stdlib/"
+sh cp -R "{{root}}/stdlib/." "{{dir}}/r1/stdlib/"
+sh cp -R "{{root}}/stdlib/." "{{dir}}/r2/stdlib/"
+sh cp "{{root}}/stdlib/runtime.tl" "{{dir}}/unrooted/stdlib/runtime.tl"
+sh printf '\n(test zz-fails (begin (/ 1 0) unit))\n' >> "{{dir}}/p/stdlib/runtime.tl"
+sh printf '\n(test zz-fails (begin (/ 1 0) unit))\n' >> "{{dir}}/r1/stdlib/runtime.tl"
+sh printf '\n(test shadow-ok unit)\n' >> "{{dir}}/r2/stdlib/runtime.tl"
+sh printf '(define (main) : i64 0)\n(test local-ok unit)\n' > "{{dir}}/local/stdlib/runtime.tl"
+sh printf '(define (main) : i64 0)\n(test other-ok unit)\n' > "{{dir}}/other/runtime.tl"
+step local-shadowed
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 0 "{{dir}}" "ok local-ok" "!zz-fails" "TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total" -- local/stdlib/runtime.tl --stdlib-root p/stdlib
+step other-same-name
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 0 "{{dir}}" "ok other-ok" "!zz-fails" "TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total" -- other/runtime.tl --stdlib-root p/stdlib
+step unresolved-shadow-list
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 0 "{{dir}}" "shadow-ok" "!zz-fails" "TypeLisp tests listed: 1 test(s)" -- --list r2/stdlib/runtime.tl --stdlib-root r1/stdlib --stdlib-root r2/stdlib
+step unrooted-refused
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 1 "{{dir}}" "is a stdlib module that no stdlib root supplies; test it as stdlib/runtime.tl with --stdlib-root stdlib" -- unrooted/stdlib/runtime.tl
