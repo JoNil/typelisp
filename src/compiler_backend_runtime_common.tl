@@ -74,10 +74,13 @@
 ;; poisoned one: the bytes up to the cursor are then all it ever wrote. They
 ;; are cleared here, so a spare reads like a fresh mapping except for two header
 ;; words, and a stale handle to it still faults: its root and segment words are
-;; 0. The slot is swapped atomically, so any thread may fill or take it. `seg`
-;; becomes 0 when the slot takes the segment, or a spare another thread stored
-;; meanwhile, which is released: its end word (24) gives the length to unmap,
-;; and its data-start word (8), equal to it, leaves nothing to poison.
+;; 0. A stale raw pointer doesn't: until the next make it reads 0, and a write
+;; through it leaves a dirty byte in memory that the next owner takes for zero.
+;; Only `unsafe` code can do that. The slot is swapped atomically, so any thread
+;; may fill or take it. `seg` becomes 0 when the slot takes the segment, or a
+;; spare another thread stored meanwhile, which is released: its end word (24)
+;; gives the length to unmap, and its data-start word (8), equal to it, leaves
+;; nothing to poison.
 (define (compiler-backend-runtime-arena-keep-spare
   [seg : (& str)]
   [usable-end-offset : (& str)]
