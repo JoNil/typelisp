@@ -13491,7 +13491,7 @@
     (match (& (array-ref seq.slots bi))
       [(Block _ instrs)
         (if (= label trap)
-          (be_prepare.compiler-backend-total-switch-trap-instrs? instrs label)
+          (ir.compiler-ir-total-switch-trap-instrs? instrs label)
           (and
             (= instrs.len 1)
             (match (& (array-ref instrs.slots 0))
