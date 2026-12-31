@@ -15126,6 +15126,14 @@
       k
       0)))
 
+;; Whether `value` is storage a `ptr-read` value still names (or part of it),
+;; which a later operand can write. Bit 1 of the kind marks it; bit 2 marks raw
+;; storage, also reached by a field place such as `(deref p).f`.
+(define (lower-ptr-read-view? [s : LowerState] [value : (& ir.CompilerIrValue)]) : bool
+  (match value
+    [(Var id) (= (bit-and (lower-state-storage-raw-view-kind s id) 1) 1)]
+    [_ false]))
+
 (define (lower-fresh-root-min
   [s : LowerState]
   [val : (& ir.CompilerIrValue)]
@@ -15168,7 +15176,7 @@
             [(Var vid)
               (let
                 [k (lower-state-storage-raw-view-kind s vid)]
-                (when (> k raw-k) (set! raw-k k)))]
+                (when (> k 0) (set! raw-k (bit-or raw-k k))))]
             [_ unit])
           (when
             (and (= raw-k 0) (!= min-r -1))
@@ -34374,7 +34382,7 @@
                             (>= (lower-ref-view-elem (& scope.ctx) ptr-box) 0)
                             (lower-dyn-array-elem-ptr? (& scope.ctx) ptr-box))
                             1
-                            2))
+                            3))
                         (ResultLowerExpr.Ok
                           (LowerExpr.Expr
                             (lower-state-emit
@@ -44013,7 +44021,23 @@
               (let
                 [elem-ir-ty : ast.AstType
                   (tc_core.tc-type-without-regions elem-ty)]
-                [arr-lowered (try (lower-expr-id scope state arr-id))]
+                [received : LowerExpr (try (lower-expr-id scope state arr-id))]
+                [arr-lowered : LowerExpr
+                  (match received
+                    [(LowerExpr.Expr read-state value value-ty)
+                      (try
+                        (lower-snapshot-argument
+                          scope.ctx
+                          read-state
+                          (& value)
+                          (& value-ty)
+                          (and
+                            (lower-ptr-read-view? read-state (& value))
+                            (lower-operand-snapshot-needed?
+                              scope
+                              read-state
+                              arr-id
+                              index-id))))])]
                 (match arr-lowered
                   [(Expr arr-state arr-value _)
                     (match (lower-index-result-type-or-check-id
