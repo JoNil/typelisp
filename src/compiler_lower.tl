@@ -51058,6 +51058,42 @@
         result-id)]
     (lower-expr-id (LowerExprScope ctx env type-env) state root-id)))
 
+;; Lower the reduction as a scalar loop with a gang loop in front of it. The accumulator,
+;; or -1 if the vectorizer does not cover the loop; STATE then stands where it stood.
+(define (lower-reduce-gangs!
+  [binding : LowerSpmdForeachBinding]
+  [state : LowerState]
+  [op : ast.AstReduceOp]
+  [index : (& index str)]
+  [index-ty : ast.AstType]
+  [ty : ast.AstType]
+  [start-id : i64]
+  [end-id : i64]
+  [init-id : i64]
+  [value-id : i64]) : i64
+  (when (deref (lower-state-box state)).terminated? (return -1))
+  (let
+    [mark : LowerStateMark (lower-state-mark state)]
+    (match (lower-spmd-range binding.scope state (& ty) start-id end-id init-id)
+      [(Ok range)
+        (let
+          [acc : i64 (lower-spmd-hold-value state range.init (& ty))]
+          [value : i64 (lower-fresh-var-id state)]
+          (when
+            (lower-foreach-gangs!
+              binding
+              state
+              index
+              index-ty
+              range.start
+              range.end
+              value-id
+              (Some (vectorize.Fold op acc value ty)))
+            (return acc)))]
+      [(Err _) unit])
+    (lower-state-rewind! state mark)
+    -1))
+
 ;; Scalar lowering for all reduction ops: `sum` (wrapping `+`, also f64
 ;; ordered add), `all`/`any` (boolean `and`/`or`), and `min`/`max` (ordered
 ;; select). Each supplies its per-iteration accumulator update to the shared
@@ -51114,6 +51150,22 @@
                   value-id)])]
           (when
             (lower-mode-simd? (lower-state-mode state))
+            (let
+              [acc : i64
+                (lower-reduce-gangs!
+                  (LowerSpmdForeachBinding
+                    (LowerSpmdScope ctx env type-env)
+                    index-id)
+                  state
+                  op
+                  index
+                  index-ty
+                  (deref (& acc-ty))
+                  start-id
+                  end-id
+                  init-id
+                  value-id)]
+              (when (>= acc 0) (return (Ok (Expr state (Var acc) acc-ty)))))
             (let
               [broadcast : i64
                 (lower-spmd-access-log
@@ -67150,9 +67202,82 @@
     end-value
     lanes
     body-id
-    false))
+    false
+    (& (vectorize.MaybeFold.No))))
 
-;; The loop alone. TAIL? names it as what a gang loop leaves over.
+;; MORE, and the values so far have not decided what `all` or `any` gives.
+(define (lower-fold-goes-on!
+  [state : LowerState]
+  [fold : (& vectorize.MaybeFold)]
+  [more : i64]) : i64
+  (match fold
+    [(Some step)
+      (match step.op
+        [(All)
+          (lower-row-origin-binop state And (Var more) (Var step.acc) (Bool))]
+        [(Any)
+          (lower-row-origin-binop
+            state
+            And
+            (Var more)
+            (Var
+              (lower-row-origin-binop
+                state
+                Eq
+                (Var step.acc)
+                (Bool false)
+                (Bool)))
+            (Bool))]
+        [_ more])]
+    [(No) more]))
+
+;; The accumulator's step for one lane, in a block of its own.
+(define (lower-fold-step!
+  [state : LowerState]
+  [fold : (& vectorize.Fold)]
+  [value : ir.CompilerIrValue]) : LowerState
+  (let
+    [step : i64 (lower-fresh-block-id state "foreach_fold")]
+    [s : LowerState
+      (lower-spmd-jump-to
+        (lower-state-emit state (Mov fold.value value (deref (& fold.ty))))
+        step)]
+    [next : i64 (lower-fresh-var-id s)]
+    [acc : ir.CompilerIrValue (Var fold.acc)]
+    [one : ir.CompilerIrValue (Var fold.value)]
+    (match fold.op
+      [(or (Sum) (All) (Any))
+        (lower-state-emit
+          s
+          (ir.ir-binop
+            next
+            (match fold.op
+              [(Sum) Add]
+              [(All) And]
+              [_ Or])
+            acc
+            one
+            (deref (& fold.ty))))]
+      [_
+        (let
+          [better : i64 (lower-fresh-var-id s)]
+          (lower-state-emit
+            s
+            (ir.ir-binop
+              better
+              (match fold.op
+                [(Min) Lt]
+                [_ Gt])
+              (lower-ir-copy-value (& one))
+              (lower-ir-copy-value (& acc))
+              (deref (& fold.ty))))
+          (lower-state-emit
+            s
+            (ir.ir-instr-select next (Var better) one acc 0 (deref (& fold.ty)))))])
+    (lower-state-emit s (Mov fold.acc (Var next) (deref (& fold.ty))))))
+
+;; The loop alone. TAIL? names it as what a gang loop leaves over. FOLD is what becomes
+;; of the value of the body, if it has one.
 (define (lower-scalar-foreach-loop
   [binding : LowerSpmdForeachBinding]
   [state : LowerState]
@@ -67162,7 +67287,8 @@
   [end-value : ir.CompilerIrValue]
   [lanes : i64]
   [body-id : i64]
-  [tail? : bool]) : ResultLowerExpr
+  [tail? : bool]
+  [fold : (& vectorize.MaybeFold)]) : ResultLowerExpr
   (let
     [body : ast.AstExpr (lower-context-expr-get binding.scope.ctx body-id)]
     [lowered-body : ast.AstExpr
@@ -67215,7 +67341,7 @@
               (Var index-var)
               (lower-ir-copy-value (& end-value))
               (deref (& index-ty))))
-          (Var cond-var)
+          (Var (lower-fold-goes-on! s fold cond-var))
           body-label
           exit-label))
       (match (try
@@ -67237,7 +67363,13 @@
           end-value
           lanes
           lowered-body-id))
-        [(Expr post-body-state _ _)
+        [(Expr post-body-state value _)
+          (match fold
+            [(Some step)
+              (set!
+                post-body-state
+                (lower-fold-step! post-body-state step value))]
+            [(No) unit])
           (Ok
             (Expr
               (lower-spmd-end-block
@@ -68237,7 +68369,8 @@
   [index-ty : ast.AstType]
   [start-value : ir.CompilerIrValue]
   [end-value : ir.CompilerIrValue]
-  [body-id : i64]) : bool
+  [body-id : i64]
+  [fold : vectorize.MaybeFold]) : bool
   (let
     [data (lower-state-box state)]
     [mode : CompilerLowerMode (lower-state-mode state)]
@@ -68264,7 +68397,8 @@
         (lower-ir-copy-value (& end-value))
         1
         body-id
-        true)
+        true
+        (& fold))
         [(Err _) unit]
         [(Ok _)
           (let
@@ -68299,13 +68433,17 @@
                 start-value
                 end-value
                 (deref data).current-label
-                first-var
+                ;; The value of an iteration belongs to the loop.
+                (match (& fold)
+                  [(Some step) step.value]
+                  [(No) first-var])
                 (deref data).next-var
                 (deref data).next-label
                 (lower-spmd-numeric-backend mode)
                 (not (lower-mode-sse2? mode))
                 (tc_core.tc-context-pools binding.scope.ctx)
-                helpers))
+                helpers
+                fold))
               [(Unsupported _) unit]
               [(HelperSize) (lower-spmd-note-helper-size! state)]
               [(Vectorized gang-loop)
@@ -70181,7 +70319,8 @@
           (deref (& index-ty))
           (lower-ir-copy-value (& start-value))
           (lower-ir-copy-value (& end-value))
-          body-id))
+          body-id
+          (No)))
       (return (Ok (Expr state Unit (Unit)))))
     (when
       (and

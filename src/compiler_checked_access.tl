@@ -614,6 +614,32 @@
         (set! first (Var var))))
     (CheckedAccess (deref (& access.data)) first lanes active access.elem-size)))
 
+;; The same part, addressed from element 0 of ACCESS, whose type is TY. The parts of a
+;; group share that pointer and differ in displacement.
+(define (access-group-part!
+  [access : (& CheckedAccess)]
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]
+  [part : i64]
+  [lanes : i64]
+  [active : ir.CompilerIrMaybeValue]
+  [ty : ast.AstType]) : CheckedAccess
+  (let
+    [data : i64 (deref next-var)]
+    [first : i64 (+ data 1)]
+    (set! (deref next-var) (+ first 1))
+    (ir.compiler-ir-instr-builder-push!
+      instrs
+      (ir.ir-gep data (deref (& access.data)) (deref (& access.first)) ty))
+    (ir.compiler-ir-instr-builder-push!
+      instrs
+      (Mov first (I64 (* part lanes)) (I64)))
+    (when
+      (or (< part 0) (< lanes 1) (> (* (+ part 1) lanes) access.lanes))
+      (abort.compiler-abort
+        "tl: compiler_checked_access.access-group-part!: lanes outside the access\n"))
+    (CheckedAccess (Var data) (Var first) lanes active access.elem-size)))
+
 ;; Whether an index of type TY is as wide as the length it is compared with. A check
 ;; must never read a narrower one: the upper bits of its register are unspecified.
 (define (index-width-64? [ty : (& ast.AstType)]) : bool

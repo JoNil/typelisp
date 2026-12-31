@@ -31,6 +31,18 @@
 (import compiler_spmd_numeric_policy as numeric)
 (import (hashmap.hashmap i64 i64) as key_map)
 
+;; What the iterations of a `spmd-reduce` make: its last block does ACC = OP(ACC, VALUE)
+;; with the value of type TY that the blocks before it leave in the variable VALUE.
+(defstruct Fold
+  (op ast.AstReduceOp)
+  (acc i64)
+  (value i64)
+  (ty ast.AstType))
+
+(defenum MaybeFold
+  (No)
+  (Some Fold))
+
 ;; BLOCKS are the loop's header and its body in textual order, INDEX its variable, and
 ;; FIRST-VAR the first variable that lowering the loop made. TAIL-MASKS says whether the
 ;; backend runs the last lanes as a masked gang. HELPERS are the functions with a known
@@ -47,7 +59,8 @@
   (backend numeric.CompilerSpmdNumericBackend)
   (tail-masks bool)
   (pools ast.AstNodePoolContext)
-  (helpers ir.CompilerIrFunctionBuilder))
+  (helpers ir.CompilerIrFunctionBuilder)
+  (fold MaybeFold))
 
 ;; ENTRY ends the block that jumped to the scalar loop's header. BLOCKS follow it: the
 ;; gangs and then the scalar loop.
@@ -181,7 +194,10 @@
 ;; first, 2 for the second, 0 for none if no gang runs the block. SAVED has the stores
 ;; that put back what the gang replaced so far. SCALAR-TAIL says that a gang reads lanes
 ;; one by one, and that the scalar loop runs the last ones. UNIFORM-KEYS and
-;; COMPUTED-KEYS lead from the operands to the last definition that has them.
+;; COMPUTED-KEYS lead from the operands to the last definition that has them. In a loop
+;; with a fold, a gang that leaves goes to FOLDED first, which puts SUMS, the registers
+;; that the gangs fold into, back in the accumulator. A group runs COPIES gangs from one
+;; index on, of which PART is open, and each has its own registers.
 (defstruct Gangs
   (loop ScalarLoop)
   (why String)
@@ -223,7 +239,11 @@
   (scalar-tail bool)
   (frame-words i64)
   (next-var i64)
-  (next-label i64))
+  (next-label i64)
+  (folded i64)
+  (sums (__tl_dyn-array i64))
+  (copies i64)
+  (part i64))
 
 ;; An index, a shift or a bound past this may overflow, and runs in the scalar loop.
 (define index-limit : i64
@@ -970,6 +990,7 @@
         [base : i64 (fresh-var! g)]
         [sum : i64 (fresh-var! g)]
         [at : i64 g.values.len]
+        [offset : i64 (+ offset (* g.part g.lanes))]
         (when
           (>= shift 0)
           (let
@@ -1523,7 +1544,30 @@
         (&mut g.next-var)
         shift
         offset)]
-    (checked.guard-access (& element) (Var data) pointer active (lane-bytes ty))))
+    (if (= g.copies 1)
+      (checked.guard-access
+        (& element)
+        (Var data)
+        pointer
+        active
+        (lane-bytes ty))
+      (match (checked.guard-access
+        (& element)
+        (Var data)
+        pointer
+        (No)
+        (lane-bytes ty))
+        [(No) (No)]
+        [(Some group)
+          (Some
+            (checked.access-group-part!
+              (& group)
+              (&mut g.body)
+              (&mut g.next-var)
+              g.part
+              g.lanes
+              active
+              (deref ty)))]))))
 
 ;; Part PART of the lanes of ACCESS, whose masks for all parts MASKS has.
 (define (access-part!
@@ -1714,6 +1758,7 @@
   (let
     [scalar : i64 (block-label g 0)]
     [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    (when (> (array-length g.sums) 0) (return g.folded))
     (when (= g.saved.len 0) (return scalar))
     (for [step (iterator.range 1 (+ g.saved.len 1))]
       (ir.compiler-ir-instr-builder-push!
@@ -2754,6 +2799,147 @@
       (give-up! g "an instruction with no lanes")
       unit]))
 
+;; --- folds -----------------------------------------------------------------
+;; A sum of integers and an extreme stay in registers from gang to gang, since their
+;; order does not matter. A sum of floats adds each gang to the accumulator, and `all`
+;; and `any` have one bit for it.
+(define (folds-in-registers? [fold : (& Fold)]) : bool
+  (match fold.op
+    [(or (All) (Any)) false]
+    [_ (lane-integer? (& fold.ty))]))
+
+;; SUM = OP(SUM, LANES).
+(define (fold-lanes!
+  [g : (&mut Gangs)]
+  [fold : (& Fold)]
+  [sum : i64]
+  [lanes : ir.CompilerIrValue]) : unit
+  (let
+    [count : i64 (register-lanes g (& fold.ty))]
+    [compare : ir.CompilerIrBinOp
+      (match fold.op
+        [(Min) (Lt)]
+        [_ (Gt)])]
+    (match fold.op
+      [(Sum)
+        (emit!
+          g
+          (ir.ir-instr-vector-bin-op
+            sum
+            Add
+            (Var sum)
+            lanes
+            count
+            (deref (& fold.ty))))]
+      [_
+        (let
+          [mask : i64 (fresh-var! g)]
+          (emit!
+            g
+            (ir.ir-instr-vector-compare
+              mask
+              compare
+              lanes
+              (Var sum)
+              count
+              (deref (& fold.ty))))
+          (emit!
+            g
+            (ir.ir-instr-select
+              sum
+              (Var mask)
+              lanes
+              (Var sum)
+              count
+              (deref (& fold.ty)))))])))
+
+(define (reduce-op [op : (& ast.AstReduceOp)]) : ir.CompilerIrVectorReduceOp
+  (match op
+    [(Min) (Min)]
+    [(Max) (Max)]
+    [_ (Sum)]))
+
+;; ACC = OP(ACC, VALUE) for one value.
+(define (fold-one!
+  [g : (&mut Gangs)]
+  [fold : (& Fold)]
+  [op : ir.CompilerIrBinOp]
+  [value : i64]) : unit
+  (let
+    [next : i64 (fresh-var! g)]
+    (emit!
+      g
+      (ir.ir-binop next op (Var fold.acc) (Var value) (deref (& fold.ty))))
+    (emit! g (Mov fold.acc (Var next) (deref (& fold.ty))))))
+
+;; Fold the values of the open gang, at the end of its body.
+(define (fold-gang! [g : (&mut Gangs)] [fold : (& Fold)]) : unit
+  (let
+    [fact : Fact (fact-of g (& (ir.CompilerIrValue.Var fold.value)))]
+    (if (bool-type? (& fold.ty))
+      ;; A gang that decides the result ends the loop.
+      (let
+        [mask : ir.CompilerIrValue (mask-of! g (& fact))]
+        [bit : i64 (fresh-var! g)]
+        [next : i64 (fresh-label! g "foreach_gang_undecided")]
+        (match fold.op
+          [(All)
+            (emit! g (MaskReduce bit All mask g.lanes))
+            (end-block! g (Branch (Var bit) next g.folded) next)]
+          [_
+            (emit! g (MaskReduce bit Any mask g.lanes))
+            (end-block! g (Branch (Var bit) g.folded next) next)]))
+      (let
+        [at : i64 (lanes-of! g (& fact) (& fold.ty))]
+        [count : i64 (registers g (& fold.ty))]
+        (when (gave-up? g) (return unit))
+        (for [i (iterator.range 0 count)]
+          (if (folds-in-registers? fold)
+            (fold-lanes!
+              g
+              fold
+              (array-ref g.sums (+ (* (% g.part fold-sums) count) i))
+              (value-at g (+ at i)))
+            (let
+              [sum : i64 (fresh-var! g)]
+              (emit!
+                g
+                (ir.ir-vector-reduce
+                  sum
+                  (Sum)
+                  (value-at g (+ at i))
+                  (register-lanes g (& fold.ty))
+                  (deref (& fold.ty))))
+              (fold-one! g fold Add sum))))))))
+
+;; Put what the gangs found in the accumulator.
+(define (finish-fold! [g : (&mut Gangs)] [fold : (& Fold)]) : unit
+  (match fold.op
+    [(All)
+      (emit! g (Mov fold.acc (Bool false) (Bool)))
+      (return unit)]
+    [(Any)
+      (emit! g (Mov fold.acc (Bool true) (Bool)))
+      (return unit)]
+    [_ unit])
+  (let
+    [first : i64 (array-ref g.sums 0)]
+    [all : i64 (fresh-var! g)]
+    (for [i (iterator.range 1 (array-length g.sums))]
+      (fold-lanes! g fold first (Var (array-ref g.sums i))))
+    (emit!
+      g
+      (ir.ir-vector-reduce
+        all
+        (reduce-op (& fold.op))
+        (Var first)
+        (register-lanes g (& fold.ty))
+        (deref (& fold.ty))))
+    (match fold.op
+      [(Sum) (fold-one! g fold Add all)]
+      ;; The lanes of an extreme start at the accumulator.
+      [_ (emit! g (Mov fold.acc (Var all) (deref (& fold.ty))))])))
+
 ;; --- the loop --------------------------------------------------------------
 ;; One gang of the body, run by the lanes of ENTRY.
 (define (gang-body! [g : (&mut Gangs)] [entry : ir.CompilerIrMaybeValue]) : unit
@@ -2767,6 +2953,13 @@
   (set! g.at 0)
   (for [block (iterator.range 1 (array-length g.loop.blocks))]
     (set! g.block block)
+    (match (& g.loop.fold)
+      [(Some fold)
+        (when
+          (= block (- (array-length g.loop.blocks) 1))
+          (fold-gang! g fold)
+          (return unit))]
+      [(No) unit])
     (if (enter-block! g entry)
       (for [i (iterator.range 0 (instr-count g block))]
         (instruction! g (& (instr-at g block i)))
@@ -2785,6 +2978,24 @@
   (spmd_gang.compiler-spmd-native-lanes
     (copy-backend (& loop.backend))
     (numeric.compiler-spmd-numeric-lane (deref ty))))
+
+;; The type whose lanes fill the gangs of a fold: its own, or for `bool` the narrowest
+;; that the loop loads.
+(define (fold-lane-type [g : (& Gangs)] [fold : (& Fold)]) : ast.AstType
+  (let
+    [result : ast.AstType (I64)]
+    (unless (bool-type? (& fold.ty)) (return (deref (& fold.ty))))
+    (for [block (iterator.range 1 (array-length g.loop.blocks))]
+      (for [i (iterator.range 0 (instr-count g block))]
+        (match (instr-at g block i)
+          [(Load _ _ ty)
+            (when
+              (and
+                (> (lane-bytes (& ty)) 0)
+                (< (lane-bytes (& ty)) (lane-bytes (& result))))
+              (set! result ty))]
+          [_ unit])))
+    result))
 
 ;; Count the definitions of each variable, find the last instruction that may check its
 ;; lanes, and take the gang's width from the first store. Such a check is one of a shift
@@ -2838,6 +3049,13 @@
                 (set! g.lanes (native-lanes (& g.loop) (& ty))))]
             [(Branch _ _ _) (set! g.masked true)]
             [_ unit]))))
+    (match (& g.loop.fold)
+      [(Some fold)
+        (let
+          [ty : ast.AstType (fold-lane-type g fold)]
+          (set! g.bytes (lane-bytes (& ty)))
+          (set! g.lanes (native-lanes (& g.loop) (& ty))))]
+      [(No) unit])
     (for [block (iterator.range 1 (array-length g.loop.blocks))]
       (for [i (iterator.range 0 (instr-count g block))]
         (let
@@ -2860,6 +3078,24 @@
             [_ unit]))
         (+= at 1)))
     (when (<= g.lanes 1) (give-up! g "no store that sets the gang's width"))))
+
+;; How many registers of their own the gangs of a group have to fold into.
+(define fold-sums : i64
+  4)
+
+;; How many gangs a group has. Those of SSE2 are so small that a loop with little in it
+;; spends as much on its index as on them.
+(define (group-size [g : (& Gangs)]) : i64
+  (let
+    [count : i64 0]
+    (for [block (iterator.range 1 (- (array-length g.loop.blocks) 1))]
+      (+= count (instr-count g block)))
+    (match (& g.loop.backend)
+      [(Sse2)
+        (if (<= count 8)
+          32
+          fold-sums)]
+      [_ fold-sums])))
 
 ;; Instructions in front of the gang loop.
 (defstruct Guard
@@ -3316,7 +3552,11 @@
         false
         0
         vars
-        labels)]
+        labels
+        -1
+        (__tl_make-array i64 0)
+        1
+        0)]
     (unless
       (order-blocks! (&mut g))
       (return (Unsupported "control flow with a loop or an exit")))
@@ -3341,6 +3581,44 @@
       [rest : i64 scalar]
       [next : i64 (fresh-var! (&mut g))]
       [fits : i64 (fresh-var! (&mut g))]
+      [group : i64 1]
+      [wide : i64 (fresh-var! (&mut g))]
+      [wide-fits : i64 (fresh-var! (&mut g))]
+      [wide-header : i64 (fresh-label! (&mut g) "foreach_group_header")]
+      [wide-body : i64 -1]
+      [wide-blocks : i64 0]
+      (match (& g.loop.fold)
+        [(Some fold)
+          (set! masks? false)
+          (set! g.folded (fresh-label! (&mut g) "foreach_gang_fold"))
+          (when
+            (folds-in-registers? fold)
+            (set! group (group-size (& g)))
+            (set!
+              g.sums
+              (__tl_make-array i64 (* fold-sums (registers (& g) (& fold.ty)))))
+            (for [i (iterator.range 0 (array-length g.sums))]
+              (set! (array-ref g.sums i) (fresh-var! (&mut g))))
+            (set! rest g.folded))]
+        [(No) unit])
+      (when
+        (> group 1)
+        (set! g.copies group)
+        (set!
+          g.guards
+          (checked.guarded-arrays-widen (& g.guards) (* group g.lanes)))
+        (set! g.label (fresh-label! (&mut g) "foreach_group_body"))
+        (set! wide-body g.label)
+        (for [part (iterator.range 0 group)]
+          (set! g.part part)
+          (gang-body! (&mut g) (No))
+          (when (gave-up? (& g)) (return (Unsupported g.why))))
+        (emit! (&mut g) (Mov index (Var wide) (I64)))
+        (end-block! (&mut g) (Jump wide-header) header)
+        (set! wide-blocks g.blocks.len)
+        (set! g.copies 1)
+        (set! g.part 0)
+        (set! g.guards (checked.guarded-arrays-widen (& g.guards) g.lanes)))
       (set! g.label body)
       (gang-body! (&mut g) (No))
       (when (gave-up? (& g)) (return (Unsupported g.why)))
@@ -3399,13 +3677,48 @@
             [gangs : ir.CompilerIrBlockBuilder
               (replace! g.blocks (ir.compiler-ir-block-builder-new))]
             (set! g.label ready)
-            (end-block! (&mut g) (Jump header) header)
+            (match (& g.loop.fold)
+              [(Some fold)
+                (for [i (iterator.range 0 (array-length g.sums))]
+                  (emit!
+                    (&mut g)
+                    (Splat
+                      (array-ref g.sums i)
+                      (match fold.op
+                        [(Sum) (I64 0)]
+                        [_ (Var fold.acc)])
+                      (register-lanes (& g) (& fold.ty))
+                      (deref (& fold.ty)))))]
+              [(No) unit])
+            (if (= group 1)
+              (end-block! (&mut g) (Jump header) header)
+              (begin
+                (end-block! (&mut g) (Jump wide-header) wide-header)
+                (emit!
+                  (&mut g)
+                  (ir.ir-binop
+                    wide
+                    Add
+                    (Var index)
+                    (I64 (* group g.lanes))
+                    (I64)))
+                (emit!
+                  (&mut g)
+                  (ir.ir-binop wide-fits Le (Var wide) stop (I64)))
+                (end-block!
+                  (&mut g)
+                  (Branch (Var wide-fits) wide-body header)
+                  header)
+                (for [i (iterator.range 0 wide-blocks)]
+                  (ir.compiler-ir-block-builder-push!
+                    (&mut g.blocks)
+                    (owned_view.compiler-owned-element-view (& gangs.slots) i)))))
             (emit!
               (&mut g)
               (ir.ir-binop next Add (Var index) (I64 g.lanes) (I64)))
             (emit! (&mut g) (ir.ir-binop fits Le (Var next) stop (I64)))
             (end-block! (&mut g) (Branch (Var fits) body rest) rest)
-            (for [i (iterator.range 0 full)]
+            (for [i (iterator.range wide-blocks full)]
               (ir.compiler-ir-block-builder-push!
                 (&mut g.blocks)
                 (owned_view.compiler-owned-element-view (& gangs.slots) i)))
@@ -3419,6 +3732,14 @@
                 (ir.compiler-ir-block-builder-push!
                   (&mut g.blocks)
                   (owned_view.compiler-owned-element-view (& gangs.slots) i))))
+            (match (& g.loop.fold)
+              [(Some fold)
+                (when
+                  (or (> (array-length g.sums) 0) (bool-type? (& fold.ty)))
+                  (when (= (array-length g.sums) 0) (set! g.label g.folded))
+                  (finish-fold! (&mut g) fold)
+                  (end-block! (&mut g) (Jump scalar) scalar))]
+              [(No) unit])
             (for [i (iterator.range 0 g.restores.len)]
               (ir.compiler-ir-block-builder-push!
                 (&mut g.blocks)
