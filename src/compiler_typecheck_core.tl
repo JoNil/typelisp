@@ -128,11 +128,10 @@
   (ids tc_i64_i64_map.Map)
   (values (__tl_dyn-array ast.AstType))
   ;; Only top-env signatures that still contain Var/VarArgs can change after
-  ;; an additive splice. Explicit layers fuse that shrinking candidate-name
-  ;; list into the tail of `unsafe-flags`: [flags x capacity, live count,
-  ;; names and optional leaf lists/offsets x capacity, resolution stamp].
-  ;; The existing `ids` map recovers each value slot. The stamp is the
-  ;; tc-top-env-resolution-generation of the last scan (0: never).
+  ;; an additive splice. Explicit layers list them in the tail of
+  ;; `unsafe-flags`: [flags x capacity, count, (name, value slot) x count],
+  ;; until `tc-top-env-wake-types!` files them by the type names they wait for
+  ;; and sets the count to -1.
   (unsafe-flags (__tl_dyn-array i64))
   (shadow-flags (__tl_dyn-array i64))
   (scan-through bool)
@@ -143,9 +142,9 @@
 
 ;; Type-name resolution reads nominal declarations, import aliases and module
 ;; rows, and lazy import stubs. Every change to one of them, and every new
-;; expansion walk, advances this process-wide generation. A cache layer whose
-;; candidates were re-resolved at the current generation would resolve them
-;; to the same types again, so the splice re-resolution pass skips it.
+;; expansion walk, advances this process-wide generation. The caches that hold
+;; a resolved name keep it with the generation; the signatures that wait for a
+;; name are woken by `tc-type-event!`.
 (define tc-top-env-resolution-generation : i64
   0)
 
@@ -399,19 +398,17 @@
   (job-epoch i64)
   (result bool))
 
-;; A splice re-resolution asks the same unresolved signature leaves again at
-;; every cache layer. A `Var` leaf that resolves to itself is unchanged, and
-;; that answer holds while the resolution inputs, the name ID's structural
-;; session and the job stay put. Only `true` answers are kept: the first leaf
-;; that resolves to something else is rebuilt instead of probed again.
-(defstruct TcTypeResolutionLeafMemoEntry
-  (type-name-generation i64)
-  (session-owner i64)
-  (session-generation i64)
-  (intern-owner i64)
-  (intern-generation i64)
-  (module-id i64)
-  (name i64))
+;; Why a type name that did not resolve may resolve now. An event records the
+;; name or the module; the next `tc-top-env-wake-types!` looks the names up
+;; that wait for it, and no others.
+(defenum TcTypeEvent
+  ;; A type of this base name was declared, in any module.
+  (TypeNamed i64)
+  ;; What this module imports changed: an alias, its target, an item, or a
+  ;; wildcard import's names.
+  (ModuleImports i64)
+  ;; Anything may have changed: a new walk or a rebuilt symbol table.
+  (AnyType))
 
 (defstruct TcTypeResolutionCacheStateData
   (owner-arena i64)
@@ -421,10 +418,11 @@
   (type-pool-revision i64)
   (type-segment-bases i64)
   (outlives-slots (__tl_dyn-array TcLifetimeOutlivesMemoEntry))
-  ;; `tc-type-rebuild-var-resolves-to-itself?` lanes, allocated in
-  ;; `owner-arena` on first use. A changed stamp or a job reset matches no
-  ;; entry.
-  (leaf-slots (__tl_dyn-array TcTypeResolutionLeafMemoEntry))
+  ;; The events since the last `AnyType`, as (kind, id) pairs: 0 a type name,
+  ;; 1 a module. `type-event-epoch` counts the `AnyType` events.
+  (type-events (__tl_dyn-array i64))
+  (type-event-count i64)
+  (type-event-epoch i64)
   ;; The lanes of `tc-selected-holds-memo-bind!`, allocated on first use in
   ;; `holds-memo-arena` (0 until then). Their entries hold for one resolution
   ;; stamp, which every file moves, so the file boundary frees them
@@ -538,7 +536,31 @@
   (cleanup-owner-count i64)
   ;; Address of this store's lazy `TcPendingGlobals` table, or 0 when no
   ;; un-annotated non-literal global was registered.
-  (pending-globals i64))
+  (pending-globals i64)
+  ;; Address of this store's `TcTypeWaits` table, or 0 while no signature of an
+  ;; explicit layer waits for a type name.
+  (type-waits i64))
+
+;; The signatures of one store's explicit layers that still name an unresolved
+;; type. A leaf is one unresolved name as one module reads it: words (module,
+;; name, takes lifetimes, next leaf of the module, next leaf of the base name,
+;; first waiter, resolved). A signature is (layer, value slot, binding name,
+;; stamp). A waiter is (signature, stamp, next); it counts while its stamp is
+;; the signature's, so filing a changed signature again retires its old waiters.
+;; Links are index + 1, 0 at the end.
+(defstruct TcTypeWaits
+  (owner-arena i64)
+  (leaves (__tl_dyn-array i64))
+  (leaf-count i64)
+  (signatures (__tl_dyn-array i64))
+  (signature-count i64)
+  (waiters (__tl_dyn-array i64))
+  (waiter-count i64)
+  (leaves-of-module tc_i64_i64_map.Map)
+  (leaves-of-name tc_i64_i64_map.Map)
+  ;; The events that the leaves have seen.
+  (event-count i64)
+  (event-epoch i64))
 
 ;; One un-annotated global bound as pending in its module's scope until lookup
 ;; or the end of `tc-build-top-env-for-phase` / `tc-extend-top-env-for-splice`
@@ -1091,7 +1113,9 @@
         0
         0
         (__tl_make-array TcLifetimeOutlivesMemoEntry 0)
-        (__tl_make-array TcTypeResolutionLeafMemoEntry 0)
+        (__tl_make-array i64 0)
+        0
+        1
         0
         0))
     (TcTypeResolutionCacheState
@@ -35418,6 +35442,7 @@
         type-resolution-cache-state-address
         interface-surface
         0
+        0
         0))
     (unsafe
       (cast (ptr->int (ptr-cast (__tl_array-data cell) : (Ptr u8))) : i64))))
@@ -39270,7 +39295,7 @@
 ;;
 ;; No value is ever copied into the index: a reference is (layer node address,
 ;; slot), and every payload read goes to that layer's live arrays. This is what
-;; keeps `tc-top-env-reresolve-cache-node!` (issue #5493) sound -- it rewrites
+;; keeps `tc-top-env-wake-types!` (issue #5493) sound -- it rewrites
 ;; `values` in place and never touches `ids`, so a re-resolved signature is
 ;; observed identically through the index and through the walk. The index is
 ;; append-only and is extended only where a layer is created, so nothing has to
@@ -39741,7 +39766,7 @@
           i64
           (if scan-through
             capacity
-            (+ (* capacity 3) 2)))]
+            (+ capacity 1 (* 2 (+ count 1)))))]
       [shadow-flags : (__tl_dyn-array i64) (__tl_make-array i64 capacity)]
       [ids : tc_i64_i64_map.Map
         (tc-env-cache-fill-core
@@ -52517,6 +52542,7 @@
             (macro-alias-cache-patchable? job-state))]
         [replaced-stub? : bool false]
         (tc-top-env-resolution-inputs-changed!)
+        (tc-type-event-for-state! job-state (ModuleImports importer-module-id))
         (when
           (< (deref data).record-count tc-lazy-import-stub-capacity)
           (let
@@ -54692,152 +54718,6 @@
       ctx
       (tc-hygiene-name-text-id-for-session session name)
       name)))
-
-;; True when `tc-resolve-type` would give back a type equal to `ty` in the
-;; current state. The walk follows tc-resolve-type-rebuild exactly -- the same
-;; children in the same order, the same resolution predicate, and the same
-;; name lookup at every Var/VarArgs leaf -- but builds nothing: when every leaf
-;; resolves to itself the rebuilt type is the hash-consed type it started from.
-;; It stops at the first leaf that resolves to something else.
-(define (tc-type-resolves-to-itself? [ctx : TcContext] [ty : ast.AstType]) : bool
-  (match (& ty)
-    [(or (CFunc _ _) (Func _ _) (Tuple _) (Array _ _) (DynArray _) (Slice _)
-         (Box _) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _) (Region _ _)
-         (Invalidate _ _))
-      (if (tc-type-needs-resolution-for-reader-context? ctx (& ty))
-        (tc-type-rebuild-resolves-to-itself? ctx ty)
-        true)]
-    [(or (VarArgs _ _) (Var _)) (tc-type-rebuild-resolves-to-itself? ctx ty)]
-    [_ true]))
-
-(define (tc-type-list-resolves-to-itself? [ctx : TcContext] [types : i64]) : bool
-  (let
-    [pools : ast.AstNodePoolContext (tc-context-type-resolution-pools ctx)]
-    (if (tc-type-list-id-needs-resolution-for-job-and-pools?
-      (tc-context-job-state ctx)
-      pools
-      (ast.ast-node-pool-context-type-segment-bases pools)
-      types)
-      (let
-        [count : i64 (ast.ty-node-list-len types)]
-        [same : bool true]
-        [index : i64 0]
-        (while (and same (< index count))
-          (set!
-            same
-            (tc-type-resolves-to-itself?
-              ctx
-              (ast.ty-node-get (ast.ty-node-list-get types index))))
-          (+= index 1))
-        same)
-      true)))
-
-;; One direct-mapped table in the job's resolution cache remembers the `Var`
-;; leaves `tc-type-rebuild-resolves-to-itself?` proved unchanged. A slot holds
-;; one entry: equal means the leaf resolves to itself under the same type-name
-;; resolution generation, structural session and intern table. Every expansion
-;; walk advances the generation, so no entry crosses a program boundary.
-(define tc-type-resolution-leaf-memo-capacity : i64
-  1024)
-
-(define (tc-type-rebuild-resolves-to-itself?
-  [ctx : TcContext]
-  [ty : ast.AstType]) : bool
-  (match ty
-    [(Func args ret)
-      (and
-        (tc-type-list-resolves-to-itself? ctx args)
-        (tc-type-resolves-to-itself? ctx (ast.ty-node-get ret)))]
-    [(CFunc signature _)
-      (tc-type-resolves-to-itself? ctx (ast.ty-node-get signature))]
-    [(Tuple elems) (tc-type-list-resolves-to-itself? ctx elems)]
-    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
-         (MutPtr elem))
-      (tc-type-resolves-to-itself? ctx (ast.ty-node-get elem))]
-    [(or (Ref _ inner) (MutRef _ inner) (Region _ inner) (Invalidate _ inner))
-      (tc-type-resolves-to-itself? ctx (ast.ty-node-get inner))]
-    [(VarArgs name lifetimes)
-      (ast.ast-type-eq?
-        (tc-resolve-type-name-with-args
-          ctx
-          (tc-hygiene-name-text-id-for-session
-            (tc-context-structural-session ctx)
-            name)
-          name
-          (ast.ty-node-lifetimes lifetimes))
-        ty)]
-    [(Var name)
-      (let
-        [state : TcTypeResolutionCacheState
-          (tc-job-state-type-resolution-cache (tc-context-job-state ctx))]
-        [_storage : unit
-          (let
-            [data : (MutPtr TcTypeResolutionCacheStateData)
-              (tc-type-resolution-cache-state-ptr state)]
-            (unsafe
-              (when
-                (= (array-length (deref data).leaf-slots) 0)
-                (in-arena
-                  (arena.from-raw-handle (deref data).owner-arena)
-                  (set!
-                    (deref data).leaf-slots
-                    (__tl_make-array
-                      TcTypeResolutionLeafMemoEntry
-                      tc-type-resolution-leaf-memo-capacity))))))]
-        [data : TcTypeResolutionCacheStateData
-          (tc-type-resolution-cache-state-data state)]
-        [resolution-ctx : TcContext (tc-context-for-type-resolution ctx)]
-        [module-id : i64 (tc-context-module-id resolution-ctx)]
-        [session : cis.InternStructuralSessionHandle
-          (tc-context-structural-session ctx)]
-        [generation : i64 tc-top-env-resolution-generation]
-        [session-owner : i64 (cis.intern-structural-session-owner session)]
-        [session-generation : i64
-          (cis.intern-structural-session-current-reset-generation session)]
-        [intern-owner : i64 (ci.intern-active-table-id)]
-        [intern-generation : i64 (ci.intern-generation)]
-        [slot : i64
-          (bit-and
-            (bit-xor
-              (* module-id 2654435761)
-              (shr module-id 17)
-              (* name 40503)
-              (shr name 13))
-            (- tc-type-resolution-leaf-memo-capacity 1))]
-        [entry : (& data TcTypeResolutionLeafMemoEntry)
-          (& (array-ref data.leaf-slots slot))]
-        (if (and
-          (> generation 0)
-          (= entry.type-name-generation generation)
-          (= entry.session-owner session-owner)
-          (= entry.session-generation session-generation)
-          (= entry.intern-owner intern-owner)
-          (= entry.intern-generation intern-generation)
-          (= entry.module-id module-id)
-          (= entry.name name))
-          true
-          (let
-            [same : bool
-              (ast.ast-type-eq?
-                (tc-resolve-type-name
-                  resolution-ctx
-                  (tc-hygiene-name-text-id-for-session session name)
-                  name)
-                ty)]
-            (when
-              (and same (> generation 0))
-              (set!
-                (array-ref data.leaf-slots slot)
-                (TcTypeResolutionLeafMemoEntry
-                  generation
-                  session-owner
-                  session-generation
-                  intern-owner
-                  intern-generation
-                  module-id
-                  name)))
-            same)))]
-    [_ true]))
 
 (define (tc-canonicalize-resolved-nominal-type-id [ctx : TcContext] [id : i64]) : ast.AstType
   (let
@@ -62440,7 +62320,7 @@
 ;; raw list helper and inherit this outer scope. Every other top-env extension
 ;; (a module import marker's unqualified surface) takes the same scope: a
 ;; function-body cache left in the top-env spine has no unresolved-signature
-;; tail for `tc-top-env-reresolve-caches!` (#10549).
+;; tail for `tc-top-env-wake-types!` (#10549).
 (defstruct TcTopEnvExplicitBuild
   (state TcTopEnvMembershipState)
   (saved-env-state TcTopEnvMembershipState)
@@ -63813,6 +63693,7 @@
         (tc-macro-walk-field state macro-live-symbols-value)]
       [count : i64 (csym.compiler-symbols-decl-count (& symbols))]
       [current : TcTypeEnv env]
+      (tc-type-event! ctx (ModuleImports alias))
       (for [i (iterator.range 0 count)]
         (when
           (=
@@ -128575,6 +128456,15 @@
   (let
     [macro-state : TcMacroState (tc-job-state-macro-state state)]
     [storage : i64 (macro-expand-scratch-arena-get macro-state)]
+    ;; The replaced import may have been an alias of its own; rows after the
+    ;; splice change module with it when it doesn't return to MODULE-ID.
+    (match (macro-segmented-program-current-decl state)
+      [(Import _ _) (tc-type-event-for-state! state (ModuleImports module-id))]
+      [_ unit])
+    (tc-type-events-for-decls! state middle module-id)
+    (when
+      (!= (macro-decls-final-module-id middle module-id) module-id)
+      (tc-type-event-for-state! state AnyType))
     (in-arena
       (unsafe
         (arena.from-raw-handle storage))
@@ -140350,58 +140240,63 @@
 ;; Import replay shares the alias index's event traversal, with symbol-map
 ;; publication confined to the generated-delta path.
 (define (macro-import-replay-at!
-  [state : TcMacroState]
+  [job-state : TcJobState]
   [decls : (& decls ast.AstDeclList)]
   [index : i64]
   [cur-module-id : i64]) : i64
   (match (ast.ast-decl-list-unwrapped-ref-at decls index)
     [(Module next-module) next-module]
     [(Import _ (Spec kind _ (Some target) (Some alias) _))
-      (for [row
-        (iterator.range
-          (tc-macro-walk-field state macro-live-symbols-last-insert-index)
-          (csym.compiler-symbols-decl-count
-            (& (tc-macro-walk-field state macro-live-symbols-value))))]
-        (let
-          [symbols : csym.CompilerSymbols
-            (tc-macro-walk-field state macro-live-symbols-value)]
-          [cell : (__tl_dyn-array csym.CompilerRegistries)
-            (tc-macro-walk-field state macro-live-registries-cell)]
-          (when
-            (=
-              (array-ref
-                (csym.compiler-symbols-owner-module-ids (& symbols))
-                row)
-              target)
-            (match kind
-              [(ModuleItem item)
-                (set!
-                  symbols
-                  (csym.compiler-symbols-add-selected-item-alias
-                    symbols
-                    target
-                    item
-                    cur-module-id
-                    alias))]
-              [_
-                (when
-                  (= alias cbi.compiler-builtin-id-fix-empty)
-                  (set!
-                    (array-ref cell 0)
-                    (csym.compiler-registries-add-decl-alias-in-module
-                      (replace!
-                        (array-ref cell 0)
-                        (csym.compiler-registries-empty))
-                      cur-module-id
-                      (csym.compiler-symbols-decl-ref-at-index (& symbols) row)
-                      row))
+      (let
+        [state : TcMacroState (tc-job-state-macro-state job-state)]
+        (for [row
+          (iterator.range
+            (tc-macro-walk-field state macro-live-symbols-last-insert-index)
+            (csym.compiler-symbols-decl-count
+              (& (tc-macro-walk-field state macro-live-symbols-value))))]
+          (let
+            [symbols : csym.CompilerSymbols
+              (tc-macro-walk-field state macro-live-symbols-value)]
+            [cell : (__tl_dyn-array csym.CompilerRegistries)
+              (tc-macro-walk-field state macro-live-registries-cell)]
+            (when
+              (=
+                (array-ref
+                  (csym.compiler-symbols-owner-module-ids (& symbols))
+                  row)
+                target)
+              (match kind
+                [(ModuleItem item)
                   (set!
                     symbols
-                    (csym.compiler-symbols-add-decl-alias-at-index
+                    (csym.compiler-symbols-add-selected-item-alias
                       symbols
+                      target
+                      item
                       cur-module-id
-                      row)))])
-            (tc-macro-walk-set! state macro-live-symbols-value symbols))))
+                      alias))]
+                [_
+                  (when
+                    (= alias cbi.compiler-builtin-id-fix-empty)
+                    (set!
+                      (array-ref cell 0)
+                      (csym.compiler-registries-add-decl-alias-in-module
+                        (replace!
+                          (array-ref cell 0)
+                          (csym.compiler-registries-empty))
+                        cur-module-id
+                        (csym.compiler-symbols-decl-ref-at-index
+                          (& symbols)
+                          row)
+                        row))
+                    (set!
+                      symbols
+                      (csym.compiler-symbols-add-decl-alias-at-index
+                        symbols
+                        cur-module-id
+                        row)))])
+              (tc-type-event-for-state! job-state (ModuleImports cur-module-id))
+              (tc-macro-walk-set! state macro-live-symbols-value symbols)))))
       cur-module-id]
     [_ cur-module-id]))
 
@@ -140533,7 +140428,7 @@
             cur-module-id
             true)
           (macro-import-replay-at!
-            state
+            job-state
             (& prefix)
             (- (- len 1) (array-ref data.prefix-events (* event 2)))
             cur-module-id))))
@@ -140576,7 +140471,7 @@
                     cur-module-id]
                   [else cur-module-id]))
               (macro-import-replay-at!
-                state
+                job-state
                 (& decls)
                 (- (array-ref events (* next-event 2)) decls.offset)
                 cur-module-id)))
@@ -152826,6 +152721,7 @@
   ;; before this import and so missed the generated-delta replay, are
   ;; published to the importer too (#10604).
   (tc-top-env-resolution-inputs-changed!)
+  (tc-type-event! ctx (ModuleImports module-id))
   (if (<= (ast.ast-decl-list-len decls) 0)
     (Ok top-env)
     (match (ast.ast-decl-list-ref-borrowed decls 0)
@@ -155998,317 +155894,512 @@
         (return true)))
     false))
 
-;; The spare words between the candidate names and the resolution stamp
-;; hold ordered Var names, never lookup results. An offset of zero keeps the
-;; recursive test for explicit lifetime arguments or an overfull layer.
-(define (tc-top-env-collect-leaves!
-  [state : TcTypeResolutionCacheState]
-  [words : (&mut (__tl_dyn-array i64))]
-  [limit : i64]
-  [cursor : (&mut i64)]
-  [ty : ast.AstType]) : unit
-  (match ty
-    [(Var name)
-      (if (< (deref cursor) limit)
-        (begin
-          (set! (array-ref words (deref cursor)) name)
-          (set! (deref cursor) (+ (deref cursor) 1)))
-        (set! (deref cursor) -1))]
-    [(VarArgs _ _) (set! (deref cursor) -1)]
-    [_
-      (ast.ast-type-for-each-child
-        ty
-        ast.ty-node-pool-segment-bases
-        tc-top-env-collect-child-leaves!
-        state
-        words
-        limit
-        cursor)]))
+;; --- signatures that wait for a type name ------------------------------------
+;;
+;; An unresolved type name starts to resolve only when a type of that name is
+;; declared or when the imports of the module that reads it change
+;; (`TcTypeEvent`). So each name is looked up once when the first signature
+;; waits for it and then only after such an event, not at every splice.
+(define (tc-type-event! [ctx : TcContext] [event : TcTypeEvent]) : unit
+  (tc-type-event-for-state! (tc-context-job-state ctx) event))
 
-(define (tc-top-env-collect-child-leaves!
-  [state : TcTypeResolutionCacheState]
-  [words : (&mut (__tl_dyn-array i64))]
-  [limit : i64]
-  [cursor : (&mut i64)]
-  [id : i64]) : unit
-  ;; Skip concrete subtrees just as the resolver does, including shared DAGs.
-  (when
-    (and
-      (>= (deref cursor) 0)
-      (!=
-        (bit-and
-          (ast.ast-type-segment-bases-flags-get
-            ast.ty-node-pool-segment-bases
-            id)
-          ast.ast-type-flag-has-var)
-        0))
-    (tc-top-env-collect-leaves! state words limit cursor (ast.ty-node-get id))))
-
-(define (tc-top-env-record-leaves!
-  [state : TcTypeResolutionCacheState]
-  [words : (&mut (__tl_dyn-array i64))]
-  [start : i64]
-  [limit : i64]
-  [ty : ast.AstType]) : i64
+(define (tc-type-event-for-state! [state : TcJobState] [event : TcTypeEvent]) : unit
   (let
-    [cursor : i64 (+ start 1)]
-    (tc-top-env-collect-leaves! state words limit (&mut cursor) ty)
-    (if (> cursor (+ start 1))
-      (begin
-        (set! (array-ref words start) cursor)
-        start)
-      0)))
+    [data : (MutPtr TcTypeResolutionCacheStateData)
+      (tc-type-resolution-cache-state-ptr
+        (tc-job-state-type-resolution-cache state))]
+    [kind : i64 0]
+    [id : i64 -1]
+    (match event
+      [(TypeNamed name)
+        (set!
+          id
+          (tc-type-wait-base-name
+            (tc-macro-state-structural-session (tc-job-state-macro-state state))
+            name))]
+      [(ModuleImports module-id)
+        (set! kind 1)
+        (set! id (macro-source-module-id module-id))]
+      [(AnyType)
+        (unsafe
+          (set! (deref data).type-event-count 0)
+          (set!
+            (deref data).type-event-epoch
+            (+ (deref data).type-event-epoch 1)))
+        (return unit)])
+    (unsafe
+      (let
+        [count : i64 (deref data).type-event-count]
+        (in-arena
+          (arena.from-raw-handle (deref data).owner-arena)
+          (set!
+            (deref data).type-events
+            (macro-positions-push
+              (macro-positions-push (deref data).type-events count kind)
+              (+ count 1)
+              id)))
+        (set! (deref data).type-event-count (+ count 2))))))
 
-(define (tc-top-env-leaves-unchanged?
-  [ctx : TcContext]
-  [words : (& (__tl_dyn-array i64))]
-  [start : i64]) : bool
-  (for [i (iterator.range (+ start 1) (array-ref words start))]
-    (unless
-      (tc-type-rebuild-resolves-to-itself? ctx (Var (array-ref words i)))
-      (return false)))
-  true)
+;; The names of the types that DECLS declare, and the modules whose imports
+;; they extend, starting in MODULE-ID.
+(define (tc-type-events-for-decls!
+  [state : TcJobState]
+  [decls : (& decls ast.AstDeclList)]
+  [module-id : i64]) : unit
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (match (ast.ast-decl-list-unwrapped-ref-at decls index)
+      [(Module next-module) (set! module-id next-module)]
+      [(ModuleBody name body) (tc-type-events-for-decls! state body name)]
+      [(Import _ _) (tc-type-event-for-state! state (ModuleImports module-id))]
+      [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _)
+           (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _))
+        (tc-type-event-for-state! state (TypeNamed name))]
+      [_ unit])))
 
-;; A splice updates symbols before it updates the type env. Final
-;; nominal/scalar bindings cannot change; only signatures that still contain
-;; Var/VarArgs nodes are candidates. Every cache records that candidate set at
-;; construction, and this walk compacts it in place as names become resolvable.
-;; The fixed-width scan is proportional to unresolved signatures, never the
-;; retained top-env spine or source tail. A layer already re-resolved at the
-;; current resolution generation is skipped: most splices add only functions,
-;; and signatures waiting for a later generated import would otherwise be
-;; re-resolved at every splice before it.
-(define (tc-top-env-reresolve-cache-node!
+;; The last segment of a type name as it is spelled at its declaration.
+(define (tc-type-wait-base-name
+  [session : cis.InternStructuralSessionHandle]
+  [name : i64]) : i64
+  (let
+    [base : i64
+      (tc-qualified-name-base-id
+        (macro-hygiene-global-source-name-id-or session name name))]
+    (if (and (>= base 0) (< base (ci.intern-capacity)) (ci.intern-dotted? base))
+      (ci.intern-dotted-final-id base)
+      base)))
+
+;; Append VALUE at COUNT; only growth allocates, in OWNER.
+(define (tc-type-waits-push!
+  [owner : i64]
+  [items : (&mut (__tl_dyn-array i64))]
+  [count : i64]
+  [value : i64]) : unit
+  (unless
+    (< count (array-length (deref items)))
+    (let
+      [grown : (__tl_dyn-array i64)
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle owner))
+          (__tl_make-array i64 (+ 64 (* count 2))))]
+      (for [index (iterator.range 0 count)]
+        (set! (array-ref grown index) (array-ref (deref items) index)))
+      (set! (deref items) grown)))
+  (set! (array-ref (deref items) count) value))
+
+(define (tc-type-waits-address [store : i64]) : i64
+  (unsafe
+    (ptr-read (tc-type-env-store-field-ptr store type-waits i64))))
+
+(define (tc-type-waits-ensure! [store : i64]) : unit
+  (let
+    [owner : i64 (tc-chain-store-owner store)]
+    (when
+      (= (tc-type-waits-address store) 0)
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle owner))
+        (let
+          [cell : (__tl_dyn-array TcTypeWaits) (__tl_make-array TcTypeWaits 1)]
+          (set!
+            (array-ref cell 0)
+            (TcTypeWaits
+              owner
+              (__tl_make-array i64 0)
+              0
+              (__tl_make-array i64 0)
+              0
+              (__tl_make-array i64 0)
+              0
+              (tc_i64_i64_map.new)
+              (tc_i64_i64_map.new)
+              0
+              0))
+          (unsafe
+            (ptr-write!
+              (tc-type-env-store-field-ptr store type-waits i64)
+              (cast (ptr->int (__tl_array-data cell)) : i64))))))))
+
+;; The table of ENV's store, which `tc-type-waits-ensure!` made.
+(define (tc-type-waits-mut [env : (&mut env TcTypeEnv)]) : (&mut
+    env
+    TcTypeWaits)
+  (unsafe
+    (ptr-read
+      (ptr-cast
+        (tc-type-env-store-field-ptr env.store type-waits i64)
+        : (Ptr (&mut env TcTypeWaits))))))
+
+(define (tc-type-wait-context [ctx : TcContext] [module-id : i64]) : TcContext
+  (cond
+    [(< module-id 0) ctx]
+    [(= module-id cbi.compiler-builtin-id-fix-empty)
+      (tc-context-with-module-id ctx "" module-id)]
+    [else
+      (tc-context-with-module-id ctx (tc-env-key-name-text module-id) module-id)]))
+
+(define (tc-type-wait-resolves?
   [ctx : TcContext]
-  [env : (& TcTypeEnv)]
-  [cache-ptr : (Ptr TcTypeEnvCache)]) : i64
+  [name : i64]
+  [with-args? : bool]) : bool
+  (let
+    [found : ast.AstType
+      (tc-resolve-type-name-mode
+        ctx
+        (tc-hygiene-name-text-id-for-session
+          (tc-context-structural-session ctx)
+          name)
+        name
+        with-args?
+        (ast.ast-lifetime-list-new))]
+    (match found
+      [(or (Var left) (VarArgs left _)) (!= left name)]
+      [_ true])))
+
+;; Whether NAME, as MODULE-ID reads it, resolves now. An unresolved name waits
+;; from here on: LEAF gets its link, and it isn't looked up again until an event.
+(define (tc-type-wait-leaf!
+  [ctx : TcContext]
+  [waits : (&mut TcTypeWaits)]
+  [module-id : i64]
+  [name : i64]
+  [with-args : i64]
+  [leaf : (&mut i64)]) : bool
+  (unsafe
+    (let
+      [session (tc-context-structural-session ctx)]
+      ;; A template's own name is read in the module that defines the template.
+      [reader : i64
+        (macro-source-module-id
+          (if (macro-hygiene-global-id? session name)
+            (macro-hygiene-global-module-id session name)
+            module-id))]
+      [first : i64
+        (tc_i64_i64_map.get-value-or (& waits.leaves-of-module) reader 0)]
+      [at : i64 first]
+      (while (> at 0)
+        (let
+          [base : i64 (* (- at 1) 7)]
+          (when
+            (and
+              (= (array-ref waits.leaves (+ base 1)) name)
+              (= (array-ref waits.leaves (+ base 2)) with-args))
+            (when
+              (= (array-ref waits.leaves (+ base 6)) 0)
+              (set! (deref leaf) at)
+              (return false))
+            (break))
+          (set! at (array-ref waits.leaves (+ base 3)))))
+      (when
+        (tc-type-wait-resolves?
+          (tc-type-wait-context ctx reader)
+          name
+          (= with-args 1))
+        (return true))
+      (if (> at 0)
+        (set! (array-ref waits.leaves (+ (* (- at 1) 7) 6)) 0)
+        (let
+          [spelled : i64 (tc-type-wait-base-name session name)]
+          [row : (Array i64 7)
+            (array
+              reader
+              name
+              with-args
+              first
+              (tc_i64_i64_map.get-value-or (& waits.leaves-of-name) spelled 0)
+              0
+              0)]
+          (for [word (iterator.range 0 7)]
+            (tc-type-waits-push!
+              waits.owner-arena
+              (&mut waits.leaves)
+              (+ (* waits.leaf-count 7) word)
+              (array-ref row word)))
+          (+= waits.leaf-count 1)
+          (set! at waits.leaf-count)
+          (in-arena
+            (arena.from-raw-handle waits.owner-arena)
+            (tc_i64_i64_map.insert-ref! (&mut waits.leaves-of-module) reader at)
+            (tc_i64_i64_map.insert-ref! (&mut waits.leaves-of-name) spelled at))))
+      (set! (deref leaf) at)
+      false)))
+
+;; File SIGNATURE under every unresolved name of TY, a type that MODULE-ID
+;; reads. True when one of the names resolves, which leaves it filed in part.
+(define (tc-type-wait-file!
+  [ctx : TcContext]
+  [waits : (&mut TcTypeWaits)]
+  [module-id : i64]
+  [signature : i64]
+  [ty : ast.AstType]) : bool
+  (let
+    [name : i64 -1]
+    [with-args : i64 0]
+    (match ty
+      [(Var var) (set! name var)]
+      [(VarArgs var _)
+        (set! name var)
+        (set! with-args 1)]
+      [_
+        (return
+          (ast.ast-type-fold-children
+            ty
+            ast.ty-node-pool-segment-bases
+            tc-type-wait-either
+            false
+            tc-type-wait-file-id!
+            ctx
+            waits
+            module-id
+            signature))])
+    ;; A free name of a macro's output never resolves; settling rewrites it.
+    (when (macro-decl-output-free-name? ctx name) (return false))
+    (let
+      [leaf : i64 0]
+      (when
+        (tc-type-wait-leaf! ctx waits module-id name with-args (&mut leaf))
+        (return true))
+      (unsafe
+        (let
+          [link : i64 (+ (* (- leaf 1) 7) 5)]
+          [row : (Array i64 3)
+            (array
+              signature
+              (array-ref waits.signatures (+ (* signature 4) 3))
+              (array-ref waits.leaves link))]
+          (for [word (iterator.range 0 3)]
+            (tc-type-waits-push!
+              waits.owner-arena
+              (&mut waits.waiters)
+              (+ (* waits.waiter-count 3) word)
+              (array-ref row word)))
+          (+= waits.waiter-count 1)
+          (set! (array-ref waits.leaves link) waits.waiter-count)))
+      false)))
+
+(define (tc-type-wait-either [left : bool] [right : bool]) : bool
+  (or left right))
+
+(define (tc-type-wait-file-id!
+  [ctx : TcContext]
+  [waits : (&mut TcTypeWaits)]
+  [module-id : i64]
+  [signature : i64]
+  [id : i64]) : bool
+  ;; Skip concrete subtrees just as the resolver does, including shared DAGs.
+  (if (=
+    (bit-and
+      (ast.ast-type-segment-bases-flags-get ast.ty-node-pool-segment-bases id)
+      ast.ast-type-flag-has-var)
+    0)
+    false
+    (tc-type-wait-file! ctx waits module-id signature (ast.ty-node-get id))))
+
+;; Resolve SIGNATURE as far as it goes now, and file what still waits.
+(define (tc-type-wait-refile!
+  [ctx : TcContext]
+  [waits : (&mut TcTypeWaits)]
+  [signature : i64]) : unit
+  (unsafe
+    (let
+      [base : i64 (* signature 4)]
+      [layer : (Ptr TcTypeEnvCache)
+        (int->ptr
+          (cast (array-ref waits.signatures base) : u64)
+          : (Ptr TcTypeEnvCache))]
+      [values : (__tl_dyn-array ast.AstType) (deref layer).values]
+      [slot : i64 (array-ref waits.signatures (+ base 1))]
+      [name : i64 (array-ref waits.signatures (+ base 2))]
+      [module-id : i64
+        (if (tc-name-qualified-id? (tc-context-structural-session ctx) name)
+          (tc-qualified-name-module-id name)
+          cbi.compiler-builtin-id-fix-empty)]
+      [binding-ctx : TcContext (tc-type-wait-context ctx module-id)]
+      [done? : bool false]
+      (while (not done?)
+        (set!
+          (array-ref waits.signatures (+ base 3))
+          (+ (array-ref waits.signatures (+ base 3)) 1))
+        (let
+          [before : ast.AstType (array-ref values slot)]
+          (if (and
+            (tc-type-needs-resolution-for-context? ctx (& before))
+            (tc-type-wait-file! ctx waits module-id signature before))
+            (let
+              [after : ast.AstType (tc-resolve-type-ref binding-ctx (& before))]
+              (set! done? (ast.ast-type-eq? before after))
+              (set! (array-ref values slot) after)
+              (cfg
+                compile-profile
+                (compiler-tc-macro-profile-metric-add!
+                  (tc-context-macro-state ctx)
+                  tc-profile-splice-env-reresolve-updates
+                  1)))
+            (set! done? true)))))))
+
+;; Look LEAF up again. When it resolves, so do the signatures that wait for it.
+(define (tc-type-wait-wake-leaf!
+  [ctx : TcContext]
+  [waits : (&mut TcTypeWaits)]
+  [leaf : i64]) : unit
+  (unsafe
+    (let
+      [base : i64 (* (- leaf 1) 7)]
+      (when
+        (or
+          (!= (array-ref waits.leaves (+ base 6)) 0)
+          (not
+            (tc-type-wait-resolves?
+              (tc-type-wait-context ctx (array-ref waits.leaves base))
+              (array-ref waits.leaves (+ base 1))
+              (= (array-ref waits.leaves (+ base 2)) 1))))
+        (return unit))
+      (let
+        [waiter : i64 (array-ref waits.leaves (+ base 5))]
+        (set! (array-ref waits.leaves (+ base 5)) 0)
+        (set! (array-ref waits.leaves (+ base 6)) 1)
+        (while (> waiter 0)
+          (let
+            [row : i64 (* (- waiter 1) 3)]
+            [signature : i64 (array-ref waits.waiters row)]
+            (when
+              (=
+                (array-ref waits.waiters (+ row 1))
+                (array-ref waits.signatures (+ (* signature 4) 3)))
+              (tc-type-wait-refile! ctx waits signature))
+            (set! waiter (array-ref waits.waiters (+ row 2)))))))))
+
+(define (tc-type-waits-see-events!
+  [ctx : TcContext]
+  [waits : (&mut TcTypeWaits)]) : unit
+  (let
+    [data : (MutPtr TcTypeResolutionCacheStateData)
+      (tc-type-resolution-cache-state-ptr
+        (tc-job-state-type-resolution-cache (tc-context-job-state ctx)))]
+    (unsafe
+      (while (or
+        (!= waits.event-epoch (deref data).type-event-epoch)
+        (< waits.event-count (deref data).type-event-count))
+        (if (!= waits.event-epoch (deref data).type-event-epoch)
+          (begin
+            (set! waits.event-epoch (deref data).type-event-epoch)
+            (set! waits.event-count (deref data).type-event-count)
+            (for [leaf (iterator.range 0 waits.leaf-count)]
+              (tc-type-wait-wake-leaf! ctx waits (+ leaf 1))))
+          (let
+            [event : i64 waits.event-count]
+            [id : i64 (array-ref (deref data).type-events (+ event 1))]
+            [module? : bool (= (array-ref (deref data).type-events event) 1)]
+            [leaf : i64
+              (tc_i64_i64_map.get-value-or
+                (if module?
+                  (& waits.leaves-of-module)
+                  (& waits.leaves-of-name))
+                id
+                0)]
+            [link : i64
+              (if module?
+                3
+                4)]
+            (set! waits.event-count (+ event 2))
+            ;; Every row of a splice reports its module; look once.
+            (when
+              (and
+                (< waits.event-count (deref data).type-event-count)
+                (=
+                  (array-ref (deref data).type-events (+ event 2))
+                  (array-ref (deref data).type-events event))
+                (= (array-ref (deref data).type-events (+ event 3)) id))
+              (continue))
+            (while (> leaf 0)
+              (tc-type-wait-wake-leaf! ctx waits leaf)
+              (set! leaf (array-ref waits.leaves (+ (* (- leaf 1) 7) link))))))))))
+
+;; File the signatures of one explicit layer, once. False when it already is.
+(define (tc-type-waits-add-layer!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [layer : i64]) : bool
   (let
     [cache : TcTypeEnvCache
       (unsafe
-        (ptr-read cache-ptr))]
-    [values : (__tl_dyn-array ast.AstType) cache.values]
-    [sidecar : (__tl_dyn-array i64) cache.unsafe-flags]
-    [capacity : i64 (array-length values)]
-    [count : i64 (array-ref sidecar capacity)]
-    [stamp-slot : i64 (- (array-length sidecar) 1)]
-    ;; Captured first: a resolution that itself changes an input leaves the
-    ;; layer stale for the next pass.
-    [generation : i64 tc-top-env-resolution-generation]
-    [read-index : i64 0]
-    [write-index : i64 0]
-    (when (= (array-ref sidecar stamp-slot) generation) (return count))
+        (ptr-read (int->ptr (cast layer : u64) : (Ptr TcTypeEnvCache))))]
+    [words : (__tl_dyn-array i64) cache.unsafe-flags]
+    [capacity : i64 (array-length cache.values)]
+    [count : i64 (array-ref words capacity)]
+    (when (< count 0) (return false))
+    (set! (array-ref words capacity) -1)
     (when
-      (= count 0)
-      (set! (array-ref sidecar stamp-slot) generation)
-      (return 0))
-    ;; Candidate (name-id, value-slot) pairs and plan offsets compact toward
-    ;; opposite ends of the candidate space. The leaf lists between them stay
-    ;; put. Each starts with its exclusive end so a changed signature can reuse
-    ;; its own space.
-    (let
-      [revision-slot : i64 (- stamp-slot 1)]
-      [last-offset : i64 (- revision-slot 1)]
-      [limit : i64 (- revision-slot count)]
-      [cursor : i64 (+ capacity 1 (* count 2))]
-      [owner : TcTypeResolutionCacheState
-        (tc-type-env-type-resolution-cache-state (deref env))]
-      [state : TcTypeResolutionCacheState
-        (tc-job-state-type-resolution-cache (tc-context-job-state ctx))]
-      [pools : ast.AstNodePoolContext (tc-context-type-resolution-pools ctx)]
-      [revision : i64 (ast.ast-node-pool-context-type-live-revision (& pools))]
-      [structural-session : cis.InternStructuralSessionHandle
-        (tc-context-structural-session ctx)]
-      ;; Only the shape survives a splice. A pool switch or truncation
-      ;; changes its process-unique revision. Derive the binding module on
-      ;; every scan and use the full leaf key for every resolution decision.
-      [enabled : bool
-        (and
-          (< cursor limit)
-          (= state.address owner.address)
-          (> revision 0)
-          (= revision (ast.ast-node-pool-reader-type-live-revision))
-          (=
-            (ast.ast-node-pool-context-type-segment-bases pools)
-            ast.ty-node-pool-segment-bases))]
-      [replay : bool
-        (and enabled (= (array-ref sidecar revision-slot) revision))]
-      [last-module-id : i64 -2]
-      [last-binding-ctx : TcContext ctx]
-      ;; Replay skips the recursive predicate that normally binds the job's
-      ;; cache. The next layer classifies new signatures using that binding.
-      (when
-        replay
-        (tc-type-resolution-cache-bind!
-          state
-          revision
-          ast.ty-node-pool-segment-bases))
-      (while (< read-index count)
-        (let
-          [read-base : i64 (+ capacity 1 (* read-index 2))]
-          [name-id : i64 (array-ref sidecar read-base)]
-          [value-slot : i64 (array-ref sidecar (+ read-base 1))]
-          [plan : i64
-            (if replay
-              (array-ref sidecar (- last-offset read-index))
-              0)]
-          (if (and (>= value-slot 0) (< value-slot (array-length values)))
-            (if (or
-              (> plan 0)
-              (tc-type-needs-resolution-for-context?
-                ctx
-                (& (array-ref values value-slot))))
-              (let
-                [target-module-id : i64
-                  (if (tc-name-qualified-id? structural-session name-id)
-                    (let
-                      [module-id : i64 (tc-qualified-name-module-id name-id)]
-                      (if (>= module-id 0)
-                        module-id
-                        -1))
-                    cbi.compiler-builtin-id-fix-empty)]
-                [_ctx-sync : unit
-                  (when
-                    (!= target-module-id last-module-id)
-                    (set! last-module-id target-module-id)
-                    (set!
-                      last-binding-ctx
-                      (cond
-                        [(< target-module-id 0) ctx]
-                        [(= target-module-id cbi.compiler-builtin-id-fix-empty)
-                          (tc-context-with-module-id
-                            ctx
-                            ""
-                            cbi.compiler-builtin-id-fix-empty)]
-                        [else
-                          (tc-context-with-module-id
-                            ctx
-                            (tc-env-key-name-text target-module-id)
-                            target-module-id)])))]
-                ;; Probe in order and rebuild at the first changed leaf.
-                [same : bool
-                  (if (> plan 0)
-                    (tc-top-env-leaves-unchanged?
-                      last-binding-ctx
-                      (& sidecar)
-                      plan)
-                    (tc-type-resolves-to-itself?
-                      last-binding-ctx
-                      (array-ref values value-slot)))]
-                [keep : bool
-                  (or
-                    same
-                    (let
-                      [before : ast.AstType (array-ref values value-slot)]
-                      [after : ast.AstType
-                        (tc-resolve-type-ref last-binding-ctx (& before))]
-                      (unless
-                        (ast.ast-type-eq? before after)
-                        (set! (array-ref values value-slot) after)
-                        (cfg
-                          compile-profile
-                          (compiler-tc-macro-profile-metric-add!
-                            (tc-context-macro-state ctx)
-                            tc-profile-splice-env-reresolve-updates
-                            1)))
-                      (tc-type-needs-resolution-for-context? ctx (& after))))]
-                (cfg
-                  compile-profile
-                  (compiler-tc-macro-profile-metric-add!
-                    (tc-context-macro-state ctx)
-                    tc-profile-splice-env-reresolve-candidates
-                    1))
-                (when
-                  keep
-                  (when
-                    enabled
-                    (cond
-                      [(not replay)
-                        (set!
-                          plan
-                          (tc-top-env-record-leaves!
-                            state
-                            (&mut sidecar)
-                            cursor
-                            limit
-                            (array-ref values value-slot)))
-                        (when (> plan 0) (set! cursor (array-ref sidecar plan)))]
-                      [(and (not same) (> plan 0))
-                        (set!
-                          plan
-                          (tc-top-env-record-leaves!
-                            state
-                            (&mut sidecar)
-                            plan
-                            (array-ref sidecar plan)
-                            (array-ref values value-slot)))]
-                      [else unit])
-                    (when
-                      (or (not replay) (not same) (!= write-index read-index))
-                      (set!
-                        (array-ref sidecar (- last-offset write-index))
-                        plan)))
-                  (when
-                    (!= write-index read-index)
-                    (let
-                      [write-base : i64 (+ capacity 1 (* write-index 2))]
-                      (set! (array-ref sidecar write-base) name-id)
-                      (set! (array-ref sidecar (+ write-base 1)) value-slot)))
-                  (+= write-index 1)))
-              unit)
-            (io.panic
-              (str_cat.str-cat
-                "typecheck: top-env resolution slot out of bounds: "
-                (string.int->string value-slot)
-                " / "
-                (string.int->string (array-length values)))))
-          (set! read-index (+ read-index 1))))
-      (set!
-        (array-ref sidecar revision-slot)
-        (if enabled
-          revision
-          0)))
-    (set! (array-ref sidecar capacity) write-index)
-    (set! (array-ref sidecar stamp-slot) generation)
-    write-index))
+      (> count 0)
+      (let
+        [_table : unit (tc-type-waits-ensure! env.store)]
+        [waits : (&mut env TcTypeWaits) (tc-type-waits-mut (&mut env))]
+        (for [index (iterator.range 0 count)]
+          (unsafe
+            (let
+              [pair : i64 (+ capacity 1 (* index 2))]
+              [signature : i64 waits.signature-count]
+              [row : (Array i64 4)
+                (array
+                  layer
+                  (array-ref words (+ pair 1))
+                  (array-ref words pair)
+                  0)]
+              (for [word (iterator.range 0 4)]
+                (tc-type-waits-push!
+                  waits.owner-arena
+                  (&mut waits.signatures)
+                  (+ (* signature 4) word)
+                  (array-ref row word)))
+              (set! waits.signature-count (+ signature 1))
+              (tc-type-wait-refile! ctx waits signature))))))
+    true))
 
-(define (tc-top-env-reresolve-caches! [ctx : TcContext] [env : TcTypeEnv]) : unit
+;; A splice updates symbols before it updates the type env. Final
+;; nominal/scalar bindings cannot change; only signatures that still contain
+;; Var/VarArgs nodes can. Resolve the ones whose names an event since the last
+;; call may have settled, then file the signatures of the layers added since.
+;; A filed layer's `below` chain is filed too, so the walk stops there.
+(define (tc-top-env-wake-types! [ctx : TcContext] [env : TcTypeEnv]) : unit
+  (cfg
+    compile-profile
+    (compiler-tc-macro-profile-metric-add!
+      (tc-context-macro-state ctx)
+      tc-profile-splice-env-reresolve-calls
+      1))
   (let
-    [store-handle : i64 env.store]
     [head : i64 env.head]
     [done : bool false]
-    (begin
-      (cfg
-        compile-profile
-        (compiler-tc-macro-profile-metric-add!
-          (tc-context-macro-state ctx)
-          tc-profile-splice-env-reresolve-calls
-          1))
-      ;; A batch of consecutive module markers can leave a small raw prefix.
-      ;; Skip it to the first explicit layer, then follow only partial `below`
-      ;; links, exactly like the lookup chain being invalidated.
-      (while (not done)
-        (cond
-          [(= head -1) (set! done true)]
-          [(>= head 0)
-            (set!
-              head
-              (tc-type-env-binding-parent-at
-                (tc-type-env-binding-ptr store-handle head)))]
-          [else
-            (let
-              [cache-ptr : (Ptr TcTypeEnvCache)
+    (when
+      (!= (tc-type-waits-address env.store) 0)
+      (tc-type-waits-see-events! ctx (tc-type-waits-mut (&mut env))))
+    ;; A batch of consecutive module markers can leave a small raw prefix.
+    ;; Skip it to the first explicit layer, then follow only partial `below`
+    ;; links, exactly like the lookup chain being invalidated.
+    (while (not done)
+      (cond
+        [(= head -1) (set! done true)]
+        [(>= head 0)
+          (set!
+            head
+            (tc-type-env-binding-parent-at
+              (tc-type-env-binding-ptr env.store head)))]
+        [else
+          (let
+            [layer : i64 (tc-type-env-cache-index head)]
+            [cache-ptr : (Ptr TcTypeEnvCache)
+              (unsafe
+                (int->ptr (cast layer : u64) : (Ptr TcTypeEnvCache)))]
+            (if (and
+              (tc-type-waits-add-layer! ctx env layer)
+              (unsafe
+                (deref cache-ptr).partial))
+              (set!
+                head
                 (unsafe
-                  (int->ptr
-                    (cast (tc-type-env-cache-index head) : u64)
-                    : (Ptr TcTypeEnvCache)))]
-              [cache : TcTypeEnvCache
-                (unsafe
-                  (ptr-read (ptr-cast cache-ptr : (Ptr TcTypeEnvCache))))]
-              (tc-top-env-reresolve-cache-node! ctx (& env) cache-ptr)
-              (if cache.partial
-                (set! head cache.below)
-                (set! done true)))])))
-    (tc-pending-globals-reresolve! ctx env)))
+                  (deref cache-ptr).below))
+              (set! done true)))])))
+  (tc-pending-globals-reresolve! ctx env))
 
 (define (tc-extend-top-env-for-splice-paths
   [ctx : TcContext]
@@ -156318,7 +156409,7 @@
   [module : String]
   [module-id : i64]) : ResultTcEnv
   (tc-job-state-clear-top-env-error-diag! (tc-context-job-state ctx))
-  (tc-top-env-reresolve-caches! ctx base-env)
+  (tc-top-env-wake-types! ctx base-env)
   (let
     [start-slot : i64 (tc-pending-globals-count base-env)]
     [_pause : bool (tc-pending-globals-set-ready! base-env false)]
@@ -156638,7 +156729,7 @@
         ;; The marker records a named lazy-import surface before old
         ;; unresolved signatures are revisited. The combined summary
         ;; + marker prefix is then cached once.
-        (tc-top-env-reresolve-caches! ctx marker-env)
+        (tc-top-env-wake-types! ctx marker-env)
         (let
           [out : TcTypeEnv (tc-env-with-cache-layer-over-explicit marker-env)]
           (tc-pending-globals-resolve-range! ctx out 0 0 start-slot)))]))
@@ -156731,6 +156822,7 @@
     ;; its independent invalidation, including flat-program indexes on fallback.
     (unless
       reuse-segmented?
+      (tc-type-event! cur-ctx AnyType)
       (tc-module-decl-index-reset! state)
       (tc-program-enum-index-reset!))
     (if alias-retained?
@@ -159021,7 +159113,10 @@
     ;; of megabytes of obsolete persistent-env bindings.
     [cur-materialize-seen : sym_i64_env.SymI64Env initial-materialize-seen]
     ;; A new walk resolves over a new program: no earlier stamp may hold.
-    [_resolution-inputs : unit (tc-top-env-resolution-inputs-changed!)]
+    [_resolution-inputs : unit
+      (begin
+        (tc-top-env-resolution-inputs-changed!)
+        (tc-type-event! ctx AnyType))]
     [walk-state : TcJobState (tc-context-job-state ctx)]
     [macro-state : TcMacroState (tc-job-state-macro-state walk-state)]
     [_entry : unit
@@ -159383,7 +159478,7 @@
                                             (cfg
                                               compile-profile
                                               (compiler-tc-walk-reresolve-start!))
-                                            (tc-top-env-reresolve-caches!
+                                            (tc-top-env-wake-types!
                                               cur-ctx
                                               next-top-env)
                                             (cfg
