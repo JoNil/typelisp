@@ -249,46 +249,51 @@
   (ci.intern-source-name-session-handle-session
     (ci.InternSourceNameSessionHandle handle.address)))
 
+(defmacro (intern-session-handle-ptr [handle : Expr]) : (Ptr
+    ci.InternSourceNameSession)
+  `(unsafe
+    (int->ptr
+      (cast (__tl-project-field-name ,handle "address") : u64)
+      : (Ptr ci.InternSourceNameSession))))
+
 (defmacro (intern-session-ptr-valid? [session-ptr : Expr]) : bool
   `(let
-    [session : ci.InternSourceNameSession
+    [sp : (Ptr ci.InternSourceNameSession) ,session-ptr]
+    [core-addr : u64
       (unsafe
-        (ptr-read ,session-ptr))]
+        (deref sp).core-address)]
+    [core-ptr : (Ptr ci.CompilerInternCore)
+      (ci.intern-core-address-ptr core-addr)]
     (and
       (=
-        (ci.intern-core-address-i64-cell-read
-          session.core-address
-          table-id-cell)
-        session.table-id)
+        (unsafe
+          (deref core-ptr).table-id)
+        (unsafe
+          (deref sp).table-id))
+      (or
+        (=
+          (unsafe
+            (deref core-ptr).reset-generation)
+          (unsafe
+            (deref sp).reset-generation))
+        (unsafe
+          (deref sp).reset-generation-snapshotted))
       (=
-        (if session.reset-generation-snapshotted
-          session.reset-generation
-          (ci.intern-core-address-i64-cell-read
-            session.core-address
-            reset-generation-cell))
-        session.reset-generation)
-      (=
-        (ci.intern-core-address-structural-field session.core-address owner)
-        session.structural-owner))))
+        (ci.intern-core-address-structural-field core-addr owner)
+        (unsafe
+          (deref sp).structural-owner)))))
 
 (define (intern-structural-session-valid?
   [handle : InternStructuralSessionHandle]) : bool
   (if (<= handle.address 0)
     false
-    (let
-      [session-ptr : (Ptr ci.InternSourceNameSession)
-        (unsafe
-          (int->ptr
-            (cast handle.address : u64)
-            : (Ptr ci.InternSourceNameSession)))]
-      (intern-session-ptr-valid? session-ptr))))
+    (intern-session-ptr-valid? (intern-session-handle-ptr handle))))
 
 (define (intern-structural-session-owner
   [handle : InternStructuralSessionHandle]) : i64
   (if (> handle.address 0)
-    (__tl-project-field
-      (intern-structural-session-handle-session handle)
-      structural-owner)
+    (unsafe
+      (deref (intern-session-handle-ptr handle)).structural-owner)
     -1))
 
 (defmacro (intern-structural-session-current-reset-generation [handle : Expr]) : i64
@@ -296,13 +301,14 @@
     [current-handle : InternStructuralSessionHandle ,handle]
     (if (> current-handle.address 0)
       (let
-        [session : ci.InternSourceNameSession
-          (intern-structural-session-handle-session current-handle)]
-        (if session.reset-generation-snapshotted
-          session.reset-generation
-          (ci.intern-core-address-i64-cell-read
-            session.core-address
-            reset-generation-cell)))
+        [sp : (Ptr ci.InternSourceNameSession)
+          (intern-session-handle-ptr current-handle)]
+        (if (unsafe
+          (deref sp).reset-generation-snapshotted)
+          (unsafe
+            (deref sp).reset-generation)
+          (unsafe
+            (deref (ci.intern-core-address-ptr (deref sp).core-address)).reset-generation)))
       -1)))
 
 ;; Match a durable stamp against the live generation without copying the
@@ -314,18 +320,42 @@
   (and
     (> handle.address 0)
     (let
-      [session : ci.InternSourceNameSession
-        (intern-structural-session-handle-session handle)]
+      [sp : (Ptr ci.InternSourceNameSession) (intern-session-handle-ptr handle)]
       (and
-        (= session.structural-owner owner)
-        (= session.reset-generation generation)
         (=
-          (if session.reset-generation-snapshotted
-            session.reset-generation
-            (ci.intern-core-address-i64-cell-read
-              session.core-address
-              reset-generation-cell))
-          generation)))))
+          (unsafe
+            (deref sp).structural-owner)
+          owner)
+        (=
+          (unsafe
+            (deref sp).reset-generation)
+          generation)
+        (or
+          (unsafe
+            (deref sp).reset-generation-snapshotted)
+          (=
+            (unsafe
+              (deref (ci.intern-core-address-ptr (deref sp).core-address)).reset-generation)
+            generation))))))
+
+(defmacro (intern-session-ptr-active-valid? [session-ptr : Expr]) : bool
+  `(let
+    [sp : (Ptr ci.InternSourceNameSession) ,session-ptr]
+    [core-ptr : (Ptr ci.CompilerInternCore) (ci.intern-active-core-ptr)]
+    (and
+      (=
+        (unsafe
+          (deref core-ptr).table-id)
+        (unsafe
+          (deref sp).table-id))
+      (or
+        (=
+          (unsafe
+            (deref core-ptr).reset-generation)
+          (unsafe
+            (deref sp).reset-generation))
+        (unsafe
+          (deref sp).reset-generation-snapshotted)))))
 
 (define (intern-structural-session-key
   [handle : InternStructuralSessionHandle]
@@ -337,36 +367,27 @@
     (abort.compiler-abort
       "tl: compiler_intern_state.intern-structural-session-key: invalid structural session handle or kind\n")
     (let
-      [session : ci.InternSourceNameSession
-        (intern-structural-session-handle-session handle)]
+      [sp : (Ptr ci.InternSourceNameSession) (intern-session-handle-ptr handle)]
+      [active? : bool
+        (ci.intern-active-structural-session?
+          (unsafe
+            (deref sp).structural-owner))]
       (unless
-        (and
-          (=
-            (ci.intern-core-address-i64-cell-read
-              session.core-address
-              table-id-cell)
-            session.table-id)
-          (=
-            (if session.reset-generation-snapshotted
-              session.reset-generation
-              (ci.intern-core-address-i64-cell-read
-                session.core-address
-                reset-generation-cell))
-            session.reset-generation)
-          (=
-            (ci.intern-core-address-structural-field session.core-address owner)
-            session.structural-owner))
+        (if active?
+          (intern-session-ptr-active-valid? sp)
+          (intern-session-ptr-valid? sp))
         (abort.compiler-abort
           "tl: compiler_intern_state.intern-structural-session-key: stale structural session table or generation\n"))
-      (let
-        [raw : i64
-          (ci.intern-source-name-session-structural-table-intern!
-            (& session)
-            kind
-            left-id
-            middle-id
-            right-id)]
-        (InternStructuralKey raw)))))
+      (InternStructuralKey
+        (ci.intern-structural-table-intern-slot-valid
+          (if active?
+            ci.intern-active-core-slot
+            (unsafe
+              (deref sp).core-slot))
+          kind
+          left-id
+          middle-id
+          right-id)))))
 
 (define (intern-structural-session-composite-pair-key
   [handle : InternStructuralSessionHandle]
@@ -375,23 +396,16 @@
   (if (<= handle.address 0)
     (abort.compiler-abort
       "tl: compiler_intern_state.intern-structural-session-composite-pair-key: invalid structural session handle\n")
-    (let
-      [session-ptr : (Ptr ci.InternSourceNameSession)
-        (unsafe
-          (int->ptr
-            (cast handle.address : u64)
-            : (Ptr ci.InternSourceNameSession)))]
-      [structural-owner : i64
-        (unsafe
-          (__tl-project-field (ptr-read session-ptr) structural-owner))]
-      (if (ci.intern-active-structural-session? structural-owner)
-        (InternStructuralKey (ci.intern-composite-pair-id left-id right-id))
-        (intern-structural-session-key
-          handle
-          (ci.intern-structural-kind-pair)
-          left-id
-          0
-          right-id)))))
+    (if (ci.intern-active-structural-session?
+      (unsafe
+        (deref (intern-session-handle-ptr handle)).structural-owner))
+      (InternStructuralKey (ci.intern-composite-pair-id left-id right-id))
+      (intern-structural-session-key
+        handle
+        (ci.intern-structural-kind-pair)
+        left-id
+        0
+        right-id))))
 
 (define (intern-structural-session-composite-triple-key
   [handle : InternStructuralSessionHandle]
@@ -401,24 +415,17 @@
   (if (<= handle.address 0)
     (abort.compiler-abort
       "tl: compiler_intern_state.intern-structural-session-composite-triple-key: invalid structural session handle\n")
-    (let
-      [session-ptr : (Ptr ci.InternSourceNameSession)
-        (unsafe
-          (int->ptr
-            (cast handle.address : u64)
-            : (Ptr ci.InternSourceNameSession)))]
-      [structural-owner : i64
-        (unsafe
-          (__tl-project-field (ptr-read session-ptr) structural-owner))]
-      (if (ci.intern-active-structural-session? structural-owner)
-        (InternStructuralKey
-          (ci.intern-composite-triple-id left-id middle-id right-id))
-        (intern-structural-session-key
-          handle
-          (ci.intern-structural-kind-triple)
-          left-id
-          middle-id
-          right-id)))))
+    (if (ci.intern-active-structural-session?
+      (unsafe
+        (deref (intern-session-handle-ptr handle)).structural-owner))
+      (InternStructuralKey
+        (ci.intern-composite-triple-id left-id middle-id right-id))
+      (intern-structural-session-key
+        handle
+        (ci.intern-structural-kind-triple)
+        left-id
+        middle-id
+        right-id))))
 
 (define (intern-structural-session-find-composite-triple-raw
   [handle : InternStructuralSessionHandle]
@@ -430,12 +437,12 @@
     (abort.compiler-abort
       "tl: compiler_intern_state.intern-structural-session-find-composite-triple-raw: invalid or stale structural session\n"))
   (let
-    [session : ci.InternSourceNameSession
-      (intern-structural-session-handle-session handle)]
+    [sp : (Ptr ci.InternSourceNameSession) (intern-session-handle-ptr handle)]
     (if (and
-      (ci.intern-active-structural-session? session.structural-owner)
-      (= session.table-id (ci.intern-active-table-id))
-      (= session.reset-generation (ci.intern-generation)))
+      (ci.intern-active-structural-session?
+        (unsafe
+          (deref sp).structural-owner))
+      (intern-session-ptr-active-valid? sp))
       (let
         [fast-raw : i64
           (ci.intern-active-triple-fast-cache-find-raw
@@ -444,34 +451,33 @@
             right-id)]
         (when (> fast-raw 0) (return fast-raw)))
       (unless
-        (and
-          (=
-            (ci.intern-core-address-i64-cell-read
-              session.core-address
-              table-id-cell)
-            session.table-id)
-          (=
-            (if session.reset-generation-snapshotted
-              session.reset-generation
-              (ci.intern-core-address-i64-cell-read
-                session.core-address
-                reset-generation-cell))
-            session.reset-generation)
-          (=
-            (ci.intern-core-address-structural-field session.core-address owner)
-            session.structural-owner))
+        (intern-session-ptr-valid? sp)
         (abort.compiler-abort
           "tl: compiler_intern_state.intern-structural-session-find-composite-triple-raw: invalid or stale structural session\n")))
     (let
-      [probe : ci.InternStructuralProbe
-        (ci.intern-source-name-session-structural-table-probe
-          (& session)
+      [table-ptr : (Ptr ci.InternStructuralTable)
+        (unsafe
+          (ptr-cast
+            (__tl_array-data
+              (array-ref
+                (array-ref
+                  ci.intern-core-slots
+                  (unsafe
+                    (deref sp).core-slot))
+                0).structural-table-cell)
+            : (Ptr ci.InternStructuralTable)))]
+      [found : i64
+        (ci.intern-structural-table-find-index-unchecked
+          table-ptr
           (ci.intern-structural-kind-triple)
           left-id
           middle-id
           right-id)]
-      (if (>= probe.found 0)
-        (ci.intern-structural-raw-for-index probe.owner probe.found)
+      (if (>= found 0)
+        (ci.intern-structural-raw-for-index
+          (unsafe
+            (deref table-ptr).owner)
+          found)
         -1))))
 
 (define (intern-structural-session-key-owned?
@@ -481,22 +487,30 @@
   ;; AST/name fields. Reject them before dereferencing the session; kind
   ;; and components for every possible table handle still come from its owned
   ;; record rather than a numeric subrange.
-  (if (< (intern-structural-key-raw key) (ci.intern-structural-key-base))
+  (if (or
+    (< (intern-structural-key-raw key) (ci.intern-structural-key-base))
+    (<= handle.address 0))
     false
-    (if (not (intern-structural-session-valid? handle))
-      false
-      (let
-        [session : ci.InternSourceNameSession
-          (intern-structural-session-handle-session handle)]
-        [table-len : i64
-          (ci.intern-core-address-structural-field session.core-address len)]
-        [raw : i64 (intern-structural-key-raw key)]
-        [prefix : i64
-          (+
-            (ci.intern-structural-key-base)
-            (* session.structural-owner (ci.intern-structural-key-owner-stride)))]
-        [encoded-index : i64 (- raw prefix)]
-        (and (> encoded-index 0) (<= encoded-index table-len))))))
+    (let
+      [sp : (Ptr ci.InternSourceNameSession) (intern-session-handle-ptr handle)]
+      (if (not (intern-session-ptr-valid? sp))
+        false
+        (let
+          [table-len : i64
+            (ci.intern-core-address-structural-field
+              (unsafe
+                (deref sp).core-address)
+              len)]
+          [raw : i64 (intern-structural-key-raw key)]
+          [prefix : i64
+            (+
+              (ci.intern-structural-key-base)
+              (*
+                (unsafe
+                  (deref sp).structural-owner)
+                (ci.intern-structural-key-owner-stride)))]
+          [encoded-index : i64 (- raw prefix)]
+          (and (> encoded-index 0) (<= encoded-index table-len)))))))
 
 (define (intern-structural-session-key-index [key : InternStructuralKey]) : i64
   (-
@@ -508,28 +522,56 @@
 (define (intern-structural-session-record-for-raw
   [handle : InternStructuralSessionHandle]
   [raw : i64]) : InternMaybeStructuralRecord
-  ;; This is the pervasive mixed-name boundary. The session handle is compact,
-  ;; so its fields stay in registers across the one table-owner check.
+  ;; This is the pervasive mixed-name boundary. Read structural-owner directly
+  ;; via pointer and load the active entry once on the hot path.
   (if (or (< raw (ci.intern-structural-key-base)) (<= handle.address 0))
     No
     (let
-      [session : ci.InternSourceNameSession
-        (intern-structural-session-handle-session handle)]
-      [structural-owner : i64 session.structural-owner]
+      [sp : (Ptr ci.InternSourceNameSession) (intern-session-handle-ptr handle)]
+      [structural-owner : i64
+        (unsafe
+          (deref sp).structural-owner)]
       (if (ci.intern-active-structural-session? structural-owner)
         (let
-          [kind : i64 (ci.intern-active-structural-record-kind-or raw -1)]
-          (if (< kind 0)
-            No
-            (Some
-              (InternStructuralRecord
-                kind
-                (ci.intern-composite-left-id-unchecked raw)
-                (ci.intern-composite-middle-id-unchecked raw)
-                (ci.intern-composite-right-id-unchecked raw)))))
+          [core-ptr : (Ptr ci.CompilerInternCore) (ci.intern-active-core-ptr)]
+          [idx : i64
+            (-
+              raw
+              (unsafe
+                (deref core-ptr).active-structural-first-raw))]
+          (if (<
+            (cast idx : u64)
+            (cast
+              (unsafe
+                (deref core-ptr).active-structural-len)
+              : u64))
+            (let
+              [entry-ptr : (Ptr ci.InternStructuralEntry)
+                (ci.intern-active-structural-entry-ptr
+                  ci.intern-active-structural-entries-address
+                  idx)]
+              (Some
+                (InternStructuralRecord
+                  (cast
+                    (unsafe
+                      (deref entry-ptr).kind)
+                    : i64)
+                  (unsafe
+                    (deref entry-ptr).left)
+                  (unsafe
+                    (deref entry-ptr).middle)
+                  (unsafe
+                    (deref entry-ptr).right))))
+            No))
         (let
           [core
-            (& (array-ref (array-ref ci.intern-core-slots session.core-slot) 0))]
+            (&
+              (array-ref
+                (array-ref
+                  ci.intern-core-slots
+                  (unsafe
+                    (deref sp).core-slot))
+                0))]
           [table (& (array-ref core.structural-table-cell 0))]
           [table-owner : i64 table.owner]
           [table-len : i64 table.len]
@@ -565,11 +607,10 @@
   [handle : InternStructuralSessionHandle]
   [raw : i64]) : String
   (let
-    [session : ci.InternSourceNameSession
-      (intern-structural-session-handle-session handle)]
     [rendered-names-address : u64
       (ci.intern-core-address-structural-rendered-names-address
-        session.core-address)]
+        (unsafe
+          (deref (intern-session-handle-ptr handle)).core-address))]
     [index : i64 (- (bit-and raw (ci.intern-structural-key-index-mask)) 1)]
     (unsafe
       (ptr-read
@@ -585,12 +626,13 @@
     (if (> (ci.intern-private-string-length cached) 0)
       cached
       (let
-        [session : ci.InternSourceNameSession
-          (intern-structural-session-handle-session handle)]
+        [core-slot : i64
+          (unsafe
+            (deref (intern-session-handle-ptr handle)).core-slot)]
         [table
           (&
             (array-ref
-              (array-ref (array-ref ci.intern-core-slots session.core-slot) 0).structural-table-cell
+              (array-ref (array-ref ci.intern-core-slots core-slot) 0).structural-table-cell
               0))]
         [rendered-names-address : u64
           (ci.intern-i64-array-address
@@ -629,15 +671,20 @@
             (int->ptr
               (cast kind-session-address : u64)
               : (Ptr ci.InternSourceNameSession)))]
-        [session : ci.InternSourceNameSession
+        [structural-owner : i64
           (unsafe
-            (ptr-read session-ptr))]
-        (if (ci.intern-active-structural-session? session.structural-owner)
+            (deref session-ptr).structural-owner)]
+        (if (ci.intern-active-structural-session? structural-owner)
           (ci.intern-active-structural-record-kind-or kind-raw kind-fallback)
           (let
             [core
               (&
-                (array-ref (array-ref ci.intern-core-slots session.core-slot) 0))]
+                (array-ref
+                  (array-ref
+                    ci.intern-core-slots
+                    (unsafe
+                      (deref session-ptr).core-slot))
+                  0))]
             [table (& (array-ref core.structural-table-cell 0))]
             [table-owner : i64 table.owner]
             [table-len : i64 table.len]
@@ -646,11 +693,9 @@
                 kind-raw
                 (+
                   (ci.intern-structural-key-base)
-                  (*
-                    session.structural-owner
-                    (ci.intern-structural-key-owner-stride))))]
+                  (* structural-owner (ci.intern-structural-key-owner-stride))))]
             (if (or
-              (not (= table-owner session.structural-owner))
+              (not (= table-owner structural-owner))
               (<= encoded-index 0)
               (> encoded-index table-len))
               kind-fallback
@@ -660,30 +705,37 @@
   [handle : InternStructuralSessionHandle]
   [source-name-id : i64]) : bool
   (and
-    (intern-structural-session-valid? handle)
-    (>= source-name-id 0)
-    (<
-      source-name-id
-      (ci.intern-source-name-session-handle-capacity
-        (intern-structural-session-handle-source-names handle)))))
+    (ci.intern-renderable-id? source-name-id)
+    (intern-structural-session-valid? handle)))
 
 (define (intern-structural-session-template-source-identity
   [handle : InternStructuralSessionHandle]
   [source-name-id : i64]) : InternTemplateSourceIdentity
-  (if (not
-    (intern-structural-session-source-name-component-valid?
-      handle
-      source-name-id))
+  (if (or (<= handle.address 0) (not (ci.intern-renderable-id? source-name-id)))
     (abort.compiler-abort
       "tl: compiler_intern_state.intern-structural-session-template-source-identity: invalid template source name component\n")
-    (InternTemplateSourceIdentity
-      (intern-structural-key-raw
-        (intern-structural-session-key
-          handle
-          (ci.intern-structural-kind-template-source)
-          0
-          0
-          source-name-id)))))
+    (let
+      [sp : (Ptr ci.InternSourceNameSession) (intern-session-handle-ptr handle)]
+      [active? : bool
+        (ci.intern-active-structural-session?
+          (unsafe
+            (deref sp).structural-owner))]
+      (unless
+        (if active?
+          (intern-session-ptr-active-valid? sp)
+          (intern-session-ptr-valid? sp))
+        (abort.compiler-abort
+          "tl: compiler_intern_state.intern-structural-session-template-source-identity: invalid template source name component\n"))
+      (InternTemplateSourceIdentity
+        (if active?
+          (ci.intern-template-source-id source-name-id)
+          (intern-structural-key-raw
+            (intern-structural-session-key
+              handle
+              (ci.intern-structural-kind-template-source)
+              0
+              0
+              source-name-id)))))))
 
 (define (intern-structural-session-template-source-record
   [handle : InternStructuralSessionHandle]
@@ -697,23 +749,16 @@
         (= record.kind (ci.intern-structural-kind-template-source))
         (= record.left-id 0)
         (= record.middle-id 0)
-        (intern-structural-session-source-name-component-valid?
-          handle
-          record.right-id))
+        (ci.intern-renderable-id? record.right-id))
         (Some (InternTemplateSourceRecord record.right-id))
         No)]))
 
 (define (intern-structural-session-template-source-record-for-raw
   [handle : InternStructuralSessionHandle]
   [raw : i64]) : InternMaybeTemplateSourceRecord
-  (if (not
-    (=
-      (intern-structural-session-record-kind-for-structural-or handle raw -1)
-      (ci.intern-structural-kind-template-source)))
-    No
-    (intern-structural-session-template-source-record
-      handle
-      (InternTemplateSourceIdentity raw))))
+  (intern-structural-session-template-source-record
+    handle
+    (InternTemplateSourceIdentity raw)))
 
 (define (intern-structural-session-template-source-id?
   [handle : InternStructuralSessionHandle]
@@ -763,23 +808,16 @@
         (= record.kind (ci.intern-structural-kind-fresh-local))
         (>= record.left-id 0)
         (= record.middle-id 0)
-        (intern-structural-session-source-name-component-valid?
-          handle
-          record.right-id))
+        (ci.intern-renderable-id? record.right-id))
         (Some (InternFreshLocalRecord record.left-id record.right-id))
         No)]))
 
 (define (intern-structural-session-fresh-local-record-for-raw
   [handle : InternStructuralSessionHandle]
   [raw : i64]) : InternMaybeFreshLocalRecord
-  (if (not
-    (=
-      (intern-structural-session-record-kind-for-structural-or handle raw -1)
-      (ci.intern-structural-kind-fresh-local)))
-    No
-    (intern-structural-session-fresh-local-record
-      handle
-      (InternFreshLocalIdentity raw))))
+  (intern-structural-session-fresh-local-record
+    handle
+    (InternFreshLocalIdentity raw)))
 
 (define (intern-structural-session-fresh-local-id?
   [handle : InternStructuralSessionHandle]
@@ -928,6 +966,34 @@
         -1)]
     [(No) -1]))
 
+(define (intern-macro-global-record-from-fields
+  [role : i64]
+  [definition-module-id : i64]
+  [source-name-id : i64]) : InternMaybeMacroGlobalRecord
+  (cond
+    [(= role 0)
+      (Some
+        (InternMacroGlobalRecord Legacy definition-module-id source-name-id))]
+    [(= role 1)
+      (Some
+        (InternMacroGlobalRecord Context definition-module-id source-name-id))]
+    [(= role 2)
+      (Some
+        (InternMacroGlobalRecord Reflected definition-module-id source-name-id))]
+    [(= role 3)
+      (Some
+        (InternMacroGlobalRecord
+          ReflectedDeclaration
+          definition-module-id
+          source-name-id))]
+    [(= role 4)
+      (Some
+        (InternMacroGlobalRecord
+          RuntimePrivateIntrinsic
+          definition-module-id
+          source-name-id))]
+    [else No]))
+
 (define (intern-structural-session-macro-global-record
   [handle : InternStructuralSessionHandle]
   [identity : InternMacroGlobalIdentity]) : InternMaybeMacroGlobalRecord
@@ -935,95 +1001,51 @@
     [raw : i64 (intern-macro-global-identity-raw identity)]
     (if (or (< raw (ci.intern-structural-key-base)) (<= handle.address 0))
       No
-      (let
-        [session-ptr : (Ptr ci.InternSourceNameSession)
-          (unsafe
-            (int->ptr
-              (cast handle.address : u64)
-              : (Ptr ci.InternSourceNameSession)))]
-        [structural-owner : i64
-          (unsafe
-            (__tl-project-field (ptr-read session-ptr) structural-owner))]
-        (if (ci.intern-active-structural-session? structural-owner)
-          (let
-            [kind : i64 (ci.intern-active-structural-record-kind-or raw -1)]
-            (if (not (= kind (ci.intern-structural-kind-macro-global)))
-              No
-              (let
-                [role : i64 (ci.intern-composite-left-id-unchecked raw)]
-                [definition-module-id : i64
-                  (ci.intern-composite-middle-id-unchecked raw)]
-                [source-name-id : i64
-                  (ci.intern-composite-right-id-unchecked raw)]
-                (cond
-                  [(= role 0)
-                    (Some
-                      (InternMacroGlobalRecord
-                        Legacy
-                        definition-module-id
-                        source-name-id))]
-                  [(= role 1)
-                    (Some
-                      (InternMacroGlobalRecord
-                        Context
-                        definition-module-id
-                        source-name-id))]
-                  [(= role 2)
-                    (Some
-                      (InternMacroGlobalRecord
-                        Reflected
-                        definition-module-id
-                        source-name-id))]
-                  [(= role 3)
-                    (Some
-                      (InternMacroGlobalRecord
-                        ReflectedDeclaration
-                        definition-module-id
-                        source-name-id))]
-                  [(= role 4)
-                    (Some
-                      (InternMacroGlobalRecord
-                        RuntimePrivateIntrinsic
-                        definition-module-id
-                        source-name-id))]
-                  [else No]))))
-          (match (intern-structural-session-record-for-raw handle raw)
-            [(No) No]
-            [(Some record)
-              (if (not (= record.kind (ci.intern-structural-kind-macro-global)))
-                No
-                (cond
-                  [(= record.left-id 0)
-                    (Some
-                      (InternMacroGlobalRecord
-                        Legacy
-                        record.middle-id
-                        record.right-id))]
-                  [(= record.left-id 1)
-                    (Some
-                      (InternMacroGlobalRecord
-                        Context
-                        record.middle-id
-                        record.right-id))]
-                  [(= record.left-id 2)
-                    (Some
-                      (InternMacroGlobalRecord
-                        Reflected
-                        record.middle-id
-                        record.right-id))]
-                  [(= record.left-id 3)
-                    (Some
-                      (InternMacroGlobalRecord
-                        ReflectedDeclaration
-                        record.middle-id
-                        record.right-id))]
-                  [(= record.left-id 4)
-                    (Some
-                      (InternMacroGlobalRecord
-                        RuntimePrivateIntrinsic
-                        record.middle-id
-                        record.right-id))]
-                  [else No]))]))))))
+      (if (ci.intern-active-structural-session?
+        (unsafe
+          (deref (intern-session-handle-ptr handle)).structural-owner))
+        (let
+          [core-ptr : (Ptr ci.CompilerInternCore) (ci.intern-active-core-ptr)]
+          [idx : i64
+            (-
+              raw
+              (unsafe
+                (deref core-ptr).active-structural-first-raw))]
+          (if (<
+            (cast idx : u64)
+            (cast
+              (unsafe
+                (deref core-ptr).active-structural-len)
+              : u64))
+            (let
+              [entry-ptr : (Ptr ci.InternStructuralEntry)
+                (ci.intern-active-structural-entry-ptr
+                  ci.intern-active-structural-entries-address
+                  idx)]
+              (if (=
+                (cast
+                  (unsafe
+                    (deref entry-ptr).kind)
+                  : i64)
+                (ci.intern-structural-kind-macro-global))
+                (intern-macro-global-record-from-fields
+                  (unsafe
+                    (deref entry-ptr).left)
+                  (unsafe
+                    (deref entry-ptr).middle)
+                  (unsafe
+                    (deref entry-ptr).right))
+                No))
+            No))
+        (match (intern-structural-session-record-for-raw handle raw)
+          [(No) No]
+          [(Some record)
+            (if (= record.kind (ci.intern-structural-kind-macro-global))
+              (intern-macro-global-record-from-fields
+                record.left-id
+                record.middle-id
+                record.right-id)
+              No)])))))
 
 (defmacro (intern-structural-session-macro-global-record-for-raw
   [handle : Expr]
@@ -1082,14 +1104,9 @@
 (define (intern-structural-session-macro-local-record-for-raw
   [handle : InternStructuralSessionHandle]
   [raw : i64]) : InternMaybeMacroLocalRecord
-  (if (not
-    (=
-      (intern-structural-session-record-kind-for-structural-or handle raw -1)
-      (ci.intern-structural-kind-macro-local)))
-    No
-    (intern-structural-session-macro-local-record
-      handle
-      (InternMacroLocalIdentity raw))))
+  (intern-structural-session-macro-local-record
+    handle
+    (InternMacroLocalIdentity raw)))
 
 (define (intern-structural-session-lower-private-identity-for-components
   [handle : InternStructuralSessionHandle]
@@ -1322,56 +1339,46 @@
   [handle : InternStructuralSessionHandle]
   [raw : i64]
   [fallback : i64]) : i64
-  (let
-    [direct : i64 (ci.intern-syntax-source-name-id-or raw -1)]
-    (if (>= direct 0)
-      direct
-      (if (<= handle.address 0)
-        (ci.intern-active-syntax-source-name-id-or raw false fallback)
-        ;; Decode the mixed structural id once. Trying each typed decoder in
-        ;; sequence repeated the same owner/table proof up to four times on this
-        ;; compiler-wide render path. Family-specific validation stays here;
-        ;; macro locals alone need one additional lookup to prove their nested
-        ;; definition identity.
-        (match (intern-structural-session-record-for-raw handle raw)
-          [(No) fallback]
-          [(Some record)
-            (cond
-              [(= record.kind (ci.intern-structural-kind-template-source))
-                (if (and
-                  (= record.left-id 0)
-                  (= record.middle-id 0)
-                  (>= record.right-id 0)
-                  (<
-                    record.right-id
-                    (ci.intern-source-name-session-handle-capacity
-                      (intern-structural-session-handle-source-names handle))))
-                  record.right-id
-                  fallback)]
-              [(= record.kind (ci.intern-structural-kind-fresh-local))
-                (if (and
-                  (>= record.left-id 0)
-                  (= record.middle-id 0)
-                  (>= record.right-id 0)
-                  (<
-                    record.right-id
-                    (ci.intern-source-name-session-handle-capacity
-                      (intern-structural-session-handle-source-names handle))))
-                  record.right-id
-                  fallback)]
-              [(= record.kind (ci.intern-structural-kind-macro-global))
-                (if (and (>= record.left-id 0) (<= record.left-id 4))
-                  record.right-id
-                  fallback)]
-              [(= record.kind (ci.intern-structural-kind-macro-local))
-                (match (intern-structural-session-macro-definition-record
-                  handle
-                  (InternMacroDefinitionIdentity record.left-id))
-                  [(Some _) record.right-id]
-                  [(No) fallback])]
-              [(= record.kind (ci.intern-structural-kind-expression-name))
-                record.right-id]
-              [else fallback])])))))
+  (if (ci.intern-renderable-id? raw)
+    raw
+    (if (<= handle.address 0)
+      (ci.intern-active-syntax-source-name-id-or raw false fallback)
+      ;; Decode the mixed structural id once. Trying each typed decoder in
+      ;; sequence repeated the same owner/table proof up to four times on this
+      ;; compiler-wide render path. Family-specific validation stays here;
+      ;; macro locals alone need one additional lookup to prove their nested
+      ;; definition identity.
+      (match (intern-structural-session-record-for-raw handle raw)
+        [(No) fallback]
+        [(Some record)
+          (cond
+            [(= record.kind (ci.intern-structural-kind-template-source))
+              (if (and
+                (= record.left-id 0)
+                (= record.middle-id 0)
+                (ci.intern-renderable-id? record.right-id))
+                record.right-id
+                fallback)]
+            [(= record.kind (ci.intern-structural-kind-fresh-local))
+              (if (and
+                (>= record.left-id 0)
+                (= record.middle-id 0)
+                (ci.intern-renderable-id? record.right-id))
+                record.right-id
+                fallback)]
+            [(= record.kind (ci.intern-structural-kind-macro-global))
+              (if (and (>= record.left-id 0) (<= record.left-id 4))
+                record.right-id
+                fallback)]
+            [(= record.kind (ci.intern-structural-kind-macro-local))
+              (match (intern-structural-session-macro-definition-record
+                handle
+                (InternMacroDefinitionIdentity record.left-id))
+                [(Some _) record.right-id]
+                [(No) fallback])]
+            [(= record.kind (ci.intern-structural-kind-expression-name))
+              record.right-id]
+            [else fallback])]))))
 
 (define (intern-structural-session-arena-phase-identity-for-components
   [handle : InternStructuralSessionHandle]
@@ -1425,32 +1432,22 @@
 (define (intern-structural-session-arena-phase-record
   [handle : InternStructuralSessionHandle]
   [identity : InternArenaPhaseIdentity]) : InternMaybeArenaPhaseRecord
-  (let
-    [key : InternStructuralKey
-      (InternStructuralKey (intern-arena-phase-identity-raw identity))]
-    (if (not (intern-structural-session-key-owned? handle key))
-      No
-      (let
-        [session : ci.InternSourceNameSession
-          (intern-structural-session-handle-session handle)]
-        [index : i64 (intern-structural-session-key-index key)]
-        [entry : ci.InternStructuralEntry
-          (ci.intern-source-name-session-structural-table-entry
-            (& session)
-            index)]
-        [kind : i64 (cast entry.kind : i64)]
-        [role : i64 entry.left]
-        [first-id : i64 entry.middle]
-        [second-id : i64 entry.right]
-        (if (not (= kind (ci.intern-structural-kind-arena-phase)))
-          No
-          (cond
-            [(= role 0) (Some (Region first-id second-id))]
-            [(= role 1) (Some (CurrentRegionMarker first-id))]
-            [(= role 2) (Some (TokenOwnerMarker first-id))]
-            [(= role 3) (Some (TokenRegionMarker first-id))]
-            [(= role 5) (Some (PhaseBinder first-id second-id))]
-            [else No]))))))
+  (match (intern-structural-session-record-for-raw
+    handle
+    (intern-arena-phase-identity-raw identity))
+    [(No) No]
+    [(Some record)
+      (if (not (= record.kind (ci.intern-structural-kind-arena-phase)))
+        No
+        (cond
+          [(= record.left-id 0)
+            (Some (Region record.middle-id record.right-id))]
+          [(= record.left-id 1) (Some (CurrentRegionMarker record.middle-id))]
+          [(= record.left-id 2) (Some (TokenOwnerMarker record.middle-id))]
+          [(= record.left-id 3) (Some (TokenRegionMarker record.middle-id))]
+          [(= record.left-id 5)
+            (Some (PhaseBinder record.middle-id record.right-id))]
+          [else No]))]))
 
 (define (intern-structural-session-arena-phase-record-for-raw
   [handle : InternStructuralSessionHandle]

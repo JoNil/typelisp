@@ -49829,11 +49829,7 @@
   [session : cis.InternStructuralSessionHandle]
   [name-id : i64]) : bool
   (if (and (>= name-id 0) (< name-id (ci.intern-capacity)))
-    (and
-      (or
-        (< name-id (ci.intern-pool-len))
-        (not (ci.intern-macro-local-name-id? name-id)))
-      (ci.intern-qualified? name-id))
+    (ci.intern-non-macro-local-qualified? name-id)
     (cond
       [(< name-id 0) false]
       [(< name-id (ci.intern-structural-key-base)) false]
@@ -50153,12 +50149,12 @@
   [session : cis.InternStructuralSessionHandle]
   [name-id : i64]) : i64
   (if (and (>= name-id 0) (< name-id (ci.intern-capacity)))
-    (tc-name-first-dot-id session name-id)
+    (ci.intern-first-dot name-id)
     (let
       [source-id : i64 (tc-dotted-name-source-id session name-id)]
       (if (or (< source-id 0) (>= source-id (ci.intern-capacity)))
         -1
-        (tc-name-first-dot-id session source-id)))))
+        (ci.intern-first-dot source-id)))))
 
 ;; Structural syntax identities place the source spelling in their low lane.
 ;; Replacing only that lane keeps the macro/ordinal namespace and depth intact.
@@ -54113,94 +54109,87 @@
     [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
     [module : String (tc-context-module ctx)]
     [module-id : i64 (tc-context-module-id ctx)]
-    [current-dotted-id : i64
-      (let
-        [module : String (tc-context-module ctx)]
-        [module-id : i64 (tc-context-module-id ctx)]
-        [module-len : i64 (string.string-length module)]
-        [name-len : i64 (string.string-length name)]
-        [base-start : i64 (+ module-len 1)]
-        (if (and
-          (> module-len 0)
-          (> name-len base-start)
-          (string.char-eq (string.string-ref name module-len) '.')
-          (string.is-string-prefix-at (& name) (& module) 0))
-          (let
-            [base-id : i64 (ci.intern-dotted-final-id name-id)]
-            (if (< base-id 0)
-              -1
-              (tc-qualified-name-key-id module-id base-id)))
-          -1))]
-    [direct-source-key : option_i64.Option
-      (if (>= current-dotted-id 0)
-        None
-        (let
-          [first-dot : i64
-            (tc-name-first-dot-id (tc-context-structural-session ctx) name-id)]
-          [n : i64 (string.string-length name)]
-          (if (or (<= first-dot 0) (>= first-dot (- n 1)))
-            None
-            (let
-              [alias-id : i64 (ci.intern-leading-dot-id name-id)]
-              [base-id : i64 (ci.intern-dotted-tail-id name-id)]
-              (if (or (< alias-id 0) (< base-id 0))
-                None
-                (match (tc-context-program ctx)
-                  [(Program decls-box)
-                    (let
-                      [target : TcMaybeNameId
-                        (tc-source-dotted-alias-target-id-in-context
-                          ctx
-                          (deref decls-box)
-                          (tc-context-module-id ctx)
-                          alias-id)]
-                      [symbols (tc-context-symbols ctx)]
-                      (match target
-                        [(Some target-module-id)
-                          (let
-                            [key-id : i64
-                              (csym.compiler-symbol-module-key-id-by-id
-                                target-module-id
-                                base-id)]
-                            (match (csym.compiler-symbols-lookup-type-id
-                              symbols
-                              key-id)
-                              [(Some _) (Some key-id)]
-                              [(None)
-                                (match (tc-stdlib-comptime-syntax-type-id
-                                  key-id)
-                                  [(Some _) (Some key-id)]
-                                  [(No) None])]))]
-                        [(No)
-                          (let
-                            [key-id : i64
-                              (csym.compiler-symbol-module-key-id-by-id
-                                alias-id
-                                base-id)]
-                            (match (csym.compiler-symbols-lookup-type-id
-                              symbols
-                              key-id)
-                              [(Some _) (Some key-id)]
-                              [(None) None]))]))]))))))]
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    [first-dot : i64 (tc-name-first-dot-id session name-id)]
     [source-id : i64
-      (if (>= current-dotted-id 0)
-        current-dotted-id
-        (match direct-source-key
-          [(Some key-id) key-id]
-          [(None)
-            (if (<
-              (tc-name-first-dot-id (tc-context-structural-session ctx) name-id)
-              0)
-              name-id
-              (match (tc-dotted-type-name-lookup-key-from-id
-                ctx
-                (& name)
-                name-id)
-                [(Ok key)
-                  (if (string.eq key name)
-                    name-id
-                    (tc-dotted-resolved-key-id-or ctx name-id name-id))]
-                [(Err _) name-id]))]))]
+      (if (< first-dot 0)
+        name-id
+        (let
+          [module-len : i64 (string.string-length module)]
+          [name-len : i64 (string.string-length name)]
+          [current-dotted-id : i64
+            (if (and
+              (> module-len 0)
+              (<= first-dot module-len)
+              (> name-len (+ module-len 1))
+              (string.char-eq (string.string-ref name module-len) '.')
+              (string.is-string-prefix-at (& name) (& module) 0))
+              (let
+                [base-id : i64 (ci.intern-dotted-final-id name-id)]
+                (if (< base-id 0)
+                  -1
+                  (tc-qualified-name-key-id module-id base-id)))
+              -1)]
+          (if (>= current-dotted-id 0)
+            current-dotted-id
+            (let
+              [direct-source-key : option_i64.Option
+                (if (or (= first-dot 0) (>= first-dot (- name-len 1)))
+                  None
+                  (let
+                    [alias-id : i64 (ci.intern-leading-dot-id name-id)]
+                    [base-id : i64 (ci.intern-dotted-tail-id name-id)]
+                    (if (or (< alias-id 0) (< base-id 0))
+                      None
+                      (match (tc-context-program ctx)
+                        [(Program decls-box)
+                          (let
+                            [target : TcMaybeNameId
+                              (tc-source-dotted-alias-target-id-in-context
+                                ctx
+                                (deref decls-box)
+                                module-id
+                                alias-id)]
+                            (match target
+                              [(Some target-module-id)
+                                (let
+                                  [key-id : i64
+                                    (csym.compiler-symbol-module-key-id-by-id
+                                      target-module-id
+                                      base-id)]
+                                  (match (csym.compiler-symbols-lookup-type-id
+                                    symbols
+                                    key-id)
+                                    [(Some _) (Some key-id)]
+                                    [(None)
+                                      (match (tc-stdlib-comptime-syntax-type-id
+                                        key-id)
+                                        [(Some _) (Some key-id)]
+                                        [(No) None])]))]
+                              [(No)
+                                (let
+                                  [key-id : i64
+                                    (csym.compiler-symbol-module-key-id-by-id
+                                      alias-id
+                                      base-id)]
+                                  (match (csym.compiler-symbols-lookup-type-id
+                                    symbols
+                                    key-id)
+                                    [(Some _) (Some key-id)]
+                                    [(None) None]))]))]))))]
+              (match direct-source-key
+                [(Some key-id) key-id]
+                [(None)
+                  (match (tc-dotted-type-name-lookup-key-from-id
+                    ctx
+                    (& name)
+                    name-id)
+                    [(Ok key)
+                      (if (string.eq key name)
+                        name-id
+                        (tc-dotted-resolved-key-id-or ctx name-id name-id))]
+                    [(Err _) name-id])])))))]
     [in-current-module : bool
       (and
         (> (string.string-length module) 0)
