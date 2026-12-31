@@ -32,6 +32,7 @@
 (cfg test (import stdlib.byte_buf))
 (cfg test (import compiler_typecheck_api as tc_api))
 (cfg test (import lint_baseline_core as lint_baseline))
+(cfg test (import compiler_check_core))
 (import cli_option_core as cli_option)
 
 (define (lsp-source-for-compiler-span
@@ -4035,6 +4036,200 @@
     (tc.tc-job-state-retire-owned-storage! job)
     (lsp.lsp-frame-memory-reset!)
     (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(cfg
+  test
+  (define (lsp-package-route-test-resolution-error?
+    [workspace : (& workspace lvf.LspWorkspaceIndex)]
+    [path : (& str)]
+    [manifest-path : (& str)]) : bool
+    (let
+      [roots : lsp_svec.Vec (lsp_svec.new)]
+      (match (lsp.lsp-resolve-compiler-config workspace path (& roots))
+        [(Err diag)
+          (let
+            [diagnostic : cdiag.CompilerDiagnostic (deref diag)]
+            [code : String
+              (cdiag.compiler-diagnostic-code-or-empty (& diagnostic))]
+            [diag-path : String (cdiag.compiler-diagnostic-path (& diagnostic))]
+            [message : String
+              (cdiag.compiler-diagnostic-message (& diagnostic))]
+            (and
+              (string.eq (& code) "E0404")
+              (string.eq (& diag-path) manifest-path)
+              (string.contains
+                (& message)
+                "only the root package chooses the stdlib")))]
+        [(Ok _ _ _) false]))))
+
+(cfg
+  test
+  (define (lsp-package-route-test-force-source?
+    [project : (& compiler_check_core.CompilerCheckSourceProject)]) : bool
+    (match project
+      [(Package _ _ _ _ paths _) paths.force-stdlib-source]
+      [_ false])))
+
+(cfg
+  test
+  (define (lsp-package-route-test-graph-root?
+    [project : (& compiler_check_core.CompilerCheckSourceProject)]
+    [wanted : (& str)]) : bool
+    (match project
+      [(Package _ _ _ config _ _)
+        (for [index (iterator.range 0 (lsp_svec.len (& config.graph.roots)))]
+          (when
+            (string.eq
+              (& (lsp_svec.get (& config.graph.roots) index ""))
+              wanted)
+            (return true)))
+        false]
+      [_ false])))
+
+;; The editor settles a package graph's stdlib route as `check` does: dep
+;; manifests may not choose a stdlib root even when unimported, the root may
+;; choose one, and a dependency's custom stdlib cfg forces the source route.
+(test
+  lsp-package-stdlib-route-settles-like-check
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [root : String "target/lsp_package_stdlib_route"]
+    [_setup : unit
+      (begin
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/private")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/dep")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/dep/src")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/app")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/app/src")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/unimported")
+        (lsp-dep-view-test-mkdir
+          "target/lsp_package_stdlib_route/unimported/src")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/rootpkg")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/rootpkg/src")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/cfg_dep")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/cfg_dep/src")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/cfg_app")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/cfg_app/src")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/private/string.tl"
+          "(module stdlib.string)
+(define (string-length [text : (& str)]) : i64 0)
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/dep/typelisp.pkg"
+          "(package (name \"dep\") (version \"1\") (kind \"lib\") (stdlib-root \"../private\"))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/dep/src/lib.tl"
+          "(define (answer) : i64 7)
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/app/typelisp.pkg"
+          "(package (name \"app\") (version \"1\") (kind \"bin\") (dependencies (dep \"../dep\")))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/app/src/main.tl"
+          "(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/unimported/typelisp.pkg"
+          "(package (name \"unimported\") (version \"1\") (kind \"bin\") (dependencies (dep \"../dep\")))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/unimported/src/main.tl"
+          "(define (main) : i64 7)
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/rootpkg/typelisp.pkg"
+          "(package (name \"rootpkg\") (version \"1\") (kind \"bin\") (stdlib-root \"../private\"))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/rootpkg/src/main.tl"
+          "(import stdlib.string) (define (main) : i64 (string.string-length \"abc\"))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/cfg_dep/typelisp.pkg"
+          "(package (name \"cfg_dep\") (version \"1\") (kind \"lib\") (cfg \"compiler-build-identity\" \"embedded-stdlib-tlci\"))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/cfg_dep/src/lib.tl"
+          "(import stdlib.string) (define (answer) : i64 (string.string-length \"abc\"))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/cfg_app/typelisp.pkg"
+          "(package (name \"cfg_app\") (version \"1\") (kind \"bin\") (dependencies (cfg_dep \"../cfg_dep\")))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/cfg_app/src/main.tl"
+          "(import stdlib.string) (import cfg_dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (string.string-length \"ab\")))
+"))]
+    [root-uri : String
+      (lsp.lsp-resolved-path-to-file-uri
+        (lsp.lsp-normalized-absolute-path (& root)))]
+    [workspace : lvf.LspWorkspaceIndex
+      (lvf.LspWorkspaceIndex
+        (lsp.lsp-workspace-roots-new)
+        (lsp.lsp-workspace-sources-new)
+        (lsp.lsp-default-compiler-options))]
+    [_add-root : unit
+      (lsp.lsp-workspace-roots-add-uri! (&mut workspace.roots) root-uri)]
+    [app-main : String
+      (lsp.lsp-normalized-absolute-path
+        "target/lsp_package_stdlib_route/app/src/main.tl")]
+    [unimported-main : String
+      (lsp.lsp-normalized-absolute-path
+        "target/lsp_package_stdlib_route/unimported/src/main.tl")]
+    [root-main : String
+      (lsp.lsp-normalized-absolute-path
+        "target/lsp_package_stdlib_route/rootpkg/src/main.tl")]
+    [cfg-main : String
+      (lsp.lsp-normalized-absolute-path
+        "target/lsp_package_stdlib_route/cfg_app/src/main.tl")]
+    [dep-manifest : String
+      (lsp.lsp-normalized-absolute-path
+        "target/lsp_package_stdlib_route/dep/typelisp.pkg")]
+    [private-root : String
+      (lsp.lsp-normalized-absolute-path
+        "target/lsp_package_stdlib_route/private")]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    [_checks : unit
+      (begin
+        (unless
+          (lsp-package-route-test-resolution-error?
+            (& workspace)
+            (& app-main)
+            (& dep-manifest))
+          (io.panic "LSP accepted an imported dependency manifest stdlib-root"))
+        (unless
+          (lsp-package-route-test-resolution-error?
+            (& workspace)
+            (& unimported-main)
+            (& dep-manifest))
+          (io.panic
+            "LSP accepted an unimported dependency manifest stdlib-root"))
+        (match (lsp.lsp-resolve-compiler-config
+          (& workspace)
+          (& root-main)
+          (& roots))
+          [(Ok _ project _)
+            (unless
+              (lsp-package-route-test-graph-root? (& project) (& private-root))
+              (io.panic "root stdlib-root did not join the package graph route"))]
+          [(Err _) (io.panic "LSP rejected the root package's stdlib-root")])
+        (match (lsp.lsp-resolve-compiler-config
+          (& workspace)
+          (& cfg-main)
+          (& roots))
+          [(Ok _ project _)
+            (unless
+              (lsp-package-route-test-force-source? (& project))
+              (io.panic
+                "dependency custom stdlib cfg did not force the source route"))]
+          [(Err _) (io.panic "LSP rejected a dependency custom stdlib cfg")]))]
+    (lsp.lsp-frame-memory-reset!)
     (lsp.lsp-frame-fresh-session-reset!)))
 
 (cfg

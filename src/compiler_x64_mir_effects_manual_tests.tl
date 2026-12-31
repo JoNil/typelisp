@@ -271,7 +271,7 @@
     (Manual
       "L"
       "1"
-      " 160 161 162 164 165 166 167 16c 174 175 176 "
+      " 160 161 162 163 164 165 166 167 168 16c 174 175 176 "
       "ux--rx"
       'v')
     (Manual
@@ -322,7 +322,7 @@
     (Manual
       "VE"
       "1"
-      " 167 16d 1d4 1d5 1da 1db 1df 1ea 1eb 1ef 1f4 "
+      " 163 167 16d 1d4 1d5 1da 1db 1df 1ea 1eb 1ef 1f4 "
       "wxrxrx"
       'v')
     (Manual "VE" "1" " 1f8 1f9 1fa 1fb 1fc 1fd 1fe " "wxrxrx" 'v')
@@ -357,7 +357,7 @@
     (Manual "V" "1" " 22c 22d 28c " "wxrxrx" 'v')
     (Manual "V" "1" " 22e 22f 28e " "rxrxwx" 'v')
     (Manual "VE" "1" " 221 231 " "wx--rx" 'q')
-    (Manual "VE" "1" " 223 233 " "wx--rx" 'h')
+    (Manual "VE" "1" " 220 223 233 " "wx--rx" 'h')
     (Manual "E" "2" " 235 " "rx--wx" 'h')
     ;; A gather merges into its result and clears its mask.
     (Manual "V" "1" " 291 293 " "uxuxrx" 'w')

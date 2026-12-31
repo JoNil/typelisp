@@ -6439,6 +6439,26 @@
             (lower-test-instr-seq-count instrs (Load))
             (lower-test-blocks-label-load-count rest want-label))])]))
 
+(define (lower-test-blocks-branch-to-count
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
+  [want-label : String]) : i64
+  (match blocks
+    [(slice) 0]
+    [(slice block & rest)
+      (match block
+        [(Block _ instrs)
+          (let
+            [count : i64
+              (lower-test-blocks-branch-to-count rest (string.copy want-label))]
+            (for [index (iterator.range 0 instrs.len)]
+              (match (& (array-ref instrs.slots index))
+                [(Branch _ target _)
+                  (when
+                    (string.eq (ir.compiler-ir-label-text target) want-label)
+                    (+= count 1))]
+                [_ unit]))
+            count)])]))
+
 (define (lower-test-blocks-label-limit-count
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [want-label : String]
@@ -6744,6 +6764,21 @@
           (lower-test-blocks-pack-shape-count
             (ir.compiler-ir-block-list-view blocks)
             pools)])]))
+
+;; How many branches of function NAME go to block `want-label` on true. -1: there is no
+;; such function.
+(define (lower-test-function-branch-to-count
+  [funcs : (& funcs ir.CompilerIrFunctionSeq)]
+  [name : String]
+  [want-label : String]) : i64
+  (match (lower-test-function-seq-find funcs name)
+    [(No) (- 0 1)]
+    [(Some func)
+      (match func
+        [(Function _ _ _ _ blocks _ _)
+          (lower-test-blocks-branch-to-count
+            (ir.compiler-ir-block-list-view blocks)
+            want-label)])]))
 
 (define (lower-test-functions-call-count
   [funcs : (& funcs ir.CompilerIrFunctionSeq)]
@@ -10899,7 +10934,7 @@
   "(define (fill [a : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (set! (array-ref out i) (+ (array-ref a (+ i 1)) 1))))")
+    (set! (array-ref out i) (% (array-ref a i) 3))))")
 
 (define (compiler-lower-spmd-numeric-i64-division-source) : String
   "(define (fill [a : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit
@@ -11364,6 +11399,8 @@
     true
     true))
 
+;; The gang and its masked tail share the splat of a uniform, so the WANT-SHAPES vector
+;; instructions of both are odd with one uniform.
 (define (compiler-lower-avx2-foreach-uniform-source-shape-ok?
   [src : String]
   [elem-ty : ast.AstType]
@@ -11397,7 +11434,7 @@
           (= pred-load-count want-loads)
           (= pred-store-count 1)
           (= tail-mask-count 1)
-          (= shape-count (* want-shapes 2))
+          (= shape-count want-shapes)
           (> tail-store-count 0)))]
     [_ false]))
 
@@ -11409,77 +11446,77 @@
       4
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-i32-source)
       (I32)
       8
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u64-source)
       (U64)
       4
       2
       3
-      8)
+      14)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u32-source)
       (U32)
       8
       2
       3
-      8)
+      14)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-i16-source)
       (I16)
       16
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u16-source)
       (U16)
       16
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-f64-source)
       (F64)
       4
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-f32-source)
       (F32)
       8
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-i8-source)
       (I8)
       32
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u8-source)
       (U8)
       32
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-zip-uniform-source)
       (I64)
       4
       3
       3
-      8)))
+      15)))
 
 ;; Three bodies: the vector gang (splat, store), the predicated tail (mask,
 ;; splat, predicated store) and the gang tail, which stages its lanes and stores
@@ -11676,7 +11713,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-i32-source)
       (I32)
@@ -11684,7 +11721,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u64-source)
       (U64)
@@ -11692,7 +11729,7 @@
       2
       2
       6
-      16)
+      14)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u32-source)
       (U32)
@@ -11700,7 +11737,7 @@
       2
       2
       6
-      16)
+      14)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-i16-source)
       (I16)
@@ -11708,7 +11745,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u16-source)
       (U16)
@@ -11716,7 +11753,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-f64-source)
       (F64)
@@ -11724,7 +11761,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-f32-source)
       (F32)
@@ -11732,7 +11769,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-i8-source)
       (I8)
@@ -11740,7 +11777,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u8-source)
       (U8)
@@ -11748,7 +11785,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-zip-uniform-source)
       (I64)
@@ -11756,7 +11793,7 @@
       3
       3
       6
-      16)))
+      15)))
 
 (define (compiler-lower-spmd-broadcast-avx512-shape-ok?) : bool
   (and
@@ -12139,7 +12176,8 @@
           (= load-count 1)
           (= store-count 0)
           (>= binop-count 2)
-          (>= pred-load-count 3)
+          ;; The branches reuse the lanes that the condition has loaded.
+          (= pred-load-count 1)
           (>= pred-store-count 4)
           (= tail-mask-count 1)
           (> tail-store-count 0)
@@ -12328,8 +12366,14 @@
                     functions
                     "fill"
                     (ShrI64))]
+                ;; A bad count leaves the gang for the scalar loop, which traps.
                 [abort-count : i64
                   (lower-test-functions-call-count functions "tl_shift_abort")]
+                [replay-count : i64
+                  (lower-test-function-branch-to-count
+                    functions
+                    "fill"
+                    "foreach_tail_header.0")]
                 [shape-count : i64
                   (lower-test-function-vector-shape-count
                     functions
@@ -12343,10 +12387,13 @@
                   (= shr-count 2)
                   (io.panic "lower: masked shift shr IR count mismatch"))
                 (unless
-                  (= abort-count 4)
+                  (= replay-count 4)
+                  (io.panic "lower: masked shift replay branch count mismatch"))
+                (unless
+                  (= abort-count 0)
                   (io.panic "lower: masked shift abort call count mismatch"))
                 (unless
-                  (>= shape-count 20)
+                  (= shape-count 14)
                   (io.panic "lower: masked shift vector shape count mismatch"))
                 true)])]
         (lower.compiler-lower-arena-state-release!
@@ -12377,8 +12424,14 @@
                     functions
                     "fill"
                     (ShrI16))]
+                ;; A bad count leaves the gang for the scalar loop, which traps.
                 [abort-count : i64
                   (lower-test-functions-call-count functions "tl_shift_abort")]
+                [replay-count : i64
+                  (lower-test-function-branch-to-count
+                    functions
+                    "fill"
+                    "foreach_tail_header.0")]
                 [shape-count : i64
                   (lower-test-function-vector-shape-count
                     functions
@@ -12398,13 +12451,16 @@
                       "lower: narrow masked shift shr IR count mismatch: "
                       (string.int->string shr-count))))
                 (unless
-                  (= abort-count 4)
+                  (= replay-count 4)
+                  (io.panic "lower: masked shift replay branch count mismatch"))
+                (unless
+                  (= abort-count 0)
                   (io.panic
                     (str_cat.str-cat
                       "lower: narrow masked shift abort call count mismatch: "
                       (string.int->string abort-count))))
                 (unless
-                  (>= shape-count 10)
+                  (= shape-count 14)
                   (io.panic
                     (str_cat.str-cat
                       "lower: narrow masked shift vector shape count mismatch: "

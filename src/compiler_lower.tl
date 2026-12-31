@@ -2423,9 +2423,9 @@
   (serialized-range-mask i64)
   (serialized-remaining i64)
   (serialized-gang LowerSpmdLaneGang)
-  ;; Whether an instruction emitted after a terminator opened a block nothing
-  ;; branches to (`lower-state-leave-terminated-block!`): building the
-  ;; function's blocks then drops the unreachable ones.
+  ;; Whether lowering opened a block nothing branches to
+  ;; (`lower-state-open-dead-block`): building the function's blocks then drops
+  ;; the unreachable ones.
   (dead-blocks? bool)
   (terminated? bool)
   ;; The words of the function's frame objects.
@@ -16690,13 +16690,19 @@
 ;; blocks control cannot reach, so none of it reaches a pass or a backend.
 (define (lower-state-leave-terminated-block! [state : LowerState])
   (:cold) : unit
+  (match (lower-state-fresh-label state "exit_dead")
+    [(Label labeled label)
+      (lower-state-open-dead-block labeled label)
+      unit]))
+
+;; Continues in block `label`, which nothing branches to: the block after a
+;; terminator, or the join of an `if` or `match` whose every arm leaves.
+(define (lower-state-open-dead-block [state : LowerState] [label : i64])
+  (:cold) : LowerState
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    (match (lower-state-fresh-label state "exit_dead")
-      [(Label labeled label)
-        (let
-          [_opened : LowerState (lower-state-finish-block labeled label)]
-          (__tl-project-set-field (__tl-box-place data) dead-blocks? true))])))
+    (__tl-project-set-field (__tl-box-place data) dead-blocks? true)
+    (lower-state-finish-block state label)))
 
 (define (lower-state-emit [state : LowerState] [instr : ir.CompilerIrInstr]) : LowerState
   (let
@@ -16889,26 +16895,15 @@
 (define (lower-state-build-blocks [state : LowerState]) : ir.CompilerIrBlockBuilder
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    [current-instrs : ir.CompilerIrInstrBuilder
-      (replace!
-        (deref data).current-instrs
-        (ir.compiler-ir-instr-builder-with-capacity 0))]
-    [current-block : ir.CompilerIrBlock
-      (Block
-        (__tl-project-field (__tl-box-place data) current-label)
-        (ir.compiler-ir-instr-builder-to-seq current-instrs))]
-    (__tl-project-set-field (__tl-box-place data) terminated? false)
-    (ir.compiler-ir-block-builder-push!
-      (&mut (__tl-project-field (__tl-box-place data) blocks))
-      current-block)
+    (lower-state-finish-block state (lower-state-current-label state))
     (let
-      [next-blocks : ir.CompilerIrBlockBuilder
+      [blocks : ir.CompilerIrBlockBuilder
         (replace!
           (deref data).blocks
           (ir.compiler-ir-block-builder-with-capacity 0))]
       (if (__tl-project-field (__tl-box-place data) dead-blocks?)
-        (lower-reachable-blocks next-blocks)
-        next-blocks))))
+        (lower-reachable-blocks blocks)
+        blocks))))
 
 ;; Marks the block labelled `label` reached and queues it, once; returns the
 ;; new queue length.
@@ -16977,9 +16972,7 @@
               (ir.CompilerIrInstr.Phi phi-dst phi-inputs phi-ty)))))
       (set! (deref block) (Block label instrs))]))
 
-;; The blocks control reaches from the entry (the first), in order. A block's
-;; successors are its branch targets and, when it does not end in a
-;; terminator, the next block (`ir.compiler-ir-instr-terminator?`). A dropped
+;; The blocks control reaches from the entry (the first), in order. A dropped
 ;; block is never a phi's predecessor.
 (define (lower-reachable-blocks [blocks : ir.CompilerIrBlockBuilder]) : ir.CompilerIrBlockBuilder
   (when (<= blocks.len 1) (return blocks))
@@ -17009,7 +17002,6 @@
       (match (& (array-ref blocks.slots (array-ref pending top)))
         [(Block _ instrs)
           (let
-            [at : i64 (array-ref pending top)]
             [step : i64 0]
             (while (< step instrs.len)
               (match (& (array-ref instrs.slots step))
@@ -17066,19 +17058,7 @@
                               label))])
                       (set! slot (+ slot 1))))]
                 [_ unit])
-              (set! step (+ step 1)))
-            (when
-              (and
-                (< (+ at 1) count)
-                (not (array-ref reached (+ at 1)))
-                (or
-                  (= instrs.len 0)
-                  (not
-                    (ir.compiler-ir-instr-terminator?
-                      (& (array-ref instrs.slots (- instrs.len 1)))))))
-              (set! (array-ref reached (+ at 1)) true)
-              (set! (array-ref pending top) (+ at 1))
-              (set! top (+ top 1))))]))
+              (set! step (+ step 1))))]))
     (set! index 0)
     (while (< index count)
       (when (array-ref reached index) (set! kept (+ kept 1)))
@@ -42080,18 +42060,11 @@
                     ;; shadow-aware classifier so generated declarations do
                     ;; not lower slice-view as an ordinary external call.
                     [slice-call-kind : tc_core.TcSliceViewCallKind
-                      (if cis.intern-macro-global-runtime-owned?
-                        (tc_core.tc-slice-view-call-kind-for-head
-                          scope.ctx
-                          scope.type-env
-                          raw-name
-                          source-id
-                          (lower-context-intern-str scope.ctx source-id))
-                        (tc_core.tc-slice-view-call-kind-name
-                          scope.ctx
-                          scope.type-env
-                          source-id
-                          (& (lower-context-intern-str scope.ctx source-id))))]
+                      (tc_core.tc-slice-view-call-kind-name
+                        scope.ctx
+                        scope.type-env
+                        raw-name
+                        (& (lower-context-intern-str scope.ctx source-id)))]
                     [atomic-symbol : String
                       (lower-atomic-call-symbol
                         (lower-state-owner state)
@@ -50306,7 +50279,8 @@
   [expr-ty : ast.AstType]) : ResultLowerExpr
   (if (tc_core.tc-never-type? then-ty)
     (if (tc_core.tc-never-type? else-ty)
-      (Ok (Expr (lower-state-finish-block else-state merge-label) Unit (Never)))
+      (Ok
+        (Expr (lower-state-open-dead-block else-state merge-label) Unit (Never)))
       (lower-if-single-merge else-state else-value merge-label expr-ty))
     (if (tc_core.tc-never-type? else-ty)
       (Ok
@@ -57994,6 +57968,31 @@
     [v : i64 (lower-fresh-var-id state)]
     (Expr (lower-state-emit state (MaskNot v (deref src) lanes)) (Var v) (Bool))))
 
+;; Change the element width of lanes: `CompilerIrInstrVectorConvertPayload`.
+(define (lower-emit-vector-convert
+  [state : LowerState]
+  [low : (& ir.CompilerIrValue)]
+  [high : ir.CompilerIrMaybeValue]
+  [half : i64]
+  [lanes : i64]
+  [from : (& ast.AstType)]
+  [to : (& ast.AstType)]) : LowerExpr
+  (let
+    [v : i64 (lower-fresh-var-id state)]
+    (Expr
+      (lower-state-emit
+        state
+        (ir.ir-instr-vector-convert
+          v
+          (deref low)
+          high
+          half
+          lanes
+          (deref from)
+          (deref to)))
+      (Var v)
+      (deref to))))
+
 (define (lower-emit-mask-reduce
   [state : LowerState]
   [op : ir.CompilerIrMaskReduceOp]
@@ -60651,6 +60650,31 @@
           elem-ty
           location))]))
 
+;; Emit `plan` for the `piece-lanes` lanes of `map-site` from lane `offset` on, as a
+;; vector of `piece-ty`. `cache` holds array data only.
+(define (lower-emit-vector-map-piece
+  [map-site : (& LowerVectorMapSite)]
+  [state : LowerState]
+  [piece-ty : (& ast.AstType)]
+  [piece-lanes : i64]
+  [offset : i64]
+  [plan : (& LowerVectorMapValue)]
+  [cache : (& LowerVectorMapValueCache)]) : LowerVectorMapCachedEmit
+  (let
+    [piece-guards : checked.GuardedArrays
+      (checked.guarded-arrays-part
+        (& (lower-gang-element state (& map-site.guards) offset))
+        piece-lanes)]
+    [piece-site : LowerVectorMapSite
+      (lower-vector-map-site-piece map-site piece-guards offset)]
+    (lower-emit-vector-map-value
+      (& piece-site)
+      state
+      piece-ty
+      plan
+      (& (Vector (Full)))
+      (lower-clone-vector-map-value-cache cache))))
+
 ;; Emit `plan` for the full gang of `map-site` in narrower vector pieces of type
 ;; `piece-ty`. When `scratch-opt` is `Some`, each piece vector is spilled
 ;; contiguously into that frame scratch buffer, which holds the gang.
@@ -60665,44 +60689,37 @@
   (let
     [s : LowerState state]
     [lanes : i64 (checked.gang-lanes (& map-site.guards))]
-    [pieces : i64 (/ lanes piece-lanes)]
-    [piece-base-cache : LowerVectorMapValueCache
+    [piece-cache : LowerVectorMapValueCache
       (lower-vector-map-value-cache-array-data-only cache)]
-    (for [piece (iterator.range 0 pieces)]
+    (for [piece (iterator.range 0 (/ lanes piece-lanes))]
       (let
         [offset : i64 (* piece piece-lanes)]
-        [piece-guards : checked.GuardedArrays
-          (checked.guarded-arrays-part
-            (& (lower-gang-element s (& map-site.guards) offset))
-            piece-lanes)]
-        (let
-          [piece-site : LowerVectorMapSite
-            (lower-vector-map-site-piece map-site piece-guards offset)]
-          (match (lower-emit-vector-map-value
-            (& piece-site)
-            s
-            piece-ty
-            plan
-            (& (Vector (Full)))
-            (lower-clone-vector-map-value-cache (& piece-base-cache)))
-            [(Emit piece-state piece-vec _)
-              (set!
-                s
-                (match scratch-opt
-                  [(Some scratch)
-                    (lower-emit-active-store
-                      piece-state
-                      (&
-                        (lower-buffer-access
-                          scratch
-                          lanes
-                          offset
-                          piece-lanes
-                          (No)
-                          piece-ty))
-                      piece-vec
-                      piece-ty)]
-                  [(No) piece-state]))]))))
+        (match (lower-emit-vector-map-piece
+          map-site
+          s
+          piece-ty
+          piece-lanes
+          offset
+          plan
+          (& piece-cache))
+          [(Emit piece-state piece-vec _)
+            (set!
+              s
+              (match scratch-opt
+                [(Some scratch)
+                  (lower-emit-active-store
+                    piece-state
+                    (&
+                      (lower-buffer-access
+                        scratch
+                        lanes
+                        offset
+                        piece-lanes
+                        (No)
+                        piece-ty))
+                    piece-vec
+                    piece-ty)]
+                [(No) piece-state]))])))
     s))
 
 ;; Convert `lanes` scalar elements from `src-buf` (`from-ty`) into `dst-buf`
@@ -60886,8 +60903,9 @@
       cache)))
 
 ;; Emit a vector `Cast` from `from-ty` to `elem-ty`. Equal-width integer casts
-;; reinterpret the packed register at zero cost; width-changing casts convert
-;; through a frame scratch without reading past the lanes of `map-site`.
+;; reinterpret the packed register at zero cost; 64 to 32 bits narrows the two
+;; halves of the gang into one vector; other width-changing casts convert through a
+;; frame scratch without reading past the lanes of `map-site`.
 (define (lower-emit-vector-map-cast
   [map-site : (& LowerVectorMapSite)]
   [state : LowerState]
@@ -60912,6 +60930,51 @@
               src
               (& (Vector (Full)))
               cache)))
+        (when
+          (and
+            (= from-bytes 8)
+            (= dst-bytes 4)
+            (=
+              (checked.gang-lanes (& map-site.guards))
+              (*
+                2
+                (lower-simd-lanes-for-elem-type
+                  (lower-state-mode state)
+                  from-ty)))
+            (lower-integer-type? from-ty)
+            (lower-integer-type? elem-ty))
+          (let
+            [half-lanes : i64 (/ (checked.gang-lanes (& map-site.guards)) 2)]
+            [piece-cache : LowerVectorMapValueCache
+              (lower-vector-map-value-cache-array-data-only (& cache))]
+            (match (lower-emit-vector-map-piece
+              map-site
+              state
+              from-ty
+              half-lanes
+              0
+              src
+              (& piece-cache))
+              [(Emit low-state low _)
+                (match (lower-emit-vector-map-piece
+                  map-site
+                  low-state
+                  from-ty
+                  half-lanes
+                  half-lanes
+                  src
+                  (& piece-cache))
+                  [(Emit high-state high _)
+                    (match (lower-emit-vector-convert
+                      high-state
+                      (& low)
+                      (Some high)
+                      0
+                      (* 2 half-lanes)
+                      from-ty
+                      elem-ty)
+                      [(Expr converted vec _)
+                        (return (Emit converted vec cache))])])])))
         (let
           [s : LowerState state]
           [lanes : i64 (checked.gang-lanes (& map-site.guards))]
@@ -66446,117 +66509,84 @@
                           (lower-spmd-numeric-backend (lower-state-mode state)))))))]))]
         [(Err _) (lower-avx512-masked-unsupported ctx origin-id "this cast")]))))
 
+;; The mask of `lanes` lanes of the bool tree `expr-id`, from lane `offset` of the
+;; gang on, whose leaves compare `i64` elements: each vector of these gives a mask
+;; of its own lanes, and the halves are joined to the mask of the body's lanes.
+;; `active` is the part of the active mask for the same lanes.
 (define (lower-avx512-masked-i64-piece-bool-expr
   [m : (& LowerMaskedEmitCtx)]
   [state : LowerState]
   [expr-id : i64]
-  [i64-lanes : i64]) : ResultLowerExpr
+  [i64-lanes : i64]
+  [offset : i64]
+  [lanes : i64]
+  [active : ir.CompilerIrMaybeValue]) : ResultLowerExpr
   (let
-    [lanes : i64 (lower-mctx-lanes m)]
-    [pieces : i64 (/ lanes i64-lanes)]
     [s : LowerState state]
-    [result-buf : ir.CompilerIrValue Unit]
-    [piece-all-true : ir.CompilerIrValue Unit]
-    [full-all-true : ir.CompilerIrValue Unit]
-    [active-buf : ir.CompilerIrValue Unit]
-    [has-active : bool false]
-    (lower-spmd-bind-value!
-      s
-      result-buf
-      (try (lower-reserve-inline-storage s lanes (& (U64)))))
-    (lower-spmd-bind-value!
-      s
-      piece-all-true
-      (lower-emit-tail-mask s (& (I64 0)) (& (I64 i64-lanes)) i64-lanes))
-    (lower-spmd-bind-value!
-      s
-      full-all-true
-      (lower-emit-tail-mask s (& (I64 0)) (& (I64 lanes)) lanes))
-    (match (& m.active-mask)
-      [(Some parent-mask)
-        (set! has-active true)
-        (lower-spmd-bind-value!
-          s
-          active-buf
-          (try (lower-reserve-inline-storage s lanes (& (U64)))))
-        (set!
-          s
-          (lower-emit-active-store
-            s
-            (&
-              (lower-buffer-access
-                active-buf
-                lanes
-                0
-                lanes
-                (Some full-all-true)
-                (& (Bool))))
-            parent-mask
-            (& (Bool))))]
-      [(No) unit])
-    (lower-masked-load-cache-invalidate! s)
-    (for [piece (iterator.range 0 pieces)]
+    [halves : (Array ir.CompilerIrValue 2) (array Unit Unit)]
+    (when
+      (= lanes i64-lanes)
+      (lower-masked-load-cache-invalidate! s)
       (let
-        [offset : i64 (* piece i64-lanes)]
-        [piece-guards : checked.GuardedArrays
-          (checked.guarded-arrays-part
-            (& (lower-gang-element s (& m.site.guards) offset))
-            i64-lanes)]
-        [piece-active-mask : ir.CompilerIrMaybeValue (No)]
-        (when
-          has-active
-          (match (lower-emit-active-load
-            s
-            (&
-              (lower-buffer-access
-                active-buf
-                lanes
-                offset
-                i64-lanes
-                (Some piece-all-true)
-                (& (Bool))))
-            (& (Bool)))
-            [(Expr next-s pmask _)
-              (set! s next-s)
-              (set! piece-active-mask (Some pmask))]))
-        (let
-          [piece-m : LowerMaskedEmitCtx
-            (LowerMaskedEmitCtx
-              (LowerMaskedSpmdSite (lower-mctx-scope m) piece-guards)
-              (lower-id-set-empty)
-              (string.copy (& m.index))
-              piece-active-mask
-              -1)]
-          (match (lower-avx512-masked-expr (& piece-m) s expr-id)
-            [(Err message) (return (Err message))]
-            [(Ok (Expr next-s piece-mask _))
-              (set!
+        [piece-m : LowerMaskedEmitCtx
+          (LowerMaskedEmitCtx
+            (LowerMaskedSpmdSite
+              (lower-mctx-scope m)
+              (checked.guarded-arrays-part
+                (& (lower-gang-element s (& m.site.guards) offset))
+                lanes))
+            (lower-id-set-empty)
+            (string.copy (& m.index))
+            active
+            -1)]
+        [piece : LowerExpr
+          (try (lower-avx512-masked-expr (& piece-m) s expr-id))]
+        (match piece
+          [(Expr next-s mask _)
+            (lower-masked-load-cache-invalidate! next-s)
+            (return (Ok (Expr next-s mask (Bool))))])))
+    (for [half (iterator.range 0 2)]
+      (let
+        [half-lanes : i64 (/ lanes 2)]
+        [half-active : ir.CompilerIrMaybeValue (No)]
+        (match (& active)
+          [(Some mask)
+            (let
+              [part : ir.CompilerIrValue Unit]
+              (lower-spmd-bind-value!
                 s
-                (lower-emit-active-store
-                  next-s
-                  (&
-                    (lower-buffer-access
-                      result-buf
-                      lanes
-                      offset
-                      i64-lanes
-                      (Some piece-all-true)
-                      (& (Bool))))
-                  piece-mask
-                  (& (Bool))))]))
-        (lower-masked-load-cache-invalidate! s)))
-    (match (lower-emit-active-load
-      s
-      (&
-        (lower-buffer-access
-          result-buf
-          lanes
-          0
-          lanes
-          (Some full-all-true)
-          (& (Bool))))
-      (& (Bool)))
-      [(Expr next-s combined-mask _) (Ok (Expr next-s combined-mask (Bool)))])))
+                part
+                (lower-emit-vector-convert
+                  s
+                  mask
+                  (No)
+                  half
+                  half-lanes
+                  (& (Bool))
+                  (& (Bool))))
+              (set! half-active (Some part)))]
+          [(No) unit])
+        (match (try
+          (lower-avx512-masked-i64-piece-bool-expr
+            m
+            s
+            expr-id
+            i64-lanes
+            (+ offset (* half half-lanes))
+            half-lanes
+            half-active))
+          [(Expr next-s mask _)
+            (set! s next-s)
+            (set! (array-ref halves half) mask)])))
+    (Ok
+      (lower-emit-vector-convert
+        s
+        (& (array-ref halves 0))
+        (Some (array-ref halves 1))
+        0
+        lanes
+        (& (Bool))
+        (& (Bool))))))
 
 (define (lower-avx512-masked-expr
   [m : (& LowerMaskedEmitCtx)]
@@ -66639,7 +66669,10 @@
                   m
                   state
                   expr-id
-                  i64-lanes)))
+                  i64-lanes
+                  0
+                  lanes
+                  (deref (& m.active-mask)))))
             (when (!= status 3) (set! check-i64-piece false))))))
     (match (& unspanned)
       [(Literal lit)
@@ -72356,27 +72389,27 @@
   [merge-label : i64]
   [expr-ty : ast.AstType]
   [phi-inputs : ir.CompilerIrPhiInputSeq]) : ResultLowerExpr
+  (when
+    (lower-phi-input-seq-empty? (& phi-inputs))
+    (return
+      (Ok (Expr (lower-state-open-dead-block state merge-label) Unit (Never)))))
   (let
     [merge-start : LowerState (lower-state-finish-block state merge-label)]
     [expr-ir-ty : ast.AstType
       (lower-one-word-register-storage-type ctx expr-ty)]
-    (if (lower-phi-input-seq-empty? (& phi-inputs))
-      (Ok (Expr merge-start Unit (Never)))
-      (match (& expr-ty)
-        [(Unit) (Ok (Expr merge-start Unit expr-ty))]
-        [_
-          (match (lower-state-alloc-var merge-start)
-            [(Alloc allocated var-id)
-              (when
-                (lower-inline-aggregate-abi-copy-needed? ctx (& expr-ty))
-                (lower-state-storage-note-phi! allocated var-id (& phi-inputs)))
-              (Ok
-                (Expr
-                  (lower-state-emit
-                    allocated
-                    (Phi var-id phi-inputs expr-ir-ty))
-                  (Var var-id)
-                  expr-ty))])]))))
+    (match (& expr-ty)
+      [(Unit) (Ok (Expr merge-start Unit expr-ty))]
+      [_
+        (match (lower-state-alloc-var merge-start)
+          [(Alloc allocated var-id)
+            (when
+              (lower-inline-aggregate-abi-copy-needed? ctx (& expr-ty))
+              (lower-state-storage-note-phi! allocated var-id (& phi-inputs)))
+            (Ok
+              (Expr
+                (lower-state-emit allocated (Phi var-id phi-inputs expr-ir-ty))
+                (Var var-id)
+                expr-ty))])])))
 
 (define (lower-tail-call-var-unshadowed?
   [env : sym_i64_env.SymI64Env]
@@ -72503,7 +72536,9 @@
     [(LowerMatchCont.Place merge-label expr-ty reachable?)
       (ResultLowerExpr.Ok
         (LowerExpr.Expr
-          (lower-state-finish-block body-state merge-label)
+          (if reachable?
+            (lower-state-finish-block body-state merge-label)
+            (lower-state-open-dead-block body-state merge-label))
           ir.CompilerIrValue.Unit
           (if reachable?
             expr-ty
@@ -74969,6 +75004,52 @@
         [_ false])]
     [(Err _) false]))
 
+;; Whether an ordinary call of `name`, whose declaration has the key `key`, may
+;; be inline code: a builtin's, an atomic, a float bitcast or a fused
+;; multiply-add. `lower-call` chooses it by the same tests.
+(define (lower-call-inline-target?
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [name : i64]
+  [key : i64]) : bool
+  (let
+    [key-text : String (tc_core.tc-env-key-name-text key)]
+    (or
+      (tc_core.tc-call-head-builtin?
+        scope.ctx
+        (tc_core.tc-call-head-binding scope.ctx scope.type-env name)
+        (tc_core.macro-hygiene-global-source-name-id-or
+          (tc_core.tc-context-structural-session scope.ctx)
+          name
+          name))
+      (>
+        (string.string-length
+          (lower-atomic-call-symbol (lower-state-owner state) scope.ctx key))
+        0)
+      (lower-float-bitcast-public-target? scope.ctx key-text)
+      (and
+        (lower-mode-fma? (lower-state-mode state))
+        (lower-float-mul-add-public-target? scope.ctx key-text)))))
+
+;; Whether the call head `name`, a macro template's or an imported name, denotes
+;; a function this program compiles. A prebuilt module's function is an extern:
+;; the backend never jumps to one, so its call stays an ordinary call. So does a
+;; call that may be inline code, which a tail call would lose.
+(define (lower-tail-call-declared-define?
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [name : i64]) : bool
+  (let
+    [key : i64 (tc_core.tc-call-head-key scope.ctx scope.type-env name)]
+    [handle : i64 (tc_core.tc-call-head-key-handle scope.ctx name key)]
+    (and
+      (>= handle 0)
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-function-define))
+      (not (lower-call-inline-target? scope state name key)))))
+
 (define (lower-tail-call-direct-supported?
   [scope : LowerExprScope]
   [state : LowerState]
@@ -74988,7 +75069,9 @@
       false]
     [(lower-tail-call-direct-structural-param? scope state name) false]
     [(lower-tail-call-self-target? state name) true]
-    [(lower-symbol-function-define-id? scope.ctx name)
+    [(or
+        (lower-symbol-function-define-id? scope.ctx name)
+        (lower-tail-call-declared-define? scope state name))
       (match (lower-scope-lookup-type-id scope state name)
         [(Ok fn-ty)
           (match (tc_core.tc-type-strip-region

@@ -18404,10 +18404,12 @@
                           (TcSelectedLambdaInferred.Done
                             (TcSelectedLambdaBody.Err message))]
                         [(TcMaybeString.No)
-                          (match (typed.typed-type-add!
+                          (match (tc-selected-return-type-id!
+                            ctx
                             capture.store
                             capture.lease
-                            return-ty)
+                            params
+                            (& return-ty))
                             [(typed.TypedTypeIdResult.Ok return-id)
                               (TcSelectedLambdaInferred.Root
                                 (tc-selected-occ-id occ)
@@ -21176,28 +21178,6 @@
   `(and
     cis.intern-macro-global-runtime-private-intrinsic?
     (macro-hygiene-global-runtime-private-intrinsic-id? ,session ,raw-name)))
-
-;; Slice-view classification of a call head. A runtime identity means the builtin
-;; whatever the caller binds, so its shadow checks are off while it is classified.
-(define (tc-slice-view-call-kind-for-head
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [raw-name : i64]
-  [name-id : i64]
-  [name : String]) : TcSliceViewCallKind
-  (if (tc-runtime-identity-head? ctx raw-name)
-    (begin
-      (set! tc-builtin-classify-unshadowed? true)
-      (let
-        [kind : TcSliceViewCallKind
-          (tc-slice-view-call-kind-name
-            ctx
-            env
-            name-id
-            (& (ci.intern-str name-id)))]
-        (set! tc-builtin-classify-unshadowed? false)
-        kind))
-    (tc-slice-view-call-kind-name ctx env name-id name)))
 
 ;; A struct or enum variant constructor named directly (not shadowed). A
 ;; macro's hygienic global name denotes its definition module's declaration,
@@ -24434,8 +24414,7 @@
 ;; The call head binding (`tc-call-head-binding`) of NAME with lookup KEY and
 ;; symbol HANDLE. A name no binding claims is looked up by its spelling, which
 ;; finds no binding of the runtime call; nor does a macro template's name that
-;; its definition site resolved to the runtime or `stdlib.string`
-;; (`macro-hygiene-global-user-binding-id?`). A macro transformer's
+;; its definition site resolved to the runtime. A macro transformer's
 ;; environment binds each macro helper (`tc-macro-helper-env`), which is the
 ;; builtin there.
 (define (tc-call-head-key-binding
@@ -24470,7 +24449,7 @@
         -2)]
     [(not (csym.compiler-symbols-handle-found? handle)) -1]
     [(if (macro-hygiene-global-id? (tc-context-structural-session ctx) name)
-        (not (macro-hygiene-global-user-binding-id? ctx name))
+        (not (macro-hygiene-global-declaration-id? ctx name))
         (and (= key name) (not (tc-source-name-bound-exact-id? env name))))
       -1]
     [else (csym.compiler-symbol-handle-index handle)]))
@@ -25261,46 +25240,55 @@
       (tc-type-render (tc-resolve-type ctx (deref declared-ret)))
       "` holds a reference but declares no lifetimes; declare them with (:lifetimes ...)")))
 
-;; Both ends of a call use the declaration. A tag tied to an input
-;; reference denotes a loan unless an arena formal promises storage
-;; there. Substitution can identify the two lifetimes at the call site.
+;; Both ends of a call use the declaration. A tag tied to an input reference
+;; denotes a loan unless an arena formal promises storage there.
+(define (tc-selected-loan-region-in
+  [ctx : TcContext]
+  [args : i64]
+  [decl : (& decl ast.AstType)]
+  [inst : (& inst ast.AstType)]) : i64
+  (match decl
+    [(ast.AstType.Region region inner)
+      (match inst
+        [(ast.AstType.Region inst-region inst-inner)
+          (cond
+            [(tc-type-copyable-ref? ctx decl) -1]
+            [(and
+                (tc-type-list-lifetime-use?
+                  ctx
+                  args
+                  region
+                  TcLifetimeUse.Reference
+                  Nil)
+                (not
+                  (tc-type-list-lifetime-use?
+                    ctx
+                    args
+                    region
+                    TcLifetimeUse.Brand
+                    Nil)))
+              inst-region]
+            [else
+              (tc-selected-loan-region-in
+                ctx
+                args
+                (& (ast.ty-node-get inner))
+                (& (ast.ty-node-get inst-inner)))])]
+        [_ -1])]
+    [_ -1]))
+
 (define (tc-selected-loan-type?
   [ctx : TcContext]
   [params : i64]
   [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(ast.AstType.Region region _)
-      (and
-        (not (tc-type-copyable-ref? ctx ty))
-        (tc-type-list-lifetime-use?
-          ctx
-          params
-          region
-          TcLifetimeUse.Reference
-          Nil)
-        (not
-          (tc-type-list-lifetime-use? ctx params region TcLifetimeUse.Brand Nil)))]
-    [_ false]))
+  (>= (tc-selected-loan-region-in ctx params ty ty) 0))
 
 ;; Index -1 selects the result, other indices select a parameter.
 (define (tc-selected-signature-view?
   [ctx : TcContext]
   [signature : (& signature ast.AstType)]
   [index : i64]) : bool
-  (match signature
-    [(Func params ret)
-      (match (ast.ast-ty-func-declaration params ret)
-        [(Func args result)
-          (tc-selected-loan-type?
-            ctx
-            args
-            (&
-              (ast.ty-node-get
-                (if (< index 0)
-                  result
-                  (ast.ty-node-list-get args index)))))]
-        [_ false])]
-    [_ false]))
+  (>= (tc-selected-signature-loan-region ctx signature index) 0))
 
 ;; The region owning the loan at slot INDEX (-1 for result, 0..arity-1 for a
 ;; parameter) of SIGNATURE when that slot is a loan, or -1 otherwise.
@@ -25311,17 +25299,25 @@
   [ctx : TcContext]
   [signature : (& signature ast.AstType)]
   [index : i64]) : i64
-  (if (tc-selected-signature-view? ctx signature index)
-    (match signature
-      [(Func params ret)
-        (match (ast.ty-node-get
-          (if (< index 0)
-            ret
-            (ast.ty-node-list-get params index)))
-          [(ast.AstType.Region region _) region]
-          [_ -1])]
-      [_ -1])
-    -1))
+  (match signature
+    [(Func params ret)
+      (match (ast.ast-ty-func-declaration params ret)
+        [(Func args result)
+          (tc-selected-loan-region-in
+            ctx
+            args
+            (&
+              (ast.ty-node-get
+                (if (< index 0)
+                  result
+                  (ast.ty-node-list-get args index))))
+            (&
+              (ast.ty-node-get
+                (if (< index 0)
+                  ret
+                  (ast.ty-node-list-get params index)))))]
+        [_ -1])]
+    [_ -1]))
 
 ;; Whether ACTUAL's callback loan slots match EXPECTED's when both sides share
 ;; equal reference-lifetime structure (`tc-type-eq-ref`).
@@ -27727,32 +27723,55 @@
     [(tc-enum-shaped-type? (& (tc-resolve-type-ref ctx ty))) 1]
     [else 2]))
 
-;; The region `r` of a type `(in r (&mut r T))`: an exclusive reference tagged
-;; with its own lifetime. A region tag is spelled or inferred as one, so any
-;; other type needs no resolution.
+;; The region `r` of a type `(in r ... (in r (&mut r T)))`: an exclusive
+;; reference wrapped in one or more region tags all matching its own lifetime.
+;; A region tag is spelled or inferred as one, so any other type needs no
+;; resolution.
 (define (tc-selected-handle-region
   [ctx : TcContext]
   [type : (& type ast.AstType)]) : TcSelectedMaybeRegion
   (match type
     [(ast.AstType.Region _ _)
-      (let
-        [resolved : ast.AstType (tc-resolve-type ctx (deref type))]
-        (match (& resolved)
-          [(ast.AstType.Region region inner)
-            (match (ast.ty-node-get inner)
+      (match (tc-resolve-type ctx (deref type))
+        [(ast.AstType.Region region inner)
+          (let
+            [cur : ast.AstType (ast.ty-node-get inner)]
+            (while (match (& cur)
+              [(ast.AstType.Region r next)
+                (when (!= r region) (return TcSelectedMaybeRegion.No))
+                (set! cur (ast.ty-node-get next))
+                true]
+              [_ false])
+              unit)
+            (match (& cur)
               [(ast.AstType.MutRef lifetime _)
                 (if (= lifetime region)
                   (TcSelectedMaybeRegion.Some region)
                   TcSelectedMaybeRegion.No)]
-              [_ TcSelectedMaybeRegion.No])]
-          [_ TcSelectedMaybeRegion.No]))]
+              [_ TcSelectedMaybeRegion.No]))]
+        [_ TcSelectedMaybeRegion.No])]
     [_ TcSelectedMaybeRegion.No]))
 
-;; Whether `type` is `(in r (&mut r T))` whose region `r` is one of the body's
-;; arena regions. The graph erases that tag (`tc-selected-arena-erase`), so a
-;; binder of this type that owns its value holds the exclusive reference
-;; itself. The reference's own lifetime is the tag's region, so the plain
-;; `(&mut r T)` a whole read yields still ends with `r`.
+;; Whether every outer `AstType.Region` tag on `ty` is an arena region.
+(define (tc-selected-outer-regions-arena?
+  [ctx : TcContext]
+  [regions : (& regions (__tl_dyn-array i64))]
+  [ty : (& ty ast.AstType)]) : bool
+  (match ty
+    [(ast.AstType.Region region inner)
+      (and
+        (tc-selected-arena-region-in? ctx regions region)
+        (tc-selected-outer-regions-arena?
+          ctx
+          regions
+          (& (ast.ty-node-get inner))))]
+    [_ true]))
+
+;; Whether `type` is `(in r ... (in r (&mut r T)))` whose region `r` is one of
+;; the body's arena regions. The graph erases those tags
+;; (`tc-selected-arena-erase`), so a binder of this type that owns its value
+;; holds the exclusive reference itself. The reference's own lifetime is every
+;; tag's region, so the plain `(&mut r T)` a whole read yields still ends with `r`.
 (define (tc-selected-branded-handle-type?
   [ctx : TcContext]
   [store : (& store typed.TypedStore)]
@@ -28034,7 +28053,12 @@
             [(typed.TypedOperation.Primitive primitive)
               (if arena?
                 (tc-selected-primitive-source-form (& primitive))
-                0)]
+                (match (& primitive)
+                  [(typed.TypedPrimitive.Builtin code _)
+                    (if (= code (tc-selected-form-code-in-arena))
+                      2
+                      0)]
+                  [_ 0]))]
             [(typed.TypedOperation.Borrow mutable?)
               (if mutable?
                 1
@@ -28149,10 +28173,12 @@
       (match (ast.ast-ty-func-declaration params ret)
         [(ast.AstType.Func args result)
           (let
-            [type : ast.AstType (tc-resolve-type ctx (ast.ty-node-get result))]
-            (match (& type)
+            [cur-type : ast.AstType
+              (tc-resolve-type ctx (ast.ty-node-get result))]
+            [cur-given : ast.AstType (deref given)]
+            (while (match (& cur-type)
               [(ast.AstType.Region region inner)
-                (and
+                (unless
                   (or
                     (tc-type-list-lifetime-use?
                       ctx
@@ -28166,7 +28192,7 @@
                     ;; leaves a body as an arena's value (E0208). Any other
                     ;; region no parameter mentions is not known.
                     (and
-                      (match given
+                      (match (& cur-given)
                         [(ast.AstType.Region arena _)
                           (tc-selected-arena-region-in? ctx regions arena)]
                         [_ false])
@@ -28179,9 +28205,18 @@
                             region
                             TcLifetimeUse.Reference
                             Nil)))))
-                  (not
-                    (tc-selected-type-contains-view? (ast.ty-node-get inner))))]
-              [_ (not (tc-selected-type-contains-view? type))]))]
+                  (return false))
+                (set! cur-type (ast.ty-node-get inner))
+                (set!
+                  cur-given
+                  (match (& cur-given)
+                    [(ast.AstType.Region _ next-given)
+                      (ast.ty-node-get next-given)]
+                    [_ cur-given]))
+                true]
+              [_ false])
+              unit)
+            (not (tc-selected-type-contains-view? cur-type)))]
         [_ false])]
     [_ false]))
 
@@ -28237,10 +28272,6 @@
     bind)
   (let
     [resolved : ast.AstType (tc-resolve-type-ref ctx type)]
-    [region : i64
-      (match (& resolved)
-        [(ast.AstType.Region region _) region]
-        [_ (return (TcSelectedCounted.Counted 0 sink))])]
     (unless
       (tc-selected-tagged-value-type? ctx (& resolved))
       (return (TcSelectedCounted.Counted 0 sink)))
@@ -28252,13 +28283,10 @@
         (let
           [owns? : bool
             (and
-              (or
-                (tc-selected-arena-region? env region)
-                (typed.typed-arena-region? cap.store region)
-                (tc-selected-arena-region-in?
-                  ctx
-                  (& (tc-selected-no-i64s))
-                  region))
+              (tc-selected-outer-regions-arena?
+                ctx
+                (& (typed.typed-arena-regions-copy cap.store))
+                (& (tc-selected-strip-arena-tags-ref ctx env (& resolved))))
               (match (tc-selected-binding-find!
                 cap.store
                 cap.lease
@@ -28835,18 +28863,17 @@
                       [type : ast.AstType type]
                       (match (& type)
                         [(ast.AstType.Region region _)
-                          (if (let
-                            [path : i64
+                          (if (and
+                            (!=
                               (tc-selected-place-deref-kind!
                                 cap.store
                                 cap.lease
-                                (cast id.handle.index : i64))]
-                            (and
-                              (!= path 2)
-                              (tc-selected-arena-region-in?
-                                ctx
-                                (& regions)
-                                region)))
+                                (cast id.handle.index : i64))
+                              2)
+                            (tc-selected-outer-regions-arena?
+                              ctx
+                              (& regions)
+                              (& type)))
                             (TcSelectedMaybeRegion.Some region)
                             TcSelectedMaybeRegion.No)]
                         [_ TcSelectedMaybeRegion.No]))
@@ -45092,11 +45119,20 @@
     (tc-env-name-key-id (tc-type-env-structural-session env) name-id)
     name-id))
 
+;; The key `name-id` is looked up by: a macro-hygiene global has its
+;; declaration's, unless ENV binds the name itself, as lowering does for the
+;; view of a global array in a `foreach`.
+(define (tc-type-env-lookup-key-id [env : TcTypeEnv] [name-id : i64]) : i64
+  (if (and
+    (>= name-id (ci.intern-structural-key-base))
+    (tc-name-lexically-bound-id? env name-id))
+    name-id
+    (tc-env-name-key-id (tc-type-env-structural-session env) name-id)))
+
 (define (tc-lookup-id [env : TcTypeEnv] [name-id : i64]) : ResultTcType
   (let
     [scoped-id : i64 name-id]
-    [persistent-id : i64
-      (tc-env-name-key-id (tc-type-env-structural-session env) name-id)]
+    [persistent-id : i64 (tc-type-env-lookup-key-id env name-id)]
     [display-id : i64 name-id]
     (tc-binding-project
       (tc-lookup-binding-selected-id
@@ -45342,7 +45378,7 @@
   (tc-lookup-unsafe-selected-id
     env
     name-id
-    (tc-env-name-key-id (tc-type-env-structural-session env) name-id)
+    (tc-type-env-lookup-key-id env name-id)
     name-id))
 
 (define (tc-lookup-unsafe-key-id [env : TcTypeEnv] [lookup-id : i64]) : ResultTcTypeUnsafe
@@ -61351,6 +61387,36 @@
     [types (tc-param-type-list ctx params)]
     (ast.ast-id-list-intern (& types.slots) types.len)))
 
+;; Which kind of view a parameter or the result of declared type `ty` is, by
+;; the signature's `params`: the two slots of one type have one class. `types`
+;; is their interned list once a tagged slot asked for it, -1 before.
+(define (tc-selected-slot-view
+  [ctx : TcContext]
+  [params : (& params ast.AstParamList)]
+  [types : (&mut types i64)]
+  [ty : (& ty ast.AstType)]) : i64
+  (match ty
+    [(ast.AstType.Region _ _)
+      (when
+        (< (deref types) 0)
+        (set! (deref types) (tc-selected-parameter-types ctx params)))
+      (if (tc-selected-loan-type? ctx (deref types) ty)
+        (typed.typed-view-loan)
+        (typed.typed-view-none))]
+    [_ (typed.typed-view-none)]))
+
+;; The type record of a body's result slot (`tc-selected-slot-view`).
+(define (tc-selected-return-type-id!
+  [ctx : TcContext]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [params : (& params ast.AstParamList)]
+  [ret : (& ret ast.AstType)]) : typed.TypedTypeIdResult
+  (let
+    [types : i64 -1]
+    [view : i64 (tc-selected-slot-view ctx params (&mut types) ret)]
+    (typed.typed-type-record! store lease (deref ret) view)))
+
 ;; A nominal parameter can carry both an arena and a loan of the same
 ;; lifetime. As for a direct arena parameter, enforce a declared allocation
 ;; result even when the body has no in-arena form of its own.
@@ -61361,18 +61427,29 @@
   [params : (& params ast.AstParamList)]
   [ret : (& ret ast.AstType)]) : typed.TypedResult
   (match ret
-    [(ast.AstType.Region region _)
-      (when
-        (and
-          (not (typed.typed-arena-region? (& capture.store) region))
-          (tc-type-list-lifetime-use?
-            ctx
-            (tc-selected-parameter-types ctx params)
-            region
-            TcLifetimeUse.Brand
-            Nil))
-        (try
-          (typed.typed-arena-region-note! capture.store capture.lease region)))]
+    [(ast.AstType.Region _ _)
+      (let
+        [cur : ast.AstType (deref ret)]
+        (while (match (& cur)
+          [(ast.AstType.Region region inner)
+            (when
+              (and
+                (not (typed.typed-arena-region? (& capture.store) region))
+                (tc-type-list-lifetime-use?
+                  ctx
+                  (tc-selected-parameter-types ctx params)
+                  region
+                  TcLifetimeUse.Brand
+                  Nil))
+              (try
+                (typed.typed-arena-region-note!
+                  capture.store
+                  capture.lease
+                  region)))
+            (set! cur (ast.ty-node-get inner))
+            true]
+          [_ false])
+          unit))]
     [(or (ast.AstType.StructArgs _ lifetimes)
          (ast.AstType.EnumArgs _ lifetimes))
       (let
@@ -61604,15 +61681,7 @@
               bindings
               (& next)
               resolved
-              (match (& resolved)
-                [(ast.AstType.Region _ _)
-                  (when
-                    (< types 0)
-                    (set! types (tc-selected-parameter-types ctx params)))
-                  (if (tc-selected-loan-type? ctx types (& resolved))
-                    1
-                    0)]
-                [_ 0])
+              (tc-selected-slot-view ctx params (&mut types) (& resolved))
               kind
               (& source))
               [(TcSelectedBinderLookup.Ok _) unit]
@@ -78651,21 +78720,20 @@
           [else None])]
       [else None])))
 
+;; Slice-view classification of the call head RAW-NAME, whose source spelling is
+;; `name`. Source-level definitions (including imported stdlib wrappers) shadow
+;; the unqualified core spellings; a macro template's name is shadowed only by
+;; the definition it denotes.
 (define (tc-slice-view-call-kind-name
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [name-id : i64]
+  [raw-name : i64]
   [name : (& str)]) : TcSliceViewCallKind
-  ;; Source-level definitions (including imported stdlib wrappers) shadow the
-  ;; unqualified core spellings.  Keep this check identical to the other
-  ;; source builtins: private/compiler names use their own policy, while these
-  ;; public compatibility operations consult the authoritative source-value
-  ;; membership table.
   (let
     [kind : TcSliceViewCallKind (tc-slice-view-spelling-kind name)]
     (if (or
       (= kind TcSliceViewCallKind.None)
-      (!= (tc-call-head-binding ctx env name-id) -1))
+      (!= (tc-call-head-binding ctx env raw-name) -1))
       (None)
       kind)))
 
@@ -78678,27 +78746,13 @@
     func)
     [(Var raw-name)
       (let
-        [raw-text : String
-          (tc-hygiene-name-text-id-for-session
-            (tc-context-structural-session ctx)
-            raw-name)]
-        [hygiene-global : bool
-          (tc-hygiene-global-name-id?
-            (tc-context-structural-session ctx)
-            raw-name)]
+        [session (tc-context-structural-session ctx)]
         [name : String
-          (if (and
-            hygiene-global
-            (not
-              (macro-hygiene-global-id?
-                (tc-context-structural-session ctx)
-                raw-name)))
-            (tc-hygiene-global-call-name raw-text)
-            raw-text)]
-        [name-id : i64 (tc-builtin-call-name-id ctx raw-name hygiene-global)]
-        (if cis.intern-macro-global-runtime-owned?
-          (tc-slice-view-call-kind-for-head ctx env raw-name name-id name)
-          (tc-slice-view-call-kind-name ctx env name-id name)))]
+          (if (tc-hygiene-global-name-id? session raw-name)
+            (ci.intern-str
+              (macro-hygiene-global-source-name-id-or session raw-name raw-name))
+            (tc-hygiene-name-text-id-for-session session raw-name))]
+        (tc-slice-view-call-kind-name ctx env raw-name name))]
     [_ (None)]))
 
 ;; Whether a builtin call of `kind` borrows its first operand as `(&mut ...)`
@@ -104094,7 +104148,9 @@
           (when
             (tc-hygiene-global-name-id? session name)
             (return
-              (tc-var-binding-hygiene-result ctx env name direct-call-target)))
+              (if (tc-name-lexically-bound-id? env name)
+                (tc-lookup-binding-selected-id env name name name true)
+                (tc-var-binding-hygiene-result ctx env name direct-call-target))))
           (match (tc-source-name-lookup-key-with-field-check-lookup
             ctx
             env
@@ -104601,9 +104657,15 @@
                     ;; Copy value read through a reference (`(in p T)`)
                     ;; holds a plain `T` (`tc-selected-canonical-type`).
                     [(not
-                        (tc-selected-same-type?
-                          (tc-selected-canonical-type ctx var-ty)
-                          (tc-selected-canonical-type ctx value-ty)))
+                        (or
+                          (tc-selected-same-type?
+                            (tc-selected-canonical-type ctx var-ty)
+                            (tc-selected-canonical-type ctx value-ty))
+                          (tc-selected-arena-aligned?
+                            ctx
+                            (& var-ty)
+                            (& value-ty)
+                            (& next))))
                       (TcSelectedResult.Ok
                         ast.AstType.Unit
                         (tc-selected-occ-none)
@@ -134156,6 +134218,25 @@
                   (tc-stdlib-module-state ctx module-id record.source-name-id)
                   0)))])])))
 
+;; Does the macro-hygiene global `name-id` name a declaration, as the same `m.f`
+;; written directly does? One of `stdlib.string` counts: a builtin claims it only
+;; if it implements it (`tc-call-head-builtin?`), which `slice-view` does not.
+(define (macro-hygiene-global-declaration-id? [ctx : TcContext] [name-id : i64]) : bool
+  (or
+    (macro-hygiene-global-user-binding-id? ctx name-id)
+    (match (cis.intern-structural-session-macro-global-record-for-raw
+      (tc-context-structural-session ctx)
+      name-id)
+      [(No) false]
+      [(Some record)
+        (and
+          (=
+            record.definition-module-id
+            cbi.compiler-builtin-id-fix-stdlib_dot_string)
+          (match record.role
+            [(or (Legacy) (RuntimePrivateIntrinsic)) false]
+            [_ true]))])))
+
 ;; Does the macro-hygiene global `name-id` carry the runtime module's identity:
 ;; a builtin spelling that a use-site binding would otherwise have captured?
 (define (macro-hygiene-global-runtime-binding-id?
@@ -157080,9 +157161,71 @@
     (and (>= scope-id 1024) (< scope-id 2048))
     (and (>= scope-id 3072) (< scope-id 4096))))
 
+;; Bind DECL on ENV as a splice of its own would, but leave its cache layer to
+;; `macro-decl-output-close-layer`: the bindings of one publishing step share
+;; it, and only the first of them (`open?` false) resolves the layers below. A
+;; global of inferred type is typed in ENV, so it closes the layer at once.
+(define (macro-decl-output-bind-settled-decl!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [open? : (&mut bool)]
+  [decl : (& ast.AstDecl)]
+  [module-id : i64]) : ResultTcEnv
+  (let
+    [splice : ast.AstDeclList
+      (ast.ast-decl-list-singleton (ast.clone-ast-decl decl))]
+    [empty-paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+    [start-slot : i64 (tc-pending-globals-count env)]
+    (tc-job-state-clear-top-env-error-diag! (tc-context-job-state ctx))
+    (unless
+      (deref open?)
+      (tc-top-env-reresolve-caches! ctx env)
+      (set! (deref open?) true))
+    (tc-pending-globals-set-ready! env false)
+    (let
+      [bound : ResultTcEnv
+        (tc-build-top-env-list-explicit-in-module
+          ctx
+          (& splice)
+          (& empty-paths)
+          env
+          (tc-env-key-name-text module-id)
+          module-id)]
+      (tc-pending-globals-set-ready! env true)
+      (match bound
+        [(Err message) (Err message)]
+        [(Ok next-env)
+          (if (= (tc-pending-globals-count next-env) start-slot)
+            (Ok next-env)
+            (let
+              [closed : TcTypeEnv
+                (try
+                  (macro-decl-output-close-layer
+                    ctx
+                    next-env
+                    (& splice)
+                    start-slot))]
+              (set! (deref open?) false)
+              (Ok closed)))]))))
+
+;; Put the open bindings of ENV under one cache layer and type the inferred
+;; globals of SPLICE, whose slots begin at START-SLOT.
+(define (macro-decl-output-close-layer
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [splice : (& ast.AstDeclList)]
+  [start-slot : i64]) : ResultTcEnv
+  (tc-pending-globals-resolve-range!
+    ctx
+    (tc-env-with-cache-layer-over-explicit env)
+    (parser.compiler-parse-decl-list-storage-key splice)
+    splice.offset
+    start-slot))
+
 (define (macro-decl-output-sync-settled-decl!
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [open? : (&mut bool)]
   [decl : (& ast.AstDecl)]
   [module-id : i64]) : ResultTcEnv
   (let
@@ -157153,12 +157296,7 @@
                 decl))))))
     (if macro?
       (Ok env)
-      (tc-extend-top-env-for-splice
-        ctx
-        env
-        (& (ast.ast-decl-list-singleton (ast.clone-ast-decl decl)))
-        (tc-env-key-name-text module-id)
-        module-id))))
+      (macro-decl-output-bind-settled-decl! ctx env open? decl module-id))))
 
 (define (macro-caller-deferred-settle-decls!
   [ctx : TcContext]
@@ -157177,6 +157315,7 @@
     [cur-env : TcTypeEnv env]
     [cur-module-id : i64 cbi.compiler-builtin-id-fix-empty]
     [any-changed : bool false]
+    [open? : bool false]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (match (ast.ast-decl-list-unwrapped-ref-at decls index)
         [(Module next) (set! cur-module-id next)]
@@ -157216,10 +157355,20 @@
                   (match (macro-decl-output-sync-settled-decl!
                     ctx
                     cur-env
+                    (&mut open?)
                     (& (array-ref decls.slots (+ decls.offset index)))
                     cur-module-id)
                     [(Ok next-env) (set! cur-env next-env)]
                     [(Err _) unit])))))]))
+    (when
+      open?
+      (match (macro-decl-output-close-layer
+        ctx
+        cur-env
+        (& (ast.ast-decl-list-new))
+        (tc-pending-globals-count cur-env))
+        [(Ok next-env) (set! cur-env next-env)]
+        [(Err _) unit]))
     (when
       any-changed
       (tc-ctfe-env-retry-layouts! ctx)
@@ -158322,6 +158471,7 @@
     [entry : i64 (deref next)]
     [count : i64 (/ (effect_words.len deferred) 3)]
     [stuck? : bool false]
+    [open? : bool false]
     (while (< entry count)
       (let
         [scope : i64 (effect_words.get deferred (+ (* entry 3) 2) -1)]
@@ -158386,12 +158536,19 @@
                     (macro-decl-output-sync-settled-decl!
                       ctx
                       env
+                      (&mut open?)
                       (& (array-ref emitted.slots slot))
                       module-id)))))))
         (when (not stuck?) (set! (deref next) (+ entry 1)))
         (set! entry (+ entry 1))))
     (when any-type? (tc-ctfe-env-retry-layouts! ctx))
-    (Ok env)))
+    (if open?
+      (macro-decl-output-close-layer
+        ctx
+        env
+        (& (ast.ast-decl-list-new))
+        (tc-pending-globals-count env))
+      (Ok env))))
 
 (define (macro-decl-output-enter-and-settle!
   [ctx : TcContext]
@@ -163742,13 +163899,17 @@
     [resolved : ast.AstType (tc-resolve-type-ref ctx actual)]
     [want : ast.AstType (tc-resolve-type-ref ctx target)]
     (match (& resolved)
-      [(ast.AstType.Region region _)
+      [(ast.AstType.Region _ _)
         (and
           (match (& want)
             [(ast.AstType.Region _ _) false]
             [(ast.AstType.Never) false]
             [_ true])
-          (or include-arena? (not (tc-selected-arena-region? env region)))
+          (or
+            include-arena?
+            (match (tc-selected-strip-arena-tags-ref ctx env (& resolved))
+              [(ast.AstType.Region _ _) true]
+              [_ false]))
           (tc-selected-same-type? (tc-selected-strip-regions (& resolved)) want)
           (not (tc-type-copyable-ref? ctx (& want))))]
       [_ false])))
@@ -168179,7 +168340,7 @@
                   view-move-out?
                   (not (tc-selected-occ-selected? selected-root)))
                   (tc-selected-unrepresented-body ctx env tr got body)
-                  (match (typed.typed-type-add! st ls (deref tr))
+                  (match (tc-selected-return-type-id! ctx st ls (& params) tr)
                     [(typed.TypedTypeIdResult.Err err)
                       (ResultTcUnit.Err (tc-selected-error err))]
                     [(typed.TypedTypeIdResult.Ok rty)

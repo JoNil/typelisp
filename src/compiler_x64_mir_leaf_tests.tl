@@ -3760,93 +3760,6 @@
             70
             "program exit code"))))))
 
-;; The blocks of a loop whose body (block 3) has no terminator and falls
-;; through into its latch (block 4), or with `die?` ends in a `never` call; the entry jumps to the header (block 2),
-;; which exits to block 1. `lbls` maps each label to its block.
-(define (fallthrough-loop-blocks [lbls : (&mut lmap.Map)] [die? : bool]) : ir.CompilerIrBlockList
-  (let
-    [bb (ir.compiler-ir-block-builder-with-capacity 5)]
-    [l0 (ir.compiler-ir-label "entry")]
-    [l1 (ir.compiler-ir-label "exit")]
-    [l2 (ir.compiler-ir-label "head")]
-    [l3 (ir.compiler-ir-label "body")]
-    [l4 (ir.compiler-ir-label "latch")]
-    [ib0 (ir.compiler-ir-instr-builder-with-capacity 1)]
-    [ib1 (ir.compiler-ir-instr-builder-with-capacity 1)]
-    [ib2 (ir.compiler-ir-instr-builder-with-capacity 1)]
-    [ib3 (ir.compiler-ir-instr-builder-with-capacity 1)]
-    [ib4 (ir.compiler-ir-instr-builder-with-capacity 1)]
-    (ir.compiler-ir-instr-builder-push! (&mut ib0) (ir.CompilerIrInstr.Jump l2))
-    (ir.compiler-ir-instr-builder-push!
-      (&mut ib1)
-      (ir.CompilerIrInstr.Return
-        (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 1))))
-    (ir.compiler-ir-instr-builder-push!
-      (&mut ib2)
-      (ir.CompilerIrInstr.Branch (ir.CompilerIrValue.Var 2) l3 l1))
-    (ir.compiler-ir-instr-builder-push!
-      (&mut ib3)
-      (if die?
-        (ir.ir-call
-          1
-          0
-          (ir.CompilerIrCallArgs.One (ir.CompilerIrValue.Var 0))
-          (ast.AstType.Never))
-        (ir.CompilerIrInstr.Mov 1 (ir.CompilerIrValue.Var 0) (ast.AstType.I64))))
-    (ir.compiler-ir-instr-builder-push! (&mut ib4) (ir.CompilerIrInstr.Jump l2))
-    (ir.compiler-ir-block-builder-push!
-      (&mut bb)
-      (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ib0)))
-    (ir.compiler-ir-block-builder-push!
-      (&mut bb)
-      (ir.CompilerIrBlock.Block l1 (ir.compiler-ir-instr-builder-to-seq ib1)))
-    (ir.compiler-ir-block-builder-push!
-      (&mut bb)
-      (ir.CompilerIrBlock.Block l2 (ir.compiler-ir-instr-builder-to-seq ib2)))
-    (ir.compiler-ir-block-builder-push!
-      (&mut bb)
-      (ir.CompilerIrBlock.Block l3 (ir.compiler-ir-instr-builder-to-seq ib3)))
-    (ir.compiler-ir-block-builder-push!
-      (&mut bb)
-      (ir.CompilerIrBlock.Block l4 (ir.compiler-ir-instr-builder-to-seq ib4)))
-    (lmap.insert-ref! lbls l0 0)
-    (lmap.insert-ref! lbls l1 1)
-    (lmap.insert-ref! lbls l2 2)
-    (lmap.insert-ref! lbls l3 3)
-    (lmap.insert-ref! lbls l4 4)
-    (ir.compiler-ir-block-builder-to-list bb)))
-
-(test
-  mir-block-layout-keeps-unterminated-block-order
-  ;; A block with no terminator falls through to its IR successor, so the
-  ;; whole function keeps IR order: every block is laid out exactly once.
-  (let
-    [lbls : lmap.Map (lmap.with-capacity 5)]
-    [blocks : ir.CompilerIrBlockList
-      (fallthrough-loop-blocks (&mut lbls) false)]
-    [order : (__tl_dyn-array i64) (__tl_make-array i64 5)]
-    [pos : (__tl_dyn-array i64) (__tl_make-array i64 5)]
-    (match (& blocks)
-      [(Array seq)
-        (mir_leaf.layout-blocks-core!
-          seq
-          (& (__tl_make-array i64 0))
-          -1
-          (& lbls)
-          (& (__tl_make-array bool 0))
-          true
-          (&mut order)
-          (&mut pos))])
-    (for [bi (iterator.range 0 5)]
-      (test.assert-i64-eq
-        (array-ref order bi)
-        bi
-        "an unterminated block keeps every block in IR order")
-      (test.assert-i64-eq
-        (array-ref pos bi)
-        bi
-        "an unterminated block keeps every block at its IR position"))))
-
 (test
   mir-block-layout-moves-a-back-jump-before-its-target
   ;; `edge` only jumps back to `join`, after `join` jumps on and before the
@@ -3888,11 +3801,25 @@
   ;; so the function is laid out, and the cold block sinks to the end.
   (let
     [lbls : lmap.Map (lmap.with-capacity 5)]
-    [blocks : ir.CompilerIrBlockList (fallthrough-loop-blocks (&mut lbls) true)]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           jump head
+         exit:
+           return %1
+         head:
+           branch %2, body, exit
+         body:
+           %1 = call stop(%0) : never
+         latch:
+           jump head")]
     [order : (__tl_dyn-array i64) (__tl_make-array i64 5)]
     [pos : (__tl_dyn-array i64) (__tl_make-array i64 5)]
     (match (& blocks)
       [(Array seq)
+        (for [bi (iterator.range 0 5)]
+          (match (& (array-ref seq.slots bi))
+            [(Block l _) (lmap.insert-ref! (&mut lbls) l bi)]))
         (mir_leaf.layout-blocks-core!
           seq
           (& (__tl_make-array i64 0))
@@ -20796,17 +20723,18 @@ entry:
     "__tl_spmd_ret_uniform_fb"
     "precheck:sym-runtime"
     "")
-  ;; An empty block that a branch targets.
+  ;; A phi after another instruction.
   (assert-refused
-    "function @empty_target(x=%0:bool) -> i64 vars 2 {
+    "function @late_phi(x=%0:i64) -> i64 vars 3 {
 entry:
-  branch %0, hole, done
-hole:
+  jump done
 done:
-  return 1
+  %1 = add %0, 1 : i64
+  %2 = phi [%0, entry] : i64
+  return %2
 }"
     (be_state.CompilerBackendMode.Scalar)
-    "empty_target"
+    "late_phi"
     "precheck:empty-or-phi"
     "")
   ;; A sum of lanes this narrow has no form.
@@ -23284,23 +23212,6 @@ entry:
       1
       "a float division keeps its divsd")))
 
-;; -O0 drops an empty block nothing names.
-(test
-  mir-o0-drops-unreferenced-empty-blocks
-  (cbi.compiler-builtin-initialize-for-parse!)
-  (let
-    [text
-      "function @empty_dead(x=%0:i64) -> i64 vars 2 {
-entry:
-  return %0
-dead:
-}"]
-    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 0 true)]
-    [printed (mir_print.mir-object-unit-print-asm (& u))]
-    (test.assert-true
-      (>= (fn-asm-count (& printed) "empty_dead" "ret") 1)
-      "an unreferenced empty block is dropped and the function lowers via MIR")))
-
 ;; Asserts that no function of `src` leaves typed MIR on either target at any
 ;; level.
 (define (assert-all-mir [src : (& str)] [what : (& str)]) : unit
@@ -23325,6 +23236,21 @@ dead:
               (string.copy (& fb.symbol))
               " "
               (string.copy (& fb.reason)))))))))
+
+;; The join after an if or match whose arms all leave is unreachable; at -O0
+;; too no block of it is left for the backend.
+(test
+  mir-joins-nothing-reaches-lower
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (assert-all-mir
+    (&
+      "(defenum Pick (A) (B i64))
+(define (by-if [n : i64]) (:cold) : i64
+  (begin (if (> n 3) (return 1) (return 2)) 3))
+(define (by-match [p : Pick]) (:cold) : i64
+  (begin (match p [(A) (return 4)] [(B n) (return n)]) 5))
+(define (main) : i64 (+ (by-if 5) (+ (by-match (A)) (by-match (B 6)))))")
+    "leaving arms"))
 
 (test
   mir-unit-values-lower
@@ -24060,6 +23986,474 @@ scan_exit:
                 (& fns))
               42
               (str_cat.str-cat "the scans match a scalar loop: " (& what)))))))))
+
+;; One `vector_convert` in vectors of `width` bytes, over 256 patterns of its
+;; source lanes: every one of 8 lanes or fewer. The function returns 1 if a result
+;; lane was wrong in any of them. A mask comes from a compare and is read through
+;; a select, so each byte of its lanes counts. A widened half is also joined with
+;; itself, which shows a bit past its lanes. `half` is -1 to narrow a mask and -2
+;; to narrow `i64` lanes. With many `copies` of the sources some of them wait for
+;; their conversion in the frame.
+(define (convert-program
+  [width : i64]
+  [lanes : i64]
+  [half : i64]
+  [copies : i64]) : String
+  (let
+    [narrow? : bool (< half 0)]
+    [value? : bool (= half -2)]
+    [n : i64
+      (if narrow?
+        (/ lanes 2)
+        (* lanes 2))]
+    [sources : i64
+      (if narrow?
+        lanes
+        n)]
+    [from (convert-int-type (/ width n))]
+    [to (convert-int-type (/ width lanes))]
+    [of-from (str_cat.str-cat " lanes " (string.int->string n) " : " (& from))]
+    [of-to (str_cat.str-cat " lanes " (string.int->string lanes) " : " (& to))]
+    [text
+      (str_cat.str-cat
+        "  %9 = mul %3, -7046029254386353131 : i64
+  %10 = shr %9, 29 : i64
+  %11 = bit_xor %9, %10 : i64
+  %12 = eq %3, 255 : i64
+  %13 = select %12, -1, %11 lanes 0 : i64
+  %14 = splat 0"
+        (& of-from)
+        "\n  %15 = splat 0"
+        (& of-to)
+        "\n  %16 = splat -1"
+        (& of-to)
+        "\n  %17 = splat 0"
+        (& of-from)
+        "\n  %18 = splat -1"
+        (& of-from)
+        "\n")]
+    [pattern
+      (if (<= sources 8)
+        "%3"
+        "%13")]
+    [at : i64 20]
+    [bad : i64 4]
+    ;; Source lanes: 0 or 1 by the pattern's bit, or words that differ in both
+    ;; halves.
+    (for [i (iterator.range 0 sources)]
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          (convert-line at "gep %0, " i (& from))
+          (if value?
+            (convert-line (+ at 1) "mul %11, " (+ (* i 2) 1) "i64")
+            (str_cat.str-cat
+              (convert-line
+                (+ at 2)
+                (& (str_cat.str-cat "shr " (& pattern) ", "))
+                i
+                "i64")
+              (convert-line
+                (+ at 1)
+                (&
+                  (str_cat.str-cat
+                    "bit_and %"
+                    (string.int->string (+ at 2))
+                    ", "))
+                1
+                "i64")))
+          (convert-line
+            (+ at 3)
+            (&
+              (str_cat.str-cat
+                "cast %"
+                (string.int->string (+ at 1))
+                " : i64 to "))
+            -1
+            (& from))
+          "  store_ptr %"
+          (string.int->string at)
+          ", %"
+          (string.int->string (+ at 3))
+          " : "
+          (& from)
+          "\n"))
+      (+= at 4))
+    ;; `copies` times both sources, all made before the first conversion.
+    (let
+      [parts : i64 (* 2 copies)]
+      [loaded : i64 at]
+      [masks : i64 (+ at parts)]
+      [read : i64
+        (if value?
+          loaded
+          masks)]
+      [results : i64
+        (if narrow?
+          copies
+          parts)]
+      [first : i64 (+ masks parts)]
+      [result : i64 first]
+      (for [i (iterator.range 0 parts)]
+        (set!
+          text
+          (str_cat.str-cat
+            text
+            "  %"
+            (string.int->string (+ loaded i))
+            " = vector_load %0, "
+            (string.int->string (* (% i 2) (- sources n)))
+            (& of-from)
+            "\n")))
+      (unless
+        value?
+        (for [i (iterator.range 0 parts)]
+          (set!
+            text
+            (str_cat.str-cat
+              text
+              "  %"
+              (string.int->string (+ masks i))
+              " = vector_compare_ne %"
+              (string.int->string (+ loaded i))
+              ", %14"
+              (& of-from)
+              "\n"))))
+      (for [i (iterator.range 0 results)]
+        (set!
+          text
+          (str_cat.str-cat
+            text
+            "  %"
+            (string.int->string (+ first i))
+            " = vector_convert %"
+            (if narrow?
+              (str_cat.str-cat
+                (string.int->string (+ read (* 2 i)))
+                ", %"
+                (string.int->string (+ read (+ (* 2 i) 1))))
+              (str_cat.str-cat
+                (string.int->string (+ read i))
+                " half "
+                (string.int->string half)))
+            " lanes "
+            (string.int->string lanes)
+            " : "
+            (if value?
+              "i64 to i32"
+              "bool to bool")
+            "\n")))
+      ;; All results are the same, so `or` shows a lane too many and `and` a lane
+      ;; that is missing.
+      (set! at (+ first results))
+      (for [i (iterator.range 1 results)]
+        (set!
+          text
+          (str_cat.str-cat
+            text
+            "  %"
+            (string.int->string at)
+            (cond
+              [(and value? (= (% i 2) 0)) " = vector_bit_and %"]
+              [value? " = vector_bit_or %"]
+              [(= (% i 2) 0) " = mask_and %"]
+              [else " = mask_or %"])
+            (string.int->string result)
+            ", %"
+            (string.int->string (+ first i))
+            (if value?
+              (string.copy (& of-to))
+              (str_cat.str-cat " lanes " (string.int->string lanes)))
+            "\n"))
+        (set! result at)
+        (+= at 1))
+      (let
+        [stored : i64
+          (if value?
+            result
+            at)]
+        (unless
+          value?
+          (set!
+            text
+            (str_cat.str-cat
+              text
+              "  %"
+              (string.int->string at)
+              " = select %"
+              (string.int->string result)
+              ", %16, %15"
+              (& of-to)
+              "\n")))
+        (+= at 1)
+        (set!
+          text
+          (str_cat.str-cat
+            text
+            "  vector_store %1, 0, %"
+            (string.int->string stored)
+            (& of-to)
+            "\n")))
+      (unless
+        narrow?
+        (set!
+          text
+          (str_cat.str-cat
+            text
+            "  %"
+            (string.int->string at)
+            " = vector_convert %"
+            (string.int->string result)
+            ", %"
+            (string.int->string result)
+            " lanes "
+            (string.int->string n)
+            " : bool to bool\n  %"
+            (string.int->string (+ at 1))
+            " = select %"
+            (string.int->string at)
+            ", %18, %17"
+            (& of-from)
+            "\n  vector_store %2, 0, %"
+            (string.int->string (+ at 1))
+            (& of-from)
+            "\n"))
+        (+= at 2)))
+    ;; Every lane of the result, then of the join.
+    (for [i
+      (iterator.range
+        0
+        (if narrow?
+          lanes
+          (+ lanes n)))]
+      (let
+        [joined? : bool (>= i lanes)]
+        [lane : i64
+          (if joined?
+            (- i lanes)
+            i)]
+        [ty
+          (if joined?
+            (string.copy (& from))
+            (string.copy (& to)))]
+        [source : i64
+          (if narrow?
+            i
+            (+ (% i lanes) (* half lanes)))]
+        [var-of-at (str_cat.str-cat "%" (string.int->string at))]
+        (set!
+          text
+          (str_cat.str-cat
+            text
+            (convert-line
+              at
+              (if joined?
+                "gep %2, "
+                "gep %1, ")
+              lane
+              (& ty))
+            (convert-line
+              (+ at 1)
+              (& (str_cat.str-cat "load " (& var-of-at)))
+              -1
+              (& ty))
+            (if value?
+              (str_cat.str-cat
+                (convert-line (+ at 2) "mul %11, " (+ (* source 2) 1) "i64")
+                (convert-line
+                  (+ at 3)
+                  (&
+                    (str_cat.str-cat
+                      "cast %"
+                      (string.int->string (+ at 2))
+                      " : i64 to "))
+                  -1
+                  "i32"))
+              (str_cat.str-cat
+                (convert-line
+                  (+ at 2)
+                  (& (str_cat.str-cat "shr " (& pattern) ", "))
+                  source
+                  "i64")
+                (convert-line
+                  (+ at 5)
+                  (&
+                    (str_cat.str-cat
+                      "bit_and %"
+                      (string.int->string (+ at 2))
+                      ", "))
+                  1
+                  "i64")
+                (convert-line
+                  (+ at 6)
+                  (& (str_cat.str-cat "sub 0, %" (string.int->string (+ at 5))))
+                  -1
+                  "i64")
+                (convert-line
+                  (+ at 3)
+                  (&
+                    (str_cat.str-cat
+                      "cast %"
+                      (string.int->string (+ at 6))
+                      " : i64 to "))
+                  -1
+                  (& ty))))
+            "  %"
+            (string.int->string (+ at 4))
+            " = ne %"
+            (string.int->string (+ at 1))
+            ", %"
+            (string.int->string (+ at 3))
+            " : "
+            (& ty)
+            "\n  %"
+            (string.int->string (+ at 7))
+            " = cast %"
+            (string.int->string (+ at 4))
+            " : bool to i64\n  %"
+            (string.int->string (+ at 8))
+            " = bit_or %"
+            (string.int->string bad)
+            ", %"
+            (string.int->string (+ at 7))
+            " : i64\n"))
+        (set! bad (+ at 8))
+        (+= at 9)))
+    (str_cat.str-cat
+      (str_cat.str-cat
+        "function @converts(in=%0:(Ptr "
+        (& from)
+        "), out=%1:(Ptr "
+        (& to)
+        "), joined=%2:(Ptr "
+        (& from)
+        ")) -> i64 vars "
+        (string.int->string (+ at 2))
+        " {\nentry:\n  jump loop\nloop:\n  %3 = phi [0, entry], [%"
+        (string.int->string at)
+        ", loop] : i64\n  %4 = phi [0, entry], [%"
+        (string.int->string bad)
+        ", loop] : i64\n")
+      (& text)
+      (str_cat.str-cat
+        "  %"
+        (string.int->string at)
+        " = add %3, 1 : i64\n  %"
+        (string.int->string (+ at 1))
+        " = lt %"
+        (string.int->string at)
+        ", 256 : i64\n  branch %"
+        (string.int->string (+ at 1))
+        ", loop, done\ndone:\n  return %"
+        (string.int->string bad)
+        "\n}"))))
+
+(define (convert-int-type [bytes : i64]) : String
+  (cond [(= bytes 8) "i64"] [(= bytes 4) "i32"] [(= bytes 2) "i16"] [else "i8"]))
+
+;; `%dst = OP N : TY`, without N if it is -1 and with a cast's own type at the end
+;; of `op`.
+(define (convert-line [dst : i64] [op : (& str)] [n : i64] [ty : (& str)]) : String
+  (str_cat.str-cat
+    "  %"
+    (string.int->string dst)
+    " = "
+    op
+    (if (= n -1)
+      ""
+      (string.int->string n))
+    (if (string.is-string-prefix-at op "cast " 0)
+      ""
+      " : ")
+    ty
+    "\n"))
+
+(define (assert-converts
+  [width : i64]
+  [lanes : i64]
+  [half : i64]
+  [copies : i64]) : unit
+  (let
+    [stub
+      ".bss
+convert_in:
+    .zero 512
+convert_out:
+    .zero 64
+convert_joined:
+    .zero 64
+.text
+.globl _tl_start
+_tl_start:
+    leaq convert_in(%rip), %rdi
+    leaq convert_out(%rip), %rsi
+    leaq convert_joined(%rip), %rdx
+    call _tl_converts
+    leaq 42(%rax), %rdi
+    movl $60, %eax
+    syscall
+"]
+    [fns (__tl_make-array String 1)]
+    [text (convert-program width lanes half copies)]
+    [what
+      (str_cat.str-cat
+        "width "
+        (string.int->string width)
+        " lanes "
+        (string.int->string lanes)
+        " half "
+        (string.int->string half)
+        " copies "
+        (string.int->string copies))]
+    (set! (array-ref fns 0) "_tl_converts")
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u
+          (ir-mode-unit
+            (& text)
+            target
+            2
+            true
+            false
+            (cond [(= width 16) (Sse2)] [(= width 32) (Avx2)] [else (Avx512)]))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-i64-eq u.fn-fallbacks.len 0 (string.copy (& what)))
+        (when
+          (> copies 1)
+          (test.assert-true
+            (cond
+              [(and (= width 64) (!= half -2)) (reloads? (& printed) "%k7")]
+              [(= width 64) (reloads? (& printed) "%zmm14")]
+              [(= width 32) (reloads? (& printed) "%ymm14")]
+              [else (reloads? (& printed) "%xmm14")])
+            (str_cat.str-cat "an operand comes from the frame: " (& what))))
+        (when
+          (and
+            (not (be_state.compiler-backend-target-coff? target))
+            (cond
+              [(= width 16) true]
+              [(= width 32) (cpu.runs-avx2?)]
+              [else (cpu.runs-avx512?)]))
+          (test.assert-i64-eq
+            (run-unit-linux "vector_convert" u (& stub) (& fns))
+            42
+            (string.copy (& what))))))))
+
+(test
+  mir-vector-convert-moves-every-lane
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [copies (array (cast 1 : i64) 20)]
+    (for [width (array (cast 16 : i64) 32 64)]
+      ;; Result lanes of 4, 2 and 1 bytes to narrow, of 8, 4 and 2 to widen.
+      (for [step (iterator.range 0 3)]
+        (assert-converts width (shl (/ width 4) step) -1 copies)
+        (assert-converts width (shl (/ width 8) step) 0 copies)
+        (assert-converts width (shl (/ width 8) step) 1 copies))
+      (assert-converts width (/ width 4) -2 copies))))
 
 ;; Nine pairs of loop variables. On the back edge `s` takes `q` and `q` a constant.
 ;; Every `q` is read in the loop and wants a register, so an `s` or two of them
