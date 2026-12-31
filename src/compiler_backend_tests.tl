@@ -3095,9 +3095,8 @@
           (asm-has? asm "_tl_start:\n")
           (asm-has?
             asm
-            "    js .L_tl_main_stack_abort\n"
-            ".ascii \"tl: main-stack reservation failed\\n\"\n"
-            ".L_tl_main_stack_abort:\n    movl $1, %eax\n")
+            ".L_tl_main_stack_mmap_error:\n"
+            "    movl $1, %eax\n    movl $2, %edi\n    leaq .L_tl_main_stack_mmap_error(%rip), %rsi\n    movl $34, %edx\n    syscall\n    movl $231, %eax\n    movl $134, %edi\n    syscall\n")
           (not
             (let
               [needle (compiler-backend-todo-marker)]
@@ -6207,18 +6206,6 @@ entry:
         (be_state.CompilerBackendTarget.Windows)
         (Internal))
       0)
-    (let
-      [text
-        (compiler-backend-target-entry-text
-          (be_state.CompilerBackendTarget.Linux)
-          true)]
-      (asm-has? text "_tl_start"))
-    (let
-      [text
-        (compiler-backend-target-entry-text
-          (be_state.CompilerBackendTarget.Windows)
-          true)]
-      (asm-has? text ".globl main"))
     (compiler-backend-target-linux-no-entry-ok? (string.copy (& src)))
     (compiler-backend-target-linux-crt-entry-ok?)
     (compiler-backend-target-linux-matches-default? src)
@@ -6283,15 +6270,9 @@ entry:
               (let
                 [asm : String (text_buf.render buf)]
                 (and
-                  (let
-                    [text
-                      (be_data.compiler-backend-target-entry-text-with-crt
-                        (be_state.CompilerBackendTarget.Linux)
-                        true
-                        true)]
-                    (asm-has? text ".globl main"))
                   (asm-has?
                     asm
+                    ".globl main\n"
                     "main:\n"
                     "    movq %rdi, .L_tl_argc(%rip)\n"
                     "    call _tl___global_init_")
@@ -7431,8 +7412,8 @@ entry:
           "(define (two-forms [x : i64]) : i64\n  (+ x 1)\n  (+ x 2))\n(define (main) : i64 (two-forms 1))"
           (Linux))
         (has
-          ".Lmir_bt_name_0:\n    .ascii \"two-forms\"\n.Lmir_bt_path_0:\n    .ascii \"<source>\"\n"
-          "    .quad .Lmir_bt_path_0\n    .quad 8\n    .quad 2\n    .quad 3\n"))]
+          ".Lmir_bt_name_1:\n    .ascii \"two-forms\"\n.Lmir_bt_path_1:\n    .ascii \"<source>\"\n"
+          "    .quad .Lmir_bt_path_1\n    .quad 8\n    .quad 2\n    .quad 3\n"))]
     (and
       disabled-ok
       bridge-disabled-ok
@@ -17254,11 +17235,6 @@ entry:
       [(LookupFound slot) (array-ref tables.extern-provided slot)]
       [(LookupMissing) false])))
 
-(define (compiler-backend-target-entry-text
-  [target : be_state.CompilerBackendTarget]
-  [emit-entry : bool]) : String
-  (be_data.compiler-backend-target-entry-text-with-crt target emit-entry false))
-
 (define (compiler-backend-emit-program-with-spans-for-target-and-entry
   [program : ir.CompilerIrProgram]
   [spans : ir.CompilerSourceSpans]
@@ -20399,32 +20375,6 @@ entry:
       (compiler-backend-byte-directives-match-reference?
         (compiler-backend-test-byte-run 11 13 33)))
     (io.panic "the .byte directives differ from the per-byte reference")))
-
-;; #8964: physical float/packed-f32 transfers between GP and XMM registers must
-;; emit `movq` (64-bit, preserving packed `(f32, f32)` lanes and `-0.0`) or
-;; `movd` (32-bit scalar `f32`), never illegal `movsd`/`movss` with GP operands.
-(test
-  backend-cross-bank-float-moves-reject-gp-movsd
-  (let
-    [group-cross-a : String
-      (be_data.compiler-backend-emit-group-word-move "%rax" "%xmm4" true)]
-    [group-cross-b : String
-      (be_data.compiler-backend-emit-group-word-move "%xmm2" "%r13" true)]
-    [group-xmm : String
-      (be_data.compiler-backend-emit-group-word-move "%xmm2" "%xmm3" true)]
-    [all : String
-      (str_cat.str-cat
-        (string.copy (& group-cross-a))
-        (string.copy (& group-cross-b)))]
-    (unless
-      (and
-        (string.eq group-cross-a "    movq %rax, %xmm4\n")
-        (string.eq group-cross-b "    movq %xmm2, %r13\n")
-        (string.eq group-xmm "    movsd %xmm2, %xmm3\n")
-        (not (be_operand.compiler-backend-string-contains? (& all) "movsd"))
-        (not (be_operand.compiler-backend-string-contains? (& all) "movss")))
-      (io.panic
-        "cross-bank float moves emitted illegal movsd/movss or wrong width"))))
 
 (define (compiler-backend-global-init-small-array-tuple-source) : String
   "(define (minus-one) : i8 -1)

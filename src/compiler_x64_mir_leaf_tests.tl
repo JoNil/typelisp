@@ -1388,8 +1388,8 @@
           (unwrap-object (mir_obj.mir-object-unit-assemble (& mir-out) false))]
         (test.assert-i64-eq
           mir-out.fn-units.len
-          4
-          "all 3 leaf IR functions plus main must emit via MIR")
+          5
+          "all 3 leaf IR functions plus main and the entry must emit via MIR")
         (let
           [_mk (fs.mkdir-status "target")]
           [_mk2 (fs.mkdir-status "target/exp")]
@@ -1794,12 +1794,12 @@
                         (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
                     (if (= opt-lvl 1)
                       (test.assert-true
-                        (>= fn-cnt 8)
-                        "framed/calling/phi/alloc/tailcall/indirect functions plus main must route through -O1 MIR")
+                        (>= fn-cnt 9)
+                        "framed/calling/phi/alloc/tailcall/indirect functions plus main and the entry must route through -O1 MIR")
                       (test.assert-i64-eq
                         fn-cnt
-                        10
-                        "-O2 routes the framed, indirect-call functions, the entry of `seven` as a value, and main through MIR"))
+                        11
+                        "-O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, and the program entry through MIR"))
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -2131,24 +2131,26 @@
       [asm (& u.legacy-asm)]
       (test.assert-i64-eq
         u.fn-units.len
-        (+ 2 i)
-        "both typed function and main emit via MIR, and the Win64 stack probe")
+        3
+        "typed function, main, and the Linux entry or Win64 stack probe")
       (test.assert-true
         (and
           (not (string.contains asm "\nmain:\n"))
-          (string.contains asm "\ntl_memcpy:\n")
-          (string.contains asm "\n_tl_start:\n"))
-        "runtime and startup must survive the flush while main uses MIR")
+          (string.contains asm "\ntl_memcpy:\n"))
+        "the runtime must survive the flush while main uses MIR")
       (match target
         [(be_state.CompilerBackendTarget.Linux)
           (test.assert-true
             (and
-              (string.contains asm "js .L_tl_main_stack_protect_abort\n")
-              (string.contains asm "movq %rax, %rsp\n    call main\n"))
-            "Linux keeps the guarded stack switch before main")]
+              (not (string.contains asm "_tl_start:"))
+              (string.contains
+                (& (mir_print.mir-object-unit-print-asm (& u)))
+                "    movq %rax, %rsp\n    call main\n"))
+            "Linux switches the stack before main")]
         [(be_state.CompilerBackendTarget.Windows)
           (test.assert-true
             (and
+              (string.contains asm "\n_tl_start:\n")
               (string.contains asm "call ExitProcess\n    ud2\n.L_tl_seh_end_")
               (string.contains
                 asm

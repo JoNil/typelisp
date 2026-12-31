@@ -503,12 +503,11 @@
         [fu (& (array-ref view.units.slots f))]
         (when
           ;; A debug function owns the line and call-frame rows of its code,
-          ;; and crypto functions and copy thunks keep their own epilogues.
+          ;; and some functions keep their own shape.
           (and
             (not fu.function-section)
             (< fu.debug-fn 0)
-            (not (crypto-symbol? (& fu.symbol)))
-            (not (mir_obj.mir-copy-thunk? (& fu.symbol)))
+            (not fu.keep-shape?)
             (or (= view.fold.len 0) (< (array-ref view.fold.slots f) 0)))
           (for [b (iterator.range 0 fu.block-count)]
             (let
@@ -1210,7 +1209,7 @@
           (and
             (< fu.helper 0)
             (or (= view.fold.len 0) (< (array-ref view.fold.slots f) 0))
-            (not fu.crypto?)
+            (not fu.keep-shape?)
             (not (runtime-or-crypto-symbol? (& fu.symbol))))
           (let
             [prolog-start-b : i64 -1]
@@ -1540,6 +1539,7 @@
                       ""
                       0
                       false
+                      false
                       false))
                   (for [q (iterator.range from (+ from len))]
                     (mir_instrs.push-ref!
@@ -1718,6 +1718,7 @@
                 -1
                 ""
                 0
+                false
                 false
                 false))
             (for [q (iterator.range from (+ from len))]

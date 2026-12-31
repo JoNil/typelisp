@@ -719,15 +719,15 @@
     [image? : bool (and coff? (not library-object))]
     [strings : mir_obj.MirSectionSpec
       (cond
-        [image? (Named ".rdata$TLBS" 0 "")]
-        [coff? (Named ".rdata$TLBSM" 0 "")]
-        [else (Named "tl_backtrace_string_data" 2 "")])]
+        [image? (Named ".rdata$TLBS" 1 0 "")]
+        [coff? (Named ".rdata$TLBSM" 1 0 "")]
+        [else (Named "tl_backtrace_string_data" 1 2 "")])]
     [map : mir_obj.MirSectionSpec
       (cond
-        [image? (Named ".rdata$TLBT" 0 "")]
-        [coff? (Named ".rdata$TLBTM" 0 "")]
-        [shared-object (Named ".data.rel.ro.typelisp_backtrace" 3 "")]
-        [else (Named "tl_backtrace_map_data" 130 ".text")])]
+        [image? (Named ".rdata$TLBT" 1 0 "")]
+        [coff? (Named ".rdata$TLBTM" 1 0 "")]
+        [shared-object (Named ".data.rel.ro.typelisp_backtrace" 1 3 "")]
+        [else (Named "tl_backtrace_map_data" 1 130 ".text")])]
     (compiler-backend-emit-backtrace-bound!
       sink
       (& strings)
@@ -750,14 +750,14 @@
       [image?
         (compiler-backend-emit-backtrace-bound!
           sink
-          (& (mir_obj.MirSectionSpec.Named ".rdata$TLBTZ" 0 ""))
+          (& (mir_obj.MirSectionSpec.Named ".rdata$TLBTZ" 1 0 ""))
           0
           8
           ""
           "tl_backtrace_map_data_end")
         (compiler-backend-emit-backtrace-bound!
           sink
-          (& (mir_obj.MirSectionSpec.Named ".rdata$TLBSZ" 0 ""))
+          (& (mir_obj.MirSectionSpec.Named ".rdata$TLBSZ" 1 0 ""))
           0
           1
           ""
