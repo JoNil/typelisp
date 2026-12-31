@@ -26168,6 +26168,12 @@
 (define (lower-region-reset-marker-id [state : LowerState]) : cis.InternLowerPrivateIdentity
   (lower-private-identity state RegionReset))
 
+;; The labels of the innermost loop. They stay a binding of lowering's own: the
+;; checker's `TcBodyScope` has no labels, and a loop exit runs the cleanup and
+;; region-reset bindings above this one.
+(define (lower-loop-target-marker-id [state : LowerState]) : cis.InternLowerPrivateIdentity
+  (lower-private-identity state LoopTarget))
+
 (define (lower-sret-param-marker-id [state : LowerState]) : cis.InternLowerPrivateIdentity
   (lower-private-identity state SretParameter))
 
@@ -26841,12 +26847,13 @@
           (& (ast.ast-type-list-new)))))))
 
 (define (lower-enter-loop-target
+  [state : LowerState]
   [type-env : tc_core.TcTypeEnv]
   [break-label-id : i64]
   [continue-label-id : i64]) : tc_core.TcTypeEnv
   (tc_core.tc-bind-id
-    type-env
-    (tc_core.tc-loop-target-id)
+    (tc_core.tc-enter-loop-target type-env)
+    (cis.intern-lower-private-identity-raw (lower-loop-target-marker-id state))
     (lower-loop-target-type break-label-id continue-label-id)))
 
 (define (lower-loop-target-missing
@@ -26892,7 +26899,9 @@
   [origin : i64]
   [type-env : tc_core.TcTypeEnv]
   [form : (& str)]) : ResultLowerLoopTarget
-  (match (tc_core.tc-env-marker-type type-env (tc_core.tc-loop-target-id))
+  (match (tc_core.tc-env-marker-type
+    type-env
+    (cis.intern-lower-private-identity-raw (lower-loop-target-marker-id state)))
     [(Some ty)
       (match ty
         [(Tuple types-box)
@@ -26932,7 +26941,7 @@
     scope.ctx
     (cis.intern-lower-private-identity-raw (lower-cleanup-marker-id state))
     (cis.intern-lower-private-identity-raw (lower-region-reset-marker-id state))
-    (tc_core.tc-loop-target-id)
+    (cis.intern-lower-private-identity-raw (lower-loop-target-marker-id state))
     state
     scope.env
     scope.type-env))
@@ -50582,6 +50591,7 @@
                                   scope.ctx
                                   scope.env
                                   (lower-enter-loop-target
+                                    exit-label-state
                                     scope.type-env
                                     (cis.intern-lower-private-identity-raw
                                       (lower-while-exit-label-id
@@ -51555,7 +51565,8 @@
   (tc_core.TcTypeEnv
     scope.type-env.store
     scope.type-env.head
-    scope.type-env.abi-pad))
+    scope.type-env.abi-pad
+    scope.type-env.body))
 
 (define (lower-clone-mode [mode : (& CompilerLowerMode)]) : CompilerLowerMode
   (match mode
@@ -54787,7 +54798,8 @@
                             (tc_core.TcTypeEnv
                               s.type-env.store
                               s.type-env.head
-                              s.type-env.abi-pad)]
+                              s.type-env.abi-pad
+                              s.type-env.body)]
                           (and
                             (match (lower-expr-result-type-or-check-id
                               (LowerExprScope ctx env sse2-env)
@@ -54839,7 +54851,8 @@
                   (tc_core.TcTypeEnv
                     s.type-env.store
                     s.type-env.head
-                    s.type-env.abi-pad)]
+                    s.type-env.abi-pad
+                    s.type-env.body)]
                 (for [i
                   (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
                   (match (ast.ast-let-binding-list-get
@@ -54921,7 +54934,8 @@
                 (tc_core.TcTypeEnv
                   s.type-env.store
                   s.type-env.head
-                  s.type-env.abi-pad)
+                  s.type-env.abi-pad
+                  s.type-env.body)
                 (lower-id-set-empty)
                 (lower-context-expr-get ctx func-box))
                 [(Ok helper)
@@ -65797,7 +65811,8 @@
       (tc_core.TcTypeEnv
         helper-scope.top-env.store
         helper-scope.top-env.head
-        helper-scope.top-env.abi-pad)]
+        helper-scope.top-env.abi-pad
+        helper-scope.top-env.body)]
     [mode : CompilerLowerMode (lower-clone-mode (& helper-scope.mode))]
     [lower-state : CompilerLowerState
       (compiler-lower-state-from-name-cache names)]
@@ -70015,7 +70030,8 @@
                 (tc_core.TcTypeEnv
                   scan.definition-fallback.store
                   scan.definition-fallback.head
-                  scan.definition-fallback.abi-pad)
+                  scan.definition-fallback.abi-pad
+                  scan.definition-fallback.body)
                 (tc_core.tc-context-module helper-ctx)
                 (tc_core.tc-context-module-id helper-ctx))]
             [out-of-line? : bool

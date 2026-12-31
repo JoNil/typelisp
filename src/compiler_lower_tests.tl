@@ -16111,7 +16111,7 @@
       [session-b : cis.InternStructuralSessionHandle
         (cis.intern-structural-session-handle-from-source-names
           (ci.intern-source-name-session-handle-from-state intern-b))]
-      [identities : (__tl_dyn-array i64) (__tl_make-array i64 24)]
+      [identities : (__tl_dyn-array i64) (__tl_make-array i64 25)]
       [ok : bool true]
       (set!
         (array-ref identities 0)
@@ -16185,8 +16185,11 @@
       (set!
         (array-ref identities 23)
         (compiler-lower-private-identity-raw session-a (SpmdRowView 2)))
-      (for [left (iterator.range 0 24)]
-        (for [right (iterator.range (+ left 1) 24)]
+      (set!
+        (array-ref identities 24)
+        (compiler-lower-private-identity-raw session-a LoopTarget))
+      (for [left (iterator.range 0 25)]
+        (for [right (iterator.range (+ left 1) 25)]
           (when
             (= (array-ref identities left) (array-ref identities right))
             (set! ok false))))
@@ -16290,6 +16293,11 @@
           (array-ref identities 23))
           [(Some (SpmdRowView ordinal)) (unless (= ordinal 2) (set! ok false))]
           [_ (set! ok false)])
+        (match (cis_tests.intern-structural-session-lower-private-record-for-raw
+          session-a
+          (array-ref identities 24))
+          [(Some (LoopTarget)) unit]
+          [_ (set! ok false)])
         (for [index (iterator.range 0 700)]
           (compiler-lower-private-identity-raw
             session-a
@@ -16309,10 +16317,10 @@
             (cis_tests.intern-structural-session-kind-count
               session-a
               (ci.intern-structural-kind-lower-private))
-            729)
+            730)
           (set! ok false))
         (unless
-          (= (ci.intern-compat-state-structural-count intern-a) 730)
+          (= (ci.intern-compat-state-structural-count intern-a) 731)
           (set! ok false))
         (unless
           (=
