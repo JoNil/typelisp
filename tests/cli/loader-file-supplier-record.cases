@@ -922,7 +922,7 @@ file other-cwd.sh
 set -eu
 export TYPELISP_STDLIB_ROOT=
 compiler=$1; root=$2; work=$3; shift 3
-fail() { echo "FAIL $*"; cat out; exit 1; }
+fail() { { echo "FAIL $* (exit $code)"; cat out; echo "in $(pwd):"; cat batch; } >&2; exit 1; }
 mkdir -p "$work/tree" "$work/away"
 cp -R "$root/stdlib" "$work/tree/stdlib"
 cd "$work/away"
