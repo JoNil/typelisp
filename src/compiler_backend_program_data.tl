@@ -2557,15 +2557,51 @@
                 (bit-or features.leaf-mask (bit-and used 96))])))))
     features))
 
-(define (compiler-backend-runtime-data-for-target
+(define (compiler-backend-runtime-emit-data-for-target!
+  [sink : mir_obj.MirDataSinkHandle]
   [target : be_state.CompilerBackendTarget]
-  [features : runtime_common.CompilerBackendRuntimeFeatures]
-  [freestanding : bool]) : String
+  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]
+  [freestanding : bool]) : unit
   (match target
     [(be_state.CompilerBackendTarget.Linux)
-      (runtime_linux.compiler-backend-runtime-data features freestanding false)]
+      (runtime_linux.compiler-backend-runtime-emit-data!
+        sink
+        features
+        freestanding
+        false)]
     [(be_state.CompilerBackendTarget.Windows)
-      (runtime_windows.compiler-backend-runtime-data features freestanding)]))
+      (runtime_windows.compiler-backend-runtime-emit-data!
+        sink
+        features
+        freestanding
+        false)
+      (runtime_windows.compiler-backend-runtime-emit-externs! sink features)]))
+
+;; The data an executable keeps beside the archived runtime member.
+(define (compiler-backend-runtime-emit-member-user-data!
+  [sink : mir_obj.MirDataSinkHandle]
+  [target : be_state.CompilerBackendTarget]
+  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]) : unit
+  (if (be_state.compiler-backend-target-coff? target)
+    (begin
+      (runtime_common.compiler-backend-runtime-emit-global-data!
+        sink
+        features
+        false)
+      (runtime_common.compiler-backend-runtime-emit-entry-data! sink))
+    (begin
+      (runtime_common.compiler-backend-runtime-emit-entry-data! sink)
+      (runtime_linux.compiler-backend-runtime-emit-arena-data!
+        sink
+        features
+        true
+        false)))
+  ;; Declare the archived allocator's dependency for the same link signal as
+  ;; inline allocators.
+  (let
+    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    (mir_obj.mir-data-sink-push-extern! sink "tl_oom_abort")
+    (runtime_common.compiler-backend-runtime-end-data! sink (NoSection) start)))
 
 ;; The line of `body` at [start, next) (with its newline) is a size-class
 ;; entry label such as `.L_tl_alloc16:`.
@@ -2690,15 +2726,6 @@
     (if archives
       (compiler-backend-runtime-sectioned-functions target (& body))
       body)))
-
-(define (compiler-backend-runtime-externs-for-target
-  [target : be_state.CompilerBackendTarget]
-  [features : runtime_common.CompilerBackendRuntimeFeatures]) : String
-  (match target
-    [(be_state.CompilerBackendTarget.Linux)
-      (runtime_linux.compiler-backend-runtime-externs features)]
-    [(be_state.CompilerBackendTarget.Windows)
-      (runtime_windows.compiler-backend-runtime-externs features)]))
 
 ;; --- Shared-object code model (#8257) ---------------------------------------
 ;; A Linux shared object needs object code with no text relocation, no
@@ -3473,55 +3500,28 @@
               compile-profile
               (be_state.compiler-backend-profile-start
                 program-index.profile-state))
-            (let
-              [runtime-data : String
-                (cond
-                  [(not emit-entry) ""]
-                  [(and
-                      runtime-member?
-                      (be_state.compiler-backend-target-coff? target))
-                    (str_cat.str-cat
-                      (runtime_common.compiler-backend-runtime-global-data
-                        (& runtime-features)
-                        false)
-                      (runtime_common.compiler-backend-runtime-entry-data))]
-                  [runtime-member?
-                    (str_cat.str-cat
-                      (runtime_common.compiler-backend-runtime-entry-data)
-                      (runtime_linux.compiler-backend-runtime-arena-data
-                        false
-                        false
-                        false
-                        true
-                        true
-                        false))]
-                  [else
-                    (compiler-backend-runtime-data-for-target
-                      target
-                      runtime-features
-                      (not
-                        (or
-                          crt-entry
-                          (be_state.compiler-backend-state-emission-target-policy
-                            program-index.backend-state).shared-object)))])]
-              [runtime-externs : String
-                (cond
-                  [(not emit-entry) ""]
-                  ;; Declare the archived allocator's dependency
-                  ;; for the same link signal as inline allocators.
-                  [runtime-member? ".extern tl_oom_abort\n"]
-                  [else
-                    (compiler-backend-runtime-externs-for-target
-                      target
-                      runtime-features)])]
-              (cfg
-                compile-profile
-                (be_state.compiler-backend-profile-finish
-                  program-index.profile-state
-                  "compose.runtime_data"))
-              (text_buf.append
-                f32-buf
-                (str_cat.str-cat runtime-data runtime-externs ".text\n")))))))))
+            (when
+              emit-entry
+              (if runtime-member?
+                (compiler-backend-runtime-emit-member-user-data!
+                  sink
+                  target
+                  (& runtime-features))
+                (compiler-backend-runtime-emit-data-for-target!
+                  sink
+                  target
+                  (& runtime-features)
+                  (not
+                    (or
+                      crt-entry
+                      (be_state.compiler-backend-state-emission-target-policy
+                        program-index.backend-state).shared-object)))))
+            (cfg
+              compile-profile
+              (be_state.compiler-backend-profile-finish
+                program-index.profile-state
+                "compose.runtime_data"))
+            (text_buf.append f32-buf ".text\n")))))))
 
 (defenum ResultCompilerBackendGlobals
   (:must-use)

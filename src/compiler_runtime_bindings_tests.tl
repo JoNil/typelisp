@@ -8,6 +8,7 @@
 (import compiler_runtime_bindings as bindings)
 (import compiler_backend_source_tests as source_tests)
 (import compiler_backend_final_tests as final_tests)
+(import compiler_backend_test_support as test_support)
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_linux as runtime_linux)
 (import compiler_backend_runtime_windows as runtime_windows)
@@ -225,16 +226,18 @@
     (runtime_windows.compiler-backend-runtime-functions-for-executable
       (& features)
       true)
-    (runtime_windows.compiler-backend-runtime-externs (& features))))
+    (test_support.compiler-backend-runtime-data-text
+      (Windows)
+      (& features)
+      true
+      false)))
 
 (define (runtime-bindings-test-linux-runtime-text
   [features : runtime_common.CompilerBackendRuntimeFeatures]) : String
-  (str_cat.str-cat
-    (runtime_linux.compiler-backend-runtime-functions-for-executable
-      (& features)
-      false
-      false)
-    (runtime_linux.compiler-backend-runtime-externs (& features))))
+  (runtime_linux.compiler-backend-runtime-functions-for-executable
+    (& features)
+    false
+    false))
 
 ;; A name the compiler's own program output defines: `main`, or a TypeLisp
 ;; runtime label.

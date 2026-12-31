@@ -44,8 +44,8 @@
   (CoffComdatData String)
   (CoffComdatBss String)
   (CoffComdatText String)
-  ;; An initialized section by name, ELF section type and section flags; an ELF
-  ;; SHF_LINK_ORDER one (flag 128) with the section it follows.
+  ;; A section by name, ELF section type and section flags; an ELF SHF_LINK_ORDER
+  ;; one (flag 128) with the section it follows.
   (Named String i64 i64 String)
   (NoSection))
 
@@ -670,6 +670,10 @@
 (define (mir-data-sink-home-arena [ptr : (MutPtr MirDataSinkData)]) : arena.Arena
   (unsafe
     (arena.from-raw-handle (deref ptr).home-arena)))
+
+(define (mir-data-sink-coff? [handle : MirDataSinkHandle]) : bool
+  (unsafe
+    (deref (mir-data-sink-ptr handle)).coff))
 
 (define (mir-data-sink-raw-len [handle : MirDataSinkHandle]) : i64
   (unsafe
@@ -4311,6 +4315,23 @@
     fn-unit.cold?
     (not fn-unit.function-section)))
 
+;; Whether an ELF function starts with a line-0 row: in an object with line
+;; tables, a function without rows of its own (a copy thunk, a closure entry
+;; adapter) would otherwise extend the last row of the function before it. One
+;; in a section of its own has none before it.
+(define (mir-function-line-0?
+  [object-unit : (& MirObjectUnit)]
+  [fn-unit : (& MirFunctionUnit)]) : bool
+  (let
+    [fns (& object-unit.debug.fns)]
+    [fn : i64 fn-unit.debug-fn]
+    (and
+      (not object-unit.coff)
+      (> object-unit.debug.files.len 0)
+      (not fn-unit.function-section)
+      (not (string.is-string-prefix-at (& fn-unit.symbol) "tl_abort_thunk." 0))
+      (or (< fn 0) (>= fn fns.len) (= (array-ref fns.slots fn).loc-count 0)))))
+
 (define (mir-select-function-section!
   [image : (&mut asm.Image)]
   [object-unit : (& MirObjectUnit)]
@@ -4945,6 +4966,10 @@
   [fn-ends : (&mut (__tl_dyn-array sym.Position))]) : asm.Status
   (try (mir-select-function-section! image object-unit fn-unit))
   (when (> fn-unit.align 1) (try (asm.emit-align! image fn-unit.align)))
+  (when
+    (mir-function-line-0? object-unit fn-unit)
+    (set! debug.lines true)
+    (dbg.record-action! debug image (dbg.Action.Line 1 0 0)))
   (let
     [fn-id : i64
       (if (< fn-unit.helper 0)
