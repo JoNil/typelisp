@@ -62,9 +62,8 @@ verify_generation() {
         } else {
             ticket = (win ? 16 : -16) "(%rsp)"
             save = "movq %rax, %r8\nmovq %r8, " ticket "\n"
-            want = reserve(one) save "@test\ncmpq $0, " ticket "\n"
-            retry = reserve(one)
-            want = want "jne @done\n" retry save "jmp @test\n@done\nmovq " ticket ", %rax\n"
+            want = reserve(one) save "jmp @test\n@retry\n" reserve(one) save
+            want = want "@test\ncmpq $0, " ticket "\nje @retry\nmovq " ticket ", %rax\n"
             want = (win ? "subq $40, %rsp\n" : "") want (win ? "addq $40, %rsp\n" : "") "ret"
         }
         count = split(want, expected, /\n/)
@@ -532,6 +531,8 @@ verify_shape() {
                         A "close_128," A "close_256," A "construct_public_128," A "construct_public_256,aes_audit_production_128,aes_audit_production_256," S "close_fixed," S "fixed_zero", "")
                 }
             } else {
+                # main: four of its branches are the public trip tests of its two
+                # loops, each copied into both arms (audit_function counts them).
                 add_spec(A "construct_schedule", 5, 0, -1, 0, 0, 0, 0, "none", 0, 0,
                     A "check_fixed," A "expand_bang," S "bytes_set_length_bang," S "next_generation," S "storage_close," S "storage_live_question," S "storage_new", "")
                 if (is_win) {
@@ -539,12 +540,12 @@ verify_shape() {
                     add_spec("aes_audit_production_128$typelisp", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, A "encrypt_checked_bang", "")
                     add_spec("aes_audit_production_256", 0, 0, 0, 0, 0, 0, 0, "c_entry", 0, 0, "__tl$c_entry", "")
                     add_spec("aes_audit_production_256$typelisp", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, A "encrypt_checked_bang", "")
-                    add_spec("main", 9, 2, -1, 0, 0, 0, 1, "win_main", 0, 0,
+                    add_spec("main", 11, 2, -1, 0, 0, 0, 1, "win_main", 0, 0,
                         F "states," F "keys," A "construct_schedule," A "encrypt_checked_bang," K "setup_bang," S "fixed_zero," S "storage_close", "")
                 } else {
                     add_spec("aes_audit_production_128", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, A "encrypt_checked_bang", "")
                     add_spec("aes_audit_production_256", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, A "encrypt_checked_bang", "")
-                    add_spec("main", 9, 2, -1, 0, 0, 0, 0, "none", 0, 0,
+                    add_spec("main", 11, 2, -1, 0, 0, 0, 0, "none", 0, 0,
                         A "construct_schedule," A "encrypt_checked_bang," K "setup_bang," S "fixed_zero," S "storage_close", "")
                 }
             }
@@ -673,150 +674,115 @@ verify_shape() {
     function is_csr64(r) {
         return r ~ /^%(rbx|rbp|r1[2-5])$/
     }
-    function audit_constructor_generation(sym, callee,   path, line, code, n, arg, size, size32,
-                                          previous_instruction, i, ins, op, rest, p, s, d, dn, sn,
-                                          val, k, saw_call, saw_size, saw_end,
-                                          handle_off, handle_reg, slot_off,
-                                          wrote_storage, wrote_ticket, wrote_tag,
-                                          base, off, ok) {
+    # The byte offset from %rsp that a memory operand names, or "" if unknown.
+    function frame_offset(operand, val,   base, off) {
+        if (operand !~ /^-?[0-9]*\(%[a-z0-9]+\)$/) return ""
+        off = int(operand)
+        base = operand; sub(/^[^(]*\(/, "", base); sub(/\)$/, "", base)
+        if (base == "%rsp") return off
+        if (val[base] !~ /^frame/) return ""
+        return substr(val[base], 6) + off
+    }
+    # Follow the ticket from the RMW result into storage_new and into the handle
+    # that check_fixed laid out: its tag is 0, then storage, then the ticket.
+    # The walk covers the block that sets up check_fixed to the join after the
+    # handle, by value and by frame address, in whatever order and through
+    # whatever registers and slots the code moves them. An instruction or an
+    # address that it does not know fails the check.
+    function audit_constructor_generation(sym, callee,   path, line, code, n, targets, first, gen, i, k, x,
+                                          op, rest, p, s, d, dn, v, val, slot, off, width,
+                                          arg, size, handle, seen_gen, seen_new, seen_size, seen_end, bad) {
         path = work "/" sym ".body"
-        n = 0
-        previous_instruction = ""
+        n = 0; first = 0; gen = 0
         while ((getline line < path) > 0) {
-            if (line ~ ("^[[:space:]]+callq?[[:space:]]+" callee "[[:space:]]*$")) break
-            if (line ~ /^[[:space:]]+[[:alpha:]]/) {
-                sub(/^[[:space:]]+/, "", line)
-                gsub(/\( +/, "(", line)
-                previous_instruction = line
-            }
-        }
-        while (n < 16 && (getline line < path) > 0) {
-            sub(/^[[:space:]]+/, "", line)
+            sub(/\r$/, "", line); sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line)
             gsub(/\( +/, "(", line)
+            if (line == "") continue
             code[++n] = line
-            if (family == "aes" && line ~ /^jmp \.L[^[:space:]]+\.cont$/) break
-            if (family != "aes" && line ~ /^\.L[^[:space:]]+\.cont:$/) break
+            if (line ~ /^(j[a-z]+|loop[a-z]*)[[:space:]]+\./) { split(line, p, /[[:space:]]+/); targets[p[2]] = 1 }
+            if (line ~ /:$/ && !gen) x = n
+            if (line == "call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_check_fixed" && !gen) first = x
+            if (line == "call " callee) gen = n
         }
         close(path)
         arg = target == "windows-x86_64" ? "%rdx" : "%rsi"
         size = target == "windows-x86_64" ? "%rcx" : "%rdi"
-        size32 = target == "windows-x86_64" ? "%ecx" : "%edi"
-        delete val
-        val["%rax"] = "ticket"
-        saw_call = 0; saw_size = 0; saw_end = 0
-        wrote_storage = 0; wrote_ticket = 0; wrote_tag = 0
-        handle_off = -1; handle_reg = ""
-        if (family == "aes") {
-            if (previous_instruction ~ /^movq %r[a-z0-9]+, [0-9]+\(%rsp\)$/) {
-                split(previous_instruction, p, /,[[:space:]]*/)
-                val[p[2]] = "handle"
-                handle_off = int(p[2])
-            }
-        } else {
-            if (previous_instruction !~ /^leaq [0-9]+\(%rsp\), %r(bx|bp|1[2-5])$/) {
-                fail(sym ": generation ticket does not reach storage and the retained handle")
-                return
-            }
-            split(previous_instruction, p, /,[[:space:]]*/)
-            sub(/^leaq /, "", p[1])
-            handle_off = int(p[1])
-            handle_reg = p[2]
-            val[handle_reg] = "handle"
-        }
-        ok = 1
-        for (i = 1; i <= n && ok; i++) {
-            ins = code[i]
-            if (ins == "call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_new") {
-                if (saw_call) { ok = 0; break }
-                if (val[arg] != "ticket") { ok = 0; break }
-                if (!saw_size) { ok = 0; break }
-                saw_call = 1
-                # Fail closed on caller-saved registers across storage_new.
-                for (k in val) {
-                    if (k ~ /^%/ && !is_csr64(k)) delete val[k]
-                }
-                val["%rax"] = "storage"
+        handle = ""; bad = ""
+        for (i = first + 1; first && i <= n && bad == "" && !seen_end; i++) {
+            line = code[i]
+            if (line ~ /:$/) {
+                sub(/:$/, "", line)
+                if (seen_new && line ~ /\.cont$/) seen_end = 1
+                # Another path joins here: nothing is known any more.
+                else if (line in targets) { delete val; delete slot }
                 continue
             }
-            if (family == "aes" && ins ~ /^jmp \.L[^[:space:]]+\.cont$/) {
-                saw_end = 1
-                break
+            op = line; sub(/[[:space:]].*$/, "", op)
+            rest = line; sub(/^[^[:space:]]+[[:space:]]*/, "", rest)
+            if (op == "jmp") {
+                if (seen_new && rest ~ /^\.L[^[:space:]]+\.cont$/) seen_end = 1
+                else bad = line
+                continue
             }
-            if (family != "aes" && ins ~ /^\.L[^[:space:]]+\.cont:$/) {
-                saw_end = 1
-                break
+            if (op ~ /^j[a-z]+$/) { if (seen_gen) bad = line; continue }
+            if (op ~ /^(cmp|test)[lq]$/) continue
+            if (op == "call") {
+                v = ""
+                if (rest == "_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_check_fixed") {
+                    # It returns the address of the result it fills in.
+                    handle = v = val[size]
+                    delete slot
+                } else if (rest == callee) {
+                    seen_gen = 1; seen_size = 0; v = "ticket"
+                } else if (rest == "_tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_new" && seen_gen && !seen_new) {
+                    if (val[arg] != "ticket" || !seen_size) { bad = line; continue }
+                    seen_new = 1; v = "storage"
+                } else { bad = line; continue }
+                for (k in val) if (!is_csr64(k)) delete val[k]
+                # The callee owns what lies below %rsp. These calls are internal,
+                # so they have no shadow space on Windows either.
+                for (k in slot) if (k + 0 < 0) delete slot[k]
+                val["%rax"] = v
+                continue
             }
-            op = ins; sub(/[[:space:]].*$/, "", op)
-            rest = ins; sub(/^[^[:space:]]+[[:space:]]*/, "", rest)
-            if (split(rest, p, /,[[:space:]]*/) != 2) { ok = 0; break }
-            s = p[1]; d = p[2]
-            if (!saw_call) {
-                if (op == "movq") {
-                    if (d ~ /^[0-9]+\(%rsp\)$/) {
-                        slot_off = int(d)
-                        if (val[s] == "ticket" && handle_off >= 0 && slot_off >= handle_off && slot_off < handle_off + 24) {
-                            ok = 0; break
-                        }
-                        val[d] = (s in val) ? val[s] : ""
-                    } else {
-                        dn = norm_gp64(d)
-                        if (dn == "") { ok = 0; break }
-                        if (dn == size && (s ~ /^%r(bx|bp|1[2-5])$/ || s ~ /^[0-9]+\(%rsp\)$/)) {
-                            saw_size = 1
-                        }
-                        val[dn] = (s in val) ? val[s] : ""
-                    }
-                } else if (op == "movl" && family != "aes" && s == "$176" && d == size32) {
-                    saw_size = 1
-                    val[size] = ""
-                } else {
-                    dn = norm_gp64(d)
-                    if (dn != "") val[dn] = ""
-                    else { ok = 0; break }
+            if (split(rest, p, /,[[:space:]]*/) != 2) { bad = line; continue }
+            s = p[1]; d = p[2]; dn = norm_gp64(d)
+            if (dn == "%rsp") { bad = line; continue }
+            if (dn == size) seen_size = 0
+            if (op == "leaq" && dn != "") {
+                off = frame_offset(s, val)
+                val[dn] = off == "" ? "" : "frame" off
+                continue
+            }
+            if (op == "xorl" && dn != "" && s == d) { val[dn] = "$0"; continue }
+            width = op == "movq" ? 8 : op == "movl" ? 4 : op == "movups" ? 16 : 0
+            if (!width) { bad = line; continue }
+            v = ""
+            if (op == "movq") {
+                if (s ~ /^%/) v = val[s]
+                else if (s ~ /^\$/) v = s
+                else { off = frame_offset(s, val); if (off != "") v = slot[off] }
+            }
+            if (dn != "") {
+                if (dn == size) {
+                    if (family == "aes") seen_size = op == "movq" && (is_csr64(s) || s ~ /^[0-9]+\(%rsp\)$/)
+                    else seen_size = op == "movl" && s == "$176"
                 }
-            } else {
-                if (op == "leaq" && s ~ /^8\(%r[a-z0-9]+\)$/) {
-                    base = s; sub(/^8\(/, "", base); sub(/\)$/, "", base)
-                    dn = norm_gp64(d)
-                    if (dn == "") { ok = 0; break }
-                    if (val[base] == "handle") val[dn] = "handle+8"
-                    else val[dn] = ""
-                } else if (op == "movq" && d ~ /^(8|16)?\(%r[a-z0-9]+\)$/) {
-                    off = (d ~ /^\(/) ? 0 : int(d)
-                    base = d; sub(/^[0-9]*\(/, "", base); sub(/\)$/, "", base)
-                    if (family == "aes" && handle_reg == "" && val[base] != "handle" && is_csr64(base)) {
-                        handle_reg = base
-                        val[base] = "handle"
-                    }
-                    if (off == 0 && val[base] == "handle+8") {
-                        if (val[s] == "storage") wrote_storage = 1
-                        else { ok = 0; break }
-                    } else if (val[base] == "handle") {
-                        if (off == 8) {
-                            if (val[s] == "storage") wrote_storage = 1
-                            else { ok = 0; break }
-                        } else if (off == 16) {
-                            if (val[s] == "ticket") wrote_ticket = 1
-                            else { ok = 0; break }
-                        } else if (off == 0) {
-                            if (s == "$0") wrote_tag = 1
-                            else { ok = 0; break }
-                        } else { ok = 0; break }
-                    } else { ok = 0; break }
-                } else if (op == "movq") {
-                    dn = norm_gp64(d)
-                    if (dn == "") { ok = 0; break }
-                    val[dn] = (s in val) ? val[s] : ""
-                } else {
-                    ok = 0; break
-                }
+                val[dn] = v
+                continue
             }
+            if (d ~ /^%xmm[0-9]+$/) continue
+            off = frame_offset(d, val)
+            if (off == "") { if (seen_gen) bad = line; delete slot; continue }
+            # No ticket in the handle before its storage exists.
+            if (v == "ticket" && !seen_new && (handle !~ /^frame/ || (off > substr(handle, 6) - 8 && off < substr(handle, 6) + 24))) { bad = line; continue }
+            for (k in slot) if (k + 0 > off - 8 && k + 0 < off + width) delete slot[k]
+            slot[off] = v
         }
-        if (!saw_call) {
-            fail(sym ": missing storage allocation on the ticket path")
-        }
-        if (!ok || !saw_end || !wrote_storage || !wrote_ticket || !wrote_tag) {
-            fail(sym ": generation ticket does not reach storage and the retained handle")
+        if (!seen_new) fail(sym ": missing storage allocation on the ticket path")
+        off = handle ~ /^frame/ ? substr(handle, 6) + 0 : ""
+        if (bad != "" || !seen_end || off == "" || slot[off] != "$0" || slot[off + 8] != "storage" || slot[off + 16] != "ticket") {
+            fail(sym ": generation ticket does not reach storage and the retained handle" (bad == "" ? "" : ": " bad))
         }
     }
     function audit_function(sym,   path, line, lbl, op, ops, rest, target_lbl, norm_t,
@@ -827,7 +793,8 @@ verify_shape() {
                             in_open_tag_win, open_tag_cmp16, open_tag_back, open_tag_early_jcc,
                             seen_lbl, open_tag_lbl, calls_seen, call_seq, call_n,
                             allowed, req_arr, opt_arr, n, i, c, status, A, G, H, S, K, B,
-                            is_open_opt2, scrubs_exits, scrubbed, bare_exits, exits, jumps) {
+                            is_open_opt2, scrubs_exits, scrubbed, bare_exits, exits, jumps,
+                            before, before2, trips) {
         A = "_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_"
         G = "_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_"
         H = "_tl_stdlib_crypto_ghash_core_stdlib_crypto_ghash_core_"
@@ -842,6 +809,7 @@ verify_shape() {
         delete jumps
 
         path = work "/" sym ".resolved"
+        before = ""; before2 = ""; trips = 0
         jcc = 0; jmp_local = 0; back_br = 0; loops = 0; setcc = 0; cmov = 0
         divs = 0; vshift = 0; ind_ctrl = 0; bcmp = 0
         rip_bad = 0; idx_mem = 0; idx_lea = 0; idx_scale0_mem = 0; bad_mul_idx = 0; bad_wipe_idx = 0
@@ -909,6 +877,8 @@ verify_shape() {
                 }
             } else if (op ~ /^j[a-z]+$/) {
                 jcc++
+                # `incq i; cmpq $2, i; jcc`: the counter of a loop of two trips.
+                if (before ~ /^cmpq \$2, %r[a-z0-9]+$/ && before2 == "incq " substr(before, 10)) trips++
                 if (ops in seen_lbl) {
                     back_br++
                     if (in_open_tag_win && (ops in open_tag_lbl)) {
@@ -943,6 +913,9 @@ verify_shape() {
                     }
                 }
             }
+
+            before2 = before
+            before = ops == "" ? op : op " " ops
 
             if (op == "cmpb" || op == "testb") bcmp++
 
@@ -1025,6 +998,7 @@ verify_shape() {
         if (cmov > 0) fail(sym ": disallowed cmov instruction count=" cmov)
         if (bcmp > 0) fail(sym ": disallowed cmpb/testb instruction count=" bcmp)
         if (jcc > s_max_jcc[sym]) fail(sym ": conditional branches " jcc " exceed contract bound " s_max_jcc[sym])
+        if (family == "aes" && opt == "2" && sym == "main" && trips != 4) fail(sym ": " trips " loop-index tests, expected both loops to test twice")
         if (back_br < s_min_back[sym]) fail(sym ": backward branches " back_br " below required loop count " s_min_back[sym])
         if (s_max_jmp_local[sym] >= 0 && jmp_local > s_max_jmp_local[sym]) fail(sym ": internal jumps " jmp_local " exceed straight-line bound " s_max_jmp_local[sym])
         if (setcc > s_max_setcc[sym]) fail(sym ": setcc count " setcc " exceeds contract bound " s_max_setcc[sym])

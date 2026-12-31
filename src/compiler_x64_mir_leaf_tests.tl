@@ -2839,6 +2839,7 @@
       false
       (no-vars)
       (no-vars)
+      (__tl_make-array i64 0)
       (wrap.wrap-new 0)
       (__tl_make-array i64 0)
       0
@@ -3436,13 +3437,16 @@
 (defstruct MirBackEdges
   (found bool)
   (jmp i64)
-  (jcc i64))
+  (jcc i64)
+  (cc i64)
+  (moves i64))
 
 ;; Backward `jmp`s and `jcc`s (to a block at or above the branch) of the MIR
-;; function of `u` whose symbol contains `needle`.
+;; function of `u` whose symbol contains `needle`, the first `jcc`'s `cc` and how
+;; many of them all enter a block of register moves only.
 (define (unit-back-edges [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : MirBackEdges
   (let
-    [e : MirBackEdges (MirBackEdges false 0 0)]
+    [e : MirBackEdges (MirBackEdges false 0 0 -1 0)]
     (for [fi (iterator.range 0 u.fn-units.len)]
       (let
         [fu (& (array-ref u.fn-units.slots fi))]
@@ -3463,24 +3467,52 @@
                   [op : i64 (cast ins.op : i64)]
                   (when
                     (<= ins.imm bi)
+                    (when
+                      (and
+                        (or (= op mir_obj.mir-op-jmp) (= op mir_obj.mir-op-jcc))
+                        (>= ins.imm 0)
+                        (< (+ ins.imm 1) fu.block-count))
+                      (let
+                        [t : i64 (+ fu.block-start ins.imm)]
+                        [t0 : i64 (array-ref u.fn-block-starts.slots t)]
+                        [t1 : i64 (array-ref u.fn-block-starts.slots (+ t 1))]
+                        (when
+                          (and
+                            (< t0 t1)
+                            (all? [k (iterator.range t0 t1)]
+                              (=
+                                (cast (array-ref u.fn-instrs.slots k).op : i64)
+                                mir_obj.mir-op-mov-rr)))
+                          (+= e.moves 1))))
                     (when (= op mir_obj.mir-op-jmp) (+= e.jmp 1))
-                    (when (= op mir_obj.mir-op-jcc) (+= e.jcc 1))))))))))
+                    (when
+                      (= op mir_obj.mir-op-jcc)
+                      (when (= e.jcc 0) (set! e.cc (cast ins.cc : i64)))
+                      (+= e.jcc 1))))))))))
     e))
 
-;; The loop function `needle` emits through MIR with only bottom tests.
-(define (assert-rotated [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : unit
+;; The loop function `needle` emits through MIR with only bottom tests, and
+;; `jmps` other jumps back.
+(define (assert-rotated
+  [u : (& mir_obj.MirObjectUnit)]
+  [needle : (& str)]
+  [jmps : i64]) : unit
   (let
     [e : MirBackEdges (unit-back-edges u needle)]
     (test.assert-true e.found "loop function must emit via -O1 MIR")
-    (test.assert-i64-eq e.jmp 0 "a rotated loop has no backward jmp")
+    (test.assert-i64-eq
+      e.jmp
+      jmps
+      "backward jmps differ from the expected layout")
     (test.assert-true (>= e.jcc 1) "a rotated loop's back edge is a jcc")))
 
 (test
   mir-block-layout-rotates-loops-with-phi-edges
-  ;; Every loop below is laid out bottom-tested: its back edge is a `jcc` and
-  ;; no `jmp` goes backward. `swap-fib` carries a Phi swap cycle around the
-  ;; back edge, `find-key` sinks the return out of its loop, `nested` rotates
-  ;; both levels, and `two-test` moves its two-test exit chain to the bottom.
+  ;; Every loop below is laid out bottom-tested: its back edge is a `jcc`.
+  ;; `swap-fib` carries a Phi swap cycle around the back edge, `find-key` sinks
+  ;; the return out of its loop, `nested` rotates both levels (the outer body
+  ;; lies below the inner loop and jumps up into it, the only backward `jmp`),
+  ;; and `two-test` moves its two-test exit chain to the bottom.
   (let
     [src
       "(define (die [code : i64]) : never
@@ -3490,7 +3522,7 @@
   (define (stub-oob-at [site : (Ptr i64)] [i : i64] [n : i64])
     (:export-symbol \"tl_oob_abort_at\") : never
     (die (+ 100 i))))
-(define (swap-fib [n : i64]) (:cold) : i64
+(define (swap-fib [n : i64]) : i64
   (let [a : i64 0] [b : i64 1] [i : i64 0]
     (while (< i n)
       (let [t : i64 b]
@@ -3498,13 +3530,13 @@
         (set! a t)
         (set! i (+ i 1))))
     (+ a (* b 3))))
-(define (find-key [xs : (& (Array i64 8))] [k : i64]) (:cold) : i64
+(define (find-key [xs : (& (Array i64 8))] [k : i64]) : i64
   (let [i : i64 0]
     (while (< i 8)
       (when (= (array-ref (deref xs) i) k) (return (* i 10)))
       (set! i (+ i 1)))
     -1))
-(define (nested [n : i64]) (:cold) : i64
+(define (nested [n : i64]) : i64
   (let [s : i64 0] [i : i64 0]
     (while (< i n)
       (let [j : i64 0]
@@ -3513,7 +3545,7 @@
           (set! j (+ j 1))))
       (set! i (+ i 1)))
     s))
-(define (two-test [n : i64]) (:cold) : i64
+(define (two-test [n : i64]) : i64
   (let [s : i64 0] [i : i64 0]
     (while (if (< i n) (< s 300) false)
       (set! s (+ s i))
@@ -3552,10 +3584,10 @@
                     ps)
                     [(Ok u) u]
                     [(Err _) (io.panic "layout mir emit failed")])]
-                (assert-rotated (& u) "swap_fib")
-                (assert-rotated (& u) "find_key")
-                (assert-rotated (& u) "nested")
-                (assert-rotated (& u) "two_test")
+                (assert-rotated (& u) "swap_fib" 0)
+                (assert-rotated (& u) "find_key" 0)
+                (assert-rotated (& u) "nested" 1)
+                (assert-rotated (& u) "two_test" 0)
                 (lower.compiler-lower-arena-state-release!
                   (lower.compiler-lower-state-arenas owner))))])]
       [(Err diag) (io.panic (deref diag).message)])
@@ -3593,10 +3625,10 @@
           "program exit code")))))
 
 (test
-  mir-block-layout-keeps-probe-loops-unrotated
-  ;; `probe` leaves from its header on the slot that header loads, so it
-  ;; often stops before its back edge: it keeps that one backward `jmp`
-  ;; instead of paying a `jmp` into a rotated loop on every entry.
+  mir-block-layout-turns-probe-loops-in-cold-code
+  ;; `probe` leaves from its header. From the second round on, a `jmp` into
+  ;; the turned loop costs no more than the backward ones it replaces. A
+  ;; `:cold` function keeps IR order, but its loops turn too.
   (let
     [src
       "(define (probe [xs : (& (Array i64 8))] [h : i64]) (:cold) : i64
@@ -3637,8 +3669,8 @@
                     [(Err _) (io.panic "probe mir emit failed")])]
                 [e : MirBackEdges (unit-back-edges (& u) "probe")]
                 (test.assert-true e.found "probe must emit via -O1 MIR")
-                (test.assert-i64-eq e.jmp 1 "the probe loop keeps its back jmp")
-                (test.assert-i64-eq e.jcc 0 "the probe loop has no back jcc")
+                (test.assert-i64-eq e.jmp 0 "the probe loop has no back jmp")
+                (test.assert-i64-eq e.jcc 1 "the probe loop has one back jcc")
                 (lower.compiler-lower-arena-state-release!
                   (lower.compiler-lower-state-arenas owner))))])]
       [(Err diag) (io.panic (deref diag).message)])))
@@ -3785,7 +3817,8 @@
           -1
           (& lbls)
           (& (__tl_make-array bool 0))
-          true
+          (& (__tl_make-array bool 0))
+          false
           (&mut order)
           (&mut pos))])
     (test.assert-i64-eq
@@ -3796,6 +3829,51 @@
       (array-ref pos 7)
       (+ (array-ref pos 5) 1)
       "join is laid out just before done")))
+
+(test
+  mir-block-layout-keeps-a-one-instruction-arm-in-line
+  ;; `arm` is a little less likely than `skip`. Out of line it would be jumped
+  ;; to and jump back, so with one instruction it stays in line where `skip`
+  ;; is an empty block; a longer arm sinks, as does one next to real code.
+  (for [k (iterator.range 0 3)]
+    (let
+      [blocks : ir.CompilerIrBlockList
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n  jump head\nhead:\n  %1 = phi [0, entry], [%9, latch] : i64\n  %2 = eq %1, 5 : i64\n  branch %2, side, main\nside:\n  %3 = ge %1, 9 : i64\n  branch %3, arm, skip\narm:\n  %4 = add %1, 7 : i64\n"
+            (if (= k 2)
+              "  %5 = mul %4, %4 : i64\n"
+              "")
+            "  jump join\nskip:\n  jump join\njoin:\n  %6 = phi [%4, arm], [%1, skip] : i64\n  %7 = add %6, 1 : i64\n  jump latch\nmain:\n  jump latch\nlatch:\n  %8 = phi [%7, join], [%1, main] : i64\n  %9 = add %8, 1 : i64\n  %10 = lt %9, %0 : i64\n  branch %10, head, done\ndone:\n  return %9"))]
+      [lbls : lmap.Map (lmap.with-capacity 8)]
+      [void : (__tl_dyn-array bool) (__tl_make-array bool 9)]
+      [order : (__tl_dyn-array i64) (__tl_make-array i64 9)]
+      [pos : (__tl_dyn-array i64) (__tl_make-array i64 9)]
+      (for [bi (iterator.range 0 9)]
+        (set! (array-ref void bi) (and (= bi 4) (> k 0))))
+      (match (& blocks)
+        [(Array seq)
+          (for [bi (iterator.range 0 9)]
+            (match (& (array-ref seq.slots bi))
+              [(Block l _) (lmap.insert-ref! (&mut lbls) l bi)]))
+          (mir_leaf.layout-blocks-core!
+            seq
+            (& (__tl_make-array i64 0))
+            -1
+            (& lbls)
+            (& (__tl_make-array bool 0))
+            (& void)
+            false
+            (&mut order)
+            (&mut pos))])
+      (test.assert-i64-eq
+        (array-ref order (+ (array-ref pos 2) 1))
+        (mir_leaf.pick (= k 1) 3 4)
+        "only a short arm next to an empty one follows the test")
+      (test.assert-i64-eq
+        (array-ref pos 5)
+        (+ (array-ref pos 4) 1)
+        "the likelier arm falls into the join"))))
 
 (test
   mir-block-layout-sinks-noreturn-block
@@ -3828,7 +3906,8 @@
           -1
           (& lbls)
           (& (__tl_make-array bool 0))
-          true
+          (& (__tl_make-array bool 0))
+          false
           (&mut order)
           (&mut pos))])
     (test.assert-i64-eq (array-ref order 4) 3 "the noreturn block sinks last")
@@ -13164,7 +13243,7 @@ no:
             "program exit code"))))))
 
 ;; C359: only a `je` or `jne` after the `test` of a register known to hold 0
-;; or 1 is decided by it. The copy of the branch of `join` that `entry` takes
+;; or 1 is decided by it. The copy of the branch of `join` that `head` takes
 ;; with `%3` set to 10 still tests it for its `jle`: 10 is not `<= 0`, though
 ;; it equals `jle`'s condition code less 4.
 (test
@@ -13172,23 +13251,35 @@ no:
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [text
-      "function @ks(x=%0:i64, y=%1:i64) -> i64 vars 8 {
+      "function @ks(x=%0:i64, y=%1:i64) -> i64 vars 14 {
 entry:
-  %2 = lt %0, %1 : i64
+  jump head
+head:
+  %8 = phi [%0, entry], [%9, latch] : i64
+  %10 = phi [0, entry], [%11, latch] : i64
+  %2 = lt %8, %1 : i64
   branch %2, join, b
 b:
-  %5 = mul %0, %1 : i64
+  %5 = mul %8, %1 : i64
   jump join
 join:
-  %3 = phi [10, entry], [%5, b] : i64
+  %3 = phi [10, head], [%5, b] : i64
   %4 = le %3, 0 : i64
   branch %4, yes, no
 yes:
   %6 = add %3, 3 : i64
-  return %6
+  jump latch
 no:
   %7 = sub %3, 7 : i64
-  return %7
+  jump latch
+latch:
+  %12 = phi [%6, yes], [%7, no] : i64
+  %11 = add %10, %12 : i64
+  %9 = add %8, 5 : i64
+  %13 = lt %9, 5 : i64
+  branch %13, head, out
+out:
+  return %11
 }"]
     [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
     [bodies
@@ -13490,9 +13581,14 @@ j1:
           (not (unit-fn-jmp-onto-jmp? (& u) "chained"))
           "no jump lands on a jump")))))
 
-;; A Phi arm that only supplies a literal sinks out of line when nothing
-;; predicts it taken, so the other arm falls into the join; a `jne` into it
-;; keeps it in place.
+(define (first-op [ops : (& (__tl_dyn-array i64))] [op : i64]) : i64
+  (for [k (iterator.range 0 (array-length ops))]
+    (when (= (array-ref ops k) op) (return k)))
+  -1)
+
+;; A Phi arm that only supplies a literal sinks out of line when the other arm
+;; is the likelier, which then falls into the join; a likelier literal arm
+;; stays in place and the other one sinks.
 (test
   mir-literal-phi-arms-sink
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -13543,9 +13639,19 @@ join:
           (array-ref below (- (array-length below) 1))
           mir_obj.mir-op-jmp
           "the literal arm ends the function")
+        (test.assert-true
+          (>
+            (first-op (& below) mir_obj.mir-op-mov-ri)
+            (first-op (& below) mir_obj.mir-op-ret))
+          "the literal arm follows the join")
         (test.assert-i64-eq
-          (array-ref equal (- (array-length equal) 1))
-          mir_obj.mir-op-ret
+          (unit-fn-op-count (& u) "equal" mir_obj.mir-op-jmp)
+          1
+          "only the call arm jumps back")
+        (test.assert-true
+          (<
+            (first-op (& equal) mir_obj.mir-op-mov-ri)
+            (first-op (& equal) mir_obj.mir-op-ret))
           "a predicted-taken literal arm stays in place")))))
 
 ;; C359: `sum7` keeps some array pointers in the frame across `hook`, and each
@@ -14012,7 +14118,11 @@ entry:
 "
     "0|"))
 
-;; One comparison feeds both branches on fallthrough. In bypass the second
+;; One comparison feeds both branches on fallthrough, as in limits and sign. In
+;; order that is lost: the layout lets the likelier `less` follow the first
+;; branch and jumps to `next`, where the second branch compares again although
+;; the flags still answer it. The path through `next` takes one compare more
+;; than when `next` followed. In bypass the second
 ;; comparison can also be reached with the flags of the entry test. In
 ;; dispatch a switch enters via an empty block at the second comparison.
 (test
@@ -14153,8 +14263,8 @@ entry:
         [u (ir-exec-unit (& text) target 2)]
         (test.assert-i64-eq
           (unit-fn-op-count (& u) "order" mir_obj.mir-op-cmp-rr)
-          1
-          "one register compare")
+          2
+          "lost: one register compare was enough")
         (test.assert-i64-eq
           (unit-fn-op-count (& u) "order" mir_obj.mir-op-jcc)
           2
@@ -14593,12 +14703,83 @@ exit:
       3
       "k, v and w stored on the call's edge")))
 
+;; `spin` swaps two values around its back edge, and its exit `out` lies above
+;; it: neither arm of its test follows it. Whichever arm takes the `jmp`, the
+;; back edge must enter the block that makes the swap's moves, not the loop's
+;; head below them. The moves lie before the head, so nothing else shows it.
+(test
+  mir-back-edge-jump-keeps-its-phi-moves
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @note(x=%0:i64) -> i64 vars 3 cold {
+entry:
+  %1 = mul %0, 3 : i64
+  %2 = bit_xor %1, 5 : i64
+  return %2
+}
+function @spin(n=%0:i64, p=%1:i64, q=%2:i64) -> i64 vars 20 {
+entry:
+  %3 = lt 0, %0 : i64
+  branch %3, pre, out
+pre:
+  jump loop
+loop:
+  %4 = phi [%1, pre], [%5, loop] : i64
+  %5 = phi [%2, pre], [%9, loop] : i64
+  %6 = phi [0, pre], [%10, loop] : i64
+  %7 = phi [0, pre], [%11, loop] : i64
+  %8 = call note(%4) : i64
+  %9 = add %4, %5 : i64
+  %10 = add %6, %8 : i64
+  %11 = add %7, 1 : i64
+  %12 = lt %11, %0 : i64
+  branch %12, loop, out
+out:
+  %13 = phi [0, entry], [%10, loop] : i64
+  %14 = add %13, 1000 : i64
+  %15 = gt %0, 3 : i64
+  branch %15, big, small
+big:
+  %16 = mul %14, 7 : i64
+  jump join
+small:
+  %17 = add %14, 11 : i64
+  jump join
+join:
+  %18 = phi [%16, big], [%17, small] : i64
+  %19 = add %18, %0 : i64
+  return %19
+}"]
+    [body
+      "entry:
+  %0 = call spin(9, 0, 1) : i64
+  %1 = mod %0, 251 : i64
+  return %1"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (ir-exec-unit (& text) target 2)]
+        (test.assert-i64-eq
+          (unit-back-edges (& u) "spin").moves
+          1
+          "the back edge enters at its moves")))
+    (when
+      (cfg linux true false)
+      (test.assert-true
+        (string.eq (& (ir-build-run (& text) (& body))) "118|")
+        "the values swap on every trip"))))
+
 ;; A `jmp` into a block of at most a comparison or an add and its branch or
 ;; jump lowers that block again in its place, and a back edge that falls
 ;; nowhere takes the `jcc`: either way no `jmp` goes back. `scan` cannot rotate
 ;; (`esc` leaves from inside it), so its latch tests again; `seek` rotates
-;; to a bottom test whose exit `out` does not follow it. In `last` the copy
-;; on `body`'s edge into `merge` stays in line, as `skip` only jumps there.
+;; to a bottom test whose exit `out` does not follow it. `last` is a loss, not a
+;; matter of order: neither arm of `body` follows it, so besides the `jcc` of
+;; the likelier arm, straight to `merge`, its rare arm with a move takes one
+;; `jmp` back. A copy of `merge` in its place had none.
 (test
   mir-copies-small-jump-targets-and-branches-back
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -14672,8 +14853,17 @@ out:
           (let
             [e : MirBackEdges (unit-back-edges (& u) name)]
             (test.assert-true e.found "the loop function emits via -O1 MIR")
-            (test.assert-i64-eq e.jmp 0 "no jmp goes back")
-            (test.assert-true (>= e.jcc 1) "the back edge is a jcc")))))))
+            (test.assert-i64-eq
+              e.jmp
+              (if (string.eq name "last")
+                1
+                0)
+              "a jmp goes back only from the rare arm of last")
+            (test.assert-true (>= e.jcc 1) "the back edge is a jcc")))
+        (test.assert-i64-eq
+          (unit-back-edges (& u) "last").cc
+          5
+          "the likelier arm takes the jcc back")))))
 
 ;; A load read once through a same-width Cast is the `xor` operand in memory.
 (test
@@ -15032,7 +15222,7 @@ entry:
 ;; `jcc`.
 (define (unit-ret-entries [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : MirBackEdges
   (let
-    [e : MirBackEdges (MirBackEdges false 0 0)]
+    [e : MirBackEdges (MirBackEdges false 0 0 -1 0)]
     (for [fi (iterator.range 0 u.fn-units.len)]
       (let
         [fu (& (array-ref u.fn-units.slots fi))]
@@ -15311,7 +15501,10 @@ done:
           "Phi edge store")
         (when
           (and safe? (= c 1))
-          (test.assert-i64-eq tests 1 "safe copy folds the literal Phi test"))))))
+          (test.assert-i64-eq
+            tests
+            2
+            "lost: the edge no longer decides the test of a join outside loops"))))))
 
 (test
   mir-literal-phi-trampolines-reach-emitted-returns
@@ -15704,7 +15897,10 @@ entry:
         "const/GlobalAddr Gep exit code"))))
 
 ;; S1d: dense switches whose arms jump to small Phi branch/return joins or
-;; target small Phi merge blocks emit through MIR and duplicate those joins.
+;; target small Phi merge blocks emit through MIR. Only in a loop do the arms
+;; take copies of such a join. Outside loops that is a loss: `sw_ret` and
+;; `sw_merge` had a copy with its own `ret` per arm (4 or more) and now `jmp`
+;; to the one join, which saves space and costs each call that jump.
 (test
   mir-switch-join-duplication-branch-return-merge
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -15787,6 +15983,35 @@ join:
   %10 = phi [%3, m0], [%5, m1], [%7, m2], [%9, m3], [5, def] : i64
   %11 = add %10, 1 : i64
   return %11
+}
+function @sw_loop(x=%0:i64, k=%1:i64) -> i64 vars 12 {
+entry:
+  jump head
+head:
+  %2 = phi [%0, entry], [%9, join] : i64
+  %3 = bit_and %2, 3 : i64
+  switch %3 base 0 [0:a0, 1:a1, 2:a2, 3:a3] default def : i64
+a0:
+  %4 = mul %2, 3 : i64
+  jump join
+a1:
+  %5 = mul %2, 5 : i64
+  jump join
+a2:
+  %6 = mul %2, 7 : i64
+  jump join
+a3:
+  %7 = mul %2, 9 : i64
+  jump join
+def:
+  jump join
+join:
+  %8 = phi [%4, a0], [%5, a1], [%6, a2], [%7, a3], [%2, def] : i64
+  %9 = add %8, 1 : i64
+  %10 = lt %9, %1 : i64
+  branch %10, head, out
+out:
+  return %9
 }"]
     [body
       "entry:
@@ -15814,16 +16039,18 @@ join:
             2)]
         [u (ir-exec-unit (& text) target lvl)]
         (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))
-        (for [name (array "sw_branch" "sw_ret" "sw_merge")]
+        (for [name (array "sw_branch" "sw_ret" "sw_merge" "sw_loop")]
           (test.assert-true
             (>= (unit-fn-frame (& u) (& name)) 0)
             "switch join functions must emit via MIR"))
         (test.assert-true
-          (>= (unit-fn-op-count (& u) "sw_ret" mir_obj.mir-op-ret) 4)
-          "sw_ret duplicates small Phi add+return join into switch arms")
-        (test.assert-true
-          (>= (unit-fn-op-count (& u) "sw_merge" mir_obj.mir-op-ret) 4)
-          "sw_merge duplicates Phi merge + return join into switch edge tramps")))
+          (>= (unit-fn-op-count (& u) "sw_loop" mir_obj.mir-op-jcc) 5)
+          "sw_loop duplicates its small Phi latch into switch arms")
+        (for [name (array "sw_ret" "sw_merge")]
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) (& name) mir_obj.mir-op-ret)
+            1
+            "a join outside loops is not copied"))))
     (let
       [mir-out (ir-build-run (& text) (& body))]
       (when
@@ -17940,6 +18167,7 @@ exit:
           false
           (no-vars)
           (no-vars)
+          (__tl_make-array i64 0)
           (wrap.wrap-new 0)
           (__tl_make-array i64 0)
           0
@@ -18081,6 +18309,7 @@ exit:
           false
           (no-vars)
           (no-vars)
+          (__tl_make-array i64 0)
           (wrap.wrap-new 0)
           (__tl_make-array i64 0)
           0
@@ -18475,6 +18704,7 @@ b:
           false
           (no-vars)
           (no-vars)
+          (__tl_make-array i64 0)
           (wrap.wrap-new 0)
           (__tl_make-array i64 0)
           0
@@ -18642,14 +18872,15 @@ exit:
             0
             (& lbls)
             (& (__tl_make-array bool 0))
-            true
+            (& (__tl_make-array bool 0))
+            false
             (&mut order)
             (&mut pos))
           ;; sent is block 3, merge is block 4: sent (-1) must sink past merge.
           (test.assert-true
             (> (array-ref pos 3) (array-ref pos 4))
             "loop-internal -1 sentinel arm sinks past loop merge/latch"))]))
-  ;; Positive clamp literal inside a loop stays inline before merge (no extra jmp).
+  ;; So does a positive literal arm: the likelier arm falls into the merge.
   (let
     [blks
       (irt.blocks
@@ -18688,12 +18919,21 @@ exit:
             0
             (& lbls)
             (& (__tl_make-array bool 0))
-            true
+            (& (__tl_make-array bool 0))
+            false
             (&mut order)
             (&mut pos))
+          (test.assert-i64-eq
+            (array-ref pos 4)
+            (+ (array-ref pos 2) 1)
+            "the likelier arm falls into the merge")
+          (test.assert-i64-eq
+            (array-ref pos 1)
+            (+ (array-ref pos 4) 1)
+            "the merge falls into the loop test")
           (test.assert-true
-            (< (array-ref pos 3) (array-ref pos 4))
-            "loop-internal positive clamp arm stays inline before merge"))])))
+            (> (array-ref pos 3) (array-ref pos 4))
+            "the clamp arm sinks past the merge"))])))
 
 (test
   mir-win64-indirect-c-call-global-float-args-use-xmm
