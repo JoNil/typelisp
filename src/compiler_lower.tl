@@ -41,6 +41,7 @@
 (cfg (any compile-profile test) (import compiler_profile_counters as counters))
 (import compiler_spmd_numeric_policy as spmd_numeric)
 (import compiler_spmd_logical_gang as spmd_gang)
+(import compiler_spmd_vectorize as vectorize)
 (import stdlib.hashmap)
 (import stdlib.hash)
 (import (hashmap.hashmap i64 i64) as lower_i64_i64_map)
@@ -2426,6 +2427,190 @@
     [handle : LowerState ,state]
     (unsafe
       (ptr-read (ptr-cast (ptr-addr-of handle) : (Ptr (Box LowerStateData)))))))
+
+;; What `lower-state-rewind!` needs to take back everything lowered since the mark.
+;; `lower-foreach-gangs!` lowers a loop that it may then have to drop. The tables also
+;; hold facts about locals from before the mark, so these are copies.
+(defstruct LowerStateMark
+  (next-lambda i64)
+  (current-label i64)
+  (instrs i64)
+  (blocks i64)
+  (functions i64)
+  (dead-blocks? bool)
+  (frame-words i64)
+  (pinned-home-count i64)
+  (tail-param-start i64)
+  (tail-param-end i64)
+  (tail-external-vars LowerIdSet)
+  (address-taken lower_i64_i64_map.Map)
+  (local-homes lower_i64_i64_map.Map)
+  (pattern-places (__tl_dyn-array i64))
+  (deferred-arm-body i64)
+  (view-match i64)
+  (storage-roots (__tl_dyn-array i64))
+  (storage-root-kinds (__tl_dyn-array i64))
+  (storage-root-names (__tl_dyn-array i64))
+  (storage-root-lent (__tl_dyn-array i64))
+  (storage-raw-views (__tl_dyn-array i64))
+  (published-places LowerPlaceArms)
+  (inline-helper-stack LowerIdSet)
+  (inline-recursion-detected bool)
+  (scalar-call-context LowerSpmdScalarCallContext)
+  (scalar-call-index-id i64)
+  (scalar-call-index-var i64)
+  (raw-address-free bool)
+  (written-roots-complete bool)
+  (address-precheck i64)
+  (has-spmd? bool)
+  (address-exposure-mode i64)
+  (debug-records i64)
+  (debug-scope i64)
+  (debug-index LowerDebugBindingIndex))
+
+(define (lower-copy-words [words : (& (__tl_dyn-array i64))]) : (__tl_dyn-array
+    i64)
+  (let
+    [copy : (__tl_dyn-array i64) (__tl_make-array i64 (array-length words))]
+    (for [i (iterator.range 0 (array-length words))]
+      (set! (array-ref copy i) (array-ref words i)))
+    copy))
+
+(define (lower-copy-debug-index [index : (& LowerDebugBindingIndex)]) : LowerDebugBindingIndex
+  (let
+    [stack : (__tl_dyn-array LowerDebugBinding)
+      (__tl_make-array LowerDebugBinding index.len)]
+    (for [i (iterator.range 0 index.len)]
+      (set! (array-ref stack i) (array-ref index.stack i)))
+    (LowerDebugBindingIndex
+      (lower_i64_i64_map.clone-map (& index.names))
+      stack
+      index.len)))
+
+(define (lower-state-mark [state : LowerState]) : LowerStateMark
+  (let
+    [data (lower-state-box state)]
+    [body : (Ptr CompilerLowerFunctionStateData)
+      (compiler-lower-function-state-view (deref data).function-state)]
+    (unsafe
+      (LowerStateMark
+        (deref data).next-lambda
+        (deref data).current-label
+        (deref data).current-instrs.len
+        (deref data).blocks.len
+        (deref data).functions.len
+        (deref data).dead-blocks?
+        (deref data).frame-words
+        (deref data).pinned-home-count
+        (deref data).tail-param-start
+        (deref data).tail-param-end
+        (deref data).tail-external-vars
+        (lower_i64_i64_map.clone-map (& (deref data).address-taken))
+        (lower_i64_i64_map.clone-map (& (deref data).local-homes))
+        (lower-copy-words (& (deref data).pattern-places))
+        (deref data).deferred-arm-body
+        (deref data).view-match
+        (lower-copy-words (& (deref data).storage-roots))
+        (lower-copy-words (& (deref data).storage-root-kinds))
+        (lower-copy-words (& (deref data).storage-root-names))
+        (lower-copy-words (& (deref data).storage-root-lent))
+        (lower-copy-words (& (deref data).storage-raw-views))
+        (deref data).published-places
+        (deref body).inline-helper-stack
+        (deref body).inline-recursion-detected
+        (deref body).scalar-call-context
+        (deref body).scalar-call-index-id
+        (deref body).scalar-call-index-var
+        (deref body).facts.raw-address-free
+        (deref body).facts.written-roots-complete
+        (deref body).facts.address-precheck
+        (deref body).facts.has-spmd?
+        (deref body).facts.address-exposure-mode
+        (if (deref data).debug-info
+          (compiler-lower-state-debug-bindings (lower-state-owner state)).len
+          0)
+        (deref body).debug-scope
+        (lower-copy-debug-index (& (lower-debug-index state)))))))
+
+;; Take back what was lowered since MARK, when its block was open. What stays:
+;; - `next-var`, `next-label` and `inline-next-temp`: source spans are kept by variable
+;;   and label, so a number used again would get the span of an instruction that is gone.
+;; - `spans`: no instruction has the numbers that the new entries name.
+;; - `names`, `type-cache`, `variant-generation`, the names and debug types that the
+;;   owner interns: they depend on the source alone.
+;; - `spmd-sites`, the `serialized-*` fields, `serialized-row` and the masked caches:
+;;   only SPMD forms change them, and a body with one is not lowered this way.
+;; - `enum-lanes`: only a masked SPMD body adds to it, and no variable has the number of
+;;   an entry that is gone.
+;; - `function`, `mode`, `debug-info` and `function-state`: no expression changes them.
+;; - `pinned-homes`: the entries past `pinned-home-count` have no meaning.
+(define (lower-state-rewind! [state : LowerState] [mark : LowerStateMark]) : unit
+  (let
+    [data (lower-state-box state)]
+    [body : (MutPtr CompilerLowerFunctionStateData)
+      (compiler-lower-function-state-ptr (deref data).function-state)]
+    ;; A block closed since then holds the open instructions of the mark.
+    (when
+      (> (deref data).blocks.len mark.blocks)
+      (let
+        [open : ir.CompilerIrInstrBuilder
+          (ir.compiler-ir-instr-builder-with-capacity mark.instrs)]
+        (match (& (array-ref (deref data).blocks.slots mark.blocks))
+          [(Block _ instrs)
+            (ir.compiler-ir-instr-builder-clone-seq-range!
+              (&mut open)
+              instrs
+              0
+              mark.instrs)])
+        (set! (deref data).current-instrs open)))
+    (set! (deref data).current-instrs.len mark.instrs)
+    (set! (deref data).blocks.len mark.blocks)
+    (set! (deref data).functions.len mark.functions)
+    (set! (deref data).next-lambda mark.next-lambda)
+    (set! (deref data).current-label mark.current-label)
+    (set! (deref data).dead-blocks? mark.dead-blocks?)
+    (set! (deref data).terminated? false)
+    (set! (deref data).frame-words mark.frame-words)
+    (set! (deref data).pinned-home-count mark.pinned-home-count)
+    (set! (deref data).tail-param-start mark.tail-param-start)
+    (set! (deref data).tail-param-end mark.tail-param-end)
+    (set! (deref data).tail-external-vars mark.tail-external-vars)
+    (set! (deref data).address-taken mark.address-taken)
+    (set! (deref data).local-homes mark.local-homes)
+    (set! (deref data).pattern-places mark.pattern-places)
+    (set! (deref data).deferred-arm-body mark.deferred-arm-body)
+    (set! (deref data).view-match mark.view-match)
+    (set! (deref data).storage-roots mark.storage-roots)
+    (set! (deref data).storage-root-kinds mark.storage-root-kinds)
+    (set! (deref data).storage-root-names mark.storage-root-names)
+    (set! (deref data).storage-root-lent mark.storage-root-lent)
+    (set! (deref data).storage-raw-views mark.storage-raw-views)
+    (set! (deref data).published-places mark.published-places)
+    (when
+      (deref data).debug-info
+      (let
+        [owner : CompilerLowerState (lower-state-owner state)]
+        [bindings : ir.CompilerDebugBindings
+          (compiler-lower-state-debug-bindings owner)]
+        (set! bindings.len mark.debug-records)
+        (compiler-lower-state-set-debug-bindings! owner bindings)))
+    (unsafe
+      (set! (deref body).inline-helper-stack mark.inline-helper-stack)
+      (set!
+        (deref body).inline-recursion-detected
+        mark.inline-recursion-detected)
+      (set! (deref body).scalar-call-context mark.scalar-call-context)
+      (set! (deref body).scalar-call-index-id mark.scalar-call-index-id)
+      (set! (deref body).scalar-call-index-var mark.scalar-call-index-var)
+      (set! (deref body).facts.raw-address-free mark.raw-address-free)
+      (set!
+        (deref body).facts.written-roots-complete
+        mark.written-roots-complete)
+      (set! (deref body).facts.address-precheck mark.address-precheck)
+      (set! (deref body).facts.has-spmd? mark.has-spmd?)
+      (set! (deref body).facts.address-exposure-mode mark.address-exposure-mode)
+      (set! (deref body).debug-scope mark.debug-scope)
+      (set! (deref body).debug-index mark.debug-index))))
 
 (define (lower-state-restore-caches!
   [state : LowerState]
@@ -54744,7 +54929,8 @@
 ;; that needs a gang plan, or -1: E0711 unless LANES is 1. USED has the marks of what the
 ;; cross-lane forms read, and CHANGES those of what the body changes. EFFECT is a call
 ;; that may change more than elements at the loop's index, or may read what the loop
-;; stores, and that a gang may make once.
+;; stores, and that a gang may make once. RAW says that the body reads through a raw
+;; pointer or has `unsafe` code.
 (defstruct LowerSpmdAccessLog
   (fn-state CompilerLowerFunctionState)
   (items (__tl_dyn-array LowerSpmdAccess))
@@ -54761,7 +54947,8 @@
   (one-gang i64)
   (used i64)
   (changes i64)
-  (effect i64))
+  (effect i64)
+  (raw bool))
 
 (define lower-spmd-any : i64
   9223372036854775680)
@@ -54883,8 +55070,13 @@
         (when (>= log.call 0) (set! log.effect call))]
       [(ArrayRef _ _) (set! reads 32)]
       [(or (StructGet _ _) (TupleRef _ _) (BoxGet _)) (set! reads 4)]
-      [(or (BoxTake _) (PtrRead _)) (set! reads 39)]
-      [(Unsafe _) (set! reads 8)]
+      [(BoxTake _) (set! reads 39)]
+      [(PtrRead _)
+        (set! reads 39)
+        (set! log.raw true)]
+      [(Unsafe _)
+        (set! reads 8)
+        (set! log.raw true)]
       [_
         (set! reads 47)
         (set! log.changes 47)
@@ -55416,7 +55608,8 @@
         -1
         0
         8
-        -1)]
+        -1
+        false)]
     [marks : i64
       (lower-spmd-log-accesses!
         scope
@@ -66882,6 +67075,29 @@
   [end-value : ir.CompilerIrValue]
   [lanes : i64]
   [body-id : i64]) : ResultLowerExpr
+  (lower-spmd-select! state (CompilerFallback) (MapShape) 1)
+  (lower-scalar-foreach-loop
+    binding
+    state
+    index
+    index-ty
+    start-value
+    end-value
+    lanes
+    body-id
+    false))
+
+;; The loop alone. TAIL? names it as what a gang loop leaves over.
+(define (lower-scalar-foreach-loop
+  [binding : LowerSpmdForeachBinding]
+  [state : LowerState]
+  [index : (& index str)]
+  [index-ty : ast.AstType]
+  [start-value : ir.CompilerIrValue]
+  [end-value : ir.CompilerIrValue]
+  [lanes : i64]
+  [body-id : i64]
+  [tail? : bool]) : ResultLowerExpr
   (let
     [body : ast.AstExpr (lower-context-expr-get binding.scope.ctx body-id)]
     [lowered-body : ast.AstExpr
@@ -66902,15 +67118,24 @@
         (& lowered-body))
         body-id
         (lower-context-expr-push binding.scope.ctx lowered-body))]
-    (lower-spmd-select! state (CompilerFallback) (MapShape) 1)
     (let
       [index-var : i64
         (lower-spmd-hold-value
           state
           (lower-ir-copy-value (& start-value))
           (& index-ty))]
-      [header-label : i64 (lower-fresh-block-id state "foreach_header")]
-      [body-label : i64 (lower-fresh-block-id state "foreach_body")]
+      [header-label : i64
+        (lower-fresh-block-id
+          state
+          (if tail?
+            "foreach_tail_header"
+            "foreach_header"))]
+      [body-label : i64
+        (lower-fresh-block-id
+          state
+          (if tail?
+            "foreach_tail_body"
+            "foreach_body"))]
       [exit-label : i64 (lower-fresh-block-id state "foreach_exit")]
       [s : LowerState (lower-spmd-jump-to state header-label)]
       [cond-var : i64 (lower-fresh-var-id s)]
@@ -67666,6 +67891,111 @@
           (Scalar (DependentStores))
           (lower-spmd-overlap-rejected ctx (& store) (& other) several?))])))
 
+(define (lower-append-instrs!
+  [out : (&mut ir.CompilerIrInstrBuilder)]
+  [instrs : (& ir.CompilerIrInstrBuilder)]) : unit
+  (for [i (iterator.range 0 instrs.len)]
+    (ir.compiler-ir-instr-builder-push!
+      out
+      (owned_view.compiler-owned-element-view (& instrs.slots) i))))
+
+;; Lower the loop as scalar code and put a gang loop in front of it. False if the
+;; vectorizer does not cover the loop; STATE then stands where it stood before.
+(define (lower-foreach-gangs!
+  [binding : LowerSpmdForeachBinding]
+  [state : LowerState]
+  [index : (& index str)]
+  [index-ty : ast.AstType]
+  [start-value : ir.CompilerIrValue]
+  [end-value : ir.CompilerIrValue]
+  [body-id : i64]) : bool
+  (let
+    [data (lower-state-box state)]
+    [mode : CompilerLowerMode (lower-state-mode state)]
+    [log : LowerSpmdAccessLog
+      (lower-spmd-access-log (& binding.scope) state index body-id)]
+    ;; A body that observes the gang has no scalar loop to start from. A raw pointer may
+    ;; lead to an element that the body stores, and the IR doesn't tell it from a borrow.
+    (when (or (> log.gang 0) log.raw (deref data).terminated?) (return false))
+    (let
+      [mark : LowerStateMark (lower-state-mark state)]
+      [first-var : i64 (deref data).next-var]
+      [entry : i64 mark.blocks]
+      (match (lower-scalar-foreach-loop
+        binding
+        state
+        index
+        index-ty
+        (lower-ir-copy-value (& start-value))
+        (lower-ir-copy-value (& end-value))
+        1
+        body-id
+        true)
+        [(Err _) unit]
+        [(Ok _)
+          (let
+            [count : i64 (- (deref data).blocks.len (+ entry 1))]
+            [blocks : (__tl_dyn-array ir.CompilerIrBlock)
+              (__tl_make-array ir.CompilerIrBlock count)]
+            (for [i (iterator.range 0 count)]
+              (set!
+                (array-ref blocks i)
+                (owned_view.compiler-owned-element-view
+                  (& (deref data).blocks.slots)
+                  (+ entry (+ i 1)))))
+            (match (vectorize.vectorize
+              (vectorize.ScalarLoop
+                blocks
+                first-var
+                start-value
+                end-value
+                (deref data).current-label
+                first-var
+                (deref data).next-var
+                (deref data).next-label
+                (lower-spmd-numeric-backend mode)
+                (not (lower-mode-sse2? mode))))
+              [(Unsupported _) unit]
+              [(Vectorized gang-loop)
+                ;; The block in front of the loop ends in the guard, not in its jump.
+                (match (& (array-ref (deref data).blocks.slots entry))
+                  [(Block label instrs)
+                    (let
+                      [open : ir.CompilerIrInstrBuilder
+                        (ir.compiler-ir-instr-builder-with-capacity instrs.len)]
+                      (ir.compiler-ir-instr-builder-clone-seq-range!
+                        (&mut open)
+                        instrs
+                        0
+                        (- instrs.len 1))
+                      (lower-append-instrs!
+                        (&mut open)
+                        (& (deref gang-loop).entry))
+                      (set!
+                        (array-ref (deref data).blocks.slots entry)
+                        (ir.CompilerIrBlock.Block
+                          label
+                          (ir.compiler-ir-instr-builder-to-seq open))))])
+                (set! (deref data).blocks.len (+ entry 1))
+                (for [i (iterator.range 0 (deref gang-loop).blocks.len)]
+                  (ir.compiler-ir-block-builder-push!
+                    (&mut (deref data).blocks)
+                    (owned_view.compiler-owned-element-view
+                      (& (deref gang-loop).blocks.slots)
+                      i)))
+                (set! (deref data).next-var (deref gang-loop).next-var)
+                (set! (deref data).next-label (deref gang-loop).next-label)
+                (lower-spmd-select!
+                  state
+                  (NativeGangs)
+                  (if (deref gang-loop).masked
+                    (MaskedMap)
+                    (DirectMap))
+                  (deref gang-loop).lanes)
+                (return true)]))])
+      (lower-state-rewind! state mark)
+      false)))
+
 (define (lower-foreach-lowered-inlined
   [binding : LowerSpmdForeachBinding]
   [state : LowerState]
@@ -67726,6 +68056,19 @@
                   site))]
             (lower-swap-serialized-row! function-state enclosing-row)
             (return result)))))
+    (when
+      (and
+        (lower-mode-simd? (lower-state-mode state))
+        (not row?)
+        (lower-foreach-gangs!
+          binding
+          state
+          index
+          index-ty
+          (lower-ir-copy-value (& start-value))
+          (lower-ir-copy-value (& end-value))
+          body-id))
+      (return (Ok (Expr state Unit (Unit)))))
     (match (lower-plan-in-order
       binding
       state
@@ -67797,7 +68140,9 @@
 ;; when each occurrence in the body is the base of an `array-ref` or of an
 ;; element store. Any other occurrence -- a borrow, a whole-array `set!`, a call
 ;; argument, a binder of the same name -- keeps the array binding, and a shared
-;; reference never gets a writable view.
+;; reference never gets a writable view. A global can have several names in one body, by
+;; a macro of its module or an import. They count as one and share one view: the planner
+;; and the vectorizer take two views for two arrays.
 (defenum LowerSpmdArrayViews
   (Views LowerState sym_i64_env.SymI64Env tc_core.TcTypeEnv))
 
@@ -68036,11 +68381,14 @@
           (Unit))]
       [_ (Unit)])))
 
+;; Bind NAME to a view of its array: the one in variable SHARED, or a new one if that
+;; is -1.
 (define (lower-spmd-array-view-bind
   [ctx : tc_core.TcContext]
   [views : LowerSpmdArrayViews]
   [name : i64]
-  [write : bool]) : ResultLowerSpmdArrayViews
+  [write : bool]
+  [shared : i64]) : ResultLowerSpmdArrayViews
   (match views
     [(Views state env type-env)
       (match (lower-lookup-type-id
@@ -68062,6 +68410,14 @@
                   (if write
                     (MutRef -1 slice)
                     (Ref -1 slice))]
+                (when
+                  (>= shared 0)
+                  (return
+                    (Ok
+                      (Views
+                        state
+                        (sym_i64_env.sym-i64-bind-id env name shared)
+                        (tc_core.tc-bind-id type-env name view-ty)))))
                 (match (try
                   (lower-expr-id
                     (LowerExprScope ctx env type-env)
@@ -68122,20 +68478,59 @@
               (set! (array-ref names (/ bits lower-spmd-array-view-order)) name)]
             [(EntryNone) unit])
           (set! slot (lower_i64_i64_map.next-occupied (& flags) (+ slot 1))))
-        (for [at (iterator.range 0 count)]
-          (let
-            [name : i64 (array-ref names at)]
-            [bits : i64 (lower_i64_i64_map.get-value-or (& flags) name 0)]
-            (when
-              (= (bit-and bits lower-spmd-array-view-other) 0)
-              (set!
-                views
-                (try
-                  (lower-spmd-array-view-bind
-                    ctx
-                    views
-                    name
-                    (> (bit-and bits lower-spmd-array-view-write) 0)))))))))
+        (let
+          [globals : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+          [uses : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
+          [made : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
+          (for [at (iterator.range 0 count)]
+            (let
+              [name : i64 (array-ref names at)]
+              [global : i64
+                (if (sym_i64_env.sym-i64-contains-id env name)
+                  -1
+                  (lower-resolve-name-symbol-id state name))]
+              (set! (array-ref globals at) global)
+              (when
+                (>= global 0)
+                (lower_i64_i64_map.insert-ref!
+                  (&mut uses)
+                  global
+                  (bit-or
+                    (lower_i64_i64_map.get-value-or (& uses) global 0)
+                    (lower_i64_i64_map.get-value-or (& flags) name 0))))))
+          (for [at (iterator.range 0 count)]
+            (let
+              [name : i64 (array-ref names at)]
+              [global : i64 (array-ref globals at)]
+              [bits : i64
+                (lower_i64_i64_map.get-value-or
+                  (& uses)
+                  global
+                  (lower_i64_i64_map.get-value-or (& flags) name 0))]
+              (when
+                (= (bit-and bits lower-spmd-array-view-other) 0)
+                (set!
+                  views
+                  (try
+                    (lower-spmd-array-view-bind
+                      ctx
+                      views
+                      name
+                      (> (bit-and bits lower-spmd-array-view-write) 0)
+                      (lower_i64_i64_map.get-value-or (& made) global -1))))
+                (when
+                  (>= global 0)
+                  (match (& views)
+                    [(Views _ view-env _)
+                      (let
+                        [view : i64
+                          (sym_i64_env.sym-i64-lookup-id-or view-env name -1)]
+                        (when
+                          (>= view 0)
+                          (lower_i64_i64_map.insert-ref!
+                            (&mut made)
+                            global
+                            view)))]))))))))
     (Ok views)))
 
 ;; --- Row-origin array views (#7191) ---

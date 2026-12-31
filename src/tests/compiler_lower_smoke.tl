@@ -39,6 +39,14 @@
       (set! (array-ref out i) (+ (array-ref a i) 1))
       (set! (array-ref out i) (+ (array-ref a i) 2)))))")
 
+(define (compiler-lower-smoke-foreach-multi-output-gathered-source) : String
+  "(define (fill [a : (__tl_dyn-array i64)] [at : (__tl_dyn-array i64)] [out-x : (__tl_dyn-array i64)] [out-y : (__tl_dyn-array i64)] [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (begin
+      (set! (array-ref out-x i) (+ (array-ref a i) 1))
+      (set! (array-ref out-y i) (array-ref out-x (array-ref at i))))))")
+
 (define (compiler-lower-smoke-foreach-multi-output-alias-source) : String
   "(define (fill [out-x : (__tl_dyn-array i64)] [out-y : (__tl_dyn-array i64)] [n : i64]) : unit
   (foreach
@@ -105,6 +113,42 @@
         ok)]
     [(Err _) false]))
 
+;; Two stores in each AVX2 body and LOADS loads. Each lane touches only its own element
+;; of an array, so gangs keep the order of the iterations.
+(define (compiler-lower-smoke-foreach-own-element-ok?
+  [src : String]
+  [loads : i64]) : bool
+  (match (lower.lower-compiler-source-with-mode src (Avx2))
+    [(Ok program _ lower-owner)
+      (let
+        [ok : bool
+          (match program
+            [(Program _ functions _ _authority)
+              (and
+                (=
+                  (lower_tests.lower-test-count functions "fill" (VectorLoad))
+                  loads)
+                (=
+                  (lower_tests.lower-test-count functions "fill" (VectorStore))
+                  2)
+                (=
+                  (lower_tests.lower-test-count
+                    functions
+                    "fill"
+                    (PredicatedLoad))
+                  loads)
+                (=
+                  (lower_tests.lower-test-count
+                    functions
+                    "fill"
+                    (PredicatedStore))
+                  2)
+                (= (lower_tests.lower-test-count functions "fill" (TailMask)) 1))])]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        ok)]
+    [(Err _) false]))
+
 (define (compiler-lower-smoke-foreach-several-stores-diagnostic) : String
   "lower: SPMD foreach with several stores evaluates every value before the first store, so this store may not share its array with another access")
 
@@ -112,12 +156,15 @@
   (and
     (compiler-lower-smoke-foreach-multi-output-mode-shape-ok? (Avx2) true)
     (compiler-lower-smoke-foreach-multi-output-mode-shape-ok? (Avx512) true)
-    (lower_tests.compiler-lower-mode-error-ok?
+    (compiler-lower-smoke-foreach-own-element-ok?
       (compiler-lower-smoke-foreach-multi-output-same-destination-source)
-      (Avx2)
-      (compiler-lower-smoke-foreach-several-stores-diagnostic))
-    (lower_tests.compiler-lower-mode-error-ok?
+      1)
+    ;; The second store reads what the first has written.
+    (compiler-lower-smoke-foreach-own-element-ok?
       (compiler-lower-smoke-foreach-multi-output-alias-source)
+      2)
+    (lower_tests.compiler-lower-mode-error-ok?
+      (compiler-lower-smoke-foreach-multi-output-gathered-source)
       (Avx2)
       (compiler-lower-smoke-foreach-several-stores-diagnostic))
     (lower_tests.compiler-lower-mode-error-ok?

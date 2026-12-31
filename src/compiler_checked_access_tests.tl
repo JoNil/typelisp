@@ -2,6 +2,7 @@
 ;; check of their own. And which fields of a lane an access gives.
 (import compiler_checked_access as checked)
 (import compiler_ir_types as ir)
+(import stdlib.iterator)
 (import stdlib.test)
 
 ;; A gang of 16 lanes from %5 over array %1 up to offset 2, and array %2 at offset 0.
@@ -34,6 +35,21 @@
     (match (checked.guard-access (& element) base (Var 21) active 8)
       [(Some access) (checked.access-lanes (& access))]
       [(No) 0])))
+
+;; Whether the guard of ELEMENT covers it in array BASE.
+(define (covered? [element : (& checked.GangElement)] [base : i64]) : bool
+  (match (checked.guard-access element (Var base) (Var 21) (No) 8)
+    [(Some _) true]
+    [(No) false]))
+
+;; The lanes of the access to element INDEX that GUARDS allows, or 0.
+(define (one
+  [guards : (& checked.GuardedArrays)]
+  [base : ir.CompilerIrValue]
+  [index : ir.CompilerIrValue]) : i64
+  (match (checked.guard-access-one guards base (Var 21) index 8)
+    [(Some access) (checked.access-lanes (& access))]
+    [(No) 0]))
 
 (define (var-of [value : ir.CompilerIrValue]) : i64
   (match value
@@ -119,6 +135,48 @@
           [(BinOp 30 (Add) (Var 5) (I64 2) _) true]
           [_ false])
         "%30 = %5 + 2"))))
+
+;; An entry of `guarded-arrays-add-at!` holds one offset from one shift, and no other.
+(test
+  shifted-guard-covers-one-offset
+  (let
+    [guards : checked.GuardedArrays (checked.guarded-arrays-empty 5 16)]
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 30]
+    (checked.guarded-arrays-add-at! (&mut guards) (Var 1) 7 -2)
+    (checked.guarded-arrays-add-at! (&mut guards) (Var 2) -1 3)
+    (let
+      [here
+        (checked.gang-element-at! (& guards) (&mut instrs) (&mut next-var) 7 -2)]
+      [next
+        (checked.gang-element-at! (& guards) (&mut instrs) (&mut next-var) 7 -1)]
+      [other
+        (checked.gang-element-at! (& guards) (&mut instrs) (&mut next-var) 8 -2)]
+      (test.assert-true (covered? (& here) 1) "its shift and offset")
+      (test.assert-true (not (covered? (& next) 1)) "another offset")
+      (test.assert-true (not (covered? (& other) 1)) "another shift")
+      (test.assert-true (not (covered? (& here) 2)) "another array"))
+    (test.assert-i64-eq (lanes (& guards) (Var 2) 3 (No)) 16 "no shift")
+    (test.assert-i64-eq (lanes (& guards) (Var 2) 2 (No)) 0 "a lower offset")
+    (test.assert-i64-eq
+      (lanes (& guards) (Var 1) -2 (No))
+      0
+      "without the shift")))
+
+;; An element at one index is not an element of the gang, nor the other way around.
+(test
+  guard-covers-one-index
+  (let
+    [guards : checked.GuardedArrays (gang)]
+    (checked.guarded-arrays-add-one! (&mut guards) (Var 3) (Var 8))
+    (checked.guarded-arrays-add-one! (&mut guards) (Var 4) (I64 2))
+    (test.assert-i64-eq (one (& guards) (Var 3) (Var 8)) 1 "a variable")
+    (test.assert-i64-eq (one (& guards) (Var 4) (I64 2)) 1 "a literal")
+    (test.assert-i64-eq (one (& guards) (Var 4) (I64 1)) 0 "another literal")
+    (test.assert-i64-eq (one (& guards) (Var 3) (Var 9)) 0 "another variable")
+    (test.assert-i64-eq (one (& guards) (Var 4) (Var 8)) 0 "another array")
+    (test.assert-i64-eq (one (& guards) (Var 1) (Var 5)) 0 "the gang's array")
+    (test.assert-i64-eq (lanes (& guards) (Var 3) 0 (No)) 0 "a gang")))
 
 ;; The element pointer that GUARDS gives the access to BASE at OFFSET, or -1 if it
 ;; covers none. The caller passes %21.
@@ -219,6 +277,51 @@
     (test.assert-i64-eq (data-of (& narrow) (Var 1) 0) -1 "one gang")
     (test.assert-i64-eq (data-of (& tail) (Var 1) 0) -1 "a tail")
     (test.assert-i64-eq seq.len 0 "no pointer")))
+
+;; A moved view and a shift never match each other's entries, in either direction.
+(test
+  view-and-shift-stay-apart
+  (let
+    [guards : checked.GuardedArrays (group)]
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [other : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 50]
+    (checked.guarded-arrays-add-at! (&mut guards) (Var 3) 7 0)
+    (checked.guarded-arrays-add-one! (&mut guards) (Var 4) (Var 8))
+    (let
+      [view : checked.GuardedArrays (view-of guards (&mut instrs))]
+      [near
+        (checked.gang-element-at! (& view) (&mut other) (&mut next-var) 7 0)]
+      (test.assert-true (not (covered? (& near) 1)) "a view has no shift")
+      (test.assert-i64-eq (one (& view) (Var 1) (Var 5)) 0 "nor one index")
+      ;; The guard holds %3 at a shift and %4 at one index, not the gang itself.
+      (for [base (iterator.range 3 5)]
+        (checked.guarded-arrays-move!
+          (&mut view)
+          (& guards)
+          (&mut instrs)
+          (&mut next-var)
+          (Var base)
+          (Var 21)
+          (I64))
+        (test.assert-i64-eq (data-of (& view) (Var base) 0) -1 "not moved"))
+      ;; Comparisons with an array's own index say nothing in the view.
+      (checked.guarded-arrays-add-at! (&mut view) (Var 3) 7 0)
+      (checked.guarded-arrays-add-one! (&mut view) (Var 4) (Var 8))
+      (let
+        [shifted
+          (checked.gang-element-at! (& view) (&mut other) (&mut next-var) 7 0)]
+        (test.assert-true (not (covered? (& shifted) 3)) "no shifted entry"))
+      (test.assert-i64-eq (one (& view) (Var 4) (Var 8)) 0 "no entry of one")
+      (test.assert-i64-eq (data-of (& view) (Var 1) 0) 40 "the view's own"))
+    ;; The shift is added to the view's own first index, which is constant 0.
+    (let
+      [seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-builder-to-seq other)]
+      (test.assert-true
+        (match (ir.compiler-ir-instr-seq-borrow seq 1)
+          [(BinOp 51 (Add) (Var 50) (Var 7) _) true]
+          [_ false])
+        "%51 = %50 + %7"))))
 
 ;; The lanes of an access to LANES elements from FIRST in a buffer of 16, or 0.
 (define (buffer-lanes [first : i64] [lanes : i64]) : i64

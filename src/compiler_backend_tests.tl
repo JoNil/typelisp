@@ -9589,12 +9589,12 @@ entry:
       "i64"
       "    vmovdqu64 "
       "    vpaddq "
-      "    pmovmskb %xmm0, %r8d\n    kmovw %r8d, %k1\n")
+      "    pmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "i32"
       "    vmovups "
       "    vpaddd "
-      "    pmovmskb %xmm0, %r8d\n    kmovw %r8d, %k1\n")
+      "    pmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "i16"
       "    vmovdqu16 "
@@ -9609,12 +9609,12 @@ entry:
       "f64"
       "    vmovdqu64 "
       "    vaddpd "
-      "    pmovmskb %xmm0, %r8d\n    kmovw %r8d, %k1\n")
+      "    pmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "f32"
       "    vmovups "
       "    vaddps "
-      "    pmovmskb %xmm0, %r8d\n    kmovw %r8d, %k1\n")
+      "    pmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "i8"
       "    vmovdqu8 "

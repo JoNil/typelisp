@@ -654,15 +654,5 @@ case c420-index-cast-literal
 source {{work}}/c420_index_literal_cast.tl
 do link-run
 opt 0 2
-mode scalar sse2
+mode scalar sse2 avx2 avx512
 exit 7
-
-case c420-index-cast-literal-reject
-source {{work}}/c420_index_literal_cast.tl
-do compile
-opt 0 2
-mode avx2 avx512
-exit nonzero
-in stderr
-contains error[E0711]
-contains use scalar backend; in an array index, use the i64 foreach index plus a literal offset, without a narrowing cast

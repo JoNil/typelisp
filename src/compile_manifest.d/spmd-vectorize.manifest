@@ -1,0 +1,5 @@
+# Selfhost compile manifest fragment for the vectorizer of a rank-1 foreach.
+# Format: case|id|source|assembly|main-policy|direct|stage ... end
+
+case|selfhost_compiler_spmd_vectorize|src/compiler_spmd_vectorize.tl|assembly|none|direct
+end
