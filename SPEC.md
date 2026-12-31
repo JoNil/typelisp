@@ -804,10 +804,11 @@ Examples:
   fields not named are read from it, and the others stay usable. With every
   field named, `p` is still borrowed once, as by `(& p)`, after the named
   operands: a `p` that is moved, or cannot be borrowed there, is an error. Leave
-  out the redundant `& p` then. A place here is a variable, or a field, `deref`, `tuple-ref` or
-  `array-ref` of a place, where the index of an `array-ref` is a literal or a
-  variable. Any other `p` is evaluated once, even when every field is named. A
-  struct with a `:cleanup` cannot follow `&` (`E0211`).
+  out the redundant `& p` then. A place here is a variable, or a field,
+  `deref`, `tuple-ref` or `array-ref` of a place, where the index of an
+  `array-ref` is a literal or a variable. Any other `p` is evaluated once, even
+  when every field is named. A struct with a `:cleanup` cannot follow `&`
+  (`E0211`).
   An unknown field is `E0204`; a repeated or missing field, or named fields
   mixed with positional operands, is `E0202`. The form is the positional call
   in every other respect: privacy, moves, lifetimes, and compile-time use. An
