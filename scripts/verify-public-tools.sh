@@ -122,6 +122,7 @@ cli_transcripts_files() {
                 tests/cli/public-qualified-helper-unimported.cases \
                 tests/cli/public-macro-helper-identity.cases \
                 tests/cli/public-runtime-prelude-unimported.cases \
+                tests/cli/public-string-helper-scope.cases \
                 tests/cli/public-constructor-function-value.cases \
                 tests/cli/public-function-value-objects.cases
             ;;

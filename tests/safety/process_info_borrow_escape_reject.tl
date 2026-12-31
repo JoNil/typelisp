@@ -1,4 +1,5 @@
 (import stdlib.process)
+(import stdlib.string)
 
 ; The returned string is tied to the info, not to an unrelated caller lifetime.
 (define (escape [outer : (& outer str)]) : (& outer str)

@@ -353,6 +353,8 @@
   (macro-unsafe-scoped-saves (__tl_dyn-array TcTypeEnvScopedRuntimeSave))
   (macro-unsafe-scoped-len i64)
   (macro-origin i64)
+  ;; Macro expansions open around the current node, operands included.
+  (macro-code i64)
   (peel-saves (__tl_dyn-array TcMacroUnsafeSave))
   (peel-len i64)
   (probe-entries (__tl_dyn-array i64))
@@ -1067,6 +1069,7 @@
         (__tl_make-array TcTypeEnvScopedRuntimeSave 0)
         0
         -1
+        0
         (__tl_make-array TcMacroUnsafeSave 0)
         0
         (__tl_make-array i64 0)
@@ -41149,7 +41152,8 @@
   (scoped-index i64)
   ;; The CTFE splice occurrence a caller-origin entry restores, or -3.
   (ctfe-occurrence i64)
-  ;; The expansion origin path id to restore, or -2 when unchanged.
+  ;; The expansion origin path id to restore, or -2 when unchanged. -3 is a
+  ;; lambda's save, which opened no expansion.
   (prev-origin i64))
 
 (defstruct TcMacroUnsafeEnterResult
@@ -41251,6 +41255,7 @@
   [origin : i64]
   [from-prov? : bool]) : i64
   (unsafe
+    (set! (deref data).macro-code (+ (deref data).macro-code 1))
     (if (not (deref data).enabled)
       -2
       (let
@@ -41501,7 +41506,7 @@
       (unsafe
         (deref data).macro-unsafe-active)
       0)
-      (TcMacroUnsafeSave -1 -1 -1 0 false -1 0 false -1 -3 -2)
+      (TcMacroUnsafeSave -1 -1 -1 0 false -1 0 false -1 -3 -3)
       (let
         [prev-depth : i64
           (unsafe
@@ -41530,7 +41535,21 @@
           false
           -1
           -3
-          -2)))))
+          -3)))))
+
+;; Whether a name is checked as part of a macro expansion, template or operand.
+;; Expansion itself types operands before they are wrapped, and the main check
+;; decides about them afterwards. Lowering re-reads admitted code.
+(define (tc-macro-code? [ctx : TcContext]) : bool
+  (or
+    (>
+      (unsafe
+        (deref
+          (tc-unused-unsafe-state-view
+            (tc-job-state-unused-unsafe (tc-context-job-state ctx)))).macro-code)
+      0)
+    (macro-segmented-program-active? (tc-context-job-state ctx))
+    (= (tc-context-provider-id ctx) (ctfe_support.ctfe-provider-admitted))))
 
 (define (tc-macro-unsafe-leave! [ctx : TcContext] [save : TcMacroUnsafeSave]) : unit
   (match save
@@ -41549,6 +41568,14 @@
       (ctfe_support.ctfe-kinds-leave!
         (tc-context-shared-field ctx ctfe-int-kinds i64)
         ctfe-occurrence)
+      (when
+        (!= prev-origin -3)
+        (let
+          [data : (MutPtr TcUnusedUnsafeStateData)
+            (tc-unused-unsafe-state-ptr
+              (tc-job-state-unused-unsafe (tc-context-job-state ctx)))]
+          (unsafe
+            (set! (deref data).macro-code (- (deref data).macro-code 1)))))
       (when
         (>= prev-origin -1)
         (unsafe
@@ -51651,8 +51678,11 @@
         (match (tc-lookup-id env key)
           [(Ok ty) (tc-stdlib-string-helper-wrapper-type? base ty)]
           [(Err _) false])
+        ;; Expanded code also sees the helper that any module of the program
+        ;; loaded; code written in a module needs that module's own import.
         (and
           (= key base-id)
+          (tc-macro-code? ctx)
           (tc-stdlib-string-helper-declaration-wrapper?
             ctx
             (tc-context-symbols ctx)

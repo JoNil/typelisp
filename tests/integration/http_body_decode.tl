@@ -5,6 +5,7 @@
 (import stdlib.net.http_trailer as trailer)
 (import stdlib.net.http_trailer_policy as policy)
 (import stdlib.net.http_types as http)
+(import stdlib.string)
 (import stdlib.test)
 
 (define (body-limits [step : i64] [total : body.HttpBodyTotalLimit]) : body.HttpBodyDecodeLimits

@@ -1,4 +1,5 @@
 (import stdlib.msvc)
+(import stdlib.string)
 
 ; A tool path remains borrowed until its last use.
 (define (main) : i64

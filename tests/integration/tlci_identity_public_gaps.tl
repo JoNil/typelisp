@@ -7,6 +7,7 @@
 (import stdlib.set)
 (import stdlib.sort)
 (import stdlib.str_cat_runtime)
+(import stdlib.string)
 (import stdlib.text_buf)
 (import stdlib.vector)
 (import (queue.deque i64) as queue_i64)

@@ -3,6 +3,7 @@
 ;; function value travels.
 (import stdlib.io)
 (import apply)
+(import stdlib.string)
 
 (defstruct Pair
   (a i64)

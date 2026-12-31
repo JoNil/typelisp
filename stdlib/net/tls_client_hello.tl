@@ -2,6 +2,7 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.iterator)
 (import stdlib.net.tls_wire as wire)
+(import stdlib.string)
 (import stdlib.x509)
 (import stdlib.x509_trust as trust)
 

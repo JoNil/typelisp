@@ -203,6 +203,7 @@ stderr contains cannot escape with-arena 'inner'
 
 case check-text-buf-region-scalar
 file main.tl
+(import stdlib.string)
 (import stdlib.text_buf)
 
 (define (main) : i64

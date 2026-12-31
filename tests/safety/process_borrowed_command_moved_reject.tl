@@ -1,4 +1,5 @@
 (import stdlib.process_borrowed as process)
+(import stdlib.string)
 
 ; Builders consume the command even though the text it refers to stays live.
 (define (main) : i64
