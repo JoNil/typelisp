@@ -3945,6 +3945,93 @@
           p
           "every block is laid out once")))))
 
+;; Where the layout puts block `a` next to where it puts block `b` of `src`.
+(define (layout-distance [src : String] [a : i64] [b : i64]) : i64
+  (let
+    [blocks : ir.CompilerIrBlockList (irt.blocks src)]
+    (match (& blocks)
+      [(Array seq)
+        (let
+          [lbls : lmap.Map (lmap.with-capacity seq.len)]
+          [order : (__tl_dyn-array i64) (__tl_make-array i64 seq.len)]
+          [pos : (__tl_dyn-array i64) (__tl_make-array i64 seq.len)]
+          (for [bi (iterator.range 0 seq.len)]
+            (match (& (array-ref seq.slots bi))
+              [(Block l _) (lmap.insert-ref! (&mut lbls) l bi)]))
+          (mir_leaf.layout-blocks-core!
+            seq
+            (& (__tl_make-array i64 0))
+            -1
+            (& lbls)
+            (& (__tl_make-array bool 0))
+            (& (__tl_make-array bool 0))
+            false
+            (&mut order)
+            (&mut pos))
+          (- (array-ref pos b) (array-ref pos a)))])))
+
+(test
+  mir-block-layout-turns-a-loop-behind-many-early-exits
+  ;; Each test before the loop halves its frequency. The loop still ends in its
+  ;; own test, without a `jmp` at its bottom.
+  (for [n (iterator.range 0 81)]
+    (let
+      [src : String ""]
+      (for [k (iterator.range 0 n)]
+        (set!
+          src
+          (str_cat.str-cat
+            src
+            (if (= k 0)
+              "entry"
+              (format.format "t{}" k))
+            ":\n  %1 = eq %0, 7 : i64\n  branch %1, "
+            (format.format "out{}, t{}\nout{}:\n  return %0\n" k (+ k 1) k))))
+      (set!
+        src
+        (str_cat.str-cat
+          src
+          (if (= n 0)
+            "entry"
+            (format.format "t{}" n))
+          ":\n  jump head\nhead:\n  branch %2, body, done\nbody:\n  jump head\ndone:\n  return %0"))
+      (test.assert-i64-eq
+        (layout-distance src (+ (* 2 n) 2) (+ (* 2 n) 1))
+        1
+        "the loop test follows the body"))))
+
+(test
+  mir-block-layout-turns-the-inner-loop-of-a-deep-nest
+  ;; Every loop runs about ten times per entry; the innermost one still ends in
+  ;; its own test, not in a `jmp`. Block 2k - 1 enters loop k, 2k is its header.
+  (for [n (iterator.range 1 13)]
+    (let
+      [src : String "entry:\n  jump p1\n"]
+      (for [k (iterator.range 1 (+ n 1))]
+        (set!
+          src
+          (str_cat.str-cat
+            src
+            (format.format "p{}:\n  jump h{}\nh{}:\n  branch %0, " k k k)
+            (if (= k n)
+              "body"
+              (format.format "p{}" (+ k 1)))
+            (format.format ", x{}\n" k))))
+      (set! src (str_cat.str-cat src (format.format "body:\n  jump h{}\n" n)))
+      (for [k (iterator.range 0 n)]
+        (set!
+          src
+          (str_cat.str-cat
+            src
+            (format.format "x{}:\n  " (- n k))
+            (if (= (- n k) 1)
+              "return %0\n"
+              (format.format "jump h{}\n" (- (- n k) 1))))))
+      (test.assert-i64-eq
+        (layout-distance src (+ (* 2 n) 1) (* 2 n))
+        1
+        "the innermost test follows the body"))))
+
 (test
   mir-block-layout-sinks-noreturn-block
   ;; A loop body ending in a `never` call branches nowhere: it is terminated,

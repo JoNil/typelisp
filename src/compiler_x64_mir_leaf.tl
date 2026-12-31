@@ -21283,8 +21283,9 @@
         (tail_ends.new)))))
 
 ;; Set the frequencies for one entry of 2^20 at block `h`, of the blocks up to
-;; `hi` in reverse postorder that carry `gen` in `nest` (0: all). Returns the
-;; odds that `h` runs again.
+;; `hi` in reverse postorder that carry `gen` in `nest` (0: all). A loop header
+;; is entered with at least 2^10, so that a loop behind many early exits still
+;; tells its edges apart. Returns the odds that `h` runs again.
 (define (flow-run!
   [f : (&mut Flow)]
   [nest : (& regalloc.CompilerRegLoopNest)]
@@ -21304,6 +21305,7 @@
           (or (= gen 0) (regalloc.compiler-reg-loop-nest-member? nest b gen))
           (when
             (or (= gen 0) (!= b h))
+            (when (and (> (array-ref f.turn b) 0) (< x 1024)) (set! x 1024))
             (set! x (/ (* x 1024) (- 1024 (array-ref f.turn b))))
             (set! x (pick (> x 1099511627776) 1099511627776 x))
             (set! (array-ref f.freq b) x))
