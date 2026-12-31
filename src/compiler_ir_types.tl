@@ -7548,30 +7548,47 @@
         (set! slot (bit-and (+ slot 1) mask)))))
   true)
 
-;; The block id `label` maps to in `slots`, or -1 when it has none.
+;; The block id `label` maps to in `slots`, or -1 when it has none. The slot of
+;; an out-of-range label has zero high bits, which no packable label looks for.
 (define (compiler-ir-label-id-find
   [slots : (& slots (__tl_dyn-array i64))]
   [labels : (& labels (__tl_dyn-array i64))]
   [label : i64]) : i64
   (when (= (array-length slots) 0) (return -1))
+  (unless
+    (compiler-ir-label-id-packable? label)
+    (return (compiler-ir-label-id-find-wide slots labels label)))
   (let
     [mask : i64 (- (array-length slots) 1)]
     [slot : i64 (compiler-ir-label-id-slot label mask)]
-    [packable? : bool (compiler-ir-label-id-packable? label)]
-    [want-hi : u64
-      (if packable?
-        (cast (+ label 1) : u64)
-        (cast 0 : u64))]
+    [want : u64 (cast (+ label 1) : u64)]
     (while true
       (let
         [entry : u64 (cast (array-ref slots slot) : u64)]
-        (when (= entry (cast 0 : u64)) (return -1))
         (when
-          (= (shr entry 32) want-hi)
-          (let
-            [id : i64
-              (- (cast (bit-and entry (cast 4294967295 : u64)) : i64) 1)]
-            (when (or packable? (= (array-ref labels id) label)) (return id))))
+          (= (shr entry 32) want)
+          (return (- (cast (bit-and entry (cast 4294967295 : u64)) : i64) 1)))
+        (when (= entry (cast 0 : u64)) (return -1))
+        (set! slot (bit-and (+ slot 1) mask)))))
+  -1)
+
+(define (compiler-ir-label-id-find-wide
+  [slots : (& slots (__tl_dyn-array i64))]
+  [labels : (& labels (__tl_dyn-array i64))]
+  [label : i64])
+  (:cold) : i64
+  (let
+    [mask : i64 (- (array-length slots) 1)]
+    [slot : i64 (compiler-ir-label-id-slot label mask)]
+    (while true
+      (let
+        [entry : i64 (array-ref slots slot)]
+        (when (= entry 0) (return -1))
+        (when
+          (and
+            (= (shr (cast entry : u64) 32) (cast 0 : u64))
+            (= (array-ref labels (- entry 1)) label))
+          (return (- entry 1)))
         (set! slot (bit-and (+ slot 1) mask)))))
   -1)
 
