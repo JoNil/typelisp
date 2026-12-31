@@ -68151,18 +68151,21 @@
                 [(Err _) none])))]
         [_ none]))))
 
-;; Append to HELPERS the functions that BLOCKS call, once each.
+;; Append to HELPERS the functions that BLOCKS call, once each, until ROOM, which they
+;; use up with their instructions, is below 0.
 (define (lower-gang-helpers-add!
   [scope : (& LowerSpmdScope)]
   [state : LowerState]
   [blocks : (& (__tl_dyn-array ir.CompilerIrBlock))]
   [count : i64]
   [seen : (&mut lower_i64_i64_map.Map)]
-  [helpers : (&mut ir.CompilerIrFunctionBuilder)]) : unit
+  [helpers : (&mut ir.CompilerIrFunctionBuilder)]
+  [room : (&mut i64)]) : unit
   (for [b (iterator.range 0 count)]
     (match (& (array-ref blocks b))
       [(Block _ instrs)
         (for [i (iterator.range 0 instrs.len)]
+          (when (< (deref room) 0) (return unit))
           (match (& (array-ref instrs.slots i))
             [(or (Call _ name _ _) (TailCall name _ _))
               (unless
@@ -68173,15 +68176,24 @@
                     (lower-gang-helper scope state name)]
                   (when
                     (= functions.len 1)
+                    (match (& (array-ref functions.slots 0))
+                      [(Function _ _ _ _ (Array body) _ _)
+                        (for [at (iterator.range 0 body.len)]
+                          (match (& (array-ref body.slots at))
+                            [(Block _ copied)
+                              (set! (deref room) (- (deref room) copied.len))]))])
                     (ir.compiler-ir-function-builder-append-seq!
                       helpers
                       functions))))]
             [_ unit]))])))
 
+;; The functions that BLOCKS reach. A gang takes in each of them at least once, so past
+;; `helper-budget` instructions in ROOM the rest is not lowered.
 (define (lower-gang-helpers
   [scope : (& LowerSpmdScope)]
   [state : LowerState]
-  [blocks : (& (__tl_dyn-array ir.CompilerIrBlock))]) : ir.CompilerIrFunctionBuilder
+  [blocks : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [room : (&mut i64)]) : ir.CompilerIrFunctionBuilder
   (let
     [helpers : ir.CompilerIrFunctionBuilder
       (ir.compiler-ir-function-builder-new)]
@@ -68193,8 +68205,9 @@
       blocks
       (array-length blocks)
       (&mut seen)
-      (&mut helpers))
-    (while (< next helpers.len)
+      (&mut helpers)
+      room)
+    (while (and (< next helpers.len) (>= (deref room) 0))
       (let
         [helper : ir.CompilerIrFunction
           (owned_view.compiler-owned-element-view (& helpers.slots) next)]
@@ -68206,7 +68219,8 @@
               (& seq.slots)
               seq.len
               (&mut seen)
-              (&mut helpers))])
+              (&mut helpers)
+              room)])
         (+= next 1)))
     helpers))
 
@@ -68230,18 +68244,6 @@
     (when (or (> log.gang 0) log.raw (deref data).terminated?) (return false))
     (let
       [mark : LowerStateMark (lower-state-mark state)]
-      [scope : LowerSpmdScope
-        (match (lower-spmd-array-views
-          binding.scope.ctx
-          state
-          binding.scope.env
-          binding.scope.type-env
-          (lower-context-expr-get binding.scope.ctx body-id))
-          [(Ok (Views _ env type-env))
-            (LowerSpmdScope binding.scope.ctx env type-env)]
-          [(Err _)
-            (lower-state-rewind! state mark)
-            (return false)])]
       [first-var : i64 (deref data).next-var]
       [entry : i64 (deref data).blocks.len]
       [body : (MutPtr CompilerLowerFunctionStateData)
@@ -68250,7 +68252,7 @@
         (set! (deref body).callees? true)
         (set! (deref body).callees (lower_i64_i64_map.with-capacity 8)))
       (match (lower-scalar-foreach-loop
-        (LowerSpmdForeachBinding scope binding.index-id)
+        binding
         state
         index
         index-ty
@@ -68267,13 +68269,25 @@
               (__tl_make-array ir.CompilerIrBlock count)]
             [helpers : ir.CompilerIrFunctionBuilder
               (ir.compiler-ir-function-builder-new)]
+            [room : i64 vectorize.helper-budget]
             (for [i (iterator.range 0 count)]
               (set!
                 (array-ref blocks i)
                 (owned_view.compiler-owned-element-view
                   (& (deref data).blocks.slots)
                   (+ entry (+ i 1)))))
-            (set! helpers (lower-gang-helpers (& scope) state (& blocks)))
+            (set!
+              helpers
+              (lower-gang-helpers
+                (& binding.scope)
+                state
+                (& blocks)
+                (&mut room)))
+            (when
+              (< room 0)
+              (lower-spmd-note-helper-size! state)
+              (lower-state-rewind! state mark)
+              (return false))
             (match (vectorize.vectorize
               (vectorize.ScalarLoop
                 (replace! blocks (__tl_make-array ir.CompilerIrBlock 0))
