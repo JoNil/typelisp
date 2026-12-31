@@ -54,7 +54,7 @@
       [copy-thunk-owner : i64 (deref data).copy-thunk-arena]
       [representation-owner : i64 (deref data).representation-arena]
       (set! (deref data).copy-thunks (backend_string_i64_map.with-capacity 1))
-      (set! (deref data).copy-thunk-bodies (__tl_make-array String 0))
+      (set! (deref data).copy-thunk-keys (__tl_make-array String 0))
       (set! (deref data).copy-thunk-xmm-masks (__tl_make-array i64 0))
       (set! (deref data).copy-thunk-count 0)
       (set! (deref data).copy-thunk-size-counts (__tl_make-array i64 0))
@@ -209,14 +209,14 @@
         (let
           [fresh : backend_string_i64_map.Map
             (backend_string_i64_map.with-capacity 1)]
-          [bodies : (__tl_dyn-array String) (__tl_make-array String 0)]
+          [keys : (__tl_dyn-array String) (__tl_make-array String 0)]
           [xmm-masks : (__tl_dyn-array i64) (__tl_make-array i64 0)]
           [counts : (__tl_dyn-array i64)
             (__tl_make-array
               i64
               (+ be_state.compiler-backend-copy-thunk-size-bucket-max 1))]
           (set! (deref data).copy-thunks fresh)
-          (set! (deref data).copy-thunk-bodies bodies)
+          (set! (deref data).copy-thunk-keys keys)
           (set! (deref data).copy-thunk-xmm-masks xmm-masks)
           (set! (deref data).copy-thunk-size-counts counts)
           unit))
@@ -1806,6 +1806,14 @@ tl_shared_object_init:
             program-index
             (& span-index)
             backtrace?)]
+        [_backtrace-bounds : unit
+          (when
+            backtrace?
+            (be_debug.compiler-backend-emit-backtrace-bounds!
+              (mir_obj.mir-data-sink-from-address sink)
+              target
+              (be_state.compiler-backend-state-library-object? backend-state)
+              target-policy.shared-object))]
         [_record-dwarf-unit : unit
           (be_debug.compiler-backend-record-dwarf-unit!
             target
@@ -1814,18 +1822,12 @@ tl_shared_object_init:
         [prefix-buf : text_buf.TextBuf
           (text_buf.append
             base-prefix-buf
-            (str_cat.str-cat
-              (be_debug.compiler-backend-backtrace-map-prefix
-                target
-                (be_state.compiler-backend-state-library-object? backend-state)
-                target-policy.shared-object
-                backtrace?)
-              (be_debug.compiler-backend-abort-table-prefix
-                target
-                (be_state.compiler-backend-state-function-sections?
-                  backend-state
-                  target)
-                target-policy.shared-object)))]
+            (be_debug.compiler-backend-abort-table-prefix
+              target
+              (be_state.compiler-backend-state-function-sections?
+                backend-state
+                target)
+              target-policy.shared-object))]
         [function-input : text_buf.TextBuf
           (if streaming?
             (begin
@@ -1914,14 +1916,6 @@ tl_shared_object_init:
                                 backend-state
                                 target-policy
                                 externs))))
-                        (if defer-so-trailers?
-                          ""
-                          (be_debug.compiler-backend-backtrace-map-trailer
-                            target
-                            (be_state.compiler-backend-state-library-object?
-                              backend-state)
-                            target-policy.shared-object
-                            backtrace?))
                         (be_debug.compiler-backend-debug-trailer
                           target
                           debug?
@@ -1964,14 +1958,14 @@ tl_shared_object_init:
                           compile-profile
                           (be_state.compiler-backend-profile-start
                             program-index.profile-state))
+                        (be_copy.compiler-backend-commit-copy-thunks!
+                          backend-state)
                         (let
                           [buf : text_buf.TextBuf
                             (text_buf.append
                               (text_buf.append
                                 with-adapters
                                 (str_cat.str-cat
-                                  (be_copy.compiler-backend-copy-thunk-text
-                                    program-index)
                                   (if inline-runtime?
                                     (be_data.compiler-backend-runtime-functions-for-target
                                       target
@@ -2601,20 +2595,14 @@ tl_shared_object_init:
   [unit-out : (& mir_obj.MirObjectUnit)]) : String
   (let
     [debug? : bool (be_state.compiler-backend-state-debug-info? backend-state)]
-    (str_cat.str-cat
-      (be_debug.compiler-backend-abort-table-trailer
-        target
-        true
-        unit-out.fn-rows.len
-        0
-        debug?
-        debug?
-        false)
-      (be_debug.compiler-backend-backtrace-map-trailer
-        target
-        (be_state.compiler-backend-state-library-object? backend-state)
-        true
-        debug?))))
+    (be_debug.compiler-backend-abort-table-trailer
+      target
+      true
+      unit-out.fn-rows.len
+      0
+      debug?
+      debug?
+      false)))
 
 (define (compiler-backend-print-mir-asm-buf
   [backend-state : be_state.CompilerBackendState]
@@ -2629,8 +2617,6 @@ tl_shared_object_init:
       (unsafe
         (arena.set! tmp))
       (let
-        [tb : text_buf.TextBuf
-          (mir_print.mir-object-unit-print-asm-buf-with-mode unit-out true)]
         [trailers : String
           (compiler-backend-shared-object-mir-trailers
             backend-state
@@ -2639,9 +2625,10 @@ tl_shared_object_init:
         [res : be_state.ResultCompilerBackendBuffer
           (be_data.compiler-backend-shared-object-assembly
             (text_buf.render
-              (if (> (string.string-length (& trailers)) 0)
-                (text_buf.append tb trailers)
-                tb)))]
+              (mir_print.mir-object-unit-print-asm-buf-with-mode
+                unit-out
+                true
+                (& trailers))))]
         (unsafe
           (arena.set! caller-arena))
         (let
@@ -2845,29 +2832,6 @@ tl_shared_object_init:
         (unsafe
           (arena.tl_arena_destroy mir-handle))
         res))))
-
-(define (compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
-  [backend-state : be_state.CompilerBackendState]
-  [pools : compiler_ast_types.AstNodePoolContext]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [target : be_state.CompilerBackendTarget]
-  [mode : be_state.CompilerBackendMode]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackend
-  (match (compiler-backend-emit-program-mir-asm-buf-with-pools-and-crt-and-profile-state-backend-state
-    backend-state
-    pools
-    program
-    target
-    mode
-    spans
-    emit-entry
-    crt-entry
-    profile-state)
-    [(Ok buf) (be_state.ResultCompilerBackend.Ok (text_buf.render buf))]
-    [(Err diagnostic) (be_state.ResultCompilerBackend.Err diagnostic)]))
 
 ;; Last, over the final bodies: identical functions share one body
 ;; (compiler_x64_mir_shrink) in every complete native link without debug info,

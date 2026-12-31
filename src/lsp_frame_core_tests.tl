@@ -32,6 +32,7 @@
 (cfg test (import stdlib.byte_buf))
 (cfg test (import compiler_typecheck_api as tc_api))
 (cfg test (import lint_baseline_core as lint_baseline))
+(cfg test (import compiler_check_core))
 (import cli_option_core as cli_option)
 
 (define (lsp-source-for-compiler-span
@@ -4040,6 +4041,200 @@
 
 (cfg
   test
+  (define (lsp-package-route-test-resolution-error?
+    [workspace : (& workspace lvf.LspWorkspaceIndex)]
+    [path : (& str)]
+    [manifest-path : (& str)]) : bool
+    (let
+      [roots : lsp_svec.Vec (lsp_svec.new)]
+      (match (lsp.lsp-resolve-compiler-config workspace path (& roots))
+        [(Err diag)
+          (let
+            [diagnostic : cdiag.CompilerDiagnostic (deref diag)]
+            [code : String
+              (cdiag.compiler-diagnostic-code-or-empty (& diagnostic))]
+            [diag-path : String (cdiag.compiler-diagnostic-path (& diagnostic))]
+            [message : String
+              (cdiag.compiler-diagnostic-message (& diagnostic))]
+            (and
+              (string.eq (& code) "E0404")
+              (string.eq (& diag-path) manifest-path)
+              (string.contains
+                (& message)
+                "only the root package chooses the stdlib")))]
+        [(Ok _ _ _) false]))))
+
+(cfg
+  test
+  (define (lsp-package-route-test-force-source?
+    [project : (& compiler_check_core.CompilerCheckSourceProject)]) : bool
+    (match project
+      [(Package _ _ _ _ paths _) paths.force-stdlib-source]
+      [_ false])))
+
+(cfg
+  test
+  (define (lsp-package-route-test-graph-root?
+    [project : (& compiler_check_core.CompilerCheckSourceProject)]
+    [wanted : (& str)]) : bool
+    (match project
+      [(Package _ _ _ config _ _)
+        (for [index (iterator.range 0 (lsp_svec.len (& config.graph.roots)))]
+          (when
+            (string.eq
+              (& (lsp_svec.get (& config.graph.roots) index ""))
+              wanted)
+            (return true)))
+        false]
+      [_ false])))
+
+;; The editor settles a package graph's stdlib route as `check` does: dep
+;; manifests may not choose a stdlib root even when unimported, the root may
+;; choose one, and a dependency's custom stdlib cfg forces the source route.
+(test
+  lsp-package-stdlib-route-settles-like-check
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [root : String "target/lsp_package_stdlib_route"]
+    [_setup : unit
+      (begin
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/private")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/dep")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/dep/src")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/app")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/app/src")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/unimported")
+        (lsp-dep-view-test-mkdir
+          "target/lsp_package_stdlib_route/unimported/src")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/rootpkg")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/rootpkg/src")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/cfg_dep")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/cfg_dep/src")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/cfg_app")
+        (lsp-dep-view-test-mkdir "target/lsp_package_stdlib_route/cfg_app/src")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/private/string.tl"
+          "(module stdlib.string)
+(define (string-length [text : (& str)]) : i64 0)
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/dep/typelisp.pkg"
+          "(package (name \"dep\") (version \"1\") (kind \"lib\") (stdlib-root \"../private\"))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/dep/src/lib.tl"
+          "(define (answer) : i64 7)
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/app/typelisp.pkg"
+          "(package (name \"app\") (version \"1\") (kind \"bin\") (dependencies (dep \"../dep\")))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/app/src/main.tl"
+          "(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/unimported/typelisp.pkg"
+          "(package (name \"unimported\") (version \"1\") (kind \"bin\") (dependencies (dep \"../dep\")))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/unimported/src/main.tl"
+          "(define (main) : i64 7)
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/rootpkg/typelisp.pkg"
+          "(package (name \"rootpkg\") (version \"1\") (kind \"bin\") (stdlib-root \"../private\"))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/rootpkg/src/main.tl"
+          "(import stdlib.string) (define (main) : i64 (string.string-length \"abc\"))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/cfg_dep/typelisp.pkg"
+          "(package (name \"cfg_dep\") (version \"1\") (kind \"lib\") (cfg \"compiler-build-identity\" \"embedded-stdlib-tlci\"))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/cfg_dep/src/lib.tl"
+          "(import stdlib.string) (define (answer) : i64 (string.string-length \"abc\"))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/cfg_app/typelisp.pkg"
+          "(package (name \"cfg_app\") (version \"1\") (kind \"bin\") (dependencies (cfg_dep \"../cfg_dep\")))
+")
+        (lsp-dep-view-test-write
+          "target/lsp_package_stdlib_route/cfg_app/src/main.tl"
+          "(import stdlib.string) (import cfg_dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (string.string-length \"ab\")))
+"))]
+    [root-uri : String
+      (lsp.lsp-resolved-path-to-file-uri
+        (lsp.lsp-normalized-absolute-path (& root)))]
+    [workspace : lvf.LspWorkspaceIndex
+      (lvf.LspWorkspaceIndex
+        (lsp.lsp-workspace-roots-new)
+        (lsp.lsp-workspace-sources-new)
+        (lsp.lsp-default-compiler-options))]
+    [_add-root : unit
+      (lsp.lsp-workspace-roots-add-uri! (&mut workspace.roots) root-uri)]
+    [app-main : String
+      (lsp.lsp-normalized-absolute-path
+        "target/lsp_package_stdlib_route/app/src/main.tl")]
+    [unimported-main : String
+      (lsp.lsp-normalized-absolute-path
+        "target/lsp_package_stdlib_route/unimported/src/main.tl")]
+    [root-main : String
+      (lsp.lsp-normalized-absolute-path
+        "target/lsp_package_stdlib_route/rootpkg/src/main.tl")]
+    [cfg-main : String
+      (lsp.lsp-normalized-absolute-path
+        "target/lsp_package_stdlib_route/cfg_app/src/main.tl")]
+    [dep-manifest : String
+      (lsp.lsp-normalized-absolute-path
+        "target/lsp_package_stdlib_route/dep/typelisp.pkg")]
+    [private-root : String
+      (lsp.lsp-normalized-absolute-path
+        "target/lsp_package_stdlib_route/private")]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    [_checks : unit
+      (begin
+        (unless
+          (lsp-package-route-test-resolution-error?
+            (& workspace)
+            (& app-main)
+            (& dep-manifest))
+          (io.panic "LSP accepted an imported dependency manifest stdlib-root"))
+        (unless
+          (lsp-package-route-test-resolution-error?
+            (& workspace)
+            (& unimported-main)
+            (& dep-manifest))
+          (io.panic
+            "LSP accepted an unimported dependency manifest stdlib-root"))
+        (match (lsp.lsp-resolve-compiler-config
+          (& workspace)
+          (& root-main)
+          (& roots))
+          [(Ok _ project _)
+            (unless
+              (lsp-package-route-test-graph-root? (& project) (& private-root))
+              (io.panic "root stdlib-root did not join the package graph route"))]
+          [(Err _) (io.panic "LSP rejected the root package's stdlib-root")])
+        (match (lsp.lsp-resolve-compiler-config
+          (& workspace)
+          (& cfg-main)
+          (& roots))
+          [(Ok _ project _)
+            (unless
+              (lsp-package-route-test-force-source? (& project))
+              (io.panic
+                "dependency custom stdlib cfg did not force the source route"))]
+          [(Err _) (io.panic "LSP rejected a dependency custom stdlib cfg")]))]
+    (lsp.lsp-frame-memory-reset!)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(cfg
+  test
   (define (lsp-configured-lint-test-watch [uri : (& str)]) : json.Json
     (lsp.lsp-json-obj
       "jsonrpc"
@@ -4777,3 +4972,214 @@
     (lsp.lsp-frame-memory-reset!)
     (arena.destroy-safe! transport)
     (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-frame-new-identifier-edits-preserve-intern-floor
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    [uri : String
+      (lsp.lsp-resolved-path-to-file-uri "src/tests/new_ident_floor_leak.tl")]
+    [root : i64 (arena.tl_arena_current)]
+    [owner-floor : (Array i64 8) (make-array i64 8)]
+    [intern-floor : i64 0]
+    [arena-floor-mark : i64 0]
+    (for [version (iterator.range 1 16)]
+      (in-arena
+        transport
+        (let
+          [tag : String (string.int->string version)]
+          [source : String
+            (cond
+              [(<= version 5)
+                (cat.str-cat
+                  "(import semantic.index.import_dep as dep)\n(define (main) : i64\n  (let [val_"
+                  (string.copy (& tag))
+                  " : i64 dep.imported-value]\n    (+ val_"
+                  tag
+                  " 1)))\n")]
+              [(<= version 10)
+                (cat.str-cat
+                  "(import semantic.index.import_dep as dep)\n(define (main) : i64\n  (+ unbound_ident_"
+                  tag
+                  " dep.imported-value))\n")]
+              [else
+                (cat.str-cat
+                  "(define (main) : i64\n  (let [fresh_ident_"
+                  (string.copy (& tag))
+                  " : i64 "
+                  (string.copy (& tag))
+                  "]\n    (+ fresh_ident_"
+                  tag
+                  " 1)))\n")])]
+          (lsp-test-install-message
+            (&
+              (lsp-test-document-event
+                (if (= version 1)
+                  "textDocument/didOpen"
+                  "textDocument/didChange")
+                uri
+                source
+                version))
+            transport)))
+      (set! state (lsp-test-next state (& roots) job))
+      (let
+        [ok? : bool
+          (match (& (array-ref state.documents.slots 0).check-cache)
+            [(LspCheckCacheOk) true]
+            [_ false])]
+        (if (and (> version 5) (<= version 10))
+          (when ok? (io.panic "unbound identifier edit unexpectedly passed"))
+          (unless ok? (io.panic "valid new-identifier edit failed"))))
+      (cond
+        [(= version 3)
+          (set!
+            intern-floor
+            (compiler_load.compiler-load-session-intern-floor-value))
+          (set! arena-floor-mark ci.intern-persistent-arena-floor-mark)
+          (set! owner-floor (lsp-test-retained-owner-sizes root))]
+        [(> version 3)
+          (let
+            [floor-now : i64
+              (compiler_load.compiler-load-session-intern-floor-value)]
+            [mark-now : i64 ci.intern-persistent-arena-floor-mark]
+            [owners-now : (Array i64 8) (lsp-test-retained-owner-sizes root)]
+            (unless
+              (= intern-floor floor-now)
+              (io.print-format
+                "intern-floor at version {}: {} -> {}\n"
+                version
+                intern-floor
+                floor-now)
+              (io.panic "new-identifier edit raised intern-floor"))
+            (unless
+              (= arena-floor-mark mark-now)
+              (io.print-format
+                "intern-persistent-arena-floor-mark at version {}: {} -> {}\n"
+                version
+                arena-floor-mark
+                mark-now)
+              (io.panic
+                "new-identifier edit advanced intern persistent arena floor"))
+            ;; `intern-persistent-arena` (owner 2) is reset at the start of
+            ;; each edit, so after an edit it holds only that edit's own
+            ;; ephemeral identifier bytes rather than accumulating across edits.
+            (when
+              (> (- (array-ref owners-now 2) (array-ref owner-floor 2)) 4096)
+              (io.print-format
+                "owner 2 at version {}: {} -> {}\n"
+                version
+                (array-ref owner-floor 2)
+                (array-ref owners-now 2))
+              (io.panic "new-identifier edit leaked intern persistent arena"))
+            (for [i (iterator.range 3 (array-length owner-floor))]
+              (unless
+                (= (array-ref owner-floor i) (array-ref owners-now i))
+                (io.print-format
+                  "owner {} at version {}: {} -> {}\n"
+                  i
+                  version
+                  (array-ref owner-floor i)
+                  (array-ref owners-now i))
+                (io.panic "new-identifier edit grew retained owner arena")))
+            (when
+              (= version 11)
+              (set! (array-ref owner-floor 0) (array-ref owners-now 0))
+              (set! (array-ref owner-floor 1) (array-ref owners-now 1)))
+            (when
+              (or (<= version 5) (> version 11))
+              (for [i (iterator.range 0 2)]
+                (unless
+                  (= (array-ref owner-floor i) (array-ref owners-now i))
+                  (io.print-format
+                    "owner {} at version {}: {} -> {}\n"
+                    i
+                    version
+                    (array-ref owner-floor i)
+                    (array-ref owners-now i))
+                  (io.panic "valid new-identifier edit grew session arena")))))]
+        [else unit]))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-frame-cache-key-lookup-and-admission-intern-floor-soundness
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (compiler_load.compiler-load-session-cache-enable!)
+  (let
+    [kept-path-id : i64 (ci.intern "cache/kept_lookup_path.tl")]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    (lsp_svec.push-ref! (&mut roots) "cache/kept_stdlib_root")
+    (let
+      [_root-id : i64 (ci.intern "cache/kept_stdlib_root")]
+      (compiler_load.compiler-load-session-note-persistent!)
+      (let
+        [floor-before : i64
+          (compiler_load.compiler-load-session-intern-floor-value)]
+        [_ephemeral : i64 (ci.intern "cache/ephemeral_edit_ident")]
+        [cfgs (sym_i64_env.sym-i64-empty)]
+        [_prog-key : compiler_load.CompilerLoadProgramCacheKey
+          (compiler_load.compiler-load-program-cache-key-id
+            CompilerLoadProgramEmbedded
+            kept-path-id
+            cfgs)]
+        [_prelude-key : compiler_load.CompilerLoadPreludeCacheKey
+          (compiler_load.compiler-load-runtime-prelude-cache-key (& roots) cfgs)]
+        (unless
+          (=
+            floor-before
+            (compiler_load.compiler-load-session-intern-floor-value))
+          (io.panic "lookup-only cache key construction raised intern-floor"))
+        (let
+          [admit-path-id : i64 (ci.intern "cache/admitted_dep_path.tl")]
+          [admit-key : compiler_load.CompilerLoadProgramCacheKey
+            (compiler_load.compiler-load-program-cache-key-id
+              CompilerLoadProgramFile
+              admit-path-id
+              cfgs)]
+          (unless
+            (=
+              floor-before
+              (compiler_load.compiler-load-session-intern-floor-value))
+            (io.panic "file cache key construction raised intern-floor"))
+          (unless
+            (compiler_load.compiler-load-program-admission-record-persistent
+              admit-key)
+            (io.panic "failed to record persistent program admission"))
+          (let
+            [floor-after-admit : i64
+              (compiler_load.compiler-load-session-intern-floor-value)]
+            (unless
+              (> floor-after-admit admit-path-id)
+              (io.panic "admission store did not protect admitted path-id"))
+            (compiler_load.compiler-load-session-reset-interns!)
+            (unless
+              (and
+                (string.eq
+                  (ci.intern-str admit-path-id)
+                  "cache/admitted_dep_path.tl")
+                (= admit-path-id (ci.intern "cache/admitted_dep_path.tl"))
+                (compiler_load.compiler-load-program-admission-contains?
+                  admit-key))
+              (io.panic "admitted program key did not survive intern reset"))
+            (let
+              [_ephemeral2 : i64 (ci.intern "cache/ephemeral_after_admit")]
+              (unless
+                (compiler_load.compiler-load-program-admission-record-persistent
+                  admit-key)
+                (io.panic "re-recording admitted key failed"))
+              (unless
+                (=
+                  floor-after-admit
+                  (compiler_load.compiler-load-session-intern-floor-value))
+                (io.panic
+                  "re-recording already admitted key raised intern-floor"))))))))
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-fresh-session-reset!))

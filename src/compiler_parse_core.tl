@@ -2411,16 +2411,14 @@
   (Parsed ast.AstProgram (Box cdiag.CompilerDiagnosticList))
   (Fatal (Box cdiag.CompilerDiagnosticList)))
 
-;; Mutable parser data belongs to one compiler driver. The fixed dispatch
-;; arrays avoid arena-lifetime coupling in a state that survives individual
-;; file parses; the cached immutable environment is rebuilt when its owning
-;; intern table resets. Standalone parser helpers use the default state below
-;; as a compatibility adapter, while production drivers attach their state to
-;; cfgs with compiler-parse-state-cfgs.
+;; Mutable parser data belongs to one compiler driver and survives individual
+;; file parses. The cached immutable dispatch and its tag table live in the
+;; owner's persistent arena; both are rebuilt when its intern table resets.
+;; Standalone parser helpers use the default state below as a compatibility
+;; adapter, while production drivers attach their state to cfgs with
+;; compiler-parse-state-cfgs.
 (defstruct CompilerParseState
   (control (__tl_dyn-array i64))
-  (dispatch-index-keys (__tl_dyn-array i64))
-  (dispatch-index-tags (__tl_dyn-array i64))
   (dispatch-cache (__tl_dyn-array sym_i64_env.SymI64Env))
   (intern-owner (__tl_dyn-array ci.InternCompatState))
   (semantic-origins (__tl_dyn-array i64)))
@@ -2455,7 +2453,7 @@
   (control i64)
   (modules ParseModuleLists))
 
-(define compiler-parse-state-control-keys-addr : i64
+(define compiler-parse-state-control-tags-len : i64
   0)
 (define compiler-parse-state-control-tags-addr : i64
   1)
@@ -2499,17 +2497,11 @@
   (let
     [control : (__tl_dyn-array i64) (__tl_make-array i64 12)]
     [origins : (__tl_dyn-array i64) (__tl_make-array i64 16)]
-    [keys : (__tl_dyn-array i64) (__tl_make-array i64 512)]
-    [tags : (__tl_dyn-array i64) (__tl_make-array i64 512)]
     [cache : (__tl_dyn-array sym_i64_env.SymI64Env)
       (__tl_make-array sym_i64_env.SymI64Env 1)]
     (set! (array-ref cache 0) (sym_i64_env.sym-i64-empty))
-    (set!
-      (array-ref control compiler-parse-state-control-keys-addr)
-      (compiler-parse-array-data-addr keys))
-    (set!
-      (array-ref control compiler-parse-state-control-tags-addr)
-      (compiler-parse-array-data-addr tags))
+    (set! (array-ref control compiler-parse-state-control-tags-len) 0)
+    (set! (array-ref control compiler-parse-state-control-tags-addr) 0)
     (set!
       (array-ref control compiler-parse-state-control-cache-addr)
       (compiler-parse-array-data-addr cache))
@@ -2527,7 +2519,7 @@
     (set! (array-ref control 8) (compiler-parse-array-data-addr origins))
     (set! (array-ref origins 12) (compiler-parse-array-data-addr control))
     (set! (array-ref origins 13) -1)
-    (CompilerParseState control keys tags cache owner origins)))
+    (CompilerParseState control cache owner origins)))
 
 (define (compiler-parse-state-new) : CompilerParseState
   (compiler-parse-state-new-from-owner (__tl_make-array ci.InternCompatState 0)))
@@ -3467,9 +3459,7 @@
 ;; Parser syntax is a closed set, but the scoped symbol environment stores it
 ;; as an immutable list. Keep that environment as the source of truth for cfg
 ;; evaluation and custom test dispatches, while indexing the canonical dispatch
-;; by intern ID for constant-time syntax lookup.
-(define compiler-parse-dispatch-index-capacity : i64
-  512)
+;; in a table whose slot N holds the tag of intern ID N.
 (define compiler-parse-edit-owner : i64
   0)
 (define compiler-parse-edit-generation : i64
@@ -3499,101 +3489,68 @@
         compiler-parse-state-control-cache-table-id)
       (compiler-parse-state-owner-table-id control))))
 
-(define (compiler-parse-dispatch-index-clear! [control : i64]) : unit
-  (let
-    [keys : i64
-      (compiler-parse-raw-i64-ref
-        control
-        compiler-parse-state-control-keys-addr)]
-    (for [i (iterator.range 0 compiler-parse-dispatch-index-capacity)]
-      (compiler-parse-raw-i64-set! keys i 0))))
-
-(define (compiler-parse-dispatch-index-insert!
-  [control : i64]
-  [name-id : i64]
-  [tag : i64]) : bool
-  (let
-    [keys : i64
-      (compiler-parse-raw-i64-ref
-        control
-        compiler-parse-state-control-keys-addr)]
-    [tags : i64
-      (compiler-parse-raw-i64-ref
-        control
-        compiler-parse-state-control-tags-addr)]
-    [encoded : i64 (+ name-id 1)]
-    [slot : i64 (bit-and name-id (- compiler-parse-dispatch-index-capacity 1))]
-    (for [steps (iterator.range 0 compiler-parse-dispatch-index-capacity)]
-      (let
-        [present : i64 (compiler-parse-raw-i64-ref keys slot)]
-        (if (or (= present 0) (= present encoded))
-          (begin
-            (compiler-parse-raw-i64-set! keys slot encoded)
-            (compiler-parse-raw-i64-set! tags slot tag)
-            (return true))
-          (set!
-            slot
-            (bit-and (+ slot 1) (- compiler-parse-dispatch-index-capacity 1))))))
-    false))
-
+;; Allocate the tag table in the active arena, next to DISPATCH. It spans the
+;; IDs up to the largest syntax word, under 1,000 in the drivers, which intern
+;; only the builtin names before them.
 (define (compiler-parse-dispatch-index-populate!
   [control : i64]
   [dispatch : sym_i64_env.SymI64Env]) : unit
   (let
-    [generation : i64 (compiler-parse-state-owner-generation control)]
-    [table-id : i64 (compiler-parse-state-owner-table-id control)]
+    [marker-id : i64 -1]
+    [len : i64 0]
     [cursor : sym_i64_env.SymI64Env dispatch]
     [done : bool false]
+    (while (not done)
+      (match (sym_i64_env.sym-i64-view cursor)
+        [(SymI64ViewNil) (set! done true)]
+        [(SymI64ViewBind name-id tag rest)
+          (when
+            (and (>= name-id 0) (= tag (compiler-parse-tag-decl-defdispatch)))
+            (set! marker-id name-id))
+          (when (>= name-id len) (set! len (+ name-id 1)))
+          (set! cursor rest)]))
+    (let
+      [tags : (__tl_dyn-array i64) (__tl_make-array i64 len)]
+      (for [id (iterator.range 0 len)]
+        (set! (array-ref tags id) (compiler-parse-tag-unknown)))
+      (set! cursor dispatch)
+      (set! done false)
+      (while (not done)
+        (match (sym_i64_env.sym-i64-view cursor)
+          [(SymI64ViewNil) (set! done true)]
+          [(SymI64ViewBind name-id tag rest)
+            (when (>= name-id 0) (set! (array-ref tags name-id) tag))
+            (set! cursor rest)]))
+      (compiler-parse-raw-i64-set!
+        control
+        compiler-parse-state-control-tags-addr
+        (compiler-parse-array-data-addr tags)))
+    (compiler-parse-raw-i64-set!
+      control
+      compiler-parse-state-control-tags-len
+      len)
+    (compiler-parse-raw-i64-set!
+      control
+      compiler-parse-state-control-marker-id
+      marker-id)
+    (compiler-parse-raw-i64-set!
+      control
+      compiler-parse-state-control-ready
+      (if (< marker-id 0)
+        0
+        1))
     (compiler-parse-raw-i64-set!
       control
       compiler-parse-state-control-cache-edit
       compiler-parse-edit-generation)
-    (compiler-parse-dispatch-index-clear! control)
-    (compiler-parse-raw-i64-set!
-      control
-      compiler-parse-state-control-marker-id
-      -1)
-    (compiler-parse-raw-i64-set! control compiler-parse-state-control-ready 1)
-    (while (and
-      (not done)
-      (not
-        (=
-          (compiler-parse-raw-i64-ref
-            control
-            compiler-parse-state-control-ready)
-          0)))
-      (match (sym_i64_env.sym-i64-view cursor)
-        [(SymI64ViewNil) (set! done true)]
-        [(SymI64ViewBind name-id tag rest)
-          (if (and (>= name-id 0) (= tag (compiler-parse-tag-decl-defdispatch)))
-            (compiler-parse-raw-i64-set!
-              control
-              compiler-parse-state-control-marker-id
-              name-id)
-            unit)
-          (if (or
-            (< name-id 0)
-            (compiler-parse-dispatch-index-insert! control name-id tag))
-            (set! cursor rest)
-            (compiler-parse-raw-i64-set!
-              control
-              compiler-parse-state-control-ready
-              0))]))
-    (if (<
-      (compiler-parse-raw-i64-ref
-        control
-        compiler-parse-state-control-marker-id)
-      0)
-      (compiler-parse-raw-i64-set! control compiler-parse-state-control-ready 0)
-      unit)
     (compiler-parse-raw-i64-set!
       control
       compiler-parse-state-control-cache-generation
-      generation)
+      (compiler-parse-state-owner-generation control))
     (compiler-parse-raw-i64-set!
       control
       compiler-parse-state-control-cache-table-id
-      table-id)))
+      (compiler-parse-state-owner-table-id control))))
 
 ;; Return the owning control address only when the first non-capability binding
 ;; is this state's defdispatch marker. Partial/custom environments retain the
@@ -3666,28 +3623,16 @@
 (define (compiler-parse-dispatch-index-lookup-id
   [control : i64]
   [name-id : i64]) : i64
-  (let
-    [keys : i64
+  (if (and
+    (>= name-id 0)
+    (<
+      name-id
+      (compiler-parse-raw-i64-ref control compiler-parse-state-control-tags-len)))
+    (compiler-parse-raw-i64-ref
       (compiler-parse-raw-i64-ref
         control
-        compiler-parse-state-control-keys-addr)]
-    [tags : i64
-      (compiler-parse-raw-i64-ref
-        control
-        compiler-parse-state-control-tags-addr)]
-    [encoded : i64 (+ name-id 1)]
-    [slot : i64 (bit-and name-id (- compiler-parse-dispatch-index-capacity 1))]
-    (for [steps (iterator.range 0 compiler-parse-dispatch-index-capacity)]
-      (let
-        [present : i64 (compiler-parse-raw-i64-ref keys slot)]
-        (cond
-          [(= present 0) (return (compiler-parse-tag-unknown))]
-          [(= present encoded) (return (compiler-parse-raw-i64-ref tags slot))]
-          [else
-            (set!
-              slot
-              (bit-and (+ slot 1) (- compiler-parse-dispatch-index-capacity 1)))
-            unit])))
+        compiler-parse-state-control-tags-addr)
+      name-id)
     (compiler-parse-tag-unknown)))
 
 ;; `control` is the state the seed marker of `env` names. The caller passes it

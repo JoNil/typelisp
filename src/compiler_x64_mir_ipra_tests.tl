@@ -25,10 +25,7 @@
   [mask : i64]) : unit
   (test.assert-true
     (string.eq
-      (be_copy.compiler-backend-copy-thunk-register
-        (string.copy (& key))
-        "    movups (%rax), %xmm2\n"
-        state)
+      (be_copy.compiler-backend-copy-thunk-register (string.copy (& key)) state)
       (str_cat.str-cat "tl_copy_chunks_" (string.int->string index)))
     "copy thunks are numbered in order")
   (test.assert-i64-eq

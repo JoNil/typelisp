@@ -1,0 +1,109 @@
+# A closed image keeps every function that only typed data refers to: a closure
+# descriptor names a function's entry adapter, a switch table the labels of its
+# cases, and a copy thunk has callers only in other functions.
+file data_only_references.tl
+(import stdlib.iterator)
+
+(defstruct Sextet
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64)
+  (e i64)
+  (f i64))
+
+;; Only the closure descriptors of `pick` refer to these two.
+(define (add-seven [x : i64])
+  (:cold) : i64
+  (+ x 7))
+
+(define (triple [x : i64])
+  (:cold) : i64
+  (* x 3))
+
+(define (pick [k : i64])
+  (:cold) : (-> i64 i64)
+  (if (= k 0)
+    add-seven
+    triple))
+
+(define (apply-twice [f : (-> i64 i64)] [x : i64])
+  (:cold) : i64
+  (f (f x)))
+
+(define (dispatch [k : i64] [x : i64])
+  (:cold) : i64
+  (match k
+    [0 (+ x 11)]
+    [1 (* x (+ x 5))]
+    [2 (- x 9)]
+    [3 (bit-xor x 6)]
+    [4 (* (+ x 1) x)]
+    [5 (- 100 x)]
+    [6 (bit-or x 64)]
+    [7 (shl x (bit-and x 3))]
+    [_ x]))
+
+(define (bump [s : (&mut Sextet)])
+  (:cold) : i64
+  (set! s.a (+ s.a s.f))
+  s.a)
+
+(define (bump-copies [from : (& Sextet)])
+  (:cold) : i64
+  (let
+    [first : Sextet (deref from)]
+    [x : i64 (bump (&mut first))]
+    [second : Sextet (deref from)]
+    [y : i64 (bump (&mut second))]
+    (+ x y from.a)))
+
+(define (main) : i64
+  (let
+    [total : i64 0]
+    [block : Sextet (Sextet 1 2 3 4 5 6)]
+    (for [i (iterator.range 0 9)]
+      (set! total (+ total (dispatch i 10))))
+    (if (and
+      (= total 508)
+      (= (apply-twice (pick 0) 1) 15)
+      (= (apply-twice (pick 1) 2) 18)
+      (= (bump-copies (& block)) 15))
+      42
+      1)))
+end-file
+
+case data-only-references-closed-linux
+source {{work}}/data_only_references.tl
+args --cfg closed-executable-image
+target linux-x86_64
+opt 2 s
+assemble
+in asm
+contains .L_tl_fn_desc_
+contains _switch_table:
+contains call tl_copy_chunks_
+count = 1 ^_tl_data_only_references_add_seven:$
+count = 1 ^_tl_data_only_references_triple:$
+count = 1 ^tl_copy_chunks_0:$
+
+case data-only-references-closed-windows
+source {{work}}/data_only_references.tl
+args --cfg closed-executable-image
+target windows-x86_64
+opt 2 s
+assemble
+in asm
+contains .L_tl_fn_desc_
+contains _switch_table:
+contains call tl_copy_chunks_
+count = 1 ^_tl_data_only_references_add_seven([$]typelisp)?:$
+count = 1 ^_tl_data_only_references_triple([$]typelisp)?:$
+count = 1 ^tl_copy_chunks_0:$
+
+case data-only-references-run
+source {{work}}/data_only_references.tl
+target linux-x86_64
+opt 2 s
+do build-run
+exit 42

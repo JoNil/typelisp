@@ -2383,7 +2383,7 @@
          (ast.AstType.Var name) (ast.AstType.VarArgs name _))
       (let
         [handle : i64
-          (tc.tc-resolve-type-name-symbol-lookup-id
+          (tc.tc-type-handle-cache-lookup-id
             (tc.tc-job-state-nominal-cache (tc.tc-context-job-state ctx))
             (tc.tc-context-symbols ctx)
             (ast.ast-nominal-name-id-key name))]
@@ -2811,7 +2811,7 @@
       (if (>= name 0)
         (compiler-semantic-fact-handle-identity
           ctx
-          (tc.tc-resolve-type-name-symbol-lookup-id
+          (tc.tc-type-handle-cache-lookup-id
             (tc.tc-job-state-nominal-cache (tc.tc-context-job-state ctx))
             (tc.tc-context-symbols ctx)
             (ast.ast-nominal-name-id-key name))
@@ -2891,7 +2891,7 @@
       (let
         [symbols (tc.tc-context-symbols ctx)]
         [handle : i64
-          (tc.tc-resolve-type-name-symbol-lookup-id
+          (tc.tc-type-handle-cache-lookup-id
             (tc.tc-job-state-nominal-cache (tc.tc-context-job-state ctx))
             symbols
             (ast.ast-nominal-name-id-key name))]

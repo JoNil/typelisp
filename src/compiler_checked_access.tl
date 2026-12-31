@@ -12,21 +12,40 @@
 ;;   that they record, and it dominates every access made from the result.
 ;;   `check-gang!` has two callers: `lower-emit-gang-bounds-check`, and
 ;;   `lower-spmd-gang-tail-staged-stores`, whose lanes an earlier loop checked.
+;;   Its one-lane stores on SSE2 carry no mask: each holds only behind the branch on
+;;   `index + lane < end`, and lane 0 from the entry of the tail.
 ;; - `guarded-arrays-empty`: the gang is LANES consecutive indexes from INDEX.
+;; - `guarded-arrays-widen`: the caller has compared the end of the wider gang with the
+;;   limit of the guard. Its one caller is `lower-avx2-reduce-groups`.
 ;; - `guarded-arrays-tail`: MASK is the tail mask of that index and the guard's end.
-;; - `guard-access` and `check-gang!`: DATA is the element pointer that belongs to the
-;;   length compared, so nothing may replace the array between guard and access.
+;; - `guard-access`, `guarded-arrays-move!` and `check-gang!`: DATA is the element
+;;   pointer that belongs to the length compared, so nothing may replace the array
+;;   between guard and access.
 ;;   `lower-spmd-log-accesses!` / `lower-spmd-log-call!` sends loops with effectful
 ;;   calls to scalar order (#12959), so no gang body can replace an array.
+;; - `guarded-arrays-move!`: ELEM-TY has the size of the array's elements, the index of
+;;   GUARDS keeps its value while the view is used, and the index of a part of the view,
+;;   which counts from the view, goes only to `guard-access`. The one caller,
+;;   `lower-avx2-reduce-groups`, steps the index after the last gang, and moves only a
+;;   plain array or a plan that `lower-reduce-group-relative?` accepts: elements of one
+;;   size, and no other use of the gang index.
 ;; - `guard-access` under a tail guard: ACTIVE is a part of the tail mask. It starts as
-;;   that mask in `lower-avx512-masked-map-body`, and only `lower-mctx-with-mask`
+;;   that mask in a direct map (`lower-spmd-foreach-emit-predicated-tail`), where nothing
+;;   narrows it and `lower-emit-shuffle-selector-half` makes each half a tail mask of its
+;;   own, and in `lower-avx512-masked-map-body`, where only `lower-mctx-with-mask`
 ;;   changes it: `lower-masked-active-intersect` (`if`), `lower-masked-split-active-mask`
 ;;   (`match`) and `lower-avx512-masked-while` narrow it with `And`, and a 64-bit piece
 ;;   (`lower-avx512-masked-i64-piece-bool-expr`) reads its own lanes of it.
+;; - `buffer-access`: the buffer at DATA has COUNT elements. The range is not trusted.
 ;; - `lane-access`: CONDITION is true only if the lane is active. It is the lane's bit of
 ;;   a mask that `match` narrowed from the access's own (`lower-avx2-enum-read-lane`).
-;; - Whoever calls a raw load or store helper (`lower-emit-predicated-load-data` and
-;;   the like) with an address of its own, as unmasked bodies do.
+;; - Whoever calls a raw load helper (`lower-emit-predicated-load-data` and the like)
+;;   with an address of its own: `lower-emit-vector-sequence-for-mode` (lane tables) and
+;;   a `LaneOffsets` gather table.
+;; - `check-index!`: DATA has LENGTH elements: a fixed array, or both words of one slice.
+;; - `check-array-index!`: DESCRIPTOR is that of a dynamic array of ELEM-SIZE elements.
+;; - Whoever makes an address from an `element-offset`: the store places with a field,
+;;   tuple or nested array offset.
 ;; - `check-row-origin!`, `check-rectangle!`: DATA and LENGTH come from one read of an
 ;;   array that nothing replaces while the view is used, which is only where OK holds.
 ;; - `check-rectangle!`: REQUIRED is the end of the last row, without overflow. FIRST
@@ -70,18 +89,22 @@
 
 ;; One array of a guard: element `gang index + offset + lane` of BASE is in bounds for
 ;; every offset in `0..=OFFSET`. PARENT is the address of the entry before this one,
-;; or 0. An entry never changes, so guards can share it.
+;; or 0. MOVED is the element pointer of a moved view, whose index counts from it.
+;; An entry never changes, so guards can share it.
 (defstruct GuardEntry
   (base ir.CompilerIrValue)
   (offset i64)
+  (moved ir.CompilerIrMaybeValue)
   (parent u64))
 
 ;; A gang of `lanes` whose lane 0 is variable `index`, and the arrays that a guard
-;; holds in bounds for it. With a `tail` mask that is so only in its lanes. A copy
-;; shares the entries, which are the address of the last one.
+;; holds in bounds for it. With a `tail` mask that is so only in its lanes. A moved
+;; view has no `index`: its lane 0 is constant 0, counted from pointers of its own. A
+;; copy shares the entries, which are the address of the last one.
 (defstruct GuardedArrays
   (index i64 (:opaque))
   (lanes i64 (:opaque))
+  (moved? bool (:opaque))
   (tail ir.CompilerIrMaybeValue (:opaque))
   (entries u64 (:opaque)))
 
@@ -90,6 +113,12 @@
   (guards GuardedArrays (:opaque))
   (offset i64 (:opaque))
   (first i64 (:opaque)))
+
+;; The index of one element, widened to 64 bits: the value to check, and its i64 cast
+;; for the address. The check reads a u64 index as it is.
+(defstruct ElementIndex
+  (value ir.CompilerIrValue (:opaque))
+  (offset ir.CompilerIrValue (:opaque)))
 
 ;; Elements `origin .. origin + length` of the array at DATA, all of them in the array.
 ;; With `to-end`, LENGTH is still the array's own and `array-view-length!` subtracts.
@@ -114,7 +143,7 @@
 
 ;; No array: every access of the gang needs its own check.
 (define (guarded-arrays-empty [index : i64] [lanes : i64]) : GuardedArrays
-  (GuardedArrays index lanes (No) 0))
+  (GuardedArrays index lanes false (No) 0))
 
 ;; Record that the guard being emitted compares the gang at OFFSET with BASE's length.
 (define (guarded-arrays-add!
@@ -123,13 +152,28 @@
   [offset : i64]) : unit
   (set!
     guards.entries
-    (guard-entry-address (box (GuardEntry base offset guards.entries)))))
+    (guard-entry-address (box (GuardEntry base offset (No) guards.entries)))))
+
+;; The arrays of GUARDS for a wider gang of LANES from the same index, whose end the
+;; caller has compared with the same limit.
+(define (guarded-arrays-widen [guards : (& GuardedArrays)] [lanes : i64]) : GuardedArrays
+  (GuardedArrays guards.index lanes false (No) guards.entries))
+
+;; A moved view of LANES elements, without an array yet. Its parts have constant
+;; indexes, so gangs of one group share a pointer and differ in displacement.
+(define (guarded-arrays-moved [lanes : i64]) : GuardedArrays
+  (GuardedArrays -1 lanes true (No) 0))
 
 ;; GUARDS for a gang that runs only the lanes of MASK.
 (define (guarded-arrays-tail
   [guards : GuardedArrays]
   [mask : ir.CompilerIrValue]) : GuardedArrays
-  (GuardedArrays guards.index guards.lanes (Some mask) guards.entries))
+  (GuardedArrays
+    guards.index
+    guards.lanes
+    guards.moved?
+    (Some mask)
+    guards.entries))
 
 (define (gang-index [guards : (& GuardedArrays)]) : i64
   guards.index)
@@ -228,7 +272,7 @@
       (set! (deref views) (RowViews view.length 0)))
     (set!
       views.entries
-      (guard-entry-address (box (GuardEntry (Var base) 0 views.entries))))))
+      (guard-entry-address (box (GuardEntry (Var base) 0 (No) views.entries))))))
 
 ;; The guard of a loop from START to END whose gang is LANES indexes from INDEX. It
 ;; holds VIEWS if the loop runs over exactly their elements, and else no array.
@@ -241,7 +285,7 @@
   (match start
     [(I64 first)
       (if (and (= first 0) (same-base? end (& (Var views.length))))
-        (GuardedArrays index lanes (No) views.entries)
+        (GuardedArrays index lanes false (No) views.entries)
         (guarded-arrays-empty index lanes))]
     [_ (guarded-arrays-empty index lanes)]))
 
@@ -249,7 +293,7 @@
   (!= guards.entries 0))
 
 ;; The element at OFFSET from the gang of GUARDS. Its index is pushed to INSTRS, but
-;; at 0 it is the gang's own.
+;; at 0 it is the gang's own, if it has one.
 (define (gang-element!
   [guards : (& GuardedArrays)]
   [instrs : (&mut ir.CompilerIrInstrBuilder)]
@@ -258,8 +302,17 @@
   (let
     [first : i64 guards.index]
     (when
-      (!= offset 0)
-      (set! first (push-binop! instrs next-var (Add) first (I64 offset) (I64))))
+      (or guards.moved? (!= offset 0))
+      (if guards.moved?
+        (begin
+          (set! first (deref next-var))
+          (set! (deref next-var) (+ first 1))
+          (ir.compiler-ir-instr-builder-push!
+            instrs
+            (Mov first (I64 offset) (I64))))
+        (set!
+          first
+          (push-binop! instrs next-var (Add) first (I64 offset) (I64)))))
     (GangElement (deref guards) offset first)))
 
 (define (element-first [element : (& GangElement)]) : ir.CompilerIrValue
@@ -275,7 +328,12 @@
       (< lanes 1)
       (> lanes (- whole.lanes first.offset)))
       (guarded-arrays-empty first.first lanes)
-      (GuardedArrays first.first lanes (deref (& whole.tail)) whole.entries))))
+      (GuardedArrays
+        first.first
+        lanes
+        false
+        (deref (& whole.tail))
+        whole.entries))))
 
 (define (mask-allowed?
   [guards : (& GuardedArrays)]
@@ -299,12 +357,11 @@
         [_ false])]
     [_ false]))
 
-;; Whether the guard holds element `gang index + offset` of BASE in bounds, in every
-;; lane it runs.
-(define (guard-covers?
+;; The entry of GUARDS that covers BASE at OFFSET, or 0.
+(define (guard-entry-find
   [guards : (& GuardedArrays)]
   [base : (& ir.CompilerIrValue)]
-  [offset : i64]) : bool
+  [offset : i64]) : u64
   (let
     [address : u64
       (if (>= offset 0)
@@ -315,23 +372,83 @@
         [entry : GuardEntry (guard-entry-at address)]
         (when
           (and (<= offset entry.offset) (same-base? base (& entry.base)))
-          (return true))
+          (return address))
         (set! address entry.parent)))
-    false))
+    0))
+
+;; Whether the guard holds element `gang index + offset` of BASE in bounds, in every
+;; lane it runs.
+(define (guard-covers?
+  [guards : (& GuardedArrays)]
+  [base : (& ir.CompilerIrValue)]
+  [offset : i64]) : bool
+  (!= (guard-entry-find guards base offset) 0))
+
+;; Add BASE to VIEW, through a pointer to its element at the index of GUARDS. The
+;; `gep` from DATA is pushed to INSTRS. An array that GUARDS does not hold in bounds
+;; for every lane of the view stays out.
+(define (guarded-arrays-move!
+  [view : (&mut GuardedArrays)]
+  [guards : (& GuardedArrays)]
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]
+  [base : ir.CompilerIrValue]
+  [data : ir.CompilerIrValue]
+  [elem-ty : ast.AstType]) : unit
+  (when
+    (and
+      view.moved?
+      (not guards.moved?)
+      (<= view.lanes guards.lanes)
+      (mask-allowed? guards (& (No)))
+      (guard-covers? guards (& base) 0))
+    (let
+      [moved : i64 (deref next-var)]
+      (set! (deref next-var) (+ moved 1))
+      (ir.compiler-ir-instr-builder-push!
+        instrs
+        (ir.ir-gep moved data (Var guards.index) elem-ty))
+      (set!
+        view.entries
+        (guard-entry-address
+          (box (GuardEntry base 0 (Some (Var moved)) view.entries)))))))
 
 ;; The access of the gang at ELEMENT of BASE, or `No` if the gang's guard does not
-;; cover it.
+;; cover it. In a moved view it goes through the view's pointer instead of DATA.
 (define (guard-access
   [element : (& GangElement)]
   [base : ir.CompilerIrValue]
   [data : ir.CompilerIrValue]
   [active : ir.CompilerIrMaybeValue]
   [elem-size : i64]) : MaybeCheckedAccess
-  (if (and
-    (mask-allowed? (& element.guards) (& active))
-    (guard-covers? (& element.guards) (& base) element.offset))
-    (Some (check-gang! element data active elem-size))
-    (No)))
+  (let
+    [address : u64
+      (if (mask-allowed? (& element.guards) (& active))
+        (guard-entry-find (& element.guards) (& base) element.offset)
+        0)]
+    (if (= address 0)
+      (No)
+      (Some
+        (check-gang!
+          element
+          (match (guard-entry-at address).moved
+            [(Some moved) moved]
+            [(No) data])
+          active
+          elem-size)))))
+
+;; The access to LANES elements from constant FIRST on in a buffer of the compiler's
+;; own with COUNT elements at DATA, or `No` if they do not all lie in it.
+(define (buffer-access
+  [data : ir.CompilerIrValue]
+  [count : i64]
+  [first : i64]
+  [lanes : i64]
+  [active : ir.CompilerIrMaybeValue]
+  [elem-size : i64]) : MaybeCheckedAccess
+  (if (or (< first 0) (< lanes 1) (> lanes (- count first)))
+    (No)
+    (Some (CheckedAccess data (I64 first) lanes active elem-size))))
 
 ;; The access of the gang at ELEMENT of the array at DATA, whose active lanes the
 ;; caller has just checked.
@@ -346,6 +463,89 @@
     element.guards.lanes
     active
     elem-size))
+
+;; Whether an index of type TY is as wide as the length it is compared with. A check
+;; must never read a narrower one: the upper bits of its register are unspecified.
+(define (index-width-64? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (I64) (U64)) true]
+    [_ false]))
+
+;; VALUE of integer type TY as an element index. It is not checked yet.
+(define (element-index!
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]
+  [value : ir.CompilerIrValue]
+  [ty : ast.AstType]) : ElementIndex
+  (let
+    [cast-var : i64 (deref next-var)]
+    (set! (deref next-var) (+ cast-var 1))
+    (ir.compiler-ir-instr-builder-push!
+      instrs
+      (ir.ir-cast cast-var value ty (I64)))
+    (if (index-width-64? (& ty))
+      (ElementIndex value (Var cast-var))
+      (element-index! instrs next-var (Var cast-var) (I64)))))
+
+(define (element-value [index : (& ElementIndex)]) : ir.CompilerIrValue
+  (deref (& index.value)))
+
+(define (element-offset [index : (& ElementIndex)]) : ir.CompilerIrValue
+  (deref (& index.offset)))
+
+;; The access to element INDEX of the LENGTH elements at DATA, checked here. The code
+;; after the check gets block LABEL.
+(define (check-index!
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [label : i64]
+  [index : (& ElementIndex)]
+  [length : ir.CompilerIrValue]
+  [data : ir.CompilerIrValue]
+  [elem-size : i64]) : CheckedAccess
+  (ir.compiler-ir-instr-builder-push!
+    instrs
+    (BoundsCheck (element-value index) length label))
+  (CheckedAccess data (element-offset index) 1 (No) elem-size))
+
+;; Word INDEX, of type TY, of the dynamic array descriptor at DESCRIPTOR.
+(define (push-descriptor-word!
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]
+  [descriptor : (& ir.CompilerIrValue)]
+  [index : i64]
+  [ty : ast.AstType]) : ir.CompilerIrValue
+  (let
+    [address : i64 (deref next-var)]
+    [word : i64 (+ address 1)]
+    (set! (deref next-var) (+ word 1))
+    (ir.compiler-ir-instr-builder-push!
+      instrs
+      (ir.ir-gep address (deref descriptor) (I64 index) (I64)))
+    (ir.compiler-ir-instr-builder-push! instrs (Load word (Var address) ty))
+    (Var word)))
+
+;; The access to element INDEX of the dynamic array at DESCRIPTOR, whose length and data
+;; pointer are both read here. The typed words let the optimizer tell them apart from
+;; element stores, so a loop can keep them in registers.
+(define (check-array-index!
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : (&mut i64)]
+  [label : i64]
+  [index : (& ElementIndex)]
+  [descriptor : (& ir.CompilerIrValue)]
+  [elem-size : i64]) : CheckedAccess
+  (let
+    [length : ir.CompilerIrValue
+      (push-descriptor-word! instrs next-var descriptor 1 (I64))]
+    (ir.compiler-ir-instr-builder-push!
+      instrs
+      (BoundsCheck (element-value index) length label))
+    (CheckedAccess
+      (push-descriptor-word! instrs next-var descriptor 0 (ElemPtr elem-size))
+      (element-offset index)
+      1
+      (No)
+      elem-size)))
 
 (define (access-data [access : (& access CheckedAccess)]) : (&
     access

@@ -320,7 +320,6 @@ gate_bootstrap_compiler() {
             TYPELISP_BOOTSTRAP_STAGE1_PATH_FILE=$CI_VERIFY_STAGE1_PATH_FILE \
             TYPELISP_BOOTSTRAP_STAGE2_PATH_FILE=$CI_VERIFY_STAGE2_PATH_FILE \
             TYPELISP_BOOTSTRAP_SYSROOT_TARGET=$sysroot_target \
-            TYPELISP_BOOTSTRAP_SYSROOT_JOBS=$CI_VERIFY_JOBS \
             TYPELISP_CI_BOOTSTRAP_ENVELOPE_DIR=$CI_COMPILER_ENVELOPE_DIR \
             scripts/check-bootstrap-fixpoint.sh "$SEED_TYPELISP_BIN" || return $?
         # The cross-mode differential also runs the previous-stage compiler.

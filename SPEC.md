@@ -10740,7 +10740,9 @@ Allocator/arena page acquisition and release are backend-owned core runtime:
 Linux emits `mmap`/`munmap` in `tl_alloc`, `tl_arena_make`,
 `tl_arena_make_atomic`, `tl_arena_destroy`, and `tl_region_reset(0)` (plus
 the `tl_arena_make` fatal-exit syscall); Windows emits kernel32
-`VirtualAlloc`/`VirtualFree` for the same page paths. Nonzero
+`VirtualAlloc`/`VirtualFree` for the same page paths. One destroyed
+single-segment ordinary arena per process stays mapped, its used bytes cleared,
+and the next `tl_arena_make` takes it instead of mapping. Nonzero
 `tl_region_reset(mark)` restores the bump cursor and retires overflow chunks
 on the arena root, so stale scratch pointers cannot observe later unrelated
 allocations at reused virtual addresses; retained chunks are released by
@@ -12230,7 +12232,7 @@ ordered or non-canonical execution; it is not an unsupported fallback.
 | `spmd-shuffle` | Supported: one-lane reference | Supported: native numeric permutations | Supported: native numeric permutations | Shuffle differential, trap, and shape gates |
 | `foreach-active` / `lane-value` | Supported: one-lane reference | Supported: ordered set-bit iteration | Supported: ordered set-bit iteration | SSE2 also uses native set-bit iteration. See `tests/spmd/simd.d/foreach-active.cases`. |
 | `program-index` / `program-count` | Supported: `0` / `1` | Supported: backend gang identity | Supported: backend gang identity | `tests/spmd/gang-width.cases` (lane-identity cases) |
-| Same-program private out-of-line varying helpers | Supported: scalar ABI | Supported: native AVX2 private ABI | Supported: native AVX-512 private ABI | Private-helper differential/shape gates; imported package helpers retain the separately specified scalar/SSE2/AVX-512 `spmd-call-v2` catalog ABI |
+| Same-program private out-of-line varying helpers | Supported: ordinary helper call | Supported: native AVX2 private ABI | Supported: native AVX-512 private ABI | Private-helper differential/shape gates; imported package helpers retain the separately specified scalar/SSE2/AVX-512 `spmd-call-v2` catalog ABI |
 | `defdispatch` | Supported: scalar variant | Supported: cached runtime AVX2 selection | Supported: cached runtime AVX-512 selection | Runtime-dispatch gate |
 
 Deliberate language exclusions are separate from backend gaps. Public vector,

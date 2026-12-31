@@ -2,10 +2,9 @@
 
 ;; Single-pass embedded stdlib sysroot builder.
 ;; Loads, typechecks, and lowers the embedded stdlib ONCE, sharing the exact
-;; checked program between `stdlib.tli` extraction and per-module `.s` emission
-;; for `libstdlib.a` and its -Os sibling `libstdlib-s.a`.
+;; checked program between `stdlib.tli` extraction and the per-module objects of
+;; `libstdlib.a` and its -Os sibling `libstdlib-s.a`.
 (import compiler_archive as archive)
-(import compiler_assemble_linux_x64 as elf)
 (import compiler_object_archive as object)
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as archive_core)
@@ -29,6 +28,7 @@
 (import compiler_typecheck_core as tc)
 (import compiler_x64_mir_shrink as mir_shrink)
 (import source_text_core as source)
+(import stdlib.crypto_sha256 as sha)
 (import stdlib.text_buf)
 (import stdlib.byte_buf)
 (import stdlib.io)
@@ -38,6 +38,9 @@
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector String) as strings)
+(import stdlib.sort)
+(import (sort.vec String) as name_sort)
+(import (vector.vector extract.TliPartitionMember core) as partition_members)
 (import sym_i64_env as sym_env)
 
 (include-str payload-inventory "../../src/compiler_embedded_stdlib_payload.tl")
@@ -89,13 +92,6 @@
         (str_cat.str-cat
           "build-stdlib-sysroot: unsupported opt-level: "
           (string.copy text)))]))
-
-(define (variant-path [path : (& str)] [pass : i64]) : String
-  (str_cat.str-cat
-    (string.copy path)
-    (if (= pass 0)
-      ""
-      "-s")))
 
 (define (windows-host-body [body : (& str)]) : String
   (let
@@ -412,11 +408,9 @@
       (windows-host-body (& body)))))
 
 ;; Finalize the registered recipes just as the executable emitter does.
-(define (runtime-member!
-  [asm-dir : (& str)]
-  [manifest-out : (& str)]
+(define (runtime-member
   [backend-target : be_state.CompilerBackendTarget]
-  [pass : i64]) : unit
+  [pass : i64]) : object.Member
   (let
     [features
       (common.CompilerBackendRuntimeFeatures
@@ -429,7 +423,6 @@
         false
         false
         63)]
-    [path (fs.path-join (& (variant-path asm-dir pass)) "tl_runtime.s")]
     [text
       (if (be_state.compiler-backend-target-coff? backend-target)
         (windows-runtime-member (& features))
@@ -445,14 +438,23 @@
               true))
           ".L_tl_null_arena"
           "__tl_null_arena"))]
-    (io.write-file (& path) (byte_buf.str-as-bytes (& text)))
-    (io.append-file
-      (& (variant-path manifest-out pass))
-      (byte_buf.str-as-bytes "tl_runtime.s\n"))))
+    (text-member backend-target "tl_runtime.s" (& text))))
 
-;; Emit `tl_stdlib_id.s` defining `__tl_stdlib_build_<32hex>` from the first
-;; 16 bytes of `stdlib.tli`'s `content_sha256` at [80..112], and prepend it to
-;; both manifests so it is the first symbol in `/` (#12585).
+(define (text-member
+  [target : be_state.CompilerBackendTarget]
+  [file : (& str)]
+  [text : (& str)]) : object.Member
+  (match (build_run.source-tool-assemble-archive-member-text
+    target
+    (build_run.source-tool-archive-member-name file target)
+    file
+    text)
+    [(Ok member) member]
+    [(Err reason) (io.panic reason)]))
+
+;; `tl_stdlib_id` defines `__tl_stdlib_build_<32hex>` from the first 16 bytes
+;; of `stdlib.tli`'s `content_sha256` at [80..112]. It is the first member of
+;; every archive, so that its symbol is the first in `/` (#12585).
 (define (hex-digit [n : i64]) : u8
   (cast
     (if (< n 10)
@@ -460,12 +462,9 @@
       (+ 87 n))
     : u8))
 
-(define (id-member!
+(define (id-member
   [tli-path : (& str)]
-  [asm-dir : (& str)]
-  [manifest-out : (& str)]
-  [windows? : bool]
-  [passes : i64]) : unit
+  [target : be_state.CompilerBackendTarget]) : object.Member
   (let
     [sym : String
       (match (io.file-open tli-path (io.OpenMode.OpenRead))
@@ -505,7 +504,7 @@
                         (set! out (byte_buf.push out (hex-digit (% byte 16))))))
                     (byte_buf.to-string out)))]))])]
     [section : String
-      (if windows?
+      (if (be_state.compiler-backend-target-coff? target)
         "    .section .rdata,\"dr\"\n"
         "    .section .rodata\n")]
     [text : String
@@ -516,21 +515,81 @@
         "\n"
         (string.copy (& sym))
         ":\n    .byte 0\n")]
-    (for [pass (iterator.range 0 passes)]
-      (let
-        [asm-path : String
-          (fs.path-join (& (variant-path asm-dir pass)) "tl_stdlib_id.s")]
-        [manifest-path : String (variant-path manifest-out pass)]
-        [existing : String
-          (byte_buf.to-string (io.read-file (string.copy (& manifest-path))))]
-        [updated : String (str_cat.str-cat "tl_stdlib_id.s\n" existing)]
-        (io.write-file (& asm-path) (byte_buf.str-as-bytes (& text)))
-        (io.write-file (& manifest-path) (byte_buf.str-as-bytes (& updated)))))))
+    (text-member target "tl_stdlib_id.s" (& text))))
 
+;; Write the archive of one PASS: the identity, the modules in slot order and,
+;; except for debug, the runtime. A module without an object has the same one
+;; in SHARED, the modules of the first pass.
+(define (write-archive!
+  [path : (& str)]
+  [tli-path : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [modules : (& partition_members.Vec)]
+  [shared : (& partition_members.Vec)]
+  [debug? : bool]
+  [pass : i64]) : unit
+  (let
+    [members
+      (__tl_make-array
+        object.Member
+        (+
+          modules.len
+          (if debug?
+            1
+            2)))]
+    (set! (array-ref members 0) (id-member tli-path target))
+    (for [i (iterator.range 0 modules.len)]
+      (let
+        [module (& (array-ref modules.slots i))]
+        [code : object.Object
+          (if (string.eq (& module.object.bytes) "")
+            (shared-object shared (& module.file))
+            (object.clone-object (& module.object)))]
+        (match (object.member
+          (build_run.source-tool-archive-member-name (& module.file) target)
+          target
+          code
+          archive.max-archive-bytes)
+          [(Ok member) (set! (array-ref members (+ i 1)) member)]
+          [(Err reason) (io.panic reason)])))
+    (unless
+      debug?
+      (set! (array-ref members (+ modules.len 1)) (runtime-member target pass)))
+    ;; The first COFF directory lists each member's exports by name.
+    (when
+      (be_state.compiler-backend-target-coff? target)
+      (for [i (iterator.range 0 (array-length members))]
+        (sort-exports! (&mut (array-ref members i).object.exports))))
+    (match (build_run.source-tool-write-owned-archive target members path)
+      [(Ok) unit]
+      [(Err reason) (io.panic reason)])))
+
+(define (sort-exports! [summary : (&mut object.ExportSummary)]) : unit
+  (let
+    [names (strings.with-capacity summary.symbols.len)]
+    (for [i (iterator.range 0 summary.symbols.len)]
+      (strings.push-ref!
+        (&mut names)
+        (string.copy (& (array-ref summary.symbols.slots i).name))))
+    (name_sort.sort! (&mut names))
+    (for [i (iterator.range 0 names.len)]
+      (set!
+        (array-ref summary.symbols.slots i)
+        (object.Export (strings.get (& names) i "") i)))))
+
+(define (shared-object [modules : (& partition_members.Vec)] [file : (& str)]) : object.Object
+  (for [i (iterator.range 0 modules.len)]
+    (let
+      [module (& (array-ref modules.slots i))]
+      (when
+        (string.eq (& module.file) file)
+        (return (object.clone-object (& module.object))))))
+  (io.panic "build-stdlib-sysroot: missing shared module object"))
+
+;; Write `stdlib.tli`, `libstdlib.a` and `libstdlib-s.a` to OUT-DIR, or for
+;; debug `stdlib-d.tli` and `libstdlib-d.a`.
 (define (build-sysroot!
-  [tli-out : (& str)]
-  [asm-dir : (& str)]
-  [manifest-out : (& str)]
+  [out-dir : (& str)]
   [target-name : (& str)]
   [opt-level : i64]
   [producer-identity : (& str)]
@@ -557,6 +616,13 @@
       (if windows?
         (be_state.CompilerBackendTarget.Windows)
         (be_state.CompilerBackendTarget.Linux))]
+    [tli-out : String
+      (fs.path-join
+        out-dir
+        (if debug?
+          "stdlib-d.tli"
+          "stdlib.tli"))]
+    [speed-modules (partition_members.new)]
     [paths (embedded-paths debug?)]
     [passes : i64
       (if debug?
@@ -690,7 +756,7 @@
             ;; Lower the EXACT same checked program once with opt-in module
             ;; ownership and per-module startup wrappers, then attach v3
             ;; compact_ir + packed optimizer summaries to `stdlib.tli` before
-            ;; emitting partitioned per-module `.s` files.
+            ;; emitting the per-module objects.
             (let
               [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
               [checked-program : ast.AstProgram (tc.tc-context-program ctx)]
@@ -736,7 +802,7 @@
                         (&mut bundle)
                         (&
                           (if (= pass 0)
-                            (string.copy tli-out)
+                            (string.copy (& tli-out))
                             (string.copy "")))
                         producer-identity
                         (& target-triple)
@@ -747,8 +813,12 @@
                         lower-owner
                         pools
                         job
-                        (& (variant-path asm-dir pass))
-                        (& (variant-path manifest-out pass))
+                        (extract.TliPartitionOutput
+                          ""
+                          (sha.new)
+                          ""
+                          (not debug?)
+                          (partition_members.new))
                         backend-target
                         (be_state.CompilerBackendMode.Scalar)
                         windows?
@@ -761,21 +831,32 @@
                         [(Err message) (io.panic message)]
                         [(Ok emitted)
                           (io.println
-                            "build-stdlib-sysroot: {} total modules, {} emitted, {} skipped (empty), target={}"
+                            "build-stdlib-sysroot: {} total modules, {} archived, {} skipped (empty), target={}"
                             (array-length bundle.modules)
-                            emitted.emitted-modules
+                            emitted.members.len
                             emitted.skipped-modules
-                            target-triple)]))
+                            target-triple)
+                          (with-scratch
+                            (write-archive!
+                              (&
+                                (fs.path-join
+                                  out-dir
+                                  (cond
+                                    [debug? "libstdlib-d.a"]
+                                    [(= pass 0) "libstdlib.a"]
+                                    [else "libstdlib-s.a"])))
+                              (& tli-out)
+                              backend-target
+                              (& emitted.members)
+                              (& speed-modules)
+                              debug?
+                              pass))
+                          (when (= pass 0) (set! speed-modules emitted.members))]))
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas lower-owner))]))))
           (cfg
             embedded-stdlib-tlci
-            (tlci.compiler-embedded-stdlib-tlci-session-close!))]))
-    (id-member! tli-out asm-dir manifest-out windows? passes)
-    (unless
-      debug?
-      (for [pass (iterator.range 0 passes)]
-        (runtime-member! asm-dir manifest-out backend-target pass)))))
+            (tlci.compiler-embedded-stdlib-tlci-session-close!))]))))
 
 (define (archive-target [name : (& str)]) : be_state.CompilerBackendTarget
   (cond
@@ -783,196 +864,17 @@
     [(string.eq name "windows-x86_64") (Windows)]
     [else (io.panic "build-stdlib-sysroot: unsupported archive target")]))
 
-(define (archive-member!
-  [target : be_state.CompilerBackendTarget]
-  [asm-dir : (& str)]
-  [file : (& str)]
-  [output : (& str)]
-  [debug? : bool]) : unit
-  (let
-    [members (__tl_make-array object.Member 1)]
-    [name (build_run.source-tool-archive-member-name file target)]
-    [path (fs.path-join asm-dir file)]
-    (match (if (and
-      debug?
-      (match target
-        [(Linux) true]
-        [(Windows) false]))
-      (with-scratch
-        (let
-          [text (byte_buf.to-string (io.read-file (string.copy (& path))))]
-          (match (elf.assemble-linux-x64-object-with-lines (& text) true false)
-            [(Ok obj) (object.member name target obj archive.max-archive-bytes)]
-            [(Err reason) (object.ResultMember.Err reason)])))
-      (build_run.source-tool-assemble-archive-member target name (& path)))
-      [(Ok member) (set! (array-ref members 0) member)]
-      [(Err reason) (io.panic reason)])
-    (match (build_run.source-tool-write-owned-archive target members output)
-      [(Ok) unit]
-      [(Err reason) (io.panic reason)])))
-
-(defstruct CollectionBudget
-  (bytes i64)
-  (symbols i64)
-  (names i64))
-
 (define (archive-failure [reason : String]) : never
   (io.panic (str_cat.str-cat "build-stdlib-sysroot: " reason)))
 
-(define (read-owned-archive [path : (& str)] [limit : i64]) : String
+(define (read-owned-archive [path : (& str)]) : String
   (let
     [size (fs.file-size path)]
     (unless
-      (and (>= size 8) (<= size archive.max-archive-bytes) (<= size limit))
+      (and (>= size 8) (<= size archive.max-archive-bytes))
       (archive-failure
         (ar.diagnostic path -1 -1 0 "invalid staged archive size")))
     (byte_buf.to-string (io.read-file (string.copy path)))))
-
-(define (collect-member
-  [target : be_state.CompilerBackendTarget]
-  [path : (& str)]
-  [name : String]
-  [budget : (&mut CollectionBudget)]) : object.Member
-  (let
-    [limits (archive.default-limits)]
-    [_ (set! limits.max-index-entries budget.symbols)]
-    ;; Include room for four headers, directory counts, one member offset
-    ;; and one 256-byte long-name entry in each worker result.
-    [bytes
-      (read-owned-archive
-        path
-        (+ budget.bytes (* 8 budget.symbols) (* 2 budget.names) 528))]
-    (match (archive.decode
-      (& bytes)
-      target
-      (archive_core.ArchiveIdentity 0 0)
-      limits)
-      [(DecodeFailed error) (archive-failure (ar.error-message path (& error)))]
-      [(Decoded decoded)
-        (unless
-          (= (array-length decoded.members) 1)
-          (archive-failure
-            (ar.diagnostic path -1 -1 8 "expected one member per worker result")))
-        (let
-          [row (& (array-ref decoded.members 0))]
-          [member (- (array-length decoded.directory.members) 1)]
-          [inventory
-            (match target
-              [(Windows) (& decoded.second)]
-              [(Linux) (& decoded.first)])]
-          [count (array-length inventory)]
-          (unless
-            (string.eq (& name) (archive.member-name (& decoded) row))
-            (archive-failure
-              (ar.diagnostic
-                path
-                member
-                -1
-                row.name-offset
-                "unexpected worker member name")))
-          (unless
-            (and (<= row.content-size budget.bytes) (<= count budget.symbols))
-            (archive-failure
-              (ar.diagnostic
-                path
-                member
-                -1
-                row.content-offset
-                "aggregate archive limit")))
-          (let
-            [names : i64 0]
-            (for [i (iterator.range 0 count)]
-              (+= names (array-ref inventory i).name-size))
-            (when
-              (> names budget.names)
-              (archive-failure
-                (ar.diagnostic
-                  path
-                  0
-                  -1
-                  (array-ref decoded.directory.members 0).payload-offset
-                  "aggregate archive export name limit")))
-            (-= budget.bytes row.content-size)
-            (-= budget.symbols count)
-            (-= budget.names names))
-          (let
-            [exports (object.empty-summary)]
-            (for [i (iterator.range 0 count)]
-              (match (object.record-export!
-                (&mut exports)
-                (archive.export-name (& decoded) (& (array-ref inventory i)))
-                i)
-                [(Ok) unit]
-                [(Err reason)
-                  (archive-failure
-                    (ar.diagnostic
-                      path
-                      0
-                      i
-                      (array-ref inventory i).name-offset
-                      reason))]))
-            (object.Member
-              name
-              target
-              (object.Object
-                (string.copy (archive.member-payload (& decoded) row))
-                exports))))])))
-
-(define (archive-modules!
-  [target : be_state.CompilerBackendTarget]
-  [parts : (& str)]
-  [manifest : String]
-  [archive-path : (& str)]) : unit
-  (let
-    [manifest-size (fs.file-size (& manifest))]
-    (unless
-      (and
-        (> manifest-size 0)
-        (<= manifest-size (* archive.max-archive-members 256)))
-      (io.panic "build-stdlib-sysroot: invalid module manifest size"))
-    (let
-      [text (byte_buf.to-string (io.read-file manifest))]
-      [size (string.string-length (& text))]
-      [count : i64 0]
-      (for [i (iterator.range 0 size)]
-        (when (= (string.string-ref (& text) i) '\n') (+= count 1)))
-      (unless
-        (and (> count 0) (<= count archive.max-archive-members))
-        (io.panic "build-stdlib-sysroot: invalid module count"))
-      (let
-        [members (__tl_make-array object.Member count)]
-        [budget
-          (CollectionBudget
-            archive.max-archive-bytes
-            object.max-symbols
-            object.max-name-bytes)]
-        [start : i64 0]
-        [row : i64 0]
-        (for [i (iterator.range 0 size)]
-          (when
-            (= (string.string-ref (& text) i) '\n')
-            (unless
-              (and (> i start) (<= (- i start) 255))
-              (io.panic "build-stdlib-sysroot: invalid module manifest row"))
-            (let
-              [file (string.substring-view (& text) start (- i start))]
-              [part (fs.path-join parts file)]
-              [name (build_run.source-tool-archive-member-name file target)]
-              (set!
-                (array-ref members row)
-                (with-scratch
-                  (collect-member target (& part) name (&mut budget)))))
-            (set! start (+ i 1))
-            (+= row 1)))
-        (unless
-          (= start size)
-          (io.panic "build-stdlib-sysroot: unterminated module manifest"))
-        (match (build_run.source-tool-write-owned-archive
-          target
-          members
-          archive-path)
-          [(Ok) unit]
-          [(Err message) (io.panic message)])))))
 
 (define (decode-staged-archive
   [target : be_state.CompilerBackendTarget]
@@ -997,8 +899,8 @@
   [path : (& str)]
   [size-path : (& str)]) : unit
   (let
-    [speed-bytes (read-owned-archive path archive.max-archive-bytes)]
-    [size-bytes (read-owned-archive size-path archive.max-archive-bytes)]
+    [speed-bytes (read-owned-archive path)]
+    [size-bytes (read-owned-archive size-path)]
     [speed (decode-staged-archive target path (& speed-bytes))]
     [size (decode-staged-archive target size-path (& size-bytes))]
     [count (array-length speed.members)]
@@ -1062,61 +964,30 @@
     (when (= shared 0) (archive-failure "no crypto member in the archives"))))
 
 (define (main) : i64
-  (let
-    [command
-      (if (> (io.arg-count) 1)
-        (io.arg 1)
-        "")]
-    (cond
-      [(and
-        (= (io.arg-count) 6)
-        (or
-          (string.eq (& command) "--member")
-          (string.eq (& command) "--debug-member")))
-        (archive-member!
-          (archive-target (& (io.arg 2)))
-          (& (io.arg 3))
-          (& (io.arg 4))
-          (& (io.arg 5))
-          (string.eq (& command) "--debug-member"))
-        (return 0)]
-      [(and (= (io.arg-count) 6) (string.eq (& command) "--archive"))
-        (archive-modules!
-          (archive-target (& (io.arg 2)))
-          (& (io.arg 3))
-          (io.arg 4)
-          (& (io.arg 5)))
-        (return 0)]
-      [(and (= (io.arg-count) 5) (string.eq (& command) "--verify-archives"))
-        (verify-archives!
-          (archive-target (& (io.arg 2)))
-          (& (io.arg 3))
-          (& (io.arg 4)))
-        (return 0)]
-      [else unit]))
   (when
-    (!= (io.arg-count) 7)
+    (and (= (io.arg-count) 5) (string.eq (io.arg 1) "--verify-archives"))
+    (verify-archives!
+      (archive-target (& (io.arg 2)))
+      (& (io.arg 3))
+      (& (io.arg 4)))
+    (return 0))
+  (when
+    (!= (io.arg-count) 5)
     (io.panic
-      "usage: build-stdlib-sysroot <tli-out> <asm-dir> <manifest-out> <target> <opt-level> <producer-identity>"))
+      "usage: build-stdlib-sysroot <out-dir> <target> <opt-level|debug> <producer-identity>"))
   (let
-    [tli-out : String (io.arg 1)]
-    [asm-dir : String (io.arg 2)]
-    [manifest-out : String (io.arg 3)]
-    [target-name : String (io.arg 4)]
-    [debug? (string.eq (& (io.arg 5)) "debug")]
+    [debug? (string.eq (& (io.arg 3)) "debug")]
     [opt-level
       (if debug?
         0
-        (parse-opt-level (& (io.arg 5))))]
-    [producer-identity : String (io.arg 6)]
+        (parse-opt-level (& (io.arg 3))))]
+    [producer-identity : String (io.arg 4)]
     (when
       (= (string.string-length (& producer-identity)) 0)
       (io.panic "build-stdlib-sysroot: producer identity must not be empty"))
     (build-sysroot!
-      (& tli-out)
-      (& asm-dir)
-      (& manifest-out)
-      (& target-name)
+      (& (io.arg 1))
+      (& (io.arg 2))
       opt-level
       (& producer-identity)
       debug?))

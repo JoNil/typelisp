@@ -425,7 +425,7 @@ sysroot=${TL%/*}
 if [ ! -s "$sysroot/lib/x86_64-unknown-linux-gnu/stdlib.tli" ] ||
     [ ! -s "$sysroot/lib/x86_64-unknown-linux-gnu/libstdlib.a" ]; then
     sysroot="$WORK/sysroot"
-    scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target linux-x86_64 --jobs 1
+    scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target linux-x86_64
 fi
 ARCHIVE="$sysroot/lib/x86_64-unknown-linux-gnu/libstdlib.a"
 mkdir "$WORK/archive-objects"

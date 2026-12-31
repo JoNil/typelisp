@@ -1,6 +1,7 @@
 ;; compiler_lower_tests.tl - Selfhost lowering fixtures split from production.
 (import stdlib.iterator)
 (import compiler_lower as lower)
+(import compiler_checked_access as checked)
 (import compiler_dirty_arena_test_support as dirty_support)
 (import compiler_allocation_profile as alloc_profile)
 (import compiler_optimize as optimize)
@@ -13001,16 +13002,16 @@
 (define (compiler-lower-spmd-scalar-call-shape-ok?) : bool
   (and
     (compiler-lower-imported-spmd-selection-smoke-ok?)
-    (compiler-lower-spmd-scalar-private-abi-descriptors-ok?)
+    (compiler-lower-spmd-scalar-no-private-helper-ok?)
     (match (lower-test-functions
       (lower.lower-compiler-source-with-mode
         (compiler-lower-spmd-scalar-call-shape-source)
         (lower.CompilerLowerMode.Scalar)))
       [(Some functions)
         (and
-          (> (lower-test-function-spmd-call-count functions "fill-value") 0)
-          (> (lower-test-function-spmd-call-count functions "fill-unit") 0)
-          (> (ir.compiler-ir-function-seq-count functions) 4))]
+          (= (lower-test-function-spmd-call-count functions "fill-value") 0)
+          (= (lower-test-function-spmd-call-count functions "fill-unit") 0)
+          (= (ir.compiler-ir-function-seq-count functions) 4))]
       [_ false])))
 
 (define (compiler-lower-spmd-varying-local-call-shape-ok?) : bool
@@ -13254,43 +13255,34 @@
         (lower.CompilerLowerMode.Avx512)
         2))))
 
-;; The scalar backend runs one lane, prepends the active bool, and never maps a
-;; logical index.
-(define (compiler-lower-spmd-scalar-private-abi-descriptors-ok?) : bool
+;; A scalar loop calls the helper itself: lowering makes no private function.
+(define (compiler-lower-spmd-scalar-no-private-helper-ok?) : bool
   (and
     (compiler-lower-spmd-private-abi-case-ok?
       (compiler-lower-spmd-out-of-line-value-source)
       (lower.CompilerLowerMode.Scalar)
       "fill"
-      "scalar lanes 1 [0 active-mask : bool, 1 source 0 varying i64 : i64] index none result varying i64")
+      "")
     (compiler-lower-spmd-private-abi-case-ok?
       (compiler-lower-spmd-out-of-line-unit-source)
       (lower.CompilerLowerMode.Scalar)
       "fill"
-      "scalar lanes 1 [0 active-mask : bool, 1 source 0 varying i64 : i64] index none result unit")
+      "")
     (compiler-lower-spmd-private-abi-case-ok?
       (compiler-lower-spmd-private-abi-mask-arg-source)
       (lower.CompilerLowerMode.Scalar)
       "fill"
-      (str_cat.str-cat
-        "scalar lanes 1 [0 active-mask : bool, "
-        "1 source 0 uniform (&mut out (__tl_dyn-array i64)) : (&mut out (__tl_dyn-array i64)), "
-        "2 source 1 varying i64 : i64, 3 source 2 mask bool : bool, "
-        "4 source 3 mask bool : bool] index none result unit"))
+      "")
     (compiler-lower-spmd-private-abi-case-ok?
       (compiler-lower-spmd-private-abi-bool-result-source)
       (lower.CompilerLowerMode.Scalar)
       "fill"
-      "scalar lanes 1 [0 active-mask : bool, 1 source 0 varying i64 : i64] index none result mask bool")
+      "")
     (compiler-lower-spmd-private-abi-case-ok?
       (compiler-lower-spmd-private-abi-uniform-result-source)
       (lower.CompilerLowerMode.Scalar)
       "fill"
-      "scalar lanes 1 [0 active-mask : bool, 1 source 0 varying i64 : i64, 2 source 1 uniform i64 : i64] index none result uniform i64")
-    (compiler-lower-spmd-private-abi-optimized-ok?
-      (compiler-lower-spmd-private-abi-mask-arg-source)
-      (lower.CompilerLowerMode.Scalar)
-      1)))
+      "")))
 
 (define (compiler-lower-spmd-out-of-line-call-shape-ok?) : bool
   (and
@@ -16973,31 +16965,31 @@
 ;; lowering the same source again reaches the identical shape.
 (define (compiler-lower-bounds-operand-idempotent-ok?) : bool
   (and
-    (lower.lower-bounds-operand-width-64? (& (U64)))
+    (checked.index-width-64? (& (U64)))
     (compiler-lower-bounds-operand-shape-ok?)))
 
 (define (compiler-lower-bounds-operand-width-predicate-ok?) : bool
   (let
     [ok : bool true]
-    (if (lower.lower-bounds-operand-width-64? (& (I64)))
+    (if (checked.index-width-64? (& (I64)))
       unit
       (set! ok false))
-    (if (lower.lower-bounds-operand-width-64? (& (U64)))
+    (if (checked.index-width-64? (& (U64)))
       unit
       (set! ok false))
-    (if (lower.lower-bounds-operand-width-64? (& (I32)))
+    (if (checked.index-width-64? (& (I32)))
       (set! ok false)
       unit)
-    (if (lower.lower-bounds-operand-width-64? (& (U32)))
+    (if (checked.index-width-64? (& (U32)))
       (set! ok false)
       unit)
-    (if (lower.lower-bounds-operand-width-64? (& (U8)))
+    (if (checked.index-width-64? (& (U8)))
       (set! ok false)
       unit)
-    (if (lower.lower-bounds-operand-width-64? (& (F64)))
+    (if (checked.index-width-64? (& (F64)))
       (set! ok false)
       unit)
-    (if (lower.lower-bounds-operand-width-64? (& (Bool)))
+    (if (checked.index-width-64? (& (Bool)))
       (set! ok false)
       unit)
     ok))
@@ -20621,6 +20613,7 @@
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
+        (__tl_make-array tli.TliGlobalWrite 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -20667,6 +20660,7 @@
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
+        (__tl_make-array tli.TliGlobalWrite 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -23741,6 +23735,7 @@
     (__tl_make-array i64 0)
     (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
     (__tl_make-array tli.TliGeneratedRow 0)
+    (__tl_make-array tli.TliGlobalWrite 0)
     (tli.tli-template-payload-empty)))
 
 (define (lower-test-hydrated-export-ownership-wire

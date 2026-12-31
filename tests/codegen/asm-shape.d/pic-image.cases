@@ -64,7 +64,7 @@ sh sed s/REPEAT/x5/g "{{dir}}/switch.tl" > "{{dir}}/large.tl"
 step small
 run compile "{{dir}}/small.tl" --pic --target {{each}} --opt-level {{opt}} -o "{{dir}}/small.s"
 in file {{dir}}/small.s
-count = 6 ^[[:space:]]+\.word \.Lf[0-9]+_.* - \.Lf[0-9]+_.*_switch_base$
+count = 6 ^[[:space:]]+\.short \.Lf[0-9]+_.* - \.Lf[0-9]+_.*_switch_base$
 count = 1 ^[[:space:]]+leaq \.Lf[0-9]+_.*_switch_table\(%rip\), %r
 count = 1 ^[[:space:]]+movswq \(%r[a-z0-9]+,%r[a-z0-9]+,2\), %r
 count = 1 ^[[:space:]]+leaq \.Lf[0-9]+_.*_switch_base\(%rip\), %r
