@@ -3379,7 +3379,7 @@
         (let
           [ln (& (array-ref s.body.loans l))]
           (unless
-            (or ln.pin? (array-ref one-shot l))
+            (array-ref one-shot l)
             (let
               [r : i64 (normalize-place-root s ln.place)]
               [bit : i64

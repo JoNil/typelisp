@@ -27,6 +27,18 @@
   (:lifetimes p q)
   (b (&mut q (I p))))
 
+(defstruct IS
+  (:lifetimes p)
+  (c (& p V)))
+
+(defstruct JS
+  (:lifetimes p q)
+  (b (&mut q (IS p))))
+
+(defstruct JA
+  (:lifetimes p q)
+  (b (&mut q (Array (Q p) 2))))
+
 (define (read [r : (& V)]) : i64
   (match r
     [(V.Big s) (deref s.p)]
@@ -179,15 +191,93 @@
     (put! (&mut (deref (array-ref v 1).b)) 50)
     (+ (* 100 (read (referent q))) (read (& (deref (array-ref v 1).b))))))
 
+(define (pin-ji-disjoint-helper
+  [v : (&mut (Array (J r q) 2))]
+  [u1 : (&mut r V)]
+  [u2 : (&mut r V)]
+  [i : i64]) : i64
+  (let
+    [k (read (& (deref (array-ref (deref v) i).b).c))]
+    [r (& (deref (array-ref (deref v) 0).b).c)]
+    (set! (deref (array-ref (deref v) 1).b) (I u1))
+    (let
+      [got (read r)]
+      ;; Same-index overwrite after last use of `r` stays valid.
+      (set! (deref (array-ref (deref v) 0).b) (I u2))
+      (+ (* 100 k) got))))
+
+(define (pin-ji-disjoint
+  [x : (&mut r V)]
+  [y : (&mut r V)]
+  [u1 : (&mut r V)]
+  [u2 : (&mut r V)]) : i64
+  (let
+    [a : (I r) (I x)]
+    [b : (I r) (I y)]
+    [v (array (J (&mut a)) (J (&mut b)))]
+    (pin-ji-disjoint-helper (&mut v) u1 u2 0)))
+
+(define (pin-jsis-disjoint-helper
+  [v : (&mut (Array (JS r q) 2))]
+  [u : (& r V)]
+  [i : i64]) : i64
+  (let
+    [k (read (& (deref (array-ref (deref v) i).b).c))]
+    [r (& (deref (array-ref (deref v) 0).b).c)]
+    (set! (deref (array-ref (deref v) 1).b).c u)
+    (let
+      [got (read r)]
+      ;; Same-index overwrite after last use of `r` stays valid.
+      (set! (deref (array-ref (deref v) 0).b).c u)
+      (+ (* 100 k) got))))
+
+(define (pin-jsis-disjoint [x : (& r V)] [y : (& r V)] [u : (& r V)]) : i64
+  (let
+    [a : (IS r) (IS x)]
+    [b : (IS r) (IS y)]
+    [v (array (JS (&mut a)) (JS (&mut b)))]
+    (pin-jsis-disjoint-helper (&mut v) u 0)))
+
+(define (pin-ja-disjoint-helper
+  [w : (&mut (Array (JA r q) 2))]
+  [u1 : (&mut r V)]
+  [u2 : (&mut r V)]
+  [i : i64]) : i64
+  (let
+    [k (read (& (array-ref (deref (array-ref (deref w) i).b) 0).b))]
+    [r (& (array-ref (deref (array-ref (deref w) 0).b) 0).b)]
+    (set! (array-ref (deref (array-ref (deref w) 1).b) 0) (Q u1 1))
+    (let
+      [got (read r)]
+      ;; Same-index overwrite after last use of `r` stays valid.
+      (set! (array-ref (deref (array-ref (deref w) 0).b) 0) (Q u2 1))
+      (+ (* 100 k) got))))
+
+(define (pin-ja-disjoint
+  [x0 : (&mut r V)]
+  [x1 : (&mut r V)]
+  [y0 : (&mut r V)]
+  [y1 : (&mut r V)]
+  [u1 : (&mut r V)]
+  [u2 : (&mut r V)]) : i64
+  (let
+    [a : (Array (Q r) 2) (array (Q x0 1) (Q x1 2))]
+    [b : (Array (Q r) 2) (array (Q y0 3) (Q y1 4))]
+    [w (array (JA (&mut a)) (JA (&mut b)))]
+    (pin-ja-disjoint-helper (&mut w) u1 u2 0)))
+
 (define (main) : i64
   (let
     [ok : i64 0]
     [i : i64 0]
-    (while (< i 13)
+    (while (< i 16)
       (let
         [x : V (V.Big (S (box 7)))]
         [y : V (V.Small 8)]
         [c : V (V.Small 9)]
+        [d : V (V.Small 10)]
+        [e : V (V.Small 11)]
+        [f : V (V.Small 12)]
         [got : i64
           (match i
             [0 (two-literals (&mut x) (&mut y))]
@@ -202,7 +292,17 @@
             [9 (other-branch (&mut x) (&mut y) 0)]
             [10 (nested-distinct-named-outer (&mut x) (&mut y) 0)]
             [11 (deep-named-pair-with-dyn (&mut x) (&mut y))]
-            [_ (named-element-borrowed (&mut x) (&mut y))])]
+            [12 (named-element-borrowed (&mut x) (&mut y))]
+            [13 (pin-ji-disjoint (&mut x) (&mut y) (&mut c) (&mut d))]
+            [14 (pin-jsis-disjoint (& x) (& y) (& c))]
+            [_
+              (pin-ja-disjoint
+                (&mut x)
+                (&mut y)
+                (&mut c)
+                (&mut d)
+                (&mut e)
+                (&mut f))])]
         [want : i64
           (match i
             [0 750]
@@ -217,9 +317,12 @@
             [9 750]
             [10 7]
             [11 707]
-            [_ 750])]
+            [12 750]
+            [13 707]
+            [14 707]
+            [_ 707])]
         (when (= got want) (+= ok 1)))
       (+= i 1))
-    (if (= ok 13)
+    (if (= ok 16)
       42
       ok)))

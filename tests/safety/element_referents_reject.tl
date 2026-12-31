@@ -221,5 +221,85 @@
           (deref s.p))]
       [(V.Small k) k])))
 
+(defstruct IS
+  (:lifetimes p)
+  (c (& p V)))
+
+(defstruct JS
+  (:lifetimes p q)
+  (b (&mut q (IS p))))
+
+(define (pin-ji-dyn-then-named
+  [v : (&mut (Array (J r q) 2))]
+  [u : (&mut r V)]
+  [i : i64]) : i64
+  (let
+    [r (& (deref (array-ref (deref v) i).b).c)]
+    (set! (deref (array-ref (deref v) 0).b) (I u))
+    (read r)))
+
+(define (pin-ji-named-then-dyn
+  [v : (&mut (Array (J r q) 2))]
+  [u : (&mut r V)]
+  [i : i64]) : i64
+  (let
+    [r (& (deref (array-ref (deref v) 0).b).c)]
+    (set! (deref (array-ref (deref v) i).b) (I u))
+    (read r)))
+
+(define (pin-ji-same-index [v : (&mut (Array (J r q) 2))] [u : (&mut r V)]) : i64
+  (let
+    [r (& (deref (array-ref (deref v) 0).b).c)]
+    (set! (deref (array-ref (deref v) 0).b) (I u))
+    (read r)))
+
+(define (pin-jsis-dyn-then-named
+  [v : (&mut (Array (JS r q) 2))]
+  [u : (& r V)]
+  [i : i64]) : i64
+  (let
+    [r (& (deref (array-ref (deref v) i).b).c)]
+    (set! (deref (array-ref (deref v) 0).b).c u)
+    (read r)))
+
+(define (pin-jsis-named-then-dyn
+  [v : (&mut (Array (JS r q) 2))]
+  [u : (& r V)]
+  [i : i64]) : i64
+  (let
+    [r (& (deref (array-ref (deref v) 0).b).c)]
+    (set! (deref (array-ref (deref v) i).b).c u)
+    (read r)))
+
+(define (pin-jsis-same-index [v : (&mut (Array (JS r q) 2))] [u : (& r V)]) : i64
+  (let
+    [r (& (deref (array-ref (deref v) 0).b).c)]
+    (set! (deref (array-ref (deref v) 0).b).c u)
+    (read r)))
+
+(define (pin-ja-dyn-then-named
+  [w : (&mut (Array (JA r q) 2))]
+  [u : (&mut r V)]
+  [i : i64]) : i64
+  (let
+    [r (& (array-ref (deref (array-ref (deref w) i).b) 0).b)]
+    (set! (array-ref (deref (array-ref (deref w) 0).b) 0) (Q u 1))
+    (read r)))
+
+(define (pin-ja-named-then-dyn
+  [w : (&mut (Array (JA r q) 2))]
+  [u : (&mut r V)]
+  [i : i64]) : i64
+  (let
+    [r (& (array-ref (deref (array-ref (deref w) 0).b) 0).b)]
+    (set! (array-ref (deref (array-ref (deref w) i).b) 0) (Q u 1))
+    (read r)))
+
+(define (pin-ja-same-index [w : (&mut (Array (JA r q) 2))] [u : (&mut r V)]) : i64
+  (let
+    [r (& (array-ref (deref (array-ref (deref w) 0).b) 0).b)]
+    (set! (array-ref (deref (array-ref (deref w) 0).b) 0) (Q u 1))
+    (read r)))
+
 (define (main) : i64
   0)
