@@ -1033,22 +1033,11 @@
               "movq"
               (str_cat.str-cat "%fs:" (string.copy sym-name) "@tpoff")
               (reg-name dst 8))]
-          [(and (= cc 6) (= dst mir_obj.mir-no-reg))
+          [(= cc 6)
             (line2
               "movq"
               (reg-name src2 8)
               (str_cat.str-cat "%fs:" (string.copy sym-name) "@tpoff"))]
-          [(= cc 6)
-            (str_cat.str-cat
-              (line2
-                "movq"
-                (str_cat.str-cat (string.copy sym-name) "@gottpoff(%rip)")
-                (reg-name dst 8))
-              "\n    "
-              (line2
-                "movq"
-                (reg-name src2 8)
-                (str_cat.str-cat "%fs:(" (reg-name dst 8) ")")))]
           [(= cc 7)
             (str_cat.str-cat
               (line2 "movq" "%fs:0" (reg-name dst 8))

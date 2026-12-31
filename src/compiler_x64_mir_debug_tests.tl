@@ -1068,6 +1068,14 @@ f2:
       [_ (io.panic "COFF reader rejected debug object")])
     facts))
 
+;; The program entry and the typed runtime functions of Linux have no source.
+(define (linux-runtime-symbol? [symbol : (& str)]) : bool
+  (or
+    (string.eq symbol "_tl_start")
+    (string.eq symbol "tl_linux_clone")
+    (string.is-string-prefix-at symbol "tl_thread_" 0)
+    (string.is-string-prefix-at symbol "tl_backtrace_" 0)))
+
 (define (check-debug-source!
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]
@@ -1134,9 +1142,8 @@ f2:
                 (for [k (iterator.range 0 mir-out.fn-units.len)]
                   (let
                     [symbol (& (array-ref mir-out.fn-units.slots k).symbol)]
-                    ;; The program entry has no source.
                     (unless
-                      (string.eq symbol "_tl_start")
+                      (linux-runtime-symbol? symbol)
                       (names.push-ref!
                         (&mut mir-fns)
                         (mir_obj.mir-unquote-symbol symbol)))))
@@ -1218,7 +1225,7 @@ f2:
                         "Linux unoptimized MirDebugUnit must record DWARF members"))))
                 ;; Debug functions run on MIR, each with its own
                 ;; record (Win64 <=4-word C-entry leaf stubs, synthetic COMDAT
-                ;; abort jump thunks and the program entry carry none).
+                ;; abort jump thunks and the Linux runtime carry none).
                 (let
                   [expected-dbg : i64 0]
                   (for [k (iterator.range 0 mir-out.fn-units.len)]
@@ -1226,7 +1233,7 @@ f2:
                       [fu (& (array-ref mir-out.fn-units.slots k))]
                       (unless
                         (or
-                          (string.eq (& fu.symbol) "_tl_start")
+                          (linux-runtime-symbol? (& fu.symbol))
                           (string.is-string-prefix-at
                             (& fu.symbol)
                             "tl_abort_thunk."

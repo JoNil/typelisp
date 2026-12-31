@@ -12,12 +12,27 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_ir_types)
 (import compiler_lower)
+(import compiler_x64_mir_entry as mir_entry)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_print as mir_print)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
 (import stdlib.string)
 (import stdlib.text_buf)
+
+;; The typed MIR functions of the Linux runtime, printed.
+(define (compiler-backend-test-linux-mir-runtime
+  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]) : String
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    (mir_entry.commit-linux-runtime!
+      sink
+      features
+      false
+      false
+      ".L_tl_null_arena")
+    (mir_print.mir-object-unit-print-asm
+      (& (mir_obj.mir-data-sink-finish sink (text_buf.empty))))))
 
 (define (compiler-backend-lower-source-for-target
   [src : String]

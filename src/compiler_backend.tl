@@ -1840,6 +1840,16 @@
             [(Ok with-functions)
               (begin
                 (compiler-backend-cold-callees-clear!)
+                ;; Before the check for optional functions below.
+                (when
+                  (and inline-runtime? target-policy.linux)
+                  (mir_entry.commit-linux-runtime!
+                    (mir_obj.mir-data-sink-from-address sink)
+                    (& runtime-features)
+                    (be_state.compiler-backend-state-closed-executable?
+                      backend-state)
+                    archive-runtime?
+                    ".L_tl_null_arena"))
                 (cfg
                   compile-profile
                   (be_state.compiler-backend-profile-finish

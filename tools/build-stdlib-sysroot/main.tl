@@ -26,6 +26,7 @@
 (import compiler_tli_types as tli)
 (import compiler_typecheck_api as api)
 (import compiler_typecheck_core as tc)
+(import compiler_x64_mir_entry as mir_entry)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_print as mir_print)
 (import compiler_x64_mir_shrink as mir_shrink)
@@ -439,6 +440,12 @@
             (& features)
             true
             true)
+          (mir_entry.commit-linux-runtime!
+            sink
+            (& features)
+            false
+            true
+            "__tl_null_arena")
           (common.compiler-backend-runtime-replace-ref
             (be_data.compiler-backend-runtime-functions-for-target
               backend-target
