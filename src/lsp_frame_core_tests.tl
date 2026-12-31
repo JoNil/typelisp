@@ -4971,3 +4971,214 @@
     (lsp.lsp-frame-memory-reset!)
     (arena.destroy-safe! transport)
     (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-frame-new-identifier-edits-preserve-intern-floor
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    [uri : String
+      (lsp.lsp-resolved-path-to-file-uri "src/tests/new_ident_floor_leak.tl")]
+    [root : i64 (arena.tl_arena_current)]
+    [owner-floor : (Array i64 8) (make-array i64 8)]
+    [intern-floor : i64 0]
+    [arena-floor-mark : i64 0]
+    (for [version (iterator.range 1 16)]
+      (in-arena
+        transport
+        (let
+          [tag : String (string.int->string version)]
+          [source : String
+            (cond
+              [(<= version 5)
+                (cat.str-cat
+                  "(import semantic.index.import_dep as dep)\n(define (main) : i64\n  (let [val_"
+                  (string.copy (& tag))
+                  " : i64 dep.imported-value]\n    (+ val_"
+                  tag
+                  " 1)))\n")]
+              [(<= version 10)
+                (cat.str-cat
+                  "(import semantic.index.import_dep as dep)\n(define (main) : i64\n  (+ unbound_ident_"
+                  tag
+                  " dep.imported-value))\n")]
+              [else
+                (cat.str-cat
+                  "(define (main) : i64\n  (let [fresh_ident_"
+                  (string.copy (& tag))
+                  " : i64 "
+                  (string.copy (& tag))
+                  "]\n    (+ fresh_ident_"
+                  tag
+                  " 1)))\n")])]
+          (lsp-test-install-message
+            (&
+              (lsp-test-document-event
+                (if (= version 1)
+                  "textDocument/didOpen"
+                  "textDocument/didChange")
+                uri
+                source
+                version))
+            transport)))
+      (set! state (lsp-test-next state (& roots) job))
+      (let
+        [ok? : bool
+          (match (& (array-ref state.documents.slots 0).check-cache)
+            [(LspCheckCacheOk) true]
+            [_ false])]
+        (if (and (> version 5) (<= version 10))
+          (when ok? (io.panic "unbound identifier edit unexpectedly passed"))
+          (unless ok? (io.panic "valid new-identifier edit failed"))))
+      (cond
+        [(= version 3)
+          (set!
+            intern-floor
+            (compiler_load.compiler-load-session-intern-floor-value))
+          (set! arena-floor-mark ci.intern-persistent-arena-floor-mark)
+          (set! owner-floor (lsp-test-retained-owner-sizes root))]
+        [(> version 3)
+          (let
+            [floor-now : i64
+              (compiler_load.compiler-load-session-intern-floor-value)]
+            [mark-now : i64 ci.intern-persistent-arena-floor-mark]
+            [owners-now : (Array i64 8) (lsp-test-retained-owner-sizes root)]
+            (unless
+              (= intern-floor floor-now)
+              (io.print-format
+                "intern-floor at version {}: {} -> {}\n"
+                version
+                intern-floor
+                floor-now)
+              (io.panic "new-identifier edit raised intern-floor"))
+            (unless
+              (= arena-floor-mark mark-now)
+              (io.print-format
+                "intern-persistent-arena-floor-mark at version {}: {} -> {}\n"
+                version
+                arena-floor-mark
+                mark-now)
+              (io.panic
+                "new-identifier edit advanced intern persistent arena floor"))
+            ;; `intern-persistent-arena` (owner 2) is reset at the start of
+            ;; each edit, so after an edit it holds only that edit's own
+            ;; ephemeral identifier bytes rather than accumulating across edits.
+            (when
+              (> (- (array-ref owners-now 2) (array-ref owner-floor 2)) 4096)
+              (io.print-format
+                "owner 2 at version {}: {} -> {}\n"
+                version
+                (array-ref owner-floor 2)
+                (array-ref owners-now 2))
+              (io.panic "new-identifier edit leaked intern persistent arena"))
+            (for [i (iterator.range 3 (array-length owner-floor))]
+              (unless
+                (= (array-ref owner-floor i) (array-ref owners-now i))
+                (io.print-format
+                  "owner {} at version {}: {} -> {}\n"
+                  i
+                  version
+                  (array-ref owner-floor i)
+                  (array-ref owners-now i))
+                (io.panic "new-identifier edit grew retained owner arena")))
+            (when
+              (= version 11)
+              (set! (array-ref owner-floor 0) (array-ref owners-now 0))
+              (set! (array-ref owner-floor 1) (array-ref owners-now 1)))
+            (when
+              (or (<= version 5) (> version 11))
+              (for [i (iterator.range 0 2)]
+                (unless
+                  (= (array-ref owner-floor i) (array-ref owners-now i))
+                  (io.print-format
+                    "owner {} at version {}: {} -> {}\n"
+                    i
+                    version
+                    (array-ref owner-floor i)
+                    (array-ref owners-now i))
+                  (io.panic "valid new-identifier edit grew session arena")))))]
+        [else unit]))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-frame-cache-key-lookup-and-admission-intern-floor-soundness
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (compiler_load.compiler-load-session-cache-enable!)
+  (let
+    [kept-path-id : i64 (ci.intern "cache/kept_lookup_path.tl")]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    (lsp_svec.push-ref! (&mut roots) "cache/kept_stdlib_root")
+    (let
+      [_root-id : i64 (ci.intern "cache/kept_stdlib_root")]
+      (compiler_load.compiler-load-session-note-persistent!)
+      (let
+        [floor-before : i64
+          (compiler_load.compiler-load-session-intern-floor-value)]
+        [_ephemeral : i64 (ci.intern "cache/ephemeral_edit_ident")]
+        [cfgs (sym_i64_env.sym-i64-empty)]
+        [_prog-key : compiler_load.CompilerLoadProgramCacheKey
+          (compiler_load.compiler-load-program-cache-key-id
+            CompilerLoadProgramEmbedded
+            kept-path-id
+            cfgs)]
+        [_prelude-key : compiler_load.CompilerLoadPreludeCacheKey
+          (compiler_load.compiler-load-runtime-prelude-cache-key (& roots) cfgs)]
+        (unless
+          (=
+            floor-before
+            (compiler_load.compiler-load-session-intern-floor-value))
+          (io.panic "lookup-only cache key construction raised intern-floor"))
+        (let
+          [admit-path-id : i64 (ci.intern "cache/admitted_dep_path.tl")]
+          [admit-key : compiler_load.CompilerLoadProgramCacheKey
+            (compiler_load.compiler-load-program-cache-key-id
+              CompilerLoadProgramFile
+              admit-path-id
+              cfgs)]
+          (unless
+            (=
+              floor-before
+              (compiler_load.compiler-load-session-intern-floor-value))
+            (io.panic "file cache key construction raised intern-floor"))
+          (unless
+            (compiler_load.compiler-load-program-admission-record-persistent
+              admit-key)
+            (io.panic "failed to record persistent program admission"))
+          (let
+            [floor-after-admit : i64
+              (compiler_load.compiler-load-session-intern-floor-value)]
+            (unless
+              (> floor-after-admit admit-path-id)
+              (io.panic "admission store did not protect admitted path-id"))
+            (compiler_load.compiler-load-session-reset-interns!)
+            (unless
+              (and
+                (string.eq
+                  (ci.intern-str admit-path-id)
+                  "cache/admitted_dep_path.tl")
+                (= admit-path-id (ci.intern "cache/admitted_dep_path.tl"))
+                (compiler_load.compiler-load-program-admission-contains?
+                  admit-key))
+              (io.panic "admitted program key did not survive intern reset"))
+            (let
+              [_ephemeral2 : i64 (ci.intern "cache/ephemeral_after_admit")]
+              (unless
+                (compiler_load.compiler-load-program-admission-record-persistent
+                  admit-key)
+                (io.panic "re-recording admitted key failed"))
+              (unless
+                (=
+                  floor-after-admit
+                  (compiler_load.compiler-load-session-intern-floor-value))
+                (io.panic
+                  "re-recording already admitted key raised intern-floor"))))))))
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-fresh-session-reset!))
