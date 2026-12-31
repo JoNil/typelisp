@@ -109449,7 +109449,10 @@
   ;; do not overwrite a wrapped parameter call head.
   (param-mutated i64)
   (param-calls effect_words.Vec)
-  (call-head-peeled i64))
+  (call-head-peeled i64)
+  ;; Of each function the arena or spawn scan found used as a value:
+  ;; `declaration` * the declaration count + the function.
+  (callback-refs effect_words.Vec))
 
 ;; A collector that has scanned nothing.
 (define (tc-global-effect-collector
@@ -109515,7 +109518,8 @@
       1
       0
       (effect_words.new)
-      -1)))
+      -1
+      (effect_words.new))))
 
 ;; A runtime global initializer checked once every body has supplied its
 ;; inferred temporary cleanup edges (#7994).
@@ -109607,6 +109611,8 @@
   ;; values the checks took to store nothing where it would outlive an arena
   ;; (`tc-arena-store-assume!`).
   (arena-assumed effect_words.Vec)
+  ;; When emitting a module interface, the arena scans' `callback-refs`.
+  (arena-callback-refs effect_words.Vec)
   ;; The address of its `TcCallFlow`.
   (call-flow i64))
 
@@ -113603,6 +113609,16 @@
       collector.address-only
       (tc-global-effect-add-read! (&mut collector.graph) node code))))
 
+;; The declaration being scanned uses function `target` as a value.
+(define (tc-global-effect-callback-ref!
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [target : i64]) : unit
+  (when
+    (>= collector.declaration 0)
+    (effect_words.push-ref!
+      (&mut collector.callback-refs)
+      (+ (* collector.declaration collector.graph.indirect) target))))
+
 ;; A function used as a value, not called: it may run wherever the value goes.
 (define (tc-global-effect-function-value!
   [ctx : (& ctx TcContext)]
@@ -113625,6 +113641,7 @@
             (>= bucket (array-length collector.graph.callers))
             (global_effects.reserve-node! (&mut collector.graph) bucket))
           (global_effects.add-call! (&mut collector.graph) bucket target)
+          (tc-global-effect-callback-ref! collector target)
           (when
             (!= (array-ref collector.collected indirect) 0)
             (tc-global-effect-enqueue! collector target)))
@@ -115529,6 +115546,43 @@
                   (tc-arena-store-argument-key collector.graph.indirect)))))
           true)))))
 
+;; A module interface may name a function checked here from source among those
+;; it uses as values (`foreign-callbacks`): scan that use as the function's own.
+(define (tc-tli-foreign-callback!
+  [owner : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [index : i64]
+  [module-id : i64]
+  [name : i64]) : unit
+  (let
+    [address : i64 (tc-job-state-tli-facts-ptr (tc-context-job-state owner))]
+    (when (or (= address 0) collector.prefix-only) (return unit))
+    (let
+      [callbacks : tc_i64_i64_map.Map
+        (unsafe
+          (deref
+            (int->ptr (cast address : u64) : (Ptr tli_hydrate.TliHydratedFacts))).foreign-callbacks)]
+      (when (= (tc_i64_i64_map.iter-end (& callbacks)) 0) (return unit))
+      (let
+        [flags : i64
+          (tc_i64_i64_map.get-value-or
+            (& callbacks)
+            (tc-module-name-id-by-id module-id name)
+            0)]
+        (cond
+          [(!= collector.spawn-state 0)
+            (when
+              (!= (bit-and flags tli.tli-fn-spawn-callback) 0)
+              (tc-spawn-global-scan-var! (& owner) collector index name false))]
+          [(= (bit-and flags tli.tli-fn-arena-callback) 0) unit]
+          [(>= collector.foreign 0)
+            (tc-arena-store-foreign-decl! owner collector index)]
+          [else
+            (tc-global-effect-function-value!
+              (& owner)
+              collector
+              (tc-global-effect-collector-handle! (& owner) collector name))])))))
+
 (define (tc-global-effect-scan-declaration!
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -115579,7 +115633,7 @@
                 [(No) true]
                 [_ false])))
           (match (ast.ast-decl-unwrapped-ref decl)
-            [(DefFn _ _ params _ body metadata)
+            [(DefFn _ name params _ body metadata)
               ;; Foreign code calls a C export (C277).
               (when
                 (and
@@ -115593,6 +115647,7 @@
               (set! collector.param-calls.len 0)
               (set! collector.scoped 0)
               (set! collector.arena-pure true)
+              (tc-tli-foreign-callback! owner collector index module-id name)
               (tc-global-effect-bind-params! collector params)
               (if (> collector.flowing 0)
                 (tc-flow-function! (& owner) collector index params.len body)
@@ -115686,7 +115741,8 @@
                           collector
                           index
                           collector.graph.indirect))))))]
-            [(DefDispatch _ _ variants)
+            [(DefDispatch _ name variants)
+              (tc-tli-foreign-callback! owner collector index module-id name)
               (if (> collector.flowing 0)
                 (tc-flow-dispatch-scan! owner collector index variants)
                 (for [variant (iterator.range 0 variants.len)]
@@ -115852,6 +115908,7 @@
               1
               (tc_i64_i64_map.with-capacity 0)
               (__tl_make-array TcGlobalEffectScan count)
+              (effect_words.new)
               (effect_words.new)
               (effect_words.new)
               (tc-call-flow-new storage count)))
@@ -116243,12 +116300,20 @@
                 [remap : effect_words.Vec
                   (unsafe
                     (deref state).arena-bucket-to-tli)]
+                [refs : effect_words.Vec
+                  (unsafe
+                    (deref state).arena-callback-refs)]
                 (tc-arena-store-append-remapped!
                   (&mut tli-graph)
                   (& collector.graph)
                   (& remap))
+                (for [i (iterator.range 0 collector.callback-refs.len)]
+                  (effect_words.push-ref!
+                    (&mut refs)
+                    (array-ref collector.callback-refs.slots i)))
                 (unsafe
-                  (set! (deref state).arena-graph tli-graph))))
+                  (set! (deref state).arena-graph tli-graph)
+                  (set! (deref state).arena-callback-refs refs))))
             (unsafe
               (set! (deref state).arena-in-collect false)
               (arena.tl_arena_set enclosing)
@@ -121874,10 +121939,7 @@
   (wild i64)
   (next-bucket i64)
   (track-unsafe bool)
-  (exempt-unsafes (__tl_dyn-array TcSpawnExemptUnsafe))
-  ;; Per declaration: whether safe code or TLI hydration registered it as an
-  ;; escaping spawn callback (not merely called directly from a lambda).
-  (callbacks (__tl_dyn-array bool)))
+  (exempt-unsafes (__tl_dyn-array TcSpawnExemptUnsafe)))
 
 (define (tc-spawn-scan-ptr [addr : i64]) : (MutPtr TcSpawnScanState)
   (unsafe
@@ -121886,15 +121948,6 @@
 (define (tc-spawn-scan-wild [addr : i64]) : i64
   (unsafe
     (deref (tc-spawn-scan-ptr addr)).wild))
-
-(define (tc-spawn-global-mark-callback! [addr : i64] [target : i64]) : unit
-  (let
-    [callbacks : (__tl_dyn-array bool)
-      (unsafe
-        (deref (tc-spawn-scan-ptr addr)).callbacks)]
-    (when
-      (and (>= target 0) (< target (array-length callbacks)))
-      (set! (array-ref callbacks target) true))))
 
 (define (tc-spawn-query-read [addr : i64]) : TcSpawnGlobalQuery
   (unsafe
@@ -122462,7 +122515,7 @@
                 (let
                   [bucket : i64
                     (tc-spawn-global-decl-bucket! (deref ctx) collector target)]
-                  (tc-spawn-global-mark-callback! collector.spawn-state target)
+                  (tc-global-effect-callback-ref! collector target)
                   (global_effects.add-call!
                     (&mut collector.graph)
                     bucket
@@ -122567,7 +122620,6 @@
                 collector
                 ty
                 (tc-spawn-scan-wild collector.spawn-state))]
-            (tc-spawn-global-mark-callback! collector.spawn-state index)
             (global_effects.add-call! (&mut collector.graph) bucket index))))
       true)))
 
@@ -122861,8 +122913,7 @@
           (+ count 1)
           (+ (+ count 2) queries)
           track-unsafe
-          (__tl_make-array TcSpawnExemptUnsafe 0)
-          (__tl_make-array bool count)))]
+          (__tl_make-array TcSpawnExemptUnsafe 0)))]
     [scan-addr : i64
       (cast
         (unsafe

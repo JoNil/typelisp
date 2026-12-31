@@ -176,6 +176,7 @@ cli_transcripts_files() {
                 tests/cli/public-c292-worker-rewind-tli.cases \
                 tests/cli/public-with-escape-hidden-store-tli.cases \
                 tests/cli/public-branded-pool-tli.cases \
+                tests/cli/public-multilib-callback-tli.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
                 tests/cli/public-stdin.cases \
