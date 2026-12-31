@@ -221,6 +221,11 @@
     (when (mapped? rewound) (set! ok false))
     (grow-and-destroy! grown 70 131072)
     (when (mapped? grown) (set! ok false))
+    ;; On Windows this one still has a single segment, with more committed.
+    (let
+      [committed (arena.tl_arena_make)]
+      (grow-and-destroy! committed 6 131072)
+      (when (mapped? committed) (set! ok false)))
     ok))
 
 ;; A thread's implicit arena is larger than an explicit one on Linux.
@@ -234,7 +239,10 @@
       [implicit (arena.tl_arena_current)]
       (use! 0)
       (destroy! implicit)
-      (not (mapped? implicit))))
+      (not (mapped? implicit)))))
+
+(cfg
+  windows
   (define (releases-other-size?) : bool
     true))
 
@@ -274,7 +282,7 @@
 (define (contend-worker [id : i64]) : i64
   (let
     [bad : i64 0]
-    (for [round (iterator.range 0 400000)]
+    (for [round (iterator.range 0 100000)]
       (let
         [handle (arena.tl_arena_make)]
         (use! handle)

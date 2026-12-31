@@ -17,7 +17,12 @@
     [buffer : (Array i64 16) (make-array i64 16)]
     [mode (string.string-ref (io.arg 1) 0)]
     (unsafe
-      (when (>= mode '3') (arena.tl_arena_set handle) (tl_alloc 64) unit)
+      (when
+        (>= mode '3')
+        (begin
+          (arena.tl_arena_set handle)
+          (tl_alloc 64)
+          unit))
       (arena.tl_arena_destroy handle)
       (cond
         [(= mode '1') (arena.tl_arena_set handle)]
@@ -34,7 +39,9 @@
           (arena.tl_arena_current)
           unit]
         [(= mode '7')
-          (tl_array_zero (cast (ptr-addr-of (array-ref buffer 0)) : i64) 128)]
+          (tl_array_zero
+            (cast (ptr->int (ptr-addr-of (array-ref buffer 0))) : i64)
+            128)]
         ;; The compiler emits this one inline.
         [(= mode '8')
           (tls-current-arena)
