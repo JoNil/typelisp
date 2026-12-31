@@ -4776,3 +4776,581 @@
     (lsp.lsp-frame-memory-reset!)
     (arena.destroy-safe! transport)
     (lsp.lsp-frame-fresh-session-reset!)))
+
+(cfg
+  test
+  (define (lsp-freshness-test-mkdir [path : (& str)]) : unit
+    (match (fs.try-mkdir-if-missing path)
+      [(OkIoUnit) unit]
+      [(ErrIoUnit _) unit])))
+
+(cfg
+  test
+  (define (lsp-freshness-test-write [path : String] [text : (& str)]) : unit
+    (io.write-file path (byte_buf.str-as-bytes text))))
+
+(cfg
+  test
+  (define (lsp-freshness-test-deliver-with-roots
+    [state : lvf.LspServerState]
+    [msg : json.Json]
+    [roots : (& lsp_svec.Vec)]
+    [transport : arena.Arena]
+    [job : tc.TcJobState]) : lvf.LspServerState
+    (in-arena transport (lsp-test-install-message (& msg) transport))
+    (lsp-test-next state roots job)))
+
+(cfg
+  test
+  (define (lsp-freshness-test-check-msg [id : i64] [uri : (& str)]) : json.Json
+    (lsp.lsp-json-obj
+      "jsonrpc"
+      (JsonString "2.0")
+      "id"
+      (lsp.lsp-json-number id)
+      "method"
+      (JsonString "tl/check")
+      "params"
+      (lsp.lsp-json-obj
+        "textDocument"
+        (lsp.lsp-json-obj "uri" (JsonString (string.copy uri)))))))
+
+(cfg
+  test
+  (define (lsp-freshness-test-watched-msg [uri : (& str)]) : json.Json
+    (lsp.lsp-json-obj
+      "jsonrpc"
+      (JsonString "2.0")
+      "method"
+      (JsonString "workspace/didChangeWatchedFiles")
+      "params"
+      (lsp.lsp-json-obj
+        "changes"
+        (lsp.lsp-json-array
+          (lsp.lsp-json-list-cons
+            (lsp.lsp-json-obj
+              "uri"
+              (JsonString (string.copy uri))
+              "type"
+              (lsp.lsp-json-number 2))
+            (json.list-empty)))))))
+
+(cfg
+  test
+  (define (lsp-freshness-test-init-state [root-uri : (& str)]) : lvf.LspServerState
+    (lsp.lsp-server-state-initialize-workspaces
+      (lsp.lsp-server-state-new)
+      (lsp.lsp-json-obj
+        "params"
+        (lsp.lsp-json-obj "rootUri" (JsonString (string.copy root-uri))))
+      (& (lsp.lsp-default-compiler-options)))))
+
+(test
+  lsp-watched-file-repeated-edits-refresh-diagnostics
+  (for [pkg? (array false true)]
+    (compiler_load.compiler-load-session-cache-disable-for-test!)
+    (lsp.lsp-frame-session-cache-enable!)
+    (let
+      [root : String
+        (if pkg?
+          "target/lsp_watched_freshness_pkg"
+          "target/lsp_watched_freshness_nopkg")]
+      [transport : arena.Arena (arena.make)]
+      [job : tc.TcJobState (tc.tc-job-state-new)]
+      [roots : lsp_svec.Vec (lsp_svec.new)]
+      [main-src : String "(import util as u)\n(define (main) : i64 (u.two))\n"]
+      [good-util : String "(define (two) : i64 2)\n"]
+      [bad-util : String "(define (three) : i64 3)\n"]
+      [other-src : String "(define (unrelated) : i64 1)\n"]
+      (lsp-freshness-test-mkdir (& root))
+      (lsp-freshness-test-write
+        (string.concat (string.copy (& root)) "/main.tl")
+        (& main-src))
+      (lsp-freshness-test-write
+        (string.concat (string.copy (& root)) "/other.tl")
+        (& other-src))
+      (lsp-freshness-test-write
+        (string.concat (string.copy (& root)) "/util.tl")
+        (& good-util))
+      (when
+        pkg?
+        (lsp-freshness-test-write
+          (string.concat (string.copy (& root)) "/typelisp.pkg")
+          "(package (name \"watched\") (version \"0.1.0\") (kind \"bin\"))\n"))
+      (let
+        [root-abs : String (lsp.lsp-normalized-absolute-path (& root))]
+        [root-uri : String (lsp.lsp-resolved-path-to-file-uri (& root-abs))]
+        [main-uri : String
+          (lsp.lsp-resolved-path-to-file-uri
+            (string.concat (string.copy (& root-abs)) "/main.tl"))]
+        [other-uri : String
+          (lsp.lsp-resolved-path-to-file-uri
+            (string.concat (string.copy (& root-abs)) "/other.tl"))]
+        [util-uri : String
+          (lsp.lsp-resolved-path-to-file-uri
+            (string.concat (string.copy (& root-abs)) "/util.tl"))]
+        [state : lvf.LspServerState
+          (lsp-freshness-test-init-state (& root-uri))]
+        (set!
+          state
+          (lsp-freshness-test-deliver-with-roots
+            state
+            (lsp-test-document-event
+              "textDocument/didOpen"
+              (& main-uri)
+              (& main-src)
+              1)
+            (& roots)
+            transport
+            job))
+        (set!
+          state
+          (lsp-freshness-test-deliver-with-roots
+            state
+            (lsp-test-document-event
+              "textDocument/didOpen"
+              (& other-uri)
+              (& other-src)
+              1)
+            (& roots)
+            transport
+            job))
+        (for [step (iterator.range 0 4)]
+          (let
+            [expect-ok : bool (= (% step 2) 0)]
+            (when
+              (> step 0)
+              (lsp-freshness-test-write
+                (string.concat (string.copy (& root)) "/util.tl")
+                (if expect-ok
+                  (& good-util)
+                  (& bad-util)))
+              (set!
+                state
+                (lsp-freshness-test-deliver-with-roots
+                  state
+                  (lsp-freshness-test-watched-msg (& util-uri))
+                  (& roots)
+                  transport
+                  job))
+              (set!
+                state
+                (lsp-freshness-test-deliver-with-roots
+                  state
+                  (lsp-test-document-event
+                    "textDocument/didChange"
+                    (& main-uri)
+                    (string.concat (string.copy (& main-src)) "\n")
+                    (+ step 2))
+                  (& roots)
+                  transport
+                  job)))
+            (set!
+              state
+              (lsp-freshness-test-deliver-with-roots
+                state
+                (lsp-freshness-test-check-msg (+ 10 step) (& main-uri))
+                (& roots)
+                transport
+                job))
+            (let
+              [out : String (lsp.lsp-frame-memory-copy-stdout)]
+              (if expect-ok
+                (unless
+                  (string.contains (& out) "\"success\":true")
+                  (io.panic
+                    "repeated watched-file edit stayed stale on restored import"))
+                (unless
+                  (string.contains (& out) "\"success\":false")
+                  (io.panic "repeated watched-file edit missed broken import"))))))
+        (lsp.lsp-server-state-destroy! state))
+      (tc.tc-job-state-retire-owned-storage! job)
+      (lsp.lsp-frame-memory-reset!)
+      (arena.destroy-safe! transport)
+      (lsp.lsp-frame-fresh-session-reset!))))
+
+(test
+  lsp-multi-package-external-diagnostics-restore-on-close-and-change
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [base : String "target/lsp_multi_pkg_external_diags"]
+    [ws : String "target/lsp_multi_pkg_external_diags/ws"]
+    [dep-root : String "target/lsp_multi_pkg_external_diags/roots"]
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [broken-lib : String
+      "(cfg alpha (define (bar) : i64 (+ 41 false)))\n(cfg beta (define (bar) : i64 (+ 42 true)))\n"]
+    [valid-lib : String
+      "(cfg alpha (define (bar) : i64 42))\n(cfg beta (define (bar) : i64 41))\n"]
+    [entry-src : String "(import lib.*)\n(define (main) : i64 (bar))\n"]
+    [plain-src : String "(define (main) : i64 1)\n"]
+    (lsp-freshness-test-mkdir (& base))
+    (lsp-freshness-test-mkdir (& ws))
+    (lsp-freshness-test-mkdir "target/lsp_multi_pkg_external_diags/ws/a")
+    (lsp-freshness-test-mkdir "target/lsp_multi_pkg_external_diags/ws/a/src")
+    (lsp-freshness-test-mkdir "target/lsp_multi_pkg_external_diags/ws/b")
+    (lsp-freshness-test-mkdir "target/lsp_multi_pkg_external_diags/ws/b/src")
+    (lsp-freshness-test-mkdir (& dep-root))
+    (lsp-freshness-test-write
+      "target/lsp_multi_pkg_external_diags/ws/a/typelisp.pkg"
+      "(package (name \"alpha\") (version \"0.1.0\") (kind bin) (cfg \"alpha\"))\n")
+    (lsp-freshness-test-write
+      "target/lsp_multi_pkg_external_diags/ws/b/typelisp.pkg"
+      "(package (name \"beta\") (version \"0.1.0\") (kind bin) (cfg \"beta\"))\n")
+    (lsp-freshness-test-write
+      "target/lsp_multi_pkg_external_diags/ws/a/src/main.tl"
+      (& entry-src))
+    (lsp-freshness-test-write
+      "target/lsp_multi_pkg_external_diags/ws/b/src/main.tl"
+      (& entry-src))
+    (let
+      [ws-abs : String (lsp.lsp-normalized-absolute-path (& ws))]
+      [dep-abs : String (lsp.lsp-normalized-absolute-path (& dep-root))]
+      [ws-uri : String (lsp.lsp-resolved-path-to-file-uri (& ws-abs))]
+      [a-uri : String
+        (lsp.lsp-resolved-path-to-file-uri
+          (string.concat (string.copy (& ws-abs)) "/a/src/main.tl"))]
+      [b-uri : String
+        (lsp.lsp-resolved-path-to-file-uri
+          (string.concat (string.copy (& ws-abs)) "/b/src/main.tl"))]
+      [roots : lsp_svec.Vec (lsp_svec.new)]
+      (lsp_svec.push-ref! (&mut roots) (string.copy (& dep-abs)))
+      ;; Act 1 & 2: close(b) restores a's line 0 E0206; reverse close(a) restores b's line 1 E0206.
+      (for [close-b? (array true false)]
+        (lsp-freshness-test-write
+          "target/lsp_multi_pkg_external_diags/roots/lib.tl"
+          (& broken-lib))
+        (let
+          [state : lvf.LspServerState
+            (lsp-freshness-test-init-state (& ws-uri))]
+          (set!
+            state
+            (lsp-freshness-test-deliver-with-roots
+              state
+              (lsp-test-document-event
+                "textDocument/didOpen"
+                (& a-uri)
+                (& entry-src)
+                1)
+              (& roots)
+              transport
+              job))
+          (set!
+            state
+            (lsp-freshness-test-deliver-with-roots
+              state
+              (lsp-test-document-event
+                "textDocument/didOpen"
+                (& b-uri)
+                (& entry-src)
+                1)
+              (& roots)
+              transport
+              job))
+          (set!
+            state
+            (lsp-freshness-test-deliver-with-roots
+              state
+              (lsp-test-document-event
+                "textDocument/didClose"
+                (if close-b?
+                  (& b-uri)
+                  (& a-uri))
+                ""
+                0)
+              (& roots)
+              transport
+              job))
+          (let
+            [out : String (lsp.lsp-frame-memory-copy-stdout)]
+            (unless
+              (and
+                (string.contains (& out) "\"code\":\"E0206\"")
+                (string.contains
+                  (& out)
+                  (if close-b?
+                    "\"start\":{\"line\":0,"
+                    "\"start\":{\"line\":1,")))
+              (io.panic
+                "closing sibling package did not restore surviving external diagnostic")))
+          (lsp.lsp-server-state-destroy! state)))
+      ;; Act 3: silent disk edit invalidates check-cache and change(b) restores a's line 0 E0206.
+      (lsp-freshness-test-write
+        "target/lsp_multi_pkg_external_diags/roots/lib.tl"
+        (& valid-lib))
+      (let
+        [state : lvf.LspServerState (lsp-freshness-test-init-state (& ws-uri))]
+        (set!
+          state
+          (lsp-freshness-test-deliver-with-roots
+            state
+            (lsp-test-document-event
+              "textDocument/didOpen"
+              (& a-uri)
+              (& entry-src)
+              1)
+            (& roots)
+            transport
+            job))
+        (set!
+          state
+          (lsp-freshness-test-deliver-with-roots
+            state
+            (lsp-test-document-event
+              "textDocument/didOpen"
+              (& b-uri)
+              (& entry-src)
+              1)
+            (& roots)
+            transport
+            job))
+        (lsp-freshness-test-write
+          "target/lsp_multi_pkg_external_diags/roots/lib.tl"
+          (& broken-lib))
+        (set!
+          state
+          (lsp-freshness-test-deliver-with-roots
+            state
+            (lsp-freshness-test-check-msg 21 (& a-uri))
+            (& roots)
+            transport
+            job))
+        (unless
+          (and
+            (string.contains
+              (& (lsp.lsp-frame-memory-copy-stdout))
+              "\"success\":false")
+            (string.contains
+              (& (lsp.lsp-frame-memory-copy-stdout))
+              "\"start\":{\"line\":0,"))
+          (io.panic
+            "silent disk edit did not invalidate open document check-cache"))
+        (set!
+          state
+          (lsp-freshness-test-deliver-with-roots
+            state
+            (lsp-freshness-test-check-msg 22 (& b-uri))
+            (& roots)
+            transport
+            job))
+        (set!
+          state
+          (lsp-freshness-test-deliver-with-roots
+            state
+            (lsp-test-document-event
+              "textDocument/didChange"
+              (& b-uri)
+              (& plain-src)
+              2)
+            (& roots)
+            transport
+            job))
+        (let
+          [out : String (lsp.lsp-frame-memory-copy-stdout)]
+          (unless
+            (and
+              (string.contains (& out) "\"code\":\"E0206\"")
+              (string.contains (& out) "\"start\":{\"line\":0,"))
+            (io.panic
+              "changing sibling package did not restore surviving external diagnostic")))
+        (lsp.lsp-server-state-destroy! state)))
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-closed-file-check-isolated-from-open-documents
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [ws : String "target/lsp_closed_isolation/ws"]
+    [dep-root : String "target/lsp_closed_isolation/roots"]
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [base-src : String "(define (main) : i64 1)\n"]
+    (lsp-freshness-test-mkdir "target/lsp_closed_isolation")
+    (lsp-freshness-test-mkdir (& ws))
+    (lsp-freshness-test-mkdir (& dep-root))
+    (lsp-freshness-test-write
+      "target/lsp_closed_isolation/ws/main.tl"
+      (& base-src))
+    (lsp-freshness-test-write
+      "target/lsp_closed_isolation/roots/d0.tl"
+      "(define (bar) : i64 42)\n")
+    (lsp-freshness-test-write
+      "target/lsp_closed_isolation/ws/closed.tl"
+      "(import d0.*)\n(define (main) : i64 (bar))\n")
+    (let
+      [ws-abs : String (lsp.lsp-normalized-absolute-path (& ws))]
+      [dep-abs : String (lsp.lsp-normalized-absolute-path (& dep-root))]
+      [ws-uri : String (lsp.lsp-resolved-path-to-file-uri (& ws-abs))]
+      [main-uri : String
+        (lsp.lsp-resolved-path-to-file-uri
+          (string.concat (string.copy (& ws-abs)) "/main.tl"))]
+      [closed-uri : String
+        (lsp.lsp-resolved-path-to-file-uri
+          (string.concat (string.copy (& ws-abs)) "/closed.tl"))]
+      [roots : lsp_svec.Vec (lsp_svec.new)]
+      [state : lvf.LspServerState (lsp-freshness-test-init-state (& ws-uri))]
+      (lsp_svec.push-ref! (&mut roots) (string.copy (& dep-abs)))
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-test-document-event
+            "textDocument/didOpen"
+            (& main-uri)
+            (& base-src)
+            1)
+          (& roots)
+          transport
+          job))
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-freshness-test-check-msg 1 (& closed-uri))
+          (& roots)
+          transport
+          job))
+      (unless
+        (string.contains
+          (& (lsp.lsp-frame-memory-copy-stdout))
+          "\"success\":true")
+        (io.panic "closed-file tl/check failed"))
+      (lsp-freshness-test-write
+        "target/lsp_closed_isolation/roots/d0.tl"
+        "(define (bar) : i64 43)\n")
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-freshness-test-check-msg 2 (& main-uri))
+          (& roots)
+          transport
+          job))
+      (let
+        [out : String (lsp.lsp-frame-memory-copy-stdout)]
+        (when
+          (string.contains (& out) "publishDiagnostics")
+          (io.panic
+            "editing an unopened file's import published diagnostics for unrelated open main.tl"))
+        (unless
+          (string.contains (& out) "\"success\":true")
+          (io.panic "open main.tl tl/check failed after closed dep edit")))
+      (lsp.lsp-server-state-destroy! state))
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-semantic-snapshot-survives-sibling-open-and-compaction
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [root : String "target/lsp_snapshot_compaction"]
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    [first-src : String
+      "(import util as u)\n(import more.*)\n(define (main) : i64 (+ (u.two) (different)))\n"]
+    [second-src : String "(import util as u)\n(define (main) : i64 (u.two))\n"]
+    [other-src : String "(define (unrelated) : i64 1)\n"]
+    (lsp-freshness-test-mkdir (& root))
+    (lsp-freshness-test-write
+      "target/lsp_snapshot_compaction/typelisp.pkg"
+      "(package (name \"snap\") (version \"0.1.0\") (kind \"bin\"))\n")
+    (lsp-freshness-test-write
+      "target/lsp_snapshot_compaction/util.tl"
+      "(define (two) : i64 2)\n")
+    (lsp-freshness-test-write
+      "target/lsp_snapshot_compaction/more.tl"
+      "(define (different) : i64 999)\n")
+    (lsp-freshness-test-write
+      "target/lsp_snapshot_compaction/main.tl"
+      (& second-src))
+    (lsp-freshness-test-write
+      "target/lsp_snapshot_compaction/other.tl"
+      (& other-src))
+    (let
+      [root-abs : String (lsp.lsp-normalized-absolute-path (& root))]
+      [root-uri : String (lsp.lsp-resolved-path-to-file-uri (& root-abs))]
+      [main-uri : String
+        (lsp.lsp-resolved-path-to-file-uri
+          (string.concat (string.copy (& root-abs)) "/main.tl"))]
+      [other-uri : String
+        (lsp.lsp-resolved-path-to-file-uri
+          (string.concat (string.copy (& root-abs)) "/other.tl"))]
+      [state : lvf.LspServerState (lsp-freshness-test-init-state (& root-uri))]
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-test-document-event
+            "textDocument/didOpen"
+            (& main-uri)
+            (& first-src)
+            1)
+          (& roots)
+          transport
+          job))
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-test-document-event
+            "textDocument/didChange"
+            (& main-uri)
+            (& second-src)
+            2)
+          (& roots)
+          transport
+          job))
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-test-document-event
+            "textDocument/didOpen"
+            (& other-uri)
+            (& other-src)
+            1)
+          (& roots)
+          transport
+          job))
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp.lsp-json-obj
+            "jsonrpc"
+            (JsonString "2.0")
+            "id"
+            (lsp.lsp-json-number 9)
+            "method"
+            (JsonString "textDocument/completion")
+            "params"
+            (lsp.lsp-json-obj
+              "textDocument"
+              (lsp.lsp-json-obj "uri" (JsonString (string.copy (& main-uri))))
+              "position"
+              (lsp.lsp-position 2 27)))
+          (& roots)
+          transport
+          job))
+      (let
+        [out : String (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (and
+            (string.contains (& out) "\"label\":\"two\"")
+            (string.contains (& out) "\"detail\":\"function from util\""))
+          (io.panic
+            "semantic snapshot lost owned module name across sibling open/compaction")))
+      (lsp.lsp-server-state-destroy! state))
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
