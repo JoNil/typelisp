@@ -1670,6 +1670,7 @@
           (or
             (= fw tw)
             (and (ty-f? ft) (= fw 4) (not (ty-f? tt)) (= tw 8))
+            (and (ty-f? ft) (= fw 8) (ty-f? tt))
             (and (not (ty-f? ft)) (= fw 8) (ty-f? tt) (= tw 4)))
           (val-ok? s vars)))]
     [(BoundsCheck i l _) (and (val-ok? i vars) (val-ok? l vars))]
@@ -16819,7 +16820,7 @@
                   (return -1)))
               (fp-g2x! b tw dx (pick (>= sr 0) sr ctx.s1))
               (ok-next (store-fp-var! b ctx dst tt dx) ii))]
-          ;; float -> float (same-width move).
+          ;; float -> float: a move, of the low half for f64 -> f32.
           [(and (ty-f? ft) (ty-f? tt))
             (let
               [dx : i64 (pick (xmm-reg? dr) (xmm-idx dr) 0)]

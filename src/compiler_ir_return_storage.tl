@@ -704,11 +704,14 @@
                 "sret callee uses a different calling convention")
               (match (& decl.storage)
                 [(ir.CompilerIrReturnStorage.Some abi)
-                  (call-shape
-                    bases
-                    args
-                    result
-                    (box (ir.clone-compiler-ir-return-storage-abi abi)))]
+                  ;; A variadic call passes more than its callee declares.
+                  (if decl.variadic?
+                    (ReturnStorageProof.Unavailable)
+                    (call-shape
+                      bases
+                      args
+                      result
+                      (box (ir.clone-compiler-ir-return-storage-abi abi))))]
                 [(ir.CompilerIrReturnStorage.None)
                   (if (or
                     decl.c-abi?
@@ -716,7 +719,7 @@
                       [(ast.AstType.Func _ _) true]
                       [_ false]))
                     ;; A foreign declaration can lack a lowered aggregate
-                    ;; contract (for example a variadic signature). Its source
+                    ;; contract. Its source
                     ;; result still disproves a forged scalar sret claim.
                     (match (ir.compiler-ir-return-storage-foreign-signature
                       bases

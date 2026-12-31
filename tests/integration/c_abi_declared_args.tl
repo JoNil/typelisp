@@ -24,6 +24,11 @@
   (b f64)
   (c i64))
 
+(defstruct Tail
+  (:repr c)
+  (d f64)
+  (f f32))
+
 (unsafe
   (extern (after [s : Big] [a : i64] [b : i64] [c : f64] [d : f32] [e : i64]) : i64 (:symbol "tl_cabi_declared_after")))
 
@@ -115,6 +120,12 @@
 
 (unsafe
   (extern (variadic-stored [s : Big] [count : i64] ...) : Big (:symbol "tl_cabi_declared_variadic_stored")))
+
+(unsafe
+  (extern (variadic-stored-floats [a : f64] [x : Floats] ...) : Big (:symbol "tl_cabi_declared_variadic_stored_floats")))
+
+(unsafe
+  (extern (tail [x : Tail] [a : i64]) : i64 (:symbol "tl_cabi_declared_tail")))
 
 ;; The wrappers are cold so that their arguments are not constants.
 (define (call-after [e : i64] [d : f32] [c : f64] [b : i64] [a : i64] [s : Big])
@@ -253,6 +264,28 @@
     1000000
     10))
 
+;; Returns the call's own result, so the call writes to the caller's result.
+(define (forward-variadic-stored [n : i64] [u : Big] [t : Big] [s : Big])
+  (:cold) : Big
+  (unsafe
+    (variadic-stored s n t u)))
+
+(define (forward-variadic-stored-floats [n : i64] [x : Floats] [a : f64])
+  (:cold) : Big
+  (unsafe
+    (variadic-stored-floats a x n)))
+
+;; The struct is built where it is passed: its last word is an `f32`.
+(define (call-tail [f : f32] [a : i64] [d : f64])
+  (:cold) : i64
+  (unsafe
+    (tail (Tail d f) a)))
+
+(define (call-tail-stored [a : i64] [x : Tail])
+  (:cold) : i64
+  (unsafe
+    (tail x a)))
+
 (define (main) : i64
   (cond
     [(!= (call-after 8 (cast 7.0 : f32) 6.0 5 4 (Big 1 2.0 3)) 12345678) 1]
@@ -331,4 +364,25 @@
         (call-variadic-stored (Big 7 8.0 9) (Big 4 5.0 6) (Big 1 2.0 3))
         1234567892)
       13]
+    [(!=
+        (digits
+          (forward-variadic-stored 2 (Big 7 8.0 9) (Big 4 5.0 6) (Big 1 2.0 3))
+          1000000
+          10)
+        1234567892)
+      14]
+    [(!=
+        (digits
+          (forward-variadic-stored-floats 4 (Floats 2.0 3.0) 1.0)
+          1
+          10)
+        1234)
+      15]
+    [(!= (call-tail (cast 2.0 : f32) 3 1.0) 123) 16]
+    [(!= (call-tail-stored 3 (Tail 1.0 (cast 2.0 : f32))) 123) 17]
+    [(!=
+        (unsafe
+          (tail (Tail 1.0 (cast 2.0 : f32)) 3))
+        123)
+      18]
     [else 42]))

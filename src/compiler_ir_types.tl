@@ -5325,6 +5325,7 @@
   (name i64)
   (signature ast.AstType)
   (c-abi? bool)
+  (variadic? bool)
   (storage CompilerIrReturnStorage))
 
 (defstruct CompilerIrLane
@@ -5843,6 +5844,7 @@
   (and
     (= left.name right.name)
     (= left.c-abi? right.c-abi?)
+    (= left.variadic? right.variadic?)
     (ast.ast-type-eq-with-seg-bases?
       bases
       (deref (& left.signature))
@@ -5974,6 +5976,7 @@
                       name
                       (deref (& declaration.source-signature))
                       false
+                      false
                       (CompilerIrReturnStorage.Some
                         (box (clone-compiler-ir-return-storage-abi declaration))))))]
               [_
@@ -5983,6 +5986,7 @@
                   (CompilerIrReturnStorageDeclaration
                     name
                     (ast.AstType.Unit)
+                    false
                     false
                     (CompilerIrReturnStorage.None)))])])
         (set! i (+ i 1))))
@@ -6062,6 +6066,7 @@
                       name
                       decl-signature
                       (ast.ast-extern-abi-c? abi)
+                      (ast.ast-extern-abi-c-varargs? abi)
                       (clone-compiler-ir-return-storage storage))))))])
         (set! i (+ i 1))))
     index))
@@ -6095,6 +6100,7 @@
             ;; independently of the live producer's cursor.
             (deref (& item.signature))
             item.c-abi?
+            item.variadic?
             (clone-compiler-ir-return-storage (& item.storage))))
         (set! i (+ i 1))))
     out))
@@ -9049,6 +9055,7 @@
     decl.name
     (deref (& decl.signature))
     decl.c-abi?
+    decl.variadic?
     (clone-compiler-ir-return-storage (& decl.storage))))
 
 (define (clone-compiler-ir-return-storage-index

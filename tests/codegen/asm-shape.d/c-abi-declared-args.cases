@@ -1,7 +1,8 @@
 # A C call places its arguments by the callee's declared parameters.
 # The integration row of the same name runs the fixture.
 
-args --stdlib-root {{root}}/stdlib
+# The verifier checks each argument against its declared parameter.
+args --stdlib-root {{root}}/stdlib --verify-ir
 
 case c-abi-declared-args-linux
 source tests/integration/c_abi_declared_args.tl

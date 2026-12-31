@@ -31,6 +31,11 @@ typedef struct {
   int64_t c;
 } Big;
 
+typedef struct {
+  double d;
+  float f;
+} Tail;
+
 static int64_t add(int64_t digits, double digit) {
   return digits * 10 + (int64_t)digit;
 }
@@ -133,4 +138,18 @@ Big tl_cabi_declared_variadic_stored(Big s, int64_t count, ...) {
     out.b = (double)big((int64_t)out.b, va_arg(args, Big));
   va_end(args);
   return out;
+}
+
+/* An integer after `x`. */
+Big tl_cabi_declared_variadic_stored_floats(double a, Floats x, ...) {
+  va_list args;
+  va_start(args, x);
+  Big out = {add(add(add(0, a), x.a), x.b), 0, va_arg(args, int64_t)};
+  va_end(args);
+  return out;
+}
+
+/* A float alone in the second word. */
+int64_t tl_cabi_declared_tail(Tail x, int64_t a) {
+  return add(add(add(0, x.d), x.f), a);
 }

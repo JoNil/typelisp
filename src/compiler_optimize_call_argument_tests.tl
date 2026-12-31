@@ -15,7 +15,8 @@ extern @c_struct symbol \"c_struct\" : (-> i64 __tl_internal_abi_mem_s24__CArgBi
 extern @c_words symbol \"c_words\" : (-> i64 f64 f64 i64 i64) abi c
 extern @c_struct_printf symbol \"c_struct_printf\" : (-> __tl_internal_abi_mem_s24__CArgBig i32) abi c-varargs
 extern @c_printf symbol \"c_printf\" : (-> (Ptr u8) i32) abi c-varargs
-extern @c_sret symbol \"c_sret\" : (-> f64 CArgBig) abi c-varargs
+extern @c_sret symbol \"c_sret\" : (-> f64 CArgBig) abi c-varargs return-storage sysv arg 0 bytes 24 output CArgBig result u64 params (u64 f64) source (-> f64 CArgBig)
+extern @c_sret_struct symbol \"c_sret_struct\" : (-> __tl_internal_abi_mem_s24__CArgBig CArgBig) abi c-varargs return-storage sysv arg 0 bytes 24 output CArgBig result u64 params (u64 __tl_internal_abi_mem_s24__CArgBig) source (-> CArgBig CArgBig)
 extern @c_stored symbol \"c_stored\" : (-> __tl_internal_abi_mem_s24__CArgBig f64 CArgBig) abi c return-storage sysv arg 0 bytes 24 output CArgBig result u64 params (u64 __tl_internal_abi_mem_s24__CArgBig f64) source (-> CArgBig f64 CArgBig)
 function @callee(a=%0:i64, b=%1:f64) -> i64 vars 2 {
 entry:
@@ -129,7 +130,8 @@ return %0
     "%4 = call c_struct_printf(%0, 24) : i32"
     "2 arguments for 3 parameters"))
 
-;; A variadic extern does not declare its hidden result pointer.
+;; The hidden result pointer of a variadic call. A call that returns its own result
+;; passes the caller's pointer, which is not marked.
 (test
   call-argument-hidden-result
   (call-argument-expect
@@ -143,7 +145,17 @@ return %0
   (call-argument-expect
     "%5 = addr_of %6 storage 3 : CArgBig
 %4 = call c_sret([sret arg 0] %5) : u64"
-    "1 arguments for 2 parameters"))
+    "1 arguments for 2 parameters")
+  (call-argument-expect "%4 = call c_sret(%0, %1, %2) : u64" "")
+  (call-argument-expect
+    "%4 = call c_sret(%0, %0, %1) : u64"
+    "operand %0 is defined as 1 x i64 but read as 1 x f64 as argument 1")
+  (call-argument-expect
+    "%4 = call c_sret_struct(%0, %0, 24, unit, %1) : u64"
+    "")
+  (call-argument-expect
+    "%4 = call c_sret_struct(%0, %1, 24, unit) : u64"
+    "operand %1 is defined as 1 x f64 but read as 1 x i64 as argument 1"))
 
 ;; A C function that returns a struct lists its hidden result pointer.
 (test

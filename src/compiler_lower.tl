@@ -38251,7 +38251,7 @@
   [signature : (& ast.AstType)]
   [abi : ast.AstExternAbi]) : ir.CompilerIrReturnStorage
   (match abi
-    [(ast.AstExternAbi.C)
+    [(or (C) (CVarargsOpen) (CVarargsTyped _))
       (match (deref signature)
         [(ast.AstType.CFunc inner _)
           (lower-return-storage-extern
@@ -39105,6 +39105,20 @@
                       (lower-state-mode arg-state)
                       arg-ty)))])])))))
 
+;; One slot of a register group. A group keeps a lone trailing `f32` as the low
+;; half of an `f64` word.
+(define (lower-c-abi-group-slot
+  [state : LowerState]
+  [group : (& ir.CompilerIrValue)]
+  [index : i64]
+  [scalar-ty : (& ast.AstType)]) : LowerExpr
+  (match scalar-ty
+    [(F32)
+      (match (lower-emit-word state group index (& (F64)))
+        [(Expr word-state word _)
+          (lower-bitcast-value word-state word (F64) (F32))])]
+    [_ (lower-emit-word state group index scalar-ty)]))
+
 (define (lower-c-abi-register-arg-slot-values-from
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -39119,7 +39133,7 @@
       [(Slot scalar-ty offset)
         (match (if (lower-type-register-resident? ctx arg-ty)
           (if (lower-type-register-group? ctx arg-ty)
-            (lower-emit-word state value (/ offset 8) scalar-ty)
+            (lower-c-abi-group-slot state value (/ offset 8) scalar-ty)
             (Expr state (deref value) scalar-ty))
           (lower-abi-load-slot state value offset size scalar-ty))
           [(Expr slot-state slot-value _)

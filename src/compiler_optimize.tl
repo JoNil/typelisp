@@ -14194,10 +14194,6 @@
 (define opt-call-opaque : i64
   4)
 
-;; A C extern whose declaration lists its hidden result pointer, if it has one.
-(define opt-call-storage : i64
-  8)
-
 ;; Row `r` has `counts[r]` codes from `starts[r]`.
 (defstruct OptCallSignatures
   (rows opt_i64_i64_map.Map)
@@ -14307,10 +14303,7 @@
                   0)
                 (if (ast.ast-extern-abi-c-varargs? abi)
                   opt-call-variadic
-                  0)
-                (match storage
-                  [(Some _) opt-call-storage]
-                  [(None) 0])))]
+                  0)))]
           (opt-call-signatures-bind! calls name row)))]
     [_ unit]))
 
@@ -14529,16 +14522,8 @@
         [params : i64 (array-ref calls.counts.slots row)]
         [count : i64 (ir.compiler-ir-call-args-count args)]
         [variadic? : bool (!= (bit-and flags opt-call-variadic) 0)]
-        ;; A variadic extern does not declare the result pointer its call passes.
-        [hidden : i64
-          (match args
-            [(Sret _)
-              (if (= (bit-and flags (+ opt-call-c opt-call-storage)) opt-call-c)
-                1
-                0)]
-            [_ 0])]
-        [values : i64 (+ hidden params)]
-        [at : i64 hidden]
+        [values : i64 params]
+        [at : i64 0]
         (when (= flags opt-call-opaque) (return (Ok)))
         ;; Only a C callee has structs in memory or a variable count.
         (when
