@@ -9318,12 +9318,14 @@
             (Err (normalize-err-typed error))])))))
 
 ;; Whether the binder at `place` has a view's type (`normalize-view-type!`)
-;; and is not an owned handle, which only shares that type.
+;; and is neither an owned handle nor an arena box's contents, which only share
+;; that type.
 (define (normalize-view-binder!
   [w : (&mut w (NormalizeWalk s st l i))]
   [place : i64]) : NormalizeBool
   (Ok
     (and
+      (< (normalize-arena-box-binder (& w.state) place) 0)
       (try
         (normalize-view-type!
           w.store
