@@ -151134,8 +151134,13 @@
                       struct-ty
                       cleanup)))]
               [bases : i64 (tc-context-expr-bases ctx)]
-              [rest-place : bool
+              [place? : bool
                 (or (< rest 0) (macro-repeatable-place? bases rest-value))]
+              ;; With no field left to read from it, a place after `&` is
+              ;; borrowed once: that keeps it in the program, so it is checked
+              ;; and indexed like any other use, and moves nothing.
+              [unread? : bool (and (>= rest 0) (= names.len (length slots)))]
+              [rest-place : bool (and place? (not unread?))]
               [rest-name : i64 (ci.intern "value after &")]
               [ordered : ast.AstExprList
                 (ast.ast-expr-list-with-capacity (length slots))]
@@ -151186,7 +151191,13 @@
                     (ast.ast-let-binding-id
                       rest-name
                       (ast.AstMaybeType.No)
-                      rest-value)))
+                      (if place?
+                        (ast.ast-expr-borrow-with-pools
+                          (tc-context-pools ctx)
+                          false
+                          Inferred
+                          rest-value)
+                        rest-value))))
                 (Ok
                   (if (= (ast.ast-let-binding-list-len (& bindings)) 0)
                     (ast.ast-expr-call nfunc operands)

@@ -801,9 +801,10 @@ Examples:
   the struct value `p`, as `p.f` would, after every named operand. `p` must
   have the same struct type (`& (deref r)` for a reference `r`), and the
   fields taken are copied or moved out of it. When `p` is a place, only the
-  fields not named are read from it, and the others stay usable; with every
-  field named nothing is read, so `p` is only type-checked and may already be
-  moved. A place here is a variable, or a field, `deref`, `tuple-ref` or
+  fields not named are read from it, and the others stay usable. With every
+  field named, `p` is still borrowed once, as by `(& p)`, after the named
+  operands: a `p` that is moved, or cannot be borrowed there, is an error. Leave
+  out the redundant `& p` then. A place here is a variable, or a field, `deref`, `tuple-ref` or
   `array-ref` of a place, where the index of an `array-ref` is a literal or a
   variable. Any other `p` is evaluated once, even when every field is named. A
   struct with a `:cleanup` cannot follow `&` (`E0211`).

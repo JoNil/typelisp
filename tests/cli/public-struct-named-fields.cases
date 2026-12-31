@@ -50,16 +50,19 @@ file whole
 (define (f) : i64 (let [o (Own "s" 1)] [q (Own [n 2] & o)] (+ q.n (length o.s))))|E0208]: typecheck: use of moved value `o.s`
 (define (f) : i64 (let [o (Own "s" 1)] [q (Own [s o.s] [n (length o.s)])] q.n))|E0208]: typecheck: use of moved value `o.s`
 (define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : i64 (let [q (Own [s "a"] [n 1] & o)] (+ q.n (eat o))))|-
-(define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (let [_ (eat o)] (Own [s "a"] [n 1] & o)))|-
+(define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (let [_ (eat o)] (Own [s "a"] [n 1] & o)))|E0208]: typecheck: use of moved value `o`
 (define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (let [_ (eat o)] (Own [s "a"] & o)))|E0208]: typecheck: use of moved value `o`
 (define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : i64 (let [_ (eat o)] [q (Own [s "a"] [n 1] & o)] (+ q.n (eat o))))|E0208]: typecheck: use of moved value `o`
-(define (f [o : Own]) : Own (Own [s o.s] [n 4] & o))|-
-(define (f [q : (in o Own)]) : Own (Own [n 1] [s "a"] & q))|-
+(define (f [o : Own]) : Own (Own [s o.s] [n 4] & o))|E0208]: typecheck: use of moved value `o`
+(define (f [o : (& Own)]) : Own (Own [s "a"] [n 4] & (deref o)))|-
+(define (f [q : (in o Own)]) : Own (Own [n 1] [s "a"] & q))|E0205]: typecheck: reference value would escape lexical scope
+(define (f [q : (in o Own)]) : Own (Own [n 1] [s "a"]))|-
+(define (f [xs : (& r (Slice Own))] [i : i64]) : Own (Own [n 1] [s "a"] & (array-ref xs i)))|-
 (define (f [xs : (Array Own 2)]) : i64 (let [a (Own [n 1] & (array-ref xs 0))] [b (Own [n 2] & (array-ref xs 0))] (+ a.n b.n)))|E0208]: typecheck: use of moved value `xs[0].s`
 (define (f [xs : (& r (Slice Own))]) : Own (Own [n 1] & (array-ref xs 0)))|E0208]: typecheck: cannot move a `String` out of a shared reference
 (define (f [xs : (& r (Slice Own))] [i : i64]) : Own (Own [s "a"] & (array-ref xs (+ i 1))))|E0208]: typecheck: cannot move a `Own` out of a shared reference
 (define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (Own [n (eat o)] & o))|E0208]: typecheck: use of moved value `o`
-(define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (Own [s "a"] [n (eat o)] & o))|-
+(define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (Own [s "a"] [n (eat o)] & o))|E0208]: typecheck: use of moved value `o`
 (define (eat [s : String]) : i64 (length s)) (define (f [o : Own]) : Own (Own [n (eat o.s)] & o))|E0208]: typecheck: use of moved value `o.s`
 (define (f [o : (& Own)]) : Own (Own [n 2] & (deref o)))|E0208]: typecheck: cannot move a `String` out of a shared reference
 (define (f [h : File]) : File (File [n 2] & h))|E0211]: typecheck: `&` cannot take fields from a File
@@ -130,6 +133,54 @@ step build
 run build
 exec "{{dir}}/app/target/dev/app{{exe}}"
 exit 42
+
+# `& p` keeps the privacy checks of `p`, whether or not a field is taken from it.
+case struct-named-fields-opaque-place
+file lib.tl
+(module lib)
+(defstruct In (x i64) (y i64))
+(defstruct Part (v In) (s In (:opaque)))
+(defstruct Hid (:opaque) (inner In))
+end-file
+file private-all.tl
+(import lib)
+(define (f [part : (& lib.Part)] [hid : (& lib.Hid)]) : lib.In (lib.In [y 1] [x 41] & part.s))
+end-file
+file private-some.tl
+(import lib)
+(define (f [part : (& lib.Part)] [hid : (& lib.Hid)]) : lib.In (lib.In [y 1] & part.s))
+end-file
+file hidden-all.tl
+(import lib)
+(define (f [part : (& lib.Part)] [hid : (& lib.Hid)]) : lib.In (lib.In [y 1] [x 41] & hid.inner))
+end-file
+file hidden-some.tl
+(import lib)
+(define (f [part : (& lib.Part)] [hid : (& lib.Hid)]) : lib.In (lib.In [y 1] & hid.inner))
+end-file
+file public-all.tl
+(import lib)
+(define (f [part : (& lib.Part)] [hid : (& lib.Hid)]) : lib.In (lib.In [y 1] [x 41] & part.v))
+end-file
+step private-all
+run check "{{dir}}/private-all.tl"
+exit 1
+stderr contains error[E0221]: typecheck: cannot access a private field of lib/Part
+step private-some
+run check "{{dir}}/private-some.tl"
+exit 1
+stderr contains error[E0221]: typecheck: cannot access a private field of lib/Part
+step hidden-all
+run check "{{dir}}/hidden-all.tl"
+exit 1
+stderr contains error[E0221]: typecheck: cannot borrow a field of the opaque type lib/Hid
+step hidden-some
+run check "{{dir}}/hidden-some.tl"
+exit 1
+stderr contains error[E0221]: typecheck: cannot access a field of the opaque type lib/Hid
+step public-all
+run check "{{dir}}/public-all.tl"
+stderr empty
 
 # Two operands that both trap do so in the order written.
 case struct-named-fields-trap-order

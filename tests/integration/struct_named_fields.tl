@@ -225,14 +225,20 @@
     (let
       [made (P [a (note! 7)] & (array-ref ps (note! 1)))]
       (unless (and (= (digits made) 70506) (= trace 71)) (return 53)))
-    ;; With every field named, a place is not read, even one moved before.
+    ;; With every field named, a place is only borrowed, after the values.
+    (set! trace 0)
     (let
       [old (geo.Tag "old" 4)]
-      [n (used-up old)]
-      [made (geo.Tag [n n] [name "kept"] & old)]
-      [again (geo.Tag [name made.name] [n 6] & made)]
+      [made (geo.Tag [n (note! 1)] [name "kept"] & old)]
+      [swapped
+        (P [c (note! 2)] [b (note! 3)] [a (note! 4)] & (array-ref ps made.n))]
       (unless
-        (and (string.eq again.name "kept") (= (+ (* 10 made.n) again.n) 46))
+        (and
+          (string.eq made.name "kept")
+          (string.eq old.name "old")
+          (= (+ (* 10 (used-up old)) made.n) 41)
+          (= (digits swapped) 40302)
+          (= trace 1234))
         (return 54)))
     ;; A value is still evaluated.
     (set! trace 0)
