@@ -913,3 +913,36 @@ exit 0
 step source
 exec sh "{{dir}}/batch.sh" "{{compiler}}" "{{dir}}" --no-prebuilt-stdlib
 exit 0
+
+# A failing test inside a prelude file or another stdlib file is run and counted
+# in combined mode from a directory outside the root, where the prelude's own
+# name for the file, `stdlib/<name>`, names nothing.
+case loader-file-record-combined-other-cwd
+file other-cwd.sh
+set -eu
+export TYPELISP_STDLIB_ROOT=
+compiler=$1; root=$2; work=$3; shift 3
+fail() { echo "FAIL $*"; cat out; exit 1; }
+mkdir -p "$work/tree" "$work/away"
+cp -R "$root/stdlib" "$work/tree/stdlib"
+cd "$work/away"
+printf '(test other unit)\n' > other.tl
+for name in runtime option; do
+    file=$work/tree/stdlib/$name.tl
+    printf '\n(test zz-fails (begin (/ 1 0) unit))\n' >> "$file"
+    printf '%s\n' "$work/away/other.tl" "$file" > batch
+    code=0
+    "$compiler" test --batch batch --combined --stdlib-root "$work/tree/stdlib" "$@" > out 2>&1 || code=$?
+    [ "$code" -eq 1 ] || fail "$name: exit $code"
+    ! grep -q 'fallback' out || fail "$name: fallback"
+    grep -q '^FAILED zz-fails ' out || fail "$name: not run"
+    grep -q '^TypeLisp test batch failed: 1 of 2 file(s) failed; ' out || fail "$name: count"
+    cp "$root/stdlib/$name.tl" "$file"
+done
+end-file
+step prebuilt
+exec sh "{{dir}}/other-cwd.sh" "{{compiler}}" "{{root}}" "{{dir}}"
+exit 0
+step source
+exec sh "{{dir}}/other-cwd.sh" "{{compiler}}" "{{root}}" "{{dir}}" --no-prebuilt-stdlib
+exit 0

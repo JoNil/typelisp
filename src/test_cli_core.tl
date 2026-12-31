@@ -8059,7 +8059,7 @@
 (define (tltest-combined-target-map
   [paths : (& cli_svec.Vec)]
   [_cwd : (& cwd str)]
-  [_roots : (& cli_svec.Vec)])
+  [roots : (& cli_svec.Vec)])
   (:cold) : tltest_name_map.Map
   (let
     [count : i64 (cli_svec.len paths)]
@@ -8070,7 +8070,21 @@
         [source : String (cli_svec.get paths i "")]
         [canonical : String
           (compiler_load.compiler-load-file-display-path (& source))]
-        (tltest-combined-register-path-alias! (&mut map) (& canonical) i)))
+        (tltest-combined-register-path-alias! (&mut map) (& canonical) i)
+        ;; The prelude names its declarations `stdlib/<name>` in every cwd.
+        (when
+          (compiler_load.compiler-load-file-stdlib-with-roots? (& source) roots)
+          (tltest-combined-register-path-alias!
+            (&mut map)
+            (&
+              (str_cat.str-cat
+                "stdlib/"
+                (compiler_load.compiler-load-file-str
+                  (& compiler_load.compiler-load-active-session-state)
+                  (& source)
+                  2
+                  0)))
+            i))))
     map))
 
 (define (tltest-combined-path-file-index
