@@ -224,7 +224,6 @@
   (str_cat.str-cat
     (runtime_windows.compiler-backend-runtime-functions-for-executable
       (& features)
-      false
       true)
     (runtime_windows.compiler-backend-runtime-externs (& features))))
 

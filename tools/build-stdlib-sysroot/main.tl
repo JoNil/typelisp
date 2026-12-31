@@ -249,13 +249,10 @@
   [features : (& common.CompilerBackendRuntimeFeatures)]) : String
   (let
     [body
-      (common.compiler-backend-runtime-sub3
+      (common.compiler-backend-runtime-sub2
         (windows.compiler-backend-runtime-functions-for-executable
           features
-          false
           false)
-        (& (windows.compiler-backend-runtime-windows-stack-probe))
-        ""
         "    leaq .L_tl_null_arena(%rip), %rax\n    movq %rax, %gs:0x28\n"
         ""
         "%gs:0x28"

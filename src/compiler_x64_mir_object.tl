@@ -2084,7 +2084,6 @@
 (define (mir-prune-bundle-entry? [data : (Ptr u8)] [start : i64] [end : i64]) : bool
   (or
     (mir-prune-has-prefix? data start end "    .globl ")
-    (mir-prune-has-prefix? data start end ".L_tl_alloc_win_commit_to:")
     (and
       (or (= (- end start) 14) (= (- end start) 15))
       (mir-prune-has-prefix? data start end ".L_tl_alloc")
@@ -2128,9 +2127,9 @@
         [n : i64 units.len]
         [data : (Ptr u8) (string-data legacy-asm)]
         [length : i64 (string.string-length legacy-asm)]
-        ;; Collect skip ranges (optional, bundle, literal) in `legacy-asm` and
-        ;; record optional + bundle fragment ranges so chains through runtime text
-        ;; and MIR stay transitively live.
+        ;; Collect skip ranges (bundle, literal) in `legacy-asm` and record
+        ;; bundle fragment ranges so chains through runtime text and MIR stay
+        ;; transitively live.
         [skip-starts : mir_i64s.Vec (mir_i64s.new)]
         [skip-ends : mir_i64s.Vec (mir_i64s.new)]
         [opt-starts : mir_i64s.Vec (mir_i64s.new)]
@@ -2143,28 +2142,6 @@
           (let
             [end : i64 (mir-prune-line-end data pos length)]
             (cond
-              [(and
-                (= open-kind 0)
-                (mir-prune-has-prefix?
-                  data
-                  pos
-                  end
-                  "# typelisp optional runtime begin\n"))
-                (set! open-kind 1)
-                (set! open-start pos)]
-              [(and
-                (= open-kind 1)
-                (mir-prune-has-prefix?
-                  data
-                  pos
-                  end
-                  "# typelisp optional runtime end\n"))
-                (mir_i64s.push-ref! (&mut skip-starts) open-start)
-                (mir_i64s.push-ref! (&mut skip-ends) end)
-                (mir_i64s.push-ref! (&mut opt-starts) open-start)
-                (mir_i64s.push-ref! (&mut opt-ends) end)
-                (set! open-kind 0)
-                (set! open-start -1)]
               [(and
                 (= open-kind 0)
                 (mir-prune-has-prefix?
@@ -5541,7 +5518,6 @@
       (string.eq u "_tl_start")
       (string.eq u "_start")
       (string.eq u "tl_shared_object_init")
-      (string.eq u "__chkstk")
       (string.is-string-prefix-at u "tl_" 0)
       (string.is-string-prefix-at u "__tl_" 0)
       (string.is-string-prefix-at u "__tl$" 0))))
