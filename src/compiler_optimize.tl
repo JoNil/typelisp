@@ -5216,7 +5216,7 @@
          (VectorReduce _ _ _ _ _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
          (MaskReduce _ _ _ _) (TailMask _ _ _ _) (Pack _ _ _) (Word _ _ _ _)
          (VectorBinOp _) (VectorUnOp _) (VectorPrefix _) (VectorCompare _)
-         (Select _) (FloatMulAdd _))
+         (VectorConvert _) (Select _) (FloatMulAdd _))
       true]
     [(BinOp _ op _ rhs ty) (not (opt-dce-binop-traps? op rhs ty))]
     [_ false]))
@@ -9130,6 +9130,7 @@
       (PredicatedLoad = value value value = type)
       (GatherLoad = value value value = = type)
       (VectorShuffle = value value maybe-value value = type)
+      (VectorConvert = value maybe-value = = type type)
       (CallIndirect = value call-args type type)
       (CallIndirectC = value call-args type)
       (SpmdCall))))
@@ -13956,6 +13957,10 @@
     [(VectorPrefix p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
     [(VectorCompare p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
     [(VectorShuffle p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
+    [(VectorConvert p)
+      (opt-vty-lanes
+        (ir.compiler-ir-vector-convert-source-lanes p)
+        (opt-vty-of bases (& p.from)))]
     [(VectorStore p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
     [(PredicatedStore p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
     [(PredicatedLoad p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
@@ -14000,6 +14005,7 @@
     ;; A pack makes a pair whatever its nominal type.
     [(Pack _ _ ty) (bit-or (opt-vty-of bases ty) 64)]
     [(VectorCompare p) (opt-vty-lanes p.lanes opt-vty-mask)]
+    [(VectorConvert p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.to)))]
     [(VectorReduce _ _ _ _ ty) (opt-vty-packed bases ty)]
     [(MaskReduce _ _ _ _) 10]
     [(SpmdCall p)
@@ -72746,10 +72752,10 @@
     [(or (VectorBinOp _) (VectorUnOp _) (VectorPrefix _)
          (VectorReduce _ _ _ _ _) (VectorCompare _) (Select _)
          (VectorLoad _ _ _ _ _) (VectorStore _) (PredicatedStore _)
-         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _) (TailMask _ _ _ _)
-         (AddrOf _ _ _ _) (Lend _ _ _) (LaneId _ _ _) (MaskBinOp _ _ _ _ _)
-         (MaskNot _ _ _) (MaskReduce _ _ _ _) (SpmdCall _) (EntryArgc _)
-         (EntryArgv _) (EntryEnvp _))
+         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _) (VectorConvert _)
+         (TailMask _ _ _ _) (AddrOf _ _ _ _) (Lend _ _ _) (LaneId _ _ _)
+         (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _) (SpmdCall _)
+         (EntryArgc _) (EntryArgv _) (EntryEnvp _))
       false]
     [_ true]))
 
@@ -73242,7 +73248,9 @@
 (define (opt-unroll-simd-body-instr-ok? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(BoundsCheck _ _ _) false]
-    [(or (VectorStore _) (Word _ _ _ _) (MaskNot _ _ _) (VectorShuffle _)) true]
+    [(or (VectorStore _) (Word _ _ _ _) (MaskNot _ _ _) (VectorShuffle _)
+         (VectorConvert _))
+      true]
     [_ (opt-unroll-body-instr-ok? instr)]))
 
 (define (opt-unroll-simd-vector-instr? [instr : (& instr ir.CompilerIrInstr)]) : bool
@@ -80852,8 +80860,8 @@
                             (opt-phi-pre-gp-type? (& payload.ty)))]
                         [(FloatMulAdd _) (set! (array-ref gp? dst) false)]
                         [(or (VectorLoad _ _ _ _ _) (GatherLoad _)
-                             (VectorShuffle _) (VectorBinOp _) (VectorUnOp _)
-                             (Splat _ _ _ _) (PredicatedLoad _)
+                             (VectorShuffle _) (VectorConvert _) (VectorBinOp _)
+                             (VectorUnOp _) (Splat _ _ _ _) (PredicatedLoad _)
                              (TailMask _ _ _ _))
                           (set! (array-ref gp? dst) false)]
                         [_ unit]))))]))
@@ -103292,7 +103300,7 @@
     [(or (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
          (VectorPrefix _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (VectorLoad _ _ _ _ _) (VectorStore _) (VectorShuffle _)
-         (PredicatedStore _) (PredicatedLoad _) (GatherLoad _)
+         (VectorConvert _) (PredicatedStore _) (PredicatedLoad _) (GatherLoad _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _)
          (TailMask _ _ _ _))
       7]
