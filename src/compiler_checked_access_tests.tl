@@ -120,6 +120,122 @@
           [_ false])
         "%30 = %5 + 2"))))
 
+;; The element pointer that GUARDS gives the access to BASE at OFFSET, or -1 if it
+;; covers none. The caller passes %21.
+(define (data-of
+  [guards : (& checked.GuardedArrays)]
+  [base : ir.CompilerIrValue]
+  [offset : i64]) : i64
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 60]
+    [element : checked.GangElement
+      (checked.gang-element! guards (&mut instrs) (&mut next-var) offset)]
+    (match (checked.guard-access (& element) base (Var 21) (No) 8)
+      [(Some access) (var-of (deref (checked.access-data (& access))))]
+      [(No) -1])))
+
+;; A view of 64 elements of %1, moved by the index of GUARDS to pointer %40.
+(define (view-of
+  [guards : checked.GuardedArrays]
+  [instrs : (&mut ir.CompilerIrInstrBuilder)]) : checked.GuardedArrays
+  (let
+    [view : checked.GuardedArrays (checked.guarded-arrays-moved 64)]
+    [next-var : i64 40]
+    (checked.guarded-arrays-move!
+      (&mut view)
+      (& guards)
+      instrs
+      (&mut next-var)
+      (Var 1)
+      (Var 21)
+      (I64))
+    view))
+
+(define (group) : checked.GuardedArrays
+  (checked.guarded-arrays-widen (& (gang)) 64))
+
+(test
+  widened-guard-covers-every-gang-of-the-group
+  (let
+    [group : checked.GuardedArrays (group)]
+    [last (part (& group) 48 16)]
+    [past (part (& group) 64 16)]
+    (test.assert-i64-eq (lanes (& last) (Var 1) 0 (No)) 16 "last gang")
+    (test.assert-i64-eq (lanes (& past) (Var 1) 0 (No)) 0 "one gang too many")
+    (test.assert-i64-eq (lanes (& last) (Var 3) 0 (No)) 0 "another array")))
+
+(test
+  view-reads-through-its-moved-pointer
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [view : checked.GuardedArrays (view-of (group) (&mut instrs))]
+    [last (part (& view) 48 16)]
+    [past (part (& view) 64 16)]
+    [seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-builder-to-seq instrs)]
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 0)
+        [(Gep 40 (Var 21) (Var 5) _) true]
+        [_ false])
+      "%40 = %21 + %5")
+    (test.assert-i64-eq (data-of (& last) (Var 1) 0) 40 "moved pointer")
+    (test.assert-i64-eq (data-of (& last) (Var 1) 1) -1 "past the last element")
+    (test.assert-i64-eq (data-of (& last) (Var 2) 0) -1 "array not moved")
+    (test.assert-i64-eq (data-of (& past) (Var 1) 0) -1 "past the group")
+    (test.assert-i64-eq (data-of (& (group)) (Var 1) 0) 21 "not a view")))
+
+;; A view counts from constant 0, so its first gang has an index of its own too.
+(test
+  view-has-constant-indexes
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 50]
+    [view : checked.GuardedArrays (checked.guarded-arrays-moved 64)]
+    [first (checked.gang-element! (& view) (&mut instrs) (&mut next-var) 0)]
+    [second (checked.gang-element! (& view) (&mut instrs) (&mut next-var) 16)]
+    [seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-builder-to-seq instrs)]
+    (test.assert-i64-eq (var-of (checked.element-first (& first))) 50 "first")
+    (test.assert-i64-eq (var-of (checked.element-first (& second))) 51 "second")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 0)
+        [(Mov 50 (I64 0) _) true]
+        [_ false])
+      "%50 = 0")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow seq 1)
+        [(Mov 51 (I64 16) _) true]
+        [_ false])
+      "%51 = 16")))
+
+;; The view is as wide as the group, so one gang or a tail does not cover it.
+(test
+  view-refuses-a-guard-that-does-not-cover-it
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [narrow : checked.GuardedArrays (view-of (gang) (&mut instrs))]
+    [tail : checked.GuardedArrays
+      (view-of (checked.guarded-arrays-tail (group) (Var 9)) (&mut instrs))]
+    [seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-builder-to-seq instrs)]
+    (test.assert-i64-eq (data-of (& narrow) (Var 1) 0) -1 "one gang")
+    (test.assert-i64-eq (data-of (& tail) (Var 1) 0) -1 "a tail")
+    (test.assert-i64-eq seq.len 0 "no pointer")))
+
+;; The lanes of an access to LANES elements from FIRST in a buffer of 16, or 0.
+(define (buffer-lanes [first : i64] [lanes : i64]) : i64
+  (match (checked.buffer-access (Var 7) 16 first lanes (No) 8)
+    [(Some access) (checked.access-lanes (& access))]
+    [(No) 0]))
+
+(test
+  buffer-access-stays-in-its-buffer
+  (begin
+    (test.assert-i64-eq (buffer-lanes 0 16) 16 "all")
+    (test.assert-i64-eq (buffer-lanes 12 4) 4 "last part")
+    (test.assert-i64-eq (buffer-lanes 13 4) 0 "past the end")
+    (test.assert-i64-eq (buffer-lanes -1 4) 0 "before the start")
+    (test.assert-i64-eq (buffer-lanes 0 0) 0 "no lanes")
+    (test.assert-i64-eq (buffer-lanes 9223372036854775807 4) 0 "far away")))
+
 ;; 16 checked elements of 24 bytes from index %5 on, in the lanes of mask %9.
 (define (enum-gang) : checked.CheckedAccess
   (let
