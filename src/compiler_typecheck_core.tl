@@ -54282,7 +54282,9 @@
     (tc-nominal-cache-state-data (tc-job-state-nominal-cache state)).name-types-address
     TcNameTypeTable))
 
-;; No answer enters or leaves the table while a splice adds its declarations.
+;; Paused while a splice adds its declarations. A lazy import recorded meanwhile
+;; ends the pause, but it moves the resolution generation too, so no answer from
+;; before it is used again.
 (define (tc-name-type-table-pause! [state : TcJobState] [paused : bool]) : unit
   (unsafe
     (set! (deref (tc-name-type-table state)).paused paused)))
@@ -110992,18 +110994,14 @@
     [(Some known) (tc-arena-store-copy-type? ctx known Nil)]
     [(No) false]))
 
-;; The syntactically known type of the slot a store writes: the field of a
-;; struct place, the element of an array place (`kind` 1), the contents of a
-;; box place or the referent of a reference place (`kind` 2), or the place
-;; itself (`kind` 0).
 ;; The source node under span and expansion wrappers, which typing and the
 ;; summary both reach from a stored value.
 (define (tc-arena-store-node [ctx : TcContext] [id : i64]) : i64
   (tc-context-semantic-id ctx id))
 
 ;; `tc-arena-store-node` of `id`, or -1 for no node (a negative `id`) and for
-;; one a macro built without a source span: calls through those are not
-;; followed to their callers.
+;; one a macro built without a source span. For -1 nothing is noted, and a call
+;; is checked where it stands, against every function its callee may be.
 (define (tc-arena-store-spanned-node [ctx : TcContext] [id : i64]) : i64
   (cond
     [(< id 0) -1]
