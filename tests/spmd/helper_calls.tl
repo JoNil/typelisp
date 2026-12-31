@@ -1,4 +1,5 @@
-;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
+;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; takes in the helper's code.
 ;; Calls of out-of-line foreach helpers: in tail position of another helper, as
 ;; arguments of each other, and with uniforms passed on the stack beside varying
 ;; ones. `s` and the array live across all of them. `want` computes the same
@@ -33,7 +34,7 @@
   (foreach
     ([i : i64 0 n])
     (let
-      [_ (program-index)]
+      [_ (cfg call (program-index) 0)]
       (set!
         (array-ref out i)
         (nine

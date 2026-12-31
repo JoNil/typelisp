@@ -118,48 +118,60 @@ file c420_reject_struct_slice.tl
 end-file
 
 # &mut Slice stores, plain and masked
-case c420-helper-slice-store
+case c420-helper-slice-store-{{each}}
 source tests/spmd/c420_helper_slice_store.tl
+each gangs call
+args --cfg {{each}}
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
 # & Slice loads, plain and masked
-case c420-helper-slice-load
+case c420-helper-slice-load-{{each}}
 source tests/spmd/c420_helper_slice_load.tl
+each gangs call
+args --cfg {{each}}
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
 # two slices in one call
-case c420-helper-two-slices
+case c420-helper-two-slices-{{each}}
 source tests/spmd/c420_helper_two_slices.tl
+each gangs call
+args --cfg {{each}}
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
 # slices that arrive on the stack
-case c420-helper-stack-words
+case c420-helper-stack-words-{{each}}
 source tests/spmd/c420_helper_stack_words.tl
+each gangs call
+args --cfg {{each}}
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
 # uniform floats between slices
-case c420-helper-floats
+case c420-helper-floats-{{each}}
 source tests/spmd/c420_helper_floats.tl
+each gangs call
+args --cfg {{each}}
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
 # structs by value: one word, two words, in memory, a slice view
-case c420-helper-aggregates
+case c420-helper-aggregates-{{each}}
 source tests/spmd/c420_helper_aggregates.tl
+each gangs call
+args --cfg {{each}}
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
@@ -168,6 +180,7 @@ exit 42
 # The helpers above stay out of line at every level, so the cases test the call.
 case c420-helper-slice-store-call
 source tests/spmd/c420_helper_slice_store.tl
+args --cfg call
 opt 0 2
 mode sse2 avx2 avx512
 do compile
@@ -175,6 +188,7 @@ match call .*__tl_spmd_ret_varying_
 
 case c420-helper-slice-load-call
 source tests/spmd/c420_helper_slice_load.tl
+args --cfg call
 opt 0 2
 mode sse2 avx2 avx512
 do compile
@@ -182,6 +196,7 @@ match call .*__tl_spmd_ret_varying_
 
 case c420-helper-two-slices-call
 source tests/spmd/c420_helper_two_slices.tl
+args --cfg call
 opt 0 2
 mode sse2 avx2 avx512
 do compile
@@ -189,6 +204,7 @@ match call .*__tl_spmd_ret_varying_
 
 case c420-helper-stack-words-call
 source tests/spmd/c420_helper_stack_words.tl
+args --cfg call
 opt 0 2
 mode sse2 avx2 avx512
 do compile
@@ -196,6 +212,7 @@ match call .*__tl_spmd_ret_varying_
 
 case c420-helper-floats-call
 source tests/spmd/c420_helper_floats.tl
+args --cfg call
 opt 0 2
 mode sse2 avx2 avx512
 do compile
@@ -203,6 +220,7 @@ match call .*__tl_spmd_ret_varying_
 
 case c420-helper-aggregates-call
 source tests/spmd/c420_helper_aggregates.tl
+args --cfg call
 opt 0 2
 mode sse2 avx2 avx512
 do compile

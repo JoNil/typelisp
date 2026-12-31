@@ -3,8 +3,10 @@ target -
 
 # Helper calls in tail position, as arguments of each other, and with uniforms
 # in registers and on the stack.
-case helper-calls-run
+case helper-calls-run-{{each}}
 source tests/spmd/helper_calls.tl
+each gangs call
+args --cfg {{each}}
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
@@ -12,8 +14,10 @@ exit 42
 
 # Varying values and lane masks live across helper calls, more than there are
 # registers, in the foreach body and in a helper.
-case helper-live-values-run
+case helper-live-values-run-{{each}}
 source tests/spmd/helper_live_values.tl
+each gangs call
+args --cfg {{each}}
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
@@ -21,8 +25,10 @@ exit 42
 
 # The same with f32 and f64 lanes and lane masks as arguments and results. An
 # argument in a scratch register must outlive the reload of the other ones.
-case helper-float-lanes-run
+case helper-float-lanes-run-{{each}}
 source tests/spmd/helper_float_lanes.tl
+each gangs call
+args --cfg {{each}}
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
@@ -42,7 +48,7 @@ case helper-float-lanes-typed
 source tests/spmd/helper_float_lanes.tl
 opt 0 2
 mode sse2 avx2 avx512
-args --debug
+args --debug --cfg call
 in fn _tl___tl_spmd_ret_varying___tl_lambda_helper_float_lanes_fill_f64_0
 contains call _tl___tl_spmd_ret_mask_
 contains .Lmir_fn_end
@@ -55,7 +61,7 @@ case vector-helper-typed
 source tests/spmd/helper_calls.tl
 opt 0 1 2 s
 mode sse2 avx2 avx512
-args --debug
+args --debug --cfg call
 in fn _tl___tl_spmd_ret_varying___tl_lambda_helper_calls_fill_0
 match (movdqu|movups|vmovdqu|vmovups) 16\(%r10\), %xmm|vmovdqu 32\(%r10\), %ymm|vmovdqu64 64\(%r10\), %zmm
 not-contains vzeroupper
@@ -66,7 +72,7 @@ case vector-helper-call-typed
 source tests/spmd/helper_live_values.tl
 opt 0 1 2 s
 mode sse2 avx2 avx512
-args --debug
+args --debug --cfg call
 in fn _tl_helper_live_values_step
 match leaq [0-9]*\(%rsp\), %r10
 contains call _tl___tl_spmd_ret_varying_
@@ -173,8 +179,10 @@ sh simd_execute {{mode}} "{{dir}}/app/target/dev/app{{exe}}"; test "$?" = 42
 
 # Helpers with lanes of every integer width, f32 and bool, on typed MIR. The loop over i64
 # calls them; the others take in their code.
-case helper-lane-types-run
+case helper-lane-types-run-{{each}}
 source tests/spmd/helper_lane_types.tl
+each gangs call
+args --cfg {{each}}
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
@@ -184,7 +192,7 @@ case helper-lane-types-typed
 source tests/spmd/helper_lane_types.tl
 opt 0 2
 mode avx2 avx512
-args --debug
+args --debug --cfg call
 in fn _tl_helper_lane_types_kernel_i8
 contains foreach_gang_ready
 contains .Lmir_fn_end

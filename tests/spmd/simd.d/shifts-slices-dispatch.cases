@@ -369,6 +369,7 @@ stderr empty
 
 case private-uniform-call-clamp
 source tests/spmd/private_uniform_call_clamp.tl
+args --cfg call
 do link-run
 mode scalar avx2 avx512
 opt 0 1 2

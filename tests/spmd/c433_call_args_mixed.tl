@@ -1,4 +1,5 @@
-;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
+;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; takes in the helper's code.
 ;; Nine uniform floats and nine uniform integers share a call with varying floats
 ;; and integers (#12513). `o` hands its arguments to `g` in another order. `main`
 ;; holds the expected values.
@@ -168,7 +169,7 @@
   (foreach
     ([i : i64 0 n])
     (let
-      [_ (program-index)]
+      [_ (cfg call (program-index) 0)]
       (set!
         (array-ref z i)
         (o

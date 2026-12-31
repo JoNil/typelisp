@@ -1,4 +1,5 @@
-;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
+;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; takes in the helper's code.
 (import stdlib.math)
 
 (define (fill
@@ -8,7 +9,7 @@
   (foreach
     ([i : i64 0 n])
     (let
-      [_ (program-index)]
+      [_ (cfg call (program-index) 0)]
       (set! (array-ref out i) (math.f64-clamp (array-ref xs i) -3.0 3.0)))))
 
 (define (main) : i64

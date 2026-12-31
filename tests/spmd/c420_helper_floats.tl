@@ -1,4 +1,5 @@
-;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
+;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; takes in the helper's code.
 ;; Uniform floats and slices share one foreach helper call (#12477).
 (define (put
   [x : f64]
@@ -22,7 +23,7 @@
     (foreach
       ([i : i64 0 n])
       (let
-        [_ (program-index)]
+        [_ (cfg call (program-index) 0)]
         (put x a y b z i (array-ref b i))))))
 
 (define (masked [a : (&mut (Slice f64))] [b : (& (Slice f64))] [n : i64]) : unit
@@ -33,7 +34,7 @@
     (foreach
       ([i : i64 0 n])
       (let
-        [_ (program-index)]
+        [_ (cfg call (program-index) 0)]
         (if (< i 9)
           (put x a y b z i (array-ref b i))
           unit)))))

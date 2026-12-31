@@ -1,4 +1,5 @@
-;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
+;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; takes in the helper's code.
 ;; Out-of-line foreach helpers store through a (&mut (Slice T)) parameter, in the
 ;; plain body and under a masked `if` (#12477). A slice reference takes two
 ;; argument words. Elements outside the written range must stay zero.
@@ -9,14 +10,14 @@
   (foreach
     ([i : i64 0 n])
     (let
-      [_ (program-index)]
+      [_ (cfg call (program-index) 0)]
       (put-i64 a i (array-ref b i)))))
 
 (define (masked-i64 [a : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
     (let
-      [_ (program-index)]
+      [_ (cfg call (program-index) 0)]
       (if (< i 9)
         (put-i64 a i (array-ref b i))
         unit))))
@@ -61,14 +62,14 @@
   (foreach
     ([i : i64 0 n])
     (let
-      [_ (program-index)]
+      [_ (cfg call (program-index) 0)]
       (put-f64 a i (array-ref b i)))))
 
 (define (masked-f64 [a : (&mut (Slice f64))] [b : (& (Slice f64))] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
     (let
-      [_ (program-index)]
+      [_ (cfg call (program-index) 0)]
       (if (< i 9)
         (put-f64 a i (array-ref b i))
         unit))))

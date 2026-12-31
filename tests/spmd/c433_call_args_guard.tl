@@ -1,4 +1,5 @@
-;; A loop that names its lane calls its helper. Another loop may take in the helper's code.
+;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; takes in the helper's code.
 ;; The varying index that guards a store is an argument beside eight uniform
 ;; floats. A lost index made the store run past the end of `out` (#12513).
 (define (store
@@ -50,7 +51,7 @@
     (foreach
       ([i : i64 0 n])
       (let
-        [_ (program-index)]
+        [_ (cfg call (program-index) 0)]
         (forward out len a b c d e f g h i (array-ref x i))))))
 
 (define (main) : i64
