@@ -4928,7 +4928,7 @@
         [floor-before : i64
           (compiler_load.compiler-load-session-intern-floor-value)]
         [_ephemeral : i64 (ci.intern "cache/ephemeral_edit_ident")]
-        [cfgs : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
+        [cfgs (sym_i64_env.sym-i64-empty)]
         [_prog-key : compiler_load.CompilerLoadProgramCacheKey
           (compiler_load.compiler-load-program-cache-key-id
             CompilerLoadProgramEmbedded
