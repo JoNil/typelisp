@@ -28028,7 +28028,8 @@
 ;;      `r` (`lower-snapshot-writes-root?`), and the function body contains no
 ;;      `ptr-addr-of`. Safe code can change a local only by naming it in a
 ;;      writing position: `set!`, `replace!`, a store, push or take into its
-;;      places and `(&mut r ...)`; call-site auto-borrowing is immutable, and
+;;      places, `(&mut r ...)` and a builtin that borrows its operand mutably
+;;      (`lower-place-write`); call-site auto-borrowing is immutable, and
 ;;      closures capture by value (SPEC 3.4, 3.10, 4.x). A read of `r` changes
 ;;      nothing. The one unnamed alias of a local is a raw address, excluded
 ;;      per body.
@@ -28038,6 +28039,70 @@
 ;; The scans are bounded; exhausting the budget answers "not proven".
 (define lower-snapshot-scan-budget : i64
   4096)
+
+;; What evaluating one expression writes itself, apart from its operands. A
+;; mutable borrow or an exposed address counts as a write of its place.
+(defenum LowerPlaceWrite
+  (None)
+  ;; The variable of this name.
+  (Name i64)
+  ;; The place this operand names.
+  (Place i64)
+  ;; The storage behind the box or reference this operand names, which keeps
+  ;; its own value.
+  (Behind i64)
+  ;; State the form binds or updates itself, which no operand shows.
+  (Hidden))
+
+;; The one classification of writing forms, which every scan for writes reads.
+;; It names every form, so a new one does not compile until it is classified.
+(define (lower-place-write
+  [ctx : (& tc_core.TcContext)]
+  [expr : (& ast.AstExpr)]) : LowerPlaceWrite
+  (match expr
+    [(Set name _) (Name name)]
+    [(or (Replace place _) (StructSet place _ _) (ArraySet place _ _)
+         (ArrayTake place _ _) (ArrayPush place _) (PtrAddrOf place)
+         (Borrow true _ place))
+      (Place place)]
+    [(or (BoxSet place _) (BoxTake place)) (Behind place)]
+    [(ArrayData place)
+      (if (lower-array-data-no-local-address? ctx place)
+        (None)
+        (Place place))]
+    ;; A builtin such as `slice-mut-view` borrows its operand as `(&mut ...)`
+    ;; does. Any other call takes values and shared borrows.
+    [(Call callee args)
+      (match (ast.ast-expr-segment-bases-get-unspanned
+        (tc_core.tc-context-expr-bases (deref ctx))
+        callee)
+        [(Var head)
+          (if (and (> args.len 0) (tc_core.tc-call-head-borrows-mutably? head))
+            (Place (ast.ast-expr-list-get args 0 -1))
+            (None))]
+        [_ (None)])]
+    [(or (Foreach _) (ForeachActive _ _) (SpmdReduce _) (SpmdScan _)
+         (SpmdCompact _) (WithResource _) (ForOwnedState _) (ForOwnedStep _))
+      (Hidden)]
+    ;; A raw pointer or a system call reaches a local only through an address,
+    ;; whose taking is the write above.
+    [(or (PtrWrite _ _) (Syscall _)) (None)]
+    [(or (Spanned _ _) (Literal _) (Var _) (Binary _ _ _) (Unary _ _) (If _ _ _)
+         (Let _) (Lambda _) (Tuple _) (TupleRef _ _) (Array _) (DynArray _)
+         (FixedMakeArray _ _) (MakeArray _ _) (MakeArrayUninit _ _)
+         (ArrayRef _ _) (StringRef _ _) (While _ _) (Begin _) (Unsafe _)
+         (Ann _ _) (Cast _ _) (Borrow false _ _) (Match _) (SpmdBroadcast _ _)
+         (SpmdShuffle _ _) (SpmdProgramIndex) (SpmdProgramCount) (StructGet _ _)
+         (WithRegion _ _) (WithEscape _ _) (WithScratch _) (InArena _ _) (Box _)
+         (BoxGet _) (TypeLiteral _) (Comptime _) (Quote _) (Quasiquote _)
+         (Unquote _) (UnquoteSplicing _) (BracketClause _) (Try _) (Return _)
+         (Break) (Continue) (PtrNull _) (PtrNullCheck _) (PtrRead _)
+         (PtrOffset _ _) (PtrCast _ _) (PtrToInt _) (IntToPtr _ _)
+         (StringData _) (StringFromBytes _ _) (BinaryData _) (ProgramArgc)
+         (ProgramArgv) (ProgramEnvp) (CpuIdEax _ _) (CpuIdEbx _ _)
+         (CpuIdEcx _ _) (CpuIdEdx _ _) (Xgetbv _) (MacroExpansion _ _ _)
+         (LaneValue _) (CloneOut _ _))
+      (None)]))
 
 (define (lower-snapshot-effect-free?
   [ctx : tc_core.TcContext]
@@ -28134,34 +28199,6 @@
           (match (& expr)
             ;; A read of `r` leaves it unchanged.
             [(ast.AstExpr.Var _) false]
-            [(ast.AstExpr.Set name value)
-              (or
-                (lower-snapshot-name-may-denote-root? (& ctx) name root)
-                (lower-snapshot-writes-root?
-                  ctx
-                  type-env
-                  value
-                  root
-                  budget
-                  moved?))]
-            [(or (ast.AstExpr.Replace place-box _)
-                 (ast.AstExpr.StructSet place-box _ _)
-                 (ast.AstExpr.ArraySet place-box _ _)
-                 (ast.AstExpr.ArrayTake place-box _ _)
-                 (ast.AstExpr.ArrayPush place-box _)
-                 (ast.AstExpr.BoxSet place-box _)
-                 (ast.AstExpr.BoxTake place-box)
-                 (ast.AstExpr.PtrAddrOf place-box))
-              (or
-                (lower-snapshot-place-roots-at? ctx type-env place-box root)
-                (lower-snapshot-writes-root-children?
-                  ctx
-                  type-env
-                  (ast.ast-expr-ref-child-ids (& expr))
-                  0
-                  root
-                  budget
-                  moved?))]
             [(ast.AstExpr.PtrRead p)
               (lower-snapshot-writes-root?
                 ctx
@@ -28170,33 +28207,26 @@
                 root
                 budget
                 moved?)]
-            [(ast.AstExpr.ArrayData p)
+            [_
               (or
-                (and
-                  (not (lower-array-data-no-local-address? (& ctx) p))
-                  (lower-snapshot-place-roots-at? ctx type-env p root))
-                (lower-snapshot-writes-root? ctx type-env p root budget moved?))]
-            [(ast.AstExpr.Borrow mutable? _ place-box)
-              (or
-                (and
-                  mutable?
-                  (lower-snapshot-place-roots-at? ctx type-env place-box root))
-                (lower-snapshot-writes-root?
-                  ctx
-                  type-env
-                  place-box
-                  root
-                  budget
-                  moved?))]
-            ;; Forms that bind or update state through payload fields other
-            ;; than expression children are not decomposed.
-            [(ast.AstExpr.Foreach _) true]
-            [(ast.AstExpr.SpmdReduce _) true]
-            [(ast.AstExpr.SpmdScan _) true]
-            [(ast.AstExpr.SpmdCompact _) true]
-            [(ast.AstExpr.WithResource _)
-              (or
-                (not moved?)
+                (match (lower-place-write (& ctx) (& expr))
+                  [(None) false]
+                  [(Name name)
+                    (lower-snapshot-name-may-denote-root? (& ctx) name root)]
+                  [(or (Place place) (Behind place))
+                    (lower-snapshot-place-roots-at? ctx type-env place root)]
+                  ;; Forms that bind or update state through payload fields
+                  ;; other than expression children are not decomposed.
+                  [(Hidden)
+                    (match (& expr)
+                      [(ast.AstExpr.WithResource _) (not moved?)]
+                      ;; A `for` over an owned array assigns only its hidden
+                      ;; state, a `foreach-active` only its own lane name.
+                      [(or (ast.AstExpr.ForOwnedState _)
+                           (ast.AstExpr.ForOwnedStep _)
+                           (ast.AstExpr.ForeachActive _ _))
+                        false]
+                      [_ true])])
                 (lower-snapshot-writes-root-children?
                   ctx
                   type-env
@@ -28204,18 +28234,7 @@
                   0
                   root
                   budget
-                  moved?))]
-            ;; A `for` over an owned array (`ForOwnedState`, `ForOwnedStep`)
-            ;; assigns only its hidden state.
-            [_
-              (lower-snapshot-writes-root-children?
-                ctx
-                type-env
-                (ast.ast-expr-child-ids expr)
-                0
-                root
-                budget
-                moved?)]))))))
+                  moved?))]))))))
 
 ;; Whether the place at `place-box` is storage of `root`: a name that may
 ;; denote it, through inline projections. A place reached through a
@@ -28499,8 +28518,9 @@
 ;; The set of names a function body may write through: every name mentioned in
 ;; the place operand of a place-writing form. The forms are `set!` (its target
 ;; name), `set!` of a field or element, `replace!`, box stores and takes,
-;; dynamic-array push/take, `(&mut place)` and `ptr-addr-of` (whose address
-;; could be written through). Any form not known to be write-free counts every
+;; dynamic-array push/take, `(&mut place)`, a builtin that borrows its operand
+;; mutably and `ptr-addr-of` (whose address could be written through):
+;; `lower-place-write`. Any form not known to be write-free counts every
 ;; name mentioned inside it as written. Safe code writes a binding's storage
 ;; only through such a form naming it, or through a raw address, which the
 ;; raw-address proof excludes separately; call-site auto-borrowing is
@@ -28929,6 +28949,14 @@
             (lower-body-proof-node-id! ctx right ce cl cw scan)))]
       [(ast.AstExpr.Call callee args)
         (unless
+          count-mentions?
+          (match (lower-place-write (& ctx) expr)
+            [(Place place)
+              (unless
+                (lower-written-roots-note-mentions-id! ctx place scan)
+                (return false))]
+            [_ unit]))
+        (unless
           (lower-body-proof-node-id! ctx callee ce cl cw scan)
           (return false))
         (for [index (iterator.range 0 args.len)]
@@ -28990,7 +29018,13 @@
            (ast.AstExpr.CpuIdEcx _ _) (ast.AstExpr.CpuIdEdx _ _)
            (ast.AstExpr.Xgetbv _) (ast.AstExpr.WithResource _))
         (set! cw (CountMentions))]
-      [_ unit])
+      [_
+        (match (lower-place-write (& ctx) expr)
+          [(None) unit]
+          [(Name name) (lower-body-proof-note-name! ctx name scan)]
+          [(or (Place place) (Behind place))
+            (unless count-mentions? (set! write-place place))]
+          [(Hidden) (set! cw (CountMentions))])])
     (when
       (and
         (>= write-place 0)
@@ -30204,22 +30238,14 @@
       [_
         (let
           [own : i64
-            (match (& expr)
-              [(Set target-name _)
+            (match (lower-place-write (& ctx) (& expr))
+              [(None) 0]
+              [(Name target-name)
                 (lower-call-arg-name-write-code name target-name)]
-              [(or (Replace place-box _) (StructSet place-box _ _)
-                   (ArraySet place-box _ _) (ArrayPush place-box _)
-                   (ArrayTake place-box _ _) (PtrAddrOf place-box))
+              [(Place place-box)
                 (lower-call-arg-place-write-code ctx name place-box)]
-              [(ArrayData place-box)
-                (if (lower-array-data-no-local-address? (& ctx) place-box)
-                  0
-                  (lower-call-arg-place-write-code ctx name place-box))]
-              [(Borrow mutable _ place-box)
-                (if mutable
-                  (lower-call-arg-place-write-code ctx name place-box)
-                  0)]
-              [_ 0])]
+              [(Behind _) 1]
+              [(Hidden) 0])]
           (if (= own 2)
             2
             (let
@@ -47765,26 +47791,12 @@
                               in-call?
                               budget
                               child-ids))))]
-                    [(or (ast.AstExpr.Replace place _)
-                         (ast.AstExpr.StructSet place _ _)
-                         (ast.AstExpr.ArraySet place _ _)
-                         (ast.AstExpr.ArrayTake place _ _)
-                         (ast.AstExpr.ArrayPush place _)
-                         (ast.AstExpr.BoxSet place _)
-                         (ast.AstExpr.BoxTake place)
-                         (ast.AstExpr.PtrAddrOf place)
-                         (ast.AstExpr.Borrow _ _ place))
+                    ;; A borrow can read the binding after a later write.
+                    [(ast.AstExpr.Borrow false _ place)
                       (when
                         (lower-alias-place-roots-at? proof place)
                         (return -1))
                       (set! writes? true)]
-                    [(ast.AstExpr.ArrayData place)
-                      (unless
-                        (lower-array-data-no-local-address? (& proof.ctx) place)
-                        (when
-                          (lower-alias-place-roots-at? proof place)
-                          (return -1))
-                        (set! writes? true))]
                     [(or (ast.AstExpr.PtrWrite _ _) (ast.AstExpr.Call _ _)
                          (ast.AstExpr.Syscall _))
                       (set! children-in-call? true)
@@ -47897,13 +47909,15 @@
                     [(ast.AstExpr.Lambda _)
                       (set! children-in-call? true)
                       (set! captures? true)]
-                    [(or (ast.AstExpr.Foreach _) (ast.AstExpr.SpmdReduce _)
-                         (ast.AstExpr.SpmdScan _) (ast.AstExpr.SpmdCompact _)
-                         (ast.AstExpr.WithResource _)
-                         (ast.AstExpr.ForOwnedState _)
-                         (ast.AstExpr.ForOwnedStep _))
-                      (return -1)]
-                    [_ unit])
+                    [_
+                      (match (lower-place-write (& proof.ctx) (& expr))
+                        [(None) unit]
+                        [(or (Place place) (Behind place))
+                          (when
+                            (lower-alias-place-roots-at? proof place)
+                            (return -1))
+                          (set! writes? true)]
+                        [(or (Name _) (Hidden)) (return -1)])])
                   (let
                     [start : i64 child-ids.len]
                     (ast.ast-expr-ref-child-ids-into! (& expr) child-ids)
