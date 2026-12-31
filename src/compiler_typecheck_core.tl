@@ -81472,6 +81472,20 @@
               (& (tc-context-expr-get ctx init))))])]
     [_ false]))
 
+;; Whether local `name` of type `ty` is a Copy handle tracked as an owner, an
+;; arena owner of the bare `Arena` type or a phase token: a read of it whole
+;; moves it (`TypedBinderKind.Affine`).
+(define (tc-selected-affine-binding?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [ty : (& ast.AstType)]) : bool
+  (or
+    (and (tc-move-arena-owner-local? env name) (tc-type-copyable-ref? ctx ty))
+    (match (tc-arena-phase-token-region-active env name)
+      [(TcMaybeNameId.Some _) true]
+      [(TcMaybeNameId.No) false])))
+
 ;; A binding's initialization: its binder noted and an `Initialize` of it from
 ;; `init`, typed unit; or, for a diverging initializer, `init` itself, typed
 ;; Never, whose caller ends its sequence there.
@@ -81618,22 +81632,22 @@
                                   ctx
                                   (deref (& binding-ty)))))
                               typed.TypedBinderKind.Local
-                              (typed.TypedBinderKind.MoveAwareOwner cleanup))]
+                              (typed.TypedBinderKind.MoveAwareOwner
+                                cleanup
+                                (tc-selected-affine-binding?
+                                  ctx
+                                  env
+                                  name
+                                  (& binding-ty))))]
                           [with? (typed.TypedBinderKind.WithOwner cleanup)]
                           [owner?
                             (typed.TypedBinderKind.Owner
                               (tc-whole-cleanup-owner-type? ctx (& binding-ty)))]
-                          [(let
-                              [ty : ast.AstType binding-ty]
-                              (or
-                                (and
-                                  (tc-move-arena-owner-local? env name)
-                                  (tc-type-copyable? ctx ty))
-                                (match (tc-arena-phase-token-region-active
-                                  env
-                                  name)
-                                  [(TcMaybeNameId.Some _) true]
-                                  [(TcMaybeNameId.No) false])))
+                          [(tc-selected-affine-binding?
+                              ctx
+                              env
+                              name
+                              (& binding-ty))
                             typed.TypedBinderKind.Affine]
                           [else typed.TypedBinderKind.Local])
                         (& source))))
@@ -165545,7 +165559,7 @@
                     (tc-selected-i64s-push! (&mut binders) index)
                     (tc-selected-i64s-push! (&mut globals) global.index))]
                 [(or (typed.TypedBinderKind.WithOwner cleanup)
-                     (typed.TypedBinderKind.MoveAwareOwner cleanup))
+                     (typed.TypedBinderKind.MoveAwareOwner cleanup _))
                   (when
                     (!= cleanup -1)
                     (tc-selected-i64s-push! (&mut owners) index)
@@ -166572,7 +166586,7 @@
           [named : i64
             (match (& binder.kind)
               [(or (typed.TypedBinderKind.WithOwner cleanup)
-                   (typed.TypedBinderKind.MoveAwareOwner cleanup))
+                   (typed.TypedBinderKind.MoveAwareOwner cleanup _))
                 (if (< cleanup 0)
                   -1
                   (tc-flow-function
