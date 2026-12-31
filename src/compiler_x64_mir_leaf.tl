@@ -21441,10 +21441,32 @@
       (set! r (array-ref up r)))
     r))
 
-;; Fill `order` (and its inverse `pos`) with the layout of `seq`: frameless
-;; blocks first, then the framed ones from `entry` on. The Win64 unwind range
-;; covers those, and --debug rows and an anchored frame hold from the prologue
-;; on. Returns `LeafCtx.flow`.
+;; Fill `order` (and its inverse `pos`) with IR order, but the frameless blocks
+;; of a wrapped function first, then the framed ones from `entry` on: the
+;; Win64 unwind range covers those, --debug rows and an anchored frame hold from
+;; the prologue on, and the trampolines behind the last block have the frame.
+(define (ir-order!
+  [group : (& (__tl_dyn-array i64))]
+  [entry : i64]
+  [order : (&mut (__tl_dyn-array i64))]
+  [pos : (&mut (__tl_dyn-array i64))]) : unit
+  (let
+    [w : i64 0]
+    (for [r (it.range 0 (pick (> (array-length group) 0) 3 1))]
+      (for [b (it.range 0 (array-length (deref order)))]
+        (when
+          (=
+            r
+            (cond
+              [(or (= (array-length group) 0) (= (array-ref group b) 0)) 0]
+              [(= b entry) 1]
+              [else 2]))
+          (set! (array-ref order w) b)
+          (set! (array-ref pos b) w)
+          (+= w 1))))))
+
+;; Fill `order` (and its inverse `pos`) with the layout of `seq`, its regions as
+;; in `ir-order!`. Returns `LeafCtx.flow`.
 (define (layout-blocks-core!
   [seq : (& ir.CompilerIrBlockSeq)]
   [group : (& (__tl_dyn-array i64))]
@@ -21458,9 +21480,7 @@
   (let
     [n : i64 seq.len]
     [wrapped? : bool (> (array-length group) 0)]
-    (for [b (it.range 0 n)]
-      (set! (array-ref order b) b)
-      (set! (array-ref pos b) b))
+    (ir-order! group entry order pos)
     (when (< n 3) (return (__tl_make-array i64 0)))
     (let
       [f : Flow (flow-new seq void lbls cold-arm)]
@@ -21580,9 +21600,7 @@
     [void : (__tl_dyn-array bool) (__tl_make-array bool n)]
     (when
       (bs.compiler-backend-state-unoptimized? pi.backend-state)
-      (for [b (it.range 0 seq.len)]
-        (set! (array-ref ctx.order b) b)
-        (set! (array-ref ctx.pos b) b))
+      (ir-order! (& ctx.wr.group) ctx.wr.entry (&mut ctx.order) (&mut ctx.pos))
       (return unit))
     (for [bi (it.range 0 n)]
       (set!

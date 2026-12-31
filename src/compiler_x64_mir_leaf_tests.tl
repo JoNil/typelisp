@@ -3876,6 +3876,24 @@
         "the likelier arm falls into the join"))))
 
 (test
+  mir-block-layout-ir-order-keeps-frameless-blocks-first
+  ;; Blocks 1 and 3 run with the frame, entered at 3; 0, 2 and 4 without it.
+  (let
+    [order : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    [pos : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    [group : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    [want : (Array i64 5) (array 0 2 4 3 1)]
+    (for [b (iterator.range 0 5)]
+      (set! (array-ref group b) (% b 2)))
+    (mir_leaf.ir-order! (& group) 3 (&mut order) (&mut pos))
+    (for [p (iterator.range 0 5)]
+      (test.assert-i64-eq (array-ref order p) (array-ref want p) "region order")
+      (test.assert-i64-eq
+        (array-ref pos (array-ref order p))
+        p
+        "pos is the inverse of order"))))
+
+(test
   mir-block-layout-sinks-noreturn-block
   ;; A loop body ending in a `never` call branches nowhere: it is terminated,
   ;; so the function is laid out, and the cold block sinks to the end.
