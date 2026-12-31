@@ -1,8 +1,10 @@
 ;; compiler_backend_runtime_windows.tl - Windows backend runtime leaf emitter.
+(import compiler_abi as abi)
 (import compiler_backend_runtime_common as runtime_common)
-(import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_runtime_sanitize as sanitize)
+(import compiler_x64_mir_object as mir_obj)
 (import stdlib.str_cat_runtime as str_cat)
+(import stdlib.text_buf)
 
 (define (compiler-backend-current-arena-load [dst : String]) : String
   (str_cat.str-cat "    movq %gs:0x28, " dst "\n"))
@@ -83,29 +85,126 @@ tl_profile_main_counters:
       (sanitize.runtime-sanitize-data data)
       data)))
 
-(define (compiler-backend-runtime-windows-stack-probe) : String
-  ;; Two saved registers and the return address separate us from the caller's RSP.
-  "    .globl __chkstk
-__chkstk:
-    pushq %rcx
-    pushq %rax
-    movq %rax, %rcx
-    leaq 24(%rsp), %rax
-.L_tl_ck_loop:
-    cmpq $4096, %rcx
-    jb .L_tl_ck_done
-    subq $4096, %rax
-    movb $0, (%rax)
-    subq $4096, %rcx
-    jmp .L_tl_ck_loop
-.L_tl_ck_done:
-    subq %rcx, %rax
-    movb $0, (%rax)
-    popq %rax
-    popq %rcx
-    ret
+;; One instruction of a runtime function: `src` is its first source or its
+;; memory base.
+(define (runtime-instr!
+  [b : (&mut mir_obj.MirFnBuilder)]
+  [op : i64]
+  [width : i64]
+  [cc : i64]
+  [dst : i64]
+  [src : i64]
+  [imm : i64]) : unit
+  (mir_obj.mir-fn-builder-push-instr!
+    b
+    op
+    width
+    cc
+    dst
+    src
+    mir_obj.mir-no-reg
+    0
+    0
+    imm))
 
-")
+;; `__chkstk` touches every page of the %rax bytes below its caller's %rsp.
+;; Callers keep %rax and the argument registers live across it, so it saves the
+;; two registers it uses and writes no other.
+(define (compiler-backend-runtime-windows-commit-stack-probe!
+  [sink : mir_obj.MirDataSinkHandle]
+  [function-section : bool]) : unit
+  (let
+    [b (mir_obj.mir-fn-builder-with-capacity 19)]
+    [rax abi.compiler-reg-id-rax]
+    [rcx abi.compiler-reg-id-rcx]
+    [no-reg mir_obj.mir-no-reg]
+    [page : i64 4096]
+    [below : i64 2]
+    [loop-block : i64 1]
+    [done-block : i64 3]
+    [loop-name (mir_obj.mir-fn-builder-intern-sym! (&mut b) ".L_tl_ck_loop")]
+    [done-name (mir_obj.mir-fn-builder-intern-sym! (&mut b) ".L_tl_ck_done")]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (runtime-instr! (&mut b) mir_obj.mir-op-push-r 8 0 0 rcx 0)
+    (runtime-instr! (&mut b) mir_obj.mir-op-push-r 8 0 0 rax 0)
+    (runtime-instr! (&mut b) mir_obj.mir-op-mov-rr 8 0 rcx rax 0)
+    ;; Two saved registers and the return address separate us from the caller's
+    ;; %rsp.
+    (runtime-instr!
+      (&mut b)
+      mir_obj.mir-op-lea-idx
+      8
+      0
+      rax
+      abi.compiler-reg-id-rsp
+      24)
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (runtime-instr!
+      (&mut b)
+      mir_obj.mir-op-blk-label
+      0
+      0
+      0
+      0
+      (bit-or (shl loop-name 20) loop-block))
+    (runtime-instr! (&mut b) mir_obj.mir-op-cmp-ri 8 0 0 rcx page)
+    (runtime-instr! (&mut b) mir_obj.mir-op-jcc 0 below 0 0 done-block)
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (runtime-instr!
+      (&mut b)
+      mir_obj.mir-op-alu-ri
+      8
+      mir_obj.mir-alu-sub
+      rax
+      0
+      page)
+    (runtime-instr! (&mut b) mir_obj.mir-op-store-i 1 0 no-reg rax 0)
+    (runtime-instr!
+      (&mut b)
+      mir_obj.mir-op-alu-ri
+      8
+      mir_obj.mir-alu-sub
+      rcx
+      0
+      page)
+    (runtime-instr! (&mut b) mir_obj.mir-op-jmp 0 0 0 0 loop-block)
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (runtime-instr!
+      (&mut b)
+      mir_obj.mir-op-blk-label
+      0
+      0
+      0
+      0
+      (bit-or (shl done-name 20) done-block))
+    (runtime-instr!
+      (&mut b)
+      mir_obj.mir-op-alu-rr
+      8
+      mir_obj.mir-alu-sub
+      rax
+      rcx
+      0)
+    (runtime-instr! (&mut b) mir_obj.mir-op-store-i 1 0 no-reg rax 0)
+    (runtime-instr! (&mut b) mir_obj.mir-op-pop-r 8 0 rax 0 0)
+    (runtime-instr! (&mut b) mir_obj.mir-op-pop-r 8 0 rcx 0 0)
+    (runtime-instr! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
+    (mir_obj.mir-fn-builder-commit!
+      sink
+      "__chkstk"
+      function-section
+      false
+      1
+      (& b))))
+
+;; An object that holds `text` and the stack probe.
+(define (compiler-backend-runtime-windows-stack-probe-unit
+  [text : String]
+  [function-section : bool]) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    (compiler-backend-runtime-windows-commit-stack-probe! sink function-section)
+    (mir_obj.mir-data-sink-finish sink (text_buf.append (text_buf.empty) text))))
 
 ;; The OS command line has at most 32767 UTF-16 code units. Its narrow UTF-8
 ;; copy plus 32768 pointers fits the 524288-byte boot pool. Decoding compacts
@@ -115,7 +214,6 @@ __chkstk:
   [init-null-arena : bool]
   [profile : bool]) : String
   (str_cat.str-cat
-    (compiler-backend-runtime-windows-stack-probe)
     "    .globl tl_setup_argv
 tl_setup_argv:
     pushq %rbp
@@ -1662,28 +1760,49 @@ tl_thread_entry_ptr:
 
 "))
 
-(define (compiler-backend-runtime-windows-backtrace-functions) : String
-  "    .globl tl_backtrace_map_begin
-tl_backtrace_map_begin:
-    leaq tl_backtrace_map_data_begin(%rip), %rax
-    ret
+(define (commit-address-getter!
+  [sink : mir_obj.MirDataSinkHandle]
+  [symbol : (& str)]
+  [data : (& str)]) : unit
+  (let
+    [b (mir_obj.mir-fn-builder-with-capacity 2)]
+    [data-sym (mir_obj.mir-fn-builder-intern-sym! (&mut b) data)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (runtime-instr!
+      (&mut b)
+      mir_obj.mir-op-lea-sym
+      8
+      0
+      abi.compiler-reg-id-rax
+      0
+      data-sym)
+    (runtime-instr! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
+    (mir_obj.mir-fn-builder-commit! sink symbol true false 1 (& b))))
 
-    .globl tl_backtrace_map_end
-tl_backtrace_map_end:
-    leaq tl_backtrace_map_data_end(%rip), %rax
-    ret
-
-    .globl tl_backtrace_string_begin
-tl_backtrace_string_begin:
-    leaq tl_backtrace_string_data_begin(%rip), %rax
-    ret
-
-    .globl tl_backtrace_string_end
-tl_backtrace_string_end:
-    leaq tl_backtrace_string_data_end(%rip), %rax
-    ret
-
-")
+;; The functions of an emitted runtime that are typed MIR. The rest is
+;; `compiler-backend-runtime-functions-for-executable`.
+(define (compiler-backend-runtime-windows-commit-functions!
+  [sink : mir_obj.MirDataSinkHandle]
+  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]) : unit
+  (when
+    features.backtrace
+    (commit-address-getter!
+      sink
+      "tl_backtrace_map_begin"
+      "tl_backtrace_map_data_begin")
+    (commit-address-getter!
+      sink
+      "tl_backtrace_map_end"
+      "tl_backtrace_map_data_end")
+    (commit-address-getter!
+      sink
+      "tl_backtrace_string_begin"
+      "tl_backtrace_string_data_begin")
+    (commit-address-getter!
+      sink
+      "tl_backtrace_string_end"
+      "tl_backtrace_string_data_end"))
+  (compiler-backend-runtime-windows-commit-stack-probe! sink true))
 
 ;; This is a standalone private runtime function body with its own Win64-local
 ;; volatile-register plan. Its XMM0-XMM3 uses cannot overlap allocator-assigned
@@ -2023,16 +2142,6 @@ tl_tlci_call_macro_entry:
     ret
 ")))
 
-(define (compiler-backend-runtime-bundle [marked? : bool] [text : String]) : String
-  (if marked?
-    (runtime_prune.optional-bundle text)
-    text))
-
-(define (compiler-backend-runtime-fragment [marked? : bool] [text : String]) : String
-  (if marked?
-    (runtime_prune.optional-fragment text)
-    text))
-
 (define (compiler-backend-runtime-global-alloc
   [features : (& runtime_common.CompilerBackendRuntimeFeatures)]) : String
   (if (and
@@ -2047,44 +2156,28 @@ tl_tlci_call_macro_entry:
 
 (define (compiler-backend-runtime-functions-for-executable
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
-  [closed : bool]
   [freestanding : bool]) : String
   (let
     [profile : bool features.profile]
     [arena-debug : bool features.arena-debug]
     [sanitize? : bool
       (runtime_common.compiler-backend-runtime-features-leaf? features 64)]
-    [plain? : bool (and closed (not (or profile arena-debug)))]
     [init-null-arena : bool (and freestanding (not arena-debug))]
     [debug-text : bool
       (runtime_common.compiler-backend-runtime-arena-debug-text? arena-debug)]
     (str_cat.str-cat
-      (compiler-backend-runtime-bundle
-        closed
-        (compiler-backend-runtime-memcpy-functions))
-      (compiler-backend-runtime-fragment
-        closed
-        (compiler-backend-runtime-memchr-functions))
-      (compiler-backend-runtime-bundle
-        closed
-        (compiler-backend-runtime-array-zero-functions))
-      (compiler-backend-runtime-fragment
-        closed
-        (compiler-backend-runtime-mem-fill8-functions))
-      (compiler-backend-runtime-fragment
-        closed
-        (compiler-backend-runtime-tlci-entry-functions))
+      (compiler-backend-runtime-memcpy-functions)
+      (compiler-backend-runtime-memchr-functions)
+      (compiler-backend-runtime-array-zero-functions)
+      (compiler-backend-runtime-mem-fill8-functions)
+      (compiler-backend-runtime-tlci-entry-functions)
       (if features.tlci-macro-entry
         (compiler-backend-runtime-tlci-macro-entry-functions)
         "")
-      (compiler-backend-runtime-bundle
-        (and plain? (not sanitize?))
-        (if sanitize?
-          (sanitize.runtime-sanitize-windows-arena
-            (compiler-backend-runtime-windows-arena-functions
-              profile
-              debug-text))
-          (compiler-backend-runtime-windows-arena-functions profile debug-text)))
+      (if sanitize?
+        (sanitize.runtime-sanitize-windows-arena
+          (compiler-backend-runtime-windows-arena-functions profile debug-text))
+        (compiler-backend-runtime-windows-arena-functions profile debug-text))
       (if profile
         (runtime_common.compiler-backend-runtime-profile-functions true)
         "")
@@ -2092,17 +2185,15 @@ tl_tlci_call_macro_entry:
         (runtime_common.compiler-backend-runtime-startup-profile-functions true)
         "")
       (if features.alloc
-        (compiler-backend-runtime-bundle
-          plain?
-          (str_cat.str-cat
-            (compiler-backend-runtime-windows-alloc-functions-base
-              profile
-              debug-text)
-            (compiler-backend-runtime-windows-aligned-alloc-functions-base
-              profile
-              debug-text)
-            (compiler-backend-runtime-windows-alloc-zeroed-functions profile)
-            (compiler-backend-runtime-windows-alloc-tail-functions profile)))
+        (str_cat.str-cat
+          (compiler-backend-runtime-windows-alloc-functions-base
+            profile
+            debug-text)
+          (compiler-backend-runtime-windows-aligned-alloc-functions-base
+            profile
+            debug-text)
+          (compiler-backend-runtime-windows-alloc-zeroed-functions profile)
+          (compiler-backend-runtime-windows-alloc-tail-functions profile))
         "")
       (compiler-backend-runtime-global-alloc features)
       (if features.region-mark
@@ -2118,18 +2209,13 @@ tl_tlci_call_macro_entry:
             profile
             debug-text))
         "")
-      (compiler-backend-runtime-fragment
-        closed
-        (compiler-backend-runtime-windows-thread-functions profile))
-      (if features.backtrace
-        (compiler-backend-runtime-windows-backtrace-functions)
-        "")
+      (compiler-backend-runtime-windows-thread-functions profile)
       (if freestanding
         (compiler-backend-runtime-windows-libc-shim-functions
           features.startup-profile
           init-null-arena
           profile)
-        (compiler-backend-runtime-windows-stack-probe)))))
+        ""))))
 
 (define (compiler-backend-runtime-externs
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]) : String

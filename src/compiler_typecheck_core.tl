@@ -31043,11 +31043,8 @@
   (module-id i64)
   (env TcTypeEnv))
 
-;; Value semantics matter here: every insert publishes a fresh right-sized array
-;; so a caller still holding the shorter cache never observes a later branch's
-;; entry (tc-check-decls-with-paths-in-module-env deliberately re-resolves from
-;; the pre-insert cache to obtain a second owned env). Inserts only happen on a
-;; miss, so the copy is bounded by the distinct module count, not program size.
+;; One entry per module whose view was built. An insert happens only on a miss
+;; and returns the grown cache, which its owner stores back.
 (defstruct TcModuleLocalEnvCache
   (slots (__tl_dyn-array TcModuleLocalEnvEntry))
   (len i64))
@@ -45897,7 +45894,7 @@
 
 (define (tc-hygiene-definition-env-id-inner
   [ctx : TcContext]
-  [module : String]
+  [module : (& str)]
   [module-id : i64]) : ResultTcEnv
   (let
     [state : TcMacroState (tc-context-macro-state ctx)]
@@ -64718,11 +64715,15 @@
               env
               (let
                 [n : i64 cache.len]
-                [src : (__tl_dyn-array TcModuleLocalEnvEntry) cache.slots]
-                [slots : (__tl_dyn-array TcModuleLocalEnvEntry)
-                  (__tl_make-array TcModuleLocalEnvEntry (+ n 1))]
-                (for [i (iterator.range 0 n)]
-                  (set! (array-ref slots i) (array-ref src i)))
+                [slots : (__tl_dyn-array TcModuleLocalEnvEntry) cache.slots]
+                (when
+                  (= n (array-length slots))
+                  (let
+                    [next : (__tl_dyn-array TcModuleLocalEnvEntry)
+                      (__tl_make-array TcModuleLocalEnvEntry (+ (* n 2) 4))]
+                    (for [i (iterator.range 0 n)]
+                      (set! (array-ref next i) (array-ref slots i)))
+                    (set! slots next)))
                 (set! (array-ref slots n) (TcModuleLocalEnvEntry module-id env))
                 (TcModuleLocalEnvCache slots (+ n 1))))))])))
 
@@ -97230,7 +97231,7 @@
       (array-ref tc-bare-variant-index-names ,name-id))
     (tc-bare-variant-declared-name? ,ctx ,name-id)))
 
-(define (tc-bare-variant-declared-name? [ctx : TcContext] [name-id : i64]) : bool
+(define (tc-bare-variant-index-ensure! [ctx : TcContext]) : unit
   (if (and
     tc-bare-variant-index-ready
     (= tc-bare-variant-index-revision csym.compiler-symbols-revision)
@@ -97287,7 +97288,10 @@
           (unsafe
             (arena.tl_arena_set prev-arena))))
       (set! tc-bare-variant-index-revision csym.compiler-symbols-revision)
-      (set! tc-bare-variant-index-shared ctx.shared)))
+      (set! tc-bare-variant-index-shared ctx.shared))))
+
+(define (tc-bare-variant-declared-name? [ctx : TcContext] [name-id : i64]) : bool
+  (tc-bare-variant-index-ensure! ctx)
   (and
     (>= name-id 0)
     (< name-id (array-length tc-bare-variant-index-names))
@@ -140616,11 +140620,10 @@
       target-id))
   (Some target-id))
 
-(define (macro-import-alias-target-cached-id
+;; Index every aliased import of `decls`, or only those past the indexed prefix.
+(define (macro-alias-cache-index-ensure!
   [state : TcMacroState]
-  [decls : (& ast.AstDeclList)]
-  [current-module-id : i64]
-  [qualifier-id : i64]) : TcMaybeNameId
+  [decls : (& ast.AstDeclList)]) : unit
   (macro-alias-cache-ensure! state)
   (if (= (tc-macro-import-index-control state 4) 1)
     unit
@@ -140648,7 +140651,14 @@
           (tc-macro-import-index-control-set! state 3 0)
           (macro-alias-cache-ensure! state)
           (macro-alias-cache-build! state decls)))
-      unit))
+      unit)))
+
+(define (macro-import-alias-target-cached-id
+  [state : TcMacroState]
+  [decls : (& ast.AstDeclList)]
+  [current-module-id : i64]
+  [qualifier-id : i64]) : TcMaybeNameId
+  (macro-alias-cache-index-ensure! state decls)
   (let
     [cached : i64 (macro-alias-cache-get state current-module-id qualifier-id)]
     (cond
@@ -167029,7 +167039,7 @@
                     where))]))
           (cond
             [(or (= diagnostic.status 4) (= diagnostic.status 8))
-              (tc-selected-with-owner-moved-help diagnostic.status)]
+              (tc-selected-with-owner-moved-help diagnostic.status false)]
             [(= diagnostic.exit -2)
               "store a whole new value into the owner, or move the part before the owner moves"]
             [invalidate?
@@ -167558,23 +167568,32 @@
           name)
         (tc-safe-invalidation-cleanup-owner-help)))))
 
-(define (tc-selected-with-owner-moved-message [name : (& str)] [status : i64]) : String
+(define (tc-selected-with-owner-moved-message
+  [name : (& str)]
+  [status : i64]
+  [ended? : bool]) : String
   (if (= status 4)
     (tc-move-cleanup-owner-exit-message name)
     (str_cat.str-cat
       (cdiag.compiler-diagnostic-typecheck-tag (ResourceOwnership))
       "typecheck: cleanup owner `"
       name
-      "` is not whole where its scope cleans it")))
+      (if ended?
+        "` ended before its scope cleans it"
+        "` is not whole where its scope cleans it"))))
 
-(define (tc-selected-with-owner-moved-help [status : i64]) : String
-  (if (= status 4)
-    (tc-move-help)
-    "put the moved part back before the scope ends, or pass the whole owner by name as a call argument"))
+(define (tc-selected-with-owner-moved-help [status : i64] [ended? : bool]) : String
+  (cond
+    [(= status 4) (tc-move-help)]
+    [ended?
+      "end the arena or phase it belongs to after this scope, or first pass the owner by name to a function that takes it"]
+    [else
+      "put the moved part back before the scope ends, or pass the whole owner by name as a call argument"]))
 
 ;; A `with` owner moved out before its scope's cleanup (obligation status 4),
 ;; or a move-aware one (as `for` binds an item) not whole where its scope
-;; cleans it (8), at the move, in the legacy move checker's wording and labels.
+;; cleans it (8), at the move or the end of the arena or phase it belongs to, in
+;; the legacy move checker's wording and labels.
 (define (tc-selected-with-owner-moved-failure
   [ctx : TcContext]
   [name : (& str)]
@@ -167587,26 +167606,35 @@
           move.move.expansion
           (tc-rich-error-two-secondaries
             (tc-selected-source-span (& move.move))
-            (& (tc-selected-with-owner-moved-message name diagnostic.status))
-            (tc-selected-with-owner-moved-help diagnostic.status)
+            (&
+              (tc-selected-with-owner-moved-message
+                name
+                diagnostic.status
+                move.ended?))
+            (tc-selected-with-owner-moved-help diagnostic.status move.ended?)
             (tc-selected-source-span (& diagnostic.bound))
             (str_cat.str-cat
               "cleanup owner `"
               name
               "` is bound for this with scope here")
             (tc-selected-source-span (& move.move))
-            (str_cat.str-cat
-              "move of `"
-              (tc-selected-path-text ctx move.name (& move.moved-fields))
-              "` happened here"))))]
+            (if (and move.ended? (= diagnostic.status 8))
+              (str_cat.str-cat
+                "the arena or phase `"
+                name
+                "` belongs to ends here")
+              (str_cat.str-cat
+                "move of `"
+                (tc-selected-path-text ctx move.name (& move.moved-fields))
+                "` happened here")))))]
     [(ownership_normalize.NormalizeMoveDiagnosticResult.No)
       (ResultTcUnit.Err
         (tc-selected-expansion-framed
           diagnostic.source.expansion
           (tc-rich-error-with-help
             (tc-selected-source-span (& diagnostic.source))
-            (tc-selected-with-owner-moved-message name diagnostic.status)
-            (tc-selected-with-owner-moved-help diagnostic.status))))]))
+            (tc-selected-with-owner-moved-message name diagnostic.status false)
+            (tc-selected-with-owner-moved-help diagnostic.status false))))]))
 
 ;; Temporary checked bridge from the context's explicit source session to the
 ;; installed full intern state. Owner AND generation must agree before creating
@@ -169080,7 +169108,8 @@
       summary
       ""
       cbi.compiler-builtin-id-fix-empty
-      (tc-empty-module-local-env-cache))))
+      (&
+        (tc-check-indexes-fill! ctx decls paths 0 (ast.ast-decl-list-len decls))))))
 
 (define (tc-check-decls-with-prefix-hit-core
   [ctx : TcContext]
@@ -169097,6 +169126,7 @@
   (let
     [total : i64 (ast.ast-decl-list-len decls)]
     [start : i64 (cond [(<= count 0) 0] [(>= count total) total] [else count])]
+    [inert-runs (tc-check-indexes-fill! ctx decls paths start total)]
     (tc-check-decls-with-paths-in-module
       ctx
       top-env
@@ -169107,7 +169137,7 @@
       summary
       module
       module-id
-      (tc-empty-module-local-env-cache))))
+      (& inert-runs))))
 
 (define (tc-check-decls-with-prefix-miss
   [prefix-cache : (& TcPrefixSnapshotCacheState)]
@@ -169128,6 +169158,7 @@
       [total : i64 (ast.ast-decl-list-len decls)]
       [prefix-end : i64
         (cond [(<= count 0) 0] [(>= count total) total] [else count])]
+      [inert-runs (tc-check-indexes-fill! ctx decls paths 0 total)]
       (match (tc-check-decls-with-paths-in-module
         ctx
         top-env
@@ -169138,7 +169169,7 @@
         (CompilerTypecheckSummary 0 0 0)
         ""
         cbi.compiler-builtin-id-fix-empty
-        (tc-empty-module-local-env-cache))
+        (& inert-runs))
         [(Ok prefix-summary)
           (begin
             (tc-prefix-snapshot-cache-store-persistent-for-state
@@ -169161,7 +169192,7 @@
               prefix-summary
               module
               module-id
-              (tc-empty-module-local-env-cache)))]
+              (& inert-runs)))]
         ;; Prefix snapshots only store successful summaries. If an imported
         ;; prefix is invalid, rerun the complete walk so diagnostic recovery can
         ;; continue through later imports and the entry source.
@@ -169564,30 +169595,20 @@
     [(Import _ _) true]
     [_ false]))
 
-;; `count` is the number of declarations stepped over, or -1 when the module
-;; must be entered and checked instead.
-(defstruct TcInertRunSkip
-  (count i64)
-  (summary CompilerTypecheckSummary))
-
-;; Step over the declarations that follow the marker of MODULE-ID, up to the
-;; next module marker, when the module is inert: each still counts in the
-;; summary and keeps its checked-let ordinal.
-(define (tc-check-decls-skip-inert-run
+;; The number of declarations that follow the marker of MODULE-ID, up to the
+;; next module marker, when the module is inert, or -1 when it must be entered
+;; and checked.
+(define (tc-inert-run-count
   [ctx : TcContext]
   [module-id : i64]
   [decls : (& decls ast.AstDeclList)]
   [paths : (& paths ast.AstDeclPathList)]
   [marker-index : i64]
-  [end : i64]
-  [summary : CompilerTypecheckSummary]) : TcInertRunSkip
+  [end : i64]) : i64
   (let
-    [facts : TcCheckedLetBindingFactState
-      (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
     [prov : i64 (tc-tli-hydrated-module-provenance-id ctx module-id)]
-    [run-summary : CompilerTypecheckSummary summary]
     [first : i64 (+ marker-index 1)]
-    [run-end : i64 0]
+    [count : i64 0]
     (unless
       (and
         (>= prov 0)
@@ -169596,20 +169617,82 @@
           (tc-semantic-observer-expression-active?
             (tc-context-semantic-observer ctx)))
         (not (macro-segmented-program-active? (tc-context-job-state ctx)))
-        (not (tc-checked-let-binding-facts-complete-required? facts)))
-      (return (TcInertRunSkip -1 run-summary)))
-    (while (< (+ first run-end) end)
-      (match (ast.ast-decl-list-ref-borrowed decls (+ first run-end))
-        [(Module _) (break)]
+        (not
+          (tc-checked-let-binding-facts-complete-required?
+            (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx)))))
+      (return -1))
+    (while (< (+ first count) end)
+      (match (ast.ast-decl-list-ref-borrowed decls (+ first count))
+        [(Module _) (return count)]
         [_
           (if (and
             (=
-              (ast.ast-decl-path-list-provenance-id paths (+ first run-end) -1)
+              (ast.ast-decl-path-list-provenance-id paths (+ first count) -1)
               prov)
             (tc-hydrated-decl-check-inert?
-              (ast.ast-decl-list-ref-borrowed decls (+ first run-end))))
-            (+= run-end 1)
-            (return (TcInertRunSkip -1 run-summary)))]))
+              (ast.ast-decl-list-ref-borrowed decls (+ first count))))
+            (+= count 1)
+            (return -1))]))
+    count))
+
+;; Build what every body reads and none owns, before the first body of
+;; [START, END) is checked: the module declaration index, the bare variant and
+;; enum indexes, the import alias index, and the view of each module the walk
+;; enters.
+;; An inert module's view is left to the first body that asks for it. A view
+;; that cannot be built is reported by the walk, at the module's marker.
+;; Returns, by the declaration index of each inert module's marker, one more
+;; than the number of declarations the walk steps over; 0 elsewhere.
+(define (tc-check-indexes-fill!
+  [ctx : TcContext]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
+  [start : i64]
+  [end : i64]) : (__tl_dyn-array i64)
+  (let
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    [runs : (__tl_dyn-array i64)
+      (__tl_make-array i64 (ast.ast-decl-list-len decls))]
+    [index : i64 start]
+    (tc-module-decl-index-ensure! state decls)
+    (tc-bare-variant-index-ensure! ctx)
+    (tc-program-enum-index-ensure! decls)
+    (macro-alias-cache-index-ensure! state decls)
+    (while (< index end)
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module module-id)
+          (let
+            [inert : i64
+              (tc-inert-run-count ctx module-id decls paths index end)]
+            (if (>= inert 0)
+              (begin
+                (set! (array-ref runs index) (+ inert 1))
+                (+= index inert))
+              (match (tc-hygiene-definition-env-id-inner
+                ctx
+                (tc-env-key-name-text module-id)
+                module-id)
+                [(Ok _) unit]
+                [(Err _) (return runs)])))]
+        [_ unit])
+      (+= index 1))
+    runs))
+
+;; Step over the RUN-END declarations that follow the marker of the inert
+;; module MODULE-ID: each still counts in the summary and keeps its checked-let
+;; ordinal.
+(define (tc-check-decls-skip-inert-run
+  [ctx : TcContext]
+  [module-id : i64]
+  [decls : (& decls ast.AstDeclList)]
+  [marker-index : i64]
+  [run-end : i64]
+  [summary : CompilerTypecheckSummary]) : CompilerTypecheckSummary
+  (let
+    [facts : TcCheckedLetBindingFactState
+      (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [run-summary : CompilerTypecheckSummary summary]
+    [first : i64 (+ marker-index 1)]
     (for [count (iterator.range 0 run-end)]
       (let
         [decl-index : i64 (+ first count)]
@@ -169624,7 +169707,7 @@
     (tc-poison-observation-reset!)
     (tc-nominal-owner-cache-reset-for-job! (tc-context-job-state ctx))
     (tc-macro-helper-env-cache-reset! (tc-context-macro-state ctx))
-    (TcInertRunSkip run-end run-summary)))
+    run-summary))
 
 (define (tc-check-decls-with-paths-in-module
   [ctx : TcContext]
@@ -169636,9 +169719,9 @@
   [summary : CompilerTypecheckSummary]
   [module : String]
   [module-id : i64]
-  [cache : TcModuleLocalEnvCache]) : ResultCompilerTypecheck
-  (match (tc-module-local-env-cached-id ctx top-env module module-id cache)
-    [(Ok local-env next-cache)
+  [inert-runs : (& (__tl_dyn-array i64))]) : ResultCompilerTypecheck
+  (match (tc-hygiene-definition-env-id-inner ctx module module-id)
+    [(Ok local-env)
       (tc-check-decls-with-paths-in-module-env
         ctx
         top-env
@@ -169649,7 +169732,7 @@
         summary
         module
         module-id
-        next-cache
+        inert-runs
         local-env
         (tc-hygiene-global-env local-env))]
     [(Err message)
@@ -170033,7 +170116,7 @@
   [summary : CompilerTypecheckSummary]
   [module : String]
   [module-id : i64]
-  [cache : TcModuleLocalEnvCache]
+  [inert-runs : (& (__tl_dyn-array i64))]
   [local-env : TcTypeEnv]
   [global-env : TcTypeEnv]) : ResultCompilerTypecheck
   ;; This walks every expanded top-level declaration during self-compile.
@@ -170051,7 +170134,6 @@
     [sum : CompilerTypecheckSummary summary]
     [mid : i64 module-id]
     [cur-module : String (string.copy module)]
-    [cur-cache : TcModuleLocalEnvCache cache]
     [le : TcTypeEnv local-env]
     [ge : TcTypeEnv global-env]
     [pn : TcPoisonNameList
@@ -170127,26 +170209,24 @@
               (when (> tile.len 0) (set! flush? true) (continue))
               (tc-context-capture-active-pools! ctx)
               (let
-                [run : TcInertRunSkip
-                  (tc-check-decls-skip-inert-run
-                    ctx
-                    next-module
-                    decls
-                    paths
-                    ci
-                    end
-                    sum)]
-                (if (>= run.count 0)
+                [run : i64 (array-ref inert-runs ci)]
+                (if (> run 0)
                   (begin
-                    (set! ci (+ ci 1 run.count))
-                    (set! sum run.summary))
-                  (match (tc-module-local-env-cached-id
+                    (set!
+                      sum
+                      (tc-check-decls-skip-inert-run
+                        ctx
+                        next-module
+                        decls
+                        ci
+                        (- run 1)
+                        sum))
+                    (+= ci run))
+                  (match (tc-hygiene-definition-env-id-inner
                     ctx
-                    top-env
                     (tc-env-key-name-text next-module)
-                    next-module
-                    cur-cache)
-                    [(Ok next-local-env next-cache)
+                    next-module)
+                    [(Ok next-local-env)
                       (let
                         [entered : TcPoisonModuleEnv
                           (tc-poison-module-envs-enter!
@@ -170158,7 +170238,6 @@
                         (+= ci 1)
                         (set! cur-module (tc-env-key-name-text next-module))
                         (set! mid next-module)
-                        (set! cur-cache next-cache)
                         (set! ge entered.global-env)
                         (set! le entered.local-env))]
                     [(Err message)

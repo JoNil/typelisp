@@ -6,6 +6,7 @@
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
 (import stdlib.test)
+(import compiler_x64_mir_object as mir_obj)
 (import stdlib.io)
 (import stdlib.arena)
 (import compiler_object as cobj)
@@ -5466,11 +5467,19 @@ entry:
       (be_state.CompilerBackendTarget.Windows))))
 
 (define (compiler-backend-final-windows-stack-probe-ok?) : bool
-  (let
-    [probe (runtime_windows.compiler-backend-runtime-windows-stack-probe)]
-    [probe-bytes (final_tests.assembled-text (& probe) (Windows))]
-    [caller-rsp (final_tests.bytes-from-hex "51504889c1488d442418")]
-    (string.is-string-prefix-at (& probe-bytes) (& caller-rsp) 0)))
+  (match (mir_obj.mir-object-unit-assemble
+    (&
+      (runtime_windows.compiler-backend-runtime-windows-stack-probe-unit
+        ""
+        false))
+    false)
+    [(Err message) (io.panic message)]
+    [(Ok object)
+      (string.contains
+        (& object.bytes)
+        (&
+          (final_tests.bytes-from-hex
+            "51504889c1488d4424184881f9001000007212482d00100000c600004881e900100000ebe54829c8c600005859c3")))]))
 
 (define (compiler-backend-final-scalar-encoding-ok?) : bool
   (let
@@ -11675,10 +11684,9 @@ entry:
 
 (define (compiler-backend-runtime-windows-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (test_support.compiler-backend-string-count asm "    .globl ") 31)
+    (= (test_support.compiler-backend-string-count asm "    .globl ") 30)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_entry_ptr")
-    (compiler-backend-runtime-global-symbol-ok? asm "__chkstk")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_setup_argv")
     (compiler-backend-runtime-global-symbol-ok? asm "_tl_start")
     (not (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_init"))
@@ -22087,7 +22095,7 @@ entry:
 (test
   c60-cold-buffer-route-closed-executable-and-reset
   ;; Verify the MIR route with closed-executable? = true at -O2 runs MIR cold
-  ;; outlining, prunes optional runtime markers, and detaches the MIR sink.
+  ;; outlining, prunes unreferenced runtime helpers, and detaches the MIR sink.
   (let
     [src : String
       "(define (cold-sink [a : i64] [b : i64]) (:cold) : i64
@@ -22148,11 +22156,8 @@ entry:
                   (string.contains (& asm) ".Lmir_helper_")
                   "MIR route with closed-executable? runs MIR cold outlining")
                 (test.assert-true
-                  (not
-                    (string.contains
-                      (& asm)
-                      "# typelisp optional runtime begin"))
-                  "MIR route with closed-executable? prunes optional runtime markers")
+                  (not (string.contains (& asm) "tl_arena_poison_enable:"))
+                  "MIR route with closed-executable? prunes unreferenced runtime helpers")
                 (test.assert-i64-eq
                   (be_state.compiler-backend-state-mir-data-sink-address state)
                   0

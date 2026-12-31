@@ -90,12 +90,12 @@
         (>= (sym.lookup (& parser.image.table) "__chkstk") 0)
         (not (reader.defined? (& parser) "__chkstk")))
       (try
-        (reader.parse-final!
+        (mir_obj.mir-object-populate-reader!
           (&mut parser)
           (&
-            (str_cat.str-cat
-              "\n.text\n"
-              (runtime_windows.compiler-backend-runtime-windows-stack-probe))))))
+            (runtime_windows.compiler-backend-runtime-windows-stack-probe-unit
+              ""
+              false)))))
     ;; With no external linker, give global commons a concrete BSS position.
     ;; The reader already normalizes their size and alignment for ELF/COFF.
     (for [id (iterator.range 0 parser.image.table.entries.len)]
