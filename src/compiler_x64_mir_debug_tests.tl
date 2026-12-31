@@ -6,6 +6,7 @@
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_ast_types as ast)
 (import compiler_backend as backend)
+(import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_state as be_state)
 (import compiler_intern as ci)
 (import compiler_lower as lower)
@@ -13,6 +14,7 @@
 (import compiler_object_layout as layout)
 (import compiler_profile_state as profile_state)
 (import compiler_x64_mir_debug as mir_dbg)
+(import compiler_x64_mir_entry as mir_entry)
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_print as mir_print)
@@ -334,6 +336,18 @@ f2:
 
 (define (elf-section-offset [view : (& ElfView)] [section : i64]) : i64
   (cast (array-ref view.sections section).file-offset : i64))
+
+(define (elf-function-offset
+  [obj : (& str)]
+  [view : (& ElfView)]
+  [wanted : (& str)]) : i64
+  (for [i (iterator.range 0 (array-length view.symbols))]
+    (let
+      [name (array-ref view.symbols i).name]
+      (when
+        (string.eq (& (string.substring obj name.offset name.size)) wanted)
+        (return (cast (array-ref view.symbols i).value : i64)))))
+  (io.panic "missing ELF function"))
 
 ;; The place the relocation at `offset` of `section` resolves to, packed as
 ;; `section << 32 | offset`.
@@ -1970,7 +1984,8 @@ f:
       "MIR .loc rows, .cfi frame and backtrace row must match reference assembly")))
 
 ;; A copy thunk has no debug function and a closure entry adapter has one
-;; without rows. The last row of `f` must end where they start.
+;; without rows; the thread functions of the runtime have none either. The last
+;; row of `f` must end where they start.
 (test
   mir-debug-linux-function-without-rows-starts-at-line-0
   (let
@@ -1998,6 +2013,22 @@ f:
           false
           1
           (& b))))
+    (mir_entry.commit-linux-runtime!
+      sink
+      (&
+        (runtime_common.CompilerBackendRuntimeFeatures
+          false
+          false
+          false
+          false
+          false
+          false
+          false
+          false
+          0))
+      false
+      false
+      ".L_tl_null_arena")
     (let
       [unit-out (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
       [obj
@@ -2005,12 +2036,25 @@ f:
       [printed (mir_print.mir-object-unit-print-asm (& unit-out))]
       [again
         (unwrap-object (linux_asm.assemble-linux-x64-object (& printed) false))]
-      [table (decode-line-rows (& obj.bytes) (& (elf-view (& obj.bytes))))]
-      (test.assert-i64-eq table.rows.len 5 "three rows of f, one per follower")
+      [view (elf-view (& obj.bytes))]
+      [table (decode-line-rows (& obj.bytes) (& view))]
+      [runtime
+        (array "tl_thread_init" "tl_thread_local_word_addr" "tl_linux_clone")]
+      (test.assert-i64-eq table.rows.len 8 "three rows of f, one per follower")
       ;; `f` ends with popq, popq, ret behind its second three-byte addq.
       (assert-line-row! (& table) 2 8 9 5 "last row of f")
       (assert-line-row! (& table) 3 14 0 0 "thunk")
       (assert-line-row! (& table) 4 15 0 0 "adapter")
+      (for [i (iterator.range 0 3)]
+        (let
+          [name (& (array-ref runtime i))]
+          (assert-line-row!
+            (& table)
+            (+ i 5)
+            (elf-function-offset (& obj.bytes) (& view) name)
+            0
+            0
+            (string.copy name))))
       (test.assert-true
         (string.eq (& obj.bytes) (& again.bytes))
         "the printed assembly has the same rows"))))
