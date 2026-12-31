@@ -2599,7 +2599,7 @@
     [escape-at : String
       (tc_core.tc-rich-escape-at-expr
         pools
-        (ast.ast-expr-clone-node (& root))
+        root-id
         "typecheck: reference value would escape lexical scope"
         "span isolation")]
     [pattern : String
@@ -2622,10 +2622,10 @@
 
 (define (tc-diagnostic-span-isolation-expect-message
   [ctx : tc_core.TcContext]
-  [root : ast.AstExpr]) : String
+  [root-id : i64]) : String
   (match (tc_core.tc-expect-at-expr
     ctx
-    root
+    root-id
     (I64)
     (Bool)
     "typecheck: span isolation")
@@ -2672,8 +2672,6 @@
         pools-a)]
     [session : cis.InternStructuralSessionHandle
       (tc_core.tc-context-structural-session ctx-a)]
-    [bases-a : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools-a))]
-    [root-expr : ast.AstExpr (ast.ast-expr-segment-bases-get bases-a root-a)]
     [_install-owner : unit
       (unsafe
         (ast.ast-node-pool-context-install! pools-a))]
@@ -2683,16 +2681,14 @@
         session
         root-a)]
     [serial-expect : String
-      (tc-diagnostic-span-isolation-expect-message
-        ctx-a
-        (ast.ast-expr-clone-node (& root-expr)))]
+      (tc-diagnostic-span-isolation-expect-message ctx-a root-a)]
     [_install-decoy : unit
       (unsafe
         (ast.ast-node-pool-context-install! pools-b))]
     [isolated : String
       (tc-diagnostic-span-isolation-transcript (& pools-a) session root-a)]
     [isolated-expect : String
-      (tc-diagnostic-span-isolation-expect-message ctx-a root-expr)]
+      (tc-diagnostic-span-isolation-expect-message ctx-a root-a)]
     [decoy : String
       (tc-diagnostic-span-isolation-transcript (& pools-b) session root-b)]
     [owner-line? : bool
@@ -9147,6 +9143,10 @@
   ;;   4   expansion of 3        expansion of 2
   ;;   5   expansion of 4        expansion of 4
   ;;   6   Unit (not a view)     view of 0
+  ;;   7   expansion of 1        expansion of 1
+  ;;   8   expansion of 2        expansion of 2
+  ;;   9   expansion of 5        expansion of 5
+  ;;   10  expansion of 6        expansion of 6
   (define (tc-call-arg-fact-test-pool
     [pools : ast.AstNodePoolContext]
     [owner? : bool]) : i64
@@ -9201,6 +9201,14 @@
             pools
             first
             (ast.ast-source-span (+ line 2) 3 (+ line 2) 5)))]
+      [over-second : i64
+        (ast.ast-node-pool-context-expr-push pools (MacroExpansion second 0 0))]
+      [over-view : i64
+        (ast.ast-node-pool-context-expr-push pools (MacroExpansion view 0 0))]
+      [over-chained : i64
+        (ast.ast-node-pool-context-expr-push pools (MacroExpansion chained 0 0))]
+      [over-tail : i64
+        (ast.ast-node-pool-context-expr-push pools (MacroExpansion tail 0 0))]
       (if (and
         (= first 0)
         (= second 1)
@@ -9208,7 +9216,11 @@
         (= nested 3)
         (= expanded 4)
         (= chained 5)
-        (= tail 6))
+        (= tail 6)
+        (= over-second 7)
+        (= over-view 8)
+        (= over-chained 9)
+        (= over-tail 10))
         tail
         (io.panic "typecheck: call-argument fact fixture ids do not collide")))))
 
@@ -9217,11 +9229,18 @@
   (define (tc-call-arg-fact-test-type-is?
     [ctx : tc_core.TcContext]
     [env : tc_core.TcTypeEnv]
-    [arg : ast.AstExpr]
+    [arg-id : i64]
     [want : ast.AstType]) : bool
-    (match (tc_core.tc-call-arg-expr-type ctx env arg)
+    (match (tc_core.tc-call-arg-expr-type ctx env arg-id)
       [(Ok ty) (tc_core.tc-type-eq ty want)]
       [(Err _) false])))
+
+(cfg
+  test
+  (define (tc-call-arg-fact-test-key [ctx : tc_core.TcContext] [arg-id : i64]) : i64
+    (tc_core.tc-call-arg-fact-key-id-with-bases
+      (tc_core.tc-context-expr-bases ctx)
+      arg-id)))
 
 (cfg
   test
@@ -9231,22 +9250,18 @@
     [ctx : tc_core.TcContext]
     [env : tc_core.TcTypeEnv]) : bool
     (and
-      (tc-call-arg-fact-test-type-is? ctx env (MacroExpansion 2 0 0) (I64))
-      (tc-call-arg-fact-test-type-is? ctx env (MacroExpansion 3 0 0) (F64))
-      (tc-call-arg-fact-test-type-is? ctx env (MacroExpansion 5 0 0) (F64))
-      (tc-call-arg-fact-test-type-is?
-        ctx
-        env
-        (tc_core.tc-context-expr-get ctx 2)
-        (I64)))))
+      (tc-call-arg-fact-test-type-is? ctx env 8 (I64))
+      (tc-call-arg-fact-test-type-is? ctx env 4 (F64))
+      (tc-call-arg-fact-test-type-is? ctx env 9 (F64))
+      (tc-call-arg-fact-test-type-is? ctx env 2 (I64)))))
 
 (test
   tc-call-arg-fact-key-pool-isolation
   (let
     [pools-a : ast.AstNodePoolContext
-      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+      (ast.ast-node-pool-context-new-with-capacities 16 8)]
     [pools-b : ast.AstNodePoolContext
-      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+      (ast.ast-node-pool-context-new-with-capacities 16 8)]
     [_tail-a : i64 (tc-call-arg-fact-test-pool pools-a true)]
     [_tail-b : i64 (tc-call-arg-fact-test-pool pools-b false)]
     [ctx-a : tc_core.TcContext (tc-literal-pool-test-context pools-a)]
@@ -9260,35 +9275,27 @@
     [consuming-ok? : bool false]
     [cleared-ok? : bool false]
     [restart-ok? : bool false]
-    ;; Every argument below is a copied owner-A expression. The unrelated
-    ;; installed pool holds other valid views at the same ids.
+    ;; Every argument below is an owner-A node id. The unrelated installed
+    ;; pool holds other valid views at the same ids.
     (unsafe
       (ast.ast-node-pool-context-install! pools-b))
     (set!
       keys-ok?
       (and
         ;; A direct source view is its own immediate payload and reads no pool.
-        (=
-          (tc_core.tc-call-arg-fact-key
-            ctx-a
-            (& (ast.ast-node-pool-context-expr-get pools-a 2)))
-          1)
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 2 0 0))) 1)
+        (= (tc-call-arg-fact-test-key ctx-a 2) 1)
+        (= (tc-call-arg-fact-test-key ctx-a 8) 1)
         ;; A nested view keys on its immediate payload, not the deepest leaf.
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 3 0 0))) 2)
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 5 0 0))) 2)
+        (= (tc-call-arg-fact-test-key ctx-a 4) 2)
+        (= (tc-call-arg-fact-test-key ctx-a 9) 2)
         ;; The decoy holds a view where the owner holds a non-view.
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 6 0 0))) -1)
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 1 0 0))) -1)
-        (=
-          (tc_core.tc-call-arg-fact-key
-            ctx-a
-            (& (Literal (ast.ast-lit-int-from-text 17 "17"))))
-          -1)
+        (= (tc-call-arg-fact-test-key ctx-a 10) -1)
+        (= (tc-call-arg-fact-test-key ctx-a 7) -1)
+        (= (tc-call-arg-fact-test-key ctx-a 1) -1)
         ;; The decoy's own context selects the decoy's keys for the same ids.
-        (= (tc_core.tc-call-arg-fact-key ctx-b (& (MacroExpansion 2 0 0))) 0)
-        (= (tc_core.tc-call-arg-fact-key ctx-b (& (MacroExpansion 5 0 0))) 0)
-        (= (tc_core.tc-call-arg-fact-key ctx-b (& (MacroExpansion 6 0 0))) 0)))
+        (= (tc-call-arg-fact-test-key ctx-b 8) 0)
+        (= (tc-call-arg-fact-test-key ctx-b 9) 0)
+        (= (tc-call-arg-fact-test-key ctx-b 10) 0)))
     ;; A compatibility pool context does not redirect typechecker reads: the
     ;; owner-A context keeps its own keys for the same ids.
     (unsafe
@@ -9296,13 +9303,9 @@
     (set!
       compat-ok?
       (and
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 2 0 0))) 1)
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 3 0 0))) 2)
-        (=
-          (tc_core.tc-call-arg-fact-key
-            ctx-a
-            (& (ast.ast-node-pool-context-expr-get pools-a 2)))
-          1)))
+        (= (tc-call-arg-fact-test-key ctx-a 8) 1)
+        (= (tc-call-arg-fact-test-key ctx-a 4) 2)
+        (= (tc-call-arg-fact-test-key ctx-a 2) 1)))
     (ast.ast-node-pool-compat-context-clear!)
     ;; Seed three valid keys with distinct types that inference cannot
     ;; produce for these literals, so a hit is distinguishable from a re-walk
@@ -9331,7 +9334,7 @@
     (set!
       cleared-ok?
       (and
-        (tc-call-arg-fact-test-type-is? ctx-a env (MacroExpansion 2 0 0) (I32))
+        (tc-call-arg-fact-test-type-is? ctx-a env 8 (I32))
         (< (tc_core.tc-body-type-fact-slot state 0) 0)
         (< (tc_core.tc-body-type-fact-slot state 1) 0)
         (< (tc_core.tc-body-type-fact-slot state 2) 0)))
@@ -9341,7 +9344,7 @@
     (set!
       restart-ok?
       (and
-        (tc-call-arg-fact-test-type-is? ctx-a env (MacroExpansion 2 0 0) (I32))
+        (tc-call-arg-fact-test-type-is? ctx-a env 8 (I32))
         (>= (tc_core.tc-body-type-fact-slot state 1) 0)
         (< (tc_core.tc-body-type-fact-slot state 0) 0)
         (match (tc_core.tc-call-arg-fact-lookup state 1)
@@ -14751,18 +14754,12 @@
     [env : tc_core.TcTypeEnv (tc_core.tc-type-env-new)]
     [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [failed? : bool
-      (match (tc_core.tc-expr-discarding-errors
-        ctx
-        env
-        (tc_core.tc-context-expr-get ctx missing))
+      (match (tc_core.tc-expr-discarding-errors ctx env missing)
         [(Err _) true]
         [(Ok _) false])]
     [after-error : i64 (tc_core.tc-unbound-suggestion-suppress-depth env)]
     [succeeded? : bool
-      (match (tc_core.tc-expr-discarding-errors
-        ctx
-        env
-        (tc_core.tc-context-expr-get ctx literal))
+      (match (tc_core.tc-expr-discarding-errors ctx env literal)
         [(Ok ty) (tc_core.tc-type-eq ty (Bool))]
         [(Err _) false])]
     [after-success : i64 (tc_core.tc-unbound-suggestion-suppress-depth env)]
@@ -16530,8 +16527,8 @@
         ctx
         (tc_core.tc-empty-env)
         ast.AstBinOp.Lt
-        (ast.AstExpr.Unary ast.AstUnOp.Neg number)
-        (ast.AstExpr.Literal (ast.ast-lit-int 42)))
+        negative
+        number)
         [(tc_core.ResultTcBinOpTypes.Ok types)
           (match types
             [(tc_core.TcBinOpTypes left-ty right-ty result-ty)

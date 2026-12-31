@@ -4159,13 +4159,10 @@
               [bound : CompilerSemanticBindResult
                 (let
                   [ctx : tc.TcContext (walk-context state)]
-                  [expr-bases : i64 (tc.tc-context-expr-bases ctx)]
-                  [cleanup-expr : ast.AstExpr
-                    (ast.ast-expr-segment-bases-get expr-bases cleanup)]
                   (match (tc.tc-resource-cleanup-resource-type
                     ctx
                     next-env
-                    cleanup-expr)
+                    cleanup)
                     [(Ok expected-init-ty)
                       (match (tc.tc-expr-with-expected-or-actual-id
                         ctx

@@ -7105,7 +7105,7 @@
                       (match syntax
                         [(typed.TypedSyntax.Source id)
                           (if (= store-id id)
-                            (tc-expr ctx env (& (tc-context-expr-get ctx id)))
+                            (tc-expr-id ctx env id)
                             (tc-expr-id ctx env store-id))]
                         [_ (tc-expr-id ctx env store-id)]))
                     sink)
@@ -7671,7 +7671,6 @@
         (tc-infer-selected-return
           ctx
           env
-          (tc-context-expr-get ctx value-id)
           value-id
           syntax
           (tc-ownership-source-copy source)
@@ -8673,7 +8672,7 @@
     [(ResultTcUnit.Ok)
       (let
         [place : ast.AstExpr (tc-context-expr-get ctx place-id)]
-        [result : ResultTcType (tc-ptr-addr-of-expr ctx env (& place))]
+        [result : ResultTcType (tc-ptr-addr-of-expr ctx env place-id)]
         (when
           (match (& sink)
             [(TcSelectedSink.Query) true]
@@ -8689,10 +8688,7 @@
                   (>= peel.id 0)
                   (match (tc-unused-unsafe-suspended
                     ctx
-                    (tc-ptr-addr-of-place
-                      ctx
-                      peel.env
-                      (& (tc-context-expr-get ctx peel.id))))
+                    (tc-ptr-addr-of-place ctx peel.env peel.id))
                     [(Ok rty) (tc-fact! ctx peel.id (& rty))]
                     [_ unit]))
                 (tc-macro-unsafe-leave-to! ctx peel.mark))]
@@ -12433,9 +12429,7 @@
     bind)
   (match (match (& sink)
     [(TcSelectedSink.Query)
-      (tc-selected-unrepresented
-        (tc-expr ctx env (& (tc-context-expr-get ctx arena-id)))
-        sink)]
+      (tc-selected-unrepresented (tc-expr-id ctx env arena-id) sink)]
     [_ (tc-infer-selected-operand-mode ctx env arena-id (& source) true sink)])
     [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
     [(TcSelectedResult.Ok arena-ty arena-occurrence noted)
@@ -12781,9 +12775,7 @@
       [(< scratch-id 0)
         (TcSelectedResult.Ok ast.AstType.Unit (tc-selected-occ-none) sink)]
       [(tc-selected-query? (& sink))
-        (tc-selected-unrepresented
-          (tc-expr ctx env (& (tc-context-expr-get ctx scratch-id)))
-          sink)]
+        (tc-selected-unrepresented (tc-expr-id ctx env scratch-id) sink)]
       [(tc-selected-arena-handle-operand? ctx env scratch-id)
         (match (tc-expr-id ctx env scratch-id)
           [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
@@ -13200,10 +13192,6 @@
     (while (not (tc-name-id-list-empty? cursor))
       (let
         [origin-id : i64 (tc-name-id-list-head cursor)]
-        [origin : ast.AstExpr
-          (if (< origin-id 0)
-            (ast.AstExpr.Var -1)
-            (tc-context-expr-get ctx origin-id))]
         [name : i64
           (if (< origin-id 0)
             -1
@@ -13224,7 +13212,7 @@
             (ResultTcUnit.Err
               (tc-ctx-locate-error
                 ctx
-                (& origin)
+                origin-id
                 (tc-kind-message
                   (cdiag.CompilerTypecheckKind.ArenaOwnership)
                   (str_cat.str-cat
@@ -16525,12 +16513,28 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [arm : i64]
-  [arg : ast.AstExpr]
+  [arg-id : i64]
   [ty : ast.AstType]) : ResultTcType
   (cond
-    [(= arm 10) (tc-phase-call ctx env arg ty)]
-    [(= arm 11) (tc-rewind-safe-operand ctx env arg ty)]
-    [else (tc-destroy-safe-operand ctx env arg ty)]))
+    [(= arm 10) (tc-phase-call ctx env arg-id ty)]
+    [(= arm 11)
+      (tc-rewind-safe-operand
+        ctx
+        env
+        arg-id
+        (tc-expr-var-name-id-ref
+          (tc-context-expr-segment-bases ctx)
+          (& (tc-context-expr-get ctx arg-id)))
+        ty)]
+    [else
+      (tc-destroy-safe-operand
+        ctx
+        env
+        arg-id
+        (tc-move-direct-root-place
+          (tc-context-expr-bases ctx)
+          (& (tc-context-expr-get ctx arg-id)))
+        ty)]))
 
 (define (tc-phase-call-result [result : ResultTcType]) : ResultTcType
   (match result
@@ -16541,7 +16545,7 @@
 (define (tc-arena-call-query
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [func : ast.AstExpr]
+  [func-id : i64]
   [info : (& info TcCallBuiltinName)]
   [args : (& ast.AstExprList)]) : ResultTcType
   (let
@@ -16550,17 +16554,10 @@
       (Err (tc-arena-call-arity-error arm))
       (let
         [arg-id : i64 (ast.ast-expr-list-get args 0 0)]
-        [ty (try (tc-expr ctx env (& (tc-context-expr-get ctx arg-id))))]
-        [result
-          (try
-            (tc-arena-lifecycle-operand
-              ctx
-              env
-              arm
-              (tc-context-expr-get ctx arg-id)
-              ty))]
+        [ty (try (tc-expr-id ctx env arg-id))]
+        [result (try (tc-arena-lifecycle-operand ctx env arm arg-id ty))]
         (if (= arm 10)
-          (tc-phase-call-result (tc-expr ctx env func))
+          (tc-phase-call-result (tc-expr-id ctx env func-id))
           (Ok result))))))
 
 (define (tc-infer-selected-arena-call
@@ -16610,7 +16607,7 @@
             ctx
             env
             expected
-            (tc-arena-call-query ctx env func info args))
+            (tc-arena-call-query ctx env func-id info args))
           sink)]
       [(!= args.len 1)
         (TcSelectedResult.Err (tc-arena-call-arity-error arm) sink)]
@@ -16675,7 +16672,7 @@
                 ctx
                 env
                 arm
-                (tc-context-expr-get ctx arg-id)
+                arg-id
                 (deref (& arg-ty)))
                 [(Err message) (TcSelectedResult.Err message next)]
                 [(Ok result)
@@ -16937,19 +16934,20 @@
   (phase-owner i64))
 
 ;; The target of `destroy-safe!` (`destroy?`, of type `owner-ty`) or
-;; `rewind-safe!` of operand `arg`, the variable `token` spells (-1 for none).
+;; `rewind-safe!` of the variable `token` (-1 for none); ROOT is the root place
+;; of a destroyed operand.
 (define (tc-selected-end-target
   [ctx : TcContext]
   [env : TcTypeEnv]
   [destroy? : bool]
   [token : i64]
-  [arg : ast.AstExpr]
+  [root : i64]
   [owner-ty : ResultTcType]) : TcSelectedEndTarget
   (if destroy?
     (TcSelectedEndTarget
       (match owner-ty
         [(ResultTcType.Ok ty)
-          (match (tc-destroy-safe-owner-place-id ctx env arg ty)
+          (match (tc-destroy-safe-owner-place-id ctx env root ty)
             [(TcMaybeNameId.Some id) id]
             [(TcMaybeNameId.No) -1])]
         [(ResultTcType.Err _) -1])
@@ -16996,7 +16994,7 @@
         env
         destroy?
         token
-        (tc-context-expr-get ctx arg-id)
+        (tc-move-direct-root-place (tc-context-expr-bases ctx) (& arg))
         (ResultTcType.Ok arg-ty))]
     [owner : i64 target.owner]
     [region : i64 target.region]
@@ -17028,7 +17026,7 @@
               (TcSelectedResult.Err
                 (tc-ctx-locate-error
                   ctx
-                  (& arg)
+                  arg-id
                   (tc-kind-message
                     (cdiag.CompilerTypecheckKind.ArenaOwnership)
                     (str_cat.str-cat
@@ -17201,13 +17199,12 @@
                       (tc-type-collect-regions-into error-ty carrier-regions)
                       (tc-type-collect-regions (& error-ty))))]
                 (match (let
-                  [inner : ast.AstExpr (tc-context-expr-get ctx inner-id)]
                   [regions : TcNameIdList exit-regions]
                   (if (tc-regions-have-scratch-body? regions)
                     (ResultTcUnit.Err
                       (tc-ctx-locate-error
                         ctx
-                        (& inner)
+                        inner-id
                         (tc-scratch-exit-error "try's error exit")))
                     (match (tc-check-early-exit-regions env regions)
                       [(ResultTcUnit.Ok) (ResultTcUnit.Ok)]
@@ -17215,7 +17212,7 @@
                         (ResultTcUnit.Err
                           (tc-rich-escape-at-expr
                             (tc-context-pools-ref (& ctx))
-                            inner
+                            inner-id
                             message
                             "try's error payload leaves this function"))])))
                   [(ResultTcUnit.Err message)
@@ -17839,7 +17836,7 @@
                   (tc-context-expr-get ctx array-id)
                   container
                   (deref (& elem))
-                  (tc-context-expr-get ctx value-id)
+                  value-id
                   (tc-kind-message
                     (TypeMismatch)
                     "typecheck: array assignment value type mismatch")))
@@ -18520,7 +18517,6 @@
 (defstruct TcLambdaInput
   (params ast.AstParamList)
   (ret ast.AstMaybeType)
-  (body ast.AstExpr)
   (body-id i64)
   ;; The capture policy admits reference captures: a direct local closure, not
   ;; one coerced to a function type.
@@ -18529,14 +18525,11 @@
 ;; The lambda body as the node pool holds it now. Typing rewrites a local
 ;; dotted place into its projection in place
 ;; (`tc-normalize-dotted-local-field-direct-node!`), so every capture query
-;; reads the body again instead of a root taken before that typing. A body
-;; without a pool id has only the root its caller read.
+;; reads the body again instead of a root taken before that typing.
 (define (tc-lambda-current-body
   [ctx : TcContext]
   [input : (& input TcLambdaInput)]) : ast.AstExpr
-  (if (>= input.body-id 0)
-    (tc-context-expr-get ctx input.body-id)
-    (ast.ast-expr-clone-node (& input.body))))
+  (tc-context-expr-get ctx input.body-id))
 
 ;; The capture policy over the current body (SPEC 3.10.4): which enclosing
 ;; bindings the lambda may capture.
@@ -18595,7 +18588,6 @@
             env
             normalized
             ret
-            (tc-context-expr-get ctx body-id)
             body-id
             false
             expected
@@ -18644,7 +18636,6 @@
                     (TcLambdaInput
                       normalized
                       (ast.AstMaybeType.Some ret)
-                      (tc-context-expr-get ctx body-id)
                       body-id
                       (not coerced?))
                     (& (ast.AstMaybeType.No))
@@ -19860,17 +19851,10 @@
             106
             (Two str index 0 3))]
         [(StringData str)
-          (TcIntrinsic
-            (tc-string-data-type ctx env (tc-context-expr-get ctx str))
-            102
-            (One str 0))]
+          (TcIntrinsic (tc-string-data-type ctx env str) 102 (One str 0))]
         [(StringFromBytes ptr len)
           (TcIntrinsic
-            (tc-string-from-bytes-type
-              ctx
-              env
-              (tc-context-expr-get ctx ptr)
-              (tc-context-expr-get ctx len))
+            (tc-string-from-bytes-type ctx env ptr len)
             118
             (Two ptr len 2 3))]
         [(ArrayData array)
@@ -19896,18 +19880,11 @@
         [(or (CpuIdEax leaf subleaf) (CpuIdEbx leaf subleaf)
              (CpuIdEcx leaf subleaf) (CpuIdEdx leaf subleaf))
           (TcIntrinsic
-            (tc-cpuid-type
-              ctx
-              env
-              (tc-context-expr-get ctx leaf)
-              (tc-context-expr-get ctx subleaf))
+            (tc-cpuid-type ctx env leaf subleaf)
             (tc-selected-cpuid-form-code expr)
             (Two leaf subleaf 3 3))]
         [(Xgetbv index)
-          (TcIntrinsic
-            (tc-xgetbv-type ctx env (tc-context-expr-get ctx index))
-            134
-            (One index 3))]
+          (TcIntrinsic (tc-xgetbv-type ctx env index) 134 (One index 3))]
         [(Syscall args)
           (TcIntrinsic
             (tc-syscall-type ctx env (& args))
@@ -21491,7 +21468,6 @@
               sink)]))
       (let
         [id : i64 (ast.ast-expr-list-get args index 0)]
-        [arg : ast.AstExpr (tc-context-expr-get ctx id)]
         [want : ast.AstMaybeType
           (cond
             [(and (or (= arm 8) (= arm 23)) (> index 0))
@@ -21726,7 +21702,7 @@
                     args
                     index
                     arity
-                    arg
+                    id
                     actual
                     carried))]
               (match result
@@ -23185,12 +23161,21 @@
                 [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) false]
                 [_ true])))
             (tc-selected-query-id ctx env arg-id (Some (deref want)))
-            (tc-expr-with-expected-or-actual-core
-              ctx
-              env
-              (& (tc-effective-call-arg-expr ctx arg-id arg))
-              (deref want)
-              (not constructor?)))])]
+            (match arg
+              [(ast.AstExpr.Borrow _ _ _)
+                (tc-expr-with-expected-or-actual-core
+                  ctx
+                  env
+                  (& (tc-effective-call-arg-expr ctx arg-id arg))
+                  (deref want)
+                  (not constructor?))]
+              [_
+                (tc-expr-with-expected-or-actual-core-id
+                  ctx
+                  env
+                  arg-id
+                  (deref want)
+                  (not constructor?))]))])]
     (match (& typed-arg)
       [(Ok _) typed-arg]
       [(Err _)
@@ -23629,6 +23614,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [func : ast.AstExpr]
+  [func-id : i64]
   [callee-key : i64]
   [args : (& args ast.AstExprList)]
   [params : (& params ast.AstTypeList)]
@@ -23699,7 +23685,7 @@
                 [(Err message)
                   (return
                     (TcSelectedCallArgsResult.Err
-                      (tc-ctx-locate-error ctx (& (deref a)) message)
+                      (tc-ctx-locate-error ctx arg-id message)
                       sink))])]
             [child : TcSelectedOccurrence (tc-selected-occ-none)]
             [actual : ResultTcType
@@ -23742,7 +23728,7 @@
                           (if (tc-call-explicit-borrow-expr?
                             (tc-context-expr-bases ctx)
                             (& (deref a)))
-                            (tc-ctx-locate-error ctx (& (deref a)) message)
+                            (tc-ctx-locate-error ctx arg-id message)
                             message)
                           next))]
                     [(TcSelectedResult.Ok ty occurrence next)
@@ -23823,7 +23809,7 @@
                   (TcSelectedCallArgsResult.Err
                     (tc-ctx-locate-error
                       ctx
-                      (& (deref a))
+                      arg-id
                       (tc-type-mismatch-message-in-context
                         ctx
                         env
@@ -23845,7 +23831,9 @@
                 params
                 (& (deref constructed))
                 true
+                func-id
                 func
+                arg-id
                 effective
                 index
                 (Some got)
@@ -23879,7 +23867,8 @@
                 (TcSelectedCallArgsResult.Err
                   (tc-region-call-arg-error
                     (tc-context-pools-ref (& ctx))
-                    effective)
+                    effective
+                    arg-id)
                   sink)))
             (when
               constructor?
@@ -24010,7 +23999,9 @@
             params
             (& (deref constructed))
             true
+            func-id
             func
+            func-id
             func
             -1
             (No)
@@ -24681,12 +24672,7 @@
     [signature : ast.AstType
       (match target
         [(ast.AstType.CFunc signature mode)
-          (match (tc-call-c-function-signature
-            ctx
-            env
-            (tc-context-expr-get ctx func-id)
-            signature
-            mode)
+          (match (tc-call-c-function-signature ctx env func-id signature mode)
             [(Ok ty) ty]
             [(Err message) (return (TcSelectedResult.Err message sink))])]
         [_ target])]
@@ -25176,7 +25162,7 @@
 (define (tc-finish-call-check
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [func : ast.AstExpr]
+  [func-id : i64]
   [args : (& args ast.AstExprList)]
   [declared-params : (& declared-params ast.AstTypeList)]
   [declared-ret : (& declared-ret ast.AstType)]
@@ -25208,7 +25194,7 @@
           (tc-check-thread-safe-spawn-call
             ctx
             env
-            func
+            func-id
             (ast.clone-ast-expr-list args)))
         result)))
   (let
@@ -25464,9 +25450,8 @@
     (when
       spawn?
       (match (let
-        [func : ast.AstExpr (tc-context-expr-get ctx func-id)]
         [args : ast.AstExprList (ast.clone-ast-expr-list args)]
-        (match (tc-check-thread-safe-spawn-call ctx env func args)
+        (match (tc-check-thread-safe-spawn-call ctx env func-id args)
           [(ResultTcNameIdList.Err message)
             (if (string.contains
               (& message)
@@ -25642,6 +25627,7 @@
               ctx
               env
               (tc-context-expr-get ctx func-id)
+              func-id
               (if foreign?
                 -1
                 key)
@@ -25673,7 +25659,7 @@
                     (tc-finish-call-check
                       ctx
                       env
-                      (tc-context-expr-get ctx func-id)
+                      func-id
                       args
                       declared-params
                       declared-ret
@@ -29041,8 +29027,8 @@
       [(ResultTcNameId.Err message) (TcSelectedResult.Err message sink)]
       [(ResultTcNameId.Ok _)
         (match (if (ast.ast-tuple-set-field-id? field)
-          (tc-expr ctx env (& (tc-context-expr-get ctx receiver-id)))
-          (tc-field-receiver-type ctx env (tc-context-expr-get ctx receiver-id)))
+          (tc-expr-id ctx env receiver-id)
+          (tc-field-receiver-type ctx env receiver-id))
           [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
           [(ResultTcType.Ok receiver-ty)
             (match (tc-struct-mutable-field-type-id
@@ -29132,6 +29118,7 @@
                             env
                             (& receiver)
                             receiver-ty
+                            value-id
                             (& value)
                             (& field-ty)
                             (& value-ty)
@@ -29268,6 +29255,7 @@
   [env : TcTypeEnv]
   [receiver : (& ast.AstExpr)]
   [receiver-ty : ast.AstType]
+  [value-id : i64]
   [value : (& ast.AstExpr)]
   [field-ty : (& field-ty ast.AstType)]
   [value-ty : (& value-ty ast.AstType)]
@@ -29356,7 +29344,7 @@
     [(ResultTcUnit.Ok) unit])
   (tc-arena-store-note-tagged!
     ctx
-    (tc-arena-store-expr-node ctx value)
+    (tc-arena-store-spanned-node ctx value-id)
     value-ty)
   (match (tc-ensure-cleanup-resource-not-stored-expr ctx env value)
     [(ResultTcUnit.Err message) (return (ResultTcUnit.Err message))]
@@ -30298,7 +30286,7 @@
           (ResultTcUnit.Err
             (tc-ctx-locate-error
               ctx
-              (& (tc-context-expr-get ctx (array-ref data.sync-proofs 0)))
+              (array-ref data.sync-proofs 0)
               (tc-sync-owner-proof-message)))
           ResultTcUnit.Ok)])))
 
@@ -31194,7 +31182,7 @@
   (No)
   (Scalar)
   (Imported ast.AstType (Box ast.AstImportedSpmdCallableList))
-  (Some i64 i64 ast.AstParamList i64 ast.AstExpr))
+  (Some i64 i64 ast.AstParamList i64 i64))
 
 (defenum ResultTcSpmdInlineHelper
   (Ok TcSpmdInlineHelper)
@@ -34874,10 +34862,10 @@
 
 (define (tc-ctx-locate-error
   [ctx : TcContext]
-  [expr : (& ast.AstExpr)]
+  [expr-id : i64]
   [message : String])
   (:cold) : String
-  (tc-locate-error-at-expr-ref (tc-context-pools-ref (& ctx)) expr message))
+  (tc-locate-error-at-expr-id (tc-context-pools-ref (& ctx)) expr-id message))
 
 (define (tc-locate-error-at-expr
   [pools : (& pools ast.AstNodePoolContext)]
@@ -34957,11 +34945,6 @@
       (match lambda-box
         [(Lambda _ _ body) (tc-expr-id-maybe-span-with-pools pools body)])]
     [_ (No)]))
-
-(define (tc-expr-maybe-span
-  [pools : (& pools ast.AstNodePoolContext)]
-  [expr : ast.AstExpr]) : TcMaybeAstSourceSpan
-  (tc-expr-maybe-span-ref pools (& expr)))
 
 (define (tc-expr-list-last-maybe-span
   [pools : (& pools ast.AstNodePoolContext)]
@@ -35103,10 +35086,10 @@
 
 (define (tc-rich-escape-at-expr
   [pools : (& pools ast.AstNodePoolContext)]
-  [expr : ast.AstExpr]
+  [expr-id : i64]
   [message : String]
   [secondary-label : String]) : String
-  (match (tc-expr-maybe-span pools expr)
+  (match (tc-expr-id-maybe-span-with-pools pools expr-id)
     [(Some span)
       (let
         [help : String (tc-escape-help message)]
@@ -35119,7 +35102,8 @@
 ;; unrelated region values crossing a call boundary.
 (define (tc-region-call-arg-error
   [pools : (& pools ast.AstNodePoolContext)]
-  [arg : ast.AstExpr])
+  [arg : ast.AstExpr]
+  [arg-id : i64])
   (:cold) : String
   (let
     [message : String
@@ -35148,7 +35132,7 @@
           span
           "this by-value argument reads an aggregate through a shared reference")]
       [(No)
-        (match (tc-expr-maybe-span pools arg)
+        (match (tc-expr-id-maybe-span-with-pools pools arg-id)
           [(Some span)
             (tc-rich-error-one-secondary
               span
@@ -35343,7 +35327,7 @@
 
 (define (tc-expect-at-expr
   [ctx : TcContext]
-  [expr : ast.AstExpr]
+  [expr-id : i64]
   [actual : ast.AstType]
   [expected : ast.AstType]
   [message : String]) : ResultTcUnit
@@ -35352,7 +35336,7 @@
     (Err
       (tc-ctx-locate-error
         ctx
-        (& expr)
+        expr-id
         (tc-type-mismatch-message actual expected message)))))
 
 ;; Monotone counter of every event that can hand out a persistent-env node
@@ -42190,7 +42174,6 @@
       (match (& (deref fe-box))
         [(Foreach index index-ty start-box end-box body-box)
           (let
-            [body : ast.AstExpr (tc-context-expr-get ctx body-box)]
             [resolved-index-ty : ast.AstType (tc-resolve-type ctx index-ty)]
             [_
               (try
@@ -42227,7 +42210,7 @@
                   (tc-spmd-env-from-type-env env)
                   index
                   resolved-index-ty
-                  body))]
+                  body-box))]
             (Ok (Unit)))]
         [(Foreach2
           outer
@@ -42290,8 +42273,6 @@
       (match (& (deref reduce-box))
         [(Reduce op index index-ty start-box end-box init-box value-box)
           (let
-            [init : ast.AstExpr (tc-context-expr-get ctx init-box)]
-            [value : ast.AstExpr (tc-context-expr-get ctx value-box)]
             [resolved-index-ty : ast.AstType (tc-resolve-type ctx index-ty)]
             [_
               (try
@@ -42312,8 +42293,8 @@
                   env
                   value-env
                   op
-                  init
-                  (& value)))]
+                  init-box
+                  value-box))]
             [_
               (try
                 (tc-spmd-check-reduce-value-broadcasts
@@ -42322,7 +42303,7 @@
                   env
                   index
                   resolved-index-ty
-                  value))]
+                  value-box))]
             (Ok result-ty))])]
     [(SpmdScan scan-box)
       (match (& (deref scan-box))
@@ -42338,9 +42319,6 @@
             value-box
             body-box)
           (let
-            [init : ast.AstExpr (tc-context-expr-get ctx init-box)]
-            [value : ast.AstExpr (tc-context-expr-get ctx value-box)]
-            [body : ast.AstExpr (tc-context-expr-get ctx body-box)]
             [resolved-index-ty : ast.AstType (tc-resolve-type ctx index-ty)]
             [resolved-prefix-ty : ast.AstType (tc-resolve-type ctx prefix-ty)]
             [_
@@ -42365,8 +42343,8 @@
                   value-env
                   op
                   (& resolved-prefix-ty)
-                  init
-                  value))]
+                  init-box
+                  value-box))]
             [body-ty
               (try
                 (tc-semantic-spmd
@@ -42391,7 +42369,7 @@
                   resolved-index-ty
                   prefix
                   resolved-prefix-ty
-                  body))]
+                  body-box))]
             (Ok (Unit)))])]
     [(SpmdCompact compact-box)
       (match (& (deref compact-box))
@@ -60012,21 +59990,17 @@
 (define (tc-ptr-addr-of-place
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [place : (& ast.AstExpr)]) : ResultTcType
+  [place-id : i64]) : ResultTcType
   (let
-    [spanned-inner : i64 (ast.ast-expr-ref-span-wrapper-inner place)]
+    [spanned-inner : i64 (tc-context-span-wrapper-inner (& ctx) place-id)]
     (when
       (>= spanned-inner 0)
-      (return
-        (tc-ptr-addr-of-place
-          ctx
-          env
-          (& (tc-context-expr-get ctx spanned-inner))))))
-  (match place
+      (return (tc-ptr-addr-of-place ctx env spanned-inner))))
+  (match (tc-context-expr-get ctx place-id)
     [(MacroExpansion inner prov name)
       (let
         [e (tc-macro-unsafe-enter-expansion! ctx env prov name)]
-        [r (tc-ptr-addr-of-place ctx e.env (& (tc-context-expr-get ctx inner)))]
+        [r (tc-ptr-addr-of-place ctx e.env inner)]
         (tc-macro-unsafe-leave! ctx e.save)
         r)]
     [(Var name)
@@ -60034,13 +60008,12 @@
         [(Ok ty) (Ok ty)]
         [(Err _)
           (let
-            [ty : ast.AstType (try (tc-expr ctx env place))]
+            [ty : ast.AstType (try (tc-expr-id ctx env place-id))]
             (Ok ty))])]
     [(StructGet receiver-box field)
       (let
-        [receiver : ast.AstExpr (tc-context-expr-get ctx receiver-box)]
         [receiver-ty : ast.AstType
-          (try (tc-ptr-addr-of-place ctx env receiver))]
+          (try (tc-ptr-addr-of-place ctx env receiver-box))]
         (match (tc-type-strip-region (tc-resolve-type-ref ctx (& receiver-ty)))
           [(or (Struct _) (StructArgs _ _))
             (tc-struct-get-result-type-id
@@ -60053,17 +60026,16 @@
               "typecheck: ptr-addr-of requires a local/parameter, dotted field, or fixed-array array-ref place")]))]
     [(TupleRef tuple-box _)
       (let
-        [tuple : ast.AstExpr (tc-context-expr-get ctx tuple-box)]
-        [_ (try (tc-ptr-addr-of-place ctx env tuple))]
-        (tc-expr ctx env place))]
+        [_ (try (tc-ptr-addr-of-place ctx env tuple-box))]
+        (tc-expr-id ctx env place-id))]
     [(ArrayRef array-box index-box)
       (let
         [index-ty : ast.AstType
           (try (tc-expr-with-expected-or-actual-id ctx env index-box (I64)))]
         (if (tc-integer-type? index-ty)
           (let
-            [array : ast.AstExpr (tc-context-expr-get ctx array-box)]
-            [array-ty : ast.AstType (try (tc-ptr-addr-of-place ctx env array))]
+            [array-ty : ast.AstType
+              (try (tc-ptr-addr-of-place ctx env array-box))]
             (match (tc-type-strip-region (tc-resolve-type ctx array-ty))
               [(Array elem-ty _) (Ok (ast.ty-node-get elem-ty))]
               [(DynArray _)
@@ -60254,16 +60226,16 @@
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
   [expr-ty : ast.AstType]
-  [leaf : ast.AstExpr]
-  [subleaf : ast.AstExpr]) : ResultTcSpmdExprInfo
+  [leaf-id : i64]
+  [subleaf-id : i64]) : ResultTcSpmdExprInfo
   (let
     [leaf-info : TcSpmdExprInfo
-      (try (tc-spmd-expr ctx expr-bases env spmd-env leaf))]
+      (try (tc-spmd-expr-id ctx expr-bases env spmd-env leaf-id))]
     (match leaf-info
       [(TcSpmdExprInfo _ leaf-class leaf-env)
         (let
           [subleaf-info : TcSpmdExprInfo
-            (try (tc-spmd-expr ctx expr-bases env leaf-env subleaf))]
+            (try (tc-spmd-expr-id ctx expr-bases env leaf-env subleaf-id))]
           (match subleaf-info
             [(TcSpmdExprInfo _ subleaf-class subleaf-env)
               (tc-spmd-finish
@@ -62028,7 +62000,7 @@
                       [saved : i64
                         (tc-persistent-shadow-tracking-enter-mode! 2)]
                       [res : ResultTcType
-                        (tc-expr ctx (tc-hygiene-global-env env) expr)]
+                        (tc-expr-id ctx (tc-hygiene-global-env env) expr-box)]
                       (tc-persistent-shadow-tracking-restore! saved)
                       res)
                     (let
@@ -62059,7 +62031,7 @@
                       [saved : i64
                         (tc-persistent-shadow-tracking-enter-mode! 2)]
                       [res : ResultTcType
-                        (tc-expr ctx (tc-hygiene-global-env env) expr)]
+                        (tc-expr-id ctx (tc-hygiene-global-env env) expr-box)]
                       [_restore-shadow : unit
                         (tc-persistent-shadow-tracking-restore! saved)]
                       [_restore-provider : unit
@@ -65068,16 +65040,16 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [op : ast.AstBinOp]
-  [left : ast.AstExpr]
-  [right : ast.AstExpr]) : ResultTcBinOpTypes
+  [left-id : i64]
+  [right-id : i64]) : ResultTcBinOpTypes
   (match (tc-infer-selected-binop-types
     ctx
     env
     op
-    left
-    right
-    typed.TypedSyntax.Generated
-    typed.TypedSyntax.Generated
+    (tc-context-expr-get ctx left-id)
+    (tc-context-expr-get ctx right-id)
+    (typed.TypedSyntax.Source left-id)
+    (typed.TypedSyntax.Source right-id)
     (& (tc-infer-unlocated-source))
     TcSelectedSink.Query)
     [(TcSelectedBinOpResult.Ok types _ _ _) (ResultTcBinOpTypes.Ok types)]
@@ -65450,7 +65422,9 @@
             (TcSelectedBinOpResult.Err message next)]
           [(TcSelectedLiteralCandidateResult.Ok candidate next)
             (match (if left-float?
-              (tc-expr ctx env (& left))
+              (match (& left-syntax)
+                [(typed.TypedSyntax.Source id) (tc-expr-id ctx env id)]
+                [_ (tc-expr ctx env (& left))])
               (ResultTcType.Ok (ast.AstType.I32)))
               [(ResultTcType.Err message)
                 (TcSelectedBinOpResult.Err message next)]
@@ -67686,10 +67660,7 @@
                       (TcSelectedResult.Err
                         (tc-ctx-locate-error
                           ctx
-                          (&
-                            (tc-context-expr-get
-                              ctx
-                              (ast.ast-expr-list-get exprs index 0)))
+                          (ast.ast-expr-list-get exprs index 0)
                           (match (tc-expect
                             (& ty)
                             (& (ast.AstType.Unit))
@@ -67706,7 +67677,7 @@
                       (TcSelectedResult.Err
                         (tc-ctx-locate-error
                           ctx
-                          (& (tc-context-expr-get ctx id))
+                          id
                           (tc-kind-message
                             (cdiag.CompilerTypecheckKind.ResourceOwnership)
                             "typecheck: cleanup obligation of this discarded expression is not discharged; bind it with `let` and discharge it"))
@@ -67975,9 +67946,9 @@
               Nil
               false)))
           (match expected
-            [(ast.AstMaybeType.No) (tc-expr ctx env inner)]
+            [(ast.AstMaybeType.No) (tc-expr-id ctx env inner-id)]
             [(ast.AstMaybeType.Some want)
-              (tc-expr-with-expected-or-actual ctx env inner want)])
+              (tc-expr-with-expected-or-actual-id ctx env inner-id want)])
           (let
             [diagnostic (& (deref diag))]
             (Err (cdiag.compiler-diagnostic-typecheck-error-text diagnostic))))])))
@@ -68151,9 +68122,6 @@
           (tc-result-tc-type-copy (& result)))
         result)]))
 
-;; Contextual typing is deliberately separate from non-contextual `tc-expr-id`:
-;; the same node can produce a different result type when an expected type
-;; guides literal, array, tuple, borrow, or call-argument typing.
 (define (tc-expr-with-expected-or-actual-core-id
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -71443,18 +71411,6 @@
           (tc-call-arg-fact-key-id-with-bases expr-bases inner-box)]
         [_ -1]))))
 
-(define (tc-call-arg-fact-key [ctx : TcContext] [arg : (& ast.AstExpr)]) : i64
-  (let
-    [spanned-inner : i64 (ast.ast-expr-ref-span-wrapper-inner arg)]
-    (if (>= spanned-inner 0)
-      spanned-inner
-      (match arg
-        [(MacroExpansion inner-box _ _)
-          (tc-call-arg-fact-key-id-with-bases
-            (tc-context-expr-bases ctx)
-            inner-box)]
-        [_ -1]))))
-
 (define (tc-call-arg-fact-lookup [state : TcBodyState] [key : i64]) : TcBodyTypeFact
   (let
     [data : (Ptr TcBodyStateData) (tc-body-state-view state)]
@@ -71478,15 +71434,16 @@
 (define (tc-call-arg-expr-type
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [arg : (& ast.AstExpr)]) : ResultTcType
+  [arg-id : i64]) : ResultTcType
   (let
-    [key : i64 (tc-call-arg-fact-key ctx arg)]
+    [key : i64
+      (tc-call-arg-fact-key-id-with-bases (tc-context-expr-bases ctx) arg-id)]
     [state : TcBodyState (tc-context-body-state ctx)]
     (match (tc-call-arg-fact-lookup state key)
       [(Hit ty) (Ok ty)]
       [(Miss)
         (let
-          [ty (try (tc-expr ctx env arg))]
+          [ty (try (tc-expr-id ctx env arg-id))]
           (if (>= key 0)
             (tc-body-type-fact-record! state key ty)
             unit)
@@ -71521,13 +71478,14 @@
 (define (tc-call-effective-arg-type
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [arg-id : i64]
   [arg : (& arg ast.AstExpr)]
   [want : ast.AstType]) : ResultTcType
   ;; Slice formals require an already-borrowed argument.  Do not run the
   ;; ordinary immutable-reference auto-borrow path for them.
   (try (tc-call-borrow-variant-retarget! ctx env arg (& want)))
   (if (tc-call-slice-ref-formal? ctx want)
-    (tc-call-arg-expr-type ctx env arg)
+    (tc-call-arg-expr-type ctx env arg-id)
     (if (tc-call-immutable-ref-formal? ctx (& want))
       (let
         [uview
@@ -71538,7 +71496,7 @@
           [(Var name)
             (if (tc-dotted-place-name-id? ctx env name)
               (let
-                [got (try (tc-call-arg-expr-type ctx env arg))]
+                [got (try (tc-call-arg-expr-type ctx env arg-id))]
                 (if (tc-call-actual-immutable-reference? ctx (& got))
                   (Ok got)
                   (tc-call-auto-borrow-type ctx env arg)))
@@ -71550,7 +71508,7 @@
                   ;; lexical env. Let normal expression lookup resolve them
                   ;; before deciding whether the typed reference formal can
                   ;; auto-borrow the resulting place.
-                  (match (tc-call-arg-expr-type ctx env arg)
+                  (match (tc-call-arg-expr-type ctx env arg-id)
                     [(Ok got)
                       (if (tc-call-actual-immutable-reference? ctx (& got))
                         (Ok got)
@@ -71558,7 +71516,7 @@
                     [(Err _) (Err message)])]))]
           [_
             (let
-              [got (try (tc-call-arg-expr-type ctx env arg))]
+              [got (try (tc-call-arg-expr-type ctx env arg-id))]
               (cond
                 [(tc-call-actual-immutable-reference? ctx (& got)) (Ok got)]
                 ;; a String temporary (a literal or a call) cannot be borrowed as
@@ -71585,7 +71543,7 @@
                               lifetime
                               want))
                           (Err message))]))]))]))
-      (tc-expr-with-expected-or-actual-core ctx env arg want true))))
+      (tc-expr-with-expected-or-actual-core-id ctx env arg-id want true))))
 
 (define (tc-call-effective-var-arg-expr
   [ctx : TcContext]
@@ -71625,7 +71583,7 @@
             [(Var name)
               (if (tc-dotted-place-name-id? ctx env name)
                 (let
-                  [got (try (tc-call-arg-expr-type ctx env arg))]
+                  [got (try (tc-call-arg-expr-type ctx env arg-id))]
                   (if (tc-call-actual-immutable-reference? ctx (& got))
                     (Ok arg)
                     (let
@@ -71635,7 +71593,7 @@
                   [(Ok got)
                     (tc-call-effective-var-arg-expr ctx env name got arg-id arg)]
                   [(Err message)
-                    (match (tc-call-arg-expr-type ctx env arg)
+                    (match (tc-call-arg-expr-type ctx env arg-id)
                       [(Ok got)
                         (if (tc-call-actual-immutable-reference? ctx (& got))
                           (Ok arg)
@@ -71645,7 +71603,7 @@
                       [(Err _) (Err message)])]))]
             [_
               (let
-                [got (try (tc-call-arg-expr-type ctx env arg))]
+                [got (try (tc-call-arg-expr-type ctx env arg-id))]
                 (cond
                   [(tc-call-actual-immutable-reference? ctx (& got)) (Ok arg)]
                   [(tc-call-string-temporary-arg? ctx env arg (& want) (& got))
@@ -72396,7 +72354,12 @@
             [_enter-hint : unit
               (when unconstrained-hint? (+= tc-unconstrained-hint-depth 1))]
             [typed : ResultTcType
-              (tc-call-effective-arg-type ctx env (& arg) (deref (& hint)))]
+              (tc-call-effective-arg-type
+                ctx
+                env
+                arg-id
+                (& arg)
+                (deref (& hint)))]
             [typed-ok : bool
               (match (& typed)
                 [(ResultTcType.Ok _) true]
@@ -72457,7 +72420,7 @@
                       (Err
                         (tc-ctx-locate-error
                           ctx
-                          (& arg)
+                          arg-id
                           (str_cat.str-cat
                             (tc-call-argument-expected-text-message
                               ctx
@@ -72503,7 +72466,7 @@
                             (Err
                               (tc-ctx-locate-error
                                 ctx
-                                (& arg)
+                                arg-id
                                 (tc-type-mismatch-message-in-context
                                   ctx
                                   env
@@ -72511,7 +72474,7 @@
                                   (& required-want)
                                   (tc-call-argument-message-prefix ctx func i))))))])])]
               [(Err message)
-                (return (Err (tc-ctx-locate-error ctx (& arg) message)))]))))
+                (return (Err (tc-ctx-locate-error ctx arg-id message)))]))))
       (set! i (+ i 1)))
     (if (>= i plen)
       (Ok cur-subst)
@@ -72859,7 +72822,7 @@
                       (ResultTcUnit.Err
                         (tc-ctx-locate-error
                           ctx
-                          (& (tc-context-expr-get ctx arg-id))
+                          arg-id
                           (tc-kind-message
                             (cdiag.CompilerTypecheckKind.BorrowViolation)
                             (if in-result
@@ -72937,10 +72900,7 @@
                 (Err
                   (tc-ctx-locate-error
                     ctx
-                    (&
-                      (tc-context-expr-get
-                        ctx
-                        (ast.ast-expr-list-get (& args) index 0)))
+                    (ast.ast-expr-list-get (& args) index 0)
                     (tc-kind-message (ArenaOwnership) message))))))]
         [(No) unit])
       (+= index 1))
@@ -73532,7 +73492,7 @@
   [env : TcTypeEnv]
   [name : i64]
   [ty : ast.AstType]
-  [init : ast.AstExpr]) : TcTypeEnv
+  [init-id : i64]) : TcTypeEnv
   (let
     [_semantic-site : unit
       (when
@@ -73542,8 +73502,18 @@
           ctx
           env
           (BindingSite
-            (tc-expr-maybe-span-ref (tc-context-pools-ref (& ctx)) (& init)))))]
-    (tc-bind-id (tc-bind-arena-binder-env ctx env name (& ty) init) name ty)))
+            (tc-expr-id-maybe-span-with-pools
+              (tc-context-pools-ref (& ctx))
+              init-id))))]
+    (tc-bind-id
+      (tc-bind-arena-binder-env
+        ctx
+        env
+        name
+        (& ty)
+        (tc-context-expr-get ctx init-id))
+      name
+      ty)))
 
 ;; Shared `let`-binding arena owner registration for `tc-bind-arena-binder-env`,
 ;; `tc-bind-checked-let-transition-id`, and `tc-let-binding-apply`.
@@ -73633,7 +73603,7 @@
   (:cold) : String
   (if (< cleanup-id 0)
     message
-    (tc-ctx-locate-error ctx (& (tc-context-expr-get ctx cleanup-id)) message)))
+    (tc-ctx-locate-error ctx cleanup-id message)))
 
 ;; The operand and atomic-arena checks for a `with` binding whose cleanup
 ;; (`cleanup-id`) ends an arena (`kind`), evaluated in `env` where `name` has
@@ -73649,8 +73619,8 @@
     [destroy? : bool (= kind (tc-arena-safe-call-kind-destroy))]
     [checked : ResultTcType
       (if destroy?
-        (tc-destroy-safe-operand ctx env (ast.AstExpr.Var name) (deref (& ty)))
-        (tc-rewind-safe-operand ctx env (ast.AstExpr.Var name) (deref (& ty))))]
+        (tc-destroy-safe-operand ctx env -1 name (deref (& ty)))
+        (tc-rewind-safe-operand ctx env -1 name (deref (& ty))))]
     (match checked
       [(ResultTcType.Err message)
         (ResultTcUnit.Err (tc-with-cleanup-end-message ctx cleanup-id message))]
@@ -73662,7 +73632,7 @@
               env
               destroy?
               name
-              (ast.AstExpr.Var name)
+              name
               (ResultTcType.Ok ty))]
           [atomic-owner : i64
             (if destroy?
@@ -73717,7 +73687,7 @@
                   env
                   destroy?
                   name
-                  (ast.AstExpr.Var name)
+                  name
                   (ResultTcType.Ok ty))]
               (if (tc-selected-type-ends-region?
                 env
@@ -73827,9 +73797,7 @@
   (if (>= index args.len)
     Ok
     (let
-      [arg : ast.AstExpr
-        (tc-context-expr-get ctx (ast.ast-expr-list-get args index 0))]
-      [ty (try (tc-expr ctx env arg))]
+      [ty (try (tc-expr-id ctx env (ast.ast-expr-list-get args index 0)))]
       [resolved : ast.AstType (tc-resolve-type-ref ctx (& ty))]
       (if (tc-extern-abi-value-type-ok? ctx (& resolved))
         (begin
@@ -74504,11 +74472,13 @@
 (define (tc-check-thread-safe-spawn-call
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [func : ast.AstExpr]
+  [func-id : i64]
   [args : ast.AstExprList]) : ResultTcNameIdList
   (let
     [name-id : i64
-      (tc-expr-var-name-id-ref (tc-context-expr-segment-bases ctx) (& func))]
+      (tc-expr-var-name-id-ref
+        (tc-context-expr-segment-bases ctx)
+        (& (tc-context-expr-get ctx func-id)))]
     [source-name : String
       (ci.intern-str
         (macro-hygiene-global-source-name-id-or
@@ -74556,7 +74526,7 @@
                           ctx
                           env
                           (& source-name)
-                          (& func)
+                          func-id
                           body-box)
                         (let
                           [body : ast.AstExpr
@@ -77634,7 +77604,7 @@
           (TcMaybeString.Some
             (tc-ctx-locate-error
               ctx
-              (& (tc-context-expr-get ctx (array-ref pending index)))
+              (array-ref pending index)
               (tc-sync-owner-proof-message)))))
       (set! index (+ index 1)))
     TcMaybeString.No))
@@ -77722,7 +77692,6 @@
             env
             params
             maybe-ret
-            (tc-context-expr-get ctx body-box)
             body-box
             allow-ref?)
             [(ResultTcType.Ok ty) (TcDirectLambdaCheck.Ok ty)]
@@ -77898,14 +77867,14 @@
 (define (tc-call-c-function-signature
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [func : ast.AstExpr]
+  [func-id : i64]
   [signature : i64]
   [mode : ast.AstCFunctionMode]) : ResultTcType
   (if (ast.ast-c-function-mode-nullable? mode)
     (Err
       (tc-ctx-locate-error
         ctx
-        (& func)
+        func-id
         "typecheck: nullable C function pointer must be checked before calling"))
     (let
       [_
@@ -78060,7 +78029,7 @@
 (define (tc-phase-call
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [owner-expr : ast.AstExpr]
+  [owner-expr-id : i64]
   [owner-ty : ast.AstType]) : ResultTcType
   (unless
     (tc-arena-type? ctx (& owner-ty))
@@ -78068,7 +78037,7 @@
       (Err
         (tc-ctx-locate-error
           ctx
-          (& owner-expr)
+          owner-expr-id
           (tc-kind-message
             (ArenaOwnership)
             "typecheck: arena.phase arena must be Arena")))))
@@ -78076,7 +78045,7 @@
     [oid : i64
       (tc-expr-var-name-id-ref
         (tc-context-expr-segment-bases ctx)
-        (& owner-expr))]
+        (& (tc-context-expr-get ctx owner-expr-id)))]
     [direct-owner? : bool
       (and
         (>= oid 0)
@@ -78088,7 +78057,7 @@
         (Err
           (tc-ctx-locate-error
             ctx
-            (& owner-expr)
+            owner-expr-id
             (tc-kind-message
               (ArenaOwnership)
               "typecheck: arena.phase requires a direct arena owner")))]
@@ -78096,7 +78065,7 @@
         (Err
           (tc-ctx-locate-error
             ctx
-            (& owner-expr)
+            owner-expr-id
             (tc-kind-message
               (ArenaOwnership)
               "typecheck: a spawned worker cannot rewind an arena it captures; other threads may still use it")))]
@@ -78107,14 +78076,11 @@
 (define (tc-rewind-safe-operand
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [phase-expr : ast.AstExpr]
+  [phase-id : i64]
+  [pid : i64]
   [phase-ty : ast.AstType]) : ResultTcType
   (if (tc-arena-phase-type? ctx phase-ty)
     (let
-      [pid : i64
-        (tc-expr-var-name-id-ref
-          (tc-context-expr-segment-bases ctx)
-          (& phase-expr))]
       [region : TcMaybeNameId
         (if (>= pid 0)
           (tc-arena-phase-token-region-active env pid)
@@ -78127,7 +78093,7 @@
                 (Err
                   (tc-ctx-locate-error
                     ctx
-                    (& phase-expr)
+                    phase-id
                     (tc-kind-message
                       (ArenaOwnership)
                       "typecheck: arena.rewind-safe! cannot run inside the arena it rewinds")))
@@ -78137,14 +78103,14 @@
           (Err
             (tc-ctx-locate-error
               ctx
-              (& phase-expr)
+              phase-id
               (tc-kind-message
                 (ArenaOwnership)
                 "typecheck: arena.rewind-safe! requires a direct arena phase token")))]))
     (Err
       (tc-ctx-locate-error
         ctx
-        (& phase-expr)
+        phase-id
         (tc-kind-message
           (ArenaOwnership)
           "typecheck: arena.rewind-safe! phase must be ArenaPhase")))))
@@ -78164,33 +78130,31 @@
 (define (tc-destroy-safe-owner-place-id
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [owner-expr : (& ast.AstExpr)]
+  [root : i64]
   [owner-ty : ast.AstType]) : TcMaybeNameId
-  (let
-    [root : i64
-      (tc-move-direct-root-place (tc-context-expr-bases ctx) owner-expr)]
-    (if (= root -1)
-      (No)
-      (match (tc-arena-branded-region ctx owner-ty)
-        [(Some brand)
-          (if (tc-invalidate-brand-destroyable? env brand)
-            (Some brand)
-            (No))]
-        [(No)
-          (if (and
-            (>= root 0)
-            (or
-              (tc-ordinary-arena-owner-active-id? env root)
-              (tc-atomic-arena-owner-active-id? env root)))
-            (Some root)
-            (No))]))))
+  (if (= root -1)
+    (No)
+    (match (tc-arena-branded-region ctx owner-ty)
+      [(Some brand)
+        (if (tc-invalidate-brand-destroyable? env brand)
+          (Some brand)
+          (No))]
+      [(No)
+        (if (and
+          (>= root 0)
+          (or
+            (tc-ordinary-arena-owner-active-id? env root)
+            (tc-atomic-arena-owner-active-id? env root)))
+          (Some root)
+          (No))])))
 
 ;; The checks of a safe destroy of `owner-expr`: a direct call's argument, or
 ;; the binder a `with` exit destroys (`tc-selected-with-cleanup-ends`).
 (define (tc-destroy-safe-operand
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [owner-expr : ast.AstExpr]
+  [owner-id : i64]
+  [root : i64]
   [owner-ty : ast.AstType]) : ResultTcType
   (unless
     (tc-arena-type? ctx (& owner-ty))
@@ -78198,20 +78162,20 @@
       (Err
         (tc-ctx-locate-error
           ctx
-          (& owner-expr)
+          owner-id
           (tc-kind-message
             (ArenaOwnership)
             "typecheck: arena.destroy-safe! arena must be Arena")))))
   (let
-    [owner-id : TcMaybeNameId
-      (tc-destroy-safe-owner-place-id ctx env (& owner-expr) owner-ty)]
-    (match owner-id
+    [owner : TcMaybeNameId
+      (tc-destroy-safe-owner-place-id ctx env root owner-ty)]
+    (match owner
       [(Some oid)
         (if (tc-active-region-owned-by-arena-id? env oid)
           (Err
             (tc-ctx-locate-error
               ctx
-              (& owner-expr)
+              owner-id
               (tc-kind-message
                 (ArenaOwnership)
                 "typecheck: arena.destroy-safe! cannot run inside the arena it destroys")))
@@ -78220,7 +78184,7 @@
         (Err
           (tc-ctx-locate-error
             ctx
-            (& owner-expr)
+            owner-id
             (tc-kind-message
               (ArenaOwnership)
               "typecheck: arena.destroy-safe! requires a direct arena owner or branded local owner place")))])))
@@ -78375,7 +78339,7 @@
   (Err
     (tc-ctx-locate-error
       ctx
-      (& (tc-context-expr-get ctx (ast.ast-expr-list-get args index 0)))
+      (ast.ast-expr-list-get args index 0)
       (tc-call-argument-expected-text-message ctx func index actual want))))
 
 (define (tc-array-length-receiver [ctx : TcContext] [receiver-ty : ast.AstType]) : ResultTcArrayReceiver
@@ -78424,10 +78388,10 @@
     [expr-bases : i64 (tc-context-expr-bases ctx)]
     [type-arg-ty : ast.AstType
       (try
-        (tc-expr-with-expected-or-actual
+        (tc-expr-with-expected-or-actual-id
           ctx
           env
-          (& (tc-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0)))
+          (ast.ast-expr-list-get (& args) 0 0)
           (Expr)))]
     (cond
       [(not (tc-type-compatible? (Expr) type-arg-ty))
@@ -78604,7 +78568,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [kind : TcSliceViewCallKind]
-  [source : ast.AstExpr]
+  [source-id : i64]
   [source-ty : (& source-ty ast.AstType)]) : ResultTcType
   (let
     [source-info : TcSliceViewSourceInfo
@@ -78650,7 +78614,7 @@
         (Err
           (tc-ctx-locate-error
             ctx
-            (& source)
+            source-id
             (tc-kind-message
               (TypeMismatch)
               (if (tc-slice-call-bytes? kind)
@@ -78664,24 +78628,28 @@
           (match (tc-mut-borrow-non-call-place-ok
             ctx
             env
-            source
+            (& (tc-context-expr-get ctx source-id))
             TcBorrowSource.No)
             [(Ok) unit]
             [(Err message)
-              (return (Err (tc-ctx-locate-error ctx (& source) message)))]))
-        (match (tc-borrow-place ctx (tc-context-expr-bases ctx) env (& source))
+              (return (Err (tc-ctx-locate-error ctx source-id message)))]))
+        (match (tc-borrow-place
+          ctx
+          (tc-context-expr-bases ctx)
+          env
+          (& (tc-context-expr-get ctx source-id)))
           [(Ok place)
             (match place
               [(TcBorrowPlace lifetime _ _ _)
                 (Ok
                   (tc-slice-view-borrow-type ctx kind lifetime source-element))])]
-          [(Err message) (Err (tc-ctx-locate-error ctx (& source) message))])]
+          [(Err message) (Err (tc-ctx-locate-error ctx source-id message))])]
       [(Borrow lifetime source-mutable _)
         (if (and (tc-slice-call-mutable? kind) (not source-mutable))
           (Err
             (tc-ctx-locate-error
               ctx
-              (& source)
+              source-id
               (tc-kind-message
                 (BorrowViolation)
                 (if (tc-slice-call-bytes? kind)
@@ -78693,7 +78661,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [kind : TcSliceViewCallKind]
-  [source : ast.AstExpr]
+  [source-id : i64]
   [source-ty : (& source-ty ast.AstType)]) : ResultTcType
   (match (tc-slice-view-source-info ctx source-ty)
     [(Borrow _ source-mutable referent)
@@ -78703,7 +78671,7 @@
             (Err
               (tc-ctx-locate-error
                 ctx
-                (& source)
+                source-id
                 (tc-kind-message
                   (BorrowViolation)
                   "typecheck: slice-split-at-mut requires a mutable borrowed Slice")))
@@ -78713,15 +78681,15 @@
                 (match (tc-mut-borrow-non-call-place-ok
                   ctx
                   env
-                  source
+                  (& (tc-context-expr-get ctx source-id))
                   TcBorrowSource.No)
                   [(Ok) unit]
                   [(Err message)
-                    (return (Err (tc-ctx-locate-error ctx (& source) message)))]))
+                    (return (Err (tc-ctx-locate-error ctx source-id message)))]))
               (let
                 [half-ty : ast.AstType
                   (try
-                    (tc-slice-view-result-type ctx env kind source source-ty))]
+                    (tc-slice-view-result-type ctx env kind source-id source-ty))]
                 (Ok
                   (ast.ast-ty-tuple
                     (ast.ast-type-cons-with-pools
@@ -78736,7 +78704,7 @@
           (Err
             (tc-ctx-locate-error
               ctx
-              (& source)
+              source-id
               (tc-kind-message
                 (TypeMismatch)
                 "typecheck: slice-split-at source must be a borrowed Slice")))])]
@@ -78744,7 +78712,7 @@
       (Err
         (tc-ctx-locate-error
           ctx
-          (& source)
+          source-id
           (tc-kind-message
             (TypeMismatch)
             "typecheck: slice-split-at source must be a borrowed Slice")))]))
@@ -79404,7 +79372,7 @@
   [args : (& args ast.AstExprList)]
   [index : i64]
   [arity : i64]
-  [arg : ast.AstExpr]
+  [arg-id : i64]
   [actual : ast.AstType]
   [carried : ast.AstType]) : ResultTcType
   (let
@@ -79418,13 +79386,13 @@
               ctx
               env
               (tc-clone-slice-view-call-kind (& info.slice-call-kind))
-              arg
+              arg-id
               (& actual))
             (tc-slice-view-result-type
               ctx
               env
               (tc-clone-slice-view-call-kind (& info.slice-call-kind))
-              arg
+              arg-id
               (& actual)))
           (if (tc-integer-type? (deref (& actual)))
             (Ok carried)
@@ -79466,7 +79434,7 @@
             (try
               (tc-expect-at-expr
                 ctx
-                arg
+                arg-id
                 actual
                 (I64)
                 (tc-kind-message
@@ -79483,7 +79451,7 @@
               (Err
                 (tc-ctx-locate-error
                   ctx
-                  (& arg)
+                  arg-id
                   "typecheck: __tl_float_sqrt expects f64 or f32"))]))]
       [(= arm 21)
         (let
@@ -79496,7 +79464,7 @@
                 (Err
                   (tc-ctx-locate-error
                     ctx
-                    (& arg)
+                    arg-id
                     "typecheck: __tl_float_to_bits expects f64 or f32"))])
             (match (tc-type-strip-region (tc-resolve-type ctx arg-ty))
               [(U64) (Ok (F64))]
@@ -79505,7 +79473,7 @@
                 (Err
                   (tc-ctx-locate-error
                     ctx
-                    (& arg)
+                    arg-id
                     "typecheck: __tl_float_from_bits expects u64 or u32"))])))]
       [(= arm 22) (tc-c-fn-check-call ctx actual)]
       [(= arm 23)
@@ -79520,7 +79488,7 @@
                 (Err
                   (tc-ctx-locate-error
                     ctx
-                    (& arg)
+                    arg-id
                     "typecheck: __tl_float_mul_add expects f64 or f32"))])
             (match (& carried)
               [(F64)
@@ -79530,7 +79498,7 @@
                     (Err
                       (tc-ctx-locate-error
                         ctx
-                        (& arg)
+                        arg-id
                         "typecheck: __tl_float_mul_add operands must have the same float type"))])]
               [(F32)
                 (match resolved
@@ -79539,13 +79507,13 @@
                     (Err
                       (tc-ctx-locate-error
                         ctx
-                        (& arg)
+                        arg-id
                         "typecheck: __tl_float_mul_add operands must have the same float type"))])]
               [_
                 (Err
                   (tc-ctx-locate-error
                     ctx
-                    (& arg)
+                    arg-id
                     "typecheck: __tl_float_mul_add expects f64 or f32"))])))]
       [(and (>= arm 24) (<= arm 28))
         (tc-cpu-query-operand-type (= arm 28) index actual)]
@@ -79592,6 +79560,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [maybe-ty : ast.AstMaybeType]
+  [init-id : i64]
   [init : (& init ast.AstExpr)]) : ResultTcType
   ;; Extend semantic environments during expression macro expansion and
   ;; post-check lowering. The complete expanded let is checked by
@@ -79605,15 +79574,15 @@
     [(TcDirectLambdaCheck.Err msg) (ResultTcType.Err msg)]
     [(TcDirectLambdaCheck.No)
       (match maybe-ty
-        [(Some want) (tc-expr-with-expected-or-actual ctx env init want)]
-        [(No) (tc-expr ctx env init)])]))
+        [(Some want) (tc-expr-with-expected-or-actual-id ctx env init-id want)]
+        [(No) (tc-expr-id ctx env init-id)])]))
 
 (define (tc-let-binding-plain-expected-ok
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : String]
   [maybe-ty : (& maybe-ty ast.AstMaybeType)]
-  [init : (& ast.AstExpr)]
+  [init-id : i64]
   [init-ty : (& init-ty ast.AstType)]) : ResultTcUnit
   (match maybe-ty
     [(Some want)
@@ -79625,7 +79594,7 @@
         want
         (str_cat.str-cat "typecheck: let binding `" name "` type mismatch"))
         [(Ok) Ok]
-        [(Err message) (Err (tc-ctx-locate-error ctx init message))])]
+        [(Err message) (Err (tc-ctx-locate-error ctx init-id message))])]
     [(No) Ok]))
 
 (define (tc-let-binding-plain-bind-type
@@ -79662,7 +79631,13 @@
           [resolved-maybe-ty : ast.AstMaybeType
             (tc-let-binding-resolve-maybe-type ctx env maybe-ty)]
           [init-ty
-            (try (tc-let-binding-plain-type ctx env resolved-maybe-ty (& init)))]
+            (try
+              (tc-let-binding-plain-type
+                ctx
+                env
+                resolved-maybe-ty
+                init-box
+                (& init)))]
           [_
             (try
               (tc-let-binding-plain-expected-ok
@@ -79672,7 +79647,7 @@
                   (tc-context-structural-session ctx)
                   name)
                 (& resolved-maybe-ty)
-                init
+                init-box
                 (& init-ty)))]
           [_ (try (tc-ensure-cleanup-resource-not-let-bound ctx env (& init)))]
           (tc-let-bindings-at
@@ -79682,7 +79657,7 @@
               env
               name
               (tc-let-binding-plain-bind-type ctx resolved-maybe-ty init-ty)
-              init)
+              init-box)
             bindings
             (+ index 1)))])))
 
@@ -79762,14 +79737,15 @@
 (define (tc-selected-lambda-init-type
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [init : ast.AstExpr]) : ResultTcType
+  [init-id : i64]) : ResultTcType
   (let
+    [init : ast.AstExpr (tc-context-expr-get ctx init-id)]
     [uview
       (ast.ast-expr-unspan-view-with-segment-bases
         (tc-context-expr-bases ctx)
         (& init))]
     (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(ast.AstExpr.Lambda _) (tc-expr ctx env (& init))]
+      [(ast.AstExpr.Lambda _) (tc-expr-id ctx env init-id)]
       [_ (ResultTcType.Err "")])))
 
 ;; Whether the let-bound lambda `init` is a consuming closure (call
@@ -80689,10 +80665,7 @@
         [init-type : ResultTcType
           (if pretyped?
             (ResultTcType.Err "")
-            (tc-selected-lambda-init-type
-              ctx
-              env
-              (tc-context-expr-get ctx init-id)))]
+            (tc-selected-lambda-init-type ctx env init-id))]
         [pretyping? : bool
           (match init-type
             [(ResultTcType.Ok _) true]
@@ -80720,10 +80693,7 @@
               init-id
               (&
                 (if pretyped?
-                  (tc-selected-lambda-init-type
-                    ctx
-                    env
-                    (tc-context-expr-get ctx init-id))
+                  (tc-selected-lambda-init-type ctx env init-id)
                   init-type))
               cap.store
               cap.lease
@@ -81093,7 +81063,7 @@
                 (tc-context-structural-session ctx)
                 name)
               (& (ast.AstMaybeType.Some resolved-want))
-              init
+              init-id
               (& init-ty))
               [(ResultTcUnit.Err message)
                 (return (ResultTcLetBinding.Err message))]
@@ -81104,7 +81074,8 @@
         [(ast.AstMaybeType.No) init-ty])]
     (match (tc-callable-name-check ctx name (& binding-ty))
       [(ResultTcUnit.Err message)
-        (return (ResultTcLetBinding.Err (tc-ctx-locate-error ctx init message)))]
+        (return
+          (ResultTcLetBinding.Err (tc-ctx-locate-error ctx init-id message)))]
       [(ResultTcUnit.Ok) unit])
     (match (tc-ensure-cleanup-resource-not-let-bound ctx env (& init))
       [(ResultTcUnit.Err message) (return (ResultTcLetBinding.Err message))]
@@ -81131,9 +81102,9 @@
                       ctx
                       env
                       (BindingSite
-                        (tc-expr-maybe-span-ref
+                        (tc-expr-id-maybe-span-with-pools
                           (tc-context-pools-ref (& ctx))
-                          (& init)))))]
+                          init-id))))]
                 [owner-kind : i64 (tc-arena-owner-call-kind ctx env init)]
                 [owner-env : TcTypeEnv
                   (tc-bind-let-arena-owner-env ctx env name (& ty) owner-kind)]
@@ -81161,7 +81132,7 @@
               binding-ty
               applied.transition)
             applied.env)
-          (tc-bind-initialized-value-id ctx env name binding-ty init))]
+          (tc-bind-initialized-value-id ctx env name binding-ty init-id))]
       (ResultTcLetBinding.Ok next-env binding-ty))))
 
 (defenum TcSelectedOriginResult
@@ -81975,9 +81946,8 @@
       (ast.ast-resource-binding-fallback))
       [(ast.AstResourceBinding.Binding name init-box cleanup-box move-aware?)
         (let
-          [cleanup : ast.AstExpr (tc-context-expr-get ctx cleanup-box)]
           [end-kind : i64 (tc-with-cleanup-end-kind ctx env cleanup-box)]
-          (match (tc-resource-cleanup-resource-type ctx env (& cleanup))
+          (match (tc-resource-cleanup-resource-type ctx env cleanup-box)
             [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
             [(ResultTcType.Ok expected-init-ty)
               (match (tc-infer-selected-sequence-child
@@ -82219,7 +82189,7 @@
                     env
                     destroy?
                     name
-                    (ast.AstExpr.Var name)
+                    name
                     (tc-expr ctx env (& (ast.AstExpr.Var name))))]
                 (tc-selected-end
                   ctx
@@ -82421,7 +82391,7 @@
                   (tc-temporary-cleanup-arena-store-note!
                     ctx
                     env
-                    (tc-context-expr-get ctx source-id)
+                    source-id
                     (ast.ty-node-get elem-id)))]
               [_site : unit
                 (tc-semantic-observe-binding-site! ctx env source-id)]
@@ -83267,8 +83237,9 @@
 (define (tc-resource-cleanup-resource-type
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [cleanup : (& cleanup ast.AstExpr)]) : ResultTcType
+  [cleanup-id : i64]) : ResultTcType
   (let
+    [cleanup : ast.AstExpr (tc-context-expr-get ctx cleanup-id)]
     [direct-name : i64
       (let
         [uview
@@ -83286,7 +83257,7 @@
     ;; its call (`tc-selected-with-cleanup-ends`).
     [cleanup-ty : ast.AstType
       (try
-        (match (tc-expr ctx env cleanup)
+        (match (tc-expr-id ctx env cleanup-id)
           [(ResultTcType.Ok ty) (ResultTcType.Ok ty)]
           [(ResultTcType.Err message)
             (if (string.contains
@@ -83372,10 +83343,9 @@
       (ast.ast-resource-binding-fallback))
       [(Binding name init-box cleanup-box _)
         (let
-          [cleanup : ast.AstExpr (tc-context-expr-get ctx cleanup-box)]
           [end-kind : i64 (tc-with-cleanup-end-kind ctx env cleanup-box)]
           [expected-init-ty
-            (try (tc-resource-cleanup-resource-type ctx env (& cleanup)))]
+            (try (tc-resource-cleanup-resource-type ctx env cleanup-box))]
           [init-ty : ast.AstType
             (try
               (if (= end-kind (tc-arena-safe-call-kind-none))
@@ -83906,7 +83876,7 @@
           module-id
           params
           decl-id
-          (ast.ast-expr-segment-bases-get expr-bases body-box)))]
+          body-box))]
     [(Extern _ fn-name (Function) metadata ty)
       (let
         [canonical-id : i64 (tc-module-name-id-by-id module-id fn-name)]
@@ -83914,23 +83884,11 @@
           [(No)
             (match (tc-tli-hydrated-spmd-inline ctx canonical-id)
               [(Inline params _ body-id)
-                (Ok
-                  (Some
-                    canonical-id
-                    module-id
-                    params
-                    decl-id
-                    (ast.ast-expr-segment-bases-get expr-bases body-id)))]
+                (Ok (Some canonical-id module-id params decl-id body-id))]
               [_ (Ok (No))])]
           [(Package _ _ _ callables) (Ok (Imported ty callables))]
           [(Inline params _ body-id)
-            (Ok
-              (Some
-                canonical-id
-                module-id
-                params
-                decl-id
-                (ast.ast-expr-segment-bases-get expr-bases body-id)))]))]
+            (Ok (Some canonical-id module-id params decl-id body-id))]))]
     [(Unsafe inner-box)
       (let
         [inner : ast.AstDecl (deref inner-box)]
@@ -84152,10 +84110,7 @@
   (tc-semantic-spmd
     ctx
     env
-    (match (match (tc-expr
-      ctx
-      env
-      (& (ast.ast-expr-segment-bases-get expr-bases func-id)))
+    (match (match (tc-expr-id ctx env func-id)
       [(Ok ty) (ResultTcType.Ok ty)]
       [(Err message)
         (if (tc-direct-call-target-error? message)
@@ -84529,7 +84484,7 @@
   [name-id : i64]
   [decl-id : i64]
   [func-box : i64]
-  [body : ast.AstExpr]
+  [body : i64]
   [mode : i64]
   [vis : (&mut vis tc_i64_i64_map.Map)]) : ResultTcSpmdExprInfo
   (let
@@ -84546,11 +84501,11 @@
     [_ (tc-context-set-provenance-id! ctx prov)]
     [res : ResultTcSpmdExprInfo
       (if (= mode 0)
-        (tc-spmd-expr ctx b env spmd-env body)
+        (tc-spmd-expr-id ctx b env spmd-env body)
         (match (if (= mode 1)
           (tc-spmd-masked-if-expr ctx b env spmd-env body)
           (if (tc_i64_i64_map.insert-if-absent-ref! vis decl-id 1)
-            (tc-spmd-no-foreach ctx env (& body) vis)
+            (tc-spmd-no-foreach ctx env (& (tc-context-expr-get ctx body)) vis)
             ResultTcUnit.Ok))
           [(Ok) (tc-spmd-finish (Unit) Uniform spmd-env)]
           [(Err m) (Err m)]))]
@@ -84652,7 +84607,7 @@
           module-id
           (& params)
           args
-          (& body))
+          (& (tc-context-expr-get ctx body)))
           [(Err message) (Err message)]
           [(Ok
               helper-ctx
@@ -84736,7 +84691,7 @@
           module-id
           (& params)
           args
-          (& body))
+          (& (tc-context-expr-get ctx body)))
           [(Err message) (Err message)]
           [(Ok
               helper-ctx
@@ -84768,7 +84723,7 @@
   [func-box : i64]
   [func : ast.AstExpr]
   [args : (& args ast.AstExprList)]
-  [expr : (& ast.AstExpr)]) : ResultTcUnit
+  [expr-id : i64]) : ResultTcUnit
   (when
     (>=
       (tc-spmd-float-intrinsic-id
@@ -84814,7 +84769,7 @@
               expr-bases
               env
               spmd-env
-              (match (tc-expr ctx env expr)
+              (match (tc-expr-id ctx env expr-id)
                 [(Ok ty) ty]
                 [(Err _) (Unit)])
               func-box
@@ -84874,9 +84829,9 @@
   [expr-bases : i64]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [expr : ast.AstExpr]) : ResultTcUnit
+  [expr-id : i64]) : ResultTcUnit
   (let
-    [info (try (tc-spmd-expr ctx expr-bases env spmd-env expr))]
+    [info (try (tc-spmd-expr-id ctx expr-bases env spmd-env expr-id))]
     (match info
       [(TcSpmdExprInfo _ class _)
         (if (tc-spmd-varying? class)
@@ -84912,20 +84867,15 @@
   [expr-bases : i64]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [expr : ast.AstExpr]
+  [expr-id : i64]
   [masked? : bool]) : ResultTcUnit
   (let
+    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases expr-id)]
     [unspanned : ast.AstExpr
       (ast.ast-expr-unspan-owned-with-segment-bases expr-bases expr)]
     (match (& unspanned)
       [(or (Ann inner-box _) (Cast inner-box _))
-        (tc-spmd-index-rank1
-          ctx
-          expr-bases
-          env
-          spmd-env
-          (ast.ast-expr-segment-bases-get expr-bases inner-box)
-          masked?)]
+        (tc-spmd-index-rank1 ctx expr-bases env spmd-env inner-box masked?)]
       [(Binary op left-box right-box)
         (let
           [left : ast.AstExpr
@@ -84944,13 +84894,13 @@
                       expr-bases
                       env
                       spmd-env
-                      right)
+                      right-box)
                     (tc-spmd-foreach-uniform-offset
                       ctx
                       expr-bases
                       env
                       spmd-env
-                      right))]
+                      right-box))]
                 [(Err _)
                   (try
                     (if masked?
@@ -84968,13 +84918,13 @@
                       expr-bases
                       env
                       spmd-env
-                      left)
+                      left-box)
                     (tc-spmd-foreach-uniform-offset
                       ctx
                       expr-bases
                       env
                       spmd-env
-                      left))])]
+                      left-box))])]
             [(Sub)
               (try
                 (if masked?
@@ -84986,13 +84936,13 @@
                   expr-bases
                   env
                   spmd-env
-                  right)
+                  right-box)
                 (tc-spmd-foreach-uniform-offset
                   ctx
                   expr-bases
                   env
                   spmd-env
-                  right))]
+                  right-box))]
             [_
               (if masked?
                 (tc-spmd-masked-if-unsupported
@@ -85173,76 +85123,78 @@
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
   [inner-at : i64]
-  [expr : (& expr ast.AstExpr)]
+  [expr-id : i64]
   [acc : TcSpmdRowMajorTerms]) : TcSpmdRowMajorTerms
-  (match (tc-spmd-expr ctx expr-bases env spmd-env expr)
-    [(Ok (TcSpmdExprInfo _ class _))
-      (if (tc-spmd-varying? class)
-        (tc-spmd-row-major-fail)
-        (let
-          [node-view
-            (ast.ast-expr-unspan-view-with-segment-bases expr-bases expr)]
-          [node (ast.ast-expr-unspan-view-ref (& node-view))]
-          (match node
-            [(Literal _) acc]
-            [(Var name)
-              (let
-                [found : i64
-                  (tc-spmd-env-latest-index-from
-                    spmd-env.bindings
-                    (- (tc-spmd-env-len spmd-env) 1)
-                    name)]
-                (if (and (>= found 0) (< found (- inner-at 1)))
-                  (match (tc-spmd-binding-at spmd-env.bindings inner-at)
-                    [(TcSpmdBinding _ _ _ _ role)
-                      (match role
-                        [(ForeachCoordinate _ _ _ body-id)
-                          (if (tc-expr-uses-free-names?
-                            expr-bases
-                            (&
-                              (ast.ast-expr-segment-bases-get
-                                expr-bases
-                                body-id))
-                            (tc-string-list-add Nil (tc-env-key-name-text name))
-                            Nil
-                            true)
-                            (tc-spmd-row-major-fail)
-                            acc)]
-                        [_ (tc-spmd-row-major-fail)])])
-                  (tc-spmd-row-major-fail)))]
-            [_
-              ;; Lane-uniform is insufficient: every offset must stay constant
-              ;; across the domain. Closed scalar operations preserve that
-              ;; invariant; memory reads and calls require a captured outer value.
-              (if (match node
-                [(or (Unary _ _) (Binary _ _ _) (Cast _ _) (Ann _ _)
-                     (MacroExpansion _ _ _))
-                  true]
-                [_ false])
+  (let
+    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases expr-id)]
+    (match (tc-spmd-expr-id ctx expr-bases env spmd-env expr-id)
+      [(Ok (TcSpmdExprInfo _ class _))
+        (if (tc-spmd-varying? class)
+          (tc-spmd-row-major-fail)
+          (let
+            [node-view
+              (ast.ast-expr-unspan-view-with-segment-bases expr-bases expr)]
+            [node (ast.ast-expr-unspan-view-ref (& node-view))]
+            (match node
+              [(Literal _) acc]
+              [(Var name)
                 (let
-                  [children : ast.AstExprList (ast.ast-expr-ref-child-ids node)]
-                  [index : i64 0]
-                  [result : TcSpmdRowMajorTerms acc]
-                  (while (and
-                    result.ok
-                    (< index (ast.ast-expr-list-len (& children))))
-                    (set!
-                      result
-                      (tc-spmd-row-major-uniform-term
-                        ctx
-                        expr-bases
-                        env
-                        spmd-env
-                        inner-at
-                        (&
-                          (ast.ast-expr-segment-bases-get
-                            expr-bases
-                            (ast.ast-expr-list-get (& children) index -1)))
-                        result))
-                    (+= index 1))
-                  result)
-                (tc-spmd-row-major-fail))])))]
-    [(Err _) (tc-spmd-row-major-fail)]))
+                  [found : i64
+                    (tc-spmd-env-latest-index-from
+                      spmd-env.bindings
+                      (- (tc-spmd-env-len spmd-env) 1)
+                      name)]
+                  (if (and (>= found 0) (< found (- inner-at 1)))
+                    (match (tc-spmd-binding-at spmd-env.bindings inner-at)
+                      [(TcSpmdBinding _ _ _ _ role)
+                        (match role
+                          [(ForeachCoordinate _ _ _ body-id)
+                            (if (tc-expr-uses-free-names?
+                              expr-bases
+                              (&
+                                (ast.ast-expr-segment-bases-get
+                                  expr-bases
+                                  body-id))
+                              (tc-string-list-add
+                                Nil
+                                (tc-env-key-name-text name))
+                              Nil
+                              true)
+                              (tc-spmd-row-major-fail)
+                              acc)]
+                          [_ (tc-spmd-row-major-fail)])])
+                    (tc-spmd-row-major-fail)))]
+              [_
+                ;; Lane-uniform is insufficient: every offset must stay constant
+                ;; across the domain. Closed scalar operations preserve that
+                ;; invariant; memory reads and calls require a captured outer value.
+                (if (match node
+                  [(or (Unary _ _) (Binary _ _ _) (Cast _ _) (Ann _ _)
+                       (MacroExpansion _ _ _))
+                    true]
+                  [_ false])
+                  (let
+                    [children : ast.AstExprList
+                      (ast.ast-expr-ref-child-ids node)]
+                    [index : i64 0]
+                    [result : TcSpmdRowMajorTerms acc]
+                    (while (and
+                      result.ok
+                      (< index (ast.ast-expr-list-len (& children))))
+                      (set!
+                        result
+                        (tc-spmd-row-major-uniform-term
+                          ctx
+                          expr-bases
+                          env
+                          spmd-env
+                          inner-at
+                          (ast.ast-expr-list-get (& children) index -1)
+                          result))
+                      (+= index 1))
+                    result)
+                  (tc-spmd-row-major-fail))])))]
+      [(Err _) (tc-spmd-row-major-fail)])))
 
 ;; Count the coordinate terms of the additive tree EXPR, whose terms have
 ;; sign POSITIVE?. At the top level a term is the inner coordinate, a row
@@ -85255,105 +85207,126 @@
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
   [inner-at : i64]
-  [expr : (& expr ast.AstExpr)]
+  [expr-id : i64]
   [positive? : bool]
   [factor? : bool]
   [acc : TcSpmdRowMajorTerms]) : TcSpmdRowMajorTerms
-  (if (not acc.ok)
-    acc
-    (let
-      [uview (ast.ast-expr-unspan-view-with-segment-bases expr-bases expr)]
-      (match (ast.ast-expr-unspan-view-ref (& uview))
-        [(Ann inner-box _)
-          (tc-spmd-row-major-terms
-            ctx
-            expr-bases
-            env
-            spmd-env
-            inner-at
-            (& (ast.ast-expr-segment-bases-get expr-bases inner-box))
-            positive?
-            factor?
-            acc)]
-        [(Binary op left-box right-box)
-          (let
-            [left : ast.AstExpr
-              (ast.ast-expr-segment-bases-get expr-bases left-box)]
-            [right : ast.AstExpr
-              (ast.ast-expr-segment-bases-get expr-bases right-box)]
-            (match op
-              [(or (Add) (Sub))
-                (let
-                  [right-pos : bool
-                    (match op
-                      [(Sub) (not positive?)]
-                      [_ positive?])]
-                  [lhs : TcSpmdRowMajorTerms
+  (let
+    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases expr-id)]
+    (if (not acc.ok)
+      acc
+      (let
+        [uview (ast.ast-expr-unspan-view-with-segment-bases expr-bases expr)]
+        (match (ast.ast-expr-unspan-view-ref (& uview))
+          [(Ann inner-box _)
+            (tc-spmd-row-major-terms
+              ctx
+              expr-bases
+              env
+              spmd-env
+              inner-at
+              inner-box
+              positive?
+              factor?
+              acc)]
+          [(Binary op left-box right-box)
+            (let
+              [left : ast.AstExpr
+                (ast.ast-expr-segment-bases-get expr-bases left-box)]
+              [right : ast.AstExpr
+                (ast.ast-expr-segment-bases-get expr-bases right-box)]
+              (match op
+                [(or (Add) (Sub))
+                  (let
+                    [right-pos : bool
+                      (match op
+                        [(Sub) (not positive?)]
+                        [_ positive?])]
+                    [lhs : TcSpmdRowMajorTerms
+                      (tc-spmd-row-major-terms
+                        ctx
+                        expr-bases
+                        env
+                        spmd-env
+                        inner-at
+                        left-box
+                        positive?
+                        factor?
+                        acc)]
                     (tc-spmd-row-major-terms
                       ctx
                       expr-bases
                       env
                       spmd-env
                       inner-at
-                      left
-                      positive?
+                      right-box
+                      right-pos
                       factor?
-                      acc)]
-                  (tc-spmd-row-major-terms
+                      lhs))]
+                [(Mul)
+                  (let
+                    [uniform : TcSpmdRowMajorTerms
+                      (tc-spmd-row-major-uniform-term
+                        ctx
+                        expr-bases
+                        env
+                        spmd-env
+                        inner-at
+                        expr-id
+                        acc)]
+                    (cond
+                      [uniform.ok uniform]
+                      [(and
+                          positive?
+                          (not factor?)
+                          (or
+                            (and
+                              (tc-spmd-row-major-span?
+                                expr-bases
+                                spmd-env
+                                inner-at
+                                (& left))
+                              (tc-spmd-row-major-row-factor?
+                                ctx
+                                expr-bases
+                                env
+                                spmd-env
+                                inner-at
+                                right-box))
+                            (and
+                              (tc-spmd-row-major-span?
+                                expr-bases
+                                spmd-env
+                                inner-at
+                                right)
+                              (tc-spmd-row-major-row-factor?
+                                ctx
+                                expr-bases
+                                env
+                                spmd-env
+                                inner-at
+                                left-box))))
+                        (TcSpmdRowMajorTerms (+ acc.rows 1) acc.columns true)]
+                      [else (tc-spmd-row-major-fail)]))]
+                [_
+                  (tc-spmd-row-major-uniform-term
                     ctx
                     expr-bases
                     env
                     spmd-env
                     inner-at
-                    right
-                    right-pos
-                    factor?
-                    lhs))]
-              [(Mul)
-                (let
-                  [uniform : TcSpmdRowMajorTerms
-                    (tc-spmd-row-major-uniform-term
-                      ctx
-                      expr-bases
-                      env
-                      spmd-env
-                      inner-at
-                      expr
-                      acc)]
-                  (cond
-                    [uniform.ok uniform]
-                    [(and
-                        positive?
-                        (not factor?)
-                        (or
-                          (and
-                            (tc-spmd-row-major-span?
-                              expr-bases
-                              spmd-env
-                              inner-at
-                              (& left))
-                            (tc-spmd-row-major-row-factor?
-                              ctx
-                              expr-bases
-                              env
-                              spmd-env
-                              inner-at
-                              (& right)))
-                          (and
-                            (tc-spmd-row-major-span?
-                              expr-bases
-                              spmd-env
-                              inner-at
-                              right)
-                            (tc-spmd-row-major-row-factor?
-                              ctx
-                              expr-bases
-                              env
-                              spmd-env
-                              inner-at
-                              left))))
-                      (TcSpmdRowMajorTerms (+ acc.rows 1) acc.columns true)]
-                    [else (tc-spmd-row-major-fail)]))]
+                    expr-id
+                    acc)]))]
+          [(Var name)
+            (match (tc-spmd-env-lookup-id spmd-env name)
+              [(Found _ (Varying) (Local) (ForeachCoordinate ordinal _ _ _))
+                (cond
+                  [(not positive?) (tc-spmd-row-major-fail)]
+                  [(and factor? (= ordinal 0))
+                    (TcSpmdRowMajorTerms (+ acc.rows 1) acc.columns true)]
+                  [(and (not factor?) (= ordinal 1))
+                    (TcSpmdRowMajorTerms acc.rows (+ acc.columns 1) true)]
+                  [else (tc-spmd-row-major-fail)])]
               [_
                 (tc-spmd-row-major-uniform-term
                   ctx
@@ -85361,36 +85334,17 @@
                   env
                   spmd-env
                   inner-at
-                  expr
-                  acc)]))]
-        [(Var name)
-          (match (tc-spmd-env-lookup-id spmd-env name)
-            [(Found _ (Varying) (Local) (ForeachCoordinate ordinal _ _ _))
-              (cond
-                [(not positive?) (tc-spmd-row-major-fail)]
-                [(and factor? (= ordinal 0))
-                  (TcSpmdRowMajorTerms (+ acc.rows 1) acc.columns true)]
-                [(and (not factor?) (= ordinal 1))
-                  (TcSpmdRowMajorTerms acc.rows (+ acc.columns 1) true)]
-                [else (tc-spmd-row-major-fail)])]
-            [_
-              (tc-spmd-row-major-uniform-term
-                ctx
-                expr-bases
-                env
-                spmd-env
-                inner-at
-                expr
-                acc)])]
-        [_
-          (tc-spmd-row-major-uniform-term
-            ctx
-            expr-bases
-            env
-            spmd-env
-            inner-at
-            expr
-            acc)]))))
+                  expr-id
+                  acc)])]
+          [_
+            (tc-spmd-row-major-uniform-term
+              ctx
+              expr-bases
+              env
+              spmd-env
+              inner-at
+              expr-id
+              acc)])))))
 
 ;; True when EXPR is the outer coordinate plus uniform offsets.
 (define (tc-spmd-row-major-row-factor?
@@ -85399,7 +85353,7 @@
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
   [inner-at : i64]
-  [expr : (& ast.AstExpr)]) : bool
+  [expr-id : i64]) : bool
   (let
     [terms : TcSpmdRowMajorTerms
       (tc-spmd-row-major-terms
@@ -85408,7 +85362,7 @@
         env
         spmd-env
         inner-at
-        expr
+        expr-id
         true
         true
         (TcSpmdRowMajorTerms 0 0 true))]
@@ -85425,7 +85379,7 @@
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
   [inner-at : i64]
-  [expr : ast.AstExpr]) : bool
+  [expr-id : i64]) : bool
   (let
     [terms : TcSpmdRowMajorTerms
       (tc-spmd-row-major-terms
@@ -85434,7 +85388,7 @@
         env
         spmd-env
         inner-at
-        expr
+        expr-id
         true
         false
         (TcSpmdRowMajorTerms 0 0 true))]
@@ -85445,7 +85399,7 @@
   [expr-bases : i64]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [expr : ast.AstExpr]) : ResultTcUnit
+  [expr-id : i64]) : ResultTcUnit
   (let
     [inner-at : i64
       (tc-spmd-env-rank2-inner-from
@@ -85453,8 +85407,9 @@
         (- (tc-spmd-env-len spmd-env) 1))]
     (cond
       [(< inner-at 0)
-        (tc-spmd-index-rank1 ctx expr-bases env spmd-env expr false)]
-      [(tc-spmd-row-major-index? ctx expr-bases env spmd-env inner-at expr) Ok]
+        (tc-spmd-index-rank1 ctx expr-bases env spmd-env expr-id false)]
+      [(tc-spmd-row-major-index? ctx expr-bases env spmd-env inner-at expr-id)
+        Ok]
       [else
         (tc-err-unit
           (Spmd)
@@ -85479,8 +85434,9 @@
   [expr-bases : i64]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [place : (& place ast.AstExpr)]) : i64
+  [place-id : i64]) : i64
   (let
+    [place : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases place-id)]
     [uview (ast.ast-expr-unspan-view-with-segment-bases expr-bases place)]
     (match (ast.ast-expr-unspan-view-ref (& uview))
       [(Var name)
@@ -85493,15 +85449,12 @@
                 name
                 root)
                 [(Ok virtual-id)
-                  (let
-                    [field : ast.AstExpr
-                      (ast.ast-expr-segment-bases-get expr-bases virtual-id)]
-                    (tc-spmd-private-place-root
-                      ctx
-                      expr-bases
-                      env
-                      spmd-env
-                      (& field)))]
+                  (tc-spmd-private-place-root
+                    ctx
+                    expr-bases
+                    env
+                    spmd-env
+                    virtual-id)]
                 [(Err _) -1])]
             [else
               (match (tc-spmd-env-lookup-id spmd-env name)
@@ -85513,29 +85466,24 @@
       [(or (ArrayRef receiver-box _) (StructGet receiver-box _)
            (TupleRef receiver-box _))
         (let
-          [receiver : ast.AstExpr
-            (ast.ast-expr-segment-bases-get expr-bases receiver-box)]
           [root : i64
             (tc-spmd-private-place-root
               ctx
               expr-bases
               env
               spmd-env
-              (& receiver))]
+              receiver-box)]
           (if (< root 0)
             -1
-            (let
-              [place-view
-                (ast.ast-expr-unspan-view-with-segment-bases expr-bases place)]
-              (match (tc-expr
-                ctx
-                env
-                (ast.ast-expr-unspan-view-ref (& place-view)))
-                [(Ok ty)
-                  (if (tc-spmd-inline-aggregate-type? ctx ty)
-                    root
-                    -1)]
-                [(Err _) -1]))))]
+            (match (tc-expr-id
+              ctx
+              env
+              (ast.ast-expr-segment-bases-peel-id expr-bases place-id true))
+              [(Ok ty)
+                (if (tc-spmd-inline-aggregate-type? ctx ty)
+                  root
+                  -1)]
+              [(Err _) -1])))]
       [_ -1])))
 
 ;; True when EXPR reads a varying aggregate out of private storage: the value
@@ -85545,11 +85493,11 @@
   [expr-bases : i64]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [expr : (& expr ast.AstExpr)]
+  [expr-id : i64]
   [class : TcSpmdClass]) : bool
   (and
     (tc-spmd-varying? class)
-    (>= (tc-spmd-private-place-root ctx expr-bases env spmd-env expr) 0)))
+    (>= (tc-spmd-private-place-root ctx expr-bases env spmd-env expr-id) 0)))
 
 ;; A varying write into private storage makes the binding owning it varying,
 ;; so reads through that binding are varying too.
@@ -85577,12 +85525,7 @@
         spmd-env
         (ast.ast-expr-segment-bases-get expr-bases inner-box))]
     [(ArrayRef _ index-box)
-      (tc-spmd-foreach-index
-        ctx
-        expr-bases
-        env
-        spmd-env
-        (ast.ast-expr-segment-bases-get expr-bases index-box))]
+      (tc-spmd-foreach-index ctx expr-bases env spmd-env index-box)]
     [_
       (tc-err-unit
         (Spmd)
@@ -85593,9 +85536,9 @@
   [expr-bases : i64]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [expr : ast.AstExpr]) : ResultTcUnit
+  [expr-id : i64]) : ResultTcUnit
   (let
-    [info (try (tc-spmd-expr ctx expr-bases env spmd-env expr))]
+    [info (try (tc-spmd-expr-id ctx expr-bases env spmd-env expr-id))]
     (match info
       [(TcSpmdExprInfo _ class _)
         (if (tc-spmd-varying? class)
@@ -85629,7 +85572,7 @@
   [expr-bases : i64]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [expr : ast.AstExpr]) : ResultTcUnit
+  [expr-id : i64]) : ResultTcUnit
   (let
     [inner-at : i64
       (tc-spmd-env-rank2-inner-from
@@ -85637,8 +85580,9 @@
         (- (tc-spmd-env-len spmd-env) 1))]
     (cond
       [(< inner-at 0)
-        (tc-spmd-index-rank1 ctx expr-bases env spmd-env expr true)]
-      [(tc-spmd-row-major-index? ctx expr-bases env spmd-env inner-at expr) Ok]
+        (tc-spmd-index-rank1 ctx expr-bases env spmd-env expr-id true)]
+      [(tc-spmd-row-major-index? ctx expr-bases env spmd-env inner-at expr-id)
+        Ok]
       [else
         (tc-spmd-masked-if-unsupported
           "rank-2 array indexes other than the row-major form with stable uniform offsets: base + (y - y0) * (x1 - x0) + (x - x0)")])))
@@ -85669,10 +85613,7 @@
             expr-bases
             env
             spmd-env
-            (&
-              (ast.ast-expr-segment-bases-get
-                expr-bases
-                (ast.ast-expr-list-get exprs index 0)))))]
+            (ast.ast-expr-list-get exprs index 0)))]
       (tc-spmd-masked-if-expr-list-at
         ctx
         expr-bases
@@ -85698,17 +85639,15 @@
       (ast.ast-let-binding-fallback))
       [(Binding name maybe-ty init-box)
         (let
-          [init : ast.AstExpr
-            (ast.ast-expr-segment-bases-get expr-bases init-box)]
           [_
             (if (= mode 1)
               (try
-                (tc-spmd-masked-if-expr ctx expr-bases env spmd-env (& init)))
+                (tc-spmd-masked-if-expr ctx expr-bases env spmd-env init-box))
               unit)]
           [info : TcSpmdExprInfo
             (if (= mode 2)
-              (try (tc-spmd-reduce-class ctx expr-bases env spmd-env init))
-              (try (tc-spmd-expr ctx expr-bases env spmd-env init)))]
+              (try (tc-spmd-reduce-class ctx expr-bases env spmd-env init-box))
+              (try (tc-spmd-expr-id ctx expr-bases env spmd-env init-box)))]
           (match info
             [(TcSpmdExprInfo init-ty init-class next-spmd-env)
               (let
@@ -85743,204 +85682,193 @@
   [expr-bases : i64]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [expr : (& expr ast.AstExpr)]) : ResultTcUnit
+  [expr-id : i64]) : ResultTcUnit
   (tc-semantic-spmd
     ctx
     env
-    (let
-      [view (ast.ast-expr-unspan-view-with-segment-bases expr-bases expr)]
-      (match (tc-spmd-masked-if-expr-unspanned
-        ctx
-        expr-bases
-        env
-        spmd-env
-        (ast.ast-expr-unspan-view-ref (& view)))
-        [(ResultTcUnit.Err message)
-          (ResultTcUnit.Err
-            (tc-locate-error-at-expr
-              (tc-context-pools-ref (& ctx))
-              expr
-              message))]
-        [(ResultTcUnit.Ok) (ResultTcUnit.Ok)]))))
+    (match (tc-spmd-masked-if-expr-unspanned
+      ctx
+      expr-bases
+      env
+      spmd-env
+      (ast.ast-expr-segment-bases-peel-id expr-bases expr-id true))
+      [(ResultTcUnit.Err message)
+        (ResultTcUnit.Err
+          (tc-locate-error-at-expr-id
+            (tc-context-pools-ref (& ctx))
+            expr-id
+            message))]
+      [(ResultTcUnit.Ok) (ResultTcUnit.Ok)])))
 
 (define (tc-spmd-masked-if-expr-unspanned
   [ctx : TcContext]
   [expr-bases : i64]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [expr : (& ast.AstExpr)]) : ResultTcUnit
-  (match expr
-    [(or (Literal _) (Var _) (TypeLiteral _) (SpmdProgramIndex)
-         (SpmdProgramCount))
-      Ok]
-    [(or (Ann _ _) (Cast _ _) (Unary _ _) (Binary _ _ _) (If _ _ _) (Begin _))
-      (tc-spmd-masked-if-expr-list-at
-        ctx
-        expr-bases
-        env
-        spmd-env
-        (& (ast.ast-expr-ref-child-ids expr))
-        0)]
-    [(Let let-box)
-      (match let-box
-        [(Let bindings body-box)
-          (let
-            [body : ast.AstExpr
-              (ast.ast-expr-segment-bases-get expr-bases body-box)]
-            [state
-              (try
-                (tc-spmd-let-bindings-at
-                  ctx
-                  expr-bases
-                  env
-                  spmd-env
-                  bindings
-                  (tc-spmd-env-mark spmd-env)
-                  0
-                  1))]
-            (match state
-              [(TcSpmdLetState body-env body-spmd-env _)
-                (tc-spmd-masked-if-expr
-                  ctx
-                  expr-bases
-                  body-env
-                  body-spmd-env
-                  body)]))])]
-    [(ArrayRef array-box index-box)
-      (let
-        [array : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases array-box)]
-        [index : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases index-box)]
-        [_ (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env array))]
-        [_ (try (tc-spmd-masked-if-index ctx expr-bases env spmd-env index))]
-        [ty (try (tc-expr ctx env expr))]
-        (tc-spmd-masked-if-lane-type-ok (& ty)))]
-    [(ArraySet array-box index-box value-box)
-      (let
-        [array : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases array-box)]
-        [index : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases index-box)]
-        [value : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases value-box)]
-        [_ (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env array))]
-        [_ (try (tc-spmd-masked-if-index ctx expr-bases env spmd-env index))]
-        [_ (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env (& value)))]
-        [ty (try (tc-expr ctx env value))]
-        (tc-spmd-masked-if-lane-type-ok (& ty)))]
-    [(ArrayTake _ _ _)
-      (Err
-        "typecheck: __tl_array-take! is not supported in masked spmd control flow")]
-    [(Replace _ _)
-      (Err "typecheck: replace! is not supported in masked spmd control flow")]
-    [(StructSet receiver-box _ value-box)
-      (let
-        [receiver : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases receiver-box)]
-        [value : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases value-box)]
-        [_ (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env receiver))]
-        [_ (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env (& value)))]
-        [ty (try (tc-expr ctx env value))]
-        (tc-spmd-masked-if-lane-type-ok (& ty)))]
-    [(Call func-box args)
-      (let
-        [func : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases func-box)]
-        [ps-kind : i64
-          (tc-process-syscall-head-kind
-            ctx
-            env
-            (tc-expr-var-name-id
-              expr-bases
-              (& (ast.ast-expr-segment-bases-get expr-bases func-box))))]
-        (cond
-          [(= ps-kind 3)
-            (tc-spmd-masked-if-unsupported
-              "varying calls inside masked branches")]
-          [(>= ps-kind 0) Ok]
-          [else
-            (tc-spmd-masked-if-call
+  [expr-id : i64]) : ResultTcUnit
+  (let
+    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases expr-id)]
+    (match (& expr)
+      [(or (Literal _) (Var _) (TypeLiteral _) (SpmdProgramIndex)
+           (SpmdProgramCount))
+        Ok]
+      [(or (Ann _ _) (Cast _ _) (Unary _ _) (Binary _ _ _) (If _ _ _) (Begin _))
+        (tc-spmd-masked-if-expr-list-at
+          ctx
+          expr-bases
+          env
+          spmd-env
+          (& (ast.ast-expr-ref-child-ids expr))
+          0)]
+      [(Let let-box)
+        (match (& (deref let-box))
+          [(Let bindings body-box)
+            (let
+              [state
+                (try
+                  (tc-spmd-let-bindings-at
+                    ctx
+                    expr-bases
+                    env
+                    spmd-env
+                    bindings
+                    (tc-spmd-env-mark spmd-env)
+                    0
+                    1))]
+              (match state
+                [(TcSpmdLetState body-env body-spmd-env _)
+                  (tc-spmd-masked-if-expr
+                    ctx
+                    expr-bases
+                    body-env
+                    body-spmd-env
+                    body-box)]))])]
+      [(ArrayRef array-box index-box)
+        (let
+          [_
+            (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env array-box))]
+          [_
+            (try
+              (tc-spmd-masked-if-index ctx expr-bases env spmd-env index-box))]
+          [ty (try (tc-expr-id ctx env expr-id))]
+          (tc-spmd-masked-if-lane-type-ok (& ty)))]
+      [(ArraySet array-box index-box value-box)
+        (let
+          [_
+            (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env array-box))]
+          [_
+            (try
+              (tc-spmd-masked-if-index ctx expr-bases env spmd-env index-box))]
+          [_
+            (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env value-box))]
+          [ty (try (tc-expr-id ctx env value-box))]
+          (tc-spmd-masked-if-lane-type-ok (& ty)))]
+      [(ArrayTake _ _ _)
+        (Err
+          "typecheck: __tl_array-take! is not supported in masked spmd control flow")]
+      [(Replace _ _)
+        (Err "typecheck: replace! is not supported in masked spmd control flow")]
+      [(StructSet receiver-box _ value-box)
+        (let
+          [_
+            (try
+              (tc-spmd-masked-if-expr ctx expr-bases env spmd-env receiver-box))]
+          [_
+            (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env value-box))]
+          [ty (try (tc-expr-id ctx env value-box))]
+          (tc-spmd-masked-if-lane-type-ok (& ty)))]
+      [(Call func-box args)
+        (let
+          [func : ast.AstExpr
+            (ast.ast-expr-segment-bases-get expr-bases func-box)]
+          [ps-kind : i64
+            (tc-process-syscall-head-kind
               ctx
-              expr-bases
               env
-              spmd-env
-              func-box
-              func
-              args
-              expr)]))]
-    [(Syscall _)
-      (tc-spmd-masked-if-unsupported "varying calls inside masked branches")]
-    [(While cond-box body-box)
-      (let
-        [cond : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases cond-box)]
-        [_ (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env (& cond)))]
-        [cond-info (try (tc-spmd-expr ctx expr-bases env spmd-env cond))]
-        (match cond-info
-          [(TcSpmdExprInfo _ cond-class cond-env)
-            (if (tc-spmd-varying? cond-class)
-              (tc-spmd-masked-if-expr-list-at
+              (tc-expr-var-name-id
+                expr-bases
+                (& (ast.ast-expr-segment-bases-get expr-bases func-box))))]
+          (cond
+            [(= ps-kind 3)
+              (tc-spmd-masked-if-unsupported
+                "varying calls inside masked branches")]
+            [(>= ps-kind 0) Ok]
+            [else
+              (tc-spmd-masked-if-call
                 ctx
                 expr-bases
                 env
-                cond-env
-                body-box
-                0)
-              (tc-spmd-masked-if-unsupported
-                "uniform while inside masked branches"))]))]
-    [(Match match-box)
-      (match match-box
-        [(Match scrutinee-box arms)
-          (tc-spmd-masked-if-match
-            ctx
-            expr-bases
-            env
-            spmd-env
-            (ast.ast-expr-segment-bases-get expr-bases scrutinee-box)
-            arms)])]
-    [(Foreach _)
-      (tc-spmd-masked-if-unsupported "nested foreach inside masked branches")]
-    ;; Serializing the active lanes of a masked branch is foreach-active's main
-    ;; use: the body is checked as scalar code, like anywhere else in a gang.
-    [(ForeachActive lane body-box)
-      (let
-        [_
-          (try
-            (tc-spmd-foreach-active
+                spmd-env
+                func-box
+                func
+                args
+                expr-id)]))]
+      [(Syscall _)
+        (tc-spmd-masked-if-unsupported "varying calls inside masked branches")]
+      [(While cond-box body-box)
+        (let
+          [_
+            (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env cond-box))]
+          [cond-info
+            (try (tc-spmd-expr-id ctx expr-bases env spmd-env cond-box))]
+          (match cond-info
+            [(TcSpmdExprInfo _ cond-class cond-env)
+              (if (tc-spmd-varying? cond-class)
+                (tc-spmd-masked-if-expr-list-at
+                  ctx
+                  expr-bases
+                  env
+                  cond-env
+                  body-box
+                  0)
+                (tc-spmd-masked-if-unsupported
+                  "uniform while inside masked branches"))]))]
+      [(Match match-box)
+        (match (& (deref match-box))
+          [(Match scrutinee-box arms)
+            (tc-spmd-masked-if-match
               ctx
               expr-bases
               env
               spmd-env
-              lane
-              (ast.ast-expr-segment-bases-get expr-bases body-box)))]
-        Ok)]
-    [(SpmdReduce _)
-      (tc-spmd-masked-if-unsupported
-        "nested spmd-reduce inside masked branches")]
-    [(SpmdScan _)
-      (tc-spmd-masked-if-unsupported "nested spmd-scan inside masked branches")]
-    [(SpmdCompact _)
-      (tc-spmd-masked-if-unsupported
-        "nested spmd-compact inside masked branches")]
-    [(SpmdBroadcast _ _)
-      (tc-spmd-masked-if-unsupported "spmd-broadcast inside masked branches")]
-    [(SpmdShuffle _ _)
-      (tc-spmd-masked-if-unsupported "spmd-shuffle inside masked branches")]
-    [(or (Set _ _) (ArrayPush _ _) (BoxSet _ _) (PtrWrite _ _))
-      (tc-spmd-masked-if-unsupported
-        "side effects other than contiguous array writes inside masked branches")]
-    [(or (FixedMakeArray _ _) (MakeArray _ _) (MakeArrayUninit _ _) (Array _)
-         (DynArray _) (Box _) (WithRegion _ _) (WithEscape _ _) (WithScratch _)
-         (CloneOut _ _) (InArena _ _))
-      (tc-spmd-masked-if-unsupported
-        "allocations that can escape masked branches")]
-    [(BoxTake _)
-      (tc-spmd-masked-if-unsupported "move from Box inside masked branches")]
-    [_
-      (tc-spmd-masked-if-unsupported
-        "this branch shape in the masked-control-flow subset")]))
+              scrutinee-box
+              arms)])]
+      [(Foreach _)
+        (tc-spmd-masked-if-unsupported "nested foreach inside masked branches")]
+      ;; Serializing the active lanes of a masked branch is foreach-active's main
+      ;; use: the body is checked as scalar code, like anywhere else in a gang.
+      [(ForeachActive lane body-box)
+        (let
+          [_
+            (try
+              (tc-spmd-foreach-active ctx expr-bases env spmd-env lane body-box))]
+          Ok)]
+      [(SpmdReduce _)
+        (tc-spmd-masked-if-unsupported
+          "nested spmd-reduce inside masked branches")]
+      [(SpmdScan _)
+        (tc-spmd-masked-if-unsupported
+          "nested spmd-scan inside masked branches")]
+      [(SpmdCompact _)
+        (tc-spmd-masked-if-unsupported
+          "nested spmd-compact inside masked branches")]
+      [(SpmdBroadcast _ _)
+        (tc-spmd-masked-if-unsupported "spmd-broadcast inside masked branches")]
+      [(SpmdShuffle _ _)
+        (tc-spmd-masked-if-unsupported "spmd-shuffle inside masked branches")]
+      [(or (Set _ _) (ArrayPush _ _) (BoxSet _ _) (PtrWrite _ _))
+        (tc-spmd-masked-if-unsupported
+          "side effects other than contiguous array writes inside masked branches")]
+      [(or (FixedMakeArray _ _) (MakeArray _ _) (MakeArrayUninit _ _) (Array _)
+           (DynArray _) (Box _) (WithRegion _ _) (WithEscape _ _)
+           (WithScratch _) (CloneOut _ _) (InArena _ _))
+        (tc-spmd-masked-if-unsupported
+          "allocations that can escape masked branches")]
+      [(BoxTake _)
+        (tc-spmd-masked-if-unsupported "move from Box inside masked branches")]
+      [_
+        (tc-spmd-masked-if-unsupported
+          "this branch shape in the masked-control-flow subset")])))
 
 (define (tc-spmd-masked-if
   [ctx : TcContext]
@@ -85948,12 +85876,12 @@
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
   [expr-ty : ast.AstType]
-  [then-branch : ast.AstExpr]
-  [else-branch : ast.AstExpr]) : ResultTcSpmdExprInfo
+  [then-id : i64]
+  [else-id : i64]) : ResultTcSpmdExprInfo
   (let
     [_ (try (tc-spmd-masked-if-result-type-ok (& expr-ty)))]
-    [_ (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env then-branch))]
-    [_ (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env else-branch))]
+    [_ (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env then-id))]
+    [_ (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env else-id))]
     (match (tc-type-strip-region-ref (& expr-ty))
       [(Unit) (tc-spmd-finish expr-ty Uniform spmd-env)]
       [_ (tc-spmd-finish expr-ty Varying spmd-env)])))
@@ -86131,8 +86059,6 @@
     (match (ast.ast-match-arm-list-get arms index (ast.ast-match-arm-fallback))
       [(Arm pattern body-box)
         (let
-          [body : ast.AstExpr
-            (ast.ast-expr-segment-bases-get expr-bases body-box)]
           [arm-env
             (try
               (tc-spmd-bind-match-pattern
@@ -86150,7 +86076,12 @@
                 scrut-class))]
           [_
             (try
-              (tc-spmd-masked-if-expr ctx expr-bases arm-env arm-spmd-env body))]
+              (tc-spmd-masked-if-expr
+                ctx
+                expr-bases
+                arm-env
+                arm-spmd-env
+                body-box))]
           (tc-spmd-masked-if-match-arms-at
             ctx
             expr-bases
@@ -86166,11 +86097,12 @@
   [expr-bases : i64]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [scrutinee : ast.AstExpr]
+  [scrutinee-id : i64]
   [arms : (& arms ast.AstMatchArmList)]) : ResultTcUnit
   (let
-    [_ (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env (& scrutinee)))]
-    [scrut-info (try (tc-spmd-expr ctx expr-bases env spmd-env scrutinee))]
+    [_ (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env scrutinee-id))]
+    [scrut-info
+      (try (tc-spmd-expr-id ctx expr-bases env spmd-env scrutinee-id))]
     (match scrut-info
       [(TcSpmdExprInfo scrut-ty scrut-class scrut-env)
         (tc-spmd-masked-if-match-arms-at
@@ -86198,8 +86130,6 @@
     (match (ast.ast-match-arm-list-get arms index (ast.ast-match-arm-fallback))
       [(Arm pattern body-box)
         (let
-          [body : ast.AstExpr
-            (ast.ast-expr-segment-bases-get expr-bases body-box)]
           [mark : TcSpmdEnvMark (tc-spmd-env-mark spmd-env)]
           [arm-env
             (try
@@ -86217,7 +86147,7 @@
                 (tc-spmd-pattern-bound-names ctx scrut-ty pattern)
                 scrut-class))]
           [body-info : TcSpmdExprInfo
-            (try (tc-spmd-expr ctx expr-bases arm-env arm-spmd-env body))]
+            (try (tc-spmd-expr-id ctx expr-bases arm-env arm-spmd-env body-box))]
           (match body-info
             [(TcSpmdExprInfo _ body-class body-env)
               (let
@@ -86249,7 +86179,7 @@
   [spmd-env : TcSpmdEnv]
   [index-id : i64]
   [index-ty : ast.AstType]
-  [body : ast.AstExpr]) : ResultTcUnit
+  [body-id : i64]) : ResultTcUnit
   (let
     [body-env : TcTypeEnv (tc-bind-id env index-id index-ty)]
     [body-spmd-env : TcSpmdEnv
@@ -86266,7 +86196,7 @@
       result
       (tc-with-spmd-classification
         ctx
-        (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
+        (match (tc-spmd-expr-id ctx expr-bases body-env body-spmd-env body-id)
           [(Ok _) ResultTcUnit.Ok]
           [(Err message) (ResultTcUnit.Err message)])))
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
@@ -86393,8 +86323,9 @@
   [index-ty : ast.AstType]
   [prefix-id : i64]
   [prefix-ty : ast.AstType]
-  [body : ast.AstExpr]) : ResultTcUnit
+  [body-id : i64]) : ResultTcUnit
   (let
+    [body : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases body-id)]
     [index-env : TcTypeEnv (tc-bind-id env index-id index-ty)]
     [body-env : TcTypeEnv (tc-bind-id index-env prefix-id prefix-ty)]
     [base-spmd-env : TcSpmdEnv
@@ -86418,7 +86349,7 @@
       result
       (tc-with-spmd-classification
         ctx
-        (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
+        (match (tc-spmd-expr-id ctx expr-bases body-env body-spmd-env body-id)
           [(Ok _) ResultTcUnit.Ok]
           [(Err message) (ResultTcUnit.Err message)])))
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
@@ -86432,10 +86363,10 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [expr : (& ast.AstExpr)]
+  [expr-id : i64]
   [class : TcSpmdClass]) : ResultTcSpmdExprInfo
   (let
-    [ty : ast.AstType (try (tc-expr ctx env expr))]
+    [ty : ast.AstType (try (tc-expr-id ctx env expr-id))]
     (tc-spmd-finish ty class spmd-env)))
 
 (define (tc-spmd-reduce-class
@@ -86443,18 +86374,16 @@
   [expr-bases : i64]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [expr : (& expr ast.AstExpr)]) : ResultTcSpmdExprInfo
+  [expr-id : i64]) : ResultTcSpmdExprInfo
   (tc-semantic-spmd
     ctx
     env
-    (let
-      [view (ast.ast-expr-unspan-view-with-segment-bases expr-bases expr)]
-      (tc-spmd-reduce-class-unspanned
-        ctx
-        expr-bases
-        env
-        spmd-env
-        (ast.ast-expr-unspan-view-ref (& view))))))
+    (tc-spmd-reduce-class-unspanned
+      ctx
+      expr-bases
+      env
+      spmd-env
+      (ast.ast-expr-segment-bases-peel-id expr-bases expr-id true))))
 
 (define (tc-spmd-lane-op-info
   [ctx : TcContext]
@@ -86467,49 +86396,41 @@
   [reduce? : bool]
   [shuffle? : bool]) : ResultTcSpmdExprInfo
   (let
-    [value : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases value-box)]
-    [lane : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases lane-box)]
     [value-info : TcSpmdExprInfo
       (try
         (if reduce?
-          (tc-spmd-reduce-class ctx expr-bases env spmd-env value)
-          (tc-spmd-expr ctx expr-bases env spmd-env value)))]
+          (tc-spmd-reduce-class ctx expr-bases env spmd-env value-box)
+          (tc-spmd-expr-id ctx expr-bases env spmd-env value-box)))]
     (match value-info
       [(TcSpmdExprInfo _ value-class value-env)
         (let
           [lane-info : TcSpmdExprInfo
             (try
               (if reduce?
-                (let
-                  [spmd-env : TcSpmdEnv value-env]
-                  [expr : ast.AstExpr lane]
-                  [expected : ast.AstType (I64)]
-                  (tc-semantic-spmd
+                (tc-semantic-spmd
+                  ctx
+                  env
+                  (match (tc-spmd-reduce-class
                     ctx
+                    expr-bases
                     env
-                    (match (tc-spmd-reduce-class
-                      ctx
-                      expr-bases
-                      env
-                      spmd-env
-                      expr)
-                      [(Ok info)
-                        (match info
-                          [(TcSpmdExprInfo _ class next-spmd-env)
-                            (match (tc-expr-with-expected-or-actual
-                              ctx
-                              env
-                              expr
-                              expected)
-                              [(Ok ty) (tc-spmd-finish ty class next-spmd-env)]
-                              [(Err message) (ResultTcSpmdExprInfo.Err message)])])]
-                      [(Err message) (ResultTcSpmdExprInfo.Err message)])))
+                    value-env
+                    lane-box)
+                    [(Ok (TcSpmdExprInfo _ class next-spmd-env))
+                      (match (tc-expr-with-expected-or-actual-id
+                        ctx
+                        env
+                        lane-box
+                        (I64))
+                        [(Ok ty) (tc-spmd-finish ty class next-spmd-env)]
+                        [(Err message) (ResultTcSpmdExprInfo.Err message)])]
+                    [(Err message) (ResultTcSpmdExprInfo.Err message)]))
                 (tc-spmd-expr-with-expected-or-actual
                   ctx
                   expr-bases
                   env
                   value-env
-                  lane
+                  lane-box
                   (I64))))]
           (match lane-info
             [(TcSpmdExprInfo lane-ty lane-class lane-env)
@@ -86533,12 +86454,12 @@
   [expr-bases : i64]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [expr : (& ast.AstExpr)]) : ResultTcSpmdExprInfo
-  (match expr
+  [expr-id : i64]) : ResultTcSpmdExprInfo
+  (match (ast.ast-expr-segment-bases-get expr-bases expr-id)
     [(or (Literal _) (SpmdProgramCount))
-      (tc-spmd-reduce-class-finish ctx env spmd-env expr Uniform)]
+      (tc-spmd-reduce-class-finish ctx env spmd-env expr-id Uniform)]
     [(SpmdProgramIndex)
-      (tc-spmd-reduce-class-finish ctx env spmd-env expr Varying)]
+      (tc-spmd-reduce-class-finish ctx env spmd-env expr-id Varying)]
     [(Var name)
       (let
         [root : i64 (tc-dotted-place-root-source-id ctx env name)]
@@ -86550,53 +86471,41 @@
                   (tc-context-structural-session ctx)
                   name
                   root))]
-            (tc-spmd-reduce-class
-              ctx
-              expr-bases
-              env
-              spmd-env
-              (& (ast.ast-expr-segment-bases-get expr-bases virtual-id))))
+            (tc-spmd-reduce-class ctx expr-bases env spmd-env virtual-id))
           (match (tc-spmd-env-lookup-id spmd-env name)
             [(Found _ class _ _)
-              (tc-spmd-reduce-class-finish ctx env spmd-env expr class)]
+              (tc-spmd-reduce-class-finish ctx env spmd-env expr-id class)]
             [(Missing)
-              (tc-spmd-reduce-class-finish ctx env spmd-env expr Uniform)])))]
+              (tc-spmd-reduce-class-finish ctx env spmd-env expr-id Uniform)])))]
     [(or (Binary _ left-box right-box) (ArrayRef left-box right-box))
       (let
-        [left : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases left-box)]
-        [right : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases right-box)]
         [left-info : TcSpmdExprInfo
-          (try (tc-spmd-reduce-class ctx expr-bases env spmd-env left))]
+          (try (tc-spmd-reduce-class ctx expr-bases env spmd-env left-box))]
         (match left-info
           [(TcSpmdExprInfo _ left-class left-env)
             (let
               [right-info : TcSpmdExprInfo
-                (try (tc-spmd-reduce-class ctx expr-bases env left-env right))]
+                (try
+                  (tc-spmd-reduce-class ctx expr-bases env left-env right-box))]
               (match right-info
                 [(TcSpmdExprInfo _ right-class right-env)
                   (tc-spmd-reduce-class-finish
                     ctx
                     env
                     right-env
-                    expr
+                    expr-id
                     (tc-spmd-merge-class left-class right-class))]))]))]
     [(or (Unary _ inner-box) (Ann inner-box _) (Cast inner-box _))
       (let
-        [inner : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases inner-box)]
         [info : TcSpmdExprInfo
-          (try (tc-spmd-reduce-class ctx expr-bases env spmd-env inner))]
+          (try (tc-spmd-reduce-class ctx expr-bases env spmd-env inner-box))]
         (match info
           [(TcSpmdExprInfo _ class next-spmd-env)
-            (tc-spmd-reduce-class-finish ctx env next-spmd-env expr class)]))]
+            (tc-spmd-reduce-class-finish ctx env next-spmd-env expr-id class)]))]
     [(Let let-box)
-      (match let-box
+      (match (& (deref let-box))
         [(Let bindings body-box)
           (let
-            [body : ast.AstExpr
-              (ast.ast-expr-segment-bases-get expr-bases body-box)]
             [state
               (try
                 (tc-spmd-let-bindings-at
@@ -86618,14 +86527,14 @@
                         expr-bases
                         body-env
                         body-spmd-env
-                        body))]
+                        body-box))]
                   (match body-info
                     [(TcSpmdExprInfo _ body-class final-spmd-env)
                       (tc-spmd-reduce-class-finish
                         ctx
                         env
                         (tc-spmd-env-restore final-spmd-env mark)
-                        expr
+                        expr-id
                         body-class)]))]))])]
     [(SpmdBroadcast value-box lane-box)
       (tc-spmd-lane-op-info
@@ -86633,7 +86542,7 @@
         expr-bases
         env
         spmd-env
-        (try (tc-expr ctx env expr))
+        (try (tc-expr-id ctx env expr-id))
         value-box
         lane-box
         true
@@ -86644,12 +86553,12 @@
         expr-bases
         env
         spmd-env
-        (try (tc-expr ctx env expr))
+        (try (tc-expr-id ctx env expr-id))
         value-box
         lane-box
         true
         true)]
-    [_ (tc-spmd-reduce-class-finish ctx env spmd-env expr Uniform)]))
+    [_ (tc-spmd-reduce-class-finish ctx env spmd-env expr-id Uniform)]))
 
 (define (tc-spmd-check-reduce-value-broadcasts
   [ctx : TcContext]
@@ -86657,7 +86566,7 @@
   [env : TcTypeEnv]
   [index-id : i64]
   [index-ty : ast.AstType]
-  [value : ast.AstExpr]) : ResultTcUnit
+  [value-id : i64]) : ResultTcUnit
   (let
     [value-env : TcTypeEnv (tc-bind-id env index-id index-ty)]
     [value-spmd-env : TcSpmdEnv
@@ -86672,7 +86581,12 @@
       (try
         (tc-with-spmd-classification
           ctx
-          (tc-spmd-reduce-class ctx expr-bases value-env value-spmd-env value)))]
+          (tc-spmd-reduce-class
+            ctx
+            expr-bases
+            value-env
+            value-spmd-env
+            value-id)))]
     Ok))
 
 (define (tc-spmd-place-id [b : i64] [p : i64]) : i64
@@ -86712,32 +86626,21 @@
           [_ unit])
         (ResultTcSpmdExprInfo.Err message)])))
 
-(define (tc-spmd-expr
-  [ctx : TcContext]
-  [expr-bases : i64]
-  [env : TcTypeEnv]
-  [spmd-env : TcSpmdEnv]
-  [expr : (& ast.AstExpr)]) : ResultTcSpmdExprInfo
-  (tc-semantic-spmd
-    ctx
-    env
-    (match (tc-expr ctx env expr)
-      [(Ok ty) (tc-spmd-expr-typed ctx expr-bases env spmd-env -1 expr ty)]
-      [(Err message) (ResultTcSpmdExprInfo.Err message)])))
-
 (define (tc-spmd-expr-with-expected-or-actual
   [ctx : TcContext]
   [expr-bases : i64]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [expr : ast.AstExpr]
+  [expr-id : i64]
   [expected : ast.AstType]) : ResultTcSpmdExprInfo
-  (tc-semantic-spmd
-    ctx
-    env
-    (match (tc-expr-with-expected-or-actual ctx env (& expr) expected)
-      [(Ok ty) (tc-spmd-expr-typed ctx expr-bases env spmd-env -1 expr ty)]
-      [(Err message) (ResultTcSpmdExprInfo.Err message)])))
+  (let
+    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases expr-id)]
+    (tc-semantic-spmd
+      ctx
+      env
+      (match (tc-expr-with-expected-or-actual-id ctx env expr-id expected)
+        [(Ok ty) (tc-spmd-expr-typed ctx expr-bases env spmd-env -1 expr ty)]
+        [(Err message) (ResultTcSpmdExprInfo.Err message)]))))
 
 (define (tc-spmd-operand-call
   [ctx : TcContext]
@@ -86764,13 +86667,10 @@
   [body : i64]
   [expr-ty : ast.AstType]) : ResultTcSpmdExprInfo
   (let
-    [source-expr : ast.AstExpr
-      (ast.ast-expr-segment-bases-get expr-bases source)]
-    [body-expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases body)]
     [source-name-id : i64 (tc-for-owned-name-id expr-bases source-name)]
     [index-name-id : i64 (tc-for-owned-name-id expr-bases index-name)]
     [source-info : TcSpmdExprInfo
-      (try (tc-spmd-expr ctx expr-bases env spmd-env source-expr))]
+      (try (tc-spmd-expr-id ctx expr-bases env spmd-env source))]
     (match source-info
       [(TcSpmdExprInfo source-ty source-class source-env)
         (let
@@ -86793,7 +86693,7 @@
               Uniform
               Local)]
           [body-info : TcSpmdExprInfo
-            (try (tc-spmd-expr ctx expr-bases body-env body-spmd-env body-expr))]
+            (try (tc-spmd-expr-id ctx expr-bases body-env body-spmd-env body))]
           (match body-info
             [(TcSpmdExprInfo _ body-class final-env)
               (tc-spmd-finish
@@ -86817,9 +86717,8 @@
     [body-env : TcTypeEnv (tc-bind-id env binding-name-id elem-ty)]
     [body-spmd-env : TcSpmdEnv
       (tc-spmd-env-bind-id spmd-env binding-name-id elem-ty item-class Local)]
-    [body-expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases body)]
     [body-info : TcSpmdExprInfo
-      (try (tc-spmd-expr ctx expr-bases body-env body-spmd-env body-expr))]
+      (try (tc-spmd-expr-id ctx expr-bases body-env body-spmd-env body))]
     (match body-info
       [(TcSpmdExprInfo _ body-class final-env)
         (tc-spmd-finish expr-ty body-class (tc-spmd-env-restore final-env mark))])))
@@ -86836,24 +86735,18 @@
   [body : i64]
   [expr-ty : ast.AstType]) : ResultTcSpmdExprInfo
   (let
-    [source-expr : ast.AstExpr
-      (ast.ast-expr-segment-bases-get expr-bases source-name)]
-    [index-expr : ast.AstExpr
-      (ast.ast-expr-segment-bases-get expr-bases index-name)]
-    [done-expr : ast.AstExpr
-      (ast.ast-expr-segment-bases-get expr-bases done-name)]
     [source-info : TcSpmdExprInfo
-      (try (tc-spmd-expr ctx expr-bases env spmd-env source-expr))]
+      (try (tc-spmd-expr-id ctx expr-bases env spmd-env source-name))]
     (match source-info
       [(TcSpmdExprInfo source-ty source-class source-env)
         (let
           [index-info : TcSpmdExprInfo
-            (try (tc-spmd-expr ctx expr-bases env source-env index-expr))]
+            (try (tc-spmd-expr-id ctx expr-bases env source-env index-name))]
           (match index-info
             [(TcSpmdExprInfo _ index-class index-env)
               (let
                 [done-info : TcSpmdExprInfo
-                  (try (tc-spmd-expr ctx expr-bases env index-env done-expr))]
+                  (try (tc-spmd-expr-id ctx expr-bases env index-env done-name))]
                 (match done-info
                   [(TcSpmdExprInfo _ done-class done-env)
                     (match (tc-type-strip-region
@@ -86953,7 +86846,7 @@
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
   [lane : i64]
-  [body : ast.AstExpr]) : ResultTcSpmdEnv
+  [body-id : i64]) : ResultTcSpmdEnv
   (if (tc-spmd-env-in-active-body? spmd-env)
     (Err (tc-spmd-foreach-active-scope-message tc-spmd-scope-active))
     (let
@@ -86965,7 +86858,9 @@
             ctx
             env
             (BindingSite
-              (tc-expr-maybe-span-ref (tc-context-pools-ref (& ctx)) (& body)))))]
+              (tc-expr-id-maybe-span-with-pools
+                (tc-context-pools-ref (& ctx))
+                body-id))))]
       [mark : TcSpmdEnvMark (tc-spmd-env-mark spmd-env)]
       [body-spmd-env : TcSpmdEnv
         (tc-spmd-env-bind-role-id
@@ -86977,12 +86872,12 @@
           ActiveLane)]
       [info
         (try
-          (tc-spmd-expr
+          (tc-spmd-expr-id
             ctx
             expr-bases
             (tc-bind-id env lane (I64))
             body-spmd-env
-            body))]
+            body-id))]
       (match info
         [(TcSpmdExprInfo _ _ after-env)
           (Ok
@@ -87042,30 +86937,32 @@
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
   [expr-ty : ast.AstType]
-  [value : ast.AstExpr]) : ResultTcSpmdExprInfo
-  (if (tc-spmd-env-in-active-body? spmd-env)
-    (let
-      [_ (try (tc-spmd-lane-value-operand-ok expr-bases value))]
-      [info : TcSpmdExprInfo
-        (try
-          (tc-spmd-expr
-            ctx
-            expr-bases
-            env
-            (tc-spmd-env-push-sentinel spmd-env LaneValueOpen)
-            value))]
-      (match info
-        [(TcSpmdExprInfo value-ty _ _)
-          (if (tc-spmd-lane-type-supported?
-            (& (tc-resolve-type-ref ctx (& value-ty))))
-            (tc-spmd-finish expr-ty Uniform spmd-env)
-            (Err
-              (str_cat.str-cat
-                (tc-kind-message
-                  (Spmd)
-                  "typecheck: lane-value operand must have a scalar lane type (an integer, float or bool type), found ")
-                (tc-type-render (tc-type-strip-region value-ty)))))]))
-    (Err (tc-spmd-lane-value-scope-message tc-spmd-scope-foreach))))
+  [value-id : i64]) : ResultTcSpmdExprInfo
+  (let
+    [value : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases value-id)]
+    (if (tc-spmd-env-in-active-body? spmd-env)
+      (let
+        [_ (try (tc-spmd-lane-value-operand-ok expr-bases value))]
+        [info : TcSpmdExprInfo
+          (try
+            (tc-spmd-expr-id
+              ctx
+              expr-bases
+              env
+              (tc-spmd-env-push-sentinel spmd-env LaneValueOpen)
+              value-id))]
+        (match info
+          [(TcSpmdExprInfo value-ty _ _)
+            (if (tc-spmd-lane-type-supported?
+              (& (tc-resolve-type-ref ctx (& value-ty))))
+              (tc-spmd-finish expr-ty Uniform spmd-env)
+              (Err
+                (str_cat.str-cat
+                  (tc-kind-message
+                    (Spmd)
+                    "typecheck: lane-value operand must have a scalar lane type (an integer, float or bool type), found ")
+                  (tc-type-render (tc-type-strip-region value-ty)))))]))
+      (Err (tc-spmd-lane-value-scope-message tc-spmd-scope-foreach)))))
 
 ;; `(set! name value)` in a gang, once the target's role is known to allow a
 ;; write. A gang may set its own locals; a binding declared outside the gang
@@ -87079,7 +86976,6 @@
   [name : i64]
   [value-box : i64]) : ResultTcSpmdExprInfo
   (let
-    [value : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases value-box)]
     [root : i64 (tc-dotted-place-root-source-id ctx env name)]
     (if (>= root 0)
       (let
@@ -87094,7 +86990,7 @@
         (tc-spmd-expr-id-typed ctx expr-bases env spmd-env virtual-id expr-ty))
       (let
         [value-info : TcSpmdExprInfo
-          (try (tc-spmd-expr ctx expr-bases env spmd-env value))]
+          (try (tc-spmd-expr-id ctx expr-bases env spmd-env value-box))]
         (match value-info
           [(TcSpmdExprInfo _ value-class value-env)
             (cond
@@ -87308,17 +87204,15 @@
                     expr-bases
                     env
                     spmd-env
-                    expr
+                    expr-id
                     class)
                   (Ok (TcSpmdExprInfo expr-ty class spmd-env))]
                 [else (tc-spmd-finish-ctx ctx (& expr-ty) class spmd-env)])]
             [(Missing) (tc-spmd-finish-ctx ctx (& expr-ty) Uniform spmd-env)])))]
     [(or (Ann inner-box _) (Cast inner-box _))
       (let
-        [inner : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases inner-box)]
         [info : TcSpmdExprInfo
-          (try (tc-spmd-expr ctx expr-bases env spmd-env inner))]
+          (try (tc-spmd-expr-id ctx expr-bases env spmd-env inner-box))]
         (match info
           [(TcSpmdExprInfo _ class next-spmd-env)
             (tc-spmd-finish-ctx ctx (& expr-ty) class next-spmd-env)]))]
@@ -87372,14 +87266,8 @@
               args)]))]
     [(If cond-box then-branch-box else-branch-box)
       (let
-        [cond : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases cond-box)]
-        [then-branch : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases then-branch-box)]
-        [else-branch : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases else-branch-box)]
         [cond-info : TcSpmdExprInfo
-          (try (tc-spmd-expr ctx expr-bases env spmd-env cond))]
+          (try (tc-spmd-expr-id ctx expr-bases env spmd-env cond-box))]
         (match cond-info
           [(TcSpmdExprInfo _ cond-class cond-env)
             (if (tc-spmd-varying? cond-class)
@@ -87389,17 +87277,28 @@
                 env
                 cond-env
                 expr-ty
-                then-branch
-                else-branch)
+                then-branch-box
+                else-branch-box)
               (let
                 [then-info
-                  (try (tc-spmd-expr ctx expr-bases env cond-env then-branch))]
+                  (try
+                    (tc-spmd-expr-id
+                      ctx
+                      expr-bases
+                      env
+                      cond-env
+                      then-branch-box))]
                 (match then-info
                   [(TcSpmdExprInfo _ then-class then-env)
                     (let
                       [else-info : TcSpmdExprInfo
                         (try
-                          (tc-spmd-expr ctx expr-bases env cond-env else-branch))]
+                          (tc-spmd-expr-id
+                            ctx
+                            expr-bases
+                            env
+                            cond-env
+                            else-branch-box))]
                       (match else-info
                         [(TcSpmdExprInfo _ else-class else-env)
                           (tc-spmd-finish
@@ -87410,8 +87309,6 @@
       (match let-box
         [(Let bindings body-box)
           (let
-            [body : ast.AstExpr
-              (ast.ast-expr-segment-bases-get expr-bases body-box)]
             [state
               (try
                 (tc-spmd-let-bindings-at
@@ -87428,7 +87325,12 @@
                 (let
                   [body-info : TcSpmdExprInfo
                     (try
-                      (tc-spmd-expr ctx expr-bases body-env body-spmd-env body))]
+                      (tc-spmd-expr-id
+                        ctx
+                        expr-bases
+                        body-env
+                        body-spmd-env
+                        body-box))]
                   (match body-info
                     [(TcSpmdExprInfo _ body-class final-spmd-env)
                       (tc-spmd-finish
@@ -87456,17 +87358,13 @@
       (tc-spmd-finish expr-ty Uniform spmd-env)]
     [(ArrayRef array-box index-box)
       (let
-        [array : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases array-box)]
-        [index : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases index-box)]
         [array-info : TcSpmdExprInfo
-          (try (tc-spmd-expr ctx expr-bases env spmd-env array))]
+          (try (tc-spmd-expr-id ctx expr-bases env spmd-env array-box))]
         (match array-info
           [(TcSpmdExprInfo _ array-class array-env)
             (let
               [index-info : TcSpmdExprInfo
-                (try (tc-spmd-expr ctx expr-bases env array-env index))]
+                (try (tc-spmd-expr-id ctx expr-bases env array-env index-box))]
               (match index-info
                 [(TcSpmdExprInfo _ index-class index-env)
                   (let
@@ -87477,7 +87375,7 @@
                       expr-bases
                       env
                       index-env
-                      expr
+                      expr-id
                       class)
                       (Ok (TcSpmdExprInfo expr-ty class index-env))
                       (let
@@ -87502,10 +87400,8 @@
                             (tc-spmd-finish-ctx ctx (& resolved) class env))))))]))]))]
     [(or (StructGet receiver-box _) (TupleRef receiver-box _))
       (let
-        [receiver : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases receiver-box)]
         [receiver-info : TcSpmdExprInfo
-          (try (tc-spmd-expr ctx expr-bases env spmd-env receiver))]
+          (try (tc-spmd-expr-id ctx expr-bases env spmd-env receiver-box))]
         (match receiver-info
           [(TcSpmdExprInfo _ class receiver-env)
             (if (tc-spmd-private-aggregate-read?
@@ -87513,25 +87409,19 @@
               expr-bases
               env
               receiver-env
-              expr
+              expr-id
               class)
               (Ok (TcSpmdExprInfo expr-ty class receiver-env))
               (tc-spmd-finish expr-ty class receiver-env))]))]
     [(ArraySet array-box index-box value-box)
       (let
-        [array : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases array-box)]
-        [index : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases index-box)]
-        [value : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases value-box)]
         [array-info : TcSpmdExprInfo
-          (try (tc-spmd-expr ctx expr-bases env spmd-env array))]
+          (try (tc-spmd-expr-id ctx expr-bases env spmd-env array-box))]
         (match array-info
           [(TcSpmdExprInfo array-ty array-class array-env)
             (let
               [index-info
-                (try (tc-spmd-expr ctx expr-bases env array-env (& index)))]
+                (try (tc-spmd-expr-id ctx expr-bases env array-env index-box))]
               (match index-info
                 [(TcSpmdExprInfo _ index-class index-env)
                   (let
@@ -87545,9 +87435,15 @@
                               expr-bases
                               env
                               index-env
-                              value
+                              value-box
                               (ast.ty-node-get elem-ty))]
-                          [_ (tc-spmd-expr ctx expr-bases env index-env value)]))]
+                          [_
+                            (tc-spmd-expr-id
+                              ctx
+                              expr-bases
+                              env
+                              index-env
+                              value-box)]))]
                     (match value-info
                       [(TcSpmdExprInfo _ value-class value-env)
                         (let
@@ -87557,17 +87453,12 @@
                               (tc-spmd-merge-class index-class value-class))]
                           [private-root : i64
                             (if (tc-spmd-varying? write-class)
-                              (let
-                                [place : ast.AstExpr
-                                  (ast.ast-expr-segment-bases-get
-                                    expr-bases
-                                    array-box)]
-                                (tc-spmd-private-place-root
-                                  ctx
-                                  expr-bases
-                                  env
-                                  array-env
-                                  (& place)))
+                              (tc-spmd-private-place-root
+                                ctx
+                                expr-bases
+                                env
+                                array-env
+                                array-box)
                               -1)]
                           ;; A varying write needs a disjoint destination
                           ;; unless it stays in private storage or an ordered
@@ -87585,7 +87476,7 @@
                                   expr-bases
                                   env
                                   array-env
-                                  index)
+                                  index-box)
                                 ResultTcUnit.Ok))]
                           [result-env : TcSpmdEnv
                             (tc-spmd-private-write-env value-env private-root)]
@@ -87606,17 +87497,14 @@
       (tc-err-spmd (Spmd) "typecheck: replace! is not supported in SPMD")]
     [(StructSet receiver-box field value-box)
       (let
-        [receiver : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases receiver-box)]
-        [value : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases value-box)]
         [receiver-info : TcSpmdExprInfo
-          (try (tc-spmd-expr ctx expr-bases env spmd-env receiver))]
+          (try (tc-spmd-expr-id ctx expr-bases env spmd-env receiver-box))]
         (match receiver-info
           [(TcSpmdExprInfo receiver-ty receiver-class receiver-env)
             (let
               [value-info : TcSpmdExprInfo
-                (try (tc-spmd-expr ctx expr-bases env receiver-env value))]
+                (try
+                  (tc-spmd-expr-id ctx expr-bases env receiver-env value-box))]
               (match value-info
                 [(TcSpmdExprInfo _ value-class value-env)
                   (let
@@ -87631,17 +87519,12 @@
                       (tc-spmd-merge-class receiver-class value-class)]
                     [private-root : i64
                       (if (tc-spmd-varying? write-class)
-                        (let
-                          [place : ast.AstExpr
-                            (ast.ast-expr-segment-bases-get
-                              expr-bases
-                              receiver-box)]
-                          (tc-spmd-private-place-root
-                            ctx
-                            expr-bases
-                            env
-                            receiver-env
-                            (& place)))
+                        (tc-spmd-private-place-root
+                          ctx
+                          expr-bases
+                          env
+                          receiver-env
+                          receiver-box)
                         -1)]
                     [_
                       (try
@@ -87674,17 +87557,13 @@
                         (tc-spmd-private-write-env value-env private-root))))]))]))]
     [(ArrayPush array-box value-box)
       (let
-        [array : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases array-box)]
-        [value : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases value-box)]
         [array-info : TcSpmdExprInfo
-          (try (tc-spmd-expr ctx expr-bases env spmd-env array))]
+          (try (tc-spmd-expr-id ctx expr-bases env spmd-env array-box))]
         (match array-info
           [(TcSpmdExprInfo array-ty array-class array-env)
             (let
               [value-info : TcSpmdExprInfo
-                (try (tc-spmd-expr ctx expr-bases env array-env value))]
+                (try (tc-spmd-expr-id ctx expr-bases env array-env value-box))]
               (match value-info
                 [(TcSpmdExprInfo _ value-class value-env)
                   (let
@@ -87700,16 +87579,15 @@
                       [_ (tc-spmd-finish expr-ty Uniform value-env)]))]))]))]
     [(While cond-box body-box)
       (let
-        [cond : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases cond-box)]
-        [cond-info (try (tc-spmd-expr ctx expr-bases env spmd-env (& cond)))]
+        [cond-info (try (tc-spmd-expr-id ctx expr-bases env spmd-env cond-box))]
         (match cond-info
           [(TcSpmdExprInfo _ cond-class cond-env)
             (let
               [loop-env : TcTypeEnv (tc-enter-loop-target env)]
               (when
                 (tc-spmd-varying? cond-class)
-                (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env cond))
+                (try
+                  (tc-spmd-masked-if-expr ctx expr-bases env spmd-env cond-box))
                 (try
                   (tc-spmd-masked-if-expr-list-at
                     ctx
@@ -87766,10 +87644,8 @@
       (match match-box
         [(Match scrutinee-box arms)
           (let
-            [scrutinee : ast.AstExpr
-              (ast.ast-expr-segment-bases-get expr-bases scrutinee-box)]
             [scrut-info : TcSpmdExprInfo
-              (try (tc-spmd-expr ctx expr-bases env spmd-env scrutinee))]
+              (try (tc-spmd-expr-id ctx expr-bases env spmd-env scrutinee-box))]
             (match scrut-info
               [(TcSpmdExprInfo scrut-ty scrut-class scrut-env)
                 (let
@@ -87822,7 +87698,7 @@
                         b-env
                         idx
                         (tc-resolve-type ctx ty)
-                        (ast.ast-expr-segment-bases-get expr-bases body))]
+                        body)]
                     [(Foreach2 outer _ _ _ inner _ c d body)
                       (tc-spmd-check-foreach2-body-with-env
                         ctx
@@ -87925,30 +87801,20 @@
       (let
         [after-env
           (try
-            (tc-spmd-foreach-active
-              ctx
-              expr-bases
-              env
-              spmd-env
-              lane
-              (ast.ast-expr-segment-bases-get expr-bases body-box)))]
+            (tc-spmd-foreach-active ctx expr-bases env spmd-env lane body-box))]
         (tc-spmd-finish expr-ty Uniform after-env))]
     [(LaneValue value-box)
-      (tc-spmd-lane-value
+      (tc-spmd-lane-value ctx expr-bases env spmd-env expr-ty value-box)]
+    [(or (CpuIdEax leaf-box subleaf-box) (CpuIdEbx leaf-box subleaf-box)
+         (CpuIdEcx leaf-box subleaf-box) (CpuIdEdx leaf-box subleaf-box))
+      (tc-spmd-cpuid-like
         ctx
         expr-bases
         env
         spmd-env
         expr-ty
-        (ast.ast-expr-segment-bases-get expr-bases value-box))]
-    [(or (CpuIdEax leaf-box subleaf-box) (CpuIdEbx leaf-box subleaf-box)
-         (CpuIdEcx leaf-box subleaf-box) (CpuIdEdx leaf-box subleaf-box))
-      (let
-        [leaf : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases leaf-box)]
-        [subleaf : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases subleaf-box)]
-        (tc-spmd-cpuid-like ctx expr-bases env spmd-env expr-ty leaf subleaf))]
+        leaf-box
+        subleaf-box)]
     [(Syscall args)
       (tc-spmd-uniform-args-call ctx expr-bases env spmd-env expr-ty args)]
     [_
@@ -92932,8 +92798,6 @@
 (define (tc-infer-selected-return
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [value : ast.AstExpr]
-  ;; The operand's id when the capturing walk has one, else -1.
   [value-id : i64]
   [syntax : typed.TypedSyntax]
   [source : ownership.OwnershipSource]
@@ -92942,84 +92806,94 @@
     lease
     intern
     bind)
-  (match (tc-current-return-type env)
-    [(ResultTcType.Err _)
-      (TcSelectedResult.Err
-        "typecheck: return requires enclosing function"
-        sink)]
-    [(ResultTcType.Ok return-ty)
-      (match (tc-infer-selected
-        ctx
-        env
-        (& value)
-        typed.TypedSyntax.Generated
-        (ast.AstMaybeType.Some return-ty)
-        source
-        false
-        sink)
-        [(TcSelectedResult.Err message next)
-          (TcSelectedResult.Err message next)]
-        [(TcSelectedResult.Ok value-ty child next)
-          (match (tc-expect-noting-shadow
-            ctx
-            env
-            (& value-ty)
-            (& return-ty)
-            "typecheck: return type mismatch")
-            [(ResultTcUnit.Err message) (TcSelectedResult.Err message next)]
-            [(ResultTcUnit.Ok)
-              (let
-                [regions : TcNameIdList
-                  (if (tc-type-contains-region-tag-ref? (& value-ty))
-                    (tc-type-collect-regions (& value-ty))
-                    Nil)]
-                (if (tc-regions-have-scratch-body? regions)
-                  (TcSelectedResult.Err (tc-scratch-exit-error "return") next)
-                  (match (tc-check-early-exit-regions env regions)
-                    [(ResultTcUnit.Err message)
-                      (TcSelectedResult.Err
-                        (tc-rich-escape-at-expr
-                          (tc-context-pools-ref (& ctx))
-                          value
-                          message
-                          "returned value carries a lifetime or arena that cannot cross this boundary")
-                        next)]
-                    [(ResultTcUnit.Ok)
-                      (if (tc-expr-result-uses-active-cleanup-owner?
-                        ctx
-                        env
-                        value)
+  (let
+    [value : ast.AstExpr (tc-context-expr-get ctx value-id)]
+    (match (tc-current-return-type env)
+      [(ResultTcType.Err _)
+        (TcSelectedResult.Err
+          "typecheck: return requires enclosing function"
+          sink)]
+      [(ResultTcType.Ok return-ty)
+        (match (tc-infer-selected
+          ctx
+          env
+          (& value)
+          (typed.TypedSyntax.Source value-id)
+          (ast.AstMaybeType.Some return-ty)
+          source
+          false
+          sink)
+          [(TcSelectedResult.Err message next)
+            (TcSelectedResult.Err message next)]
+          [(TcSelectedResult.Ok value-ty child next)
+            (match (tc-expect-noting-shadow
+              ctx
+              env
+              (& value-ty)
+              (& return-ty)
+              "typecheck: return type mismatch")
+              [(ResultTcUnit.Err message) (TcSelectedResult.Err message next)]
+              [(ResultTcUnit.Ok)
+                (let
+                  [regions : TcNameIdList
+                    (if (tc-type-contains-region-tag-ref? (& value-ty))
+                      (tc-type-collect-regions (& value-ty))
+                      Nil)]
+                  (if (tc-regions-have-scratch-body? regions)
+                    (TcSelectedResult.Err (tc-scratch-exit-error "return") next)
+                    (match (tc-check-early-exit-regions env regions)
+                      [(ResultTcUnit.Err message)
                         (TcSelectedResult.Err
-                          (tc-kind-message
-                            (cdiag.CompilerTypecheckKind.ResourceOwnership)
-                            "typecheck: cleanup-required resource would escape with scope")
-                          next)
-                        (let
-                          [flow-sink : (TcSelectedSink store lease intern bind)
-                            (tc-selected-early-exit-flow
-                              ctx
-                              env
-                              value-id
-                              regions
-                              "return value"
-                              next)]
-                          (if tc-atomic-arena-owner-seen?
-                            (match (tc-selected-with-unjoined-thread-users
-                              ctx
-                              env
-                              (tc-erased-func-thread-user-atomic-owners
+                          (tc-rich-escape-at-expr
+                            (tc-context-pools-ref (& ctx))
+                            value-id
+                            message
+                            "returned value carries a lifetime or arena that cannot cross this boundary")
+                          next)]
+                      [(ResultTcUnit.Ok)
+                        (if (tc-expr-result-uses-active-cleanup-owner?
+                          ctx
+                          env
+                          value)
+                          (TcSelectedResult.Err
+                            (tc-kind-message
+                              (cdiag.CompilerTypecheckKind.ResourceOwnership)
+                              "typecheck: cleanup-required resource would escape with scope")
+                            next)
+                          (let
+                            [flow-sink : (TcSelectedSink
+                              store
+                              lease
+                              intern
+                              bind)
+                              (tc-selected-early-exit-flow
                                 ctx
                                 env
-                                (& value-ty)
-                                (& return-ty))
-                              typed.TypedSyntax.Generated
-                              (& source)
-                              (TcSelectedResult.Ok value-ty child flow-sink))
-                              [(TcSelectedResult.Err message after)
-                                (TcSelectedResult.Err message after)]
-                              [(TcSelectedResult.Ok _ checked after)
-                                (tc-selected-return checked syntax source after)])
-                            (tc-selected-return child syntax source flow-sink))))])))])])]))
+                                value-id
+                                regions
+                                "return value"
+                                next)]
+                            (if tc-atomic-arena-owner-seen?
+                              (match (tc-selected-with-unjoined-thread-users
+                                ctx
+                                env
+                                (tc-erased-func-thread-user-atomic-owners
+                                  ctx
+                                  env
+                                  (& value-ty)
+                                  (& return-ty))
+                                typed.TypedSyntax.Generated
+                                (& source)
+                                (TcSelectedResult.Ok value-ty child flow-sink))
+                                [(TcSelectedResult.Err message after)
+                                  (TcSelectedResult.Err message after)]
+                                [(TcSelectedResult.Ok _ checked after)
+                                  (tc-selected-return
+                                    checked
+                                    syntax
+                                    source
+                                    after)])
+                              (tc-selected-return child syntax source flow-sink))))])))])])])))
 
 (define (tc-variant-constructor-type-for-handle
   [ctx : TcContext]
@@ -93691,7 +93565,7 @@
       (let
         [inner : ast.AstExpr
           (ast.ast-expr-segment-bases-get expr-bases inner-box)]
-        (match (tc-unused-unsafe-suspended ctx (tc-expr ctx env (& inner)))
+        (match (tc-unused-unsafe-suspended ctx (tc-expr-id ctx env inner-box))
           [(ResultTcType.Ok inner-ty)
             (match (tc-type-strip-region
               (tc-resolve-type ctx (deref (& inner-ty))))
@@ -93722,10 +93596,7 @@
   (let
     [receiver : ast.AstExpr
       (ast.ast-expr-segment-bases-get expr-bases receiver-box)]
-    (match (tc-expr
-      ctx
-      env
-      (& (ast.ast-expr-segment-bases-get expr-bases receiver-box)))
+    (match (tc-expr-id ctx env receiver-box)
       [(ResultTcType.Ok receiver-ty)
         (match (tc-type-strip-region
           (tc-resolve-type ctx (deref (& receiver-ty))))
@@ -93968,12 +93839,7 @@
           (let
             [box-expr : ast.AstExpr
               (ast.ast-expr-segment-bases-get expr-bases box-box)]
-            [box-ty : ast.AstType
-              (try
-                (tc-expr
-                  ctx
-                  env
-                  (& (ast.ast-expr-segment-bases-get expr-bases box-box))))]
+            [box-ty : ast.AstType (try (tc-expr-id ctx env box-box))]
             ;; The legacy bridge projects one owned Box. A place borrow already
             ;; strips a reference receiver, so peeling its Box here would type
             ;; two projections while lowering still addresses only one (#8549).
@@ -94126,7 +93992,7 @@
                 (begin
                   (try (tc-store-place-lifetime ctx env (& receiver)))
                   unit))]
-            [receiver-ty (try (tc-expr ctx env receiver))]
+            [receiver-ty (try (tc-expr-id ctx env receiver-box))]
             [_ (try (tc-box-set-inner-type ctx receiver-ty))]
             Ok)]
         [_ Ok]))))
@@ -94199,7 +94065,7 @@
         [(BoxGet box-box)
           (let
             [box-expr : ast.AstExpr (tc-context-expr-get ctx box-box)]
-            [box-ty (try (tc-expr ctx env (& box-expr)))]
+            [box-ty (try (tc-expr-id ctx env box-box))]
             [_ (try (tc-box-set-inner-type ctx box-ty))]
             (match (tc-type-strip-region (tc-resolve-type ctx box-ty))
               [(MutRef lifetime referent)
@@ -94208,7 +94074,7 @@
         [(BoxTake receiver-box)
           (let
             [receiver : ast.AstExpr (tc-context-expr-get ctx receiver-box)]
-            [receiver-ty (try (tc-expr ctx env (& receiver)))]
+            [receiver-ty (try (tc-expr-id ctx env receiver-box))]
             (match (tc-type-strip-region
               (tc-resolve-type-ref ctx (& receiver-ty)))
               [(MutPtr _) (Ok (tc-raw-place-lifetime-id) Nil)]
@@ -94730,13 +94596,10 @@
                             unit)
                           (+= cursor 1))
                         found)
-                      (match (tc-expr
+                      (match (tc-expr-id
                         ctx
                         env
-                        (&
-                          (tc-context-expr-get
-                            ctx
-                            (tc-call-temporary-borrow-operand-id ctx env arg))))
+                        (tc-call-temporary-borrow-operand-id ctx env arg))
                         [(ResultTcType.Ok operand-ty)
                           (tc-cleanup-owning-aggregate-type? ctx operand-ty)]
                         [(ResultTcType.Err _) false]))
@@ -94832,12 +94695,12 @@
                   (try
                     (match hint
                       [(ast.AstMaybeType.Some hint-ty)
-                        (tc-expr-with-expected-or-actual
+                        (tc-expr-with-expected-or-actual-id
                           ctx
                           env
-                          operand
+                          operand-box
                           hint-ty)]
-                      [(ast.AstMaybeType.No) (tc-expr ctx env operand)]))]
+                      [(ast.AstMaybeType.No) (tc-expr-id ctx env operand-box)]))]
                 ;; the move and borrow checks read the operand's type back
                 [_recorded : unit
                   (tc-body-type-fact-record!
@@ -94853,7 +94716,7 @@
                   (tc-temporary-cleanup-arena-store-note!
                     ctx
                     env
-                    (tc-context-expr-get ctx operand-box)
+                    operand-box
                     (deref (& operand-ty)))]
                 (cond
                   [(and
@@ -99937,14 +99800,15 @@
   [env : TcTypeEnv]
   [value-env : TcTypeEnv]
   [op : ast.AstReduceOp]
-  [init : ast.AstExpr]
-  [value : (& ast.AstExpr)]) : ResultTcType
+  [init-id : i64]
+  [value-id : i64]) : ResultTcType
   (let
     [value-ty : ast.AstType
-      (try (tc-semantic-spmd ctx value-env (tc-expr ctx value-env value)))]
+      (try (tc-semantic-spmd ctx value-env (tc-expr-id ctx value-env value-id)))]
     (if (tc-reduce-op-type-ok? op (tc-resolve-type-ref ctx (& value-ty)))
       (let
-        [init-ty (try (tc-expr-with-expected-or-actual ctx env init value-ty))]
+        [init-ty
+          (try (tc-expr-with-expected-or-actual-id ctx env init-id value-ty))]
         [_
           (try
             (tc-expect
@@ -99961,10 +99825,10 @@
   [env : TcTypeEnv]
   [value-env : TcTypeEnv]
   [op : ast.AstReduceOp]
-  [init : ast.AstExpr]
-  [value : (& ast.AstExpr)]
+  [init-id : i64]
+  [value-id : i64]
   [fallback-message : String]) : ResultTcType
-  (match (tc-spmd-reduce-type-from-value ctx env value-env op init value)
+  (match (tc-spmd-reduce-type-from-value ctx env value-env op init-id value-id)
     [(Ok ty) (Ok ty)]
     [(Err _) (Err fallback-message)]))
 
@@ -99974,57 +99838,64 @@
   [env : TcTypeEnv]
   [value-env : TcTypeEnv]
   [op : ast.AstReduceOp]
-  [init : ast.AstExpr]
-  [value : (& ast.AstExpr)]) : ResultTcType
-  (match (tc-expr ctx env (& init))
-    [(Err message)
-      (if (tc-integer-literal-expr? ctx (& init))
-        (let
-          [_ (try (tc-spmd-value-pure-at expr-bases value false))]
-          (tc-spmd-reduce-type-from-value-or-message
-            ctx
-            env
-            value-env
-            op
-            init
-            value
-            message))
-        (Err message))]
-    [(Ok init-ty)
-      (if (tc-reduce-op-type-ok? op (tc-resolve-type-ref ctx (& init-ty)))
-        (let
-          [_ (try (tc-spmd-value-pure-at expr-bases value false))]
-          (match (tc-semantic-spmd
-            ctx
-            value-env
-            (tc-expr-with-expected-or-actual ctx value-env value init-ty))
-            [(Ok value-ty)
-              (match (tc-expect
-                (& value-ty)
-                (& init-ty)
-                (tc-kind-message
-                  (Spmd)
-                  "typecheck: spmd-reduce init and value type mismatch"))
-                [(Ok) (Ok init-ty)]
-                [(Err message)
-                  (tc-spmd-reduce-type-from-value-or-message
-                    ctx
-                    env
-                    value-env
-                    op
-                    init
-                    value
-                    message)])]
-            [(Err message)
-              (tc-spmd-reduce-type-from-value-or-message
+  [init-id : i64]
+  [value-id : i64]) : ResultTcType
+  (let
+    [value : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases value-id)]
+    [init : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases init-id)]
+    (match (tc-expr-id ctx env init-id)
+      [(Err message)
+        (if (tc-integer-literal-expr? ctx (& init))
+          (let
+            [_ (try (tc-spmd-value-pure-at expr-bases value false))]
+            (tc-spmd-reduce-type-from-value-or-message
+              ctx
+              env
+              value-env
+              op
+              init-id
+              value-id
+              message))
+          (Err message))]
+      [(Ok init-ty)
+        (if (tc-reduce-op-type-ok? op (tc-resolve-type-ref ctx (& init-ty)))
+          (let
+            [_ (try (tc-spmd-value-pure-at expr-bases value false))]
+            (match (tc-semantic-spmd
+              ctx
+              value-env
+              (tc-expr-with-expected-or-actual-id
                 ctx
-                env
                 value-env
-                op
-                init
-                value
-                message)]))
-        (Err (tc-reduce-op-type-msg op)))]))
+                value-id
+                init-ty))
+              [(Ok value-ty)
+                (match (tc-expect
+                  (& value-ty)
+                  (& init-ty)
+                  (tc-kind-message
+                    (Spmd)
+                    "typecheck: spmd-reduce init and value type mismatch"))
+                  [(Ok) (Ok init-ty)]
+                  [(Err message)
+                    (tc-spmd-reduce-type-from-value-or-message
+                      ctx
+                      env
+                      value-env
+                      op
+                      init-id
+                      value-id
+                      message)])]
+              [(Err message)
+                (tc-spmd-reduce-type-from-value-or-message
+                  ctx
+                  env
+                  value-env
+                  op
+                  init-id
+                  value-id
+                  message)]))
+          (Err (tc-reduce-op-type-msg op)))])))
 
 (define (tc-spmd-scan-init-value-type
   [ctx : TcContext]
@@ -100033,15 +99904,20 @@
   [value-env : TcTypeEnv]
   [op : ast.AstReduceOp]
   [prefix-ty : (& prefix-ty ast.AstType)]
-  [init : ast.AstExpr]
-  [value : ast.AstExpr]) : ResultTcType
+  [init-id : i64]
+  [value-id : i64]) : ResultTcType
   (let
+    [value : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases value-id)]
     [resolved-prefix-ty : ast.AstType (tc-resolve-type-ref ctx prefix-ty)]
     (if (tc-scan-op-type-ok? op resolved-prefix-ty)
       (let
         [init-ty
           (try
-            (tc-expr-with-expected-or-actual ctx env init resolved-prefix-ty))]
+            (tc-expr-with-expected-or-actual-id
+              ctx
+              env
+              init-id
+              resolved-prefix-ty))]
         [_
           (try
             (tc-expect
@@ -100056,10 +99932,10 @@
             (tc-semantic-spmd
               ctx
               value-env
-              (tc-expr-with-expected-or-actual
+              (tc-expr-with-expected-or-actual-id
                 ctx
                 value-env
-                value
+                value-id
                 resolved-prefix-ty)))]
         [_
           (try
@@ -100156,8 +100032,6 @@
           "typecheck: spmd-compact initial slot must have type i64"))]
     [index-env : TcTypeEnv (tc-bind-id env index resolved-index-ty)]
     [body-env : TcTypeEnv (tc-bind-id index-env slot resolved-slot-ty)]
-    [keep : ast.AstExpr (tc-context-expr-get ctx keep-box)]
-    [body : ast.AstExpr (tc-context-expr-get ctx body-box)]
     [_
       (try
         (tc-semantic-spmd
@@ -100220,21 +100094,21 @@
                 expr-bases
                 index-env
                 index-spmd-env
-                (& keep))
+                keep-box)
                 [(Ok)
-                  (match (tc-spmd-expr
+                  (match (tc-spmd-expr-id
                     ctx
                     expr-bases
                     index-env
                     index-spmd-env
-                    keep)
+                    keep-box)
                     [(Ok _)
-                      (match (tc-spmd-expr
+                      (match (tc-spmd-expr-id
                         ctx
                         expr-bases
                         body-env
                         body-spmd-env
-                        body)
+                        body-box)
                         [(Ok _) ResultTcUnit.Ok]
                         [(Err message) (ResultTcUnit.Err message)])]
                     [(Err message) (ResultTcUnit.Err message)])]
@@ -100247,20 +100121,17 @@
 (define (tc-ptr-addr-of-expr
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [place : (& ast.AstExpr)]) : ResultTcType
+  [place-id : i64]) : ResultTcType
   (let
     [_ (try (tc-require-unsafe ctx env "ptr-addr-of"))]
-    [ty : ast.AstType (try (tc-ptr-addr-of-place ctx env place))]
+    [ty : ast.AstType (try (tc-ptr-addr-of-place ctx env place-id))]
     [resolved : ast.AstType (tc-resolve-type ctx ty)]
     (Ok (ast.ast-ty-mut-ptr (& (tc-type-without-regions resolved))))))
 
-(define (tc-string-data-type
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [str : ast.AstExpr]) : ResultTcType
+(define (tc-string-data-type [ctx : TcContext] [env : TcTypeEnv] [str-id : i64]) : ResultTcType
   (let
     [_ (try (tc-require-unsafe ctx env "string-data"))]
-    [str-ty : ast.AstType (try (tc-expr ctx env str))]
+    [str-ty : ast.AstType (try (tc-expr-id ctx env str-id))]
     (if (tc-length-handle-type? (& str-ty))
       (Ok (ast.ast-ty-ptr (& (U8))))
       (Err "typecheck: string-data requires String or bytes"))))
@@ -100268,17 +100139,17 @@
 (define (tc-string-from-bytes-type
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [ptr : ast.AstExpr]
-  [len : ast.AstExpr]) : ResultTcType
+  [ptr-id : i64]
+  [len-id : i64]) : ResultTcType
   (let
     [_ (try (tc-require-unsafe ctx env "string-from-bytes"))]
-    [ptr-ty : ast.AstType (try (tc-expr ctx env ptr))]
+    [ptr-ty : ast.AstType (try (tc-expr-id ctx env ptr-id))]
     (match (tc-type-strip-region (tc-resolve-type ctx ptr-ty))
       [(or (Ptr elem) (MutPtr elem))
         (if (tc-type-compatible? (ast.ty-node-get elem) (U8))
           (let
             [len-ty : ast.AstType
-              (try (tc-expr-with-expected-or-actual ctx env len (I64)))]
+              (try (tc-expr-with-expected-or-actual-id ctx env len-id (I64)))]
             (if (tc-integer-type? len-ty)
               (Ok (String))
               (Err "typecheck: string-from-bytes length must be integer")))
@@ -100316,8 +100187,7 @@
   [record-operand? : bool]) : ResultTcType
   (let
     [_ (try (tc-require-unsafe ctx env "__tl_array-data"))]
-    [array-expr : ast.AstExpr (tc-context-expr-get ctx array)]
-    [array-ty : ast.AstType (try (tc-expr ctx env array-expr))]
+    [array-ty : ast.AstType (try (tc-expr-id ctx env array))]
     (match (tc-type-strip-region (tc-resolve-type-ref ctx (& array-ty)))
       [(or (Array elem-ty _) (DynArray elem-ty))
         (when record-operand? (tc-fact! ctx array (& array-ty)))
@@ -100347,25 +100217,22 @@
 (define (tc-cpuid-type
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [leaf : ast.AstExpr]
-  [subleaf : ast.AstExpr]) : ResultTcType
+  [leaf-id : i64]
+  [subleaf-id : i64]) : ResultTcType
   (let
     [leaf-ty : ast.AstType
-      (try (tc-expr-with-expected-or-actual ctx env leaf (I64)))]
+      (try (tc-expr-with-expected-or-actual-id ctx env leaf-id (I64)))]
     [_ (try (tc-cpu-query-operand-type false 0 leaf-ty))]
     (tc-cpu-query-operand-type
       false
       1
-      (try (tc-expr-with-expected-or-actual ctx env subleaf (I64))))))
+      (try (tc-expr-with-expected-or-actual-id ctx env subleaf-id (I64))))))
 
-(define (tc-xgetbv-type
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [index : ast.AstExpr]) : ResultTcType
+(define (tc-xgetbv-type [ctx : TcContext] [env : TcTypeEnv] [index-id : i64]) : ResultTcType
   (tc-cpu-query-operand-type
     true
     0
-    (try (tc-expr-with-expected-or-actual ctx env index (I64)))))
+    (try (tc-expr-with-expected-or-actual-id ctx env index-id (I64)))))
 
 ;; Each syscall operand (number and arguments) must be an integer; the raw
 ;; kernel result is an i64.
@@ -100379,10 +100246,10 @@
     (let
       [arg-ty
         (try
-          (tc-expr-with-expected-or-actual
+          (tc-expr-with-expected-or-actual-id
             ctx
             env
-            (& (tc-context-expr-get ctx (ast.ast-expr-list-get args index 0)))
+            (ast.ast-expr-list-get args index 0)
             (I64)))]
       (if (tc-integer-type? arg-ty)
         (tc-syscall-args-at ctx env args (+ index 1))
@@ -100415,13 +100282,13 @@
           [(ast.AstMaybeType.Some want)
             (match (tc-type-strip-region (tc-resolve-type ctx want))
               [(ast.AstType.Box elem)
-                (tc-expr-with-expected-or-actual
+                (tc-expr-with-expected-or-actual-id
                   ctx
                   env
-                  (& (tc-context-expr-get ctx inner-id))
+                  inner-id
                   (ast.ty-node-get elem))]
-              [_ (tc-expr ctx env (& (tc-context-expr-get ctx inner-id)))])]
-          [_ (tc-expr ctx env (& (tc-context-expr-get ctx inner-id)))]))]
+              [_ (tc-expr-id ctx env inner-id)])]
+          [_ (tc-expr-id ctx env inner-id)]))]
     (ResultTcType.Ok (tc-tag-active-region env (ast.ast-ty-box (& inner-ty))))))
 
 (define (tc-deref-value-type
@@ -100619,10 +100486,15 @@
 (define (tc-field-receiver-type
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [receiver : ast.AstExpr]) : ResultTcType
-  (match (tc-expr ctx env (& receiver))
+  [receiver-id : i64]) : ResultTcType
+  (match (tc-expr-id ctx env receiver-id)
     [(Ok receiver-ty) (Ok receiver-ty)]
-    [(Err message) (tc-raw-deref-field-receiver-type ctx env receiver message)]))
+    [(Err message)
+      (tc-raw-deref-field-receiver-type
+        ctx
+        env
+        (tc-context-expr-get ctx receiver-id)
+        message)]))
 
 (define (tc-raw-deref-field-receiver-type
   [ctx : TcContext]
@@ -100677,7 +100549,7 @@
   [value-id : i64]
   [record? : bool]) : ResultTcType
   (let
-    [box-ty (try (tc-expr ctx env (& (tc-context-expr-get ctx box-id))))]
+    [box-ty (try (tc-expr-id ctx env box-id))]
     ;; The written place `(deref box)`: a box's contents in the box's own
     ;; storage, a `&mut` referent through the reference wherever it is held
     ;; (`tc-store-place-target`).
@@ -100700,10 +100572,10 @@
     ;; (`tc-infer-selected-struct-set`).
     [value-ty
       (try
-        (tc-expr-with-expected-or-actual
+        (tc-expr-with-expected-or-actual-id
           ctx
           env
-          (& value)
+          value-id
           (tc-type-strip-region inner-ty)))]
     [_
       (try
@@ -100716,7 +100588,7 @@
     [_
       (tc-arena-store-note-tagged!
         ctx
-        (tc-arena-store-expr-node ctx (& value))
+        (tc-arena-store-spanned-node ctx value-id)
         (& value-ty))]
     [_ (try (tc-ensure-cleanup-resource-not-stored-expr ctx env value))]
     [_
@@ -101277,13 +101149,11 @@
         (tc-quasiquote-template-ok ctx env inner))]
     [(Unquote inner-box)
       (let
-        [inner : ast.AstExpr (tc-context-expr-get ctx inner-box)]
-        [ty (try (tc-expr ctx env inner))]
+        [ty (try (tc-expr-id ctx env inner-box))]
         (tc-expect (& ty) (& (Expr)) "typecheck: unquote expects Expr"))]
     [(UnquoteSplicing inner-box)
       (let
-        [inner : ast.AstExpr (tc-context-expr-get ctx inner-box)]
-        [ty (try (tc-expr ctx env inner))]
+        [ty (try (tc-expr-id ctx env inner-box))]
         (tc-expect
           (& ty)
           (& (ExprList))
@@ -102758,13 +102628,12 @@
         [raw-result : ResultTcType
           (match (& input.ret)
             [(ast.AstMaybeType.Some want)
-              (tc-expr-with-expected-or-actual
+              (tc-expr-with-expected-or-actual-id
                 ctx
                 lambda-env
-                (& (tc-lambda-current-body ctx input))
+                input.body-id
                 want)]
-            [(ast.AstMaybeType.No)
-              (tc-expr ctx lambda-env (& (tc-lambda-current-body ctx input)))])]
+            [(ast.AstMaybeType.No) (tc-expr-id ctx lambda-env input.body-id)])]
         [exit-atomic-regions : TcNameIdList tc-lambda-query-exit-atomic-regions]
         [_leave-exit : unit
           (begin
@@ -102800,7 +102669,6 @@
   [env : TcTypeEnv]
   [params : ast.AstParamList]
   [ret : ast.AstMaybeType]
-  [body : ast.AstExpr]
   [body-id : i64]
   [allow-immutable-reference-captures : bool]
   [expected : ast.AstMaybeType]
@@ -102825,13 +102693,7 @@
         env
         (if discard-only?
           (FunctionEnter -1 -1 (ast.ast-param-list-new) ast.AstMaybeType.No)
-          (FunctionEnter
-            -1
-            (if (>= body-id 0)
-              body-id
-              (ast.ast-expr-ref-span-wrapper-inner (& body)))
-            (ast.clone-ast-param-list (& params))
-            ret))))
+          (FunctionEnter -1 body-id (ast.clone-ast-param-list (& params)) ret))))
     (match (tc-callable-params-check ctx (& params))
       [(ResultTcUnit.Err message) (return (TcSelectedResult.Err message sink))]
       [(ResultTcUnit.Ok) unit])
@@ -102841,12 +102703,7 @@
         (tc-check-lambda-capture
           ctx
           env
-          (TcLambdaInput
-            params
-            ret
-            body
-            body-id
-            allow-immutable-reference-captures)
+          (TcLambdaInput params ret body-id allow-immutable-reference-captures)
           (& expected)
           ast.AstMaybeType.No
           (match (& sink)
@@ -102893,7 +102750,6 @@
   [env : TcTypeEnv]
   [params : (& ast.AstParamList)]
   [maybe-ret : (& ast.AstMaybeType)]
-  [body : ast.AstExpr]
   [body-id : i64]
   [allow-immutable-reference-captures : bool]) : ResultTcType
   (match (tc-lambda-signature ctx env params (deref maybe-ret))
@@ -102905,7 +102761,6 @@
           env
           normalized
           ret
-          body
           body-id
           allow-immutable-reference-captures
           ast.AstMaybeType.No
@@ -102920,8 +102775,8 @@
   [env : TcTypeEnv]
   [params : (& ast.AstParamList)]
   [maybe-ret : (& ast.AstMaybeType)]
-  [body : ast.AstExpr]) : ResultTcType
-  (tc-lambda-expr-with-capture-check ctx env params maybe-ret body -1 true))
+  [body-id : i64]) : ResultTcType
+  (tc-lambda-expr-with-capture-check ctx env params maybe-ret body-id true))
 
 (define (tc-array-readable-receiver
   [ctx : TcContext]
@@ -103435,7 +103290,6 @@
   [value-box : i64]) : ResultTcType
   (let
     [array : ast.AstExpr (tc-context-expr-get ctx array-box)]
-    [value : ast.AstExpr (tc-context-expr-get ctx value-box)]
     [array-ty (try (tc-expr-id ctx env array-box))]
     [_admission : unit (try (tc-place-mutation-admission ctx env (& array)))]
     [receiver (try (tc-array-push-receiver ctx array-ty))]
@@ -103460,7 +103314,7 @@
                 array
                 container-ty
                 elem-ty
-                value
+                value-box
                 (tc-kind-message
                   (TypeMismatch)
                   "typecheck: __tl_array-push! value type mismatch")))]
@@ -103473,10 +103327,12 @@
   [array : ast.AstExpr]
   [array-ty : ast.AstType]
   [elem-ty : ast.AstType]
-  [value : ast.AstExpr]
+  [value-id : i64]
   [mismatch-message : String]) : ResultTcType
   (let
-    [value-ty (try (tc-expr-with-expected-or-actual ctx env (& value) elem-ty))]
+    [value : ast.AstExpr (tc-context-expr-get ctx value-id)]
+    [value-ty
+      (try (tc-expr-with-expected-or-actual-id ctx env value-id elem-ty))]
     [_
       (unless
         (tc-type-coercible? ctx env (& elem-ty) (& value-ty))
@@ -103490,7 +103346,7 @@
     [_
       (tc-arena-store-note-tagged!
         ctx
-        (tc-arena-store-expr-node ctx (& value))
+        (tc-arena-store-spanned-node ctx value-id)
         (& value-ty))]
     [_ (try (tc-ensure-cleanup-resource-not-stored-expr ctx env value))]
     [_
@@ -104176,6 +104032,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
+  [value-id : i64]
   [value : ast.AstExpr]
   [var-ty : ast.AstType]
   [value-ty : ast.AstType]) : ResultTcUnit
@@ -104252,7 +104109,7 @@
           "typecheck: an arena owner can only be assigned a direct `(arena.make)` or `(arena.make-atomic)` call of its own kind"))))
   (tc-arena-store-note-tagged!
     ctx
-    (tc-arena-store-expr-node ctx (& value))
+    (tc-arena-store-spanned-node ctx value-id)
     (& value-ty))
   (when
     (tc-expr-result-uses-active-cleanup-owner? ctx env value)
@@ -104411,7 +104268,7 @@
           [(TcSelectedResult.Err message next)
             (TcSelectedResult.Err message next)]
           [(TcSelectedResult.Ok value-ty child next)
-            (match (tc-set-value-ok ctx env name value var-ty value-ty)
+            (match (tc-set-value-ok ctx env name value-id value var-ty value-ty)
               [(ResultTcUnit.Err message) (TcSelectedResult.Err message next)]
               [(ResultTcUnit.Ok)
                 (when
@@ -107002,8 +106859,9 @@
   [params : (& params ast.AstMacroParamList)]
   [param-name : String]
   [kinds : (& kinds ast.AstMacroTypeKindList)]
-  [body : (& ast.AstExpr)]) : ResultTcUnit
+  [body-id : i64]) : ResultTcUnit
   (let
+    [body : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases body-id)]
     [state : TcMacroState (tc-context-macro-state ctx)]
     [saved : TcMacroAbstractState
       (let
@@ -107060,7 +106918,7 @@
   [macro-name : String]
   [params : (& params ast.AstMacroParamList)]
   [index : i64]
-  [body : (& ast.AstExpr)]) : ResultTcUnit
+  [body-id : i64]) : ResultTcUnit
   (if (>= index (ast.ast-macro-param-list-len params))
     Ok
     (match (ast.ast-macro-param-list-get
@@ -107082,7 +106940,7 @@
                   params
                   (tc-env-key-name-text param-name)
                   (& type-kinds)
-                  body)
+                  body-id)
                 ResultTcUnit.Ok))]
           (tc-check-defmacro-abstract-type-params-at
             ctx
@@ -107091,7 +106949,7 @@
             macro-name
             params
             (+ index 1)
-            body))])))
+            body-id))])))
 
 (define (tc-macro-param-list-needs-call-context-at?
   [params : (& params ast.AstMacroParamList)]
@@ -107177,12 +107035,12 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [params : (& ast.AstMacroParamList)]
-  [body : (& ast.AstExpr)]) : ResultTcType
+  [body-id : i64]) : ResultTcType
   (let
     [state : TcMacroState (tc-context-macro-state ctx)]
     [saved : TcDefmacroTransformerScope
       (tc-defmacro-transformer-enter! state params)]
-    [result : ResultTcType (tc-expr ctx env body)]
+    [result : ResultTcType (tc-expr-id ctx env body-id)]
     (tc-defmacro-transformer-leave! state saved)
     result))
 
@@ -107193,8 +107051,9 @@
   [top-env : TcTypeEnv]
   [params : (& ast.AstMacroParamList)]
   [ret : ast.AstType]
-  [body : ast.AstExpr]) : ResultTcUnit
+  [body-box : i64]) : ResultTcUnit
   (let
+    [body : ast.AstExpr (tc-context-expr-get ctx body-box)]
     [expr-bases : i64 (tc-context-expr-bases ctx)]
     [macro-env : TcTypeEnv
       (tc-bind-macro-params-at
@@ -107205,7 +107064,7 @@
         params
         0)]
     [expr-result : ResultTcType
-      (tc-defmacro-transformer-body-expr ctx macro-env params (& body))]
+      (tc-defmacro-transformer-body-expr ctx macro-env params body-box)]
     [got (try expr-result)]
     [_
       (try
@@ -107225,7 +107084,7 @@
         (tc-env-key-name-text name)
         params
         0
-        (& body))]
+        body-box)]
     [_ (try abstract-result)]
     [_
       (try
@@ -111152,18 +111011,18 @@
 (define (tc-arena-store-node [ctx : TcContext] [id : i64]) : i64
   (tc-context-semantic-id ctx id))
 
-;; `tc-arena-store-node` of the node a typed expression was read from, or -1
-;; for an unwrapped expression, whose node typing does not know.
-(define (tc-arena-store-expr-node
-  [ctx : TcContext]
-  [expr : (& expr ast.AstExpr)]) : i64
-  (let
-    [spanned-inner : i64 (ast.ast-expr-ref-span-wrapper-inner expr)]
-    (if (>= spanned-inner 0)
-      (tc-arena-store-node ctx spanned-inner)
-      (match expr
-        [(MacroExpansion inner _ _) (tc-arena-store-node ctx inner)]
-        [_ -1]))))
+;; `tc-arena-store-node` of `id`, or -1 for no node (a negative `id`) and for
+;; one a macro built without a source span: calls through those are not
+;; followed to their callers.
+(define (tc-arena-store-spanned-node [ctx : TcContext] [id : i64]) : i64
+  (cond
+    [(< id 0) -1]
+    [(>= (tc-context-span-wrapper-inner (& ctx) id) 0)
+      (tc-arena-store-node ctx id)]
+    [else
+      (match (tc-context-expr-get ctx id)
+        [(MacroExpansion _ _ _) (tc-arena-store-node ctx id)]
+        [_ -1])]))
 
 (define (tc-arena-store-select-bucket!
   [ctx : TcContext]
@@ -116819,6 +116678,7 @@
 (define (tc-arena-store-query-head!
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [expr-id : i64]
   [expr : (& ast.AstExpr)]) : i64
   (let
     [name : i64 (tc-expr-var-name-id-ref (tc-context-expr-bases ctx) expr)]
@@ -116830,9 +116690,9 @@
           (>= peel 0)
           (let
             [nx (tc-context-expr-get ctx peel)]
-            (return (tc-arena-store-query-head! ctx env (& nx)))))))
+            (return (tc-arena-store-query-head! ctx env peel (& nx)))))))
     (let
-      [node : i64 (tc-arena-store-expr-node ctx expr)]
+      [node : i64 (tc-arena-store-spanned-node ctx expr-id)]
       (cond
         [(or (< name 0) (< node 0)) node]
         [(tc-name-lexically-bound-id? env name)
@@ -116940,7 +116800,11 @@
             (& ps)
             (& u)
             false
+            cb
             (& f)
+            (if (= k 0)
+              cb
+              ib)
             (if (= k 0)
               (& f)
               (& a))
@@ -117016,7 +116880,7 @@
 (define (tc-temporary-cleanup-arena-store-note!
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [at : ast.AstExpr]
+  [at-id : i64]
   [ty : ast.AstType]) : unit
   (let
     [reg (tc-call-arena-store-region ctx env)]
@@ -117028,7 +116892,10 @@
       (tc-collect-cleanup-handles! ctx (& ty) (&mut hs))
       (when (= hs.len 0) (return unit))
       (let
-        [sp (tc-expr-maybe-span-ref (tc-context-pools-ref (& ctx)) (& at))]
+        [sp
+          (tc-expr-id-maybe-span-with-pools
+            (tc-context-pools-ref (& ctx))
+            at-id)]
         [call (TcArenaStoreCall -1 -1 ex sp -1)]
         [w?
           (and
@@ -117049,7 +116916,15 @@
               (let
                 [sn : TcNameIdList Nil]
                 [a (TcArenaStoreArg call cl 0 ind (>= reg 0) true)]
-                (tc-fnarg-walk! ctx ctx env a (& at) (& ty) (&mut sn))))))))))
+                (tc-fnarg-walk!
+                  ctx
+                  ctx
+                  env
+                  a
+                  at-id
+                  (& (tc-context-expr-get ctx at-id))
+                  (& ty)
+                  (&mut sn))))))))))
 
 (defstruct TcArenaStoreArg
   (call TcArenaStoreCall)
@@ -117112,6 +116987,7 @@
   [tc : TcContext]
   [ev : TcTypeEnv]
   [a : TcArenaStoreArg]
+  [at-id : i64]
   [at : (& at ast.AstExpr)]
   [ty : (& ast.AstType)]
   [sn : (&mut sn TcNameIdList)]) : unit
@@ -117123,7 +116999,7 @@
         (>= peel 0)
         (let
           [nx (tc-context-expr-get cx peel)]
-          (tc-fnarg-walk! cx tc ev a (& nx) ty sn)
+          (tc-fnarg-walk! cx tc ev a peel (& nx) ty sn)
           (return unit)))))
   (let
     [rty (tc-type-strip-region-ref (& (tc-resolve-type-ref tc ty)))]
@@ -117143,12 +117019,13 @@
             (>= fn 0)
             (let
               [hd : i64 -2]
-              (when a.ex? (set! hd (tc-arena-store-query-head! cx ev at)))
+              (when a.ex? (set! hd (tc-arena-store-query-head! cx ev at-id at)))
               (let
                 [c (TcArenaStoreCall hd fn a.call.exempt a.call.primary arg)]
                 [r? (tc-types-reach-writable-storage? tc ps -1 false true Nil)]
                 (tc-arena-store-record! cx c k a.cl a.idx r?)))))]
-      [(Slice in) (tc-fnarg-walk! cx tc ev na at (& (ast.ty-node-get in)) sn)]
+      [(Slice in)
+        (tc-fnarg-walk! cx tc ev na at-id at (& (ast.ty-node-get in)) sn)]
       [(or (Ref _ in) (MutRef _ in) (Ptr in) (MutPtr in) (Box in) (Array in _)
            (DynArray in))
         (let
@@ -117167,13 +117044,13 @@
           (if (>= sub 0)
             (let
               [nx (tc-context-expr-get cx sub)]
-              (tc-fnarg-walk! cx tc ev a (& nx) (& it) sn))
-            (tc-fnarg-walk! cx tc ev na at (& it) sn)))]
+              (tc-fnarg-walk! cx tc ev a sub (& nx) (& it) sn))
+            (tc-fnarg-walk! cx tc ev na at-id at (& it) sn)))]
       [(Tuple es)
         (for [i (iterator.range 0 (ast.ty-node-list-len es))]
           (let
             [id (ast.ty-node-list-get es i)]
-            (tc-fnarg-walk! cx tc ev na at (& (ast.ty-node-get id)) sn)))]
+            (tc-fnarg-walk! cx tc ev na at-id at (& (ast.ty-node-get id)) sn)))]
       [(or (Struct nm) (StructArgs nm _) (Enum nm) (EnumArgs nm _))
         (when
           (tc-fnflow-value? tc (& rty))
@@ -117187,7 +117064,7 @@
                   (for [i (iterator.range 0 ts.len)]
                     (let
                       [e (ast.ty-node-get (array-ref ts.slots i))]
-                      (tc-fnarg-walk! cx ow ev na at (& e) sn))))]
+                      (tc-fnarg-walk! cx ow ev na at-id at (& e) sn))))]
               [(= d -2) (tc-arena-store-record! cx u k a.cl a.idx true)]
               [else unit])))]
       [(or (Var _) (VarArgs _ _))
@@ -117424,7 +117301,9 @@
   [params : (& params ast.AstTypeList)]
   [ret : (& ret ast.AstType)]
   [has-ret? : bool]
+  [func-id : i64]
   [func : (& ast.AstExpr)]
+  [at-id : i64]
   [at : (& ast.AstExpr)]
   [index : i64]
   [arg : ast.AstMaybeType]
@@ -117482,16 +117361,19 @@
       (let
         [pools (tc-context-pools-ref (& ctx))]
         [primary : TcMaybeAstSourceSpan
-          (match (tc-expr-maybe-span-ref pools at)
+          (match (tc-expr-id-maybe-span-with-pools pools at-id)
             [(Some s) (Some s)]
-            [(No) (tc-expr-maybe-span-ref pools func)])]
+            [(No) (tc-expr-id-maybe-span-with-pools pools func-id)])]
         [call : TcArenaStoreCall
           (TcArenaStoreCall
-            (tc-arena-store-query-head! ctx env func)
-            (tc-arena-store-expr-node ctx func)
+            (tc-arena-store-query-head! ctx env func-id func)
+            (tc-arena-store-spanned-node ctx func-id)
             exempt
             primary
-            (tc-arena-store-expr-node ctx at))]
+            ;; A borrow the call makes has no node of its own.
+            (match at
+              [(Borrow _ _ _) -1]
+              [_ (tc-arena-store-spanned-node ctx at-id)]))]
         (match arg
           [(No)
             (when
@@ -117557,7 +117439,7 @@
                 [sn : TcNameIdList Nil]
                 [sc? (>= region 0)]
                 [a (TcArenaStoreArg call callee index indirect sc? true)]
-                (tc-fnarg-walk! ctx ctx env a at (& ty) (&mut sn))))])))))
+                (tc-fnarg-walk! ctx ctx env a at-id at (& ty) (&mut sn))))])))))
 
 ;; The `index` of a kind 1 query for what the function value called may store
 ;; through its captures.
@@ -121800,7 +121682,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [spawn-name : (& str)]
-  [func : (& ast.AstExpr)]
+  [func-id : i64]
   [body-id : i64])
   (:cold) : unit
   (let
@@ -121857,7 +121739,9 @@
             (set! cursor existing.next))))
       (let
         [primary : TcMaybeAstSourceSpan
-          (tc-expr-maybe-span-ref (tc-context-pools-ref (& ctx)) func)]
+          (tc-expr-id-maybe-span-with-pools
+            (tc-context-pools-ref (& ctx))
+            func-id)]
         (in-arena
           (unsafe
             (arena.from-raw-handle owner))
@@ -126309,6 +126193,15 @@
   (:cold) : (Box cdiag.CompilerDiagnostic)
   (macro-diag-box (MacroUse) origin message))
 
+;; MESSAGE at the macro operand ARG-ID.
+(define (macro-operand-diag-box
+  [pools : (& pools ast.AstNodePoolContext)]
+  [arg-id : i64]
+  [message : String])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (ctfe_support.ctfe-diagnostic-at-expr-id (MacroUse) pools arg-id message)))
+
 (define (macro-expansion-site-span-id [ctx : TcContext] [call-id : i64]) : TcMaybeAstSourceSpan
   (if (< call-id 0)
     (No)
@@ -129128,10 +129021,10 @@
     head))
 
 (define (macro-identity-key-string-expr
-  [expr : (& ast.AstExpr)]
+  [expr-id : i64]
   [env : ctfe_support.CtfeEnv]
   [fuel : i64]) : spec.ResultGenKey
-  (match (ctfe_support.compiler-ctfe-eval expr env fuel)
+  (match (ctfe_support.compiler-ctfe-eval-id expr-id (& env) fuel)
     [(Ok value next-fuel)
       (match value
         [(String text _) (Ok (spec.spec-string-key (& text)) next-fuel)]
@@ -129139,36 +129032,33 @@
         [(I64 n) (Ok (str_cat.str-cat "i64:" (string.int->string n)) next-fuel)]
         [_
           (Err
-            (macro-use-diag-box
-              (& expr)
+            (macro-operand-diag-box
+              (& (ctfe_support.ctfe-env-pools env))
+              expr-id
               "typecheck: Module macro identity key expression must evaluate to String or i64"))])]
     [(Err diag) (Err diag)]))
 
 (define (macro-identity-key-string-exprs-at
-  [expr-bases : i64]
   [exprs : (& exprs ast.AstExprList)]
   [index : i64]
   [env : ctfe_support.CtfeEnv]
   [fuel : i64]) : spec.ResultGenKey
   (if (>= index exprs.len)
     (Ok "" fuel)
-    (let
-      [head-expr : ast.AstExpr
-        (ast.ast-expr-segment-bases-get
-          expr-bases
-          (ast.ast-expr-list-get exprs index 0))]
-      (match (macro-identity-key-string-expr head-expr env fuel)
-        [(Ok head-key head-fuel)
-          (match (macro-identity-key-string-exprs-at
-            expr-bases
-            exprs
-            (+ index 1)
-            env
-            head-fuel)
-            [(Ok tail tail-fuel)
-              (Ok (macro-identity-key-join head-key tail) tail-fuel)]
-            [(Err diag) (Err diag)])]
-        [(Err diag) (Err diag)]))))
+    (match (macro-identity-key-string-expr
+      (ast.ast-expr-list-get exprs index 0)
+      env
+      fuel)
+      [(Ok head-key head-fuel)
+        (match (macro-identity-key-string-exprs-at
+          exprs
+          (+ index 1)
+          env
+          head-fuel)
+          [(Ok tail tail-fuel)
+            (Ok (macro-identity-key-join head-key tail) tail-fuel)]
+          [(Err diag) (Err diag)])]
+      [(Err diag) (Err diag)])))
 
 ;; A cons cell's key is `cons:<n>:`, its head's key (n bytes) and then its
 ;; tail's key. The head's length prefix makes the encoding injective without
@@ -129273,7 +129163,7 @@
   [fallback-module : (& str)]
   [fallback-module-id : i64]
   [ty : ast.AstType]
-  [expr : ast.AstExpr]
+  [expr-id : i64]
   [env : ctfe_support.CtfeEnv]
   [fuel : i64]
   [call-expr : (& ast.AstExpr)]) : spec.ResultGenKey
@@ -129282,7 +129172,7 @@
     fallback-module
     fallback-module-id
     ty)
-    (match (macro-identity-key-string-expr expr env fuel)
+    (match (macro-identity-key-string-expr expr-id env fuel)
       [(Ok key next-fuel) (Ok key next-fuel)]
       [(Err _)
         (let
@@ -129290,8 +129180,12 @@
             (macro-sexpr-owner-with-pools
               (tc-context-pools ctx)
               (tc-context-structural-session ctx))]
-          (macro-identity-key-syntax-expr (& sexpr-owner) expr call-expr fuel))])
-    (macro-identity-key-string-expr expr env fuel)))
+          (macro-identity-key-syntax-expr
+            (& sexpr-owner)
+            (tc-context-expr-get ctx expr-id)
+            call-expr
+            fuel))])
+    (macro-identity-key-string-expr expr-id env fuel)))
 
 (define (macro-identity-key-param-exprs-at
   [ctx : TcContext]
@@ -129307,14 +129201,13 @@
   (if (>= index end)
     (Ok "" fuel)
     (let
-      [head-expr : ast.AstExpr
-        (tc-context-expr-get ctx (ast.ast-expr-list-get exprs index 0))]
+      [head-id : i64 (ast.ast-expr-list-get exprs index 0)]
       (match (macro-identity-key-param-expr
         ctx
         fallback-module
         fallback-module-id
         ty
-        head-expr
+        head-id
         env
         fuel
         call-expr)
@@ -129343,12 +129236,12 @@
   [macro-name : (& str)]
   [param-name : i64]
   [type-kinds : (& type-kinds ast.AstMacroTypeKindList)]
-  [arg-expr : ast.AstExpr]) : ResultMacroTypeArg
+  [arg-id : i64]) : ResultMacroTypeArg
   (let
     [resolved-ty
       (try
         (let
-          [arg (& arg-expr)]
+          [arg arg-id]
           (match (macro-type-arg ctx decls arg)
             [(Ok resolved-ty) (ResultMacroTypeArg.Ok resolved-ty)]
             [(Err primary-diag)
@@ -129371,7 +129264,7 @@
           param-name
           (& resolved-ty)
           type-kinds
-          arg-expr))]
+          arg-id))]
     (Ok resolved-ty)))
 
 (define (macro-identity-key-fixed-param
@@ -129385,7 +129278,7 @@
   [param-name : i64]
   [ty : ast.AstType]
   [type-kinds : ast.AstMacroTypeKindList]
-  [head-expr : ast.AstExpr]
+  [head-id : i64]
   [env : ctfe_support.CtfeEnv]
   [fuel : i64]
   [call-expr : (& ast.AstExpr)]) : spec.ResultGenKey
@@ -129402,7 +129295,7 @@
               macro-name
               param-name
               (& type-kinds)
-              head-expr))]
+              head-id))]
         (Ok
           (str_cat.str-cat
             "type_"
@@ -129417,7 +129310,7 @@
         ctx
         fallback-module
         fallback-module-id
-        head-expr)
+        head-id)
         [(Ok module _)
           (Ok
             (str_cat.str-cat "module_" (spec.spec-string-key (& module)))
@@ -129429,7 +129322,7 @@
         definition-module
         definition-module-id
         ty
-        head-expr
+        head-id
         env
         fuel
         call-expr)]))
@@ -129517,12 +129410,7 @@
                       env
                       cur-fuel
                       call-expr)
-                    (macro-identity-key-string-exprs-at
-                      (tc-context-expr-bases ctx)
-                      args
-                      ai
-                      env
-                      cur-fuel))
+                    (macro-identity-key-string-exprs-at args ai env cur-fuel))
                     [(Ok part next-fuel)
                       (return
                         (Ok
@@ -129581,8 +129469,7 @@
                     call-expr
                     "macro call has too few arguments")))
               (let
-                [head-expr : ast.AstExpr
-                  (tc-context-expr-get ctx (ast.ast-expr-list-get args ai 0))]
+                [head-id : i64 (ast.ast-expr-list-get args ai 0)]
                 (match (macro-identity-key-fixed-param
                   ctx
                   decls
@@ -129594,7 +129481,7 @@
                   param-name
                   ty
                   type-kinds
-                  head-expr
+                  head-id
                   env
                   cur-fuel
                   call-expr)
@@ -129613,8 +129500,9 @@
     (if (>= ai args.len)
       (Ok acc cur-fuel)
       (Err
-        (macro-use-diag-box
-          (& (tc-context-expr-get ctx (ast.ast-expr-list-get args ai 0)))
+        (macro-operand-diag-box
+          (tc-context-pools-ref (& ctx))
+          (ast.ast-expr-list-get args ai 0)
           "macro call has too many arguments")))))
 
 (define (macro-module-identity
@@ -140976,8 +140864,8 @@
   [second-module : i64]) : (Box cdiag.CompilerDiagnostic)
   (box
     (tc-diag-at-start
-      (tc-ctx-locate-error
-        ctx
+      (tc-locate-error-at-expr
+        (tc-context-pools-ref (& ctx))
         origin
         (str_cat.str-cat
           "typecheck: ambiguous unqualified import for value "
@@ -141544,51 +141432,63 @@
 (define (macro-type-arg
   [ctx : TcContext]
   [decls : (& ast.AstDeclList)]
-  [arg : (& arg ast.AstExpr)]) : ResultMacroTypeArg
+  [arg-id : i64]) : ResultMacroTypeArg
   (tc-context-capture-active-pools! ctx)
-  (match (ctfe_support.ctfe-expr-to-type
-    arg
-    arg
-    (ctfe_support.ctfe-env-empty-with-pools (tc-context-pools ctx))
-    (tc-context-comptime-fuel ctx))
-    [(Ok raw-ty _)
-      (let
-        [uview
-          (ast.ast-expr-unspan-view-with-segment-bases
-            (tc-context-expr-bases ctx)
-            arg)]
-        [ty : ast.AstType
-          (macro-settle-active-or-def-type
-            ctx
-            (if (and
-              (>
-                (array-length
-                  (tc-macro-walk-field
-                    (tc-context-macro-state ctx)
-                    macro-template-type-params))
-                0)
-              (match (ast.ast-expr-unspan-view-ref (& uview))
-                [(TypeLiteral _) false]
-                [_ true]))
-              (macro-type-arg-map ctx false raw-ty)
-              raw-ty))]
-        (match (macro-type-arg-source-policy-ok ctx (& ty))
-          [(Ok)
-            (Ok
-              (let
-                [resolved : ast.AstType (tc-resolve-type ctx ty)]
-                (if (tc-type-needs-resolution-for-context? ctx (& resolved))
-                  (let
-                    [reflected : ast.AstType
-                      (macro-type-arg-reflect-resolve ctx decls resolved)]
-                    (if (tc-type-needs-resolution-for-context?
-                      ctx
-                      (& reflected))
-                      (macro-type-arg-map ctx true reflected)
-                      reflected))
-                  resolved)))]
-          [(Err message) (Err (macro-use-diag-box (& arg) message))]))]
-    [(Err diag) (Err diag)]))
+  (let
+    [arg : ast.AstExpr (tc-context-expr-get ctx arg-id)]
+    (match (ctfe_support.ctfe-expr-to-type
+      (& arg)
+      (& arg)
+      (ctfe_support.ctfe-env-empty-with-pools (tc-context-pools ctx))
+      (tc-context-comptime-fuel ctx))
+      [(Ok raw-ty _)
+        (let
+          [uview
+            (ast.ast-expr-unspan-view-with-segment-bases
+              (tc-context-expr-bases ctx)
+              (& arg))]
+          [ty : ast.AstType
+            (macro-settle-active-or-def-type
+              ctx
+              (if (and
+                (>
+                  (array-length
+                    (tc-macro-walk-field
+                      (tc-context-macro-state ctx)
+                      macro-template-type-params))
+                  0)
+                (match (ast.ast-expr-unspan-view-ref (& uview))
+                  [(TypeLiteral _) false]
+                  [_ true]))
+                (macro-type-arg-map ctx false raw-ty)
+                raw-ty))]
+          (match (macro-type-arg-source-policy-ok ctx (& ty))
+            [(Ok)
+              (Ok
+                (let
+                  [resolved : ast.AstType (tc-resolve-type ctx ty)]
+                  (if (tc-type-needs-resolution-for-context? ctx (& resolved))
+                    (let
+                      [reflected : ast.AstType
+                        (macro-type-arg-reflect-resolve ctx decls resolved)]
+                      (if (tc-type-needs-resolution-for-context?
+                        ctx
+                        (& reflected))
+                        (macro-type-arg-map ctx true reflected)
+                        reflected))
+                    resolved)))]
+            [(Err message)
+              (Err
+                (macro-operand-diag-box
+                  (tc-context-pools-ref (& ctx))
+                  arg-id
+                  message))]))]
+      [(Err diag)
+        (Err
+          (ctfe_support.ctfe-diagnostic-fill-expr-id-span
+            diag
+            (tc-context-pools-ref (& ctx))
+            arg-id))])))
 
 (define (macro-type-kind-list-render-from
   [kinds : (& kinds ast.AstMacroTypeKindList)]
@@ -141637,7 +141537,7 @@
   [param-name : i64]
   [resolved-ty : (& resolved-ty ast.AstType)]
   [type-kinds : (& type-kinds ast.AstMacroTypeKindList)]
-  [arg-expr : ast.AstExpr]) : ResultMacroCheck
+  [arg-id : i64]) : ResultMacroCheck
   ;; Check even unused Module imports, before either native or source
   ;; expansion. This checks the payload shape. A safe store must separately
   ;; prove the owner of the particular value it receives.
@@ -141657,8 +141557,9 @@
       [(Rejected reason)
         (return
           (Err
-            (macro-use-diag-box
-              (& arg-expr)
+            (macro-operand-diag-box
+              (tc-context-pools-ref (& ctx))
+              arg-id
               (str_cat.str-cat
                 "typecheck: "
                 macro-name
@@ -141678,88 +141579,90 @@
       (if (macro-type-kind-list-contains-text-from? type-kinds 0 actual-kind)
         Ok
         (Err
-          (macro-use-diag-box
-            (& arg-expr)
+          (macro-operand-diag-box
+            (tc-context-pools-ref (& ctx))
+            arg-id
             (macro-type-kind-constraint-message
               macro-name
               param-name
               resolved-ty
               type-kinds)))))))
 
-(define (macro-module-strategy-arg
-  [ctx : TcContext]
-  [arg : (& arg ast.AstExpr)]) : ResultMacroModuleArg
-  (let
-    [uview
-      (ast.ast-expr-unspan-view-with-segment-bases
-        (tc-context-expr-bases ctx)
-        arg)]
-    (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(Var name-id)
-        (let
-          [source-id : i64
-            (macro-hygiene-global-source-name-id-or
-              (tc-context-structural-session ctx)
-              name-id
-              name-id)]
-          [name : String (ci.intern-str source-id)]
-          (if (tc-source-slash-qualified-id?
+(define (macro-module-strategy-arg [ctx : TcContext] [arg-id : i64]) : ResultMacroModuleArg
+  (match (ast.ast-expr-segment-bases-get-unspanned
+    (tc-context-expr-bases ctx)
+    arg-id)
+    [(Var name-id)
+      (let
+        [source-id : i64
+          (macro-hygiene-global-source-name-id-or
             (tc-context-structural-session ctx)
-            name
-            source-id)
-            (Err
-              (macro-use-diag-box arg (tc-source-slash-qualified-message name)))
-            (let
-              [program : ast.AstProgram (tc-context-program ctx)]
-              [current-module : String (tc-context-module ctx)]
-              [current-module-id : i64 (tc-context-module-id ctx)]
-              (match program
-                [(Program decls-box)
-                  (match (macro-import-alias-target-cached-id-in-context
-                    ctx
-                    (deref decls-box)
-                    current-module-id
-                    name-id)
-                    [(Some target-id)
-                      (Ok (tc-env-key-name-text target-id) target-id)]
-                    [(No)
-                      (if (or
-                        (string.eq name current-module)
-                        (tc-imported-module-identity-id? ctx name-id))
-                        (Ok name source-id)
-                        (Err
-                          (macro-use-diag-box
-                            arg
-                            (str_cat.str-cat
-                              "typecheck: unknown module strategy "
-                              name
-                              "; import the module or use a visible dotted module alias"))))])]))))]
-      [_
-        (Err
-          (macro-use-diag-box
-            arg
-            "typecheck: Module macro operand expects a module name"))])))
+            name-id
+            name-id)]
+        [name : String (ci.intern-str source-id)]
+        (if (tc-source-slash-qualified-id?
+          (tc-context-structural-session ctx)
+          name
+          source-id)
+          (Err
+            (macro-operand-diag-box
+              (tc-context-pools-ref (& ctx))
+              arg-id
+              (tc-source-slash-qualified-message name)))
+          (let
+            [program : ast.AstProgram (tc-context-program ctx)]
+            [current-module : String (tc-context-module ctx)]
+            [current-module-id : i64 (tc-context-module-id ctx)]
+            (match program
+              [(Program decls-box)
+                (match (macro-import-alias-target-cached-id-in-context
+                  ctx
+                  (deref decls-box)
+                  current-module-id
+                  name-id)
+                  [(Some target-id)
+                    (Ok (tc-env-key-name-text target-id) target-id)]
+                  [(No)
+                    (if (or
+                      (string.eq name current-module)
+                      (tc-imported-module-identity-id? ctx name-id))
+                      (Ok name source-id)
+                      (Err
+                        (macro-operand-diag-box
+                          (tc-context-pools-ref (& ctx))
+                          arg-id
+                          (str_cat.str-cat
+                            "typecheck: unknown module strategy "
+                            name
+                            "; import the module or use a visible dotted module alias"))))])]))))]
+    [_
+      (Err
+        (macro-operand-diag-box
+          (tc-context-pools-ref (& ctx))
+          arg-id
+          "typecheck: Module macro operand expects a module name"))]))
 
 (define (macro-module-strategy-arg-with-fallback
   [ctx : TcContext]
   [fallback-module : (& str)]
   [fallback-module-id : i64]
-  [arg : ast.AstExpr]) : ResultMacroModuleArg
-  (match (macro-module-strategy-arg ctx arg)
+  [arg-id : i64]) : ResultMacroModuleArg
+  (match (macro-module-strategy-arg ctx arg-id)
     [(Ok module module-id) (Ok module module-id)]
     [(Err primary-diag)
       (if (= fallback-module-id (tc-context-module-id ctx))
         (Err primary-diag)
         (match (macro-module-strategy-arg
           (tc-context-with-module-id ctx fallback-module fallback-module-id)
-          arg)
+          arg-id)
           [(Ok module module-id) (Ok module module-id)]
           [(Err _) (Err primary-diag)]))]))
 
-(define (macro-expr-clause-shape-error [arg : (& ast.AstExpr)]) : ResultMacroClause
+(define (macro-expr-clause-shape-error [ctx : TcContext] [arg-id : i64]) : ResultMacroClause
   (Err
-    (macro-use-diag-box
-      arg
+    (macro-operand-diag-box
+      (tc-context-pools-ref (& ctx))
+      arg-id
       "typecheck: ExprClause macro operand expects bracket clause [expr expr ...]")))
 
 ;; `[first second]` captures both expressions. Like a `let` body, a clause body
@@ -141768,10 +141671,10 @@
 ;; binding-clause syntax and stays rejected.
 (define (macro-expr-clause-from-items
   [ctx : TcContext]
-  [arg : (& ast.AstExpr)]
+  [arg-id : i64]
   [items : ast.AstExprList]) : ResultMacroClause
   (cond
-    [(< items.len 2) (macro-expr-clause-shape-error arg)]
+    [(< items.len 2) (macro-expr-clause-shape-error ctx arg-id)]
     [(= items.len 2)
       (Ok
         (ast.ast-expr-clause
@@ -141780,7 +141683,7 @@
     [(macro-expr-colon?
         (tc-context-expr-bases ctx)
         (ast.ast-expr-list-get (& items) 1 0))
-      (macro-expr-clause-shape-error arg)]
+      (macro-expr-clause-shape-error ctx arg-id)]
     [else
       (let
         [body : ast.AstExprList (ast.ast-expr-list-tail-from-ref (& items) 1)]
@@ -141807,21 +141710,17 @@
           [_ unit])
         (Ok (ast.ast-expr-clause (ast.ast-expr-list-get (& items) 0 0) id)))]))
 
-(define (macro-expr-clause-from-arg
-  [ctx : TcContext]
-  [arg : (& arg ast.AstExpr)]) : ResultMacroClause
-  (let
-    [uview
-      (ast.ast-expr-unspan-view-with-segment-bases
-        (tc-context-expr-bases ctx)
-        arg)]
-    (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(BracketClause items) (macro-expr-clause-from-items ctx arg items)]
-      [_
-        (Err
-          (macro-use-diag-box
-            arg
-            "typecheck: ExprClause macro operand expects bracket syntax"))])))
+(define (macro-expr-clause-from-arg [ctx : TcContext] [arg-id : i64]) : ResultMacroClause
+  (match (ast.ast-expr-segment-bases-get-unspanned
+    (tc-context-expr-bases ctx)
+    arg-id)
+    [(BracketClause items) (macro-expr-clause-from-items ctx arg-id items)]
+    [_
+      (Err
+        (macro-operand-diag-box
+          (tc-context-pools-ref (& ctx))
+          arg-id
+          "typecheck: ExprClause macro operand expects bracket syntax"))]))
 
 (define (macro-expr-clause-list-from-args
   [ctx : TcContext]
@@ -141840,11 +141739,9 @@
   (if (>= index args.len)
     Ok
     (let
-      [head-expr : ast.AstExpr
-        (ast.ast-expr-segment-bases-get
-          (tc-context-expr-bases ctx)
-          (ast.ast-expr-list-get args index 0))]
-      [clause (try (macro-expr-clause-from-arg ctx (& head-expr)))]
+      [clause
+        (try
+          (macro-expr-clause-from-arg ctx (ast.ast-expr-list-get args index 0)))]
       (ast.ast-expr-clause-list-push out clause)
       (macro-expr-clause-list-from-args-into ctx args (+ index 1) out))))
 
@@ -141868,31 +141765,27 @@
     [(Var name) (= name cbi.compiler-builtin-id-fix-colon)]
     [_ false]))
 
-(define (macro-expr-binding-clause-shape-error [arg : ast.AstExpr]) : ResultMacroBindingClause
+(define (macro-expr-binding-clause-shape-error
+  [pools : (& pools ast.AstNodePoolContext)]
+  [arg-id : i64]) : ResultMacroBindingClause
   (Err
-    (macro-use-diag-box
-      (& arg)
+    (macro-operand-diag-box
+      pools
+      arg-id
       "typecheck: ExprBindingClause macro operand expects bracket clause [name expr] or [name : Type expr]")))
 
 (define (macro-expr-binding-clause-from-arg-id
   [pools : (& pools ast.AstNodePoolContext)]
   [arg-id : i64]) : ResultMacroBindingClause
-  (macro-expr-binding-clause-from-arg-with-span
-    pools
-    (ast.ast-node-pool-context-expr-get pools arg-id)
-    (macro-expr-id-span-or-zero pools arg-id)))
-
-(define (macro-expr-binding-clause-from-arg-with-span
-  [pools : (& pools ast.AstNodePoolContext)]
-  [arg : ast.AstExpr]
-  [clause-span : ast.AstSourceSpan]) : ResultMacroBindingClause
   (let
     [expr-bases : i64 (ast.ast-node-pool-context-expr-segment-bases pools)]
-    [uview (ast.ast-expr-unspan-view-with-segment-bases expr-bases (& arg))]
-    (match (ast.ast-expr-unspan-view-ref (& uview))
+    [arg : ast.AstExpr
+      (ast.ast-expr-segment-bases-get-unspanned expr-bases arg-id)]
+    [clause-span : ast.AstSourceSpan (macro-expr-id-span-or-zero pools arg-id)]
+    (match (& arg)
       [(BracketClause items)
         (if (ast.ast-expr-list-empty? items)
-          (macro-expr-binding-clause-shape-error arg)
+          (macro-expr-binding-clause-shape-error pools arg-id)
           (let
             [name-expr : i64 (ast.ast-expr-list-get items 0 0)]
             (match (ast.ast-expr-segment-bases-get-unspanned
@@ -141904,7 +141797,7 @@
                     (ast.ast-expr-list-tail-from-ref items 1)]
                   [len : i64 rest.len]
                   (if (<= len 0)
-                    (macro-expr-binding-clause-shape-error arg)
+                    (macro-expr-binding-clause-shape-error pools arg-id)
                     (let
                       [first : i64 (ast.ast-expr-list-get (& rest) 0 0)]
                       (if (macro-expr-colon? expr-bases first)
@@ -141917,7 +141810,7 @@
                               (ast.ast-expr-list-get (& rest) 2 0)
                               (ctfe_support.ctfe-untyped-expr-type)
                               clause-span))
-                          (macro-expr-binding-clause-shape-error arg))
+                          (macro-expr-binding-clause-shape-error pools arg-id))
                         (if (= len 1)
                           (Ok
                             (ast.ast-expr-binding-clause-id
@@ -141927,12 +141820,13 @@
                               first
                               (ctfe_support.ctfe-untyped-expr-type)
                               clause-span))
-                          (macro-expr-binding-clause-shape-error arg))))))]
-              [_ (macro-expr-binding-clause-shape-error arg)])))]
+                          (macro-expr-binding-clause-shape-error pools arg-id))))))]
+              [_ (macro-expr-binding-clause-shape-error pools arg-id)])))]
       [_
         (Err
-          (macro-use-diag-box
-            (& arg)
+          (macro-operand-diag-box
+            pools
+            arg-id
             "typecheck: ExprBindingClause macro operand expects bracket syntax"))])))
 
 (define (macro-expr-binding-clause-list-from-args
@@ -142031,7 +141925,6 @@
   [fallback-module : (& str)]
   [fallback-module-id : i64]
   [expected : ast.AstType]
-  [arg : (& ast.AstExpr)]
   [arg-id : i64]) : ResultMacroCheck
   (if (tc-macro-type-param-kind? (& expected))
     (let
@@ -142042,7 +141935,7 @@
             (&
               (match (tc-context-program ctx)
                 [(Program decls-box) (deref decls-box)]))
-            arg))]
+            arg-id))]
       Ok)
     (macro-check-operand-with-resolved
       ctx
@@ -142053,7 +141946,6 @@
           fallback-module
           fallback-module-id
           expected))
-      arg
       arg-id
       false)))
 
@@ -142147,13 +142039,7 @@
             (>= expanded 0)
             (= (macro-if-condition-uses ctx expanded arg-id inner) 1))
           (try
-            (macro-check-operand-with-resolved
-              ctx
-              env
-              (& (Bool))
-              (& (tc-context-expr-get ctx arg-id))
-              arg-id
-              false)))))
+            (macro-check-operand-with-resolved ctx env (& (Bool)) arg-id false)))))
     ResultMacroCheck.Ok))
 
 ;; Operand check for a param whose signature type is already resolved;
@@ -142163,13 +142049,12 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [resolved-expected : (& resolved-expected ast.AstType)]
-  [arg : (& arg ast.AstExpr)]
   [arg-id : i64]
   [defer? : bool]) : ResultMacroCheck
   (cond
     [(tc-macro-expr-clause-type? resolved-expected)
       (let
-        [_ (try (macro-expr-clause-from-arg ctx arg))]
+        [_ (try (macro-expr-clause-from-arg ctx arg-id))]
         Ok)]
     [(tc-macro-expr-binding-clause-type? resolved-expected)
       (let
@@ -142179,15 +142064,15 @@
               (tc-context-pools-ref (& ctx))
               arg-id))]
         Ok)]
-    [(let
-        [expr-bases : i64 (tc-context-expr-bases ctx)]
-        [uview (ast.ast-expr-unspan-view-with-segment-bases expr-bases arg)]
-        (match (ast.ast-expr-unspan-view-ref (& uview))
-          [(BracketClause _) true]
-          [_ false]))
+    [(match (ast.ast-expr-segment-bases-get-unspanned
+        (tc-context-expr-bases ctx)
+        arg-id)
+        [(BracketClause _) true]
+        [_ false])
       (Err
-        (macro-use-diag-box
-          arg
+        (macro-operand-diag-box
+          (tc-context-pools-ref (& ctx))
+          arg-id
           (macro-clause-operand-mismatch-message (deref resolved-expected))))]
     [(and
         defer?
@@ -142205,10 +142090,10 @@
             [tracking (tc-job-state-unused-unsafe (tc-context-job-state ctx))]
             [probe? (tc-unused-unsafe-set-macro-probe! tracking 0)]
             [result : ResultMacroCheck
-              (match (tc-expr-with-expected-or-actual
+              (match (tc-expr-with-expected-or-actual-id
                 ctx
                 env
-                arg
+                arg-id
                 resolved-expected)
                 [(Ok actual)
                   (if (or
@@ -142259,8 +142144,6 @@
   (if (>= index args.len)
     Ok
     (let
-      [head : ast.AstExpr
-        (tc-context-expr-get ctx (ast.ast-expr-list-get args index 0))]
       [_
         (try
           (macro-check-operand
@@ -142269,7 +142152,6 @@
             fallback-module
             fallback-module-id
             expected
-            (& head)
             (ast.ast-expr-list-get args index 0)))]
       (macro-check-variadic-operands-at
         ctx
@@ -142289,15 +142171,12 @@
   (if (>= index args.len)
     Ok
     (let
-      [head : ast.AstExpr
-        (tc-context-expr-get ctx (ast.ast-expr-list-get args index 0))]
       [_
         (try
           (macro-check-operand-with-resolved
             ctx
             env
             (& resolved-expected)
-            (& head)
             (ast.ast-expr-list-get args index 0)
             true))]
       (macro-check-variadic-operands-resolved-at
@@ -142326,12 +142205,12 @@
 (define (tc-expr-discarding-errors
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [expr : ast.AstExpr]) : ResultTcType
+  [expr-id : i64]) : ResultTcType
   (let
     [observer : TcSemanticObserver (tc-discarding-errors-enter! ctx env)]
     [tracking (tc-job-state-unused-unsafe (tc-context-job-state ctx))]
     [probe? (tc-unused-unsafe-set-macro-probe! tracking 2)]
-    [result : ResultTcType (macro-operand-type-probe ctx env expr)]
+    [result : ResultTcType (macro-operand-type-probe ctx env expr-id)]
     (tc-unused-unsafe-set-macro-probe! tracking probe?)
     (tc-discarding-errors-exit! ctx env observer)
     result))
@@ -142345,20 +142224,22 @@
 (define (macro-operand-type-probe
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [expr : ast.AstExpr]) : ResultTcType
-  (match (tc-direct-lambda-type ctx env (& expr) true)
-    [(TcDirectLambdaCheck.Ok ty) (ResultTcType.Ok ty)]
-    [(TcDirectLambdaCheck.Err msg) (ResultTcType.Err msg)]
-    [(TcDirectLambdaCheck.No)
-      (let
-        [uview
-          (ast.ast-expr-unspan-view-with-segment-bases
-            (tc-context-expr-bases ctx)
-            (& expr))]
-        (match (ast.ast-expr-unspan-view-ref (& uview))
-          [(ast.AstExpr.Borrow _ _ _)
-            (tc-infer-query-value ctx env -1 expr ast.AstMaybeType.No true)]
-          [_ (tc-expr ctx env expr)]))]))
+  [expr-id : i64]) : ResultTcType
+  (let
+    [expr : ast.AstExpr (tc-context-expr-get ctx expr-id)]
+    (match (tc-direct-lambda-type ctx env (& expr) true)
+      [(TcDirectLambdaCheck.Ok ty) (ResultTcType.Ok ty)]
+      [(TcDirectLambdaCheck.Err msg) (ResultTcType.Err msg)]
+      [(TcDirectLambdaCheck.No)
+        (let
+          [uview
+            (ast.ast-expr-unspan-view-with-segment-bases
+              (tc-context-expr-bases ctx)
+              (& expr))]
+          (match (ast.ast-expr-unspan-view-ref (& uview))
+            [(ast.AstExpr.Borrow _ _ _)
+              (tc-infer-query-value ctx env -1 expr ast.AstMaybeType.No true)]
+            [_ (tc-expr-id ctx env expr-id)]))])))
 
 ;; Open a check whose errors are dropped unseen: unbound-name suggestions are
 ;; suppressed and the semantic observer, returned for the exit, is suspended.
@@ -142389,11 +142270,11 @@
 (define (macro-captured-expr-type
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [arg : ast.AstExpr]) : ast.AstType
+  [arg-id : i64]) : ast.AstType
   (tc-context-publish-newer-pools! ctx)
   (let
     [mark (tc-unused-unsafe-probe! ctx -1 -1)]
-    (match (tc-expr-discarding-errors ctx env arg)
+    (match (tc-expr-discarding-errors ctx env arg-id)
       [(Ok actual)
         (tc-context-capture-active-pools! ctx)
         (let
@@ -142534,7 +142415,7 @@
     [init-path-id : i64 (macro-captured-operand-path-id ctx (& init))]
     [raw-init-produced : ast.AstType
       (if capture-expr-types
-        (macro-captured-expr-type ctx env init)
+        (macro-captured-expr-type ctx env init-id)
         clause.init-produced)]
     [init-produced : ast.AstType
       (let
@@ -143036,14 +142917,14 @@
               macro-name
               name
               (& type-kinds)
-              arg-expr))]
+              arg-id))]
         (Ok (Type resolved-ty)))]
     [(tc-macro-module-param-kind? (& ty))
       (match (macro-module-strategy-arg-with-fallback
         ctx
         fallback-module
         fallback-module-id
-        arg-expr)
+        arg-id)
         [(Ok module module-id) (Ok (String module module-id))]
         [(Err diag) (Err diag)])]
     [else
@@ -143061,7 +142942,7 @@
           [(tc-macro-expr-clause-type? (& resolved-expected))
             (let
               [clause : ast.AstExprClause
-                (try (macro-expr-clause-from-arg ctx (& arg-expr)))]
+                (try (macro-expr-clause-from-arg ctx arg-id))]
               (Ok (ExprClause (macro-caller-origin-expr-clause ctx clause))))]
           [(tc-macro-expr-binding-clause-type? (& resolved-expected))
             (let
@@ -143085,7 +142966,6 @@
                     ctx
                     type-env
                     (& resolved-expected)
-                    (& arg-expr)
                     arg-id
                     true))]
               [record-caller-origin : bool
@@ -143106,7 +142986,7 @@
               [produced : ast.AstType
                 (if (tc-type-eq-ref (& resolved-expected) (& (Expr)))
                   (if capture-expr-types
-                    (macro-captured-expr-type ctx type-env arg-expr)
+                    (macro-captured-expr-type ctx type-env arg-id)
                     (ctfe_support.ctfe-untyped-expr-type))
                   resolved-expected)]
               (Ok (Expr node produced)))]))]))
@@ -148951,10 +148831,7 @@
             [receiver-ty-result : ResultTcType
               (if (ast.ast-tuple-set-field-id? field)
                 (tc-expr-id ctx env receiver-id)
-                (tc-field-receiver-type
-                  ctx
-                  env
-                  (tc-context-expr-get ctx receiver-id)))]
+                (tc-field-receiver-type ctx env receiver-id))]
             (match receiver-ty-result
               [(Ok receiver-ty)
                 (tc-struct-mutable-field-type-id ctx env receiver-ty field)]
@@ -149029,10 +148906,7 @@
                     (tc-context-expr-bases ctx)
                     get-id)
                     [(StructGet receiver-box field)
-                      (match (tc-field-receiver-type
-                        ctx
-                        env
-                        (tc-context-expr-get ctx receiver-box))
+                      (match (tc-field-receiver-type ctx env receiver-box)
                         [(Ok receiver-ty)
                           (tc-struct-mutable-field-type-id
                             ctx
@@ -151532,7 +151406,7 @@
                     (Ok (ast.ast-expr-match nscrut arms))
                     (let
                       [scrut-ty-result : ResultTcType
-                        (tc-expr ctx env (& (tc-context-expr-get ctx nscrut)))]
+                        (tc-expr-id ctx env nscrut)]
                       [_publish : unit (tc-context-publish-newer-pools! ctx)]
                       (match scrut-ty-result
                         [(Ok scrut-ty)
@@ -162407,10 +162281,7 @@
           [dt (tc-selected-uncertified-detail (& f))]
           (if (> (string.string-length (& dt)) 0)
             (TcSelectedAdmission.Err
-              (tc-selected-unsupported-body-error
-                ctx
-                (tc-context-expr-get ctx expression)
-                dt))
+              (tc-selected-unsupported-body-error ctx expression dt))
             (match (tc-selected-normalization-failure-in ctx store lease f)
               [(ResultTcUnit.Ok) (TcSelectedAdmission.Ok false)]
               [(ResultTcUnit.Err m) (TcSelectedAdmission.Err m)])))]
@@ -167747,7 +167618,7 @@
   [env : TcTypeEnv]
   [resolved-ret : (& resolved-ret ast.AstType)]
   [got : (& got ast.AstType)]
-  [body : ast.AstExpr]) : ResultTcUnit
+  [body-id : i64]) : ResultTcUnit
   (match (tc-ensure-region-value-can-flow-into
     env
     resolved-ret
@@ -167758,7 +167629,7 @@
       (ResultTcUnit.Err
         (tc-rich-escape-at-expr
           (tc-context-pools-ref (& ctx))
-          body
+          body-id
           message
           "function return type rejects this escaping value"))]))
 
@@ -167769,7 +167640,7 @@
   [env : TcTypeEnv]
   [resolved-ret : (& resolved-ret ast.AstType)]
   [got : ast.AstType]
-  [body : ast.AstExpr]) : ResultTcUnit
+  [body-id : i64]) : ResultTcUnit
   (match (tc-ensure-region-value-can-flow-into
     env
     resolved-ret
@@ -167779,14 +167650,14 @@
       (ResultTcUnit.Err
         (tc-rich-escape-at-expr
           (tc-context-pools-ref (& ctx))
-          body
+          body-id
           message
           "function return type rejects this escaping value"))]
     [(ResultTcUnit.Ok)
       (ResultTcUnit.Err
         (tc-selected-unsupported-body-error
           ctx
-          body
+          body-id
           "a form in this body has no ownership-graph representation"))]))
 
 ;; Every body the language accepts is checked by the ownership graph; there is
@@ -167794,7 +167665,7 @@
 ;; certify is rejected rather than trusted; `reason` says why.
 (define (tc-selected-unsupported-body-error
   [ctx : TcContext]
-  [body : ast.AstExpr]
+  [body-id : i64]
   [reason : String])
   (:cold) : String
   (let
@@ -167802,7 +167673,9 @@
       (tc-kind-message
         (cdiag.CompilerTypecheckKind.ResourceOwnership)
         "typecheck: the ownership checker does not support a construct in this function body")]
-    (match (tc-expr-maybe-span (tc-context-pools-ref (& ctx)) body)
+    (match (tc-expr-id-maybe-span-with-pools
+      (tc-context-pools-ref (& ctx))
+      body-id)
       [(TcMaybeAstSourceSpan.Some span)
         (tc-rich-error-with-help span message reason)]
       [(TcMaybeAstSourceSpan.No) message])))
@@ -167824,11 +167697,13 @@
 ;; Legacy bodies alone run the old region/move/borrow walkers.
 ;; A body's location: a multi-form body is an unspanned `begin`, located at
 ;; its first located form.
-(define (tc-selected-body-maybe-span [ctx : TcContext] [body : (& ast.AstExpr)]) : TcMaybeAstSourceSpan
-  (match (tc-expr-maybe-span-ref (tc-context-pools-ref (& ctx)) body)
+(define (tc-selected-body-maybe-span [ctx : TcContext] [body-id : i64]) : TcMaybeAstSourceSpan
+  (match (tc-expr-id-maybe-span-with-pools
+    (tc-context-pools-ref (& ctx))
+    body-id)
     [(TcMaybeAstSourceSpan.Some span) (TcMaybeAstSourceSpan.Some span)]
     [(TcMaybeAstSourceSpan.No)
-      (match body
+      (match (tc-context-expr-get ctx body-id)
         [(ast.AstExpr.Begin exprs)
           (let
             [index : i64 0]
@@ -167894,7 +167769,6 @@
   [tile : (&mut tile TcNormTile)]) : ResultTcUnit
   (let
     [allow-tile? : bool (and (not is-value-def?) tile.allow?)]
-    [body : ast.AstExpr (tc-context-expr-get ctx body-box)]
     [registered-params-owned : ast.AstParamList
       (if is-value-def?
         (ast.ast-param-list-new)
@@ -167947,7 +167821,7 @@
         [bp
           (ownership.ownership-body-path
             (& (tc-selected-body-path (& source-state.selected-source-path))))]
-        (match (tc-selected-body-maybe-span ctx (& body))
+        (match (tc-selected-body-maybe-span ctx body-box)
           [(TcMaybeAstSourceSpan.Some span)
             (ownership.OwnershipSource
               bp
@@ -168142,7 +168016,7 @@
                             env
                             tr
                             a
-                            (tc-context-expr-get ctx body-box))
+                            body-box)
                             [(ResultTcUnit.Err msg) (ResultTcUnit.Err msg)]
                             [(ResultTcUnit.Ok)
                               (let
@@ -168227,7 +168101,7 @@
                 (if (or
                   view-move-out?
                   (not (tc-selected-occ-selected? selected-root)))
-                  (tc-selected-unrepresented-body ctx env tr got body)
+                  (tc-selected-unrepresented-body ctx env tr got body-box)
                   (match (tc-selected-return-type-id! ctx st ls (& params) tr)
                     [(typed.TypedTypeIdResult.Err err)
                       (ResultTcUnit.Err (tc-selected-error err))]
@@ -168243,7 +168117,7 @@
                             env
                             tr
                             (& got)
-                            body)]
+                            body-box)]
                         [tok?
                           (and
                             allow-tile?
@@ -168294,7 +168168,7 @@
                                     env
                                     tr
                                     got
-                                    (tc-context-expr-get ctx body-box))]))]))]))]))]))
+                                    body-box)]))]))]))]))]))
     (set! result (tc-body-sync-proof-finish! ctx body-state result))
     (match (& result)
       [(ResultTcUnit.Ok)
@@ -168828,7 +168702,6 @@
       (if (tc-tli-hydrated-context? ctx)
         Ok
         (let
-          [body (tc-context-expr-get ctx body-box)]
           [saved
             (macro-call-targets-enter!
               ctx
@@ -168842,7 +168715,7 @@
               body-box)]
           [t (ctfe_support.ctfe-call-target (macro-call-targets! ctx) body-box)]
           [own? (= (bit-and (ctfe_support.ctfe-call-target-payload t) 1) 1)]
-          [res (tc-check-defmacro name own? ctx top-env params ret body)]
+          [res (tc-check-defmacro name own? ctx top-env params ret body-box)]
           (ctfe_support.ctfe-macro-call-targets-set!
             (tc-context-ctfe-macro-state ctx)
             saved)
@@ -169998,7 +169871,7 @@
       [(TcSelectedAdmission.Ok false)
         (tc-selected-unsupported-body-error
           ctx
-          (tc-context-expr-get ctx bb)
+          bb
           "a form in this body has no ownership-graph representation")]
       [(TcSelectedAdmission.Err em) em])))
 
