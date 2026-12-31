@@ -308,3 +308,455 @@ run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-source{{exe}}" --opt-level 
 step run-source
 exec "{{dir}}/{{each}}-source{{exe}}"
 exit 80
+
+# A macro template's bare helper means the macro's own module's, wherever the
+# macro expands: in expressions, nested macros, declaration and module outputs
+# and inside a dependency. An operand keeps the caller's meaning.
+case string-helper-macro-template
+each char_at string_ref eq string_eq string_eqq length append nested decls module module_own item renamed local operand operand_both operand_only dependency
+file char_at_mac.tl
+(import stdlib.string)
+
+(defmacro (go) : Expr
+  `(cast (char-at "Pair" 0) : i64))
+end-file
+file char_at.tl
+(import char_at_mac)
+
+(define (main) : i64
+  (char_at_mac.go))
+end-file
+file string_ref_mac.tl
+(import stdlib.string)
+
+(defmacro (go) : Expr
+  `(cast (string-ref "Pair" 0) : i64))
+end-file
+file string_ref.tl
+(import string_ref_mac)
+
+(define (main) : i64
+  (string_ref_mac.go))
+end-file
+file eq_mac.tl
+(import stdlib.string)
+
+(defmacro (go) : Expr
+  `(if (eq "Pair" "Pair") 80 1))
+end-file
+file eq.tl
+(import eq_mac)
+
+(define (main) : i64
+  (eq_mac.go))
+end-file
+file string_eq_mac.tl
+(import stdlib.string)
+
+(defmacro (go) : Expr
+  `(if (string-eq "Pair" "Pair") 80 1))
+end-file
+file string_eq.tl
+(import string_eq_mac)
+
+(define (main) : i64
+  (string_eq_mac.go))
+end-file
+file string_eqq_mac.tl
+(import stdlib.string)
+
+(defmacro (go) : Expr
+  `(if (string=? "Pair" "Pair") 80 1))
+end-file
+file string_eqq.tl
+(import string_eqq_mac)
+
+(define (main) : i64
+  (string_eqq_mac.go))
+end-file
+file length_mac.tl
+(import stdlib.string)
+
+(defmacro (go) : Expr
+  `(* (string-length "Pair") 20))
+end-file
+file length.tl
+(import length_mac)
+
+(define (main) : i64
+  (length_mac.go))
+end-file
+file append_mac.tl
+(import stdlib.string)
+
+(defmacro (go) : Expr
+  `(* (string-length (& (string-append "Pa" "ir"))) 20))
+end-file
+file append.tl
+(import append_mac)
+
+(define (main) : i64
+  (append_mac.go))
+end-file
+file nested_mac.tl
+(import stdlib.string)
+
+(defmacro (inner) : Expr
+  `(cast (char-at "Pair" 0) : i64))
+
+(defmacro (go) : Expr
+  `(inner))
+end-file
+file nested.tl
+(import nested_mac)
+
+(define (main) : i64
+  (nested_mac.go))
+end-file
+file decls_mac.tl
+(import stdlib.string)
+
+(defmacro (go) : Decls
+  `(define (made) : i64
+    (cast (char-at "Pair" 0) : i64)))
+end-file
+file decls.tl
+(import decls_mac)
+
+(decls_mac.go)
+
+(define (main) : i64
+  (made))
+end-file
+file module_mac.tl
+(import stdlib.string)
+
+(defmacro (go) : Module
+  `(begin
+    (module made_mod)
+    (define (made) : i64
+      (cast (char-at "Pair" 0) : i64))))
+end-file
+file module.tl
+(import module_mac)
+(import (module_mac.go) as gen)
+
+(define (main) : i64
+  (gen.made))
+end-file
+file module_own_mac.tl
+(defmacro (go) : Module
+  `(begin
+    (module made_mod)
+    (import stdlib.string)
+    (define (made) : i64
+      (cast (char-at "Pair" 0) : i64))))
+end-file
+file module_own.tl
+(import module_own_mac)
+(import (module_own_mac.go) as gen)
+
+(define (main) : i64
+  (gen.made))
+end-file
+file item_mac.tl
+(import stdlib.string)
+
+(defmacro (go) : Expr
+  `(cast (char-at "Pair" 0) : i64))
+end-file
+file item.tl
+(import item_mac.go)
+
+(define (main) : i64
+  (go))
+end-file
+file renamed_mac.tl
+(import stdlib.string as u)
+
+(defmacro (go) : Expr
+  `(cast (char-at "Pair" 0) : i64))
+end-file
+file renamed.tl
+(import renamed_mac)
+
+(define (main) : i64
+  (renamed_mac.go))
+end-file
+file local_mac.tl
+(import stdlib.string)
+
+(defmacro (go) : Expr
+  `(if (eq "Pair" "Pair") 80 1))
+end-file
+file local.tl
+(import local_mac)
+
+(define (main) : i64
+  (let
+    [eq : i64 0]
+    (+ eq (local_mac.go))))
+end-file
+file operand_mac.tl
+(import stdlib.string)
+
+(defmacro (go [x : Expr]) : Expr
+  `(+ (cast (char-at "Pair" 0) : i64) ,x))
+end-file
+file operand.tl
+(import operand_mac)
+
+(define (char-at [a : i64] [b : i64]) : i64
+  (- a b))
+
+(define (main) : i64
+  (operand_mac.go (char-at 3 3)))
+end-file
+file operand_both_mac.tl
+(import stdlib.string)
+
+(defmacro (go [x : Expr]) : Expr
+  `(+ (cast (char-at "Pair" 0) : i64) ,x))
+end-file
+file operand_both.tl
+(import stdlib.string)
+(import operand_both_mac)
+
+(define (main) : i64
+  (operand_both_mac.go (- (cast (char-at "Pair" 0) : i64) 80)))
+end-file
+file operand_only_mac.tl
+(defmacro (go [x : Expr]) : Expr
+  `(+ 0 ,x))
+end-file
+file operand_only.tl
+(import stdlib.string)
+(import operand_only_mac)
+
+(define (main) : i64
+  (operand_only_mac.go (cast (char-at "Pair" 0) : i64)))
+end-file
+file dependency_user.tl
+(import char_at_mac)
+
+(define (f) : i64
+  (char_at_mac.go))
+end-file
+file dependency.tl
+(import stdlib.string)
+(import dependency_user)
+
+(define (main) : i64
+  (dependency_user.f))
+end-file
+step check-prebuilt
+run check "{{dir}}/{{each}}.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+step build-prebuilt
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-prebuilt{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+step run-prebuilt
+exec "{{dir}}/{{each}}-prebuilt{{exe}}"
+exit 80
+step check-source
+run check "{{dir}}/{{each}}.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step build-source
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step run-source
+exec "{{dir}}/{{each}}-source{{exe}}"
+exit 80
+
+# The mirror: the caller has the import, but the macro's module does not. In
+# `operand` the macro's module has it, and the caller writes the helper itself.
+case string-helper-macro-template-unimported
+each char_at string_ref eq string_eq string_eqq length nested decls module operand length_unimported
+file char_at_mac.tl
+(defmacro (go) : Expr
+  `(cast (char-at "Pair" 0) : i64))
+end-file
+file char_at.tl
+(import stdlib.string)
+(import char_at_mac)
+
+(define (main) : i64
+  (char_at_mac.go))
+end-file
+file string_ref_mac.tl
+(defmacro (go) : Expr
+  `(cast (string-ref "Pair" 0) : i64))
+end-file
+file string_ref.tl
+(import stdlib.string)
+(import string_ref_mac)
+
+(define (main) : i64
+  (string_ref_mac.go))
+end-file
+file eq_mac.tl
+(defmacro (go) : Expr
+  `(if (eq "Pair" "Pair") 80 1))
+end-file
+file eq.tl
+(import stdlib.string)
+(import eq_mac)
+
+(define (main) : i64
+  (eq_mac.go))
+end-file
+file string_eq_mac.tl
+(defmacro (go) : Expr
+  `(if (string-eq "Pair" "Pair") 80 1))
+end-file
+file string_eq.tl
+(import stdlib.string)
+(import string_eq_mac)
+
+(define (main) : i64
+  (string_eq_mac.go))
+end-file
+file string_eqq_mac.tl
+(defmacro (go) : Expr
+  `(if (string=? "Pair" "Pair") 80 1))
+end-file
+file string_eqq.tl
+(import stdlib.string)
+(import string_eqq_mac)
+
+(define (main) : i64
+  (string_eqq_mac.go))
+end-file
+file length_mac.tl
+(defmacro (go) : Expr
+  `(* (string-length "Pair") 20))
+end-file
+file length.tl
+(import stdlib.string)
+(import length_mac)
+
+(define (main) : i64
+  (length_mac.go))
+end-file
+file nested_mac.tl
+(defmacro (inner) : Expr
+  `(cast (char-at "Pair" 0) : i64))
+
+(defmacro (go) : Expr
+  `(inner))
+end-file
+file nested.tl
+(import stdlib.string)
+(import nested_mac)
+
+(define (main) : i64
+  (nested_mac.go))
+end-file
+file decls_mac.tl
+(defmacro (go) : Decls
+  `(define (made) : i64
+    (cast (char-at "Pair" 0) : i64)))
+end-file
+file decls.tl
+(import stdlib.string)
+(import decls_mac)
+
+(decls_mac.go)
+
+(define (main) : i64
+  (made))
+end-file
+file module_mac.tl
+(defmacro (go) : Module
+  `(begin
+    (module made_mod)
+    (define (made) : i64
+      (cast (char-at "Pair" 0) : i64))))
+end-file
+file module.tl
+(import stdlib.string)
+(import module_mac)
+(import (module_mac.go) as gen)
+
+(define (main) : i64
+  (gen.made))
+end-file
+file operand_mac.tl
+(import stdlib.string)
+
+(defmacro (go [x : Expr]) : Expr
+  `(+ (cast (char-at "Pair" 0) : i64) ,x))
+end-file
+file operand.tl
+(import operand_mac)
+
+(define (main) : i64
+  (operand_mac.go (cast (char-at "Pair" 0) : i64)))
+end-file
+file length_unimported_mac.tl
+(defmacro (go) : Expr
+  `(* (string-length "Pair") 20))
+end-file
+file length_unimported.tl
+(import length_unimported_mac)
+
+(define (main) : i64
+  (length_unimported_mac.go))
+end-file
+step check-prebuilt
+run check "{{dir}}/{{each}}.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name
+stderr contains .tl:
+step build-prebuilt
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-prebuilt{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name
+stderr contains .tl:
+step check-source
+run check "{{dir}}/{{each}}.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name
+stderr contains .tl:
+step build-source
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name
+stderr contains .tl:
+
+# The same across packages, where the macro comes from a built dependency.
+case string-helper-macro-template-package
+file dep/typelisp.pkg
+(package (name "helpers") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module helpers.src.lib)
+(import stdlib.string)
+
+(defmacro (first [s : Expr]) : Expr
+  `(cast (string-ref ,s 0) : i64))
+
+(defmacro (differ [s : Expr]) : Expr
+  `(if (eq ,s "P") 0 1))
+
+(defmacro (size [s : Expr]) : Expr
+  `(string-length ,s))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (helpers "../dep")))
+end-file
+file app/src/main.tl
+(import helpers.src.lib as h)
+
+(define (main) : i64
+  (- (+ (h.first "P") (h.differ "P") (h.size "P")) 1))
+end-file
+step check-prebuilt
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
+step build-prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+step run-prebuilt
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 80
+step build-source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step run-source
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 80

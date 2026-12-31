@@ -137085,7 +137085,6 @@
     [_restore-provider : unit
       (tc-context-restore-provider! definition-ctx prev-provider prev-prov-id)]
     (cond
-      [(= info.arm 2) cbi.compiler-builtin-id-tl-private-string-length]
       [(or
           (!= info.arm 0)
           (>= (tc-cpu-query-spelling-kind source-id) 0)

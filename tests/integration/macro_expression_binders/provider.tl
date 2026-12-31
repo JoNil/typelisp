@@ -1,4 +1,5 @@
 (import stdlib.comptime)
+(import stdlib.string)
 
 (defenum Color
   (red)
