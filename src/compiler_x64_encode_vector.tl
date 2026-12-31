@@ -109,7 +109,7 @@
 
 (define (emit-vector-prefix!
   [encoder : (&mut enc.Encoding)]
-  [form : (& forms.VectorForm)]
+  [form : (& forms.Form)]
   [mode : enc.ModRM]
   [reg : i64]
   [vvvv : i64]
@@ -167,7 +167,7 @@
           (enc.emit-byte! encoder (+ z (+ (* length 32) (+ (* v-high 8) mask)))))]
       [_ (begin)])))
 
-(define (form-matches? [form : (& forms.VectorForm)] [vector : VectorOperands]) : bool
+(define (form-matches? [form : (& forms.Form)] [vector : VectorOperands]) : bool
   (and
     (or
       (not vector.needs-evex)
@@ -183,7 +183,7 @@
 
 (define (emit-form!
   [encoder : (&mut enc.Encoding)]
-  [form : (& forms.VectorForm)]
+  [form : (& forms.Form)]
   [ops : (& ops (Array op.Operand 4))]
   [vector : VectorOperands]) : bool
   (let
@@ -201,9 +201,13 @@
         vector.length
         (cast form.fields.length : i64))]
     [scale
-      (if (< (cast form.fields.disp-scale : i64) 0)
-        (shl (cast 16 : i64) length)
-        (cast form.fields.disp-scale : i64))]
+      ;; Only EVEX compresses a displacement.
+      (match form.kind
+        [(Evex)
+          (if (< (cast form.fields.memory : i64) 0)
+            (shl (cast 16 : i64) length)
+            (cast form.fields.memory : i64))]
+        [_ 1])]
     [mode (enc.modrm rm scale)]
     (when
       (and
@@ -267,7 +271,7 @@
   [name : (& str)]
   [ops : (& ops (Array op.Operand 4))]
   [count : i64]
-  [table : (& table (Slice forms.VectorForm))]) : bool
+  [table : (& table (Slice forms.Form))]) : bool
   (let
     [i (form-start name)]
     [n (length table)]
@@ -275,7 +279,7 @@
     (when (< vector.count 0) (return false))
     (while (< i n)
       (let
-        [form : (& table forms.VectorForm) (& (array-ref table i))]
+        [form : (& table forms.Form) (& (array-ref table i))]
         (unless (string.eq name (& form.name)) (return false))
         (when
           (form-matches? form vector)

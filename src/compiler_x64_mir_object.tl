@@ -1329,10 +1329,7 @@
 ;; of `width`: the one with that widest vector and a memory operand just when
 ;; `mem?`. MIR has no VSIB operand, no 128- or 256-bit EVEX form, no legacy
 ;; 0F38 or 0F3A form, and no memory form with an immediate.
-(define (mir-vec-signature
-  [form : (& forms.VectorForm)]
-  [width : i64]
-  [mem? : bool]) : MirVecSignature
+(define (mir-vec-signature [form : (& forms.Form)] [width : i64] [mem? : bool]) : MirVecSignature
   (let
     [text (& form.signatures)]
     [n : i64 (string.string-length text)]
@@ -3134,7 +3131,7 @@
             [nlog : i64 0]
             (while (and
               (< nlog 6)
-              (!= (shl (cast 1 : i64) nlog) (cast form.fields.disp-scale : i64)))
+              (!= (shl (cast 1 : i64) nlog) (cast form.fields.memory : i64)))
               (+= nlog 1))
             (set! c.vex (mir-code-evex-vex vvvv m nlog)))])
       (if mem?
