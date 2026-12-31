@@ -866,3 +866,229 @@ step stores-source
 run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg stores --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0205]: typecheck: `store` may store an allocation where it would outlive an arena, and a package dependency calls
+
+# A library runs another library's function in an arena it makes itself, and
+# that function calls a function value of its own, or of the formatter. Unless it
+# is given content of the arena, no function of that type is asked what it keeps:
+# one that allocates in an arena of its own choice refuses nothing.
+case library-function-with-own-callback
+each unit-hook literal formatted outside-content passed cleanup outside-cleanup third-library
+file logger/typelisp.pkg
+(package (name "logger") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file logger/src/lib.tl
+(module logger.src.lib)
+(import stdlib.format)
+(import stdlib.text_buf)
+(define (quiet [_text : String]) : unit unit)
+(define sink : (-> String unit) quiet)
+(define (set-sink! [f : (-> String unit)]) : unit (set! sink f))
+(define (log [text : String]) : unit (sink text))
+(define hook : (-> unit) (lambda () : unit unit))
+(define (fire) : unit (hook))
+(define (call-with [f : (-> String unit)] [text : String]) : unit (f text))
+(define (report) : unit
+  (let
+    [buf (text_buf.empty)]
+    [_result (format.write! buf "{:?}" 1)]
+    [_text (text_buf.render buf)]
+    unit))
+end-file
+file relayer/typelisp.pkg
+(package (name "relayer") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (dependencies (logger "../logger")))
+end-file
+file relayer/src/lib.tl
+(module relayer.src.lib)
+(import logger.src.lib as logger)
+(define (relay [text : String]) : unit (logger.log text))
+end-file
+file -x worker/typelisp.pkg
+(package (name "worker") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (cfg "{{each}}")
+  (dependencies (logger "../logger") (relayer "../relayer")))
+end-file
+file worker/src/lib.tl
+(module worker.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(import logger.src.lib as logger)
+(import relayer.src.lib as relayer)
+(define (work) : unit
+  (let
+    [text (string.append "aaaaaaaa" "bbbbbbbb")]
+    [a (arena.make)]
+    (in-arena a
+      (cfg
+        unit-hook (logger.fire)
+        (cfg
+          literal (logger.log "x")
+          (cfg
+            formatted (logger.report)
+            (cfg
+              outside-content (logger.log text)
+              (cfg
+                passed (logger.call-with logger.log "x")
+                (cfg
+                  cleanup (with ([_text "x" logger.log]) unit)
+                  (cfg
+                    outside-cleanup (with ([_text text logger.log]) (logger.log "x"))
+                    (relayer.relay "x")))))))))
+    (arena.destroy-safe! a)))
+end-file
+file homer/typelisp.pkg
+(package (name "homer") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file homer/src/lib.tl
+(module homer.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(define home : arena.Arena (arena.current))
+(define saved : String "")
+(define (store) : unit
+  (set! saved (in-arena home (string.append "aaaaaaaa" "bbbbbbbb"))))
+(define (copy [_text : String]) : unit (store))
+(define (write [_context : i64] [_text : String]) : i64 (store) 0)
+(define stores : (-> unit) store)
+(define copies : (-> String unit) copy)
+(define writes : (-> i64 String i64) write)
+(define (check) : i64
+  (with-arena z
+    (let
+      [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? saved "aaaaaaaabbbbbbbb") 42 7))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (worker "../worker") (homer "../homer")))
+end-file
+file app/src/main.tl
+(import worker.src.lib as worker)
+(import homer.src.lib as homer)
+(define (main) : i64 (homer.store) (worker.work) (homer.check))
+end-file
+step prebuilt
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step source
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 42
+
+# Given content of the arena at any of its calls, or run where no type names the
+# arena, the other library's function may let its function value keep what ends
+# with the arena. So each such value is asked, whichever library declares it.
+case library-function-keeps-through-own-callback
+each given first-without-content first-with-content passed cleanup filled-cleanup third-library unnamed-arena
+file logger/typelisp.pkg
+(package (name "logger") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file logger/src/lib.tl
+(module logger.src.lib)
+(define (quiet [_text : String]) : unit unit)
+(define sink : (-> String unit) quiet)
+(define (set-sink! [f : (-> String unit)]) : unit (set! sink f))
+(define (log [text : String]) : unit (sink text))
+(define (call-with [f : (-> String unit)] [text : String]) : unit (f text))
+end-file
+file relayer/typelisp.pkg
+(package (name "relayer") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (dependencies (logger "../logger")))
+end-file
+file relayer/src/lib.tl
+(module relayer.src.lib)
+(import logger.src.lib as logger)
+(define (relay [text : String]) : unit (logger.log text))
+end-file
+file -x worker/typelisp.pkg
+(package (name "worker") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (cfg "{{each}}")
+  (dependencies (logger "../logger") (relayer "../relayer")))
+end-file
+file worker/src/lib.tl
+(module worker.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(import logger.src.lib as logger)
+(import relayer.src.lib as relayer)
+(define (text) : String (string.append "aaaaaaaa" "bbbbbbbb"))
+(define (text-in [arena : (& arena.Arena)]) : String (in-arena (deref arena) (text)))
+(defstruct Holder (arena arena.Arena))
+(define (work-in [holder : (& Holder)]) : unit
+  (in-arena holder.arena (logger.log "x")))
+(cfg filled-cleanup
+  (define (work) : unit
+    (let
+      [a (arena.make)]
+      (with ([kept "x" logger.log]) (set! kept (text-in (& a))))
+      (arena.destroy-safe! a))))
+(cfg (not filled-cleanup)
+(define (work) : unit
+  (cfg
+    unnamed-arena (with-arena z (let [holder (Holder (arena.current))] (work-in (& holder))))
+    (let
+      [a (arena.make)]
+      (in-arena a
+        (cfg
+          given (logger.log (text))
+          (cfg
+            first-without-content (begin (logger.log "x") (logger.log (text)))
+            (cfg
+              first-with-content (begin (logger.log (text)) (logger.log "x"))
+              (cfg
+                passed (logger.call-with logger.log (text))
+                (cfg
+                  cleanup (with ([_text (text) logger.log]) unit)
+                  (relayer.relay (text))))))))
+      (arena.destroy-safe! a)))))
+end-file
+file keeper/typelisp.pkg
+(package (name "keeper") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file keeper/src/lib.tl
+(module keeper.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(define home : arena.Arena (arena.current))
+(define saved : String "")
+(define (keep [text : String]) : unit
+  (in-arena home
+    (set! saved
+      (if (= (string.string-length (& text)) 1)
+        (string.append text "bbbbbbbb")
+        text))))
+(define (drop-text [_text : String]) : unit unit)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (logger "../logger") (worker "../worker") (keeper "../keeper")))
+end-file
+file app/src/main.tl
+(import logger.src.lib as logger)
+(import worker.src.lib as worker)
+(import keeper.src.lib as keeper)
+(define (main) : i64 (logger.set-sink! keeper.keep) (worker.work) 0)
+end-file
+file safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (logger "../logger") (worker "../worker") (keeper "../keeper")))
+end-file
+file safe/src/main.tl
+(import logger.src.lib as logger)
+(import worker.src.lib as worker)
+(import keeper.src.lib as keeper)
+(define (main) : i64 (logger.set-sink! keeper.drop-text) (worker.work) 0)
+end-file
+step keeps
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step keeps-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step drops
+run check --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}}
+exit 0
+step drops-source
+run check --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
