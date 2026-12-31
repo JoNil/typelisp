@@ -1,5 +1,7 @@
 (module struct_named_fields_geo)
 
+(import stdlib.comptime)
+
 (defstruct Point
   (x i64)
   (y i64)
@@ -20,6 +22,10 @@
 
 (defmacro (raised [height : Expr] [p : Expr]) : Expr
   `(Point [z ,height] & ,p))
+
+;; The caller's clauses, forwarded.
+(defmacro (forwarded [fields : ExprClause ...]) : Expr
+  `(Point ,@(comptime.expr-clause-list->expr-list fields)))
 
 (defmacro (z-less-x [p : Expr]) : Expr
   `(match ,p

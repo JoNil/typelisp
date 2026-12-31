@@ -800,10 +800,13 @@ Examples:
   names every field, or ends in `& p`, which takes the fields not named from
   the struct value `p`, as `p.f` would, after every named operand. `p` must
   have the same struct type (`& (deref r)` for a reference `r`), and the
-  fields taken are copied or moved out of it. It is type-checked and evaluated
-  once even when every field is named; a variable, or a field or `deref` of
-  one, stays usable for the fields not taken. A struct with a `:cleanup`
-  cannot follow `&` (`E0211`).
+  fields taken are copied or moved out of it. When `p` is a place, only the
+  fields not named are read from it, and the others stay usable; with every
+  field named nothing is read, so `p` is only type-checked and may already be
+  moved. A place here is a variable, or a field, `deref`, `tuple-ref` or
+  `array-ref` of a place, where the index of an `array-ref` is a literal or a
+  variable. Any other `p` is evaluated once, even when every field is named. A
+  struct with a `:cleanup` cannot follow `&` (`E0211`).
   An unknown field is `E0204`; a repeated or missing field, or named fields
   mixed with positional operands, is `E0202`. The form is the positional call
   in every other respect: privacy, moves, lifetimes, and compile-time use. An

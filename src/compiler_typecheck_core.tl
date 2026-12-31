@@ -95990,20 +95990,21 @@
   (for [index (iterator.range 0 args.len)]
     (match (ast.ast-pattern-list-get args index (ast.ast-pattern-fallback))
       [(ast.AstPattern.Field name _)
-        (return
-          (ResultTcUnit.Err
-            (tc-kind-message
-              (cdiag.CompilerTypecheckKind.Pattern)
-              (if (= name (cbi.compiler-builtin-ctfe "&"))
-                "typecheck: `& _` ignores struct fields, and an enum or box payload has none; write `_` for each value"
-                (str_cat.str-cat
-                  "typecheck: `["
-                  (tc-env-key-name-text name)
-                  " ...]` names a struct field, and an enum or box payload has none; write the nested pattern in parentheses, as in `("
-                  (tc-env-key-name-text name)
-                  " ...)`")))))]
+        (return (ResultTcUnit.Err (tc-payload-field-message name)))]
       [_ unit]))
   (ResultTcUnit.Ok))
+
+(define (tc-payload-field-message [name : i64]) : String
+  (tc-kind-message
+    (cdiag.CompilerTypecheckKind.Pattern)
+    (if (= name (cbi.compiler-builtin-ctfe "&"))
+      "typecheck: `& _` ignores struct fields, and an enum or box payload has none; write `_` for each value"
+      (str_cat.str-cat
+        "typecheck: `["
+        (tc-env-key-name-text name)
+        " ...]` names a struct field, and an enum or box payload has none; write the nested pattern in parentheses, as in `("
+        (tc-env-key-name-text name)
+        " ...)`"))))
 
 ;; The positional field patterns and their types for a `(fields ...)` pattern
 ;; matched at struct type `ty`.
@@ -96876,6 +96877,8 @@
           TcPatternListMode.StructField
           ty
           (deref entries-box))]
+      [(ast.AstPattern.Field name _)
+        (ResultTcEnv.Err (tc-payload-field-message name))]
       [_ (ResultTcEnv.Err "typecheck: unsupported nested match pattern")])))
 
 (define (tc-borrowed-field-ref-type [lifetime : i64] [field-ty : ast.AstType]) : ast.AstType
@@ -97091,6 +97094,8 @@
           (TcPatternListMode.BorrowedElement lifetime)
           ty
           (deref entries-box))]
+      [(ast.AstPattern.Field name _)
+        (ResultTcEnv.Err (tc-payload-field-message name))]
       [_ (ResultTcEnv.Err "typecheck: unsupported nested match pattern")])))
 
 (define (tc-bind-borrowed-enum-match-pattern
@@ -150878,13 +150883,19 @@
       head
       (& (tc-call-builtin-name ctx env head arg-count)))))
 
-;; Whether reading EXPR-ID again repeats no effect: a variable, or fields and
-;; dereferences of one.
+;; Whether reading EXPR-ID again repeats no effect: a variable, or fields,
+;; dereferences and elements of one. An index is a literal or a variable.
 (define (macro-repeatable-place? [expr-bases : i64] [expr-id : i64]) : bool
   (match (tc-expr-get-unspanned-bases expr-bases expr-id)
     [(Var _) true]
-    [(or (StructGet inner _) (BoxGet inner) (BoxTake inner))
+    [(or (StructGet inner _) (BoxGet inner) (BoxTake inner) (TupleRef inner _))
       (macro-repeatable-place? expr-bases inner)]
+    [(ArrayRef inner index)
+      (and
+        (match (tc-expr-get-unspanned-bases expr-bases index)
+          [(or (Literal _) (Var _)) true]
+          [_ false])
+        (macro-repeatable-place? expr-bases inner))]
     [_ false]))
 
 ;; A fresh copy of place EXPR-ID, each node viewed at SPAN.
@@ -150904,6 +150915,12 @@
         [(BoxGet inner) (ast.AstExpr.BoxGet (macro-copy-place ctx inner span))]
         [(BoxTake inner)
           (ast.AstExpr.BoxTake (macro-copy-place ctx inner span))]
+        [(TupleRef inner index)
+          (ast.AstExpr.TupleRef (macro-copy-place ctx inner span) index)]
+        [(ArrayRef inner index)
+          (ast.AstExpr.ArrayRef
+            (macro-copy-place ctx inner span)
+            (macro-copy-place ctx index span))]
         [_ place]))))
 
 (define (macro-expr-push-at
@@ -151117,12 +151134,8 @@
                       struct-ty
                       cleanup)))]
               [bases : i64 (tc-context-expr-bases ctx)]
-              [place? : bool
+              [rest-place : bool
                 (or (< rest 0) (macro-repeatable-place? bases rest-value))]
-              ;; With no field left to read from it, a place after `&` is
-              ;; borrowed once: that checks it is not moved and moves nothing.
-              [unread? : bool (and (>= rest 0) (= names.len (length slots)))]
-              [rest-place : bool (and place? (not unread?))]
               [rest-name : i64 (ci.intern "value after &")]
               [ordered : ast.AstExprList
                 (ast.ast-expr-list-with-capacity (length slots))]
@@ -151173,13 +151186,7 @@
                     (ast.ast-let-binding-id
                       rest-name
                       (ast.AstMaybeType.No)
-                      (if place?
-                        (ast.ast-expr-borrow-with-pools
-                          (tc-context-pools ctx)
-                          false
-                          Inferred
-                          rest-value)
-                        rest-value))))
+                      rest-value)))
                 (Ok
                   (if (= (ast.ast-let-binding-list-len (& bindings)) 0)
                     (ast.ast-expr-call nfunc operands)

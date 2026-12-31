@@ -197,6 +197,50 @@
       (unless (string.eq (line-name line) "edge") (return 13)))
     0))
 
+;; Elements after `&`: only the fields not named are read.
+(define (retag [tags : (& (Slice geo.Tag))] [i : i64]) : geo.Tag
+  (geo.Tag [name "new"] & (array-ref tags i)))
+
+(define (first-retagged [tags : (& (Slice geo.Tag))]) : geo.Tag
+  (geo.Tag [name "first"] & (array-ref tags 0)))
+
+(define (used-up [tag : geo.Tag]) : i64
+  tag.n)
+
+(define (place-test) : i64
+  (let
+    [tags : (Array geo.Tag 2) (array (geo.Tag "a" 7) (geo.Tag "bb" 8))]
+    [pair (tuple (geo.Tag "abc" 5) 9)]
+    [ps : (Array P 2) (array (P 1 2 3) (P 4 5 6))]
+    (unless
+      (= (+ (* 10 (first-retagged (& tags)).n) (retag (& tags) 1).n) 78)
+      (return 51))
+    (let
+      [made (geo.Tag [name "x"] & (tuple-ref pair 0))]
+      (unless
+        (= (+ made.n (string.string-length (& (tuple-ref pair 0).name))) 8)
+        (return 52)))
+    ;; Any other index runs once, after the named values.
+    (set! trace 0)
+    (let
+      [made (P [a (note! 7)] & (array-ref ps (note! 1)))]
+      (unless (and (= (digits made) 70506) (= trace 71)) (return 53)))
+    ;; With every field named, a place is not read, even one moved before.
+    (let
+      [old (geo.Tag "old" 4)]
+      [n (used-up old)]
+      [made (geo.Tag [n n] [name "kept"] & old)]
+      [again (geo.Tag [name made.name] [n 6] & made)]
+      (unless
+        (and (string.eq again.name "kept") (= (+ (* 10 made.n) again.n) 46))
+        (return 54)))
+    ;; A value is still evaluated.
+    (set! trace 0)
+    (let
+      [made (In [x (note! 1)] [y (note! 2)] & (In 0 (note! 3)))]
+      (unless (= (+ (* 1000 (+ made.x made.y)) trace) 3123) (return 55)))
+    0))
+
 (define (match-test) : i64
   (let
     [p (P 1 2 3)]
@@ -223,15 +267,16 @@
     (unless (= (geo.z-less-x q) 8) (return 32))
     (match (geo.Point [z 1] & q)
       [(geo.Point [z] [y] [x])
-        (if (= (+ (* x 100) (* y 10) z) 121)
-          0
-          33)])))
+        (unless (= (+ (* x 100) (* y 10) z) 121) (return 33))])
+    (unless (= (geo.forwarded [x 1] [z 3] [y 2]).z 3) (return 34))
+    0))
 
 (define (main) : i64
   (let
     [code (order-test)]
     (when (= code 0) (set! code (nested-test)))
     (when (= code 0) (set! code (owner-test)))
+    (when (= code 0) (set! code (place-test)))
     (when (= code 0) (set! code (match-test)))
     (when (= code 0) (set! code (macro-test)))
     (if (= code 0)

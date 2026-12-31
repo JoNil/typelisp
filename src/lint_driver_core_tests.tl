@@ -2413,6 +2413,21 @@ end
     [_ 0]))")
         1)
       4]
+    ;; Named fields pair up by name; arm 4 asks less than arm 3.
+    [(!=
+        (selfhost-lint-unreachable-match-arm-count
+          "(defstruct P (x i64) (y Src))
+(defenum E (A P) (B))
+(define (named [e : E]) : i64
+  (match e
+    [(A (P [x 1] [y])) 0]
+    [(A (P [y (Original)] [x 1])) 1]
+    [(A (P [y (Mated)] & _)) 2]
+    [(A (P [x a] & _)) a]
+    [(A (P [y b] [x a])) (+ a 1)]
+    [_ 5]))")
+        2)
+      41]
     ;; Nested payloads compare slot by slot; arm 4 is covered only by the
     ;; arms before it together, so it is not reported.
     [(!=

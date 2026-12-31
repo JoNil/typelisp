@@ -50,9 +50,16 @@ file whole
 (define (f) : i64 (let [o (Own "s" 1)] [q (Own [n 2] & o)] (+ q.n (length o.s))))|E0208]: typecheck: use of moved value `o.s`
 (define (f) : i64 (let [o (Own "s" 1)] [q (Own [s o.s] [n (length o.s)])] q.n))|E0208]: typecheck: use of moved value `o.s`
 (define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : i64 (let [q (Own [s "a"] [n 1] & o)] (+ q.n (eat o))))|-
-(define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (let [_ (eat o)] (Own [s "a"] [n 1] & o)))|E0208]: typecheck: use of moved value `o`
+(define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (let [_ (eat o)] (Own [s "a"] [n 1] & o)))|-
+(define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (let [_ (eat o)] (Own [s "a"] & o)))|E0208]: typecheck: use of moved value `o`
+(define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : i64 (let [_ (eat o)] [q (Own [s "a"] [n 1] & o)] (+ q.n (eat o))))|E0208]: typecheck: use of moved value `o`
+(define (f [o : Own]) : Own (Own [s o.s] [n 4] & o))|-
+(define (f [q : (in o Own)]) : Own (Own [n 1] [s "a"] & q))|-
+(define (f [xs : (Array Own 2)]) : i64 (let [a (Own [n 1] & (array-ref xs 0))] [b (Own [n 2] & (array-ref xs 0))] (+ a.n b.n)))|E0208]: typecheck: use of moved value `xs[0].s`
+(define (f [xs : (& r (Slice Own))]) : Own (Own [n 1] & (array-ref xs 0)))|E0208]: typecheck: cannot move a `String` out of a shared reference
+(define (f [xs : (& r (Slice Own))] [i : i64]) : Own (Own [s "a"] & (array-ref xs (+ i 1))))|E0208]: typecheck: cannot move a `Own` out of a shared reference
 (define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (Own [n (eat o)] & o))|E0208]: typecheck: use of moved value `o`
-(define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (Own [s "a"] [n (eat o)] & o))|E0208]: typecheck: use of moved value `o`
+(define (eat [o : Own]) : i64 o.n) (define (f [o : Own]) : Own (Own [s "a"] [n (eat o)] & o))|-
 (define (eat [s : String]) : i64 (length s)) (define (f [o : Own]) : Own (Own [n (eat o.s)] & o))|E0208]: typecheck: use of moved value `o.s`
 (define (f [o : (& Own)]) : Own (Own [n 2] & (deref o)))|E0208]: typecheck: cannot move a `String` out of a shared reference
 (define (f [h : File]) : File (File [n 2] & h))|E0211]: typecheck: `&` cannot take fields from a File
@@ -60,6 +67,7 @@ file whole
 (define g : P (comptime (P [z 3] [x 1] [y 2])))|E0506]: unsupported compile-time call P
 (define (f [o : O]) : i64 (match o [(Some [Ok a]) a] [_ 0]))|E0213]: typecheck: `[Ok ...]` names a struct field, and an enum or box payload has none; write the nested pattern in parentheses, as in `(Ok ...)`
 (define (f [b : (Box W)]) : i64 (match b [(box [W v]) v]))|E0213]: typecheck: `[W ...]` names a struct field
+(import stdlib.comptime) (defmacro (m [e : Expr]) : Expr (match e [(Expr.Call [Expr.Var n] b) `1] [_ `2])) (define (f) : i64 (m (g 1)))|E0213]: typecheck: `[Expr.Var ...]` names a struct field, and an enum or box payload has none; write the nested pattern in parentheses
 (define (f [o : O]) : i64 (match o [(Some & _) 1] [_ 0]))|E0213]: typecheck: `& _` ignores struct fields
 (define (f [xs : (& r (Slice i64))]) : (Held r) (Held (length xs) (No) (No)))|-
 (define (f [xs : (& r (Slice i64))]) : (Held r) (Held [n (length xs)] [view (No)] [last (No)]))|-
@@ -86,6 +94,42 @@ done < cases
 while IFS='|' read -r decl want; do check "$decl" "$want"; done < whole
 end-file
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh run-cases
+
+# A dependency's macros build and match by name, compiled and from source.
+case struct-named-fields-package-macros
+file geolib/typelisp.pkg
+(package (name "geolib") (version "0.1.0") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file geolib/src/lib.tl
+(module geolib.src.lib)
+(import stdlib.comptime)
+(defstruct P (x i64) (y i64))
+(defmacro (mk [v : Expr]) : Expr `(P [x 1] [y ,v]))
+(defmacro (raised [v : Expr] [p : Expr]) : Expr `(P [y ,v] & ,p))
+(defmacro (forwarded [xs : ExprClause ...]) : Expr
+  `(P ,@(comptime.expr-clause-list->expr-list xs)))
+(defmacro (y-of [p : Expr]) : Expr `(match ,p [(P [y v] & _) v]))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (geolib "../geolib")))
+end-file
+file app/src/main.tl
+(import geolib.src.lib as g)
+(define (main) : i64
+  (+ (g.mk 3).y (g.raised 5 (g.mk 0)).x (g.forwarded [y 30] [x 4]).x (g.y-of (g.mk 34))))
+end-file
+cwd {{dir}}/app
+step expand-compiled-macros
+run expand --manifest-path typelisp.pkg
+stderr empty
+step expand-source-macros
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+stderr empty
+step build
+run build
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
 
 # Two operands that both trap do so in the order written.
 case struct-named-fields-trap-order

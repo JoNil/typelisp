@@ -9300,6 +9300,9 @@
 (define (lint-unreachable-arm-list-subsumes?
   [ps : (& ps ast.AstPatternList)]
   [qs : (& qs ast.AstPatternList)]) : bool
+  (when
+    (lint-pattern-list-names-fields? ps)
+    (return (lint-unreachable-arm-fields-subsume? ps qs)))
   (unless (= ps.len qs.len) (return false))
   (for [index (iterator.range 0 ps.len)]
     (unless
@@ -9307,6 +9310,43 @@
         (& (array-ref ps.slots index))
         (& (array-ref qs.slots index)))
       (return false)))
+  true)
+
+(define (lint-pattern-list-names-fields?
+  [patterns : (& patterns ast.AstPatternList)]) : bool
+  (for [index (iterator.range 0 patterns.len)]
+    (match (& (array-ref patterns.slots index))
+      [(Field _ _) (return true)]
+      [_ unit]))
+  false)
+
+;: `(P [y a] [x b])` or `(P [x a] & _)`: entries pair up by field name, and a
+;: field that only one side names is `_` on the other.
+(define (lint-unreachable-arm-fields-subsume?
+  [ps : (& ps ast.AstPatternList)]
+  [qs : (& qs ast.AstPatternList)]) : bool
+  (unless (lint-pattern-list-names-fields? qs) (return false))
+  (for [index (iterator.range 0 ps.len)]
+    (match (& (array-ref ps.slots index))
+      [(Field p-name p-sub)
+        (let
+          [p-pattern (ast.ast-pattern-field-sub p-sub)]
+          [covered : bool (lint-unreachable-arm-catch-all? (& p-pattern))]
+          (for [other (iterator.range 0 qs.len)]
+            (match (& (array-ref qs.slots other))
+              [(Field q-name q-sub)
+                (when
+                  (= p-name q-name)
+                  (let
+                    [q-pattern (ast.ast-pattern-field-sub q-sub)]
+                    (set!
+                      covered
+                      (lint-unreachable-arm-subsumes?
+                        (& p-pattern)
+                        (& q-pattern)))))]
+              [_ unit]))
+          (unless covered (return false)))]
+      [_ (return false)]))
   true)
 
 ;: An arm's pattern as checked here: at the top of an arm a bare name names a

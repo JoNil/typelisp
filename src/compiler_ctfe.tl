@@ -430,20 +430,38 @@
       state
       pools
       callee-node)
-    ;; `(Point & p)` takes every field from `p`, which expansion resolves.
     (when
-      (match (ast.ast-node-pool-context-expr-get-unspanned
-        (& pools)
-        (ast.ast-expr-list-get args (- args.len 2) node))
-        [(Var name)
-          (=
-            (ctfe-macro-provenance-callee-base-name-id
-              (compiler-ctfe-macro-state-structural-session state)
-              name)
-            (cbi.compiler-builtin-ctfe "&"))]
-        [_ false])
+      (ctfe-call-args-name-fields? state (& pools) args)
       (ctfe-result-may-contain-macro-note-for-state! state))
     node))
+
+;; Whether call operands may name struct fields, `[x a]` or `& p`, which
+;; expansion resolves. Asked where the call is built, since a clause may come
+;; from a template, a forwarded operand or a compiled macro. Either form shows
+;; in the last two operands; this runs for every call a macro builds.
+(define (ctfe-call-args-name-fields?
+  [state : CompilerCtfeMacroState]
+  [pools : (& ast.AstNodePoolContext)]
+  [args : (& ast.AstExprList)]) : bool
+  (and
+    (> args.len 0)
+    (match (ast.ast-node-pool-context-expr-get-unspanned
+      pools
+      (ast.ast-expr-list-get args (- args.len 1) 0))
+      [(BracketClause _) true]
+      [_
+        (and
+          (> args.len 1)
+          (match (ast.ast-node-pool-context-expr-get-unspanned
+            pools
+            (ast.ast-expr-list-get args (- args.len 2) 0))
+            [(Var name)
+              (=
+                (ctfe-macro-provenance-callee-base-name-id
+                  (compiler-ctfe-macro-state-structural-session state)
+                  name)
+                (cbi.compiler-builtin-ctfe "&"))]
+            [_ false]))])))
 
 (define (ctfe-hygiene-inert-literal-node?
   [pools : ast.AstNodePoolContext]
@@ -14567,10 +14585,7 @@
     [(WithRegion name _)
       (ctfe-ast-push env (WithRegion (ctfe-quote-name-id env name) items))]
     [(WithScratch _) (ctfe-ast-push env (WithScratch items))]
-    [(BracketClause _)
-      ;; It may name a struct field, which expansion resolves.
-      (ctfe-result-may-contain-macro-note-for-state! (ctfe-env-macro-state env))
-      (ctfe-ast-push env (BracketClause items))]
+    [(BracketClause _) (ctfe-ast-push env (BracketClause items))]
     [(Tuple _) (ctfe-ast-push env (Tuple items))]
     [(Array _) (ctfe-ast-push env (Array items))]
     [(DynArray _) (ctfe-ast-push env (DynArray items))]
