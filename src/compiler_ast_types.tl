@@ -2132,6 +2132,12 @@
 (define ast-node-protected-journal-len : i64
   0)
 
+;; The journal outlives the job that writes to it: the restore reads it after the
+;; job's own pool arena (`node-pool-base-arena` while its context is installed)
+;; is gone.
+(define ast-node-protected-journal-arena : i64
+  (arena.tl_arena_current))
+
 ;: Protect nodes below `floor` from in-place rewrites outliving a reset to it.
 (define (ast-node-protected-floor-set! [floor : i64]) : unit
   (set! ast-node-protected-floor floor)
@@ -2148,7 +2154,7 @@
     [next : (__tl_dyn-array i64)
       (in-arena
         (unsafe
-          (arena.from-raw-handle node-pool-base-arena))
+          (arena.from-raw-handle ast-node-protected-journal-arena))
         (__tl_make-array i64 new-capacity))]
     [used : i64
       (* ast-node-protected-journal-len ast-node-protected-journal-stride)]

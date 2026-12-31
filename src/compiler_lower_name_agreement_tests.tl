@@ -1,13 +1,14 @@
-;; Lowering resolves a name again, by its own index, and compares the answer
-;; with the declaration typing checked the use against. No source program is
-;; known to make them differ, so these tests plant a wrong row in lowering's
-;; name index: the build must stop at the use and name both declarations.
+;; Lowering reads the declaration typecheck recorded for a use and looks the name
+;; up nowhere: these tests plant a wrong row in lowering's name index, which must
+;; change nothing. A check that records nothing leaves lowering no declaration,
+;; so the build must stop at the use.
 (import compiler_ast_types as ast)
 (import compiler_diagnostic as diag)
 (import compiler_intern as ci)
 (import compiler_lower as lower)
 (import compiler_parse_core as parser)
 (import compiler_symbols as csym)
+(import compiler_tli_extract as extract)
 (import compiler_typecheck_api as api)
 (import compiler_typecheck_core as tc)
 (import sym_i64_env as sym_env)
@@ -18,9 +19,10 @@
 (import stdlib.vector)
 (import (vector.vector String) as strings)
 
-;; Compile SOURCE. With PLANT?, lowering's index says that `m.right` is
-;; `dep/wrong`. "" for success, else the rendered error.
-(define (agreement-test-error [source : (& str)] [plant? : bool]) : String
+;; Compile SOURCE, whose lowering index says that `m.right` is `dep/wrong`, with
+;; a check that records declarations if RECORD?. "" for success, else the
+;; rendered error.
+(define (agreement-test-error [source : (& str)] [record? : bool]) : String
   (let
     [program : ast.AstProgram
       (match (parser.parse-ast-source source)
@@ -34,7 +36,9 @@
         ""
         (sym_env.sym-i64-empty)
         (tc.tc-prefix-default-cache-scope))]
-    (match (api.typecheck-compiler-request-checked request)
+    (match (if record?
+      (extract.tli-typecheck-for-extract-and-lower request)
+      (api.typecheck-compiler-request-checked request))
       [(or (Partial diagnostics _ _ _) (Err diagnostics))
         (io.panic
           (diag.compiler-diagnostic-render
@@ -67,12 +71,10 @@
             checked
             paths
             ""
-            (if plant?
-              (lower.lower-name-env-bind-ids
-                (ci.intern "m.right")
-                wrong
-                wrong
-                names)
+            (lower.lower-name-env-bind-ids
+              (ci.intern "m.right")
+              wrong
+              wrong
               names)
             (lower.CompilerLowerMode.Scalar))
             [(Err failure)
@@ -94,29 +96,29 @@
 (define (agreement-test-check [use : (& str)] [place : (& str)]) : unit
   (let
     [source : String (agreement-test-program use)]
-    [planted : String (agreement-test-error (& source) true)]
+    [unrecorded : String (agreement-test-error (& source) false)]
     (test.assert-string-eq
-      (& (agreement-test-error (& source) false))
+      (& (agreement-test-error (& source) true))
       ""
       (string.copy use))
     (test.assert-true
       (string.is-string-prefix-at
-        (& planted)
+        (& unrecorded)
         (str_cat.str-cat
           ":"
           place
-          ": lower: internal error: `m.right` was checked as `dep/right`, but the generated code would use `dep/wrong`; please report this compiler bug")
+          ": lower: internal error: typecheck recorded no declaration for `m.right`; please report this compiler bug")
         0)
-      (string.copy (& planted)))))
+      (string.copy (& unrecorded)))))
 
 (test
-  lowered-call-disagrees-with-the-checked-one
+  lowered-call-reads-the-recorded-declaration
   (agreement-test-check "(+ (m.right 1) 1)" "8:6"))
 
 (test
-  lowered-tail-call-disagrees-with-the-checked-one
+  lowered-tail-call-reads-the-recorded-declaration
   (agreement-test-check "(m.right 1)" "8:4"))
 
 (test
-  lowered-value-disagrees-with-the-checked-one
+  lowered-value-reads-the-recorded-declaration
   (agreement-test-check "(apply m.right)" "8:3"))

@@ -3938,7 +3938,8 @@
     env
     name
     name-id
-    false))
+    false
+    -1))
 
 (define (tc-bind-cleanup-owner [env : tc_core.TcTypeEnv] [name-id : i64]) : tc_core.TcTypeEnv
   (tc_core.tc-bind-runtime-marker-id
@@ -4097,7 +4098,13 @@
           9
           source
           source)
-        (__tl_make-array (ci.intern-structural-kind-macro-global) 5 9 source -1)
+        (__tl_make-array
+          (ci.intern-structural-kind-macro-global)
+          5
+          9
+          source
+          source)
+        (__tl_make-array (ci.intern-structural-kind-macro-global) 6 9 source -1)
         (__tl_make-array
           (ci.intern-structural-kind-template-source)
           1
@@ -9022,7 +9029,7 @@
           (tc-dotted-identity-refused? ctx bad-module)
           (tc-dotted-identity-refused? ctx 9223372036854775807)
           (tc-dotted-identity-diagnostic? ctx env local)
-          (match (tc_core.tc-var-expr-after-local-field-check ctx env local)
+          (match (tc_core.tc-var-expr-after-local-field-check ctx env local -1)
             [(tc_core.ResultTcType.Err message)
               (tc_core.tc-unbound-name-message? message)]
             [_ false])
@@ -23132,12 +23139,20 @@
             [_ false])
           "tc-try-lookup skips unbound error formatting")
         (test.assert-true
-          (match (tc_core.tc-var-expr-after-local-field-check ctx env direct-id)
+          (match (tc_core.tc-var-expr-after-local-field-check
+            ctx
+            env
+            direct-id
+            -1)
             [(tc_core.ResultTcType.Ok (ast.AstType.I64)) true]
             [_ false])
           "bare-var fast path resolves direct binding")
         (test.assert-true
-          (match (tc_core.tc-var-expr-after-local-field-check ctx env mod-fn-id)
+          (match (tc_core.tc-var-expr-after-local-field-check
+            ctx
+            env
+            mod-fn-id
+            -1)
             [(tc_core.ResultTcType.Ok (ast.AstType.Bool)) true]
             [_ false])
           "bare-var fast path resolves same-module binding")
@@ -23145,7 +23160,8 @@
           (match (tc_core.tc-var-expr-after-local-field-check
             ctx
             env
-            missing-id)
+            missing-id
+            -1)
             [(tc_core.ResultTcType.Err msg)
               (string.eq
                 msg

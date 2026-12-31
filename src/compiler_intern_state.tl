@@ -65,7 +65,10 @@
   (ReflectedDeclaration)
   ;; A compiler-private intrinsic head minted strictly under admitted stdlib
   ;; provenance during macro hygiene (#11186).
-  (RuntimePrivateIntrinsic))
+  (RuntimePrivateIntrinsic)
+  ;; The declaration typecheck typed a use against, which replaces the written
+  ;; name in the tree that lowering reads.
+  (Declaration))
 
 (defstruct InternTemplateSourceRecord
   (source-name-id i64))
@@ -891,7 +894,8 @@
     [(Context) 1]
     [(Reflected) 2]
     [(ReflectedDeclaration) 3]
-    [(RuntimePrivateIntrinsic) 4]))
+    [(RuntimePrivateIntrinsic) 4]
+    [(Declaration) 5]))
 
 ;; Set once any macro-global identity names the runtime module, at the one place
 ;; such records are created. It lets builtin classification skip the record read
@@ -917,12 +921,17 @@
   [role : InternMacroGlobalRole]
   [definition-module-id : i64]
   [source-name-id : i64]) : InternMacroGlobalIdentity
-  (when
-    (= definition-module-id cbi.compiler-builtin-id-fix-empty)
-    (set! intern-root-macro-global-issued true))
-  (when
-    (= definition-module-id cbi.compiler-builtin-id-runtime-module)
-    (set! intern-macro-global-runtime-owned? true))
+  (match role
+    ;; Only lowering reads one. A named module names an entry declaration only
+    ;; through a macro, whose own identity turned the root flag on.
+    [(Declaration) unit]
+    [_
+      (when
+        (= definition-module-id cbi.compiler-builtin-id-fix-empty)
+        (set! intern-root-macro-global-issued true))
+      (when
+        (= definition-module-id cbi.compiler-builtin-id-runtime-module)
+        (set! intern-macro-global-runtime-owned? true))])
   (when
     (match role
       [(RuntimePrivateIntrinsic) true]
@@ -990,6 +999,12 @@
       (Some
         (InternMacroGlobalRecord
           RuntimePrivateIntrinsic
+          definition-module-id
+          source-name-id))]
+    [(= role 5)
+      (Some
+        (InternMacroGlobalRecord
+          Declaration
           definition-module-id
           source-name-id))]
     [else No]))
@@ -1367,7 +1382,7 @@
                 record.right-id
                 fallback)]
             [(= record.kind (ci.intern-structural-kind-macro-global))
-              (if (and (>= record.left-id 0) (<= record.left-id 4))
+              (if (and (>= record.left-id 0) (<= record.left-id 5))
                 record.right-id
                 fallback)]
             [(= record.kind (ci.intern-structural-kind-macro-local))

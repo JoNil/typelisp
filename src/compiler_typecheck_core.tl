@@ -3778,7 +3778,16 @@
   ;; already-validated subexpressions without outer expected types.
   (spmd-classifying? bool)
   ;; Whether a name is being typed as a callee (`tc-call-target-typed`).
-  (callee-typing? bool))
+  (callee-typing? bool)
+  ;; For lowering: the expression that uses a declaration, then the
+  ;; `Declaration` identity it was typed against (`tc-declaration-note!`), and
+  ;; the identity of each lookup key that was noted, or -1 for a key no
+  ;; declaration has.
+  (declaration-notes effect_words.Vec)
+  (declaration-keys tc_i64_i64_map.Map)
+  ;; The `Declaration` identity of each cleanup hook a type declares, by the
+  ;; key `tc-cleanup-field-helper-name` gives it.
+  (declaration-hooks tc_i64_i64_map.Map))
 
 ;; Serialized identity allocation, not a registry of bodies or payloads.
 ;; Structural interner owners use a packed-key range and cannot supply this
@@ -19392,7 +19401,8 @@
               ctx
               env
               name
-              false)
+              false
+              -1)
               [(ResultTcBinding.Ok _ _ origin)
                 (match (tc-selected-binding-find!
                   cap.store
@@ -21261,6 +21271,12 @@
     true
     sink))
 
+;; The source expression a typed node stands for, or -1.
+(define (tc-syntax-expr-id [syntax : (& typed.TypedSyntax)]) : i64
+  (match syntax
+    [(typed.TypedSyntax.Source id) id]
+    [(typed.TypedSyntax.Generated) -1]))
+
 ;; A module-qualified value name: a nullary variant is a construction and a
 ;; Copy module value is a read of a fresh value; others stay with legacy.
 (define (tc-infer-plain-var
@@ -21275,10 +21291,14 @@
     (not (tc-env-key-has-name-id? name))
     (not (macro-hygiene-global-id? (tc-context-structural-session ctx) name)))
     (tc-lookup-id env name)
-    (tc-infer-var-type ctx env name)))
+    (tc-infer-var-type ctx env name (tc-syntax-expr-id (& syntax)))))
 
-(defmacro (tc-infer-var-type [ctx : Expr] [env : Expr] [name : Expr]) : Expr
-  `(tc-var-expr-after-local-field-check ,ctx ,env ,name))
+(defmacro (tc-infer-var-type
+  [ctx : Expr]
+  [env : Expr]
+  [name : Expr]
+  [use : Expr]) : Expr
+  `(tc-var-expr-after-local-field-check ,ctx ,env ,name ,use))
 
 (define (tc-infer-dotted-set-id
   [ctx : TcContext]
@@ -24281,6 +24301,7 @@
     (match target
       [(TcSelectedCallTarget.Err message) (TcSelectedResult.Err message sink)]
       [(TcSelectedCallTarget.Builtin)
+        (tc-declaration-note-index! ctx func-id info.head)
         (let
           [result
             (tc-infer-selected-builtin
@@ -24307,6 +24328,7 @@
                 raw-name)))
           result)]
       [(TcSelectedCallTarget.ArenaForm)
+        (tc-declaration-note-index! ctx func-id info.declared)
         (tc-infer-selected-arena-call
           ctx
           env
@@ -25907,7 +25929,12 @@
     env
     name
     (& expected)
-    (tc-var-binding-after-local-field-check-mode ctx env name false))
+    (tc-var-binding-after-local-field-check-mode
+      ctx
+      env
+      name
+      false
+      (tc-syntax-expr-id (& syntax))))
     [(ResultTcBinding.Fault error)
       (TcSelectedResult.Err (tc-selected-error error) sink)]
     [(ResultTcBinding.Err message) (TcSelectedResult.Err message sink)]
@@ -27406,7 +27433,8 @@
                         ctx
                         env
                         name
-                        false)]
+                        false
+                        id)]
                     ;; A module value is a permanent static place of its own.
                     [global : i64
                       (match (& binding)
@@ -30213,7 +30241,10 @@
         (__tl_make-array i64 0)
         (cast 0 : u64)
         false
-        false))
+        false
+        (effect_words.new)
+        (tc_i64_i64_map.with-capacity 0)
+        (tc_i64_i64_map.with-capacity 0)))
     (TcBodyState
       (cast
         (unsafe
@@ -30336,6 +30367,307 @@
     [data : TcBodyStateData (tc-body-state-data-value state)]
     (set! data.selected-ready? true)
     (tc-body-state-data-set! state data)))
+
+;; Note for lowering that expression USE names the declaration the lookup key
+;; KEY found in module context CTX. A builtin and a variant have none.
+(define (tc-declaration-note! [ctx : TcContext] [use : i64] [key : i64]) : unit
+  (when
+    (tc-declaration-noted? ctx use)
+    (let
+      [view : (Ptr TcBodyStateData)
+        (tc-body-state-view (tc-context-body-state ctx))]
+      ;; A bare key means what its module makes of it.
+      [memo-key : i64
+        (if (tc-env-key-has-name-id? key)
+          (- -1 (bit-or (shl (tc-context-module-id ctx) 31) key))
+          key)]
+      [keys : tc_i64_i64_map.Map
+        (unsafe
+          (deref view).declaration-keys)]
+      [known : i64 (tc_i64_i64_map.get-value-or (& keys) memo-key -2)]
+      (if (= known -2)
+        (let
+          [identity : i64
+            (tc-declaration-handle-identity
+              ctx
+              (tc-visible-value-symbol-handle ctx key))]
+          [data : (MutPtr TcBodyStateData)
+            (tc-body-state-ptr (tc-context-body-state ctx))]
+          (unsafe
+            (in-arena
+              (arena.from-raw-handle (deref data).param-write-arena)
+              (let
+                [keys : tc_i64_i64_map.Map (deref data).declaration-keys]
+                (tc_i64_i64_map.insert-ref! (&mut keys) memo-key identity)
+                (set! (deref data).declaration-keys keys))))
+          (tc-declaration-note-identity! ctx use identity))
+        (tc-declaration-note-identity! ctx use known)))))
+
+;; Whether typing USE notes its declaration: only a check whose program is
+;; lowered does, and lowering's own queries do not.
+(define (tc-declaration-noted? [ctx : TcContext] [use : i64]) : bool
+  (and
+    (>= use 0)
+    (let
+      [view : (Ptr TcBodyStateData)
+        (tc-body-state-view (tc-context-body-state ctx))]
+      (unsafe
+        (and (deref view).selected-lowering? (not (deref view).selected-ready?))))))
+
+(define (tc-declaration-note-identity!
+  [ctx : TcContext]
+  [use : i64]
+  [identity : i64]) : unit
+  (when
+    (>= identity 0)
+    (let
+      [data : (MutPtr TcBodyStateData)
+        (tc-body-state-ptr (tc-context-body-state ctx))]
+      (unsafe
+        (in-arena
+          (arena.from-raw-handle (deref data).param-write-arena)
+          (let
+            [notes : effect_words.Vec (deref data).declaration-notes]
+            (effect_words.push-ref! (&mut notes) use)
+            (effect_words.push-ref!
+              (&mut notes)
+              (tc-declaration-recorded-name ctx use identity))
+            (set! (deref data).declaration-notes notes)))))))
+
+;; The name that records the declaration IDENTITY for the use USE in module
+;; context CTX. Lowering has inline forms for some `stdlib.string` and
+;; `stdlib.math` functions, and picks them by the spelling: a bare use of one
+;; gets the macro-made name, which stays bare. In the module itself only a string
+;; helper does.
+(define (tc-declaration-recorded-name
+  [ctx : TcContext]
+  [use : i64]
+  [identity : i64]) : i64
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    [module-id : i64 (macro-hygiene-global-module-id session identity)]
+    [source : i64
+      (macro-hygiene-global-source-name-id-or session identity identity)]
+    (if (and
+      (cond
+        [(= module-id cbi.compiler-builtin-id-fix-stdlib_dot_string)
+          (or
+            (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id?
+              source)
+            (and
+              (!= module-id (tc-context-module-id ctx))
+              (or
+                (= source cbi.compiler-builtin-id-fix-append)
+                (= source cbi.compiler-builtin-id-fix-concat))))]
+        [(or
+            (csym.compiler-symbol-root-module-id? module-id)
+            (= module-id (tc-context-module-id ctx)))
+          false]
+        [(string.eq (ci.intern-str module-id) "stdlib.math")
+          (let
+            [name : String (ci.intern-str source)]
+            (or
+              (string.eq name "f64-to-bits")
+              (string.eq name "f64-from-bits")
+              (string.eq name "f32-to-bits")
+              (string.eq name "f32-from-bits")))]
+        [else false])
+      (let
+        [written : i64
+          (tc-expr-var-name-id
+            (tc-context-expr-segment-bases ctx)
+            (& (tc-context-expr-get ctx use)))]
+        [spelled : i64
+          (macro-hygiene-global-source-name-id-or session written written)]
+        (not
+          (or
+            (tc-name-qualified-id? session spelled)
+            (>= (tc-name-first-dot-id session spelled) 0)))))
+      (macro-hygiene-global-id session module-id source false)
+      identity)))
+
+;; `tc-declaration-note!` for the symbol INDEX, or nothing for -1.
+(define (tc-declaration-note-index! [ctx : TcContext] [use : i64] [index : i64]) : unit
+  (when
+    (and (>= index 0) (tc-declaration-noted? ctx use))
+    (tc-declaration-note-identity!
+      ctx
+      use
+      (tc-declaration-index-identity
+        ctx
+        index
+        (csym.compiler-symbols-decl-name-id-at-index
+          (tc-context-symbols ctx)
+          index)))))
+
+(define (tc-declaration-index-identity
+  [ctx : TcContext]
+  [index : i64]
+  [name-id : i64]) : i64
+  (cis.intern-macro-global-identity-raw
+    (cis.intern-structural-session-macro-global-identity
+      (tc-context-structural-session ctx)
+      Declaration
+      (csym.compiler-symbols-owner-module-id-at-index-or
+        (tc-context-symbols ctx)
+        index
+        cbi.compiler-builtin-id-fix-empty)
+      name-id)))
+
+;; The name of the cleanup that the type declaration INDEX generates, or -1.
+(define (tc-declaration-cleanup-name-id [ctx : TcContext] [index : i64]) : i64
+  (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+    (tc-context-symbols ctx)
+    index)
+    [(or (DefStruct _ _ _ cleanup _) (DefStructLifetimes _ _ _ _ cleanup _))
+      (tc-struct-cleanup-name-id cleanup)]
+    [(or (DefEnum _ _ cleanup _) (DefEnumLifetimes _ _ _ cleanup _))
+      (tc-enum-cleanup-name-id cleanup)]
+    [_ -1]))
+
+;; The `Declaration` identity of the value, function, extern, dispatch, struct
+;; constructor or generated cleanup HANDLE, or -1.
+(define (tc-declaration-handle-identity [ctx : TcContext] [handle : i64]) : i64
+  (let
+    [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+    [index : i64 (csym.compiler-symbol-handle-index handle)]
+    (cond
+      [(not (csym.compiler-symbols-handle-found? handle)) -1]
+      [(or
+          (= kind (csym.compiler-symbol-kind-function-define))
+          (= kind (csym.compiler-symbol-kind-value-define))
+          (= kind (csym.compiler-symbol-kind-extern))
+          (= kind (csym.compiler-symbol-kind-defdispatch))
+          (= kind (csym.compiler-symbol-kind-defstruct)))
+        (tc-declaration-index-identity
+          ctx
+          index
+          (csym.compiler-symbols-decl-name-id-at-index
+            (tc-context-symbols ctx)
+            index))]
+      [(or
+          (= kind (csym.compiler-symbol-kind-struct-cleanup))
+          (= kind (csym.compiler-symbol-kind-enum-cleanup)))
+        (tc-declaration-index-identity
+          ctx
+          index
+          (tc-declaration-cleanup-name-id ctx index))]
+      [else -1])))
+
+;; The lookup key of the `Declaration` identity NAME, or NAME itself.
+(define (tc-declaration-key-id
+  [session : cis.InternStructuralSessionHandle]
+  [name : i64]) : i64
+  (if (< name (ci.intern-structural-key-base))
+    name
+    (match (cis.intern-structural-session-macro-global-record-for-raw
+      session
+      name)
+      [(Some record)
+        (match record.role
+          [(Declaration)
+            (tc-module-name-id-by-id-for-session
+              session
+              record.definition-module-id
+              record.source-name-id)]
+          [_ name])]
+      [(No) name])))
+
+;; Record the declaration of the cleanup hook with lookup key KEY
+;; (`tc-cleanup-field-helper-name`): the type's declaration names it, no use.
+(define (tc-declaration-hook-note! [ctx : TcContext] [key : i64]) : unit
+  (when
+    (tc-declaration-noted? ctx 0)
+    (let
+      [identity : i64
+        (tc-declaration-handle-identity
+          ctx
+          (tc-visible-value-symbol-handle ctx key))]
+      [data : (MutPtr TcBodyStateData)
+        (tc-body-state-ptr (tc-context-body-state ctx))]
+      (unsafe
+        (in-arena
+          (arena.from-raw-handle (deref data).param-write-arena)
+          (let
+            [hooks : tc_i64_i64_map.Map (deref data).declaration-hooks]
+            (tc_i64_i64_map.insert-ref! (&mut hooks) key identity)
+            (set! (deref data).declaration-hooks hooks)))))))
+
+;; The recorded declaration of the cleanup hook that a type of CTX's module
+;; spells CLEANUP-NAME, or -1.
+(define (tc-declaration-hook-id [ctx : TcContext] [cleanup-name : i64]) : i64
+  (let
+    [view : (Ptr TcBodyStateData)
+      (tc-body-state-view (tc-context-body-state ctx))]
+    [hooks : tc_i64_i64_map.Map
+      (unsafe
+        (deref view).declaration-hooks)]
+    (tc_i64_i64_map.get-value-or
+      (& hooks)
+      (tc-cleanup-field-helper-name
+        ctx
+        (csym.compiler-symbol-module-key-id-by-id
+          (tc-context-module-id ctx)
+          cleanup-name)
+        cleanup-name)
+      -1)))
+
+;; Whether a use of the declaration IDENTITY keeps the name WRITTEN and has no
+;; record. There are two such names: a macro-made one that has the same owner and
+;; source name, and a bare `string-length` that `stdlib.runtime` declares, whose
+;; builtin lowering reads from the spelling.
+(define (tc-declaration-kept-name?
+  [ctx : TcContext]
+  [written : i64]
+  [identity : i64]) : bool
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    (or
+      (and
+        (macro-hygiene-global-id? session written)
+        (not (macro-hygiene-global-legacy-id? session written))
+        (=
+          (tc-env-name-key-id session written)
+          (tc-declaration-key-id session identity)))
+      (and
+        (cbi.compiler-builtin-typecheck-public-string-length-id? written)
+        (=
+          (macro-hygiene-global-module-id session identity)
+          cbi.compiler-builtin-id-runtime-module)))))
+
+;; Write the noted declarations into the checked tree, as lowering starts: the
+;; checks and the `.tli` writer before it read the names the source wrote.
+(define (tc-declaration-notes-write! [ctx : TcContext]) : unit
+  (let
+    [data : (MutPtr TcBodyStateData)
+      (tc-body-state-ptr (tc-context-body-state ctx))]
+    [notes : effect_words.Vec
+      (unsafe
+        (deref data).declaration-notes)]
+    [bases : i64 (tc-context-expr-segment-bases ctx)]
+    [at : i64 0]
+    (while (< at (effect_words.len (& notes)))
+      (let
+        [id : i64
+          (ast.ast-expr-segment-bases-unwrapped-id
+            bases
+            (effect_words.get (& notes) at -1))]
+        [name : i64 (effect_words.get (& notes) (+ at 1) -1)]
+        (match (tc-context-expr-get ctx id)
+          [(Var written)
+            (unless
+              (tc-declaration-kept-name? ctx written name)
+              (ast.ast-node-set! id (Var name)))]
+          [(Set written value)
+            (unless
+              (tc-declaration-kept-name? ctx written name)
+              (ast.ast-node-set! id (Set name value)))]
+          [_ unit]))
+      (set! at (+ at 2)))
+    (unsafe
+      (set! (deref data).declaration-notes (effect_words.new)))))
 
 ;; File boundary: the next file's stamp kills every holds-memo entry and
 ;; variance cache, so both arenas go. Job retirement releases them too.
@@ -45627,7 +45959,6 @@
           (tc-type-env-structural-session env)
           name-id
           name-id)]
-      [name : String (ci.intern-str source-id)]
       [module-id : i64
         (if (macro-hygiene-global-id?
           (tc-type-env-structural-session env)
@@ -45639,6 +45970,7 @@
       (if (tc-name-qualified-id? (tc-context-structural-session ctx) source-id)
         (No)
         (let
+          [name : String (ci.intern-str source-id)]
           [module : String
             (if (csym.compiler-symbol-root-module-id? module-id)
               ""
@@ -45848,7 +46180,8 @@
   [env : TcTypeEnv]
   [name : String]
   [name-id : i64]
-  [direct-call-target : bool]) : ResultTcType
+  [direct-call-target : bool]
+  [use : i64]) : ResultTcType
   (match (tc-source-name-lookup-key-with-field-check-lookup
     ctx
     env
@@ -45861,6 +46194,7 @@
         (tc-env-name-key-id (tc-type-env-structural-session env) lookup-id))
         [(Ok ty unsafe)
           (tc-semantic-observe-reference! ctx env lookup-id false)
+          (tc-declaration-note! ctx use lookup-id)
           (if unsafe
             (tc-unsafe-callable-use
               ctx
@@ -45963,7 +46297,8 @@
   [module : String]
   [module-id : i64]
   [name-id : i64]
-  [direct-call-target : bool]) : ResultTcType
+  [direct-call-target : bool]
+  [use : i64]) : ResultTcType
   (let
     [name : String (ci.intern-str name-id)]
     [def-ctx : TcContext
@@ -45985,7 +46320,8 @@
         def-env
         name
         name-id
-        direct-call-target)
+        direct-call-target
+        use)
       (let
         [selected-key : i64
           (tc-hygiene-context-global-bare-key-id
@@ -45998,6 +46334,7 @@
           selected-key)
           [(Ok ty unsafe)
             (tc-semantic-observe-reference! ctx env selected-key true)
+            (tc-declaration-note! def-ctx use selected-key)
             (if unsafe
               (tc-unsafe-callable-use
                 ctx
@@ -46015,7 +46352,8 @@
   [module : String]
   [module-id : i64]
   [name-id : i64]
-  [direct-call-target : bool]) : ResultTcType
+  [direct-call-target : bool]
+  [use : i64]) : ResultTcType
   (let
     [saved : TcTypeEnvScopedRuntimeSave
       (tc-type-env-scoped-runtime-suspend! env)]
@@ -46026,7 +46364,8 @@
         module
         module-id
         name-id
-        direct-call-target)]
+        direct-call-target
+        use)]
     (tc-type-env-scoped-runtime-restore! saved)
     result))
 
@@ -68098,7 +68437,7 @@
             [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
             (if (and (!= name raw-name) (tc-source-dotted-name? ctx name))
               (tc-expr-with-id ctx env expr-id (& (ast.AstExpr.Var name)))
-              (tc-infer-var-type ctx env name)))]
+              (tc-infer-var-type ctx env name expr-id)))]
         [(Set raw-name value-box)
           (let
             [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
@@ -68201,7 +68540,7 @@
                       env
                       expected
                       allow-mut-by-value-borrow
-                      (tc-infer-var-type ctx env name))))]
+                      (tc-infer-var-type ctx env name expr-id))))]
               [(Set raw-name value-box)
                 (let
                   [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
@@ -73292,9 +73631,11 @@
       [(Call func-box args)
         (let
           [nid : i64
-            (tc-expr-var-name-id
-              (tc-context-expr-segment-bases ctx)
-              (& (tc-context-expr-get ctx func-box)))]
+            (tc-declaration-key-id
+              (tc-context-structural-session ctx)
+              (tc-expr-var-name-id
+                (tc-context-expr-segment-bases ctx)
+                (& (tc-context-expr-get ctx func-box))))]
           (if (>= nid 0)
             (let
               [source-id : i64
@@ -77776,7 +78117,7 @@
         (tc-opaque-value-reference-ok
           ctx
           name
-          (tc-var-expr-after-local-field-check-mode ctx env name true))
+          (tc-var-expr-after-local-field-check-mode ctx env name true -1))
         (Err fallback-message))]
     [_ (Err fallback-message)]))
 
@@ -80774,7 +81115,8 @@
                   ctx
                   env
                   name
-                  false)
+                  false
+                  -1)
                   [(ResultTcBinding.Ok actual _ _) (ResultTcType.Ok actual)]
                   [_ (ResultTcType.Err "")]))]
             [(ast.AstMaybeType.No) (ResultTcType.Err "")]))]
@@ -94006,7 +94348,7 @@
     (if (and
       (macro-hygiene-global-id? session name)
       (not (macro-hygiene-global-legacy-id? session name)))
-      (tc-var-expr-after-local-field-check-mode ctx env name false)
+      (tc-var-expr-after-local-field-check-mode ctx env name false -1)
       (tc-lookup-visible-id ctx env name))))
 
 (define (tc-borrow-place-var-expr
@@ -94038,7 +94380,7 @@
       (match (tc-lookup-hygiene-var-id ctx env name)
         [(ResultTcType.Ok ty) (tc-borrow-place-var env name ty box-step)]
         [(ResultTcType.Err message)
-          (match (tc-var-expr-after-local-field-check ctx env name)
+          (match (tc-var-expr-after-local-field-check ctx env name -1)
             [(ResultTcType.Ok ty) (tc-borrow-place-var env name ty box-step)]
             [(ResultTcType.Err _) (ResultTcBorrowPlace.Err message)])]))))
 
@@ -94161,7 +94503,7 @@
                 [ty : ast.AstType
                   (try
                     (if (tc-source-dotted-name? ctx name)
-                      (tc-infer-var-type ctx env name)
+                      (tc-infer-var-type ctx env name -1)
                       (tc-lookup-visible-id ctx env name)))]
                 [lifetime : i64
                   (match (tc-type-outer-region (& ty))
@@ -103186,7 +103528,12 @@
                     (macro-hygiene-global-legacy-id?
                       (tc-context-structural-session ctx)
                       name)))
-                  (tc-var-expr-after-local-field-check-mode ctx env name false)
+                  (tc-var-expr-after-local-field-check-mode
+                    ctx
+                    env
+                    name
+                    false
+                    -1)
                   (tc-lookup-visible-id ctx env name)))]
             (match (tc-type-strip-region (tc-resolve-type-ref ctx (& ty)))
               [(ast.AstType.MutRef _ referent-id)
@@ -103684,20 +104031,23 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
-  [direct-call-target : bool]) : ResultTcType
+  [direct-call-target : bool]
+  [use : i64]) : ResultTcType
   (tc-binding-project
     (tc-var-binding-after-local-field-check-mode
       ctx
       env
       name
-      direct-call-target)))
+      direct-call-target
+      use)))
 
 (define (tc-var-binding-after-local-field-check-mode
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
-  [direct-call-target : bool]) : ResultTcBinding
-  (match (tc-var-binding-lookup-mode ctx env name direct-call-target)
+  [direct-call-target : bool]
+  [use : i64]) : ResultTcBinding
+  (match (tc-var-binding-lookup-mode ctx env name direct-call-target use)
     [(ResultTcBinding.Ok ty unsafe origin)
       ;; A scoped binding is a local, never a constructor.
       (match (& origin)
@@ -103759,7 +104109,8 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
-  [direct-call-target : bool])
+  [direct-call-target : bool]
+  [use : i64])
   (:cold) : ResultTcBinding
   (let
     [session (tc-context-structural-session ctx)]
@@ -103803,7 +104154,8 @@
                   (macro-decl-module-display module-id)
                   module-id
                   global-id
-                  direct-call-target)))
+                  direct-call-target
+                  use)))
             (match (tc-hygiene-global-decode
               (tc-hygiene-name-text-id-for-session session name))
               [(TcHygieneGlobalName.Legacy global-name)
@@ -103830,7 +104182,8 @@
                       cbi.compiler-builtin-id-fix-empty
                       module-id))
                   global-id
-                  direct-call-target)])))))))
+                  direct-call-target
+                  use)])))))))
 
 (define (tc-var-binding-unbound-result
   [ctx : TcContext]
@@ -103854,11 +104207,13 @@
           (Err
             (tc-source-unbound-display-message ctx "" name lookup-name message))]))))
 
+;; USE is the expression that names NAME, or -1.
 (define (tc-var-binding-lookup-mode
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
-  [direct-call-target : bool]) : ResultTcBinding
+  [direct-call-target : bool]
+  [use : i64]) : ResultTcBinding
   (when
     (tc-type-env-scoped-identity-exhausted? env)
     (return (ResultTcBinding.Fault typed.TypedError.Exhausted)))
@@ -103905,7 +104260,12 @@
             (return
               (if (tc-name-lexically-bound-id? env name)
                 (tc-lookup-binding-selected-id env name name name true)
-                (tc-var-binding-hygiene-result ctx env name direct-call-target))))
+                (tc-var-binding-hygiene-result
+                  ctx
+                  env
+                  name
+                  direct-call-target
+                  use))))
           (match (tc-source-name-lookup-key-with-field-check-lookup
             ctx
             env
@@ -103960,6 +104320,14 @@
           [(ResultTcUnit.Err message) (ResultTcBinding.Err message)]
           [(ResultTcUnit.Ok)
             (tc-semantic-observe-reference! ctx env lookup-id false)
+            (match (& origin)
+              [(TcBindingOrigin.Unrepresented)
+                (when
+                  (and
+                    (tc-declaration-noted? ctx use)
+                    (not (tc-name-local-bound-before-module-scan-id? env name)))
+                  (tc-declaration-note! ctx use lookup-id))]
+              [_ unit])
             (if unsafe
               (match (tc-unsafe-callable-use
                 ctx
@@ -103995,13 +104363,14 @@
 (define (tc-var-expr-after-local-field-check
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [name : i64]) : ResultTcType
+  [name : i64]
+  [use : i64]) : ResultTcType
   (if (tc-job-state-opaque-program? (tc-context-job-state ctx))
     (tc-opaque-value-reference-ok
       ctx
       name
-      (tc-var-expr-after-local-field-check-mode ctx env name false))
-    (tc-var-expr-after-local-field-check-mode ctx env name false)))
+      (tc-var-expr-after-local-field-check-mode ctx env name false use))
+    (tc-var-expr-after-local-field-check-mode ctx env name false use)))
 
 (define (tc-source-lookup-error-or-variant-constructor
   [ctx : TcContext]
@@ -104357,7 +104726,7 @@
                   (tc-selected-value-symbol-handle ctx name))
                 (csym.compiler-symbol-kind-extern))]
             [_ false])
-          (match (tc-var-binding-lookup-mode ctx env name true)
+          (match (tc-var-binding-lookup-mode ctx env name true -1)
             [(ResultTcBinding.Err message)
               (let
                 [handle : i64 (tc-selected-value-symbol-handle ctx name)]
@@ -104373,6 +104742,16 @@
                         (tc-move-foreign-global-write-tail ctx name handle)))
                     sink)))]
             [_ unit]))
+        (when
+          (and
+            (tc-declaration-noted? ctx (tc-syntax-expr-id (& syntax)))
+            (match (& origin)
+              [(TcBindingOrigin.Unrepresented) true]
+              [_ false]))
+          (tc-declaration-note-index!
+            ctx
+            (tc-syntax-expr-id (& syntax))
+            (tc-selected-global-index ctx env name)))
         (match (match (tc-selected-set-view ctx env (& origin) (& var-ty) sink)
           [(TcSelectedCounted.Counted view next)
             (if (= view 0)
@@ -117267,7 +117646,7 @@
                 [(ResultTcType.Ok ty)
                   (tc-borrow-storage-step-type ctx ty false region)]
                 [(ResultTcType.Err _)
-                  (match (tc-var-expr-after-local-field-check ctx env name)
+                  (match (tc-var-expr-after-local-field-check ctx env name -1)
                     [(ResultTcType.Ok ty)
                       (tc-borrow-storage-step-type ctx ty false region)]
                     [(ResultTcType.Err _) TcBorrowStorageInRegion.No])])))]
@@ -133937,7 +134316,7 @@
     [(and
         (= record.kind (ci.intern-structural-kind-macro-global))
         (>= record.left-id 0)
-        (<= record.left-id 4))
+        (<= record.left-id 5))
       record.right-id]
     [(and
         (= record.kind (ci.intern-structural-kind-macro-local))
@@ -134013,6 +134392,8 @@
         (match record.role
           ;; An admitted stdlib macro alone mints this role.
           [(or (Legacy) (RuntimePrivateIntrinsic)) false]
+          ;; The checked use of a declaration, whatever module owns it.
+          [(Declaration) true]
           [_
             (let
               [module-id : i64 record.definition-module-id]
@@ -134059,6 +134440,7 @@
           (= record.definition-module-id cbi.compiler-builtin-id-runtime-module)
           (match record.role
             [(RuntimePrivateIntrinsic) true]
+            [(Declaration) false]
             [_
               (>=
                 (tc-stdlib-module-state
@@ -161872,6 +162254,7 @@
     [lookup-name : i64
       (tc-cleanup-field-helper-name ctx owner-name-id cleanup-name-id)]
     [cleanup-ty (try (tc-lookup-visible-id ctx env lookup-name))]
+    [_hook : unit (tc-declaration-hook-note! ctx lookup-name)]
     [cleanup-display : String
       (if (ci.intern-renderable-id? cleanup-name-id)
         (ci.intern-syntax-name-text-or cleanup-name-id "<structural-name>")
@@ -169209,7 +169592,10 @@
   [module : String]
   [module-id : i64]
   [facts : surface_facts.SurfaceTypecheckFacts]) : ResultCompilerTypecheck
-  (if (tc-global-effect-prefix-needs-check? ctx decls count)
+  ;; Lowering reads the declarations that the check of a body records.
+  (if (or
+    (tc-selected-lowering? (tc-context-body-state ctx))
+    (tc-global-effect-prefix-needs-check? ctx decls count))
     (tc-check-decls-with-paths-cold
       ctx
       top-env
