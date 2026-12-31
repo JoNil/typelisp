@@ -444,7 +444,9 @@
         (and
           (not
             (compiler-backend-runtime-test-contains?
-              (& linux-min-functions)
+              (&
+                (test_support.compiler-backend-test-linux-mir-runtime
+                  (& minimal)))
               "tl_backtrace_map_begin"))
           (not
             (compiler-backend-runtime-test-contains?
@@ -454,8 +456,8 @@
       (test.assert-true
         (and
           (compiler-backend-runtime-test-contains?
-            (& linux-full-functions)
-            "tl_backtrace_map_begin")
+            (& (test_support.compiler-backend-test-linux-mir-runtime (& full)))
+            "tl_backtrace_map_begin:\n    leaq __start_tl_backtrace_map_data(%rip), %rax\n    ret\n")
           (compiler-backend-runtime-test-contains?
             (& (windows-mir-functions (& full)))
             "tl_backtrace_map_begin:\n    leaq tl_backtrace_map_data_begin(%rip), %rax\n    ret\n"))
@@ -559,25 +561,10 @@
           (& linux-min-functions)
           ".globl tl_arena_current")
         "minimal Linux functions keep the arena API")
-      (test.assert-true
-        (compiler-backend-runtime-test-contains?
-          (& linux-min-functions)
-          ".globl tl_thread_init")
-        "minimal Linux functions keep thread initialization")
-      (test.assert-true
-        (compiler-backend-runtime-test-contains?
-          (& linux-min-functions)
-          "tl_thread_init:\n    movl $4096, %esi\n    xorl %edi, %edi\n    movl $3, %edx\n    movl $0x22, %r10d\n    movq $-1, %r8\n    xorl %r9d, %r9d\n    movl $9, %eax\n    syscall")
-        "Linux thread initialization mmap passes fd -1")
-      (test.assert-true
-        (and
-          (compiler-backend-runtime-test-contains?
-            (& linux-min-functions)
-            ".globl tl_linux_clone")
-          (compiler-backend-runtime-test-contains?
-            (& linux-min-functions)
-            "tl_linux_clone:\n    cmpq $48, %rsi\n    jb .L_tl_linux_clone_einval\n    testq %rcx, %rcx\n    jz .L_tl_linux_clone_einval\n    movq (%rcx), %rcx\n    andq $-16, %rsi\n    subq $32, %rsi\n    movq 0(%rcx), %r8\n    movq 8(%rcx), %r9\n    movq %r8, 0(%rsi)\n    movq %r9, 8(%rsi)\n    movq %rdx, 16(%rsi)\n    movq %rdx, %r10\n    xorq %rdx, %rdx\n    xorq %r8, %r8\n    movq $56, %rax\n    syscall\n    testq %rax, %rax\n    jnz .L_tl_linux_clone_parent\n    xorq %rbp, %rbp\n    pop %rax\n    pop %rdi\n    pop %rsi\n    addq $8, %rsp\n    call *%rax\n    movq %rax, %rdi\n    movq $60, %rax\n    syscall\n    ud2\n.L_tl_linux_clone_einval:\n    movq $-22, %rax\n.L_tl_linux_clone_parent:\n    ret\n    .size tl_linux_clone, . - tl_linux_clone"))
-        "minimal Linux functions emit the register-only tl_linux_clone trampoline")
+      (test.assert-string-eq
+        (test_support.compiler-backend-test-linux-mir-runtime (& minimal))
+        ".text\n.globl tl_thread_init\n    .type tl_thread_init,@function\ntl_thread_init:\n    xorl %edi, %edi\n    movl $4096, %esi\n    movl $3, %edx\n    movl $34, %r10d\n    movq $-1, %r8\n    xorl %r9d, %r9d\n    movl $9, %eax\n    syscall\n    testq %rax, %rax\n    js .Lmir_f0_b3\n    leaq 4080(%rax), %rsi\n    movq %rsi, (%rsi)\n    movl $4098, %edi\n    movl $158, %eax\n    syscall\n    testq %rax, %rax\n    js .Lmir_f0_b3\n    leaq .L_tl_null_arena(%rip), %rsi\n    movq %rsi, %fs:tl_current_arena@tpoff\n    ret\n.Lmir_f0_b3:\n    movl $231, %eax\n    movl $134, %edi\n    syscall\n    .size tl_thread_init, . - tl_thread_init\n.text\n.globl tl_thread_local_word_addr\n    .type tl_thread_local_word_addr,@function\ntl_thread_local_word_addr:\n    movq %fs:0, %rax\n    addq $tl_thread_local_word@tpoff, %rax\n    ret\n    .size tl_thread_local_word_addr, . - tl_thread_local_word_addr\n.text\n.globl tl_linux_clone\n    .type tl_linux_clone,@function\ntl_linux_clone:\n    cmpq $48, %rsi\n    jb .Lmir_f2_b4\n    testq %rcx, %rcx\n    je .Lmir_f2_b4\n    movq (%rcx), %rcx\n    andq $-16, %rsi\n    subq $32, %rsi\n    movq (%rcx), %r8\n    movq %r8, (%rsi)\n    movq 8(%rcx), %r8\n    movq %r8, 8(%rsi)\n    movq %rdx, 16(%rsi)\n    movq %rdx, %r10\n    xorl %edx, %edx\n    xorl %r8d, %r8d\n    movl $56, %eax\n    syscall\n    testq %rax, %rax\n    jne .Lmir_f2_b5\n    xorl %ebp, %ebp\n    popq %rax\n    popq %rdi\n    popq %rsi\n    addq $8, %rsp\n    call *%rax\n    movq %rax, %rdi\n    movl $60, %eax\n    syscall\n    ud2\n.Lmir_f2_b4:\n    movq $-22, %rax\n.Lmir_f2_b5:\n    ret\n    .size tl_linux_clone, . - tl_linux_clone\n"
+        "the thread functions of the minimal Linux runtime")
       (test.assert-true
         (not
           (compiler-backend-runtime-test-contains?

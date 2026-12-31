@@ -2086,7 +2086,7 @@
           other
           (& names))]
       [different-scope : tc_core.TcTypeEnv
-        (tc_core.TcTypeEnv other.store other.head env.abi-pad)]
+        (tc_core.TcTypeEnv other.store other.head env.abi-pad env.body)]
       [global-scope : tc_core.TcPoisonModuleEnv
         (tc_core.tc-poison-module-envs-enter!
           (&mut cached)
@@ -3613,14 +3613,6 @@
   [sidecar : (&mut sidecar tc_core.TcTypeEnvScopedSidecar)]) : tc_core.TcTypeEnvScopedMark
   (tc-type-env-scoped-stack-save! (&mut sidecar.stack)))
 
-(define (tc-type-env-scoped-sidecar-enter-unsafe
-  [sidecar : tc_core.TcTypeEnvScopedSidecar]) : tc_core.TcTypeEnvScopedSidecar
-  (tc_core.tc-type-env-scoped-sidecar-bind-marker-id
-    sidecar
-    (tc_core.tc-unsafe-marker-id)
-    (Unit)
-    UnsafeContext))
-
 (define (tc-type-env-scoped-sidecar-bind-default-boundary
   [sidecar : tc_core.TcTypeEnvScopedSidecar]) : tc_core.TcTypeEnvScopedSidecar
   (tc_core.tc-type-env-scoped-sidecar-bind-marker-id
@@ -3685,13 +3677,6 @@
 
 (define (tc-type-env-scoped-carrier-new) : tc_core.TcTypeEnvScopedCarrier
   (tc_core.tc-type-env-scoped-carrier-from-env (tc_core.tc-empty-env)))
-
-(define (tc-type-env-scoped-carrier-enter-unsafe
-  [carrier : tc_core.TcTypeEnvScopedCarrier]) : tc_core.TcTypeEnvScopedCarrier
-  (tc_core.TcTypeEnvScopedCarrier
-    carrier.env
-    (tc-type-env-scoped-sidecar-enter-unsafe carrier.sidecar)
-    true))
 
 (define (tc-type-env-scoped-carrier-bind-default-boundary
   [carrier : tc_core.TcTypeEnvScopedCarrier]) : tc_core.TcTypeEnvScopedCarrier
@@ -5577,9 +5562,13 @@
       (tc_core.tc-bind-id (tc_core.tc-empty-env) base-id (String))]
     [first-cache : tc_core.TcTypeEnv (tc_core.tc-env-with-cache base)]
     [grown : tc_core.TcTypeEnv
-      (tc_core.TcTypeEnv base.store base.head base.abi-pad)]
+      (tc_core.TcTypeEnv base.store base.head base.abi-pad base.body)]
     [latest-cache : tc_core.TcTypeEnv
-      (tc_core.TcTypeEnv first-cache.store first-cache.head first-cache.abi-pad)]
+      (tc_core.TcTypeEnv
+        first-cache.store
+        first-cache.head
+        first-cache.abi-pad
+        first-cache.body)]
     [binding-restored? : bool false]
     [latest-cache-valid? : bool false]
     (unsafe
@@ -5776,7 +5765,8 @@
       (tc_core.TcTypeEnv
         segment-base.store
         segment-base.head
-        segment-base.abi-pad)]
+        segment-base.abi-pad
+        segment-base.body)]
     [cache-segment-id : i64 (ci.intern "cache-segment-base")]
     [cache-segment-base : tc_core.TcTypeEnv
       (tc_core.tc-bind-id (tc_core.tc-empty-env) cache-segment-id (String))]
@@ -5786,7 +5776,8 @@
       (tc_core.TcTypeEnv
         cache-segment-first.store
         cache-segment-first.head
-        cache-segment-first.abi-pad)]
+        cache-segment-first.abi-pad
+        cache-segment-first.body)]
     [env : tc_core.TcTypeEnv
       (tc_core.tc-bind-return-type
         (tc_core.tc-bind-id
@@ -5859,7 +5850,7 @@
         (match (tc_core.tc-lookup-id cache-segment-latest cache-segment-id)
           [(Ok (String)) true]
           [_ false])
-        (= (tc_core.tc-env-cache-count cached) 4)
+        (= (tc_core.tc-env-cache-count cached) 3)
         (match (tc_core.tc-lookup-id cached (ci.intern "x"))
           [(Ok (Bool)) true]
           [_ false])
@@ -5943,7 +5934,7 @@
         (ci.intern "shadow")
         (Bool))]
     [cached : tc_core.TcTypeEnv
-      (tc-type-env-bind-many shadowed (- (tc_core.tc-local-cache-threshold) 6))]
+      (tc-type-env-bind-many shadowed (- (tc_core.tc-local-cache-threshold) 5))]
     (and
       (tc-type-env-cache-head? cached)
       (match (tc_core.tc-lookup-id cached (ci.intern "shadow"))
@@ -7032,20 +7023,6 @@
         [(No) true]
         [_ false])]))
 
-(define (tc-type-env-scoped-carrier-return-matches-env?
-  [carrier : (& tc_core.TcTypeEnvScopedCarrier)]) : bool
-  (match (tc_core.tc-type-env-scoped-carrier-current-return-type carrier)
-    [(Ok carrier-ty)
-      (match (tc_core.tc-current-return-type
-        (tc_core.tc-type-env-scoped-carrier-env carrier))
-        [(Ok env-ty) (tc_core.tc-type-eq carrier-ty env-ty)]
-        [_ false])]
-    [(Err _)
-      (match (tc_core.tc-current-return-type
-        (tc_core.tc-type-env-scoped-carrier-env carrier))
-        [(Err _) true]
-        [_ false])]))
-
 (define (tc-type-env-scoped-carrier-smoke?) : bool
   (let
     [_outer-id : i64 (ci.intern "outer")]
@@ -7059,15 +7036,12 @@
           (tc_core.tc-empty-env)
           (ci.intern "cached-base")))]
     [carrier : tc_core.TcTypeEnvScopedCarrier
-      (tc_core.tc-type-env-scoped-carrier-from-env base)]
+      (tc_core.tc-type-env-scoped-carrier-from-env
+        (tc_core.tc-bind-return-type (tc_core.tc-enter-unsafe base) (I64)))]
     [fn-id : i64 (ci.intern "carrier-callback")]
     [callback-ty : ast.AstType (tc_core.tc-fn0 (I64))]
     (set! carrier (tc-type-env-scoped-carrier-bind-default-boundary carrier))
     (set! carrier (tc-type-env-scoped-carrier-push-region carrier _outer-id))
-    (set! carrier (tc-type-env-scoped-carrier-enter-unsafe carrier))
-    (set!
-      carrier
-      (tc_core.tc-type-env-scoped-carrier-bind-return-type carrier (I64)))
     (set!
       carrier
       (tc-type-env-scoped-carrier-bind-cleanup-owner carrier _resource-id))
@@ -7103,8 +7077,6 @@
         [before-restore : bool
           (and
             (tc-type-env-scoped-carrier-region-matches-env? (& deep))
-            (tc-type-env-scoped-carrier-return-matches-env? (& deep))
-            (tc_core.tc-type-env-scoped-carrier-in-unsafe? (& deep))
             (tc_core.tc-in-unsafe?
               (tc_core.tc-type-env-scoped-carrier-env (& deep)))
             (match (tc_core.tc-type-env-scoped-carrier-active-region (& deep))
@@ -7119,13 +7091,14 @@
             (tc_core.tc-atomic-arena-owner-active-id?
               (tc_core.tc-type-env-scoped-carrier-env (& deep))
               _atomic-id)
-            (tc_core.tc-type-env-scoped-carrier-in-unsafe? (& snapshot))
+            (tc_core.tc-in-unsafe?
+              (tc_core.tc-type-env-scoped-carrier-env (& snapshot)))
             (match (tc_core.tc-type-env-scoped-carrier-active-region
               (& snapshot))
               [(Some region) (= region _inner-id)]
               [_ false])
-            (match (tc_core.tc-type-env-scoped-carrier-current-return-type
-              (& snapshot))
+            (match (tc_core.tc-current-return-type
+              (tc_core.tc-type-env-scoped-carrier-env (& snapshot)))
               [(Ok (I64)) true]
               [_ false])
             (tc_core.tc-cleanup-owner-active-id?
@@ -17148,11 +17121,9 @@
         global
         ast.AstType.I32)]
     [carrier : tc_core.TcTypeEnvScopedCarrier
-      (tc_core.tc-type-env-scoped-carrier-bind-return-type
-        (tc_core.tc-type-env-scoped-carrier-bind-id
-          (tc_core.tc-type-env-scoped-carrier-from-env base)
-          name
-          ast.AstType.I64)
+      (tc_core.tc-type-env-scoped-carrier-bind-id
+        (tc_core.tc-type-env-scoped-carrier-from-env base)
+        name
         ast.AstType.I64)]
     [env : tc_core.TcTypeEnv (tc_core.tc-type-env-scoped-carrier-env carrier)]
     [save : tc_core.TcTypeEnvScopedRuntimeSave

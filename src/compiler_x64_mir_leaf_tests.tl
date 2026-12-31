@@ -1092,7 +1092,7 @@
                   (unwrap-object
                     (mir_obj.mir-object-unit-assemble (& mir-out) false))]
                 (test.assert-true
-                  (>= fn-count 10)
+                  (>= fn-count 13)
                   "Linux -O1 MirObjectUnit must emit leaf functions directly via MIR")
                 (test.assert-true
                   (not
@@ -1389,8 +1389,8 @@
           (unwrap-object (mir_obj.mir-object-unit-assemble (& mir-out) false))]
         (test.assert-i64-eq
           mir-out.fn-units.len
-          5
-          "all 3 leaf IR functions plus main and the entry must emit via MIR")
+          8
+          "all 3 leaf IR functions plus main, the entry and three thread functions must emit via MIR")
         (let
           [_mk (fs.mkdir-status "target")]
           [_mk2 (fs.mkdir-status "target/exp")]
@@ -1606,7 +1606,7 @@
                   (unwrap-object
                     (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
                 (test.assert-true
-                  (>= fn-cnt 5)
+                  (>= fn-cnt 6)
                   "all 5 leaf folding/coalesce functions must emit via MIR")
                 (let
                   [has-xorps : bool false]
@@ -1795,12 +1795,12 @@
                         (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
                     (if (= opt-lvl 1)
                       (test.assert-true
-                        (>= fn-cnt 9)
+                        (>= fn-cnt 12)
                         "framed/calling/phi/alloc/tailcall/indirect functions plus main and the entry must route through -O1 MIR")
                       (test.assert-i64-eq
                         fn-cnt
-                        11
-                        "-O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, and the program entry through MIR"))
+                        14
+                        "-O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, the program entry, and three thread functions through MIR"))
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -2132,8 +2132,10 @@
       [asm (& u.legacy-asm)]
       (test.assert-i64-eq
         u.fn-units.len
-        3
-        "typed function, main, and the Linux entry or Win64 stack probe")
+        (if (= i 0)
+          6
+          3)
+        "typed function, main, and the Linux entry and thread functions or the Win64 stack probe")
       (test.assert-true
         (and
           (not (string.contains asm "\nmain:\n"))
@@ -2257,7 +2259,7 @@
     (when
       (= lvl 1)
       (test.assert-true
-        (>= fns min-fns)
+        (>= fns (+ min-fns 3))
         "checked-op functions must route through -O1 MIR"))
     (link-run-object (& bytes))))
 
@@ -3181,7 +3183,7 @@
             opt-lvl
             (&mut wcnt))]
         (test.assert-true
-          (or (> opt-lvl 1) (>= cnt 7))
+          (or (> opt-lvl 1) (>= cnt 10))
           "-O1 pair params/returns, group phis, sret calls must route through MIR")
         (test.assert-true
           (or (> opt-lvl 1) (>= wcnt 7))
@@ -3313,7 +3315,7 @@
           opt-lvl
           (&mut wcnt))]
       (test.assert-true
-        (or (> opt-lvl 1) (>= cnt 4))
+        (or (> opt-lvl 1) (>= cnt 7))
         "review-case functions must route through MIR")
       (when
         (cfg linux true false)
@@ -3382,7 +3384,7 @@
           opt-lvl
           (&mut wcnt))]
       (test.assert-true
-        (or (> opt-lvl 1) (>= cnt 5))
+        (or (> opt-lvl 1) (>= cnt 8))
         "-O1 stack-passed group params/args must route through MIR")
       (test.assert-true
         (or (> opt-lvl 1) (>= wcnt 5))
@@ -5040,7 +5042,7 @@
             (be_state.CompilerBackendTarget.Linux)
             1
             (&mut cnt))]
-        (test.assert-true (>= cnt 3) "the test functions route through MIR")
+        (test.assert-true (>= cnt 6) "the test functions route through MIR")
         (test.assert-i64-eq
           (mir-group-link-run
             (& mir-obj)
@@ -16472,18 +16474,18 @@ entry:
 }
 function @call_c_bool(f=%0:(Ptr u8), a=%1:i64, b=%2:i64, c=%3:i64, d=%4:i64, e=%5:i64) -> bool vars 8 {
 entry:
-  %6 = call_c* %0(%1, %2, %3, %4, %5) : bool
+  %6 = call_c* %0(%1, %2, %3, %4, %5) : (-> i64 i64 i64 i64 i64 bool)
   return %6
 }
 function @call_c_store(f=%0:(Ptr u8), dst=%1:(MutPtr i64), a=%2:i64, b=%3:i64) -> i64 vars 8 {
 entry:
-  call_c_store* %0(%2, %3) -> %1 [i64 @ 0, i64 @ 8]
+  call_c_store* %0(%2, %3) -> %1 [i64 @ 0, i64 @ 8] abi (-> i64 i64 unit)
   %4 = load %1 : i64
   return %4
 }
 function @call_c_float(f=%0:(Ptr u8), dst=%1:(MutPtr i64), a=%2:i64) -> i64 vars 6 {
 entry:
-  call_c_store* %0(%2) -> %1 [f64 @ 0]
+  call_c_store* %0(%2) -> %1 [f64 @ 0] abi (-> i64 unit)
   %3 = load %1 : i64
   return %3
 }"]

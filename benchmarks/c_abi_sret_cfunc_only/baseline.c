@@ -12,3 +12,4 @@ static SretOnly make(uint64_t seed) {
 }
 
 SretOnly (*tl_cabi_sret_only_maker)(uint64_t) = make;
+SretOnly (*tl_cabi_sret_only_maybe_maker)(uint64_t) = make;

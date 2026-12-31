@@ -160,7 +160,7 @@
     (OpRow 4 no rw no 0 0x800 (Logic) wr 8)
     ;; Load, store and address of a thread-local variable.
     (OpRow 5 wr no no 0 0 (Keep) rd 8)
-    (OpRow 6 wr no rd 0 0 (Keep) wr 8)
+    (OpRow 6 no no rd 0 0 (Keep) wr 8)
     (OpRow 7 wr no no 0 0 (Arith) rd 8)
     ;; xchg, lock add, lock xadd, lock cmpxchg.
     (OpRow 0 rw ad ad 0 0 (Keep) rw 0)

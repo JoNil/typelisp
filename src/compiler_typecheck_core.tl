@@ -637,7 +637,35 @@
   ;; the two live words in separate registers made high-frequency wrappers
   ;; spill and rebuild both words on every call. Cache the scoped-state
   ;; capability in that third word so hot active-runtime tests remain direct.
-  (abi-pad i64))
+  (abi-pad i64)
+  ;; Address of the enclosing body's `TcBodyScope`, or 0 at module scope.
+  (body i64))
+
+;; What `return`, `break`, `continue` and the unsafe operations refer to in one
+;; scope of a body. Immutable: a form that changes a fact makes the record of
+;; its own scope (`tc-body-scope-change`) in the arena of the environment's
+;; store, so it lives as long as that environment's bindings.
+(defstruct TcBodyScope
+  (return-type ast.AstMaybeType)
+  ;; Where the return type was set: the newest binding outside it, and the
+  ;; active scoped stack (its epoch, or -1) with its length. A lifetime older
+  ;; than this outlives a `return`.
+  (return-head i64)
+  (return-epoch i64)
+  (return-slot i64)
+  (unsafe? bool)
+  (loop? bool)
+  ;; The `with` binders since the loop whose cleanup ends an arena, innermost
+  ;; first.
+  (loop-ends TcNameIdList))
+
+(defenum TcBodyScopeChange
+  (Return ast.AstType)
+  ;; A lambda body: its own return type, no enclosing `unsafe` or loop.
+  (Lambda ast.AstType)
+  (Unsafe bool)
+  (Loop)
+  (LoopEnd i64))
 
 (defstruct TcCheckedLetBindingApplied
   (env TcTypeEnv)
@@ -663,7 +691,6 @@
   (UnsafeDecl)
   (DefaultBoundary)
   (Region)
-  (UnsafeContext)
   (CleanupOwner)
   (OrdinaryArenaOwner)
   (AtomicArenaOwner)
@@ -2813,7 +2840,7 @@
                   (__tl_array-data data-cell)
                   : (Ptr TcTypeEnvScopedStateData))))
             : i64))]
-      [dummy-env : TcTypeEnv (TcTypeEnv 0 -1 0)]
+      [dummy-env : TcTypeEnv (TcTypeEnv 0 -1 0 0)]
       [dense-lookup : (__tl_dyn-array TcDenseLookupEntry)
         (__tl_make-array
           TcDenseLookupEntry
@@ -18380,18 +18407,17 @@
         (TcSelectedLambdaInferred.Done (TcSelectedLambdaBody.Err message))]
       [(ResultTcScopedCarrier.Ok params-carrier)
         (let
-          [carrier : TcTypeEnvScopedCarrier
-            (tc-type-env-scoped-carrier-bind-return-type
-              params-carrier
-              (match (& ret)
-                [(ast.AstMaybeType.Some declared) declared]
-                [(ast.AstMaybeType.No) ast.AstType.Never]))]
-          [carrier-env : TcTypeEnv (tc-type-env-scoped-carrier-env (& carrier))]
+          [params-env : TcTypeEnv
+            (tc-type-env-scoped-carrier-env (& params-carrier))]
           [entered : TcTypeEnvScopedRuntimeSave
-            (tc-type-env-scoped-runtime-enter! carrier)]
+            (tc-type-env-scoped-runtime-enter! params-carrier)]
           [inner-env : TcTypeEnv
             (tc-bind-lambda-level
-              (tc-clear-unsafe-context (tc-clear-loop-target carrier-env))
+              (tc-enter-lambda-body
+                params-env
+                (match (& ret)
+                  [(ast.AstMaybeType.Some declared) declared]
+                  [(ast.AstMaybeType.No) ast.AstType.Never]))
               env)]
           [macro-unsafe-save : TcMacroUnsafeSave
             (tc-macro-unsafe-enter-lambda! ctx)]
@@ -22723,7 +22749,7 @@
         (let
           [found : ast.AstMaybeType ast.AstMaybeType.No]
           [id (ctfe_support.ctfe-source-helper-id builtin.name-id)]
-          (tc-macro-helper-scan ctx false (TcTypeEnv 0 -1 0) id (&mut found))
+          (tc-macro-helper-scan ctx false (TcTypeEnv 0 -1 0 0) id (&mut found))
           (match found
             [(Some ty) (return (TcSelectedCallTarget.Signature ty false false))]
             [(No) unit])))
@@ -24468,7 +24494,7 @@
             (tc-macro-helper-scan
               ctx
               false
-              (TcTypeEnv 0 -1 0)
+              (TcTypeEnv 0 -1 0 0)
               name
               (&mut found))]
           (match found
@@ -29263,7 +29289,8 @@
               (TcTypeEnv
                 carrier.sidecar.persistent.store
                 carrier.sidecar.persistent.head
-                carrier.sidecar.persistent.abi-pad))
+                carrier.sidecar.persistent.abi-pad
+                carrier.sidecar.persistent.body))
             env)]
         (while true
           (match (tc-type-env-view cur)
@@ -30003,7 +30030,11 @@
           (>= index (array-length carrier.sidecar.stack.slots)))
           (return (TcSelectedBinderLookup.Err typed.TypedError.Shape))
           (match (tc-lookup-binding-origin
-            (TcTypeEnv carrier.env.store carrier.env.head carrier.env.abi-pad)
+            (TcTypeEnv
+              carrier.env.store
+              carrier.env.head
+              carrier.env.abi-pad
+              carrier.env.body)
             carrier
             index
             (& (array-ref carrier.sidecar.stack.slots index)))
@@ -35435,7 +35466,7 @@
           source-names.address
           resolution-state.address
           0))]
-    (TcTypeEnv store -1 scoped-state.address)))
+    (TcTypeEnv store -1 scoped-state.address 0)))
 
 (defmacro (tc-type-env-store-field-ptr
   [handle : comptime.Expr]
@@ -35700,7 +35731,7 @@
               (ptr->int
                 (ptr-cast (ptr-offset (__tl_array-data items) index) : (Ptr u8)))
               : i64))))]
-    (TcTypeEnv store-handle index env.abi-pad)))
+    (TcTypeEnv store-handle index env.abi-pad env.body)))
 
 (define (tc-type-env-view [env : TcTypeEnv]) : TcTypeEnvView
   (let
@@ -35720,7 +35751,8 @@
             (TcTypeEnv
               store-handle
               (tc-type-env-binding-parent-at binding-ptr)
-              env.abi-pad)))]
+              env.abi-pad
+              env.body)))]
       [else
         (let
           [store-handle : i64 env.store]
@@ -35733,11 +35765,13 @@
             (TcTypeEnv
               store-handle
               (tc-type-env-cache-field-at cache-ptr rest i64)
-              env.abi-pad)
+              env.abi-pad
+              env.body)
             (TcTypeEnv
               store-handle
               (tc-type-env-cache-field-at cache-ptr below i64)
-              env.abi-pad)))])))
+              env.abi-pad
+              env.body)))])))
 
 (define (tc-empty-env) : TcTypeEnv
   (tc-type-env-new))
@@ -35755,7 +35789,8 @@
         (__tl-project-field (tc-job-state-type-resolution-cache state) address)
         0)
       -1
-      scoped-state.address)))
+      scoped-state.address
+      0)))
 
 (define (tc-type-env-spine-step [env : TcTypeEnv]) : TcTypeEnvSpineStep
   (match (tc-type-env-view env)
@@ -36194,7 +36229,7 @@
           (tc-type-env-binding-ptr store-handle head)]
         (set! head (tc-type-env-binding-parent-at binding-ptr))
         (-= left 1)))
-    (TcTypeEnv store-handle head env.abi-pad)))
+    (TcTypeEnv store-handle head env.abi-pad env.body)))
 
 (define (tc-env-partial-layer-depth [env : TcTypeEnv]) : i64
   (match (tc-type-env-view env)
@@ -36301,7 +36336,7 @@
               (set! head cache.rest)
               (set! done true)))]
         [else (set! done true)]))
-    (TcTypeEnv store-handle head env.abi-pad)))
+    (TcTypeEnv store-handle head env.abi-pad env.body)))
 
 (define (tc-env-compact-local-if-threshold [env : TcTypeEnv]) : TcTypeEnv
   (let
@@ -36492,8 +36527,6 @@
     [(or
         (= name-id (tc-cleanup-owner-marker-id))
         (= name-id (tc-region-marker-id))
-        (= name-id (tc-return-type-id))
-        (= name-id (tc-unsafe-marker-id))
         (= name-id (tc-ordinary-arena-owner-marker-id))
         (= name-id (tc-atomic-arena-owner-marker-id))
         (= name-id (tc-signature-lifetime-marker-id))
@@ -36735,7 +36768,8 @@
             (TcTypeEnv
               carrier.sidecar.persistent.store
               carrier.sidecar.persistent.head
-              carrier.sidecar.persistent.abi-pad)
+              carrier.sidecar.persistent.abi-pad
+              carrier.sidecar.persistent.body)
             subst)
           subst))
       (tc-env-binder-lifetime-subst-persistent env TcLifetimeSubst.Nil))))
@@ -37116,7 +37150,6 @@
     [(UnsafeDecl) 1]
     [(DefaultBoundary) 3]
     [(Region) 4]
-    [(UnsafeContext) 5]
     [(CleanupOwner) 6]
     [(OrdinaryArenaOwner) 7]
     [(AtomicArenaOwner) 8]
@@ -37130,7 +37163,6 @@
     [(= tag 1) UnsafeDecl]
     [(= tag 3) DefaultBoundary]
     [(= tag 4) Region]
-    [(= tag 5) UnsafeContext]
     [(= tag 6) CleanupOwner]
     [(= tag 7) OrdinaryArenaOwner]
     [(= tag 8) AtomicArenaOwner]
@@ -37671,7 +37703,7 @@
               (data.callback
                 data.context
                 data.active-context
-                (TcTypeEnv 0 -1 0)
+                (TcTypeEnv 0 -1 0 0)
                 (Binding
                   stack.lookup-epoch
                   index
@@ -38091,9 +38123,6 @@
       (if (>= (tc-binder-lifetime-marker-origin-id name-id) 0)
         BinderShadow
         Other)]
-    [(= name-id (tc-unsafe-marker-id)) UnsafeContext]
-    [(= name-id (tc-return-type-id)) Other]
-    [(= name-id (tc-loop-target-id)) Other]
     [(= name-id (tc-default-boundary-id)) DefaultBoundary]
     [(= name-id (tc-region-marker-id)) Region]
     [(= name-id (tc-signature-lifetime-marker-id)) SignatureLifetime]
@@ -38267,7 +38296,10 @@
 (define (tc-type-env-scoped-carrier-env
   [carrier : (& carrier TcTypeEnvScopedCarrier)]) : TcTypeEnv
   (if carrier.dirty
-    (tc-type-env-scoped-sidecar-materialize carrier.sidecar)
+    (let
+      [env : TcTypeEnv (tc-type-env-scoped-sidecar-materialize carrier.sidecar)]
+      (set! env.body carrier.env.body)
+      env)
     (deref (& carrier.env))))
 
 (define (tc-type-env-scoped-carrier-persistent
@@ -38310,20 +38342,6 @@
     (tc-type-env-scoped-sidecar-bind-id carrier.sidecar name-id ty)
     true))
 
-(define (tc-type-env-scoped-carrier-bind-return-type
-  [carrier : TcTypeEnvScopedCarrier]
-  [ty : ast.AstType]) : TcTypeEnvScopedCarrier
-  (TcTypeEnvScopedCarrier
-    carrier.env
-    (let
-      [sidecar : TcTypeEnvScopedSidecar carrier.sidecar]
-      (tc-type-env-scoped-sidecar-bind-marker-id
-        sidecar
-        (tc-return-type-id)
-        ty
-        Other))
-    true))
-
 (define (tc-type-env-scoped-carrier-marker-type
   [carrier : (& carrier TcTypeEnvScopedCarrier)]
   [name-id : i64]) : ast.AstMaybeType
@@ -38334,20 +38352,9 @@
         (TcTypeEnv
           carrier.sidecar.persistent.store
           carrier.sidecar.persistent.head
-          carrier.sidecar.persistent.abi-pad)
+          carrier.sidecar.persistent.abi-pad
+          carrier.sidecar.persistent.body)
         name-id)]))
-
-(define (tc-type-env-scoped-carrier-in-unsafe?
-  [carrier : (& TcTypeEnvScopedCarrier)]) : bool
-  (match (tc-type-env-scoped-carrier-marker-type carrier (tc-unsafe-marker-id))
-    [(Some (Unit)) true]
-    [(or (Some _) (No)) false]))
-
-(define (tc-type-env-scoped-carrier-current-return-type
-  [carrier : (& TcTypeEnvScopedCarrier)]) : ResultTcType
-  (match (tc-type-env-scoped-carrier-marker-type carrier (tc-return-type-id))
-    [(Some ty) (Ok ty)]
-    [(No) (Err "typecheck: try requires enclosing Result-like function")]))
 
 (define (tc-type-env-scoped-carrier-active-region
   [carrier : (& TcTypeEnvScopedCarrier)]) : TcMaybeNameId
@@ -38839,7 +38846,7 @@
                 (= (array-ref cache.unsafe-flags index) 1)
                 (if cache.partial
                   (tc-binding-unsafe-id?
-                    (TcTypeEnv store-handle cache.below env.abi-pad)
+                    (TcTypeEnv store-handle cache.below env.abi-pad env.body)
                     name-id)
                   (tc-interface-unsafe? env name-id))))))]
       [else
@@ -38850,7 +38857,8 @@
             (TcTypeEnv
               store-handle
               (tc-type-env-binding-parent-at binding-ptr)
-              env.abi-pad)]
+              env.abi-pad
+              env.body)]
           (if (= (tc-type-env-binding-name-at binding-ptr) name-id)
             (tc-binding-unsafe-marker-head-id? rest name-id)
             (tc-binding-unsafe-id? rest name-id)))])))
@@ -39090,7 +39098,8 @@
               (TcTypeEnv
                 store-handle
                 (tc-type-env-binding-parent-at binding-ptr)
-                env.abi-pad)]
+                env.abi-pad
+                env.body)]
             ;; The boundary bind itself and everything below it are not
             ;; default shadows.
             [still-above : bool
@@ -39755,7 +39764,7 @@
                 (set! (deref slot).below below-head)
                 (cast (ptr->int (ptr-cast slot : (Ptr u8))) : i64))]
             (tc-type-env-store-write! store-handle store)
-            (TcTypeEnv store-handle (- 0 slot-address) env.abi-pad)))]
+            (TcTypeEnv store-handle (- 0 slot-address) env.abi-pad env.body)))]
       (if scan-through
         unit
         (tc-chain-attach-layer!
@@ -40265,12 +40274,6 @@
     (tc-generated-ordinary-arena-brand-id? name-id)
     (tc-generated-atomic-arena-brand-id? name-id)))
 
-(define (tc-return-type-id) : i64
-  cbi.compiler-builtin-id-tc-return-type)
-
-(define (tc-loop-target-id) : i64
-  cbi.compiler-builtin-id-tc-loop-target)
-
 (define (tc-hygiene-global-boundary-id) : i64
   cbi.compiler-builtin-id-tc-hygiene-global-boundary)
 
@@ -40671,18 +40674,123 @@
         (tc-empty-module-local-env-cache)))
     (tc-hygiene-module-env-cache-arena-reset! state)))
 
-(define (tc-unsafe-marker-id) : i64
-  cbi.compiler-builtin-id-tc-unsafe-context)
+(define (tc-body-scope-at [address : i64]) : TcBodyScope
+  (if (= address 0)
+    (TcBodyScope ast.AstMaybeType.No -1 -1 0 false false TcNameIdList.Nil)
+    (unsafe
+      (ptr-read (int->ptr (cast address : u64) : (Ptr TcBodyScope))))))
+
+;; The record for CHANGE inside the scope BODY of an environment in STORE. HEAD,
+;; EPOCH and SLOT are the position of the change.
+(define (tc-body-scope-change
+  [store : i64]
+  [body : i64]
+  [change : (& change TcBodyScopeChange)]
+  [head : i64]
+  [epoch : i64]
+  [slot : i64]) : i64
+  (let
+    [owner : i64
+      (unsafe
+        (ptr-read (tc-type-env-store-field-ptr store owner-arena i64)))]
+    [next : TcBodyScope (tc-body-scope-at body)]
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle owner))
+      (let
+        [cell : (__tl_dyn-array TcBodyScope) (__tl_make-array TcBodyScope 1)]
+        (match change
+          [(Unsafe unsafe?) (set! next.unsafe? unsafe?)]
+          [(Loop)
+            (set! next.loop? true)
+            (set! next.loop-ends TcNameIdList.Nil)]
+          [(LoopEnd name)
+            (set! next.loop-ends (tc-name-id-list-cons next.loop-ends name))]
+          [(or (Return ty) (Lambda ty))
+            (set! next.return-type (ast.AstMaybeType.Some ty))
+            (set! next.return-head head)
+            (set! next.return-epoch epoch)
+            (set! next.return-slot slot)])
+        (match change
+          [(Lambda _)
+            (set! next.unsafe? false)
+            (set! next.loop? false)
+            (set! next.loop-ends TcNameIdList.Nil)]
+          [_ unit])
+        (set! (array-ref cell 0) next)
+        (unsafe
+          (cast (ptr->int (ptr-cast (__tl_array-data cell) : (Ptr u8))) : i64))))))
+
+;; The active runtime carrier's own `body` word.
+(define (tc-type-env-scoped-runtime-body-ptr [env : TcTypeEnv]) : (MutPtr i64)
+  (unsafe
+    (ptr-cast
+      (ptr-offset
+        (int->ptr
+          (cast
+            (tc-type-env-scoped-state-field
+              (tc-type-env-scoped-state env)
+              runtime-carrier-address
+              i64)
+            : u64)
+          : (MutPtr u8))
+        (comptime
+          (+
+            (offset-of (type TcTypeEnvScopedCarrier) env)
+            (offset-of (type TcTypeEnv) body))))
+      : (MutPtr i64))))
+
+;; The body scope that readers of ENV see: the active runtime's, as for names.
+(define (tc-env-body [env : TcTypeEnv]) : i64
+  (if (tc-type-env-scoped-runtime-active? env)
+    (unsafe
+      (ptr-read (tc-type-env-scoped-runtime-body-ptr env)))
+    env.body))
+
+;; ENV with CHANGE, and the active runtime with it until its scope is restored.
+(define (tc-env-change-body
+  [env : TcTypeEnv]
+  [change : (& change TcBodyScopeChange)]) : TcTypeEnv
+  (if (not (tc-type-env-scoped-runtime-active? env))
+    (TcTypeEnv
+      env.store
+      env.head
+      env.abi-pad
+      (tc-body-scope-change env.store env.body change env.head -1 0))
+    (let
+      [carrier : TcTypeEnvScopedCarrier
+        (tc-type-env-scoped-runtime-current env)]
+      [stack (& carrier.sidecar.stack)]
+      [body : i64
+        (tc-body-scope-change
+          env.store
+          env.body
+          change
+          env.head
+          stack.lookup-epoch
+          stack.slot-count)]
+      (unsafe
+        (ptr-write!
+          (tc-type-env-scoped-runtime-body-ptr env)
+          (if (and
+            (= carrier.env.body env.body)
+            (= carrier.env.store env.store))
+            body
+            (tc-body-scope-change
+              carrier.env.store
+              carrier.env.body
+              change
+              env.head
+              stack.lookup-epoch
+              stack.slot-count))))
+      (TcTypeEnv env.store env.head env.abi-pad body))))
 
 (define (tc-enter-unsafe [env : TcTypeEnv]) : TcTypeEnv
-  (tc-bind-runtime-marker-id env (tc-unsafe-marker-id) (Unit) UnsafeContext))
+  (tc-env-change-body env (& (TcBodyScopeChange.Unsafe true))))
 
-;; Deferred bodies do not inherit permission from the expression that creates
-;; them. A Never marker shadows an enclosing Unit marker while retaining the
-;; same scoped-runtime marker identity; a nested explicit unsafe re-enters with
-;; Unit as usual.
+;; A macro operand does not inherit the `unsafe` that its template opened.
 (define (tc-clear-unsafe-context [env : TcTypeEnv]) : TcTypeEnv
-  (tc-bind-runtime-marker-id env (tc-unsafe-marker-id) (Never) UnsafeContext))
+  (tc-env-change-body env (& (TcBodyScopeChange.Unsafe false))))
 
 (define (tc-env-marker-type-scan [env : TcTypeEnv] [name-id : i64]) : ast.AstMaybeType
   (let
@@ -40738,19 +40846,13 @@
               store-handle
               (unsafe
                 (deref cache-ptr).rest)
-              env.abi-pad)
+              env.abi-pad
+              env.body)
             name-id)))
       (tc-env-marker-type-scan env name-id))))
 
 (define (tc-in-unsafe? [env : TcTypeEnv]) : bool
-  (if (tc-type-env-scoped-runtime-active? env)
-    (tc-type-env-scoped-carrier-in-unsafe?
-      (& (tc-type-env-scoped-runtime-current env)))
-    (begin
-      (cfg compile-profile (counters.bump! tc-profile-env-marker-scans))
-      (match (tc-env-marker-type env (tc-unsafe-marker-id))
-        [(Some (Unit)) true]
-        [(or (Some _) (No)) false]))))
+  (tc-body-scope-at (tc-env-body env)).unsafe?)
 
 (define (tc-unused-unsafe-exclude-functions!
   [state : TcUnusedUnsafeState]
@@ -41678,28 +41780,23 @@
             (array-ref (deref data).peel-saves i)))))))
 
 (define (tc-bind-return-type [env : TcTypeEnv] [ty : ast.AstType]) : TcTypeEnv
-  (tc-bind-runtime-marker-id env (tc-return-type-id) ty Other))
+  (tc-env-change-body env (& (TcBodyScopeChange.Return ty))))
+
+;; ENV as the scope of a lambda body returning RET, or Never when that is not
+;; known yet: the body runs later, outside the `unsafe` and the loop around it.
+(define (tc-enter-lambda-body [env : TcTypeEnv] [ret : ast.AstType]) : TcTypeEnv
+  (tc-env-change-body env (& (TcBodyScopeChange.Lambda ret))))
 
 (define (tc-current-return-type [env : TcTypeEnv]) : ResultTcType
-  (if (tc-type-env-scoped-runtime-active? env)
-    (tc-type-env-scoped-carrier-current-return-type
-      (& (tc-type-env-scoped-runtime-current env)))
-    (begin
-      (cfg compile-profile (counters.bump! tc-profile-env-marker-scans))
-      (match (tc-env-marker-type env (tc-return-type-id))
-        [(Some ty) (Ok ty)]
-        [(No) (Err "typecheck: try requires enclosing Result-like function")]))))
+  (match (tc-body-scope-at (tc-env-body env)).return-type
+    [(Some ty) (Ok ty)]
+    [(No) (Err "typecheck: try requires enclosing Result-like function")]))
 
 (define (tc-enter-loop-target [env : TcTypeEnv]) : TcTypeEnv
-  (tc-bind-runtime-marker-id env (tc-loop-target-id) (Unit) Other))
-
-(define (tc-clear-loop-target [env : TcTypeEnv]) : TcTypeEnv
-  (tc-bind-runtime-marker-id env (tc-loop-target-id) (Never) Other))
+  (tc-env-change-body env (& TcBodyScopeChange.Loop)))
 
 (define (tc-in-loop-target? [env : TcTypeEnv]) : bool
-  (match (tc-env-marker-type env (tc-loop-target-id))
-    [(Some ty) (not (tc-never-type? ty))]
-    [(No) false]))
+  (tc-body-scope-at env.body).loop?)
 
 (define (tc-lambda-level-marker-id) : i64
   cbi.compiler-builtin-id-tc-lambda-level)
@@ -41814,33 +41911,6 @@
       (set! index (+ index 1)))
     out))
 
-;; The `with` binders a `break` or `continue` leaves whose cleanup ends an
-;; arena (`tc-record-loop-exit-end`), outermost first: the binders the
-;; loop-target markers above the enclosing loop's own marker name. -1 as the
-;; only item when the scoped stack is not active (unrepresented).
-(define (tc-loop-exit-ends [env : TcTypeEnv]) : TcNameIdList
-  (if (not (tc-type-env-scoped-runtime-active? env))
-    (match (tc-env-marker-type env (tc-loop-target-id))
-      [(Some (ast.AstType.Var _)) (tc-name-id-list-cons TcNameIdList.Nil -1)]
-      [_ TcNameIdList.Nil])
-    (let
-      [carrier : TcTypeEnvScopedCarrier
-        (tc-type-env-scoped-runtime-current env)]
-      [index : i64 (tc-scoped-carrier-top-index (& carrier))]
-      [ends : TcNameIdList TcNameIdList.Nil]
-      (while (>= index 0)
-        (let
-          [slot : (& carrier TcTypeEnvScopedSlot)
-            (& (array-ref carrier.sidecar.stack.slots index))]
-          (when
-            (= slot.name-id (tc-loop-target-id))
-            (match (& slot.ty)
-              [(ast.AstType.Var name)
-                (set! ends (tc-name-id-list-cons ends name))]
-              [_ (return ends)]))
-          (set! index (- index 1))))
-      ends)))
-
 ;; A `break` or `continue` (`operation`, typed `checked`). Each `with` scope it
 ;; leaves whose cleanup ends an arena is ended on this edge as on its normal
 ;; exit (`tc-selected-with-cleanup-end`), innermost first, before the exit.
@@ -41857,7 +41927,8 @@
     intern
     bind)
   (let
-    [ends : TcNameIdList (tc-loop-exit-ends env)]
+    ;; The binders this exit leaves whose cleanup ends an arena.
+    [ends : TcNameIdList (tc-body-scope-at (tc-env-body env)).loop-ends]
     (cond
       [(tc-name-id-list-empty? ends)
         (tc-selected-publish
@@ -41867,24 +41938,14 @@
           operation
           (tc-selected-no-occurrences)
           sink)]
-      [(< (tc-name-id-list-head ends) 0)
+      [(not (tc-type-env-scoped-runtime-active? env))
         (tc-selected-unrepresented checked sink)]
       [else
         (match checked
           [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
           [(ResultTcType.Ok exit-ty)
             (let
-              ;; Innermost first: `ends` lists the outermost first.
-              [inner-first : TcNameIdList TcNameIdList.Nil]
               [cursor : TcNameIdList ends]
-              [_ : unit
-                (while (not (tc-name-id-list-empty? cursor))
-                  (set!
-                    inner-first
-                    (tc-name-id-list-cons
-                      inner-first
-                      (tc-name-id-list-head cursor)))
-                  (set! cursor (tc-name-id-list-rest cursor)))]
               [current : (TcSelectedResult store lease intern bind)
                 (tc-selected-publish
                   (ResultTcType.Ok ast.AstType.Unit)
@@ -41893,7 +41954,6 @@
                   (typed.TypedOperation.Literal ast.AstLiteral.Unit)
                   (tc-selected-no-occurrences)
                   sink)]
-              (set! cursor inner-first)
               (while (not (tc-name-id-list-empty? cursor))
                 (let
                   [name : i64 (tc-name-id-list-head cursor)]
@@ -45061,7 +45121,8 @@
                     (TcTypeEnv
                       store-handle
                       (tc-type-env-binding-parent-at binding-ptr)
-                      env.abi-pad)
+                      env.abi-pad
+                      env.body)
                     lookup-id)
                   false)]
               (tc-semantic-observe-persistent-reference! env head)
@@ -46991,7 +47052,8 @@
               (TcTypeEnv
                 store-handle
                 (tc-type-env-cache-field-at cache-ptr rest i64)
-                env.abi-pad)))
+                env.abi-pad
+                env.body)))
           (tc-active-cleanup-owners-scan env env))))))
 
 (define (tc-lifetime-list-count [items : (& items ast.AstLifetimeList)]) : i64
@@ -53190,7 +53252,7 @@
     [found : ast.AstMaybeType ast.AstMaybeType.No]
     (if (and (>= id 0) (!= id name-id) (tc-source-name-bound-exact-id? env id))
       (begin
-        (tc-macro-helper-scan ctx false (TcTypeEnv 0 -1 0) id (&mut found))
+        (tc-macro-helper-scan ctx false (TcTypeEnv 0 -1 0 0) id (&mut found))
         (match found
           [(Some _) (TcMaybeNameId.Some id)]
           [(No) (TcMaybeNameId.No)]))
@@ -61180,7 +61242,11 @@
             (tc-type-env-scoped-state-shadow-count (& carrier.sidecar.stack))
             0)]
         [env : TcTypeEnv
-          (TcTypeEnv carrier.env.store carrier.env.head carrier.env.abi-pad)]
+          (TcTypeEnv
+            carrier.env.store
+            carrier.env.head
+            carrier.env.abi-pad
+            carrier.env.body)]
         [s1 : TcTypeEnvScopedSidecar
           (tc-type-env-scoped-sidecar-bind-marker-id
             carrier.sidecar
@@ -77738,7 +77804,7 @@
           (tc-macro-helper-scan
             ctx
             false
-            (TcTypeEnv 0 -1 0)
+            (TcTypeEnv 0 -1 0 0)
             helper
             (&mut found))]
         unit))
@@ -83337,11 +83403,7 @@
               (tc-bind-arena-binder-env
                 ctx
                 (if (tc-in-loop-target? env)
-                  (tc-bind-runtime-marker-id
-                    env
-                    (tc-loop-target-id)
-                    (Var name)
-                    Other)
+                  (tc-env-change-body env (& (TcBodyScopeChange.LoopEnd name)))
                   env)
                 name
                 (& ty)
@@ -91685,6 +91747,8 @@
     [local?
       (or
         (>= env.head 0)
+        ;; A body without a parameter or local still has its own facts.
+        (!= (tc-env-body env) 0)
         (and
           (tc-type-env-scoped-runtime-active? env)
           (>
@@ -92433,16 +92497,145 @@
     (tc-lifetime-name-render region)
     "'"))
 
+(defenum TcLifetimeMatch
+  (Local)
+  (Signature)
+  (Any))
+
+;; Whether the newest binding of LIFETIME-ID in the spine of ENV that KIND
+;; allows was there when the head was RETURN-HEAD.
+(define (tc-lifetime-older-than-head?
+  [env : TcTypeEnv]
+  [lifetime-id : i64]
+  [kind : TcLifetimeMatch]
+  [return-head : i64]) : bool
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-type-env-structural-session env)]
+    [signature-marker-id : i64 (tc-signature-lifetime-marker-id)]
+    [cur : TcTypeEnv env]
+    [older? : bool false]
+    [top? : bool true]
+    (while true
+      (when (= cur.head return-head) (set! older? true))
+      (match (tc-type-env-view cur)
+        [(Nil) (return false)]
+        [(Cache _ scan-through _ rest _)
+          (unless (or top? scan-through) (return false))
+          (set! cur rest)]
+        [(Bind key ty rest)
+          (when
+            (if (match (& kind)
+              [(Signature) true]
+              [_ false])
+              (tc-signature-lifetime-marker-entry-id?
+                key
+                ty
+                lifetime-id
+                signature-marker-id)
+              (and
+                (not
+                  (and
+                    tc-shadowed-binder-seen?
+                    (= key lifetime-id)
+                    (tc-env-head-is-key?
+                      rest
+                      (tc-binder-lifetime-marker-id lifetime-id))))
+                (or
+                  (= key lifetime-id)
+                  (match (& kind)
+                    [(Any) true]
+                    [_ false]))
+                (tc-env-binding-matches-lifetime-id?
+                  session
+                  key
+                  ty
+                  lifetime-id
+                  signature-marker-id)))
+            (return older?))
+          (set! cur rest)])
+      (set! top? false))
+    false))
+
+(define (tc-lifetime-outlives-return-persistent?
+  [env : TcTypeEnv]
+  [lifetime-id : i64]
+  [return-head : i64]) : bool
+  (and
+    (>= lifetime-id 0)
+    (tc-lifetime-older-than-head?
+      env
+      lifetime-id
+      (cond
+        [(tc-lifetime-nearest-binding-signature-scan-id?
+            env
+            (tc-type-env-structural-session env)
+            lifetime-id
+            (tc-signature-lifetime-marker-id))
+          TcLifetimeMatch.Signature]
+        [(>= (tc-ordinary-binding-rank-id-from env lifetime-id 0) 0)
+          TcLifetimeMatch.Local]
+        [else TcLifetimeMatch.Any])
+      return-head)))
+
+;; Whether LIFETIME-ID is older than the enclosing body's return type, and so
+;; outlives a `return` from ENV.
+(define (tc-lifetime-outlives-return? [env : TcTypeEnv] [lifetime-id : i64]) : bool
+  (let
+    [scope : TcBodyScope (tc-body-scope-at (tc-env-body env))]
+    (cond
+      [(or
+          (tc-global-storage-lifetime-id? lifetime-id)
+          (and
+            (tc-program-lifetime-id? lifetime-id)
+            (not (tc-lifetime-bound-in-local-env? env lifetime-id))))
+        true]
+      [(match (& scope.return-type)
+          [(No) true]
+          [(Some _) false])
+        false]
+      [(not (tc-type-env-scoped-runtime-active? env))
+        (tc-lifetime-outlives-return-persistent?
+          env
+          lifetime-id
+          scope.return-head)]
+      [else
+        (let
+          [carrier : TcTypeEnvScopedCarrier
+            (tc-type-env-scoped-runtime-current env)]
+          [index : i64
+            (tc-type-env-scoped-stack-find-lifetime-index
+              (& carrier.sidecar.stack)
+              (tc-type-env-structural-session (deref (& carrier.env)))
+              lifetime-id)]
+          [in-stack? : bool
+            (= scope.return-epoch carrier.sidecar.stack.lookup-epoch)]
+          (cond
+            [(>= index 0) (and in-stack? (< index scope.return-slot))]
+            [in-stack?
+              (tc-lifetime-visible-persistent-id?
+                (tc-type-env-scoped-carrier-persistent (& carrier))
+                lifetime-id)]
+            [else
+              (tc-lifetime-outlives-return-persistent?
+                (tc-type-env-scoped-carrier-persistent (& carrier))
+                lifetime-id
+                scope.return-head)]))])))
+
 ;; An early exit crosses every arena introduced after this function's return
-;; marker, including outer arenas around a nested scope. Input-tied arenas and
-;; arenas surrounding a lambda's invocation outlive that return boundary.
+;; type was set, including outer arenas around a nested scope. Input-tied
+;; arenas and arenas surrounding a lambda's invocation outlive that boundary.
 (define (tc-check-early-exit-regions [env : TcTypeEnv] [regions : TcNameIdList]) : ResultTcUnit
-  (match (tc-first-shorter-lifetime-id
-    env
-    (tc-name-id-list-without-program regions)
-    (tc-return-type-id))
-    [(No) Ok]
-    [(Some region) (Err (tc-region-escape-error region))]))
+  (let
+    [cursor : TcNameIdList (tc-name-id-list-without-program regions)]
+    (while (not (tc-name-id-list-empty? cursor))
+      (let
+        [region : i64 (tc-name-id-list-head cursor)]
+        (unless
+          (tc-lifetime-outlives-return? env region)
+          (return (Err (tc-region-escape-error region))))
+        (set! cursor (tc-name-id-list-rest cursor))))
+    Ok))
 
 ;; Outliving the boundary is not enough: the exit publishes its value as the
 ;; declared result, so that type must carry each arena region the value keeps,
@@ -92792,7 +92985,7 @@
         (tc-semantic-observer-send!
           (tc-context-semantic-observer ctx)
           ctx
-          (TcTypeEnv 0 -1 0)
+          (TcTypeEnv 0 -1 0 0)
           (ResolvedMember handle)))]
     (tc-variant-constructor-type-of-handle ctx handle)))
 
@@ -92910,7 +93103,7 @@
             (tc-semantic-observer-send!
               (tc-context-semantic-observer ctx)
               ctx
-              (TcTypeEnv 0 -1 0)
+              (TcTypeEnv 0 -1 0 0)
               (ResolvedMember handle)))]
         [field-ctx : TcContext
           (tc-context-with-nominal-owner-index-module
@@ -102494,13 +102687,8 @@
     [(ast.AstMaybeType.No)
       (let
         [lambda-env : TcTypeEnv
-          (tc-bind-return-type
-            (tc-bind-params
-              ctx
-              (tc-bind-lambda-level
-                (tc-clear-unsafe-context (tc-clear-loop-target env))
-                env)
-              (& input.params))
+          (tc-enter-lambda-body
+            (tc-bind-params ctx (tc-bind-lambda-level env env) (& input.params))
             (match (& input.ret)
               [(ast.AstMaybeType.Some declared) declared]
               [(ast.AstMaybeType.No) ast.AstType.Never]))]
@@ -149575,12 +149763,8 @@
                                   [ret-ty : ast.AstType
                                     (tc-context-type-get ctx ret-id)]
                                   [body-env : TcTypeEnv
-                                    (tc-bind-return-type
-                                      (tc-bind-plain-params
-                                        ctx
-                                        (tc-clear-unsafe-context
-                                          (tc-clear-loop-target env))
-                                        (& params))
+                                    (tc-enter-lambda-body
+                                      (tc-bind-plain-params ctx env (& params))
                                       (deref (& ret-ty)))]
                                   [unsafe-save : TcMacroUnsafeSave
                                     (tc-macro-unsafe-enter-lambda! ctx)]
@@ -151483,21 +151667,11 @@
                               [_ (ast.AstMaybeType.No)])]
                           [(No) (ast.AstMaybeType.No)])])]
                   [body-env : TcTypeEnv
-                    (match (deref (& body-expected))
-                      [(Some ret)
-                        (tc-bind-return-type
-                          (tc-bind-plain-params
-                            ctx
-                            (tc-clear-unsafe-context (tc-clear-loop-target env))
-                            params)
-                          ret)]
-                      [(No)
-                        (tc-bind-return-type
-                          (tc-bind-plain-params
-                            ctx
-                            (tc-clear-unsafe-context (tc-clear-loop-target env))
-                            params)
-                          (Never))])]
+                    (tc-enter-lambda-body
+                      (tc-bind-plain-params ctx env params)
+                      (match (deref (& body-expected))
+                        [(Some ret) ret]
+                        [(No) (Never)]))]
                   [unsafe-save : TcMacroUnsafeSave
                     (tc-macro-unsafe-enter-lambda! ctx)]
                   [nbody-result : ResultMacroExpr
@@ -167925,15 +168099,13 @@
                 (TcSemanticObserver 0))))
           (typed.typed-store-retire! capture.store)
           (return (ResultTcUnit.Err message))])]
-    [carrier : TcTypeEnvScopedCarrier
-      (if is-value-def?
-        params-carrier
-        (tc-type-env-scoped-carrier-bind-return-type
-          params-carrier
-          resolved-ret))]
-    [env : TcTypeEnv (tc-type-env-scoped-carrier-env carrier)]
+    [params-env : TcTypeEnv (tc-type-env-scoped-carrier-env params-carrier)]
     [scoped-save : TcTypeEnvScopedRuntimeSave
-      (tc-type-env-scoped-runtime-enter! carrier)]
+      (tc-type-env-scoped-runtime-enter! params-carrier)]
+    [env : TcTypeEnv
+      (if is-value-def?
+        params-env
+        (tc-bind-return-type params-env resolved-ret))]
     [_installed : unit
       (let
         [current : TcTypeEnvScopedCarrier
@@ -168318,7 +168490,7 @@
             (ptr-write!
               (tc-type-env-store-field-ptr store pending-globals i64)
               parent-pending-globals)))))
-    (TcTypeEnv store env.head env.abi-pad)))
+    (TcTypeEnv store env.head env.abi-pad env.body)))
 
 ;; A rewound function store invalidates address-keyed memos and any diagnostic
 ;; snapshot naming its environment. Call only after the result has escaped.
@@ -169475,12 +169647,14 @@
               (TcTypeEnv
                 (array-ref envs.entries index).global-env.store
                 (array-ref envs.entries index).global-env.head
-                (array-ref envs.entries index).global-env.abi-pad)]
+                (array-ref envs.entries index).global-env.abi-pad
+                (array-ref envs.entries index).global-env.body)]
             [known-local : TcTypeEnv
               (TcTypeEnv
                 (array-ref envs.entries index).local-env.store
                 (array-ref envs.entries index).local-env.head
-                (array-ref envs.entries index).local-env.abi-pad)]
+                (array-ref envs.entries index).local-env.abi-pad
+                (array-ref envs.entries index).local-env.body)]
             (TcPoisonModuleEnv
               module-id
               global-source

@@ -4077,6 +4077,8 @@
 ;; descends from (GRANT >= 0) and by a plain place access (GRANT -1), never
 ;; by a direct loan's issue (GRANT -2), which reaches the new referent, nor by
 ;; any direct access of an arena box's contents.
+;; A shallow write goes through a mutable reference held somewhere in PLACE: a
+;; loan of a part can cover that reference unless the part is Copy.
 (define (ownership-loan-conflict
   [body : (& body OwnershipBody)]
   [live : (& live OwnershipLoanLiveness)]
@@ -4175,8 +4177,14 @@
                 (and
                   shallow?
                   (or
-                    (< place (array-ref body.loans i).place)
-                    (array-ref body.loans i).shallow?)))
+                    (array-ref body.loans i).shallow?
+                    (and
+                      (< place (array-ref body.loans i).place)
+                      (or
+                        (not write?)
+                        (array-ref
+                          body.types
+                          (array-ref body.places (array-ref body.loans i).place).type).copy?)))))
               (let
                 [other : i64 (array-ref body.loans i).place]
                 [target : i64 other]
