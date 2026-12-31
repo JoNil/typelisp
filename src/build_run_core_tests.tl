@@ -10,12 +10,16 @@
 (import stdlib.process)
 (import stdlib.string)
 (import stdlib.byte_buf)
-(import stdlib.env)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.test)
 (import build_run_core as build_run)
+(import compiler_archive as archive)
+(import compiler_object_archive as archive_object)
+(import compiler_object_identity as object_identity)
+(import compiler_tli_extract as tli_extract)
+(import (vector.vector tli_extract.TliPartitionMember core) as partition_members)
 (import native_link_classify as link_classify)
 (import native_tool_config_core as native_tools)
 (import native_link_manifest_types as native_types)
@@ -508,60 +512,103 @@
       (io.panic
         (str_cat.str-cat (string.copy context) ": " (io.error-message error)))]))
 
-(define (source-tool-archive-test-write [path : (& path str)] [text : (& str)]) : unit
-  (source-tool-archive-test-env-ok
-    (io.try-write-file path (byte_buf.str-as-bytes text))
-    "write owned archive fixture"))
-
 (define (source-tool-archive-test-read [path : (& path str)]) : String
   (match (io.try-read-file path)
     [(OkIoBytes contents)
       (byte_buf.bytes-to-string (byte_buf.as-bytes (& contents)))]
     [(ErrIoBytes error) (io.panic (io.error-message error))]))
 
-(define (source-tool-archive-test-package
+;; MODULES of one library, each as the partition emitter leaves them: an object
+;; that exports `<stem>_export` and needs the pending build of package `demo`.
+(define (source-tool-archive-test-modules
   [target : be_state.CompilerBackendTarget]
-  [member-name : (& str)]
-  [asm-path : (& str)]
-  [obj-path : (& str)]
-  [archive-path : (& str)]) : String
-  (match (build_run.source-tool-assemble-and-archive
-    target
-    (string.copy member-name)
-    (string.copy asm-path)
-    (string.copy obj-path)
-    (string.copy archive-path))
-    [(Ok) (source-tool-archive-test-read archive-path)]
-    [(Err message) (io.panic message)]))
-
-(define (source-tool-archive-test-module
-  [target : be_state.CompilerBackendTarget]
-  [asm-dir : (& str)]
-  [asm-files : (& (__tl_dyn-array String))]
-  [empty-name : (& str)]
-  [archive-path : (& str)]) : cli_svec.Vec
-  (match (build_run.source-tool-assemble-module-archive
-    target
-    asm-dir
-    asm-files
-    (string.copy empty-name)
-    archive-path
-    (& (cli_svec.new)))
-    [(Ok names) names]
-    [(Err message) (io.panic message)]))
-
-;; The files do not exist, so nothing was read.
-(test
-  source-tool-archive-member-limit-precedes-assembly
+  [stems : (& cli_svec.Vec)]) : partition_members.Vec
   (let
-    [files : (__tl_dyn-array String)
-      (__tl_make-array String (+ native_lower.max-members 1))]
-    (for [i (iterator.range 0 (array-length files))]
-      (set! (array-ref files i) "missing.s"))
-    (match (build_run.source-tool-assemble-module-archive
+    [modules (partition_members.new)]
+    [referenced : cli_svec.Vec (cli_svec.new)]
+    (cli_svec.push-ref!
+      (&mut referenced)
+      (build_run.source-tool-package-build-symbol
+        "demo"
+        (& build_run.source-tool-identity-pending)))
+    (for [stem stems]
+      (let
+        [defined : cli_svec.Vec (cli_svec.new)]
+        (cli_svec.push-ref!
+          (&mut defined)
+          (str_cat.str-cat (string.copy stem) "_export"))
+        (match (object_identity.member
+          target
+          "module.o"
+          (& defined)
+          (& referenced)
+          archive.max-archive-bytes)
+          [(Ok member)
+            (partition_members.push-ref!
+              (&mut modules)
+              (tli_extract.TliPartitionMember
+                (str_cat.str-cat (string.copy stem) ".s")
+                member.object
+                0
+                ""))]
+          [(Err message) (io.panic message)])))
+    modules))
+
+(define (source-tool-archive-test-replace
+  [text : String]
+  [old : (& str)]
+  [new : (& str)]) : String
+  (while (string.contains (& text) old)
+    (set! text (string.replace text (string.copy old) (string.copy new))))
+  text)
+
+(define (source-tool-archive-test-entries [digest : (& str)]) : cli_svec.Vec
+  (let
+    [entries : cli_svec.Vec (cli_svec.new)]
+    (cli_svec.push-ref!
+      (&mut entries)
+      (build_run.source-tool-identity-entry "json" "00112233445566778899"))
+    (cli_svec.push-ref!
+      (&mut entries)
+      (build_run.source-tool-identity-entry "demo" digest))
+    entries))
+
+(define (source-tool-archive-test-build
+  [target : be_state.CompilerBackendTarget]
+  [modules : (& partition_members.Vec)]
+  [digest : (& str)]
+  [names : (& str)]
+  [path : (& str)]) : String
+  (match (build_run.source-tool-write-module-archive
+    target
+    modules
+    "000_empty.s"
+    path
+    (& (source-tool-archive-test-entries digest)))
+    [(Ok members)
+      (let
+        [listed ""]
+        (for [member (& members)]
+          (set! listed (str_cat.str-cat listed (string.copy member) " ")))
+        (test.assert-string-eq (& listed) names "archive member names"))
+      (source-tool-archive-test-read path)]
+    [(Err message) (io.panic message)]))
+
+(test
+  source-tool-archive-member-limit
+  (let
+    [modules (partition_members.new)]
+    (for [_ (iterator.range 0 (+ native_lower.max-members 1))]
+      (partition_members.push-ref!
+        (&mut modules)
+        (tli_extract.TliPartitionMember
+          "module.s"
+          (archive_object.Object "" (archive_object.empty-summary))
+          0
+          "")))
+    (match (build_run.source-tool-write-module-archive
       Linux
-      "missing"
-      (& files)
+      (& modules)
       "empty.s"
       "missing.a"
       (& (cli_svec.new)))
@@ -573,264 +620,242 @@
             "Error: cannot archive: more than 65535 archive members")
           why)])))
 
-;; Both targets assemble package and module archives in process with identical
-;; bytes across spaced output paths and no external tool invocation.
+;; Both targets archive module objects in process: the pending digest gives way
+;; to the package's, which is all that differs between two builds.
 (test
-  source-tool-deterministic-owned-archives
+  source-tool-module-archive-identity
   (let
     [root : String
       (match (fs.try-create-temp-dir "typelisp owned archive")
         [(OkIoString path) path]
         [(ErrIoString error) (io.panic (io.error-message error))])]
-    (for [target-index (iterator.range 0 2)]
+    [path : String (fs.path-join (& root) "module archive.a")]
+    [stems : cli_svec.Vec (cli_svec.new)]
+    (cli_svec.push-ref! (&mut stems) "module_one")
+    (cli_svec.push-ref! (&mut stems) "module_two")
+    (for [windows? (array false true)]
       (let
         [target : be_state.CompilerBackendTarget
-          (if (= target-index 0)
-            Linux
-            Windows)]
-        [dir : String
-          (fs.path-join
-            (& root)
-            (if (= target-index 0)
-              "linux archive dir"
-              "windows archive dir"))]
-        [extension : String
-          (match target
-            [(Linux) ".o"]
-            [(Windows) ".obj"])]
-        [member-name : String
-          (str_cat.str-cat
-            "000_owned_archive_member"
-            (string.copy (& extension)))]
-        [asm-path : String (fs.path-join (& dir) "owned member input.s")]
-        [obj-path : String (fs.path-join (& dir) "owned member object.out")]
-        [archive-one : String (fs.path-join (& dir) "first owned archive.a")]
-        [archive-two : String (fs.path-join (& dir) "second owned archive.a")]
-        [module-dir : String (fs.path-join (& dir) "module input dir")]
-        [module-file-one : String (fs.path-join (& module-dir) "module_one.s")]
-        [module-file-two : String (fs.path-join (& module-dir) "module_two.s")]
-        [module-archive-one : String
-          (fs.path-join (& dir) "first module archive.a")]
-        [module-archive-two : String
-          (fs.path-join (& dir) "second module archive.a")]
-        [module-files : (__tl_dyn-array String) (__tl_make-array String 2)]
-        (source-tool-archive-test-env-ok
-          (fs.try-mkdir (& dir))
-          "make target archive dir")
-        (source-tool-archive-test-env-ok
-          (fs.try-mkdir (& module-dir))
-          "make module archive dir")
-        (source-tool-archive-test-write
-          (& asm-path)
-          ".text\n.globl owned_archive_export\nowned_archive_export:\n  ret\n")
-        (source-tool-archive-test-write
-          (& module-file-one)
-          ".text\n.globl module_one_export\nmodule_one_export:\n  ret\n")
-        (source-tool-archive-test-write
-          (& module-file-two)
-          ".text\n.globl module_two_export\nmodule_two_export:\n  ret\n")
-        (set! (array-ref module-files 0) (string.copy "module_one.s"))
-        (set! (array-ref module-files 1) (string.copy "module_two.s"))
-        (let
-          [first-package : String
-            (source-tool-archive-test-package
-              target
-              (& member-name)
-              (& asm-path)
-              (& obj-path)
-              (& archive-one))]
-          [second-package : String
-            (source-tool-archive-test-package
-              target
-              (& member-name)
-              (& asm-path)
-              (& obj-path)
-              (& archive-two))]
-          [module-names : cli_svec.Vec
-            (source-tool-archive-test-module
-              target
-              (& module-dir)
-              (& module-files)
-              "000_owned_empty.s"
-              (& module-archive-one))]
-          [_module-names-two : cli_svec.Vec
-            (source-tool-archive-test-module
-              target
-              (& module-dir)
-              (& module-files)
-              "000_owned_empty.s"
-              (& module-archive-two))]
-          [first-module : String
-            (source-tool-archive-test-read (& module-archive-one))]
-          [second-module : String
-            (source-tool-archive-test-read (& module-archive-two))]
-          [profile : String (build_run.source-tool-archive-profile target)]
+          (if windows?
+            Windows
+            Linux)]
+        [modules (source-tool-archive-test-modules target (& stems))]
+        [names
+          (if windows?
+            "module_one.obj module_two.obj zzz_stdlib_id_json.obj zzz_package_id_demo.obj "
+            "module_one.o module_two.o zzz_stdlib_id_json.o zzz_package_id_demo.o ")]
+        [empty-name
+          (if windows?
+            "000_empty.obj "
+            "000_empty.o ")]
+        [first
+          (source-tool-archive-test-build
+            target
+            (& modules)
+            "0123456789abcdef"
+            (& names)
+            (& path))]
+        [again
+          (source-tool-archive-test-build
+            target
+            (& modules)
+            "0123456789abcdef"
+            (& names)
+            (& path))]
+        [other
+          (source-tool-archive-test-build
+            target
+            (& modules)
+            "fedcba9876543210"
+            (& names)
+            (& path))]
+        [empty
+          (source-tool-archive-test-build
+            target
+            (& (partition_members.new))
+            "0123456789abcdef"
+            (& empty-name)
+            (& path))]
+        (test.assert-true
+          (string.is-string-prefix-at (& first) "!<arch>\n" 0)
+          "archive header")
+        (test.assert-string-eq
+          (& (build_run.source-tool-archive-profile target))
+          (if windows?
+            "ms-coff-lib-v1"
+            "gnu-ar-v1")
+          "archive profile")
+        (test.assert-true
+          (string.eq (& first) (& again))
+          "archive bytes are deterministic")
+        (test.assert-true
+          (and
+            (string.contains (& first) "module_one_export")
+            (string.contains (& first) "module_two_export")
+            (string.contains (& first) "__tl_pkg_id_demo")
+            (string.contains (& first) "__tl_stdlib_id_json")
+            (string.contains
+              (& first)
+              "__tl_stdlib_build_json_0011223344556677")
+            (string.contains (& first) "__tl_pkg_build_demo_0123456789abcdef"))
+          "archive exports and identities")
+        (test.assert-true
+          (not
+            (string.contains
+              (& first)
+              (& build_run.source-tool-identity-pending)))
+          "no pending digest is left")
+        ;; COFF section checksums follow the digest.
+        (if windows?
           (test.assert-true
-            (string.is-string-prefix-at (& first-package) "!<arch>\n" 0)
-            "owned package archive header")
-          (test.assert-true
-            (string.eq (& first-package) (& second-package))
-            "owned package archive bytes are deterministic")
-          (test.assert-true
-            (string.contains (& first-package) (& member-name))
-            "owned package archive member name")
-          (test.assert-true
-            (string.contains (& first-package) "owned_archive_export")
-            "owned package archive export")
+            (=
+              (string.string-length (& first))
+              (string.string-length (& other)))
+            "the digest does not change the archive's size")
           (test.assert-true
             (string.eq
-              (& profile)
-              (match target
-                [(Linux) "gnu-ar-v1"]
-                [(Windows) "ms-coff-lib-v1"]))
-            "owned package archive profile")
-          (test.assert-true
-            (= (cli_svec.len (& module-names)) 2)
-            "owned module archive member count")
-          (test.assert-true
-            (string.eq
-              (cli_svec.get (& module-names) 0 "")
-              (str_cat.str-cat "module_one" (string.copy (& extension))))
-            "first owned module member name")
-          (test.assert-true
-            (string.eq
-              (cli_svec.get (& module-names) 1 "")
-              (str_cat.str-cat "module_two" (string.copy (& extension))))
-            "second owned module member name")
-          (test.assert-true
-            (string.is-string-prefix-at (& first-module) "!<arch>\n" 0)
-            "owned module archive header")
-          (test.assert-true
-            (string.eq (& first-module) (& second-module))
-            "owned module archive bytes are deterministic")
-          (test.assert-true
-            (and
-              (string.contains (& first-module) "module_one_export")
-              (string.contains (& first-module) "module_two_export"))
-            "owned module archive exports")
-          (source-tool-archive-test-env-ok
-            (fs.try-remove-file-if-exists (& asm-path))
-            "remove package asm fixture")
-          (source-tool-archive-test-env-ok
-            (fs.try-remove-file-if-exists (& obj-path))
-            "remove package object fixture")
-          (source-tool-archive-test-env-ok
-            (fs.try-remove-file-if-exists (& archive-one))
-            "remove first package archive")
-          (source-tool-archive-test-env-ok
-            (fs.try-remove-file-if-exists (& archive-two))
-            "remove second package archive")
-          (source-tool-archive-test-env-ok
-            (fs.try-remove-file-if-exists (& module-file-one))
-            "remove first module fixture")
-          (source-tool-archive-test-env-ok
-            (fs.try-remove-file-if-exists (& module-file-two))
-            "remove second module fixture")
-          (source-tool-archive-test-env-ok
-            (fs.try-remove-file-if-exists (& module-archive-one))
-            "remove first module archive")
-          (source-tool-archive-test-env-ok
-            (fs.try-remove-file-if-exists (& module-archive-two))
-            "remove second module archive")
-          (source-tool-archive-test-env-ok
-            (fs.try-remove-dir-if-exists (& module-dir))
-            "remove module archive dir")
-          (source-tool-archive-test-env-ok
-            (fs.try-remove-dir-if-exists (& dir))
-            "remove target archive dir")
-          unit)))
+              (& first)
+              (&
+                (source-tool-archive-test-replace
+                  other
+                  "fedcba9876543210"
+                  "0123456789abcdef")))
+            "only the digest differs between two builds"))
+        (test.assert-true
+          (not (string.contains (& empty) "__tl_"))
+          "an empty archive has no identity")))
+    (source-tool-archive-test-env-ok
+      (fs.try-remove-file-if-exists (& path))
+      "remove module archive")
     (source-tool-archive-test-env-ok
       (fs.try-remove-dir-if-exists (& root))
       "remove archive root")))
 
-;; An unknown Windows archiver override in spaced paths cannot affect owned
-;; archive production, which never resolves or executes an archiver.
+;; A stamped object is the object assembled with the final name, the COFF
+;; section checksum included. A module without its build reference must not be
+;; archived.
+(define (source-tool-stamp-test-object
+  [target : be_state.CompilerBackendTarget]
+  [symbols : (& cli_svec.Vec)]) : archive_object.Object
+  (match (object_identity.member
+    target
+    "module.o"
+    (& (cli_svec.new))
+    symbols
+    archive.max-archive-bytes)
+    [(Ok member) member.object]
+    [(Err message) (io.panic message)]))
+
 (test
-  source-tool-windows-poisoned-archiver-independent
-  (let
-    [name : String "TYPELISP_WINDOWS_LIB"]
-    [saved : env.EnvMaybeString (env.get (& name))]
-    [root : String
-      (match (fs.try-create-temp-dir "typelisp poisoned archive")
-        [(OkIoString path) path]
-        [(ErrIoString error) (io.panic (io.error-message error))])]
-    [poison : String
-      (str_cat.str-cat
-        (string.copy (& root))
-        "/missing tools/unknown archiver.exe")]
-    [extension : String ".obj"]
-    [member-name : String
-      (str_cat.str-cat "000_owned_windows_member" extension)]
-    [asm-path : String (fs.path-join (& root) "owned windows input.s")]
-    [obj-path : String (fs.path-join (& root) "owned windows object.out")]
-    [archive-one : String
-      (fs.path-join (& root) "first owned windows archive.lib")]
-    [archive-two : String
-      (fs.path-join (& root) "second owned windows archive.lib")]
-    (source-tool-archive-test-write
-      (& asm-path)
-      ".text\n.globl owned_windows_export\nowned_windows_export:\n  ret\n")
-    (test.assert-true
-      (env.unset! (& name))
-      "unset Windows library override for clean archive")
+  source-tool-stamped-object-identity
+  (for [windows? (array false true)]
     (let
-      [clean : String
-        (source-tool-archive-test-package
+      [target : be_state.CompilerBackendTarget
+        (if windows?
           Windows
-          (& member-name)
-          (& asm-path)
-          (& obj-path)
-          (& archive-one))]
+          Linux)]
+      [pending : cli_svec.Vec (cli_svec.new)]
+      [final : cli_svec.Vec (cli_svec.new)]
+      [_push (cli_svec.push-ref! (&mut pending) "__tl_pkg_build_a_....")]
+      [_push-final (cli_svec.push-ref! (&mut final) "__tl_pkg_build_a_0123")]
+      [object (source-tool-stamp-test-object target (& pending))]
+      [expected (source-tool-stamp-test-object target (& final))]
+      (match (object_identity.stamp!
+        (&mut object)
+        target
+        "__tl_pkg_build_a_...."
+        "__tl_pkg_build_a_0123")
+        [(Ok _) unit]
+        [(Err why) (test.assert-true false why)])
       (test.assert-true
-        (env.set! (& name) (& poison))
-        "set poisoned Windows library override")
-      (let
-        [poisoned : String
-          (source-tool-archive-test-package
-            Windows
-            (& member-name)
-            (& asm-path)
-            (& obj-path)
-            (& archive-two))]
-        (match saved
-          [(EnvSomeString value)
-            (test.assert-true
-              (env.set! (& name) (& value))
-              "restore Windows library override")]
-          [(EnvNoString)
-            (test.assert-true
-              (env.unset! (& name))
-              "remove Windows library override")])
-        (test.assert-true
-          (string.is-string-prefix-at (& clean) "!<arch>\n" 0)
-          "clean Windows archive header")
-        (test.assert-true
-          (string.is-string-prefix-at (& poisoned) "!<arch>\n" 0)
-          "poisoned Windows archive header")
-        (test.assert-true
-          (string.eq (& clean) (& poisoned))
-          "Windows archive bytes ignore TYPELISP_WINDOWS_LIB")
-        (test.assert-true
-          (string.contains (& poisoned) (& member-name))
-          "poisoned Windows archive member name")
-        (test.assert-true
-          (string.contains (& poisoned) "owned_windows_export")
-          "poisoned Windows archive export")
-        (source-tool-archive-test-env-ok
-          (fs.try-remove-file-if-exists (& asm-path))
-          "remove poisoned fixture")
-        (source-tool-archive-test-env-ok
-          (fs.try-remove-file-if-exists (& obj-path))
-          "remove poisoned object")
-        (source-tool-archive-test-env-ok
-          (fs.try-remove-file-if-exists (& archive-one))
-          "remove clean Windows archive")
-        (source-tool-archive-test-env-ok
-          (fs.try-remove-file-if-exists (& archive-two))
-          "remove poisoned Windows archive")
-        (source-tool-archive-test-env-ok
-          (fs.try-remove-dir-if-exists (& root))
-          "remove poisoned archive root")))))
+        (string.eq (& object.bytes) (& expected.bytes))
+        "a stamped object equals one assembled with the final name")
+      ;; No reference at all, and one that names a build already.
+      (for [lost
+        (array
+          (source-tool-stamp-test-object target (& (cli_svec.new)))
+          expected)]
+        (match (object_identity.stamp!
+          (&mut lost)
+          target
+          "__tl_pkg_build_a_...."
+          "__tl_pkg_build_a_0123")
+          [(Ok _) (test.assert-true false "accepted a missing identity")]
+          [(Err _) unit])))))
+
+;; A module with BSS zeroed bytes and DATA that needs the build SYMBOL.
+(define (source-tool-stamp-test-module
+  [target : be_state.CompilerBackendTarget]
+  [bss : i64]
+  [data : (& str)]
+  [symbol : (& str)]) : archive_object.Object
+  (let
+    [reference
+      (match target
+        [(Linux)
+          (str_cat.str-cat
+            ".section .rodata.tl_pkg_ref,\"a\"\n.p2align 2\n.long "
+            symbol
+            "-.\n")]
+        [(Windows)
+          (str_cat.str-cat
+            ".section .drectve,\"yn\"\n.ascii \" /INCLUDE:"
+            symbol
+            " \"\n")])]
+    [text
+      (str_cat.str-cat
+        ".bss\n.globl table\ntable:\n.zero "
+        (string.int->string bss)
+        "\n.data\n"
+        data
+        reference)]
+    (match (build_run.source-tool-assemble-archive-member-text
+      target
+      "module.o"
+      "module.s"
+      (& text))
+      [(Ok member) member.object]
+      [(Err message) (io.panic message)])))
+
+;; Only the reference is stamped, not user data or a longer symbol with the
+;; same text, and only its COFF section gets a new checksum: `.bss` has no
+;; file bytes, whatever its size.
+(test
+  source-tool-stamp-leaves-user-data
+  (for [windows? (array false true)]
+    (for [bss : i64 (array (ann 0 : i64) 2400 524288)]
+      (for [data
+        (array
+          ""
+          ".ascii \":__tl_pkg_build_a_.... \"\n.asciz \"__tl_pkg_build_a_....\"\n"
+          ".globl __tl_pkg_build_a_...._x\n__tl_pkg_build_a_...._x:\n.byte 0\n")]
+        (let
+          [target : be_state.CompilerBackendTarget
+            (if windows?
+              Windows
+              Linux)]
+          [object
+            (source-tool-stamp-test-module
+              target
+              bss
+              (& data)
+              "__tl_pkg_build_a_....")]
+          [expected
+            (source-tool-stamp-test-module
+              target
+              bss
+              (& data)
+              "__tl_pkg_build_a_0123")]
+          (match (object_identity.stamp!
+            (&mut object)
+            target
+            "__tl_pkg_build_a_...."
+            "__tl_pkg_build_a_0123")
+            [(Ok _) unit]
+            [(Err why) (test.assert-true false why)])
+          (test.assert-true
+            (string.eq (& object.bytes) (& expected.bytes))
+            "a stamped module equals one assembled with the final name"))))))
 
 (define (assert-archive-member-errors [target : be_state.CompilerBackendTarget]) : unit
   (match (build_run.source-tool-assemble-archive-member-text
