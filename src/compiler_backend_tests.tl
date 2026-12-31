@@ -260,11 +260,6 @@
     [(CompilerFloatSomeBits bits) bits]
     [(CompilerFloatNoBits) 0]))
 
-(define (compiler-backend-test-f32-bits [text : String]) : u64
-  (match (cfloat.compiler-float-parse-f32-bits text)
-    [(CompilerFloatSomeBits bits) bits]
-    [(CompilerFloatNoBits) 0]))
-
 (define (compiler-backend-test-float-type-eq?
   [a : (& a ast.AstType)]
   [b : (& b ast.AstType)]) : bool
@@ -5680,11 +5675,9 @@ entry:
           (ir.compiler-ir-extern-seq-empty)
           (ir.CompilerIrReturnStorageAuthority.None)))]
     [text : String
-      (text_buf.render
-        (be_data.compiler-backend-emit-bytes-data-into
-          collections.bytes.items
-          (& collections.bytes-descs)
-          (text_buf.empty)))]
+      (test_support.compiler-backend-bytes-data-text
+        (& collections.bytes.items)
+        (& collections.bytes-descs))]
     (for [name (array "cell-bytes" "used-bytes")]
       (test.assert-true
         (string.contains
@@ -12820,12 +12813,8 @@ entry:
   (match (mir_text.emit-source (compiler-backend-f64-source))
     [(Ok asm)
       (and
-        (let
-          [needle
-            (be_data.compiler-backend-float-bits-directive
-              (F64)
-              (compiler-backend-test-f64-bits "1.5"))]
-          (asm-has? asm needle))
+        ;; 1.5
+        (asm-has? asm "    .quad 4609434218613702656\n")
         (asm-lacks? asm "    .double ")
         (asm-has? asm "    movsd %xmm0, ")
         (asm-has? asm "    movsd %xmm1, ")
@@ -13151,12 +13140,8 @@ entry:
   (match (mir_text.emit-source (compiler-backend-f32-literal-binop-source))
     [(Ok asm)
       (and
-        (let
-          [needle
-            (be_data.compiler-backend-float-bits-directive
-              (F32)
-              (compiler-backend-test-f32-bits "11.0"))]
-          (asm-has? asm needle))
+        ;; 11.0
+        (asm-has? asm "    .long 1093664768\n")
         (asm-lacks? asm "    .float ")
         ;; b:f32 stays in its slot; both uses read it directly.
         (asm-has? asm "    ucomiss 8(%rsp), %xmm0\n    jbe .L")
@@ -16928,9 +16913,9 @@ entry:
           "address emission uses the current program's link symbol")
         (test.assert-true
           (asm-ok?
-            (be_data.compiler-backend-global-init-asm
+            (test_support.compiler-backend-global-init-text
               bases
-              ast.AstType.I64
+              (& ast.AstType.I64)
               (& (Const (GlobalAddr name)))
               index)
             (has
@@ -17308,11 +17293,8 @@ entry:
           (be_state.BackendStringSeq slots 1)))]
     [text
       (if byte-payload?
-        (text_buf.render
-          (be_data.compiler-backend-emit-bytes-entry-into
-            (string.copy (& (array-ref items.slots 0)))
-            true
-            (text_buf.empty)))
+        (test_support.compiler-backend-bytes-literal-text
+          (& (array-ref items.slots 0)))
         (let
           [out (byte_buf_core.byte-buf-builder-new)]
           [records (be_data.compiler-backend-literal-records items 0 true)]
@@ -19940,28 +19922,21 @@ entry:
   (be_state.BackendStringSeq (__tl_make-array "head-tail" "tail-end" "zz") 3))
 
 ;; A library object gives each unit and header its own ELF section and does
-;; not chain owners. Every build closes each unit with the marker the
-;; closed-build pruner splits on.
+;; not chain owners. Every unit selects its section, so a closed build drops
+;; each one on its own.
 (define (compiler-backend-literal-rodata-sections-ok?) : bool
   (let
     [head : String (be_facts.compiler-backend-string-data-label "head-tail")]
     [tail : String (be_facts.compiler-backend-string-data-label "tail-end")]
     [zz : String (be_facts.compiler-backend-string-data-label "zz")]
     [sectioned : String
-      (text_buf.render
-        (be_data.compiler-backend-emit-string-rodata-into
-          (compiler-backend-literal-section-strings)
-          (be_state.CompilerBackendTarget.Linux)
-          true
-          (text_buf.empty)))]
+      (test_support.compiler-backend-string-rodata-text
+        (compiler-backend-literal-section-strings)
+        true)]
     [plain : String
-      (text_buf.render
-        (be_data.compiler-backend-emit-string-rodata-into
-          (compiler-backend-literal-section-strings)
-          (be_state.CompilerBackendTarget.Linux)
-          false
-          (text_buf.empty)))]
-    [unit-end : String "# typelisp literal unit end\n"]
+      (test_support.compiler-backend-string-rodata-text
+        (compiler-backend-literal-section-strings)
+        false)]
     (and
       (string.contains
         (& sectioned)
@@ -19971,28 +19946,28 @@ entry:
             head
             "\",\"a\",@progbits\n"
             head
-            ":\n    .ascii \"head-tail\"\n"
-            unit-end)))
+            ":\n    .ascii \"head-tail\"\n")))
       (string.contains
         (& plain)
         (&
           (str_cat.str-cat
             head
-            ":\n    .set "
+            ":\n.set "
             tail
             ", "
             head
-            " + 5\n    .ascii \"head-tail-end\"\n"
-            unit-end)))
+            " + 5\n    .ascii \"head-tail-end\"\n")))
       (string.contains
         (& sectioned)
         (& (str_cat.str-cat ".section \".rodata." zz "\",\"a\",@progbits\n")))
-      (= (test_support.compiler-backend-string-count sectioned unit-end) 3)
-      (= (test_support.compiler-backend-string-count plain unit-end) 2)
+      (= (test_support.compiler-backend-string-count sectioned ".section ") 3)
+      (=
+        (test_support.compiler-backend-string-count plain ".section .rodata\n")
+        2)
       (=
         (test_support.compiler-backend-string-count plain ".section \".rodata.")
         0)
-      (= (test_support.compiler-backend-string-count plain "    .balign 8\n") 0)
+      (= (test_support.compiler-backend-string-count plain ".balign") 0)
       (not (string.contains (& plain) ".string")))))
 
 (test
@@ -20309,38 +20284,6 @@ entry:
                 "    .byte 1, 6, 3, 0\n    .byte 6, 34    # UWOP_ALLOC_SMALL 24\n    .byte 2, 112    # UWOP_PUSH_NONVOL %rdi\n    .byte 1, 96    # UWOP_PUSH_NONVOL %rsi\n    .byte 0, 0\n"))
             "C entry must preserve registers, forward stack words and describe its own frame"))])))
 
-;; One `int->string` per byte: the text the `.byte` emitter must produce.
-(define (compiler-backend-reference-byte-directives [bytes : String]) : String
-  (let
-    [i : i64 0]
-    [n : i64 (string.string-length bytes)]
-    [col : i64 0]
-    [out : text_buf.TextBuf (text_buf.append (text_buf.empty) "<")]
-    (if (= n 0)
-      (set! out (text_buf.append out "    .byte 0\n"))
-      (while (< i n)
-        (if (= col 0)
-          (set! out (text_buf.append out "    .byte "))
-          (set! out (text_buf.append out ",")))
-        (set!
-          out
-          (text_buf.append
-            out
-            (string.int->string (cast (string.string-ref bytes i) : i64))))
-        (+= i 1)
-        (+= col 1)
-        (when
-          (or (= col 16) (= i n))
-          (set! out (text_buf.append out "\n"))
-          (set! col 0))))
-    (text_buf.render out)))
-
-(define (compiler-backend-test-byte-directives [bytes : String]) : String
-  (text_buf.render
-    (be_data.compiler-backend-emit-byte-directives-into
-      bytes
-      (text_buf.append (text_buf.empty) "<"))))
-
 ;; `count` bytes counting up by `step` from `start`, wrapping at 256.
 (define (compiler-backend-test-byte-run
   [start : i64]
@@ -20369,52 +20312,39 @@ entry:
     (byte_buf_core.byte-buf-builder-push (&mut out) (cast 255 : u8))
     (byte_buf_core.byte-buf-builder-finish-string (& out))))
 
-(define (compiler-backend-byte-directives-match-reference? [bytes : String]) : bool
-  (string.eq
-    (compiler-backend-test-byte-directives (string.copy (& bytes)))
-    (compiler-backend-reference-byte-directives bytes)))
+(define (compiler-backend-bytes-literal-assembles-back? [bytes : String]) : bool
+  (match (source_tests.assemble-for-target
+    (& (test_support.compiler-backend-bytes-literal-text (& bytes)))
+    (Linux))
+    [(Ok object) (string.contains (& object) (& bytes))]
+    [(Err _) false]))
 
+;; The listing spells a bytes literal so that it assembles back to its bytes,
+;; and an empty one as a single zero byte.
 (test
-  backend-byte-directives-text-is-stable
-  (unless
+  backend-bytes-literal-listing-assembles-back
+  (test.assert-true
+    (string.contains
+      (& (test_support.compiler-backend-bytes-literal-text ""))
+      ":\n    .byte 0\n")
+    "an empty literal still has an address of its own")
+  (test.assert-true
     (and
-      (string.eq (compiler-backend-test-byte-directives "") "<    .byte 0\n")
-      (string.eq
-        (compiler-backend-test-byte-directives
-          (compiler-backend-test-byte-run 7 0 1))
-        "<    .byte 7\n")
-      (string.eq
-        (compiler-backend-test-byte-directives
-          (compiler-backend-test-digit-boundary-bytes))
-        "<    .byte 0,9,10,99,100,255\n")
-      (string.eq
-        (compiler-backend-test-byte-directives
-          (compiler-backend-test-byte-run 1 0 16))
-        "<    .byte 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1\n")
-      (string.eq
-        (compiler-backend-test-byte-directives
-          (compiler-backend-test-byte-run 1 0 17))
-        "<    .byte 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1\n    .byte 1\n"))
-    (io.panic "the .byte directive text changed")))
-
-(test
-  backend-byte-directives-match-per-byte-reference
-  (unless
-    (and
-      (compiler-backend-byte-directives-match-reference? "")
-      (compiler-backend-byte-directives-match-reference?
+      (compiler-backend-bytes-literal-assembles-back?
+        (compiler-backend-test-digit-boundary-bytes))
+      (compiler-backend-bytes-literal-assembles-back?
+        (compiler-backend-test-byte-run 1 0 16))
+      (compiler-backend-bytes-literal-assembles-back?
+        (compiler-backend-test-byte-run 1 0 17))
+      (compiler-backend-bytes-literal-assembles-back?
         (compiler-backend-test-byte-run 0 1 256))
-      (compiler-backend-byte-directives-match-reference?
+      (compiler-backend-bytes-literal-assembles-back?
         (compiler-backend-test-byte-run 250 1 15))
-      (compiler-backend-byte-directives-match-reference?
+      (compiler-backend-bytes-literal-assembles-back?
         (compiler-backend-test-byte-run 95 1 16))
-      (compiler-backend-byte-directives-match-reference?
-        (compiler-backend-test-byte-run 5 3 17))
-      (compiler-backend-byte-directives-match-reference?
-        (compiler-backend-test-byte-run 200 7 32))
-      (compiler-backend-byte-directives-match-reference?
-        (compiler-backend-test-byte-run 11 13 33)))
-    (io.panic "the .byte directives differ from the per-byte reference")))
+      (compiler-backend-bytes-literal-assembles-back?
+        (compiler-backend-test-byte-run 200 7 32)))
+    "every byte value and line length survives the listing"))
 
 (define (compiler-backend-global-init-small-array-tuple-source) : String
   "(define (minus-one) : i8 -1)

@@ -11,7 +11,6 @@
 (import compiler_abi)
 (import compiler_regalloc)
 (import compiler_profile_state as profile_state)
-(import stdlib.text_buf)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as backend_string_i64_map)
 (import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
@@ -219,82 +218,6 @@
             type-segment-bases
             inner)))]
     [_ false]))
-
-(define (compiler-backend-octal-digit [n : i64]) : String
-  (cond
-    [(= n 0) "0"]
-    [(= n 1) "1"]
-    [(= n 2) "2"]
-    [(= n 3) "3"]
-    [(= n 4) "4"]
-    [(= n 5) "5"]
-    [(= n 6) "6"]
-    [else "7"]))
-
-(define (compiler-backend-octal-escape [n : i64]) : String
-  (str_cat.str-cat
-    "\\"
-    (compiler-backend-octal-digit (/ n 64))
-    (compiler-backend-octal-digit (% (/ n 8) 8))
-    (compiler-backend-octal-digit (% n 8))))
-
-(define (compiler-backend-escape-string-byte
-  [text : (& text str)]
-  [idx : i64]
-  [c : char]) : String
-  (cond
-    [(= c '"') "\\\""]
-    [(= c '\\') "\\\\"]
-    [(= c '\n') "\\n"]
-    [(= c '\t') "\\t"]
-    [(= c '\r') "\\r"]
-    [(and (>= c ' ') (<= c '~')) (string.substring text idx 1)]
-    [else
-      (compiler-backend-octal-escape (be_state.compiler-backend-char-code c))]))
-
-(define (compiler-backend-string-byte-raw? [c : char]) : bool
-  (cond
-    [(= c '"') false]
-    [(= c '\\') false]
-    [(< c ' ') false]
-    [(> c '~') false]
-    [else true]))
-
-(define (compiler-backend-escape-string [text : String]) : String
-  (let
-    [i : i64 0]
-    [n : i64 (string.string-length text)]
-    [buf : text_buf.TextBuf (text_buf.empty)]
-    [start : i64 0]
-    [escaped : bool false]
-    (while (< i n)
-      (let
-        [c : char (string.string-ref text i)]
-        (if (compiler-backend-string-byte-raw? c)
-          (+= i 1)
-          (begin
-            (if (< start i)
-              (set!
-                buf
-                (text_buf.append buf (string.substring text start (- i start))))
-              unit)
-            (set!
-              buf
-              (text_buf.append
-                buf
-                (compiler-backend-escape-string-byte text i c)))
-            (+= i 1)
-            (set! start i)
-            (set! escaped true)))))
-    (if escaped
-      (begin
-        (if (< start n)
-          (set!
-            buf
-            (text_buf.append buf (string.substring text start (- n start))))
-          unit)
-        (text_buf.render buf))
-      text)))
 
 (define (compiler-backend-string-data-label [text : (& text str)]) : String
   (str_cat.str-cat
