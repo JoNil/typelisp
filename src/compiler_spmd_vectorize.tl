@@ -114,6 +114,16 @@
 (import (vector.vector Access core) as access_vec)
 (import (vector.vector Loaded core) as loaded_vec)
 
+;; The packed operation X OP Y of the gang, whose result is VAR.
+(defstruct Computed
+  (op ir.CompilerIrBinOp)
+  (x ir.CompilerIrValue)
+  (y ir.CompilerIrValue)
+  (ty ast.AstType)
+  (var i64))
+
+(import (vector.vector Computed core) as computed_vec)
+
 ;; WHY is the first reason to give up, or empty. MASKED says that the body branches.
 ;; MASKS, YES and NO have the lanes that run each block and that leave it by its first
 ;; and second successor; `No` stands for all lanes. DOMS and POSTDOMS have a bit per
@@ -129,6 +139,7 @@
   (checks check_vec.Vec)
   (accesses access_vec.Vec)
   (loads loaded_vec.Vec)
+  (computed computed_vec.Vec)
   (saved ir.CompilerIrInstrBuilder)
   (guards checked.GuardedArrays)
   (body ir.CompilerIrInstrBuilder)
@@ -1025,9 +1036,39 @@
     [(CheckedActiveLaneExpansion) (ir.compiler-ir-binop-shift? op)]
     [_ false]))
 
+;; X OP Y in every lane. It has no effect, and the gang is one straight run of code, so
+;; an equal operation before it serves, whatever lanes ran there.
+(define (packed!
+  [g : (&mut Gangs)]
+  [op : (& ir.CompilerIrBinOp)]
+  [x : ir.CompilerIrValue]
+  [y : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]) : ir.CompilerIrValue
+  (begin
+    (for [i (iterator.range 0 g.computed.len)]
+      (let
+        [old : Computed (array-ref g.computed.slots i)]
+        (when
+          (and
+            (string.eq
+              (ir.compiler-ir-binop-name (& old.op))
+              (ir.compiler-ir-binop-name op))
+            (same-value? (& old.x) (& x))
+            (same-value? (& old.y) (& y))
+            (ast.ast-type-eq? old.ty (deref ty)))
+          (return (Var old.var)))))
+    (let
+      [var : i64 (fresh-var! g)]
+      (computed_vec.push-ref!
+        (&mut g.computed)
+        (Computed (deref op) x y (deref ty) var))
+      (emit!
+        g
+        (ir.ir-instr-vector-bin-op var (deref op) x y g.lanes (deref ty)))
+      (Var var))))
+
 (define (shift!
   [g : (&mut Gangs)]
-  [dst : i64]
   [op : (& ir.CompilerIrBinOp)]
   [value : (& Fact)]
   [count : (& Fact)]
@@ -1095,16 +1136,7 @@
           (check-lanes! g bad))])
     (let
       [lanes : ir.CompilerIrValue (lanes-of! g value ty)]
-      (emit!
-        g
-        (ir.ir-instr-vector-bin-op
-          dst
-          (deref op)
-          lanes
-          amount
-          g.lanes
-          (deref ty)))
-      (Lanes (Var dst) (deref ty)))))
+      (Lanes (packed! g op lanes amount ty) (deref ty)))))
 
 (define (linear-sum!
   [g : (&mut Gangs)]
@@ -1209,9 +1241,7 @@
     (when
       (or (!= (lane-bytes (& ty)) g.bytes) (not (packed? g op (& ty))))
       (return (unsupported! g "an operation without a packed form")))
-    (when
-      (ir.compiler-ir-binop-shift? op)
-      (return (shift! g dst op a b (& ty))))
+    (when (ir.compiler-ir-binop-shift? op) (return (shift! g op a b (& ty))))
     (let
       [x : ir.CompilerIrValue (lanes-of! g a (& ty))]
       [y : ir.CompilerIrValue (lanes-of! g b (& ty))]
@@ -1219,9 +1249,7 @@
         (begin
           (emit! g (ir.ir-instr-vector-compare dst (deref op) x y g.lanes ty))
           (Mask (Var dst)))
-        (begin
-          (emit! g (ir.ir-instr-vector-bin-op dst (deref op) x y g.lanes ty))
-          (Lanes (Var dst) ty))))))
+        (Lanes (packed! g op x y (& ty)) ty)))))
 
 ;; The element at INDEX of DATA, which is the same in every lane. The guard compares
 ;; the index, so the load may run before the loop if every iteration makes it.
@@ -1488,6 +1516,7 @@
 (define (gang-body! [g : (&mut Gangs)] [entry : ir.CompilerIrMaybeValue]) : unit
   (set! g.facts (__tl_make-array Fact g.loop.next-var))
   (set! g.loads (loaded_vec.new))
+  (set! g.computed (computed_vec.new))
   (set! g.saved (ir.compiler-ir-instr-builder-new))
   (set! g.at 0)
   (for [block (iterator.range 1 (array-length g.loop.blocks))]
@@ -1680,6 +1709,7 @@
         (check_vec.new)
         (access_vec.new)
         (loaded_vec.new)
+        (computed_vec.new)
         (ir.compiler-ir-instr-builder-new)
         (checked.guarded-arrays-empty index 1)
         (ir.compiler-ir-instr-builder-new)
