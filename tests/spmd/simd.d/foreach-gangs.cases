@@ -318,6 +318,54 @@ file late_count.tl
     0))
 end-file
 
+file fixed_names.tl
+(import fixed_names as me)
+(define G : (Array i64 64) (make-array i64 64))
+(defmacro (element [i : Expr]) : Expr `(array-ref G ,i))
+(defmacro (put [i : Expr] [v : Expr]) : Expr `(set! (array-ref G ,i) ,v))
+(define (clear!) (:cold) : unit
+  (let [k : i64 0] (while (< k 64) (set! (array-ref G k) 0) (set! k (+ k 1)))))
+(define (local [a : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (let [l (make-array i64 64)]
+    (foreach ([i : i64 0 n]) (set! (array-ref l i) (+ (array-ref a i) (array-ref l 0))))
+    (+ (array-ref l 1) (array-ref l 39))))
+(define (global [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref G i) (+ (array-ref a i) (array-ref G 0)))))
+(define (macro-read [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref G i) (+ (array-ref a i) (element 0)))))
+(define (macro-write [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (put i (+ (array-ref a i) (array-ref G 0)))))
+(define (import-read [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref G i) (+ (array-ref a i) (array-ref me.G 0)))))
+(define (twice [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (put i (+ (array-ref G i) (array-ref a i)))
+      (set! (array-ref G i) (+ (element i) (- (array-ref a i) (array-ref a i))))
+      (set! (array-ref G i) (+ (element i) 5)))))
+(define (score) : i64 (+ (array-ref G 1) (array-ref G 39)))
+(define (check) (:cold) : i64
+  (let [a (make-array i64 64)] [k : i64 0]
+    (while (< k 64) (set! (array-ref a k) (+ k 5)) (set! k (+ k 1)))
+    (when (!= (local (& a) 40) 60) (return 1))
+    (clear!) (global (& a) 40)
+    (when (!= (score) 60) (return 2))
+    (clear!) (macro-read (& a) 40)
+    (when (!= (score) 60) (return 3))
+    (clear!) (macro-write (& a) 40)
+    (when (!= (score) 60) (return 4))
+    (clear!) (import-read (& a) 40)
+    (when (!= (score) 60) (return 5))
+    (clear!) (twice (& a) 40)
+    (when (!= (score) 60) (return 6))
+    42))
+end-file
+
+file fixed_names_main.tl
+(import fixed_names as f)
+(define (main) : i64 (f.check))
+end-file
+
 # The program of #13056.
 case foreach-gangs-let
 source {{work}}/let_i32.tl
@@ -497,3 +545,19 @@ opt 0
 mode avx2 avx512
 in asm
 contains foreach_gang_ready
+
+# A fixed array is stored to and its element 0 read in every iteration. The global has
+# several names: its own, one in a macro and one by an import. All reach one view.
+case foreach-gangs-fixed-names
+source {{work}}/fixed_names_main.tl
+do link-run
+exit 42
+
+case foreach-gangs-fixed-names-no-gang
+source {{work}}/fixed_names_main.tl
+do compile
+opt 0
+mode sse2 avx2 avx512
+in fn _tl_fixed_names_{{each}}
+each fixed_names_local fixed_names_global fixed_names_macro_read fixed_names_macro_write fixed_names_import_read
+not-contains foreach_gang_ready
