@@ -5634,8 +5634,32 @@
   (compiler-load-session-state-program-admission-ensure! state)
   (compiler-load-session-state-program-admission-record-at state key))
 
-(define (compiler-load-session-state-program-admission-record-persistent
+(define (compiler-load-cfg-env-below-floor?
+  [cfgs : (& cfgs sym_i64_env.SymI64Env)]
+  [floor : i64]) : bool
+  (match (sym_i64_env.sym-i64-view (deref cfgs))
+    [(SymI64ViewNil) true]
+    [(SymI64ViewBind key _ rest)
+      (let
+        [name-id : i64 (cfg_core.compiler-cfg-name-id key)]
+        (and
+          (cond
+            [(>= name-id 0) (< name-id floor)]
+            [(< key 0) true]
+            [else (< key floor)])
+          (compiler-load-cfg-env-below-floor? rest floor)))]))
+
+(define (compiler-load-program-cache-key-below-floor?
   [state : (& CompilerLoadSessionState)]
+  [key : (& CompilerLoadProgramCacheKey)]) : bool
+  (let
+    [floor : i64 (compiler-load-session-state-intern-floor-value state)]
+    (and
+      (< key.path-id floor)
+      (compiler-load-cfg-env-below-floor? (& key.cfgs) floor))))
+
+(define (compiler-load-session-state-program-admission-record-persistent
+  [state : (&mut CompilerLoadSessionState)]
   [key : CompilerLoadProgramCacheKey]) : bool
   (if (compiler-load-session-state-program-admission-contains? state key)
     true
@@ -5645,14 +5669,24 @@
           (unsafe
             (arena.from-raw-handle ast.node-pool-base-arena))
           (compiler-load-program-cache-key-copy key))]
-      (compiler-load-session-state-program-admission-record
-        state
-        persistent-key))))
+      [recorded : bool
+        (compiler-load-session-state-program-admission-record
+          state
+          persistent-key)]
+      (when
+        (and
+          recorded
+          (not
+            (compiler-load-program-cache-key-below-floor?
+              state
+              (& persistent-key))))
+        (compiler-load-session-state-note-persistent-interns! state))
+      recorded)))
 
 (define (compiler-load-program-admission-record-persistent
   [key : CompilerLoadProgramCacheKey]) : bool
   (compiler-load-session-state-program-admission-record-persistent
-    (& compiler-load-active-session-state)
+    (&mut compiler-load-active-session-state)
     key))
 
 ;; Refresh the session's intern floor when the bound table grew past it. A
@@ -7402,7 +7436,7 @@
     (CompilerLoadInternIdSeq slots len)))
 
 (define (compiler-load-session-state-runtime-prelude-cache-key
-  [state : (&mut CompilerLoadSessionState)]
+  [state : (& CompilerLoadSessionState)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : CompilerLoadPreludeCacheKey
   (compiler-load-session-state-note-configured-stdlib-roots! state stdlib-roots)
@@ -7416,15 +7450,13 @@
         effective-roots
         0
         (svec.len (& effective-roots)))]
-    [_persist-root-ids : unit
-      (compiler-load-session-state-note-persistent-interns! state)]
     (CompilerLoadPreludeCacheKey root-ids cfgs)))
 
 (define (compiler-load-runtime-prelude-cache-key
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : CompilerLoadPreludeCacheKey
   (compiler-load-session-state-runtime-prelude-cache-key
-    (&mut compiler-load-active-session-state)
+    (& compiler-load-active-session-state)
     stdlib-roots
     cfgs))
 
@@ -7510,31 +7542,27 @@
       (compiler-load-cfg-cache-key cfgs))))
 
 (define (compiler-load-session-state-program-cache-key-id
-  [state : (&mut CompilerLoadSessionState)]
+  [state : (& CompilerLoadSessionState)]
   [kind : CompilerLoadProgramSourceKind]
   [path-id : i64]
   [cfgs : sym_i64_env.SymI64Env]) : CompilerLoadProgramCacheKey
-  (let
-    [_persist-path-id : unit
-      (compiler-load-session-state-note-persistent-interns! state)]
-    ;; Who may write what changes during a session, with a manifest below a root.
-    (CompilerLoadProgramCacheKey
-      kind
-      path-id
-      (match kind
-        [(CompilerLoadProgramEmbedded) cfgs]
-        [_
-          (compiler-load-source-parse-cfgs
-            (& (deref state))
-            (& (ci.intern-str path-id))
-            cfgs)]))))
+  ;; Who may write what changes during a session, with a manifest below a root.
+  ;; Lookup-only key construction must not raise `intern-floor`; cache and
+  ;; admission stores persist their keys' intern IDs when writing.
+  (CompilerLoadProgramCacheKey
+    kind
+    path-id
+    (match kind
+      [(CompilerLoadProgramEmbedded) cfgs]
+      [_
+        (compiler-load-source-parse-cfgs state (& (ci.intern-str path-id)) cfgs)])))
 
 (define (compiler-load-program-cache-key-id
   [kind : CompilerLoadProgramSourceKind]
   [path-id : i64]
   [cfgs : sym_i64_env.SymI64Env]) : CompilerLoadProgramCacheKey
   (compiler-load-session-state-program-cache-key-id
-    (&mut compiler-load-active-session-state)
+    (& compiler-load-active-session-state)
     kind
     path-id
     cfgs))
@@ -17887,7 +17915,7 @@
     parsed))
 
 (define (compiler-load-parse-file-diagnostic-admit-only-with-pools
-  [load-state : (& CompilerLoadSessionState)]
+  [load-state : (&mut CompilerLoadSessionState)]
   [key : CompilerLoadProgramCacheKey]
   [path : String]
   [cfgs : sym_i64_env.SymI64Env]

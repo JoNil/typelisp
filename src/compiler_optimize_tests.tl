@@ -12289,9 +12289,9 @@
       "phi_pre refuses when active live GP pressure exceeds 8")))
 
 (test
-  c179-phi-pre-fallthrough-and-fault-addr-guards
-  ;; Regression 1: empty fallthrough missing predecessor (no explicit terminator)
-  ;; materializes directly into the fallthrough block and verifies cleanly.
+  c179-phi-pre-forward-and-fault-addr-guards
+  ;; Regression 1: a missing predecessor that only jumps materializes directly
+  ;; into that block and verifies cleanly.
   (let
     [empty-ft : ir.CompilerIrBlockList
       (opt-c179-run-phi-pre
@@ -12305,6 +12305,7 @@
            %6 = load %5 : i64
            jump join
          right:
+           jump join
          join:
            %7 = phi [%1, left], [%2, right] : i64
            %8 = mul %7, 56 : i64
@@ -12314,17 +12315,17 @@
     (test.assert-i64-eq
       (opt-c179-count-block-loads (& empty-ft) "right")
       1
-      "phi_pre materializes load into empty fallthrough predecessor")
+      "phi_pre materializes load into jump-only predecessor")
     (test.assert-i64-eq
       (opt-c179-count-block-loads (& empty-ft) "join")
       0
-      "phi_pre eliminates join load after empty fallthrough predecessor")
+      "phi_pre eliminates join load after jump-only predecessor")
     (test.assert-i64-eq
       (opt-c179-count-block-phis (& empty-ft) "join")
       3
-      "phi_pre adds companion ptr+load phis after empty fallthrough"))
-  ;; Regression 2: non-empty fallthrough missing predecessor appends
-  ;; materialization after its existing instructions and verifies cleanly.
+      "phi_pre adds companion ptr+load phis after a jump-only predecessor"))
+  ;; Regression 2: a missing predecessor with instructions of its own appends the
+  ;; materialization after them and verifies cleanly.
   (let
     [nonempty-ft : ir.CompilerIrBlockList
       (opt-c179-run-phi-pre
@@ -12339,6 +12340,7 @@
            jump join
          right:
            %11 = add %2, 1 : i64
+           jump join
          join:
            %7 = phi [%1, left], [%11, right] : i64
            %8 = mul %7, 56 : i64
@@ -12348,15 +12350,15 @@
     (test.assert-i64-eq
       (opt-c179-count-block-loads (& nonempty-ft) "right")
       1
-      "phi_pre appends load to non-empty fallthrough predecessor")
+      "phi_pre appends load to non-empty predecessor")
     (test.assert-i64-eq
       (opt-c179-count-block-loads (& nonempty-ft) "join")
       0
-      "phi_pre eliminates join load after non-empty fallthrough predecessor")
+      "phi_pre eliminates join load after non-empty predecessor")
     (test.assert-i64-eq
       (opt-c179-count-block-phis (& nonempty-ft) "join")
       3
-      "phi_pre adds companion ptr+load phis after non-empty fallthrough"))
+      "phi_pre adds companion ptr+load phis after a non-empty predecessor"))
   ;; Regression 3: faulting VectorBinOp before Load in join blocks Load PRE.
   (let
     [vdiv-guard : ir.CompilerIrBlockList
@@ -33664,10 +33666,9 @@ tailcall pos_other() : i64"))]
       42
       1)))
 
-;; Regression #1c: Fallthrough preheader (no terminator) must be recognized as
-;; a CFG edge AND receive StorePtrs AFTER its last non-terminator instruction;
-;; a second fallthrough+jump entry must refuse hoisting.
-(define (compiler-optimize-ipa-fallthrough-preheader-test) : i64
+;; Regression #1c: a preheader with instructions of its own receives StorePtrs
+;; after them and before its jump; a second entry must refuse hoisting.
+(define (compiler-optimize-ipa-busy-preheader-test) : i64
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
@@ -33690,6 +33691,7 @@ tailcall pos_other() : i64"))]
              %11 = add %3, 1 : i64
              %12 = add %4, 1 : i64
              %13 = add %5, 1 : i64
+             jump hdr
            hdr:
              %14 = call ipa_ft_worker1(%8, %9, %10, %11, %12, %13, %6, %7) : i64
              %15 = eq %14, 0 : i64
@@ -33726,6 +33728,7 @@ tailcall pos_other() : i64"))]
              jump hdr
            pre:
              %17 = add %0, 2 : i64
+             jump hdr
            hdr:
              %14 = call ipa_ft_worker2(%8, %9, %10, %11, %12, %13, %6, %7) : i64
              %15 = eq %14, 0 : i64
@@ -34073,7 +34076,7 @@ tailcall pos_other() : i64"))]
       [(not (= (compiler-optimize-tailrec-frame-self-test) 42)) 11]
       [(not (= (compiler-optimize-ipa-arg-pack-self-test) 42)) 13]
       [(not (= (compiler-optimize-ipa-switch-default-loop-entry-test) 42)) 14]
-      [(not (= (compiler-optimize-ipa-fallthrough-preheader-test) 42)) 16]
+      [(not (= (compiler-optimize-ipa-busy-preheader-test) 42)) 16]
       [(not (= (compiler-optimize-ipa-word-multidef-non-ssa-test) 42)) 17]
       [(not (= (compiler-optimize-ipa-entry-loop-header-caller-test) 42)) 18]
       [(not (= (compiler-optimize-ipa-never-return-scc-wrapper-test) 42)) 19]
@@ -37484,40 +37487,26 @@ tailcall pos_other() : i64"))]
        %9 = call panic() : unit
        return 1"))
 
-(define (opt-cfg-fallthrough-prune-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (ir.compiler-ir-instr-seq-empty))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "reachable-empty")
-      (ir.compiler-ir-instr-seq-empty))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "exit")
-      (opt-test-instrs (ir.CompilerIrInstr.Return (Some (I64 1)))))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "dead-empty")
-      (ir.compiler-ir-instr-seq-empty))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "dead-exit")
-      (opt-test-instrs (ir.CompilerIrInstr.Return (Some (I64 2)))))))
+(define (opt-cfg-dead-prune-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       jump exit
+     exit:
+       return 1
+     dead:
+       jump dead-exit
+     dead-exit:
+       return 2"))
 
-(define (opt-cfg-fallthrough-prune-ok? [blocks : ir.CompilerIrBlockList]) : bool
+(define (opt-cfg-dead-prune-ok? [blocks : ir.CompilerIrBlockList]) : bool
   (and
-    (= (ir.compiler-ir-block-list-count blocks) 3)
     (opt-block-list-has-label?
       (ir.compiler-ir-block-list-view blocks)
       (ir.compiler-ir-label "entry"))
-    (opt-block-list-has-label?
-      (ir.compiler-ir-block-list-view blocks)
-      (ir.compiler-ir-label "reachable-empty"))
-    (opt-block-list-has-label?
-      (ir.compiler-ir-block-list-view blocks)
-      (ir.compiler-ir-label "exit"))
     (not
       (opt-block-list-has-label?
         (ir.compiler-ir-block-list-view blocks)
-        (ir.compiler-ir-label "dead-empty")))
+        (ir.compiler-ir-label "dead")))
     (not
       (opt-block-list-has-label?
         (ir.compiler-ir-block-list-view blocks)
@@ -58079,18 +58068,20 @@ exit:
      }"))
 
 (test
-  preheaders-nested-fallthrough-and-multiple-latches
+  preheaders-nested-and-multiple-latches
   (opt-check-preheaders
     "function @nested(c=%0:bool) -> i64 vars 5 {
      entry:
        branch %0, outer, side
      side:
        %1 = mov 2 : i64
+       jump outer
      outer:
        %2 = phi [1, entry], [%1, side], [4, latch] : i64
        branch %0, inner, exit
      back:
        %3 = add %2, 1 : i64
+       jump inner
      inner:
        %4 = phi [%2, outer], [%3, back], [0, inner] : i64
        switch %4 base 0 [0:inner, 1:back] default latch : i64
@@ -58126,13 +58117,14 @@ exit:
      }"))
 
 (test
-  preheaders-mixed-switch-and-unreachable-fallthrough
+  preheaders-mixed-switch-and-unreachable-block
   (opt-check-preheaders
     "function @mixed(x=%0:i64, c=%1:bool) -> i64 vars 3 {
      entry:
        branch %1, first, exit
      dead:
        %2 = mov 1 : i64
+       jump first
      first:
        switch %0 base 0 [0:first, 1:second, 2:first] default second : i64
      second:
@@ -59008,15 +59000,16 @@ done:
     "the caller supplies the flag on the first entry"))
 
 (test
-  rotation-entry-fallthrough-sees-last-definition
+  rotation-entry-sees-last-definition
   (test.assert-true
     (opt-test-normalized-rotation-keeps-loop?
       (irt.func
-        "function @fallthrough(src=%0:i64, dst=%1:i64) -> unit vars 6 {
+        "function @last_def(src=%0:i64, dst=%1:i64) -> unit vars 6 {
 entry:
   %2 = mov 0 : i64
   %3 = mov true : bool
   %3 = mov false : bool
+  jump pre
 pre:
   branch %3, loop, done
 loop:
@@ -59030,7 +59023,7 @@ body:
 done:
   return
 }"))
-    "the final fallthrough instruction sets the flag to false"))
+    "the last definition before the entry sets the flag to false"))
 
 (define (compiler-optimize-loop-rotation-self-test) : i64
   (let
@@ -61483,9 +61476,9 @@ done:
             (ast.ast-node-pool-reader-type-segment-bases)
             (opt-cfg-test-function (opt-cfg-trap-path-blocks)))]
         (opt.opt-function-take-blocks! (&mut func)))]
-    [fallthrough-blocks : ir.CompilerIrBlockList
+    [dead-prune-blocks : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks
-        (ir.clone-compiler-ir-block-list (& (opt-cfg-fallthrough-prune-blocks))))]
+        (ir.clone-compiler-ir-block-list (& (opt-cfg-dead-prune-blocks))))]
     [bool-branch-result : opt.OptBlockListPassResult
       (opt-bool-branch-fuse-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -61933,7 +61926,7 @@ done:
         (opt-count-branches-blocks (ir.compiler-ir-block-list-view trap-blocks))
         1)
       (return 14))
-    (unless (opt-cfg-fallthrough-prune-ok? fallthrough-blocks) (return 15))
+    (unless (opt-cfg-dead-prune-ok? dead-prune-blocks) (return 15))
     (unless (opt-cfg-switch-successors-ok?) (return 16))
     (unless (opt-cfg-index-numbering-ok?) (return 40))
     (unless bool-branch-changed (return 17))
@@ -79355,9 +79348,7 @@ return 0" true)
     "local CSE and its fast scan recognize exact Splat/VectorBinOp/VectorCompare duplicates while keeping distinct op, lane and element-type keys"))
 
 ;; The block pass shares one CSE table pair across a function's blocks, and each
-;; block walk clears its table first (#5731). A fallthrough block ends without
-;; the terminator that would otherwise clear the table, so this is the case where
-;; a leak would show: `b1` must keep its own first `add` and fold only its
+;; block walk clears its table first (#5731): `b1` must keep its own first `add` and fold only its
 ;; duplicate, never reuse `entry`'s `%1`.
 (define (opt-cse-block-arith-count
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -79430,7 +79421,7 @@ return 0" true)
     false))
 
 (test
-  cse-tables-do-not-cross-a-fallthrough-block
+  cse-tables-do-not-cross-blocks
   (let
     [nm : bool true]
     (match (opt.optimize-block-list-for-function-pass
@@ -79445,6 +79436,7 @@ return 0" true)
         "entry:
            %1 = add %0, 1 : i64
            %4 = add %0, 1 : i64
+           jump b1
          b1:
            %2 = add %0, 1 : i64
          %3 = add %0, 1 : i64
@@ -79458,7 +79450,7 @@ return 0" true)
         (test.assert-i64-eq
           (opt-cse-block-arith-count (& blocks) "b1")
           1
-          "b1 keeps its first add: no entry reaches it from the fallthrough block")])))
+          "b1 keeps its first add: no entry reaches it from the block before")])))
 
 ;; The block-local CSE table compacts in place (#5731). Redefining `%0` drops
 ;; exactly the entries that use it, and a survivor between them still matches.
@@ -80755,8 +80747,7 @@ return 0" true)
   (let
     [structural-session : cis.InternStructuralSessionHandle
       (cis.InternStructuralSessionHandle 0)]
-    [func : ir.CompilerIrFunction
-      (opt-test-function (ir.compiler-ir-instr-seq-empty))]
+    [func : ir.CompilerIrFunction (opt-test-function (irt.instrs "return 0"))]
     [outer : opt.CompilerOptDebugScope
       (opt.compiler-opt-debug-enter! structural-session false "outer" true)]
     (opt.compiler-opt-debug-observe-function! 0 "outer" (& func))
@@ -91586,14 +91577,14 @@ exit:
           "refused unreachable multi-def function returns unchanged")])))
 
 (test
-  ssa-construct-accepts-empty-unreachable-block
+  ssa-construct-accepts-unreachable-block-without-uses
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [reps : ir.CompilerIrRepresentationIndex
       (ir.compiler-ir-representation-index-empty)]
     [multi-unreach : ir.CompilerIrFunction
       (Function
-        (opt-test-symbol "ssa_unreach_empty")
+        (opt-test-symbol "ssa_unreach_no_use")
         (ir.compiler-ir-param-seq-empty)
         (I64)
         1
@@ -91602,7 +91593,8 @@ exit:
              %0 = mov 1 : i64
              %0 = mov 2 : i64
              return %0
-           dead:")
+           dead:
+             return 1")
         Ordinary
         false)]
     [ctx : opt.OptCfgContext
@@ -91619,10 +91611,10 @@ exit:
           (match verdict
             [(Accepted) true]
             [_ false])
-          "empty unreachable block still allows multi-def SSA construction to commit")
+          "an unreachable block without uses still allows multi-def SSA construction to commit")
         (test.assert-true
           (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
-          "committed SSA function with empty unreachable block verifies")
+          "committed SSA function with an unreachable block verifies")
         (test.assert-true
           (not (opt.opt-function-eq bases (& out) (& multi-unreach)))
           "multi-def vars in reachable blocks are renamed to SSA")])))
@@ -93308,7 +93300,7 @@ return
 (test
   verifier-block-terminators
   (let
-    [cases : (Array String 9)
+    [cases : (Array String 16)
       (array
         "function @term() -> unit vars 1 {\nentry:\nreturn\n%0 = mov 1 : i64\n}"
         "function @term() -> unit vars 1 {\nentry:\n%0 = mov 1 : i64\njump exit\n%0 = mov 2 : i64\nexit:\nreturn\n}"
@@ -93318,14 +93310,25 @@ return
         "function @term() -> unit vars 1 {\nentry:\n%0 = call stop() : never\n}"
         "function @term(cb=%0:(-> never)) -> unit vars 2 {\nentry:\n%1 = call* %0() : never\n}"
         "function @term(cb=%0:(CFunc non-null (-> never))) -> unit vars 2 {\nentry:\n%1 = call_c* %0() : never\n}"
-        "function @term() -> unit vars 1 {\nentry:\n%0 = call resume() : unit\nreturn\n}")]
+        "function @term() -> unit vars 1 {\nentry:\n%0 = call resume() : unit\nreturn\n}"
+        "function @term(c=%0:bool) -> unit vars 1 {\nentry:\nbranch %0, next, exit\nnext:\nexit:\nreturn\n}"
+        "function @term() -> unit vars 0 {\nentry:\nreturn\nnext:\n}"
+        "function @term(c=%0:bool) -> unit vars 2 {\nentry:\nbranch %0, next, exit\nnext:\n%1 = mov 1 : i64\nexit:\nreturn\n}"
+        "function @term() -> unit vars 1 {\nentry:\nreturn\nnext:\n%0 = call resume() : unit\n}"
+        "function @term(c=%0:bool) -> unit vars 1 {\nentry:\nbranch %0, next, exit\nnext:\njump exit\nexit:\nreturn\n}"
+        "function @term(c=%0:bool) -> unit vars 2 {\nentry:\nbranch %0, next, exit\nnext:\n%1 = mov 1 : i64\njump exit\nexit:\nreturn\n}"
+        "function @term() -> unit vars 1 {\nentry:\nreturn\nnext:\n%0 = call stop() : never\n}")]
     (for [i (iterator.range 0 (array-length cases))]
       (let
         [func (irt.func (string.copy (array-ref cases i)))]
         [expected : String
-          (if (< i 5)
-            "optimizer verify: instruction after terminator in block entry"
-            "Ok")]
+          (cond
+            [(< i 5)
+              "optimizer verify: instruction after terminator in block entry"]
+            [(or (= i 9) (= i 10)) "optimizer verify: empty block next"]
+            [(or (= i 11) (= i 12))
+              "optimizer verify: no terminator at the end of block next"]
+            [else "Ok"])]
         [final : opt.ResultCompilerOptimizeVerify
           (opt.opt-verify-final-function (& func))]
         [ssa : opt.ResultCompilerOptimizeVerify
@@ -104306,10 +104309,11 @@ i0.cont:
     [(PredicatedStore _) 46]
     [(VectorShuffle _) 47]
     [(SpmdCall _) 48]
-    [(Lend _ _ _) 49]))
+    [(Lend _ _ _) 49]
+    [(VectorConvert _) 50]))
 
 (define opt-reach-test-opcode-count : i64
-  50)
+  51)
 
 (define (opt-reach-test-symbol [n : i64]) : i64
   (opt-test-symbol (str_cat.str-cat "reach_f" (string.int->string n))))
@@ -104495,6 +104499,14 @@ i0.cont:
                 (opt-reach-test-value only 0)
                 (opt-reach-test-value only 1)
                 4)
+              (ir.ir-instr-vector-convert
+                9
+                (opt-reach-test-value only 0)
+                (Some (opt-reach-test-value only 1))
+                0
+                4
+                (I64)
+                (I32))
               (ir.CompilerIrInstr.CpuId
                 9
                 (opt-reach-test-value only 0)
@@ -111223,7 +111235,7 @@ other:
         "duplicate wide label resolves to first occurrence"))))
 
 (test
-  c361-cfg-index-switch-and-fallthrough-csr-parity
+  c361-cfg-index-switch-csr-parity
   ;; Large switch (>= 16 cases with duplicates and default-matching case) in
   ;; both full-scan and tail-only modes preserves default-then-case order.
   (let
@@ -111297,9 +111309,8 @@ other:
             (cast (array-ref tail.succs.edges e) : i64)
             (cast (array-ref full.succs.edges e) : i64)
             "tail-only switch CSR matches full-scan edge order")))))
-  ;; Mid-block terminator followed by non-terminator still falls through to
-  ;; next-label (matching opt-cfg-instr-seq-can-fallthrough?) and records
-  ;; post-terminator-block.
+  ;; A mid-block terminator followed by a non-terminator keeps its own edge, adds
+  ;; none to the next block, and marks the block malformed.
   (let
     [malformed : ir.CompilerIrBlockList
       (irt.blocks
@@ -111313,19 +111324,33 @@ other:
     [index : opt.OptCfgIndex (opt.opt-cfg-index-build (& malformed))]
     (test.assert-true
       (> (array-ref index.post-terminator-state 0) 0)
-      "mid-block terminator records post-terminator-block")
+      "mid-block terminator records the malformed block")
     (test.assert-i64-eq
       (cast (array-ref index.succs.offsets 1) : i64)
-      2
-      "mid-block jump followed by non-terminator keeps both jump and fallthrough edges")
+      1
+      "a block falls through to no other block")
     (test.assert-i64-eq
       (cast (array-ref index.succs.edges 0) : i64)
       2
-      "explicit jump target recorded first")
-    (test.assert-i64-eq
-      (cast (array-ref index.succs.edges 1) : i64)
-      1
-      "fallthrough to next block recorded when last instr is non-terminator")))
+      "explicit jump target recorded"))
+  ;; A tail-only build does not record malformed blocks, so its index makes the
+  ;; verifier scan the blocks.
+  (let
+    [open : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           branch %0, body, exit
+         body:
+           %1 = mov 1 : i64
+         exit:
+           return 3")]
+    (test.assert-true
+      (match (opt.opt-verify-structure
+        (& (opt.opt-cfg-index-build-tail-only (& open)))
+        (& open))
+        [(Ok) false]
+        [(Err _) true])
+      "the verifier rejects an open block on a tail-only index")))
 
 (define (c361-first-block-instr-at
   [func : (& ir.CompilerIrFunction)]

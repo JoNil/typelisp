@@ -9140,6 +9140,27 @@
                 (compiler_load.compiler-package-acquire-local-manifests
                   (& manifest-path)
                   (& manifest))]
+              ;; Match build-package-admitted-dep-node: every admitted
+              ;; dependency manifest leaves the stdlib to the root package,
+              ;; including one the open document does not import.
+              [_stdlib-root-check : unit
+                (for [index (iterator.range 1 (array-length manifests))]
+                  (match (& (array-ref manifests index).value)
+                    [(Admitted dependency)
+                      (when
+                        (compiler_load.compiler-pkg-settings-stdlib-root?
+                          (& dependency.settings))
+                        (return
+                          (Err
+                            (compiler_load.compiler-pkg-dependency-stdlib-root-diagnostic
+                              (& (array-ref manifests index).path)
+                              (& dependency)))))]
+                    [_ unit]))]
+              [settled-manifests : (__tl_dyn-array
+                compiler_load.CompilerPackageManifestInput)
+                (build_run_core.source-tool-settle-package-route!
+                  (&mut options)
+                  manifests)]
               [check-config : compiler_check_core.CompilerCheckPackageConfig
                 (compiler_check_core.compiler-check-package-config
                   (lsp-resolved-cfgs (& resolved.values))
@@ -9148,7 +9169,7 @@
                       (& resolved.values.target))
                     (& options.cfgs)
                     options.debug)
-                  (lsp_svec.clone-vec (& resolved.stdlib-bindings)))]
+                  (lsp_svec.clone-vec (& options.stdlib-roots)))]
               (set!
                 check-config.graph.disable-debug
                 (and options.has-debug (not options.debug)))
@@ -9161,7 +9182,7 @@
                       (& resolved.values.profile))
                     check-config
                     options.paths
-                    manifests)]
+                    settled-manifests)]
                 (Ok
                   resolved
                   project

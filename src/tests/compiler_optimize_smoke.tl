@@ -3418,7 +3418,7 @@
      }"))
 
 (test
-  join-select-empty-fallthrough
+  join-select-jump-only-join
   (let
     [func
       (irt.func
@@ -3428,6 +3428,7 @@
          arm:
            jump join
          join:
+           jump dispatch
          dispatch:
            %2 = lt %0, 0 : i64
            branch %2, a, b
@@ -3451,7 +3452,7 @@
           (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& out)))
           1)
         1
-        "an empty join is skipped and the independent diamond becomes a cast"))))
+        "a jump-only join is skipped and the independent diamond becomes a cast"))))
 
 (test
   pure-call-dedupe
@@ -4107,6 +4108,29 @@ done:
   %3 = vector_compare_eq %2, unit lanes 4 : unit"
     ""))
 
+(test
+  operand-types-check-converted-lanes
+  (opt-operand-type-private
+    4
+    "%2 = vector_convert %0, %0 lanes 8 : bool to bool
+  %3 = vector_convert %2 half 1 lanes 4 : bool to bool"
+    "")
+  (opt-operand-type-private
+    4
+    "%2 = vector_convert %0, %0 lanes 8 : bool to bool
+  %3 = vector_convert %2, %2 lanes 8 : bool to bool"
+    "operand %2 is defined as 8 x mask but read as 4 x mask")
+  (opt-operand-type-private
+    4
+    "%2 = vector_convert %0, %0 lanes 8 : bool to bool
+  %3 = vector_convert %2 half 0 lanes 8 : bool to bool"
+    "operand %2 is defined as 8 x mask but read as 16 x mask")
+  (opt-operand-type-private
+    4
+    "%2 = splat 0 lanes 4 : i32
+  %3 = vector_convert %2, %2 lanes 8 : i64 to i32"
+    "operand %2 is defined as 4 x i32 but read as 4 x i64"))
+
 (define (opt-operand-type-private-result
   [signature : (& str)]
   [value : (& str)]
@@ -4729,7 +4753,7 @@ entry:
             "
             (cond
               [(= mode 2) "switch %0 base 0 [0:pre] default done : i64"]
-              [(= mode 3) "%5 = mov %0 : i64"]
+              [(= mode 3) "%5 = mov %0 : i64\njump pre"]
               [else "jump done"])
             "
              pre:

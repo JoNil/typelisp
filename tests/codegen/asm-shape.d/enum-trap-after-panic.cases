@@ -1,0 +1,65 @@
+# The match of `Op` covers every tag, so nothing reaches its trap block (`call tl_oob_abort`),
+# and the block is not emitted. The block before it in `last-panics` ends in a call that never
+# returns; it does not run into the trap.
+args --stdlib-root {{root}}/stdlib
+target linux-x86_64 windows-x86_64
+opt 2 s
+
+file enum_trap_after_panic.tl
+(import stdlib.io)
+
+(defenum Op
+  (A)
+  (B)
+  (C)
+  (D)
+  (E)
+  (F)
+  (G))
+
+(define (last-panics [op : Op] [n : i64])
+  (:cold) : i64
+  (match op
+    [(A) (+ n 11)]
+    [(B) (* n 7)]
+    [(C) (- n 5)]
+    [(D) (bit-xor n 9)]
+    [(E) (/ n 3)]
+    [(F) (- 100 n)]
+    [(G) (io.panic "h")]))
+
+(define (last-returns [op : Op] [n : i64])
+  (:cold) : i64
+  (match op
+    [(A) (+ n 11)]
+    [(B) (* n 7)]
+    [(C) (- n 5)]
+    [(D) (bit-xor n 9)]
+    [(E) (/ n 3)]
+    [(F) (- 100 n)]
+    [(G) (* n n)]))
+
+(define (pick [n : i64]) : Op
+  (cond
+    [(= n 0) (A)]
+    [(= n 1) (B)]
+    [(= n 2) (C)]
+    [(= n 3) (D)]
+    [(= n 4) (E)]
+    [(= n 5) (F)]
+    [else (G)]))
+
+(define (main) : i64
+  (let
+    [n : i64 (- (io.arg-count) 1)]
+    (+ (last-panics (pick n) n) (last-returns (pick n) n))))
+end-file
+
+case enum-trap-after-panic
+source {{work}}/enum_trap_after_panic.tl
+in fn _tl_enum_trap_after_panic_last_panics
+match ^[[:space:]]+jmp \*
+not-contains tl_oob_abort
+in fn _tl_enum_trap_after_panic_last_returns
+match ^[[:space:]]+jmp \*
+not-contains tl_oob_abort
