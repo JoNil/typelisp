@@ -950,9 +950,9 @@ step embedded-nested-test-source
 run test --manifest-path "{{dir}}/nested/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
 exit 0
 
-# A package whose own tree holds the core-macro prelude tests it with `test`,
-# as the typelisp repository does: the prelude reads `test` by the same rule
-# as any other stdlib module.
+# A package whose own tree holds the core-macro prelude tests it with `test`
+# when a root names it, as the typelisp repository does: the prelude reads `test`
+# by the same rule as any other stdlib module.
 case c404-root-copy-prelude-test
 file cm/stdlib/keep.txt
 keep
@@ -990,11 +990,11 @@ run test --check --manifest-path "{{dir}}/cm/typelisp.pkg" --target {{host-targe
 exit 0
 cwd repo
 step repo-test-source
-run test --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+run test --target {{host-target}} --stdlib-root stdlib --no-prebuilt-stdlib --jobs 1
 exit 0
 stdout contains TypeLisp test file: stdlib/core_macros.tl
 step repo-test-prebuilt
-run test --target {{host-target}} --jobs 1
+run test --target {{host-target}} --stdlib-root stdlib --jobs 1
 exit 0
 stdout contains TypeLisp test file: stdlib/core_macros.tl
 

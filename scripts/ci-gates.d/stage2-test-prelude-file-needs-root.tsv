@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-test-prelude-file-needs-root	4	all	stage2 test of a prelude file needs its root	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/test-prelude-file-needs-root.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that test refuses an unchanged copy of a prelude module that no stdlib root supplies, for every way to name it, so that its directory gets no stdlib rights, and runs its tests when a root supplies it.

@@ -591,7 +591,21 @@ sh cp "{{root}}/stdlib/{{each}}.tl" "{{dir}}/stdlib/{{each}}.tl"
 cwd {{dir}}
 exec sh "{{work}}/want.sh" 0 "{{compiler}}" check stdlib/{{each}}.tl
 exec sh "{{work}}/want.sh" 0 "{{compiler}}" check ./stdlib/{{each}}.tl
+
+# `test` takes it for the stdlib too; one of the prelude needs a root (#13333).
+case module-one-identity-stdlib-copy-tested
+each eq sync thread
+sh mkdir -p "{{dir}}/stdlib"
+sh cp "{{root}}/stdlib/{{each}}.tl" "{{dir}}/stdlib/{{each}}.tl"
+cwd {{dir}}
 exec sh "{{work}}/want.sh" 0 "{{compiler}}" test --check stdlib/{{each}}.tl
+
+case module-one-identity-prelude-copy-tested
+each clone core_macros comptime
+sh mkdir -p "{{dir}}/stdlib"
+sh cp "{{root}}/stdlib/{{each}}.tl" "{{dir}}/stdlib/{{each}}.tl"
+cwd {{dir}}
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" test --check stdlib/{{each}}.tl --stdlib-root stdlib
 
 # One file is one source however its path is spelled.
 case module-one-identity-spellings
