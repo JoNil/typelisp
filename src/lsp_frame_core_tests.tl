@@ -5551,6 +5551,119 @@
     (lsp.lsp-frame-fresh-session-reset!)))
 
 (test
+  lsp-silent-disk-edit-refreshes-workspace-completion
+  (for [pkg? (array false true)]
+    (compiler_load.compiler-load-session-cache-disable-for-test!)
+    (lsp.lsp-frame-session-cache-enable!)
+    (let
+      [root : String
+        (if pkg?
+          "target/lsp_silent_disk_completion_pkg"
+          "target/lsp_silent_disk_completion_nopkg")]
+      [transport : arena.Arena (arena.make)]
+      [job : tc.TcJobState (tc.tc-job-state-new)]
+      [roots : lsp_svec.Vec (lsp_svec.new)]
+      [main-src : String "(import util as u)\n(define (main) : i64 (u.two))\n"]
+      [initial-util : String "(define (two) : i64 2)\n"]
+      [edited-util : String "(define (three) : i64 3)\n"]
+      (lsp-freshness-test-mkdir (& root))
+      (lsp-freshness-test-write
+        (string.concat (string.copy (& root)) "/main.tl")
+        (& main-src))
+      (lsp-freshness-test-write
+        (string.concat (string.copy (& root)) "/util.tl")
+        (& initial-util))
+      (when
+        pkg?
+        (lsp-freshness-test-write
+          (string.concat (string.copy (& root)) "/typelisp.pkg")
+          "(package (name \"silent_comp\") (version \"0.1.0\") (kind \"bin\"))\n"))
+      (let
+        [root-abs : String (lsp.lsp-normalized-absolute-path (& root))]
+        [root-uri : String (lsp.lsp-resolved-path-to-file-uri (& root-abs))]
+        [main-uri : String
+          (lsp.lsp-resolved-path-to-file-uri
+            (string.concat (string.copy (& root-abs)) "/main.tl"))]
+        [state : lvf.LspServerState
+          (lsp-freshness-test-init-state (& root-uri))]
+        (set!
+          state
+          (lsp-freshness-test-deliver-with-roots
+            state
+            (lsp-test-document-event
+              "textDocument/didOpen"
+              (& main-uri)
+              (& main-src)
+              1)
+            (& roots)
+            transport
+            job))
+        (set!
+          state
+          (lsp-freshness-test-deliver-with-roots
+            state
+            (lsp.lsp-json-obj
+              "jsonrpc"
+              (JsonString "2.0")
+              "id"
+              (lsp.lsp-json-number 21)
+              "method"
+              (JsonString "textDocument/completion")
+              "params"
+              (lsp.lsp-json-obj
+                "textDocument"
+                (lsp.lsp-json-obj "uri" (JsonString (string.copy (& main-uri))))
+                "position"
+                (lsp.lsp-position 2 26)))
+            (& roots)
+            transport
+            job))
+        (let
+          [before : String (lsp.lsp-frame-memory-copy-stdout)]
+          (unless
+            (and
+              (string.contains (& before) "\"label\":\"two\"")
+              (not (string.contains (& before) "\"label\":\"three\"")))
+            (io.panic
+              "initial completion did not return util.two before silent edit")))
+        (lsp-freshness-test-write
+          (string.concat (string.copy (& root)) "/util.tl")
+          (& edited-util))
+        (set!
+          state
+          (lsp-freshness-test-deliver-with-roots
+            state
+            (lsp.lsp-json-obj
+              "jsonrpc"
+              (JsonString "2.0")
+              "id"
+              (lsp.lsp-json-number 22)
+              "method"
+              (JsonString "textDocument/completion")
+              "params"
+              (lsp.lsp-json-obj
+                "textDocument"
+                (lsp.lsp-json-obj "uri" (JsonString (string.copy (& main-uri))))
+                "position"
+                (lsp.lsp-position 2 26)))
+            (& roots)
+            transport
+            job))
+        (let
+          [after : String (lsp.lsp-frame-memory-copy-stdout)]
+          (unless
+            (and
+              (string.contains (& after) "\"label\":\"three\"")
+              (not (string.contains (& after) "\"label\":\"two\"")))
+            (io.panic
+              "completion stayed stale after silent disk edit without watched event")))
+        (lsp.lsp-server-state-destroy! state))
+      (tc.tc-job-state-retire-owned-storage! job)
+      (lsp.lsp-frame-memory-reset!)
+      (arena.destroy-safe! transport)
+      (lsp.lsp-frame-fresh-session-reset!))))
+
+(test
   lsp-frame-new-identifier-edits-preserve-intern-floor
   (compiler_load.compiler-load-session-cache-disable-for-test!)
   (lsp.lsp-frame-session-cache-enable!)

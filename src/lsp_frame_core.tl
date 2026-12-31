@@ -15059,9 +15059,18 @@
     [draft : lvf.LspServerState (lsp-server-state-copy-in-current (& state))]
     [_invalidate-sem : unit
       (for [i (iterator.range 0 (lsp_svec.len (& changed-paths)))]
-        (lsp-workspace-semantic-cache-invalidate-path!
-          (&mut draft.semantic-cache)
-          (& (lsp_svec.get (& changed-paths) i ""))))]
+        (let
+          [changed-path : String (lsp_svec.get (& changed-paths) i "")]
+          (lsp-workspace-semantic-cache-invalidate-path!
+            (&mut draft.semantic-cache)
+            (& changed-path))
+          (when
+            (string.eq (fs.extension (& changed-path)) "tl")
+            (lsp-workspace-index-refresh-path!
+              (&mut draft.workspace)
+              (& draft.documents)
+              (& changed-path)
+              false))))]
     [_update-doc : unit
       (begin
         (set!
@@ -16145,6 +16154,7 @@
             [state : lvf.LspServerState
               (if (or
                 (string.eq method "tl/check")
+                (string.eq method "textDocument/codeAction")
                 (string.eq method "textDocument/definition")
                 (string.eq method "textDocument/hover")
                 (string.eq method "textDocument/inlayHint")
