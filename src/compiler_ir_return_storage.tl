@@ -621,6 +621,28 @@
     [empty : GlobalCells (global-cells-none)]
     (range-with-globals facts (& empty) value budget)))
 
+;; How many physical parameters `args` covers. System V passes C a struct in
+;; memory as three values, which are one parameter.
+(define (passed-params
+  [abi : (& abi ir.CompilerIrReturnStorageAbi)]
+  [args : (& args ir.CompilerIrCallArgs)]) : i64
+  (let
+    [count : i64 (ir.compiler-ir-call-args-count args)]
+    (match (deref (& abi.convention))
+      [(ir.CompilerIrReturnStorageConvention.SysV)
+        (let
+          [params : i64 0]
+          [at : i64 0]
+          (while (< at count)
+            (+=
+              at
+              (if (> (ir.compiler-ir-call-args-c-memory-size args at) 0)
+                3
+                1))
+            (+= params 1))
+          params)]
+      [_ count])))
+
 (define (call-shape
   [bases : i64]
   [args : (& args ir.CompilerIrCallArgs)]
@@ -635,7 +657,7 @@
             (ReturnStorageProof.Invalid
               "sret argument position differs from callee ABI")]
           [(!=
-              (array-length sret.values)
+              (passed-params abi args)
               (ast.ast-type-list-len abi.physical-params))
             (ReturnStorageProof.Invalid
               "sret physical argument count differs from callee ABI")]
@@ -797,18 +819,16 @@
                       (while (< i catalog.len)
                         (let
                           [decl (& (array-ref catalog.declarations i))]
-                          (when
-                            (and
-                              decl.c-abi?
-                              (ast.ast-type-eq-with-seg-bases?
-                                bases
-                                signature
-                                (ir.compiler-ir-return-storage-foreign-signature
-                                  bases
-                                  (deref (& decl.signature)))))
-                            (match (& decl.storage)
-                              [(ir.CompilerIrReturnStorage.None) unit]
-                              [(ir.CompilerIrReturnStorage.Some abi)
+                          (match (& decl.storage)
+                            [(ir.CompilerIrReturnStorage.None) unit]
+                            [(ir.CompilerIrReturnStorage.Some abi)
+                              (when
+                                (and
+                                  decl.c-abi?
+                                  (ast.ast-type-eq-with-seg-bases?
+                                    bases
+                                    signature
+                                    (deref (& abi.source-signature))))
                                 (match (& found)
                                   [(ReturnStorageProof.Known previous)
                                     (unless
@@ -825,7 +845,7 @@
                                       (ReturnStorageProof.Known
                                         (box
                                           (ir.clone-compiler-ir-return-storage-abi
-                                            abi))))])]))
+                                            abi))))]))])
                           (set! i (+ i 1))))
                       (match found
                         [(ReturnStorageProof.Known abi)

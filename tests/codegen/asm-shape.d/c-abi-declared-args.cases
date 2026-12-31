@@ -1,0 +1,19 @@
+# A C call places its arguments by the callee's declared parameters.
+# The integration row of the same name runs the fixture.
+
+args --stdlib-root {{root}}/stdlib
+
+case c-abi-declared-args-linux
+source tests/integration/c_abi_declared_args.tl
+target linux-x86_64
+opt 2 s
+mode scalar avx2
+# The struct in memory takes no argument register: the integer after it is
+# loaded into the third one.
+in fn _tl_c_abi_declared_args_call_narrow_constants
+count = 1 ^[[:space:]]+movq [0-9]+\(%rsp\), %rdx$
+count = 0 ^[[:space:]]+movq %r[a-z0-9]+, %rdx$
+# A constant beside a struct is loaded with the width of its `f32` parameter.
+in fn _tl_c_abi_declared_args_call_floats
+count = 2 ^[[:space:]]+v?movss \.L[a-zA-Z0-9_]+\(%rip\), %xmm[0-9]+$
+count = 4 ^[[:space:]]+v?movsd \.L[a-zA-Z0-9_]+\(%rip\), %xmm[0-9]+$

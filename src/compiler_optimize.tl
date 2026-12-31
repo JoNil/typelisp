@@ -14183,10 +14183,9 @@
 ;; - a callee that is neither in the program nor in `opt-call-helper-params`;
 ;; - a call through a C function value, whose signature the call does not carry;
 ;; - what a variadic C call passes after its declared parameters;
-;; - a System V C struct in registers, one or two words of a class that only
-;;   lowering knows: its words are counted;
 ;; - arguments of a private SPMD helper, whose lanes its ABI alone names.
-(define opt-vty-c-struct : i64
+;; The code of a System V C struct in memory.
+(define opt-vty-c-memory : i64
   63)
 (define opt-call-c : i64
   1)
@@ -14216,17 +14215,9 @@
     (opt_dense_i64_vec.new)))
 
 (define (opt-call-param-code [bases : i64] [c? : bool] [ty : (& ast.AstType)]) : i64
-  (match ty
-    [(or (Region _ inner) (Invalidate _ inner))
-      (opt-call-param-code
-        bases
-        c?
-        (& (ast.ast-type-segment-bases-get bases inner)))]
-    [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _))
-      (if c?
-        opt-vty-c-struct
-        (opt-vty-of bases ty))]
-    [_ (opt-vty-of bases ty)]))
+  (if (and c? (opt-inline-private-memory-transport-type? ty))
+    opt-vty-c-memory
+    (opt-vty-of bases ty)))
 
 ;; Names `row`. Modules may declare one extern twice;
 ;; declarations that disagree judge nothing.
@@ -14445,32 +14436,19 @@
           callee
           (str_cat.str-cat reason " as argument " (string.int->string index)))])))
 
-;; Whether argument `index` starts a C struct in memory, which lowering passes as
-;; its address, its size and `(Unit)`. No other C argument is `(Unit)`.
-(define (opt-call-struct?
-  [args : (& ir.CompilerIrCallArgs)]
-  [index : i64]
-  [count : i64]) : bool
-  (and
-    (< (+ index 2) count)
-    (match (opt-call-arg args (+ index 2))
-      [(Unit) true]
-      [_ false])))
-
-;; The backend passes such a struct on the stack only if its size is a literal.
-(define (opt-verify-call-struct-size
+;; A C struct in memory at argument `index`: its address, its size and `(Unit)`.
+;; The backend passes it on the stack only if the size is a literal.
+(define (opt-verify-call-struct
+  [types : (& OptOperandTypes)]
   [callee : i64]
   [args : (& ir.CompilerIrCallArgs)]
   [index : i64]) : ResultCompilerOptimizeVerify
-  (match (opt-call-arg args (+ index 1))
-    [(I64 bytes)
-      (if (> bytes 0)
-        (Ok)
-        (opt-call-error
-          callee
-          "optimizer verify: a struct in memory has no size"))]
-    [_
-      (opt-call-error callee "optimizer verify: a struct in memory has no size")]))
+  (try (opt-verify-call-arg types callee 0 args index))
+  (if (> (ir.compiler-ir-call-args-c-memory-size args index) 0)
+    (Ok)
+    (opt-call-error
+      callee
+      "optimizer verify: a struct in memory without its size")))
 
 ;; Whether an argument plainly has the stated type, without copying it.
 (define (opt-call-value-fits?
@@ -14559,12 +14537,10 @@
                 1
                 0)]
             [_ 0])]
-        ;; Structs passed in registers, and the words they take.
-        [structs : i64 0]
-        [words : i64 (- count (+ hidden params))]
+        [values : i64 (+ hidden params)]
         [at : i64 hidden]
         (when (= flags opt-call-opaque) (return (Ok)))
-        ;; Only a C callee has structs or a variable count.
+        ;; Only a C callee has structs in memory or a variable count.
         (when
           (= flags 0)
           (when
@@ -14579,48 +14555,23 @@
           (return (Ok)))
         (for [index (iterator.range 0 params)]
           (when
-            (= (array-ref calls.codes.slots (+ start index)) opt-vty-c-struct)
-            (+= structs 1)))
-        (+= words structs)
-        (when
-          (> structs 0)
-          (for [index (iterator.range 0 count)]
-            (when
-              (opt-call-struct? args index count)
-              (-= structs 1)
-              (-= words 3))))
+            (= (array-ref calls.codes.slots (+ start index)) opt-vty-c-memory)
+            (+= values 2)))
         (unless
           (if variadic?
-            (>= count (+ hidden params))
-            (and (>= structs 0) (>= words structs) (<= words (* structs 2))))
-          (return (opt-call-count-error callee count params)))
+            (>= count values)
+            (= count values))
+          (return (opt-call-count-error callee count values)))
         (for [index (iterator.range 0 params)]
           (let
-            [slot : i64 (+ start index)]
-            [code : i64 (array-ref calls.codes.slots slot)]
-            [struct? : bool
-              (and
-                (!= (bit-and flags opt-call-c) 0)
-                (opt-call-struct? args at count))]
-            (cond
-              [(!= code opt-vty-c-struct)
+            [code : i64 (array-ref calls.codes.slots (+ start index))]
+            (if (= code opt-vty-c-memory)
+              (begin
+                (try (opt-verify-call-struct types callee args at))
+                (+= at 3))
+              (begin
                 (try (opt-verify-call-arg types callee code args at))
-                ;; A declaration that returns a struct lists the three values.
-                (when
-                  (and
-                    struct?
-                    (< (+ index 2) params)
-                    (= (array-ref calls.codes.slots (+ slot 2)) opt-vty-unit))
-                  (try (opt-verify-call-struct-size callee args at)))
-                (+= at 1)]
-              [struct?
-                (try (opt-verify-call-arg types callee 0 args at))
-                (try (opt-verify-call-struct-size callee args at))
-                (+= at 3)]
-              [(and (not variadic?) (= words structs)) (+= at 1)]
-              [(and (not variadic?) (= words (* structs 2))) (+= at 2)]
-              ;; Which word belongs to which struct is not known.
-              [else (return (Ok))])))
+                (+= at 1)))))
         (Ok))]))
 
 ;; The arguments of a closure call against the signature it carries.
