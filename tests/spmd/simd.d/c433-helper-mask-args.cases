@@ -4,7 +4,9 @@
 target -
 source tests/spmd/c433_helper_mask_args.tl
 
-case c433-helper-mask-args
+case c433-helper-mask-args-{{each}}
+each gangs call
+args --cfg {{each}}
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
@@ -12,6 +14,7 @@ exit 42
 
 # The helpers stay out of line, so the case above tests the call.
 case c433-helper-mask-args-call
+args --cfg call
 opt 0 1 2 s
 mode sse2 avx2 avx512
 do compile

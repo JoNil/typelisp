@@ -1,3 +1,5 @@
+;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; takes in the helper's code.
 ;; Incoming masks guard helper bounds checks and loads in masked/tail lanes.
 (define (heavy-load [xs : (& xs (__tl_dyn-array i64))] [i : i64]) : i64
   (+ (+ (+ (+ (+ (+ (+ (array-ref xs i) 1) 2) 3) 4) 5) 6) 7))
@@ -8,9 +10,11 @@
   [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (if (< i 5)
-      (set! (array-ref out i) (heavy-load xs i))
-      (set! (array-ref out i) 0))))
+    (let
+      [_ (cfg call (program-index) 0)]
+      (if (< i 5)
+        (set! (array-ref out i) (heavy-load xs i))
+        (set! (array-ref out i) 0)))))
 
 (define (sum-array [xs : (& xs (__tl_dyn-array i64))] [n : i64]) : i64
   (let

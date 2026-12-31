@@ -1,3 +1,5 @@
+;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; takes in the helper's code.
 ;; Out-of-line foreach helpers store through a (&mut (Slice T)) parameter, in the
 ;; plain body and under a masked `if` (#12477). A slice reference takes two
 ;; argument words. Elements outside the written range must stay zero.
@@ -5,14 +7,20 @@
   (set! (array-ref a i) (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)))
 
 (define (plain-i64 [a : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64]) : unit
-  (foreach ([i : i64 0 n]) (put-i64 a i (array-ref b i))))
+  (foreach
+    ([i : i64 0 n])
+    (let
+      [_ (cfg call (program-index) 0)]
+      (put-i64 a i (array-ref b i)))))
 
 (define (masked-i64 [a : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (if (< i 9)
-      (put-i64 a i (array-ref b i))
-      unit)))
+    (let
+      [_ (cfg call (program-index) 0)]
+      (if (< i 9)
+        (put-i64 a i (array-ref b i))
+        unit))))
 
 (define (check-i64 [masked? : bool] [end : i64]) : bool
   (let
@@ -51,14 +59,20 @@
       (cast 7 : f64))))
 
 (define (plain-f64 [a : (&mut (Slice f64))] [b : (& (Slice f64))] [n : i64]) : unit
-  (foreach ([i : i64 0 n]) (put-f64 a i (array-ref b i))))
+  (foreach
+    ([i : i64 0 n])
+    (let
+      [_ (cfg call (program-index) 0)]
+      (put-f64 a i (array-ref b i)))))
 
 (define (masked-f64 [a : (&mut (Slice f64))] [b : (& (Slice f64))] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (if (< i 9)
-      (put-f64 a i (array-ref b i))
-      unit)))
+    (let
+      [_ (cfg call (program-index) 0)]
+      (if (< i 9)
+        (put-f64 a i (array-ref b i))
+        unit))))
 
 (define (check-f64 [masked? : bool] [end : i64]) : bool
   (let

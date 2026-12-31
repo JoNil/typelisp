@@ -454,20 +454,10 @@ do compile
 in fn _tl_c360_free_ann_run
 not-contains call _tl_
 
-case c360-free-kept-scalar
+case c360-free-kept
 source {{work}}/c360_free_kept.tl
-mode scalar
 do build-run
 exit 0
-
-case c360-free-kept-simd
-source {{work}}/c360_free_kept.tl
-opt 0 2
-mode sse2 avx2 avx512
-do compile
-exit 1
-in stderr
-contains error[E0711]
 
 case c360-literal-types
 source {{work}}/c360_literal_types.tl

@@ -95,8 +95,8 @@ assemble_and_link_verify_asm() {
 # tools/diff-fuzzer/vector.d/<family>.tsv has the rows `item modes targets levels
 # reason` of everything that does not reach typed MIR as vector code:
 #   precheck:* or lower:*  the reason in TYPELISP_MIR_ROUTE_REPORT
-#   no-vector-ir           compiled, but without the item's vector operations or
-#                          private SPMD call
+#   no-vector-ir           compiled, but without the item's vector operations. A call
+#                          is a private SPMD call, or gangs with the helper's code
 #   E0711 or backend       the mode rejects the item, levels is `-`
 # The item is `NAME/helper` for the private SPMD helpers of kernel NAME.
 VECTOR_LIST="$ROOT/tools/diff-fuzzer/vector.d"
@@ -261,6 +261,8 @@ VECTOR_CELL_AWK='
         next
     }
     /^}/ { name = ""; next }
+    # Gangs have no calls, so these took in the helper.
+    name != "" && /^foreach_gang_ready[.0-9]*:/ { gang[name] = 1; next }
     name != "" && match($0, /spmd_call .* lanes [0-9]+ mask /) {
         sub(/.* lanes /, ""); sub(/ .*/, "")
         found[name, "spmd_call", $0] = 1
@@ -285,10 +287,11 @@ VECTOR_CELL_AWK='
             count = split(witness[id[i]], ops, ","); missing = 0
             for (k = 1; k <= count; k++) {
                 # An operation without a lane type has as many lanes as the item.
+                if (ops[k] == "spmd_call" && id[i] in gang) continue
                 size = split(ops[k], typed, ":") == 2 ? type_bytes(typed[2]) : bytes[id[i]]
                 if (!((id[i], ops[k], width / size) in found)) missing = 1
             }
-            if (!missing && ops[1] == "spmd_call" && !(id[i] in helper)) {
+            if (!missing && ops[1] == "spmd_call" && !(id[i] in gang) && !(id[i] in helper)) {
                 print "no route for the helper of " id[i] > "/dev/stderr"; bad = 1
             }
             if (missing) print id[i], mode, target, level, "no-vector-ir"

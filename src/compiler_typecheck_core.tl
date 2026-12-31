@@ -3180,6 +3180,10 @@
         -1)
       -1)))
 
+(define (tc-checked-let-binding-facts-current-declaration
+  [state : TcCheckedLetBindingFactState]) : i64
+  (tc-checked-let-binding-fact-state-data state).current-declaration-ordinal)
+
 (define (tc-checked-let-binding-facts-set-current-declaration!
   [state : TcCheckedLetBindingFactState]
   [ordinal : i64]) : unit
