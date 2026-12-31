@@ -10602,7 +10602,7 @@
           right-tail)]
       [right-address : i64 (macro-decl-path-list-slots-address (& right))]
       [reused : ast.AstDeclPathList
-        (tc_core.macro-decl-path-list-append left right)]
+        (cload.compiler-load-decl-path-list-append-onto (& left) right)]
       [alias-right-base : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
       [alias-right-tail : ast.AstDeclPathList
         (ast.ast-decl-path-list-prepend-builder-with-owner-id
@@ -10628,7 +10628,9 @@
             1
             false))]
       [copied : ast.AstDeclPathList
-        (tc_core.macro-decl-path-list-append alias-left alias-right)]
+        (cload.compiler-load-decl-path-list-append-onto
+          (& alias-left)
+          alias-right)]
       [reserve-right-base : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
       [reserve-right-tail : ast.AstDeclPathList
         (ast.ast-decl-path-list-prepend-builder-with-owner-id
@@ -10759,8 +10761,8 @@
           (- suffix-offset prefix-count)
           (+ prefix-count suffix.len)
           false))
-      (tc_core.macro-decl-path-list-append
-        (tc_core.macro-decl-path-list-reverse prefix-rev)
+      (cload.compiler-load-decl-path-list-append-onto
+        (& (tc_core.macro-decl-path-list-reverse prefix-rev))
         suffix))))
 
 (define (macro-segmented-program-decl-at
@@ -23022,7 +23024,27 @@
         (test.assert-i64-eq
           (tc_core.tc-flow-get (& c) 3 0)
           4
-          "dense key unaffected by overflow writes")))))
+          "dense key unaffected by overflow writes"))
+      ;; The foreign fact shares no place with another fact of any key.
+      (for [key : i64 (array (cast 3 : i64) 16 -5)]
+        (tc_core.tc-flow-add! (&mut c) key tc_core.tc-flow-foreign 32)
+        (test.assert-i64-eq
+          (tc_core.tc-flow-get (& c) key tc_core.tc-flow-foreign)
+          32
+          "the foreign fact is kept")
+        (for [role (iterator.range 0 tc_core.tc-flow-changed)]
+          (test.assert-i64-eq
+            (bit-and (tc_core.tc-flow-get (& c) key role) 32)
+            0
+            "the foreign fact is not another role's")
+          (test.assert-i64-eq
+            (bit-and
+              (tc_core.tc-flow-get (& c) (+ key tc_core.tc-flow-wanted) role)
+              32)
+            (if (and (= role 1) (>= key 0))
+              32
+              0)
+            "the key of followed parameters lends its unused role"))))))
 
 (cfg
   test

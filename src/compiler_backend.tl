@@ -1960,6 +1960,11 @@ tl_shared_object_init:
                             program-index.profile-state))
                         (be_copy.compiler-backend-commit-copy-thunks!
                           backend-state)
+                        (when
+                          (and inline-runtime? target-policy.windows)
+                          (runtime_windows.compiler-backend-runtime-windows-commit-functions!
+                            (mir_obj.mir-data-sink-from-address sink)
+                            (& runtime-features)))
                         (let
                           [buf : text_buf.TextBuf
                             (text_buf.append

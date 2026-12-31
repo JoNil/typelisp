@@ -3028,9 +3028,9 @@ fb:
         [legacy : String
           (str_cat.str-cat
             "    .text\n    .globl legacy_root\nlegacy_root:\n    call opt_legacy_live\n    ret\n"
-            "# typelisp optional runtime begin\n"
+            "# typelisp runtime bundle begin\n"
             "    .globl dead_frag\ndead_frag:\n    call opt_dead_via_frag\n    ret\n"
-            "# typelisp optional runtime end\n")]
+            "# typelisp runtime bundle end\n")]
         (mir_obj.mir-prune-optional-functions! sink.address (& legacy))
         (test.assert-i64-eq
           (mir_obj.mir-data-sink-abort-kinds sink.address)

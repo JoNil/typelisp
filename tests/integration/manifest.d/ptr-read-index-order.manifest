@@ -1,0 +1,3 @@
+# `array-ref` reads a `ptr-read` value before its index runs (#13324).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+ptr_read_index_order|all|0,1,2|tests/integration/ptr_read_index_order.tl|42|-|-|-|-

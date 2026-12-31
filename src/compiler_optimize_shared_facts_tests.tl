@@ -674,3 +674,20 @@
         [(Some _) true]
         [(No) false])
       "fuel 1 merges the candidate run")))
+
+;; An access of unknown width can reach any byte: no range is disjoint from it.
+(test
+  byte-ranges-of-unknown-width-overlap
+  (test.assert-true
+    (opt.opt-load-ranges-disjoint? 0 8 8 8)
+    "touching ranges are disjoint")
+  (test.assert-true (opt.opt-load-ranges-disjoint? 8 4 0 8) "in either order")
+  (test.assert-true
+    (not (opt.opt-load-ranges-disjoint? 0 8 7 1))
+    "one shared byte is an overlap")
+  (test.assert-true
+    (not (opt.opt-load-ranges-disjoint? 0 0 8 8))
+    "the first width is unknown")
+  (test.assert-true
+    (not (opt.opt-load-ranges-disjoint? 0 8 8 0))
+    "the second width is unknown"))
