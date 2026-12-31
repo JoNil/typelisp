@@ -33437,8 +33437,6 @@
       "typecheck.macro.walk_splice_ctfe_cache_unavailable")
     (tc-profile-splice-env-reresolve-calls
       "typecheck.macro.walk_splice_env_reresolve_calls")
-    (tc-profile-splice-env-reresolve-candidates
-      "typecheck.macro.walk_splice_env_reresolve_candidates")
     (tc-profile-splice-env-reresolve-updates
       "typecheck.macro.walk_splice_env_reresolve_updates")
     (tc-profile-splice-env-fallbacks
@@ -128021,19 +128019,14 @@
         (begin
           (set! (array-ref (deref heads) row) (+ module-id 1))
           (set! (array-ref (deref heads) (+ row 1)) event)
-          (set!
-            (array-ref (deref heads) 0)
-            (+ (array-ref (deref heads) 0) 1))))
+          (set! (array-ref (deref heads) 0) (+ (array-ref (deref heads) 0) 1))))
       (set! (array-ref (deref heads) (+ row 2)) event)
       (set! (array-ref (deref heads) 1) event)
       (when
-        (>
-          (* (array-ref (deref heads) 0) 6)
-          (- (array-length (deref heads)) 2))
+        (> (* (array-ref (deref heads) 0) 6) (- (array-length (deref heads)) 2))
         (macro-module-chain-grow! heads)))))
 
-(define (macro-module-chain-grow!
-  [heads : (&mut heads (__tl_dyn-array i64))]) : unit
+(define (macro-module-chain-grow! [heads : (&mut heads (__tl_dyn-array i64))]) : unit
   (let
     [size : i64 (- (array-length (deref heads)) 2)]
     [grown : (__tl_dyn-array i64) (__tl_make-array i64 (+ 2 (* size 2)))]
@@ -128048,7 +128041,9 @@
           (let
             [row : i64 (macro-module-chain-row (& grown) (- key 1))]
             (set! (array-ref grown row) key)
-            (set! (array-ref grown (+ row 1)) (array-ref (deref heads) (+ from 1)))
+            (set!
+              (array-ref grown (+ row 1))
+              (array-ref (deref heads) (+ from 1)))
             (set!
               (array-ref grown (+ row 2))
               (array-ref (deref heads) (+ from 2)))))))
@@ -128787,10 +128782,7 @@
     (for [event (iterator.range pieces.event-lo pieces.event-hi)]
       (match (ast.ast-decl-list-ref-borrowed
         decls
-        (macro-segmented-piece-row
-          pieces
-          decls
-          (array-ref events (* event 2))))
+        (macro-segmented-piece-row pieces decls (array-ref events (* event 2))))
         [(Import _ (Spec _ _ (Some target) _ _))
           (when (= target target-id) (return target))
           (when
