@@ -33,3 +33,23 @@ element_referents_arena_box_literal_then_dynamic_reject|check-fail|tests/safety/
 element_referents_arena_box_dynamic_then_literal_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:285:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `v[0].0`
 element_referents_join_literal_then_dynamic_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:301:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
 element_referents_match_dynamic_then_literal_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:315:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+
+# So is a borrow of the element itself, or of a part of it that holds the reference.
+element_pattern_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:58:18|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_pattern_contents_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:69:28|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_nested_pattern_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:79:18|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_held_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:86:18|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_held_mutably_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:93:14|error[E0207]: typecheck: cannot read mutably borrowed place `v`
+element_held_mutably_written_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:104:18|error[E0207]: typecheck: cannot immutably borrow mutably borrowed place `v`
+element_held_then_literal_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:111:18|error[E0207]: typecheck: cannot assign to borrowed place `v[0].b`
+element_call_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:118:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_call_replaced_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:125:9|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_argument_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:134:22|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_boxed_array_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:141:18|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_nested_array_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:148:18|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_array_field_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:154:18|error[E0207]: typecheck: cannot assign to borrowed place `s.a`
+element_behind_two_references_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:164:18|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_captured_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:174:18|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_stored_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:181:18|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_part_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:188:18|error[E0207]: typecheck: cannot assign to borrowed place `v`
+element_borrowed_by_a_loop_reject|check-fail|tests/safety/element_borrows_reject.tl|tests/safety/element_borrows_reject.tl:200:20|error[E0207]: typecheck: cannot assign to borrowed place `v`

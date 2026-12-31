@@ -1993,15 +1993,15 @@
   ;; Parallel: the kind of the reference each stands behind (1 shared, 2
   ;; mutable), which an unnamed element's place does not tell.
   (opaque-kinds (__tl_dyn-array i64))
-  ;; The mutable references among them held in an unnamed element: each stands
-  ;; behind the whole array (`normalize-element-aliases!`).
-  (element-referents (__tl_dyn-array i64))
   ;; Parallel: the loan the reference each stands behind was read through
   ;; when its place was last formed by a writable path, -1 when that
   ;; reference is owned, or -2 when it was reached through a view
   ;; (`opaque-route-loans`), which keeps its own path. An exclusive access of the referent writes that reference first
   ;; (`normalize-write-prefix!`).
   (opaque-prefix-loans (__tl_dyn-array i64))
+  ;; The opaque places of mutable references held in an unnamed element: each
+  ;; stands behind the whole array (`normalize-element-aliases!`).
+  (element-referents (__tl_dyn-array i64))
   ;; The instant loans `normalize-write-prefix!` issued, with the loan of the
   ;; access each stands before: a store's reports as that assignment.
   (prefix-loans (__tl_dyn-array i64))
@@ -17471,8 +17471,11 @@
     (when
       (or
         (= loans 0)
+        ;; Nothing demands a loan or reaches a place it does not name.
         (and
           (= state.use-count state.retire-count)
+          (= (array-length state.arena-box-places) 0)
+          (= (array-length state.opaque-places) 0)
           (= (array-length state.reborrow-loans) 0)
           (= (array-length state.deref-places) 0)))
       (return (Ok unit)))
