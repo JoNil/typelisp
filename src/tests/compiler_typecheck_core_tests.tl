@@ -13511,7 +13511,7 @@
             concrete-id
             (tc_core.tc-fn2 a (Var (ci.intern "Expr")) b)))]
       (for [_round (iterator.range 0 4)]
-        (tc_core.tc-type-event! ctx (AnyType))
+        (tc_core.tc-type-event! (tc_core.tc-context-job-state ctx) (AnyType))
         (tc_core.tc-top-env-wake-types! ctx top)
         (tc_core.tc-top-env-wake-types! ctx top)
         (test.assert-true
@@ -13606,7 +13606,9 @@
           (tc-checked-nominal-test-context a job "(defstruct Later (x i64))")]
         (tc_core.tc-nominal-owner-cache-reset-for-job! job)
         (tc_core.tc-top-env-resolution-inputs-changed!)
-        (tc_core.tc-type-event! known (TypeNamed (ci.intern "Later")))
+        (tc_core.tc-type-event!
+          (tc_core.tc-context-job-state known)
+          (TypeNamed (ci.intern "Later")))
         (tc_core.tc-top-env-wake-types! known next)
         (test.assert-true
           (match (tc_core.tc-lookup-unsafe-key-id next name)
@@ -13661,12 +13663,18 @@
       (for [round (iterator.range 0 3)]
         (tc_core.tc-top-env-resolution-inputs-changed!)
         (match round
-          [0 (tc_core.tc-type-event! known (TypeNamed (ci.intern "Other")))]
+          [0
+            (tc_core.tc-type-event!
+              (tc_core.tc-context-job-state known)
+              (TypeNamed (ci.intern "Other")))]
           [1
             (tc_core.tc-type-event!
-              known
+              (tc_core.tc-context-job-state known)
               (ModuleImports (ci.intern "another-module")))]
-          [_ (tc_core.tc-type-event! known (TypeNamed (ci.intern "Later")))])
+          [_
+            (tc_core.tc-type-event!
+              (tc_core.tc-context-job-state known)
+              (TypeNamed (ci.intern "Later")))])
         (tc_core.tc-top-env-wake-types! known env)
         (test.assert-true
           (match (tc_core.tc-lookup-unsafe-key-id env name)

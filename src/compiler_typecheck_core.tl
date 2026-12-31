@@ -387,11 +387,12 @@
 ;; name or the module; the next `tc-top-env-wake-types!` looks the names up
 ;; that wait for it, and no others.
 (defenum TcTypeEvent
-  ;; A type of this base name was declared, in any module.
+  ;; A type of this base name was declared or imported by name, in any module.
   (TypeNamed i64)
-  ;; What this module imports changed: an alias, its target, an item, or a
-  ;; wildcard import's names.
+  ;; An import row of this module changed what its own names lead to.
   (ModuleImports i64)
+  ;; This module also gained names that its import row does not list.
+  (WildcardImport i64)
   ;; The symbol table was rebuilt, so any name may resolve now.
   (AnyType))
 
@@ -403,7 +404,8 @@
   (type-segment-bases i64)
   (outlives-slots (__tl_dyn-array TcLifetimeOutlivesMemoEntry))
   ;; The events since the last `AnyType`, as (kind, id) pairs: 0 a type name,
-  ;; 1 a module. `type-event-epoch` counts the `AnyType` events.
+  ;; 1 a module, 2 a module with a wildcard import. `type-event-epoch` counts
+  ;; the `AnyType` events.
   (type-events (__tl_dyn-array i64))
   (type-event-count i64)
   (type-event-epoch i64)
@@ -140163,6 +140165,7 @@
                 target)
               (match kind
                 [(ModuleItem item)
+                  (tc-type-event! job-state (TypeNamed alias))
                   (set!
                     symbols
                     (csym.compiler-symbols-add-selected-item-alias
@@ -140191,7 +140194,6 @@
                         symbols
                         cur-module-id
                         row)))])
-              (tc-type-event! job-state (ModuleImports cur-module-id))
               (tc-macro-walk-set! state macro-live-symbols-value symbols)))))
       cur-module-id]
     [_ cur-module-id]))
@@ -155685,14 +155687,15 @@
 ;;
 ;; A type name is looked up as (module, name). A plain name asks the module that
 ;; reads it. `m.T`, or a name that carries its module, asks another module, and
-;; what the reader imports decides which one. Such a key comes from a declaration
-;; of that name or from an import of the module it belongs to (`TcTypeEvent`);
-;; a re-export is an import of the re-exporting module. So each name is looked
-;; up once when the first signature waits for it and then only after an event
-;; that can add its key, not at every splice. A splice reports the declarations
-;; and import rows it brings (`tc-type-events-for-decls!`); what an earlier
-;; import row gains from them is reported when that row is replayed
-;; (`macro-import-replay-at!`).
+;; what the reader imports decides which one. So a name can start to resolve when
+;; its last part is declared, or imported by that name, in any module; when the
+;; imports of the module that reads it change; or when a wildcard import gives
+;; another module names (`TcTypeEvent`). Each name is looked up once when the
+;; first signature waits for it and then only after such an event, not at every
+;; splice. A splice reports the rows it brings (`tc-type-events-for-decls!`). An
+;; item import that gains its type from a later splice reports it when the row is
+;; replayed (`macro-import-replay-at!`); a wildcard import then gains the names
+;; that the splice declares.
 (define (tc-type-event! [state : TcJobState] [event : TcTypeEvent]) : unit
   (let
     [data : (MutPtr TcTypeResolutionCacheStateData)
@@ -155709,6 +155712,9 @@
             name))]
       [(ModuleImports module-id)
         (set! kind 1)
+        (set! id (macro-source-module-id module-id))]
+      [(WildcardImport module-id)
+        (set! kind 2)
         (set! id (macro-source-module-id module-id))]
       [(AnyType)
         (unsafe
@@ -155730,7 +155736,16 @@
               id)))
         (set! (deref data).type-event-count (+ count 2))))))
 
-;; The names of the types that DECLS declare, and the modules whose imports
+;; The name that `(import m.ITEM as ALIAS)` binds.
+(define (tc-import-item-name [item : i64] [alias : ast.AstMaybeImportAlias]) : i64
+  (match alias
+    [(Some name)
+      (if (= name cbi.compiler-builtin-id-fix-empty)
+        item
+        name)]
+    [(No) item]))
+
+;; The names of the types that DECLS declare or import, and the modules whose imports
 ;; they extend, starting in MODULE-ID.
 (define (tc-type-events-for-decls!
   [state : TcJobState]
@@ -155740,7 +155755,22 @@
     (match (ast.ast-decl-list-unwrapped-ref-at decls index)
       [(Module next-module) (set! module-id next-module)]
       [(ModuleBody name body) (tc-type-events-for-decls! state body name)]
-      [(Import _ _) (tc-type-event! state (ModuleImports module-id))]
+      [(Import _ (Spec kind _ _ alias _))
+        (match kind
+          [(ModuleItem item)
+            (tc-type-event! state (ModuleImports module-id))
+            (tc-type-event! state (TypeNamed (tc-import-item-name item alias)))]
+          ;; It adds no name; the splice that replaces it reports its own rows.
+          [(or (Macro _) (MacroDecls _)) unit]
+          [(Module)
+            (tc-type-event!
+              state
+              (if (match alias
+                [(Some name) (!= name cbi.compiler-builtin-id-fix-empty)]
+                [(No) false])
+                (ModuleImports module-id)
+                (WildcardImport module-id)))]
+          [(ModuleAll) (tc-type-event! state (WildcardImport module-id))])]
       [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _)
            (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _))
         (tc-type-event! state (TypeNamed name))]
@@ -156072,8 +156102,8 @@
       (< (tc-name-first-dot-id session source) 0)
       (not (tc-name-qualified-id? session source)))))
 
-;; An import wakes the plain names of its own module, and once after a run of
-;; events every other name: those may ask that module from anywhere.
+;; A wildcard import does not say which names its module gains, so after a run of
+;; events with one, every name that may ask that module from elsewhere is woken.
 (define (tc-type-waits-see-events!
   [ctx : TcContext]
   [waits : (&mut TcTypeWaits)]) : unit
@@ -156081,12 +156111,12 @@
     [data : (MutPtr TcTypeResolutionCacheStateData)
       (tc-type-resolution-cache-state-ptr
         (tc-job-state-type-resolution-cache (tc-context-job-state ctx)))]
-    [imports? : bool false]
+    [wildcard? : bool false]
     (unsafe
       (while (or
         (!= waits.event-epoch (deref data).type-event-epoch)
         (< waits.event-count (deref data).type-event-count)
-        imports?)
+        wildcard?)
         (cond
           [(!= waits.event-epoch (deref data).type-event-epoch)
             (set! waits.event-epoch (deref data).type-event-epoch)
@@ -156094,7 +156124,7 @@
             (for [leaf (iterator.range 0 waits.leaf-count)]
               (tc-type-wait-wake-leaf! ctx waits (+ leaf 1)))]
           [(= waits.event-count (deref data).type-event-count)
-            (set! imports? false)
+            (set! wildcard? false)
             (for [leaf (iterator.range 0 waits.leaf-count)]
               (unless
                 (tc-type-wait-plain?
@@ -156105,7 +156135,8 @@
             (let
               [event : i64 waits.event-count]
               [id : i64 (array-ref (deref data).type-events (+ event 1))]
-              [module? : bool (= (array-ref (deref data).type-events event) 1)]
+              [kind : i64 (array-ref (deref data).type-events event)]
+              [module? : bool (!= kind 0)]
               [leaf : i64
                 (tc_i64_i64_map.get-value-or
                   (if module?
@@ -156118,7 +156149,7 @@
                   3
                   4)]
               (set! waits.event-count (+ event 2))
-              (when module? (set! imports? true))
+              (when (= kind 2) (set! wildcard? true))
               ;; Every row of a splice reports its module; look once.
               (when
                 (and
