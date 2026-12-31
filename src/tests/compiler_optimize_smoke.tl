@@ -4107,6 +4107,29 @@ done:
   %3 = vector_compare_eq %2, unit lanes 4 : unit"
     ""))
 
+(test
+  operand-types-check-converted-lanes
+  (opt-operand-type-private
+    4
+    "%2 = vector_convert %0, %0 lanes 8 : bool to bool
+  %3 = vector_convert %2 half 1 lanes 4 : bool to bool"
+    "")
+  (opt-operand-type-private
+    4
+    "%2 = vector_convert %0, %0 lanes 8 : bool to bool
+  %3 = vector_convert %2, %2 lanes 8 : bool to bool"
+    "operand %2 is defined as 8 x mask but read as 4 x mask")
+  (opt-operand-type-private
+    4
+    "%2 = vector_convert %0, %0 lanes 8 : bool to bool
+  %3 = vector_convert %2 half 0 lanes 8 : bool to bool"
+    "operand %2 is defined as 8 x mask but read as 16 x mask")
+  (opt-operand-type-private
+    4
+    "%2 = splat 0 lanes 4 : i32
+  %3 = vector_convert %2, %2 lanes 8 : i64 to i32"
+    "operand %2 is defined as 4 x i32 but read as 4 x i64"))
+
 (define (opt-operand-type-private-result
   [signature : (& str)]
   [value : (& str)]

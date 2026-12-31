@@ -1619,7 +1619,7 @@
     [(FloatMulAdd payload) (unsupported! x payload.dst "float arithmetic")]
     [(or (VectorStore _) (PredicatedStore _) (VectorBinOp _) (VectorUnOp _)
          (VectorPrefix _) (VectorCompare _) (PredicatedLoad _) (GatherLoad _)
-         (VectorShuffle _) (SpmdCall _))
+         (VectorShuffle _) (VectorConvert _) (SpmdCall _))
       (unsupported! x -1 "vector")]))
 
 ;; extras: whether the cases are all values an enum has, the default, the
