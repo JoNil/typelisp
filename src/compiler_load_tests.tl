@@ -5590,7 +5590,6 @@
             (string.copy (& absolute))
             "c.map")
           absolute))]
-    [conflicted : bool (compiler-load-shadowed-root-file-ok? (& state))]
     [owned : bool
       (and
         (string.eq
@@ -5617,6 +5616,8 @@
             "roots/c/map.tl"
             "c.map")
           "stdlib/map.tl"))]
+    ;; Last: it resets the roots the checks above use.
+    [conflicted : bool (compiler-load-shadowed-root-file-ok? (& state))]
     (load.compiler-load-session-state-restore! previous-state)
     (and unmapped-empty claimed conflicted reclaimed spelled owned)))
 
@@ -7587,6 +7588,8 @@
     (compiler-load-prelude-source-precedence-ok?)
     (return
       (io.panic "compiler-load: prelude source precedence smoke mismatch")))
+  ;; Its root would shadow files of the roots later smokes load.
+  (load.compiler-load-session-reset-interns!)
   (unless
     (compiler-load-stdlib-searched-root-ok?)
     (return (io.panic "compiler-load: stdlib searched root smoke mismatch")))
