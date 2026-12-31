@@ -2399,8 +2399,8 @@
       role
       access
       kind
-      name
-      resolved-type
+      (string.copy (& name))
+      (string.copy (& resolved-type))
       ""
       symbol.module-id
       span
