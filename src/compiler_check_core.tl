@@ -655,16 +655,18 @@
             (& (compiler_load.compiler-load-canonical-module-id-from-path path))
             No)]
         [loaded : compiler_load.ResultCompilerLoadWithPaths
-          (compiler_load.compiler-load-package-program-with-paths-and-roots-expect
+          (compiler_load.compiler-load-check-provider-conflicts
             path
-            program
-            prelude-seen
-            (& stdlib-roots)
-            No
-            (& manifest-dir)
-            (& deps)
-            cfgs
-            parse-identity)]
+            (compiler_load.compiler-load-package-program-with-paths-and-roots-expect
+              path
+              program
+              prelude-seen
+              (& stdlib-roots)
+              No
+              (& manifest-dir)
+              (& deps)
+              cfgs
+              parse-identity))]
         (compiler-check-result-within-budget
           (deref diagnostics)
           (tc.tc-job-state-error-budget job-state)
