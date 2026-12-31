@@ -1,0 +1,45 @@
+# `any` and `all` stop at the element that decides them, in every mode
+# (SPEC 5.15): reads past it do not trap, reads out of range before it trap with
+# the line and index of the scalar loop.
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+
+case reduce-any-all-stop
+source tests/spmd/reduce_any_all_stop.tl
+do link-run
+exit 42
+in stderr
+empty
+
+case reduce-any-undecided-traps
+source tests/spmd/reduce_any_all_stop.tl
+do link-run
+args --cfg trap-any
+exit 134
+in stderr
+contains tests/spmd/reduce_any_all_stop.tl:5:58: array index out of bounds: index=70 length=70
+
+case reduce-all-undecided-traps
+source tests/spmd/reduce_any_all_stop.tl
+do link-run
+args --cfg trap-all
+exit 134
+in stderr
+contains tests/spmd/reduce_any_all_stop.tl:8:59: array index out of bounds: index=70 length=70
+
+case reduce-any-flag-undecided-traps
+source tests/spmd/reduce_any_all_stop.tl
+do link-run
+args --cfg trap-any-flag
+exit 134
+in stderr
+contains tests/spmd/reduce_any_all_stop.tl:11:55: array index out of bounds: index=70 length=70
+
+case reduce-all-flags-undecided-traps
+source tests/spmd/reduce_any_all_stop.tl
+do link-run
+args --cfg trap-all-flags
+exit 134
+in stderr
+contains tests/spmd/reduce_any_all_stop.tl:14:55: array index out of bounds: index=70 length=70

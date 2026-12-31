@@ -7891,6 +7891,11 @@ Evaluation and empty ranges:
   accumulator seed and the empty-range result.
 - `value` is evaluated once for each logical `i` in increasing index order in
   the scalar semantics. If `end <= start`, `value` is not evaluated.
+- The exception is `spmd-reduce` with `all` or `any`, which stops as `and` and
+  `or` do: once the accumulator is `false` for `all` or `true` for `any`,
+  `value` is not evaluated for the iterations that are left, and not at all if
+  `init` is that already. In every backend mode, such an iteration cannot trap,
+  and one before it traps as in the scalar semantics.
 - For `spmd-reduce`, the semantic result is the same as a scalar left fold:
   - `sum`: `acc = (+ acc value)`.
   - `min`: `acc = (if (< value acc) value acc)`.
