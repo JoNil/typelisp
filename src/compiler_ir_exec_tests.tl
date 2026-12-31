@@ -4,6 +4,7 @@
 (import compiler_ir_exec as exec)
 (import compiler_ir_text as irt)
 (import compiler_ir_types as ir)
+(import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
@@ -2420,6 +2421,178 @@
        store_ptr %0, %7 : i64
        return
      }"))
+
+(define (run-caller! [x : (&mut exec.Exec)] [index : i64]) : unit
+  (let
+    [f (replace! (array-ref x.forms index) (exec.form-empty))]
+    (exec.small-values! x (& f.consts))
+    (exec.run! x (& f))
+    (set! (array-ref x.forms index) f)
+    (test.assert-i64-eq x.log.end exec.end-return "the caller returned")))
+
+(test
+  ir-exec-c-output-only
+  (let
+    [cell
+      (program
+        "extern @get symbol \"get\" : (-> Big) abi c return-storage sysv arg 0 bytes 24 align 8 output Big result u64 params (u64) source (-> Big)
+         extern @var symbol \"var\" : (-> Big) abi c-varargs return-storage sysv arg 0 bytes 24 align 8 output Big result u64 params (u64) source (-> Big)
+         function @f() -> u64 vars 3 {
+         entry:
+           %1 = addr_of %0 storage 3 : Big
+           %2 = call get([sret arg 0] %1) : u64
+           return %2
+         }
+         function @g() -> u64 vars 3 {
+         entry:
+           %1 = addr_of %0 storage 3 : Big
+           %2 = call var([sret arg 0] %1, 1) : u64
+           return %2
+         }")]
+    [x (&mut (array-ref cell 0))]
+    (for [i (iterator.range 0 2)]
+      (run-caller! x i)
+      (test.assert-i64-eq
+        (array-ref x.arg-types 0)
+        (+ 8 (+ exec.t-ptr exec.t-output))
+        "the only fixed argument is the result address"))
+    (test.assert-i64-eq
+      (array-ref x.arg-types 1)
+      0
+      "the variadic tail has no declared type")))
+
+(test
+  ir-exec-c-forwarded-output
+  (let
+    [cell
+      (program
+        "extern @target symbol \"target\" : (-> (MutPtr i64) f32 Big) abi c return-storage sysv arg 0 bytes 24 align 8 output Big result u64 params (u64 (MutPtr i64) f32) source (-> (MutPtr i64) f32 Big)
+         function @f(r=%0:u64, p=%1:(MutPtr i64)) -> u64 vars 3 abi return-storage internal-leading arg 0 bytes 24 align 8 output Big result u64 params (u64 (MutPtr i64)) source (-> (MutPtr i64) Big) {
+         entry:
+           %2 = call target(%0, %1, float-bits:1069547520) : u64
+           return %2
+         }")]
+    [x (&mut (array-ref cell 0))]
+    (run-caller! x 0)
+    (test.assert-true
+      (exec.has? (array-ref x.arg-types 0) exec.t-output)
+      "forwarded output")
+    (test.assert-i64-eq
+      (array-ref x.callees 0).result
+      (exec.slot-address exec.param-slots)
+      "the summary returns the output")
+    (test.assert-i64-eq
+      (array-ref x.lo 2)
+      (array-ref x.args 0)
+      "the result is the forwarded address")
+    (test.assert-i64-eq
+      (array-ref x.arg-types 1)
+      (array-ref (array-ref x.forms 0).types 1)
+      "pointer after output")
+    (test.assert-i64-eq
+      (array-ref x.args 1)
+      (array-ref x.lo 1)
+      "the f32 parameter does not narrow the pointer")
+    (test.assert-i64-eq
+      (array-ref x.arg-types 2)
+      (+ 4 exec.t-float)
+      "the float follows the pointer")))
+
+(test
+  ir-exec-c-memory-argument
+  (let
+    [cell
+      (program
+        "extern @take symbol \"take\" : (-> Big f32 (MutPtr i64) i64) abi c-varargs:i64
+         function @f(s=%0:(Ptr Big), p=%1:(MutPtr i64)) -> i64 vars 3 {
+         entry:
+           %2 = call take(%0, 24, unit, float-bits:1069547520, %1, 7) : i64
+           return %2
+         }")]
+    [x (&mut (array-ref cell 0))]
+    (run-caller! x 0)
+    (test.assert-i64-eq
+      (array-ref x.arg-types 1)
+      0
+      "the size consumes no parameter")
+    (test.assert-i64-eq
+      (array-ref x.arg-types 2)
+      0
+      "the marker consumes no parameter")
+    (test.assert-i64-eq
+      (array-ref x.arg-types 3)
+      (+ 4 exec.t-float)
+      "the float follows one memory argument")
+    (test.assert-i64-eq
+      (array-ref x.arg-types 4)
+      (array-ref (array-ref x.forms 0).types 1)
+      "the pointer keeps its type")
+    (test.assert-i64-eq
+      (array-ref x.arg-types 5)
+      0
+      "the extra argument has no parameter")
+    (let
+      [caller (& (array-ref x.callees 0))]
+      (test.assert-true
+        (any? [i (iterator.range 0 caller.effect-count)]
+          (and
+            (= (exec.effect caller i 0) 1)
+            (=
+              (exec.address-slot (exec.effect caller i 1))
+              (+ exec.param-slots 1))))
+        "the call can write through the pointer after the struct")))
+  (let
+    [caller
+      "function @f(s=%0:(Ptr Big), p=%1:(MutPtr i64)) -> i64 vars 6 {
+       entry:
+         %3 = addr_of %2 storage 3 : Big
+         store_ptr %1, 13 : i64
+         %4 = call modify([sret arg 0] %3, %0, 24, unit, float-bits:4612811918334230528, %1) : u64
+         %5 = load %1 : i64
+         return "]
+    (differs!
+      "a pointer after both output and by-value storage can be written"
+      "return"
+      (str_cat.str-cat
+        "extern @modify symbol \"modify\" : (-> Big f64 (MutPtr i64) Big) abi c return-storage sysv arg 0 bytes 24 align 8 output Big result u64 params (u64 Big f64 (MutPtr i64)) source (-> Big f64 (MutPtr i64) Big)
+         "
+        (& caller)
+        "%5
+         }")
+      (str_cat.str-cat caller "13
+         }"))))
+
+(test
+  ir-exec-ordinary-unit-argument
+  (let
+    [cell
+      (program
+        "extern @take symbol \"take\" : (-> u64 i64 unit (MutPtr i64) i64) abi typelisp
+         function @f(p=%0:(MutPtr i64)) -> i64 vars 2 {
+         entry:
+           %1 = call take(1, 24, unit, %0) : i64
+           return %1
+         }
+         function @g(p=%0:(MutPtr i64)) -> i64 vars 2 {
+         entry:
+           %1 = call missing(1, 24, unit, %0) : i64
+           return %1
+         }")]
+    [x (&mut (array-ref cell 0))]
+    (run-caller! x 0)
+    (test.assert-i64-eq
+      (array-ref x.arg-types 1)
+      (+ 8 exec.t-signed)
+      "an ordinary size is an integer")
+    (test.assert-true
+      (exec.has? (array-ref x.arg-types 3) exec.t-mut)
+      "unit is an ordinary parameter")
+    (run-caller! x 1)
+    (for [i (iterator.range 0 4)]
+      (test.assert-i64-eq
+        (array-ref x.arg-types i)
+        0
+        "a missing signature supplies no type"))))
 
 (test
   ir-exec-indirect-calls

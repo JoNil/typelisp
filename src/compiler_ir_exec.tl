@@ -253,6 +253,7 @@
   (name i64)
   (ret i64)
   (params (__tl_dyn-array i64))
+  (c-abi? bool)
   ;; The argument that names the memory the result goes to, or -1. Which memory
   ;; that is, the callee cannot tell.
   (output i64)
@@ -1377,13 +1378,34 @@
       (< special 0)
       (put! x name)
       (put! x index)
-      (put!
-        x
-        (match args
-          [(Sret sret) sret.index]
-          [_ -1]))
-      (for [i (iterator.range 0 n)]
-        (put! x (parameter-type x index signature i))))))
+      (call-types! x args n index signature))))
+
+(define (call-types!
+  [x : (&mut Exec)]
+  [args : (& ir.CompilerIrCallArgs)]
+  [n : i64]
+  [index : i64]
+  [signature : i64]) : unit
+  (let
+    [c-abi? (and (>= index 0) (array-ref x.callees index).c-abi?)]
+    [operand : i64 0]
+    [param : i64 0]
+    (put!
+      x
+      (match args
+        [(Sret sret) sret.index]
+        [_
+          (if c-abi?
+            (array-ref x.callees index).output
+            -1)]))
+    (while (< operand n)
+      (put! x (parameter-type x index signature param))
+      (when
+        (and c-abi? (> (ir.compiler-ir-call-args-c-memory-size args operand) 0))
+        (pair! x 0 0)
+        (+= operand 2))
+      (+= operand 1)
+      (+= param 1))))
 
 ;; Argument `i` of a known callee, or of an indirect call's signature.
 (define (parameter-type
@@ -2241,6 +2263,7 @@
     name
     ret
     (words 0)
+    false
     -1
     -1
     false
@@ -2261,6 +2284,7 @@
     [globals (array-length callee.globals)]
     [copy (callee-new callee.name callee.ret)]
     (set! copy.params (resized (& callee.params) params params))
+    (set! copy.c-abi? callee.c-abi?)
     (set! copy.output callee.output)
     (set! copy.output-bytes callee.output-bytes)
     (set! copy.event callee.event)
@@ -3836,6 +3860,19 @@
       (set! (array-ref out i) (listed-type x list i)))
     out))
 
+(define (physical-params [x : (& Exec)] [params : (& ast.AstTypeList)]) : (__tl_dyn-array
+    i64)
+  (let
+    [out (words params.len)]
+    (for [i (iterator.range 0 params.len)]
+      (set!
+        (array-ref out i)
+        (type-code
+          x
+          (&
+            (ast.ast-type-segment-bases-get x.bases (array-ref params.slots i))))))
+    out))
+
 ;; One argument of the callee points at the memory for its result.
 (define (note-output!
   [x : (& Exec)]
@@ -3889,7 +3926,7 @@
           (imap.insert-ref! (&mut x.form-index) name i))]))
   (for [i (iterator.range 0 externs.len)]
     (match (& (array-ref externs.slots i))
-      [(Extern name _ _ ty _ symbol _ _ result-storage _ storage _)
+      [(Extern name _ _ ty abi symbol _ _ result-storage _ storage _)
         (imap.insert-ref! (&mut x.links) name symbol)
         (match ty
           [(Func params result)
@@ -3902,10 +3939,14 @@
                     (type-code
                       x
                       (& (ast.ast-type-segment-bases-get x.bases result))))]
-                (set! callee.params (signature-params x params))
+                (set! callee.c-abi? (ast.ast-extern-abi-c? abi))
                 (match result-storage
-                  [(Some storage) (note-output! x (&mut callee) storage)]
-                  [(None) unit])
+                  [(Some storage)
+                    (set!
+                      callee.params
+                      (physical-params x (& storage.physical-params)))
+                    (note-output! x (&mut callee) storage)]
+                  [(None) (set! callee.params (signature-params x params))])
                 (add-callee! x callee)))]
           [_ (add-global! x name (& ty) (& storage) (& (Runtime 0)))])]))
   (for [i (iterator.range 0 functions.len)]
