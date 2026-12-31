@@ -417,12 +417,18 @@
                 function-ids
                 (compiler_ir_types.compiler-ir-symbol-id extern-name-id))
               (compiler_regalloc.compiler-reg-add-platform-call-name!
-                extern-name-id))
+                extern-name-id
+                (match (& (array-ref signatures out-index))
+                  [(Some params _)
+                    (compiler_ir_types.compiler-ir-c-memory-params
+                      type-segment-bases
+                      params)]
+                  [(No) 0])))
             (unless
               (backend_i64_i64_map.contains?
                 function-ids
                 (compiler_ir_types.compiler-ir-symbol-id link-symbol-id))
-              (compiler_regalloc.compiler-reg-add-platform-call-name!
+              (compiler_regalloc.compiler-reg-add-platform-link-name!
                 link-symbol-id)))
           (compiler-backend-program-index-extern-signature-seq-into
             type-segment-bases
@@ -535,7 +541,7 @@
                   (backend_i64_i64_map.contains?
                     function-ids
                     (compiler_ir_types.compiler-ir-symbol-id id))))
-              (compiler_regalloc.compiler-reg-add-platform-call-name! id))))))))
+              (compiler_regalloc.compiler-reg-add-platform-link-name! id))))))))
 
 ;; By function slot (the order `compiler-backend-program-index-function-seq-into`
 ;; binds), the hidden-argument index of each internal leading return-storage
@@ -1467,72 +1473,40 @@
     [(>= size 8000) (+ compiler-backend-compact-switch-max-bytes 1)]
     [else (+ (* size 2) 64)]))
 
-;; Scan C-ABI memory-aggregate `(ptr, I64 size, Unit)` marker pairs in `args`
-;; and return an upper bound on their unrolled stack-copy code size.
-(define (compiler-backend-compact-switch-c-mem-args-bytes
-  [args : (& compiler_ir_types.CompilerIrCallArgs)]) : i64
-  (match args
-    [(or (Array _) (Sret _))
-      (match (compiler_ir_types.compiler-ir-call-args-slice args)
-        [(Some values)
-          (let
-            [n : i64 (array-length values)]
-            [total : i64 0]
-            [i : i64 1]
-            (while (and
-              (< (+ i 1) n)
-              (<= total compiler-backend-compact-switch-max-bytes))
-              (match (& (array-ref values i))
-                [(I64 size)
-                  (match (& (array-ref values (+ i 1)))
-                    [(Unit)
-                      (+=
-                        total
-                        (compiler-backend-compact-switch-mem-copy-bytes size))
-                      (+= i 2)]
-                    [_ (+= i 1)])]
-                [_ (+= i 1)]))
-            total)]
-        [(None) 0])]
-    [_ 0]))
-
-;; Upper bound on unrolled SysV Memory-class stack-copy bytes for a direct call
-;; to `callee`, summed across every parameter whose ABI type encodes a memory
-;; aggregate size (`__tl_internal_abi_mem_s<N>__`) or, if more, every struct in
-;; memory in `args`: a variadic call can pass one that nothing declares.
+;; Upper bound on unrolled SysV Memory-class stack-copy bytes for a call with
+;; `signature`, summed across every parameter whose ABI type encodes a memory
+;; aggregate size (`__tl_internal_abi_mem_s<N>__`).
 (define (compiler-backend-compact-switch-sig-mem-bytes
   [type-segment-bases : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [callee : i64]
-  [args : (& compiler_ir_types.CompilerIrCallArgs)]) : i64
-  (match (compiler-backend-index-signature program-index callee)
+  [signature : (& be_state.CompilerBackendMaybeSignature)]) : i64
+  (match signature
     [(Some param-types _)
       (let
-        [passed : i64 (compiler-backend-compact-switch-c-mem-args-bytes args)]
-        [n : i64 (compiler_ast_types.ast-type-list-len (& param-types))]
         [total : i64 0]
-        [i : i64 0]
-        (while (and
-          (< i n)
-          (<= total compiler-backend-compact-switch-max-bytes))
-          (let
-            [ty : compiler_ast_types.AstType
-              (compiler_ast_types.ast-type-segment-bases-get
-                type-segment-bases
-                (compiler_ast_types.ast-type-list-get
-                  (& param-types)
-                  i
-                  (compiler_ast_types.ast-type-id-fallback)))]
-            [mem-size : i64
-              (compiler_ir_types.compiler-ir-abi-memory-size
-                type-segment-bases
-                (& ty))]
-            (+= total (compiler-backend-compact-switch-mem-copy-bytes mem-size)))
-          (+= i 1))
-        (if (> passed total)
-          passed
-          total))]
-    [(No) (compiler-backend-compact-switch-c-mem-args-bytes args)]))
+        (for [i (iterator.range 0 param-types.len)]
+          (when
+            (<= total compiler-backend-compact-switch-max-bytes)
+            (+=
+              total
+              (compiler-backend-compact-switch-mem-copy-bytes
+                (compiler_ir_types.compiler-ir-abi-memory-size
+                  type-segment-bases
+                  (&
+                    (compiler_ast_types.ast-type-segment-bases-get
+                      type-segment-bases
+                      (array-ref param-types.slots i))))))))
+        total)]
+    [(No) 0]))
+
+(define (compiler-backend-compact-switch-value-mem-bytes
+  [type-segment-bases : i64]
+  [signature : compiler_ir_types.CompilerIrType]) : i64
+  (compiler-backend-compact-switch-sig-mem-bytes
+    type-segment-bases
+    (&
+      (compiler-backend-program-index-extern-signature
+        type-segment-bases
+        (compiler_ir_types.ir-type-unpack signature)))))
 
 ;; Maximum SysV Memory-class aggregate size among `fn-name`'s parameters or
 ;; values defined inside `blocks`, used to bound indirect closure calls.
@@ -1655,9 +1629,7 @@
           (compiler_ir_types.compiler-ir-call-args-count args))
         (compiler-backend-compact-switch-sig-mem-bytes
           type-segment-bases
-          program-index
-          callee
-          args))]
+          (& (compiler-backend-index-signature program-index callee))))]
     [(TailCallIndirect _ args _)
       (let
         [arg-count : i64 (compiler_ir_types.compiler-ir-call-args-count args)]
@@ -1679,7 +1651,9 @@
       (+
         (compiler-backend-compact-switch-call-byte-bound
           (compiler_ir_types.compiler-ir-call-args-count (& payload.args)))
-        (compiler-backend-compact-switch-c-mem-args-bytes (& payload.args)))]
+        (compiler-backend-compact-switch-value-mem-bytes
+          type-segment-bases
+          (deref (& payload.signature))))]
     [(CallCAbiStoreResult payload-box)
       (+
         (compiler-backend-compact-switch-call-byte-bound
@@ -1687,17 +1661,19 @@
             (& (deref payload-box).args)))
         (compiler-backend-compact-switch-sig-mem-bytes
           type-segment-bases
-          program-index
-          (deref payload-box).name
-          (& (deref payload-box).args))
+          (&
+            (compiler-backend-index-signature
+              program-index
+              (deref payload-box).name)))
         32)]
     [(CallIndirectCAbiStoreResult payload-box)
       (+
         (compiler-backend-compact-switch-call-byte-bound
           (compiler_ir_types.compiler-ir-call-args-count
             (& (deref payload-box).args)))
-        (compiler-backend-compact-switch-c-mem-args-bytes
-          (& (deref payload-box).args))
+        (compiler-backend-compact-switch-value-mem-bytes
+          type-segment-bases
+          (deref (& (deref payload-box).signature)))
         32)]
     [(SpmdCall payload-box)
       (let

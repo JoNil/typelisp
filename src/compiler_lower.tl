@@ -39176,11 +39176,7 @@
                         (Ok
                           rest-state
                           (ir.compiler-ir-value-seq-prepend
-                            ;; `(Unit)` marks a struct passed in memory, below.
-                            (&
-                              (match arg-ty
-                                [(Unit) (I64 0)]
-                                [_ word]))
+                            (& word)
                             (& rest-values)))]
                       [(Err message) (Err message)])])]
               [(Integer scalar-ty size)
@@ -39250,8 +39246,8 @@
                           (lower-value-seq-append slot-values rest-values))]
                       [(Err message) (Err message)])]
                   [(Err message) (Err message)])]
-              [(Memory size)
-                ;; The backend consumes size/unit markers and copies the aggregate to %rsp.
+              [(Memory _)
+                ;; The parameter's type tells the backend what to copy.
                 (match (lower-c-abi-args-as-at
                   scope
                   arg-state
@@ -39264,9 +39260,9 @@
                   [(Ok rest-state rest-values)
                     (Ok
                       rest-state
-                      (lower-value-seq-append
-                        (ir.compiler-ir-value-seq3 value (I64 size) (Unit))
-                        rest-values))]
+                      (ir.compiler-ir-value-seq-prepend
+                        (& value)
+                        (& rest-values)))]
                   [(Err message) (Err message)])]
               [(ByRef _)
                 ;; The ABI argument is the address of a caller-owned copy,

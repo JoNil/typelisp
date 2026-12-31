@@ -22045,7 +22045,7 @@ entry:
         "entry:
            switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0 : i64
          c0:
-           %1 = call_c* %0(%0, 16384, unit) : (-> __tl_internal_abi_mem_s16384__Wide i64)
+           %1 = call_c* %0(%0) : (-> __tl_internal_abi_mem_s16384__Wide i64)
            return %1
          c1:
            return 1

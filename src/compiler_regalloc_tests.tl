@@ -6537,7 +6537,7 @@
         (irt.func
           "function @memory_struct_arg_prefs(f=%0:i64, s=%1:i64, a=%2:i64, b=%3:i64) -> i64 vars 5 {
        entry:
-         %4 = call_c* %0(%1, 24, unit, %2, %3) : (-> __tl_internal_abi_mem_s24__S i64 i64 i64)
+         %4 = call_c* %0(%1, %2, %3) : (-> __tl_internal_abi_mem_s24__S i64 i64 i64)
          return %4
        }")]
       [identity-coalesce (compiler-reg-test-identity-coalesce 5)]

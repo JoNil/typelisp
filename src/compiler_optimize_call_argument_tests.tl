@@ -4,6 +4,7 @@
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import compiler_ir_text as irt)
+(import compiler_ir_types as ir)
 (import compiler_optimize as opt)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -124,29 +125,29 @@ return %0
     "%4 = call c_tail(%0, %1, %2, %0) : i32"
     "4 arguments for 3 parameters"))
 
-;; A struct in memory is one parameter and three values.
+;; A struct in memory is passed by its address.
 (test
   call-argument-struct-in-memory
-  (call-argument-expect "%4 = call c_struct(%0, %0, 24, unit, %1) : i64" "")
+  (call-argument-expect "%4 = call c_struct(%0, %0, %1) : i64" "")
   (call-argument-expect
-    "%4 = call c_struct(%0, %1, 24, unit, %1) : i64"
+    "%4 = call c_struct(%0, %1, %1) : i64"
     "operand %1 is defined as 1 x f64 but read as 1 x i64 as argument 1")
   (call-argument-expect
-    "%4 = call c_struct(%0, %0, 24, unit, %0) : i64"
-    "operand %0 is defined as 1 x i64 but read as 1 x f64 as argument 4")
+    "%4 = call c_struct(%0, %0, %0) : i64"
+    "operand %0 is defined as 1 x i64 but read as 1 x f64 as argument 2")
   (call-argument-expect
-    "%4 = call c_struct(%0, %0, %0, unit, %1) : i64"
-    "a struct in memory without its size in a call to `c_struct`")
+    "%4 = call c_struct(%0, unit, %1) : i64"
+    "a struct in memory without its address as argument 1 in a call to `c_struct`")
   (call-argument-expect
-    "%4 = call c_struct(%0, %0, 24, %0, %1) : i64"
-    "a struct in memory without its size")
+    "%4 = call c_struct(%0, float-bits:0, %1) : i64"
+    "a struct in memory without its address")
   (call-argument-expect
-    "%4 = call c_struct(%0, %0, 24, unit) : i64"
-    "4 arguments for 5 parameters")
-  (call-argument-expect "%4 = call c_struct_printf(%0, 24, unit) : i32" "")
+    "%4 = call c_struct(%0, %0, 24, unit, %1) : i64"
+    "5 arguments for 3 parameters")
+  (call-argument-expect "%4 = call c_struct_printf(%0) : i32" "")
   (call-argument-expect
     "%4 = call c_struct_printf(%0, 24) : i32"
-    "2 arguments for 3 parameters"))
+    "2 arguments for 1 parameters"))
 
 ;; The hidden result pointer of a variadic call. A call that returns its own result
 ;; passes the caller's pointer, which is not marked.
@@ -168,11 +169,9 @@ return %0
   (call-argument-expect
     "%4 = call c_sret(%0, %0, %1) : u64"
     "operand %0 is defined as 1 x i64 but read as 1 x f64 as argument 1")
+  (call-argument-expect "%4 = call c_sret_struct(%0, %0, %1) : u64" "")
   (call-argument-expect
-    "%4 = call c_sret_struct(%0, %0, 24, unit, %1) : u64"
-    "")
-  (call-argument-expect
-    "%4 = call c_sret_struct(%0, %1, 24, unit, %1) : u64"
+    "%4 = call c_sret_struct(%0, %1, %1) : u64"
     "operand %1 is defined as 1 x f64 but read as 1 x i64 as argument 1"))
 
 ;; A C function that returns a struct lists its hidden result pointer.
@@ -180,16 +179,16 @@ return %0
   call-argument-struct-in-memory-and-result
   (call-argument-expect
     "%5 = addr_of %6 storage 3 : CArgBig
-%4 = call c_stored([sret arg 0] %5, %0, 24, unit, %1) : u64"
+%4 = call c_stored([sret arg 0] %5, %0, %1) : u64"
     "")
   (call-argument-expect
     "%5 = addr_of %6 storage 3 : CArgBig
-%4 = call c_stored([sret arg 0] %5, %0, 24, unit, %0) : u64"
-    "operand %0 is defined as 1 x i64 but read as 1 x f64 as argument 4")
+%4 = call c_stored([sret arg 0] %5, %0, %0) : u64"
+    "operand %0 is defined as 1 x i64 but read as 1 x f64 as argument 2")
   (call-argument-expect
     "%5 = addr_of %6 storage 3 : CArgBig
-%4 = call c_stored([sret arg 0] %5, %0, 24, unit) : u64"
-    "4 arguments for 5 parameters"))
+%4 = call c_stored([sret arg 0] %5, %0) : u64"
+    "2 arguments for 3 parameters"))
 
 ;; A call through a C function value is checked against the signature it carries.
 (test
@@ -208,14 +207,14 @@ return %0
     "%4 = call_c* %0(%2, %1) : i64"
     "a C call without a signature")
   (call-argument-expect
-    "%4 = call_c* %0(%0, 24, unit, %1) : (-> __tl_internal_abi_mem_s24__CArgBig f64 i64)"
+    "%4 = call_c* %0(%0, %1) : (-> __tl_internal_abi_mem_s24__CArgBig f64 i64)"
     "")
   (call-argument-expect
-    "%4 = call_c* %0(%0, 24, unit, %0) : (-> __tl_internal_abi_mem_s24__CArgBig f64 i64)"
-    "operand %0 is defined as 1 x i64 but read as 1 x f64 as argument 3")
+    "%4 = call_c* %0(%0, %0) : (-> __tl_internal_abi_mem_s24__CArgBig f64 i64)"
+    "operand %0 is defined as 1 x i64 but read as 1 x f64 as argument 1")
   (call-argument-expect
-    "%4 = call_c* %0(%0, %0, unit) : (-> __tl_internal_abi_mem_s24__CArgBig i64)"
-    "a struct in memory without its size in a call to a function value"))
+    "%4 = call_c* %0(unit) : (-> __tl_internal_abi_mem_s24__CArgBig i64)"
+    "a struct in memory without its address as argument 0 in a call to a function value"))
 
 (test
   c-function-value-struct-result
@@ -252,3 +251,13 @@ call_c_store* %0(%0) -> %5 [i64 @ 0, f64 @ 8] abi (-> f64 unit)"
   (call-argument-expect
     "%4 = call tl_atomic_i32_store_ptr(%0, %1) : i64"
     "operand %1 is defined as 1 x f64 but read as 1 x i32 as argument 1"))
+
+(test
+  rendered-struct-in-memory-names-its-size
+  (test.assert-string-eq
+    (ir.compiler-ir-type-render
+      (cis.InternStructuralSessionHandle 0)
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& (Struct (ir.compiler-ir-symbol "__tl_internal_abi_mem_s24__CArgBig"))))
+    "__tl_internal_abi_mem_s24__CArgBig"
+    "a dump shows the size of a struct passed in memory"))

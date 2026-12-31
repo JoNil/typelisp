@@ -621,28 +621,6 @@
     [empty : GlobalCells (global-cells-none)]
     (range-with-globals facts (& empty) value budget)))
 
-;; How many physical parameters `args` covers. System V passes C a struct in
-;; memory as three values, which are one parameter.
-(define (passed-params
-  [abi : (& abi ir.CompilerIrReturnStorageAbi)]
-  [args : (& args ir.CompilerIrCallArgs)]) : i64
-  (let
-    [count : i64 (ir.compiler-ir-call-args-count args)]
-    (match (deref (& abi.convention))
-      [(ir.CompilerIrReturnStorageConvention.SysV)
-        (let
-          [params : i64 0]
-          [at : i64 0]
-          (while (< at count)
-            (+=
-              at
-              (if (> (ir.compiler-ir-call-args-c-memory-size args at) 0)
-                3
-                1))
-            (+= params 1))
-          params)]
-      [_ count])))
-
 (define (call-shape
   [bases : i64]
   [args : (& args ir.CompilerIrCallArgs)]
@@ -657,7 +635,7 @@
             (ReturnStorageProof.Invalid
               "sret argument position differs from callee ABI")]
           [(!=
-              (passed-params abi args)
+              (ir.compiler-ir-call-args-count args)
               (ast.ast-type-list-len abi.physical-params))
             (ReturnStorageProof.Invalid
               "sret physical argument count differs from callee ABI")]

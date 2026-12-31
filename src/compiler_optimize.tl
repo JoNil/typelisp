@@ -14376,17 +14376,6 @@
     compiler-opt-debug-verify-ir
     (set! compiler-opt-owned-state.debug-state.calls (opt-call-signatures-none))))
 
-(define (opt-call-arg [args : (& ir.CompilerIrCallArgs)] [index : i64]) : ir.CompilerIrValue
-  (match args
-    [(Nil) (Unit)]
-    [(One value) value]
-    [(Two pair)
-      (if (= index 0)
-        pair.first
-        pair.second)]
-    [(Array values) (array-ref values index)]
-    [(Sret sret) (array-ref sret.values index)]))
-
 (define (opt-call-error [callee : i64] [reason : String]) : ResultCompilerOptimizeVerify
   (Err
     (str_cat.str-cat
@@ -14403,27 +14392,30 @@
   [args : (& ir.CompilerIrCallArgs)]
   [index : i64]) : ResultCompilerOptimizeVerify
   (let
-    [value : ir.CompilerIrValue (opt-call-arg args index)]
-    (match (opt-verify-operand-type types stated (& value))
+    [value : ir.CompilerIrValue (ir.compiler-ir-call-arg args index)]
+    [struct? : bool (= stated opt-vty-c-memory)]
+    (when
+      struct?
+      (match value
+        [(or (F64 _) (Bool _) (Char _) (Unit))
+          (return
+            (opt-call-error
+              callee
+              (str_cat.str-cat
+                "optimizer verify: a struct in memory without its address as argument "
+                (string.int->string index))))]
+        [_ unit]))
+    (match (opt-verify-operand-type
+      types
+      (if struct?
+        0
+        stated)
+      (& value))
       [(Ok) (Ok)]
       [(Err reason)
         (opt-call-error
           callee
           (str_cat.str-cat reason " as argument " (string.int->string index)))])))
-
-;; A C struct in memory at argument `index`: its address, its size and `(Unit)`.
-;; The backend passes it on the stack only if the size is a literal.
-(define (opt-verify-call-struct
-  [types : (& OptOperandTypes)]
-  [callee : i64]
-  [args : (& ir.CompilerIrCallArgs)]
-  [index : i64]) : ResultCompilerOptimizeVerify
-  (try (opt-verify-call-arg types callee 0 args index))
-  (if (> (ir.compiler-ir-call-args-c-memory-size args index) 0)
-    (Ok)
-    (opt-call-error
-      callee
-      "optimizer verify: a struct in memory without its size")))
 
 ;; Whether an argument plainly has the stated type, without copying it.
 (define (opt-call-value-fits?
@@ -14432,7 +14424,7 @@
   [value : (& ir.CompilerIrValue)]) : bool
   (match value
     [(Var var) (= (array-ref types.codes var) stated)]
-    [_ true]))
+    [_ (!= stated opt-vty-c-memory)]))
 
 (define (opt-call-arg-fits?
   [types : (& OptOperandTypes)]
@@ -14503,39 +14495,16 @@
         [start : i64 (array-ref calls.starts.slots row)]
         [params : i64 (array-ref calls.counts.slots row)]
         [count : i64 (ir.compiler-ir-call-args-count args)]
-        [values : i64 params]
-        [at : i64 0]
         (when (= flags opt-call-opaque) (return (Ok)))
-        ;; Only a C callee has structs in memory.
         (when
-          (= flags 0)
-          (when
-            (!= count params)
-            (return (opt-call-count-error callee count params)))
-          (for [index (iterator.range 0 params)]
-            (let
-              [code : i64 (array-ref calls.codes.slots (+ start index))]
-              (unless
-                (opt-call-arg-fits? types code args index)
-                (try (opt-verify-call-arg types callee code args index)))))
-          (return (Ok)))
-        (for [index (iterator.range 0 params)]
-          (when
-            (= (array-ref calls.codes.slots (+ start index)) opt-vty-c-memory)
-            (+= values 2)))
-        (when
-          (!= count values)
-          (return (opt-call-count-error callee count values)))
+          (!= count params)
+          (return (opt-call-count-error callee count params)))
         (for [index (iterator.range 0 params)]
           (let
             [code : i64 (array-ref calls.codes.slots (+ start index))]
-            (if (= code opt-vty-c-memory)
-              (begin
-                (try (opt-verify-call-struct types callee args at))
-                (+= at 3))
-              (begin
-                (try (opt-verify-call-arg types callee code args at))
-                (+= at 1)))))
+            (unless
+              (opt-call-arg-fits? types code args index)
+              (try (opt-verify-call-arg types callee code args index)))))
         (Ok))]))
 
 ;; The arguments of a call against the signature it carries.
@@ -14547,39 +14516,29 @@
   (match signature
     [(Func params _)
       (let
-        [count : i64 (ir.compiler-ir-call-args-count args)]
-        [at : i64 0]
-        (for [index
-          (iterator.range 0 (ast.ast-type-list-store-len types.bases params))]
-          (let
-            [code : i64
+        [count : i64 (ast.ast-type-list-store-len types.bases params)]
+        (when
+          (!= count (ir.compiler-ir-call-args-count args))
+          (return
+            (Err
+              (if c?
+                "optimizer verify: a C call and its signature differ in length"
+                "optimizer verify: a closure call and its signature differ in length"))))
+        (for [index (iterator.range 0 count)]
+          (try
+            (opt-verify-call-arg
+              types
+              -1
               (opt-call-param-code
                 types.bases
                 c?
                 (&
                   (ast.ast-type-segment-bases-get
                     types.bases
-                    (ast.ast-type-list-store-get types.bases params index))))]
-            [struct? : bool (= code opt-vty-c-memory)]
-            [next : i64
-              (+
-                at
-                (if struct?
-                  3
-                  1))]
-            (when
-              (<= next count)
-              (try
-                (if struct?
-                  (opt-verify-call-struct types -1 args at)
-                  (opt-verify-call-arg types -1 code args at))))
-            (set! at next)))
-        (if (= at count)
-          (Ok)
-          (Err
-            (if c?
-              "optimizer verify: a C call and its signature differ in length"
-              "optimizer verify: a closure call and its signature differ in length"))))]
+                    (ast.ast-type-list-store-get types.bases params index))))
+              args
+              index)))
+        (Ok))]
     [_
       (if c?
         (Err "optimizer verify: a C call without a signature")
@@ -14713,7 +14672,7 @@
     [(Syscall _ args)
       (for [index (iterator.range 0 (ir.compiler-ir-call-args-count args))]
         (let
-          [value : ir.CompilerIrValue (opt-call-arg args index)]
+          [value : ir.CompilerIrValue (ir.compiler-ir-call-arg args index)]
           (try (opt-verify-operand-type types 0 (& value)))))
       (Ok)]
     [(SpmdCall payload)
