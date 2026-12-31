@@ -286,7 +286,7 @@ VECTOR_CELL_AWK='
             for (k = 1; k <= count; k++) {
                 # An operation without a lane type has as many lanes as the item.
                 size = split(ops[k], typed, ":") == 2 ? type_bytes(typed[2]) : bytes[id[i]]
-                if (!((id[i], ops[k], mode == "scalar" ? 1 : width / size) in found)) missing = 1
+                if (!((id[i], ops[k], width / size) in found)) missing = 1
             }
             if (!missing && ops[1] == "spmd_call" && !(id[i] in helper)) {
                 print "no route for the helper of " id[i] > "/dev/stderr"; bad = 1
@@ -367,10 +367,10 @@ vector_worker() {
         # Lowering vectorizes, so the form is the same at every level: -O0 shows
         # it, and -O2 that the optimizer kept it.
         _vw_ir=
-        # Only calls have a form of their own in scalar mode.
-        case $KIND:$MODE:$_vw_level in
-            *:1 | *:s) ;;
-            vector.call:* | *:sse2:* | *:avx2:* | *:avx512:*) _vw_ir="$_vw_at.ir"; VECTOR_IR=$_vw_level.ir ;;
+        # Scalar mode has no vector form to look for.
+        case $MODE:$_vw_level in
+            scalar:* | *:1 | *:s) ;;
+            *) _vw_ir="$_vw_at.ir"; VECTOR_IR=$_vw_level.ir ;;
         esac
         vector_compile "all/seed_$PROGRAM.tl" "$_vw_level" "$_vw_level$_vw_exe" > "$_vw_at.err" 2>&1 || _vw_rc=$?
         VECTOR_REPORT=

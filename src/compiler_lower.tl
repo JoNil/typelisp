@@ -41571,6 +41571,8 @@
           origin
           "lower: imported SPMD helper does not have function type"))]))
 
+;; In a scalar loop, an imported `:spmd-callable` helper runs as the scalar
+;; variant its package ships. Every other helper is an ordinary call.
 (define (lower-spmd-scalar-call-maybe
   [scope : LowerExprScope]
   [state : LowerState]
@@ -41594,125 +41596,6 @@
           (LowerMaybeSpmdCall.Err message)]
         [(ResultLowerSpmdInlineHelper.Ok helper)
           (match helper
-            [(LowerSpmdInlineHelper.Some handle params ret body)
-              (let
-                [bound (lower-spmd-scalar-bound (& scope) state (& index) args)]
-                [pre-a (lower-spmd-scalar-call-analysis scope state)]
-                (if (and
-                  (lower-spmd-helper-out-of-line?-ref scope.ctx (& body))
-                  (>
-                    (lower-spmd-expr-list-lanes (& pre-a) index (& bound) args)
-                    0))
-                  (match (lower-call-args-as-needed
-                    scope
-                    state
-                    args
-                    (& (tc_core.tc-param-type-list scope.ctx (& params))))
-                    [(ResultLowerCallArgs.Ok args-state values writebacks)
-                      (match (lower-state-fresh-lambda-name args-state)
-                        [(LowerLambdaName.Name named-state hidden-name)
-                          (let
-                            [call-analysis : LowerSpmdAnalysis
-                              (lower-spmd-scalar-call-analysis
-                                scope
-                                named-state)]
-                            [call-args : ir.CompilerIrSpmdCallArgSeq
-                              (lower-spmd-call-args-from-values
-                                (& call-analysis)
-                                (& index)
-                                (& bound)
-                                args
-                                (& params)
-                                values)]
-                            [helper-function-state : CompilerLowerFunctionState
-                              (compiler-lower-function-state-new-with-stack
-                                (lower-state-owner named-state)
-                                (compiler-lower-function-state-inline-helper-stack
-                                  (lower-state-function-state named-state)))]
-                            [result-varying : bool
-                              (>
-                                (lower-spmd-direct-call-result-lanes
-                                  (& call-analysis)
-                                  index
-                                  (& bound)
-                                  func
-                                  args)
-                                0)]
-                            (match (let
-                              [helper-ctx : tc_core.TcContext
-                                (lower-spmd-helper-context scope.ctx handle)]
-                              (lower-with-state-caches
-                                named-state
-                                _owner-address
-                                saved-type-cache
-                                saved-names
-                                (lower-spmd-build-helper-function
-                                  helper-ctx
-                                  (tc_core.tc-spmd-inline-helper-env
-                                    helper-ctx
-                                    scope.type-env
-                                    (tc_core.tc-context-module helper-ctx)
-                                    (tc_core.tc-context-module-id helper-ctx))
-                                  saved-type-cache
-                                  helper-function-state
-                                  hidden-name
-                                  params
-                                  ret
-                                  result-varying
-                                  (lower-spmd-helper-body-id helper-ctx handle)
-                                  (ir.CompilerIrSpmdBackend.Scalar)
-                                  call-args
-                                  1
-                                  -1
-                                  -1
-                                  (lower-state-empty-spans named-state)
-                                  saved-names
-                                  (lower-state-mode named-state))))
-                              [(ResultLowerFunction.Ok functions helper-spans)
-                                (match (lower-spmd-generated-helper-abi
-                                  (& functions)
-                                  hidden-name)
-                                  [(ir.CompilerIrFunctionAbi.SpmdPrivate
-                                      helper-abi)
-                                    (match (lower-avx512-emit-spmd-call
-                                      scope.ctx
-                                      (lower-state-add-functions
-                                        named-state
-                                        functions
-                                        helper-spans)
-                                      hidden-name
-                                      (ir.CompilerIrSpmdBackend.Scalar)
-                                      (ir.CompilerIrValue.Bool true)
-                                      1
-                                      call-args
-                                      (deref result-ty)
-                                      result-varying
-                                      origin
-                                      (ir.CompilerIrSpmdCallOrigin.Private
-                                        helper-abi))
-                                      [(ResultLowerExpr.Ok
-                                          (LowerExpr.Expr call-state value ty))
-                                        (LowerMaybeSpmdCall.Some
-                                          (LowerExpr.Expr
-                                            (lower-apply-arg-writebacks
-                                              scope.ctx
-                                              call-state
-                                              writebacks)
-                                            value
-                                            ty))]
-                                      [(ResultLowerExpr.Err message)
-                                        (LowerMaybeSpmdCall.Err message)])]
-                                  [_
-                                    (LowerMaybeSpmdCall.Err
-                                      (lower-err-at-id
-                                        scope.ctx
-                                        origin
-                                        "lower: generated SPMD helper has no private ABI descriptor"))])]
-                              [(ResultLowerFunction.Err message)
-                                (LowerMaybeSpmdCall.Err message)]))])]
-                    [(ResultLowerCallArgs.Err message)
-                      (LowerMaybeSpmdCall.Err message)])
-                  (LowerMaybeSpmdCall.No)))]
             [(LowerSpmdInlineHelper.Imported
                 owner
                 version
@@ -41734,11 +41617,10 @@
                   args
                   (deref result-ty)
                   origin))]
-            [(or (LowerSpmdInlineHelper.No) (LowerSpmdInlineHelper.Scalar))
-              (LowerMaybeSpmdCall.No)])])]))
+            [_ (LowerMaybeSpmdCall.No)])])]))
 
-;; A call of a named function that no builtin claims: an SPMD scalar call, or
-;; a direct call of `lowered-name`.
+;; A call of a named function that no builtin claims: of an imported SPMD
+;; helper's scalar variant, or a direct call of `lowered-name`.
 (define (lower-call-ordinary
   [scope : LowerExprScope]
   [state : LowerState]
