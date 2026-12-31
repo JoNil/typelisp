@@ -25811,14 +25811,19 @@ dirty.reach.done:
       [(Function name _ _ _ (Array seq) _ _)
         (when
           (string.contains (& (ir.compiler-ir-symbol-text name)) name-part)
-          (for [b (iterator.range 0 seq.len)]
-            (match (ir.compiler-ir-block-seq-borrow seq b)
-              [(Block _ instrs)
-                (for [i (iterator.range 0 instrs.len)]
-                  (match (ir.compiler-ir-instr-seq-borrow instrs i)
-                    [(Load _ (Var from) (ElemPtr size))
-                      (when (= from param) (return size))]
-                    [_ unit]))])))]))
+          (let
+            ;; The address of word 0 of the header, which is the parameter too.
+            [word : i64 param]
+            (for [b (iterator.range 0 seq.len)]
+              (match (ir.compiler-ir-block-seq-borrow seq b)
+                [(Block _ instrs)
+                  (for [i (iterator.range 0 instrs.len)]
+                    (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                      [(Gep var (Var from) (I64 0) _)
+                        (when (= from param) (set! word var))]
+                      [(Load _ (Var from) (ElemPtr size))
+                        (when (or (= from param) (= from word)) (return size))]
+                      [_ unit]))]))))]))
   -1)
 
 (define (elem-ptr-raw-loads
