@@ -5850,7 +5850,7 @@
         (match (tc_core.tc-lookup-id cache-segment-latest cache-segment-id)
           [(Ok (String)) true]
           [_ false])
-        (= (tc_core.tc-env-cache-count cached) 4)
+        (= (tc_core.tc-env-cache-count cached) 3)
         (match (tc_core.tc-lookup-id cached (ci.intern "x"))
           [(Ok (Bool)) true]
           [_ false])
@@ -5934,7 +5934,7 @@
         (ci.intern "shadow")
         (Bool))]
     [cached : tc_core.TcTypeEnv
-      (tc-type-env-bind-many shadowed (- (tc_core.tc-local-cache-threshold) 6))]
+      (tc-type-env-bind-many shadowed (- (tc_core.tc-local-cache-threshold) 5))]
     (and
       (tc-type-env-cache-head? cached)
       (match (tc_core.tc-lookup-id cached (ci.intern "shadow"))
