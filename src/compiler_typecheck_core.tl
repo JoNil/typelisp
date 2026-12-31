@@ -119423,8 +119423,9 @@
 ;; calls (for a call, what it may store into its callee's captures), whether a
 ;; call is made where no type names the selected arena, what the locals of the function, or around the call, hold, what a
 ;; `let` binding or scrutinee (`tc-flow-slot-key`) holds, and what may have been
-;; stored through a local reference. The last is the clock of a declaration's
-;; newest change. `tc-flow-foreign` has a place of its own (`tc-flow-at`).
+;; stored through a local reference (for a call, what it is given, with `seen`).
+;; The last is the clock of a declaration's newest change. `tc-flow-foreign` has
+;; a place of its own (`tc-flow-at`).
 ;; Call flow is the same scan asked where the content of a function's
 ;; parameters goes when it is called (`tc-call-flow-moves!`); it differs only in
 ;; `outside`.
@@ -119965,15 +119966,32 @@
             (+ tli.tli-assumed-global tli.tli-assumed-chosen)))
         false))))
 
-;; Record what an unfollowed function value of known type `ty` (or `arity`) may
-;; keep of what it allocates in the selected arena, into `target` role 0.
-;; Returns whether the function value may keep its arguments in a global too.
+;; Whether it matters here what an unfollowed function value given `held`, with
+;; what it captured, keeps: content of an arena made here or of a parameter's,
+;; what the innermost function allocates itself where its callers ask for that,
+;; or what the function value allocates where no type names the selected arena.
+;; Otherwise the arena-store queries, here or of the callers, answer for it.
+(define (tc-flow-asks? [c : (& c TcGlobalEffectCollector)] [held : i64]) : bool
+  (or
+    (!= (bit-and c.selected tc-flow-seen) 0)
+    (!=
+      (bit-and
+        held
+        (if (= (bit-and (tc-flow-entry c c.function) tc-flow-seen) 0)
+          (bit-not tc-flow-own)
+          -1))
+      0)))
+
+;; Record what an unfollowed function value of known type `ty` (or `arity`),
+;; given `held`, may keep of what it allocates in the selected arena, into
+;; `target` role 0. Returns whether it may keep its arguments in a global too.
 (define (tc-flow-value-call!
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
   [target : i64]
   [ty : ast.AstMaybeType]
-  [arity : i64]) : bool
+  [arity : i64]
+  [held : i64]) : bool
   (cond
     [(= c.subject -2)
       (if (tc-flow-unknown-fn-type? ctx ty)
@@ -119991,7 +120009,7 @@
                 (tc-flow-add! c target 0 (tc-flow-allocated c)))
               true)
             false)))]
-    [(tc-flow-value-keeps? ctx ty arity true)
+    [(tc-flow-value-keeps? ctx ty arity (tc-flow-asks? c held))
       (when
         (!= (bit-and c.selected tc-flow-seen) 0)
         (tc-flow-add! c target 0 (tc-flow-allocated c)))
@@ -120357,7 +120375,7 @@
       (if (!= c.outside 0)
         (tc-flow-opaque! c c.function)
         (when
-          (tc-flow-value-call! ctx c c.function ty 1)
+          (tc-flow-value-call! ctx c c.function ty 1 value)
           (tc-flow-add! c c.function 0 value)))
       (return unit))
     (when (>= cleanup 0) (effect_words.push-ref! (&mut c.reads) cleanup))
@@ -120384,7 +120402,7 @@
             [(!= c.outside 0) (tc-flow-opaque! c c.function)]
             [(< arg 0)
               (when
-                (tc-flow-value-call! ctx c c.function ty 0)
+                (tc-flow-value-call! ctx c c.function ty 0 value)
                 (tc-flow-add! c c.function 0 value))]
             [else
               (let
@@ -120419,7 +120437,8 @@
                         c
                         c.function
                         (tc-flow-callback-type ctx c cleanup 0 unwrapped)
-                        0)
+                        0
+                        value)
                       (tc-flow-add! c c.function 0 value))]))]))))))
 
 ;; What calls of each of the first `count` declarations do in any program, for
@@ -120767,6 +120786,9 @@
       (and calls? (= function -1))
       (set! held (bit-or held (tc-arena-store-origin! ctx c site))))
     (when
+      (and calls? (>= function 0))
+      (tc-flow-add! c at tc-flow-aliased (bit-or held tc-flow-seen)))
+    (when
       (and
         calls?
         (>= function -1)
@@ -120803,16 +120825,22 @@
                 (bit-or held (tc-flow-allocated c))
                 false)]
             [else
-              (tc-flow-unfollowed!
-                c
-                at
-                (bit-or held (tc-flow-allocated c))
-                (tc-flow-value-call!
-                  ctx
-                  c
-                  at
-                  (tc-global-effect-known-type ctx c site c.bindings.len)
-                  args.len))])])
+              (let
+                [keeps? : bool
+                  (tc-flow-value-call!
+                    ctx
+                    c
+                    at
+                    (tc-global-effect-known-type ctx c site c.bindings.len)
+                    args.len
+                    held)]
+                (tc-flow-unfollowed! c at held keeps?)
+                (when keeps? (tc-flow-add! c at 0 (tc-flow-allocated c)))
+                ;; Else the arena-store queries answer for what it stores of
+                ;; its own through an argument.
+                (when
+                  (!= (bit-and c.selected tc-flow-seen) 0)
+                  (tc-flow-add! c at 1 (tc-flow-allocated c))))])])
       (for [index (iterator.range 0 args.len)]
         (let
           [arg : i64
@@ -120876,7 +120904,8 @@
                       c
                       at
                       (tc-flow-callback-type ctx c function index arg)
-                      0)
+                      0
+                      held)
                     true)]
                 (tc-flow-unfollowed! c at held keeps?))])))
       (unless (= kind 2) (tc-flow-add! c c.function tc-flow-locals held))
@@ -167056,7 +167085,7 @@
               (not (tc-call-flow-end? ctx cleanup))
               (or
                 (= mode 0)
-                (tc-call-flow-keeps? ctx (&mut facts) mode cleanup (No))))
+                (tc-call-flow-keeps? ctx (&mut facts) mode cleanup (No) true)))
             (set! (array-ref out (+ (* 6 store.call-count) at)) 1)))))
     out))
 
@@ -167228,7 +167257,15 @@
                   (if (= functions 0)
                     (bit-not owners)
                     -1)]
-                [(tc-call-flow-passes? ctx c mode store node callee functions)
+                [(tc-call-flow-passes?
+                    ctx
+                    c
+                    mode
+                    store
+                    node
+                    site
+                    callee
+                    functions)
                   -1]
                 [else
                   (bit-and
@@ -167345,9 +167382,10 @@
   [c : (&mut c TcGlobalEffectCollector)]
   [mode : i64]
   [function : i64]
-  [ty : ast.AstMaybeType]) : bool
+  [ty : ast.AstMaybeType]
+  [assume? : bool]) : bool
   (if (= function -1)
-    (tc-flow-value-keeps? ctx ty 1 true)
+    (tc-flow-value-keeps? ctx ty 1 assume?)
     (begin
       (when
         (or
@@ -167365,17 +167403,25 @@
       false)))
 
 ;; Whether `callee` calls one of the parameters `functions` and was passed, at
-;; occurrence `node`, one there that may keep what it is given.
+;; occurrence `node` with flow key `site`, one there that may keep what it is
+;; given.
 (define (tc-call-flow-passes?
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
   [mode : i64]
   [store : (& store typed.TypedStore)]
   [node : i64]
+  [site : i64]
   [callee : i64]
   [functions : i64]) : bool
   (let
     [called : i64 (tc-call-flow-fact c mode callee tc-flow-called functions)]
+    ;; Unless the scan found that the call is given no content of an arena.
+    [given : i64 (tc-flow-get c site tc-flow-aliased)]
+    [assume? : bool
+      (or
+        (= given 0)
+        (!= (bit-and given (bit-not (bit-or tc-flow-own tc-flow-seen))) 0))]
     (for [at
       (iterator.range
         0
@@ -167407,7 +167453,8 @@
                   (&
                     (array-ref
                       store.types
-                      (array-ref store.occurrences child).type.handle.index).value))))
+                      (array-ref store.occurrences child).type.handle.index).value)))
+              assume?)
             (return true)))))
     false))
 

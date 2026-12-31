@@ -1919,6 +1919,7 @@
         (str_cat.str-cat
           "(module fixture)
 (import stdlib.arena)
+(import stdlib.string)
 (defstruct Cell (text String))
 (defstruct Hooks
   (plain (-> i64 i64))
@@ -1984,7 +1985,33 @@
   (extract-assert-questions
     "(define (fire) : i64
   (let [a (arena.make)] [n (in-arena a (the.plain 1))] (arena.destroy-safe! a) n))"
+    3)
+  ;; Given content of that arena, it may keep that in an arena it chooses too.
+  (extract-assert-questions
+    "(define (fire) : i64
+  (let
+    [a (arena.make)]
+    [n (in-arena a (let [cell (Cell (string.append \"a\" \"b\"))] (the.writes (&mut cell))))]
+    (arena.destroy-safe! a)
+    n))"
     7)
+  ;; Callers answer for a parameter, unless it is given content of the arena.
+  (extract-assert-questions
+    "(define (fire [f : (-> i64 i64)]) : i64
+  (let [a (arena.make)] [n (in-arena a (f 1))] (arena.destroy-safe! a) n))"
+    0)
+  (extract-assert-questions
+    "(define (fire [f : (-> (Box Cell) i64)] [cell : (Box Cell)]) : i64
+  (let [a (arena.make)] [n (in-arena a (f cell))] (arena.destroy-safe! a) n))"
+    0)
+  (extract-assert-questions
+    "(define (fire [f : (-> String i64)]) : i64
+  (let
+    [a (arena.make)]
+    [n (in-arena a (f (string.append \"a\" \"b\")))]
+    (arena.destroy-safe! a)
+    n))"
+    5)
   (extract-assert-questions
     "(define (fire [a : (& arena.Arena)]) : i64 (in-arena (deref a) (the.plain 1)))"
     0)

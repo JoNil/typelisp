@@ -575,6 +575,244 @@ step direct
 run run --manifest-path "{{dir}}/direct/app/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
 exit 42
 
+# A library calls a callback parameter in an arena it makes itself. Its callers
+# answer for what they pass, so a function of that type that stores, declared
+# elsewhere, refuses nothing; neither does a callback that allocates in an arena
+# of its own choice. One that is passed and stores in the library's arena, or
+# keeps an argument from there wherever it allocates, is refused.
+case callback-in-made-arena
+sh if [ "{{each}}" = source ]; then CCV_route=" --no-prebuilt-stdlib"; else CCV_route=; fi
+file runner/typelisp.pkg
+(package (name "runner") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file runner/src/lib.tl
+(module runner.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+
+(define (run [f : (-> unit)]) : unit
+  (let [a (arena.make)] (in-arena a (f)) (arena.destroy-safe! a)))
+
+(define (scoped [f : (-> unit)]) : unit (with-arena z (f)))
+
+(define (run-box [f : (-> (Box String) unit)]) : unit
+  (let
+    [text (box (string.append "aaaaaaaa" "bbbbbbbb"))]
+    [a (arena.make)]
+    (in-arena a (f text))
+    (arena.destroy-safe! a)))
+
+(define (give [f : (-> String unit)]) : unit
+  (let
+    [a (arena.make)]
+    (in-arena a (f (string.append "aaaaaaaa" "bbbbbbbb")))
+    (arena.destroy-safe! a)))
+
+(define (call-with [f : (-> String unit)] [text : String]) : unit (f text))
+
+(define (give-relay [f : (-> String unit)]) : unit
+  (let
+    [a (arena.make)]
+    (in-arena a (call-with f (string.append "aaaaaaaa" "bbbbbbbb")))
+    (arena.destroy-safe! a)))
+end-file
+file maker/typelisp.pkg
+(package (name "maker") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file maker/src/lib.tl
+(module maker.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (nop) : unit unit)
+(define (store) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (make) : (-> unit) store)
+(define (use) : unit (let [f (make)] (f)))
+(define (nop-box [_text : (Box String)]) : unit unit)
+(define (store-box [_text : (Box String)]) : unit (store))
+(define (make-box) : (-> (Box String) unit) store-box)
+(define (check) : i64
+  (with-arena z
+    (let
+      [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? saved "aaaaaaaabbbbbbbb") 42 7))))
+end-file
+file relayer/typelisp.pkg
+(package (name "relayer") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file relayer/src/lib.tl
+(module relayer.src.lib)
+(import stdlib.arena)
+(define (call [f : (-> unit)]) : unit (f))
+
+(define (relay [f : (-> unit)]) : unit
+  (let [a (arena.make)] (in-arena a (call f)) (arena.destroy-safe! a)))
+end-file
+file holder/typelisp.pkg
+(package (name "holder") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file holder/src/lib.tl
+(module holder.src.lib)
+(import stdlib.arena)
+(defstruct Held (f (-> unit)))
+(define (run-held [held : (Box Held)]) : unit
+  (let [a (arena.make)] (in-arena a ((deref held).f)) (arena.destroy-safe! a)))
+end-file
+file homer/typelisp.pkg
+(package (name "homer") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file homer/src/lib.tl
+(module homer.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define home : arena.Arena (arena.current))
+(define (store-home) : unit
+  (set! saved (in-arena home (string.append "aaaaaaaa" "bbbbbbbb"))))
+(define (check) : i64
+  (with-arena z
+    (let
+      [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? saved "aaaaaaaabbbbbbbb") 42 7))))
+end-file
+file keeper/typelisp.pkg
+(package (name "keeper") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file keeper/src/lib.tl
+(module keeper.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define home : arena.Arena (arena.current))
+(define (keep [text : String]) : unit (in-arena home (set! saved text)))
+end-file
+file unused/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (maker "../maker")))
+end-file
+file unused/src/main.tl
+(import runner.src.lib as runner)
+(import maker.src.lib as maker)
+(define (main) : i64 (maker.use) (maker.check))
+end-file
+file other-passed/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (maker "../maker")))
+end-file
+file other-passed/src/main.tl
+(import runner.src.lib as runner)
+(import maker.src.lib as maker)
+(define (main) : i64 (runner.run maker.nop) (runner.scoped maker.nop) (runner.run-box maker.nop-box) (maker.use) (maker.check))
+end-file
+file home-passed/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (homer "../homer")))
+end-file
+file home-passed/src/main.tl
+(import runner.src.lib as runner)
+(import homer.src.lib as homer)
+(define (main) : i64 (runner.run homer.store-home) (homer.check))
+end-file
+file home-relayed/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (relayer "../relayer") (homer "../homer")))
+end-file
+file home-relayed/src/main.tl
+(import relayer.src.lib as relayer)
+(import homer.src.lib as homer)
+(define (main) : i64 (relayer.relay homer.store-home) (homer.check))
+end-file
+file store-passed/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (maker "../maker")))
+end-file
+file store-passed/src/main.tl
+(import runner.src.lib as runner)
+(import maker.src.lib as maker)
+(define (main) : i64 (runner.run maker.store) (maker.check))
+end-file
+file store-box-passed/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (maker "../maker")))
+end-file
+file store-box-passed/src/main.tl
+(import runner.src.lib as runner)
+(import maker.src.lib as maker)
+(define (main) : i64 (runner.run-box maker.store-box) (maker.check))
+end-file
+file store-relayed/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (relayer "../relayer") (maker "../maker")))
+end-file
+file store-relayed/src/main.tl
+(import relayer.src.lib as relayer)
+(import maker.src.lib as maker)
+(define (main) : i64 (relayer.relay maker.store) (maker.check))
+end-file
+file store-held/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (holder "../holder") (maker "../maker")))
+end-file
+file store-held/src/main.tl
+(import holder.src.lib as holder)
+(import maker.src.lib as maker)
+(define (main) : i64 (holder.run-held (box (holder.Held maker.store))) (maker.check))
+end-file
+file keep-argument/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (keeper "../keeper")))
+end-file
+file keep-argument/src/main.tl
+(import runner.src.lib as runner)
+(import keeper.src.lib as keeper)
+(define (main) : i64 (runner.give keeper.keep) 0)
+end-file
+file keep-relayed/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (keeper "../keeper")))
+end-file
+file keep-relayed/src/main.tl
+(import runner.src.lib as runner)
+(import keeper.src.lib as keeper)
+(define (main) : i64 (runner.give-relay keeper.keep) 0)
+end-file
+step unused
+run run --manifest-path "{{dir}}/unused/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit 42
+step other-passed
+run run --manifest-path "{{dir}}/other-passed/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit 42
+step home-passed
+run run --manifest-path "{{dir}}/home-passed/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit 42
+step home-relayed
+run run --manifest-path "{{dir}}/home-relayed/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit 42
+step store-passed
+run build --manifest-path "{{dir}}/store-passed/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `store
+step store-box-passed
+run build --manifest-path "{{dir}}/store-box-passed/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `store
+step store-relayed
+run build --manifest-path "{{dir}}/store-relayed/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `store
+step store-held
+run build --manifest-path "{{dir}}/store-held/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `store
+step keep-argument
+run build --manifest-path "{{dir}}/keep-argument/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `keep
+step keep-relayed
+run build --manifest-path "{{dir}}/keep-relayed/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `keep
+
 # The library gives storage it was handed to a function that calls C code, or
 # passes a lambda that does, in its arena. C code may call back any function
 # value, but only one that stores into a global counts: the stdlib's that store

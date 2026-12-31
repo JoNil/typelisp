@@ -4159,6 +4159,21 @@
 (define tli-assumed-mask : i64
   7)
 
+;; Whether call-set row `row` names `unit`, any function value.
+(define (tli-call-set-any?
+  [record : (& record tli.TliModuleRecord)]
+  [row : i64]) : bool
+  (when (>= row (array-length record.arena-call-sets)) (return false))
+  (let
+    [set (& (array-ref record.arena-call-sets row))]
+    (for [k (iterator.range 0 (array-length (deref set)))]
+      (when
+        (< (array-ref (deref set) k) (array-length record.arena-call-types))
+        (match (& (array-ref record.arena-call-types (array-ref (deref set) k)))
+          [(tli.TliType.Unit) (return true)]
+          [_ unit])))
+    false))
+
 ;; Every summary names a call-set row of its record, and every row names a
 ;; call type of it. An assumed row names at least one.
 (define (tli-check-arena-call-sets!
@@ -4171,7 +4186,8 @@
       (or
         (!= (% (array-length record.assumed-calls) 2) 0)
         (> record.skimmed-fns.call-sets sets))]
-    ;; Rows ascend; every check asks about stores into a global.
+    ;; Rows ascend; every check asks about stores into a global, and of any
+    ;; function value about nothing else.
     (for [index (iterator.range 0 (array-length record.assumed-calls))]
       (let
         [value (array-ref record.assumed-calls index)]
@@ -4185,7 +4201,12 @@
                 (<= value (array-ref record.assumed-calls (- index 2)))))
             (or
               (= (bit-and value tli.tli-assumed-global) 0)
-              (> value tli-assumed-mask)))
+              (> value tli-assumed-mask)
+              (and
+                (!= value tli.tli-assumed-global)
+                (tli-call-set-any?
+                  record
+                  (array-ref record.assumed-calls (- index 1))))))
           (set! bad true))))
     (for [index (iterator.range 0 (array-length record.functions))]
       (when

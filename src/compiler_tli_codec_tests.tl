@@ -914,12 +914,12 @@
   (let
     [back : tli.TliBundle
       (tli-test-round-trip
-        (& (tli-test-assumed (__tl_make-array 0 1 1 3 2 7) (__tl_make-array 0))))]
+        (& (tli-test-assumed (__tl_make-array 0 7 1 1 2 1) (__tl_make-array 0))))]
     [module (& (array-ref back.modules 0))]
     [rows (& module.assumed-calls)]
     (test.assert-i64-eq (array-length (deref rows)) 6 "three rows")
-    (test.assert-i64-eq (array-ref (deref rows) 1) 1 "stores into a global")
-    (test.assert-i64-eq (array-ref (deref rows) 5) 7 "every store")
+    (test.assert-i64-eq (array-ref (deref rows) 1) 7 "every store")
+    (test.assert-i64-eq (array-ref (deref rows) 5) 1 "stores into a global")
     ;; The type `unit` means any function value, next to a signature too.
     (for [row (iterator.range 1 3)]
       (let
@@ -945,6 +945,11 @@
     (tli-test-assumed-rejects! (__tl_make-array 0 1 0 3) (__tl_make-array 0))
     (tli-test-assumed-rejects! (__tl_make-array 1 1 0 3) (__tl_make-array 0))
     (tli-test-assumed-rejects! (__tl_make-array 0 1 1) (__tl_make-array 0))
+    ;; Any function value, alone or next to a signature, asked about more than
+    ;; stores into a global.
+    (tli-test-assumed-rejects! (__tl_make-array 1 3) (__tl_make-array 0))
+    (tli-test-assumed-rejects! (__tl_make-array 1 5) (__tl_make-array 0))
+    (tli-test-assumed-rejects! (__tl_make-array 2 7) (__tl_make-array 0))
     ;; An empty row, and one that names a type the record lacks.
     (tli-test-assumed-rejects! (__tl_make-array 3 1) (__tl_make-array i64 0))
     (tli-test-assumed-rejects! (__tl_make-array 0 1) (__tl_make-array 2))))
