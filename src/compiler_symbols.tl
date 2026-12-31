@@ -1082,13 +1082,7 @@
   (cond
     [(compiler-symbol-root-module-id? module-id) name-id]
     [(ci.intern-renderable-id? name-id)
-      (compiler-composite-pair-key-id
-        module-id
-        (if (and
-          (ci.intern-qualified? name-id)
-          (= (ci.intern-qualified-module-id name-id) module-id))
-          (ci.intern-qualified-base-id name-id)
-          name-id))]
+      (ci.intern-module-qualified-pair-id module-id name-id)]
     [(compiler-composite-pair-key-id? name-id)
       (compiler-composite-triple-key-id
         module-id

@@ -59,7 +59,9 @@
   (expansion-module-id i64)
   (shared-local-ordinal i64)
   ;; What each call head of the running transformer calls, or 0.
-  (call-targets i64))
+  (call-targets i64)
+  (expr-type-obs-ctx i64)
+  (expr-type-obs (-> i64 i64 i64 i64)))
 
 (defstruct CompilerCtfeMacroState
   (address i64))
@@ -67,27 +69,28 @@
 (define (compiler-ctfe-macro-state-new) : CompilerCtfeMacroState
   (let
     [cell : (__tl_dyn-array CompilerCtfeMacroStateData)
-      (__tl_make-array CompilerCtfeMacroStateData 1)]
-    (set!
-      (array-ref cell 0)
-      (CompilerCtfeMacroStateData
-        -1
-        -1
-        (ast.AstNodePoolContext 0 0 0)
-        -1
-        false
-        (ctfe_key_map.with-capacity 1)
-        (__tl_make-array u64 0)
-        false
-        (ctfe_key_map.with-capacity 1)
-        (ctfe_key_map.with-capacity 1)
-        false
-        0
-        (ci.InternSourceNameSessionHandle 0)
-        (arena.tl_arena_current)
-        -1
-        0
-        0))
+      (__tl_make-array
+        (CompilerCtfeMacroStateData
+          -1
+          -1
+          (ast.AstNodePoolContext 0 0 0)
+          -1
+          false
+          (ctfe_key_map.with-capacity 1)
+          (__tl_make-array u64 0)
+          false
+          (ctfe_key_map.with-capacity 1)
+          (ctfe_key_map.with-capacity 1)
+          false
+          0
+          (ci.InternSourceNameSessionHandle 0)
+          (arena.tl_arena_current)
+          -1
+          0
+          0
+          0
+          (lambda ([_ : i64] [_ : i64] [_ : i64]) : i64
+            -1)))]
     (CompilerCtfeMacroState
       (cast
         (unsafe
@@ -1033,6 +1036,9 @@
 (define (ctfe-captured-expr-type-id) : i64
   -4)
 
+(define (ctfe-probed-expr-type-id) : i64
+  -7)
+
 ;; Binding-clause syntax has no pool-bearing value variant of its own. Carry a
 ;; caller source-path identity beside its produced type until the initializer is
 ;; projected as an Expr; the projection can then allocate the diagnostic-only
@@ -1314,10 +1320,38 @@
 
 (define (ctfe-captured-expr-type? [ty : (& ast.AstType)]) : bool
   (match ty
-    [(Region name _) (= name (ctfe-captured-expr-type-id))]
+    [(Region name _)
+      (or
+        (= name (ctfe-captured-expr-type-id))
+        (<= name (ctfe-probed-expr-type-id)))]
     [_ false]))
 
+(define (ctfe-expr-type-obs!
+  [s : CompilerCtfeMacroState]
+  [ctx : i64]
+  [obs : (-> i64 i64 i64 i64)]) : unit
+  (unsafe
+    (let
+      [d (compiler-ctfe-macro-state-ptr s)]
+      (set! (deref d).expr-type-obs-ctx ctx)
+      (set! (deref d).expr-type-obs obs))))
+
+(define (ctfe-obs [s : CompilerCtfeMacroState] [tn : i64] [en : i64]) : i64
+  (unsafe
+    (let
+      [d (compiler-ctfe-macro-state-view s)]
+      [p (ctfe-probed-expr-type-id)]
+      (if (= (deref d).expr-type-obs-ctx 0)
+        tn
+        (let
+          [obs (deref d).expr-type-obs]
+          [m (obs (deref d).expr-type-obs-ctx (- p tn) (- p en))]
+          (if (< m 0)
+            tn
+            (- p m)))))))
+
 (define (ctfe-captured-expr-type-inner-with-pools
+  [state : CompilerCtfeMacroState]
   [pools : ast.AstNodePoolContext]
   [ty : (& ast.AstType)]) : ast.AstType
   (let
@@ -1325,8 +1359,12 @@
       (ctfe-caller-origin-expr-type-inner-with-pools pools (deref ty))]
     (match (deref (& inner))
       [(Region name captured)
-        (if (= name (ctfe-captured-expr-type-id))
-          (ast.ast-node-pool-context-type-get pools captured)
+        (if (ctfe-captured-expr-type? (& inner))
+          (begin
+            (if (<= name (ctfe-probed-expr-type-id))
+              (ctfe-obs state name 0)
+              0)
+            (ast.ast-node-pool-context-type-get pools captured))
           inner)]
       [_ inner])))
 
@@ -9334,7 +9372,7 @@
   [ty : (& ast.AstType)]) : CtfeBuilt
   (let
     [actual-ty : ast.AstType
-      (ctfe-captured-expr-type-inner-with-pools pools ty)]
+      (ctfe-captured-expr-type-inner-with-pools state pools ty)]
     (if (ctfe-untyped-expr-type? actual-ty)
       (begin
         (when
@@ -9704,9 +9742,18 @@
   [env : (& env CtfeEnv)]
   [then-ty : ast.AstType]
   [else-ty : (& ast.AstType)]) : ast.AstType
-  (if (ctfe-type-eq-in-env env (& then-ty) else-ty)
-    then-ty
-    (ctfe-untyped-expr-type)))
+  (if (not (ctfe-type-eq-in-env env (& then-ty) else-ty))
+    (ctfe-untyped-expr-type)
+    (match else-ty
+      [(Region en _)
+        (match (& then-ty)
+          [(Region tn cap)
+            (cond
+              [(or (> en (ctfe-probed-expr-type-id)) (= tn en)) then-ty]
+              [(> tn (ctfe-probed-expr-type-id)) (deref else-ty)]
+              [else (Region (ctfe-obs (ctfe-env-macro-state env) tn en) cap)])]
+          [_ then-ty])]
+      [_ then-ty])))
 
 ;; A captured variadic macro argument retains its caller pool. The iterative
 ;; core builders construct every participating Expr in that same pool, so an
@@ -13026,11 +13073,14 @@
     out))
 
 (define (ctfe-quote-if-type
+  [env : (& env CtfeEnv)]
   [cond-ty : (& ast.AstType)]
   [then-ty : ast.AstType]
   [else-ty : (& ast.AstType)]) : ast.AstType
-  (if (and (ctfe-type-eq cond-ty (& (Bool))) (ctfe-type-eq (& then-ty) else-ty))
-    then-ty
+  (if (and
+    (ctfe-type-eq-in-env env cond-ty (& (Bool)))
+    (ctfe-type-eq-in-env env (& then-ty) else-ty))
+    (ctfe-expr-if-result-type env then-ty else-ty)
     (Expr)))
 
 ;; A captured syntax value can be used as an ordinary quote child only when its
@@ -14707,7 +14757,7 @@
                         quoted-cond
                         quoted-then
                         quoted-else)
-                      (ctfe-quote-if-type (& cond-ty) then-ty (& else-ty))
+                      (ctfe-quote-if-type env (& cond-ty) then-ty (& else-ty))
                       else-fuel)]
                   [(Err diag) (Err diag)])]
               [(Err diag) (Err diag)])]
@@ -15365,11 +15415,22 @@
       (ctfe-value-to-literal-for-type value (& (ast.ty-node-get inner)))]
     [_ (ctfe-value-to-literal value)]))
 
+(define (ctfe-strip-probed-expr-type [ty : (& ast.AstType)]) : ast.AstType
+  (match ty
+    [(Region n c)
+      (if (<= n (ctfe-probed-expr-type-id))
+        (Region (ctfe-captured-expr-type-id) c)
+        (deref ty))]
+    [_ (deref ty)]))
+
 (define (ctfe-type-eq-in-env
   [env : (& env CtfeEnv)]
   [a : (& ast.AstType)]
   [b : (& ast.AstType)]) : bool
-  (ast.ast-type-eq-with-pools? (ctfe-env-pools env) a b))
+  (ast.ast-type-eq-with-pools?
+    (ctfe-env-pools env)
+    (& (ctfe-strip-probed-expr-type a))
+    (& (ctfe-strip-probed-expr-type b))))
 
 (define (ctfe-type-eq [a : (& ast.AstType)] [b : (& ast.AstType)]) : bool
   (let
