@@ -11932,7 +11932,7 @@ entry:
         "    movq %r9, %fs:tl_current_arena@tpoff\n    movq %r9, %rax\n")
       (asm-has?
         asm
-        "    movq 56(%r10), %r8\n    testq %r8, %r8\n    jnz .L_tl_region_reset_all_head_ready\n    movq %r10, %r8\n.L_tl_region_reset_all_head_ready:\n.L_tl_region_reset_all_retired_ready:\n    movq 32(%r10), %rbx\n"))))
+        "    movq 40(%r8), %r10\n    movq 56(%r10), %r8\n    movq 32(%r10), %rbx\n"))))
 
 (define (compiler-backend-runtime-arena-root-current-windows-ok?) : bool
   (let
@@ -11948,7 +11948,7 @@ entry:
       (asm-lacks? asm "    movq %r13, %gs:0x28\n")
       (asm-has?
         asm
-        "    movq 56(%r12), %r14\n    testq %r14, %r14\n    jnz .L_tl_region_reset_win_all_head_ready\n    movq %r12, %r14\n.L_tl_region_reset_win_all_head_ready:\n.L_tl_region_reset_win_all_retired_ready:\n    movq 32(%r12), %r12\n"))))
+        "    movq 40(%r14), %r12\n    movq 56(%r12), %r14\n    movq 32(%r12), %r12\n"))))
 
 (define (compiler-backend-runtime-small-arena-linux-ok?) : bool
   (let

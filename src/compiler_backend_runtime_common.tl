@@ -353,8 +353,6 @@ tl_arena_debug_retire_protected:
     testq %arg, %arg
     jz .L_tl_arena_debug_pool_install_SFX_done
     movq 40(%arg), %rax
-    testq %rax, %rax
-    jz .L_tl_arena_debug_pool_install_SFX_done
     testq $8, 48(%rax)
 "
           (if elf
@@ -1193,6 +1191,9 @@ PREFIX_locked_cas:
       "%r10"
       "%rcx")))
 
+;; A live arena's root word (40) names its root, whose own names itself. Null
+;; reads 0 there and so does a kept, destroyed arena, so a handle that is not
+;; null is followed once more and faults if it is stale.
 (define (compiler-backend-runtime-arena-basic-functions
   [arg-reg : (& str)]
   [load-current : (& str)]
@@ -1204,7 +1205,10 @@ PREFIX_locked_cas:
     "tl_arena_current:\n"
     load-current
     "    testb $16, 48(%rax)
-    cmovnzq .L_tl_null_arena(%rip), %rax
+    movq 40(%rax), %rax
+    jnz .L_tl_arena_current_done
+    cmpq %rax, 40(%rax)
+.L_tl_arena_current_done:
     ret
 "
     (compiler-backend-runtime-elf-size elf? "tl_arena_current")
@@ -1214,19 +1218,23 @@ PREFIX_locked_cas:
     (compiler-backend-runtime-elf-type elf? "tl_arena_set")
     (compiler-backend-runtime-replace-ref
       "tl_arena_set:
-    leaq .L_tl_null_arena(%rip), %rax
     testq ARG, ARG
-    cmovzq %rax, ARG
-    movq 40(ARG), %rax
-    testq %rax, %rax
-    jz .L_tl_arena_set_store
-    movq %rax, ARG
+    jz .L_tl_arena_set_null
+    movq 40(ARG), ARG
+    cmpq ARG, 40(ARG)
 .L_tl_arena_set_store:
 "
       "ARG"
       arg-reg)
     store-current
-    "    ret\n"
+    (compiler-backend-runtime-replace-ref
+      "    ret
+.L_tl_arena_set_null:
+    leaq .L_tl_null_arena(%rip), ARG
+    jmp .L_tl_arena_set_store
+"
+      "ARG"
+      arg-reg)
     (compiler-backend-runtime-elf-size elf? "tl_arena_set")
     "
     .globl tl_arena_poison_enable
@@ -1293,9 +1301,9 @@ tl_mem_fill8:
         current-arena-load
         "    testq %r8, %r8
     jz .Ltl_array_zero_fill
+    testb $17, 48(%r8)
+    jnz .Ltl_array_zero_fill
     movq 56(%r8), %r8
-    testq %r8, %r8
-    jz .Ltl_array_zero_fill
     testq $5, 48(%r8)
     jnz .Ltl_array_zero_fill
     ret

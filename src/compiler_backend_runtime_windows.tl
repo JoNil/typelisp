@@ -1551,14 +1551,7 @@ tl_region_reset:
     testq %r14, %r14
     jz .L_tl_region_reset_win_done
     movq 40(%r14), %r12
-    testq %r12, %r12
-    jz .L_tl_region_reset_win_all_drop
     movq 56(%r12), %r14
-    testq %r14, %r14
-    jnz .L_tl_region_reset_win_all_head_ready
-    movq %r12, %r14
-.L_tl_region_reset_win_all_head_ready:
-.L_tl_region_reset_win_all_retired_ready:
     movq 32(%r12), %r12
 .L_tl_region_reset_win_all_drop:
     testq %r14, %r14

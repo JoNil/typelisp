@@ -802,13 +802,8 @@ tl_region_reset:
     xorq %rbx, %rbx
     testq %r8, %r8
     jz .L_tl_region_reset_done
-    movq %r8, %r10
+    movq 40(%r8), %r10
     movq 56(%r10), %r8
-    testq %r8, %r8
-    jnz .L_tl_region_reset_all_head_ready
-    movq %r10, %r8
-.L_tl_region_reset_all_head_ready:
-.L_tl_region_reset_all_retired_ready:
     movq 32(%r10), %rbx
 "
     (linux-unmap-loop false false profile)

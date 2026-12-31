@@ -223,6 +223,21 @@
     (when (mapped? grown) (set! ok false))
     ok))
 
+;; A thread's implicit arena is larger than an explicit one on Linux.
+(cfg
+  linux
+  (define (releases-other-size?) : bool
+    (empty-slot!)
+    (use! 0)
+    (dirty-raw! 1)
+    (let
+      [implicit (arena.tl_arena_current)]
+      (use! 0)
+      (destroy! implicit)
+      (not (mapped? implicit))))
+  (define (releases-other-size?) : bool
+    true))
+
 (define (destroy-worker [handle : i64]) : i64
   (destroy! handle)
   7)
@@ -253,10 +268,24 @@
       (= (arena.tl_arena_make) handle)
       (grow-and-destroy! handle 1 5000))))
 
-;; Two live arenas per round, so that takes, stores and lost races all happen.
+;; First one short-lived arena per round, so that two threads which take the same
+;; arena overwrite each other's words. Then two live arenas per round, so that
+;; stores into a full slot happen too.
 (define (contend-worker [id : i64]) : i64
   (let
     [bad : i64 0]
+    (for [round (iterator.range 0 400000)]
+      (let
+        [handle (arena.tl_arena_make)]
+        (use! handle)
+        (let
+          [address
+            (unsafe
+              (tl_alloc 64))]
+          (unless (zero-then-fill! address 8 id) (+= bad 1))
+          (unless (filled? address 8 id) (+= bad 1)))
+        (use! 0)
+        (destroy! handle)))
     (for [round (iterator.range 0 4000)]
       (let
         [count (+ 1 (% (* round 37) 700))]
@@ -306,8 +335,9 @@
     [(not (releases-others?)) 7]
     [(not (destroyed-elsewhere?)) 8]
     [(not (contended? 8)) 9]
+    [(not (releases-other-size?)) 10]
     ;; Last, because poison stays on.
-    [(not (poisoned-released?)) 10]
+    [(not (poisoned-released?)) 11]
     [else 42]))
 
 (define (main) : i64
