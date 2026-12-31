@@ -4757,8 +4757,8 @@ sib_empty_base:
   (test.assert-i64-eq
     (mir_obj.mir-instr-bytes
       (& (mir_obj.MirInstr (cast mir_obj.mir-op-sys : u8) 8 3 0 0 0 0 0 0)))
-    21
-    "mir-op-sys cc=3 encodes 21 bytes")
+    22
+    "mir-op-sys cc=3 encodes 22 bytes")
   (test.assert-i64-eq
     (mir_obj.mir-instr-bytes
       (& (mir_obj.MirInstr (cast mir_obj.mir-op-sys : u8) 8 4 0 7 0 0 0 0)))
@@ -4770,7 +4770,7 @@ sib_empty_base:
     [sink (mir_obj.mir-data-sink-new false false)]
     [b (mir_obj.mir-fn-builder-new)]
     (mir_obj.mir-fn-builder-begin-block! (&mut b))
-    ;; Load with local .L_tl_null_arena (flags=0).
+    ;; Load (flags=0).
     (mir_obj.mir-fn-builder-push-instr!
       (&mut b)
       mir_obj.mir-op-sys
@@ -4843,19 +4843,19 @@ sib_empty_base:
               "TLS load R_X86_64_TPOFF32 sits at +5")
             (test.assert-i64-eq
               tpoff-off1
-              40
-              "TLS store R_X86_64_TPOFF32 sits at 21+7+3+4+5=40")
+              41
+              "TLS store R_X86_64_TPOFF32 sits at 22+7+3+4+5=41")
             (test.assert-i64-eq
               pc32-count
-              2
-              "ELF TLS load+store emit two R_X86_64_PC32 null-arena relocations"))])))
+              1
+              "ELF TLS store emits one R_X86_64_PC32 null-arena relocation"))])))
   ;; Win64 COFF64: verify exact %gs:0x28 bytes (load and store %rcx) and
   ;; target-mismatch / invalid-register error rejection.
   (let
     [sink (mir_obj.mir-data-sink-new true false)]
     [b (mir_obj.mir-fn-builder-new)]
     (mir_obj.mir-fn-builder-begin-block! (&mut b))
-    ;; Load Win64 local .L_tl_null_arena (flags=1).
+    ;; Load Win64 (flags=1).
     (mir_obj.mir-fn-builder-push-instr!
       (&mut b)
       mir_obj.mir-op-sys

@@ -56,6 +56,8 @@
     .balign 8
 .L_tl_arena_poison_enabled:
     .zero 8
+.L_tl_arena_spare:
+    .zero 8
 
 "
     (if arena-debug
@@ -65,6 +67,62 @@
 
 "
       "")))
+
+;; The process keeps one destroyed arena mapped in `.L_tl_arena_spare` for the
+;; next `tl_arena_make`. Only an arena of one segment that never outgrew its
+;; first `limit` usable bytes is kept, and no shared, rewound, protected or
+;; poisoned one: the bytes up to the cursor are then all it ever wrote. They
+;; are cleared here, so a spare reads like a fresh mapping except for two header
+;; words, and a stale handle to it still faults: its root and segment words are
+;; 0. A stale raw pointer doesn't: until the next make it reads 0, and a write
+;; through it leaves a dirty byte in memory that the next owner takes for zero.
+;; Only `unsafe` code can do that. The slot is swapped atomically, so any thread
+;; may fill or take it. `seg` becomes 0 when the slot takes the segment, or a
+;; spare another thread stored meanwhile, which is released: its end word (24)
+;; gives the length to unmap, and its data-start word (8), equal to it, leaves
+;; nothing to poison.
+(define (compiler-backend-runtime-arena-keep-spare
+  [seg : (& str)]
+  [usable-end-offset : (& str)]
+  [limit : (& str)]
+  [loop : (& str)]) : String
+  (compiler-backend-runtime-sub2
+    (compiler-backend-runtime-sub2
+      "    cmpq SEG, 56(SEG)
+    jne LOOP_release
+    movq 48(SEG), %rax
+    orq %r12, %rax
+    orq .L_tl_arena_poison_enabled(%rip), %rax
+    orq .L_tl_arena_spare(%rip), %rax
+    jnz LOOP_release
+    movq USABLE(SEG), %rcx
+    subq SEG, %rcx
+    cmpq $LIMIT, %rcx
+    jne LOOP_release
+    movq 24(SEG), %rdx
+    movq 16(SEG), %rcx
+    subq SEG, %rcx
+    addq $7, %rcx
+    shrq $3, %rcx
+    movq %rdi, %r9
+    movq SEG, %rdi
+    rep stosq
+    movq %r9, %rdi
+    movq %rdx, 24(SEG)
+    movq %rdx, 8(SEG)
+    xchgq SEG, .L_tl_arena_spare(%rip)
+    testq SEG, SEG
+    jz LOOP
+LOOP_release:
+"
+      "USABLE"
+      usable-end-offset
+      "LIMIT"
+      limit)
+    "SEG"
+    seg
+    "LOOP"
+    loop))
 
 ;; Replace every OLD in TEXT; NEW must not contain OLD.
 (define (compiler-backend-runtime-replace-ref
@@ -298,8 +356,6 @@ tl_arena_debug_retire_protected:
     testq %arg, %arg
     jz .L_tl_arena_debug_pool_install_SFX_done
     movq 40(%arg), %rax
-    testq %rax, %rax
-    jz .L_tl_arena_debug_pool_install_SFX_done
     testq $8, 48(%rax)
 "
           (if elf
@@ -622,9 +678,8 @@ tl_startup_profile_process_entry_tick:
 ;; Its flag word carries the shared bit (1), so an inline fast path, which tests
 ;; only that bit, takes its slow path, and the null bit (16), by which runtime
 ;; readers tell it from a real arena. Its current-segment word (56) is 0, which
-;; no real arena has. `tl_arena_current` reports it as 0, by a conditional move
-;; from its zero first word, and `tl_arena_set` stores it for 0, so arena
-;; handles keep 0 for "none". Every thread installs it before its first
+;; no real arena has. `tl_arena_current` reports it as 0, its root word (40), and
+;; `tl_arena_set` stores it for 0, so arena handles keep 0 for "none". Every thread installs it before its first
 ;; allocation, so no reader tests for 0; allocators test the null bit only on
 ;; the shared-arena branch the shared bit already sent them to.
 (define (compiler-backend-runtime-null-arena-data [in-bss : bool]) : String
@@ -1138,6 +1193,9 @@ PREFIX_locked_cas:
       "%r10"
       "%rcx")))
 
+;; A live arena's root word (40) names its root, whose own names itself. Null
+;; reads 0 there and so does a kept, destroyed arena, so a handle that is not
+;; null is followed once more and faults if it is stale.
 (define (compiler-backend-runtime-arena-basic-functions
   [arg-reg : (& str)]
   [load-current : (& str)]
@@ -1149,7 +1207,10 @@ PREFIX_locked_cas:
     "tl_arena_current:\n"
     load-current
     "    testb $16, 48(%rax)
-    cmovnzq .L_tl_null_arena(%rip), %rax
+    movq 40(%rax), %rax
+    jnz .L_tl_arena_current_done
+    cmpq %rax, 40(%rax)
+.L_tl_arena_current_done:
     ret
 "
     (compiler-backend-runtime-elf-size elf? "tl_arena_current")
@@ -1159,19 +1220,23 @@ PREFIX_locked_cas:
     (compiler-backend-runtime-elf-type elf? "tl_arena_set")
     (compiler-backend-runtime-replace-ref
       "tl_arena_set:
-    leaq .L_tl_null_arena(%rip), %rax
     testq ARG, ARG
-    cmovzq %rax, ARG
-    movq 40(ARG), %rax
-    testq %rax, %rax
-    jz .L_tl_arena_set_store
-    movq %rax, ARG
+    jz .L_tl_arena_set_null
+    movq 40(ARG), ARG
+    cmpq ARG, 40(ARG)
 .L_tl_arena_set_store:
 "
       "ARG"
       arg-reg)
     store-current
-    "    ret\n"
+    (compiler-backend-runtime-replace-ref
+      "    ret
+.L_tl_arena_set_null:
+    leaq .L_tl_null_arena(%rip), ARG
+    jmp .L_tl_arena_set_store
+"
+      "ARG"
+      arg-reg)
     (compiler-backend-runtime-elf-size elf? "tl_arena_set")
     "
     .globl tl_arena_poison_enable
@@ -1238,9 +1303,9 @@ tl_mem_fill8:
         current-arena-load
         "    testq %r8, %r8
     jz .Ltl_array_zero_fill
+    testb $17, 48(%r8)
+    jnz .Ltl_array_zero_fill
     movq 56(%r8), %r8
-    testq %r8, %r8
-    jz .Ltl_array_zero_fill
     testq $5, 48(%r8)
     jnz .Ltl_array_zero_fill
     ret

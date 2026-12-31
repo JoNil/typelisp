@@ -3912,7 +3912,7 @@
           (= opcode mir-op-jmp-sym)
           (= opcode mir-op-call-helper))
         5]
-      [(and (= opcode mir-op-sys) (= (cast ins.cc : i64) 3)) 21]
+      [(and (= opcode mir-op-sys) (= (cast ins.cc : i64) 3)) 22]
       [(and (= opcode mir-op-sys) (= (cast ins.cc : i64) 4)) 23]
       [(or
           (= opcode mir-op-jmp)
@@ -3933,8 +3933,12 @@
   (str_cat.str-cat ".Lmir_l" (string.int->string k)))
 
 ;; Emit inline `tl_tls_current_arena_load` (cc=3) or `store` (cc=4).
+;; The load returns the arena's root word (40). It is read twice for a real
+;; arena, so that a stale handle to a kept, destroyed one, whose root word is 0,
+;; faults; the null arena is read once and gives 0.
 ;; `flags` bit 0 selects Win64 (`%gs:0x28`) vs Linux (`%fs:tl_current_arena@tpoff`),
-;; and bit 1 selects `__tl_null_arena` (`external-runtime?`) vs `.L_tl_null_arena`.
+;; and for the store bit 1 selects `__tl_null_arena` (`external-runtime?`) vs
+;; `.L_tl_null_arena`.
 (define (mir-emit-tls-arena! [image : (&mut asm.Image)] [ins : (& MirInstr)]) : asm.Status
   (let
     [cc : i64 (cast ins.cc : i64)]
@@ -3986,24 +3990,13 @@
                   tls-id
                   0
                   "TPOFF"))))
-          ;; testb $16, 48(%rax)
+          ;; testb $16, 48(%rax)  /  cmovzq 40(%rax), %rax  /  movq 40(%rax), %rax
           (mir-code-reset! (&mut c))
-          (mir-code-byte! (&mut c) 0xf6)
-          (mir-code-byte! (&mut c) 0x40)
-          (mir-code-byte! (&mut c) 0x30)
-          (mir-code-byte! (&mut c) 0x10)
-          (try (asm.emit-code! image (& c.bytes) c.len -1 (PcRelative) -1 0))
-          ;; cmovnzq null_sym(%rip), %rax
-          (let
-            [null-id : i64 (sym.named! (&mut image.table) (& null-sym))]
-            (when (< null-id 0) (return (Err "mir: invalid null arena symbol")))
-            (mir-code-reset! (&mut c))
-            (mir-code-byte! (&mut c) 0x48)
-            (mir-code-byte! (&mut c) 0x0f)
-            (mir-code-byte! (&mut c) 0x45)
-            (mir-code-byte! (&mut c) 0x05)
-            (mir-code-le! (&mut c) 0 4)
-            (asm.emit-code! image (& c.bytes) c.len 4 (PcRelative) null-id 0)))
+          (mir-code-le! (&mut c) 0x103040f6 4)
+          (mir-code-byte! (&mut c) 0x48)
+          (mir-code-le! (&mut c) 0x2840440f 4)
+          (mir-code-le! (&mut c) 0x28408b48 4)
+          (asm.emit-code! image (& c.bytes) c.len -1 (PcRelative) -1 0))
         (begin
           ;; leaq null_sym(%rip), %r11
           (let
