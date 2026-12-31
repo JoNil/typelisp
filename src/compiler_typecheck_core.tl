@@ -13116,20 +13116,23 @@
       (>= (tc-selected-closure-capability (& ty)) 0)
       (tc-selected-type-ends-region? env ty owners region))))
 
-;; Scoped slot `index` is a `with` cleanup owner: the slot below it is its
-;; owner marker (`tc-cleanup-owner-marker-for?`), whatever shadows its name.
-(define (tc-selected-with-owner-slot?
-  [carrier : (& carrier TcTypeEnvScopedCarrier)]
-  [index : i64]) : bool
-  (and
-    (> index 0)
-    (< index (array-length carrier.sidecar.stack.slots))
-    (let
-      [marker : (& carrier TcTypeEnvScopedSlot)
-        (& (array-ref carrier.sidecar.stack.slots (- index 1)))]
-      [slot : (& carrier TcTypeEnvScopedSlot)
-        (& (array-ref carrier.sidecar.stack.slots index))]
-      (tc-cleanup-owner-marker-for? marker.name-id marker.ty slot.name-id))))
+;; `binder` is a `with` or move-aware owner: its cleanup reads it when its scope
+;; ends, whatever its name shadows or is shadowed by.
+(define (tc-selected-with-owner-binder?
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [binder : (& binder typed.TypedBinderId)]) : bool
+  (match (typed.typed-binder-get!
+    store
+    lease
+    (typed.TypedBinderId (typed.typed-handle-copy (& binder.handle))))
+    [(typed.TypedBinderView.Ok row)
+      (match (& row.kind)
+        [(or (typed.TypedBinderKind.WithOwner _)
+             (typed.TypedBinderKind.MoveAwareOwner _))
+          true]
+        [_ false])]
+    [(typed.TypedBinderView.Err _) true]))
 
 ;; Scoped slot `index` is a phase token whose phase ends
 ;; (`tc-selected-phase-ends?`). A token's type carries no region: its phase is
@@ -13571,7 +13574,10 @@
                     ;; drops it), and its cleanup runs at its scope's end:
                     ;; it must not hold that region's values any more.
                     [held : i64
-                      (if (tc-selected-with-owner-slot? (& carrier) index)
+                      (if (tc-selected-with-owner-binder?
+                        cap.store
+                        cap.lease
+                        (& binder))
                         (tc-selected-end-held-position
                           env
                           (&
@@ -25758,8 +25764,7 @@
                                             ctx
                                             env
                                             func-id)))]
-                                    [foreign-signature?
-                                      (typed.TypedCallKind.Foreign key)]
+                                    [foreign? (typed.TypedCallKind.Foreign key)]
                                     [discharge?
                                       (typed.TypedCallKind.Discharge key)]
                                     [else (typed.TypedCallKind.Declared key)])]
@@ -38326,26 +38331,6 @@
 ;; runtime use stack indexes here. A miss falls back only to the carrier's
 ;; immutable module/top-level tail; inactive passes keep using TcTypeEnv's
 ;; relevance-indexed owner cache below.
-(define (tc-type-env-scoped-carrier-cleanup-owner-active?
-  [carrier : (& TcTypeEnvScopedCarrier)]
-  [name-id : i64]) : bool
-  (let
-    [stack (& carrier.sidecar.stack)]
-    [index : i64
-      (tc-type-env-scoped-stack-find-id-index-from
-        stack
-        name-id
-        (- stack.slot-count 1))]
-    (if (>= index 0)
-      (if (<= index 0)
-        false
-        (let
-          [slot (& (array-ref stack.slots (- index 1)))]
-          (tc-cleanup-owner-marker-for? slot.name-id slot.ty name-id)))
-      (tc-cleanup-owner-active-persistent-id?
-        (tc-type-env-scoped-carrier-persistent carrier)
-        name-id))))
-
 (define (tc-type-env-scoped-carrier-arena-owner-active?
   [carrier : (& TcTypeEnvScopedCarrier)]
   [name-id : i64]
@@ -39118,7 +39103,11 @@
                             tc-env-cache-flag-atomic-arena-owner]
                           [else 0])]
                       (if (= marker-flag 0)
-                        base
+                        (if (and
+                          (>= (tc-binder-lifetime-marker-origin-id marker-id) 0)
+                          (tc-cleanup-owner-marker-below? rest-env name-id))
+                          (+ base tc-env-cache-flag-cleanup-owner)
+                          base)
                         (match marker-ty
                           [(Var owner)
                             (if (= owner name-id)
@@ -46783,6 +46772,25 @@
       [_ false])
     false))
 
+;; The binding of `name-id` whose spine continues at `rest` is a cleanup owner:
+;; its marker names it and is bound just before it, so nothing else that names
+;; it lies between them, only records of a shadowed lifetime
+;; (`tc-bind-shadowed-value-id`). An older binding of the name ends the search:
+;; a marker beyond it is that binding's.
+(define (tc-cleanup-owner-marker-below? [rest : TcTypeEnv] [name-id : i64]) : bool
+  (when (not (tc-cleanup-owner-markers-possible-in-env? rest)) (return false))
+  (let
+    [cur : TcTypeEnv rest]
+    (while true
+      (match (tc-type-env-marker-step cur)
+        [(Done) (return false)]
+        [(Cache next) (set! cur next)]
+        [(Bind key ty next)
+          (when (= key name-id) (return false))
+          (when (tc-cleanup-owner-marker-for? key ty name-id) (return true))
+          (set! cur next)]))
+    false))
+
 (define (tc-cleanup-owner-marker-entry? [key : i64] [ty : (& ty ast.AstType)]) : bool
   (if (= key (tc-cleanup-owner-marker-id))
     (match ty
@@ -46838,6 +46846,9 @@
         (let
           [env : TcTypeEnv rest]
           [head : i64 env.head]
+          (when
+            (= marker-id (tc-cleanup-owner-marker-id))
+            (return (tc-cleanup-owner-marker-below? rest name-id)))
           (if (>= head 0)
             (let
               [binding-ptr : (Ptr TcTypeEnvBinding)
@@ -46850,23 +46861,13 @@
             false))
         (tc-owner-active-indexed-id? rest name-id marker-id sidecar-flag))]))
 
-(define (tc-cleanup-owner-active-persistent-id?
-  [env : TcTypeEnv]
-  [name-id : i64]) : bool
+(define (tc-cleanup-owner-active-id? [env : TcTypeEnv] [name-id : i64]) : bool
+  (cfg compile-profile (counters.bump! tc-profile-env-marker-scans))
   (tc-owner-active-indexed-id?
     env
     name-id
     (tc-cleanup-owner-marker-id)
     tc-env-cache-flag-cleanup-owner))
-
-(define (tc-cleanup-owner-active-id? [env : TcTypeEnv] [name-id : i64]) : bool
-  (if (tc-type-env-scoped-runtime-active? env)
-    (tc-type-env-scoped-carrier-cleanup-owner-active?
-      (& (tc-type-env-scoped-runtime-current env))
-      name-id)
-    (begin
-      (cfg compile-profile (counters.bump! tc-profile-env-marker-scans))
-      (tc-cleanup-owner-active-persistent-id? env name-id))))
 
 (define (tc-arena-owner-active-persistent-id?
   [env : TcTypeEnv]
@@ -89093,7 +89094,9 @@
                 (& bound)
                 false)
               (cond
-                [(tc-type-env-scoped-carrier-cleanup-owner-active? carrier key)
+                [(tc-cleanup-owner-active-id?
+                    (tc-type-env-scoped-carrier-env carrier)
+                    key)
                   (return
                     (tc-err-unit
                       (ResourceOwnership)
@@ -107669,49 +107672,36 @@
 ;; destroy), otherwise the phase generation `region` (safe rewind). Such an
 ;; owner cannot simply be marked moved: its cleanup runs when its `with` scope
 ;; ends, after the arena is gone, whether or not the body mentions it again.
-;; A marker directly follows its owner's binding, so `prev-key`/`prev-ty` is
-;; the binding the marker belongs to. A shadowed owner is still live.
+;; Whether a binding is an owner is `tc-cleanup-owner-marker-below?`. A shadowed
+;; owner is still live.
 (define (tc-move-live-cleanup-owner-in-region-scan
   [root : TcTypeEnv]
   [env : TcTypeEnv]
   [owner : i64]
-  [region : i64]
-  [prev-key : i64]
-  [prev-ty : ast.AstType]) : i64
+  [region : i64]) : i64
   (match (tc-type-env-marker-step env)
     [(Done) -1]
     [(Cache rest-env)
-      (tc-move-live-cleanup-owner-in-region-scan
-        root
-        rest-env
-        owner
-        region
-        prev-key
-        prev-ty)]
+      (tc-move-live-cleanup-owner-in-region-scan root rest-env owner region)]
     [(Bind key ty rest-env)
       (cond
         [(= key (tc-default-boundary-id)) -1]
         [(and
-            (tc-cleanup-owner-marker-for? key ty prev-key)
+            (>= key 0)
             (if (>= owner 0)
-              (tc-type-contains-arena-owner-region? root (& prev-ty) owner)
-              (tc-type-contains-region prev-ty region)))
-          prev-key]
+              (tc-type-contains-arena-owner-region? root (& ty) owner)
+              (tc-type-contains-region ty region))
+            (tc-cleanup-owner-marker-below? rest-env key))
+          key]
         [else
-          (tc-move-live-cleanup-owner-in-region-scan
-            root
-            rest-env
-            owner
-            region
-            key
-            ty)])]))
+          (tc-move-live-cleanup-owner-in-region-scan root rest-env owner region)])]))
 
 (define (tc-move-live-cleanup-owner-in-region
   [env : TcTypeEnv]
   [owner : i64]
   [region : i64]) : i64
   (if (tc-cleanup-owner-markers-possible-in-env? env)
-    (tc-move-live-cleanup-owner-in-region-scan env env owner region -1 (Unit))
+    (tc-move-live-cleanup-owner-in-region-scan env env owner region)
     -1))
 
 ;; A `with` cleanup owner `name` holding values of `arena` at its end
