@@ -465,11 +465,22 @@
       (direct-valid? (mir_obj.MirInstr at 8 0 16 7 no-reg 0 0 0))
       "atomic rejects dst 16")))
 
+(defstruct VexCase
+  (op i64)
+  (width i64)
+  (cc i64)
+  (dst i64)
+  (src1 i64)
+  (src2 i64)
+  (flags i64)
+  (text String)
+  (bytes String))
+
 (test
   x64-mir-fp-all-subops-match-text-encoder
   ;; Exhaustive byte-exact + relocation parity for every mir-op-fp sub-op
   ;; (0..18), both f32/f64 widths, reg/mem/RIP-relative/extended-register
-  ;; forms, and all flag combinations.
+  ;; forms, and all flag combinations, legacy and VEX.
   (let
     [scratch (arena.make)]
     [op (cast mir_obj.mir-op-fp : u8)]
@@ -492,7 +503,7 @@
       (let
         [before : i64 accepted]
         (for [w (iterator.range 0 2)]
-          (for [fl (iterator.range 0 8)]
+          (for [fl (iterator.range 0 (+ mir_obj.mir-vex-flag 8))]
             (for [r (iterator.range 0 6)]
               (for [k (iterator.range 0 5)]
                 (let
@@ -573,6 +584,175 @@
       "fp rejects xmm16")))
 
 (test
+  x64-mir-vex-scalar-forms
+  ;; The VEX form of what a function with wide vectors does with XMM registers.
+  ;; The bytes are those of GNU as 2.47 for the text, not our encoder's.
+  (let
+    [none : i64 mir_obj.mir-no-reg]
+    [fp : i64 mir_obj.mir-op-fp]
+    [v : i64 mir_obj.mir-vex-flag]
+    [cases : (Array VexCase 14)
+      (array
+        (VexCase
+          fp
+          8
+          mir_obj.mir-fp-arith
+          12
+          9
+          0
+          0
+          "vaddsd %xmm9, %xmm12, %xmm12"
+          "c4411b58e1")
+        (VexCase
+          fp
+          4
+          mir_obj.mir-fp-arith
+          2
+          1
+          none
+          6
+          "vmulss 8(%rcx), %xmm2, %xmm2"
+          "c5ea595108")
+        (VexCase
+          fp
+          8
+          mir_obj.mir-fp-sqrt
+          3
+          1
+          0
+          0
+          "vsqrtsd %xmm1, %xmm3, %xmm3"
+          "c5e351d9")
+        (VexCase
+          fp
+          8
+          mir_obj.mir-fp-cvt-i2f
+          3
+          9
+          0
+          1
+          "vcvtsi2sdq %r9, %xmm3, %xmm3"
+          "c4c1e32ad9")
+        (VexCase
+          fp
+          8
+          mir_obj.mir-fp-cvt-f2i
+          12
+          9
+          0
+          0
+          "vcvttsd2siq %xmm9, %r12"
+          "c441fb2ce1")
+        (VexCase
+          fp
+          4
+          mir_obj.mir-fp-cvt-ff
+          3
+          1
+          0
+          0
+          "vcvtsd2ss %xmm1, %xmm3, %xmm3"
+          "c5e35ad9")
+        (VexCase
+          fp
+          8
+          mir_obj.mir-fp-cmp
+          1
+          9
+          0
+          0
+          "vucomisd %xmm9, %xmm1"
+          "c4c1792ec9")
+        (VexCase
+          fp
+          4
+          mir_obj.mir-fp-mov
+          12
+          1
+          0
+          0
+          "vmovaps %xmm1, %xmm12"
+          "c57828e1")
+        (VexCase
+          fp
+          8
+          mir_obj.mir-fp-load
+          9
+          1
+          none
+          0
+          "vmovsd 8(%rcx), %xmm9"
+          "c57b104908")
+        (VexCase
+          fp
+          4
+          mir_obj.mir-fp-logic
+          2
+          9
+          0
+          1
+          "vandps %xmm9, %xmm2, %xmm2"
+          "c4c16854d1")
+        (VexCase
+          fp
+          4
+          mir_obj.mir-fp-x2g
+          0
+          9
+          0
+          2
+          "vpmovmskb %xmm9, %eax"
+          "c4c179d7c1")
+        (VexCase
+          mir_obj.mir-op-xorps-zero
+          16
+          0
+          12
+          0
+          0
+          0
+          "vxorps %xmm12, %xmm12, %xmm12"
+          "c4411857e4")
+        (VexCase
+          mir_obj.mir-op-load-xmm
+          16
+          0
+          6
+          1
+          none
+          0
+          "vmovups 8(%rcx), %xmm6"
+          "c5f8107108")
+        (VexCase
+          mir_obj.mir-op-store-xmm
+          16
+          0
+          none
+          1
+          6
+          0
+          "vmovups %xmm6, 8(%rcx)"
+          "c5f8117108"))]
+    (for [k cases]
+      (let
+        [ins
+          (mir_obj.MirInstr
+            (cast k.op : u8)
+            (cast k.width : u8)
+            (cast k.cc : u8)
+            (cast k.dst : u8)
+            (cast k.src1 : u8)
+            (cast k.src2 : u8)
+            0
+            (cast (+ k.flags v) : u8)
+            8)]
+        (test.assert-string-eq
+          (mir_print.format-non-layout-instr (& ins) "sym" 0)
+          k.text
+          "spelling")
+        (test.assert-string-eq (direct-hex ins) k.bytes k.text)))))
+
+(test
   x64-mir-fp-sse2-vector-moves-match-text-encoder
   ;; C392: the 128-bit (`mir-fp-vec-flag`) load/store/move forms, `pmovmskb`
   ;; and the VEX.128 `vmovq`, low and extended registers, byte-exact against
@@ -618,8 +798,8 @@
         (for [form
           (array
             (array (cast 4 : i64) mir_obj.mir-fp-x2g mir_obj.mir-fp-vec-flag)
-            (array 8 mir_obj.mir-fp-x2g mir_obj.mir-fp-vex-movq-flag)
-            (array 8 mir_obj.mir-fp-g2x mir_obj.mir-fp-vex-movq-flag))]
+            (array 8 mir_obj.mir-fp-x2g mir_obj.mir-vex-flag)
+            (array 8 mir_obj.mir-fp-g2x mir_obj.mir-vex-flag))]
           (let
             [failure
               (check-form!

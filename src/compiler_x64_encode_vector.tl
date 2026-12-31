@@ -90,16 +90,14 @@
       (+= i 1))
     false))
 
-(define (form-start [name : (& str)]) : i64
+(define (form-start [table : (& (Slice forms.Form))] [name : (& str)]) : i64
   (let
     [lo : i64 0]
-    [hi (length forms.vector-forms)]
+    [hi (length table)]
     (while (< lo hi)
       (let
         [mid (+ lo (/ (- hi lo) 2))]
-        (if (sort.string-less-borrowed?
-          (& (array-ref forms.vector-forms mid).name)
-          name)
+        (if (sort.string-less-borrowed? (& (array-ref table mid).name) name)
           (set! lo (+ mid 1))
           (set! hi mid))))
     lo))
@@ -264,7 +262,9 @@
     (enc.emit-byte! encoder 0xf8)
     (enc.emit-byte! encoder 0x77)
     (return true))
-  (encode-vector-forms! encoder name ops count (& forms.vector-forms)))
+  (or
+    (encode-vector-forms! encoder name ops count (& forms.vector-forms))
+    (encode-vector-forms! encoder name ops count (& forms.vex-scalar-forms))))
 
 (define (encode-vector-forms!
   [encoder : (&mut enc.Encoding)]
@@ -273,7 +273,7 @@
   [count : i64]
   [table : (& table (Slice forms.Form))]) : bool
   (let
-    [i (form-start name)]
+    [i (form-start table name)]
     [n (length table)]
     [vector (classify ops count)]
     (when (< vector.count 0) (return false))

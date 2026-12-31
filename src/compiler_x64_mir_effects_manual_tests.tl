@@ -242,7 +242,7 @@
   (roles String)
   (memory char))
 
-(define manual : (Array Manual 87)
+(define manual : (Array Manual 93)
   (array
     (Manual
       "L"
@@ -306,9 +306,17 @@
       'v')
     (Manual "V" "01" " 1c2 " "wxrxrx" 'v')
     (Manual "E" "01" " 1c2 " "wkrxrx" 'v')
-    (Manual "VE" "01" " 151 110 " "wx--rx" 'v')
+    (Manual "VE" "01" " 151 110 128 " "wx--rx" 'v')
     (Manual "VE" "01" " 111 " "rx--wx" 'v')
+    (Manual "V" "23" " 111 " "rx--wx" 's')
     (Manual "VE" "23" " 158 " "wxrxrx" 's')
+    (Manual "V" "23" " 159 15c 15d 15e 15f 1c2 " "wxrxrx" 's')
+    ;; The bytes these keep come from vvvv, here always the result's register:
+    ;; `mir-instr-reads` does not count them.
+    (Manual "V" "23" " 110 151 15a " "wx--rx" 's')
+    (Manual "V" "23" " 12a " "wx--rg" 'w')
+    (Manual "V" "23" " 12c " "wg--rx" 's')
+    (Manual "V" "01" " 12e " "rx--rx" 'p')
     (Manual "VE" "123" " 16f " "wx--rx" 'v')
     (Manual "VE" "123" " 17f " "rx--wx" 'v')
     (Manual "VE" "1" " 16e " "wx--rg" 'w')
@@ -952,7 +960,7 @@
               (= op mo.mir-op-fp)
               (or (= cc mo.mir-fp-vec) (= cc mo.mir-fp-vec-mem)))
             (for [w (array (cast 1 : i64) 2 4 8)]
-              (for [flags (iterator.range 0 17)]
+              (for [flags (iterator.range 0 (+ mo.mir-vex-flag 8))]
                 (for [r regs]
                   (for [imm
                     (array (cast 0 : i64) 1 7 9 31 32 64 -16 0x800000010)]

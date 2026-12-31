@@ -6034,8 +6034,8 @@
     (par-flush! b ctx pi (&mut pm) (ctx-free-mask ctx))))
 
 (define (emit-epilogue! [b : (&mut mo.MirFnBuilder)] [ctx : (& LeafCtx)]) : unit
-  ;; Clean YMM upper halves before the (legacy-SSE) XMM restores and the
-  ;; return or tail jump.
+  ;; Clean the upper halves before the return or tail jump, and before the XMM
+  ;; restores: `vzeroupper` keeps only the low half.
   (when b.vzeroupper? (mo.mir-fn-builder-push-vzeroupper! b))
   (for [xi (it.range 0 ctx.saved-xmm-cnt)]
     (mem!
@@ -15395,9 +15395,10 @@
     (vec-row t -1 vf.vmovups-store vf.vmovups-z-store)
     (vec-row t -1 vf.vmovdqu-store vf.vmovdqu64-z-store)))
 
-;; `vmovq %gp, %xmm(d)`.
+;; `vmovq %gp, %xmm(d)`: a function with 256-bit vectors has every scalar move in
+;; its VEX form.
 (define (yg2x! [b : (&mut mo.MirFnBuilder)] [d : i64] [g : i64]) : unit
-  (fp-ins! b 8 mo.mir-fp-g2x d g 0 0 mo.mir-fp-vex-movq-flag 0))
+  (fp-ins! b 8 mo.mir-fp-g2x d g 0 0 0 0))
 
 ;; Which operand of the 256- or 512-bit binary op at `ii` is the single-use
 ;; vector load right before it, taken as its memory operand: 1 the right one,
@@ -16123,18 +16124,6 @@
             (fp-store-rsp! b 8 acc (array-ref ctx.slots d))
             true]
           [(not (gp-reg? (array-ref ctx.regs d))) false]
-          [(and (ty-vw? t) (= (elem-bytes e) 8))
-            (fp-ins!
-              b
-              8
-              mo.mir-fp-x2g
-              (array-ref ctx.regs d)
-              acc
-              0
-              0
-              mo.mir-fp-vex-movq-flag
-              0)
-            true]
           [else
             (fp-x2g! b (elem-bytes e) (array-ref ctx.regs d) acc)
             true]))]
@@ -23782,7 +23771,7 @@
                         (cond [(= vw 16) 2] [(= vw 32) 4] [else 0]))]
                     [b : mo.MirFnBuilder
                       (mo.mir-fn-builder-with-capacity (mir-capacity-hint seq))]
-                    [_vz : unit (set! b.vzeroupper? (= vw 32))]
+                    [_vz : unit (set! b.vzeroupper? (>= vw 32))]
                     [fsrc : ir.CompilerMaybeSourceLocation
                       (if dbg?
                         (bs.compiler-backend-source-span-index-lookup-location
