@@ -715,6 +715,10 @@
       (NamedRow forms.cmpps 16 "cmpps $156, %xmm10, %xmm9" "450fc2ca9c")
       (NamedRow forms.divpd 16 "divpd %xmm10, %xmm9" "66450f5eca")
       (NamedRow forms.divps 16 "divps %xmm10, %xmm9" "450f5eca")
+      (NamedRow forms.kandnb 64 "kandnb %k3, %k2, %k1" "c5ed42cb")
+      (NamedRow forms.kandnd 64 "kandnd %k3, %k2, %k1" "c4e1ed42cb")
+      (NamedRow forms.kandnq 64 "kandnq %k3, %k2, %k1" "c4e1ec42cb")
+      (NamedRow forms.kandnw 64 "kandnw %k3, %k2, %k1" "c5ec42cb")
       (NamedRow forms.kandq 64 "kandq %k3, %k2, %k1" "c4e1ec41cb")
       (NamedRow forms.kmovq-kk 64 "kmovq %k2, %k1" "c4e1f890ca")
       (NamedRow

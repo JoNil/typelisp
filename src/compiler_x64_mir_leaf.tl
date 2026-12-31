@@ -6898,6 +6898,7 @@
   (ReadMem i64)
   (Skip)
   (VectorMem i64 i64 i64 MirAddr ir.CompilerIrValue i64 i64)
+  (MaskAndNot i64 i64 i64 i64)
   (WriteMem ir.CompilerIrValue i64 i64)
   (ScaleGep i64 i64 i64 i64 i64 i64)
   (MulAdd i64 i64 MirAddr)
@@ -10444,6 +10445,42 @@
     [next (& (array-ref ins.slots (+ ii 1)))]
     (match (& (array-ref ins.slots ii))
       [(VectorLoad _ _ _ _ _) (plan-vec-load! g ctx pi ins ii)]
+      [(MaskNot inv (Var src) lanes)
+        (match next
+          [(MaskBinOp dst (And) (Var l) (Var r) n)
+            (let
+              [other : i64 (pick (= l inv) r l)]
+              [t : i64 (mask-ty lanes 64)]
+              [ks : i64 (array-ref ctx.regs src)]
+              [ko : i64 (array-ref ctx.regs other)]
+              (unless
+                (and
+                  (= n lanes)
+                  (!= t 0)
+                  (!= (= l inv) (= r inv))
+                  (!= inv src)
+                  (!= inv dst)
+                  (!= ks ko)
+                  (!= (array-ref ctx.regs inv) ko)
+                  (= (array-ref ctx.uses inv) 1)
+                  (all? [v (array src inv other dst)]
+                    (and
+                      (= (array-ref ctx.tys v) t)
+                      (k-reg? (array-ref ctx.regs v)))))
+                (return false))
+              (start-scalar! g ii)
+              (set! g.addr (no-addr))
+              (set! g.t t)
+              (set! g.end (+ ii 2))
+              (set!
+                g.op
+                (ScalarOp.MaskAndNot
+                  (k-row lanes vf.kandnb vf.kandnw vf.kandnd vf.kandnq)
+                  (k-idx (array-ref ctx.regs dst))
+                  (k-idx ks)
+                  (k-idx ko)))
+              true)]
+          [_ false])]
       [(or (AddrOf d src _ _) (Lend d (Var src) _))
         (start-scalar! g ii)
         (set! g.addr (rsp-addr (array-ref ctx.slots src)))
@@ -10633,6 +10670,7 @@
     (match (& g.op)
       [(ReadMem d) (emit-read! b ctx d g.t a)]
       [(Skip) unit]
+      [(MaskAndNot row kd src other) (zop! b row kd src other)]
       [(VectorMem row dx sx a2 sym pre ipre)
         (vec-mem! b (vty-bytes g.t) row dx sx a)
         (when

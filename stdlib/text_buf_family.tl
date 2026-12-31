@@ -428,36 +428,6 @@
                       cursor))))
               (set! out-index (- out-index 1))
               (set! cursor (- cursor 1))))]))
-    (unsafe
-      (define (copy-chunk-into
-        [chunk : (& chunk str)]
-        [dst : (MutPtr u8)]
-        [start : i64]) : unit
-        (let
-          [clen : i64 (string-length chunk)]
-          [src : (Ptr u8)
-            (unsafe
-              (string-data chunk))]
-          [words : i64 (/ clen 8)]
-          [src64 : (Ptr i64)
-            (unsafe
-              (ptr-cast src : (Ptr i64)))]
-          [dst64 : (MutPtr i64)
-            (unsafe
-              (ptr-cast (ptr-offset dst start) : (MutPtr i64)))]
-          [w : i64 0]
-          [b : i64 (* words 8)]
-          (while (< w words)
-            (unsafe
-              (ptr-write! (ptr-offset dst64 w) (ptr-read (ptr-offset src64 w))))
-            (set! w (+ w 1)))
-          (while (< b clen)
-            (unsafe
-              (ptr-write!
-                (ptr-offset dst (+ start b))
-                (ptr-read (ptr-offset src b))))
-            (set! b (+ b 1)))
-          unit)))
     (define (render-small-chunk-limit) : i64
       16)
     ;: Copy `chunks` backwards so they end at `dst + pos`, and return the
@@ -490,7 +460,11 @@
                       (set! index (+ index 1)))
                     unit)
                   (unsafe
-                    (stdlib.text_buf.copy-chunk-into (& chunk) dst start)))
+                    (stdlib.string.str-copy-bytes-into
+                      (string-data (& chunk))
+                      dst
+                      start
+                      clen)))
                 start)]
             [(TextBufChunkDense store visible-count)
               (let
@@ -518,7 +492,11 @@
                           (set! byte-index (+ byte-index 1)))
                         unit)
                       (unsafe
-                        (stdlib.text_buf.copy-chunk-into chunk dst start)))
+                        (stdlib.string.str-copy-bytes-into
+                          (string-data chunk)
+                          dst
+                          start
+                          clen)))
                     (set! out-pos start)
                     (set! cursor (- cursor 1))))
                 out-pos)]))))
