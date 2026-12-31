@@ -156793,14 +156793,16 @@
     ;; per-splice reset cannot change its state.
     (tc-resolve-type-name-cache-reset-for-state!
       (tc-job-state-nominal-cache (tc-context-job-state cur-ctx)))
+    (unless
+      reuse-segmented?
+      (tc-type-event! cur-ctx AnyType)
+      (tc-module-decl-index-reset! state)
+      (tc-program-enum-index-reset!))
     ;; The splice itself kept the segmented alias table current or dropped it.
-    ;; Every other derived cache keeps its independent invalidation, including
-    ;; flat-program indexes on fallback.
-    (if reuse-segmented?
+    ;; Every other derived cache keeps its independent invalidation.
+    (if (macro-alias-cache-ready? (tc-context-job-state cur-ctx))
       (macro-import-derived-cache-reset-except-alias! state)
-      (begin
-        (tc-type-event! cur-ctx AnyType)
-        (macro-alias-derived-cache-reset-for-state! state)))
+      (macro-import-derived-cache-reset-for-state! state))
     (tc-job-state-reset-derived-caches! (tc-context-job-state cur-ctx))
     ;; Do not reset ctfe-module-macro-export here: the export set is stable
     ;; across the splice (additive-inert) and is owned by macro-live-prescan-

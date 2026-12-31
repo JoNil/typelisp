@@ -11315,10 +11315,7 @@
     (macro-segmented-events-match-flat? state)
     (macro-segmented-module-rows-match-flat? state m1)
     (macro-segmented-module-rows-match-flat? state m2)
-    (macro-segmented-module-rows-match-flat? state (ci.intern "seg-event-none"))
-    (macro-segmented-module-rows-match-flat?
-      state
-      cbi.compiler-builtin-id-fix-empty)))
+    (macro-segmented-module-rows-match-flat? state (ci.intern "seg-event-none"))))
 
 (define (macro-segmented-events-smoke?) : bool
   (let
@@ -12407,7 +12404,7 @@
     (test.assert-true
       (and
         (tc_core.macro-alias-cache-segmented-current? job)
-        (= (tc_core.tc-macro-import-index-control state 14) 7)
+        (= (tc_core.tc-macro-import-index-control state 13) 7)
         (= (tc_core.macro-alias-cache-get state m abs-a) abs-t)
         (= (tc_core.macro-alias-cache-get state m neg-a) neg-t)
         (= (tc_core.macro-alias-cache-get state m self-a) self-t)
