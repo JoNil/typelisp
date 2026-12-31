@@ -607,3 +607,272 @@ exit 27
 step names
 exec sh names.sh "{{compiler}}" "{{dir}}/root"
 exit 0
+
+# A file that an earlier root shadows is not the stdlib module of its name, even
+# below a root with a whole stdlib: the entry `b/zed.tl` beside `stdlib.zed`
+# from `a`, and both files in one program in both import orders. Then the same
+# with a nested module, three roots, a root from TYPELISP_STDLIB_ROOT, repeated
+# and respelled roots, and a root inside another one.
+case loader-file-record-shadowed-by-earlier-root
+file a/zed.tl
+(define (sentinel) : i64 5)
+end-file
+file a/hlp.tl
+(import stdlib.zed as z)
+(define (v) : i64 (z.sentinel))
+end-file
+file b/zed.tl
+(import stdlib.hlp as h)
+(define (sentinel) : i64 77)
+(define (main) : i64 (h.v))
+end-file
+file a/yy.tl
+(define (s2) : i64 5)
+end-file
+file b/yy.tl
+(define (s2) : i64 77)
+end-file
+file a/deep/x.tl
+(define (s2) : i64 5)
+end-file
+file b/deep/x.tl
+(define (s2) : i64 77)
+end-file
+file other/unrelated.tl
+(define (q) : i64 1)
+end-file
+file both.tl
+(import b.yy as y) (import stdlib.yy as s)
+(define (main) : i64 (+ (* 2 (y.s2)) (s.s2)))
+end-file
+file swapped.tl
+(import stdlib.yy as s) (import b.yy as y)
+(define (main) : i64 (+ (* 2 (y.s2)) (s.s2)))
+end-file
+file nested.tl
+(import b.deep.x as y) (import stdlib.deep.x as s)
+(define (main) : i64 (+ (* 2 (y.s2)) (s.s2)))
+end-file
+file inner.tl
+(import stdlib.deep.x as y) (import stdlib.x as s)
+(define (main) : i64 (+ (* 2 (y.s2)) (s.s2)))
+end-file
+file inner-swapped.tl
+(import stdlib.x as s) (import stdlib.deep.x as y)
+(define (main) : i64 (+ (* 2 (y.s2)) (s.s2)))
+end-file
+file n/x.tl
+(define (s2) : i64 5)
+end-file
+file n/deep/x.tl
+(define (s2) : i64 77)
+end-file
+sh cp "{{root}}/stdlib/core_macros.tl" "{{dir}}/b/core_macros.tl" && cp "{{root}}/stdlib/core_macros.tl" "{{dir}}/n/deep/core_macros.tl"
+cwd {{dir}}
+step entry-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run b/zed.tl --stdlib-root a --stdlib-root b
+exit 5
+step entry-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run b/zed.tl --stdlib-root a --stdlib-root b --no-prebuilt-stdlib
+exit 5
+step both-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run both.tl --stdlib-root a --stdlib-root b
+exit 159
+step both-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run both.tl --stdlib-root a --stdlib-root b --no-prebuilt-stdlib
+exit 159
+step swapped-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run swapped.tl --stdlib-root a --stdlib-root b
+exit 159
+step swapped-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run swapped.tl --stdlib-root a --stdlib-root b --no-prebuilt-stdlib
+exit 159
+step reversed-roots-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run both.tl --stdlib-root b --stdlib-root a
+exit 231
+step reversed-roots-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run both.tl --stdlib-root b --stdlib-root a --no-prebuilt-stdlib
+exit 231
+step nested-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run nested.tl --stdlib-root a --stdlib-root b
+exit 159
+step nested-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run nested.tl --stdlib-root a --stdlib-root b --no-prebuilt-stdlib
+exit 159
+step three-roots-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run both.tl --stdlib-root other --stdlib-root a --stdlib-root b
+exit 159
+step three-roots-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run both.tl --stdlib-root other --stdlib-root a --stdlib-root b --no-prebuilt-stdlib
+exit 159
+step env-root-prebuilt
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/b" "{{compiler}}" run both.tl --stdlib-root a
+exit 159
+step env-root-source
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/b" "{{compiler}}" run both.tl --stdlib-root a --no-prebuilt-stdlib
+exit 159
+step respelled-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run b/zed.tl --stdlib-root ./a --stdlib-root "{{dir}}/a" --stdlib-root ./a/../b --stdlib-root b
+exit 5
+step respelled-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run b/zed.tl --stdlib-root ./a --stdlib-root "{{dir}}/a" --stdlib-root ./a/../b --stdlib-root b --no-prebuilt-stdlib
+exit 5
+step inner-root-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run inner.tl --stdlib-root n --stdlib-root n/deep
+exit 159
+step inner-root-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run inner.tl --stdlib-root n --stdlib-root n/deep --no-prebuilt-stdlib
+exit 159
+step inner-root-swapped-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run inner-swapped.tl --stdlib-root n --stdlib-root n/deep
+exit 159
+step inner-root-swapped-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run inner-swapped.tl --stdlib-root n --stdlib-root n/deep --no-prebuilt-stdlib
+exit 159
+
+# An overlay before a whole stdlib shadows its file; after it, the overlay's file
+# is the shadowed one.
+case loader-file-record-overlay-root
+file overlay/base64.tl
+(define (s2) : i64 5)
+end-file
+file first.tl
+(import full.base64 as y) (import stdlib.base64 as s)
+(define (main) : i64 (+ (* 2 (y.s2)) (s.s2)))
+end-file
+file last.tl
+(import overlay.base64 as y) (import stdlib.base64 as s)
+(define (main) : i64 (+ (* 2 (y.s2)) (s.s2)))
+end-file
+sh cp -r "{{root}}/stdlib" "{{dir}}/full" && printf '\n(define (s2) : i64 77)\n' >> "{{dir}}/full/base64.tl"
+cwd {{dir}}
+step overlay-first-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run first.tl --stdlib-root overlay --stdlib-root full
+exit 159
+step overlay-first-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run first.tl --stdlib-root overlay --stdlib-root full --no-prebuilt-stdlib
+exit 159
+step overlay-last-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run last.tl --stdlib-root full --stdlib-root overlay
+exit 87
+step overlay-last-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run last.tl --stdlib-root full --stdlib-root overlay --no-prebuilt-stdlib
+exit 87
+
+# A shadowed file has no right to the stdlib's private names.
+case loader-file-record-shadowed-has-no-rights
+file a/priv.tl
+(define (v) : i64 1)
+end-file
+file b/priv.tl
+(define (bits) : u64 (__tl_float_to_bits 1.0))
+end-file
+sh cp "{{root}}/stdlib/core_macros.tl" "{{dir}}/b/core_macros.tl"
+cwd {{dir}}
+step selected-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check b/priv.tl --stdlib-root b
+exit 0
+step selected-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check b/priv.tl --stdlib-root b --no-prebuilt-stdlib
+exit 0
+step shadowed-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check b/priv.tl --stdlib-root a --stdlib-root b
+exit 1
+stderr contains error[E0201]
+step shadowed-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check b/priv.tl --stdlib-root a --stdlib-root b --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]
+
+# An entry that its program imports both as `stdlib.o` and as `o` is entered
+# through its own module, in either order.
+case loader-file-record-entry-imported-twice
+file root/o.tl
+(import o2) (import o1)
+(define (v) : i64 9)
+(define (main) : i64 (+ (o1.w) (o2.w)))
+end-file
+file swap/o.tl
+(import o1) (import o2)
+(define (v) : i64 9)
+(define (main) : i64 (+ (o1.w) (o2.w)))
+end-file
+file root/o1.tl
+(import o as p)
+(define (w) : i64 (p.v))
+end-file
+file root/o2.tl
+(import stdlib.o as p)
+(define (w) : i64 (p.v))
+end-file
+file swap/o1.tl
+(import o as p)
+(define (w) : i64 (p.v))
+end-file
+file swap/o2.tl
+(import stdlib.o as p)
+(define (w) : i64 (p.v))
+end-file
+cwd {{dir}}
+step stdlib-first-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run root/o.tl --stdlib-root "{{dir}}/root"
+exit 18
+step stdlib-first-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run root/o.tl --stdlib-root "{{dir}}/root" --no-prebuilt-stdlib
+exit 18
+step relative-root-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run root/o.tl --stdlib-root root
+exit 18
+step relative-root-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run root/o.tl --stdlib-root root --no-prebuilt-stdlib
+exit 18
+step own-first-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run swap/o.tl --stdlib-root "{{dir}}/swap"
+exit 18
+step own-first-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run swap/o.tl --stdlib-root "{{dir}}/swap" --no-prebuilt-stdlib
+exit 18
+
+# An inline test added to an unrooted copy of a prelude file is never skipped
+# without a word, however its head is spelled: the copy has no right to the
+# private names it uses, and the diagnostic names `--stdlib-root`, with which the
+# test runs. Text that only looks like a test changes nothing.
+case loader-file-record-prelude-copy-tests
+file copies.sh
+set -eu
+export TYPELISP_STDLIB_ROOT=
+compiler=$1; root=$2; work=$3; shift 3
+tab=$(printf '\t')
+fail() { echo "FAIL $*"; cat out; exit 1; }
+# with FORM: the copy with FORM on its first blank line, so its other lines keep
+# their places.
+with() { awk -v form="$1" '!done && $0 == "" { print form; done = 1; next } { print }' "$root/stdlib/$name.tl" > "stdlib/$name.tl"; }
+mkdir -p "$work/copy/stdlib"; cd "$work/copy"
+printf '(test other unit)\n' > other.tl
+for name in clone runtime; do
+    rm -f stdlib/*.tl
+    printf 'stdlib/%s.tl\nother.tl\n' "$name" > batch
+    for body in unit '(undefined-call)'; do
+        for head in '(test ' "(test$tab" '( test ' "($tab$tab""test "; do
+            with "${head}added $body)"
+            for mode in "stdlib/$name.tl" '--batch batch' '--batch batch --combined'; do
+                # shellcheck disable=SC2086
+                if "$compiler" test $mode "$@" > out 2>&1; then fail "$name $head $body $mode: exit 0"; fi
+                grep -q 'E0201' out && grep -q -e '--stdlib-root' out || fail "$name $head $body $mode: no E0201 with a hint"
+            done
+        done
+    done
+    with "(test${tab}added unit)"
+    "$compiler" test "stdlib/$name.tl" --stdlib-root stdlib "$@" > out 2>&1 || fail "$name with a root"
+    grep -q '1 passed; 0 failed' out || fail "$name with a root: not run"
+    with ';; not a "(test " form'
+    "$compiler" test "stdlib/$name.tl" "$@" > out 2>&1 || fail "$name comment"
+    grep -q '0 passed; 0 failed' out || fail "$name comment: count"
+done
+end-file
+step prebuilt
+exec sh "{{dir}}/copies.sh" "{{compiler}}" "{{root}}" "{{dir}}"
+exit 0
+step source
+exec sh "{{dir}}/copies.sh" "{{compiler}}" "{{root}}" "{{dir}}" --no-prebuilt-stdlib
+exit 0

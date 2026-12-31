@@ -5423,9 +5423,72 @@
       (ci.intern-compat-state-install! active-intern-before)
       ok)))
 
+;; Two roots hold one suffix, the later one with a whole stdlib: only the first
+;; root's file is the stdlib module, and the later one has no stdlib rights. A
+;; file that appears in the first root counts from the next load on.
+(define (compiler-load-shadowed-root-file-ok?
+  [state : (& load.CompilerLoadSessionState)]) : bool
+  (let
+    [base : String "target/exp/compiler-load-shadowed"]
+    [first : String (str_cat.str-cat (string.copy (& base)) "/a")]
+    [second : String (str_cat.str-cat (string.copy (& base)) "/b")]
+    [late : String (str_cat.str-cat (string.copy (& first)) "/late.tl")]
+    (load.compiler-load-test-mkdir "target/exp")
+    (load.compiler-load-test-mkdir (& base))
+    (load.compiler-load-test-mkdir (& first))
+    (load.compiler-load-test-mkdir (& second))
+    (for [name (array "/a/zed.tl" "/b/zed.tl" "/b/late.tl" "/b/core_macros.tl")]
+      (compiler-load-write-file-text
+        (str_cat.str-cat (string.copy (& base)) name)
+        "(define (v) : i64 1)\n"))
+    (fs.remove-file-status (& late))
+    (let
+      [shadowed-before : bool
+        (compiler-load-shadowed-root-files? state (& first) (& second) false)]
+      (compiler-load-write-file-text (string.copy (& late)) "")
+      (let
+        [shadowed-after : bool
+          (compiler-load-shadowed-root-files? state (& first) (& second) true)]
+        (load.compiler-load-session-state-embedded-provenance-reset! state)
+        (and shadowed-before shadowed-after)))))
+
+;; Whether a new load over the roots FIRST and SECOND takes `zed` from FIRST
+;; alone, and `late` from SECOND unless LATE-SHADOWED?.
+(define (compiler-load-shadowed-root-files?
+  [state : (& load.CompilerLoadSessionState)]
+  [first : (& str)]
+  [second : (& str)]
+  [late-shadowed? : bool]) : bool
+  (let
+    [own : String (str_cat.str-cat (string.copy first) "/zed.tl")]
+    [other : String (str_cat.str-cat (string.copy second) "/zed.tl")]
+    [late : String (str_cat.str-cat (string.copy second) "/late.tl")]
+    (load.compiler-load-session-state-embedded-provenance-reset! state)
+    (load.compiler-load-session-state-note-stdlib-root! state first)
+    (load.compiler-load-session-state-note-stdlib-root! state second)
+    (let
+      [_resolved : String (load.compiler-load-file-str state (& own) 0 3)]
+      (and
+        (string.eq
+          (load.compiler-load-canonical-stdlib-path (string.copy (& own)))
+          "stdlib/zed.tl")
+        (string.eq
+          (load.compiler-load-canonical-stdlib-path (string.copy (& other)))
+          other)
+        (load.compiler-load-file-in-stdlib-root? state (& own))
+        (not (load.compiler-load-file-in-stdlib-root? state (& other)))
+        (=
+          (load.compiler-load-file-in-stdlib-root? state (& late))
+          (not late-shadowed?))
+        (string.eq
+          (load.compiler-load-canonical-stdlib-path (string.copy (& late)))
+          (if late-shadowed?
+            late
+            "stdlib/late.tl"))))))
+
 ;; A stdlib suffix names one file per session (#8430): a root file takes the
 ;; name `stdlib/<suffix>`, a path already spelled that way names itself, and a
-;; second file claiming the suffix leaves both on their path-derived names.
+;; second file claiming the suffix keeps its path-derived name.
 (define (compiler-load-canonical-stdlib-path-claims-ok?) : bool
   (let
     [previous-state : load.CompilerLoadSessionState
@@ -5527,7 +5590,7 @@
             (string.copy (& absolute))
             "c.map")
           absolute))]
-    [conflicted : bool true]
+    [conflicted : bool (compiler-load-shadowed-root-file-ok? (& state))]
     [owned : bool
       (and
         (string.eq

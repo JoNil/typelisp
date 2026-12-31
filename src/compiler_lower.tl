@@ -7586,6 +7586,7 @@
           (LowerDeclCursor 0 cbi.compiler-builtin-id-fix-empty)]
         [fallback-count : i64 0]
         [fallback-module-id : i64 cbi.compiler-builtin-id-fix-empty]
+        [fallback-std? : bool true]
         [preferred : bool false]
         (while (< cursor.index (ast.ast-decl-list-len decls))
           (let
@@ -7603,11 +7604,22 @@
                   (let
                     [module : String
                       (lower-name-id-text lower-state cursor.module-id)]
-                    (if (or (string.eq module "") (string.eq module "main"))
-                      (set! preferred true)
-                      (begin
-                        (+= fallback-count 1)
-                        (set! fallback-module-id cursor.module-id)))))]))
+                    [std? : bool
+                      (load.compiler-load-stdlib-module-id? cursor.module-id)]
+                    (cond
+                      [(or (string.eq module "") (string.eq module "main"))
+                        (set! preferred true)]
+                      ;; An entry the program also imports as `stdlib.*` is two
+                      ;; modules. It is entered through its own.
+                      [(and std? (not fallback-std?)) unit]
+                      [else
+                        (set!
+                          fallback-count
+                          (if (= std? fallback-std?)
+                            (+ fallback-count 1)
+                            1))
+                        (set! fallback-std? std?)
+                        (set! fallback-module-id cursor.module-id)])))]))
           (+= cursor.index 1))
         (if (and (not preferred) (= fallback-count 1))
           (Some
@@ -84270,6 +84282,9 @@
     request.in-session
     (lower-reset-file-state!)
     (tc_core.compiler-typecheck-reset-file-state!)
+    ;; The loader's file records are keyed by the ids this frees.
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
     (ci.intern-reset!)
     (lower-reset-intern-owned-state!)
     (cbi.compiler-builtin-reset!))

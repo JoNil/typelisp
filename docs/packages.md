@@ -271,9 +271,11 @@ edited copy of a bundled module such as `stdlib/string.tl`: the build uses the
 bundled one without a message. A module that only such a directory holds fails
 with E0301. To use the directory, name it with one of the three settings above.
 A root that is not a readable directory is an error too. Naming a directory as a
-root gives all its files the rights of stdlib source, so name only a directory
-you trust as your stdlib. A dependency below the root gets no such rights and
-supplies no stdlib module, unless you name its own directory as a root.
+root gives its files the rights of stdlib source, so name only a directory
+you trust as your stdlib. A file whose module an earlier root supplies gets no
+such rights: it counts as user code. A dependency below the root gets none
+either and supplies no stdlib module, unless you name its own directory as a
+root.
 
 The language server takes the root from the same three settings. It reads a
 manifest only in the opened folder or below it. To see your edits to the stdlib
@@ -285,14 +287,15 @@ build reads from there is a stdlib module for `check`, `build`, `run` and
 `test`. Another module in the root is importable as `stdlib.<name>`, but counts
 as package source: `typelisp test` runs its tests as a file of the package, and
 a command that names the file cannot refer to it as `stdlib.<name>` inside it.
-A root that holds `core_macros.tl` is a whole stdlib, and all its modules are
-stdlib modules.
+A root that holds `core_macros.tl` is a whole stdlib, and all its modules that no
+earlier root supplies are stdlib modules.
 Checking a stdlib file by name reads that file. When no root supplies the module,
 the file `stdlib/<name>.tl` is then also the `stdlib.<name>` its importers get,
 and an error when a root supplies another file as that module.
 `typelisp test` on one of the files that every program loads (`runtime.tl`,
-`core_macros.tl`, `comptime.tl` or `clone.tl` in `stdlib/`) reads the rest of the
-stdlib from that directory too.
+`core_macros.tl`, `comptime.tl` or `clone.tl` in `stdlib/`) takes only that file
+from the directory. To test an edited copy, name its directory with
+`--stdlib-root`: without a root it cannot use the stdlib's private names (E0201).
 
 A static library archives code from its package source set. When one of its
 runtime references uses a custom module outside that source set, the consuming

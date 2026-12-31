@@ -6031,6 +6031,46 @@
   [path : (& str)]) : bool
   (> (string.string-length (& (compiler-load-name-below-root s root path))) 0))
 
+;; Whether ROOT supplies CANDIDATE, a path below it, to an import, given the
+;; file PROBE: not from below a package of its own. A failed probe reserves it.
+(define (compiler-load-root-holds?
+  [s : (& CompilerLoadSessionState)]
+  [root : (& str)]
+  [candidate : (& str)]
+  [probe : (& io.ResultIoBool)]) : bool
+  (match probe
+    [(OkIoBool found)
+      (and
+        found
+        (let
+          [cwd (& (compiler-load-session-invocation-paths-ref s).cwd)]
+          (compiler-load-under-root?
+            s
+            (& (compiler-load-canonical-path-at cwd root))
+            (& (compiler-load-canonical-path-at cwd candidate)))))]
+    [(ErrIoBool _) true]))
+
+;; Whether the import of REL takes another file than FILE, which lies at REL
+;; below root INDEX: the first of ROOTS that holds REL supplies it.
+(define (compiler-load-file-shadowed?
+  [s : (& CompilerLoadSessionState)]
+  [roots : (& (__tl_dyn-array String))]
+  [index : i64]
+  [rel : (& str)]
+  [file : (& str)]) : bool
+  (for [i (iterator.range 0 index)]
+    (let
+      [root (& (array-ref roots i))]
+      [other (compiler-load-join-root-path root (string.copy rel))]
+      (when
+        (compiler-load-root-holds?
+          s
+          root
+          (& other)
+          (& (io.try-file-exists? (& other))))
+        (return (!= (compiler-load-same-disk-file (& other) file) 1)))))
+  false)
+
 (define (compiler-load-classify-disk-file
   [s : (& CompilerLoadSessionState)]
   [disp : String]
@@ -6051,31 +6091,35 @@
     [sup : i64 0]
     [name : String ""]
     [pkg : String ""]
+    ;; 4: a root of a real stdlib supplies the file. 8: every root above it is
+    ;; shadowed by an earlier one, so the file is only a user's.
     [ex : i64 0]
     (while true
       (when
-        (= sup 0)
+        (or (= sup 0) (= ex 8))
         (for [i (iterator.range 0 (array-length roots))]
           (let
             [rt (& (array-ref roots i))]
             (when
               (compiler-load-same-directory? s (& dir) rt)
-              (set! sup (+ 4 i))
-              (set! name (string.copy (& rel)))
-              (when
-                (or
-                  (io.file-exists?
-                    (compiler-load-join-root-path rt "core_macros.tl"))
-                  (and
-                    (compiler-load-embedded-stdlib-contains?
-                      (string.copy (& rel)))
-                    (not
-                      (any? [j (iterator.range 0 i)]
-                        (io.file-exists?
-                          (compiler-load-join-root-path
-                            (& (array-ref roots j))
-                            (string.copy (& rel))))))))
-                (set! ex 4))
+              (let
+                [shadowed?
+                  (compiler-load-file-shadowed? s roots i (& rel) (& canon))]
+                (when
+                  (or (= sup 0) (not shadowed?))
+                  (set! sup (+ 4 i))
+                  (set! name (string.copy (& rel)))
+                  (set!
+                    ex
+                    (cond
+                      [shadowed? 8]
+                      [(or
+                          (io.file-exists?
+                            (compiler-load-join-root-path rt "core_macros.tl"))
+                          (compiler-load-embedded-stdlib-contains?
+                            (string.copy (& rel))))
+                        4]
+                      [else 0]))))
               (break)))))
       (when
         (and
@@ -6086,7 +6130,7 @@
         (set! pkg (string.copy (& dir)))
         (when (= sup 0) (set! sup 2) (set! name (string.copy (& rel))))
         (break))
-      (when (!= ex 0) (break))
+      (when (= ex 4) (break))
       (let
         [p (compiler-load-normalized-dirname (& dir))]
         (when (string.eq (& p) (& dir)) (break))
@@ -6239,7 +6283,11 @@
   (cond
     [(= k 1) (= r.supplier 1)]
     [(= k 4) (>= r.supplier 4)]
-    [(= k 6) (or (= r.supplier 1) (>= r.supplier 4))]
+    [(= k 6)
+      (or
+        (= r.supplier 1)
+        ;; Not a shadowed file, unless an import did resolve it.
+        (and (>= r.supplier 4) (!= (bit-and r.flags 10) 8)))]
     [(= k 7) (or (= r.supplier 2) (>= r.supplier 4))]
     [else
       (or
@@ -6954,6 +7002,7 @@
             (and
               (!= (bit-and r.flags 1) 0)
               (>= r.supplier 4)
+              (compiler-load-file-kind? r 2)
               (string.eq (& r.name) suffix))
             (return (string.copy (& r.path))))))]
     [_ unit])
@@ -7700,7 +7749,6 @@
     (compiler-load-safe-relative? suffix)
     (for [i (iterator.range 0 (svec.len roots))]
       (let
-        [cwd (& (compiler-load-session-invocation-paths-ref state).cwd)]
         [root : String (svec.get roots i "")]
         (if (compiler-load-prelude-tag? (& root))
           (let
@@ -7715,14 +7763,7 @@
               (compiler-load-join-root-path (& root) (string.copy suffix))]
             [probe : io.ResultIoBool (io.try-file-exists? (& candidate))]
             (when
-              (match probe
-                [(OkIoBool true)
-                  (compiler-load-under-root?
-                    state
-                    (& (compiler-load-canonical-path-at cwd (& root)))
-                    (& (compiler-load-canonical-path-at cwd (& candidate))))]
-                [(OkIoBool false) false]
-                [(ErrIoBool _) true])
+              (compiler-load-root-holds? state (& root) (& candidate) (& probe))
               (let
                 [source-path : String
                   (compiler-load-root-source-path
@@ -10130,10 +10171,7 @@
             (match (compiler-load-resolve-stdlib-root (& suf) (& roots))
               [(RootAbsent) true]
               [_ false])
-            (or
-              (string.contains (& txt) "(test ")
-              (string.contains (& txt) "(test\n")
-              (string.contains (& txt) "(test\r")))
+            (ces.compiler-embedded-stdlib-has-inline-test? (& txt)))
             (compiler-load-string-vec-push-copy
               (svec.clone-vec (& roots))
               (str_cat.str-cat "<prelude>:" (& suf) "=" path))
@@ -25424,7 +25462,8 @@
     (let
       [r (& (array-ref h.table.records h.slot))]
       (cond
-        [(>= r.supplier 4) (compiler-load-provider-stdlib)]
+        [(and (>= r.supplier 4) (compiler-load-file-kind? r 6))
+          (compiler-load-provider-stdlib)]
         [(= r.supplier 1)
           (if (and
             (not (string.eq (& (compiler-load-embedded-tag-suffix path)) ""))

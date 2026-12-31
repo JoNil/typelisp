@@ -639,6 +639,15 @@
       (Ranges ranges count)
       (Unscannable))))
 
+;; Whether `src` has a top-level inline `(test ...)`: only its range starts with
+;; a bracket, those of comments never do.
+(define (compiler-embedded-stdlib-has-inline-test? [src : (& src str)]) : bool
+  (match (compiler-embedded-stdlib-inline-test-ranges src)
+    [(Unscannable) false]
+    [(Ranges ranges count)
+      (any? [k (iterator.range 0 count)]
+        (= (string.string-ref src (array-ref ranges (* k 2))) '('))]))
+
 ;; The source a module's payload embeds. Each top-level inline `(test ...)` is
 ;; replaced by the line breaks it contained. `(cfg test ...)` forms are kept,
 ;; top-level and nested alike, so the consumer's cfg selects both (#11236).
