@@ -14385,7 +14385,10 @@
     [d : i64 (ir.compiler-ir-instr-dst ins)]
     [dr : i64 (array-ref ctx.regs d)]
     [r : i64 (pick (gp-reg? dr) dr ctx.s1)]
-    [cc : i64 (vec-mask-flags! b ctx ins r)]
+    [cc : i64
+      (if (< r 0)
+        -1
+        (vec-mask-flags! b ctx ins r))]
     (when (< cc 0) (return false))
     (alu! b mo.mir-op-setcc 1 cc r 0 0)
     (mov! b mo.mir-op-mov-zx 1 r r 0 0)
