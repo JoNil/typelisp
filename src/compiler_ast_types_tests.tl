@@ -2784,6 +2784,68 @@
         [(Binary _ left right) (and (= left shared) (= right shared))]
         [_ false]))))
 
+;; A macro from source shares a node only with a declaration for compile time
+;; that a macro made and that has a `quote`. Then it gets a copy, and otherwise
+;; it is not walked.
+(define (compiler-ast-macro-body-unshared? [quote? : bool]) : bool
+  (let
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [leaf : i64 (ast.ast-node-pool-context-expr-push pools (Var 7))]
+    [source : i64
+      (ast.ast-node-pool-context-expr-push pools (Binary (Add) leaf leaf))]
+    [made : i64
+      (ast.ast-node-pool-context-expr-push
+        pools
+        (if quote?
+          (Quasiquote source)
+          (Unsafe (ast.ast-expr-list-new))))]
+    [decls : ast.AstDeclList (ast.ast-decl-list-new)]
+    (ast.ast-decl-list-push
+      (&mut decls)
+      (DefMacro
+        (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
+        1
+        (ast.ast-macro-param-list-new)
+        (ast.AstType.Unit)
+        source))
+    (ast.ast-decl-list-push
+      (&mut decls)
+      (DefMacro
+        (Rich
+          (box
+            (ast.AstDeclMetaValue.Comptime
+              (Some "g" "" (ast.ast-expr-list-new) "")
+              0)))
+        2
+        (ast.ast-macro-param-list-new)
+        (ast.AstType.Unit)
+        made))
+    (let
+      [program : ast.AstProgram (ast.ast-program decls)]
+      [refused : i64 (ast.ast-program-unshare! pools (&mut program))]
+      (match (& program)
+        [(Program list)
+          (let
+            [id : i64
+              (ast.ast-decl-expr-id (ast.ast-decl-list-ref-borrowed list 0))]
+            (and
+              (< refused 0)
+              (= (!= id source) quote?)
+              (match (ast.ast-node-pool-context-expr-get pools id)
+                [(Binary _ left right) (= (!= left right) quote?)]
+                [_ false])))]))))
+
+(cfg
+  test
+  (test
+    compiler-ast-macro-body-unshared
+    (unless
+      (and
+        (compiler-ast-macro-body-unshared? true)
+        (compiler-ast-macro-body-unshared? false))
+      (io.panic "a macro body shares a node with a generated one"))))
+
 ;; Whether no node under the two tests of `program` occurs twice, and every span
 ;; is the one the shared node had.
 (define (compiler-ast-ids-occur-once?

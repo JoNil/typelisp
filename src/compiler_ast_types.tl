@@ -11650,7 +11650,9 @@
   ;; No copy is made when the pool has this many nodes.
   (limit i64)
   ;; A stack of child ids.
-  (ids AstExprList))
+  (ids AstExprList)
+  ;; Whether the walk of a declaration met a `quote`.
+  (quote? bool))
 
 ;; A copy of the tree under `id`, with new ids throughout.
 (define (ast-expr-tree-copy
@@ -11674,6 +11676,30 @@
         pools
         id
         (ast-expr-with-child-ids node (& children))))))
+
+;; Copy the tree under `id` with new consecutive ids, and push the id each new
+;; node was copied from on `sources`.
+(define (ast-expr-tree-copy-noted
+  [pools : AstNodePoolContext]
+  [bases : i64]
+  [id : i64]
+  [sources : (&mut sources AstExprList)]) : i64
+  (let
+    [node : AstExpr (ast-expr-segment-bases-get bases id)]
+    [children : AstExprList (ast-expr-ref-child-ids (& node))]
+    (for [index (iterator.range 0 children.len)]
+      (ast-expr-list-set!
+        (&mut children)
+        index
+        (ast-expr-tree-copy-noted
+          pools
+          bases
+          (ast-expr-list-get (& children) index -1)
+          sources)))
+    (ast-expr-list-push sources id)
+    (ast-node-pool-context-expr-push
+      pools
+      (ast-expr-with-child-ids node (& children)))))
 
 ;; Walk the tree under `id`, child `index` of `parent` or a root (-1). If the
 ;; walk met it before, the parent gets a copy of the tree, which is returned.
@@ -11711,6 +11737,9 @@
               [_
                 (let
                   [start : i64 walk.ids.len]
+                  (match (& (deref row))
+                    [(or (Quote _) (Quasiquote _)) (set! walk.quote? true)]
+                    [_ unit])
                   (ast-expr-ref-child-ids-into! (& (deref row)) (&mut walk.ids))
                   (for [at (iterator.range start walk.ids.len)]
                     (ast-unshare-expr!
@@ -11745,23 +11774,138 @@
           (& (ast-expr-with-child-ids node (& children))))))
     copy))
 
-;; The expression `decl` evaluates or runs, or -1.
+;; The expression `decl` evaluates or runs, or the body of a macro, or -1.
 (define (ast-decl-expr-id [decl : (& AstDecl)]) : i64
   (match decl
     [(Def _ _ _ value) value]
     [(DefFn _ _ _ _ body _) body]
+    [(DefMacro _ _ _ _ body) body]
     [(Test _ body _ _) body]
     [(Unsafe inner) (ast-decl-expr-id inner)]
     [_ -1]))
+
+(cfg
+  (any compile-profile test)
+  (define (ast-expr-tree-own!
+    [bases : i64]
+    [id : i64]
+    [owner : i32]
+    [owners : (&mut owners (__tl_dyn-array i32))]) : unit
+    (when
+      (and (>= id 0) (!= (array-ref owners id) owner))
+      (when
+        (!= (array-ref owners id) 0)
+        (ci.intern-runtime-abort-string
+          "tl: two declarations share an expression node\n"))
+      (set! (array-ref owners id) owner)
+      (let
+        [node : AstExpr (ast-expr-segment-bases-get bases id)]
+        [children : AstExprList (ast-expr-ref-child-ids (& node))]
+        (for [index (iterator.range 0 children.len)]
+          (ast-expr-tree-own!
+            bases
+            (ast-expr-list-get (& children) index -1)
+            owner
+            owners))))))
+
+;; For each expression node of `program`, one more than the index of the
+;; declaration it belongs to, or 0.
+(cfg
+  (any compile-profile test)
+  (define (ast-program-node-owners
+    [pools : AstNodePoolContext]
+    [program : (& AstProgram)]) : (__tl_dyn-array i32)
+    (let
+      [owners : (__tl_dyn-array i32)
+        (__tl_make-array i32 (ast-node-pool-context-expr-len pools))]
+      (match program
+        [(Program list)
+          (let
+            [decls (& (deref list))]
+            (for [index (iterator.range 0 decls.len)]
+              (ast-expr-tree-own!
+                (ast-node-pool-context-expr-segment-bases pools)
+                (ast-decl-expr-id
+                  (& (array-ref decls.slots (+ decls.offset index))))
+                (cast (+ index 1) : i32)
+                (&mut owners))))])
+      owners)))
 
 (define (ast-decl-with-expr-id [decl : AstDecl] [id : i64]) : AstDecl
   (match decl
     [(Def meta name ty _) (Def meta name ty id)]
     [(DefFn meta name params ret _ metadata)
       (DefFn meta name params ret id metadata)]
+    [(DefMacro meta name params ret _) (DefMacro meta name params ret id)]
     [(Test name _ metadata span) (Test name id metadata span)]
     [(Unsafe inner) (Unsafe (box (ast-decl-with-expr-id (deref inner) id)))]
     [_ decl]))
+
+;; Whether a macro made `decl`.
+(define (ast-decl-generated? [decl : (& AstDecl)]) : bool
+  (match (ast-decl-generated-meta-ref decl)
+    [(Some _ _ _ _) true]
+    [(No) false]))
+
+;; The bodies `ast-program-unshare!` walks together.
+(defenum AstUnshareStep
+  (Function)
+  (GeneratedMacro)
+  (Macro))
+
+(define (ast-decl-unshare-step [decl : (& AstDecl)]) : AstUnshareStep
+  (match decl
+    [(DefMacro _ _ _ _ _)
+      (if (ast-decl-generated? decl)
+        (GeneratedMacro)
+        (Macro))]
+    [_ (Function)]))
+
+;; Unshare the bodies of one step. Returns -1, or the declaration that grew past
+;; the limit. Raises `last` to the last step the program needs.
+(define (ast-unshare-decls!
+  [pools : AstNodePoolContext]
+  [walk : (&mut walk AstUnshare)]
+  [decls : (&mut AstDeclList)]
+  [step : AstUnshareStep]
+  [last : (&mut last AstUnshareStep)]) : i64
+  (let
+    [count : i64 (ast-node-pool-context-expr-len pools)]
+    (for [index (iterator.range decls.offset (+ decls.offset decls.len))]
+      (let
+        [found : AstUnshareStep
+          (ast-decl-unshare-step (& (array-ref decls.slots index)))]
+        [id : i64
+          (if (= found step)
+            (ast-decl-expr-id (& (array-ref decls.slots index)))
+            -1)]
+        (when
+          (and (= found (GeneratedMacro)) (= (deref last) (Function)))
+          (set! (deref last) (GeneratedMacro)))
+        (when
+          (>= id 0)
+          (set!
+            walk.limit
+            (+ (ast-node-pool-context-expr-len pools) count 1048576))
+          (set! walk.quote? false)
+          (let
+            [next : i64 (ast-unshare-expr! pools walk -1 0 id)]
+            (when
+              (!= next id)
+              (set!
+                (array-ref decls.slots index)
+                (ast-decl-with-expr-id
+                  (clone-ast-decl (& (array-ref decls.slots index)))
+                  next)))
+            (when
+              (and
+                walk.quote?
+                (ast-decl-generated? (& (array-ref decls.slots index))))
+              (set! (deref last) (Macro)))
+            (when
+              (>= (ast-node-pool-context-expr-len pools) walk.limit)
+              (return (- index decls.offset)))))))
+    -1))
 
 ;; Give every expression node of `program` one parent. Macro expansion puts an
 ;; operand by its id wherever the macro names it, and the instances of a generic
@@ -11770,44 +11914,59 @@
 ;; Returns -1, or the index of a declaration that grew past the limit: nested
 ;; macros that each use an operand twice double the nodes at every level. The
 ;; program is then unusable.
+;;
+;; The parser and a template give each body nodes of its own, except that a
+;; `quote` inside a template keeps the nodes it holds. So a macro from source can
+;; share a node only with a body that a macro made and that has a `quote`, and is
+;; walked only if there is one.
 (define (ast-program-unshare!
   [pools : AstNodePoolContext]
   [program : (&mut AstProgram)]) : i64
   (let
-    [count : i64 (ast-node-pool-context-expr-len pools)]
-    [marks : (__tl_dyn-array i64) (__tl_make-array i64 (+ (shr count 6) 1))]
+    [marks : (__tl_dyn-array i64)
+      (__tl_make-array i64 (+ (shr (ast-node-pool-context-expr-len pools) 6) 1))]
     [walk : AstUnshare
       (AstUnshare
         (ast-node-pool-context-expr-segment-bases pools)
         (unsafe
           (ptr-cast (__tl_array-data marks) : (MutPtr i64)))
         0
-        (ast-expr-list-with-capacity 64))]
+        (ast-expr-list-with-capacity 64)
+        false)]
+    [last : AstUnshareStep (Function)]
     [refused : i64 -1]
     (match (replace! (deref program) (ast-program (ast-decl-list-new)))
       [(Program list)
         (let
           [decls : AstDeclList (deref list)]
-          (for [index (iterator.range decls.offset (+ decls.offset decls.len))]
-            (let
-              [id : i64 (ast-decl-expr-id (& (array-ref decls.slots index)))]
-              (when
-                (and (< refused 0) (>= id 0))
-                (set!
-                  walk.limit
-                  (+ (ast-node-pool-context-expr-len pools) count 1048576))
-                (let
-                  [next : i64 (ast-unshare-expr! pools (&mut walk) -1 0 id)]
-                  (when
-                    (!= next id)
-                    (set!
-                      (array-ref decls.slots index)
-                      (ast-decl-with-expr-id
-                        (clone-ast-decl (& (array-ref decls.slots index)))
-                        next)))
-                  (when
-                    (>= (ast-node-pool-context-expr-len pools) walk.limit)
-                    (set! refused (- index decls.offset)))))))
+          (set!
+            refused
+            (ast-unshare-decls!
+              pools
+              (&mut walk)
+              (&mut decls)
+              (Function)
+              (&mut last)))
+          (when
+            (and (< refused 0) (!= last (Function)))
+            (set!
+              refused
+              (ast-unshare-decls!
+                pools
+                (&mut walk)
+                (&mut decls)
+                (GeneratedMacro)
+                (&mut last))))
+          (when
+            (and (< refused 0) (= last (Macro)))
+            (set!
+              refused
+              (ast-unshare-decls!
+                pools
+                (&mut walk)
+                (&mut decls)
+                (Macro)
+                (&mut last))))
           (set! (deref program) (ast-program decls)))])
     refused))
 

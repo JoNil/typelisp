@@ -4,6 +4,8 @@
 bounds_spmd_comptime_defined|run-exit|tests/safety/bounds_spmd_comptime_defined.tl|42|-
 spmd_helper_direct_recursion_reject|check-fail|tests/safety/spmd_helper_direct_recursion_reject.tl|-|recursive SPMD helper call is not supported
 spmd_helper_mutual_recursion_reject|check-fail|tests/safety/spmd_helper_mutual_recursion_reject.tl|-|recursive SPMD helper call is not supported
+spmd_helper_caller_first_ok|run-exit|tests/safety/spmd_helper_caller_first_ok.tl|42|-
+spmd_helper_error_caller_first_reject|check-fail|tests/safety/spmd_helper_error_caller_first_reject.tl|tests/safety/spmd_helper_error_caller_first_reject.tl:11:3|error[E0206]: typecheck: if condition must be bool: expected bool, found i64
 spmd_outer_mutation_reject|check-fail|tests/safety/spmd_outer_mutation_reject.tl|-|typecheck: foreach cannot set binding declared outside foreach
 spmd_compact_body_type_reject|check-fail|tests/safety/spmd_compact_body_type_reject.tl|-|spmd-compact body must be unit
 spmd_compact_duplicate_binding_reject|check-fail|tests/safety/spmd_compact_duplicate_binding_reject.tl|-|spmd-compact index and slot bindings must have distinct names

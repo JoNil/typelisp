@@ -725,7 +725,13 @@
 
 (define (compiler-semantic-fact-recorder-store!
   [recorder : CompilerSemanticFactRecorder]
+  [ctx : tc.TcContext]
   [fact : CompilerSemanticExpressionFact]) : unit
+  (set! fact.expression (tc.tc-expr-source-id ctx fact.expression))
+  (set!
+    fact.report-expression
+    (tc.tc-expr-source-id ctx fact.report-expression))
+  (set! fact.sequence-tail (tc.tc-expr-source-id ctx fact.sequence-tail))
   (let
     [data-slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
       (compiler-semantic-fact-recorder-slot recorder)]
@@ -1720,12 +1726,13 @@
             data.current-function))))))
 
 (define (compiler-semantic-fact-set-result-use!
+  [ctx : tc.TcContext]
   [data : (&mut data CompilerSemanticFactRecorderData)]
   [expression : i64]
   [use : CompilerSemanticValueUse]) : unit
   (when (= data.facts.expression-count 0) (return unit))
   (let
-    [next : i64 expression]
+    [next : i64 (tc.tc-expr-source-id ctx expression)]
     (while (>= next 0)
       (let
         [index : i64 (compiler-semantic-facts-find-index (& data.facts) next)]
@@ -1777,6 +1784,7 @@
           [body : i64
             (array-ref data.facts.functions data.current-function).body]
           (compiler-semantic-fact-set-result-use!
+            ctx
             data
             body
             (cond
@@ -1907,7 +1915,10 @@
     [inner : i64 (compiler-semantic-fact-wrapper-inner ctx expression)]
     (while (>= inner 0)
       (let
-        [index : i64 (compiler-semantic-facts-find-index facts inner)]
+        [index : i64
+          (compiler-semantic-facts-find-index
+            facts
+            (tc.tc-expr-source-id ctx inner))]
         (when (>= index 0) (return index)))
       (set! inner (compiler-semantic-fact-wrapper-inner ctx inner)))
     -1))
@@ -2008,6 +2019,7 @@
             expression]
           [(ast.AstExpr.ForeachActive _ body) body]
           [_ data.current-scope]))]
+    [scope : i64 (tc.tc-expr-source-id ctx scope)]
     [expansion : CompilerSemanticFactExpansion
       (compiler-semantic-fact-expression-expansion
         ctx
@@ -2163,7 +2175,7 @@
             [(tc.TcSemanticEvent.SpmdLeave)
               (when (> data.spmd-depth 0) (-= data.spmd-depth 1))]
             [(tc.TcSemanticEvent.ScopeEnter scope)
-              (set! data.current-scope scope)]
+              (set! data.current-scope (tc.tc-expr-source-id ctx scope))]
             [(tc.TcSemanticEvent.ScopeLeave)
               (set!
                 data.current-scope
@@ -2211,11 +2223,13 @@
               (cond
                 [required-unit?
                   (compiler-semantic-fact-set-result-use!
+                    ctx
                     data
                     expression
                     CompilerSemanticValueUse.Unreliable)]
                 [(not last?)
                   (compiler-semantic-fact-set-result-use!
+                    ctx
                     data
                     expression
                     CompilerSemanticValueUse.Discarded)]
@@ -2262,6 +2276,7 @@
                   result
                   dependent)
                 (compiler-semantic-fact-set-result-use!
+                  ctx
                   data
                   expression
                   CompilerSemanticValueUse.Unreliable))
@@ -3143,7 +3158,7 @@
               -1
               must-use
               must-use-type))))]
-    (compiler-semantic-fact-recorder-store! recorder fact)))
+    (compiler-semantic-fact-recorder-store! recorder ctx fact)))
 
 (define (compiler-semantic-fact-recorder-expression!
   [recorder : CompilerSemanticFactRecorder]
@@ -3294,7 +3309,7 @@
             frame.sequence-tail
             must-use
             (string.copy (& must-use-type)))]
-        (compiler-semantic-fact-recorder-store! recorder fact)))))
+        (compiler-semantic-fact-recorder-store! recorder ctx fact)))))
 
 ;; The collector is opt-in at the import boundary as well as at runtime. The
 ;; ordinary CLI imports the checked pipeline without loading these records.

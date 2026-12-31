@@ -24316,3 +24316,46 @@
           false
           (& some-send)))
       "send-type call skips post-call fast path")))
+
+;; Check two SPMD bodies and the helper they call. The helper comes after them
+;; when `last?`. A test build of the checker stops when a body rewrites a node of
+;; another.
+(define (tc-spmd-helper-order-check [helper : (& str)] [last? : bool]) : check.ResultCompilerCheck
+  (let
+    [roots : svec.Vec (svec.new)]
+    [body : String
+      (str_cat.str-cat "(define (scaled [p : P] [x : i64]) : i64 " helper ")\n")]
+    [callers : String
+      (str_cat.str-cat
+        "(define (fill [p : P] [out : (&mut out (__tl_dyn-array i64))]) : unit "
+        "(foreach ([i : i64 0 8]) (set! (array-ref out i) (scaled p i))))\n"
+        "(define (fill-twice [p : P] [out : (&mut out (__tl_dyn-array i64))]) : unit "
+        "(foreach ([i : i64 0 8]) (set! (array-ref out i) (+ (scaled p i) (scaled p 1)))))\n")]
+    (svec.push-ref! (&mut roots) "stdlib")
+    (check.compiler-check-source-with-roots-and-cfg-and-job-state
+      "spmd_helper_order.tl"
+      (if last?
+        (str_cat.str-cat "(defstruct P (a i64) (b i64))\n" callers body)
+        (str_cat.str-cat "(defstruct P (a i64) (b i64))\n" body callers))
+      roots
+      (check.compiler-check-language-cfgs)
+      (tc_core.tc-job-state-new))))
+
+(test
+  tc-spmd-helper-is-checked-the-same-before-and-after-its-callers
+  (for [last (iterator.range 0 2)]
+    (test.assert-true
+      (match (tc-spmd-helper-order-check "(+ (* p.a x) p.b)" (= last 1))
+        [(Ok _ _) true]
+        [_ false])
+      "a valid helper of two bodies")
+    ;; A body after a helper with an error is not checked against it.
+    (match (tc-spmd-helper-order-check "(+ (* p.a x) (if p.b 1 2))" (= last 1))
+      [(Err diagnostics _)
+        (test.assert-i64-eq
+          (cdiag.compiler-diagnostic-list-count (deref diagnostics))
+          (if (= last 1)
+            3
+            1)
+          "how often an error in a helper is reported")]
+      [_ (test.assert-true false "an error in a helper")])))

@@ -3930,6 +3930,8 @@
   (type-facts-recording bool)
   (type-facts-consuming bool)
   (type-fact-index (__tl_dyn-array i64))
+  ;; `type-fact-index` of the nodes that checks of bodies appended.
+  (type-fact-tail (__tl_dyn-array i64))
   (type-fact-expr-ids (__tl_dyn-array i64))
   (type-fact-types (__tl_dyn-array ast.AstType))
   (type-fact-count i64)
@@ -24582,7 +24584,7 @@
                 (tc-context-macro-state ctx)
                 head
                 (tc-context-expr-get ctx head))
-              (ast.ast-node-set! head (Var identity)))))))
+              (tc-body-node-set! ctx head (Var identity)))))))
     ResultTcUnit.Ok))
 
 ;; An unshadowed bare `stdlib.string` helper call (such as `string-length`,
@@ -30632,6 +30634,7 @@
         false
         false
         (__tl_make-array i64 1)
+        (__tl_make-array i64 0)
         (__tl_make-array i64 1)
         (__tl_make-array ast.AstType 1)
         0
@@ -30871,7 +30874,8 @@
           (arena.from-raw-handle (deref data).param-write-arena)
           (let
             [notes : effect_words.Vec (deref data).declaration-notes]
-            (effect_words.push-ref! (&mut notes) use)
+            ;; A copy of an SPMD helper's node is gone when lowering starts.
+            (effect_words.push-ref! (&mut notes) (tc-expr-source-id ctx use))
             (effect_words.push-ref!
               (&mut notes)
               (tc-declaration-recorded-name ctx use identity))
@@ -31342,6 +31346,7 @@
         ;; returned context retains only these tiny idle placeholders plus the
         ;; early-exit bitsets needed by lowering.
         (set! (deref data).type-fact-index (__tl_make-array i64 1))
+        (set! (deref data).type-fact-tail (__tl_make-array i64 0))
         (set! (deref data).type-fact-expr-ids (__tl_make-array i64 1))
         (set! (deref data).type-fact-types (__tl_make-array ast.AstType 1))
         (set! (deref data).type-fact-storage-arena 0)
@@ -31371,6 +31376,7 @@
           (set! (deref data).type-fact-storage-arena storage)
           (set! (deref data).type-fact-enclosing-arena enclosing)
           (set! (deref data).type-fact-index (__tl_make-array i64 index-cap))
+          (set! (deref data).type-fact-tail (__tl_make-array i64 0))
           (set!
             (deref data).type-fact-expr-ids
             (__tl_make-array i64 (tc-body-type-fact-initial-capacity)))
@@ -31401,12 +31407,17 @@
       [data : (MutPtr TcBodyStateData) (tc-body-state-ptr state)]
       [i : i64 0]
       [index-len : i64 (array-length (deref data).type-fact-index)]
+      [tail-len : i64 (array-length (deref data).type-fact-tail)]
       (while (< i (deref data).type-fact-count)
         (let
           [expr-id : i64 (array-ref (deref data).type-fact-expr-ids i)]
           (if (and (>= expr-id 0) (< expr-id index-len))
             (set! (array-ref (deref data).type-fact-index expr-id) 0)
-            unit)
+            (when
+              (and (>= expr-id index-len) (< (- expr-id index-len) tail-len))
+              (set!
+                (array-ref (deref data).type-fact-tail (- expr-id index-len))
+                0)))
           (set! i (+ i 1))))
       (set! (deref data).type-fact-count 0))))
 
@@ -31418,7 +31429,38 @@
         (>= expr-id 0)
         (< expr-id (array-length (deref data).type-fact-index)))
         (- (array-ref (deref data).type-fact-index expr-id) 1)
-        -1))))
+        (let
+          [at : i64 (- expr-id (array-length (deref data).type-fact-index))]
+          (if (and (>= at 0) (< at (array-length (deref data).type-fact-tail)))
+            (- (array-ref (deref data).type-fact-tail at) 1)
+            -1))))))
+
+;; Whether `type-fact-tail` has a slot for node `expr-id`, past the nodes the
+;; program had when its check started.
+(define (tc-body-type-fact-tail-reserve! [state : TcBodyState] [expr-id : i64]) : bool
+  (let
+    [data : (MutPtr TcBodyStateData) (tc-body-state-ptr state)]
+    (unsafe
+      (let
+        [at : i64 (- expr-id (array-length (deref data).type-fact-index))]
+        [old : (__tl_dyn-array i64) (deref data).type-fact-tail]
+        (cond
+          [(or
+              (< at 0)
+              (< (deref data).early-exit-source-expr-limit 1)
+              (= (deref data).type-fact-storage-arena 0))
+            false]
+          [(< at (array-length old)) true]
+          [else
+            (in-arena
+              (arena.from-raw-handle (deref data).type-fact-storage-arena)
+              (let
+                [next : (__tl_dyn-array i64)
+                  (__tl_make-array i64 (+ 64 (* 2 at)))]
+                (for [index (iterator.range 0 (array-length old))]
+                  (set! (array-ref next index) (array-ref old index)))
+                (set! (deref data).type-fact-tail next)))
+            true])))))
 
 (define (tc-body-type-facts-start-recording! [state : TcBodyState]) : unit
   (unsafe
@@ -31472,7 +31514,9 @@
       (if (and
         (deref data).type-facts-recording
         (>= expr-id 0)
-        (< expr-id (array-length (deref data).type-fact-index)))
+        (or
+          (< expr-id (array-length (deref data).type-fact-index))
+          (tc-body-type-fact-tail-reserve! state expr-id)))
         (if (>= (tc-body-type-fact-slot state expr-id) 0)
           unit
           (let
@@ -31513,9 +31557,15 @@
               [ready : (MutPtr TcBodyStateData) (tc-body-state-ptr state)]
               (set! (array-ref (deref ready).type-fact-types slot) ty)
               (set! (array-ref (deref ready).type-fact-expr-ids slot) expr-id)
-              (set!
-                (array-ref (deref ready).type-fact-index expr-id)
-                (+ slot 1))
+              (if (< expr-id (array-length (deref ready).type-fact-index))
+                (set!
+                  (array-ref (deref ready).type-fact-index expr-id)
+                  (+ slot 1))
+                (set!
+                  (array-ref
+                    (deref ready).type-fact-tail
+                    (- expr-id (array-length (deref ready).type-fact-index)))
+                  (+ slot 1)))
               (set! (deref ready).type-fact-count (+ slot 1)))))
         unit))))
 
@@ -31689,9 +31739,32 @@
   (Ok i64 TcNameIdList)
   (Err String))
 
+;; A body's own copy of an SPMD helper it calls.
+(defstruct TcSpmdHelperCopy
+  ;; The check of a body it was made in.
+  (body i64)
+  (source i64)
+  (root i64)
+  ;; Its nodes have consecutive ids from `first`, and `sources` from `offset`
+  ;; has the node of the helper each was copied from.
+  (first i64)
+  (offset i64)
+  (len i64))
+
 (defstruct TcSpmdTraversalStateData
   (owner-arena i64)
-  (inline-helper-stack TcNameIdList))
+  (inline-helper-stack TcNameIdList)
+  ;; Checks of bodies so far.
+  (body i64)
+  (copies (__tl_dyn-array TcSpmdHelperCopy))
+  (copy-count i64)
+  (sources ast.AstExprList)
+  ;; For `tc-body-node-set!`: `ast-program-node-owners`, the declaration whose
+  ;; body is checked, and the first node its check appended.
+  (owned? bool)
+  (owners (__tl_dyn-array i32))
+  (declaration i64)
+  (appended i64))
 
 (define (tc-spmd-traversal-state-new) : TcSpmdTraversalState
   (let
@@ -31699,7 +31772,17 @@
       (__tl_make-array TcSpmdTraversalStateData 1)]
     (set!
       (array-ref cell 0)
-      (TcSpmdTraversalStateData (arena.tl_arena_current) Nil))
+      (TcSpmdTraversalStateData
+        (arena.tl_arena_current)
+        Nil
+        0
+        (__tl_make-array TcSpmdHelperCopy 0)
+        0
+        (ast.ast-expr-list-new)
+        false
+        (__tl_make-array i32 0)
+        -1
+        0))
     (TcSpmdTraversalState
       (cast
         (unsafe
@@ -31710,6 +31793,192 @@
 (define (tc-spmd-traversal-state-view [state : TcSpmdTraversalState]) : (Ptr
     TcSpmdTraversalStateData)
   (tc-state-cell-view state.address TcSpmdTraversalStateData))
+
+;; A check of SPMD code reads the body of each helper it calls, and typing
+;; rewrites what it reads. A body rewrites only its own nodes, so it checks a
+;; copy of the helper, one for all its calls.
+(define (tc-spmd-helper-copy! [ctx : TcContext] [source : i64]) : i64
+  (let
+    [state : (MutPtr TcSpmdTraversalStateData)
+      (tc-state-cell-ptr
+        (tc-job-state-spmd-traversal (tc-context-job-state ctx)).address
+        TcSpmdTraversalStateData)]
+    [count : i64
+      (unsafe
+        (deref state).copy-count)]
+    [body : i64
+      (unsafe
+        (deref state).body)]
+    [copies : (__tl_dyn-array TcSpmdHelperCopy)
+      (unsafe
+        (deref state).copies)]
+    [at : i64 (- count 1)]
+    (while (and (>= at 0) (= (array-ref copies at).body body))
+      (when
+        (= (array-ref copies at).source source)
+        (return (array-ref copies at).root))
+      (-= at 1))
+    (let
+      [pools : ast.AstNodePoolContext (tc-context-pools ctx)]
+      [first : i64 (ast.ast-node-pool-context-expr-len pools)]
+      [enclosing : i64 (arena.tl_arena_current)]
+      [sources : ast.AstExprList
+        (unsafe
+          (deref state).sources)]
+      [offset : i64 sources.len]
+      (unsafe
+        (arena.tl_arena_set (deref state).owner-arena))
+      (let
+        [root : i64
+          (ast.ast-expr-tree-copy-noted
+            pools
+            (tc-context-expr-segment-bases ctx)
+            source
+            (&mut sources))]
+        [copy : TcSpmdHelperCopy
+          (TcSpmdHelperCopy
+            body
+            source
+            root
+            first
+            offset
+            (- sources.len offset))]
+        (if (< count (array-length copies))
+          (set! (array-ref copies count) copy)
+          (__tl_array-push! copies copy))
+        (unsafe
+          (set! (deref state).copies copies)
+          (set! (deref state).copy-count (+ count 1))
+          (set! (deref state).sources sources)
+          (arena.tl_arena_set enclosing))
+        root))))
+
+;; The node of an SPMD helper that `id` was copied from, or `id`. What outlives
+;; the check of a body is kept by the helper's own nodes: another caller's check
+;; and the helper's own then find it, and nothing is reported twice.
+(define (tc-expr-source-id [ctx : TcContext] [id : i64]) : i64
+  (let
+    [state : (Ptr TcSpmdTraversalStateData)
+      (tc-spmd-traversal-state-view
+        (tc-job-state-spmd-traversal (tc-context-job-state ctx)))]
+    [high : i64
+      (unsafe
+        (deref state).copy-count)]
+    (if (= high 0)
+      id
+      (let
+        [copies : (__tl_dyn-array TcSpmdHelperCopy)
+          (unsafe
+            (deref state).copies)]
+        [low : i64 0]
+        ;; `low` ends as the number of copies that start at or before `id`.
+        (while (< low high)
+          (let
+            [middle : i64 (/ (+ low high) 2)]
+            (if (<= (array-ref copies middle).first id)
+              (set! low (+ middle 1))
+              (set! high middle))))
+        (if (= low 0)
+          id
+          (let
+            [copy (& (array-ref copies (- low 1)))]
+            (if (< (- id copy.first) copy.len)
+              (let
+                [sources : ast.AstExprList
+                  (unsafe
+                    (deref state).sources)]
+                (ast.ast-expr-list-get
+                  (& sources)
+                  (+ copy.offset (- id copy.first))
+                  id))
+              id)))))))
+
+(define (tc-spmd-helper-copies-body-start! [ctx : TcContext]) : unit
+  (let
+    [state : (MutPtr TcSpmdTraversalStateData)
+      (tc-state-cell-ptr
+        (tc-job-state-spmd-traversal (tc-context-job-state ctx)).address
+        TcSpmdTraversalStateData)]
+    (unsafe
+      (set! (deref state).body (+ (deref state).body 1)))))
+
+;; Rewrite node `id` of the body that is checked. Bodies are to be checked at the
+;; same time, so none may write a node of another. Test builds of the compiler
+;; hold every body to that.
+(cfg
+  (any compile-profile test)
+  (define (tc-body-node-set! [ctx : TcContext] [id : i64] [node : ast.AstExpr]) : unit
+    (let
+      [state : TcSpmdTraversalStateData
+        (unsafe
+          (ptr-read
+            (tc-spmd-traversal-state-view
+              (tc-job-state-spmd-traversal (tc-context-job-state ctx)))))]
+      (when
+        (and
+          state.owned?
+          (if (< id (array-length state.owners))
+            (!=
+              (cast (array-ref state.owners id) : i64)
+              (+ state.declaration 1))
+            (< id state.appended)))
+        (ci.intern-runtime-abort-string
+          "tl: the check of a body rewrote a node of another declaration\n")))
+    (ast.ast-node-set! id node)))
+
+(cfg
+  (not (any compile-profile test))
+  (define (tc-body-node-set! [_ctx : TcContext] [id : i64] [node : ast.AstExpr]) : unit
+    (ast.ast-node-set! id node)))
+
+(cfg
+  (any compile-profile test)
+  (define (tc-body-node-owners-start!
+    [job : TcJobState]
+    [pools : ast.AstNodePoolContext]
+    [program : (& ast.AstProgram)]) : unit
+    (let
+      [state : (MutPtr TcSpmdTraversalStateData)
+        (tc-state-cell-ptr
+          (tc-job-state-spmd-traversal job).address
+          TcSpmdTraversalStateData)]
+      (unsafe
+        ;; In the arena of this check: `tc-spmd-helper-copies-clear!` ends its
+        ;; use.
+        (set! (deref state).owners (ast.ast-program-node-owners pools program))
+        (set! (deref state).owned? true)
+        (set! (deref state).declaration -1)
+        (set! (deref state).appended 0)))))
+
+;; The check of the body of `declaration` starts.
+(cfg
+  (any compile-profile test)
+  (define (tc-body-node-owner-set! [ctx : TcContext] [declaration : i64]) : unit
+    (let
+      [state : (MutPtr TcSpmdTraversalStateData)
+        (tc-state-cell-ptr
+          (tc-job-state-spmd-traversal (tc-context-job-state ctx)).address
+          TcSpmdTraversalStateData)]
+      (unsafe
+        (set! (deref state).declaration declaration)
+        (set!
+          (deref state).appended
+          (ast.ast-node-pool-context-expr-len (tc-context-pools ctx)))))))
+
+;; The next program's nodes reuse the ids, and its copies the lists, so a session
+;; keeps what its largest program needed.
+(define (tc-spmd-helper-copies-clear! [job : TcJobState]) : unit
+  (unsafe
+    (let
+      [state : (MutPtr TcSpmdTraversalStateData)
+        (tc-state-cell-ptr
+          (tc-job-state-spmd-traversal job).address
+          TcSpmdTraversalStateData)]
+      [sources : ast.AstExprList (deref state).sources]
+      (ast.ast-expr-list-truncate! (&mut sources) 0)
+      (set! (deref state).copy-count 0)
+      (set! (deref state).sources sources)
+      (set! (deref state).owned? false))))
 
 ;; Lazy import aliases and their summary-use counters are mutable, intern-owned
 ;; typecheck state. Keep one lazily allocated table per compiler job so a reset
@@ -51398,7 +51667,8 @@
                 (tc-context-macro-state ctx)
                 expr-id
                 expr)
-              (ast.ast-node-set!
+              (tc-body-node-set!
+                ctx
                 expr-id
                 (tc-context-expr-get ctx projection-id))))))
       Ok]
@@ -66382,6 +66652,8 @@
           (match expr
             [(Binary _ l r)
               (let
+                [l (tc-expr-source-id ctx l)]
+                [r (tc-expr-source-id ctx r)]
                 [pools (tc-context-pools ctx)]
                 [pool-cell (ast.ast-node-pool-context-expr-cell-address pools)]
                 (when
@@ -66987,6 +67259,7 @@
           (not (deref data).complete-required)
           (>= (deref data).current-declaration-ordinal 0)
           (>= expr-id 0))
+        (set! expr-id (tc-expr-source-id ctx expr-id))
         (let
           [pools (tc-context-pools ctx)]
           [cell : i64 (ast.ast-node-pool-context-expr-cell-address pools)]
@@ -82104,10 +82377,10 @@
                   transition))]
             (tc-checked-let-binding-fact-record!
               facts
-              body-id
+              (tc-expr-source-id ctx body-id)
               index
               name
-              init-id
+              (tc-expr-source-id ctx init-id)
               binding-ty
               applied.transition)
             applied.env)
@@ -85449,7 +85722,7 @@
   [name-id : i64]
   [decl-id : i64]
   [func-box : i64]
-  [body : i64]
+  [source : i64]
   [mode : i64]
   [vis : (&mut vis tc_i64_i64_map.Map)]) : ResultTcSpmdExprInfo
   (let
@@ -85464,6 +85737,11 @@
         decl-id
         -1)]
     [_ (tc-context-set-provenance-id! ctx prov)]
+    ;; The search for a `foreach` types nothing.
+    [body : i64
+      (if (= mode 2)
+        source
+        (tc-spmd-helper-copy! ctx source))]
     [res : ResultTcSpmdExprInfo
       (if (= mode 0)
         (tc-spmd-expr-id ctx b env spmd-env body)
@@ -98852,7 +99130,7 @@
             (tc-context-macro-state ctx)
             var-id
             (Var name-id))
-          (ast.ast-node-set! var-id (Var qualified-id))
+          (tc-body-node-set! ctx var-id (Var qualified-id))
           (Ok qualified-id))])))
 
 ;; The callee of a call in an expected-enum position, when it is a `Var`.
@@ -117605,6 +117883,7 @@
   [ctx : TcContext]
   [operand : i64]
   [ty : (& ty ast.AstType)]) : unit
+  (set! operand (tc-expr-source-id ctx operand))
   (let
     [handle : i64 (tc-move-declared-cleanup-handle ctx ty)]
     (when
@@ -118029,7 +118308,7 @@
         (tc_i64_i64_map.insert-ref!
           (&mut tagged)
           (tc-arena-store-fact-key
-            id
+            (tc-expr-source-id ctx id)
             (if holds?
               fact
               (+ fact 1)))
@@ -118216,6 +118495,8 @@
 ;; Queue a query for `tc-arena-store-late-diagnostics`; a call typed twice
 ;; (by both typing paths) queues it once. A hash collision only queues twice.
 (define (tc-arena-store-query! [ctx : TcContext] [query : TcArenaStoreQuery]) : unit
+  (set! query.head (tc-expr-source-id ctx query.head))
+  (set! query.argument (tc-expr-source-id ctx query.argument))
   (let
     [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
     [key : i64 (tc-arena-store-query-hash (& query))]
@@ -124115,6 +124396,7 @@
   [func-id : i64]
   [body-id : i64])
   (:cold) : unit
+  (set! body-id (tc-expr-source-id ctx body-id))
   (let
     [ms : TcMacroState (tc-context-macro-state ctx)]
     (unless
@@ -172373,6 +172655,7 @@
   [decl : (& ast.AstDecl)]
   [tile : (&mut tile TcNormTile)]) : ResultTcUnit
   (set! tile.result 0)
+  (tc-spmd-helper-copies-body-start! ctx)
   (tc-unbound-suggestion-snapshot-reset!)
   (let
     [_ (try (tc-sealed-module-ok ctx decl))]
@@ -173324,6 +173607,9 @@
               (tc-job-state-checked-let-binding-facts
                 (tc-context-job-state ctx))
               (+ decls.offset assumed.decl-index))
+            (cfg
+              (any compile-profile test)
+              (tc-body-node-owner-set! ctx assumed.decl-index))
             (when
               assumed.has-path
               (tc-context-set-provenance-id! ctx assumed.provenance-id))
@@ -173713,6 +173999,7 @@
           (tc-checked-let-binding-facts-set-current-declaration!
             lf
             (+ decls.offset ci))
+          (cfg (any compile-profile test) (tc-body-node-owner-set! ctx ci))
           (tc-checked-let-binding-facts-record-declaration! lf mid decl)
           (match decl
             [(Module next-module)
@@ -174167,6 +174454,10 @@
           (tc-body-early-exit-facts-start-with-limit!
             state
             (ast.ast-node-pool-context-expr-len pools)))
+        (tc-spmd-helper-copies-clear! job-state)
+        (cfg
+          (any compile-profile test)
+          (tc-body-node-owners-start! job-state pools (& (deref program))))
         (when capture-lowering? (tc-selected-lowering-start! body-state)))]
     [checked : ResultCompilerTypecheckChecked
       (tc-global-effect-check-result
@@ -174193,6 +174484,7 @@
               (tc-type-walk-table-release! body-state.job-state))
             (tc-type-walk-restore! binding)
             result)))]
+    (tc-spmd-helper-copies-clear! job-state)
     (unless
       retain-global-call-effects
       (tc-global-call-effects-finish! job-state))
