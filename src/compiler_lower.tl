@@ -41810,18 +41810,11 @@
                     ;; shadow-aware classifier so generated declarations do
                     ;; not lower slice-view as an ordinary external call.
                     [slice-call-kind : tc_core.TcSliceViewCallKind
-                      (if cis.intern-macro-global-runtime-owned?
-                        (tc_core.tc-slice-view-call-kind-for-head
-                          scope.ctx
-                          scope.type-env
-                          raw-name
-                          source-id
-                          (lower-context-intern-str scope.ctx source-id))
-                        (tc_core.tc-slice-view-call-kind-name
-                          scope.ctx
-                          scope.type-env
-                          source-id
-                          (& (lower-context-intern-str scope.ctx source-id))))]
+                      (tc_core.tc-slice-view-call-kind-name
+                        scope.ctx
+                        scope.type-env
+                        raw-name
+                        (& (lower-context-intern-str scope.ctx source-id)))]
                     [atomic-symbol : String
                       (lower-atomic-call-symbol
                         (lower-state-owner state)
@@ -74328,6 +74321,52 @@
         [_ false])]
     [(Err _) false]))
 
+;; Whether an ordinary call of `name`, whose declaration has the key `key`, may
+;; be inline code: a builtin's, an atomic, a float bitcast or a fused
+;; multiply-add. `lower-call` chooses it by the same tests.
+(define (lower-call-inline-target?
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [name : i64]
+  [key : i64]) : bool
+  (let
+    [key-text : String (tc_core.tc-env-key-name-text key)]
+    (or
+      (tc_core.tc-call-head-builtin?
+        scope.ctx
+        (tc_core.tc-call-head-binding scope.ctx scope.type-env name)
+        (tc_core.macro-hygiene-global-source-name-id-or
+          (tc_core.tc-context-structural-session scope.ctx)
+          name
+          name))
+      (>
+        (string.string-length
+          (lower-atomic-call-symbol (lower-state-owner state) scope.ctx key))
+        0)
+      (lower-float-bitcast-public-target? scope.ctx key-text)
+      (and
+        (lower-mode-fma? (lower-state-mode state))
+        (lower-float-mul-add-public-target? scope.ctx key-text)))))
+
+;; Whether the call head `name`, a macro template's or an imported name, denotes
+;; a function this program compiles. A prebuilt module's function is an extern:
+;; the backend never jumps to one, so its call stays an ordinary call. So does a
+;; call that may be inline code, which a tail call would lose.
+(define (lower-tail-call-declared-define?
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [name : i64]) : bool
+  (let
+    [key : i64 (tc_core.tc-call-head-key scope.ctx scope.type-env name)]
+    [handle : i64 (tc_core.tc-call-head-key-handle scope.ctx name key)]
+    (and
+      (>= handle 0)
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-function-define))
+      (not (lower-call-inline-target? scope state name key)))))
+
 (define (lower-tail-call-direct-supported?
   [scope : LowerExprScope]
   [state : LowerState]
@@ -74347,7 +74386,9 @@
       false]
     [(lower-tail-call-direct-structural-param? scope state name) false]
     [(lower-tail-call-self-target? state name) true]
-    [(lower-symbol-function-define-id? scope.ctx name)
+    [(or
+        (lower-symbol-function-define-id? scope.ctx name)
+        (lower-tail-call-declared-define? scope state name))
       (match (lower-scope-lookup-type-id scope state name)
         [(Ok fn-ty)
           (match (tc_core.tc-type-strip-region

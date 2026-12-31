@@ -21175,28 +21175,6 @@
     cis.intern-macro-global-runtime-private-intrinsic?
     (macro-hygiene-global-runtime-private-intrinsic-id? ,session ,raw-name)))
 
-;; Slice-view classification of a call head. A runtime identity means the builtin
-;; whatever the caller binds, so its shadow checks are off while it is classified.
-(define (tc-slice-view-call-kind-for-head
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [raw-name : i64]
-  [name-id : i64]
-  [name : String]) : TcSliceViewCallKind
-  (if (tc-runtime-identity-head? ctx raw-name)
-    (begin
-      (set! tc-builtin-classify-unshadowed? true)
-      (let
-        [kind : TcSliceViewCallKind
-          (tc-slice-view-call-kind-name
-            ctx
-            env
-            name-id
-            (& (ci.intern-str name-id)))]
-        (set! tc-builtin-classify-unshadowed? false)
-        kind))
-    (tc-slice-view-call-kind-name ctx env name-id name)))
-
 ;; A struct or enum variant constructor named directly (not shadowed). A
 ;; macro's hygienic global name denotes its definition module's declaration,
 ;; which no local shadows. `info` is the name's builtin dispatch
@@ -24432,8 +24410,7 @@
 ;; The call head binding (`tc-call-head-binding`) of NAME with lookup KEY and
 ;; symbol HANDLE. A name no binding claims is looked up by its spelling, which
 ;; finds no binding of the runtime call; nor does a macro template's name that
-;; its definition site resolved to the runtime or `stdlib.string`
-;; (`macro-hygiene-global-user-binding-id?`). A macro transformer's
+;; its definition site resolved to the runtime. A macro transformer's
 ;; environment binds each macro helper (`tc-macro-helper-env`), which is the
 ;; builtin there.
 (define (tc-call-head-key-binding
@@ -24468,7 +24445,7 @@
         -2)]
     [(not (csym.compiler-symbols-handle-found? handle)) -1]
     [(if (macro-hygiene-global-id? (tc-context-structural-session ctx) name)
-        (not (macro-hygiene-global-user-binding-id? ctx name))
+        (not (macro-hygiene-global-declaration-id? ctx name))
         (and (= key name) (not (tc-source-name-bound-exact-id? env name))))
       -1]
     [else (csym.compiler-symbol-handle-index handle)]))
@@ -45138,11 +45115,20 @@
     (tc-env-name-key-id (tc-type-env-structural-session env) name-id)
     name-id))
 
+;; The key `name-id` is looked up by: a macro-hygiene global has its
+;; declaration's, unless ENV binds the name itself, as lowering does for the
+;; view of a global array in a `foreach`.
+(define (tc-type-env-lookup-key-id [env : TcTypeEnv] [name-id : i64]) : i64
+  (if (and
+    (>= name-id (ci.intern-structural-key-base))
+    (tc-name-lexically-bound-id? env name-id))
+    name-id
+    (tc-env-name-key-id (tc-type-env-structural-session env) name-id)))
+
 (define (tc-lookup-id [env : TcTypeEnv] [name-id : i64]) : ResultTcType
   (let
     [scoped-id : i64 name-id]
-    [persistent-id : i64
-      (tc-env-name-key-id (tc-type-env-structural-session env) name-id)]
+    [persistent-id : i64 (tc-type-env-lookup-key-id env name-id)]
     [display-id : i64 name-id]
     (tc-binding-project
       (tc-lookup-binding-selected-id
@@ -45388,7 +45374,7 @@
   (tc-lookup-unsafe-selected-id
     env
     name-id
-    (tc-env-name-key-id (tc-type-env-structural-session env) name-id)
+    (tc-type-env-lookup-key-id env name-id)
     name-id))
 
 (define (tc-lookup-unsafe-key-id [env : TcTypeEnv] [lookup-id : i64]) : ResultTcTypeUnsafe
@@ -78730,21 +78716,20 @@
           [else None])]
       [else None])))
 
+;; Slice-view classification of the call head RAW-NAME, whose source spelling is
+;; `name`. Source-level definitions (including imported stdlib wrappers) shadow
+;; the unqualified core spellings; a macro template's name is shadowed only by
+;; the definition it denotes.
 (define (tc-slice-view-call-kind-name
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [name-id : i64]
+  [raw-name : i64]
   [name : (& str)]) : TcSliceViewCallKind
-  ;; Source-level definitions (including imported stdlib wrappers) shadow the
-  ;; unqualified core spellings.  Keep this check identical to the other
-  ;; source builtins: private/compiler names use their own policy, while these
-  ;; public compatibility operations consult the authoritative source-value
-  ;; membership table.
   (let
     [kind : TcSliceViewCallKind (tc-slice-view-spelling-kind name)]
     (if (or
       (= kind TcSliceViewCallKind.None)
-      (!= (tc-call-head-binding ctx env name-id) -1))
+      (!= (tc-call-head-binding ctx env raw-name) -1))
       (None)
       kind)))
 
@@ -78757,27 +78742,13 @@
     func)
     [(Var raw-name)
       (let
-        [raw-text : String
-          (tc-hygiene-name-text-id-for-session
-            (tc-context-structural-session ctx)
-            raw-name)]
-        [hygiene-global : bool
-          (tc-hygiene-global-name-id?
-            (tc-context-structural-session ctx)
-            raw-name)]
+        [session (tc-context-structural-session ctx)]
         [name : String
-          (if (and
-            hygiene-global
-            (not
-              (macro-hygiene-global-id?
-                (tc-context-structural-session ctx)
-                raw-name)))
-            (tc-hygiene-global-call-name raw-text)
-            raw-text)]
-        [name-id : i64 (tc-builtin-call-name-id ctx raw-name hygiene-global)]
-        (if cis.intern-macro-global-runtime-owned?
-          (tc-slice-view-call-kind-for-head ctx env raw-name name-id name)
-          (tc-slice-view-call-kind-name ctx env name-id name)))]
+          (if (tc-hygiene-global-name-id? session raw-name)
+            (ci.intern-str
+              (macro-hygiene-global-source-name-id-or session raw-name raw-name))
+            (tc-hygiene-name-text-id-for-session session raw-name))]
+        (tc-slice-view-call-kind-name ctx env raw-name name))]
     [_ (None)]))
 
 ;; Whether a builtin call of `kind` borrows its first operand as `(&mut ...)`
@@ -104173,7 +104144,9 @@
           (when
             (tc-hygiene-global-name-id? session name)
             (return
-              (tc-var-binding-hygiene-result ctx env name direct-call-target)))
+              (if (tc-name-lexically-bound-id? env name)
+                (tc-lookup-binding-selected-id env name name name true)
+                (tc-var-binding-hygiene-result ctx env name direct-call-target))))
           (match (tc-source-name-lookup-key-with-field-check-lookup
             ctx
             env
@@ -134240,6 +134213,25 @@
                 (<
                   (tc-stdlib-module-state ctx module-id record.source-name-id)
                   0)))])])))
+
+;; Does the macro-hygiene global `name-id` name a declaration, as the same `m.f`
+;; written directly does? One of `stdlib.string` counts: a builtin claims it only
+;; if it implements it (`tc-call-head-builtin?`), which `slice-view` does not.
+(define (macro-hygiene-global-declaration-id? [ctx : TcContext] [name-id : i64]) : bool
+  (or
+    (macro-hygiene-global-user-binding-id? ctx name-id)
+    (match (cis.intern-structural-session-macro-global-record-for-raw
+      (tc-context-structural-session ctx)
+      name-id)
+      [(No) false]
+      [(Some record)
+        (and
+          (=
+            record.definition-module-id
+            cbi.compiler-builtin-id-fix-stdlib_dot_string)
+          (match record.role
+            [(or (Legacy) (RuntimePrivateIntrinsic)) false]
+            [_ true]))])))
 
 ;; Does the macro-hygiene global `name-id` carry the runtime module's identity:
 ;; a builtin spelling that a use-site binding would otherwise have captured?
