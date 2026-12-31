@@ -1637,38 +1637,96 @@
             [(Err _) false])))]
     [(Err _) false]))
 
+;; The PIC output of LEGACY text and one unit of DATA items in SECTION.
+(define (compiler-backend-test-pic-unit
+  [target : be_state.CompilerBackendTarget]
+  [legacy : String]
+  [section : mir_obj.MirSectionSpec]
+  [data : (& (Slice mir_obj.MirDataItem))]) : be_state.ResultCompilerBackendPic
+  (let
+    [sink
+      (mir_obj.mir-data-sink-new
+        (be_state.compiler-backend-target-coff? target)
+        false)]
+    [start (mir_obj.mir-data-sink-begin-unit sink)]
+    (for [i (iterator.range 0 (array-length data))]
+      (match (& (array-ref data i))
+        [(Align size) (mir_obj.mir-data-sink-push-align! sink size)]
+        [(Label name) (mir_obj.mir-data-sink-push-label! sink name)]
+        [(WordConst value width)
+          (mir_obj.mir-data-sink-push-word-const! sink value width)]
+        [(WordSymbol name addend width)
+          (mir_obj.mir-data-sink-push-word-symbol! sink name addend width)]
+        [(WordDiff name base width)
+          (mir_obj.mir-data-sink-push-word-diff! sink name base width)]
+        [_ (io.panic "no such item in a PIC test")]))
+    (mir_obj.mir-data-sink-end-unit! sink (& section) 0 start)
+    (let
+      [unit-out
+        (mir_obj.mir-data-sink-finish
+          sink
+          (text_buf.append (text_buf.empty) legacy))]
+      (backend.compiler-backend-print-mir-pic
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))
+        target
+        (&mut unit-out)))))
+
 (define (compiler-backend-pic-final-layout-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (let
-    [rodata
-      (if (be_state.compiler-backend-target-elf? target)
-        ".section .rodata\n"
-        ".section .rdata,\"dr\"\n")]
-    [text
-      (str_cat.str-cat
-        ".text\n.L_target:\n    ret\n"
-        rodata
-        "    .asciz \"\"\n    .asciz \"a\\000b\"\n    .balign 8\n"
-        ".L_slot:\n    .quad .L_target\n.L_second_slot:\n    .quad .L_target\n"
-        ".L_end:\n    .long .L_end - .L_slot\n")]
-    (match (backend.compiler-backend-pic-asm (& text) target)
-      [(Ok output)
-        (and
-          (string.eq
-            (& output.fixups)
-            "typelisp-pic-fixups v1\nrodata 8 .L_slot .L_target\nrodata 16 .L_second_slot .L_target\n")
-          (asm-has?
-            output.asm
-            ".L_slot:\n    .quad 0\n.L_second_slot:\n    .quad 0\n"
-            ".L_end:\n    .long .L_end - .L_slot\n"))]
-      [(Err _) false])))
+  (match (compiler-backend-test-pic-unit
+    target
+    ".text\n.L_target:\n    ret\n"
+    (Rodata)
+    (&
+      (array
+        (mir_obj.MirDataItem.WordConst 0 1)
+        (mir_obj.MirDataItem.Align 8)
+        (mir_obj.MirDataItem.Label ".L_slot")
+        (mir_obj.MirDataItem.WordSymbol ".L_target" 0 8)
+        (mir_obj.MirDataItem.Label ".L_second_slot")
+        (mir_obj.MirDataItem.WordSymbol ".L_target" 0 8)
+        (mir_obj.MirDataItem.Label ".L_end")
+        (mir_obj.MirDataItem.WordDiff ".L_end" ".L_slot" 4))))
+    [(Ok output)
+      (and
+        (string.eq
+          (& output.fixups)
+          "typelisp-pic-fixups v1\nrodata 8 .L_slot .L_target\nrodata 16 .L_second_slot .L_target\n")
+        (string.is-string-prefix-at
+          (& output.asm)
+          ".text\n.L_tl_pic_image_base:\n"
+          0)
+        (asm-has?
+          output.asm
+          ".L_slot:\n    .quad 0\n.L_second_slot:\n    .quad 0\n"
+          ".L_end:\n    .long .L_end - .L_slot\n"))]
+    [(Err _) false]))
 
 ;; One label's run holds several slots, with other words and bytes between them.
 (define (compiler-backend-pic-shared-label-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-pic-asm
-    ".data\n.L_a:\n    .byte 1\n.L_b:\n    .byte 2,3,4,5,6,7,8\n.L_slots:\n    .quad .L_a\n    .quad 1\n    .quad .L_b\n    .byte 9,0,0,0,0,0,0,0\n    .quad .L_a\n    .balign 8\n.L_next:\n    .quad .L_b\n"
-    target)
+  (match (compiler-backend-test-pic-unit
+    target
+    ""
+    (Data)
+    (&
+      (array
+        (mir_obj.MirDataItem.Label ".L_a")
+        (mir_obj.MirDataItem.WordConst 1 1)
+        (mir_obj.MirDataItem.Label ".L_b")
+        (mir_obj.MirDataItem.WordConst 2 1)
+        (mir_obj.MirDataItem.Align 8)
+        (mir_obj.MirDataItem.Label ".L_slots")
+        (mir_obj.MirDataItem.WordSymbol ".L_a" 0 8)
+        (mir_obj.MirDataItem.WordConst 1 8)
+        (mir_obj.MirDataItem.WordSymbol ".L_b" 0 8)
+        (mir_obj.MirDataItem.WordConst 9 4)
+        (mir_obj.MirDataItem.WordConst 0 4)
+        (mir_obj.MirDataItem.WordSymbol ".L_a" 0 8)
+        (mir_obj.MirDataItem.Align 8)
+        (mir_obj.MirDataItem.Label ".L_next")
+        (mir_obj.MirDataItem.WordSymbol ".L_b" 0 8))))
     [(Ok output)
       (and
         (string.eq
@@ -1676,14 +1734,15 @@
           "typelisp-pic-fixups v1\ndata 8 .L_slots .L_a\ndata 24 .L_slots .L_b\ndata 40 .L_slots .L_a\ndata 48 .L_next .L_b\n")
         (asm-has?
           output.asm
-          ".L_slots:\n    .quad 0\n    .quad 1\n    .quad 0\n    .byte 9,0,0,0,0,0,0,0\n    .quad 0\n"
+          ".L_slots:\n    .quad 0\n    .quad 1\n    .quad 0\n    .long 9\n    .long 0\n    .quad 0\n"
           ".L_next:\n    .quad 0\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-pic-invalid-slot-rejected?
   [target : be_state.CompilerBackendTarget]
-  [text : (& str)]) : bool
-  (match (backend.compiler-backend-pic-asm text target)
+  [legacy : String]
+  [data : (& (Slice mir_obj.MirDataItem))]) : bool
+  (match (compiler-backend-test-pic-unit target legacy (Data) data)
     [(Ok _) false]
     [(Err diag)
       (asm-has?
@@ -1695,24 +1754,62 @@
   (and
     (compiler-backend-pic-final-layout-ok? target)
     (compiler-backend-pic-shared-label-ok? target)
+    ;; Not aligned.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .byte 0\n.L_slot:\n    .quad .L_target\n")
+      ""
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 1)
+          (mir_obj.MirDataItem.Label ".L_slot")
+          (mir_obj.MirDataItem.WordSymbol ".L_target" 0 8))))
+    ;; An addend.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .quad .L_target+8\n")
+      ""
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 8)
+          (mir_obj.MirDataItem.Label ".L_slot")
+          (mir_obj.MirDataItem.WordSymbol ".L_target" 8 8))))
+    ;; Too narrow.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .long .L_target\n")
+      ""
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 8)
+          (mir_obj.MirDataItem.Label ".L_slot")
+          (mir_obj.MirDataItem.WordSymbol ".L_target" 0 4))))
+    ;; No label of its own.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .quad 0\n    .balign 8\n    .quad .L_target\n")
+      ""
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 8)
+          (mir_obj.MirDataItem.Align 8)
+          (mir_obj.MirDataItem.WordSymbol ".L_target" 0 8))))
+    ;; Assembly text has no items to patch.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .quad  .L_target\n")
+      ".data\n.L_slot:\n    .quad .L_target\n"
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 8))))
+    ;; In code.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".text\n.L_target:\n    .quad .L_target\n")))
+      ".text\n.L_target:\n    .quad .L_target\n"
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_slot")
+          (mir_obj.MirDataItem.WordConst 0 8))))))
 
 (define (compiler-backend-pic-ok?) : bool
   (and
@@ -7644,7 +7741,7 @@ entry:
     false
     (profile_state.compiler-profile-state-new))
     [(Ok unit-out)
-      (backend.compiler-backend-print-mir-pic state target (& unit-out))]
+      (backend.compiler-backend-print-mir-pic state target (&mut unit-out))]
     [(Err diag) (Err diag)]))
 
 (define (compiler-backend-explicit-state-pic-result-ok?
