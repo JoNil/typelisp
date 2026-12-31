@@ -41250,9 +41250,7 @@ tailcall pos_other() : i64"))]
 
 ;; R7: a word of a global aggregate is loop-invariant exactly when the body cannot
 ;; write the global. Its address always is. `tail` selects what else the body does:
-;; 0 nothing, 1 a copy back into the same global, 2 a call whose effects are unknown,
-;; and in opt-licm-global-cell-load-abort-blocks an abort -- which must read exactly
-;; like 0, because nothing it could do is observable on the continuing path.
+;; 0 nothing, 1 a copy back into the same global, 2 a call whose effects are unknown.
 (define (opt-licm-global-cell-load-blocks
   [symbols : OptLicmTestSymbols]
   [cell : i64]
@@ -41272,32 +41270,6 @@ tailcall pos_other() : i64"))]
       (ir.ir-gep 7 (GlobalAddr cell) (I64 0) (U8))
       (ir.CompilerIrInstr.Load 8 (Var 7) (I64)))
     8))
-
-;; The same loop with an abort in it, which ends its block and so leaves the loop.
-(define (opt-licm-global-cell-load-abort-blocks [cell : i64]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (irt.block "entry:
-         %3 = mov 0 : i64
-         jump loop")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "loop")
-      (opt-test-instrs-with-tail
-        (opt-licm-loop-finish-instrs)
-        (irt.instr "%4 = phi [%3, entry], [%5, latch] : i64")
-        (ir.ir-gep 7 (GlobalAddr cell) (I64 0) (U8))
-        (ir.CompilerIrInstr.Load 8 (Var 7) (I64))))
-    (irt.block
-      "body:
-         %11 = lt %4, 100 : i64
-         branch %11, latch, trap")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "trap")
-      (ir.compiler-ir-instr-seq1
-        (ir.ir-call 12 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Never))))
-    (irt.block "latch:
-         jump loop")
-    (irt.block "exit:
-         return %8")))
 
 (define (opt-licm-direct-call-clean-test-functions
   [symbols : OptLicmTestSymbols]) : ir.CompilerIrFunctionSeq
@@ -42370,10 +42342,6 @@ tailcall pos_other() : i64"))]
       (opt-licm-array-late-optimized-function
         (opt-licm-global-cell-load-blocks symbols global-cell 2))]
     [global-call (opt.opt-function-blocks global-call-func)]
-    [global-abort-func : ir.CompilerIrFunction
-      (opt-licm-array-late-optimized-function
-        (opt-licm-global-cell-load-abort-blocks global-cell))]
-    [global-abort (opt.opt-function-blocks global-abort-func)]
     [clean-summary : opt.OptLicmStoreSummary
       (opt-licm-summary-for-instr (irt.instr "%80 = add %1, %2 : i64"))]
     [store-summary : opt.OptLicmStoreSummary
@@ -42661,36 +42629,31 @@ tailcall pos_other() : i64"))]
               (ir.compiler-ir-label "loop"))
             1))
         141]
-      ;; A call to a NON-RETURNING trap helper does not: control never returns
-      ;; from it, so it can neither write the cell observably nor stand between
-      ;; the preheader copy and a use. The chain moves out exactly as in the
-      ;; call-free body (variant 0). The abort call itself stays put in the
-      ;; loop -- this is an invariance classification, not check motion.
+      ;; The runtime's aborts, and nothing else, are ControlFlow by name.
       [(not
-          (opt.opt-verify-ok?
-            (& (opt.opt-verify-function (& global-abort-func)))))
-        142]
+          (ir.compiler-ir-effect-eq?
+            (opt.opt-direct-call-effect cbi.compiler-builtin-id-tl-oob-abort)
+            (ir.CompilerIrEffect.ControlFlow)))
+        146]
       [(not
-          (=
-            (opt-count-gep-label-blocks
-              (ir.compiler-ir-block-list-view global-abort)
-              (ir.compiler-ir-label "entry"))
-            1))
-        143]
+          (ir.compiler-ir-effect-eq?
+            (opt.opt-direct-call-effect cbi.compiler-builtin-id-tl-div-abort)
+            (ir.CompilerIrEffect.ControlFlow)))
+        147]
       [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view global-abort)
-              (ir.compiler-ir-label "entry"))
-            1))
-        144]
+          (ir.compiler-ir-effect-eq?
+            (opt.opt-direct-call-effect cbi.compiler-builtin-id-tl-shift-abort)
+            (ir.CompilerIrEffect.ControlFlow)))
+        148]
       [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view global-abort)
-              (ir.compiler-ir-label "loop"))
-            0))
-        145]
+          (ir.compiler-ir-effect-eq?
+            (opt.opt-direct-call-effect cbi.compiler-builtin-id-tl-abort-label)
+            (ir.CompilerIrEffect.ControlFlow)))
+        149]
+      [(ir.compiler-ir-effect-eq?
+          (opt.opt-direct-call-effect symbols.touch)
+          (ir.CompilerIrEffect.ControlFlow))
+        150]
       [(not (opt.opt-licm-store-summary-clean? clean-summary)) 27]
       [(opt.opt-licm-store-summary-clean? store-summary) 28]
       [(not store-summary.header-or-unknown-store?) 29]
@@ -67854,15 +67817,18 @@ done:
     (ir.compiler-ir-global-builder-to-seq builder)))
 
 ;; `call-mode`: 0 no call, 1 a direct RETURNING call to `gc_callee` (condition
-;; (c) then asks P18's table which cells that callee's row writes), 2 a call to
-;; the NON-RETURNING oob-abort helper (not a returning call at all -- nothing
-;; runs after it, so no callee write can reach a use), 3 an INDIRECT call,
+;; (c) then asks P18's table which cells that callee's row writes), 3 an INDIRECT call,
 ;; which may land on any function of the program and so refuses every cell,
 ;; 4 the same direct call as 1 in a body that does NOT loop, which is what
 ;; opt-global-cell-promotion-pays? declines for a call-bearing function.
-;; Every mode but 0 and 4 closes `body` into a loop.
+;; Modes 1 and 3 close `body` into a loop. In modes 2, 5 and 6 nothing loops, and
+;; `body` branches past block `stop`, which holds the call: 2 to the runtime's abort and
+;; 5 to `gc_callee`, both `never`; 6 to `gc_callee` that comes back.
 (define (opt-gc-test-reader-loops? [call-mode : i64]) : bool
-  (and (> call-mode 0) (not (= call-mode 4))))
+  (or (= call-mode 1) (= call-mode 3)))
+
+(define (opt-gc-test-reader-stops? [call-mode : i64]) : bool
+  (or (= call-mode 2) (= call-mode 5) (= call-mode 6)))
 
 (define (opt-gc-test-reader-call [symbols : OptGcTestSymbols] [call-mode : i64]) : ir.CompilerIrInstr
   (if (= call-mode 3)
@@ -67873,7 +67839,27 @@ done:
         cbi.compiler-builtin-id-tl-oob-abort
         symbols.callee)
       (One (Var 3))
-      (I64))))
+      (if (or (= call-mode 2) (= call-mode 5))
+        (Never)
+        (I64)))))
+
+(define (opt-gc-test-reader-exit [symbols : OptGcTestSymbols] [call-mode : i64]) : ir.CompilerIrBlockList
+  (cond
+    [(opt-gc-test-reader-stops? call-mode)
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "stop")
+          (if (= call-mode 6)
+            (opt-test-instrs
+              (opt-gc-test-reader-call symbols call-mode)
+              (irt.instr "jump exit"))
+            (opt-test-instrs (opt-gc-test-reader-call symbols call-mode))))
+        (irt.block "exit:
+             return %5"))]
+    [(opt-gc-test-reader-loops? call-mode)
+      (irt.blocks "exit:
+             return %5")]
+    [else (ir.compiler-ir-block-list-empty)]))
 
 (define (opt-gc-test-reader-tail
   [symbols : OptGcTestSymbols]
@@ -67881,6 +67867,8 @@ done:
   [call-mode : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs-with-tail
     (cond
+      [(opt-gc-test-reader-stops? call-mode)
+        (irt.instrs "branch %5, exit, stop")]
       [(> call-mode 0)
         (opt-test-instrs
           (opt-gc-test-reader-call symbols call-mode)
@@ -67908,10 +67896,7 @@ done:
   [store-k? : bool]
   [call-mode : i64]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks-with-tail
-    (if (opt-gc-test-reader-loops? call-mode)
-      (irt.blocks "exit:
-             return %5")
-      (ir.compiler-ir-block-list-empty))
+    (opt-gc-test-reader-exit symbols call-mode)
     (irt.block "entry:
          jump body")
     (ir.CompilerIrBlock.Block
@@ -68147,11 +68132,14 @@ done:
       [else 42])))
 
 ;; Same shape as opt-gc-test-plain-hoist-ok?, for the fixtures that keep a call
-;; and still hoist BOTH word cells: the NON-RETURNING oob-abort helper, and a
-;; returning callee whose mod-ref row names neither cell.
+;; and still hoist BOTH word cells: a callee that never returns, and a returning
+;; callee whose mod-ref row names neither cell. The call is at `call-at` in block
+;; `call-block`.
 (define (opt-gc-test-call-hoist-ok?
   [out : ir.CompilerIrFunction]
-  [callee : i64]) : i64
+  [callee : i64]
+  [call-block : i64]
+  [call-at : i64]) : i64
   (let
     [blocks (opt.opt-function-blocks out)]
     (cond
@@ -68164,7 +68152,7 @@ done:
       [(not (opt-gc-test-copies? (opt-gc-test-instr-at blocks 1 3) 13)) 6]
       ;; the call itself is untouched -- this is a classification, not check,
       ;; trap or call motion
-      [(match (opt-gc-test-instr-at blocks 1 10)
+      [(match (opt-gc-test-instr-at blocks call-block call-at)
           [(Call _ target _ _) (!= target callee)]
           [_ true])
         7]
@@ -68213,6 +68201,22 @@ done:
         (opt-test-instr-seq-prepend
           (Store target (I64 1) (I64))
           (irt.instrs "return 0"))))
+    Ordinary
+    false))
+
+;; `gc_callee` that sets gc_k and never comes back.
+(define (opt-gc-test-die-function [symbols : OptGcTestSymbols]) : ir.CompilerIrFunction
+  (Function
+    symbols.callee
+    (irt.params "x=%0:i64")
+    (Never)
+    2
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (opt-test-instrs
+          (ir.CompilerIrInstr.Store symbols.k (I64 1) (I64))
+          (irt.instr "%1 = call tl_oob_abort() : never"))))
     Ordinary
     false))
 
@@ -68372,6 +68376,11 @@ done:
 ;;                  while `gc_arr`, which nothing writes, still hoists
 ;;   N2 transitive  the callee sets nothing itself and calls `gc_writer`, which
 ;;                  sets gc_k -> same verdict as N1, read off the fixpoint's row
+;;   P4 never       the callee sets `gc_k` and never returns, and the reader does
+;;                  not loop -> both word cells hoist: no read runs after the call,
+;;                  and no copy has to survive it
+;;   N6 returns     P4's reader and callee, but the call comes back -> declined on
+;;                  price as N4 is
 ;;   N3 indirect    a CallIndirect may land anywhere -> nothing hoists, which is
 ;;                  exactly the v1 rule (fixture C of the test above pins the
 ;;                  same shape from the other side)
@@ -68431,6 +68440,30 @@ done:
               (opt-gc-test-callee-caller-function symbols)
               (opt-gc-test-writer-function symbols))))
         reader)]
+    ;; P4, N6: it sets `gc_k`, and only in N6 does it come back
+    [never-reader : ir.CompilerIrFunction
+      (opt-gc-test-reader-function symbols false 5)]
+    [out-never : ir.CompilerIrFunction
+      (opt-gc-entry-loads
+        (&
+          (opt-gc-test-summaries
+            symbols
+            (opt-gc-test-functions2
+              never-reader
+              (opt-gc-test-die-function symbols))))
+        never-reader)]
+    [back-reader : ir.CompilerIrFunction
+      (opt-gc-test-reader-function symbols false 6)]
+    [out-back : ir.CompilerIrFunction
+      (opt-gc-entry-loads
+        (&
+          (opt-gc-test-summaries
+            symbols
+            (opt-gc-test-functions2
+              back-reader
+              (opt-gc-test-callee-function symbols symbols.k))))
+        back-reader)]
+    [blocks-back (opt.opt-function-blocks out-back)]
     ;; N4: legal exactly as P2 is, and declined on price -- the reader does not
     ;; loop, so the copy would have to survive the call in a callee-saved
     ;; register for reads that run at most once per activation
@@ -68471,9 +68504,14 @@ done:
             11
             "gc_arr"))
         18]
-      [(not (= (opt-gc-test-call-hoist-ok? out-other symbols.callee) 42)) 2]
+      [(not (= (opt-gc-test-call-hoist-ok? out-other symbols.callee 1 10) 42))
+        2]
       [(not (= (opt-gc-test-arr-only-hoist-ok? out-k) 42)) 3]
       [(not (= (opt-gc-test-arr-only-hoist-ok? out-trans) 42)) 4]
+      [(not (= (opt-gc-test-call-hoist-ok? out-never symbols.callee 2 0) 42))
+        19]
+      [(!= (opt.opt-function-frame out-back) 13) 20]
+      [(not (= (opt-gc-test-block-instr-count blocks-back 0) 1)) 21]
       ;; N3 is untouched: same frame, no entry load, the cell still read in place
       [(!= (opt.opt-function-frame out-indirect) 13) 5]
       [(not (= (opt-gc-test-block-instr-count blocks-indirect 0) 1)) 6]
@@ -68646,7 +68684,9 @@ done:
           (=
             (opt-gc-test-call-hoist-ok?
               out-g
-              cbi.compiler-builtin-id-tl-oob-abort)
+              cbi.compiler-builtin-id-tl-oob-abort
+              2
+              0)
             42))
         55]
       ;; fixture F: second run is a no-op

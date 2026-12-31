@@ -26569,10 +26569,6 @@
 ;; copy is not free either, though: it is one more value live across the loop,
 ;; which is priced where it is created rather than here
 ;; (opt-licm-global-promote-live-in-budget).
-;;
-;; Non-returning trap helpers contribute nothing here for the same reason they
-;; contribute no call boundary: the continuing path never resumes after one
-;; (opt-licm-store-state-instr, compiler-ir-instr-never-returns?).
 (define (opt-licm-globals-clean? [global-write? : bool]) : bool
   (not global-write?))
 
@@ -26792,17 +26788,6 @@
 (define (opt-licm-store-summary-call-boundary? [summary : OptLicmStoreSummary]) : bool
   (or summary.call-or-unknown? summary.element-only-call?))
 
-;; SOUNDNESS (why a call that never returns, compiler-ir-instr-never-returns?, is
-;; no call for INVARIANCE purposes). Every invariance question the loop passes ask is
-;; about the path that goes on: "can this instruction, executed once in the preheader,
-;; still read what each iteration would have read?", "can anything here write the cell
-;; this load reads before a later read observes it?". Such a call has no path that goes
-;; on, so nothing here can see what it wrote. What it reads is another question.
-;;
-;; Nothing here moves, removes, reorders or guards a check or an abort. The rule does
-;; drop these calls from the `any-call?` boundary the P6/R7 hoist-vs-allocate interlock
-;; keys on: that gate prices a live range that crosses a call, and nothing is live
-;; across this one.
 ;; Writes no memory at all -- the fact the store summaries are asking for.
 (define (opt-direct-call-memory-clean?
   [direct-call-clean : (& direct-call-clean OptSymMap)]
@@ -26844,10 +26829,8 @@
         (opt-direct-call-clean-unconditional-global-bit)
         (opt-direct-call-clean-header-bit)))))
 
-;; Direct callees that DO return. opt-licm-store-state-direct-call filters the
-;; non-returning trap helpers out ahead of this, so a ControlFlow effect never
-;; reaches the match below and the `_` arm means an ordinary direct call of
-;; unknown effect.
+;; Direct callees that DO return, as every callee in a loop body does: the `_` arm
+;; below means an ordinary direct call of unknown effect.
 ;;
 ;; The element-only tier is the middle rung between "writes nothing" and "may
 ;; write anything". Such a callee gets the same MEMORY verdict an in-function
@@ -28253,8 +28236,7 @@
           [(or (InlineHeader _) (Unknown)) (opt-global-mod-ref-any)])]
       [_ (opt-global-mod-ref-any)])))
 
-;; A non-returning trap is neither a call boundary nor a write for LICM.
-;; For returning calls the memory summary and global-cell flag are separate:
+;; The memory summary and global-cell flag are separate:
 ;; a caller can pass storage the callee may write even when the callee names
 ;; no globals. A global address can also travel through a parameter.
 ;;
@@ -28578,6 +28560,8 @@
             (opt-licm-store-state-add-rooted-store state root summary)])]
       [_ (opt-licm-store-state-add-summary state summary)])))
 
+;; `instr` is in the body of a loop. No call that never returns is: it ends its block,
+;; and a block with no successor reaches no latch.
 (define (opt-licm-store-state-instr
   [type-segment-bases : i64]
   [provenance : (& OptLicmProvenance)]
@@ -28587,15 +28571,13 @@
   [instr : (& ir.CompilerIrInstr)]) : OptLicmStoreState
   (match instr
     [(or (Call _ name args _) (TailCall name args _))
-      (if (ir.compiler-ir-instr-never-returns? instr)
+      (opt-licm-store-state-direct-call
         state
-        (opt-licm-store-state-direct-call
-          state
-          provenance
-          direct-call-clean
-          global-cells
-          name
-          args))]
+        provenance
+        direct-call-clean
+        global-cells
+        name
+        args)]
     [(or (CallIndirect _) (CallIndirectC _) (CallCAbiStoreResult _)
          (CallIndirectCAbiStoreResult _) (SpmdCall _) (TailCallIndirect _ _ _))
       (set! state.any-call? true)
@@ -31675,10 +31657,7 @@
 
 ;; Pure register staging that a return path may perform without counting as
 ;; "more work": scalar copies/arithmetic and the group packing a multi-word
-;; return needs. A direct call whose effect is an aborting ControlFlow
-;; runtime (tl_oob_abort and friends) is also allowed -- that exit terminates
-;; the process. Loads, stores, geps, bounds checks, and real calls make the
-;; exit a break into further work instead.
+;; return needs. A call makes the exit a break into further work instead.
 (define (opt-licm-return-staging-instr? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     ;; A found/insert exit does bounded memory work (compute the entry address,
@@ -31697,7 +31676,7 @@
          (Store _ _ _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
          (Return _))
       true]
-    [_ (ir.compiler-ir-instr-never-returns? instr)]))
+    [_ false]))
 
 (define (opt-licm-return-staging-block?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
@@ -32605,8 +32584,7 @@
   (match instr
     [(or (Call _ callee _ _) (TailCall callee _ _))
       (cond
-        [(or (ir.compiler-ir-instr-never-returns? instr) (= mode 3))
-          (OptLicmRefuseBlame 0 0)]
+        [(= mode 3) (OptLicmRefuseBlame 0 0)]
         [(= mode 0)
           (if (opt-licm-direct-call-keeps-globals-clean?
             (& ctx.direct-call-clean)
@@ -119419,9 +119397,8 @@
 ;; load and a use of `%g`. A non-returning trap helper could not: control never
 ;; comes back from it, so NO use of `%g` executes after it on any path, and no
 ;; value it could write is ever read, so opt-global-cell-scan-instr! leaves it out.
-;; That is the SOUNDNESS note above opt-direct-call-memory-clean?, and what the pass
-;; header already says of BoundsCheck and explicit panic paths ("diverge before any
-;; write could interleave") -- a `call tl_oob_abort` is exactly that panic path
+;; The pass header already says so of BoundsCheck and explicit panic paths ("diverge
+;; before any write could interleave") -- a `call tl_oob_abort` is exactly that panic path
 ;; after the backend has expanded a check, or after a stdlib range guard has
 ;; been inlined here. Recording it would charge every otherwise call-free
 ;; function that inlines one with its callee's row.
@@ -131049,7 +131026,7 @@
       true]
     [(Sret _) false]))
 
-;; Whether `instrs` neither calls a writer nor writes memory.
+;; Whether `instrs`, a block in a loop, neither calls a writer nor writes memory.
 (define (opt-loop-call-readonly-instrs?
   [memory : (& memory OptSymMap)]
   [instrs : (& ir.CompilerIrInstrSeq)]) : bool
@@ -131059,8 +131036,6 @@
         (when
           (not
             (or
-              (ir.compiler-ir-instr-never-returns?
-                (ir.compiler-ir-instr-seq-borrow instrs i))
               (opt-pure-call-callee-pure? memory name)
               (match (opt-direct-call-effect name)
                 [(MemoryRead) true]
