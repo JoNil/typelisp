@@ -1201,7 +1201,10 @@
       (compiler-backend-smoke-function-call-ok? asm))
     (and
       (asm-has? asm "    jg .Lf2_while_body.1\n")
-      (asm-has? asm "    jge .Lf2_if_else.4\n")
+      ;; Either arm of the `if` may follow its test.
+      (or
+        (asm-has? asm "    jge .Lf2_if_else.4\n")
+        (asm-has? asm "    jl .Lf2_if_then.3\n"))
       (asm-has? asm "    jmp .Lf2_while_header.0\n")
       true)))
 
@@ -1784,11 +1787,20 @@
     (for [index (iterator.range 0 24)]
       (let
         [op (% index 6)]
+        ;; The operator that holds when `op` does not: either arm may follow.
+        [other : i64
+          (if (< op 2)
+            (- 1 op)
+            (- 7 op))]
         [target : be_state.CompilerBackendTarget
           (if (< index 12)
             (Linux)
             (Windows))]
         [zero? (>= (% index 12) 6)]
+        [f : String
+          (if (< index 12)
+            " .Lf1"
+            " .Lf0")]
         (match (mir_text.emit-source-for-target
           (compiler-backend-object-branch-flags-source
             (string.copy (& (array-ref ops op)))
@@ -1805,15 +1817,25 @@
                       (& body)
                       "    cmpq ")
                     1)
-                  (asm-has?
-                    body
-                    (str_cat.str-cat
-                      "    "
-                      (if zero?
-                        (string.copy (& (array-ref swapped op)))
-                        (string.copy (& (array-ref inverse op))))
-                      " .Lf")
-                    "_if_else")
+                  (or
+                    (asm-has?
+                      body
+                      (str_cat.str-cat
+                        "    "
+                        (if zero?
+                          (string.copy (& (array-ref swapped op)))
+                          (string.copy (& (array-ref inverse op))))
+                        (string.copy (& f))
+                        "_if_else.1\n"))
+                    (asm-has?
+                      body
+                      (str_cat.str-cat
+                        "    "
+                        (if zero?
+                          (string.copy (& (array-ref swapped other)))
+                          (string.copy (& (array-ref inverse other))))
+                        (string.copy (& f))
+                        "_if_then.0\n")))
                   (asm-lacks? body "    set" "    movzb"))
                 (return false)))])))
     true))
@@ -4067,9 +4089,14 @@
         ;; The chain became one bit test.
         (asm-has? asm "    btq ")
         ;; The mask is built once, before the loop, never at the test itself.
-        (asm-has?
-          asm
-          "    movabsq $146028910097, %r10\n    xorl %eax, %eax\n.Lf1_while_body.1:\n")
+        ;; The loop may be entered at its first block or by a `jmp` to it.
+        (or
+          (asm-has?
+            asm
+            "    movabsq $146028910097, %r10\n    xorl %eax, %eax\n.Lf1_while_body.1:\n")
+          (asm-has?
+            asm
+            "    movabsq $146028910097, %r10\n    xorl %eax, %eax\n    jmp .Lf1_while_body.1\n"))
         (= (test_support.compiler-backend-string-count asm "$146028910097") 1))]
     [(Err _) false]))
 
@@ -13815,7 +13842,11 @@ entry:
         ;; Each cell is read once, the second one by the compare itself.
         (asm-has?
           asm
-          "    movq _tl_g_next(%rip), %rcx\n    cmpq %rcx, _tl_g_cap(%rip)\n    jg ")
+          "    movq _tl_g_next(%rip), %rcx\n    cmpq %rcx, _tl_g_cap(%rip)\n    j")
+        ;; Either arm may follow it.
+        (or
+          (asm-has? asm "    jg .Lf1_ok\n")
+          (asm-has? asm "    jle .Lf1_full\n"))
         ;; A full-word compare, not the byte one the `bool` result type would
         ;; suggest.
         (asm-lacks? asm "    cmpb "))]
