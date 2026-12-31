@@ -14431,7 +14431,8 @@
     true))
 
 ;; Set the flags by whether all or any lanes of the `MaskReduce` `ins` are active, with
-;; `r` as scratch, and return the condition code of a yes, or -1.
+;; `r` as scratch, and return the condition code of a yes, or -1. Only a mask
+;; that is not in an opmask register needs `r`.
 (define (vec-mask-flags!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -14450,7 +14451,7 @@
           (match op
             [(All) true]
             [(Any) false])]
-        (when (or (< r 0) (< m 0)) (return -1))
+        (when (or (and (< r 0) (not k?)) (< m 0)) (return -1))
         (cond
           ;; `kortest` sets the carry flag for all ones.
           [k?
@@ -16952,13 +16953,19 @@
   [cur : i64]) : i64
   (match (& (array-ref instrs.slots ii))
     [(Phi _ _ _) (+ ii 1)]
-    ;; A branch on lanes right after they are tested takes the flags.
-    [(MaskReduce d _ _ _)
+    ;; A branch on lanes right after they are tested takes the flags. With no
+    ;; free register the test borrows %rax: the load that restores it keeps them.
+    [(MaskReduce d _ src _)
       (let
         [ins : (& c ir.CompilerIrInstr) (& (array-ref instrs.slots ii))]
         [next : i64 (+ ii 1)]
+        [borrow? : bool
+          (and (< ctx.s1 0) (not (ty-vk? (vec-of (& ctx.tys) src))))]
         (when
-          (and (< next instrs.len) (= (array-ref ctx.uses d) 1) (>= ctx.s1 0))
+          (and
+            (< next instrs.len)
+            (= (array-ref ctx.uses d) 1)
+            (or (not borrow?) (!= ctx.emerg-off no-slot)))
           (match (& (array-ref instrs.slots next))
             [(Branch (Var c) tl fl)
               (when
@@ -16966,12 +16973,16 @@
                 (let
                   [tb : i64 (lbl-blk ctx tl)]
                   [fb : i64 (lbl-blk ctx fl)]
-                  [cc : i64 (vec-mask-flags! b ctx ins ctx.s1)]
-                  (when (or (< tb 0) (< fb 0) (< cc 0)) (return -1))
-                  (return
-                    (ok-next
-                      (emit-phi-br! b ctx pi seq tramps from-lbl cc tb fb cur)
-                      next))))]
+                  (when borrow? (rsp-store-r! b r-rax ctx.emerg-off))
+                  (let
+                    [cc : i64
+                      (vec-mask-flags! b ctx ins (pick borrow? r-rax ctx.s1))]
+                    (when borrow? (rsp-load! b r-rax ctx.emerg-off))
+                    (when (or (< tb 0) (< fb 0) (< cc 0)) (return -1))
+                    (return
+                      (ok-next
+                        (emit-phi-br! b ctx pi seq tramps from-lbl cc tb fb cur)
+                        next)))))]
             [_ unit]))
         (ok-next (lower-vec! b ctx pi instrs ii) ii))]
     [(or (VectorLoad _ _ _ _ _) (Splat _ _ _ _) (VectorStore _) (VectorBinOp _)
