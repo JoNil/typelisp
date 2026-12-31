@@ -2826,8 +2826,8 @@
                             (or
                               (> (lower-test-instr-copy-mov-count (& instr)) 0)
                               (> (lower-test-instr-load-count (& instr)) 0)
-                              (match (ir.compiler-ir-instr-effect (& instr))
-                                [(Pure)
+                              (match (ir.compiler-ir-instr-mem-access (& instr))
+                                [(None)
                                   (lower-test-captured-use?
                                     (& instr)
                                     (& captured))]
