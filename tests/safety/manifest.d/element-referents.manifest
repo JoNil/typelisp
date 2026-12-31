@@ -31,3 +31,5 @@ element_referents_borrow_element_reject|check-fail|tests/safety/element_referent
 element_referents_either_literal_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:265:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
 element_referents_arena_box_literal_then_dynamic_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:275:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
 element_referents_arena_box_dynamic_then_literal_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:285:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `v[0].0`
+element_referents_join_literal_then_dynamic_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:301:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`
+element_referents_match_dynamic_then_literal_reject|check-fail|tests/safety/element_referents_reject.tl|tests/safety/element_referents_reject.tl:315:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `v`

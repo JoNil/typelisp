@@ -285,5 +285,35 @@
     [_k (spoil (&mut (deref (tuple-ref (array-ref v 0) 0))))]
     (read z)))
 
+;; The borrow in use reaches `z` through a join of two views.
+(define (join-literal-then-dynamic
+  [x : (&mut r V)]
+  [y : (&mut r V)]
+  [i : i64]
+  [c : bool]) : i64
+  (let
+    [v : (Array (Q r) 2) (array (Q x 1) (Q y 2))]
+    [m (&mut (deref (array-ref v 0).b))]
+    [z
+      (if c
+        m
+        m)]
+    [_k (spoil (&mut (deref (array-ref v i).b)))]
+    (read (& (deref z)))))
+
+(define (match-dynamic-then-literal
+  [x : (&mut r V)]
+  [y : (&mut r V)]
+  [i : i64]
+  [c : bool]) : i64
+  (let
+    [v : (Array (Q r) 2) (array (Q x 1) (Q y 2))]
+    [z
+      (match c
+        [true (& (deref (array-ref v i).b))]
+        [false (& (deref (array-ref v 1).b))])]
+    [_k (spoil (&mut (deref (array-ref v 0).b)))]
+    (read z)))
+
 (define (main) : i64
   0)
