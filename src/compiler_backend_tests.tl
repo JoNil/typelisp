@@ -4205,10 +4205,13 @@
 ;; the loop is not a leaf region and the constant hoister must not carry the
 ;; `% 3` magic across it in %r8 (#8198). A declined hoist rematerializes the
 ;; magic at its use; `movabsq` then sits right before the unsigned `mulq`
-;; (since `cvp_range` proves `k >= 0`), never at the preheader label.
+;; (since `cvp_range` proves `k >= 0`), never at the preheader label. `while` in `leaf`
+;; keeps `leaf` out of the gangs, so that the loop calls it.
 (define compiler-backend-spmd-call-loop-divmod-source : String
   "(define (leaf [x : i64] [k : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2)))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2))))
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
   (let
     [k : i64 0]
@@ -23291,7 +23294,8 @@ entry:
 ;; The only returning calls in `fill` are the `foreach` body's `SpmdCall`s. They
 ;; are what allows a shared copy thunk: the pre-emission scan counts the two
 ;; same-sized copies, and the emitter may turn each into a `call`, only in a
-;; function that already has a returning call.
+;; function that already has a returning call. The remainder keeps the loop out of the
+;; gangs, which would copy `leaf` and have no call.
 (define compiler-backend-spmd-call-copy-thunk-source : String
   "(defstruct Wide
   (a i64)
@@ -23305,7 +23309,7 @@ entry:
   (i i64)
   (j i64))
 (define (leaf [x : i64] [k : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2)))
+  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (% x 3)))
 (define (fill
   [x : (&mut x Wide)]
   [y : (& y Wide)]

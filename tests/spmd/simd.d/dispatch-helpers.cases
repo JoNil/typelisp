@@ -28,9 +28,20 @@ source {{work}}/values.tl
 do link-run
 exit 42
 
+# The variant's own mode decides whether the loop runs as gangs.
+case dispatch-helper-gangs
+target -
+mode scalar
+source {{work}}/values.tl
+do compile
+in asm
+contains foreach_gang_ready
+
 # Varying, mask and stack arguments, mask results, nested helpers and closures,
 # in AVX2 variants and in the best ones the machine has.
-case dispatch-helpers-run
+case dispatch-helpers-run-{{each}}
+each gangs call
+args --cfg {{each}}
 target -
 mode scalar sse2 avx2 avx512
 do link-run
@@ -39,6 +50,7 @@ exit 42
 # Neither route may use an instruction set the variant's CPU need not have; it
 # faults on such a machine only.
 case dispatch-helpers-avx2-code
+args --cfg call
 mode scalar sse2 avx2
 do compile
 in fn _tl___tl_spmd_ret_varying___tl_lambda___tl_dispatch_variant_avx2_dispatch_helpers_nests_avx2_bang__dispatch_helpers_nests_bang_0
@@ -46,6 +58,7 @@ match %ymm
 not-match %zmm|%k[0-7]
 
 case dispatch-helpers-avx512-code
+args --cfg call
 mode scalar sse2 avx2
 do compile
 in fn _tl___tl_spmd_ret_varying___tl_lambda___tl_dispatch_variant_avx512_dispatch_helpers_nests_best_bang__dispatch_helpers_nests_bang_0

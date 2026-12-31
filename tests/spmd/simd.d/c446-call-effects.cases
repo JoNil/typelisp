@@ -163,9 +163,10 @@ exit 134
 in stderr
 contains array index out of bounds: index=5 length=4
 
-# `own` writes an array, so its loop runs in scalar order.
+# `own` writes an array, so its loop runs in scalar order. `size` only takes the length of
+# the array that the loop stores to.
 case c446-pure-gangs-{{each}}
-each in-numbers in-down in-put
+each in-size in-numbers in-down in-put
 source {{work}}/pure.tl
 mode sse2 avx2 avx512
 do compile
@@ -173,13 +174,12 @@ args --cfg {{each}}
 in fn _tl_pure_run
 contains foreach_avx512_mask_body
 
-# `size` takes the array that the loop stores to, and `checked` reads an array (#12964).
-case c446-reading-scalar-order-{{each}}
-each in-size in-checked
+# `checked` reads an array (#12964).
+case c446-reading-scalar-order
 source {{work}}/pure.tl
 mode avx2 avx512
 do compile
-args --cfg {{each}}
+args --cfg in-checked
 in fn _tl_pure_run
 not-contains foreach_avx512_mask_body
 

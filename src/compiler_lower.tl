@@ -634,7 +634,11 @@
   (variant-generation i64)
   (facts LowerFunctionFacts)
   (debug-scope i64)
-  (debug-index LowerDebugBindingIndex))
+  (debug-index LowerDebugBindingIndex)
+  ;; While a gang loop's scalar code is lowered: the declaration of each function
+  ;; symbol that the code calls.
+  (callees? bool)
+  (callees lower_i64_i64_map.Map))
 
 (defstruct CompilerLowerFunctionState
   (address i64))
@@ -2118,8 +2122,30 @@
                 [(Rejected) false]
                 [_ true]))
               (ScalarBackendSelected)
-              reason))
+              (match (& item.decision.reason)
+                [(HelperSize) (HelperSize)]
+                [_ reason])))
           (set! item.decision.lanes lanes)
+          (set! (array-ref sites.items.slots sites.active) item))))
+    (lower-state-put-spmd-sites! state sites-box)))
+
+;; The gangs refused the open site because its helpers are too large. That is the reason
+;; of its decision, whichever route takes it now.
+(define (lower-spmd-note-helper-size! [state : LowerState]) : unit
+  (let
+    [sites-box : (Box LowerSpmdSites) (lower-state-take-spmd-sites! state)]
+    [sites : (&mut sites-box LowerSpmdSites) (&mut (__tl-box-place sites-box))]
+    (when
+      (>= sites.active 0)
+      (let
+        [item : LowerSpmdSite
+          (lower-spmd-site-list-get
+            (& sites.items)
+            sites.active
+            (lower-spmd-site-fallback))]
+        (unless
+          item.selected
+          (set! item.decision.reason (HelperSize))
           (set! (array-ref sites.items.slots sites.active) item))))
     (lower-state-put-spmd-sites! state sites-box)))
 
@@ -2544,6 +2570,8 @@
 ;;   an entry that is gone.
 ;; - `function`, `mode`, `debug-info` and `function-state`: no expression changes them.
 ;; - `pinned-homes`: the entries past `pinned-home-count` have no meaning.
+;; - `callees`: empty again when the next gang loop starts to fill it.
+;; What lowering a helper changes in the owner, `lower-gang-helper` takes back itself.
 (define (lower-state-rewind! [state : LowerState] [mark : LowerStateMark]) : unit
   (let
     [data (lower-state-box state)]
@@ -2610,7 +2638,8 @@
       (set! (deref body).facts.has-spmd? mark.has-spmd?)
       (set! (deref body).facts.address-exposure-mode mark.address-exposure-mode)
       (set! (deref body).debug-scope mark.debug-scope)
-      (set! (deref body).debug-index mark.debug-index))))
+      (set! (deref body).debug-index mark.debug-index)
+      (set! (deref body).callees? false))))
 
 (define (lower-state-restore-caches!
   [state : LowerState]
@@ -9513,6 +9542,11 @@
             0
             0)
           (__tl_make-array LowerDebugBinding 0)
+          0)
+        false
+        (lower_i64_i64_map.Map
+          (__tl_make-array lower_i64_i64_map.GeneratedHashmapSlot 0)
+          0
           0)))
     (CompilerLowerFunctionState address)))
 
@@ -40298,6 +40332,26 @@
     result-ty
     origin))
 
+;; Keep the declaration of the direct callee SYMBOL, found as the call finds it.
+(define (lower-note-callee!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [symbol : i64]
+  [lookup-id : i64]) : unit
+  (let
+    [body : (MutPtr CompilerLowerFunctionStateData)
+      (compiler-lower-function-state-ptr (lower-state-function-state state))]
+    (unsafe
+      (when
+        (deref body).callees?
+        (let
+          [callees : lower_i64_i64_map.Map (deref body).callees]
+          (lower_i64_i64_map.insert-ref!
+            (&mut callees)
+            symbol
+            (tc_core.tc-callee-symbol-handle ctx lookup-id))
+          (set! (deref body).callees callees))))))
+
 (define (lower-call-values
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -40318,6 +40372,13 @@
           (let
             [result-ir-ty : ast.AstType
               (lower-one-word-register-storage-type ctx result-ty)]
+            [callee-lookup : i64
+              (match (& target)
+                [(Direct _ source-id lookup-id _)
+                  (if (>= lookup-id 0)
+                    lookup-id
+                    source-id)]
+                [_ -1])]
             [instr : ir.CompilerIrInstr
               (lower-call-target-instr
                 allocated
@@ -40326,6 +40387,10 @@
                 var-id
                 (ir.compiler-ir-call-args-from-seq (& values))
                 result-ir-ty)]
+            (match (& instr)
+              [(Call _ symbol _ _)
+                (lower-note-callee! ctx allocated symbol callee-lookup)]
+              [_ unit])
             (Ok
               (Expr
                 (lower-state-emit-at-id ctx allocated instr origin)
@@ -67853,6 +67918,270 @@
       out
       (owned_view.compiler-owned-element-view (& instrs.slots) i))))
 
+;; The names of the module MODULE-ID: the global ones under its import aliases, which take
+;; as long to collect as the modules that it imports are large. The store that keeps them
+;; is empty when lowering starts, and `compiler-lower-state-reset!` empties it before the
+;; arena of the declaration index goes.
+(define (lower-gang-helper-names
+  [lower-state : CompilerLowerState]
+  [ctx : tc_core.TcContext]
+  [module-id : i64]) : LowerNameCache
+  (match (tc_core.tc-context-program ctx)
+    [(Program decls-box)
+      (let
+        [decls : ast.AstDeclList (deref decls-box)]
+        [global-names : LowerNameCache
+          (compiler-lower-state-active-global-name-cache lower-state)]
+        [_ : unit (lower-module-decl-index-ensure! lower-state decls)]
+        [slot : i64
+          (in-arena
+            (unsafe
+              (arena.from-raw-handle
+                (compiler-lower-state-module-decl-index-arena lower-state)))
+            (lower-reach-name-cache-slot-for-module
+              decls
+              global-names
+              module-id))]
+        (if (< slot 0)
+          global-names
+          (let
+            [store-box : (Box LowerModuleNameCacheStore)
+              (compiler-lower-state-active-module-name-caches-box lower-state)]
+            (owned_view.compiler-owned-element-view
+              (& (__tl-project-field (__tl-box-place store-box) values))
+              slot))))]))
+
+;; Whether scalar lowering of the expression ID is code that a gang loop may read: no raw
+;; pointer, which the IR doesn't tell from a borrow, and no SPMD form.
+(define (lower-gang-helper-plain? [ctx : tc_core.TcContext] [id : i64]) : bool
+  (let
+    [expr : ast.AstExpr (lower-context-expr-get ctx id)]
+    (match (& expr)
+      [(or (Unsafe _) (PtrRead _) (Foreach _) (SpmdReduce _) (SpmdScan _)
+           (SpmdCompact _) (SpmdBroadcast _ _) (SpmdShuffle _ _)
+           (SpmdProgramIndex) (SpmdProgramCount) (Lambda _))
+        false]
+      [_
+        (let
+          [kids : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
+          (for [i (iterator.range 0 kids.len)]
+            (unless
+              (lower-gang-helper-plain?
+                ctx
+                (ast.ast-expr-list-get (& kids) i 0))
+              (return false)))
+          true)])))
+
+;; The scalar IR of the function SYMBOL, lowered with the names, the types and the
+;; checked facts of its own module and declaration, as the program's own copy is. Empty
+;; if its body is not known here or is not plain.
+;;
+;; The program lowers the function again on its own, so nothing of this copy may stay but
+;; the copy. It has a function state of its own. In the owner, these are put back:
+;; - the declaration that checked facts are looked up for, and the caller's callees;
+;; - the debug records, and the rejected SPMD sites that a failure leaves;
+;; - the pointer proof request, which would get the function's operands twice.
+;; These stay:
+;; - names, types, debug types, alias tables, pools and the index of declarations: they
+;;   depend on the source alone;
+;; - `debug-formals`: an entry of the function is replaced by the same facts;
+;; - the active loop: `lower-while` puts it back, also after an error.
+;; Only the passes over the whole program change the owner's other fields.
+(define (lower-gang-helper
+  [scope : (& LowerSpmdScope)]
+  [state : LowerState]
+  [symbol : i64]) : ir.CompilerIrFunctionSeq
+  (let
+    [none : ir.CompilerIrFunctionSeq (ir.compiler-ir-function-seq-empty)]
+    [ctx : tc_core.TcContext (lower-spmd-scope-ctx scope)]
+    [caller : (MutPtr CompilerLowerFunctionStateData)
+      (compiler-lower-function-state-ptr (lower-state-function-state state))]
+    [callees : lower_i64_i64_map.Map
+      (unsafe
+        (deref caller).callees)]
+    [handle : i64
+      (lower_i64_i64_map.get-value-or
+        (& callees)
+        symbol
+        (csym.compiler-symbols-missing-handle))]
+    (unless (lower-spmd-helper-symbol-callable? handle) (return none))
+    (let
+      [decl : ast.AstDecl
+        (match (csym.compiler-symbols-decl-at-index
+          (tc_core.tc-context-symbols ctx)
+          (csym.compiler-symbol-handle-index handle))
+          [(Ok found) found]
+          [(Err _) (return none)])]
+      [body-id : i64 (lower-spmd-helper-body-id ctx handle)]
+      [facts : tc_core.TcCheckedLetBindingFactState
+        (tc_core.tc-job-state-checked-let-binding-facts
+          (tc_core.tc-context-job-state ctx))]
+      [helper-ctx : tc_core.TcContext (lower-spmd-helper-context ctx handle)]
+      [module-id : i64 (tc_core.tc-context-module-id helper-ctx)]
+      [ordinal : i64
+        (tc_core.tc-checked-let-binding-facts-declaration-ordinal
+          facts
+          module-id
+          (& decl))]
+      (match (lower-spmd-inline-helper-from-decl ctx handle decl)
+        [(Ok (Some _ params ret body))
+          (let
+            [top-env : tc_core.TcTypeEnv
+              (lower-spmd-helper-type-env
+                helper-ctx
+                (lower-spmd-scope-type-env scope))]
+            [owner : CompilerLowerState (lower-state-owner state)]
+            [debug-records : i64
+              (if (lower-debug-enabled? state)
+                (compiler-lower-state-debug-bindings owner).len
+                0)]
+            [rejected : ir.CompilerSourceSpans
+              (compiler-lower-state-spmd-rejected-spans owner)]
+            [proof : pointer_proof.PointerProofRequest
+              (compiler-lower-state-pointer-proof-request owner)]
+            [declaration : i64
+              (tc_core.tc-checked-let-binding-facts-current-declaration facts)]
+            [local? : bool (= module-id (tc_core.tc-context-module-id ctx))]
+            [helper-state : CompilerLowerFunctionState
+              (compiler-lower-function-state-new owner)]
+            [callee : (MutPtr CompilerLowerFunctionStateData)
+              (compiler-lower-function-state-ptr helper-state)]
+            (unless (lower-gang-helper-plain? helper-ctx body-id) (return none))
+            (tc_core.tc-checked-let-binding-facts-set-current-declaration!
+              facts
+              ordinal)
+            (compiler-lower-state-set-pointer-proof-request! owner (Disabled))
+            (unsafe
+              (set! (deref callee).callees? true)
+              (set! (deref callee).callees (deref caller).callees))
+            (let
+              [result : ResultLowerFunction
+                (lower-with-state-caches
+                  state
+                  owner-address
+                  saved-type-cache
+                  saved-names
+                  (let
+                    ;; A foreign module's import aliases. Its types are all in TOP-ENV.
+                    [helper-names : LowerNameCache
+                      (if local?
+                        (lower-empty-global-name-cache owner-address)
+                        (lower-gang-helper-names owner ctx module-id))]
+                    [helper-types : LowerTypeCache
+                      (lower-type-cache-overlay owner (tc_core.tc-empty-env))]
+                    (lower-function
+                      helper-ctx
+                      top-env
+                      (if local?
+                        saved-type-cache
+                        (&mut helper-types))
+                      helper-state
+                      symbol
+                      -1
+                      (ir.CompilerDebugScopeKind.Function)
+                      false
+                      (& params)
+                      ret
+                      (& body)
+                      body-id
+                      body-id
+                      (lower-state-empty-spans state)
+                      (if local?
+                        saved-names
+                        (&mut helper-names))
+                      (lower-state-mode state))))]
+              (unsafe
+                (set! (deref caller).callees (deref callee).callees))
+              (tc_core.tc-checked-let-binding-facts-set-current-declaration!
+                facts
+                declaration)
+              (compiler-lower-state-set-pointer-proof-request! owner proof)
+              (compiler-lower-state-set-spmd-rejected-spans! owner rejected)
+              (when
+                (lower-debug-enabled? state)
+                (let
+                  [bindings : ir.CompilerDebugBindings
+                    (compiler-lower-state-debug-bindings owner)]
+                  (set! bindings.len debug-records)
+                  (compiler-lower-state-set-debug-bindings! owner bindings)))
+              (match result
+                [(Ok functions _) functions]
+                [(Err _) none])))]
+        [_ none]))))
+
+;; Append to HELPERS the functions that BLOCKS call, once each, until ROOM, which they
+;; use up with their instructions, is below 0.
+(define (lower-gang-helpers-add!
+  [scope : (& LowerSpmdScope)]
+  [state : LowerState]
+  [blocks : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [count : i64]
+  [seen : (&mut lower_i64_i64_map.Map)]
+  [helpers : (&mut ir.CompilerIrFunctionBuilder)]
+  [room : (&mut i64)]) : unit
+  (for [b (iterator.range 0 count)]
+    (match (& (array-ref blocks b))
+      [(Block _ instrs)
+        (for [i (iterator.range 0 instrs.len)]
+          (when (< (deref room) 0) (return unit))
+          (match (& (array-ref instrs.slots i))
+            [(or (Call _ name _ _) (TailCall name _ _))
+              (unless
+                (lower_i64_i64_map.contains? seen name)
+                (lower_i64_i64_map.insert-ref! seen name 1)
+                (let
+                  [functions : ir.CompilerIrFunctionSeq
+                    (lower-gang-helper scope state name)]
+                  (when
+                    (= functions.len 1)
+                    (match (& (array-ref functions.slots 0))
+                      [(Function _ _ _ _ (Array body) _ _)
+                        (for [at (iterator.range 0 body.len)]
+                          (match (& (array-ref body.slots at))
+                            [(Block _ copied)
+                              (set! (deref room) (- (deref room) copied.len))]))])
+                    (ir.compiler-ir-function-builder-append-seq!
+                      helpers
+                      functions))))]
+            [_ unit]))])))
+
+;; The functions that BLOCKS reach. A gang takes in each of them at least once, so past
+;; `helper-budget` instructions in ROOM the rest is not lowered.
+(define (lower-gang-helpers
+  [scope : (& LowerSpmdScope)]
+  [state : LowerState]
+  [blocks : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [room : (&mut i64)]) : ir.CompilerIrFunctionBuilder
+  (let
+    [helpers : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-new)]
+    [seen (lower_i64_i64_map.with-capacity 8)]
+    [next : i64 0]
+    (lower-gang-helpers-add!
+      scope
+      state
+      blocks
+      (array-length blocks)
+      (&mut seen)
+      (&mut helpers)
+      room)
+    (while (and (< next helpers.len) (>= (deref room) 0))
+      (let
+        [helper : ir.CompilerIrFunction
+          (owned_view.compiler-owned-element-view (& helpers.slots) next)]
+        (match (& helper)
+          [(Function _ _ _ _ (Array seq) _ _)
+            (lower-gang-helpers-add!
+              scope
+              state
+              (& seq.slots)
+              seq.len
+              (&mut seen)
+              (&mut helpers)
+              room)])
+        (+= next 1)))
+    helpers))
+
 ;; Lower the loop as scalar code and put a gang loop in front of it. False if the
 ;; vectorizer does not cover the loop; STATE then stands where it stood before.
 (define (lower-foreach-gangs!
@@ -67874,7 +68203,12 @@
     (let
       [mark : LowerStateMark (lower-state-mark state)]
       [first-var : i64 (deref data).next-var]
-      [entry : i64 mark.blocks]
+      [entry : i64 (deref data).blocks.len]
+      [body : (MutPtr CompilerLowerFunctionStateData)
+        (compiler-lower-function-state-ptr (deref data).function-state)]
+      (unsafe
+        (set! (deref body).callees? true)
+        (set! (deref body).callees (lower_i64_i64_map.with-capacity 8)))
       (match (lower-scalar-foreach-loop
         binding
         state
@@ -67891,15 +68225,30 @@
             [count : i64 (- (deref data).blocks.len (+ entry 1))]
             [blocks : (__tl_dyn-array ir.CompilerIrBlock)
               (__tl_make-array ir.CompilerIrBlock count)]
+            [helpers : ir.CompilerIrFunctionBuilder
+              (ir.compiler-ir-function-builder-new)]
+            [room : i64 vectorize.helper-budget]
             (for [i (iterator.range 0 count)]
               (set!
                 (array-ref blocks i)
                 (owned_view.compiler-owned-element-view
                   (& (deref data).blocks.slots)
                   (+ entry (+ i 1)))))
+            (set!
+              helpers
+              (lower-gang-helpers
+                (& binding.scope)
+                state
+                (& blocks)
+                (&mut room)))
+            (when
+              (< room 0)
+              (lower-spmd-note-helper-size! state)
+              (lower-state-rewind! state mark)
+              (return false))
             (match (vectorize.vectorize
               (vectorize.ScalarLoop
-                blocks
+                (replace! blocks (__tl_make-array ir.CompilerIrBlock 0))
                 first-var
                 start-value
                 end-value
@@ -67908,8 +68257,11 @@
                 (deref data).next-var
                 (deref data).next-label
                 (lower-spmd-numeric-backend mode)
-                (not (lower-mode-sse2? mode))))
+                (not (lower-mode-sse2? mode))
+                (tc_core.tc-context-pools binding.scope.ctx)
+                helpers))
               [(Unsupported _) unit]
+              [(HelperSize) (lower-spmd-note-helper-size! state)]
               [(Vectorized gang-loop)
                 ;; The block in front of the loop ends in the guard, not in its jump.
                 (match (& (array-ref (deref data).blocks.slots entry))
@@ -67937,6 +68289,8 @@
                     (owned_view.compiler-owned-element-view
                       (& (deref gang-loop).blocks.slots)
                       i)))
+                (unsafe
+                  (set! (deref body).callees? false))
                 (set! (deref data).next-var (deref gang-loop).next-var)
                 (set! (deref data).next-label (deref gang-loop).next-label)
                 (lower-spmd-select!
@@ -68010,19 +68364,6 @@
                   site))]
             (lower-swap-serialized-row! function-state enclosing-row)
             (return result)))))
-    (when
-      (and
-        (lower-mode-simd? (lower-state-mode state))
-        (not row?)
-        (lower-foreach-gangs!
-          binding
-          state
-          index
-          index-ty
-          (lower-ir-copy-value (& start-value))
-          (lower-ir-copy-value (& end-value))
-          body-id))
-      (return (Ok (Expr state Unit (Unit)))))
     (match (lower-plan-in-order
       binding
       state
@@ -69793,6 +70134,20 @@
           end-value
           1
           body-id)))
+    ;; The gangs read the loop as written: they take in the helpers' scalar IR.
+    (when
+      (and
+        (lower-mode-simd? (lower-state-mode state))
+        (not row?)
+        (lower-foreach-gangs!
+          binding
+          state
+          index
+          (deref (& index-ty))
+          (lower-ir-copy-value (& start-value))
+          (lower-ir-copy-value (& end-value))
+          body-id))
+      (return (Ok (Expr state Unit (Unit)))))
     (when
       (and
         (lower-mode-simd? (lower-state-mode state))
@@ -75982,6 +76337,11 @@
                       (let
                         [target-id : i64
                           (lower-resolve-name-symbol-id tail-state name)]
+                        (lower-note-callee!
+                          scope.ctx
+                          tail-state
+                          target-id
+                          (lower-callable-lookup-id scope.ctx name name))
                         (ResultLowerState.Ok
                           (lower-state-emit-at-id
                             (& scope.ctx)
@@ -80684,6 +81044,9 @@
     (compiler-lower-state-set-active-module-local-views!
       lower-state
       (lower-module-local-view-store-empty))
+    (compiler-lower-state-set-active-module-name-caches!
+      lower-state
+      (lower-module-name-cache-store-empty))
     (compiler-lower-state-set-decls-global-type-cache!
       lower-state
       (lower-type-cache-from-env lower-state pass.top-env))

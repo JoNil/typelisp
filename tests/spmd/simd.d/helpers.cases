@@ -241,7 +241,8 @@ assemble
 in fn _tl_spmd_inline_helper_composition_fill
 contains foreach_avx512_mask_body
 match ^[[:space:]]+vpaddq .*%[yz]mm
-not-match call .*(_bump|_compose|_combine)
+contains foreach_gang_ready
+not-match call .*__tl_spmd_
 
 # ------------------------------------------------------ private SPMD helpers
 
@@ -249,6 +250,7 @@ not-match call .*(_bump|_compose|_combine)
 # stack-block ABI pointer; atomic SPMD bodies keep the scalar fallback.
 case private-helper-i64-avx2
 source tests/spmd/private_helper_i64.tl
+args --cfg call
 mode avx2
 not-match %zmm[0-9]+|%k[0-7]
 match call _tl___tl_spmd_
@@ -256,6 +258,7 @@ match leaq? .*\(%rsp\), %r10
 
 case private-helper-f64-avx2
 source tests/spmd/private_helper_f64.tl
+args --cfg call
 mode avx2
 not-match %zmm[0-9]+|%k[0-7]
 match call _tl___tl_spmd_
@@ -263,6 +266,7 @@ match leaq? .*\(%rsp\), %r10
 
 case private-helper-bool-avx2
 source tests/spmd/private_helper_bool.tl
+args --cfg call
 mode avx2
 not-match %zmm[0-9]+|%k[0-7]
 match call _tl___tl_spmd_
@@ -289,6 +293,7 @@ empty
 
 case private-helper-uniform-stack-avx2
 source tests/spmd/private_helper_uniform_stack.tl
+args --cfg call
 mode avx2
 not-match %zmm[0-9]+|%k[0-7]
 match call _tl___tl_spmd_
@@ -296,6 +301,7 @@ match leaq? .*\(%rsp\), %r10
 
 case private-helper-entry-uniform-float-run
 source tests/spmd/private_helper_entry_uniform_float.tl
+args --cfg call
 do link-run
 mode scalar avx2 avx512
 opt 0 1 2
@@ -316,6 +322,7 @@ end-if
 
 case private-helper-masked-load-avx2
 source tests/spmd/private_helper_masked_load.tl
+args --cfg call
 mode avx2
 not-match %zmm[0-9]+|%k[0-7]
 match call _tl___tl_spmd_
@@ -323,10 +330,20 @@ match leaq? .*\(%rsp\), %r10
 
 case private-helper-store-avx2
 source tests/spmd/private_helper_store.tl
+args --cfg call
 mode avx2
 not-match %zmm[0-9]+|%k[0-7]
 match call _tl___tl_spmd_
 match leaq? .*\(%rsp\), %r10
+
+case private-helper-{{each}}-call-run
+source tests/spmd/private_helper_{{each}}.tl
+each i64 f64 bool uniform_stack masked_load store
+args --cfg call
+do link-run
+mode sse2 avx2 avx512
+opt 0 2
+exit 42
 
 case private-helper-effects-avx2
 source tests/spmd/private_helper_effects.tl

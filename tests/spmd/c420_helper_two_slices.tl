@@ -1,3 +1,5 @@
+;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; takes in the helper's code.
 ;; Two slice references in one foreach helper call take four argument words
 ;; (#12477).
 (define (mix [a : (&mut (Slice i64))] [b : (& (Slice i64))] [i : i64] [v : i64]) : unit
@@ -10,12 +12,18 @@
   [b : (& (Slice i64))]
   [n : i64]
   [end : i64]) : unit
-  (foreach ([i : i64 0 n]) (mix a b i (+ i 40)))
+  (foreach
+    ([i : i64 0 n])
+    (let
+      [_ (cfg call (program-index) 0)]
+      (mix a b i (+ i 40))))
   (foreach
     ([i : i64 16 (+ 16 n)])
-    (if (< i end)
-      (mix a b i (+ i 40))
-      unit)))
+    (let
+      [_ (cfg call (program-index) 0)]
+      (if (< i end)
+        (mix a b i (+ i 40))
+        unit))))
 
 (define (main) : i64
   (let
