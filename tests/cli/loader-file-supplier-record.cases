@@ -845,8 +845,8 @@ compiler=$1; root=$2; work=$3; shift 3
 tab=$(printf '\t')
 fail() { echo "FAIL $*"; cat out; exit 1; }
 # with FORM: the copy with FORM on its first blank line, so its other lines keep
-# their places.
-with() { awk -v form="$1" '!done && $0 == "" { print form; done = 1; next } { print }' "$root/stdlib/$name.tl" > "stdlib/$name.tl"; }
+# their places. sed adds no newline to a last line without one.
+with() { sed "0,/^\$/s/^\$/$1/" "$root/stdlib/$name.tl" > "stdlib/$name.tl"; }
 mkdir -p "$work/copy/stdlib"; cd "$work/copy"
 printf '(test other unit)\n' > other.tl
 for name in clone runtime; do
