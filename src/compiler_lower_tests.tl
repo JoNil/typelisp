@@ -6439,6 +6439,27 @@
             (lower-test-instr-seq-count instrs (Load))
             (lower-test-blocks-label-load-count rest want-label))])]))
 
+(define (lower-test-blocks-label-limit-count
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
+  [want-label : String]
+  [var : i64]
+  [limit : i64]) : i64
+  (match blocks
+    [(slice) (- 0 1)]
+    [(slice block & rest)
+      (match block
+        [(Block label instrs)
+          (if (string.eq (ir.compiler-ir-label-text label) want-label)
+            (let
+              [count : i64 0]
+              (for [index (iterator.range 0 instrs.len)]
+                (match (& (array-ref instrs.slots index))
+                  [(BinOp _ (Le) (Var tested) (I64 bound) _)
+                    (when (and (= tested var) (= bound limit)) (+= count 1))]
+                  [_ unit]))
+              count)
+            (lower-test-blocks-label-limit-count rest want-label var limit))])]))
+
 (define (lower-test-blocks-pack-shape-count
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [pools : (& pools ast.AstNodePoolContext)]) : i64
@@ -6691,6 +6712,25 @@
           (lower-test-blocks-label-load-count
             (ir.compiler-ir-block-list-view blocks)
             want-label)])]))
+
+;; How often block `want-label` tests that variable `var` is at most `limit`.
+;; -1: there is no such function or block.
+(define (lower-test-function-label-limit-count
+  [funcs : (& funcs ir.CompilerIrFunctionSeq)]
+  [name : String]
+  [want-label : String]
+  [var : i64]
+  [limit : i64]) : i64
+  (match (lower-test-function-seq-find funcs name)
+    [(No) (- 0 1)]
+    [(Some func)
+      (match func
+        [(Function _ _ _ _ blocks _ _)
+          (lower-test-blocks-label-limit-count
+            (ir.compiler-ir-block-list-view blocks)
+            want-label
+            var
+            limit)])]))
 
 (define (lower-test-function-pack-shape-count
   [funcs : (& funcs ir.CompilerIrFunctionSeq)]
@@ -11862,20 +11902,28 @@
         (=
           (lower-test-function-splat-shape-count functions "fill" lanes (I64))
           2)
-        ;; Dynamic-array slot-0 loads live in entry, never in either vector
-        ;; body. The scalar tail deliberately retains its checked reloads.
-        (= (lower-test-function-label-load-count functions "fill" "entry") 4)
+        ;; The guard in entry loads both lengths, and the block it leads to
+        ;; loads both data pointers. Neither vector body loads them again. The
+        ;; scalar tail deliberately retains its checked reloads. A label that
+        ;; names no block counts -1, so every line here also requires its block.
+        (= (lower-test-function-label-load-count functions "fill" "entry") 2)
         (=
           (lower-test-function-label-load-count
             functions
             "fill"
-            "foreach_avx512_mask_body.1")
+            "foreach_gang_ready.10")
+          2)
+        (=
+          (lower-test-function-label-load-count
+            functions
+            "fill"
+            "foreach_avx512_mask_body.9")
           0)
         (=
           (lower-test-function-label-load-count
             functions
             "fill"
-            "foreach_tail_mask.4")
+            "foreach_tail_mask.12")
           0))]
     [_ false]))
 
@@ -24603,8 +24651,17 @@
           "SSE2 direct-map foreach skips PredicatedStore")
         (test.assert-i64-eq
           (lower-test-count functions "fill" (ScalarSelect))
-          3
+          2
           "vector loop limit uses scalar Select instead of bit-hack")
+        (test.assert-i64-eq
+          (lower-test-function-label-limit-count
+            functions
+            "fill"
+            "entry"
+            2
+            2305843009213693952)
+          1
+          "guard keeps n below the index limit")
         (test.assert-true
           (> (lower-test-count functions "fill" (StorePtr)) 0)
           "SSE2 direct-map foreach retains scalar tail loop")]
@@ -24618,8 +24675,17 @@
           "AVX2 direct-map foreach keeps predicated TailMask")
         (test.assert-i64-eq
           (lower-test-count functions "fill" (ScalarSelect))
-          3
-          "AVX2 vector loop limit uses scalar Select instead of bit-hack")]
+          2
+          "AVX2 vector loop limit uses scalar Select instead of bit-hack")
+        (test.assert-i64-eq
+          (lower-test-function-label-limit-count
+            functions
+            "fill"
+            "entry"
+            2
+            2305843009213693952)
+          1
+          "AVX2 guard keeps n below the index limit")]
       [_ (io.panic "AVX2 direct-map lowering failed")])))
 
 (test

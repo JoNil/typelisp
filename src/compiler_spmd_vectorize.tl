@@ -1756,8 +1756,6 @@
         (require! (&mut g) (&mut guard) Lt start end (I64))
         (let
           [stop : ir.CompilerIrValue (check-arrays! (&mut g) (&mut guard))]
-          [blocks : ir.CompilerIrBlockBuilder
-            (ir.compiler-ir-block-builder-new)]
           [entry : ir.CompilerIrInstrBuilder guard.out]
           (ir.compiler-ir-instr-builder-push!
             (&mut entry)
