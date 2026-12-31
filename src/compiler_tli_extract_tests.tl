@@ -15,6 +15,7 @@
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.iterator)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.vector)
@@ -1237,7 +1238,7 @@
     (extract-assert-arena-mask (& indirect-assumed) "run-lam" 1)
     (extract-assert-arena-mask (& indirect-assumed) "reg-slot" 1)
     (test.assert-true
-      (>= indirect-assumed.assumed-call-set 0)
+      (> (array-length indirect-assumed.assumed-calls) 0)
       "indirect helper/lambda arena calls export arena_assumed")
     (test.assert-true
       (> (array-length indirect-assumed.arena-call-types) 0)
@@ -1826,8 +1827,8 @@
       1
       "dispatch call-flow records called parameter")))
 
-;; The assumed row of a module with the functions `body`: how many entries stand
-;; for any function value, and how many name a signature; -1 without a row.
+;; The assumed rows of a module with the functions `body`: the stores asked
+;; about of any function value (0: none), and how many entries name a signature.
 (define (extract-assert-assumed [body : (& str)] [any : i64] [named : i64]) : unit
   (let
     [row : tli.TliModuleRecord
@@ -1844,34 +1845,45 @@
 "
           body)
         0)]
-    (if (< row.assumed-call-set 0)
-      (test.assert-true (= any -1) "no assumption expected")
+    [asked : i64 0]
+    [found : i64 0]
+    (for [at (iterator.range 0 (/ (array-length row.assumed-calls) 2))]
       (let
-        [set (& (array-ref row.arena-call-sets row.assumed-call-set))]
-        [found : i64 0]
+        [set
+          (&
+            (array-ref
+              row.arena-call-sets
+              (array-ref row.assumed-calls (* 2 at))))]
         (for [k (iterator.range 0 (array-length (deref set)))]
           (match (& (array-ref row.arena-call-types (array-ref (deref set) k)))
-            [(tli.TliType.Unit) (+= found 1)]
-            [_ unit]))
-        (test.assert-i64-eq found any "any function value")
-        (test.assert-i64-eq
-          (- (array-length (deref set)) found)
-          named
-          "named signatures")))))
+            [(tli.TliType.Unit)
+              (set!
+                asked
+                (bit-or asked (array-ref row.assumed-calls (+ (* 2 at) 1))))]
+            [_ (+= found 1)]))))
+    (test.assert-i64-eq asked any "any function value")
+    (test.assert-i64-eq found named "named signatures")))
 
 (test
   tli-assumed-any-function-value
-  (extract-assert-assumed "(define (use) : unit (relay))" -1 0)
+  (extract-assert-assumed "(define (use) : unit (relay))" 0 0)
   (extract-assert-assumed "(define (use) : unit (with-arena z (relay)))" 1 0)
   (extract-assert-assumed "(define (use) : unit (with-arena z (slot.f)))" 0 1)
   (extract-assert-assumed
     "(define (use) : unit (with-arena z (begin (slot.f) (relay))))"
     1
     1)
+  ;; A call that is given storage asks about stores through an argument too, but
+  ;; only of named signatures.
+  (extract-assert-assumed
+    "(define (fill [s : (Box Slot)]) : unit (unsafe (each 1)))
+(define (use [s : (Box Slot)]) : unit (with-arena z (fill s)))"
+    1
+    1)
   ;; An `unsafe` block answers for its own call only, before or after another.
   (extract-assert-assumed
     "(define (use) : unit (with-arena z (unsafe (relay))))"
-    -1
+    0
     0)
   (extract-assert-assumed
     "(define (use) : unit (with-arena z (begin (unsafe (relay)) (relay))))"
@@ -1896,6 +1908,109 @@
     1
     1))
 
+;; A module whose arena checks meet the unknown function values of `the`, by one
+;; `body`, names `want` as the stores they asked about (`tli-assumed-global` 1,
+;; argument 2, chosen 4), or nothing for 0.
+(define (extract-assert-questions [body : (& str)] [want : i64]) : unit
+  (let
+    [bundle : tli.TliBundle
+      (extract-fixture-bundle-named-flags
+        "fixture"
+        (str_cat.str-cat
+          "(module fixture)
+(import stdlib.arena)
+(defstruct Cell (text String))
+(defstruct Hooks
+  (plain (-> i64 i64))
+  (writes (-> (&mut Cell) i64))
+  (drop (-> i64 unit))
+  (text (-> String)))
+(define (plain [n : i64]) : i64 n)
+(define (writes [cell : (&mut Cell)]) : i64 1)
+(define (drop [n : i64]) : unit unit)
+(define (text) : String \"\")
+(define the : Hooks (Hooks plain writes drop text))
+(define (run [f : (-> i64 i64)]) : i64 (f 1))
+(define (scoped [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (one) : i64 (the.plain 1))
+(defdispatch disp-one (scalar one))
+(defdispatch disp-run (scalar run))
+(define (clean [n : i64]) : unit (the.drop n))
+"
+          body
+          "\n")
+        0)]
+    [found? : bool false]
+    (for [module (iterator.range 0 (array-length bundle.modules))]
+      (let
+        [row (& (array-ref bundle.modules module))]
+        (when
+          (string.eq (& row.name) "fixture")
+          (set! found? true)
+          (test.assert-i64-eq
+            (array-length row.assumed-calls)
+            (if (= want 0)
+              0
+              2)
+            (string.copy body))
+          (when
+            (!= want 0)
+            (test.assert-i64-eq
+              (array-ref row.assumed-calls 1)
+              want
+              (string.copy body))))))
+    (test.assert-true found? "fixture module")))
+
+(test
+  tli-extract-arena-check-questions
+  ;; A direct call: what the value captures may be stored into.
+  (extract-assert-questions
+    "(define (fire) : i64 (with-arena z (the.plain 1)))"
+    3)
+  (extract-assert-questions
+    "(define (fire [cell : Cell]) : i64 (with-arena z (the.writes (&mut cell))))"
+    3)
+  ;; A relay inside the arena, outside it, and by a lambda.
+  (extract-assert-questions
+    "(define (fire) : i64 (with-arena z (run the.plain)))"
+    3)
+  (extract-assert-questions "(define (fire) : i64 (scoped the.plain))" 1)
+  (extract-assert-questions
+    "(define (fire) : i64 (scoped (lambda ([n : i64]) : i64 (the.plain n))))"
+    1)
+  ;; A function of the module that calls it.
+  (extract-assert-questions "(define (fire) : i64 (with-arena z (one)))" 1)
+  ;; `in-arena` over a handle: one ended here, and one that callers answer for.
+  (extract-assert-questions
+    "(define (fire) : i64
+  (let [a (arena.make)] [n (in-arena a (the.plain 1))] (arena.destroy-safe! a) n))"
+    7)
+  (extract-assert-questions
+    "(define (fire [a : (& arena.Arena)]) : i64 (in-arena (deref a) (the.plain 1)))"
+    0)
+  ;; A cleanup that is the value, and one that calls it.
+  (extract-assert-questions
+    "(define (fire) : unit (with-arena z (with ([n 1 the.drop]) unit)))"
+    3)
+  (extract-assert-questions
+    "(define (fire) : unit (with-arena z (with ([n 1 clean]) unit)))"
+    1)
+  ;; `defdispatch` whose variant calls it, and is given it.
+  (extract-assert-questions "(define (fire) : i64 (with-arena z (disp-one)))" 1)
+  (extract-assert-questions
+    "(define (fire) : i64 (with-arena z (disp-run the.plain)))"
+    3)
+  ;; A thread, which runs it in an arena of its own.
+  (extract-assert-questions
+    "(import stdlib.thread)
+(define (fire) : unit
+  (match (thread.spawn-string (lambda () : String (the.text))) [_ unit]))"
+    1)
+  ;; Two checks of one type: the masks are merged into one row.
+  (extract-assert-questions
+    "(define (fire) : i64 (+ (scoped the.plain) (with-arena z (the.plain 1))))"
+    3))
+
 (test
   tli-fnflow-r1-regressions
   ;; Finding 1: unrelated arena-external call must not stop pass-1 propagation
@@ -1919,10 +2034,12 @@
   (lambda ([f : (-> unit)]) : unit (set! slot.f f)))
 "
         0)]
-    (test.assert-true (>= f1.assumed-call-set 0) "f1 exports assumed set")
+    (test.assert-true
+      (> (array-length f1.assumed-calls) 0)
+      "f1 exports assumed set")
     (test.assert-i64-eq
-      (array-length (array-ref f1.arena-call-sets f1.assumed-call-set))
-      2
+      (array-length f1.assumed-calls)
+      4
       "f1 exports both slot2.g and outer->inner->slot.f buckets"))
   ;; Finding 2: direct, multi-hop, and container helpers called under an arena
   ;; export assumed buckets for external args without widening `(helper noop)`.
@@ -1941,7 +2058,7 @@
 "
         0)]
     (test.assert-true
-      (>= f2.assumed-call-set 0)
+      (> (array-length f2.assumed-calls) 0)
       "f2 exports helper slot.f bucket"))
   (let
     [f2-multi : tli.TliModuleRecord
@@ -1959,7 +2076,7 @@
 "
         0)]
     (test.assert-true
-      (>= f2-multi.assumed-call-set 0)
+      (> (array-length f2-multi.assumed-calls) 0)
       "f2 multi-hop helper exports slot.f bucket"))
   (let
     [f2-slot : tli.TliModuleRecord
@@ -1976,7 +2093,7 @@
 "
         0)]
     (test.assert-true
-      (>= f2-slot.assumed-call-set 0)
+      (> (array-length f2-slot.assumed-calls) 0)
       "f2 container helper-slot exports gslot bucket"))
   (let
     [f2-safe : tli.TliModuleRecord
@@ -1989,8 +2106,8 @@
 "
         0)]
     (test.assert-i64-eq
-      f2-safe.assumed-call-set
-      -1
+      (array-length f2-safe.assumed-calls)
+      0
       "f2 safe (with-arena z (helper noop)) does not widen assumed set"))
   ;; Finding 3: tc-call-flow fast path must check symbols and generation.
   (let

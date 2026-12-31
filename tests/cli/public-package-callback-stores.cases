@@ -1,0 +1,482 @@
+# A dependency calls function values under an arena of its own, and the program
+# gives it one that another module declares: a second dependency (#12790, 3), a
+# module of a second `--stdlib-root` (#12884) or the standard library. The
+# dependency's interface names each question its arena checks asked, and the
+# program asks it of every function value of the type. So a store into a global,
+# through a raw pointer or in an in-place read's buffer is refused, and a
+# function that stores only where the arena leaves it alone, or through an
+# argument nobody asked about, is not. The program's own functions are asked
+# every question. On both stdlib routes.
+do none
+target -
+opt 0
+each trusted source
+
+case second-library-stores
+sh if [ "{{each}}" = source ]; then CCV_route=" --no-prebuilt-stdlib"; else CCV_route=; fi
+file runner/typelisp.pkg
+(package (name "runner") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file runner/src/lib.tl
+(module runner.src.lib)
+(import stdlib.arena)
+
+(define (run-made [get : (-> (-> i64 i64))]) : i64
+  (let [g (get)] (with-arena z (g 42))))
+
+(define (scoped-writer [w : (-> i64 String i64)]) : i64
+  (with-arena z (w 0 "x")))
+
+;; Asks only about stores into a global: no argument reaches writable storage.
+(define (relay-writer [get : (-> (-> i64 String i64))]) : i64
+  (let [w (get)] (scoped-writer w)))
+
+(define hook : (-> i64 i64) (lambda ([n : i64]) : i64 n))
+
+(define (set-hook! [f : (-> i64 i64)]) : unit (set! hook f))
+
+(define (call-hook) : i64 (hook 42))
+
+(define (fire) : i64 (with-arena z (call-hook)))
+end-file
+file m-global/typelisp.pkg
+(package (name "m-global") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file m-global/src/lib.tl
+(module m-global.src.lib)
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define saved : String "")
+(define (store [n : i64]) : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) n)
+(define (make) : (-> i64 i64) store)
+end-file
+file global/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (m-global "../m-global")))
+end-file
+file global/src/main.tl
+(import runner.src.lib as runner)
+(import m-global.src.lib as maker)
+(define (main) : i64 (runner.run-made maker.make))
+end-file
+file m-pointer-table/typelisp.pkg
+(package (name "m-pointer-table") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file m-pointer-table/src/lib.tl
+(module m-pointer-table.src.lib)
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define cells : (Array String 2) (array "x" "x"))
+(define table : u64
+  (unsafe (ptr->int (ptr-cast (__tl_array-data cells) : (Ptr u8)))))
+(define (table-ptr) : (MutPtr String)
+  (unsafe (int->ptr table : (MutPtr String))))
+(define (store [n : i64]) : i64 (unsafe (ptr-write! (table-ptr) (string.append "aaaaaaaa" "bbbbbbbb"))) n)
+(define (make) : (-> i64 i64) store)
+end-file
+file pointer-table/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (m-pointer-table "../m-pointer-table")))
+end-file
+file pointer-table/src/main.tl
+(import runner.src.lib as runner)
+(import m-pointer-table.src.lib as maker)
+(define (main) : i64 (runner.run-made maker.make))
+end-file
+file m-pointer-projection/typelisp.pkg
+(package (name "m-pointer-projection") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file m-pointer-projection/src/lib.tl
+(module m-pointer-projection.src.lib)
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define cells : (Array String 2) (array "x" "x"))
+(define table : u64
+  (unsafe (ptr->int (ptr-cast (__tl_array-data cells) : (Ptr u8)))))
+(define (table-ptr) : (MutPtr String)
+  (unsafe (int->ptr table : (MutPtr String))))
+(defstruct Slot (at (MutPtr String)) (n i64))
+(define (store [n : i64]) : i64 (let [slot (Slot (table-ptr) 1)] (unsafe (ptr-write! slot.at (string.append "aaaaaaaa" "bbbbbbbb")))) n)
+(define (make) : (-> i64 i64) store)
+end-file
+file pointer-projection/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (m-pointer-projection "../m-pointer-projection")))
+end-file
+file pointer-projection/src/main.tl
+(import runner.src.lib as runner)
+(import m-pointer-projection.src.lib as maker)
+(define (main) : i64 (runner.run-made maker.make))
+end-file
+file m-array-data/typelisp.pkg
+(package (name "m-array-data") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file m-array-data/src/lib.tl
+(module m-array-data.src.lib)
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define cells : (Array String 2) (array "x" "x"))
+(define (store [n : i64]) : i64 (unsafe (ptr-write! (__tl_array-data cells) (string.append "aaaaaaaa" "bbbbbbbb"))) n)
+(define (make) : (-> i64 i64) store)
+end-file
+file array-data/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (m-array-data "../m-array-data")))
+end-file
+file array-data/src/main.tl
+(import runner.src.lib as runner)
+(import m-array-data.src.lib as maker)
+(define (main) : i64 (runner.run-made maker.make))
+end-file
+file m-file-chunk/typelisp.pkg
+(package (name "m-file-chunk") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file m-file-chunk/src/lib.tl
+(module m-file-chunk.src.lib)
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define file : io.FileHandle
+  (match (io.file-open "/proc/self/exe" (OpenRead))
+    [(OkIoFile handle) handle]
+    [(ErrIoFile _) (io.panic "open")]))
+(define (store [n : i64]) : i64 (match (io.file-read-chunk (& file) 16) [(OkIoRead _) unit] [(ErrIoRead _) unit]) n)
+(define (make) : (-> i64 i64) store)
+end-file
+file file-chunk/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (m-file-chunk "../m-file-chunk")))
+end-file
+file file-chunk/src/main.tl
+(import runner.src.lib as runner)
+(import m-file-chunk.src.lib as maker)
+(define (main) : i64 (runner.run-made maker.make))
+end-file
+file m-global-lambda/typelisp.pkg
+(package (name "m-global-lambda") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file m-global-lambda/src/lib.tl
+(module m-global-lambda.src.lib)
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define saved : String "")
+(define (make) : (-> i64 i64)
+  (lambda ([n : i64]) : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) n))
+end-file
+file global-lambda/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (m-global-lambda "../m-global-lambda")))
+end-file
+file global-lambda/src/main.tl
+(import runner.src.lib as runner)
+(import m-global-lambda.src.lib as maker)
+(define (main) : i64 (runner.run-made maker.make))
+end-file
+file m-pointer-table-lambda/typelisp.pkg
+(package (name "m-pointer-table-lambda") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file m-pointer-table-lambda/src/lib.tl
+(module m-pointer-table-lambda.src.lib)
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define cells : (Array String 2) (array "x" "x"))
+(define table : u64
+  (unsafe (ptr->int (ptr-cast (__tl_array-data cells) : (Ptr u8)))))
+(define (table-ptr) : (MutPtr String)
+  (unsafe (int->ptr table : (MutPtr String))))
+(define (make) : (-> i64 i64)
+  (lambda ([n : i64]) : i64 (unsafe (ptr-write! (table-ptr) (string.append "aaaaaaaa" "bbbbbbbb"))) n))
+end-file
+file pointer-table-lambda/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (m-pointer-table-lambda "../m-pointer-table-lambda")))
+end-file
+file pointer-table-lambda/src/main.tl
+(import runner.src.lib as runner)
+(import m-pointer-table-lambda.src.lib as maker)
+(define (main) : i64 (runner.run-made maker.make))
+end-file
+file m-literal/typelisp.pkg
+(package (name "m-literal") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file m-literal/src/lib.tl
+(module m-literal.src.lib)
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define saved : String "")
+(define (store [n : i64]) : i64 (set! saved "literal") n)
+(define (make) : (-> i64 i64) store)
+end-file
+file literal/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (m-literal "../m-literal")))
+end-file
+file literal/src/main.tl
+(import runner.src.lib as runner)
+(import m-literal.src.lib as maker)
+(define (main) : i64 (runner.run-made maker.make))
+end-file
+file m-chosen-arena/typelisp.pkg
+(package (name "m-chosen-arena") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file m-chosen-arena/src/lib.tl
+(module m-chosen-arena.src.lib)
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define home : arena.Arena (arena.current))
+(define saved : String "")
+(define (store [n : i64]) : i64 (set! saved (in-arena home (string.append "aaaaaaaa" "bbbbbbbb"))) n)
+(define (make) : (-> i64 i64) store)
+end-file
+file chosen-arena/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (m-chosen-arena "../m-chosen-arena")))
+end-file
+file chosen-arena/src/main.tl
+(import runner.src.lib as runner)
+(import m-chosen-arena.src.lib as maker)
+(define (main) : i64 (runner.run-made maker.make))
+end-file
+file m-scalar-pointer/typelisp.pkg
+(package (name "m-scalar-pointer") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file m-scalar-pointer/src/lib.tl
+(module m-scalar-pointer.src.lib)
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define cells : (Array i64 2) (array 0 0))
+(define (store [n : i64]) : i64 (unsafe (ptr-write! (__tl_array-data cells) n)) n)
+(define (make) : (-> i64 i64) store)
+end-file
+file scalar-pointer/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner") (m-scalar-pointer "../m-scalar-pointer")))
+end-file
+file scalar-pointer/src/main.tl
+(import runner.src.lib as runner)
+(import m-scalar-pointer.src.lib as maker)
+(define (main) : i64 (runner.run-made maker.make))
+end-file
+file own-pointer/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner")))
+end-file
+file own-pointer/src/main.tl
+(import runner.src.lib as runner)
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define cells : (Array String 2) (array "x" "x"))
+(define table : u64
+  (unsafe (ptr->int (ptr-cast (__tl_array-data cells) : (Ptr u8)))))
+(define (table-ptr) : (MutPtr String)
+  (unsafe (int->ptr table : (MutPtr String))))
+(define (store [n : i64]) : i64 (unsafe (ptr-write! (table-ptr) (string.append "aaaaaaaa" "bbbbbbbb"))) n)
+(define (main) : i64 (runner.set-hook! store) (runner.fire))
+end-file
+step global
+run build --manifest-path "{{dir}}/global/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `store` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step pointer-table
+run build --manifest-path "{{dir}}/pointer-table/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `store` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step pointer-projection
+run build --manifest-path "{{dir}}/pointer-projection/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `store` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step array-data
+run build --manifest-path "{{dir}}/array-data/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `store` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step file-chunk
+run build --manifest-path "{{dir}}/file-chunk/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `store` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step global-lambda
+run build --manifest-path "{{dir}}/global-lambda/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `<lambda m-global-lambda.src.lib 0>` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step pointer-table-lambda
+run build --manifest-path "{{dir}}/pointer-table-lambda/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `<lambda m-pointer-table-lambda.src.lib 0>` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step literal
+run run --manifest-path "{{dir}}/literal/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit 42
+step chosen-arena
+run run --manifest-path "{{dir}}/chosen-arena/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit 42
+step scalar-pointer
+run run --manifest-path "{{dir}}/scalar-pointer/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit 42
+step own-pointer
+run build --manifest-path "{{dir}}/own-pointer/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit nonzero
+stderr contains `store` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+
+case second-stdlib-root-stores
+sh if [ "{{each}}" = source ]; then CCV_route=" --no-prebuilt-stdlib"; else CCV_route=; fi
+file runner/typelisp.pkg
+(package (name "runner") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file runner/src/lib.tl
+(module runner.src.lib)
+(import stdlib.arena)
+
+(define (run-made [get : (-> (-> i64 i64))]) : i64
+  (let [g (get)] (with-arena z (g 42))))
+
+(define (scoped-writer [w : (-> i64 String i64)]) : i64
+  (with-arena z (w 0 "x")))
+
+;; Asks only about stores into a global: no argument reaches writable storage.
+(define (relay-writer [get : (-> (-> i64 String i64))]) : i64
+  (let [w (get)] (scoped-writer w)))
+
+(define hook : (-> i64 i64) (lambda ([n : i64]) : i64 n))
+
+(define (set-hook! [f : (-> i64 i64)]) : unit (set! hook f))
+
+(define (call-hook) : i64 (hook 42))
+
+(define (fire) : i64 (with-arena z (call-hook)))
+end-file
+file stores/extra.tl
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define saved : String "")
+(define (save [n : i64]) : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) n)
+(define (make-function) : (-> i64 i64) save)
+end-file
+file pointers/extra.tl
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define cells : (Array String 2) (array "x" "x"))
+(define table : u64
+  (unsafe (ptr->int (ptr-cast (__tl_array-data cells) : (Ptr u8)))))
+(define (save [n : i64]) : i64
+  (unsafe
+    (ptr-write!
+      (int->ptr table : (MutPtr String))
+      (string.append "aaaaaaaa" "bbbbbbbb")))
+  n)
+(define (make-function) : (-> i64 i64) save)
+end-file
+file writers/extra.tl
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define saved : String "")
+(define (save-text [_context : i64] [data : String]) : i64
+  (set! saved (string.append data "y"))
+  0)
+(define (make-writer) : (-> i64 String i64) save-text)
+end-file
+file lambda/extra.tl
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define saved : String "")
+(define (make-function) : (-> i64 i64)
+  (lambda ([n : i64]) : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) n))
+end-file
+file counts/extra.tl
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(define calls : i64 0)
+(define (count [n : i64]) : i64 (set! calls (+ calls n)) n)
+(define (make-function) : (-> i64 i64) count)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner")))
+end-file
+file app/src/main.tl
+(import runner.src.lib as runner)
+(import stdlib.extra as extra)
+(define (main) : i64 (runner.run-made extra.make-function))
+end-file
+file writer/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner")))
+end-file
+file writer/src/main.tl
+(import runner.src.lib as runner)
+(import stdlib.extra as extra)
+(define (main) : i64 (runner.relay-writer extra.make-writer))
+end-file
+step function
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}} --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/stores"
+exit nonzero
+stderr contains `save` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step pointer
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}} --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/pointers"
+exit nonzero
+stderr contains `save` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step lambda
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}} --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/lambda"
+exit nonzero
+stderr contains `<indirect call/lambda>` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step writer-into-global
+run build --manifest-path "{{dir}}/writer/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}} --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/writers"
+exit nonzero
+stderr contains `save-text` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step counts
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}} --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/counts"
+exit 42
+
+case shipped-stdlib-argument-store
+sh if [ "{{each}}" = source ]; then CCV_route=" --no-prebuilt-stdlib"; else CCV_route=; fi
+file runner/typelisp.pkg
+(package (name "runner") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file runner/src/lib.tl
+(module runner.src.lib)
+(import stdlib.arena)
+
+(define (run-made [get : (-> (-> i64 i64))]) : i64
+  (let [g (get)] (with-arena z (g 42))))
+
+(define (scoped-writer [w : (-> i64 String i64)]) : i64
+  (with-arena z (w 0 "x")))
+
+;; Asks only about stores into a global: no argument reaches writable storage.
+(define (relay-writer [get : (-> (-> i64 String i64))]) : i64
+  (let [w (get)] (scoped-writer w)))
+
+(define hook : (-> i64 i64) (lambda ([n : i64]) : i64 n))
+
+(define (set-hook! [f : (-> i64 i64)]) : unit (set! hook f))
+
+(define (call-hook) : i64 (hook 42))
+
+(define (fire) : i64 (with-arena z (call-hook)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (runner "../runner")))
+end-file
+file app/src/main.tl
+(import runner.src.lib as runner)
+(import stdlib.text_buf)
+(define (make-writer) : (-> i64 String i64) text_buf.format-write-capability)
+(define (main) : i64
+  (if (= (runner.relay-writer make-writer) 0) 0 42))
+end-file
+step writer-through-argument
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0{{route}}
+exit 42

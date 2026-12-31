@@ -85,7 +85,7 @@
       (__tl_make-array tli.TliDispatchDecl 0)
       (__tl_make-array tli.TliType 0)
       (__tl_make-array (__tl_dyn-array i64) 0)
-      -1
+      (__tl_make-array i64 0)
       (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
       (__tl_make-array tli.TliGeneratedRow 0)
@@ -1562,7 +1562,7 @@
         (__tl_make-array tli.TliDispatchDecl 0)
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
-        -1
+        (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
@@ -1785,7 +1785,7 @@
         (__tl_make-array tli.TliDispatchDecl 0)
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
-        -1
+        (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
@@ -2806,7 +2806,7 @@
         (__tl_make-array tli.TliDispatchDecl 0)
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
-        -1
+        (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
@@ -2830,7 +2830,7 @@
         api-dispatches
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
-        -1
+        (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
@@ -3053,19 +3053,28 @@
             (set!
               record.arena-call-sets
               (__tl_make-array (__tl_make-array 0) row))
-            (set! record.assumed-call-set 1)
+            (set! record.assumed-calls (__tl_make-array 1 1))
             (hydrate.tli-hydrate-record-call-sets!
               (&mut facts)
               (& (deref record)))))])
-    (test.assert-i64-eq facts.arena-assumed.len 3 "assumed rows")
+    (test.assert-i64-eq facts.arena-assumed.len 6 "assumed rows")
     (for [shape (iterator.range 0 3)]
-      (test.assert-true
-        (=
-          (hydrate.tli-hydrated-facts-assumes-any?
+      (let
+        [calls
+          (hydrate.tli-hydrated-facts-arena-call-set
             (& facts)
-            (array-ref facts.arena-assumed.slots shape))
-          (!= shape 0))
-        "whether the row stands for any function value"))))
+            (array-ref facts.arena-assumed.slots (* 2 shape)))]
+        (test.assert-i64-eq
+          (array-ref facts.arena-assumed.slots (+ (* 2 shape) 1))
+          1
+          "the mask is no row")
+        (test.assert-true
+          (match (hydrate.tli-hydrated-facts-arena-call-type
+            (& facts)
+            (array-ref (deref calls) (- (array-length (deref calls)) 1)))
+            [(tli.TliType.Unit) (!= shape 0)]
+            [_ (= shape 0)])
+          "whether the row stands for any function value")))))
 
 ;; A `.tli` keeps no source place, so its link rows have the zero span.
 (test

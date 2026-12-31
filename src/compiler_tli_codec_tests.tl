@@ -364,7 +364,7 @@
         (set! (array-ref row 0) 0)
         (set! (array-ref sets 0) row)
         sets)
-      0
+      (__tl_make-array 0 7)
       ;; Borrows of row 1's global across a call of set 0, and across any.
       (__tl_make-array 1 0 1 -1)
       (tli-test-write-sets reversed?)
@@ -425,7 +425,7 @@
       (__tl_make-array tli.TliDispatchDecl 0)
       (__tl_make-array tli.TliType 0)
       (__tl_make-array (__tl_dyn-array i64) 0)
-      -1
+      (__tl_make-array i64 0)
       (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
       (__tl_make-array tli.TliGeneratedRow 0)
@@ -875,6 +875,80 @@
     (tli-test-borrowed-rejects! (__tl_make-array 1 1))
     (tli-test-borrowed-rejects! (__tl_make-array 1 0 1))))
 
+;; A bundle with the call-set rows [a], [unit], [unit, a] and `last`, of which
+;; `rows` are assumed.
+(define (tli-test-assumed
+  [rows : (__tl_dyn-array i64)]
+  [last : (__tl_dyn-array i64)]) : (__tl_dyn-array u8)
+  (let
+    [bundle : tli.TliBundle (tli-test-bundle false)]
+    [module (&mut (array-ref bundle.modules 0))]
+    (set!
+      module.arena-call-types
+      (__tl_make-array
+        (tli.tli-clone-type (& (array-ref module.arena-call-types 0)))
+        (tli.TliType.Unit)))
+    (set!
+      module.arena-call-sets
+      (__tl_make-array
+        (__tl_make-array 0)
+        (__tl_make-array 1)
+        (__tl_make-array 1 0)
+        last))
+    (set! module.assumed-calls rows)
+    (codec.tli-encode-bundle (& bundle))))
+
+(define (tli-test-assumed-rejects!
+  [rows : (__tl_dyn-array i64)]
+  [last : (__tl_dyn-array i64)]) : unit
+  (let
+    [bytes (tli-test-assumed rows last)]
+    (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.OffsetOutOfRange))
+    (match (tli-test-skim (& (tli-test-owned-directory (& bytes))))
+      [(codec.TliBudgetedModuleResult.Err error)
+        (tli-test-error! (& error) (tli.TliDecodeError.OffsetOutOfRange))]
+      [_ (io.panic "skim accepted a bad assumed row")])))
+
+(test
+  tli-assumed-calls-round-trip-and-fail-closed
+  (let
+    [back : tli.TliBundle
+      (tli-test-round-trip
+        (& (tli-test-assumed (__tl_make-array 0 1 1 3 2 7) (__tl_make-array 0))))]
+    [module (& (array-ref back.modules 0))]
+    [rows (& module.assumed-calls)]
+    (test.assert-i64-eq (array-length (deref rows)) 6 "three rows")
+    (test.assert-i64-eq (array-ref (deref rows) 1) 1 "stores into a global")
+    (test.assert-i64-eq (array-ref (deref rows) 5) 7 "every store")
+    ;; The type `unit` means any function value, next to a signature too.
+    (for [row (iterator.range 1 3)]
+      (let
+        [set (& (array-ref module.arena-call-sets row))]
+        (test.assert-i64-eq (array-length (deref set)) row "entries")
+        (match (& (array-ref module.arena-call-types (array-ref (deref set) 0)))
+          [(tli.TliType.Unit) unit]
+          [_ (io.panic "the entry for any function value changed")])))
+    (test.assert-i64-eq
+      (array-length
+        (array-ref
+          (tli-test-round-trip
+            (& (tli-test-assumed (__tl_make-array i64 0) (__tl_make-array 0)))).modules
+          0).assumed-calls)
+      0
+      "no assumption")
+    ;; A row the record lacks, no question, none about globals, an unknown
+    ;; one, a row twice, rows out of order, half a pair.
+    (tli-test-assumed-rejects! (__tl_make-array 4 1) (__tl_make-array 0))
+    (tli-test-assumed-rejects! (__tl_make-array 0 0) (__tl_make-array 0))
+    (tli-test-assumed-rejects! (__tl_make-array 0 6) (__tl_make-array 0))
+    (tli-test-assumed-rejects! (__tl_make-array 0 9) (__tl_make-array 0))
+    (tli-test-assumed-rejects! (__tl_make-array 0 1 0 3) (__tl_make-array 0))
+    (tli-test-assumed-rejects! (__tl_make-array 1 1 0 3) (__tl_make-array 0))
+    (tli-test-assumed-rejects! (__tl_make-array 0 1 1) (__tl_make-array 0))
+    ;; An empty row, and one that names a type the record lacks.
+    (tli-test-assumed-rejects! (__tl_make-array 3 1) (__tl_make-array i64 0))
+    (tli-test-assumed-rejects! (__tl_make-array 0 1) (__tl_make-array 2))))
+
 ;; A row's `call-set` is on the wire only under HAS_INDIRECT_EFFECTS; -1 there
 ;; means any signature. A row the record lacks fails the decode and the skim.
 (define (tli-test-call-set [flags : i64] [set : i64]) : tli.TliBundle
@@ -924,61 +998,6 @@
         (tli-test-error! (& error) (tli.TliDecodeError.OffsetOutOfRange))]
       [(codec.TliBudgetedModuleResult.Ok _ _)
         (io.panic "skim accepted a call set its record lacks")])))
-
-;; `assumed-call-set` names a row that is not empty; the type `unit` means any
-;; function value, and stays as written, next to a named signature too.
-(define (tli-test-assumed [set : i64] [entry : i64] [entries : i64]) : tli.TliBundle
-  (let
-    [bundle : tli.TliBundle (tli-test-bundle false)]
-    [module (&mut (array-ref bundle.modules 0))]
-    [row : (__tl_dyn-array i64) (__tl_make-array i64 entries)]
-    (for [k (iterator.range 1 entries)]
-      (set! (array-ref row k) 0))
-    (when (> entries 0) (set! (array-ref row 0) entry))
-    (set!
-      module.arena-call-types
-      (__tl_make-array
-        (tli.tli-clone-type (& (array-ref module.arena-call-types 0)))
-        (tli.TliType.Unit)))
-    (set! module.arena-call-sets (__tl_make-array (__tl_make-array 0) row))
-    (set! module.assumed-call-set set)
-    bundle))
-
-(test
-  tli-assumed-call-sets-round-trip-and-fail-closed
-  (for [entries (iterator.range 1 3)]
-    (let
-      [back : tli.TliBundle
-        (tli-test-round-trip
-          (& (codec.tli-encode-bundle (& (tli-test-assumed 1 1 entries)))))]
-      [module (& (array-ref back.modules 0))]
-      [row (& (array-ref module.arena-call-sets 1))]
-      (test.assert-i64-eq module.assumed-call-set 1 "assumed row")
-      (test.assert-i64-eq (array-length (deref row)) entries "assumed entries")
-      (match (& (array-ref module.arena-call-types (array-ref (deref row) 0)))
-        [(tli.TliType.Unit) unit]
-        [_ (io.panic "the entry for any function value changed")])))
-  ;; No row; a row the record lacks; a type it lacks; an empty row.
-  (test.assert-i64-eq
-    (array-ref
-      (tli-test-round-trip
-        (& (codec.tli-encode-bundle (& (tli-test-assumed -1 1 1))))).modules
-      0).assumed-call-set
-    -1
-    "no assumption")
-  (for [bad (iterator.range 0 3)]
-    (let
-      [bytes
-        (codec.tli-encode-bundle
-          (&
-            (if (= bad 2)
-              (tli-test-assumed 1 1 0)
-              (tli-test-assumed (- 2 bad) (+ 1 bad) 1))))]
-      (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.OffsetOutOfRange))
-      (match (tli-test-skim (& (tli-test-owned-directory (& bytes))))
-        [(codec.TliBudgetedModuleResult.Err error)
-          (tli-test-error! (& error) (tli.TliDecodeError.OffsetOutOfRange))]
-        [_ (io.panic "skim accepted a bad assumed call set")]))))
 
 (test
   tli-rejects-unknown-global-access
@@ -1288,7 +1307,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v38-wire-tags-and-digests
+  tli-v39-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -1298,7 +1317,7 @@
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
     (test.assert-i64-eq (array-length wire) 439 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 38 "wire schema")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 39 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1311,7 +1330,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "446a88b4b39007cbd03a541066302c83ab16252d653b4eea39ccafdbbe942c37"
+            "217952af6ec8c3051cc4e28fa573f1d248487dc109fe3005516f7fa6054dca15"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1321,7 +1340,7 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "345f8da52799592f42a139e97650cb63fbeae7fb48243d80f66cd1458577a3d4"
+              "63f47531e454393d587ca5991726ebd9f4f957577304e14895f89d607d90a7cd"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
