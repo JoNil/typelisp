@@ -362,7 +362,11 @@
 
 (define (walk-env [state : (& CompilerSemanticWalkState)])
   (:cold) : tc.TcTypeEnv
-  (tc.TcTypeEnv state.top-env.store state.top-env.head state.top-env.abi-pad))
+  (tc.TcTypeEnv
+    state.top-env.store
+    state.top-env.head
+    state.top-env.abi-pad
+    state.top-env.body))
 
 (define (origin-cursors-reset! [state : (&mut state CompilerSemanticWalkState)])
   (:cold) : unit
