@@ -587,7 +587,9 @@
   (dump-buf OptDebugTextBufCell)
   (verify-error String)
   ;; The function whose IR the stage check knows to be SSA (`opt-verify-stage!`).
-  (ssa-function i64))
+  (ssa-function i64)
+  ;; The parameter types that calls are checked against, empty while unknown.
+  (calls OptCallSignatures))
 
 (defstruct OptInlineOwnedState
   (verify-scratch arena.Arena)
@@ -641,7 +643,8 @@
       ""
       (compiler-opt-debug-text-buf-cell-empty)
       ""
-      -1)))
+      -1
+      (opt-call-signatures-none))))
 
 ;; Developer-only optimizer observability. The CLI resets this state before
 ;; every command, so normal compilation remains silent and allocation-free at
@@ -696,7 +699,8 @@
             dump-pass
             (compiler-opt-debug-text-buf-cell-empty)
             ""
-            -1)))]
+            -1
+            (opt-call-signatures-none))))]
     [previous : CompilerOptDebugScope
       (CompilerOptDebugScope
         owned
@@ -14191,6 +14195,494 @@
     (return (opt-verify-compare-unit types stated rhs)))
   (Ok))
 
+;; --- call arguments ----------------------------------------------------------
+;;
+;; A direct call names only its callee, so its arguments are checked against the
+;; callee's own parameters. Their type codes are computed once per program. A check
+;; only reads them: it can run in a scratch arena, which would take back a row added
+;; there. A closure call carries a signature.
+;;
+;; Every stage check from lowering up to argument specialization
+;; (`opt-lga-specialize-program`) judges calls. That pass and later ones change
+;; signatures, so the table is cleared there and the stage checks after it skip
+;; direct calls. `compiler-opt-debug-finish-program-with-mode` computes the table
+;; again and judges every call of the finished program once: a call that a late pass
+;; breaks still fails the compile, but no pass is named.
+;;
+;; Not judged, for want of a stated type:
+;; - a callee that is neither in the program nor in `opt-call-helper-params`;
+;; - a call through a C function value, whose signature the call does not carry;
+;; - what a variadic C call passes after its declared parameters;
+;; - a System V C struct in registers, one or two words of a class that only
+;;   lowering knows: its words are counted;
+;; - arguments of a private SPMD helper, whose lanes its ABI alone names.
+(define opt-vty-c-struct : i64
+  63)
+(define opt-call-c : i64
+  1)
+(define opt-call-variadic : i64
+  2)
+(define opt-call-opaque : i64
+  4)
+
+;; A C extern whose declaration lists its hidden result pointer, if it has one.
+(define opt-call-storage : i64
+  8)
+
+;; Row `r` has `counts[r]` codes from `starts[r]`.
+(defstruct OptCallSignatures
+  (rows opt_i64_i64_map.Map)
+  (starts opt_dense_i64_vec.Vec)
+  (counts opt_dense_i64_vec.Vec)
+  (flags opt_dense_i64_vec.Vec)
+  (codes opt_dense_i64_vec.Vec))
+
+(define (opt-call-signatures-none) : OptCallSignatures
+  (OptCallSignatures
+    (opt_i64_i64_map.with-capacity 0)
+    (opt_dense_i64_vec.new)
+    (opt_dense_i64_vec.new)
+    (opt_dense_i64_vec.new)
+    (opt_dense_i64_vec.new)))
+
+(define (opt-call-param-code [bases : i64] [c? : bool] [ty : (& ast.AstType)]) : i64
+  (match ty
+    [(or (Region _ inner) (Invalidate _ inner))
+      (opt-call-param-code
+        bases
+        c?
+        (& (ast.ast-type-segment-bases-get bases inner)))]
+    [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _))
+      (if c?
+        opt-vty-c-struct
+        (opt-vty-of bases ty))]
+    [_ (opt-vty-of bases ty)]))
+
+;; Names `row`. Modules may declare one extern twice;
+;; declarations that disagree judge nothing.
+(define (opt-call-signatures-bind!
+  [calls : (&mut OptCallSignatures)]
+  [name : i64]
+  [row : i64]) : unit
+  (match (opt_i64_i64_map.get (& calls.rows) name)
+    [(LookupFound old)
+      (let
+        [from : i64 (array-ref calls.starts.slots old)]
+        [start : i64 (array-ref calls.starts.slots row)]
+        [count : i64 (array-ref calls.counts.slots row)]
+        [same? : bool
+          (and
+            (= (array-ref calls.counts.slots old) count)
+            (=
+              (array-ref calls.flags.slots old)
+              (array-ref calls.flags.slots row)))]
+        (when
+          same?
+          (for [at (iterator.range 0 count)]
+            (when
+              (!=
+                (opt-vty-kind (array-ref calls.codes.slots (+ from at)))
+                (opt-vty-kind (array-ref calls.codes.slots (+ start at))))
+              (set! same? false))))
+        (unless same? (set! (array-ref calls.flags.slots old) opt-call-opaque)))]
+    [(LookupMissing) (opt_i64_i64_map.insert-ref! (&mut calls.rows) name row)]))
+
+;; Ends the row whose codes start at `start`.
+(define (opt-call-signatures-close!
+  [calls : (&mut OptCallSignatures)]
+  [start : i64]
+  [flags : i64]) : i64
+  (let
+    [row : i64 (opt_dense_i64_vec.len (& calls.starts))]
+    [count : i64 (- (opt_dense_i64_vec.len (& calls.codes)) start)]
+    (opt_dense_i64_vec.push-ref! (&mut calls.starts) start)
+    (opt_dense_i64_vec.push-ref! (&mut calls.counts) count)
+    (opt_dense_i64_vec.push-ref! (&mut calls.flags) flags)
+    row))
+
+(define (opt-call-signatures-extern!
+  [calls : (&mut OptCallSignatures)]
+  [bases : i64]
+  [name : i64]
+  [ty : (& ast.AstType)]
+  [abi : (& ast.AstExternAbi)]
+  [storage : (& ir.CompilerIrReturnStorage)]) : unit
+  (match ty
+    [(or (CFunc inner _) (Region _ inner))
+      (opt-call-signatures-extern!
+        calls
+        bases
+        name
+        (& (ast.ast-type-segment-bases-get bases inner))
+        abi
+        storage)]
+    [(Func params _)
+      (let
+        [start : i64 (opt_dense_i64_vec.len (& calls.codes))]
+        [c? : bool (ast.ast-extern-abi-c? abi)]
+        [types : ast.AstTypeList
+          (match storage
+            [(Some physical)
+              (ast.ast-type-list-slice (& physical.physical-params) 0)]
+            [(None) (ast.ast-type-list-from-store bases params)])]
+        (for [at (iterator.range 0 types.len)]
+          (opt_dense_i64_vec.push-ref!
+            (&mut calls.codes)
+            (opt-call-param-code
+              bases
+              c?
+              (&
+                (ast.ast-type-segment-bases-get
+                  bases
+                  (array-ref types.slots at))))))
+        (let
+          [row : i64
+            (opt-call-signatures-close!
+              calls
+              start
+              (+
+                (if c?
+                  opt-call-c
+                  0)
+                (if (ast.ast-extern-abi-c-varargs? abi)
+                  opt-call-variadic
+                  0)
+                (match storage
+                  [(Some _) opt-call-storage]
+                  [(None) 0])))]
+          (opt-call-signatures-bind! calls name row)))]
+    [_ unit]))
+
+(define (opt-call-signatures-build
+  [bases : i64]
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [externs : (& ir.CompilerIrExternSeq)])
+  (:cold) : OptCallSignatures
+  (let
+    [calls : OptCallSignatures (opt-call-signatures-none)]
+    (for [at (iterator.range 0 externs.len)]
+      (match (ir.compiler-ir-extern-seq-borrow externs at)
+        ;; The definition of a provided or available body states its own.
+        [(Extern name _ _ ty abi _ _ provided storage body-available _ _)
+          (unless
+            (or provided body-available)
+            (opt-call-signatures-extern!
+              (&mut calls)
+              bases
+              name
+              (& ty)
+              (& abi)
+              (& storage)))]))
+    (for [at (iterator.range 0 functions.len)]
+      (match (ir.compiler-ir-function-seq-borrow functions at)
+        [(Function name params _ _ _ abi _)
+          (let
+            [start : i64 (opt_dense_i64_vec.len (& calls.codes))]
+            (for [index (iterator.range 0 params.len)]
+              (match (ir.compiler-ir-param-seq-borrow params index)
+                [(Param _ ty _)
+                  (opt_dense_i64_vec.push-ref!
+                    (&mut calls.codes)
+                    (opt-vty-of bases ty))]))
+            ;; A definition decides over a declaration of the same symbol.
+            (let
+              [row : i64
+                (opt-call-signatures-close!
+                  (&mut calls)
+                  start
+                  (match abi
+                    [(SpmdPrivate _) opt-call-opaque]
+                    [_ 0]))]
+              (opt_i64_i64_map.insert-ref! (&mut calls.rows) name row)))]))
+    calls))
+
+;; The parameters of the runtime helpers, which no program declares: `w` is an
+;; address or a 64-bit integer, `i` an i32. `?` is any other callee.
+(define (opt-call-helper-params [name : (& str)]) : String
+  (match name
+    [(or "tl_arena_current" "tl_arena_make" "tl_arena_make_small"
+         "tl_c_fn_null_abort" "tl_oob_abort" "tl_region_mark"
+         "tl_tls_current_arena_load")
+      ""]
+    [(or "tl_alloc" "tl_arena_destroy" "tl_arena_set" "tl_atomic_i32_load_ptr"
+         "tl_atomic_i64_load_ptr" "tl_region_reset" "tl_volatile_i32_load_ptr"
+         "tl_volatile_i64_load_ptr")
+      "w"]
+    [(or "tl_alloc_aligned" "tl_alloc_tail" "tl_array_zero"
+         "tl_atomic_i64_add_ptr" "tl_atomic_i64_fetch_add_ptr"
+         "tl_atomic_i64_store_ptr" "tl_volatile_i64_store_ptr")
+      "ww"]
+    [(or "tl_atomic_i32_add_ptr" "tl_atomic_i32_fetch_add_ptr"
+         "tl_atomic_i32_store_ptr" "tl_volatile_i32_store_ptr")
+      "wi"]
+    [(or "tl_atomic_i64_cas_ptr" "tl_mem_copy8_fwd" "tl_mem_copy_fwd"
+         "tl_mem_fill8" "tl_memcpy" "tl_memcpy_fresh" "tl_substring")
+      "www"]
+    ["tl_atomic_i32_cas_ptr" "wii"]
+    ["tl_string_concat" "wwww"]
+    ["tl_string_concat3" "wwwwww"]
+    ["tl_string_concat4" "wwwwwwww"]
+    ["tl_string_concat5" "wwwwwwwwww"]
+    [_ "?"]))
+
+;; Only under `--verify-ir`; every other compile keeps the empty table.
+(define (opt-call-signatures-install!
+  [bases : i64]
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]) : unit
+  (when
+    compiler-opt-debug-verify-ir
+    (set!
+      compiler-opt-owned-state.debug-state.calls
+      (opt-call-signatures-build bases functions externs))))
+
+(define (opt-call-signatures-clear!) : unit
+  (when
+    compiler-opt-debug-verify-ir
+    (set! compiler-opt-owned-state.debug-state.calls (opt-call-signatures-none))))
+
+(define (opt-call-arg [args : (& ir.CompilerIrCallArgs)] [index : i64]) : ir.CompilerIrValue
+  (match args
+    [(Nil) (Unit)]
+    [(One value) value]
+    [(Two pair)
+      (if (= index 0)
+        pair.first
+        pair.second)]
+    [(Array values) (array-ref values index)]
+    [(Sret sret) (array-ref sret.values index)]))
+
+(define (opt-call-error [callee : i64] [reason : String]) : ResultCompilerOptimizeVerify
+  (Err
+    (str_cat.str-cat
+      reason
+      " in a call to `"
+      (ir.compiler-ir-symbol-text callee)
+      "`")))
+
+(define (opt-verify-call-arg
+  [types : (& OptOperandTypes)]
+  [callee : i64]
+  [stated : i64]
+  [args : (& ir.CompilerIrCallArgs)]
+  [index : i64]) : ResultCompilerOptimizeVerify
+  (let
+    [value : ir.CompilerIrValue (opt-call-arg args index)]
+    (match (opt-verify-operand-type types stated (& value))
+      [(Ok) (Ok)]
+      [(Err reason)
+        (opt-call-error
+          callee
+          (str_cat.str-cat reason " as argument " (string.int->string index)))])))
+
+;; Whether argument `index` starts a C struct in memory, which lowering passes as
+;; its address, its size and `(Unit)`. No other C argument is `(Unit)`.
+(define (opt-call-struct?
+  [args : (& ir.CompilerIrCallArgs)]
+  [index : i64]
+  [count : i64]) : bool
+  (and
+    (< (+ index 2) count)
+    (match (opt-call-arg args (+ index 2))
+      [(Unit) true]
+      [_ false])))
+
+;; The backend passes such a struct on the stack only if its size is a literal.
+(define (opt-verify-call-struct-size
+  [callee : i64]
+  [args : (& ir.CompilerIrCallArgs)]
+  [index : i64]) : ResultCompilerOptimizeVerify
+  (match (opt-call-arg args (+ index 1))
+    [(I64 bytes)
+      (if (> bytes 0)
+        (Ok)
+        (opt-call-error
+          callee
+          "optimizer verify: a struct in memory has no size"))]
+    [_
+      (opt-call-error callee "optimizer verify: a struct in memory has no size")]))
+
+;; Whether an argument plainly has the stated type, without copying it.
+(define (opt-call-value-fits?
+  [types : (& OptOperandTypes)]
+  [stated : i64]
+  [value : (& ir.CompilerIrValue)]) : bool
+  (match value
+    [(Var var) (= (array-ref types.codes var) stated)]
+    [_ true]))
+
+(define (opt-call-arg-fits?
+  [types : (& OptOperandTypes)]
+  [stated : i64]
+  [args : (& ir.CompilerIrCallArgs)]
+  [index : i64]) : bool
+  (match args
+    [(Nil) true]
+    [(One value) (opt-call-value-fits? types stated (& value))]
+    [(Two pair)
+      (if (= index 0)
+        (opt-call-value-fits? types stated (& pair.first))
+        (opt-call-value-fits? types stated (& pair.second)))]
+    [(Array values)
+      (opt-call-value-fits? types stated (& (array-ref values index)))]
+    [(Sret sret)
+      (opt-call-value-fits? types stated (& (array-ref sret.values index)))]))
+
+(define (opt-call-count-error [callee : i64] [count : i64] [params : i64]) : ResultCompilerOptimizeVerify
+  (opt-call-error
+    callee
+    (str_cat.str-cat
+      "optimizer verify: "
+      (string.int->string count)
+      " arguments for "
+      (string.int->string params)
+      " parameters")))
+
+;; The arguments of a call of a runtime helper, or of a callee not known.
+(define (opt-verify-helper-call
+  [types : (& OptOperandTypes)]
+  [callee : i64]
+  [args : (& ir.CompilerIrCallArgs)]) : ResultCompilerOptimizeVerify
+  (let
+    [codes : String
+      (opt-call-helper-params (& (ir.compiler-ir-symbol-text callee)))]
+    [params : i64 (string.string-length codes)]
+    [count : i64 (ir.compiler-ir-call-args-count args)]
+    (when (string.eq codes "?") (return (Ok)))
+    (when (!= count params) (return (opt-call-count-error callee count params)))
+    (for [index (iterator.range 0 params)]
+      (try
+        (opt-verify-call-arg
+          types
+          callee
+          (if (= (string.char-at codes index) 'i')
+            (opt-vty-of types.bases (& (I32)))
+            0)
+          args
+          index)))
+    (Ok)))
+
+;; The arguments of a direct call against the parameters of `callee`.
+(define (opt-verify-call
+  [calls : (& OptCallSignatures)]
+  [types : (& OptOperandTypes)]
+  [callee : i64]
+  [args : (& ir.CompilerIrCallArgs)]) : ResultCompilerOptimizeVerify
+  (match (opt_i64_i64_map.get (& calls.rows) callee)
+    [(LookupMissing)
+      ;; Without a table a function of the program would pass for a helper.
+      (if (= calls.starts.len 0)
+        (Ok)
+        (opt-verify-helper-call types callee args))]
+    [(LookupFound row)
+      (let
+        [flags : i64 (array-ref calls.flags.slots row)]
+        [start : i64 (array-ref calls.starts.slots row)]
+        [params : i64 (array-ref calls.counts.slots row)]
+        [count : i64 (ir.compiler-ir-call-args-count args)]
+        [variadic? : bool (!= (bit-and flags opt-call-variadic) 0)]
+        ;; A variadic extern does not declare the result pointer its call passes.
+        [hidden : i64
+          (match args
+            [(Sret _)
+              (if (= (bit-and flags (+ opt-call-c opt-call-storage)) opt-call-c)
+                1
+                0)]
+            [_ 0])]
+        ;; Structs passed in registers, and the words they take.
+        [structs : i64 0]
+        [words : i64 (- count (+ hidden params))]
+        [at : i64 hidden]
+        (when (= flags opt-call-opaque) (return (Ok)))
+        ;; Only a C callee has structs or a variable count.
+        (when
+          (= flags 0)
+          (when
+            (!= count params)
+            (return (opt-call-count-error callee count params)))
+          (for [index (iterator.range 0 params)]
+            (let
+              [code : i64 (array-ref calls.codes.slots (+ start index))]
+              (unless
+                (opt-call-arg-fits? types code args index)
+                (try (opt-verify-call-arg types callee code args index)))))
+          (return (Ok)))
+        (for [index (iterator.range 0 params)]
+          (when
+            (= (array-ref calls.codes.slots (+ start index)) opt-vty-c-struct)
+            (+= structs 1)))
+        (+= words structs)
+        (when
+          (> structs 0)
+          (for [index (iterator.range 0 count)]
+            (when
+              (opt-call-struct? args index count)
+              (-= structs 1)
+              (-= words 3))))
+        (unless
+          (if variadic?
+            (>= count (+ hidden params))
+            (and (>= structs 0) (>= words structs) (<= words (* structs 2))))
+          (return (opt-call-count-error callee count params)))
+        (for [index (iterator.range 0 params)]
+          (let
+            [slot : i64 (+ start index)]
+            [code : i64 (array-ref calls.codes.slots slot)]
+            [struct? : bool
+              (and
+                (!= (bit-and flags opt-call-c) 0)
+                (opt-call-struct? args at count))]
+            (cond
+              [(!= code opt-vty-c-struct)
+                (try (opt-verify-call-arg types callee code args at))
+                ;; A declaration that returns a struct lists the three values.
+                (when
+                  (and
+                    struct?
+                    (< (+ index 2) params)
+                    (= (array-ref calls.codes.slots (+ slot 2)) opt-vty-unit))
+                  (try (opt-verify-call-struct-size callee args at)))
+                (+= at 1)]
+              [struct?
+                (try (opt-verify-call-arg types callee 0 args at))
+                (try (opt-verify-call-struct-size callee args at))
+                (+= at 3)]
+              [(and (not variadic?) (= words structs)) (+= at 1)]
+              [(and (not variadic?) (= words (* structs 2))) (+= at 2)]
+              ;; Which word belongs to which struct is not known.
+              [else (return (Ok))])))
+        (Ok))]))
+
+;; The arguments of a closure call against the signature it carries.
+(define (opt-verify-closure-call
+  [types : (& OptOperandTypes)]
+  [signature : (& ast.AstType)]
+  [args : (& ir.CompilerIrCallArgs)]) : ResultCompilerOptimizeVerify
+  (match signature
+    [(Func params _)
+      (let
+        [count : i64 (ast.ast-type-list-store-len types.bases params)]
+        (unless
+          (= count (ir.compiler-ir-call-args-count args))
+          (return
+            (Err
+              "optimizer verify: a closure call and its signature differ in length")))
+        (for [index (iterator.range 0 count)]
+          (let
+            [value : ir.CompilerIrValue (opt-call-arg args index)]
+            (try
+              (opt-verify-operand-type
+                types
+                (opt-vty-of
+                  types.bases
+                  (&
+                    (ast.ast-type-segment-bases-get
+                      types.bases
+                      (ast.ast-type-list-store-get types.bases params index))))
+                (& value)))))
+        (Ok))]
+    [_ (Ok)]))
+
 ;; What an instruction that `opt-verify-instr-types` does not list states for an
 ;; operand in `role`.
 (define (opt-vty-stated
@@ -14277,8 +14769,51 @@
     [(or (StorePtr ptr value ty) (StoreOwned ptr value ty))
       (try (opt-verify-operand-type types 0 ptr))
       (opt-verify-operand-type types (opt-vty-of types.bases ty) value)]
-    ;; A call does not carry its parameter types.
-    [(or (Call _ _ _ _) (TailCall _ _ _) (Syscall _ _)) (Ok)]
+    [(or (Call _ callee args _) (TailCall callee args _))
+      (opt-verify-call
+        (& compiler-opt-owned-state.debug-state.calls)
+        types
+        callee
+        args)]
+    [(CallCAbiStoreResult payload)
+      (try (opt-verify-operand-type types 0 (& payload.base)))
+      (opt-verify-call
+        (& compiler-opt-owned-state.debug-state.calls)
+        types
+        payload.name
+        (& payload.args))]
+    [(CallIndirect payload)
+      (try (opt-verify-operand-type types 0 (& payload.callee)))
+      (opt-verify-closure-call types (& payload.signature) (& payload.args))]
+    [(TailCallIndirect callee args signature)
+      (try (opt-verify-operand-type types 0 callee))
+      (opt-verify-closure-call types (& (ir-ty signature)) args)]
+    ;; The kernel reads whole registers.
+    [(Syscall _ args)
+      (for [index (iterator.range 0 (ir.compiler-ir-call-args-count args))]
+        (let
+          [value : ir.CompilerIrValue (opt-call-arg args index)]
+          (try (opt-verify-operand-type types 0 (& value)))))
+      (Ok)]
+    [(SpmdCall payload)
+      (try
+        (opt-verify-operand-type
+          types
+          (opt-vty-lanes payload.lanes opt-vty-mask)
+          (& payload.active-mask)))
+      (for [index (iterator.range 0 payload.args.len)]
+        (match (& (array-ref payload.args.slots index))
+          [(Arg class value ty)
+            (try
+              (opt-verify-operand-type
+                types
+                (match class
+                  [(Uniform) (opt-vty-of types.bases ty)]
+                  [(Varying)
+                    (opt-vty-lanes payload.lanes (opt-vty-of types.bases ty))]
+                  [(Mask) (opt-vty-lanes payload.lanes opt-vty-mask)])
+                value))]))
+      (Ok)]
     [_
       (set! uses.len 0)
       (ir.compiler-ir-instr-uses-into! instr uses)
@@ -16196,6 +16731,13 @@
   [check-dead-phis? : bool]) : ir.CompilerIrProgram
   (if compiler-opt-debug-verify-ir
     (let
+      [_calls : unit
+        (match (& program)
+          [(Program _ functions externs _)
+            (opt-call-signatures-install!
+              (ast.ast-node-pool-context-type-segment-bases pools)
+              functions
+              externs)])]
       [message : String
         (match (opt-verify-program-with-owners-mode
           pools
@@ -16204,6 +16746,7 @@
           check-dead-phis?)
           [(Ok) ""]
           [(Err verify-message) verify-message])]
+      (opt-call-signatures-clear!)
       (set! compiler-opt-owned-state.debug-state.verify-error message))
     unit)
   program)
@@ -124905,6 +125448,10 @@
         (begin
           (when
             compiler-opt-debug-verify-ir
+            (opt-call-signatures-install!
+              (ast.ast-node-pool-context-type-segment-bases request.pools)
+              (& functions)
+              (& externs))
             (opt-verify-lowered!
               (ast.ast-node-pool-context-type-segment-bases request.pools)
               (& functions)))
@@ -125196,6 +125743,8 @@
                                       (match final-pruned-globals
                                         [(Unchanged) stripped-globals]
                                         [(Filtered kept) kept])]
+                                    ;; The passes from here on change signatures.
+                                    [_calls : unit (opt-call-signatures-clear!)]
                                     [specialized-functions : ir.CompilerIrFunctionSeq
                                       (opt-lga-specialize-program
                                         type-segment-bases
