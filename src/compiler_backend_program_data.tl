@@ -2966,7 +2966,6 @@
         [(be_state.CompilerBackendTarget.Windows)
           (runtime_windows.compiler-backend-runtime-functions-for-executable
             features
-            closed
             freestanding)])]
     (if archives
       (compiler-backend-runtime-sectioned-functions target (& body))

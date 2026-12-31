@@ -1842,9 +1842,9 @@
                         (mir_obj.mir-object-unit-assemble (& mir-win) false))]
                     (test.assert-true
                       (if (= opt-lvl 1)
-                        (>= win-cnt 8)
-                        (= win-cnt 10))
-                      "Win64 -O2 routes the framed, indirect-call functions, the entry of `seven` as a value, and main through MIR")
+                        (>= win-cnt 9)
+                        (= win-cnt 11))
+                      "Win64 -O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, and the stack probe through MIR")
                     (test.assert-true
                       (string.contains (& obj-win.bytes) ".pdata")
                       "Win64 framed COFF64 must emit .pdata")
@@ -2131,8 +2131,8 @@
       [asm (& u.legacy-asm)]
       (test.assert-i64-eq
         u.fn-units.len
-        2
-        "both typed function and main emit via MIR")
+        (+ 2 i)
+        "both typed function and main emit via MIR, and the Win64 stack probe")
       (test.assert-true
         (and
           (not (string.contains asm "\nmain:\n"))

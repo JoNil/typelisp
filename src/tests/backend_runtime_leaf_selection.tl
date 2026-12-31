@@ -164,7 +164,6 @@
       [win
         (windows.compiler-backend-runtime-functions-for-executable
           (& features)
-          false
           true)]
       [full (leaf-features 31)]
       (test.assert-true
@@ -175,7 +174,6 @@
           win
           (windows.compiler-backend-runtime-functions-for-executable
             (& full)
-            false
             true))
         "Linux leaf selection preserves Windows runtime")
       (for [which (iterator.range 0 5)]
