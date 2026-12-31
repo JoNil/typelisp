@@ -2193,6 +2193,7 @@
     module
     true
     false
+    false
     decls))
 
 (define (lsp-workspace-symbol-test-candidate-name
@@ -6074,3 +6075,428 @@
                   "re-recording already admitted key raised intern-floor"))))))))
   (compiler_load.compiler-load-session-cache-disable-for-test!)
   (lsp.lsp-frame-fresh-session-reset!))
+
+(test
+  lsp-silent-swap-did-change-and-workspace-queries
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [root : String "target/lsp_silent_swap_workspace_queries"]
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    [main-src : String "(import lib)\n(define (main) : i64 (lib.bar))\n"]
+    [main-src-v2 : String "(import lib)\n(define (main) : i64 (lib.bar))\n\n"]
+    [other-src : String "(import lib.*)\n(define (main) : i64 (bar))\n"]
+    [lib-initial : String
+      "(module lib)\n(defmacro (bar) : i64 `42)\n(define (barred) : i64 42)\n"]
+    [lib-swapped : String
+      "(module lib)\n  (define (bar) : i64 42) \n(define (barrel) : i64 42)\n"]
+    [lib-func-barred : String
+      "(module lib)\n  (define (bar) : i64 42) \n(define (barred) : i64 42)\n"]
+    (lsp-freshness-test-mkdir (& root))
+    (lsp-freshness-test-write
+      (string.concat (string.copy (& root)) "/main.tl")
+      (& main-src))
+    (lsp-freshness-test-write
+      (string.concat (string.copy (& root)) "/other.tl")
+      (& other-src))
+    (lsp-freshness-test-write
+      (string.concat (string.copy (& root)) "/lib.tl")
+      (& lib-initial))
+    (let
+      [root-abs : String (lsp.lsp-normalized-absolute-path (& root))]
+      [root-uri : String (lsp.lsp-resolved-path-to-file-uri (& root-abs))]
+      [main-uri : String
+        (lsp.lsp-resolved-path-to-file-uri
+          (string.concat (string.copy (& root-abs)) "/main.tl"))]
+      [state : lvf.LspServerState (lsp-freshness-test-init-state (& root-uri))]
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-test-document-event
+            "textDocument/didOpen"
+            (& main-uri)
+            (& main-src)
+            1)
+          (& roots)
+          transport
+          job))
+      ;; Silent equal-size swap: workspace/symbol and tl/projectSearch must
+      ;; refresh open docs and rebuild declaration rows.
+      (lsp-freshness-test-write
+        (string.concat (string.copy (& root)) "/lib.tl")
+        (& lib-swapped))
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp.lsp-json-obj
+            "jsonrpc"
+            (JsonString "2.0")
+            "id"
+            (lsp.lsp-json-number 10)
+            "method"
+            (JsonString "workspace/symbol")
+            "params"
+            (lsp.lsp-json-obj "query" (JsonString "barr")))
+          (& roots)
+          transport
+          job))
+      (let
+        [sym-out : String (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (and
+            (string.contains (& sym-out) "\"name\":\"barrel\"")
+            (not (string.contains (& sym-out) "\"name\":\"barred\"")))
+          (io.panic "workspace/symbol stayed stale after silent library swap")))
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp.lsp-json-obj
+            "jsonrpc"
+            (JsonString "2.0")
+            "id"
+            (lsp.lsp-json-number 11)
+            "method"
+            (JsonString "tl/projectSearch")
+            "params"
+            (lsp.lsp-json-obj "name" (JsonString "barrel")))
+          (& roots)
+          transport
+          job))
+      (let
+        [search-out : String (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (string.contains (& search-out) "\"name\":\"barrel\"")
+          (io.panic "tl/projectSearch stayed stale after silent library swap")))
+      ;; Swap to function barred silently, then trigger didChange before
+      ;; completion so didChange refreshes changed dependency rows too.
+      (lsp-freshness-test-write
+        (string.concat (string.copy (& root)) "/lib.tl")
+        (& lib-func-barred))
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-test-document-event
+            "textDocument/didChange"
+            (& main-uri)
+            (& main-src-v2)
+            2)
+          (& roots)
+          transport
+          job))
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp.lsp-json-obj
+            "jsonrpc"
+            (JsonString "2.0")
+            "id"
+            (lsp.lsp-json-number 12)
+            "method"
+            (JsonString "textDocument/completion")
+            "params"
+            (lsp.lsp-json-obj
+              "textDocument"
+              (lsp.lsp-json-obj "uri" (JsonString (string.copy (& main-uri))))
+              "position"
+              (lsp.lsp-position 2 29)))
+          (& roots)
+          transport
+          job))
+      (let
+        [comp-out : String (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (and
+            (string.contains (& comp-out) "\"label\":\"barred\"")
+            (not (string.contains (& comp-out) "\"label\":\"barrel\"")))
+          (io.panic
+            "didChange after silent library swap left stale completion rows")))
+      (lsp.lsp-server-state-destroy! state))
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-failed-analysis-preserves-observed-disk-inputs
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [root : String "target/lsp_failed_analysis_disk_inputs"]
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    [main-partial : String
+      "(import lib.*)\n(define (main) : i64 (bar))\n(define (x) : i64 )\n"]
+    [lib-ok : String "(module lib)\n(defmacro (bar) : i64 `42)\n"]
+    [lib-arity-err : String
+      "(module lib)\n(defmacro (bar [x : i64]) : i64 `42)\n"]
+    [lib-repaired : String "(module lib)\n(define (bar) : i64 42)\n"]
+    (lsp-freshness-test-mkdir (& root))
+    (lsp-freshness-test-write
+      (string.concat (string.copy (& root)) "/main.tl")
+      (& main-partial))
+    (lsp-freshness-test-write
+      (string.concat (string.copy (& root)) "/lib.tl")
+      (& lib-ok))
+    (let
+      [root-abs : String (lsp.lsp-normalized-absolute-path (& root))]
+      [root-uri : String (lsp.lsp-resolved-path-to-file-uri (& root-abs))]
+      [main-uri : String
+        (lsp.lsp-resolved-path-to-file-uri
+          (string.concat (string.copy (& root-abs)) "/main.tl"))]
+      [lib-path : String (string.concat (string.copy (& root-abs)) "/lib.tl")]
+      ;; Direct merge sanity check: newer observation wins, missing paths stay.
+      [prev-inputs : compiler_load.CompilerLoadDiskInputs
+        (begin
+          (compiler_load.compiler-load-disk-observer-begin!)
+          (compiler_load.compiler-load-disk-observer-note-absent!
+            (string.concat (string.copy (& root-abs)) "/keep_absent.tl"))
+          (compiler_load.compiler-load-disk-observer-note-present!
+            (& lib-path)
+            (compiler_load.compiler-load-disk-fingerprint-text (& lib-ok)))
+          (compiler_load.compiler-load-disk-observer-take-into-current!))]
+      [newer-inputs : compiler_load.CompilerLoadDiskInputs
+        (begin
+          (compiler_load.compiler-load-disk-observer-begin!)
+          (compiler_load.compiler-load-disk-observer-note-unreadable!
+            (& lib-path))
+          (compiler_load.compiler-load-disk-observer-take-into-current!))]
+      [merged : compiler_load.CompilerLoadDiskInputs
+        (compiler_load.compiler-load-disk-inputs-merge
+          (& prev-inputs)
+          (& newer-inputs))]
+      (unless
+        (and
+          (= merged.len 2)
+          (compiler_load.compiler-load-disk-inputs-contains-path?
+            (& merged)
+            (& lib-path))
+          (compiler_load.compiler-load-disk-inputs-contains-path?
+            (& merged)
+            (string.concat (string.copy (& root-abs)) "/keep_absent.tl"))
+          (compiler_load.compiler-load-disk-inputs-changed? (& merged)))
+        (io.panic
+          "disk-inputs merge did not preserve paths or unreadable state"))
+      (let
+        [state : lvf.LspServerState
+          (lsp-freshness-test-init-state (& root-uri))]
+        (set!
+          state
+          (lsp-freshness-test-deliver-with-roots
+            state
+            (lsp-test-document-event
+              "textDocument/didOpen"
+              (& main-uri)
+              (& main-partial)
+              1)
+            (& roots)
+            transport
+            job))
+        ;; Break arity in lib.tl: check fails with E0502 (semantic-present=false).
+        (lsp-freshness-test-write
+          (string.concat (string.copy (& root)) "/lib.tl")
+          (& lib-arity-err))
+        (set!
+          state
+          (lsp-freshness-test-deliver-with-roots
+            state
+            (lsp.lsp-json-obj
+              "jsonrpc"
+              (JsonString "2.0")
+              "id"
+              (lsp.lsp-json-number 20)
+              "method"
+              (JsonString "tl/check")
+              "params"
+              (lsp.lsp-json-obj
+                "textDocument"
+                (lsp.lsp-json-obj "uri" (JsonString (string.copy (& main-uri))))))
+            (& roots)
+            transport
+            job))
+        (let
+          [broken-out : String (lsp.lsp-frame-memory-copy-stdout)]
+          (unless
+            (string.contains (& broken-out) "macro call has too few arguments")
+            (io.panic "expected macro arity failure on broken lib.tl")))
+        ;; Repair lib.tl without editing main.tl: preserved disk-inputs must
+        ;; trigger refresh so E0502 clears and definition resolves to lib.tl.
+        (lsp-freshness-test-write
+          (string.concat (string.copy (& root)) "/lib.tl")
+          (& lib-repaired))
+        (set!
+          state
+          (lsp-freshness-test-deliver-with-roots
+            state
+            (lsp.lsp-json-obj
+              "jsonrpc"
+              (JsonString "2.0")
+              "id"
+              (lsp.lsp-json-number 21)
+              "method"
+              (JsonString "tl/check")
+              "params"
+              (lsp.lsp-json-obj
+                "textDocument"
+                (lsp.lsp-json-obj "uri" (JsonString (string.copy (& main-uri))))))
+            (& roots)
+            transport
+            job))
+        (let
+          [repaired-check : String (lsp.lsp-frame-memory-copy-stdout)]
+          (unless
+            (and
+              (string.contains
+                (& repaired-check)
+                "malformed function definition")
+              (not
+                (string.contains
+                  (& repaired-check)
+                  "macro call has too few arguments")))
+            (io.panic
+              "arity repair after failed analysis kept stale E0502 diagnostic")))
+        (set!
+          state
+          (lsp-freshness-test-deliver-with-roots
+            state
+            (lsp.lsp-json-obj
+              "jsonrpc"
+              (JsonString "2.0")
+              "id"
+              (lsp.lsp-json-number 22)
+              "method"
+              (JsonString "textDocument/definition")
+              "params"
+              (lsp.lsp-json-obj
+                "textDocument"
+                (lsp.lsp-json-obj "uri" (JsonString (string.copy (& main-uri))))
+                "position"
+                (lsp.lsp-position 2 23)))
+            (& roots)
+            transport
+            job))
+        (let
+          [def-out : String (lsp.lsp-frame-memory-copy-stdout)]
+          (unless
+            (string.contains (& def-out) "lib.tl")
+            (io.panic "definition did not recover after arity repair")))
+        (lsp.lsp-server-state-destroy! state)))
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-optional-tlsd-dictionary-creation-and-removal
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [root : String "target/lsp_optional_tlsd_refresh"]
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    [main-src : String "(import lib.*)\n(define (main) : i64 (bar))\n"]
+    [lib-src : String
+      "(module lib)\n(include-str-lzss resource \"data.tl\")\n(defmacro (bar) : i64 `42)\n"]
+    [dict-dir : String (string.concat (string.copy (& root)) "/lib.tlsd")]
+    (lsp-freshness-test-mkdir (& root))
+    (let
+      [_rm (fs.try-remove-dir-if-exists (& dict-dir))]
+      unit)
+    (lsp-freshness-test-write
+      (string.concat (string.copy (& root)) "/main.tl")
+      (& main-src))
+    (lsp-freshness-test-write
+      (string.concat (string.copy (& root)) "/lib.tl")
+      (& lib-src))
+    (lsp-freshness-test-write
+      (string.concat (string.copy (& root)) "/data.tl")
+      "(define (payload) : i64 42)\n")
+    (let
+      [root-abs : String (lsp.lsp-normalized-absolute-path (& root))]
+      [root-uri : String (lsp.lsp-resolved-path-to-file-uri (& root-abs))]
+      [main-uri : String
+        (lsp.lsp-resolved-path-to-file-uri
+          (string.concat (string.copy (& root-abs)) "/main.tl"))]
+      [state : lvf.LspServerState (lsp-freshness-test-init-state (& root-uri))]
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp-test-document-event
+            "textDocument/didOpen"
+            (& main-uri)
+            (& main-src)
+            1)
+          (& roots)
+          transport
+          job))
+      ;; Creating an unreadable directory at optional lib.tlsd must invalidate
+      ;; warm state and fail tl/check with E0302.
+      (lsp-freshness-test-mkdir (& dict-dir))
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp.lsp-json-obj
+            "jsonrpc"
+            (JsonString "2.0")
+            "id"
+            (lsp.lsp-json-number 30)
+            "method"
+            (JsonString "tl/check")
+            "params"
+            (lsp.lsp-json-obj
+              "textDocument"
+              (lsp.lsp-json-obj "uri" (JsonString (string.copy (& main-uri))))))
+          (& roots)
+          transport
+          job))
+      (let
+        [err-out : String (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (and
+            (string.contains (& err-out) "\"success\":false")
+            (string.contains (& err-out) "E0302"))
+          (io.panic
+            "creating directory at optional lib.tlsd did not fail tl/check")))
+      ;; Removing the directory must restore a clean tl/check without editing
+      ;; main.tl.
+      (let
+        [_rm (fs.try-remove-dir-if-exists (& dict-dir))]
+        unit)
+      (set!
+        state
+        (lsp-freshness-test-deliver-with-roots
+          state
+          (lsp.lsp-json-obj
+            "jsonrpc"
+            (JsonString "2.0")
+            "id"
+            (lsp.lsp-json-number 31)
+            "method"
+            (JsonString "tl/check")
+            "params"
+            (lsp.lsp-json-obj
+              "textDocument"
+              (lsp.lsp-json-obj "uri" (JsonString (string.copy (& main-uri))))))
+          (& roots)
+          transport
+          job))
+      (let
+        [ok-out : String (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (string.contains (& ok-out) "\"success\":true")
+          (io.panic "removing lib.tlsd directory did not restore tl/check")))
+      (lsp.lsp-server-state-destroy! state))
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))

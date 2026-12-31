@@ -16648,6 +16648,7 @@
 (define (reg-ch-arg-hints!
   [ch : (&mut ch CompilerRegCallHoleOcc)]
   [abi : cabi.CompilerRegTargetAbi]
+  [name : i64]
   [args : (& ir.CompilerIrCallArgs)]) : unit
   (match args
     [(Nil) unit]
@@ -16663,10 +16664,30 @@
           (let
             [m : i64 0]
             [n : i64 (array-length vals)]
-            (for [ai (iterator.range 0 n)]
-              (set! m (bit-or m (reg-ch-arg-bit abi ai))))
-            (for [ai (iterator.range 0 n)]
-              (reg-ch-mark-arg! ch abi (& (array-ref vals ai)) ai m)))]
+            [in-regs : i64 n]
+            [internal? : bool
+              (cabi.compiler-abi-internal?
+                (compiler-reg-direct-call-convention name))]
+            [i : i64 0]
+            [ai : i64 0]
+            ;; A C struct in memory, three values, takes no register.
+            (unless
+              internal?
+              (for [index (iterator.range 0 n)]
+                (when
+                  (> (ir.compiler-ir-call-args-c-memory-size args index) 0)
+                  (-= in-regs 3))))
+            (for [reg (iterator.range 0 in-regs)]
+              (set! m (bit-or m (reg-ch-arg-bit abi reg))))
+            (while (< i n)
+              (if (and
+                (not internal?)
+                (> (ir.compiler-ir-call-args-c-memory-size args i) 0))
+                (+= i 3)
+                (begin
+                  (reg-ch-mark-arg! ch abi (& (array-ref vals i)) ai m)
+                  (+= i 1)
+                  (+= ai 1)))))]
         [(None) unit])]))
 
 (define (reg-ch-edge!
@@ -17669,14 +17690,14 @@
             (let
               [ins (ir.compiler-ir-instr-seq-borrow instrs ii)]
               (match ins
-                [(Call d _ args _)
+                [(Call d name args _)
                   (when
                     (and (>= d 0) (< d vars))
                     (set!
                       (array-ref ch.rhint d)
                       (bit-or (array-ref ch.rhint d) 1)))
-                  (reg-ch-arg-hints! ch abi args)]
-                [(TailCall _ args _) (reg-ch-arg-hints! ch abi args)]
+                  (reg-ch-arg-hints! ch abi name args)]
+                [(TailCall name args _) (reg-ch-arg-hints! ch abi name args)]
                 [(or (CallIndirect _) (CallIndirectC _))
                   (let
                     [d : i64 (ir.compiler-ir-instr-dst ins)]
@@ -28048,22 +28069,32 @@
         [(Some values)
           (let
             [i : i64 0]
-            (while (and
-              (< i (array-length values))
-              (compiler-reg-arg-pref-one!
-                target-abi
-                type-segment-bases
-                types
-                representations
-                convention
-                pool
-                (& (array-ref values i))
-                (+ start i)
-                prefs
-                parents
-                record?
-                log))
-              (+= i 1)))]
+            [pos : i64 start]
+            [internal? : bool (cabi.compiler-abi-internal? convention)]
+            (while (< i (array-length values))
+              (if (and
+                (not internal?)
+                (> (ir.compiler-ir-call-args-c-memory-size args i) 0))
+                ;; A C struct in memory takes no register.
+                (+= i 3)
+                (begin
+                  (unless
+                    (compiler-reg-arg-pref-one!
+                      target-abi
+                      type-segment-bases
+                      types
+                      representations
+                      convention
+                      pool
+                      (& (array-ref values i))
+                      pos
+                      prefs
+                      parents
+                      record?
+                      log)
+                    (return unit))
+                  (+= i 1)
+                  (+= pos 1)))))]
         [(None) unit])]))
 
 (define (compiler-reg-arg-pref-args!
