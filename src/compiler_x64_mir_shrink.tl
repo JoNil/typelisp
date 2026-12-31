@@ -241,7 +241,7 @@
             1))))
     (for [i (iterator.range 0 items.len)]
       (match (& (array-ref items.slots i))
-        [(WordSymbol name _ _)
+        [(or (WordSymbol name _ _) (WordDiff name _ _))
           (shrink_map.insert-ref! (&mut taken) (sym-hash name) 1)]
         [(Alias name base _)
           (shrink_map.insert-ref! (&mut taken) (sym-hash name) 1)
@@ -503,11 +503,12 @@
         [fu (& (array-ref view.units.slots f))]
         (when
           ;; A debug function owns the line and call-frame rows of its code,
-          ;; and crypto functions keep their own epilogues.
+          ;; and crypto functions and copy thunks keep their own epilogues.
           (and
             (not fu.function-section)
             (< fu.debug-fn 0)
             (not (crypto-symbol? (& fu.symbol)))
+            (not (mir_obj.mir-copy-thunk? (& fu.symbol)))
             (or (= view.fold.len 0) (< (array-ref view.fold.slots f) 0)))
           (for [b (iterator.range 0 fu.block-count)]
             (let
