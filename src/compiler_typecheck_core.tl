@@ -140585,12 +140585,20 @@
           generation))
       (= (array-ref control 13) (tc-lazy-import-stub-count-for-state state)))))
 
+(define (macro-alias-cache-ready? [job : TcJobState]) : bool
+  (and
+    (>
+      (tc-macro-state-slot-address
+        (tc-job-state-macro-state job)
+        tc-macro-state-slot-import-index)
+      0)
+    (macro-alias-cache-segmented-current? job)))
+
 (define (macro-alias-cache-patchable? [job : TcJobState]) : bool
   (let
     [st (tc-job-state-macro-state job)]
     (and
-      (> (tc-macro-state-slot-address st tc-macro-state-slot-import-index) 0)
-      (macro-alias-cache-segmented-current? job)
+      (macro-alias-cache-ready? job)
       (= (tc-macro-import-index-control st 6) 1)
       (< (* (tc-macro-import-index-control st 0) 2) 16384))))
 
@@ -140636,8 +140644,12 @@
     [event-count : i64 (/ (array-length aliases) 3)]
     [cur-module-id : i64 module-id]
     [replaced? : bool (< replaced-alias 0)]
+    ;; An incomplete table keeps its obligation to scan for what it lacks, so
+    ;; it outlives a splice without aliases but takes no new ones.
     (unless
-      (and (!= replaced-alias -2) (macro-alias-cache-patchable? job))
+      (if (and (= replaced-alias -1) (= event-count 0))
+        (macro-alias-cache-ready? job)
+        (and (!= replaced-alias -2) (macro-alias-cache-patchable? job)))
       (return false))
     (for [event (iterator.range 0 event-count)]
       (let
