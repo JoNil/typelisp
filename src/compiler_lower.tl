@@ -2397,9 +2397,9 @@
   (serialized-range-mask i64)
   (serialized-remaining i64)
   (serialized-gang LowerSpmdLaneGang)
-  ;; Whether an instruction emitted after a terminator opened a block nothing
-  ;; branches to (`lower-state-leave-terminated-block!`): building the
-  ;; function's blocks then drops the unreachable ones.
+  ;; Whether lowering opened a block nothing branches to
+  ;; (`lower-state-open-dead-block`): building the function's blocks then drops
+  ;; the unreachable ones.
   (dead-blocks? bool)
   (terminated? bool)
   ;; The words of the function's frame objects.
@@ -16656,13 +16656,19 @@
 ;; blocks control cannot reach, so none of it reaches a pass or a backend.
 (define (lower-state-leave-terminated-block! [state : LowerState])
   (:cold) : unit
+  (match (lower-state-fresh-label state "exit_dead")
+    [(Label labeled label)
+      (lower-state-open-dead-block labeled label)
+      unit]))
+
+;; Continues in block `label`, which nothing branches to: the block after a
+;; terminator, or the join of an `if` or `match` whose every arm leaves.
+(define (lower-state-open-dead-block [state : LowerState] [label : i64])
+  (:cold) : LowerState
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    (match (lower-state-fresh-label state "exit_dead")
-      [(Label labeled label)
-        (let
-          [_opened : LowerState (lower-state-finish-block labeled label)]
-          (__tl-project-set-field (__tl-box-place data) dead-blocks? true))])))
+    (__tl-project-set-field (__tl-box-place data) dead-blocks? true)
+    (lower-state-finish-block state label)))
 
 (define (lower-state-emit [state : LowerState] [instr : ir.CompilerIrInstr]) : LowerState
   (let
@@ -16855,26 +16861,15 @@
 (define (lower-state-build-blocks [state : LowerState]) : ir.CompilerIrBlockBuilder
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    [current-instrs : ir.CompilerIrInstrBuilder
-      (replace!
-        (deref data).current-instrs
-        (ir.compiler-ir-instr-builder-with-capacity 0))]
-    [current-block : ir.CompilerIrBlock
-      (Block
-        (__tl-project-field (__tl-box-place data) current-label)
-        (ir.compiler-ir-instr-builder-to-seq current-instrs))]
-    (__tl-project-set-field (__tl-box-place data) terminated? false)
-    (ir.compiler-ir-block-builder-push!
-      (&mut (__tl-project-field (__tl-box-place data) blocks))
-      current-block)
+    (lower-state-finish-block state (lower-state-current-label state))
     (let
-      [next-blocks : ir.CompilerIrBlockBuilder
+      [blocks : ir.CompilerIrBlockBuilder
         (replace!
           (deref data).blocks
           (ir.compiler-ir-block-builder-with-capacity 0))]
       (if (__tl-project-field (__tl-box-place data) dead-blocks?)
-        (lower-reachable-blocks next-blocks)
-        next-blocks))))
+        (lower-reachable-blocks blocks)
+        blocks))))
 
 ;; Marks the block labelled `label` reached and queues it, once; returns the
 ;; new queue length.
@@ -16943,9 +16938,7 @@
               (ir.CompilerIrInstr.Phi phi-dst phi-inputs phi-ty)))))
       (set! (deref block) (Block label instrs))]))
 
-;; The blocks control reaches from the entry (the first), in order. A block's
-;; successors are its branch targets and, when it does not end in a
-;; terminator, the next block (`ir.compiler-ir-instr-terminator?`). A dropped
+;; The blocks control reaches from the entry (the first), in order. A dropped
 ;; block is never a phi's predecessor.
 (define (lower-reachable-blocks [blocks : ir.CompilerIrBlockBuilder]) : ir.CompilerIrBlockBuilder
   (when (<= blocks.len 1) (return blocks))
@@ -16975,7 +16968,6 @@
       (match (& (array-ref blocks.slots (array-ref pending top)))
         [(Block _ instrs)
           (let
-            [at : i64 (array-ref pending top)]
             [step : i64 0]
             (while (< step instrs.len)
               (match (& (array-ref instrs.slots step))
@@ -17032,19 +17024,7 @@
                               label))])
                       (set! slot (+ slot 1))))]
                 [_ unit])
-              (set! step (+ step 1)))
-            (when
-              (and
-                (< (+ at 1) count)
-                (not (array-ref reached (+ at 1)))
-                (or
-                  (= instrs.len 0)
-                  (not
-                    (ir.compiler-ir-instr-terminator?
-                      (& (array-ref instrs.slots (- instrs.len 1)))))))
-              (set! (array-ref reached (+ at 1)) true)
-              (set! (array-ref pending top) (+ at 1))
-              (set! top (+ top 1))))]))
+              (set! step (+ step 1))))]))
     (set! index 0)
     (while (< index count)
       (when (array-ref reached index) (set! kept (+ kept 1)))
@@ -42015,18 +41995,11 @@
                     ;; shadow-aware classifier so generated declarations do
                     ;; not lower slice-view as an ordinary external call.
                     [slice-call-kind : tc_core.TcSliceViewCallKind
-                      (if cis.intern-macro-global-runtime-owned?
-                        (tc_core.tc-slice-view-call-kind-for-head
-                          scope.ctx
-                          scope.type-env
-                          raw-name
-                          source-id
-                          (lower-context-intern-str scope.ctx source-id))
-                        (tc_core.tc-slice-view-call-kind-name
-                          scope.ctx
-                          scope.type-env
-                          source-id
-                          (& (lower-context-intern-str scope.ctx source-id))))]
+                      (tc_core.tc-slice-view-call-kind-name
+                        scope.ctx
+                        scope.type-env
+                        raw-name
+                        (& (lower-context-intern-str scope.ctx source-id)))]
                     [atomic-symbol : String
                       (lower-atomic-call-symbol
                         (lower-state-owner state)
@@ -50241,7 +50214,8 @@
   [expr-ty : ast.AstType]) : ResultLowerExpr
   (if (tc_core.tc-never-type? then-ty)
     (if (tc_core.tc-never-type? else-ty)
-      (Ok (Expr (lower-state-finish-block else-state merge-label) Unit (Never)))
+      (Ok
+        (Expr (lower-state-open-dead-block else-state merge-label) Unit (Never)))
       (lower-if-single-merge else-state else-value merge-label expr-ty))
     (if (tc_core.tc-never-type? else-ty)
       (Ok
@@ -72075,27 +72049,27 @@
   [merge-label : i64]
   [expr-ty : ast.AstType]
   [phi-inputs : ir.CompilerIrPhiInputSeq]) : ResultLowerExpr
+  (when
+    (lower-phi-input-seq-empty? (& phi-inputs))
+    (return
+      (Ok (Expr (lower-state-open-dead-block state merge-label) Unit (Never)))))
   (let
     [merge-start : LowerState (lower-state-finish-block state merge-label)]
     [expr-ir-ty : ast.AstType
       (lower-one-word-register-storage-type ctx expr-ty)]
-    (if (lower-phi-input-seq-empty? (& phi-inputs))
-      (Ok (Expr merge-start Unit (Never)))
-      (match (& expr-ty)
-        [(Unit) (Ok (Expr merge-start Unit expr-ty))]
-        [_
-          (match (lower-state-alloc-var merge-start)
-            [(Alloc allocated var-id)
-              (when
-                (lower-inline-aggregate-abi-copy-needed? ctx (& expr-ty))
-                (lower-state-storage-note-phi! allocated var-id (& phi-inputs)))
-              (Ok
-                (Expr
-                  (lower-state-emit
-                    allocated
-                    (Phi var-id phi-inputs expr-ir-ty))
-                  (Var var-id)
-                  expr-ty))])]))))
+    (match (& expr-ty)
+      [(Unit) (Ok (Expr merge-start Unit expr-ty))]
+      [_
+        (match (lower-state-alloc-var merge-start)
+          [(Alloc allocated var-id)
+            (when
+              (lower-inline-aggregate-abi-copy-needed? ctx (& expr-ty))
+              (lower-state-storage-note-phi! allocated var-id (& phi-inputs)))
+            (Ok
+              (Expr
+                (lower-state-emit allocated (Phi var-id phi-inputs expr-ir-ty))
+                (Var var-id)
+                expr-ty))])])))
 
 (define (lower-tail-call-var-unshadowed?
   [env : sym_i64_env.SymI64Env]
@@ -72222,7 +72196,9 @@
     [(LowerMatchCont.Place merge-label expr-ty reachable?)
       (ResultLowerExpr.Ok
         (LowerExpr.Expr
-          (lower-state-finish-block body-state merge-label)
+          (if reachable?
+            (lower-state-finish-block body-state merge-label)
+            (lower-state-open-dead-block body-state merge-label))
           ir.CompilerIrValue.Unit
           (if reachable?
             expr-ty
@@ -74688,6 +74664,52 @@
         [_ false])]
     [(Err _) false]))
 
+;; Whether an ordinary call of `name`, whose declaration has the key `key`, may
+;; be inline code: a builtin's, an atomic, a float bitcast or a fused
+;; multiply-add. `lower-call` chooses it by the same tests.
+(define (lower-call-inline-target?
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [name : i64]
+  [key : i64]) : bool
+  (let
+    [key-text : String (tc_core.tc-env-key-name-text key)]
+    (or
+      (tc_core.tc-call-head-builtin?
+        scope.ctx
+        (tc_core.tc-call-head-binding scope.ctx scope.type-env name)
+        (tc_core.macro-hygiene-global-source-name-id-or
+          (tc_core.tc-context-structural-session scope.ctx)
+          name
+          name))
+      (>
+        (string.string-length
+          (lower-atomic-call-symbol (lower-state-owner state) scope.ctx key))
+        0)
+      (lower-float-bitcast-public-target? scope.ctx key-text)
+      (and
+        (lower-mode-fma? (lower-state-mode state))
+        (lower-float-mul-add-public-target? scope.ctx key-text)))))
+
+;; Whether the call head `name`, a macro template's or an imported name, denotes
+;; a function this program compiles. A prebuilt module's function is an extern:
+;; the backend never jumps to one, so its call stays an ordinary call. So does a
+;; call that may be inline code, which a tail call would lose.
+(define (lower-tail-call-declared-define?
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [name : i64]) : bool
+  (let
+    [key : i64 (tc_core.tc-call-head-key scope.ctx scope.type-env name)]
+    [handle : i64 (tc_core.tc-call-head-key-handle scope.ctx name key)]
+    (and
+      (>= handle 0)
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-function-define))
+      (not (lower-call-inline-target? scope state name key)))))
+
 (define (lower-tail-call-direct-supported?
   [scope : LowerExprScope]
   [state : LowerState]
@@ -74707,7 +74729,9 @@
       false]
     [(lower-tail-call-direct-structural-param? scope state name) false]
     [(lower-tail-call-self-target? state name) true]
-    [(lower-symbol-function-define-id? scope.ctx name)
+    [(or
+        (lower-symbol-function-define-id? scope.ctx name)
+        (lower-tail-call-declared-define? scope state name))
       (match (lower-scope-lookup-type-id scope state name)
         [(Ok fn-ty)
           (match (tc_core.tc-type-strip-region
