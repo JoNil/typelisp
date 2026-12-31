@@ -2355,6 +2355,11 @@
   (masked-load-cache LowerMaybeMaskedLoadCache)
   ;; Attached only while lowering one masked vector loop and its vector tail.
   (masked-preheader-cache LowerMaybeMaskedPreheaderCache)
+  ;; The varying enum lanes read so far, each from the address of its lane 0. That
+  ;; variable is all a masked local or expression value holds of them
+  ;; (`lower-enum-lanes-get`). Never emptied: each function has its own state, which
+  ;; gives no variable number twice.
+  (enum-lanes (__tl_dyn-array checked.CheckedAccess))
   ;; Variables that hold the address of a pattern binding: 1 for deferred
   ;; Copy reads, 2 for a view whose reads, writes and loans use the address.
   (pattern-places (__tl_dyn-array i64))
@@ -2528,6 +2533,7 @@
           (lower-id-set-empty)
           (No)
           (No)
+          (__tl_make-array checked.CheckedAccess 0)
           (__tl_make-array i64 0)
           -1
           0
@@ -2768,7 +2774,7 @@
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum LowerMaskedEnumSource
-  (Source LowerState ir.CompilerIrValue ast.AstType))
+  (Source LowerState checked.CheckedAccess ast.AstType))
 
 (defenum ResultLowerMaskedEnumSource
   (:must-use)
@@ -21787,41 +21793,15 @@
                         (& idx-ty)
                         index-id))
                       [(Expr idx-state idx-value idx-value-ty)
-                        (match (match (& resolved-container)
-                          [(Slice _)
-                            (lower-slice-element-addr
-                              scope.ctx
-                              idx-state
-                              arr-value
-                              arr-ty
-                              idx-value
-                              idx-value-ty
-                              (& elem-type))]
-                          [(DynArray _)
-                            (lower-array-element-addr
-                              scope.ctx
-                              idx-state
-                              arr-value
-                              idx-value
-                              (& idx-value-ty)
-                              (& elem-type))]
-                          [(Array _ elem-count)
-                            (lower-fixed-array-element-addr
-                              scope.ctx
-                              idx-state
-                              arr-value
-                              idx-value
-                              idx-value-ty
-                              (& elem-type)
-                              elem-count)]
-                          [_
-                            (lower-array-element-addr
-                              scope.ctx
-                              idx-state
-                              arr-value
-                              idx-value
-                              (& idx-value-ty)
-                              (& elem-type))])
+                        (match (try
+                          (lower-container-element-addr
+                            scope.ctx
+                            idx-state
+                            arr-value
+                            (& resolved-container)
+                            idx-value
+                            (& idx-value-ty)
+                            (& elem-type)))
                           [(Expr addr-state elem-ptr _)
                             (Ok
                               (lower-borrow-place-slot-reference
@@ -33135,14 +33115,14 @@
               [(Expr rs right _)
                 (lower-state-emit rs (Mov index (I64 0) (I64)))
                 (lower-row-origin-close rs (Jump body) body)
-                (match (lower-emit-elem-addr-gep
+                (match (lower-emit-raw-elem-addr-gep
                   comparison.ctx
                   rs
                   (& left)
                   (& (Var index))
                   (& elem))
                   [(Expr lbase lp _)
-                    (match (lower-emit-elem-addr-gep
+                    (match (lower-emit-raw-elem-addr-gep
                       comparison.ctx
                       lbase
                       (& right)
@@ -34524,7 +34504,7 @@
                           offset-value
                           offset-ty)
                           [(Expr wide-state wide-offset _)
-                            (match (lower-emit-elem-addr-gep
+                            (match (lower-emit-raw-elem-addr-gep
                               scope.ctx
                               wide-state
                               ptr-value
@@ -35627,7 +35607,12 @@
     ;; later as part of its ordinary value store.
     [address : LowerExpr
       (if (and store.dynamic? (> store.elem-size 0))
-        (lower-emit-elem-addr-gep store.ctx state base (& (I64 index)) elem-ty)
+        (lower-emit-raw-elem-addr-gep
+          store.ctx
+          state
+          base
+          (& (I64 index))
+          elem-ty)
         (Expr state (deref base) (U64)))]
     (match address
       [(Expr addressed pointer _)
@@ -36252,7 +36237,7 @@
                                 copy-label)))])])])])])]
     (if (= (lower-type-size ctx elem-ty) 0)
       (Ok (lower-slice-view-pack checked-start src-ptr len-value result-ty))
-      (match (lower-emit-elem-addr-gep
+      (match (lower-emit-raw-elem-addr-gep
         ctx
         checked-start
         src-ptr
@@ -36437,7 +36422,7 @@
                                 remaining
                                 half-ty
                                 result-ty)
-                              (match (lower-emit-elem-addr-gep
+                              (match (lower-emit-raw-elem-addr-gep
                                 ctx
                                 remaining-state
                                 (& src-ptr)
@@ -42879,11 +42864,12 @@
         bounds-ok-state
         (BoundsCheck index length bounds-ok-label))]))
 
-;; Address an array element, striding by the element's full inline
-;; size. Memory aggregates use a byte-offset GEP so fixed arrays, structs, and
+;; The address of an array element, without a bounds check: the caller has checked
+;; the index, made it itself, or lowers unsafe code. It strides by the element's full
+;; inline size. Memory aggregates use a byte-offset GEP so fixed arrays, structs, and
 ;; enums use their real layout size instead of an address-sized backend scale.
 ;; Scalars and pointer-slot handles keep the type-scaled GEP.
-(define (lower-emit-elem-addr-gep
+(define (lower-emit-raw-elem-addr-gep
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [base : (& ir.CompilerIrValue)]
@@ -42899,24 +42885,6 @@
       [(Expr mul-state byte-off _)
         (lower-emit-gep mul-state base byte-off (& (U8)))])
     (lower-emit-gep state base (deref idx-off) elem-ty)))
-
-;; Tail of `lower-array-element-addr`: after the explicit bounds check, load the
-;; buffer pointer (fat offset 0, an `ElemPtr`) and Gep it by the index to
-;; the element address (striding by the real inline element size).
-(define (lower-array-element-addr-finish
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [arr-value : ir.CompilerIrValue]
-  [idx-off : ir.CompilerIrValue]
-  [elem-ty : (& ast.AstType)]) : LowerExpr
-  (match (lower-emit-gep state arr-value (I64 0) (& (I64)))
-    [(Expr buf-gep-state buf-gep _)
-      (match (lower-emit-load
-        buf-gep-state
-        buf-gep
-        (& (lower-elem-ptr-type ctx elem-ty)))
-        [(Expr buf-state buf-val _)
-          (lower-emit-elem-addr-gep ctx buf-state buf-val idx-off elem-ty)])]))
 
 ;; Compute the address of element `idx-value` in dynamic array `arr-value`,
 ;; emitting an unsigned bounds check (negative indices wrap large and also
@@ -42935,51 +42903,103 @@
           (match (lower-emit-gep s2 (& arr-value) (I64 1) (& (I64)))
             [(Expr s3 len-gep _)
               (match (lower-emit-load s3 len-gep (& (I64)))
-                [(Expr s4 len-val _)
-                  (match (lower-emit-bounds-operand s4 len-val (& (I64)))
-                    [(Expr s5 len-u _)
-                      (lower-array-element-addr-finish
-                        ctx
-                        (lower-emit-bounds-check s5 idx-u len-u)
-                        arr-value
-                        idx-off
-                        elem-ty)])])])])]))
+                [(Expr s4 length _)
+                  (match (lower-emit-gep
+                    (lower-emit-bounds-check s4 idx-u length)
+                    arr-value
+                    (I64 0)
+                    (& (I64)))
+                    [(Expr s5 data-gep _)
+                      (match (lower-emit-load
+                        s5
+                        data-gep
+                        (& (lower-elem-ptr-type ctx elem-ty)))
+                        [(Expr s6 data _)
+                          (lower-emit-raw-elem-addr-gep
+                            ctx
+                            s6
+                            data
+                            idx-off
+                            elem-ty)])])])])])]))
 
-;; Compute a checked element address for a borrowed Slice register group.
-;; Word0 is the data pointer and word1 is the signed length, so this path
-;; never loads a dynamic-array descriptor.
+;; The checked address of an element of a slice, whose data pointer and length are
+;; already read.
 (define (lower-slice-element-addr
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [slice-value : ir.CompilerIrValue]
-  [slice-ty : ast.AstType]
-  [idx-value : ir.CompilerIrValue]
-  [idx-ty : ast.AstType]
+  [data : (& ir.CompilerIrValue)]
+  [length : ir.CompilerIrValue]
+  [idx-value : (& ir.CompilerIrValue)]
+  [idx-ty : (& ast.AstType)]
   [elem-ty : (& ast.AstType)]) : LowerExpr
-  (match (lower-emit-word
-    state
-    (& slice-value)
-    0
-    (& (lower-register-word-type ctx slice-ty 0)))
-    [(Expr s0 data-ptr _)
+  (match (lower-emit-bounds-operand state idx-value idx-ty)
+    [(Expr s1 idx-u idx-u-ty)
+      (match (lower-emit-cast s1 idx-u idx-u-ty (I64))
+        [(Expr s2 idx-off _)
+          (lower-emit-raw-elem-addr-gep
+            ctx
+            (lower-emit-bounds-check s2 idx-u length)
+            data
+            idx-off
+            elem-ty)])]))
+
+;; The checked address of element `idx-value` of `array`, an evaluated array or
+;; slice of type `container`, or a reference to one. The bounds check has the
+;; latest label, for `lower-state-record-latest-bounds-check`.
+(define (lower-container-element-addr
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [array : ir.CompilerIrValue]
+  [container : (& ast.AstType)]
+  [idx-value : (& ir.CompilerIrValue)]
+  [idx-ty : (& ast.AstType)]
+  [elem-ty : (& ast.AstType)]) : ResultLowerExpr
+  (match container
+    [(DynArray _)
+      (Ok (lower-array-element-addr ctx state array idx-value idx-ty elem-ty))]
+    ;; A fixed array is its elements, so its address is the data pointer.
+    [(Array _ count)
+      (Ok
+        (lower-slice-element-addr
+          ctx
+          state
+          array
+          (I64 count)
+          idx-value
+          idx-ty
+          elem-ty))]
+    [(Slice _)
       (match (lower-emit-word
-        s0
-        slice-value
-        1
-        (& (lower-register-word-type ctx slice-ty 1)))
-        [(Expr s1 length-i64 _)
-          (match (lower-emit-bounds-operand s1 (& idx-value) (& idx-ty))
-            [(Expr s2 idx-u idx-u-ty)
-              (match (lower-emit-cast s2 idx-u idx-u-ty (I64))
-                [(Expr s3 idx-off _)
-                  (match (lower-emit-bounds-operand s3 length-i64 (& (I64)))
-                    [(Expr s4 length-u _)
-                      (lower-emit-elem-addr-gep
-                        ctx
-                        (lower-emit-bounds-check s4 idx-u length-u)
-                        data-ptr
-                        idx-off
-                        elem-ty)])])])])]))
+        state
+        (& array)
+        0
+        (& (lower-elem-ptr-type ctx elem-ty)))
+        [(Expr data-state data _)
+          (match (lower-emit-word data-state array 1 (& (I64)))
+            [(Expr length-state length _)
+              (Ok
+                (lower-slice-element-addr
+                  ctx
+                  length-state
+                  data
+                  length
+                  idx-value
+                  idx-ty
+                  elem-ty))])])]
+    [(or (Ref _ inner) (MutRef _ inner))
+      (lower-container-element-addr
+        ctx
+        state
+        array
+        (&
+          (tc_core.tc-type-strip-region
+            (tc_core.tc-resolve-type
+              ctx
+              (tc_core.tc-context-type-get ctx inner))))
+        idx-value
+        idx-ty
+        elem-ty)]
+    [_ (Err (lower-err "lower: an element access requires an array"))]))
 
 (define (lower-atomic-elem-type [symbol : (& symbol str)]) : ast.AstType
   (if (or
@@ -43475,28 +43495,6 @@
                 result-ty
                 origin)
               (Err (lower-err "lower: atomic update expects three arguments")))))))))
-
-;; Fixed arrays are inline element storage. Bounds check against the static
-;; length, then Gep directly from the array handle without loading dynamic-array
-;; fat fields.
-(define (lower-fixed-array-element-addr
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [arr-value : ir.CompilerIrValue]
-  [idx-value : ir.CompilerIrValue]
-  [idx-ty : ast.AstType]
-  [elem-ty : (& ast.AstType)]
-  [elem-count : i64]) : LowerExpr
-  (match (lower-emit-bounds-operand state (& idx-value) (& idx-ty))
-    [(Expr s1 idx-u idx-u-ty)
-      (match (lower-emit-cast s1 idx-u idx-u-ty (I64))
-        [(Expr s2 idx-off _)
-          (lower-emit-elem-addr-gep
-            ctx
-            (lower-emit-bounds-check s2 idx-u (I64 elem-count))
-            arr-value
-            idx-off
-            elem-ty)])]))
 
 ;; `(__tl_make-array T len)` -> checked length, `tl_alloc` element buffer, and an
 ;; inline 16-byte dynamic-array `{ data_ptr, length }` descriptor.
@@ -44098,89 +44096,41 @@
                             (& idx-ty)
                             index-id))
                           [(Expr idx-state idx-value idx-value-ty)
-                            (match (lower-resolve-strip-region-borrowed
-                              scope.ctx
-                              (& container-ty))
-                              [(DynArray _)
-                                (match (lower-array-element-addr
+                            (let
+                              [container : ast.AstType
+                                (lower-resolve-strip-region-borrowed
+                                  scope.ctx
+                                  (& container-ty))]
+                              (match (try
+                                (lower-container-element-addr
                                   scope.ctx
                                   idx-state
                                   arr-value
+                                  (& container)
                                   idx-value
                                   (& idx-value-ty)
-                                  (& elem-ir-ty))
-                                  [(Expr addr-state elem-ptr _)
-                                    (lower-array-elem-ref-result
-                                      scope.ctx
+                                  (& elem-ir-ty)))
+                                [(Expr addr-state elem-ptr _)
+                                  (let
+                                    [checked : LowerState
                                       (lower-state-record-latest-bounds-check-at-id
                                         scope.ctx
                                         addr-state
                                         index-id
-                                        (lower-unsigned-index? (& idx-ty)))
-                                      (& elem-ptr)
-                                      elem-ir-ty)])]
-                              [(or (Ref _ inner) (MutRef _ inner))
-                                (if (lower-fat-reference? scope.ctx inner)
-                                  (match (lower-slice-element-addr
-                                    scope.ctx
-                                    idx-state
-                                    arr-value
-                                    container-ty
-                                    idx-value
-                                    idx-value-ty
-                                    (& elem-ir-ty))
-                                    [(Expr addr-state elem-ptr _)
+                                        (lower-unsigned-index? (& idx-ty)))]
+                                    (if (and
+                                      (=
+                                        (lower-type-size scope.ctx elem-ir-ty)
+                                        0)
+                                      (match (& container)
+                                        [(Array _ _) true]
+                                        [_ false]))
+                                      (Ok (Expr checked Unit elem-ir-ty))
                                       (lower-array-elem-ref-result
                                         scope.ctx
-                                        (lower-state-record-latest-bounds-check-at-id
-                                          scope.ctx
-                                          addr-state
-                                          index-id
-                                          (lower-unsigned-index? (& idx-ty)))
+                                        checked
                                         (& elem-ptr)
-                                        elem-ir-ty)])
-                                  (Err
-                                    (lower-err-at-id
-                                      scope.ctx
-                                      arr-id
-                                      "lower: array-ref requires array type")))]
-                              [(Array _ elem-count)
-                                (match (lower-fixed-array-element-addr
-                                  scope.ctx
-                                  idx-state
-                                  arr-value
-                                  idx-value
-                                  idx-value-ty
-                                  (& elem-ir-ty)
-                                  elem-count)
-                                  [(Expr addr-state elem-ptr _)
-                                    (if (=
-                                      (lower-type-size scope.ctx elem-ir-ty)
-                                      0)
-                                      (Ok
-                                        (Expr
-                                          (lower-state-record-latest-bounds-check-at-id
-                                            scope.ctx
-                                            addr-state
-                                            index-id
-                                            (lower-unsigned-index? (& idx-ty)))
-                                          Unit
-                                          elem-ir-ty))
-                                      (lower-array-elem-ref-result
-                                        scope.ctx
-                                        (lower-state-record-latest-bounds-check-at-id
-                                          scope.ctx
-                                          addr-state
-                                          index-id
-                                          (lower-unsigned-index? (& idx-ty)))
-                                        (& elem-ptr)
-                                        elem-ir-ty))])]
-                              [_
-                                (Err
-                                  (lower-err-at-id
-                                    scope.ctx
-                                    arr-id
-                                    "lower: array-ref requires array type"))])])]
+                                        elem-ir-ty)))]))])]
                       [(Err message)
                         (Err (lower-err-at-id scope.ctx index-id message))])]))])]
         [(Err message) (Err (lower-err-at-id scope.ctx arr-id message))])]
@@ -44495,7 +44445,12 @@
       [_ false]))
     (LowerExpr.Expr state (deref (& place.base)) (deref (& place.ty)))
     (match (if place.element?
-      (lower-emit-elem-addr-gep ctx state (& place.base) (& index) (& place.ty))
+      (lower-emit-raw-elem-addr-gep
+        ctx
+        state
+        (& place.base)
+        (& index)
+        (& place.ty))
       (lower-emit-gep
         state
         (& place.base)
@@ -44572,7 +44527,7 @@
             (& (lower-elem-ptr-of-size place.elem-size)))
             [(LowerExpr.Expr resolved buffer _)
               (match (if place.element?
-                (lower-emit-elem-addr-gep
+                (lower-emit-raw-elem-addr-gep
                   ctx
                   resolved
                   buffer
@@ -45305,35 +45260,30 @@
             slice
             1
             (& (lower-register-word-type scope.ctx slice-ty 1)))
-            [(LowerExpr.Expr s1 length-i64 _)
-              (match (lower-emit-bounds-operand
-                s1
-                length-i64
-                (& (ast.AstType.I64)))
-                [(LowerExpr.Expr s2 length _)
-                  (match (try (lower-store-index scope s2 index-id later))
-                    [(LowerExpr.Expr indexed idx idx-ty)
-                      (lower-store-place-element
-                        scope.ctx
-                        indexed
-                        ;; The data buffer as a root place: only its address
-                        ;; and zero offset are read.
-                        (LowerStorePlace
-                          false
-                          (ir.CompilerIrValue.Bool false)
-                          data-ptr
-                          (ir.CompilerIrValue.I64 0)
-                          (ir.CompilerIrValue.I64 0)
-                          (ast.AstType.Never)
-                          false
-                          (LowerPendingBounds.None)
-                          (LowerDescriptorHolder.None)
-                          -1)
-                        idx
-                        idx-ty
-                        length
-                        (tc_core.tc-type-without-regions
-                          (tc_core.tc-context-type-get scope.ctx elem)))])])])])]))
+            [(LowerExpr.Expr s1 length _)
+              (match (try (lower-store-index scope s1 index-id later))
+                [(LowerExpr.Expr indexed idx idx-ty)
+                  (lower-store-place-element
+                    scope.ctx
+                    indexed
+                    ;; The data buffer as a root place: only its address
+                    ;; and zero offset are read.
+                    (LowerStorePlace
+                      false
+                      (ir.CompilerIrValue.Bool false)
+                      data-ptr
+                      (ir.CompilerIrValue.I64 0)
+                      (ir.CompilerIrValue.I64 0)
+                      (ast.AstType.Never)
+                      false
+                      (LowerPendingBounds.None)
+                      (LowerDescriptorHolder.None)
+                      -1)
+                    idx
+                    idx-ty
+                    length
+                    (tc_core.tc-type-without-regions
+                      (tc_core.tc-context-type-get scope.ctx elem)))])])])]))
 
 ;; The word of a place that a join merges.
 (defenum LowerPlaceWord
@@ -46447,12 +46397,11 @@
 ;;
 ;; Legality. The update reads the root's words as a value and assigns the
 ;; rebuilt value back to the root local, so it is right whenever the root's
-;; value holds the bytes the store through its address would change. By the IR
-;; rule for address-taken locals (docs/compiler-invariants.md), a local whose
-;; address is taken anywhere in the function is memory, not a value: reading
-;; `Var` loads its storage and assigning it stores there, so a write through an
-;; address, taken before the update or within the stored value, is seen by the
-;; read. The stored value is evaluated first and the root is read after it, so
+;; value holds the bytes the store through its address would change. Once the
+;; whole body is lowered, a local whose address was taken anywhere in it gets a
+;; home in memory (`lower-state-store-homes`): each read of the var becomes a load
+;; and each assignment a store, so a write through an address, taken before the
+;; update or within the stored value, is seen by the read. The stored value is evaluated first and the root is read after it, so
 ;; effects of the value on the root (a raw write through its address, a `&mut`
 ;; call borrow's write-back) are kept, as they are by the store through the
 ;; address. A root already marked address-taken, a view or a pattern place
@@ -47041,7 +46990,7 @@
                                     (I64)))
                                 (Branch (Var cond-var) body-label exit-label))
                               body-label)]
-                          (match (lower-emit-elem-addr-gep
+                          (match (lower-emit-raw-elem-addr-gep
                             ctx
                             body-start
                             old-buf
@@ -47055,7 +47004,7 @@
                                 0
                                 elem-ty)
                                 [(Expr load-state elem-value _)
-                                  (match (lower-emit-elem-addr-gep
+                                  (match (lower-emit-raw-elem-addr-gep
                                     ctx
                                     load-state
                                     new-buf
@@ -47099,7 +47048,7 @@
   [new-len : ir.CompilerIrValue]
   [elem-ty : (& ast.AstType)]
   [value-ir : ir.CompilerIrValue]) : LowerExpr
-  (match (lower-emit-elem-addr-gep ctx state (& buf) old-len elem-ty)
+  (match (lower-emit-raw-elem-addr-gep ctx state (& buf) old-len elem-ty)
     [(Expr tail-gep-state tail-ptr _)
       (Expr
         (lower-store-at-offset
@@ -51881,16 +51830,15 @@
   (lower-row-origin-close s (Jump join-label) next-label))
 
 (defenum LowerRowOriginViewPacked
-  (Packed LowerState i64 sym_i64_env.SymI64Env tc_core.TcTypeEnv))
+  (Packed LowerState sym_i64_env.SymI64Env tc_core.TcTypeEnv))
 
 (define (lower-row-origin-load-source!
   [scope : (& LowerSpmdScope)]
   [s : LowerState]
   [pools : ast.AstNodePoolContext]
   [name : i64]
-  [ptr-vars : (&mut (__tl_dyn-array i64))]
-  [len-vars : (&mut (__tl_dyn-array i64))]
-  [item-index : i64]) : ResultLowerState
+  [ptr-var : (&mut i64)]
+  [len-var : (&mut i64)]) : ResultLowerState
   (let
     [ctx : tc_core.TcContext (lower-spmd-scope-ctx scope)]
     (match (try
@@ -51904,21 +51852,21 @@
         (ast.ast-node-pool-context-expr-push pools (Var name))))
       [(Fields fields-state ptr len _)
         (set!
-          (array-ref ptr-vars item-index)
+          (deref ptr-var)
           (lower-spmd-hold-value fields-state ptr (& (U64))))
         (set!
-          (array-ref len-vars item-index)
+          (deref len-var)
           (lower-spmd-hold-value fields-state len (& (I64))))
         (Ok fields-state)])))
 
+;; Pack VIEW into a variable that VIEW-ID names, and record it in VIEWS.
 (define (lower-row-origin-pack-view
   [scope : (& LowerSpmdScope)]
   [s : LowerState]
   [pools : ast.AstNodePoolContext]
   [item : LowerRowOrigin]
-  [ptr-var : i64]
-  [origin-var : i64]
-  [view-len : ir.CompilerIrValue]
+  [view : checked.ArrayView]
+  [views : (&mut checked.RowViews)]
   [view-id : i64]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]) : LowerRowOriginViewPacked
@@ -51932,11 +51880,17 @@
         item.name)]
     [slice : i64 (ast.ast-node-pool-context-type-push pools (Slice elem-id))]
     [view-ty : ast.AstType (lower-row-origin-view-ty item.write slice)]
-    (match (lower-emit-elem-addr-gep
+    [data : (Box LowerStateData) (lower-state-box s)]
+    [view-len : ir.CompilerIrValue
+      (checked.array-view-length!
+        (& view)
+        (&mut (__tl-project-field (__tl-box-place data) current-instrs))
+        (&mut (__tl-project-field (__tl-box-place data) next-var)))]
+    (match (lower-emit-raw-elem-addr-gep
       ctx
       s
-      (& (Var ptr-var))
-      (& (Var origin-var))
+      (& (checked.array-view-data (& view)))
+      (& (checked.array-view-origin (& view)))
       (& (tc_core.tc-context-type-get ctx elem-id)))
       [(Expr ptr-state view-ptr _)
         (match (lower-slice-view-pack ptr-state view-ptr view-len (& view-ty))
@@ -51944,9 +51898,9 @@
             (let
               [view-var : i64
                 (lower-spmd-hold-value view-state view-value (& view-ty))]
+              (checked.row-views-add! views view-var (& view))
               (Packed
                 view-state
-                view-var
                 (sym_i64_env.sym-i64-bind-id env view-id view-var)
                 (tc_core.tc-bind-id type-env view-id view-ty)))])])))
 
@@ -51970,10 +51924,10 @@
     [pools : ast.AstNodePoolContext (tc_core.tc-context-pools scope.ctx)]
     [s : LowerState state]
     [count : i64 plan.count]
-    [ptr-vars : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [len-vars : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [first-rows : (__tl_dyn-array checked.ArrayView)
+      (__tl_make-array checked.ArrayView 0)]
+    [views : checked.RowViews (checked.row-views-empty)]
     [view-ids : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [view-vars : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     ;; Items sharing an origin share one group: its running row origin
     ;; (`group-cur`), its y-stride var (-1 when constant), and `req_len`.
     [group-of : (__tl_dyn-array i64) (__tl_make-array i64 count)]
@@ -52004,6 +51958,8 @@
     (for [item-index (iterator.range 0 count)]
       (let
         [item : LowerRowOrigin (array-ref plan.items item-index)]
+        [ptr-var : i64 0]
+        [len-var : i64 0]
         [matched-group : i64 -1]
         [prev : i64 0]
         (set!
@@ -52014,9 +51970,8 @@
               s
               pools
               item.name
-              (&mut ptr-vars)
-              (&mut len-vars)
-              item-index)))
+              (&mut ptr-var)
+              (&mut len-var))))
         (while (and (< matched-group 0) (< prev item-index))
           (let
             [prev-item : LowerRowOrigin (array-ref plan.items prev)]
@@ -52144,15 +52099,19 @@
             (__tl_array-push! group-cur first-var)
             (__tl_array-push! group-stride stride-var)))
         (set! (array-ref group-of item-index) matched-group)
-        ;; Single comparison per participating slice/array: `req_len <= len_i`.
-        (set!
-          rect-ok-var
-          (lower-row-origin-and
-            s
-            rect-ok-var
-            Le
-            (Var (array-ref group-req-len matched-group))
-            (Var (array-ref len-vars item-index))))
+        (let
+          [data : (Box LowerStateData) (lower-state-box s)]
+          (__tl_array-push!
+            first-rows
+            (checked.check-rectangle!
+              (&mut (__tl-project-field (__tl-box-place data) current-instrs))
+              (&mut (__tl-project-field (__tl-box-place data) next-var))
+              (&mut rect-ok-var)
+              ptr-var
+              (array-ref group-cur matched-group)
+              x-span-var
+              (array-ref group-req-len matched-group)
+              len-var)))
         (set!
           (array-ref view-ids item-index)
           (cis.intern-lower-private-identity-raw
@@ -52197,15 +52156,15 @@
           s
           pools
           (array-ref plan.items item-index)
-          (array-ref ptr-vars item-index)
-          (array-ref group-cur (array-ref group-of item-index))
-          (Var x-span-var)
+          (checked.array-view-at-row
+            (array-ref first-rows item-index)
+            (array-ref group-cur (array-ref group-of item-index)))
+          (&mut views)
           (array-ref view-ids item-index)
           rect-env
           rect-type-env)
-          [(Packed next-s view-var next-env next-type-env)
+          [(Packed next-s next-env next-type-env)
             (set! s next-s)
-            (set! (array-ref view-vars item-index) view-var)
             (set! rect-env next-env)
             (set! rect-type-env next-type-env)]))
       (let
@@ -52235,7 +52194,7 @@
             rewritten
             true
             false
-            (& view-vars)))
+            (& views)))
           [(Expr row-state _ _) (set! s row-state)]))
       (for [g (iterator.range 0 group-count)]
         (let
@@ -57584,21 +57543,14 @@
       [(Expr data-state data-ptr _)
         (match (lower-sequence-len-value data-state sequence-var)
           [(Expr len-state length-i64 _)
-            (match (lower-emit-bounds-operand len-state (& idx-value) idx-ty)
-              [(Expr index-state idx-u idx-u-ty)
-                (match (lower-emit-cast index-state idx-u idx-u-ty (I64))
-                  [(Expr cast-state idx-off _)
-                    (match (lower-emit-bounds-operand
-                      cast-state
-                      length-i64
-                      (& (I64)))
-                      [(Expr bounds-state length-u _)
-                        (lower-emit-elem-addr-gep
-                          ctx
-                          (lower-emit-bounds-check bounds-state idx-u length-u)
-                          data-ptr
-                          idx-off
-                          elem-ty)])])])])])
+            (lower-slice-element-addr
+              ctx
+              len-state
+              data-ptr
+              length-i64
+              (& idx-value)
+              idx-ty
+              elem-ty)])])
     (lower-array-element-addr
       ctx
       state
@@ -58837,8 +58789,7 @@
               s
               loop
               (& end-value)
-              (& arrays)
-              false)
+              (& arrays))
               [(Entry entry-state limit start-ok _)
                 (set! s entry-state)
                 (set! vector-limit limit)
@@ -59327,20 +59278,10 @@
   [state : LowerState]
   [loop : LowerSpmdVectorLoop]
   [end-value : (& ir.CompilerIrValue)]
-  [arrays : (& LowerArrayVarSet)]
-  [all-proven? : bool]) : LowerSpmdLoopEntry
+  [arrays : (& LowerArrayVarSet)]) : LowerSpmdLoopEntry
   (let
     [guards : checked.GuardedArrays
       (checked.guarded-arrays-empty loop.index-var loop.lanes)]
-    (when
-      all-proven?
-      ;; The rectangle guard holds every view in bounds up to the end of the row.
-      (for [index (iterator.range 0 arrays.count)]
-        (checked.guarded-arrays-add!
-          (&mut guards)
-          (lower-sequence-ir-value (array-ref arrays.vars index))
-          (array-ref arrays.offsets index)))
-      (return (Entry state (lower-ir-copy-value end-value) (Bool true) guards)))
     (match (lower-vector-loop-limit
       state
       end-value
@@ -59439,7 +59380,7 @@
         scaffold.header-label
         scaffold.body-label
         scaffold.tail-init-label)]
-    (match (lower-spmd-vector-loop-entry s loop (& end-value) (& arrays) false)
+    (match (lower-spmd-vector-loop-entry s loop (& end-value) (& arrays))
       [(Entry entry-state limit start-ok _)
         (set! s entry-state)
         (set! vector-limit limit)
@@ -61631,10 +61572,13 @@
     s))
 
 ;; Store the staged lanes `index-var .. end-var` of one gang, if the plan has a
-;; `scratch`. Their destination elements are already checked. SSE2 has no masked
-;; store in the typed backend, so it copies lane by lane, without a loop that
-;; would become a memory copy call.
+;; `scratch`. `lower-spmd-gang-tail-lane` has checked exactly these lanes of every
+;; destination, one by one. No length can have changed since: the lanes only wrote to
+;; the scratch, and a loop with an effectful call has no gangs (`lower-spmd-log-call!`).
+;; SSE2 has no masked store in the typed backend, so it copies lane by lane, each after
+;; the first behind its own branch, without a loop that would become a memory copy call.
 (define (lower-spmd-gang-tail-staged-stores
+  [ctx : tc_core.TcContext]
   [state : LowerState]
   [index-var : i64]
   [end-var : i64]
@@ -61650,7 +61594,9 @@
         [(No) (return state)])]
     [sse2? : bool (lower-mode-sse2? (lower-state-mode state))]
     [done-label : i64 (lower-fresh-block-id s "foreach_gang_tail_stored")]
-    [index : ir.CompilerIrValue (Var index-var)]
+    [gang : checked.GuardedArrays
+      (checked.guarded-arrays-empty index-var lanes)]
+    [elem-size : i64 (lower-vector-map-elem-size elem-ty)]
     [data : ir.CompilerIrValue Unit]
     [ptr : ir.CompilerIrValue Unit]
     [value : ir.CompilerIrValue Unit]
@@ -61658,53 +61604,59 @@
     [more : ir.CompilerIrValue Unit]
     (if sse2?
       (for [lane (iterator.range 0 lanes)]
-        (when
-          (> lane 0)
-          (lower-spmd-bind-value!
-            s
-            index
-            (lower-emit-binop s Add (Var index-var) (I64 lane) (I64)))
-          (lower-spmd-bind-value!
-            s
-            more
-            (lower-vector-loop-i64-compare s (Lt) (& index) (& (Var end-var))))
-          (set!
-            s
-            (lower-spmd-branch-to-body
+        (let
+          [one-lane : checked.GuardedArrays
+            (checked.guarded-arrays-part
+              (& (lower-gang-element s (& gang) lane))
+              1)]
+          [element : checked.GangElement (lower-gang-element s (& one-lane) 0)]
+          (when
+            (> lane 0)
+            (lower-spmd-bind-value!
               s
               more
-              (lower-fresh-block-id s "foreach_gang_tail_store")
-              done-label)))
-        (for [store-index (iterator.range 0 stores.count)]
-          (match (lower-vector-map-store-list-ref stores store-index)
-            [(LowerVectorMapStore dst-array _)
-              (lower-spmd-bind-value!
+              (lower-vector-loop-i64-compare
                 s
-                ptr
-                (lower-emit-gep
+                (Lt)
+                (& (checked.element-first (& element)))
+                (& (Var end-var))))
+            (set!
+              s
+              (lower-spmd-branch-to-body
+                s
+                more
+                (lower-fresh-block-id s "foreach_gang_tail_store")
+                done-label)))
+          (for [store-index (iterator.range 0 stores.count)]
+            (match (lower-vector-map-store-list-ref stores store-index)
+              [(LowerVectorMapStore dst-array _)
+                (lower-spmd-bind-value!
                   s
-                  (& scratch)
-                  (I64 (+ (* store-index lanes) lane))
-                  elem-ty))
-              (lower-spmd-bind-value! s value (lower-emit-load s ptr elem-ty))
-              (lower-spmd-bind-value!
-                s
-                data
-                (lower-sequence-data-pointer-value
+                  ptr
+                  (lower-emit-gep
+                    s
+                    (& scratch)
+                    (I64 (+ (* store-index lanes) lane))
+                    elem-ty))
+                (lower-spmd-bind-value! s value (lower-emit-load s ptr elem-ty))
+                (lower-spmd-bind-value!
                   s
-                  dst-array
-                  (lower-vector-map-elem-size elem-ty)))
-              (lower-spmd-bind-value!
-                s
-                ptr
-                (lower-emit-gep s (& data) index elem-ty))
-              (set! s (lower-state-emit s (StorePtr ptr value (deref elem-ty))))
-              unit])))
+                  data
+                  (lower-sequence-data-pointer-value s dst-array elem-size))
+                (set!
+                  s
+                  (lower-emit-active-store
+                    ctx
+                    s
+                    (& (checked.check-gang! (& element) data (No) elem-size))
+                    value
+                    (deref elem-ty)))
+                unit]))))
       (begin
         (lower-spmd-bind-value!
           s
           mask
-          (lower-emit-tail-mask s (& index) (& (Var end-var)) lanes))
+          (lower-emit-tail-mask s (& (Var index-var)) (& (Var end-var)) lanes))
         (for [store-index (iterator.range 0 stores.count)]
           (match (lower-vector-map-store-list-ref stores store-index)
             [(LowerVectorMapStore dst-array _)
@@ -61717,16 +61669,23 @@
                   (I64 (* store-index lanes))
                   lanes
                   elem-ty))
+              (lower-spmd-bind-value!
+                s
+                data
+                (lower-sequence-data-pointer-value s dst-array elem-size))
               (set!
                 s
-                (lower-emit-sequence-predicated-store
+                (lower-emit-active-store
+                  ctx
                   s
-                  dst-array
-                  index
+                  (&
+                    (checked.check-gang!
+                      (& (lower-gang-element s (& gang) 0))
+                      data
+                      (Some mask)
+                      elem-size))
                   value
-                  (& mask)
-                  lanes
-                  elem-ty))
+                  (deref elem-ty)))
               unit]))))
     (lower-spmd-jump-to s done-label)))
 
@@ -61836,6 +61795,7 @@
     (set!
       s
       (lower-spmd-gang-tail-staged-stores
+        ctx
         s
         index-var
         cur-var
@@ -61865,6 +61825,7 @@
     (set!
       s
       (lower-spmd-gang-tail-staged-stores
+        ctx
         s
         index-var
         cur-var
@@ -62175,14 +62136,14 @@
     (abort.compiler-abort
       "tl: compiler_lower.lower-access-check-elem-size: access to elements of another size\n")))
 
-;; The mask an access runs under. A bool array has no full-width load or store.
+;; The mask an access runs under. A gang of a bool array has no full-width load or store.
 (define (lower-access-active!
   [s : LowerState]
   [access : (& checked.CheckedAccess)]
   [elem-ty : (& ast.AstType)]) : ir.CompilerIrMaybeValue
   (let
     [active : ir.CompilerIrMaybeValue (deref (checked.access-active access))]
-    (if (lower-type-bool? elem-ty)
+    (if (and (lower-type-bool? elem-ty) (> (checked.access-lanes access) 1))
       (Some
         (lower-built-value
           (lower-masked-active-mask-value
@@ -62229,7 +62190,16 @@
       (lower-access-active! state access (& elem-ty))]
     (match active
       [(No)
-        (lower-emit-vector-store-data state data first value lanes (& elem-ty))]
+        (if (= lanes 1)
+          (match (lower-emit-gep state (& data) first (& elem-ty))
+            [(Expr s ptr _) (lower-state-emit s (StorePtr ptr value elem-ty))])
+          (lower-emit-vector-store-data
+            state
+            data
+            first
+            value
+            lanes
+            (& elem-ty)))]
       [(Some mask)
         (lower-emit-predicated-store-data
           state
@@ -62623,8 +62593,43 @@
           expr-id
           "non-contiguous sequence writes inside masked branches")])))
 
-;; Keep a varying enum lane as the address of the gang's first contiguous
-;; element. Tag and payload vectors are assembled below from active-lane-only
+;; ACCESS from the address of its lane 0, noted so that `lower-enum-lanes-get` finds it.
+(define (lower-enum-lanes!
+  [state : LowerState]
+  [access : (& checked.CheckedAccess)]) : checked.CheckedAccess
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (when
+      (__tl-project-field (__tl-box-place data) terminated?)
+      (lower-state-leave-terminated-block! state))
+    (let
+      [lanes : checked.CheckedAccess
+        (checked.access-rebase!
+          access
+          (&mut (__tl-project-field (__tl-box-place data) current-instrs))
+          (&mut (__tl-project-field (__tl-box-place data) next-var)))]
+      (match (checked.access-data (& lanes))
+        [(Var var)
+          (lower-state-storage-derive! state var (checked.access-data access))]
+        [_ unit])
+      (__tl_array-push!
+        (__tl-project-field (__tl-box-place data) enum-lanes)
+        lanes)
+      lanes)))
+
+;; The enum lanes whose lane 0 is at the address in VAR.
+(define (lower-enum-lanes-get [state : LowerState] [var : i64]) : checked.MaybeCheckedAccess
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    [items (& (__tl-project-field (__tl-box-place data) enum-lanes))]
+    (for [index (iterator.range 0 (array-length items))]
+      (match (checked.access-data (& (array-ref items index)))
+        [(Var at) (when (= at var) (return (Some (array-ref items index))))]
+        [_ unit]))
+    (No)))
+
+;; Keep varying enum lanes as their access, from the address of the gang's first
+;; contiguous element. Tag and payload vectors are assembled below from active-lane-only
 ;; scalar loads, avoiding a dedicated enum gather representation in both SIMD
 ;; backends.
 (define (lower-avx2-masked-enum-source
@@ -62657,13 +62662,14 @@
                         env
                         name
                         (csym.compiler-symbols-missing-handle))]
-                    (if (csym.compiler-symbols-handle-found? base-var)
-                      (Ok (Source state (Var base-var) resolved))
-                      (Err
-                        (lower-err-at-id
-                          (& ctx)
-                          expr-id
-                          "lower: varying enum source has no storage binding"))))
+                    (match (lower-enum-lanes-get state base-var)
+                      [(Some access) (Ok (Source state access resolved))]
+                      [(No)
+                        (Err
+                          (lower-err-at-id
+                            (& ctx)
+                            expr-id
+                            "lower: varying enum source has no storage binding"))]))
                   No))]
             [(Err message) (Err (lower-err-at-id (& ctx) expr-id message))])
           No)]
@@ -62691,14 +62697,11 @@
                             ctx
                             (& access)
                             (& resolved))
-                          (match (lower-emit-elem-addr-gep
-                            ctx
-                            access-state
-                            (checked.access-data (& access))
-                            (checked.access-first (& access))
-                            (& resolved))
-                            [(Expr base-state base _)
-                              (Ok (Source base-state base resolved))])])]
+                          (Ok
+                            (Source
+                              access-state
+                              (lower-enum-lanes! access-state (& access))
+                              resolved))])]
                     [(Err message) (Err message)])
                   No))]
             [(No) No]))]
@@ -62738,8 +62741,11 @@
                 [_ "lower: masked let init did not produce an IR variable"])]
             [lowered : LowerExpr
               (match enum-src
-                [(Ok (Source init-state init-value init-ty))
-                  (Expr init-state init-value init-ty)]
+                [(Ok (Source init-state access init-ty))
+                  (Expr
+                    init-state
+                    (deref (checked.access-data (& access)))
+                    init-ty)]
                 [(Err message) (return (Err message))]
                 [(No)
                   (match (match (& maybe-ty)
@@ -63378,9 +63384,7 @@
 ;; and the final partial gang: inactive lanes must not touch enum storage.
 (define (lower-avx2-enum-load-active-lane
   [state : LowerState]
-  [base : (& ir.CompilerIrValue)]
-  [offset : i64]
-  [active : ir.CompilerIrValue]
+  [lane : (& checked.LaneAccess)]
   [ty : (& ty ast.AstType)]) : LowerExpr
   (let
     [slot-var : i64 (lower-fresh-var-id state)]
@@ -63391,9 +63395,13 @@
     [load-label : i64 (lower-fresh-block-id s "spmd_match_lane_load")]
     [join-label : i64 (lower-fresh-block-id s "spmd_match_lane_join")]
     (match (lower-load-at-offset
-      (lower-spmd-branch-to-body s active load-label join-label)
-      base
-      offset
+      (lower-spmd-branch-to-body
+        s
+        (deref (checked.lane-condition lane))
+        load-label
+        join-label)
+      (checked.lane-base lane)
+      (checked.lane-offset lane)
       ty)
       [(Expr loaded-state loaded _)
         (Expr
@@ -63446,9 +63454,10 @@
   (Lane LowerState ir.CompilerIrValue ir.CompilerIrValue))
 
 (define (lower-avx2-enum-read-lane
+  [ctx : tc_core.TcContext]
   [state : LowerState]
-  [base : (& ir.CompilerIrValue)]
-  [offset : i64]
+  [access : (& checked.CheckedAccess)]
+  [field-offset : i64]
   [active-mask : (& ir.CompilerIrValue)]
   [lane-id : (& ir.CompilerIrValue)]
   [lane : i64]
@@ -63461,18 +63470,23 @@
         [(Expr s mask _)
           (match (lower-emit-mask-reduce s (Any) (& mask) lanes)
             [(Expr s active _)
-              (match (lower-avx2-enum-load-active-lane
-                s
-                base
-                offset
-                active
-                field-ty)
-                [(Expr s loaded _) (Lane s one-lane loaded)])])])]))
+              (match (checked.lane-access
+                access
+                lane
+                field-offset
+                (lower-type-size ctx field-ty)
+                active)
+                [(Some field)
+                  (match (lower-avx2-enum-load-active-lane s (& field) field-ty)
+                    [(Expr s loaded _) (Lane s one-lane loaded)])]
+                [(No)
+                  (abort.compiler-abort
+                    "tl: compiler_lower.lower-avx2-enum-read-lane: field outside its lane\n")])])])]))
 
 (define (lower-avx2-enum-field-vector
+  [ctx : tc_core.TcContext]
   [state : LowerState]
-  [base : (& ir.CompilerIrValue)]
-  [stride : i64]
+  [access : (& checked.CheckedAccess)]
   [field-offset : i64]
   [active-mask : (& active-mask ir.CompilerIrValue)]
   [lanes : i64]
@@ -63496,9 +63510,10 @@
           field-ty)))
     (for [lane (iterator.range 0 lanes)]
       (match (lower-avx2-enum-read-lane
+        ctx
         s
-        base
-        (+ field-offset (* lane stride))
+        access
+        field-offset
         active-mask
         (& lane-id)
         lane
@@ -63568,9 +63583,9 @@
               (Ok (Masks rest-state arm-mask rest-mask))])])]))
 
 (define (lower-avx2-enum-tag-arm-masks
+  [ctx : tc_core.TcContext]
   [state : LowerState]
-  [base : (& ir.CompilerIrValue)]
-  [stride : i64]
+  [access : (& checked.CheckedAccess)]
   [active-mask : (& ir.CompilerIrValue)]
   [lane-id : (& ir.CompilerIrValue)]
   [lanes : i64]
@@ -63585,9 +63600,10 @@
       (lower-avx2-enum-zero-mask s lane-id lanes lane-ty))
     (for [lane (iterator.range 0 lanes)]
       (match (lower-avx2-enum-read-lane
+        ctx
         s
-        base
-        (* lane stride)
+        access
+        0
         active-mask
         lane-id
         lane
@@ -63623,7 +63639,7 @@
 (define (lower-avx2-enum-pattern-arm-masks
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [base : (& ir.CompilerIrValue)]
+  [access : (& checked.CheckedAccess)]
   [enum-ty : (& ast.AstType)]
   [active-mask : (& ir.CompilerIrValue)]
   [lane-id : (& ir.CompilerIrValue)]
@@ -63647,9 +63663,9 @@
               (csym.compiler-symbols-missing-handle))]
           (if (csym.compiler-symbols-handle-found? handle)
             (lower-avx2-enum-tag-arm-masks
+              ctx
               state
-              base
-              (lower-type-size ctx enum-ty)
+              access
               active-mask
               lane-id
               lanes
@@ -63689,7 +63705,7 @@
 (define (lower-avx2-enum-bind-pattern
   [m : (& LowerMaskedEmitCtx)]
   [state : LowerState]
-  [base : (& ir.CompilerIrValue)]
+  [access : (& checked.CheckedAccess)]
   [enum-ty : (& ast.AstType)]
   [pattern : (& ast.AstPattern)]
   [active-mask : (& ir.CompilerIrValue)]
@@ -63743,7 +63759,6 @@
                 (let
                   [enum-id : i64 (lower-enum-type-name-id-or enum-ty -1)]
                   [enum-name : String (lower-enum-type-name-or-empty enum-ty)]
-                  [stride : i64 (lower-type-size ctx enum-ty)]
                   [s : LowerState state]
                   [cur : LowerMaskedEmitCtx (lower-mctx-clone m)]
                   [cursor : i64 8]
@@ -63798,9 +63813,9 @@
                               body-id
                               bind-name)
                             (match (lower-avx2-enum-field-vector
+                              ctx
                               s
-                              base
-                              stride
+                              access
                               field-offset
                               active-mask
                               (lower-mctx-lanes m)
@@ -63876,7 +63891,7 @@
                 (& clean-ty)))])])))
 
 (defenum LowerMaskedMatchScrutinee
-  (EnumBase ir.CompilerIrValue ast.AstType ir.CompilerIrValue ast.AstType)
+  (EnumLanes checked.CheckedAccess ast.AstType ir.CompilerIrValue ast.AstType)
   (ScalarValue ir.CompilerIrValue ast.AstType))
 
 (define (lower-masked-match-fold-arms
@@ -63894,7 +63909,7 @@
     [arm-count : i64 (ast.ast-match-arm-list-len arms)]
     [enum? : bool
       (match scrut
-        [(EnumBase _ _ _ _) true]
+        [(EnumLanes _ _ _ _) true]
         [_ false])]
     (when
       (>= arm-index arm-count)
@@ -63918,12 +63933,12 @@
           [rest-mask : ir.CompilerIrValue Unit]
           [has-rest? : bool false]
           (match scrut
-            [(EnumBase base enum-ty lane-id lane-ty)
+            [(EnumLanes access enum-ty lane-id lane-ty)
               (match (try
                 (lower-avx2-enum-pattern-arm-masks
                   ctx
                   state
-                  base
+                  access
                   enum-ty
                   active-mask
                   lane-id
@@ -63939,7 +63954,7 @@
                     (match (lower-avx2-enum-bind-pattern
                       (& masked-m)
                       mask-state
-                      base
+                      access
                       enum-ty
                       (& pattern)
                       (& next-arm-mask)
@@ -64072,7 +64087,7 @@
       (match (lower-masked-active-mask-value state (lower-mctx-mask m) lanes)
         [(Expr mask-state mask _)
           (match (lower-avx2-masked-enum-source m mask-state scrutinee-id)
-            [(Ok (Source source-state base enum-ty))
+            [(Ok (Source source-state access enum-ty))
               (let
                 [lane-ty : ast.AstType
                   (lower-enum-mask-lane-type
@@ -64082,7 +64097,7 @@
                   [(Expr lane-state lane-id _)
                     (let
                       [scrut : LowerMaskedMatchScrutinee
-                        (EnumBase base enum-ty lane-id lane-ty)]
+                        (EnumLanes access enum-ty lane-id lane-ty)]
                       (lower-masked-match-fold-arms
                         m
                         lane-state
@@ -66746,29 +66761,18 @@
         -1)]
     (lower-avx512-masked-expr (& m) state body-id)))
 
-(define (lower-array-var-set-all-proven?
-  [arrays : (& arrays LowerArrayVarSet)]
-  [proven-views : (& proven-views (__tl_dyn-array i64))]) : bool
-  (let
-    [pcount : i64 (array-length proven-views)]
-    (if (= pcount 0)
-      false
-      (let
-        [ok : bool true]
-        [idx : i64 0]
-        (while (and ok (< idx arrays.count))
-          (if (!= (array-ref arrays.offsets idx) 0)
-            (set! ok false)
-            (let
-              [target : i64 (lower-sequence-var-id (array-ref arrays.vars idx))]
-              [found : bool false]
-              [p : i64 0]
-              (while (and (not found) (< p pcount))
-                (when (= (array-ref proven-views p) target) (set! found true))
-                (+= p 1))
-              (when (not found) (set! ok false))))
-          (+= idx 1))
-        ok))))
+;; Whether GUARDS holds some array, and each of ARRAYS up to its last offset.
+(define (lower-array-var-set-guarded?
+  [arrays : (& LowerArrayVarSet)]
+  [guards : (& checked.GuardedArrays)]) : bool
+  (for [index (iterator.range 0 arrays.count)]
+    (unless
+      (checked.guard-covers?
+        guards
+        (& (lower-sequence-ir-value (array-ref arrays.vars index)))
+        (array-ref arrays.offsets index))
+      (return false)))
+  (checked.guards-any? guards))
 
 (defstruct LowerSpmdForeachLabels
   (header-label i64)
@@ -67111,7 +67115,7 @@
   [end-value : ir.CompilerIrValue]
   [body-id : i64]
   [strategy : LowerSpmdForeachStrategy]
-  [proven-views : (& proven-views (__tl_dyn-array i64))]) : ResultLowerExpr
+  [views : (& checked.RowViews)]) : ResultLowerExpr
   (let
     [masked? : bool
       (match (& strategy)
@@ -67158,10 +67162,18 @@
       [needs-scalar-tail? : bool (!= (bit-and plan-flags 1) 0)]
       [has-gather? : bool (!= (bit-and plan-flags 2) 0)]
       [staged-tail? : bool (= (bit-and plan-flags 24) 24)]
-      [all-proven? : bool
+      ;; A row over exactly its views needs no guard of its own.
+      [guards : checked.GuardedArrays
+        (checked.row-views-guards
+          views
+          index-var
+          lanes
+          (& start-value)
+          (& end-value))]
+      [in-views? : bool
         (and
           (not has-gather?)
-          (lower-array-var-set-all-proven? (& arrays) proven-views))]
+          (lower-array-var-set-guarded? (& arrays) (& guards)))]
       ;; SSE2 has no hardware masked vector load/store (`vmaskmov*`); direct-map
       ;; remainders skip software-emulated predicated tails and fall straight
       ;; into the exact scalar tail loop (`foreach_tail_body`). On AVX2 a plan
@@ -67177,18 +67189,16 @@
               (not needs-scalar-tail?)
               (and staged-tail? (= (bit-and plan-flags 32) 0)))
             (not (lower-mode-sse2? (lower-state-mode state)))))]
-      [proven-tail? : bool (and predicated-tail? all-proven?)]
+      [proven-tail? : bool (and predicated-tail? in-views?)]
       [preheader-label : i64 (ir.compiler-ir-label-none)]
       [preheader-block-index : i64 (- 0 1)]
       [preheader-cache : LowerVectorMapValueCache
         (lower-vector-map-value-cache-empty)]
-      [vector-limit : ir.CompilerIrValue Unit]
-      [vector-start-ok : ir.CompilerIrValue Unit]
+      [vector-limit : ir.CompilerIrValue (lower-ir-copy-value (& end-value))]
+      [vector-start-ok : ir.CompilerIrValue (Bool true)]
       [next-index : ir.CompilerIrValue Unit]
       [tail-cond : ir.CompilerIrValue Unit]
       [tail-safe : ir.CompilerIrValue Unit]
-      [guards : checked.GuardedArrays
-        (checked.guarded-arrays-empty index-var lanes)]
       [tail-guards : checked.GuardedArrays
         (checked.guarded-arrays-empty index-var lanes)]
       [labels : LowerSpmdForeachLabels
@@ -67210,17 +67220,14 @@
       (when
         masked?
         (set! preheader-label (lower-fresh-block-id s "foreach_mask_preheader")))
-      (match (lower-spmd-vector-loop-entry
-        s
-        loop
-        (& end-value)
-        (& arrays)
-        all-proven?)
-        [(Entry entry-state limit start-ok entry-guards)
-          (set! s entry-state)
-          (set! guards entry-guards)
-          (set! vector-limit limit)
-          (set! vector-start-ok start-ok)])
+      (unless
+        in-views?
+        (match (lower-spmd-vector-loop-entry s loop (& end-value) (& arrays))
+          [(Entry entry-state limit start-ok entry-guards)
+            (set! s entry-state)
+            (set! guards entry-guards)
+            (set! vector-limit limit)
+            (set! vector-start-ok start-ok)]))
       (match (& strategy)
         [(Masked _)
           (lower-masked-preheader-cache-set!
@@ -67748,7 +67755,7 @@
   [body-id : i64]
   [row? : bool]
   [packed-sqrt? : bool]
-  [proven-views : (& proven-views (__tl_dyn-array i64))]) : ResultLowerExpr
+  [views : (& checked.RowViews)]) : ResultLowerExpr
   (let
     [body : ast.AstExpr (lower-context-expr-get binding.scope.ctx body-id)]
     (when
@@ -67823,7 +67830,7 @@
           end-value
           body-id
           (DirectMap stores elem-ty lanes)
-          proven-views)]
+          views)]
       [(NativeMasked lanes)
         (lower-spmd-foreach-vector-loop
           binding
@@ -67834,7 +67841,7 @@
           end-value
           body-id
           (Masked lanes)
-          proven-views)]
+          views)]
       [(Scalar reason)
         (lower-spmd-select!
           state
@@ -68956,9 +68963,9 @@
     [pools : ast.AstNodePoolContext
       (tc_core.tc-context-pools binding.scope.ctx)]
     [s : LowerState state]
-    [origin-vars : (__tl_dyn-array i64) (__tl_make-array i64 plan.count)]
-    [ptr-vars : (__tl_dyn-array i64) (__tl_make-array i64 plan.count)]
-    [len-vars : (__tl_dyn-array i64) (__tl_make-array i64 plan.count)]
+    [rows : (__tl_dyn-array checked.ArrayView)
+      (__tl_make-array checked.ArrayView 0)]
+    [views : checked.RowViews (checked.row-views-empty)]
     [view-ids : (__tl_dyn-array i64) (__tl_make-array i64 plan.count)]
     [row-index : i64
       (cis.intern-lower-private-identity-raw
@@ -68983,6 +68990,9 @@
     (for [item-index (iterator.range 0 plan.count)]
       (let
         [item : LowerRowOrigin (array-ref plan.items item-index)]
+        [origin-var : i64 0]
+        [ptr-var : i64 0]
+        [len-var : i64 0]
         [origin
           (try
             (lower-expr-expected-id
@@ -68998,7 +69008,7 @@
           [(Expr origin-state origin-value _)
             (set! s origin-state)
             (set!
-              (array-ref origin-vars item-index)
+              origin-var
               (lower-row-origin-binop s Add origin-value (Var start-var) (I64)))])
         (set!
           s
@@ -69008,24 +69018,19 @@
               s
               pools
               item.name
-              (&mut ptr-vars)
-              (&mut len-vars)
-              item-index)))
+              (&mut ptr-var)
+              (&mut len-var))))
         (let
-          [origin-var : i64 (array-ref origin-vars item-index)]
-          [ge : i64
-            (lower-row-origin-binop s Ge (Var origin-var) (I64 0) (I64))]
-          [le : i64
-            (lower-row-origin-binop
-              s
-              Le
-              (Var origin-var)
-              (Var (array-ref len-vars item-index))
-              (I64))]
-          [within : i64 (lower-row-origin-binop s And (Var ge) (Var le) (Bool))]
-          (set!
-            ok-var
-            (lower-row-origin-binop s And (Var ok-var) (Var within) (Bool))))
+          [data : (Box LowerStateData) (lower-state-box s)]
+          (__tl_array-push!
+            rows
+            (checked.check-row-origin!
+              (&mut (__tl-project-field (__tl-box-place data) current-instrs))
+              (&mut (__tl-project-field (__tl-box-place data) next-var))
+              (&mut ok-var)
+              ptr-var
+              origin-var
+              len-var)))
         (set!
           (array-ref view-ids item-index)
           (cis.intern-lower-private-identity-raw
@@ -69041,30 +69046,20 @@
       ;; The native row: one view per plan item, then the rewritten body over the
       ;; row index from 0.
       (for [item-index (iterator.range 0 plan.count)]
-        (let
-          [origin-var : i64 (array-ref origin-vars item-index)]
-          [view-len : i64
-            (lower-row-origin-binop
-              s
-              Sub
-              (Var (array-ref len-vars item-index))
-              (Var origin-var)
-              (I64))]
-          (match (lower-row-origin-pack-view
-            (& binding.scope)
-            s
-            pools
-            (array-ref plan.items item-index)
-            (array-ref ptr-vars item-index)
-            origin-var
-            (Var view-len)
-            (array-ref view-ids item-index)
-            native-env
-            native-type-env)
-            [(Packed next-s _ next-env next-type-env)
-              (set! s next-s)
-              (set! native-env next-env)
-              (set! native-type-env next-type-env)])))
+        (match (lower-row-origin-pack-view
+          (& binding.scope)
+          s
+          pools
+          (array-ref plan.items item-index)
+          (array-ref rows item-index)
+          (&mut views)
+          (array-ref view-ids item-index)
+          native-env
+          native-type-env)
+          [(Packed next-s next-env next-type-env)
+            (set! s next-s)
+            (set! native-env next-env)
+            (set! native-type-env next-type-env)]))
       (let
         [rewritten : i64
           (lower-row-origin-rewrite
@@ -69075,7 +69070,6 @@
             row-index
             row-start
             inlined-body-id)]
-        [empty-proven : (__tl_dyn-array i64) (__tl_make-array i64 0)]
         (match (try
           (lower-foreach-lowered-inlined
             (LowerSpmdForeachBinding
@@ -69093,7 +69087,7 @@
             rewritten
             true
             packed-sqrt?
-            (& empty-proven)))
+            (& views)))
           [(Expr native-state _ _)
             (lower-row-origin-close native-state (Jump join-label) scalar-label)
             (set! s native-state)]))
@@ -69189,22 +69183,20 @@
               inlined-body-id
               plan
               packed-sqrt?)
-            (let
-              [empty-proven : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-              (lower-foreach-lowered-inlined
-                (LowerSpmdForeachBinding
-                  (LowerSpmdScope binding.scope.ctx view-env view-type-env)
-                  binding.index-id)
-                view-state
-                index
-                index-ty
-                start-value
-                end-value
-                body-id
-                inlined-body-id
-                row?
-                packed-sqrt?
-                (& empty-proven)))))])))
+            (lower-foreach-lowered-inlined
+              (LowerSpmdForeachBinding
+                (LowerSpmdScope binding.scope.ctx view-env view-type-env)
+                binding.index-id)
+              view-state
+              index
+              index-ty
+              start-value
+              end-value
+              body-id
+              inlined-body-id
+              row?
+              packed-sqrt?
+              (& (checked.row-views-empty)))))])))
 
 ;; The foreach contract gives lane-independent bodies scalar reference
 ;; semantics. A float intrinsic requires preserving ordinary call boundaries.

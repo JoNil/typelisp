@@ -1454,3 +1454,114 @@
     (test.assert-false
       (= gen-a-after-reset gen-a)
       "fresh session generic key mints a new owner id after reset")))
+
+;; Verify 2-way pair FIFO eviction (way 1 never pins) and template-source
+;; fast-cache hit, eviction, reset, and inactive-session isolation.
+(test
+  compiler-intern-pair-fifo-and-template-source-cache
+  (let
+    [saved : ci.InternCompatState (ci.intern-compat-state-capture-active)]
+    [active-state : ci.InternCompatState (ci.intern-compat-state-new)]
+    [inactive-state : ci.InternCompatState (ci.intern-compat-state-new)]
+    [left : i64 2029]
+    [right-a : i64 5003]
+    [pair-base : i64 (ci.intern-structural-pair-fast-cache-base left right-a)]
+    [right-b : i64 (+ right-a 1)]
+    [_find-b : unit
+      (while (!=
+        (ci.intern-structural-pair-fast-cache-base left right-b)
+        pair-base)
+        (+= right-b 1))]
+    [right-c : i64 (+ right-b 1)]
+    [_find-c : unit
+      (while (!=
+        (ci.intern-structural-pair-fast-cache-base left right-c)
+        pair-base)
+        (+= right-c 1))]
+    [_inactive-reset : unit
+      (ci.intern-compat-state-reset! (&mut inactive-state))]
+    [_install : unit (ci.intern-compat-state-install! (& active-state))]
+    [_active-reset : unit (ci.intern-compat-state-reset! (&mut active-state))]
+    [active-session : cis.InternStructuralSessionHandle
+      (intern-identity-test-session (& active-state))]
+    [inactive-session : cis.InternStructuralSessionHandle
+      (intern-identity-test-session (& inactive-state))]
+    [p-a : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-pair-key
+          active-session
+          left
+          right-a))]
+    [p-b : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-pair-key
+          active-session
+          left
+          right-b))]
+    [p-c : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-pair-key
+          active-session
+          left
+          right-c))]
+    [pair-addr : u64
+      (__tl-project-field
+        (array-ref
+          (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+          0)
+        active-structural-pair-fast-cache-address)]
+    [way0-bc : i64 (ci.intern-active-i64-ref pair-addr (+ pair-base 2))]
+    [way1-bc : i64 (ci.intern-active-i64-ref pair-addr (+ pair-base 6))]
+    [p-a-refill : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-pair-key
+          active-session
+          left
+          right-a))]
+    [way0-ca : i64 (ci.intern-active-i64-ref pair-addr (+ pair-base 2))]
+    [way1-ca : i64 (ci.intern-active-i64-ref pair-addr (+ pair-base 6))]
+    [ts-a : i64
+      (cis.intern-template-source-identity-raw
+        (cis.intern-structural-session-template-source-identity
+          active-session
+          17))]
+    [ts-a-hit : i64
+      (cis.intern-template-source-identity-raw
+        (cis.intern-structural-session-template-source-identity
+          active-session
+          17))]
+    [ts-inactive : i64
+      (cis.intern-template-source-identity-raw
+        (cis.intern-structural-session-template-source-identity
+          inactive-session
+          17))]
+    [ts-decoded : i64
+      (cis.intern-structural-session-template-source-name-id-or
+        active-session
+        ts-a
+        -1)]
+    [_reset : unit (ci.intern-compat-state-reset! (&mut active-state))]
+    [fresh-session : cis.InternStructuralSessionHandle
+      (intern-identity-test-session (& active-state))]
+    [ts-a-after-reset : i64
+      (cis.intern-template-source-identity-raw
+        (cis.intern-structural-session-template-source-identity
+          fresh-session
+          17))]
+    (ci.intern-compat-state-install! (& saved))
+    (test.assert-i64-eq way0-bc p-c "pair FIFO places newest entry in way 0")
+    (test.assert-i64-eq way1-bc p-b "pair FIFO shifts prior way 0 into way 1")
+    (test.assert-i64-eq p-a-refill p-a "evicted pair refills canonical id")
+    (test.assert-i64-eq way0-ca p-a "refilled pair enters way 0")
+    (test.assert-i64-eq way1-ca p-c "refill shifts prior way 0 into way 1")
+    (test.assert-i64-eq ts-a-hit ts-a "template-source fast cache hits")
+    (test.assert-false
+      (= ts-inactive ts-a)
+      "inactive session template-source bypasses active cache")
+    (test.assert-i64-eq
+      ts-decoded
+      17
+      "template-source record decodes source id")
+    (test.assert-false
+      (= ts-a-after-reset ts-a)
+      "reset invalidates template-source fast cache")))

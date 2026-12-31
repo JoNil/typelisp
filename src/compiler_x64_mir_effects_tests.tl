@@ -85,7 +85,10 @@
 
 ;; The registers of a mask as `mir-instr-writes` gives it.
 (define (spell [mask : i64]) : String
-  (spell-regs (spell-regs "" "" mask) "xmm" (shr mask 16)))
+  (spell-regs
+    (spell-regs (spell-regs "" "" mask) "xmm" (shr mask 16))
+    "k"
+    (shr mask 32)))
 
 ;; `ins` prints as the first part of `expected` and writes what follows ` >`.
 (define (spot [ins : mo.MirInstr] [expected : String]) : unit
@@ -148,6 +151,10 @@
       (when
         (string.eq (& (mir_print.reg-name r w)) name)
         (return (shl 1 (+ r 16))))))
+  (for [r (iterator.range 0 8)]
+    (when
+      (string.eq (& (str_cat.str-cat "%k" (string.int->string r))) name)
+      (return (shl 1 (+ r 32)))))
   0)
 
 ;; The registers that the text of an instruction names, as a mask.
@@ -237,7 +244,7 @@
           muldiv?
           (word?
             (& name)
-            " cmpb cmpw cmpl cmpq testb testw testl testq btl btq comiss ucomiss ucomisd ptest vmaskmovdqu pushq "))
+            " cmpb cmpw cmpl cmpq testb testw testl testq btl btq comiss ucomiss ucomisd ptest vmaskmovdqu pushq kortestb kortestw kortestd kortestq ktestb ktestw ktestd ktestq "))
           0
           (bare-register line last n))
         (bit-or
@@ -327,11 +334,13 @@
   (string.contains words (& (str_cat.str-cat " " (string.copy name) " "))))
 
 ;; The register that is the operand in [start, end) of `line`: none for an
-;; address, an immediate, `%fs:` or an opmask.
+;; address, an immediate or `%fs:`, and without the opmask that predicates it.
 (define (bare-register [line : (& str)] [start : i64] [end : i64]) : i64
   (let
     [operand : String
       (string.trim (& (string.substring line start (- end start))))]
+    [brace : i64 (string.index-of-byte (& operand) 0 123)]
+    (when (>= brace 0) (set! operand (string.substring (& operand) 0 brace)))
     (if (string.is-string-prefix-at (& operand) "%" 0)
       (named-in (& operand))
       0)))
@@ -767,23 +776,18 @@
   x64-mir-effects-every-opcode-has-its-row
   ;; A row names the opcode or sub-op it is for: one at another place, or too
   ;; few of them, fails here.
-  (test.assert-i64-eq
-    (cast (length fx.op-rows) : i64)
-    mo.mir-op-count
-    "a row for each opcode")
-  (for [i (iterator.range 0 mo.mir-op-count)]
-    (test.assert-i64-eq (array-ref fx.op-rows i).op i "opcode row"))
-  ;; The vector sub-ops and `vzeroupper`, the last three, have no row.
-  (test.assert-i64-eq
-    (+ (cast (length fx.fp-rows) : i64) 3)
-    mo.mir-fp-count
-    "a row for each fp sub-op")
-  (for [i (iterator.range 0 mo.mir-fp-vec)]
-    (test.assert-i64-eq (array-ref fx.fp-rows i).op i "fp row"))
-  (for [i (iterator.range 0 (sub-ops mo.mir-op-sys))]
-    (test.assert-i64-eq (array-ref fx.sys-rows i).op i "sys row"))
-  (for [i (iterator.range 0 (sub-ops mo.mir-op-atomic))]
-    (test.assert-i64-eq (array-ref fx.atomic-rows i).op i "atomic row")))
+  (let
+    [at : i64 0]
+    (for [count
+      (array
+        mo.mir-op-count
+        (sub-ops mo.mir-op-sys)
+        (sub-ops mo.mir-op-atomic)
+        mo.mir-fp-count)]
+      (for [i (iterator.range 0 count)]
+        (test.assert-i64-eq (array-ref fx.op-rows at).op i "row")
+        (+= at 1)))
+    (test.assert-i64-eq (cast (length fx.op-rows) : i64) at "rows")))
 
 (test
   x64-mir-effects-masked-access-counts-whole
@@ -819,10 +823,9 @@
             8)))
       (array-ref form 2)
       "masked access"))
-  ;; Fewer than 8 count as 8.
   (test.assert-i64-eq
     (fx.mir-instr-mem-bytes (& (mk mo.mir-op-load 1 0 0 4 no-reg 0 0 8)))
-    8
+    1
     "byte load")
   (test.assert-i64-eq
     (fx.mir-instr-mem-bytes (& (mk mo.mir-op-load-xmm 16 0 0 4 no-reg 0 0 8)))
@@ -837,7 +840,7 @@
   (test.assert-i64-eq
     (fx.mir-instr-mem-bytes
       (& (mk mo.mir-op-fp 8 mo.mir-fp-cvt-i2f 3 4 no-reg 0 2 8)))
-    8
+    4
     "cvtsi2sdl"))
 
 (test
@@ -1118,21 +1121,22 @@
       "vpxord %zmm2, %zmm2, %zmm3{%k2} > xmm3")
     (spot
       (vec 66 reg forms.vpcmpq-z 3 2 1 0 1)
-      "vpcmpq $1, %zmm1, %zmm2, %k3{%k2} >")
+      "vpcmpq $1, %zmm1, %zmm2, %k3{%k2} > k3")
     (spot
       (vec 74 mem forms.vmovdqu64-z-load 3 4 no-reg 0 8)
       "vmovdqu64 8(%rsp), %zmm3{%k2}{z} > xmm3")
     (spot
       (vec 66 mem forms.vmovdqu64-z-store 3 4 no-reg 0 8)
       "vmovdqu64 %zmm3, 8(%rsp){%k2} >")
-    (spot (vec 64 reg forms.kandq 3 2 1 0 0) "kandq %k1, %k2, %k3 >")
-    (spot (vec 64 reg forms.kmovw-gk 3 2 0 0 0) "kmovw %edx, %k3 >")
+    (spot (vec 64 reg forms.kandq 3 2 1 0 0) "kandq %k1, %k2, %k3 > k3")
+    (spot (vec 64 reg forms.kandnb 2 2 1 0 0) "kandnb %k1, %k2, %k2 > k2")
+    (spot (vec 64 reg forms.kmovw-gk 3 2 0 0 0) "kmovw %edx, %k3 > k3")
     (spot (vec 64 reg forms.kmovq-kg 3 2 0 0 0) "kmovq %k2, %rbx > %rbx")
-    (spot (vec 64 reg forms.kmovq-kk 3 2 0 0 0) "kmovq %k2, %k3 >")
-    (spot (vec 64 mem forms.kmovq-kk 3 4 no-reg 0 8) "kmovq 8(%rsp), %k3 >")
+    (spot (vec 64 reg forms.kmovq-kk 3 2 0 0 0) "kmovq %k2, %k3 > k3")
+    (spot (vec 64 mem forms.kmovq-kk 3 4 no-reg 0 8) "kmovq 8(%rsp), %k3 > k3")
     (spot (vec 64 mem forms.kmovq-store 3 4 no-reg 0 8) "kmovq %k3, 8(%rsp) >")
-    (spot (vec 64 reg forms.knotb 3 2 0 0 0) "knotb %k2, %k3 >")
-    (spot (vec 64 reg forms.knotw 3 2 0 0 0) "knotw %k2, %k3 >")
+    (spot (vec 64 reg forms.knotb 3 2 0 0 0) "knotb %k2, %k3 > k3")
+    (spot (vec 64 reg forms.knotw 3 2 0 0 0) "knotw %k2, %k3 > k3")
     (spot (vec 32 reg forms.vpxor 3 2 0 0 0) "vpxor %ymm0, %ymm2, %ymm3 > xmm3")
     (spot
       (vec 64 reg forms.vpbroadcastq-z-g 3 2 0 0 0)

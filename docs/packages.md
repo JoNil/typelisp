@@ -134,8 +134,11 @@ The package graph uses one target and one profile. The target defaults to the
 host. Without a backend override, the compiler uses `sse2` or `scalar` for
 size optimization. User cfgs and configured stdlib roots default to empty lists.
 The selected profile controls the artifact directory for every dependency.
-Local HTML documentation goes into `target/doc/`. Package `clean` removes
-artifacts for both profiles.
+Local HTML documentation goes into `target/doc/`. Package `clean` enumerates
+all profile directories under `target/` (preserving `target/doc/` and
+`target/typelisp/`), removes only exact package-owned records, views, and
+non-active private stages, and reclaims `.generations/<64-hex>` entries only
+when unreachable from every surviving `.generation` record.
 
 ### Libraries in C programs
 
@@ -898,64 +901,76 @@ identity change builds the affected runtime side while preserving byte-identical
 host `.tlci` output. Backend settings also affect `.tlci` when they change its
 compile-time metadata or code.
 
-A library (`lib`) publishes a target-specific record beside its archive,
+A library (`lib`) publishes a canonical UTF-8 v2 record beside its archive,
 for example `target/dev/libmath.a.generation` on Linux. A dependency build
 uses `target/dev/deps/libmath.a.generation`. The Windows target uses
-`math.lib.generation`. Records for both targets can coexist. Each record
-selects immutable metadata under the adjacent `.generations` directory.
-The metadata contains the interface and one length-framed transcript of
-the request, resolved sources and providers, compiler settings, selected
-outputs and any lint results. It selects the assembly and archive together
-(along with `<package>.h` and `<package>.c-abi-manifest` when the package
-declares package-owned `(:c-export ...)` functions) and the host image when
-present. When a `staticlib` package has zero package-owned `(:c-export ...)`
-declarations, `<package>.h` and `<package>.c-abi-manifest` are omitted and
-any stale copies are retired on commit; `typelisp clean` removes them as well.
-An interface-only check can publish a selection without an archive.
+`math.lib.generation`. Records contain only deterministic one-component
+relative names, exact byte lengths, full SHA-256 digests, portable file modes,
+and normalized build/freshness metadata — zero absolute, conventional, stage,
+scratch, or working-directory paths. Linux and Windows records under one
+profile coexist and share one unchanged immutable host-TLCI generation. Each
+record selects immutable verified support generations under the adjacent
+`.generations/<64-hex>/` directory: metadata (the `.tli` interface and
+length-framed transcript of request, resolved inputs, providers, outputs, and
+lint results), an optional native runtime generation (assembly, archive, and
+`<package>.h` + `<package>.c-abi-manifest` when the package declares
+package-owned `(:c-export ...)` functions; omitted by interface-only checks),
+and an optional host-TLCI companion generation. When a `staticlib` package has
+zero package-owned `(:c-export ...)` declarations, `<package>.h` and
+`<package>.c-abi-manifest` are omitted and any stale views are retired on
+commit; `typelisp clean` removes them as well.
 
-The compiler checks the selected files against their recorded sizes and
-SHA-256 digests before reusing either side. It also checks the interface,
-host catalog, archive inventory, and (when present) the C ABI manifest schema,
-build coordinates, semantic `abi-digest`, archive/header bindings, and
-conventional `<package>.h`/`<package>.c-abi-manifest` copies. A missing,
-damaged or inconsistent selection triggers a rebuild. A matching request still requires a load
-to check which imports actually resolved. Required lint work can report
-`Built` even when the per-artifact events show a retained archive.
+The compiler verifies the selected immutable generations against their recorded
+byte lengths, modes, and SHA-256 digests before reusing any side. It also
+checks the interface, host catalog, archive inventory, and (when present) the
+C ABI manifest schema, build coordinates, semantic `abi-digest`, and
+archive/header bindings directly from the verified generation bytes. A missing,
+malformed, legacy v1, damaged, or inconsistent record or generation triggers a
+full verified rebuild. A matching request still requires a load to check which
+imports actually resolved. Required lint work can report `Built` even when the
+per-artifact events show a retained archive.
 
-The compiler replaces the record atomically after checking the new selection.
-It then updates conventional files for changed outputs, including the
-`.runtime-inputs` and `.lint` copies. Package links take the archive from
-the same selection as the interface and host macros. The executable's
-freshness check uses the selected archive's digest. Metadata and build
-events still show the conventional path. Changing or removing a copy
-alone does not trigger a rebuild or repair on a cache hit. If an external
-consumer needs the conventional files, run `typelisp clean` and rebuild
-to recreate them.
+The compiler commits each support generation without replacing an equal
+existing generation, then atomically replaces the v2 record after verifying
+every binding. It then streams non-authoritative conventional views (atomic
+copies, never hard links) only for changed sides, including `.runtime-inputs`
+and `.lint`. A post-commit view failure is reported separately without rolling
+back the committed record. Package freshness, dependency TLCI/SPMD admission,
+`test`, and links use strictly the verified generation bytes — pathname-only
+external linkers materialize verified archive bytes into private consumer
+snapshots (`.generations/.tl-snap-*`) that auto-clean on exit and never leak
+into records, freshness keys, or diagnostics. Deleting or poisoning
+conventional views never affects freshness, execution, or dependency builds; if
+an external tool needs conventional views recreated, run `typelisp clean` and
+rebuild. Metadata and build events retain the conventional paths.
 
-An executable (`bin`) package publishes those runtime outputs through one
-generation record, `<runtime-artifact>.generation`. The record names an
-immutable runtime generation directory below `target/<profile>/.generations`,
-holding the assembly, object, executable, optional debug symbols and
-`.runtime-inputs` sidecar, each bound by size and SHA-256, plus the SHA-256 of
+An executable (`bin`) package publishes its runtime outputs through one
+canonical UTF-8 v2 generation record, `<runtime-artifact>.generation`. The
+record names one immutable runtime generation directory below
+`target/<profile>/.generations/<64-hex>/`, holding the assembly, object,
+executable, optional debug symbols, and `.runtime-inputs` sidecar, each bound
+by exact byte length, full SHA-256, and portable file mode, plus the SHA-256 of
 the versioned `typelisp-package-runtime-inputs-v5` canonical freshness identity.
 That canonical identity hashes the validated canonical native-link manifest,
 selected profile/tool identities, and typed role/name/length/full-SHA-256
 admitted content children (with zero host paths, working directory, raw
 argv/env, inherited search variables, or sampled tool digests), while the
 `.runtime-inputs` sidecar appends the declared `native-link*` origins for
-inspection and `typelisp metadata` parity. The record is replaced atomically
-only after its generation is complete and read back. The conventional files
-beside it are copies written after that replace: the build is `Fresh` only when
-the record matches the current canonical v5 inputs and every file of its
-generation and every copy matches its SHA-256 binding byte for byte; any
-mismatch, a missing or wrong-kind file, a legacy v4 record/sidecar, or a
-malformed record rebuilds. On Windows a copy that is a running executable is
-renamed aside before its replacement is installed. A failure before the replace
-leaves the previous record and outputs in charge; a failure updating a copy
-afterwards fails the build and the next build repairs it. Writers hold the
-profile lock, remove stages a killed writer left, and remove generations that
-no readable record names. `typelisp clean` removes the record and the
-generations directory.
+inspection and `typelisp metadata` parity. The v2 record is replaced atomically
+only after its generation is complete and verified; a failure before record
+cutover leaves the previous record authoritative and never rollback-deletes
+globally published support generations. Conventional files beside the record
+are non-authoritative post-commit atomic copies (never hard links): freshness
+and `typelisp run` verify strictly from the v2 record and immutable
+`.generations/<64-hex>/` bytes (with `run` launching an exclusively owned
+private `.generations/.tl-snap-*` consumer snapshot), so deleting or poisoning
+conventional copies never invalidates freshness or execution. Any missing,
+malformed, legacy v1, wrong-kind, or damaged record or generation rebuilds. On
+Windows a copy that is a running executable is renamed aside before its
+replacement is installed; a post-commit view failure is reported separately
+without rolling back the committed record. Writers hold the profile lock,
+sweep abandoned writer stages (never active `.tl-snap-*` consumer snapshots),
+and collect generations unreachable from readable records.
 
 Self-host bootstrap builds the compiler's exact embedded stdlib source set into
 a source-bound `stdlib.tlci`, embeds it in the next compiler stage, and validates
@@ -1014,9 +1029,16 @@ does not signal its workers.
 
 Forced termination can leave incomplete stages or unselected generations.
 A subsequent writer removes abandoned stages and collects generations
-unreachable from readable records. `typelisp clean` takes the profile lock
-and cleans package and dependency outputs, including their generation
-records. It preserves generations that another record still selects.
+unreachable from readable records. `typelisp clean` enumerates all profile
+directories under `target/` (not only `dev` and `release`, skipping reserved
+`target/typelisp` and `target/doc`), takes each profile's lock, removes only
+exact package-owned `.generation` records, conventional views across Linux and
+Windows (`bin` and `staticlib`, root and `deps`), and non-active private
+stages, and reclaims `.generations/<64-hex>` only when proved unreachable from
+every surviving `.generation` record in that profile directory. It fails closed
+if any surviving record is malformed or unreadable, preserves sibling packages'
+records, views, and shared generations, never reclaims active writer or
+`.tl-snap-*` consumer snapshots, and never follows symlinks or reparse points.
 
 Owned archives require no external archiver. The archive producer uses the
 in-process assemblers on both hosts. `config show` reports the package
