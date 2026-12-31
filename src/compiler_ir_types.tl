@@ -1264,7 +1264,9 @@
   (dst i64)
   (callee CompilerIrValue)
   (args CompilerIrCallArgs)
-  (ty ast.AstType))
+  ;; The physical C signature: its parameters place the arguments, and its result
+  ;; is what the call defines.
+  (signature CompilerIrType))
 
 (defstruct CompilerIrInstrCallCAbiStoreResultPayload
   (base CompilerIrValue)
@@ -1276,7 +1278,8 @@
   (base CompilerIrValue)
   (callee CompilerIrValue)
   (args CompilerIrCallArgs)
-  (slots CompilerIrCAbiReturnSlotSeq))
+  (slots CompilerIrCAbiReturnSlotSeq)
+  (signature CompilerIrType))
 
 ;; The imported descriptor owns a snapshot of the selected, checked TLCI row;
 ;; none of its fields is a mapped-image address or loader registry handle.
@@ -1797,8 +1800,13 @@
   [dst : i64]
   [callee : CompilerIrValue]
   [args : CompilerIrCallArgs]
-  [ty : ast.AstType]) : CompilerIrInstr
-  (CallIndirectC (box (CompilerIrInstrCallIndirectCPayload dst callee args ty))))
+  [signature : CompilerIrType]) : CompilerIrInstr
+  (CallIndirectC
+    (box (CompilerIrInstrCallIndirectCPayload dst callee args signature))))
+
+(define (compiler-ir-c-call-result
+  [payload : (& CompilerIrInstrCallIndirectCPayload)]) : ast.AstType
+  (compiler-ir-signature-result (ir-type-unpack (deref (& payload.signature)))))
 
 (define (compiler-ir-descriptor-pair-handle-type
   [kind : CompilerIrDescriptorPairKind]) : ast.AstType
@@ -1968,10 +1976,16 @@
   [base : CompilerIrValue]
   [callee : CompilerIrValue]
   [args : CompilerIrCallArgs]
-  [slots : CompilerIrCAbiReturnSlotSeq]) : CompilerIrInstr
+  [slots : CompilerIrCAbiReturnSlotSeq]
+  [signature : CompilerIrType]) : CompilerIrInstr
   (CallIndirectCAbiStoreResult
     (box
-      (CompilerIrInstrCallIndirectCAbiStoreResultPayload base callee args slots))))
+      (CompilerIrInstrCallIndirectCAbiStoreResultPayload
+        base
+        callee
+        args
+        slots
+        signature))))
 
 (define (compiler-ir-spmd-call-arg-seq-empty) : CompilerIrSpmdCallArgSeq
   (CompilerIrSpmdCallArgSeq (__tl_make-array CompilerIrSpmdCallArg 0) 0))
@@ -2352,7 +2366,7 @@
          (Call _ _ _ ty))
       (Some (ir-type-unpack ty))]
     [(CallIndirect payload) (Some (deref (& payload.ty)))]
-    [(CallIndirectC payload) (Some (deref (& payload.ty)))]
+    [(CallIndirectC payload) (Some (compiler-ir-c-call-result payload))]
     [(BinOp _ op _ _ ty)
       (Some (compiler-ir-binop-result-type (& op) (ir-type-unpack ty)))]
     [(MaskReduce _ _ _ _) (Some (Bool))]
@@ -3000,12 +3014,12 @@
           (compiler-ir-map-field ty ,@type-tail)
           (compiler-ir-map-field signature ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.CallIndirectC
-          (box (fields dst callee args ty)))
+          (box (fields dst callee args signature)))
         (ir-instr-call-indirect-c
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,address callee ,@use-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
-          (compiler-ir-map-field ty ,@type-tail))]
+          (compiler-ir-map-ir-type signature ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult
           (box (fields base name args slots)))
         (ir-instr-call-cabi-store-result
@@ -3014,12 +3028,13 @@
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-c-abi-slots slots ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.CallIndirectCAbiStoreResult
-          (box (fields base callee args slots)))
+          (box (fields base callee args slots signature)))
         (ir-instr-call-indirect-cabi-store-result
           (compiler-ir-map-use value ,address base ,@use-tail)
           (compiler-ir-map-use value ,address callee ,@use-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
-          (compiler-ir-map-c-abi-slots slots ,@type-tail))]
+          (compiler-ir-map-c-abi-slots slots ,@type-tail)
+          (compiler-ir-map-ir-type signature ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.SpmdCall
           (box (fields callee backend lanes active-mask args result origin)))
         (ir-instr-spmd-call-with-origin
@@ -8279,7 +8294,7 @@
         payload.dst
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+        (compiler-ir-clone-packed-type pools (deref (& payload.signature))))]
     [(CallCAbiStoreResult payload)
       (ir-instr-call-cabi-store-result
         (deref (& payload.base))
@@ -8291,7 +8306,8 @@
         (deref (& payload.base))
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (compiler-ir-clone-c-abi-slot-seq pools (& payload.slots)))]
+        (compiler-ir-clone-c-abi-slot-seq pools (& payload.slots))
+        (compiler-ir-clone-packed-type pools (deref (& payload.signature))))]
     [(SpmdCall payload)
       (match payload
         [(fields callee backend lanes active-mask args result origin)
@@ -8889,7 +8905,7 @@
         payload.dst
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (deref (& payload.ty)))]
+        (clone-compiler-ir-type (deref (& payload.signature))))]
     [(CallCAbiStoreResult payload)
       (ir-instr-call-cabi-store-result
         (deref (& payload.base))
@@ -8901,7 +8917,8 @@
         (deref (& payload.base))
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (clone-compiler-ir-c-abi-return-slot-seq (& payload.slots)))]
+        (clone-compiler-ir-c-abi-return-slot-seq (& payload.slots))
+        (clone-compiler-ir-type (deref (& payload.signature))))]
     [(SpmdCall payload)
       (ir-instr-spmd-call-with-origin
         payload.callee
@@ -10297,7 +10314,10 @@
         "("
         (compiler-ir-call-args-render (& p.args))
         ") : "
-        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
+        (ir-type-render
+          structural-session
+          type-segment-bases
+          (deref (& p.signature))))]
     [(CallCAbiStoreResult p)
       (str_cat.str-cat
         "  call_c_store "
@@ -10325,7 +10345,11 @@
           structural-session
           type-segment-bases
           (& p.slots))
-        "]")]
+        "] abi "
+        (ir-type-render
+          structural-session
+          type-segment-bases
+          (deref (& p.signature))))]
     [(TailCall name args ty)
       (compiler-ir-tail-call-render
         structural-session
@@ -13401,7 +13425,7 @@
         type-segment-bases
         false
         index
-        (& payload.ty))]
+        (& (compiler-ir-c-call-result payload)))]
     [(FloatMulAdd payload)
       (compiler-ir-representation-collect-one-type!
         type-segment-bases
@@ -14201,7 +14225,7 @@
         [(ast.AstType.Never) true]
         [_ false])]
     [(CallIndirectC payload)
-      (match (& payload.ty)
+      (match (compiler-ir-c-call-result payload)
         [(ast.AstType.Never) true]
         [_ false])]
     [_ false]))

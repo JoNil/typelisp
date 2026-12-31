@@ -28293,7 +28293,7 @@
           record?
           log))]
     [(CallIndirectC payload)
-      (if (compiler-reg-float-type? (& payload.ty))
+      (if (compiler-reg-float-type? (& (ir.compiler-ir-c-call-result payload)))
         unit
         (compiler-reg-result-pref-var!
           payload.dst

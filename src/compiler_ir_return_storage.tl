@@ -953,9 +953,14 @@
           [(fields callee args ty)
             (indirect bases catalog facts callee false args ty)])]
       [(ir.CompilerIrInstr.CallIndirectC payload)
-        (match payload
-          [(fields callee args ty)
-            (indirect bases catalog facts callee true args ty)])]
+        (indirect
+          bases
+          catalog
+          facts
+          (deref (& payload.callee))
+          true
+          (& payload.args)
+          (ir.compiler-ir-c-call-result payload))]
       [_ (ReturnStorageProof.Unavailable)])))
 
 (define (marked-pointer [instr : (& instr ir.CompilerIrInstr)]) : ir.CompilerIrMaybeValue

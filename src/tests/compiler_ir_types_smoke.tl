@@ -3457,7 +3457,7 @@
         (compiler_ir_types.compiler-ir-call-args-two
           (operand-var 11)
           (operand-var 12))
-        (I64))]
+        (compiler_ir_types.ir-type-pack (I64)))]
     [(= index 40)
       (compiler_ir_types.ir-instr-call-cabi-store-result
         (operand-var 10)
@@ -3473,7 +3473,8 @@
         (compiler_ir_types.compiler-ir-call-args-two
           (operand-var 12)
           (operand-var 13))
-        (compiler-ir-smoke-operand-slots))]
+        (compiler-ir-smoke-operand-slots)
+        (compiler_ir_types.ir-type-pack (Unit)))]
     [(= index 42)
       (SpmdCall
         (box
@@ -6269,7 +6270,7 @@
         (compiler_ir_types.CompilerIrCallArgs.One
           (compiler_ir_types.CompilerIrValue.String
             (compiler_ir_types.compiler-ir-payload "ok")))
-        (ast.AstType.I64))]
+        (compiler_ir_types.ir-type-pack (ast.AstType.I64)))]
     [binop : compiler_ir_types.CompilerIrInstr
       (compiler_ir_types.ir-binop
         19
@@ -6843,7 +6844,8 @@
           v0
           v0
           (compiler_ir_types.CompilerIrCallArgs.Nil)
-          (compiler-ir-smoke-empty-cabi))
+          (compiler-ir-smoke-empty-cabi)
+          (compiler_ir_types.ir-type-pack (Unit)))
         -1
         -777)
       (compiler-ir-smoke-dst-or-check
@@ -7016,7 +7018,7 @@
           154
           v0
           (compiler_ir_types.CompilerIrCallArgs.Nil)
-          t0)
+          (compiler_ir_types.ir-type-pack t0))
         154
         154)
       (compiler-ir-smoke-dst-or-check

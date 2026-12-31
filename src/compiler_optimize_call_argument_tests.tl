@@ -173,6 +173,43 @@ return %0
 %4 = call c_stored([sret arg 0] %5, %0, 24, unit) : u64"
     "4 arguments for 5 parameters"))
 
+;; A call through a C function value is checked against the signature it carries.
+(test
+  c-function-value-arguments
+  (call-argument-expect "%4 = call_c* %0(%2, %1) : (-> i32 f64 i64)" "")
+  (call-argument-expect
+    "%4 = call_c* %0(%2, %0) : (-> i32 f64 i64)"
+    "operand %0 is defined as 1 x i64 but read as 1 x f64 as argument 1 in a call to a function value")
+  (call-argument-expect
+    "%4 = call_c* %0(%2) : (-> i32 f64 i64)"
+    "a C call and its signature differ in length")
+  (call-argument-expect
+    "%4 = call_c* %0(%2, %1, %0) : (-> i32 f64 i64)"
+    "a C call and its signature differ in length")
+  (call-argument-expect
+    "%4 = call_c* %0(%2, %1) : i64"
+    "a C call without a signature")
+  (call-argument-expect
+    "%4 = call_c* %0(%0, 24, unit, %1) : (-> __tl_internal_abi_mem_s24__CArgBig f64 i64)"
+    "")
+  (call-argument-expect
+    "%4 = call_c* %0(%0, 24, unit, %0) : (-> __tl_internal_abi_mem_s24__CArgBig f64 i64)"
+    "operand %0 is defined as 1 x i64 but read as 1 x f64 as argument 3")
+  (call-argument-expect
+    "%4 = call_c* %0(%0, %0, unit) : (-> __tl_internal_abi_mem_s24__CArgBig i64)"
+    "a struct in memory without its size in a call to a function value"))
+
+(test
+  c-function-value-struct-result
+  (call-argument-expect
+    "%5 = addr_of %6 storage 2 : i64
+call_c_store* %0(%1) -> %5 [i64 @ 0, f64 @ 8] abi (-> f64 unit)"
+    "")
+  (call-argument-expect
+    "%5 = addr_of %6 storage 2 : i64
+call_c_store* %0(%0) -> %5 [i64 @ 0, f64 @ 8] abi (-> f64 unit)"
+    "operand %0 is defined as 1 x i64 but read as 1 x f64 as argument 0"))
+
 (test
   closure-call-arguments
   (call-argument-expect "%4 = call* %0(%0, %1) : i64 abi (-> i64 f64 i64)" "")
