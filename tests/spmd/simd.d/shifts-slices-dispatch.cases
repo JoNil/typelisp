@@ -14,19 +14,19 @@ mode avx2
 in fn _tl_masked_if_shift_value_types_case_i32
 contains vpsllv
 contains vpsravd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains %ymm
 in fn _tl_masked_if_shift_value_types_case_u32
 contains vpsllv
 contains vpsrlvd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains %ymm
 in fn _tl_masked_if_shift_value_types_case_i64
 contains vpsllv
 contains vpsrlvq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains vpcmpgtq
 contains vpsllvq
@@ -35,7 +35,7 @@ contains %ymm
 in fn _tl_masked_if_shift_value_types_case_u64
 contains vpsllv
 contains vpsrlvq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains %ymm
 
@@ -45,25 +45,25 @@ mode avx512
 in fn _tl_masked_if_shift_value_types_case_i32
 contains vpsllv
 contains vpsravd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 in fn _tl_masked_if_shift_value_types_case_u32
 contains vpsllv
 contains vpsrlvd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 in fn _tl_masked_if_shift_value_types_case_i64
 contains vpsllv
 contains vpsravq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 in fn _tl_masked_if_shift_value_types_case_u64
 contains vpsllv
 contains vpsrlvq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 
@@ -73,19 +73,19 @@ mode avx2
 in fn _tl_map_shift_value_types_case_i32
 contains vpsllv
 contains vpsravd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains %ymm
 in fn _tl_map_shift_value_types_case_u32
 contains vpsllv
 contains vpsrlvd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains %ymm
 in fn _tl_map_shift_value_types_case_i64
 contains vpsllv
 contains vpsrlvq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains vpcmpgtq
 contains vpsllvq
@@ -94,7 +94,7 @@ contains %ymm
 in fn _tl_map_shift_value_types_case_u64
 contains vpsllv
 contains vpsrlvq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains %ymm
 
@@ -104,25 +104,25 @@ mode avx512
 in fn _tl_map_shift_value_types_case_i32
 contains vpsllv
 contains vpsravd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 in fn _tl_map_shift_value_types_case_u32
 contains vpsllv
 contains vpsrlvd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 in fn _tl_map_shift_value_types_case_i64
 contains vpsllv
 contains vpsravq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 in fn _tl_map_shift_value_types_case_u64
 contains vpsllv
 contains vpsrlvq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 
@@ -157,7 +157,7 @@ contains vpsllvw
 contains vpsrlvw
 end-if
 in asm
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 
 case word-shift
 source tests/spmd/word_shift_value_types.tl
@@ -187,7 +187,7 @@ contains vpsllvw
 contains vpsrlvw
 end-if
 in asm
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 
 # Active invalid counts keep scalar trap semantics in masked control flow and
 # direct maps: signed negative counts, and unsigned counts equal to the byte,
