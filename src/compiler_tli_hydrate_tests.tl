@@ -3018,7 +3018,7 @@
             (test.assert-false damaged? "a damaged row has no declaration")]
           [_ (test.assert-true damaged? "the row has its declaration")])))))
 
-;; Records with the assumed rows [], [a], [unit] and [a, unit], after another:
+;; Records with the assumed rows [a], [unit] and [a, unit], after another:
 ;; the rebased row keeps its meaning.
 (test
   tli-hydrated-assumed-call-sets
@@ -3035,14 +3035,13 @@
     (match (codec.tli-decode-bundle (& wire))
       [(codec.TliBundleResult.Err error) (io.panic (& error.message))]
       [(codec.TliBundleResult.Ok bundle)
-        (for [shape (iterator.range 0 4)]
+        (for [shape (iterator.range 0 3)]
           (let
             [record (&mut (array-ref bundle.modules 0))]
             [row : (__tl_dyn-array i64)
               (cond
-                [(= shape 0) (__tl_make-array i64 0)]
-                [(= shape 1) (__tl_make-array 0)]
-                [(= shape 2) (__tl_make-array 1)]
+                [(= shape 0) (__tl_make-array 0)]
+                [(= shape 1) (__tl_make-array 1)]
                 [else (__tl_make-array 0 1)])]
             (set!
               record.arena-call-types
@@ -3058,14 +3057,14 @@
             (hydrate.tli-hydrate-record-call-sets!
               (&mut facts)
               (& (deref record)))))])
-    (test.assert-i64-eq facts.arena-assumed.len 4 "assumed rows")
-    (for [shape (iterator.range 0 4)]
+    (test.assert-i64-eq facts.arena-assumed.len 3 "assumed rows")
+    (for [shape (iterator.range 0 3)]
       (test.assert-true
         (=
           (hydrate.tli-hydrated-facts-assumes-any?
             (& facts)
             (array-ref facts.arena-assumed.slots shape))
-          (!= shape 1))
+          (!= shape 0))
         "whether the row stands for any function value"))))
 
 ;; A `.tli` keeps no source place, so its link rows have the zero span.

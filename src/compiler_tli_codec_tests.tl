@@ -810,6 +810,42 @@
     (tli-test-foreign-flow-rows! (tli-test-bundle false) first)
     (tli-test-foreign-flow-rows! (tli-test-compact-bundle) first)))
 
+;; The bytes of a bundle whose first row has the optional fact, or not.
+(define (tli-test-foreign-flow-bytes [fact : i64]) : (__tl_dyn-array u8)
+  (let
+    [bundle : tli.TliBundle (tli-test-bundle false)]
+    [row (&mut (array-ref (array-ref bundle.modules 0).functions 0))]
+    (set! (array-ref row.summary.call-flow 4) fact)
+    (codec.tli-encode-bundle (& bundle))))
+
+;; The flag alone says whether a row has the fact: with the word but not the
+;; flag, or the flag but not the word, the record does not end where it should.
+(test
+  tli-rejects-a-foreign-flow-word-and-flag-that-disagree
+  (let
+    [with : (__tl_dyn-array u8)
+      (tli-test-foreign-flow-bytes tli.tli-call-flow-own)]
+    [without : (__tl_dyn-array u8) (tli-test-foreign-flow-bytes 0)]
+    [at : i64 (tli-test-record (& with))]
+    ;; Nothing before the row's flags differs.
+    (while (= (array-ref with at) (array-ref without at))
+      (+= at 1))
+    (test.assert-i64-eq
+      (- (cast (array-ref with at) : i64) (cast (array-ref without at) : i64))
+      (shr tli.tli-fn-has-foreign-flow 16)
+      "the byte of the flag")
+    (let
+      [flag : u8 (array-ref with at)]
+      (set! (array-ref with at) (array-ref without at))
+      (set! (array-ref without at) flag))
+    (for [bytes (array with without)]
+      (match (codec.tli-decode-bundle (& bytes))
+        [(codec.TliBundleResult.Err _) unit]
+        [_ (io.panic "the decoder accepted the row")])
+      (match (tli-test-skim (& (tli-test-owned-directory (& bytes))))
+        [(codec.TliBudgetedModuleResult.Err _) unit]
+        [_ (io.panic "the skim accepted the row")]))))
+
 (test
   tli-rejects-empty-global-write-set
   (let
@@ -889,8 +925,8 @@
       [(codec.TliBudgetedModuleResult.Ok _ _)
         (io.panic "skim accepted a call set its record lacks")])))
 
-;; `assumed-call-set` names a row; an empty one and the type `unit` mean any
-;; function value, and both stay as written, next to a named signature too.
+;; `assumed-call-set` names a row that is not empty; the type `unit` means any
+;; function value, and stays as written, next to a named signature too.
 (define (tli-test-assumed [set : i64] [entry : i64] [entries : i64]) : tli.TliBundle
   (let
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -910,7 +946,7 @@
 
 (test
   tli-assumed-call-sets-round-trip-and-fail-closed
-  (for [entries (iterator.range 0 3)]
+  (for [entries (iterator.range 1 3)]
     (let
       [back : tli.TliBundle
         (tli-test-round-trip
@@ -919,12 +955,10 @@
       [row (& (array-ref module.arena-call-sets 1))]
       (test.assert-i64-eq module.assumed-call-set 1 "assumed row")
       (test.assert-i64-eq (array-length (deref row)) entries "assumed entries")
-      (when
-        (> entries 0)
-        (match (& (array-ref module.arena-call-types (array-ref (deref row) 0)))
-          [(tli.TliType.Unit) unit]
-          [_ (io.panic "the entry for any function value changed")]))))
-  ;; No row; a row the record lacks; a type it lacks.
+      (match (& (array-ref module.arena-call-types (array-ref (deref row) 0)))
+        [(tli.TliType.Unit) unit]
+        [_ (io.panic "the entry for any function value changed")])))
+  ;; No row; a row the record lacks; a type it lacks; an empty row.
   (test.assert-i64-eq
     (array-ref
       (tli-test-round-trip
@@ -932,10 +966,14 @@
       0).assumed-call-set
     -1
     "no assumption")
-  (for [bad (iterator.range 0 2)]
+  (for [bad (iterator.range 0 3)]
     (let
       [bytes
-        (codec.tli-encode-bundle (& (tli-test-assumed (- 2 bad) (+ 1 bad) 1)))]
+        (codec.tli-encode-bundle
+          (&
+            (if (= bad 2)
+              (tli-test-assumed 1 1 0)
+              (tli-test-assumed (- 2 bad) (+ 1 bad) 1))))]
       (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.OffsetOutOfRange))
       (match (tli-test-skim (& (tli-test-owned-directory (& bytes))))
         [(codec.TliBudgetedModuleResult.Err error)

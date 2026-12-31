@@ -1391,8 +1391,8 @@
   [slot : i64]) : (& facts (__tl_dyn-array i64))
   (& (array-ref facts.arena-call-sets.slots slot)))
 
-;; Whether the assumed call set in `slot` stands for any function value: it says
-;; so, or names none (`TliModuleRecord.assumed-call-set`).
+;; Whether the assumed call set in `slot` stands for any function value: it
+;; names the type `unit` (`TliModuleRecord.assumed-call-set`).
 (define (tli-hydrated-facts-assumes-any?
   [facts : (& TliHydratedFacts)]
   [slot : i64]) : bool
@@ -1404,7 +1404,7 @@
         (array-ref (deref calls) entry))
         [(tli.TliType.Unit) (return true)]
         [_ unit]))
-    (= (array-length (deref calls)) 0)))
+    false))
 
 (define (tli-hydrated-facts-arena-call-type
   [facts : (& facts TliHydratedFacts)]

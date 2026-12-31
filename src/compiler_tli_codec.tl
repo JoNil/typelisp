@@ -4154,7 +4154,7 @@
   (read-counted! rd i64 4 (tli-read-u32! rd)))
 
 ;; Every summary names a call-set row of its record, and every row names a
-;; call type of it.
+;; call type of it. An assumed row names at least one.
 (define (tli-check-arena-call-sets!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
   [record : (& record tli.TliModuleRecord)]) : unit
@@ -4164,6 +4164,12 @@
     [bad : bool
       (or
         (>= record.assumed-call-set sets)
+        (and
+          (>= record.assumed-call-set 0)
+          (=
+            (array-length
+              (array-ref record.arena-call-sets record.assumed-call-set))
+            0))
         (> record.skimmed-fns.call-sets sets))]
     (for [index (iterator.range 0 (array-length record.functions))]
       (when

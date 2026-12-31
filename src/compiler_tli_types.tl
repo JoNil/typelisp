@@ -515,8 +515,8 @@
   (arena-call-sets (__tl_dyn-array (__tl_dyn-array i64)))
   ;; The `arena-call-sets` row of the function values the library's arena
   ;; checks took to store nothing where it would outlive an arena of its own,
-  ;; or -1 (#11694). The type `unit` there, as well as an empty row, means any
-  ;; function value: C code called there may call back every one (#13226).
+  ;; or -1 (#11694). It names at least one type; `unit` there means any function
+  ;; value, as C code called there may call back every one (#13226).
   (assumed-call-set i64)
   ;; The borrows of globals the library holds across calls of function values,
   ;; which may be the importing program's (#12551): of each, its
