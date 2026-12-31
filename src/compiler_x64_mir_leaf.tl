@@ -983,7 +983,7 @@
 
 (define (private-mem-size [bases : i64] [sysv? : bool] [ty : (& ast.AstType)]) : i64
   (if sysv?
-    (bf.compiler-backend-abi-memory-size-ref bases ty)
+    (ir.compiler-ir-abi-memory-size bases ty)
     0))
 
 (define (pos-is-gp? [c : i64]) : bool
@@ -1179,7 +1179,7 @@
           [ty : ast.AstType
             (ast.ast-type-segment-bases-get bases (array-ref types.slots i))]
           (when
-            (> (bf.compiler-backend-abi-memory-size-ref bases (& ty)) 0)
+            (> (ir.compiler-ir-abi-memory-size bases (& ty)) 0)
             (+= values 2)))))
     (CallAbi
       (regalloc.compiler-reg-direct-call-convention name)

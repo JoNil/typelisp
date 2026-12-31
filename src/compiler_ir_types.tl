@@ -7843,6 +7843,22 @@
     (set! builder.len externs.len)
     builder))
 
+;; What a call of an extern with `declared` parameters passes. The declared type
+;; leaves out a hidden result pointer of C and the tail of a variadic call.
+(define (compiler-ir-extern-passed-types
+  [type-segment-bases : i64]
+  [declared : ast.AstTypeList]
+  [abi : (& ast.AstExternAbi)]
+  [storage : (& CompilerIrReturnStorage)]) : ast.AstTypeList
+  (match abi
+    [(CVarargsTyped (Tuple passed))
+      (ast.ast-type-list-from-store type-segment-bases passed)]
+    [_
+      (match storage
+        [(Some physical)
+          (ast.ast-type-list-slice (& physical.physical-params) 0)]
+        [(None) declared])]))
+
 (define (compiler-ir-extern-seq-count
   [externs : (& externs CompilerIrExternSeq)]) : i64
   externs.len)
@@ -12986,6 +13002,37 @@
       -1
       (compiler-ir-representation-abi-group-mask-from-name
         (compiler-ir-symbol-text name)))))
+
+;; The bytes of the struct behind an address of the physical type
+;; `__tl_internal_abi_mem_s<bytes>__<key>`, or 0 for any other type.
+(define (compiler-ir-abi-memory-size
+  [type-segment-bases : i64]
+  [ty : (& ast.AstType)]) : i64
+  (let
+    [name : i64
+      (compiler-ir-representation-owned-aggregate-name type-segment-bases ty)]
+    (when (< name 0) (return 0))
+    (let
+      [text : String (compiler-ir-symbol-text name)]
+      [prefix : String "__tl_internal_abi_mem_s"]
+      [at : i64 (string.string-length prefix)]
+      [size : i64 0]
+      (unless (string.is-string-prefix-at text prefix 0) (return 0))
+      (while (and
+        (< at (string.string-length text))
+        (>= (string.string-ref text at) '0')
+        (<= (string.string-ref text at) '9'))
+        (let
+          [digit : i64
+            (- (cast (string.string-ref text at) : i64) (cast '0' : i64))]
+          (when (> size (/ (- 9223372036854775807 digit) 10)) (return 0))
+          (set! size (+ (* size 10) digit))
+          (+= at 1)))
+      (if (and
+        (string.is-string-prefix-at text "__" at)
+        (> (string.string-length text) (+ at 2)))
+        size
+        0))))
 
 (define (compiler-ir-representation-internal-transport?
   [type-segment-bases : i64]

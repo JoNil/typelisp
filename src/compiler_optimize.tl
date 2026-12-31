@@ -14169,15 +14169,12 @@
 ;;
 ;; Not judged, for want of a stated type:
 ;; - a callee that is neither in the program nor in `opt-call-helper-params`;
-;; - what a variadic C call passes after its declared parameters;
 ;; - arguments of a private SPMD helper, whose lanes its ABI alone names.
 ;; The code of a System V C struct in memory.
 (define opt-vty-c-memory : i64
   63)
 (define opt-call-c : i64
   1)
-(define opt-call-variadic : i64
-  2)
 (define opt-call-opaque : i64
   4)
 
@@ -14265,10 +14262,11 @@
         [start : i64 (opt_dense_i64_vec.len (& calls.codes))]
         [c? : bool (ast.ast-extern-abi-c? abi)]
         [types : ast.AstTypeList
-          (match storage
-            [(Some physical)
-              (ast.ast-type-list-slice (& physical.physical-params) 0)]
-            [(None) (ast.ast-type-list-from-store bases params)])]
+          (ir.compiler-ir-extern-passed-types
+            bases
+            (ast.ast-type-list-from-store bases params)
+            abi
+            storage)]
         (for [at (iterator.range 0 types.len)]
           (opt_dense_i64_vec.push-ref!
             (&mut calls.codes)
@@ -14284,13 +14282,9 @@
             (opt-call-signatures-close!
               calls
               start
-              (+
-                (if c?
-                  opt-call-c
-                  0)
-                (if (ast.ast-extern-abi-c-varargs? abi)
-                  opt-call-variadic
-                  0)))]
+              (if c?
+                opt-call-c
+                0))]
           (opt-call-signatures-bind! calls name row)))]
     [_ unit]))
 
@@ -14509,11 +14503,10 @@
         [start : i64 (array-ref calls.starts.slots row)]
         [params : i64 (array-ref calls.counts.slots row)]
         [count : i64 (ir.compiler-ir-call-args-count args)]
-        [variadic? : bool (!= (bit-and flags opt-call-variadic) 0)]
         [values : i64 params]
         [at : i64 0]
         (when (= flags opt-call-opaque) (return (Ok)))
-        ;; Only a C callee has structs in memory or a variable count.
+        ;; Only a C callee has structs in memory.
         (when
           (= flags 0)
           (when
@@ -14530,10 +14523,8 @@
           (when
             (= (array-ref calls.codes.slots (+ start index)) opt-vty-c-memory)
             (+= values 2)))
-        (unless
-          (if variadic?
-            (>= count values)
-            (= count values))
+        (when
+          (!= count values)
           (return (opt-call-count-error callee count values)))
         (for [index (iterator.range 0 params)]
           (let
@@ -103997,45 +103988,10 @@
 ;; Backend call emission copies pointer-shaped private MEMORY parameters into
 ;; callee-owned stack storage.  Inlining substitutes the caller argument and
 ;; would therefore alias the caller's storage, so keep this ABI boundary.
-(define (opt-inline-private-memory-name? [name : (& str)]) : bool
-  (let
-    [prefix : String "__tl_internal_abi_mem_s"]
-    [prefix-len : i64 (string.string-length prefix)]
-    [n : i64 (string.string-length name)]
-    (when
-      (or
-        (< n prefix-len)
-        (!= (string.string-ref name 0) '_')
-        (!= (string.string-ref name 1) '_'))
-      (return false))
-    (let
-      [i : i64 prefix-len]
-      [digits : i64 0]
-      [delimiter? : bool false]
-      [valid : bool (string.eq (string.substring name 0 prefix-len) prefix)]
-      (while (and valid (< i n))
-        (let
-          [digit : i64 (cast (string.string-ref name i) : i64)]
-          (if (and (>= digit 48) (<= digit 57))
-            (begin
-              (+= digits 1)
-              (+= i 1))
-            (if (and
-              (= (cast (string.string-ref name i) : i64) 95)
-              (< (+ i 1) n)
-              (= (cast (string.string-ref name (+ i 1)) : i64) 95))
-              (begin
-                (set! delimiter? true)
-                (set! i n))
-              (set! valid false)))))
-      (and valid (> digits 0) delimiter?))))
-
 (define (opt-inline-private-memory-transport-type? [ty : (& ast.AstType)]) : bool
   (match ty
-    [(or (Struct name) (StructArgs name _))
-      (and
-        (ir.compiler-ir-symbol-owned? name)
-        (opt-inline-private-memory-name? (& (ir.compiler-ir-symbol-text name))))]
+    [(or (Struct _) (StructArgs _ _))
+      (> (ir.compiler-ir-abi-memory-size 0 ty) 0)]
     [_ false]))
 
 (define (opt-inline-params-have-private-memory?

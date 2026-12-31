@@ -698,7 +698,7 @@
                 "sret callee uses a different calling convention")
               (match (& decl.storage)
                 [(ir.CompilerIrReturnStorage.Some abi)
-                  ;; A variadic call passes more than its callee declares.
+                  ;; The storage lists the fixed parameters, without the tail.
                   (if decl.variadic?
                     (ReturnStorageProof.Unavailable)
                     (call-shape

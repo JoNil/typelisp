@@ -401,13 +401,11 @@
               ty)
               [(Some params ret)
                 (Some
-                  ;; The declared type leaves out a hidden result pointer of C.
-                  (match storage
-                    [(Some abi)
-                      (compiler_ast_types.ast-type-list-slice
-                        (& abi.physical-params)
-                        0)]
-                    [(None) params])
+                  (compiler_ir_types.compiler-ir-extern-passed-types
+                    type-segment-bases
+                    params
+                    (& abi)
+                    (& storage))
                   ret)]
               [(No) (No)]))
           (set! (array-ref call-infos out-index) call-info)
@@ -508,92 +506,6 @@
             type-segment-bases
             inner)))]
     [_ ""]))
-
-;; Internal ABI transport types are nominal Struct/StructArgs values whose
-;; display name carries the physical convention.  Keep recognition separate
-;; from ordinary aggregate-name handling: user structs (and C marker
-;; aggregates) must never become private transports merely because their names
-;; share a prefix.  All numeric fields are parsed with a bounded digit walk so
-;; malformed/overflowing names fail closed instead of trapping in integer
-;; conversion.
-(define compiler-backend-abi-memory-prefix : String
-  "__tl_internal_abi_mem_s")
-
-(define (compiler-backend-abi-name-prefix-at?
-  [name : (& name str)]
-  [prefix : (& prefix str)]) : bool
-  (let
-    [prefix-len : i64 (string.string-length prefix)]
-    (and
-      (>= (string.string-length name) prefix-len)
-      (string.eq (string.substring name 0 prefix-len) prefix))))
-
-(define (compiler-backend-abi-memory-size-from-name [name : String]) : i64
-  (let
-    [prefix-len : i64 (string.string-length compiler-backend-abi-memory-prefix)]
-    (if (not
-      (compiler-backend-abi-name-prefix-at?
-        name
-        (& compiler-backend-abi-memory-prefix)))
-      0
-      (let
-        [n : i64 (string.string-length name)]
-        [i : i64 prefix-len]
-        [value : i64 0]
-        [digits : i64 0]
-        [valid : bool true]
-        [max-i64 : i64 9223372036854775807]
-        ;; The size terminates at the required double-underscore delimiter.
-        ;; Reject any other non-digit, missing digits, leading delimiter, or
-        ;; arithmetic overflow before multiplying by ten.
-        (while (and valid (< i n))
-          (let
-            [digit : i64 (cast (string.string-ref name i) : i64)]
-            (if (and (>= digit 48) (<= digit 57))
-              (let
-                [d : i64 (- digit 48)]
-                (if (or (> value (/ (- max-i64 d) 10)) (>= (+ i 1) n))
-                  (set! valid false)
-                  (begin
-                    (set! value (+ (* value 10) d))
-                    (+= digits 1)
-                    (+= i 1))))
-              (if (and
-                (= digit 95)
-                (< (+ i 1) n)
-                (= (cast (string.string-ref name (+ i 1)) : i64) 95))
-                (set! i n)
-                (set! valid false)))))
-        (if (and
-          valid
-          (> digits 0)
-          (> value 0)
-          ;; `i` reaches n only for a delimiter immediately followed by a
-          ;; non-empty canonical key; the final suffix check below rejects a
-          ;; bare prefix or a delimiter with no key.
-          (< (+ prefix-len digits 2) n)
-          (= (cast (string.string-ref name (+ prefix-len digits)) : i64) 95)
-          (= (cast (string.string-ref name (+ prefix-len digits 1)) : i64) 95))
-          value
-          0)))))
-
-(define (compiler-backend-abi-memory-size-ref
-  [type-segment-bases : i64]
-  [ty : (& ty compiler_ast_types.AstType)]) : i64
-  (match ty
-    [(or (Struct name) (StructArgs name _))
-      (if (compiler_ir_types.compiler-ir-symbol-owned? name)
-        (compiler-backend-abi-memory-size-from-name
-          (compiler_ir_types.compiler-ir-symbol-text name))
-        0)]
-    [(Region _ inner)
-      (compiler-backend-abi-memory-size-ref
-        type-segment-bases
-        (&
-          (compiler_ast_types.ast-type-segment-bases-get
-            type-segment-bases
-            inner)))]
-    [_ 0]))
 
 ;; Helpers the backend emits keep the platform contract whether or not the
 ;; program declares an extern alias for them. As for aliases, a function
@@ -1272,17 +1184,11 @@
             index.type-segment-bases
             ty)]
         (or
-          (let
-            [name : i64
-              (compiler_ir_types.compiler-ir-representation-owned-aggregate-name
-                index.type-segment-bases
-                ty)]
-            (and
-              (>= name 0)
-              (>
-                (compiler-backend-abi-memory-size-from-name
-                  (compiler_ir_types.compiler-ir-symbol-text name))
-                0)))
+          (>
+            (compiler_ir_types.compiler-ir-abi-memory-size
+              index.type-segment-bases
+              ty)
+            0)
           (match (compiler_ir_types.compiler-ir-representation-index-kind
             index.type-segment-bases
             tables.representations
@@ -1618,7 +1524,9 @@
                   i
                   (compiler_ast_types.ast-type-id-fallback)))]
             [mem-size : i64
-              (compiler-backend-abi-memory-size-ref type-segment-bases (& ty))]
+              (compiler_ir_types.compiler-ir-abi-memory-size
+                type-segment-bases
+                (& ty))]
             (+= total (compiler-backend-compact-switch-mem-copy-bytes mem-size)))
           (+= i 1))
         (if (> passed total)
@@ -1651,7 +1559,7 @@
                       i
                       (compiler_ast_types.ast-type-id-fallback)))]
                 [mem-size : i64
-                  (compiler-backend-abi-memory-size-ref
+                  (compiler_ir_types.compiler-ir-abi-memory-size
                     type-segment-bases
                     (& ty))]
                 (when (> mem-size max-size) (set! max-size mem-size)))))]
@@ -1671,19 +1579,19 @@
                       j)
                       [(or (AddrOf _ _ _ ty) (Mov _ _ ty) (Load _ _ ty)
                            (Phi _ _ ty) (Pack _ _ ty) (Word _ _ _ ty))
-                        (compiler-backend-abi-memory-size-ref
+                        (compiler_ir_types.compiler-ir-abi-memory-size
                           type-segment-bases
                           ty)]
                       [(or (Cast _ _ _ ty) (Bitcast _ _ _ ty) (Call _ _ _ ty))
-                        (compiler-backend-abi-memory-size-ref
+                        (compiler_ir_types.compiler-ir-abi-memory-size
                           type-segment-bases
                           (& (compiler_ir_types.ir-type-unpack ty)))]
                       [(CallIndirect payload)
-                        (compiler-backend-abi-memory-size-ref
+                        (compiler_ir_types.compiler-ir-abi-memory-size
                           type-segment-bases
                           (& payload.ty))]
                       [(CallIndirectC payload)
-                        (compiler-backend-abi-memory-size-ref
+                        (compiler_ir_types.compiler-ir-abi-memory-size
                           type-segment-bases
                           (&
                             (compiler_ir_types.compiler-ir-c-call-result
