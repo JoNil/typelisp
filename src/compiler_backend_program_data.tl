@@ -2648,83 +2648,64 @@
           (& final-index))]
       (CompilerBackendPreemitPlan plan final-index collections))))
 
-(define (compiler-backend-emit-startup-init-externs-into
+(define (compiler-backend-emit-externs!
+  [sink : mir_obj.MirDataSinkHandle]
   [backend-state : be_state.CompilerBackendState]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
+  [plan : be_state.CompilerBackendRuntimePlan]
+  [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
+  [referenced-functions : (& backend_i64_i64_map.Map)]) : unit
   (let
-    [symbols : (__tl_dyn-array String)
+    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    [startup : (__tl_dyn-array String)
       (be_state.compiler-backend-state-startup-init-symbols backend-state)]
-    [count : i64 (array-length symbols)]
-    [out : text_buf.TextBuf buf]
-    (for [i (iterator.range 0 count)]
-      (set!
-        out
-        (text_buf.append
-          (text_buf.append out ".extern ")
-          (str_cat.str-cat (string.copy (& (array-ref symbols i))) "\n" ""))))
-    out))
-
-(define (compiler-backend-emit-externs-into
-  [backend-state : be_state.CompilerBackendState]
-  [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [runtime-index : be_state.CompilerBackendRuntimeIndex]
-  [referenced-functions : (& backend_i64_i64_map.Map)]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
-  (compiler-backend-emit-startup-init-externs-into
-    backend-state
-    (compiler-backend-emit-extern-seq-into
-      backend-state
-      externs
-      plan
-      runtime-index
-      referenced-functions
-      buf
-      0)))
-
-(define (compiler-backend-emit-extern-seq-into
-  [backend-state : be_state.CompilerBackendState]
-  [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [runtime-index : (& runtime-index be_state.CompilerBackendRuntimeIndex)]
-  [referenced-functions : (& referenced-functions backend_i64_i64_map.Map)]
-  [buf : text_buf.TextBuf]
-  [seq-index : i64]) : text_buf.TextBuf
-  (if (>= seq-index (compiler_ir_types.compiler-ir-extern-seq-count externs))
-    buf
-    (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs seq-index)
-      [(Extern name-id source-name-id _ _ abi link-symbol-id _ provided _ _ _ _)
-        (compiler-backend-emit-extern-seq-into
-          backend-state
-          externs
-          plan
-          runtime-index
-          referenced-functions
-          (if (and
-            (be_facts.compiler-backend-emits-extern-symbol?
-              backend-state
-              name-id
-              link-symbol-id
-              provided
-              plan)
-            (be_facts.compiler-backend-extern-symbol-referenced?
-              runtime-index
-              referenced-functions
-              name-id
-              source-name-id
-              link-symbol-id))
-            (text_buf.append
-              (text_buf.append buf ".extern ")
-              (str_cat.str-cat
+    (for [index
+      (iterator.range
+        0
+        (compiler_ir_types.compiler-ir-extern-seq-count externs))]
+      (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs index)
+        [(Extern
+            name-id
+            source-name-id
+            _
+            _
+            abi
+            link-symbol-id
+            _
+            provided
+            _
+            _
+            _
+            _)
+          (when
+            (and
+              (be_facts.compiler-backend-emits-extern-symbol?
+                backend-state
+                name-id
+                link-symbol-id
+                provided
+                plan)
+              (be_facts.compiler-backend-extern-symbol-referenced?
+                runtime-index
+                referenced-functions
+                name-id
+                source-name-id
+                link-symbol-id))
+            (mir_obj.mir-data-sink-push-extern!
+              sink
+              (&
                 (be_operand.compiler-backend-link-symbol-id
                   link-symbol-id
                   plan
                   backend-state
-                  (compiler_ast_types.ast-extern-abi-c? abi))
-                "\n"
-                ""))
-            buf)
-          (+ seq-index 1))])))
+                  (compiler_ast_types.ast-extern-abi-c? abi)))))]))
+    (for [symbol (& startup)]
+      (mir_obj.mir-data-sink-push-extern! sink symbol))
+    (mir_obj.mir-data-sink-end-unit!
+      sink
+      (& (mir_obj.MirSectionSpec.NoSection))
+      -1
+      start)))
 
 ;; `tl_current_arena` is the stable first-segment root handle shared by tl_alloc,
 ;; the region runtime, and the first-class arena builtins. Physical growth heads
@@ -3832,6 +3813,8 @@
     [sink-addr : i64
       (be_state.compiler-backend-state-mir-data-sink-address
         program-index.backend-state)]
+    [sink : mir_obj.MirDataSinkHandle
+      (mir_obj.mir-data-sink-from-address sink-addr)]
     [direct-data? : bool
       (and
         (!= sink-addr 0)
@@ -3917,155 +3900,113 @@
                       bytes-buf)
                     true)
                   false))]
-            [lane-id-buf : text_buf.TextBuf
-              (be_facts.compiler-backend-emit-lane-id-rodata-into
-                uses-avx2-i64-lane-id
-                uses-avx512-i64-lane-id
-                uses-tail-mask-table
-                target
-                f32-buf)]
-            (begin
+            (be_facts.compiler-backend-emit-lane-id-rodata!
+              sink
+              uses-avx2-i64-lane-id
+              uses-avx512-i64-lane-id
+              uses-tail-mask-table)
+            (cfg
+              compile-profile
+              (be_state.compiler-backend-profile-finish
+                program-index.profile-state
+                "compose.float_rodata"))
+            (cfg
+              compile-profile
+              (be_state.compiler-backend-profile-start
+                program-index.profile-state))
+            (be_facts.compiler-backend-emit-closure-descriptors!
+              sink
+              closure-names
+              program-index)
+            (cfg
+              compile-profile
+              (be_state.compiler-backend-profile-finish
+                program-index.profile-state
+                "compose.closure_descriptors"))
+            (cfg
+              compile-profile
+              (be_state.compiler-backend-profile-start
+                program-index.profile-state))
+            (be_facts.compiler-backend-emit-switch-tables!
+              sink
+              type-segment-bases
+              target
+              functions
+              switch-functions
+              program-index)
+            (compiler-backend-emit-externs!
+              sink
+              program-index.backend-state
+              externs
+              plan
+              (& runtime-index)
+              (& referenced-symbols.seen))
+            (cfg
+              compile-profile
+              (be_state.compiler-backend-profile-finish
+                program-index.profile-state
+                "compose.externs"))
+            (cfg
+              compile-profile
+              (be_state.compiler-backend-profile-start
+                program-index.profile-state))
+            (let
+              [runtime-data : String
+                (cond
+                  [(not emit-entry) ""]
+                  [(and
+                      runtime-member?
+                      (be_state.compiler-backend-target-coff? target))
+                    (str_cat.str-cat
+                      (runtime_common.compiler-backend-runtime-global-data
+                        (& runtime-features)
+                        false)
+                      (runtime_common.compiler-backend-runtime-entry-data))]
+                  [runtime-member?
+                    (str_cat.str-cat
+                      (runtime_common.compiler-backend-runtime-entry-data)
+                      (runtime_linux.compiler-backend-runtime-arena-data
+                        false
+                        false
+                        false
+                        true
+                        true
+                        false))]
+                  [else
+                    (compiler-backend-runtime-data-for-target
+                      target
+                      runtime-features
+                      (not
+                        (or
+                          crt-entry
+                          (be_state.compiler-backend-state-emission-target-policy
+                            program-index.backend-state).shared-object)))])]
+              [runtime-externs : String
+                (cond
+                  [(not emit-entry) ""]
+                  ;; Declare the archived allocator's dependency
+                  ;; for the same link signal as inline allocators.
+                  [runtime-member? ".extern tl_oom_abort\n"]
+                  [else
+                    (compiler-backend-runtime-externs-for-target
+                      target
+                      runtime-features)])]
+              [entry-text : String
+                (if (be_state.compiler-backend-state-emission-target-policy
+                  program-index.backend-state).shared-object
+                  ".text\n"
+                  (compiler-backend-target-entry-text-with-crt
+                    target
+                    emit-entry
+                    crt-entry))]
               (cfg
                 compile-profile
                 (be_state.compiler-backend-profile-finish
                   program-index.profile-state
-                  "compose.float_rodata"))
-              (cfg
-                compile-profile
-                (be_state.compiler-backend-profile-start
-                  program-index.profile-state))
-              (let
-                [descriptor-buf : text_buf.TextBuf
-                  (be_facts.compiler-backend-emit-closure-descriptors-into
-                    closure-names
-                    functions
-                    externs
-                    program-index
-                    target
-                    lane-id-buf)]
-                (begin
-                  (cfg
-                    compile-profile
-                    (be_state.compiler-backend-profile-finish
-                      program-index.profile-state
-                      "compose.closure_descriptors"))
-                  (cfg
-                    compile-profile
-                    (be_state.compiler-backend-profile-start
-                      program-index.profile-state))
-                  (let
-                    [switch-buf : text_buf.TextBuf
-                      (be_facts.compiler-backend-emit-switch-tables-functions-into
-                        type-segment-bases
-                        target
-                        functions
-                        switch-functions
-                        program-index
-                        (be_state.compiler-backend-state-absolute-switch-ok?
-                          program-index.backend-state)
-                        descriptor-buf)]
-                    [runtime-data-buf : text_buf.TextBuf
-                      (text_buf.append
-                        switch-buf
-                        (cond
-                          [(not emit-entry) ""]
-                          [(and
-                              runtime-member?
-                              (be_state.compiler-backend-target-coff? target))
-                            (str_cat.str-cat
-                              (runtime_common.compiler-backend-runtime-global-data
-                                (& runtime-features)
-                                false)
-                              (runtime_common.compiler-backend-runtime-entry-data))]
-                          [runtime-member?
-                            (str_cat.str-cat
-                              (runtime_common.compiler-backend-runtime-entry-data)
-                              (runtime_linux.compiler-backend-runtime-arena-data
-                                false
-                                false
-                                false
-                                true
-                                true
-                                false))]
-                          [else
-                            (compiler-backend-runtime-data-for-target
-                              target
-                              runtime-features
-                              (not
-                                (or
-                                  crt-entry
-                                  (be_state.compiler-backend-state-emission-target-policy
-                                    program-index.backend-state).shared-object)))]))]
-                    (begin
-                      (cfg
-                        compile-profile
-                        (be_state.compiler-backend-profile-finish
-                          program-index.profile-state
-                          "compose.runtime_data"))
-                      (cfg
-                        compile-profile
-                        (be_state.compiler-backend-profile-start
-                          program-index.profile-state))
-                      (let
-                        [externs-buf : text_buf.TextBuf
-                          (compiler-backend-emit-externs-into
-                            program-index.backend-state
-                            externs
-                            plan
-                            runtime-index
-                            (& referenced-symbols.seen)
-                            runtime-data-buf)]
-                        (begin
-                          (cfg
-                            compile-profile
-                            (be_state.compiler-backend-profile-finish
-                              program-index.profile-state
-                              "compose.externs"))
-                          (cfg
-                            compile-profile
-                            (be_state.compiler-backend-profile-start
-                              program-index.profile-state))
-                          (let
-                            [runtime-externs-buf : text_buf.TextBuf
-                              (text_buf.append
-                                externs-buf
-                                (cond
-                                  [(not emit-entry) ""]
-                                  ;; Declare the archived allocator's dependency
-                                  ;; for the same link signal as inline allocators.
-                                  [runtime-member? ".extern tl_oom_abort\n"]
-                                  [else
-                                    (compiler-backend-runtime-externs-for-target
-                                      target
-                                      runtime-features)]))]
-                            (begin
-                              (cfg
-                                compile-profile
-                                (be_state.compiler-backend-profile-finish
-                                  program-index.profile-state
-                                  "compose.runtime_externs"))
-                              (cfg
-                                compile-profile
-                                (be_state.compiler-backend-profile-start
-                                  program-index.profile-state))
-                              (let
-                                [prefix-buf : text_buf.TextBuf
-                                  (text_buf.append
-                                    runtime-externs-buf
-                                    (if (be_state.compiler-backend-state-emission-target-policy
-                                      program-index.backend-state).shared-object
-                                      ".text\n"
-                                      (compiler-backend-target-entry-text-with-crt
-                                        target
-                                        emit-entry
-                                        crt-entry)))]
-                                (begin
-                                  (cfg
-                                    compile-profile
-                                    (be_state.compiler-backend-profile-finish
-                                      program-index.profile-state
-                                      "compose.entry_text"))
-                                  prefix-buf)))))))))))))))))
+                  "compose.runtime_data"))
+              (text_buf.append
+                f32-buf
+                (str_cat.str-cat runtime-data runtime-externs entry-text)))))))))
 
 (defenum ResultCompilerBackendGlobals
   (:must-use)

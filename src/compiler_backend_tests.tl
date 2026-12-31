@@ -8308,7 +8308,7 @@ entry:
             6)
           (asm-has?
             asm
-            "    .section .rodata\n    .balign 4\n.Lf0_entry_switch_table:\n"
+            ".section .rodata\n    .balign 4\n.Lf0_entry_switch_table:\n"
             "    .long .Lf0_zero\n"
             "    .long .Lf0_five\n")))]
     [(Err _) false]))
@@ -8419,13 +8419,15 @@ entry:
               "    addq "
               "    jmp *%r")
             (=
-              (test_support.compiler-backend-string-count asm "    .word .Lf0_")
+              (test_support.compiler-backend-string-count
+                asm
+                "    .short .Lf0_")
               6)
             (asm-has?
               asm
-              "    .section .rodata\n    .balign 2\n.Lf0_entry_switch_table:\n"
-              "    .word .Lf0_zero - .Lf0_entry_switch_base\n"
-              "    .word .Lf0_five - .Lf0_entry_switch_base\n")))]
+              ".section .rodata\n    .balign 2\n.Lf0_entry_switch_table:\n"
+              "    .short .Lf0_zero - .Lf0_entry_switch_base\n"
+              "    .short .Lf0_five - .Lf0_entry_switch_base\n")))]
       [(Err _) false])))
 
 (test
@@ -8586,11 +8588,11 @@ entry:
               (=
                 (test_support.compiler-backend-string-count
                   asm
-                  "    .word .Lf0_")
+                  "    .short .Lf0_")
                 0)
               (asm-has?
                 asm
-                "    .section .rodata\n    .balign 4\n.Lf0_entry_switch_table:\n")
+                ".section .rodata\n    .balign 4\n.Lf0_entry_switch_table:\n")
               (asm-lacks? asm "_switch_base"))]
           [(Err _) false])]
       [phi-ok : bool
@@ -8614,11 +8616,11 @@ entry:
               (=
                 (test_support.compiler-backend-string-count
                   asm
-                  "    .word .Lf0_")
+                  "    .short .Lf0_")
                 0)
               (asm-has?
                 asm
-                "    .section .rodata\n    .balign 4\n.Lf0_entry_switch_table:\n")
+                ".section .rodata\n    .balign 4\n.Lf0_entry_switch_table:\n")
               (asm-lacks? asm "_switch_base"))]
           [(Err _) false])]
       (and copy-ok phi-ok))))
@@ -8670,7 +8672,7 @@ entry:
         ;; case addresses, not 64-bit pointers or differences.
         (asm-has?
           asm
-          "    .section .rodata\n    .balign 4\n.Lf0_entry_switch_table:\n")
+          ".section .rodata\n    .balign 4\n.Lf0_entry_switch_table:\n")
         (asm-has? asm "    .long .Lf0_zero\n")
         (asm-has? asm "    .long .Lf0_one\n")
         (asm-has? asm "    .long .Lf0_two\n")
@@ -9058,11 +9060,7 @@ entry:
                 (and
                   (let
                     [needle
-                      (str_cat.str-cat
-                        "    .section .rodata\n"
-                        align
-                        label
-                        ":\n")]
+                      (str_cat.str-cat ".section .rodata\n" align label ":\n")]
                     (asm-has? asm needle))
                   (=
                     (let

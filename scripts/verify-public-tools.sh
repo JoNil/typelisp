@@ -175,6 +175,7 @@ cli_transcripts_files() {
                 tests/cli/public-c292-worker-rewind-tli.cases \
                 tests/cli/public-with-escape-hidden-store-tli.cases \
                 tests/cli/public-branded-pool-tli.cases \
+                tests/cli/public-multilib-callback-tli.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
                 tests/cli/public-stdin.cases \
@@ -209,6 +210,7 @@ cli_transcripts_files() {
                 tests/cli/public-elem-ptr-tli.cases \
                 tests/cli/public-c285-ownership-validate-box.cases \
                 tests/cli/public-imported-holds-reference.cases \
+                tests/cli/public-arena-mut-holder-parts.cases \
                 tests/cli/public-arena-part-move.cases \
                 tests/cli/public-lint-extra-tli-errors.cases \
                 tests/cli/public-test-name.cases \

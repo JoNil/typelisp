@@ -13355,8 +13355,6 @@
           (set! dr cd)
           (set! bias 0)))
       (let
-        [srcs : String (abi.compiler-abi-register-spelling sr)]
-        [dsts : String (abi.compiler-abi-register-spelling dr)]
         [key : String (copy-thunk-key size sr dr bias (& xmm-tag))]
         [pend : i64 b.thunk-keys.len]
         [n : i64 -1]
@@ -13366,7 +13364,6 @@
             [sym : String
               (be_copy.compiler-backend-copy-thunk-register
                 (str.copy (& key))
-                ""
                 st)]
             (for [i (it.range 15 (str.string-length (& sym)))]
               (set!
@@ -13386,9 +13383,7 @@
                   (+ (be_copy.compiler-backend-state-copy-thunk-count st) i))
                 (set!
                   mask
-                  (be_copy.compiler-backend-copy-thunk-key-xmm-mask
-                    (& key)
-                    (& (array-ref b.thunk-bodies.slots i))))))
+                  (be_copy.compiler-backend-copy-thunk-key-xmm-mask (& key)))))
             (when
               (< n 0)
               (when
@@ -13397,24 +13392,13 @@
                   be_copy.compiler-backend-copy-thunk-capacity)
                 (set! b.instrs.len b0)
                 (return 0))
-              (let
-                [body : String
-                  (be_copy.compiler-backend-emit-copy-bytes-chunks-canonical
-                    (& dsts)
-                    (& srcs)
-                    (& xmm-tag)
-                    0
-                    size
-                    bias)]
-                (set!
-                  n
-                  (+ (be_copy.compiler-backend-state-copy-thunk-count st) pend))
-                (set!
-                  mask
-                  (be_copy.compiler-backend-copy-thunk-key-xmm-mask
-                    (& key)
-                    (& body)))
-                (mo.mir-fn-builder-add-thunk! b (& key) (& body))))))
+              (set!
+                n
+                (+ (be_copy.compiler-backend-state-copy-thunk-count st) pend))
+              (set!
+                mask
+                (be_copy.compiler-backend-copy-thunk-key-xmm-mask (& key)))
+              (mo.mir-fn-builder-add-thunk! b (& key)))))
         (if (< mask 0)
           (set! clob.fail-closed? true)
           (set! clob.xmm (bit-or clob.xmm mask)))
@@ -13672,7 +13656,7 @@
       blk)))
 
 ;; Dense-table dispatch through the legacy prefix table
-;; (`compiler-backend-emit-switch-tables-functions-into`): its entries name
+;; (`compiler-backend-emit-switch-tables!`): its entries name
 ;; the legacy case labels, which the MIR blocks (or Phi edge blocks) take.
 (define (lower-switch!
   [b : (&mut mo.MirFnBuilder)]
@@ -22517,7 +22501,6 @@
   (set! b.instrs.len i0)
   (set! b.rows.len r0)
   (set! b.thunk-keys.len k0)
-  (set! b.thunk-bodies.len k0)
   (set! tramps.len tr0)
   (set! (deref clob) cl0))
 
@@ -23344,7 +23327,6 @@
         (be_copy.compiler-backend-copy-thunk-arena-ensure! st)
         (be_copy.compiler-backend-copy-thunk-register
           (str.copy (& (array-ref b.thunk-keys.slots i)))
-          (str.copy (& (array-ref b.thunk-bodies.slots i)))
           st)))
     ;; Dead stores go first: copies of one return may store to slots of their
     ;; own. `drop-idle-saves!` moves instructions, so `tails` holds until then.

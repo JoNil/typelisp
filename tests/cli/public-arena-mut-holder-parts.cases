@@ -1,0 +1,633 @@
+do none
+target -
+opt -
+
+# A struct in an arena that holds a `&mut` is the arena's value, whose parts
+# are its own, not a view: it can't be moved while one of them is borrowed
+# (#12965), and a part can be written, borrowed and moved out on its own.
+case arena-mut-holder-parts
+file lib.tl
+(defstruct S
+  (n (Box i64)))
+
+(defenum V
+  (A S)
+  (B i64 i64))
+
+(defstruct M
+  (:lifetimes p)
+  (r (&mut p i64))
+  (s S))
+
+(defstruct Deep
+  (:lifetimes p)
+  (r (&mut p i64))
+  (m (M p))
+  (b (Box V)))
+
+(defstruct Around
+  (:lifetimes p)
+  (m (M p)))
+
+(defenum Maybe
+  (:lifetimes p)
+  (Some (M p))
+  (None))
+
+(defstruct Inner
+  (:lifetimes p)
+  (i (Around p))
+  (s S))
+
+(defstruct Tup
+  (:lifetimes p)
+  (t (Tuple i64 (&mut p i64)))
+  (s S))
+
+(defstruct Arr
+  (:lifetimes p)
+  (a (Array (&mut p i64) 1))
+  (s S))
+
+(defstruct Sli
+  (:lifetimes p)
+  (a (&mut p (Slice i64)))
+  (s S))
+
+(defstruct Ref
+  (:lifetimes p)
+  (m (&mut p (M p)))
+  (s S))
+
+(define cleaned : i64
+  0)
+
+(define (note! [_v : i64]) : unit
+  (set! cleaned (+ cleaned 1)))
+
+(defstruct Token
+  (:cleanup close-token)
+  (:lifetimes p)
+  (q (& p i64))
+  (v i64 (:cleanup note!)))
+
+(defstruct Pair
+  (:cleanup close-pair)
+  (:lifetimes p)
+  (r (&mut p i64))
+  (a (Token p) (:owned))
+  (b (Token p) (:owned)))
+
+(define (made [r : (&mut p i64)]) : (M p)
+  (M r (S (box 7))))
+
+(define (eat [m : (M p)]) : unit
+  (set! (deref m.s.n) 9))
+
+(define (cleaned-count) : i64
+  cleaned)
+end-file
+file reject.tl
+(import stdlib.arena)
+(import lib)
+
+;; The whole value moves while one of its parts is borrowed, by each form.
+(define (by-let) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h1 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h1.s)]
+    [m h1]
+    (lib.eat m)
+    (deref z.n)))
+
+(define (by-call) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h2 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h2.s)]
+    (lib.eat h2)
+    (deref z.n)))
+
+(define (by-struct) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h3 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h3.s)]
+    [w (lib.Around h3)]
+    (lib.eat w.m)
+    (deref z.n)))
+
+(define (by-enum) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h4 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h4.s)]
+    [w (lib.Maybe.Some h4)]
+    (match w
+      [(Some m) (lib.eat m)]
+      [(None) unit])
+    (deref z.n)))
+
+(define (by-tuple) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h5 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h5.s)]
+    [w (tuple 1 h5)]
+    (match w
+      [(tuple _ m) (lib.eat m)])
+    (deref z.n)))
+
+(define (by-box) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h6 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h6.s)]
+    [w (box h6)]
+    (set! (deref (deref w).s.n) 9)
+    (deref z.n)))
+
+(define (by-set) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h7 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h7.s)]
+    [j2 (in-arena (& o) (box (cast 4 : i64)))]
+    [g (in-arena (& o) (lib.made (&mut (deref j2))))]
+    (set! g h7)
+    (lib.eat g)
+    (deref z.n)))
+
+(define (by-replace) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h8 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h8.s)]
+    [j2 (in-arena (& o) (box (cast 4 : i64)))]
+    [g (in-arena (& o) (lib.made (&mut (deref j2))))]
+    [old (replace! g h8)]
+    (lib.eat g)
+    (+ (deref z.n) (deref old.s.n))))
+
+(define (by-capture) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h9 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h9.s)]
+    [f
+      (lambda [] : unit
+        (lib.eat h9))]
+    (f)
+    (deref z.n)))
+
+(define (by-if) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h10 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h10.s)]
+    [c : bool (> (lib.cleaned-count) 0)]
+    (if c
+      (lib.eat h10)
+      unit)
+    (deref z.n)))
+
+(define (by-if-value) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h11 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h11.s)]
+    [j2 (in-arena (& o) (box (cast 4 : i64)))]
+    [g (in-arena (& o) (lib.made (&mut (deref j2))))]
+    [c : bool (> (lib.cleaned-count) 0)]
+    [m
+      (if c
+        h11
+        g)]
+    (lib.eat m)
+    (deref z.n)))
+
+(define (by-match) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h12 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h12.s)]
+    (match (lib.cleaned-count)
+      [0 (lib.eat h12)]
+      [_ unit])
+    (deref z.n)))
+
+(define (in-loop) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h13 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h13.s)]
+    [i : i64 0]
+    (while (< i 1)
+      (lib.eat h13)
+      (set! i (+ i 1)))
+    (deref z.n)))
+
+(define (renamed) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h14 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h14.s)]
+    [m h14]
+    (lib.eat m)
+    (deref z.n)))
+
+;; The part is nested, box contents, or an enum payload in a box.
+(define (nested) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [j2 (in-arena (& o) (box (cast 4 : i64)))]
+    [h15
+      (in-arena
+        (& o)
+        (lib.Deep
+          (&mut (deref j))
+          (lib.made (&mut (deref j2)))
+          (box (lib.V.A (lib.S (box 7))))))]
+    [z (& h15.m.s)]
+    [d h15]
+    (lib.eat d.m)
+    (deref z.n)))
+
+(define (contents) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h16 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& (deref h16.s.n))]
+    [m h16]
+    (lib.eat m)
+    (deref z)))
+
+(define (boxed-payload) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [j2 (in-arena (& o) (box (cast 4 : i64)))]
+    [h17
+      (in-arena
+        (& o)
+        (lib.Deep
+          (&mut (deref j))
+          (lib.made (&mut (deref j2)))
+          (box (lib.V.A (lib.S (box 7))))))]
+    (match (& (deref h17.b))
+      [(A s)
+        (let
+          [d h17]
+          (set! (deref d.b) (lib.V.B 1234567 1))
+          (deref s.n))]
+      [_ 90])))
+
+;; The `&mut` sits in another field's type.
+(define (beside-holder) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h18
+      (in-arena
+        (& o)
+        (lib.Inner (lib.Around (lib.made (&mut (deref j)))) (lib.S (box 7))))]
+    [z (& h18.s)]
+    [m h18]
+    (set! (deref m.s.n) 9)
+    (deref z.n)))
+
+(define (beside-tuple) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h19 (in-arena (& o) (lib.Tup (tuple 1 (&mut (deref j))) (lib.S (box 7))))]
+    [z (& h19.s)]
+    [m h19]
+    (set! (deref m.s.n) 9)
+    (deref z.n)))
+
+(define (beside-array) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h20 (in-arena (& o) (lib.Arr (array (&mut (deref j))) (lib.S (box 7))))]
+    [z (& h20.s)]
+    [m h20]
+    (set! (deref m.s.n) 9)
+    (deref z.n)))
+
+(define (beside-slice) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [a (in-arena (& o) (box (array (cast 1 : i64) (cast 2 : i64))))]
+    [h21 (in-arena (& o) (lib.Sli (&mut (deref a)) (lib.S (box 7))))]
+    [z (& h21.s)]
+    [m h21]
+    (set! (deref m.s.n) 9)
+    (deref z.n)))
+
+(define (beside-mut-holder) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [k (in-arena (& o) (box (lib.made (&mut (deref j)))))]
+    [h22 (in-arena (& o) (lib.Ref (&mut (deref k)) (lib.S (box 7))))]
+    [z (& h22.s)]
+    [m h22]
+    (set! (deref m.s.n) 9)
+    (deref z.n)))
+
+;; Its parts have their own places: each use of one still conflicts.
+(define (write-viewed) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [p1 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& p1.s)]
+    (set! p1.s (lib.S (box 9)))
+    (deref z.n)))
+
+(define (two-writers) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [p2 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [a (&mut p2.s)]
+    [b (&mut p2)]
+    (set! (deref b.s.n) 9)
+    (deref a.n)))
+
+(define (new-loan) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [j2 (in-arena (& o) (box (cast 4 : i64)))]
+    [p3 (in-arena (& o) (lib.made (&mut (deref j))))]
+    (set! p3.r (&mut (deref j2)))
+    (set! (deref j2) 9)
+    (deref p3.r)))
+
+(define (part-twice) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [p4 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [y p4.s]
+    [y2 p4.s]
+    (+ (deref y.n) (deref y2.n))))
+
+(define (part-outlives) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [p5 (in-arena (& o) (lib.made (&mut (deref j))))]
+    [y p5.s]
+    (arena.destroy-safe! o)
+    (deref y.n)))
+
+(define (cleaned-twice) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [k (in-arena (& o) (box (cast 4 : i64)))]
+    [p6
+      (in-arena
+        (& o)
+        (lib.Pair
+          (&mut (deref j))
+          (lib.Token (& (deref k)) 1)
+          (lib.Token (& (deref k)) 2)))]
+    (lib.close-token p6.a)
+    (lib.close-pair p6)
+    1))
+
+;; A value read through a reference stays a view, also under an arena's tag.
+(define (view-write [_y : (& y (lib.Around p))] [v1 : (in y (lib.M p))]) : i64
+  (begin
+    (set! (deref v1.s.n) 9)
+    1))
+
+(define (view-part
+  [_y : (& y (lib.Around p))]
+  [_o : (& (arena.Arena q))]
+  [v2 : (in q (in y (lib.M p)))]) : i64
+  (begin
+    (set! (deref v2.s.n) 9)
+    1))
+
+(define (main) : i64
+  0)
+end-file
+file ok.tl
+(import stdlib.arena)
+(import lib)
+
+;; The whole value moves after the last use of the borrow: 7 + 35.
+(define (after-last-use) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& h.s)]
+    [a : i64 (deref z.n)]
+    [m h]
+    (lib.eat m)
+    (+ a 35)))
+
+;; 30 + 5 + 7.
+(define (write-parts) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h (in-arena (& o) (lib.made (&mut (deref j))))]
+    (set! (deref h.r) 30)
+    (set! h.s (lib.S (box 5)))
+    (set! (deref h.s.n) (+ (deref h.s.n) 7))
+    (+ (deref h.r) (deref h.s.n))))
+
+;; One part is borrowed, the other is written: 35 + 7.
+(define (borrow-parts) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h (in-arena (& o) (lib.made (&mut (deref j))))]
+    [a (&mut h.s)]
+    (set! (deref h.r) 35)
+    (set! (deref a.n) 7)
+    (+ (deref h.r) (deref a.n))))
+
+;; Both parts move out and are given again: 20 + 10 + 7 + 5.
+(define (move-parts) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [j2 (in-arena (& o) (box (cast 4 : i64)))]
+    [h (in-arena (& o) (lib.made (&mut (deref j))))]
+    [y h.s]
+    [r h.r]
+    (set! h.s (lib.S (box 20)))
+    (set! h.r (&mut (deref j2)))
+    (set! (deref h.r) 10)
+    (set! (deref r) 5)
+    (+ (+ (deref h.s.n) (deref h.r)) (+ (deref y.n) (deref r)))))
+
+;; The other part is borrowed: 39 + 3.
+(define (beside-moved) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [h (in-arena (& o) (lib.made (&mut (deref j))))]
+    [z (& (deref h.r))]
+    [y h.s]
+    (set! (deref y.n) 39)
+    (+ (deref y.n) (deref z))))
+
+;; A part is cleaned, given again and cleaned with the whole: 39 + 3.
+(define (clean-parts) : i64
+  (let
+    [o (arena.make)]
+    [j (in-arena (& o) (box (cast 3 : i64)))]
+    [k (in-arena (& o) (box (cast 4 : i64)))]
+    [c
+      (in-arena
+        (& o)
+        (lib.Pair
+          (&mut (deref j))
+          (lib.Token (& (deref k)) 1)
+          (lib.Token (& (deref k)) 2)))]
+    (lib.close-token c.a)
+    (set! c.a (lib.Token (& (deref k)) 3))
+    (lib.close-pair c)
+    (+ 39 (lib.cleaned-count))))
+
+(define (main) : i64
+  (cond
+    [(!= (after-last-use) 42) 1]
+    [(!= (write-parts) 42) 2]
+    [(!= (borrow-parts) 42) 3]
+    [(!= (move-parts) 42) 4]
+    [(!= (beside-moved) 42) 5]
+    [(!= (clean-parts) 42) 6]
+    [else 42]))
+end-file
+cwd {{dir}}
+step source-reject
+run check reject.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr contains cannot move borrowed place `h1`
+stderr contains cannot move borrowed place `h2`
+stderr contains cannot move borrowed place `h3`
+stderr contains cannot move borrowed place `h4`
+stderr contains cannot move borrowed place `h5`
+stderr contains cannot move borrowed place `h6`
+stderr contains cannot move borrowed place `h7`
+stderr contains cannot move borrowed place `h8`
+stderr contains cannot move borrowed place `h9`
+stderr contains cannot move borrowed place `h10`
+stderr contains cannot move borrowed place `h11`
+stderr contains cannot move borrowed place `h12`
+stderr contains cannot move borrowed place `h13`
+stderr contains cannot move borrowed place `h14`
+stderr contains cannot move borrowed place `h15`
+stderr contains cannot move borrowed place `h16`
+stderr contains cannot move borrowed place `h17`
+stderr contains cannot move borrowed place `h18`
+stderr contains cannot move borrowed place `h19`
+stderr contains cannot move borrowed place `h20`
+stderr contains cannot move borrowed place `h21`
+stderr contains cannot move borrowed place `h22`
+stderr contains cannot assign to borrowed place `p1.s`
+stderr contains cannot mutably borrow borrowed place `p2`
+stderr contains cannot assign to borrowed place `j2`
+stderr contains use of moved value `p4.s`
+stderr contains use of moved value `y`
+stderr contains use of moved value `p6`
+stderr contains cannot mutably borrow `v1.s.n` behind a shared reference
+stderr contains cannot mutably borrow `v2.s.n` behind a shared reference
+step source-verify-O0
+run compile ok.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 0 --verify-ir -o "{{dir}}/ok-source0.s"
+exit 0
+step source-build-O0
+run build ok.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 0 -o "{{dir}}/ok-source0{{exe}}"
+exit 0
+step source-run-O0
+exec "{{dir}}/ok-source0{{exe}}"
+exit 42
+step source-verify-O2
+run compile ok.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 2 --verify-ir -o "{{dir}}/ok-source2.s"
+exit 0
+step source-build-O2
+run build ok.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level 2 -o "{{dir}}/ok-source2{{exe}}"
+exit 0
+step source-run-O2
+exec "{{dir}}/ok-source2{{exe}}"
+exit 42
+step prebuilt-reject
+run check reject.tl --target {{host-target}}
+exit nonzero
+stderr contains cannot move borrowed place `h1`
+stderr contains cannot move borrowed place `h2`
+stderr contains cannot move borrowed place `h3`
+stderr contains cannot move borrowed place `h4`
+stderr contains cannot move borrowed place `h5`
+stderr contains cannot move borrowed place `h6`
+stderr contains cannot move borrowed place `h7`
+stderr contains cannot move borrowed place `h8`
+stderr contains cannot move borrowed place `h9`
+stderr contains cannot move borrowed place `h10`
+stderr contains cannot move borrowed place `h11`
+stderr contains cannot move borrowed place `h12`
+stderr contains cannot move borrowed place `h13`
+stderr contains cannot move borrowed place `h14`
+stderr contains cannot move borrowed place `h15`
+stderr contains cannot move borrowed place `h16`
+stderr contains cannot move borrowed place `h17`
+stderr contains cannot move borrowed place `h18`
+stderr contains cannot move borrowed place `h19`
+stderr contains cannot move borrowed place `h20`
+stderr contains cannot move borrowed place `h21`
+stderr contains cannot move borrowed place `h22`
+stderr contains cannot assign to borrowed place `p1.s`
+stderr contains cannot mutably borrow borrowed place `p2`
+stderr contains cannot assign to borrowed place `j2`
+stderr contains use of moved value `p4.s`
+stderr contains use of moved value `y`
+stderr contains use of moved value `p6`
+stderr contains cannot mutably borrow `v1.s.n` behind a shared reference
+stderr contains cannot mutably borrow `v2.s.n` behind a shared reference
+step prebuilt-verify-O0
+run compile ok.tl --target {{host-target}} --opt-level 0 --verify-ir -o "{{dir}}/ok-prebuilt0.s"
+exit 0
+step prebuilt-build-O0
+run build ok.tl --target {{host-target}} --opt-level 0 -o "{{dir}}/ok-prebuilt0{{exe}}"
+exit 0
+step prebuilt-run-O0
+exec "{{dir}}/ok-prebuilt0{{exe}}"
+exit 42
+step prebuilt-verify-O2
+run compile ok.tl --target {{host-target}} --opt-level 2 --verify-ir -o "{{dir}}/ok-prebuilt2.s"
+exit 0
+step prebuilt-build-O2
+run build ok.tl --target {{host-target}} --opt-level 2 -o "{{dir}}/ok-prebuilt2{{exe}}"
+exit 0
+step prebuilt-run-O2
+exec "{{dir}}/ok-prebuilt2{{exe}}"
+exit 42

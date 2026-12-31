@@ -463,17 +463,17 @@
   (representation-type-stamp compiler_ast_types.AstMaybeTypePoolStamp)
   ;; Copy thunks: one table per emission. `copy-thunks` maps a chunk-run key to
   ;; its thunk index, so a second site of the same shape emits a call instead
-  ;; of another inline sequence; `copy-thunk-bodies` holds that index's emitted
-  ;; instruction text, allocated on the first registration, and
+  ;; of another inline sequence; `copy-thunk-keys` holds that index's key,
+  ;; allocated on the first registration, and
   ;; `copy-thunk-count` is the number of registered thunks and the next index.
   (copy-thunks backend_string_i64_map.Map)
-  (copy-thunk-bodies (__tl_dyn-array String))
+  (copy-thunk-keys (__tl_dyn-array String))
   (copy-thunk-xmm-masks (__tl_dyn-array i64))
   (copy-thunk-count i64)
   (copy-thunk-size-counts (__tl_dyn-array i64))
   ;; Per-program scratch for the registry: a dedicated arena (raw handle +
   ;; start mark) rewound by `compiler-backend-copy-thunks-reset!`, so no thunk
-  ;; key, body or table outlives the emission that registered it.
+  ;; key or table outlives the emission that registered it.
   (copy-thunk-arena i64)
   (copy-thunk-mark i64)
   ;; The caller owns the complete native link of an entry program without a
