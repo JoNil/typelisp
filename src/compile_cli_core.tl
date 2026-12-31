@@ -1824,7 +1824,6 @@
       (compiler_driver_core.compiler-driver-state-typecheck state)]
     [macro-state : tc_core.TcMacroState
       (tc_core.tc-job-state-macro-state typecheck-state)]
-    (tc_core.tc-type-needs-resolution-storage-ensure-for-job! typecheck-state)
     (tc_core.tc-agg-size-cache-storage-ensure-for-job! typecheck-state)
     (tc_core.tc-agg-align-cache-storage-ensure-for-job! typecheck-state)
     (tc_core.tc-agg-regwords-cache-storage-ensure-for-job! typecheck-state)

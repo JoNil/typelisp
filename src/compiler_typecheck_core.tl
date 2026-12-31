@@ -271,16 +271,6 @@
   (plain i32)
   (contextual i32))
 
-(defstruct TcCheckedNominalFact
-  (name-id i64)
-  (module-id i64)
-  (type-module-id i64)
-  ;; Zero is empty, -1 is inconsistent, 1 is Struct, and 2 is Enum.
-  (tag i64)
-  (resolved-id i64)
-  (symbol-revision csym.CompilerSymbolMapRevision)
-  (field-revision csym.CompilerSymbolMapRevision))
-
 (defstruct TcCheckedLetBindingFactStateData
   (enabled bool)
   (complete-required bool)
@@ -298,11 +288,6 @@
   (binary-fact-arena i64)
   (binary-pool-cell i64)
   (binary-expr-limit i64)
-  (nominal-facts (__tl_dyn-array TcCheckedNominalFact))
-  (nominal-fact-count i64)
-  (nominal-fact-arena i64)
-  (nominal-session-owner i64)
-  (nominal-generation i64)
   ;; One slot per expression id (`tc-checked-expr-type-fact-store!`);
   ;; results not encoded in their slot live in the overflow list.
   (expr-type-slots (__tl_dyn-array i64))
@@ -415,7 +400,6 @@
 
 (defstruct TcTypeResolutionCacheStateData
   (owner-arena i64)
-  (slots (__tl_dyn-array i64))
   (epoch i64)
   (observed-next-type-revision i64)
   (type-pool-revision i64)
@@ -483,17 +467,39 @@
 (defstruct TcTypeHandleCacheState
   (address i64))
 
-;; Nominal owner names and the one-entry type-name lookup memo can retain
-;; scratch-owned strings and negative answers. Keep their compact storage in
-;; one compiler job so another job's declaration or scratch reset cannot clear
-;; or expose those entries.
+;; The answer for `name` read in type module `module-id`: the canonical name of
+;; its struct, or the complement of its enum's.
+(defstruct TcNameTypeEntry
+  (epoch i64)
+  (module-id i64)
+  (name i64)
+  (resolved i64))
+
+;; One job's table from a type name to its struct or enum. The stamp holds
+;; every resolution input outside the entry's own key: a change to any part
+;; advances `epoch`, and no older entry matches.
+(defstruct TcNameTypeTable
+  (owner-arena i64)
+  (entries (__tl_dyn-array TcNameTypeEntry))
+  (epoch i64)
+  ;; A splice is adding declarations: its answers are not final yet.
+  (paused bool)
+  (generation i64)
+  (session-owner i64)
+  (session-generation i64)
+  (intern-table-id i64)
+  (intern-generation i64)
+  (program-decls u64)
+  (symbol-revision csym.CompilerSymbolMapRevision)
+  (field-revision csym.CompilerSymbolMapRevision))
+
+;; Nominal owner names can retain scratch-owned strings. Keep their compact
+;; storage in one compiler job so another job's declaration or scratch reset
+;; cannot clear or expose those entries.
 (defstruct TcNominalCacheStateData
   (owner-handles (__tl_dyn-array i64))
   (owner-names (__tl_dyn-array String))
-  (type-name-valid bool)
-  (type-name-found bool)
-  (type-name-key i64)
-  (type-name-handle i64)
+  (name-types-address i64)
   (type-handles TcTypeHandleCacheState))
 
 (defstruct TcNominalCacheState
@@ -989,11 +995,6 @@
         0
         0
         0
-        (__tl_make-array TcCheckedNominalFact 0)
-        0
-        0
-        0
-        -1
         (__tl_make-array i64 0)
         (__tl_make-array ast.AstType 0)
         0
@@ -1085,7 +1086,6 @@
       (array-ref cell 0)
       (TcTypeResolutionCacheStateData
         (arena.tl_arena_current)
-        (__tl_make-array i64 0)
         1
         0
         0
@@ -2654,10 +2654,16 @@
         (TcNominalCacheStateData
           handles
           names
-          false
-          false
-          -1
-          0
+          (let
+            [table : (__tl_dyn-array TcNameTypeTable)
+              (__tl_make-array TcNameTypeTable 1)]
+            (set! (array-ref table 0).owner-arena owner)
+            (set! (array-ref table 0).epoch 1)
+            (cast
+              (unsafe
+                (ptr->int
+                  (ptr-cast (__tl_array-data table) : (Ptr TcNameTypeTable))))
+              : i64))
           (in-arena
             (unsafe
               (arena.from-raw-handle owner))
@@ -2964,9 +2970,6 @@
             (set!
               (deref data).binary-facts
               (__tl_make-array TcCheckedBinaryFact 0))
-            (set!
-              (deref data).nominal-facts
-              (__tl_make-array TcCheckedNominalFact 0))
             (set! (deref data).expr-type-slots (__tl_make-array i64 0))
             (set!
               (deref data).expr-type-overflow
@@ -2978,13 +2981,6 @@
             (arena.tl_arena_destroy (deref data).binary-fact-arena)
             (set! (deref data).binary-fact-arena 0))
           (set! (deref data).binary-expr-limit 0)
-          (set! (deref data).nominal-session-owner 0)
-          (set! (deref data).nominal-fact-count 0)
-          (when
-            (!= (deref data).nominal-fact-arena 0)
-            (arena.tl_arena_destroy (deref data).nominal-fact-arena)
-            (set! (deref data).nominal-fact-arena 0))
-          (set! (deref data).nominal-generation -1)
           (set! (deref data).expr-type-overflow-len 0)
           (set! (deref data).expr-type-pool-cell 0)
           (set! (deref data).expr-type-expr-limit 0)
@@ -3108,11 +3104,6 @@
                 data.binary-fact-arena
                 data.binary-pool-cell
                 data.binary-expr-limit
-                data.nominal-facts
-                data.nominal-fact-count
-                data.nominal-fact-arena
-                data.nominal-session-owner
-                data.nominal-generation
                 data.expr-type-slots
                 data.expr-type-overflow
                 data.expr-type-overflow-len
@@ -3605,6 +3596,7 @@
 ;; not tear down caller-owned inlay or retained-let-fact generations active for
 ;; the whole request. The explicit compiler file reset releases both.
 (define (tc-job-state-reset-derived-caches! [state : TcJobState]) : unit
+  (tc-name-type-table-pause! state false)
   (tc-type-handle-cache-reset! (tc-job-state-nominal-cache state))
   (tc-global-call-effects-finish! state)
   (tc-source-key-cache-state-reset! (tc-job-state-source-key-cache state))
@@ -30808,11 +30800,6 @@
   (TcTryResult)
   (TcTryOption))
 
-(defenum TcTypeNameLookupCache
-  (Miss)
-  (Found i64)
-  (Missing))
-
 (defenum TcResultInfo
   (TcResultInfo TcTryKind i64 i64 ast.AstType i64 ast.AstType))
 
@@ -33124,14 +33111,6 @@
       "typecheck.resolve.typecheck.unresolved_varargs_calls")
     (tc-profile-resolve-unresolved-composite-calls
       "typecheck.resolve.typecheck.unresolved_composite_calls")
-    (tc-profile-resolve-name-lookup-calls
-      "typecheck.resolve.typecheck.name_lookup_calls")
-    (tc-profile-resolve-name-cache-hits
-      "typecheck.resolve.typecheck.name_cache_hits")
-    (tc-profile-resolve-name-cache-misses
-      "typecheck.resolve.typecheck.name_cache_misses")
-    (tc-profile-resolve-type-symbol-probes
-      "typecheck.resolve.typecheck.type_symbol_probes")
     (tc-profile-type-handle-lookups
       "typecheck.resolve.typecheck.type_handle_lookups")
     (tc-profile-type-handle-cache-hits
@@ -49566,37 +49545,9 @@
       (tc-resolve-type-list-ref ctx (& types))
       types)))
 
-;; Per-type-node memo for the resolution predicate: type nodes are immutable
-;; and hash-consed, so the answer is a pure function of the node id within one
-;; pool revision. Context and compatibility readers can share one live cursor.
-;; One slot packs the job's fill epoch with the answer bit. The epoch advances
-;; when the cursor revision or segment table changes, or when the job resets.
-;; Fixed storage is allocated lazily in the job owner arena. IDs beyond it fall
-;; back to the uncached walk over the same bound segment table.
-(define tc-type-resolution-cache-capacity : i64
-  131072)
-
-(define (tc-type-resolution-cache-storage-ensure-for-state!
-  [state : TcTypeResolutionCacheState]) : unit
-  (let
-    [data : (MutPtr TcTypeResolutionCacheStateData)
-      (tc-type-resolution-cache-state-ptr state)]
-    (unsafe
-      (if (=
-        (array-length (deref data).slots)
-        tc-type-resolution-cache-capacity)
-        unit
-        (in-arena
-          (arena.from-raw-handle (deref data).owner-arena)
-          (set!
-            (deref data).slots
-            (__tl_make-array i64 tc-type-resolution-cache-capacity)))))))
-
-(define (tc-type-needs-resolution-storage-ensure-for-job!
-  [job-state : TcJobState]) : unit
-  (tc-type-resolution-cache-storage-ensure-for-state!
-    (tc-job-state-type-resolution-cache job-state)))
-
+;; The epoch advances when the type pool's cursor revision or segment table
+;; changes, or when the job resets. Context and compatibility readers can share
+;; one live cursor.
 (define (tc-type-resolution-cache-bind!
   [state : TcTypeResolutionCacheState]
   [type-pool-revision : i64]
@@ -49657,90 +49608,16 @@
               (deref data).observed-next-type-revision
               ast.ast-type-pool-next-revision)))))))
 
-(define (tc-type-list-needs-resolution-at-for-state?
-  [state : TcTypeResolutionCacheState]
-  [types : (& types ast.AstTypeList)]
-  [index : i64]) : bool
-  (if (>= index (ast.ast-type-list-len types))
-    false
-    (if (tc-type-needs-resolution-id-for-state?
-      state
-      (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
-      true
-      (tc-type-list-needs-resolution-at-for-state? state types (+ index 1)))))
-
-;; Whether an item of list `list` of the cache's type pool needs resolution.
-(define (tc-type-list-id-needs-resolution-for-state?
-  [state : TcTypeResolutionCacheState]
-  [list : i64]) : bool
-  (let
-    [bases : i64
-      (unsafe
-        (deref (tc-type-resolution-cache-state-ptr state)).type-segment-bases)]
-    (for [index (iterator.range 0 (ast.ast-type-list-store-len bases list))]
-      (when
-        (tc-type-needs-resolution-id-for-state?
-          state
-          (ast.ast-type-list-store-get bases list index))
-        (return true)))
-    false))
-
-(define (tc-type-needs-resolution-id-for-state?
-  [state : TcTypeResolutionCacheState]
-  [ty-id : i64]) : bool
-  (let
-    [data : (MutPtr TcTypeResolutionCacheStateData)
-      (tc-type-resolution-cache-state-ptr state)]
-    (unsafe
-      (when
-        (= (array-length (deref data).slots) 0)
-        (tc-type-resolution-cache-storage-ensure-for-state! state))
-      (when
-        (>= ty-id (array-length (deref data).slots))
-        (return
-          (tc-type-needs-resolution-for-state?
-            state
-            (&
-              (ast.ast-type-segment-bases-get
-                (deref data).type-segment-bases
-                ty-id)))))
-      (let
-        [slot : i64 (array-ref (deref data).slots ty-id)]
-        [epoch : i64 (deref data).epoch]
-        (if (= (shr slot 1) epoch)
-          (= (bit-and slot 1) 1)
-          (let
-            [answer : bool
-              (tc-type-needs-resolution-for-state?
-                state
-                (&
-                  (ast.ast-type-segment-bases-get
-                    (deref data).type-segment-bases
-                    ty-id)))]
-            (set!
-              (array-ref (deref data).slots ty-id)
-              (bit-or
-                (shl epoch 1)
-                (if answer
-                  1
-                  0)))
-            answer))))))
-
 (define (tc-type-needs-resolution-for-state?
   [state : TcTypeResolutionCacheState]
   [ty : (& ast.AstType)]) : bool
-  (match ty
-    [(Func args ret)
-      (if (tc-type-list-id-needs-resolution-for-state? state args)
-        true
-        (tc-type-needs-resolution-id-for-state? state ret))]
-    [(Tuple elems) (tc-type-list-id-needs-resolution-for-state? state elems)]
-    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (CFunc elem _)
-         (Ptr elem) (MutPtr elem) (Ref _ elem) (MutRef _ elem) (Region _ elem)
-         (Invalidate _ elem))
-      (tc-type-needs-resolution-id-for-state? state elem)]
-    [(or (VarArgs _ _) (Var _)) true]
-    [_ false]))
+  (!=
+    (bit-and
+      (ast.ast-type-ref-flags
+        (tc-type-resolution-cache-state-data state).type-segment-bases
+        ty)
+      ast.ast-type-flag-has-var)
+    0))
 
 (define (tc-type-list-needs-resolution-for-job-and-pools?
   [job-state : TcJobState]
@@ -49754,7 +49631,17 @@
       state
       (ast.ast-node-pool-context-type-live-revision pools)
       type-bases)
-    (tc-type-list-needs-resolution-at-for-state? state types 0)))
+    (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+      (when
+        (!=
+          (bit-and
+            (ast.ast-type-segment-bases-flags-get
+              type-bases
+              (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+            ast.ast-type-flag-has-var)
+          0)
+        (return true)))
+    false))
 
 ;; `tc-type-list-needs-resolution-for-job-and-pools?` on list `list` of the
 ;; resolution pool, read in place.
@@ -49810,12 +49697,8 @@
       ty)))
 
 ;; The ordinary resolver reads and appends through the installed reader rather
-;; than through an explicit `AstNodePoolContext`. Bind the job-owned memo to
-;; that reader's live cursor revision and segment table: copying a pool context
-;; for every composite type would cost more than the rebuilds this predicate
-;; avoids. Reader segment tables are stable across pool growth, and rebinding
-;; advances only this job's cache epoch when the reader starts using a different
-;; pool revision.
+;; than through an explicit `AstNodePoolContext`: copying a pool context for
+;; every composite type would cost more than the rebuilds this avoids.
 (define (tc-type-needs-resolution-for-reader-context?
   [_ctx : TcContext]
   [ty : (& ast.AstType)]) : bool
@@ -53588,54 +53471,16 @@
 ;; scratch arena (per-function typecheck arenas): clear them to the
 ;; static empty string as well, so no slot can compare against freed memory
 ;; after the owning arena is destroyed.
-(define (tc-resolve-type-name-cache-reset-for-state!
-  [state : TcNominalCacheState]) : unit
-  (let
-    [data : (MutPtr TcNominalCacheStateData) (tc-nominal-cache-state-ptr state)]
-    (unsafe
-      (set! (deref data).type-name-valid false)
-      (set! (deref data).type-name-key -1))))
-
 (define (tc-nominal-owner-cache-reset-for-state! [state : TcNominalCacheState]) : unit
   (let
     [data : (MutPtr TcNominalCacheStateData) (tc-nominal-cache-state-ptr state)]
     (unsafe
       (for [index (iterator.range 0 8)]
         (set! (array-ref (deref data).owner-handles index) -1)
-        (set! (array-ref (deref data).owner-names index) ""))
-      (set! (deref data).type-name-valid false)
-      (set! (deref data).type-name-key -1))))
+        (set! (array-ref (deref data).owner-names index) "")))))
 
 (define (tc-nominal-owner-cache-reset-for-job! [state : TcJobState]) : unit
   (tc-nominal-owner-cache-reset-for-state! (tc-job-state-nominal-cache state)))
-
-(define (tc-resolve-type-name-cache-lookup
-  [state : TcNominalCacheState]
-  [lookup-id : i64]) : TcTypeNameLookupCache
-  (let
-    [data : (Ptr TcNominalCacheStateData)
-      (tc-state-cell-view state.address TcNominalCacheStateData)]
-    (unsafe
-      (if (and
-        (deref data).type-name-valid
-        (= (deref data).type-name-key lookup-id))
-        (if (deref data).type-name-found
-          (Found (deref data).type-name-handle)
-          (Missing))
-        (Miss)))))
-
-(define (tc-resolve-type-name-cache-store!
-  [state : TcNominalCacheState]
-  [lookup-id : i64]
-  [found : bool]
-  [handle : i64]) : unit
-  (let
-    [data : (MutPtr TcNominalCacheStateData) (tc-nominal-cache-state-ptr state)]
-    (unsafe
-      (set! (deref data).type-name-key lookup-id)
-      (set! (deref data).type-name-found found)
-      (set! (deref data).type-name-handle handle)
-      (set! (deref data).type-name-valid true))))
 
 ;; Direct-mapped: a slot taken by another name drops its handle and move-kind
 ;; answer, so the capacity keeps the live names a small fraction of the slots,
@@ -53893,51 +53738,6 @@
   `(begin
     (cfg compile-profile (compiler-tc-type-handle-profile-note-lookup ,_caller))
     (tc-type-handle-cache-lookup-id ,nominal-state ,symbols ,lookup-id)))
-
-(define (tc-resolve-type-name-symbol-lookup-id
-  [state : TcNominalCacheState]
-  [symbols : (& symbols csym.CompilerSymbols)]
-  [lookup-id : i64]) : i64
-  (match (tc-resolve-type-name-cache-lookup state lookup-id)
-    [(Found handle)
-      (begin
-        (cfg
-          compile-profile
-          (begin
-            (counters.bump! tc-profile-resolve-name-lookup-calls)
-            (counters.bump! tc-profile-resolve-name-cache-hits)))
-        handle)]
-    [(Missing)
-      (begin
-        (cfg
-          compile-profile
-          (begin
-            (counters.bump! tc-profile-resolve-name-lookup-calls)
-            (counters.bump! tc-profile-resolve-name-cache-hits)))
-        (csym.compiler-symbols-missing-handle))]
-    [(Miss)
-      (let
-        [handle : i64
-          (tc-type-handle-lookup-id
-            state
-            symbols
-            lookup-id
-            tc-type-handle-lookup-caller-resolver)]
-        (begin
-          (cfg
-            compile-profile
-            (begin
-              (counters.bump! tc-profile-resolve-name-lookup-calls)
-              (counters.bump! tc-profile-resolve-name-cache-misses)
-              (counters.bump! tc-profile-resolve-type-symbol-probes)))
-          (tc-resolve-type-name-cache-store!
-            state
-            lookup-id
-            (csym.compiler-symbols-handle-found? handle)
-            (if (csym.compiler-symbols-handle-found? handle)
-              handle
-              0))
-          handle))]))
 
 (define (tc-nominal-owner-cache-slot [handle : i64]) : i64
   (% (csym.compiler-symbol-handle-index handle) 8))
@@ -54222,10 +54022,11 @@
         source-id)]
     [handle : i64
       (if (>= lookup-id 0)
-        (tc-resolve-type-name-symbol-lookup-id
+        (tc-type-handle-lookup-id
           (tc-job-state-nominal-cache (tc-context-job-state ctx))
           symbols
-          lookup-id)
+          lookup-id
+          tc-type-handle-lookup-caller-resolver)
         (csym.compiler-symbols-missing-handle))]
     (cond
       [(csym.compiler-symbols-handle-found? handle)
@@ -54475,209 +54276,166 @@
           name-text
           name
           (ast.ty-node-lifetimes lifetimes)))]
-    [(Var name) (tc-resolve-checked-nominal ctx name)]
+    [(Var name) (tc-resolve-nominal-name ctx name)]
     [_ ty]))
 
-;; The tables contain no deletions and grow past half load, so a probe
-;; always reaches the matching key or an empty bucket.
-(define (tc-checked-nominal-fact-slot
-  [slots : (Ptr TcCheckedNominalFact)]
-  [mask : i64]
-  [module-id : i64]
-  [type-module-id : i64]
-  [name : i64]) : (Ptr TcCheckedNominalFact)
-  (unsafe
-    (let
-      [key (+ (* 4099 module-id) (* 2029 type-module-id) name (shr name 22))]
-      [hash (shr (* key -7046029254386353131) 32)]
-      [index (bit-and hash mask)]
-      [fact (ptr-offset slots index)]
-      (while (and
-        (!= (deref fact).tag 0)
-        (or
-          (!= (deref fact).name-id name)
-          (!= (deref fact).module-id module-id)
-          (!= (deref fact).type-module-id type-module-id)))
-        (set! index (bit-and (+ index 1) mask))
-        (set! fact (ptr-offset slots index)))
-      fact)))
+;; Direct-mapped, doubling on a collision up to this many entries.
+(define tc-name-type-table-capacity-max : i64
+  16384)
 
-;; The table only records pointer-free results with their resolution revisions.
-;; Recording and consuming both return a fact recorded at the current
-;; revisions; recording re-resolves only a missing, stale or poisoned key.
-(define (tc-resolve-checked-nominal [ctx : TcContext] [name : i64]) : ast.AstType
+(define (tc-name-type-table [state : TcJobState]) : (MutPtr TcNameTypeTable)
+  (tc-state-cell-ptr
+    (tc-nominal-cache-state-data (tc-job-state-nominal-cache state)).name-types-address
+    TcNameTypeTable))
+
+;; No answer enters or leaves the table while a splice adds its declarations.
+(define (tc-name-type-table-pause! [state : TcJobState] [paused : bool]) : unit
+  (unsafe
+    (set! (deref (tc-name-type-table state)).paused paused)))
+
+;; The key is complete: a name resolves through its own text (session and
+;; intern stamps), the type module, the declarations and symbol maps CTX names,
+;; and the import aliases, module rows and lazy stubs behind the resolution
+;; generation. Nothing else is read.
+(define (tc-name-type-table-bind!
+  [table : (MutPtr TcNameTypeTable)]
+  [ctx : TcContext]) : unit
   (let
     [session (tc-context-structural-session ctx)]
-    [state (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
-    [data (tc-checked-let-binding-fact-state-ptr state)]
+    [session-owner : i64 (cis.intern-structural-session-owner session)]
+    [session-generation : i64
+      (cis.intern-structural-session-current-reset-generation session)]
+    [lease
+      (csym.compiler-resolution-lease-capture
+        (tc-context-symbols ctx)
+        (tc-context-registries ctx))]
     (unsafe
-      (when
-        (and (deref data).enabled (not (deref data).complete-required))
+      (unless
+        (and
+          (= (deref table).generation tc-top-env-resolution-generation)
+          (= (deref table).session-owner session-owner)
+          (= (deref table).session-generation session-generation)
+          (= (deref table).intern-table-id (ci.intern-active-table-id))
+          (= (deref table).intern-generation (ci.intern-generation))
+          (= (deref table).program-decls ctx.program-decls)
+          (= (deref table).symbol-revision.owner lease.symbol-revision.owner)
+          (=
+            (deref table).symbol-revision.revision
+            lease.symbol-revision.revision)
+          (= (deref table).field-revision.owner lease.field-revision.owner)
+          (=
+            (deref table).field-revision.revision
+            lease.field-revision.revision))
+        (set! (deref table).epoch (+ (deref table).epoch 1))
+        (set! (deref table).generation tc-top-env-resolution-generation)
+        (set! (deref table).session-owner session-owner)
+        (set! (deref table).session-generation session-generation)
+        (set! (deref table).intern-table-id (ci.intern-active-table-id))
+        (set! (deref table).intern-generation (ci.intern-generation))
+        (set! (deref table).program-decls ctx.program-decls)
+        (set! (deref table).symbol-revision lease.symbol-revision)
+        (set! (deref table).field-revision lease.field-revision)))))
+
+(defmacro (tc-name-type-slot [capacity : Expr] [module-id : Expr] [name : Expr]) : Expr
+  `(bit-and
+    (shr (* (bit-xor ,name (* ,module-id 4099)) 6364136223846793005) 40)
+    (- ,capacity 1)))
+
+(define (tc-name-type-lookup
+  [table : (MutPtr TcNameTypeTable)]
+  [module-id : i64]
+  [name : i64]) : ast.AstMaybeType
+  (unsafe
+    (let
+      [capacity : i64 (array-length (deref table).entries)]
+      (when (= capacity 0) (return (No)))
+      (let
+        [entry : TcNameTypeEntry
+          (array-ref
+            (deref table).entries
+            (tc-name-type-slot capacity module-id name))]
+        (cond
+          [(or
+              (!= entry.name name)
+              (!= entry.module-id module-id)
+              (!= entry.epoch (deref table).epoch))
+            (No)]
+          [(< entry.resolved 0) (Some (Enum (bit-not entry.resolved)))]
+          [else (Some (Struct entry.resolved))])))))
+
+;; Keeps a struct or enum answer. A name that stays unresolved is not kept: it
+;; may be a comptime parameter, a macro-free name or a later import's.
+(define (tc-name-type-insert!
+  [table : (MutPtr TcNameTypeTable)]
+  [module-id : i64]
+  [name : i64]
+  [ty : (& ast.AstType)]) : unit
+  (let
+    [resolved : i64
+      (match ty
+        [(Struct id) id]
+        [(Enum id) (bit-not id)]
+        [_ (return unit)])]
+    (unsafe
+      (let
+        [capacity : i64 (array-length (deref table).entries)]
+        [grow? : bool
+          (or
+            (= capacity 0)
+            (and
+              (< capacity tc-name-type-table-capacity-max)
+              (=
+                (array-ref
+                  (deref table).entries
+                  (tc-name-type-slot capacity module-id name)).epoch
+                (deref table).epoch)))]
         (when
-          (and
-            (deref data).recording
-            (= (deref data).nominal-session-owner 0)
-            (> session.address 0))
-          (set! (deref data).nominal-fact-arena (arena.tl_arena_make))
+          grow?
           (in-arena
-            (arena.from-raw-handle (deref data).nominal-fact-arena)
+            (arena.from-raw-handle (deref table).owner-arena)
             (set!
-              (deref data).nominal-facts
-              (__tl_make-array TcCheckedNominalFact 256)))
-          (set!
-            (deref data).nominal-session-owner
-            (cis.intern-structural-session-owner session))
-          (set!
-            (deref data).nominal-generation
-            (cis.intern-structural-session-current-reset-generation session)))
-        (when
-          (and
-            (> (deref data).nominal-session-owner 0)
-            (cis.intern-structural-session-stamp-current?
-              session
-              (deref data).nominal-session-owner
-              (deref data).nominal-generation))
-          (let
-            [fact
-              (tc-checked-nominal-fact-slot
-                (ptr-cast
-                  (__tl_array-data (deref data).nominal-facts)
-                  : (Ptr TcCheckedNominalFact))
-                (- (array-length (deref data).nominal-facts) 1)
-                ctx.module-id
-                ctx.type-module-id
-                name)]
-            (when
-              (and
-                (> (deref fact).tag 0)
-                (match (tc-context-symbols ctx)
-                  [(CompilerSymbols _ types _ _ _ _)
-                    (let
-                      [revision (deref fact).symbol-revision]
-                      (csym.compiler-symbol-map-revision-current?
-                        types
-                        (& revision)))])
-                (match (tc-context-registries ctx)
-                  [(CompilerRegistries _ fields _)
-                    (let
-                      [revision (deref fact).field-revision]
-                      (csym.compiler-symbol-map-revision-current?
-                        fields
-                        (& revision)))]))
-              (return
-                (if (= (deref fact).tag 2)
-                  (Enum (deref fact).resolved-id)
-                  (Struct (deref fact).resolved-id)))))
-          (when
-            (deref data).recording
-            (return
-              (let
-                [lease
-                  (csym.compiler-resolution-lease-capture
-                    (tc-context-symbols ctx)
-                    (tc-context-registries ctx))]
-                [ty
-                  (tc-resolve-type-name
-                    ctx
-                    (tc-hygiene-name-text-id-for-session session name)
-                    name)]
-                (match (& ty)
-                  [(or (Struct resolved) (Enum resolved))
-                    (when
-                      (>= resolved 0)
-                      (unsafe
-                        (let
-                          [capacity (array-length (deref data).nominal-facts)]
-                          [fact
-                            (ptr-cast
-                              (tc-checked-nominal-fact-slot
-                                (ptr-cast
-                                  (__tl_array-data (deref data).nominal-facts)
-                                  : (Ptr TcCheckedNominalFact))
-                                (- capacity 1)
-                                ctx.module-id
-                                ctx.type-module-id
-                                name)
-                              : (MutPtr TcCheckedNominalFact))]
-                          [prior (deref fact).tag]
-                          [tag : i64
-                            (match (& ty)
-                              [(Enum _) 2]
-                              [_ 1])]
-                          (if (or
-                            (= prior 0)
-                            (and
-                              (= prior tag)
-                              (= (deref fact).resolved-id resolved)))
-                            (ptr-write!
-                              fact
-                              (TcCheckedNominalFact
-                                name
-                                ctx.module-id
-                                ctx.type-module-id
-                                tag
-                                resolved
-                                lease.symbol-revision
-                                lease.field-revision))
-                            (set! (deref fact).tag -1))
-                          (when
-                            (= prior 0)
-                            (let
-                              [count (+ (deref data).nominal-fact-count 1)]
-                              (set! (deref data).nominal-fact-count count)
-                              (when
-                                (> count (shr capacity 1))
-                                (unsafe
-                                  (let
-                                    [old-arena (deref data).nominal-fact-arena]
-                                    [fresh (arena.tl_arena_make)]
-                                    [old (deref data).nominal-facts]
-                                    [capacity (* 2 (array-length old))]
-                                    (in-arena
-                                      (arena.from-raw-handle fresh)
-                                      (set!
-                                        (deref data).nominal-facts
-                                        (let
-                                          [next
-                                            (__tl_make-array
-                                              TcCheckedNominalFact
-                                              capacity)]
-                                          [old-capacity (array-length old)]
-                                          (unsafe
-                                            (let
-                                              [slots
-                                                (ptr-cast
-                                                  (__tl_array-data next)
-                                                  : (Ptr TcCheckedNominalFact))]
-                                              (for [index
-                                                (iterator.range 0 old-capacity)]
-                                                (let
-                                                  [fact (array-ref old index)]
-                                                  (when
-                                                    (!= fact.tag 0)
-                                                    (let
-                                                      [destination
-                                                        (tc-checked-nominal-fact-slot
-                                                          slots
-                                                          (- capacity 1)
-                                                          fact.module-id
-                                                          fact.type-module-id
-                                                          fact.name-id)]
-                                                      (ptr-write!
-                                                        (ptr-cast
-                                                          destination
-                                                          : (MutPtr
-                                                            TcCheckedNominalFact))
-                                                        fact)))))))
-                                          next)))
-                                    (set! (deref data).nominal-fact-arena fresh)
-                                    (arena.tl_arena_destroy old-arena)))))))))]
-                  [_ unit])
-                ty))))))
-    (tc-resolve-type-name
-      ctx
-      (tc-hygiene-name-text-id-for-session session name)
-      name)))
+              (deref table).entries
+              (__tl_make-array
+                TcNameTypeEntry
+                (if (= capacity 0)
+                  256
+                  (* capacity 2))))))
+        (set!
+          (array-ref
+            (deref table).entries
+            (tc-name-type-slot
+              (array-length (deref table).entries)
+              module-id
+              name))
+          (TcNameTypeEntry (deref table).epoch module-id name resolved))))))
+
+(define (tc-resolve-nominal-name [ctx : TcContext] [name : i64]) : ast.AstType
+  (let
+    [table : (MutPtr TcNameTypeTable)
+      (tc-name-type-table (tc-context-job-state ctx))]
+    [open? : bool
+      (unsafe
+        (not (deref table).paused))]
+    (when
+      open?
+      (tc-name-type-table-bind! table ctx)
+      (match (tc-name-type-lookup table ctx.type-module-id name)
+        [(Some ty) (return ty)]
+        [(No) unit]))
+    (let
+      [ty : ast.AstType
+        (tc-resolve-type-name
+          ctx
+          (tc-hygiene-name-text-id-for-session
+            (tc-context-structural-session ctx)
+            name)
+          name)]
+      ;; Resolving can record a lazy import, which moves the stamp.
+      (when
+        open?
+        (tc-name-type-table-bind! table ctx)
+        (tc-name-type-insert! table ctx.type-module-id name (& ty)))
+      ty)))
 
 ;; True when `tc-resolve-type` would give back a type equal to `ty` in the
 ;; current state. The walk follows tc-resolve-type-rebuild exactly -- the same
@@ -54723,6 +54481,7 @@
 ;; one entry: equal means the leaf resolves to itself under the same type-name
 ;; resolution generation, structural session and intern table. Every expansion
 ;; walk advances the generation, so no entry crosses a program boundary.
+;; It answers "still unresolved", which the name-type table never keeps.
 (define tc-type-resolution-leaf-memo-capacity : i64
   1024)
 
@@ -109409,7 +109168,10 @@
   ;; do not overwrite a wrapped parameter call head.
   (param-mutated i64)
   (param-calls effect_words.Vec)
-  (call-head-peeled i64))
+  (call-head-peeled i64)
+  ;; Of each function the arena or spawn scan found used as a value:
+  ;; `declaration` * the declaration count + the function.
+  (callback-refs effect_words.Vec))
 
 ;; A collector that has scanned nothing.
 (define (tc-global-effect-collector
@@ -109475,7 +109237,8 @@
       1
       0
       (effect_words.new)
-      -1)))
+      -1
+      (effect_words.new))))
 
 ;; A runtime global initializer checked once every body has supplied its
 ;; inferred temporary cleanup edges (#7994).
@@ -109567,6 +109330,8 @@
   ;; values the checks took to store nothing where it would outlive an arena
   ;; (`tc-arena-store-assume!`).
   (arena-assumed effect_words.Vec)
+  ;; When emitting a module interface, the arena scans' `callback-refs`.
+  (arena-callback-refs effect_words.Vec)
   ;; The address of its `TcCallFlow`.
   (call-flow i64))
 
@@ -113563,6 +113328,16 @@
       collector.address-only
       (tc-global-effect-add-read! (&mut collector.graph) node code))))
 
+;; The declaration being scanned uses function `target` as a value.
+(define (tc-global-effect-callback-ref!
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [target : i64]) : unit
+  (when
+    (>= collector.declaration 0)
+    (effect_words.push-ref!
+      (&mut collector.callback-refs)
+      (+ (* collector.declaration collector.graph.indirect) target))))
+
 ;; A function used as a value, not called: it may run wherever the value goes.
 (define (tc-global-effect-function-value!
   [ctx : (& ctx TcContext)]
@@ -113585,6 +113360,7 @@
             (>= bucket (array-length collector.graph.callers))
             (global_effects.reserve-node! (&mut collector.graph) bucket))
           (global_effects.add-call! (&mut collector.graph) bucket target)
+          (tc-global-effect-callback-ref! collector target)
           (when
             (!= (array-ref collector.collected indirect) 0)
             (tc-global-effect-enqueue! collector target)))
@@ -115489,6 +115265,43 @@
                   (tc-arena-store-argument-key collector.graph.indirect)))))
           true)))))
 
+;; A module interface may name a function checked here from source among those
+;; it uses as values (`foreign-callbacks`): scan that use as the function's own.
+(define (tc-tli-foreign-callback!
+  [owner : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [index : i64]
+  [module-id : i64]
+  [name : i64]) : unit
+  (let
+    [address : i64 (tc-job-state-tli-facts-ptr (tc-context-job-state owner))]
+    (when (or (= address 0) collector.prefix-only) (return unit))
+    (let
+      [callbacks : tc_i64_i64_map.Map
+        (unsafe
+          (deref
+            (int->ptr (cast address : u64) : (Ptr tli_hydrate.TliHydratedFacts))).foreign-callbacks)]
+      (when (= (tc_i64_i64_map.iter-end (& callbacks)) 0) (return unit))
+      (let
+        [flags : i64
+          (tc_i64_i64_map.get-value-or
+            (& callbacks)
+            (tc-module-name-id-by-id module-id name)
+            0)]
+        (cond
+          [(!= collector.spawn-state 0)
+            (when
+              (!= (bit-and flags tli.tli-fn-spawn-callback) 0)
+              (tc-spawn-global-scan-var! (& owner) collector index name false))]
+          [(= (bit-and flags tli.tli-fn-arena-callback) 0) unit]
+          [(>= collector.foreign 0)
+            (tc-arena-store-foreign-decl! owner collector index)]
+          [else
+            (tc-global-effect-function-value!
+              (& owner)
+              collector
+              (tc-global-effect-collector-handle! (& owner) collector name))])))))
+
 (define (tc-global-effect-scan-declaration!
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -115539,7 +115352,7 @@
                 [(No) true]
                 [_ false])))
           (match (ast.ast-decl-unwrapped-ref decl)
-            [(DefFn _ _ params _ body metadata)
+            [(DefFn _ name params _ body metadata)
               ;; Foreign code calls a C export (C277).
               (when
                 (and
@@ -115553,6 +115366,7 @@
               (set! collector.param-calls.len 0)
               (set! collector.scoped 0)
               (set! collector.arena-pure true)
+              (tc-tli-foreign-callback! owner collector index module-id name)
               (tc-global-effect-bind-params! collector params)
               (if (> collector.flowing 0)
                 (tc-flow-function! (& owner) collector index params.len body)
@@ -115646,7 +115460,8 @@
                           collector
                           index
                           collector.graph.indirect))))))]
-            [(DefDispatch _ _ variants)
+            [(DefDispatch _ name variants)
+              (tc-tli-foreign-callback! owner collector index module-id name)
               (if (> collector.flowing 0)
                 (tc-flow-dispatch-scan! owner collector index variants)
                 (for [variant (iterator.range 0 variants.len)]
@@ -115812,6 +115627,7 @@
               1
               (tc_i64_i64_map.with-capacity 0)
               (__tl_make-array TcGlobalEffectScan count)
+              (effect_words.new)
               (effect_words.new)
               (effect_words.new)
               (tc-call-flow-new storage count)))
@@ -116203,12 +116019,20 @@
                 [remap : effect_words.Vec
                   (unsafe
                     (deref state).arena-bucket-to-tli)]
+                [refs : effect_words.Vec
+                  (unsafe
+                    (deref state).arena-callback-refs)]
                 (tc-arena-store-append-remapped!
                   (&mut tli-graph)
                   (& collector.graph)
                   (& remap))
+                (for [i (iterator.range 0 collector.callback-refs.len)]
+                  (effect_words.push-ref!
+                    (&mut refs)
+                    (array-ref collector.callback-refs.slots i)))
                 (unsafe
-                  (set! (deref state).arena-graph tli-graph))))
+                  (set! (deref state).arena-graph tli-graph)
+                  (set! (deref state).arena-callback-refs refs))))
             (unsafe
               (set! (deref state).arena-in-collect false)
               (arena.tl_arena_set enclosing)
@@ -121834,10 +121658,7 @@
   (wild i64)
   (next-bucket i64)
   (track-unsafe bool)
-  (exempt-unsafes (__tl_dyn-array TcSpawnExemptUnsafe))
-  ;; Per declaration: whether safe code or TLI hydration registered it as an
-  ;; escaping spawn callback (not merely called directly from a lambda).
-  (callbacks (__tl_dyn-array bool)))
+  (exempt-unsafes (__tl_dyn-array TcSpawnExemptUnsafe)))
 
 (define (tc-spawn-scan-ptr [addr : i64]) : (MutPtr TcSpawnScanState)
   (unsafe
@@ -121846,15 +121667,6 @@
 (define (tc-spawn-scan-wild [addr : i64]) : i64
   (unsafe
     (deref (tc-spawn-scan-ptr addr)).wild))
-
-(define (tc-spawn-global-mark-callback! [addr : i64] [target : i64]) : unit
-  (let
-    [callbacks : (__tl_dyn-array bool)
-      (unsafe
-        (deref (tc-spawn-scan-ptr addr)).callbacks)]
-    (when
-      (and (>= target 0) (< target (array-length callbacks)))
-      (set! (array-ref callbacks target) true))))
 
 (define (tc-spawn-query-read [addr : i64]) : TcSpawnGlobalQuery
   (unsafe
@@ -122422,7 +122234,7 @@
                 (let
                   [bucket : i64
                     (tc-spawn-global-decl-bucket! (deref ctx) collector target)]
-                  (tc-spawn-global-mark-callback! collector.spawn-state target)
+                  (tc-global-effect-callback-ref! collector target)
                   (global_effects.add-call!
                     (&mut collector.graph)
                     bucket
@@ -122527,7 +122339,6 @@
                 collector
                 ty
                 (tc-spawn-scan-wild collector.spawn-state))]
-            (tc-spawn-global-mark-callback! collector.spawn-state index)
             (global_effects.add-call! (&mut collector.graph) bucket index))))
       true)))
 
@@ -122821,8 +122632,7 @@
           (+ count 1)
           (+ (+ count 2) queries)
           track-unsafe
-          (__tl_make-array TcSpawnExemptUnsafe 0)
-          (__tl_make-array bool count)))]
+          (__tl_make-array TcSpawnExemptUnsafe 0)))]
     [scan-addr : i64
       (cast
         (unsafe
@@ -156706,12 +156516,9 @@
     [alias-retained? : bool
       (macro-alias-cache-segmented-current? (tc-context-job-state cur-ctx) 0)]
     ;; Existing symbol handles and their cached owner names remain stable
-    ;; across an append-only splice. The one-entry type lookup also caches a
-    ;; missing result, so additions invalidate that entry alone. Cloneability
-    ;; is reset at expansion entry and populated only after expansion; a
-    ;; per-splice reset cannot change its state.
-    (tc-resolve-type-name-cache-reset-for-state!
-      (tc-job-state-nominal-cache (tc-context-job-state cur-ctx)))
+    ;; across an append-only splice. Cloneability is reset at expansion entry
+    ;; and populated only after expansion; a per-splice reset cannot change
+    ;; its state.
     ;; Retain only the exact segmented alias relation when the splice preserved
     ;; every proof stamp and declaration event. Every other derived cache keeps
     ;; its independent invalidation, including flat-program indexes on fallback.
@@ -156723,6 +156530,7 @@
       (macro-import-derived-cache-reset-except-alias! state)
       (macro-import-derived-cache-reset-for-state! state))
     (tc-job-state-reset-derived-caches! (tc-context-job-state cur-ctx))
+    (tc-name-type-table-pause! (tc-context-job-state cur-ctx) true)
     ;; Do not reset ctfe-module-macro-export here: the export set is stable
     ;; across the splice (additive-inert) and is owned by macro-live-prescan-
     ;; ensure!, which repopulates it when the prescan is recomputed. Clearing it
@@ -156802,6 +156610,9 @@
                   ;; returned to the continuing walk refers to the
                   ;; replaced symbol/registry generation.
                   (macro-live-symbols-reclaim-retired! state)
+                  (tc-name-type-table-pause!
+                    (tc-context-job-state cur-ctx)
+                    false)
                   (Ok
                     (tc-context-with-module-id next-ctx module module-id)
                     top-env)]
@@ -159395,6 +159206,7 @@
                                           (macro-decl-module-import-placeholder?
                                             (macro-segmented-program-current-decl
                                               state))))]
+                                    (tc-name-type-table-pause! walk-state true)
                                     (match (let
                                       [extend-result : ResultTcEnv
                                         (macro-extend-top-env-with-module-marker
@@ -165014,18 +164826,13 @@
             [(ResultTcField.Err _) (return empty)])]
         ;; A field of a view is itself a view (a Copy part of the view's
         ;; copy, or a view of a move-only part); a part a view cannot tag
-        ;; keeps the struct unshaped. A container whose class carries no loan
-        ;; (an arena region tag, which the graph erases) is the owned struct,
-        ;; whose parts are its own (#9509).
+        ;; keeps the struct unshaped.
         [field-ty : ast.AstType
           (tc-project-from-region-container (deref container) selected.type)]
         [_view-part : unit
           (when
             (and
               view?
-              (match container
-                [(ast.AstType.Region _ _) true]
-                [_ false])
               (not (tc-type-copyable-ref? ctx (& field-ty)))
               (not
                 (tc-selected-view-type?
@@ -165176,8 +164983,17 @@
       (match (typed.typed-type-value-at! store lease container)
         [(typed.TypedTypeValueResult.Ok value) (tc-resolve-type ctx value)]
         [(typed.TypedTypeValueResult.Err _) ast.AstType.Never])]
-    ;; Whether the container's class carries loans (a reference, view or holder).
-    [view? : bool (> (array-ref table.classes container).reference 0)]
+    ;; Whether the container is a view. An arena's region tag, which the graph
+    ;; erases, makes none: the value there is the owned struct, whose parts are
+    ;; its own (#9509), also when it holds loans (#12965).
+    [view? : bool
+      (and
+        (> (array-ref table.classes container).reference 0)
+        (or
+          (= (array-ref store.types container).view (typed.typed-view-loan))
+          (match (tc-selected-canonical-type-in ctx (& table.arena-regions) ty)
+            [(ast.AstType.Region _ _) true]
+            [_ false])))]
     ;; A region-tagged view of a struct has the struct's fields as views.
     [stripped : ast.AstType (tc-selected-layout-type ctx (& ty))]
     (match stripped
