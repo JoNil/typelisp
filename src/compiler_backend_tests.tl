@@ -10,7 +10,6 @@
 (import stdlib.io)
 (import stdlib.arena)
 (import compiler_object as cobj)
-(import compiler_object_asm as object_asm)
 (import compiler_object_elf as elf)
 (import compiler_object_layout as layout)
 (import compiler_assemble_windows_x64 as windows_asm)
@@ -17295,14 +17294,7 @@ entry:
       (if byte-payload?
         (test_support.compiler-backend-bytes-literal-text
           (& (array-ref items.slots 0)))
-        (let
-          [out (byte_buf_core.byte-buf-builder-new)]
-          [records (be_data.compiler-backend-literal-records items 0 true)]
-          (for [i (iterator.range 0 records.len)]
-            (object_asm.compiler-object-asm-render-data-record!
-              (&mut out)
-              (cobj.compiler-object-data-record-list-ref (& records) i)))
-          (byte_buf_core.byte-buf-builder-finish-string (& out))))]
+        (test_support.compiler-backend-string-rodata-text items false))]
     (unsafe
       (arena.tl_arena_destroy (arena.raw-handle owner)))
     (match (source_tests.assemble-for-target (& text) (Linux))
