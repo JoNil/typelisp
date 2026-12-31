@@ -1,0 +1,36 @@
+# The staged tail of a direct map stores a whole gang after its lanes were checked one
+# by one. Only a lane that passed its check may store.
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+
+# Lane 0 is broadcast, so each lane's value waits in the scratch. A short view ends at the
+# last lane of a gang, whose store alone is out of bounds.
+file staged.tl
+(define (bump [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (+ (spmd-broadcast (array-ref a i) 0) 1))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [n : i64 (cfg gang 12 4)]
+    (set! (array-ref a 0) 10)
+    (bump (slice-mut-view a 0 (cfg short (- n 1) n)) n)
+    (+ (array-ref a 0) (array-ref a 15))))
+end-file
+
+case staged-store-fits-{{each}}
+source {{work}}/staged.tl
+each tail gang
+do link-run
+args --cfg {{each}}
+exit 11
+in stderr
+empty
+
+case staged-store-short-{{each}}
+source {{work}}/staged.tl
+each tail gang
+do link-run
+args --cfg {{each}} --cfg short
+exit 134
+in stderr
+contains array index out of bounds

@@ -1,0 +1,25 @@
+# stdlib.string's `eq` reads four bytes one by one, which is legal at any
+# address. At -O2 the byte loads become one 32-bit load per side.
+
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
+
+file string_eq_wide_load.tl
+(import stdlib.io)
+(import stdlib.string)
+
+(define (main) : i64
+  (let
+    [a : String (io.arg 1)]
+    [b : String (io.arg 2)]
+    (if (string.eq (& a) (& b))
+      0
+      1)))
+end-file
+
+case string-eq-wide-load
+source {{work}}/string_eq_wide_load.tl
+in fn main
+count = 1 ^[[:space:]]+movl [(]%r[a-z0-9]+,%r[a-z0-9]+,1[)], %
+count = 1 ^[[:space:]]+cmpl %[a-z0-9]+, [(]%r[a-z0-9]+,%r[a-z0-9]+,1[)]
+count = 1 ^[[:space:]]+movzbl[ ]
+not-match ^[[:space:]]+(shl|or)[lq]

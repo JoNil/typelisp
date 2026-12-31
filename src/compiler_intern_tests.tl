@@ -566,6 +566,14 @@
           unit
           (set! clear? false))
         (+= fast-offset 4)))
+    (let
+      [fast-len : i64 (array-length table.template-source-fast-cache)]
+      [fast-offset : i64 1]
+      (while (< fast-offset fast-len)
+        (if (= (array-ref table.template-source-fast-cache fast-offset) 0)
+          unit
+          (set! clear? false))
+        (+= fast-offset 2)))
     clear?))
 
 ;; Pairs and triples through the composite paths, which write the cache.
@@ -779,14 +787,14 @@
               0)
             active-structural-len)
           6))]
-    ;; Re-lookup evicted pair and triple: map hit republishes into caches.
+    ;; Re-lookup evicted pair and triple: map hit republishes into caches via 2-way FIFO.
     (set!
       ok
       (and
         ok
         (= (ci.intern-composite-pair-id left right) pair)
         (= (ci.intern-active-i64-ref fast-addr (+ pair-base 2)) pair)
-        (= (ci.intern-active-i64-ref fast-addr (+ pair-base 6)) pair-other)
+        (= (ci.intern-active-i64-ref fast-addr (+ pair-base 6)) pair-third)
         (= (ci.intern-composite-triple-id left middle right) triple)
         (= (ci.intern-active-i64-ref triple-fast-addr (+ triple-base 3)) triple)
         (=
@@ -2727,6 +2735,71 @@
           (ci.tl_arena_destroy second-arena))
         ok))))
 
+;; Verify fused active-core metadata/composite helpers and template-source cache.
+(define (intern-fused-helpers-tests-ok?) : bool
+  (ci.intern-reset!)
+  (ci.intern-persistent-arena-reset!)
+  (let
+    [empty-id : i64 (ci.intern "")]
+    [mod-a : i64 (ci.intern "mod_a")]
+    [mod-b : i64 (ci.intern "mod_b")]
+    [plain : i64 (ci.intern "sym")]
+    [qual-a : i64 (ci.intern "mod_a/sym")]
+    [qual-b : i64 (ci.intern "mod_b/sym")]
+    [qual-root : i64 (ci.intern "/sym")]
+    [gen-plain : i64 (ci.intern-generated-canonical-name "gen_sym")]
+    [gen-qual-a : i64
+      (ci.intern-generated-canonical-qualified-name
+        "mod_a/gen_sym"
+        mod-a
+        gen-plain)]
+    [gen-macro-local : i64
+      (ci.intern-generated-canonical-qualified-name
+        "__tl_macro_local$mod_a/x"
+        mod-a
+        plain)]
+    [gen-macro-global : i64
+      (ci.intern-generated-canonical-qualified-name
+        "__tl_macro_global$mod_a/x"
+        mod-a
+        plain)]
+    [pair-a-sym : i64 (ci.intern-composite-pair-id mod-a plain)]
+    [pair-a-qb : i64 (ci.intern-composite-pair-id mod-a qual-b)]
+    [pair-b-sym : i64 (ci.intern-composite-pair-id mod-b plain)]
+    [gen-base : i64 (ci.intern-qualified-base-id gen-qual-a)]
+    [pair-a-gen : i64 (ci.intern-composite-pair-id mod-a gen-base)]
+    [ts-zero : i64 (ci.intern-template-source-id 0)]
+    [ts-collide : i64 (ci.intern-template-source-id 1024)]
+    [ok : bool
+      (and
+        (= (ci.intern-module-qualified-pair-id mod-a plain) pair-a-sym)
+        (= (ci.intern-module-qualified-pair-id mod-a qual-a) pair-a-sym)
+        (= (ci.intern-module-qualified-pair-id mod-a qual-b) pair-a-qb)
+        (= (ci.intern-module-qualified-pair-id mod-a gen-qual-a) pair-a-gen)
+        (=
+          (ci.intern-module-qualified-pair-id mod-a gen-plain)
+          (ci.intern-composite-pair-id mod-a gen-plain))
+        (= (ci.intern-nominal-name-key-id plain empty-id) plain)
+        (= (ci.intern-nominal-name-key-id qual-a empty-id) pair-a-sym)
+        (= (ci.intern-nominal-name-key-id qual-b empty-id) pair-b-sym)
+        (= (ci.intern-nominal-name-key-id qual-root empty-id) plain)
+        (= (ci.intern-nominal-name-key-id gen-plain empty-id) gen-plain)
+        (= (ci.intern-nominal-name-key-id gen-qual-a empty-id) pair-a-gen)
+        (= (ci.intern-nominal-name-key-id pair-a-sym empty-id) pair-a-sym)
+        (= (ci.intern-nominal-name-key-id -1 empty-id) -1)
+        (not (ci.intern-non-macro-local-qualified? plain))
+        (ci.intern-non-macro-local-qualified? qual-a)
+        (not (ci.intern-non-macro-local-qualified? gen-plain))
+        (ci.intern-non-macro-local-qualified? gen-qual-a)
+        (not (ci.intern-non-macro-local-qualified? gen-macro-local))
+        (ci.intern-non-macro-local-qualified? gen-macro-global)
+        (> ts-zero (ci.intern-structural-key-base))
+        (!= ts-zero ts-collide)
+        (= (ci.intern-template-source-id 0) ts-zero)
+        (= (ci.intern-template-source-id 1024) ts-collide))]
+    (ci.intern-reset!)
+    (and ok (!= (ci.intern-template-source-id 0) ts-zero))))
+
 (define (intern-qualified-metadata-tests-ok?) : bool
   (ci.intern-reset!)
   (let
@@ -2802,6 +2875,7 @@
         (intern-capture-active-generation-isolation-tests-ok?)
         (intern-capture-active-session-scratch-stale-tests-ok?)
         (intern-persistent-floor-map-reuse-tests-ok?)
-        (intern-compat-state-slot-recycle-tests-ok?))]
+        (intern-compat-state-slot-recycle-tests-ok?)
+        (intern-fused-helpers-tests-ok?))]
     (ci.intern-reset!)
     ok))

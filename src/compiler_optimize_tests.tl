@@ -6656,6 +6656,47 @@
       -1
       (string.copy copy))))
 
+;; What defines %7, a read of object %1's first word as `ty`, once that word was
+;; stored as an `(ElemPtr 8)` that safe code read: 0 a load, 1 a copy, 2 a cast.
+(define (opt-agsplit-elem-word-read [ty : String]) : i64
+  (let
+    [split
+      (opt-agsplit-split
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n%40 = load %50 : (ElemPtr 8)\n%1 = addr_of %11 storage 2 : (__tl_dyn-array i64)\n%2 = gep %1, 0 : u8\nstore_ptr %2, %40 : (ElemPtr 8)\n%7 = load %2 : "
+            ty
+            "\nreturn %7\n"))
+        64)]
+    (match split
+      [(Function _ _ _ _ (Array blocks) _ _)
+        (match (ir.compiler-ir-block-seq-borrow blocks 0)
+          [(Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                [(Load 7 _ _) (return 0)]
+                [(Mov 7 _ _) (return 1)]
+                [(Cast 7 _ _ _) (return 2)]
+                [_ unit]))])])
+    -1))
+
+(test
+  aggregate-split-raw-read-of-elem-ptr-word
+  (test.assert-i64-eq
+    (opt-agsplit-elem-word-read "(ElemPtr 8)")
+    1
+    "a checked read is the word")
+  ;; A copy would lead back to the `ElemPtr`: a raw access would pass for a checked one.
+  (test.assert-i64-eq
+    (opt-agsplit-elem-word-read "u64")
+    0
+    "a raw read keeps the object in memory")
+  (for [ty (array "i64" "(MutPtr i64)" "(Ptr u8)")]
+    (test.assert-i64-eq
+      (opt-agsplit-elem-word-read (string.copy ty))
+      2
+      (string.copy ty))))
+
 (define (compiler-optimize-aggregate-split-self-test) : i64
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
@@ -32870,6 +32911,10 @@ tailcall pos_other() : i64"))]
     "optimizer verify: address-taken var %0 is addressed without an extent"
     "an addr_of of extent 0")
   (test.assert-string-eq
+    (opt-verify-taken-test "%3 = addr_of %2 storage 1 : String\nreturn 0\n")
+    "optimizer verify: address-taken var %2 has fewer words than its type"
+    "a two-word value in an object of one word")
+  (test.assert-string-eq
     (opt-verify-taken-test
       "%3 = addr_of %2 storage 2 : i64\n%4 = addr_of %2 storage 2 : i64\nreturn 0\n")
     ""
@@ -32988,7 +33033,17 @@ tailcall pos_other() : i64"))]
     (opt-verify-taken-test
       "%3 = lend %0 : i64\n%2 = gt %0, 1 : i64\n%4 = select %2, %1, %3 lanes 0 : u64\nstore_ptr %4, 1 : i64\nreturn 0\n")
     "optimizer verify: %3 is written through its address"
-    "a store through a select that may be the address"))
+    "a store through a select that may be the address")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%3 = lend %0 : i64\n%4 = sub %3, 8 : u64\n%5 = add 8, %4 : u64\nstore_ptr %5, 1 : i64\nreturn 0\n")
+    "optimizer verify: %3 is written through its address"
+    "a store through arithmetic on the address")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%3 = lend %0 : i64\n%4 = pack [%3, 1] : (Slice i64)\n%5 = word %4, 0 : u64\nstore_ptr %5, 1 : i64\nreturn 0\n")
+    "optimizer verify: %3 is written through its address"
+    "a store through a word of a pack of the address"))
 
 ;; `last` borrows its parameter on the way out only, and its self tail call
 ;; gives the parameter a new value: the loop joins both in one phi, and the
