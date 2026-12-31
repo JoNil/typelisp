@@ -2912,8 +2912,8 @@
     (cond
       [(string.eq damage "call-clean")
         ;; Row head, two empty lists, the `i64` result, flags, mask, no extras
-        ;; and five sets precede the call flow and call memory.
-        (set! (array-ref wire (+ row-at 27 4 4 1 4 8 4 20 32 8)) (cast 16 : u8))]
+        ;; and five sets precede the call flow, its last fact and call memory.
+        (set! (array-ref wire (+ row-at 27 4 4 1 4 8 4 20 40 8)) (cast 16 : u8))]
       [damaged?
         (set!
           (array-ref wire (tli-test-text-at (& wire) damage))
@@ -3002,6 +3002,13 @@
               (hydrate.tli-hydrated-facts-fn-summary-at facts by-link).link-symbol-id
               link
               "the summary carries the archive symbol")
+            (for [role (iterator.range 0 5)]
+              (test.assert-i64-eq
+                (array-ref
+                  (hydrate.tli-hydrated-facts-fn-summary-at facts by-link).call-flow
+                  role)
+                tli.tli-call-flow-unknown
+                "nothing is known of an opaque row's calls"))
             (test.assert-string-eq
               (& (hydrate.tli-deferred-failure facts.self-ptr))
               ""
@@ -3010,6 +3017,55 @@
           [(ast.AstDecl.Extern _ _ _ _ _)
             (test.assert-false damaged? "a damaged row has no declaration")]
           [_ (test.assert-true damaged? "the row has its declaration")])))))
+
+;; Records with the assumed rows [a], [unit] and [a, unit], after another:
+;; the rebased row keeps its meaning.
+(test
+  tli-hydrated-assumed-call-sets
+  (let
+    [facts : hydrate.TliHydratedFacts (hydrate.tli-hydrated-facts-new 0)]
+    [wire
+      (tli-test-make-simple-bundle
+        "pkg.src.lib"
+        "pkg/src/lib.tl"
+        (make-array u8 32)
+        (__tl_make-array tli.TliImport 0)
+        false
+        "helper")]
+    (match (codec.tli-decode-bundle (& wire))
+      [(codec.TliBundleResult.Err error) (io.panic (& error.message))]
+      [(codec.TliBundleResult.Ok bundle)
+        (for [shape (iterator.range 0 3)]
+          (let
+            [record (&mut (array-ref bundle.modules 0))]
+            [row : (__tl_dyn-array i64)
+              (cond
+                [(= shape 0) (__tl_make-array 0)]
+                [(= shape 1) (__tl_make-array 1)]
+                [else (__tl_make-array 0 1)])]
+            (set!
+              record.arena-call-types
+              (__tl_make-array
+                (tli.TliType.Func
+                  (__tl_make-array tli.TliType 0)
+                  (box (tli.TliType.Unit)))
+                (tli.TliType.Unit)))
+            (set!
+              record.arena-call-sets
+              (__tl_make-array (__tl_make-array 0) row))
+            (set! record.assumed-call-set 1)
+            (hydrate.tli-hydrate-record-call-sets!
+              (&mut facts)
+              (& (deref record)))))])
+    (test.assert-i64-eq facts.arena-assumed.len 3 "assumed rows")
+    (for [shape (iterator.range 0 3)]
+      (test.assert-true
+        (=
+          (hydrate.tli-hydrated-facts-assumes-any?
+            (& facts)
+            (array-ref facts.arena-assumed.slots shape))
+          (!= shape 0))
+        "whether the row stands for any function value"))))
 
 ;; A `.tli` keeps no source place, so its link rows have the zero span.
 (test

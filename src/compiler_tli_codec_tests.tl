@@ -744,14 +744,107 @@
 
 (test
   tli-rejects-reserved-call-flow-bits
+  (for [role (iterator.range 0 5)]
+    (let
+      [bundle : tli.TliBundle (tli-test-bundle false)]
+      (let
+        [row (&mut (array-ref (array-ref bundle.modules 0).functions 0))]
+        (set!
+          (array-ref row.summary.call-flow role)
+          (+ tli.tli-call-flow-mask 1)))
+      (tli-test-invalid-bundle!
+        (& (codec.tli-encode-bundle (& bundle)))
+        (tli.TliDecodeError.Flags)))))
+
+;; Rows with and without the optional fact, next to each other: the full
+;; decoder, the skim and a row read on demand find the same row ends.
+(define (tli-test-foreign-flow-rows! [bundle : tli.TliBundle] [first : i64]) : unit
+  (let
+    [count : i64 (array-length (array-ref bundle.modules 0).functions)]
+    (for [i (iterator.range 0 count)]
+      (let
+        [row (&mut (array-ref (array-ref bundle.modules 0).functions i))]
+        (for [role (iterator.range 0 4)]
+          (set! (array-ref row.summary.call-flow role) (+ (* i 8) role)))
+        (set!
+          (array-ref row.summary.call-flow 4)
+          (if (= (% i 2) first)
+            (+ tli.tli-call-flow-own i)
+            0))))
+    (let
+      [bytes (codec.tli-encode-bundle (& bundle))]
+      [back (tli-test-round-trip (& bytes))]
+      [directory (tli-test-owned-directory (& bytes))]
+      (match (tli-test-skim (& directory))
+        [(codec.TliBudgetedModuleResult.Err error) (io.panic (& error.message))]
+        [(codec.TliBudgetedModuleResult.Ok record _)
+          (test.assert-i64-eq
+            (tli.tli-record-fn-count (& record))
+            count
+            "every row is skimmed")
+          (for [i (iterator.range 0 count)]
+            (match (codec.tli-record-fn-row (& directory) (& record) 0 i)
+              [(codec.TliFnRowResult.Err error) (io.panic (& error.message))]
+              [(codec.TliFnRowResult.Ok one)
+                (for [role (iterator.range 0 5)]
+                  (let
+                    [want : i64
+                      (cond
+                        [(< role 4) (+ (* i 8) role)]
+                        [(= (% i 2) first) (+ tli.tli-call-flow-own i)]
+                        [else 0])]
+                    (test.assert-i64-eq
+                      (array-ref one.summary.call-flow role)
+                      want
+                      "call flow on demand")
+                    (test.assert-i64-eq
+                      (array-ref
+                        (array-ref (array-ref back.modules 0).functions i).summary.call-flow
+                        role)
+                      want
+                      "decoded call flow")))]))]))))
+
+(test
+  tli-foreign-flow-rows-mix-with-others
+  (for [first (iterator.range 0 2)]
+    (tli-test-foreign-flow-rows! (tli-test-bundle false) first)
+    (tli-test-foreign-flow-rows! (tli-test-compact-bundle) first)))
+
+;; The bytes of a bundle whose first row has the optional fact, or not.
+(define (tli-test-foreign-flow-bytes [fact : i64]) : (__tl_dyn-array u8)
   (let
     [bundle : tli.TliBundle (tli-test-bundle false)]
+    [row (&mut (array-ref (array-ref bundle.modules 0).functions 0))]
+    (set! (array-ref row.summary.call-flow 4) fact)
+    (codec.tli-encode-bundle (& bundle))))
+
+;; The flag alone says whether a row has the fact: with the word but not the
+;; flag, or the flag but not the word, the record does not end where it should.
+(test
+  tli-rejects-a-foreign-flow-word-and-flag-that-disagree
+  (let
+    [with : (__tl_dyn-array u8)
+      (tli-test-foreign-flow-bytes tli.tli-call-flow-own)]
+    [without : (__tl_dyn-array u8) (tli-test-foreign-flow-bytes 0)]
+    [at : i64 (tli-test-record (& with))]
+    ;; Nothing before the row's flags differs.
+    (while (= (array-ref with at) (array-ref without at))
+      (+= at 1))
+    (test.assert-i64-eq
+      (- (cast (array-ref with at) : i64) (cast (array-ref without at) : i64))
+      (shr tli.tli-fn-has-foreign-flow 16)
+      "the byte of the flag")
     (let
-      [row (&mut (array-ref (array-ref bundle.modules 0).functions 0))]
-      (set! (array-ref row.summary.call-flow 3) (+ tli.tli-call-flow-mask 1)))
-    (tli-test-invalid-bundle!
-      (& (codec.tli-encode-bundle (& bundle)))
-      (tli.TliDecodeError.Flags))))
+      [flag : u8 (array-ref with at)]
+      (set! (array-ref with at) (array-ref without at))
+      (set! (array-ref without at) flag))
+    (for [bytes (array with without)]
+      (match (codec.tli-decode-bundle (& bytes))
+        [(codec.TliBundleResult.Err _) unit]
+        [_ (io.panic "the decoder accepted the row")])
+      (match (tli-test-skim (& (tli-test-owned-directory (& bytes))))
+        [(codec.TliBudgetedModuleResult.Err _) unit]
+        [_ (io.panic "the skim accepted the row")]))))
 
 (test
   tli-rejects-empty-global-write-set
@@ -831,6 +924,61 @@
         (tli-test-error! (& error) (tli.TliDecodeError.OffsetOutOfRange))]
       [(codec.TliBudgetedModuleResult.Ok _ _)
         (io.panic "skim accepted a call set its record lacks")])))
+
+;; `assumed-call-set` names a row that is not empty; the type `unit` means any
+;; function value, and stays as written, next to a named signature too.
+(define (tli-test-assumed [set : i64] [entry : i64] [entries : i64]) : tli.TliBundle
+  (let
+    [bundle : tli.TliBundle (tli-test-bundle false)]
+    [module (&mut (array-ref bundle.modules 0))]
+    [row : (__tl_dyn-array i64) (__tl_make-array i64 entries)]
+    (for [k (iterator.range 1 entries)]
+      (set! (array-ref row k) 0))
+    (when (> entries 0) (set! (array-ref row 0) entry))
+    (set!
+      module.arena-call-types
+      (__tl_make-array
+        (tli.tli-clone-type (& (array-ref module.arena-call-types 0)))
+        (tli.TliType.Unit)))
+    (set! module.arena-call-sets (__tl_make-array (__tl_make-array 0) row))
+    (set! module.assumed-call-set set)
+    bundle))
+
+(test
+  tli-assumed-call-sets-round-trip-and-fail-closed
+  (for [entries (iterator.range 1 3)]
+    (let
+      [back : tli.TliBundle
+        (tli-test-round-trip
+          (& (codec.tli-encode-bundle (& (tli-test-assumed 1 1 entries)))))]
+      [module (& (array-ref back.modules 0))]
+      [row (& (array-ref module.arena-call-sets 1))]
+      (test.assert-i64-eq module.assumed-call-set 1 "assumed row")
+      (test.assert-i64-eq (array-length (deref row)) entries "assumed entries")
+      (match (& (array-ref module.arena-call-types (array-ref (deref row) 0)))
+        [(tli.TliType.Unit) unit]
+        [_ (io.panic "the entry for any function value changed")])))
+  ;; No row; a row the record lacks; a type it lacks; an empty row.
+  (test.assert-i64-eq
+    (array-ref
+      (tli-test-round-trip
+        (& (codec.tli-encode-bundle (& (tli-test-assumed -1 1 1))))).modules
+      0).assumed-call-set
+    -1
+    "no assumption")
+  (for [bad (iterator.range 0 3)]
+    (let
+      [bytes
+        (codec.tli-encode-bundle
+          (&
+            (if (= bad 2)
+              (tli-test-assumed 1 1 0)
+              (tli-test-assumed (- 2 bad) (+ 1 bad) 1))))]
+      (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.OffsetOutOfRange))
+      (match (tli-test-skim (& (tli-test-owned-directory (& bytes))))
+        [(codec.TliBudgetedModuleResult.Err error)
+          (tli-test-error! (& error) (tli.TliDecodeError.OffsetOutOfRange))]
+        [_ (io.panic "skim accepted a bad assumed call set")]))))
 
 (test
   tli-rejects-unknown-global-access
@@ -1140,7 +1288,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v37-wire-tags-and-digests
+  tli-v38-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -1150,7 +1298,7 @@
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
     (test.assert-i64-eq (array-length wire) 439 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 37 "wire schema")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 38 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1163,7 +1311,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "0cd53ec548c775cfb3c965a1031922df52d95173b412471f417e80ab3057e3a3"
+            "446a88b4b39007cbd03a541066302c83ab16252d653b4eea39ccafdbbe942c37"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1173,7 +1321,7 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "e3e12c14b8d4b45c1ffdade4d7e37e5a100536d0a9fb8718b901a16235445eeb"
+              "345f8da52799592f42a139e97650cb63fbeae7fb48243d80f66cd1458577a3d4"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
@@ -2233,7 +2381,7 @@
   [wire : (& (__tl_dyn-array u8))]
   [length : i64]
   [work : i64]
-  [owned : i64]) : unit
+  [owned : i64]) : bool
   (let
     [a (tli-test-row-reader directory wire length work owned)]
     [b (tli-test-row-reader directory wire length work owned)]
@@ -2266,7 +2414,18 @@
     (test.assert-string-eq
       (& a.cursor.error-message)
       (& b.cursor.error-message)
-      "failure diagnostic")))
+      "failure diagnostic")
+    a.cursor.ok?))
+
+(define (tli-test-compare-row!
+  [directory : (& codec.TliDirectory)]
+  [wire : (& (__tl_dyn-array u8))]
+  [length : i64]
+  [work : i64]
+  [owned : i64]) : unit
+  (let
+    [_ok? (tli-test-compare-row directory wire length work owned)]
+    unit))
 
 (test
   tli-skim-common-row-matches-general-reader
@@ -2274,7 +2433,7 @@
     [directory
       (tli-test-owned-directory
         (& (codec.tli-encode-bundle (& (tli-test-bundle false)))))]
-    [wire : (__tl_dyn-array u8) (__tl_make-array u8 186)]
+    [wire : (__tl_dyn-array u8) (__tl_make-array u8 194)]
     (le.set-u32! (&mut wire) 1 1)
     (le.set-u32! (&mut wire) 5 2)
     (le.set-u32! (&mut wire) 9 3)
@@ -2293,16 +2452,16 @@
     (le.set-u32! (&mut wire) 81 13)
     (le.set-u32! (&mut wire) 85 10)
     (le.set-u32! (&mut wire) 89 19)
-    (tli-test-compare-row (& directory) (& wire) 181 181 48)
+    (tli-test-compare-row! (& directory) (& wire) 181 181 48)
     (le.set-u32! (&mut wire) 53 tli.tli-fn-has-indirect-effects)
     (for [limit (iterator.range 0 186)]
-      (tli-test-compare-row (& directory) (& wire) limit 185 48)
-      (tli-test-compare-row (& directory) (& wire) 185 limit 48))
+      (tli-test-compare-row! (& directory) (& wire) limit 185 48)
+      (tli-test-compare-row! (& directory) (& wire) 185 limit 48))
     (for [owned (iterator.range 0 49)]
-      (tli-test-compare-row (& directory) (& wire) 185 185 owned))
-    (tli-test-compare-row (& directory) (& wire) 185 -1 48)
+      (tli-test-compare-row! (& directory) (& wire) 185 185 owned))
+    (tli-test-compare-row! (& directory) (& wire) 185 -1 48)
     (for [pos (iterator.range 1 93)]
-      (tli-test-compare-row
+      (tli-test-compare-row!
         (& directory)
         (& (tli-test-byte-set (& wire) pos 255))
         185
@@ -2312,10 +2471,42 @@
       (&mut wire)
       53
       (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh))
-    (tli-test-compare-row (& directory) (& wire) 185 185 48)
+    (tli-test-compare-row! (& directory) (& wire) 185 185 48)
     (le.set-u32! (&mut wire) 53 tli.tli-fn-sync-return-static)
     (set! (array-ref wire 19) (cast 1 : u8))
-    (tli-test-compare-row (& directory) (& wire) 185 185 48)))
+    (tli-test-compare-row! (& directory) (& wire) 185 185 48)
+    ;; The optional fact follows the four of the call flow. It is not 0.
+    (set! (array-ref wire 19) (cast 0 : u8))
+    (for [indirect (iterator.range 0 2)]
+      (let
+        [size : i64 (+ 189 (* indirect 4))]
+        [fact : i64 (- size 68)]
+        (le.set-u32!
+          (&mut wire)
+          53
+          (+
+            tli.tli-fn-has-foreign-flow
+            (* indirect tli.tli-fn-has-indirect-effects)))
+        (test.assert-false
+          (tli-test-compare-row (& directory) (& wire) size size 48)
+          "a fact of 0")
+        (for [bits (array tli.tli-call-flow-own (+ tli.tli-call-flow-mask 1))]
+          (le.set-u64! (&mut wire) fact bits)
+          (for [limit (iterator.range 0 (+ size 1))]
+            (let
+              [whole? : bool
+                (and (= limit size) (= bits tli.tli-call-flow-own))]
+              (test.assert-true
+                (=
+                  (tli-test-compare-row (& directory) (& wire) limit size 48)
+                  whole?)
+                "a cut row")
+              (test.assert-true
+                (=
+                  (tli-test-compare-row (& directory) (& wire) size limit 48)
+                  whole?)
+                "a row past the work limit"))))
+        (le.set-u64! (&mut wire) fact 0)))))
 
 (test
   tli-skimmed-fn-rows-match-their-decode
@@ -2423,6 +2614,17 @@
       (+ tail 3)
       1
       (tli.TliDecodeError.OffsetOutOfRange))
+    ;; The optional fact of the call flow: its high byte alone is not 0.
+    (for [value : i64 (array (cast 0 : i64) 255)]
+      (tli-test-skim-rejects!
+        (& bytes)
+        (+ tail 24 32 7)
+        value
+        (tli.TliDecodeError.Flags))
+      (let
+        [bad (tli-test-byte-set (& bytes) (+ tail 24 32 7) value)]
+        (tli-test-refresh-module! (&mut bad) 0)
+        (tli-test-invalid-bundle! (& bad) (tli.TliDecodeError.Flags))))
     ;; The rows' canonical order.
     (tli-test-skim-rejects!
       (& bytes)
@@ -2443,7 +2645,7 @@
     (let
       [damaged : codec.TliDirectory
         (tli-test-owned-directory
-          (& (tli-test-byte-set (& bytes) (+ tail 24 32 8) 16)))]
+          (& (tli-test-byte-set (& bytes) (+ tail 24 40 8) 16)))]
       (match (tli-test-skim (& damaged))
         [(codec.TliBudgetedModuleResult.Err error) (io.panic (& error.message))]
         [(codec.TliBudgetedModuleResult.Ok record _)

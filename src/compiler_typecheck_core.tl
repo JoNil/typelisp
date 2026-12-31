@@ -109348,8 +109348,8 @@
   (arena i64)
   ;; `tc-flow-parts!` by type id (odd: behind a shared reference).
   (parts tc_i64_i64_map.Map)
-  ;; What the checks take calls to move: 0 and 3 all that their types allow, 1
-  ;; nothing, 2 what `facts` say.
+  ;; What the checks take calls to move: 0 and 2 all that their types allow, 1
+  ;; nothing, 3 what `facts` say, 4 also `tc-flow-foreign`.
   (moves i64)
   ;; Whether a body of the declaration being checked passed only with 1, and
   ;; the declarations of the final check that had one.
@@ -119081,6 +119081,21 @@
                           (!= f.external 0)
                           (tc-fnflow-value? ow (& (ast.ty-node-get ret))))
                         (set! (array-ref f.ext nx) 8))
+                      ;; Its row says that it calls function values other than
+                      ;; its parameters: the interface of a caller names them.
+                      (when
+                        (and
+                          (!= f.external 0)
+                          (!=
+                            (bit-and
+                              cf0
+                              (bit-or
+                                tli.tli-call-flow-values
+                                tli.tli-call-flow-unknown))
+                            0))
+                        (set!
+                          (array-ref f.ext nx)
+                          (bit-or (array-ref f.ext nx) 1)))
                       (when
                         has-row?
                         (let
@@ -119166,7 +119181,7 @@
 ;; call is made where no type names the selected arena, what the locals of the function, or around the call, hold, what a
 ;; `let` binding or scrutinee (`tc-flow-slot-key`) holds, and what may have been
 ;; stored through a local reference. The last is the clock of a declaration's
-;; newest change.
+;; newest change. `tc-flow-foreign` has a place of its own (`tc-flow-at`).
 ;; Call flow is the same scan asked where the content of a function's
 ;; parameters goes when it is called (`tc-call-flow-moves!`); it differs only in
 ;; `outside`.
@@ -119182,6 +119197,12 @@
   6)
 (define tc-flow-changed : i64
   7)
+
+;; Of a function or call: what it may keep, besides role 0, if C code it calls
+;; calls back a function value of the program that stores what it allocates
+;; (#13226).
+(define tc-flow-foreign : i64
+  8)
 
 ;; Every origin; beyond it, the mark of a fact the scan has read.
 (define tc-flow-all : i64
@@ -119201,6 +119222,14 @@
   2305843009213693952)
 (define tc-flow-seen : i64
   4611686018427387904)
+
+;; Where `flow` keeps `role` of `key`. `tc-flow-foreign` takes a role that is
+;; not used: of a lambda the last, else one of the key `tc-flow-wanted` past it.
+(define (tc-flow-at [key : i64] [role : i64]) : i64
+  (cond
+    [(!= role tc-flow-foreign) (+ (* key 8) role)]
+    [(< key 0) (+ (* key 8) tc-flow-changed)]
+    [else (+ (* (+ key tc-flow-wanted) 8) 1)]))
 
 (define (tc-flow-raw-get [c : (& c TcGlobalEffectCollector)] [at : i64]) : i64
   (if (< (cast at : u64) (cast (array-length c.flow-decls) : u64))
@@ -119226,7 +119255,7 @@
   [c : (& c TcGlobalEffectCollector)]
   [key : i64]
   [role : i64]) : i64
-  (bit-and (tc-flow-raw-get c (+ (* key 8) role)) tc-flow-all))
+  (bit-and (tc-flow-raw-get c (tc-flow-at key role)) tc-flow-all))
 
 ;; `tc-flow-get`, for the scan: when what it read here grows later, the scan is
 ;; run again. What it reads of another declaration has `reads` for that.
@@ -119235,7 +119264,7 @@
   [key : i64]
   [role : i64]) : i64
   (let
-    [at : i64 (+ (* key 8) role)]
+    [at : i64 (tc-flow-at key role)]
     [known : i64 (tc-flow-raw-get c at)]
     (when
       (and (>= known 0) (or (= key c.declaration) (< key 0) (>= key 16777216)))
@@ -119249,15 +119278,17 @@
   [origin : i64]) : unit
   (when (= origin 0) (return unit))
   (let
-    [at : i64 (+ (* key 8) role)]
+    [at : i64 (tc-flow-at key role)]
     [known : i64 (tc-flow-raw-get c at)]
     (when
       (!= (bit-or known origin) known)
       (tc-flow-raw-set! c at (bit-or (bit-and known tc-flow-all) origin))
       (when (< known 0) (set! c.flowing 2))
-      ;; What the callers of a declaration read: its first four roles.
+      ;; What the callers of a declaration read.
       (when
-        (and (= key c.declaration) (< role tc-flow-locals))
+        (and
+          (= key c.declaration)
+          (or (< role tc-flow-locals) (= role tc-flow-foreign)))
         (+= c.clock 1)
         (tc-flow-raw-set! c (+ (* key 8) tc-flow-changed) c.clock)))))
 
@@ -119752,7 +119783,9 @@
                   [kind (tc-flow-kind! owner c callee)]
                   (cond
                     [(= kind 1)
-                      (for [role (iterator.range 0 (+ tc-flow-result 1))]
+                      (for [role
+                        : i64
+                        (array (cast 0 : i64) 1 tc-flow-result tc-flow-foreign)]
                         (tc-flow-add!
                           c
                           index
@@ -119778,21 +119811,19 @@
                           c
                           index
                           callee
-                          (!= params 0)
-                          true))])))))]))
+                          (!= params 0)))])))))]))
     (set! c.selected selected)))
 
 ;; Record what an unfollowed declared function `decl` (>= 0) may keep of what
-;; it allocates in the selected arena, into `target` role 0. When `check-open?`
-;; is true (cleanups and dispatch scans), also propagate `tli-call-flow-values`
-;; for open externs when an arena beyond `tc-flow-own` is selected.
+;; it allocates in the selected arena, into `target` role 0, or into
+;; `tc-flow-foreign` where only a function value of the program that imports
+;; this module would keep it.
 (define (tc-flow-unfollowed-decl!
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
   [target : i64]
   [decl : i64]
-  [through? : bool]
-  [check-open? : bool]) : unit
+  [through? : bool]) : unit
   (when
     (!= (bit-and c.selected tc-flow-seen) 0)
     (let
@@ -119802,23 +119833,33 @@
       (cond
         [(tc-arena-store-stores? state c.graph.indirect decl through?)
           (tc-flow-add! c target 0 (tc-flow-allocated c))]
-        [(= c.subject -2)
+        [(unsafe
+          (deref state).plain-split)
+          (tc-global-call-effects-collect! ctx state decl false)
+          (when
+            (>
+              (effect_words.len
+                (&
+                  (tc-global-effect-witness!
+                    state
+                    decl
+                    tc-plain-effect-open-key)))
+              0)
+            (tc-flow-add! c target tc-flow-foreign (tc-flow-allocated c)))
+          ;; Of a C function that says all.
           (when
             (and
-              check-open?
-              (!= (bit-and (tc-flow-allocated c) (- -1 tc-flow-own)) 0))
-            (tc-global-call-effects-collect! ctx state decl false)
-            (when
-              (>
-                (effect_words.len
-                  (&
-                    (tc-global-effect-witness!
-                      state
-                      decl
-                      tc-plain-effect-open-key)))
-                0)
-              (tc-flow-add! c target 0 tli.tli-call-flow-values)))]
-        [else (tc-arena-store-assume! state decl)]))))
+              (!= c.subject -2)
+              (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+                (tc-context-symbols ctx)
+                decl)
+                [(Extern _ _ _ metadata _)
+                  (match (& (deref metadata))
+                    [(Metadata (TypeLisp) _ _ _ _) true]
+                    [_ false])]
+                [_ true]))
+            (tc-arena-store-assume! state decl))]
+        [else unit]))))
 
 ;; Whether node `node` may store an allocation into a global, or `through?`
 ;; through an argument.
@@ -119854,7 +119895,10 @@
 ;; The checks took the function values of arena-store node `node` to store
 ;; nothing where it would outlive an arena. Which they are is up to the
 ;; program, so a module interface names them for the program that imports it
-;; to check its own (`tc-arena-store-assumed-diagnostics!`, #11694).
+;; to check its own (`tc-arena-store-assumed-diagnostics!`, #11694). Node -1:
+;; C code that may call back any of them took them to store nothing in a global.
+;; Node `-2 - n`: of node `n` only that was asked, not what it stores through
+;; an argument.
 (define (tc-arena-store-assume!
   [state : (MutPtr TcGlobalCallEffects)]
   [node : i64]) : unit
@@ -119961,7 +120005,7 @@
         (tli_hydrate.tli-hydrated-facts-fn-summary-slot
           (& facts)
           (tc-tli-hydrated-decl-canonical-id ctx index))]
-      [row : (Array i64 4)
+      [row : (Array i64 5)
         (if (or (< slot 0) (!= c.outside 0))
           (tli.tli-call-flow-opaque)
           (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot).call-flow)]
@@ -120017,6 +120061,18 @@
                         (set! keeps? true)
                         (break))))))
               (when keeps? (tc-flow-add! c index 0 tc-flow-unknown))))
+          (let
+            [foreign : i64 (array-ref row 4)]
+            [indirect : i64 c.graph.indirect]
+            (when
+              (!= foreign 0)
+              (tc-flow-add!
+                c
+                index
+                (if (tc-flow-node-keeps? ctx indirect indirect false)
+                  0
+                  tc-flow-foreign)
+                foreign)))
           0)
         3))))
 
@@ -120047,9 +120103,9 @@
         (tc-flow-opaque! c c.function)
         (begin
           (tc-flow-add! c c.function 0 value)
-          (tc-flow-unfollowed-decl! ctx c c.function cleanup (!= value 0) true)))
+          (tc-flow-unfollowed-decl! ctx c c.function cleanup (!= value 0))))
       (begin
-        (for [role (iterator.range 0 2)]
+        (for [role : i64 (array (cast 0 : i64) 1 tc-flow-foreign)]
           (let
             [origin : i64 (tc-flow-callee c cleanup role)]
             [moved : i64 (tc-flow-at-call c origin (& args) 0)]
@@ -120104,10 +120160,10 @@
 ;; What calls of each of the first `count` declarations do in any program, for
 ;; its interface row.
 (define (tc-call-flow-rows [ctx : TcContext] [count : i64]) : (__tl_dyn-array
-    (Array i64 4))
+    (Array i64 5))
   (let
-    [rows : (__tl_dyn-array (Array i64 4))
-      (__tl_make-array (Array i64 4) count)]
+    [rows : (__tl_dyn-array (Array i64 5))
+      (__tl_make-array (Array i64 5) count)]
     (with-scratch
       ;; unsafe: what a scan caches chooses its own arena, not this one.
       (unsafe
@@ -120131,11 +120187,16 @@
             (set! (array-ref rows index) (tli.tli-call-flow-opaque))
             (when
               (!= (tc-flow-kind! ctx (&mut c) index) 3)
-              (for [role (iterator.range 0 4)]
+              (for [role (iterator.range 0 5)]
                 (set!
                   (array-ref (array-ref rows index) role)
                   (bit-and
-                    (tc-flow-get (& c) index role)
+                    (tc-flow-get
+                      (& c)
+                      index
+                      (if (= role 4)
+                        tc-flow-foreign
+                        role))
                     tli.tli-call-flow-mask))))))))
     rows))
 
@@ -120286,7 +120347,7 @@
   [args : (& args effect_words.Vec)]
   [rest : i64]) : unit
   (when (>= callee 0) (effect_words.push-ref! (&mut c.reads) callee))
-  (for [role (iterator.range 0 (+ tc-flow-result 1))]
+  (for [role : i64 (array (cast 0 : i64) 1 tc-flow-result tc-flow-foreign)]
     (let
       [origin : i64 (tc-flow-callee c callee role)]
       (tc-flow-add! c at role (tc-flow-at-call c origin args rest)))))
@@ -120469,7 +120530,7 @@
                 true)]
             [(>= function 0)
               (tc-flow-unfollowed! c at held true)
-              (tc-flow-unfollowed-decl! ctx c at function false false)]
+              (tc-flow-unfollowed-decl! ctx c at function false)]
             [builtin?
               (tc-flow-unfollowed!
                 c
@@ -120555,6 +120616,11 @@
                 (tc-flow-unfollowed! c at held keeps?))])))
       (unless (= kind 2) (tc-flow-add! c c.function tc-flow-locals held))
       (tc-flow-add! c c.function tc-flow-called own)
+      (tc-flow-add!
+        c
+        c.function
+        tc-flow-foreign
+        (tc-flow-read! c at tc-flow-foreign))
       (for [sink (iterator.range 0 2)]
         (tc-flow-add! c at sink tc-flow-seen)
         (let
@@ -121318,12 +121384,18 @@
                     (cdiag.compiler-diagnostic-with-fallback-path
                       (tc-diag-at-start located)
                       query.source-path)))))
-            ;; A module interface names what passed (#11694).
+            ;; A module interface names what passed (#11694), not what an
+            ;; `unsafe` block answers for.
             (unless
               (or
                 rewound?
+                (>= query.exempt 0)
                 (= (tc_i64_i64_map.get-value-or (& queued) key 0) -1))
-              (tc-arena-store-assume! state node))))))
+              (tc-arena-store-assume!
+                state
+                (if (or (= query.kind 1) query.reach)
+                  node
+                  (- -2 node))))))))
     (tc-arena-store-assumed-diagnostics! ctx state (&mut out))
     ;; Each query is answered once, by the check that queued it.
     (tc-cache-map-clear! (&mut queued))
@@ -121412,11 +121484,24 @@
             (effect_words.push-ref! o d))]
         [_ unit]))))
 
+;; The node of assumed bucket `at`: the whole union for -1, any function value.
+(define (tc-arena-store-assumed-node
+  [buckets : (& buckets effect_words.Vec)]
+  [at : i64]
+  [indirect : i64]) : i64
+  (let
+    [bucket : i64 (effect_words.get buckets at 0)]
+    (if (< bucket 0)
+      indirect
+      bucket)))
+
 ;; A module interface names the buckets whose function values its arena checks
 ;; took to store nothing where it would outlive an arena (`tc-arena-store-assume!`).
 ;; Which they are is up to the program, so this one checks its own functions
 ;; and lambdas such a value may be, as one package checks them in the
-;; library's bodies (#11694, #11953). The library checked its own.
+;; library's bodies (#11694, #11953). The library checked its own. Where it
+;; names any function value, C code may call back every one, so none may store
+;; an allocation in a global (#13226).
 (define (tc-arena-store-assumed-diagnostics!
   [ctx : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
@@ -121431,26 +121516,36 @@
       [buckets : effect_words.Vec (effect_words.new)]
       [own : effect_words.Vec (effect_words.new)]
       [marker : i64 (- -1 (shl 1 50))]
+      [any? : bool false]
       (for [at (iterator.range 0 facts.arena-assumed.len)]
         (let
           [slot : i64 (array-ref facts.arena-assumed.slots at)]
           [calls : (& facts (__tl_dyn-array i64))
             (tli_hydrate.tli-hydrated-facts-arena-call-set (& facts) slot)]
+          (when
+            (tli_hydrate.tli-hydrated-facts-assumes-any? (& facts) slot)
+            (set! any? true))
           (for [entry (iterator.range 0 (array-length (deref calls)))]
-            (effect_words.push-ref!
-              (&mut buckets)
-              (tc-tli-arena-call-node
-                ctx
-                state
-                (& facts)
-                (array-ref (deref calls) entry)
-                true)))))
+            (match (tli_hydrate.tli-hydrated-facts-arena-call-type
+              (& facts)
+              (array-ref (deref calls) entry))
+              [(tli.TliType.Unit) unit]
+              [_
+                (effect_words.push-ref!
+                  (&mut buckets)
+                  (tc-tli-arena-call-node
+                    ctx
+                    state
+                    (& facts)
+                    (array-ref (deref calls) entry)
+                    true))]))))
+      (when any? (effect_words.push-ref! (&mut buckets) -1))
       (when (= (effect_words.len (& buckets)) 0) (return unit))
       (for [at (iterator.range 0 (effect_words.len (& buckets)))]
         (tc-global-call-effects-collect!
           ctx
           state
-          (effect_words.get (& buckets) at 0)
+          (tc-arena-store-assumed-node (& buckets) at indirect)
           true))
       (for [index (iterator.range 0 indirect)]
         (match (csym.compiler-symbols-decl-at-index
@@ -121487,11 +121582,14 @@
               (arena.tl_arena_set enclosing)))))
       (for [at (iterator.range 0 (effect_words.len (& buckets)))]
         (let
+          [any? : bool (< (effect_words.get (& buckets) at 0) 0)]
           [path : effect_words.Vec
             (tc-arena-store-witness!
               state
-              (effect_words.get (& buckets) at 0)
-              marker)]
+              (tc-arena-store-assumed-node (& buckets) at indirect)
+              (if any?
+                (tc-arena-store-global-key indirect)
+                marker))]
           [found : i64
             (effect_words.get (& path) (- (effect_words.len (& path)) 1) -1)]
           (if (< found 0)
@@ -121503,7 +121601,11 @@
                   (str_cat.str-cat
                     "typecheck: `"
                     (tc-global-effect-node-name ctx found)
-                    "` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own (via "
+                    "` may store an allocation where it would outlive an arena, and a package dependency calls "
+                    (if any?
+                      "C code, which may call back any function value,"
+                      "function values of its type")
+                    " inside an arena of its own (via "
                     (tc-arena-store-chain ctx (& path))
                     "); region value would escape"))]
               (cdiag.compiler-diagnostic-list-push!
@@ -165732,14 +165834,22 @@
         limits)]
     (match first
       [(ownership_normalize.OwnershipNormalizeResult.Err failure)
-        (if (unsafe
-          (!= (deref flow).moves 0))
-          (ownership_normalize.OwnershipNormalizeResult.Err failure)
-          (begin
-            ;; The body may fail only for moves its calls do not make.
+        (let
+          [mode : i64
             (unsafe
-              (set! (deref flow).moves 1))
+              (deref flow).moves)]
+          (if (and (!= mode 0) (!= mode 4))
+            (ownership_normalize.OwnershipNormalizeResult.Err failure)
             (let
+              ;; The body may fail only for moves its calls do not make, or make
+              ;; only if C code calls back a function value that keeps them.
+              [_ : unit
+                (unsafe
+                  (set!
+                    (deref flow).moves
+                    (if (= mode 0)
+                      1
+                      3)))]
               [plain : ownership_normalize.OwnershipNormalizeResult
                 (tc-selected-normalize-body-once
                   ctx
@@ -165749,10 +165859,14 @@
                   return-type
                   limits)]
               (unsafe
-                (set! (deref flow).moves 0)
+                (set! (deref flow).moves mode)
                 (match (& plain)
                   [(ownership_normalize.OwnershipNormalizeResult.Ok _)
-                    (set! (deref flow).failed true)]
+                    (if (= mode 0)
+                      (set! (deref flow).failed true)
+                      (tc-arena-store-assume!
+                        (tc-global-call-effects-ensure! ctx)
+                        -1))]
                   [_ unit]))
               plain)))]
       [_ first])))
@@ -166491,7 +166605,7 @@
               (not (tc-call-flow-end? ctx cleanup))
               (or
                 (= mode 0)
-                (tc-call-flow-keeps? ctx (&mut facts) cleanup (No) 1)))
+                (tc-call-flow-keeps? ctx (&mut facts) mode cleanup (No))))
             (set! (array-ref out (+ (* 6 store.call-count) at)) 1)))))
     out))
 
@@ -166549,8 +166663,8 @@
       (set!
         (deref flow).moves
         (if (= kind 1)
-          2
-          3))
+          4
+          2))
       (arena.tl_arena_set enclosing))))
 
 ;; Fill in call record `record`, of occurrence `node`.
@@ -166588,7 +166702,7 @@
           [functions : i64 0]
           ;; The scan follows each call that is given content of an arena.
           [kind : i64
-            (if (and (= mode 2) (>= callee 0) (< callee indirect))
+            (if (and (>= mode 3) (>= callee 0) (< callee indirect))
               (array-ref c.collected callee)
               3)]
           [known? : bool (= kind 1)]
@@ -166642,7 +166756,7 @@
           (set!
             (array-ref out (* 6 record))
             (if known?
-              (bit-and fits (tc-call-flow-fact c callee tc-flow-result -1))
+              (bit-and fits (tc-call-flow-fact c mode callee tc-flow-result -1))
               fits))
           (let
             [site : i64 (tc-call-flow-site ctx c store node)]
@@ -166655,17 +166769,20 @@
               (cond
                 [(and
                     (not known?)
-                    (= mode 2)
+                    (>= mode 3)
                     (= callee indirect)
-                    (not (tc-call-flow-site-keeps? c site)))
+                    (not (tc-call-flow-site-keeps? c mode site)))
                   0]
                 [(not known?)
                   (if (= functions 0)
                     (bit-not owners)
                     -1)]
-                [(tc-call-flow-passes? ctx c store node callee functions) -1]
+                [(tc-call-flow-passes? ctx c mode store node callee functions)
+                  -1]
                 [else
-                  (bit-and (tc-call-flow-fact c callee 0 held) (bit-not owners))])]
+                  (bit-and
+                    (tc-call-flow-fact c mode callee 0 held)
+                    (bit-not owners))])]
             ;; Where a type names the arena selected, the arena-store queries
             ;; answer for what the callee keeps of its own.
             [own? : bool
@@ -166686,7 +166803,7 @@
                   own?
                   (or
                     (= mode 0)
-                    (!= (bit-and (tc-flow-get c site sink) seen) 0)))
+                    (!= (bit-and (tc-call-flow-get c mode site sink) seen) 0)))
                 (set! flags (bit-or flags (shl 2 sink)))))
             (when
               (and (= callee indirect) (!= kept 0))
@@ -166696,7 +166813,7 @@
           (set!
             (array-ref out (+ (* 6 record) 2))
             (if known?
-              (tc-call-flow-fact c callee 1 held)
+              (tc-call-flow-fact c mode callee 1 held)
               held))
           (set! (array-ref out (+ (* 6 record) 3)) written)
           (set! (array-ref out (+ (* 6 record) 4)) handles))]
@@ -166716,27 +166833,43 @@
         [_ -1])]
     [(typed.TypedSyntax.Generated) -1]))
 
+;; `tc-flow-get`, by what the checks take calls to move in `mode`.
+(define (tc-call-flow-get
+  [c : (& c TcGlobalEffectCollector)]
+  [mode : i64]
+  [key : i64]
+  [role : i64]) : i64
+  (bit-or
+    (tc-flow-get c key role)
+    (if (and (= mode 4) (= role 0))
+      (tc-flow-get c key tc-flow-foreign)
+      0)))
+
 ;; Whether the scan found that the call with flow key `site`, of a function value,
 ;; may keep content, or put it in the captures of a lambda of this body.
 (define (tc-call-flow-site-keeps?
   [c : (& c TcGlobalEffectCollector)]
+  [mode : i64]
   [site : i64]) : bool
   (or
     (= site -1)
     (!=
       (bit-and
-        (bit-or (tc-flow-get c site 0) (tc-flow-get c site tc-flow-called))
+        (bit-or
+          (tc-call-flow-get c mode site 0)
+          (tc-flow-get c site tc-flow-called))
         (bit-not (bit-or tc-flow-own tc-flow-seen)))
       0)))
 
 ;; Which of the parameters `held` have content in `role` of `callee`.
 (define (tc-call-flow-fact
   [c : (& c TcGlobalEffectCollector)]
+  [mode : i64]
   [callee : i64]
   [role : i64]
   [held : i64]) : i64
   (let
-    [origin : i64 (tc-flow-get c callee role)]
+    [origin : i64 (tc-call-flow-get c mode callee role)]
     (if (= (bit-and origin tc-flow-unknown) 0)
       (bit-and origin held)
       held)))
@@ -166754,13 +166887,14 @@
     [_ false]))
 
 ;; Whether `function` (`tc-flow-function`), else some function value of type
-;; `ty`, may put content it is given or captured in a role up to `last`.
+;; `ty`, may keep content it is given or captured, or store it through an
+;; argument.
 (define (tc-call-flow-keeps?
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
+  [mode : i64]
   [function : i64]
-  [ty : ast.AstMaybeType]
-  [last : i64]) : bool
+  [ty : ast.AstMaybeType]) : bool
   (if (= function -1)
     (tc-flow-value-keeps? ctx ty 1 true)
     (begin
@@ -166769,11 +166903,11 @@
           (!= (tc-flow-kind! ctx c function) 1)
           (!= (tc-flow-get c function tc-flow-called) 0))
         (return true))
-      (for [role (iterator.range 0 (+ last 1))]
+      (for [role (iterator.range 0 2)]
         (when
           (!=
             (bit-and
-              (tc-flow-get c function role)
+              (tc-call-flow-get c mode function role)
               (bit-or tc-flow-unknown (- tc-flow-owner 1)))
             0)
           (return true)))
@@ -166784,12 +166918,13 @@
 (define (tc-call-flow-passes?
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
+  [mode : i64]
   [store : (& store typed.TypedStore)]
   [node : i64]
   [callee : i64]
   [functions : i64]) : bool
   (let
-    [called : i64 (tc-call-flow-fact c callee tc-flow-called functions)]
+    [called : i64 (tc-call-flow-fact c mode callee tc-flow-called functions)]
     (for [at
       (iterator.range
         0
@@ -166814,14 +166949,14 @@
             (tc-call-flow-keeps?
               ctx
               c
+              mode
               passed
               (Some
                 (tc-type-strip-region-ref
                   (&
                     (array-ref
                       store.types
-                      (array-ref store.occurrences child).type.handle.index).value)))
-              1)
+                      (array-ref store.occurrences child).type.handle.index).value))))
             (return true)))))
     false))
 

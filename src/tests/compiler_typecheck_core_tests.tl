@@ -23015,7 +23015,27 @@
         (test.assert-i64-eq
           (tc_core.tc-flow-get (& c) 3 0)
           4
-          "dense key unaffected by overflow writes")))))
+          "dense key unaffected by overflow writes"))
+      ;; The foreign fact shares no place with another fact of any key.
+      (for [key : i64 (array (cast 3 : i64) 16 -5)]
+        (tc_core.tc-flow-add! (&mut c) key tc_core.tc-flow-foreign 32)
+        (test.assert-i64-eq
+          (tc_core.tc-flow-get (& c) key tc_core.tc-flow-foreign)
+          32
+          "the foreign fact is kept")
+        (for [role (iterator.range 0 tc_core.tc-flow-changed)]
+          (test.assert-i64-eq
+            (bit-and (tc_core.tc-flow-get (& c) key role) 32)
+            0
+            "the foreign fact is not another role's")
+          (test.assert-i64-eq
+            (bit-and
+              (tc_core.tc-flow-get (& c) (+ key tc_core.tc-flow-wanted) role)
+              32)
+            (if (and (= role 1) (>= key 0))
+              32
+              0)
+            "the key of followed parameters lends its unused role"))))))
 
 (cfg
   test
