@@ -95,3 +95,43 @@ step unresolved-shadow-list
 exec sh "{{work}}/run-both.sh" "{{compiler}}" 0 "{{dir}}" "shadow-ok" "!zz-fails" "TypeLisp tests listed: 1 test(s)" -- --list r2/stdlib/runtime.tl --stdlib-root r1/stdlib --stdlib-root r2/stdlib
 step unrooted-refused
 exec sh "{{work}}/run-both.sh" "{{compiler}}" 1 "{{dir}}" "is a stdlib module that no stdlib root supplies; test it as stdlib/runtime.tl with --stdlib-root stdlib" -- unrooted/stdlib/runtime.tl
+
+case test-prelude-rooted-inline-ordinary-forms
+sh mkdir -p "{{dir}}/p/libroot" "{{dir}}/p/away"
+sh cp "{{root}}/stdlib/core_macros.tl" "{{dir}}/p/libroot/"
+sh printf '(test regular-test (begin (/ 1 0) unit))\n' > "{{dir}}/p/libroot/ordinary.tl"
+step relative
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 1 "{{dir}}/p" "test regular-test" "FAILED regular-test" "TypeLisp tests: 0 passed; 1 failed; 0 ignored; 0 slow-skipped; 1 total" -- libroot/ordinary.tl --stdlib-root libroot
+step canonical
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 1 "{{dir}}/p" "test regular-test" "FAILED regular-test" "TypeLisp tests: 0 passed; 1 failed; 0 ignored; 0 slow-skipped; 1 total" -- ./libroot/ordinary.tl --stdlib-root ./libroot
+step dot-root
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 1 "{{dir}}/p/libroot" "test regular-test" "FAILED regular-test" "TypeLisp tests: 0 passed; 1 failed; 0 ignored; 0 slow-skipped; 1 total" -- ordinary.tl --stdlib-root .
+step absolute
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 1 "{{dir}}/p/away" "test regular-test" "FAILED regular-test" "TypeLisp tests: 0 passed; 1 failed; 0 ignored; 0 slow-skipped; 1 total" -- "{{native-dir}}/p/libroot/ordinary.tl" --stdlib-root "{{native-dir}}/p/libroot"
+step cross-cwd
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 1 "{{dir}}/p/away" "test regular-test" "FAILED regular-test" "TypeLisp tests: 0 passed; 1 failed; 0 ignored; 0 slow-skipped; 1 total" -- ../libroot/ordinary.tl --stdlib-root ../libroot
+
+case test-prelude-rooted-inline-ordinary-macro
+sh mkdir -p "{{dir}}/p/libroot"
+sh cp "{{root}}/stdlib/core_macros.tl" "{{dir}}/p/libroot/"
+file p/libroot/mac.tl
+(module mac)
+(defmacro (gen) : Decls
+  `(test from-macro (begin (/ 1 0) unit)))
+end-file
+file p/libroot/ordinary.tl
+(import mac as m)
+(m.gen)
+end-file
+step macro-run
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 1 "{{dir}}/p" "test from-macro" "FAILED from-macro" "TypeLisp tests: 0 passed; 1 failed; 0 ignored; 0 slow-skipped; 1 total" -- libroot/ordinary.tl --stdlib-root libroot
+step macro-list
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 0 "{{dir}}/p" "from-macro" "TypeLisp tests listed: 1 test(s)" -- --list libroot/ordinary.tl --stdlib-root libroot
+
+case test-prelude-rooted-inline-prelude-copies
+each base64 clone comptime
+sh mkdir -p "{{dir}}/p/libroot"
+sh cp "{{root}}/stdlib/core_macros.tl" "{{root}}/stdlib/{{each}}.tl" "{{dir}}/p/libroot/"
+sh printf '\n(test zz-fails (begin (/ 1 0) unit))\n' >> "{{dir}}/p/libroot/{{each}}.tl"
+step list
+exec sh "{{work}}/run-both.sh" "{{compiler}}" 0 "{{dir}}/p" "zz-fails" "TypeLisp tests listed: 1 test(s)" -- --list "{{native-dir}}/p/libroot/{{each}}.tl" --stdlib-root "{{native-dir}}/p/libroot"
