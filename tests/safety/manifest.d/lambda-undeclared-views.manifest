@@ -1,0 +1,26 @@
+# Safety corpus cases: a lambda result must name the view its body gives (#12873).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+lambda_undeclared_view_issue_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:44:3|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_capture_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:57:3|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_in_arena_capture_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:64:3|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_with_escape_capture_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:74:3|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_parameter_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:91:11|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+lambda_undeclared_view_called_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:95:3|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_called_begin_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:102:3|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_joined_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:117:13|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+lambda_undeclared_view_returned_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:127:19|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+lambda_undeclared_view_nested_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:133:5|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_nested_view_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:143:5|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_callback_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:152:5|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_callback_begin_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:158:5|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_tuple_field_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:164:3|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_struct_field_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:176:14|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+lambda_undeclared_view_enum_payload_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:185:16|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+lambda_undeclared_view_whole_struct_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:191:5|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_one_lifetime_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:200:5|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_other_view_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:207:3|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_other_view_parameter_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:218:9|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_undeclared_view_undeclared_reject|check-fail|tests/safety/lambda_undeclared_view_reject.tl|tests/safety/lambda_undeclared_view_reject.tl:225:5|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_other_view_live_borrow_reject|check-fail|tests/safety/lambda_other_view_live_borrow_reject.tl|-|error[E0205]: typecheck: lambda return value has region-tagged type
+lambda_declared_view_ok|run-exit|tests/safety/lambda_declared_view_ok.tl|52|-

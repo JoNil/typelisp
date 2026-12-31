@@ -102958,6 +102958,37 @@
         (TcLambdaSignature.Ok out-params out-ret)]
       [(TcLambdaSignature.Err message) (TcLambdaSignature.Err message)])))
 
+(define (tc-lambda-region-escape-message)
+  (:cold) : String
+  (tc-kind-message
+    (RegionEscape)
+    "typecheck: lambda return value has region-tagged type; region value would escape"))
+
+;; Whether a lambda body of type BODY-TY gives a view of a non-Copy value that
+;; its declared result RET does not name: RET is owned or another lifetime's
+;; view. A named function's result is checked the same way. An active arena's
+;; tag is no view: the lambda's type takes it from the body.
+(define (tc-lambda-undeclared-view?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ret : (& ret ast.AstType)]
+  [body-ty : (& body-ty ast.AstType)]) : bool
+  (let
+    [tags : TcNameIdList (tc-type-collect-names-into 0 body-ty 2 Nil Nil)]
+    [declared : TcNameIdList (tc-type-collect-regions ret)]
+    (when (tc-type-copyable-ref? ctx ret) (return false))
+    (while (not (tc-name-id-list-empty? tags))
+      (let
+        [tag : i64 (tc-name-id-list-head tags)]
+        (when
+          (not
+            (or
+              (tc-selected-arena-region? env tag)
+              (tc-region-can-flow-into-any env tag declared false)))
+          (return true)))
+      (set! tags (tc-name-id-list-rest tags)))
+    (tc-selected-view-move-out? ctx env false ret body-ty)))
+
 (define (tc-lambda-return-type
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -102972,10 +103003,7 @@
       (match (& declared)
         [(ast.AstMaybeType.Some ret) (tc-type-contains-reference? (& ret))]
         [(ast.AstMaybeType.No) false])))
-    (ResultTcType.Err
-      (tc-kind-message
-        (RegionEscape)
-        "typecheck: lambda return value has region-tagged type; region value would escape"))
+    (ResultTcType.Err (tc-lambda-region-escape-message))
     (match declared
       [(ast.AstMaybeType.Some ret)
         (match (tc-expect-noting-shadow
@@ -102985,7 +103013,9 @@
           (& ret)
           "typecheck: lambda return type mismatch")
           [(ResultTcUnit.Ok)
-            (ResultTcType.Ok (tc-contextual-result-type ret body-ty))]
+            (if (tc-lambda-undeclared-view? ctx env (& ret) (& body-ty))
+              (ResultTcType.Err (tc-lambda-region-escape-message))
+              (ResultTcType.Ok (tc-contextual-result-type ret body-ty)))]
           [(ResultTcUnit.Err text)
             (ResultTcType.Err
               (if (tc-type-names-lambda-own-lifetime? (& ret))
