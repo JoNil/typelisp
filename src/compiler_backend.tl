@@ -1702,16 +1702,12 @@
         (be_state.compiler-backend-profile-start program-index.profile-state))
       (let
         ;; Prefix composition (string/bytes/float rodata, closure descriptors,
-        ;; switch tables, runtime data, externs, debug prefix and the rendered
-        ;; prefix string) is pure output text. Once the streaming emitter has
-        ;; copied those bytes into the home-owned output stream, nothing reads
-        ;; them again, so they are rewound rather than left resident in the
-        ;; backend emit arena for the whole per-function loop.
-        ;; Everything allocated after this mark is pure prefix output and may
-        ;; be released once the stream has consumed it.
+        ;; switch tables, runtime data, externs, debug prefix) only fills the
+        ;; data sink, which owns what it keeps. A streaming emission has its own
+        ;; arena, so everything allocated after this mark is released.
         [prefix-mark : arena.ArenaMark (arena.mark)]
-        [base-prefix-buf : text_buf.TextBuf
-          (be_data.compiler-backend-emit-program-prefix-buffer
+        [_prefix : unit
+          (be_data.compiler-backend-emit-program-prefix!
             type-segment-bases
             target
             functions
@@ -1756,31 +1752,13 @@
             target
             (& span-index)
             (& spans))]
-        [prefix-buf : text_buf.TextBuf
-          (text_buf.append
-            base-prefix-buf
-            (be_debug.compiler-backend-abort-table-prefix
-              target
-              (be_state.compiler-backend-state-function-sections?
-                backend-state
-                target)
-              target-policy.shared-object))]
-        [function-input : text_buf.TextBuf
-          (if streaming?
-            (begin
-              (compiler-backend-assembly-stream-append-buffer!
-                prefix-buf
-                stream
-                false)
-              ;; The prefix bytes now live in the flushed output stream, and the
-              ;; symbol cache that could still name region-owned strings is
-              ;; cleared before the region goes away.
-              (be_state.compiler-backend-state-user-symbol-cache-reset!
-                backend-state)
-              (unsafe
-                (arena.rewind prefix-mark))
-              (text_buf.empty))
-            prefix-buf)]
+        (when
+          streaming?
+          ;; The symbol cache could still name region-owned strings.
+          (be_state.compiler-backend-state-user-symbol-cache-reset!
+            backend-state)
+          (unsafe
+            (arena.rewind prefix-mark)))
         (begin
           ;; Report the prefix-composition window before the next start
           ;; overwrites it, so it shows in the phase breakdown.
@@ -1834,8 +1812,8 @@
             span-index
             emit-entry
             crt-entry
-            function-input)
-            [(Ok with-functions)
+            (text_buf.empty))
+            [(Ok _)
               (begin
                 (compiler-backend-cold-callees-clear!)
                 ;; Before the check for optional functions below.
@@ -1868,32 +1846,6 @@
                         backend-state)
                       (not archive-runtime?)
                       (mir_obj.mir-data-sink-has-optional? sink))]
-                  [defer-so-trailers? : bool
-                    (and target-policy.shared-object (!= sink 0))]
-                  [emit-trailers
-                    (lambda () : String
-                      (str_cat.str-cat
-                        (if defer-so-trailers?
-                          ""
-                          (be_debug.compiler-backend-abort-table-trailer
-                            target
-                            target-policy.shared-object
-                            0
-                            (mir_obj.mir-data-sink-abort-kinds sink)
-                            debug?
-                            backtrace?
-                            (and
-                              emit-entry
-                              (not crt-entry)
-                              (not debug?)
-                              (compiler-backend-compact-abort-candidate?
-                                backend-state
-                                target-policy
-                                externs))))
-                        (be_debug.compiler-backend-debug-trailer
-                          target
-                          debug?
-                          backend-state)))]
                   [adapters : compiler_ir_types.CompilerIrFunctionSeq
                     (compiler-backend-closure-entry-adapters
                       type-segment-bases
@@ -1918,10 +1870,8 @@
                     no-span-index
                     emit-entry
                     crt-entry
-                    (if prune-opt-mir?
-                      with-functions
-                      (text_buf.append with-functions (emit-trailers))))
-                    [(Ok with-adapters)
+                    (text_buf.empty))
+                    [(Ok _)
                       (begin
                         (cfg
                           compile-profile
@@ -1940,88 +1890,93 @@
                             (mir_obj.mir-data-sink-from-address sink)
                             (& runtime-features)))
                         (let
+                          [runtime : String
+                            (cond
+                              [inline-runtime?
+                                (be_data.compiler-backend-runtime-functions-for-target
+                                  target
+                                  runtime-features
+                                  (and
+                                    (be_state.compiler-backend-target-elf?
+                                      target)
+                                    (be_state.compiler-backend-state-closed-executable?
+                                      backend-state))
+                                  (be_state.compiler-backend-state-optimize-for-size?
+                                    backend-state)
+                                  ;; COFF skips the assembly-level runtime
+                                  ;; prune, so each helper gets its own
+                                  ;; COMDAT (with associative `.pdata`) for
+                                  ;; the linker's section GC to drop.
+                                  (or
+                                    (be_state.compiler-backend-target-coff?
+                                      target)
+                                    archive-runtime?)
+                                  (not
+                                    (or crt-entry target-policy.shared-object)))]
+                              [(and runtime-member? target-policy.windows)
+                                (be_data.compiler-backend-runtime-sectioned-functions
+                                  target
+                                  (&
+                                    (runtime_windows.compiler-backend-runtime-global-alloc
+                                      (& runtime-features))))]
+                              [else ""])]
+                          [_prune : unit
+                            (when
+                              prune-opt-mir?
+                              (with-arena
+                                mir-prune-scratch
+                                (mir_obj.mir-prune-optional-functions!
+                                  sink
+                                  (& runtime))))]
+                          [kinds : i64
+                            (if target-policy.shared-object
+                              0
+                              (mir_obj.mir-data-sink-abort-kinds sink))]
+                          [_abort-bounds : unit
+                            (when
+                              (!= kinds 0)
+                              (be_debug.compiler-backend-emit-abort-bounds!
+                                (mir_obj.mir-data-sink-from-address sink)
+                                target))]
                           [buf : text_buf.TextBuf
                             (text_buf.append
-                              with-adapters
+                              (text_buf.empty)
                               (str_cat.str-cat
-                                (if inline-runtime?
-                                  (be_data.compiler-backend-runtime-functions-for-target
-                                    target
-                                    runtime-features
-                                    (and
-                                      (be_state.compiler-backend-target-elf?
-                                        target)
-                                      (be_state.compiler-backend-state-closed-executable?
-                                        backend-state))
-                                    (be_state.compiler-backend-state-optimize-for-size?
-                                      backend-state)
-                                    ;; COFF skips the assembly-level runtime
-                                    ;; prune, so each helper gets its own
-                                    ;; COMDAT (with associative `.pdata`) for
-                                    ;; the linker's section GC to drop.
-                                    (or
-                                      (be_state.compiler-backend-target-coff?
-                                        target)
-                                      archive-runtime?)
-                                    (not
-                                      (or crt-entry target-policy.shared-object)))
-                                  (if (and
-                                    runtime-member?
-                                    target-policy.windows)
-                                    (be_data.compiler-backend-runtime-sectioned-functions
-                                      target
-                                      (&
-                                        (runtime_windows.compiler-backend-runtime-global-alloc
-                                          (& runtime-features))))
-                                    ""))))]
-                          (begin
-                            (cfg
-                              compile-profile
-                              (be_state.compiler-backend-profile-finish
-                                program-index.profile-state
-                                "compose_tail"))
-                            (Ok
-                              (if streaming?
-                                (begin
-                                  (compiler-backend-assembly-stream-append-buffer!
-                                    buf
-                                    stream
-                                    target-policy.seh-unwind)
-                                  (when
-                                    prune-opt-mir?
-                                    (let
-                                      [out-buf : text_buf.TextBuf
-                                        (compiler-backend-assembly-stream-output
-                                          stream)]
-                                      (with-arena
-                                        mir-prune-scratch
-                                        (let
-                                          [rendered : String
-                                            (text_buf.render out-buf)]
-                                          (mir_obj.mir-prune-optional-functions!
-                                            sink
-                                            (& rendered))))
-                                      (compiler-backend-assembly-stream-append-buffer!
-                                        (text_buf.append
-                                          (text_buf.empty)
-                                          (emit-trailers))
-                                        stream
-                                        target-policy.seh-unwind)))
-                                  (compiler-backend-assembly-stream-output
-                                    stream))
-                                (if prune-opt-mir?
-                                  (begin
-                                    (with-arena
-                                      mir-prune-scratch
-                                      (let
-                                        [rendered : String
-                                          (text_buf.render
-                                            (text_buf.clone-text-buf (& buf)))]
-                                        (mir_obj.mir-prune-optional-functions!
-                                          sink
-                                          (& rendered))))
-                                    (text_buf.append buf (emit-trailers)))
-                                  buf))))))]
+                                ;; Apart from the line rows of user code.
+                                (cond
+                                  [(string.eq runtime "") ""]
+                                  [(and debug? target-policy.linux)
+                                    "    .section .text.typelisp_runtime,\"ax\"\n"]
+                                  [else ".text\n"])
+                                runtime
+                                (be_debug.compiler-backend-abort-table-trailer
+                                  target
+                                  false
+                                  kinds
+                                  debug?
+                                  backtrace?
+                                  (and
+                                    emit-entry
+                                    (not crt-entry)
+                                    (not debug?)
+                                    (compiler-backend-compact-abort-candidate?
+                                      backend-state
+                                      target-policy
+                                      externs)))))]
+                          (cfg
+                            compile-profile
+                            (be_state.compiler-backend-profile-finish
+                              program-index.profile-state
+                              "compose_tail"))
+                          (Ok
+                            (if streaming?
+                              (begin
+                                (compiler-backend-assembly-stream-append-buffer!
+                                  buf
+                                  stream
+                                  target-policy.seh-unwind)
+                                (compiler-backend-assembly-stream-output stream))
+                              buf))))]
                     [(Err message)
                       (begin
                         (cfg
@@ -2529,11 +2484,13 @@
   [unit-out : (& mir_obj.MirObjectUnit)]) : String
   (let
     [debug? : bool (be_state.compiler-backend-state-debug-info? backend-state)]
+    [kinds : i64 0]
+    (for [i (iterator.range 0 unit-out.fn-rows.len)]
+      (set! kinds (bit-or kinds (array-ref unit-out.fn-rows.slots i).kind)))
     (be_debug.compiler-backend-abort-table-trailer
       target
       true
-      unit-out.fn-rows.len
-      0
+      kinds
       debug?
       debug?
       false)))

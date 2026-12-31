@@ -279,7 +279,8 @@
           (mir_dbg.mir-debug-sink-set-backtrace-map! debug-sink backtrace?)
           (when
             (be_state.compiler-backend-target-coff? target)
-            (mir_dbg.mir-debug-sink-set-cv-stringtable! debug-sink))
+            (mir_dbg.mir-debug-sink-set-cv-stringtable! debug-sink)
+            (mir_dbg.mir-debug-sink-set-cv-checksums! debug-sink))
           (compiler-backend-record-debug-files! debug-sink target span-index)
           (when
             (be_state.compiler-backend-target-coff? target)
@@ -287,27 +288,6 @@
               debug-sink
               functions
               program-index)))))))
-
-(define (compiler-backend-debug-trailer
-  [target : be_state.CompilerBackendTarget]
-  [debug? : bool]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (when
-    (and debug? (be_state.compiler-backend-target-coff? target))
-    (let
-      [sink-addr : i64
-        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
-      (when
-        (!= sink-addr 0)
-        (mir_dbg.mir-debug-sink-set-cv-checksums!
-          (mir_obj.mir-data-sink-debug
-            (mir_obj.mir-data-sink-from-address sink-addr)))
-        (return ""))))
-  (if (not debug?)
-    ""
-    (if (be_state.compiler-backend-target-coff? target)
-      "    .section .debug$S,\"dr\"\n    .cv_filechecksums\n    .text\n"
-      "    .section .text.typelisp_runtime,\"ax\"\n")))
 
 ;; Allocation-free fatal backtraces use a deliberately small, target-neutral
 ;; map instead of teaching the runtime to parse DWARF, CodeView, or PDB files.
@@ -336,10 +316,9 @@
             (& text)
             function-section)))]))
 
-;; The row travels with its call through speculative function emission and
-;; cold-stub placement. Only an assembled row marks the table and its kind as
-;; used. A row is 8 bytes: the return address, relative to its field, then
-;; `line << 12 | column`. A path header `1, path - .` sets the path of the rows
+;; The `.tl_abort_row` macro of printed assembly: the text form of the row that
+;; `mir-emit-abort-row!` writes into an object. A row is 8 bytes: the return
+;; address, relative to its field, then `line << 12 | column`. A path header `1, path - .` sets the path of the rows
 ;; after it (a row's return address is in another section, so it is never 1).
 ;; Each path's rows get their own section that starts with its header, so a
 ;; header is paid once per path, not per row. The path's NUL-terminated bytes
@@ -406,7 +385,7 @@
           "\n.L_tl_abort_head"
           key
           ":\n    .long 1, \\path - .\n    .endif\n    .long \\pc - ., \\location\n"))
-      "    .popsection\n    .set .L_tl_abort_used_\\kind, 1\n    .endm\n")))
+      "    .popsection\n    .endm\n")))
 
 ;; The 20-bit line and 12-bit column of an abort row. A coordinate past its
 ;; field saturates instead of wrapping into the other one.
@@ -502,7 +481,52 @@
       site
       ")\n    jmp .L_tl_abort_length\n.L_tl_abort_delta_end:\n")))
 
-;; Each object that assembled a row defines the entry stub of every kind it
+;; The runtime handler of an abort kind bit.
+(define (compiler-backend-abort-handler [kind : i64]) : String
+  (cond
+    [(= kind 1) "tl_oob_abort_at"]
+    [(= kind 2) "tl_div_abort_at"]
+    [(= kind 4) "tl_shift_abort_at"]
+    [else "tl_panic_at"]))
+
+;; The bounds of the abort rows of a whole image. COFF orders contributions by
+;; their $ suffix, so deduplicated COMDATs around the `.rdata$TLAS` rows mark
+;; them. ELF linkers define theirs, which no image exports.
+(define (compiler-backend-emit-abort-bounds!
+  [sink : mir_obj.MirDataSinkHandle]
+  [target : be_state.CompilerBackendTarget]) : unit
+  (if (be_state.compiler-backend-target-coff? target)
+    (for [i (iterator.range 0 2)]
+      (let
+        [name : String
+          (if (= i 0)
+            "tl_abort_rows_begin"
+            "tl_abort_rows_end")]
+        [section : String
+          (if (= i 0)
+            ".rdata$TLAR"
+            ".rdata$TLAZ")]
+        [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+        (mir_obj.mir-data-sink-push-global! sink (& name))
+        (mir_obj.mir-data-sink-push-align! sink 4)
+        (mir_obj.mir-data-sink-push-label! sink (& name))
+        (mir_obj.mir-data-sink-push-word-const! sink 0 4)
+        (mir_obj.mir-data-sink-end-unit!
+          sink
+          (& (mir_obj.MirSectionSpec.Named section 1 0 name))
+          -1
+          start)))
+    (let
+      [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-hidden! sink "__start_tl_abort_sites")
+      (mir_obj.mir-data-sink-push-hidden! sink "__stop_tl_abort_sites")
+      (mir_obj.mir-data-sink-end-unit!
+        sink
+        (& (mir_obj.MirSectionSpec.NoSection))
+        -1
+        start))))
+
+;; Each object with abort rows defines the entry stub of every kind it
 ;; used and the lookup, all as deduplicated COMDATs: one copy of each reaches
 ;; the image, and none roots anything a surviving abort call does not (an
 ;; object's own five-byte jump to each used stub keeps only that stub). On ELF
@@ -517,17 +541,15 @@
 ;; abort-only leaf can call from its red zone), and Win64 gets its own outgoing
 ;; shadow space. A linker may pad between COFF contributions with zeros; a
 ;; real row's return-address field is never zero, so the scan steps over them.
-;; MIR-KINDS marks the handlers (1 bounds, 2 div, 4 shift) whose rows MIR
-;; functions emit after this text is read, so their stubs exist here.
+;; KINDS marks the handlers of the object's rows.
 (define (compiler-backend-abort-table-trailer
   [target : be_state.CompilerBackendTarget]
   [local-table? : bool]
-  [site-count : i64]
-  [mir-kinds : i64]
+  [kinds : i64]
   [debug? : bool]
   [backtrace? : bool]
   [compact? : bool]) : String
-  (when (and (= site-count 0) (= mir-kinds 0)) (return ""))
+  (when (= kinds 0) (return ""))
   (let
     [windows? : bool (be_state.compiler-backend-target-coff? target)]
     [site-reg : String
@@ -548,52 +570,57 @@
         [windows? "tl_abort_rows_end"]
         [local-table? ".L_tl_abort_table_end"]
         [else "__stop_tl_abort_sites"])]
+    [stubs : String ""]
+    (for [bit (iterator.range 0 4)]
+      (when
+        (!= (bit-and kinds (shl 1 bit)) 0)
+        (let
+          [kind : String (compiler-backend-abort-handler (shl 1 bit))]
+          ;; An assembler resolves an alias of a symbol defined in the same
+          ;; object to its section, which may be a discarded duplicate. The
+          ;; object's own jump names the stub's symbol instead.
+          (set!
+            stubs
+            (str_cat.str-cat
+              stubs
+              (if windows?
+                "    .section .text\n"
+                (str_cat.str-cat
+                  "    .section .text..L_tl_abort_"
+                  kind
+                  ",\"ax\",@progbits\n"))
+              ".L_tl_abort_"
+              kind
+              ":\n    jmp tl_site_"
+              kind
+              (if windows?
+                "\n    .section .text,\"xr\",discard,tl_site_"
+                (str_cat.str-cat
+                  "\n    .section .text.tl_site_"
+                  kind
+                  ",\"axG\",@progbits,tl_site_"))
+              kind
+              (if windows?
+                ""
+                (str_cat.str-cat ",comdat\n    .hidden tl_site_" kind))
+              "\n    .globl tl_site_"
+              kind
+              "\ntl_site_"
+              kind
+              ":\n    leaq 1f(%rip), %r11\n    jmp tl_abort_lookup\n1:\n    jmp "
+              kind
+              "\n")))))
     (str_cat.str-cat
-      (if (= mir-kinds 0)
-        ""
-        (str_cat.str-cat
-          "    .ifndef .L_tl_abort_table\n    .set .L_tl_abort_table, 0\n    .endif\n"
-          (if (!= (bit-and mir-kinds 1) 0)
-            "    .set .L_tl_abort_used_tl_oob_abort_at, 1\n"
-            "")
-          (if (!= (bit-and mir-kinds 2) 0)
-            "    .set .L_tl_abort_used_tl_div_abort_at, 1\n"
-            "")
-          (if (!= (bit-and mir-kinds 4) 0)
-            "    .set .L_tl_abort_used_tl_shift_abort_at, 1\n"
-            "")
-          (if (!= (bit-and mir-kinds 8) 0)
-            "    .set .L_tl_abort_used_tl_panic_at, 1\n"
-            "")))
-      "    .section .text\n    .ifdef .L_tl_abort_table\n"
-      (if (and local-table? (not windows?))
+      (if local-table?
         "    .pushsection tl_abort_sites,\"ao\",@progbits,.text\n.L_tl_abort_table_end:\n    .popsection\n"
         "")
-      "    .irp kind, tl_oob_abort_at, tl_div_abort_at, tl_shift_abort_at, tl_panic_at\n"
-      ;; An assembler resolves an alias of a symbol defined in the same
-      ;; object to its section, which may be a discarded duplicate. The
-      ;; object's own jump names the stub's symbol instead.
-      "    .ifdef .L_tl_abort_used_\\kind\n"
-      (if windows?
-        "    .section .text\n"
-        "    .section .text..L_tl_abort_\\kind,\"ax\",@progbits\n")
-      ".L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
-      (if windows?
-        "    .section .text,\"xr\",discard,tl_site_\\kind\n    .globl tl_site_\\kind\n"
-        "    .section .text.tl_site_\\kind,\"axG\",@progbits,tl_site_\\kind,comdat\n    .globl tl_site_\\kind\n    .hidden tl_site_\\kind\n")
-      "tl_site_\\kind:\n    leaq 1f(%rip), %r11\n    jmp tl_abort_lookup\n1:\n    jmp \\kind\n"
-      "    .endif\n    .endr\n"
+      stubs
       (if windows?
         (str_cat.str-cat
-          "    .section .rdata$TLAR,\"dr\",discard,tl_abort_rows_begin\n    .globl tl_abort_rows_begin\n    .balign 4\ntl_abort_rows_begin:\n    .long 0\n"
-          "    .section .rdata$TLAZ,\"dr\",discard,tl_abort_rows_end\n    .globl tl_abort_rows_end\n    .balign 4\ntl_abort_rows_end:\n    .long 0\n"
           "    .section .text,\"xr\",discard,tl_abort_lookup\n    .globl tl_abort_lookup\n"
           "    .seh_proc tl_abort_lookup\ntl_abort_lookup:\n    pushq %rbp\n    .seh_pushreg %rbp\n    subq $64, %rsp\n    .seh_stackalloc 64\n    leaq 64(%rsp), %rbp\n    .seh_setframe %rbp, 64\n    .seh_endprologue\n    andq $-16, %rsp\n")
         (str_cat.str-cat
           "    .section .text.tl_abort_lookup,\"axG\",@progbits,tl_abort_lookup,comdat\n    .globl tl_abort_lookup\n    .hidden tl_abort_lookup\n"
-          (if local-table?
-            ""
-            "    .hidden __start_tl_abort_sites\n    .hidden __stop_tl_abort_sites\n")
           (if debug?
             "tl_abort_lookup:\n    .cfi_startproc\n    pushq %rbp\n    .cfi_def_cfa_offset 16\n    .cfi_offset %rbp, -16\n    movq %rsp, %rbp\n    .cfi_def_cfa_register %rbp\n    andq $-16, %rsp\n    subq $32, %rsp\n"
             "tl_abort_lookup:\n    pushq %rbp\n    movq %rsp, %rbp\n    andq $-16, %rsp\n    subq $32, %rsp\n")))
@@ -681,7 +708,7 @@
           ;; must not consume a slot in the runtime's backtrace frame budget.
           "    .quad -1\n    .quad 0\n")
         "")
-      "    .text\n    .endif\n")))
+      "    .text\n")))
 
 ;; One bound label of the backtrace map or its strings. A shared object's own
 ;; bounds also take the names that `ld` gives an executable's.

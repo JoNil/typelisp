@@ -45,7 +45,8 @@
   (CoffComdatBss String)
   (CoffComdatText String)
   ;; A section by name, ELF section type and section flags; an ELF SHF_LINK_ORDER
-  ;; one (flag 128) with the section it follows.
+  ;; one (flag 128) with the section it follows, a COFF `discard` COMDAT with its
+  ;; symbol.
   (Named String i64 i64 String)
   (NoSection))
 
@@ -2061,8 +2062,7 @@
               (mir-prune-has-prefix? data cur end ".extern ")
               (mir-prune-has-prefix? data cur end ".globl ")
               (mir-prune-has-prefix? data cur end ".type ")
-              (mir-prune-has-prefix? data cur end ".size ")
-              (mir-prune-has-prefix? data cur end ".irp "))
+              (mir-prune-has-prefix? data cur end ".size "))
             (while (< cur end)
               (let
                 [b : u8 (ptr-read (ptr-offset data cur))]
@@ -2540,7 +2540,15 @@
         (when (< key-id 0) (return (Err "missing COMDAT key")))
         (asm.select-coff-section! image ".text" 1 4 1 key-id))]
     [(Named name ty flags link)
-      (asm.select-section! image name ty flags 0 -1 link)]))
+      (if (and image.coff (not (string.eq link "")))
+        (asm.select-coff-section!
+          image
+          name
+          ty
+          flags
+          2
+          (sym.named! (&mut image.table) link))
+        (asm.select-section! image name ty flags 0 -1 link))]))
 
 (define (mir-unit-referenced?
   [image : (& asm.Image)]
@@ -4417,9 +4425,6 @@
             (return (Err "abort key"))))
         (try (asm.select-section! image "tl_abort_sites" 1 130 0 -1 (& key)))))
     (try (asm.emit-align! image 4))
-    (when
-      (< (mir-define-once! image ".L_tl_abort_table") 0)
-      (return (Err "abort table")))
     (if (and image.coff fsec?)
       (let
         [is-path : String

@@ -8,6 +8,7 @@
 (import compiler_abi as abi)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
+(import compiler_backend_debug_tables as be_debug)
 (import compiler_backend_state as be_state)
 (import compiler_diagnostic)
 (import compiler_ir_types as ir_types)
@@ -1145,7 +1146,6 @@
   (taken name_map.Map)
   (defined-xdata name_map.Map)
   (cv-fn-count i64)
-  (has-abort-row-macro bool)
   (next-seh-end i64)
   (next-xdata-id i64)
   (next-abort-site i64)
@@ -1157,7 +1157,6 @@
     [taken (name_map.new)]
     [defined-xdata (name_map.new)]
     [cv-fn-count : i64 object-unit.debug.cv-function-ids.len]
-    [has-abort-macro : bool false]
     [next-seh-end : i64 0]
     [next-xdata-id : i64 0]
     [next-abort-site : i64 1]
@@ -1171,12 +1170,6 @@
       (when
         parse-ok
         (set! cv-fn-count parser.codeview.functions.len)
-        (for [mi (iterator.range 0 parser.definitions.len)]
-          (when
-            (string.eq
-              (& (array-ref parser.definitions.slots mi).name)
-              ".tl_abort_row")
-            (set! has-abort-macro true)))
         (let
           [entries (& parser.image.table.entries)]
           [count : i64 entries.len]
@@ -1229,7 +1222,6 @@
       taken
       defined-xdata
       cv-fn-count
-      has-abort-macro
       next-seh-end
       next-xdata-id
       next-abort-site
@@ -1438,76 +1430,12 @@
       (set! st.epilogue 2)]
     [else unit]))
 
-(define (print-abort-row-macro!
-  [out : (&mut buf.ByteBufBuilder)]
-  [coff : bool]
-  [library? : bool]) : unit
-  (let
-    [key : String
-      (if library?
-        "\\path\\fn"
-        "\\path")]
-    (push-str!
-      out
-      "    .macro .tl_abort_row fn, pc, path, text, location, kind\n    .ifndef \\path\n")
-    (if coff
-      (push-str! out "    .pushsection .rdata,\"dr\"\n")
-      (push-str! out "    .pushsection .rodata.str1.1,\"aMS\",@progbits,1\n"))
-    (push-str!
-      out
-      "\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n")
-    (cond
-      [(and coff library?)
-        (push-str! out "    .pushsection .rdata$TLAS,\"dr\",associative,\\fn\n")]
-      [coff (push-str! out "    .pushsection .rdata$TLAS\\path,\"dr\"\n")]
-      [else
-        (push-str! out "    .ifndef .L_tl_abort_key")
-        (push-str! out (& key))
-        (if library?
-          (push-str! out "\n")
-          (push-str! out "\n    .pushsection .text\n"))
-        (push-str! out ".L_tl_abort_key")
-        (push-str! out (& key))
-        (if library?
-          (push-str! out ":\n    .endif\n")
-          (push-str! out ":\n    .popsection\n    .endif\n"))
-        (push-str!
-          out
-          "    .pushsection tl_abort_sites,\"ao\",@progbits,.L_tl_abort_key")
-        (push-str! out (& key))
-        (push-str! out "\n")])
-    (push-str!
-      out
-      "    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n")
-    (if (and coff library?)
-      (push-str!
-        out
-        "    .ifndef .L_tl_abort_head\\fn\n.L_tl_abort_head\\fn:\n    .long 1, \\path - .\n    .set .L_tl_abort_is\\path\\fn, 1\n    .endif\n    .ifdef .L_tl_abort_is\\path\\fn\n    .long \\pc - ., \\location\n    .set .L_tl_abort_row\\pc, 1\n    .endif\n    .ifndef .L_tl_abort_row\\pc\n    .long 2, \\path - ., \\pc - ., \\location\n    .endif\n")
-      (begin
-        (push-str! out "    .ifndef .L_tl_abort_head")
-        (push-str! out (& key))
-        (push-str! out "\n.L_tl_abort_head")
-        (push-str! out (& key))
-        (push-str!
-          out
-          ":\n    .long 1, \\path - .\n    .endif\n    .long \\pc - ., \\location\n")))
-    (push-str!
-      out
-      "    .popsection\n    .set .L_tl_abort_used_\\kind, 1\n    .endm\n")))
-
 (define (abort-site-suffix [kind : i64]) : String
   (cond
     [(= kind 1) "bounds"]
     [(= kind 2) "div_zero"]
     [(= kind 4) "shift"]
     [else "panic"]))
-
-(define (abort-site-handler [kind : i64]) : String
-  (cond
-    [(= kind 1) "tl_oob_abort_at"]
-    [(= kind 2) "tl_div_abort_at"]
-    [(= kind 4) "tl_shift_abort_at"]
-    [else "tl_panic_at"]))
 
 (define (print-inline-abort-site!
   [out : (&mut buf.ByteBufBuilder)]
@@ -1533,7 +1461,7 @@
     (push-str! out ", ")
     (push-i64! out row.loc)
     (push-str! out ", ")
-    (push-str! out (& (abort-site-handler row.kind)))
+    (push-str! out (& (be_debug.compiler-backend-abort-handler row.kind)))
     (push-nl! out)))
 
 (defstruct Win64UnwindPrintState
@@ -2401,7 +2329,7 @@
         legacy.next-seh-end
         legacy.next-xdata-id)]
     (when
-      (and (> object-unit.fn-rows.len 0) (not legacy.has-abort-row-macro))
+      (> object-unit.fn-rows.len 0)
       (let
         [fsec-rows? : bool false]
         (for [i (iterator.range 0 n)]
@@ -2411,7 +2339,15 @@
               (and fu.function-section (> fu.row-count 0))
               (set! fsec-rows? true)
               (break))))
-        (print-abort-row-macro! out object-unit.coff fsec-rows?)))
+        (push-str!
+          out
+          (&
+            (be_debug.compiler-backend-abort-table-prefix
+              (if object-unit.coff
+                (be_state.CompilerBackendTarget.Windows)
+                (be_state.CompilerBackendTarget.Linux))
+              fsec-rows?
+              shared-object?)))))
     (for [i (iterator.range 0 n)]
       (set! (array-ref inline-folds i) (i64_vec.new)))
     ;; Pre-classify folded functions matching `mir-emit-all-functions-tracked!`.
@@ -2553,7 +2489,11 @@
             [else ",@progbits"])))
       (when
         (> (string.string-length link) 0)
-        (push-char! out ',')
+        (push-str!
+          out
+          (if coff
+            ",discard,"
+            ","))
         (push-str! out link))
       (push-nl! out)]))
 
