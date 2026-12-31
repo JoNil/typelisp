@@ -2168,6 +2168,9 @@
   ;; One `alias.Name` type the module view being built still names unresolved,
   ;; or -1 (`tc-module-view-note-type!`).
   (module-view-pending-name i64)
+  ;; What the checks take calls to move (`TcCallFlow`): 0 and 2 all that their
+  ;; types allow, 1 nothing, 3 what its `facts` say, 4 also `tc-flow-foreign`.
+  (call-flow-moves i64)
   ;; Lookup steps: dense nodes visited plus table reads (scaling tests).
   (lifetime-subst-lookup-visits i64)
   ;; Expansions and new nodes of `tc-lifetime-subst-type-id-shared` (bound
@@ -2275,6 +2278,7 @@
       0
       0
       -1
+      0
       0
       0
       0
@@ -109672,9 +109676,6 @@
   (arena i64)
   ;; `tc-flow-parts!` by type id (odd: behind a shared reference).
   (parts tc_i64_i64_map.Map)
-  ;; What the checks take calls to move: 0 and 2 all that their types allow, 1
-  ;; nothing, 3 what `facts` say, 4 also `tc-flow-foreign`.
-  (moves i64)
   ;; Whether a body of the declaration being checked passed only with 1, and
   ;; the declarations of the final check that had one.
   (failed bool)
@@ -115989,7 +115990,6 @@
       (TcCallFlow
         storage
         (tc_i64_i64_map.with-capacity 0)
-        0
         false
         (__tl_make-array TcAssumedDecl 0)
         (tc-call-flow-collector count)
@@ -166261,21 +166261,18 @@
     (match first
       [(ownership_normalize.OwnershipNormalizeResult.Err failure)
         (let
-          [mode : i64
-            (unsafe
-              (deref flow).moves)]
+          [mode : i64 (deref tc-worker).call-flow-moves]
           (if (and (!= mode 0) (!= mode 4))
             (ownership_normalize.OwnershipNormalizeResult.Err failure)
             (let
               ;; The body may fail only for moves its calls do not make, or make
               ;; only if C code calls back a function value that keeps them.
               [_ : unit
-                (unsafe
-                  (set!
-                    (deref flow).moves
-                    (if (= mode 0)
-                      1
-                      3)))]
+                (set!
+                  (deref tc-worker).call-flow-moves
+                  (if (= mode 0)
+                    1
+                    3))]
               [plain : ownership_normalize.OwnershipNormalizeResult
                 (tc-selected-normalize-body-once
                   ctx
@@ -166284,8 +166281,8 @@
                   root
                   return-type
                   limits)]
+              (set! (deref tc-worker).call-flow-moves mode)
               (unsafe
-                (set! (deref flow).moves mode)
                 (match (& plain)
                   [(ownership_normalize.OwnershipNormalizeResult.Ok _)
                     (if (= mode 0)
@@ -166932,9 +166929,7 @@
   [store : (& store typed.TypedStore)]) : (__tl_dyn-array i64)
   (let
     [flow : (MutPtr TcCallFlow) (tc-call-flow ctx)]
-    [mode : i64
-      (unsafe
-        (deref flow).moves)]
+    [mode : i64 (deref tc-worker).call-flow-moves]
     [owner? : bool false]
     [out : (__tl_dyn-array i64) (tc-selected-no-i64s)]
     ;; No callee is -3.
@@ -167087,7 +167082,7 @@
     (unsafe
       (set! (deref flow).facts facts)
       (set!
-        (deref flow).moves
+        (deref tc-worker).call-flow-moves
         (if (= kind 1)
           4
           2))
@@ -170396,7 +170391,6 @@
             (< assumed.decl-index (ast.ast-decl-list-len decls)))
           (let
             [decl (ast.ast-decl-list-ref-borrowed decls assumed.decl-index)]
-            [flow : (MutPtr TcCallFlow) (tc-call-flow ctx)]
             [provider : i64 (tc-context-provider-id ctx)]
             [provenance : i64 (tc-context-provider-provenance-id ctx)]
             [observer : TcSemanticObserver (tc-context-semantic-observer ctx)]
@@ -170430,8 +170424,7 @@
                       (tc-diag-at-start message)
                       assumed.path))]
                 [(Ok) unit]))
-            (unsafe
-              (set! (deref flow).moves 0))
+            (set! (deref tc-worker).call-flow-moves 0)
             (tc-context-restore-provider! ctx provider provenance)
             (tc-context-set-semantic-observer! ctx observer)
             (let
