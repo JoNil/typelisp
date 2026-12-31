@@ -2397,9 +2397,9 @@
   (serialized-range-mask i64)
   (serialized-remaining i64)
   (serialized-gang LowerSpmdLaneGang)
-  ;; Whether an instruction emitted after a terminator opened a block nothing
-  ;; branches to (`lower-state-leave-terminated-block!`): building the
-  ;; function's blocks then drops the unreachable ones.
+  ;; Whether lowering opened a block nothing branches to
+  ;; (`lower-state-open-dead-block`): building the function's blocks then drops
+  ;; the unreachable ones.
   (dead-blocks? bool)
   (terminated? bool)
   ;; The words of the function's frame objects.
@@ -16656,13 +16656,19 @@
 ;; blocks control cannot reach, so none of it reaches a pass or a backend.
 (define (lower-state-leave-terminated-block! [state : LowerState])
   (:cold) : unit
+  (match (lower-state-fresh-label state "exit_dead")
+    [(Label labeled label)
+      (lower-state-open-dead-block labeled label)
+      unit]))
+
+;; Continues in block `label`, which nothing branches to: the block after a
+;; terminator, or the join of an `if` or `match` whose every arm leaves.
+(define (lower-state-open-dead-block [state : LowerState] [label : i64])
+  (:cold) : LowerState
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    (match (lower-state-fresh-label state "exit_dead")
-      [(Label labeled label)
-        (let
-          [_opened : LowerState (lower-state-finish-block labeled label)]
-          (__tl-project-set-field (__tl-box-place data) dead-blocks? true))])))
+    (__tl-project-set-field (__tl-box-place data) dead-blocks? true)
+    (lower-state-finish-block state label)))
 
 (define (lower-state-emit [state : LowerState] [instr : ir.CompilerIrInstr]) : LowerState
   (let
@@ -16855,26 +16861,15 @@
 (define (lower-state-build-blocks [state : LowerState]) : ir.CompilerIrBlockBuilder
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    [current-instrs : ir.CompilerIrInstrBuilder
-      (replace!
-        (deref data).current-instrs
-        (ir.compiler-ir-instr-builder-with-capacity 0))]
-    [current-block : ir.CompilerIrBlock
-      (Block
-        (__tl-project-field (__tl-box-place data) current-label)
-        (ir.compiler-ir-instr-builder-to-seq current-instrs))]
-    (__tl-project-set-field (__tl-box-place data) terminated? false)
-    (ir.compiler-ir-block-builder-push!
-      (&mut (__tl-project-field (__tl-box-place data) blocks))
-      current-block)
+    (lower-state-finish-block state (lower-state-current-label state))
     (let
-      [next-blocks : ir.CompilerIrBlockBuilder
+      [blocks : ir.CompilerIrBlockBuilder
         (replace!
           (deref data).blocks
           (ir.compiler-ir-block-builder-with-capacity 0))]
       (if (__tl-project-field (__tl-box-place data) dead-blocks?)
-        (lower-reachable-blocks next-blocks)
-        next-blocks))))
+        (lower-reachable-blocks blocks)
+        blocks))))
 
 ;; Marks the block labelled `label` reached and queues it, once; returns the
 ;; new queue length.
@@ -16943,9 +16938,7 @@
               (ir.CompilerIrInstr.Phi phi-dst phi-inputs phi-ty)))))
       (set! (deref block) (Block label instrs))]))
 
-;; The blocks control reaches from the entry (the first), in order. A block's
-;; successors are its branch targets and, when it does not end in a
-;; terminator, the next block (`ir.compiler-ir-instr-terminator?`). A dropped
+;; The blocks control reaches from the entry (the first), in order. A dropped
 ;; block is never a phi's predecessor.
 (define (lower-reachable-blocks [blocks : ir.CompilerIrBlockBuilder]) : ir.CompilerIrBlockBuilder
   (when (<= blocks.len 1) (return blocks))
@@ -16975,7 +16968,6 @@
       (match (& (array-ref blocks.slots (array-ref pending top)))
         [(Block _ instrs)
           (let
-            [at : i64 (array-ref pending top)]
             [step : i64 0]
             (while (< step instrs.len)
               (match (& (array-ref instrs.slots step))
@@ -17032,19 +17024,7 @@
                               label))])
                       (set! slot (+ slot 1))))]
                 [_ unit])
-              (set! step (+ step 1)))
-            (when
-              (and
-                (< (+ at 1) count)
-                (not (array-ref reached (+ at 1)))
-                (or
-                  (= instrs.len 0)
-                  (not
-                    (ir.compiler-ir-instr-terminator?
-                      (& (array-ref instrs.slots (- instrs.len 1)))))))
-              (set! (array-ref reached (+ at 1)) true)
-              (set! (array-ref pending top) (+ at 1))
-              (set! top (+ top 1))))]))
+              (set! step (+ step 1))))]))
     (set! index 0)
     (while (< index count)
       (when (array-ref reached index) (set! kept (+ kept 1)))
@@ -28213,7 +28193,8 @@
 ;;      `r` (`lower-snapshot-writes-root?`), and the function body contains no
 ;;      `ptr-addr-of`. Safe code can change a local only by naming it in a
 ;;      writing position: `set!`, `replace!`, a store, push or take into its
-;;      places and `(&mut r ...)`; call-site auto-borrowing is immutable, and
+;;      places, `(&mut r ...)` and a builtin that borrows its operand mutably
+;;      (`lower-place-write`); call-site auto-borrowing is immutable, and
 ;;      closures capture by value (SPEC 3.4, 3.10, 4.x). A read of `r` changes
 ;;      nothing. The one unnamed alias of a local is a raw address, excluded
 ;;      per body.
@@ -28223,6 +28204,70 @@
 ;; The scans are bounded; exhausting the budget answers "not proven".
 (define lower-snapshot-scan-budget : i64
   4096)
+
+;; What evaluating one expression writes itself, apart from its operands. A
+;; mutable borrow or an exposed address counts as a write of its place.
+(defenum LowerPlaceWrite
+  (None)
+  ;; The variable of this name.
+  (Name i64)
+  ;; The place this operand names.
+  (Place i64)
+  ;; The storage behind the box or reference this operand names, which keeps
+  ;; its own value.
+  (Behind i64)
+  ;; State the form binds or updates itself, which no operand shows.
+  (Hidden))
+
+;; The one classification of writing forms, which every scan for writes reads.
+;; It names every form, so a new one does not compile until it is classified.
+(define (lower-place-write
+  [ctx : (& tc_core.TcContext)]
+  [expr : (& ast.AstExpr)]) : LowerPlaceWrite
+  (match expr
+    [(Set name _) (Name name)]
+    [(or (Replace place _) (StructSet place _ _) (ArraySet place _ _)
+         (ArrayTake place _ _) (ArrayPush place _) (PtrAddrOf place)
+         (Borrow true _ place))
+      (Place place)]
+    [(or (BoxSet place _) (BoxTake place)) (Behind place)]
+    [(ArrayData place)
+      (if (lower-array-data-no-local-address? ctx place)
+        (None)
+        (Place place))]
+    ;; A builtin such as `slice-mut-view` borrows its operand as `(&mut ...)`
+    ;; does. Any other call takes values and shared borrows.
+    [(Call callee args)
+      (match (ast.ast-expr-segment-bases-get-unspanned
+        (tc_core.tc-context-expr-bases (deref ctx))
+        callee)
+        [(Var head)
+          (if (and (> args.len 0) (tc_core.tc-call-head-borrows-mutably? head))
+            (Place (ast.ast-expr-list-get args 0 -1))
+            (None))]
+        [_ (None)])]
+    [(or (Foreach _) (ForeachActive _ _) (SpmdReduce _) (SpmdScan _)
+         (SpmdCompact _) (WithResource _) (ForOwnedState _) (ForOwnedStep _))
+      (Hidden)]
+    ;; A raw pointer or a system call reaches a local only through an address,
+    ;; whose taking is the write above.
+    [(or (PtrWrite _ _) (Syscall _)) (None)]
+    [(or (Spanned _ _) (Literal _) (Var _) (Binary _ _ _) (Unary _ _) (If _ _ _)
+         (Let _) (Lambda _) (Tuple _) (TupleRef _ _) (Array _) (DynArray _)
+         (FixedMakeArray _ _) (MakeArray _ _) (MakeArrayUninit _ _)
+         (ArrayRef _ _) (StringRef _ _) (While _ _) (Begin _) (Unsafe _)
+         (Ann _ _) (Cast _ _) (Borrow false _ _) (Match _) (SpmdBroadcast _ _)
+         (SpmdShuffle _ _) (SpmdProgramIndex) (SpmdProgramCount) (StructGet _ _)
+         (WithRegion _ _) (WithEscape _ _) (WithScratch _) (InArena _ _) (Box _)
+         (BoxGet _) (TypeLiteral _) (Comptime _) (Quote _) (Quasiquote _)
+         (Unquote _) (UnquoteSplicing _) (BracketClause _) (Try _) (Return _)
+         (Break) (Continue) (PtrNull _) (PtrNullCheck _) (PtrRead _)
+         (PtrOffset _ _) (PtrCast _ _) (PtrToInt _) (IntToPtr _ _)
+         (StringData _) (StringFromBytes _ _) (BinaryData _) (ProgramArgc)
+         (ProgramArgv) (ProgramEnvp) (CpuIdEax _ _) (CpuIdEbx _ _)
+         (CpuIdEcx _ _) (CpuIdEdx _ _) (Xgetbv _) (MacroExpansion _ _ _)
+         (LaneValue _) (CloneOut _ _))
+      (None)]))
 
 (define (lower-snapshot-effect-free?
   [ctx : tc_core.TcContext]
@@ -28319,34 +28364,6 @@
           (match (& expr)
             ;; A read of `r` leaves it unchanged.
             [(ast.AstExpr.Var _) false]
-            [(ast.AstExpr.Set name value)
-              (or
-                (lower-snapshot-name-may-denote-root? (& ctx) name root)
-                (lower-snapshot-writes-root?
-                  ctx
-                  type-env
-                  value
-                  root
-                  budget
-                  moved?))]
-            [(or (ast.AstExpr.Replace place-box _)
-                 (ast.AstExpr.StructSet place-box _ _)
-                 (ast.AstExpr.ArraySet place-box _ _)
-                 (ast.AstExpr.ArrayTake place-box _ _)
-                 (ast.AstExpr.ArrayPush place-box _)
-                 (ast.AstExpr.BoxSet place-box _)
-                 (ast.AstExpr.BoxTake place-box)
-                 (ast.AstExpr.PtrAddrOf place-box))
-              (or
-                (lower-snapshot-place-roots-at? ctx type-env place-box root)
-                (lower-snapshot-writes-root-children?
-                  ctx
-                  type-env
-                  (ast.ast-expr-ref-child-ids (& expr))
-                  0
-                  root
-                  budget
-                  moved?))]
             [(ast.AstExpr.PtrRead p)
               (lower-snapshot-writes-root?
                 ctx
@@ -28355,33 +28372,26 @@
                 root
                 budget
                 moved?)]
-            [(ast.AstExpr.ArrayData p)
+            [_
               (or
-                (and
-                  (not (lower-array-data-no-local-address? (& ctx) p))
-                  (lower-snapshot-place-roots-at? ctx type-env p root))
-                (lower-snapshot-writes-root? ctx type-env p root budget moved?))]
-            [(ast.AstExpr.Borrow mutable? _ place-box)
-              (or
-                (and
-                  mutable?
-                  (lower-snapshot-place-roots-at? ctx type-env place-box root))
-                (lower-snapshot-writes-root?
-                  ctx
-                  type-env
-                  place-box
-                  root
-                  budget
-                  moved?))]
-            ;; Forms that bind or update state through payload fields other
-            ;; than expression children are not decomposed.
-            [(ast.AstExpr.Foreach _) true]
-            [(ast.AstExpr.SpmdReduce _) true]
-            [(ast.AstExpr.SpmdScan _) true]
-            [(ast.AstExpr.SpmdCompact _) true]
-            [(ast.AstExpr.WithResource _)
-              (or
-                (not moved?)
+                (match (lower-place-write (& ctx) (& expr))
+                  [(None) false]
+                  [(Name name)
+                    (lower-snapshot-name-may-denote-root? (& ctx) name root)]
+                  [(or (Place place) (Behind place))
+                    (lower-snapshot-place-roots-at? ctx type-env place root)]
+                  ;; Forms that bind or update state through payload fields
+                  ;; other than expression children are not decomposed.
+                  [(Hidden)
+                    (match (& expr)
+                      [(ast.AstExpr.WithResource _) (not moved?)]
+                      ;; A `for` over an owned array assigns only its hidden
+                      ;; state, a `foreach-active` only its own lane name.
+                      [(or (ast.AstExpr.ForOwnedState _)
+                           (ast.AstExpr.ForOwnedStep _)
+                           (ast.AstExpr.ForeachActive _ _))
+                        false]
+                      [_ true])])
                 (lower-snapshot-writes-root-children?
                   ctx
                   type-env
@@ -28389,18 +28399,7 @@
                   0
                   root
                   budget
-                  moved?))]
-            ;; A `for` over an owned array (`ForOwnedState`, `ForOwnedStep`)
-            ;; assigns only its hidden state.
-            [_
-              (lower-snapshot-writes-root-children?
-                ctx
-                type-env
-                (ast.ast-expr-child-ids expr)
-                0
-                root
-                budget
-                moved?)]))))))
+                  moved?))]))))))
 
 ;; Whether the place at `place-box` is storage of `root`: a name that may
 ;; denote it, through inline projections. A place reached through a
@@ -28684,8 +28683,9 @@
 ;; The set of names a function body may write through: every name mentioned in
 ;; the place operand of a place-writing form. The forms are `set!` (its target
 ;; name), `set!` of a field or element, `replace!`, box stores and takes,
-;; dynamic-array push/take, `(&mut place)` and `ptr-addr-of` (whose address
-;; could be written through). Any form not known to be write-free counts every
+;; dynamic-array push/take, `(&mut place)`, a builtin that borrows its operand
+;; mutably and `ptr-addr-of` (whose address could be written through):
+;; `lower-place-write`. Any form not known to be write-free counts every
 ;; name mentioned inside it as written. Safe code writes a binding's storage
 ;; only through such a form naming it, or through a raw address, which the
 ;; raw-address proof excludes separately; call-site auto-borrowing is
@@ -29114,6 +29114,14 @@
             (lower-body-proof-node-id! ctx right ce cl cw scan)))]
       [(ast.AstExpr.Call callee args)
         (unless
+          count-mentions?
+          (match (lower-place-write (& ctx) expr)
+            [(Place place)
+              (unless
+                (lower-written-roots-note-mentions-id! ctx place scan)
+                (return false))]
+            [_ unit]))
+        (unless
           (lower-body-proof-node-id! ctx callee ce cl cw scan)
           (return false))
         (for [index (iterator.range 0 args.len)]
@@ -29175,7 +29183,13 @@
            (ast.AstExpr.CpuIdEcx _ _) (ast.AstExpr.CpuIdEdx _ _)
            (ast.AstExpr.Xgetbv _) (ast.AstExpr.WithResource _))
         (set! cw (CountMentions))]
-      [_ unit])
+      [_
+        (match (lower-place-write (& ctx) expr)
+          [(None) unit]
+          [(Name name) (lower-body-proof-note-name! ctx name scan)]
+          [(or (Place place) (Behind place))
+            (unless count-mentions? (set! write-place place))]
+          [(Hidden) (set! cw (CountMentions))])])
     (when
       (and
         (>= write-place 0)
@@ -30389,22 +30403,14 @@
       [_
         (let
           [own : i64
-            (match (& expr)
-              [(Set target-name _)
+            (match (lower-place-write (& ctx) (& expr))
+              [(None) 0]
+              [(Name target-name)
                 (lower-call-arg-name-write-code name target-name)]
-              [(or (Replace place-box _) (StructSet place-box _ _)
-                   (ArraySet place-box _ _) (ArrayPush place-box _)
-                   (ArrayTake place-box _ _) (PtrAddrOf place-box))
+              [(Place place-box)
                 (lower-call-arg-place-write-code ctx name place-box)]
-              [(ArrayData place-box)
-                (if (lower-array-data-no-local-address? (& ctx) place-box)
-                  0
-                  (lower-call-arg-place-write-code ctx name place-box))]
-              [(Borrow mutable _ place-box)
-                (if mutable
-                  (lower-call-arg-place-write-code ctx name place-box)
-                  0)]
-              [_ 0])]
+              [(Behind _) 1]
+              [(Hidden) 0])]
           (if (= own 2)
             2
             (let
@@ -41730,6 +41736,8 @@
           origin
           "lower: imported SPMD helper does not have function type"))]))
 
+;; In a scalar loop, an imported `:spmd-callable` helper runs as the scalar
+;; variant its package ships. Every other helper is an ordinary call.
 (define (lower-spmd-scalar-call-maybe
   [scope : LowerExprScope]
   [state : LowerState]
@@ -41753,125 +41761,6 @@
           (LowerMaybeSpmdCall.Err message)]
         [(ResultLowerSpmdInlineHelper.Ok helper)
           (match helper
-            [(LowerSpmdInlineHelper.Some handle params ret body)
-              (let
-                [bound (lower-spmd-scalar-bound (& scope) state (& index) args)]
-                [pre-a (lower-spmd-scalar-call-analysis scope state)]
-                (if (and
-                  (lower-spmd-helper-out-of-line?-ref scope.ctx (& body))
-                  (>
-                    (lower-spmd-expr-list-lanes (& pre-a) index (& bound) args)
-                    0))
-                  (match (lower-call-args-as-needed
-                    scope
-                    state
-                    args
-                    (& (tc_core.tc-param-type-list scope.ctx (& params))))
-                    [(ResultLowerCallArgs.Ok args-state values writebacks)
-                      (match (lower-state-fresh-lambda-name args-state)
-                        [(LowerLambdaName.Name named-state hidden-name)
-                          (let
-                            [call-analysis : LowerSpmdAnalysis
-                              (lower-spmd-scalar-call-analysis
-                                scope
-                                named-state)]
-                            [call-args : ir.CompilerIrSpmdCallArgSeq
-                              (lower-spmd-call-args-from-values
-                                (& call-analysis)
-                                (& index)
-                                (& bound)
-                                args
-                                (& params)
-                                values)]
-                            [helper-function-state : CompilerLowerFunctionState
-                              (compiler-lower-function-state-new-with-stack
-                                (lower-state-owner named-state)
-                                (compiler-lower-function-state-inline-helper-stack
-                                  (lower-state-function-state named-state)))]
-                            [result-varying : bool
-                              (>
-                                (lower-spmd-direct-call-result-lanes
-                                  (& call-analysis)
-                                  index
-                                  (& bound)
-                                  func
-                                  args)
-                                0)]
-                            (match (let
-                              [helper-ctx : tc_core.TcContext
-                                (lower-spmd-helper-context scope.ctx handle)]
-                              (lower-with-state-caches
-                                named-state
-                                _owner-address
-                                saved-type-cache
-                                saved-names
-                                (lower-spmd-build-helper-function
-                                  helper-ctx
-                                  (tc_core.tc-spmd-inline-helper-env
-                                    helper-ctx
-                                    scope.type-env
-                                    (tc_core.tc-context-module helper-ctx)
-                                    (tc_core.tc-context-module-id helper-ctx))
-                                  saved-type-cache
-                                  helper-function-state
-                                  hidden-name
-                                  params
-                                  ret
-                                  result-varying
-                                  (lower-spmd-helper-body-id helper-ctx handle)
-                                  (ir.CompilerIrSpmdBackend.Scalar)
-                                  call-args
-                                  1
-                                  -1
-                                  -1
-                                  (lower-state-empty-spans named-state)
-                                  saved-names
-                                  (lower-state-mode named-state))))
-                              [(ResultLowerFunction.Ok functions helper-spans)
-                                (match (lower-spmd-generated-helper-abi
-                                  (& functions)
-                                  hidden-name)
-                                  [(ir.CompilerIrFunctionAbi.SpmdPrivate
-                                      helper-abi)
-                                    (match (lower-avx512-emit-spmd-call
-                                      scope.ctx
-                                      (lower-state-add-functions
-                                        named-state
-                                        functions
-                                        helper-spans)
-                                      hidden-name
-                                      (ir.CompilerIrSpmdBackend.Scalar)
-                                      (ir.CompilerIrValue.Bool true)
-                                      1
-                                      call-args
-                                      (deref result-ty)
-                                      result-varying
-                                      origin
-                                      (ir.CompilerIrSpmdCallOrigin.Private
-                                        helper-abi))
-                                      [(ResultLowerExpr.Ok
-                                          (LowerExpr.Expr call-state value ty))
-                                        (LowerMaybeSpmdCall.Some
-                                          (LowerExpr.Expr
-                                            (lower-apply-arg-writebacks
-                                              scope.ctx
-                                              call-state
-                                              writebacks)
-                                            value
-                                            ty))]
-                                      [(ResultLowerExpr.Err message)
-                                        (LowerMaybeSpmdCall.Err message)])]
-                                  [_
-                                    (LowerMaybeSpmdCall.Err
-                                      (lower-err-at-id
-                                        scope.ctx
-                                        origin
-                                        "lower: generated SPMD helper has no private ABI descriptor"))])]
-                              [(ResultLowerFunction.Err message)
-                                (LowerMaybeSpmdCall.Err message)]))])]
-                    [(ResultLowerCallArgs.Err message)
-                      (LowerMaybeSpmdCall.Err message)])
-                  (LowerMaybeSpmdCall.No)))]
             [(LowerSpmdInlineHelper.Imported
                 owner
                 version
@@ -41893,11 +41782,10 @@
                   args
                   (deref result-ty)
                   origin))]
-            [(or (LowerSpmdInlineHelper.No) (LowerSpmdInlineHelper.Scalar))
-              (LowerMaybeSpmdCall.No)])])]))
+            [_ (LowerMaybeSpmdCall.No)])])]))
 
-;; A call of a named function that no builtin claims: an SPMD scalar call, or
-;; a direct call of `lowered-name`.
+;; A call of a named function that no builtin claims: of an imported SPMD
+;; helper's scalar variant, or a direct call of `lowered-name`.
 (define (lower-call-ordinary
   [scope : LowerExprScope]
   [state : LowerState]
@@ -42107,18 +41995,11 @@
                     ;; shadow-aware classifier so generated declarations do
                     ;; not lower slice-view as an ordinary external call.
                     [slice-call-kind : tc_core.TcSliceViewCallKind
-                      (if cis.intern-macro-global-runtime-owned?
-                        (tc_core.tc-slice-view-call-kind-for-head
-                          scope.ctx
-                          scope.type-env
-                          raw-name
-                          source-id
-                          (lower-context-intern-str scope.ctx source-id))
-                        (tc_core.tc-slice-view-call-kind-name
-                          scope.ctx
-                          scope.type-env
-                          source-id
-                          (& (lower-context-intern-str scope.ctx source-id))))]
+                      (tc_core.tc-slice-view-call-kind-name
+                        scope.ctx
+                        scope.type-env
+                        raw-name
+                        (& (lower-context-intern-str scope.ctx source-id)))]
                     [atomic-symbol : String
                       (lower-atomic-call-symbol
                         (lower-state-owner state)
@@ -47950,26 +47831,12 @@
                               in-call?
                               budget
                               child-ids))))]
-                    [(or (ast.AstExpr.Replace place _)
-                         (ast.AstExpr.StructSet place _ _)
-                         (ast.AstExpr.ArraySet place _ _)
-                         (ast.AstExpr.ArrayTake place _ _)
-                         (ast.AstExpr.ArrayPush place _)
-                         (ast.AstExpr.BoxSet place _)
-                         (ast.AstExpr.BoxTake place)
-                         (ast.AstExpr.PtrAddrOf place)
-                         (ast.AstExpr.Borrow _ _ place))
+                    ;; A borrow can read the binding after a later write.
+                    [(ast.AstExpr.Borrow false _ place)
                       (when
                         (lower-alias-place-roots-at? proof place)
                         (return -1))
                       (set! writes? true)]
-                    [(ast.AstExpr.ArrayData place)
-                      (unless
-                        (lower-array-data-no-local-address? (& proof.ctx) place)
-                        (when
-                          (lower-alias-place-roots-at? proof place)
-                          (return -1))
-                        (set! writes? true))]
                     [(or (ast.AstExpr.PtrWrite _ _) (ast.AstExpr.Call _ _)
                          (ast.AstExpr.Syscall _))
                       (set! children-in-call? true)
@@ -48082,13 +47949,15 @@
                     [(ast.AstExpr.Lambda _)
                       (set! children-in-call? true)
                       (set! captures? true)]
-                    [(or (ast.AstExpr.Foreach _) (ast.AstExpr.SpmdReduce _)
-                         (ast.AstExpr.SpmdScan _) (ast.AstExpr.SpmdCompact _)
-                         (ast.AstExpr.WithResource _)
-                         (ast.AstExpr.ForOwnedState _)
-                         (ast.AstExpr.ForOwnedStep _))
-                      (return -1)]
-                    [_ unit])
+                    [_
+                      (match (lower-place-write (& proof.ctx) (& expr))
+                        [(None) unit]
+                        [(or (Place place) (Behind place))
+                          (when
+                            (lower-alias-place-roots-at? proof place)
+                            (return -1))
+                          (set! writes? true)]
+                        [(or (Name _) (Hidden)) (return -1)])])
                   (let
                     [start : i64 child-ids.len]
                     (ast.ast-expr-ref-child-ids-into! (& expr) child-ids)
@@ -50345,7 +50214,8 @@
   [expr-ty : ast.AstType]) : ResultLowerExpr
   (if (tc_core.tc-never-type? then-ty)
     (if (tc_core.tc-never-type? else-ty)
-      (Ok (Expr (lower-state-finish-block else-state merge-label) Unit (Never)))
+      (Ok
+        (Expr (lower-state-open-dead-block else-state merge-label) Unit (Never)))
       (lower-if-single-merge else-state else-value merge-label expr-ty))
     (if (tc_core.tc-never-type? else-ty)
       (Ok
@@ -68267,7 +68137,9 @@
 ;; when each occurrence in the body is the base of an `array-ref` or of an
 ;; element store. Any other occurrence -- a borrow, a whole-array `set!`, a call
 ;; argument, a binder of the same name -- keeps the array binding, and a shared
-;; reference never gets a writable view.
+;; reference never gets a writable view. A global can have several names in one body, by
+;; a macro of its module or an import. They count as one and share one view: the planner
+;; and the vectorizer take two views for two arrays.
 (defenum LowerSpmdArrayViews
   (Views LowerState sym_i64_env.SymI64Env tc_core.TcTypeEnv))
 
@@ -68506,11 +68378,14 @@
           (Unit))]
       [_ (Unit)])))
 
+;; Bind NAME to a view of its array: the one in variable SHARED, or a new one if that
+;; is -1.
 (define (lower-spmd-array-view-bind
   [ctx : tc_core.TcContext]
   [views : LowerSpmdArrayViews]
   [name : i64]
-  [write : bool]) : ResultLowerSpmdArrayViews
+  [write : bool]
+  [shared : i64]) : ResultLowerSpmdArrayViews
   (match views
     [(Views state env type-env)
       (match (lower-lookup-type-id
@@ -68532,6 +68407,14 @@
                   (if write
                     (MutRef -1 slice)
                     (Ref -1 slice))]
+                (when
+                  (>= shared 0)
+                  (return
+                    (Ok
+                      (Views
+                        state
+                        (sym_i64_env.sym-i64-bind-id env name shared)
+                        (tc_core.tc-bind-id type-env name view-ty)))))
                 (match (try
                   (lower-expr-id
                     (LowerExprScope ctx env type-env)
@@ -68592,20 +68475,59 @@
               (set! (array-ref names (/ bits lower-spmd-array-view-order)) name)]
             [(EntryNone) unit])
           (set! slot (lower_i64_i64_map.next-occupied (& flags) (+ slot 1))))
-        (for [at (iterator.range 0 count)]
-          (let
-            [name : i64 (array-ref names at)]
-            [bits : i64 (lower_i64_i64_map.get-value-or (& flags) name 0)]
-            (when
-              (= (bit-and bits lower-spmd-array-view-other) 0)
-              (set!
-                views
-                (try
-                  (lower-spmd-array-view-bind
-                    ctx
-                    views
-                    name
-                    (> (bit-and bits lower-spmd-array-view-write) 0)))))))))
+        (let
+          [globals : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+          [uses : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
+          [made : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
+          (for [at (iterator.range 0 count)]
+            (let
+              [name : i64 (array-ref names at)]
+              [global : i64
+                (if (sym_i64_env.sym-i64-contains-id env name)
+                  -1
+                  (lower-resolve-name-symbol-id state name))]
+              (set! (array-ref globals at) global)
+              (when
+                (>= global 0)
+                (lower_i64_i64_map.insert-ref!
+                  (&mut uses)
+                  global
+                  (bit-or
+                    (lower_i64_i64_map.get-value-or (& uses) global 0)
+                    (lower_i64_i64_map.get-value-or (& flags) name 0))))))
+          (for [at (iterator.range 0 count)]
+            (let
+              [name : i64 (array-ref names at)]
+              [global : i64 (array-ref globals at)]
+              [bits : i64
+                (lower_i64_i64_map.get-value-or
+                  (& uses)
+                  global
+                  (lower_i64_i64_map.get-value-or (& flags) name 0))]
+              (when
+                (= (bit-and bits lower-spmd-array-view-other) 0)
+                (set!
+                  views
+                  (try
+                    (lower-spmd-array-view-bind
+                      ctx
+                      views
+                      name
+                      (> (bit-and bits lower-spmd-array-view-write) 0)
+                      (lower_i64_i64_map.get-value-or (& made) global -1))))
+                (when
+                  (>= global 0)
+                  (match (& views)
+                    [(Views _ view-env _)
+                      (let
+                        [view : i64
+                          (sym_i64_env.sym-i64-lookup-id-or view-env name -1)]
+                        (when
+                          (>= view 0)
+                          (lower_i64_i64_map.insert-ref!
+                            (&mut made)
+                            global
+                            view)))]))))))))
     (Ok views)))
 
 ;; --- Row-origin array views (#7191) ---
@@ -72180,27 +72102,27 @@
   [merge-label : i64]
   [expr-ty : ast.AstType]
   [phi-inputs : ir.CompilerIrPhiInputSeq]) : ResultLowerExpr
+  (when
+    (lower-phi-input-seq-empty? (& phi-inputs))
+    (return
+      (Ok (Expr (lower-state-open-dead-block state merge-label) Unit (Never)))))
   (let
     [merge-start : LowerState (lower-state-finish-block state merge-label)]
     [expr-ir-ty : ast.AstType
       (lower-one-word-register-storage-type ctx expr-ty)]
-    (if (lower-phi-input-seq-empty? (& phi-inputs))
-      (Ok (Expr merge-start Unit (Never)))
-      (match (& expr-ty)
-        [(Unit) (Ok (Expr merge-start Unit expr-ty))]
-        [_
-          (match (lower-state-alloc-var merge-start)
-            [(Alloc allocated var-id)
-              (when
-                (lower-inline-aggregate-abi-copy-needed? ctx (& expr-ty))
-                (lower-state-storage-note-phi! allocated var-id (& phi-inputs)))
-              (Ok
-                (Expr
-                  (lower-state-emit
-                    allocated
-                    (Phi var-id phi-inputs expr-ir-ty))
-                  (Var var-id)
-                  expr-ty))])]))))
+    (match (& expr-ty)
+      [(Unit) (Ok (Expr merge-start Unit expr-ty))]
+      [_
+        (match (lower-state-alloc-var merge-start)
+          [(Alloc allocated var-id)
+            (when
+              (lower-inline-aggregate-abi-copy-needed? ctx (& expr-ty))
+              (lower-state-storage-note-phi! allocated var-id (& phi-inputs)))
+            (Ok
+              (Expr
+                (lower-state-emit allocated (Phi var-id phi-inputs expr-ir-ty))
+                (Var var-id)
+                expr-ty))])])))
 
 (define (lower-tail-call-var-unshadowed?
   [env : sym_i64_env.SymI64Env]
@@ -72327,7 +72249,9 @@
     [(LowerMatchCont.Place merge-label expr-ty reachable?)
       (ResultLowerExpr.Ok
         (LowerExpr.Expr
-          (lower-state-finish-block body-state merge-label)
+          (if reachable?
+            (lower-state-finish-block body-state merge-label)
+            (lower-state-open-dead-block body-state merge-label))
           ir.CompilerIrValue.Unit
           (if reachable?
             expr-ty
@@ -74793,6 +74717,52 @@
         [_ false])]
     [(Err _) false]))
 
+;; Whether an ordinary call of `name`, whose declaration has the key `key`, may
+;; be inline code: a builtin's, an atomic, a float bitcast or a fused
+;; multiply-add. `lower-call` chooses it by the same tests.
+(define (lower-call-inline-target?
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [name : i64]
+  [key : i64]) : bool
+  (let
+    [key-text : String (tc_core.tc-env-key-name-text key)]
+    (or
+      (tc_core.tc-call-head-builtin?
+        scope.ctx
+        (tc_core.tc-call-head-binding scope.ctx scope.type-env name)
+        (tc_core.macro-hygiene-global-source-name-id-or
+          (tc_core.tc-context-structural-session scope.ctx)
+          name
+          name))
+      (>
+        (string.string-length
+          (lower-atomic-call-symbol (lower-state-owner state) scope.ctx key))
+        0)
+      (lower-float-bitcast-public-target? scope.ctx key-text)
+      (and
+        (lower-mode-fma? (lower-state-mode state))
+        (lower-float-mul-add-public-target? scope.ctx key-text)))))
+
+;; Whether the call head `name`, a macro template's or an imported name, denotes
+;; a function this program compiles. A prebuilt module's function is an extern:
+;; the backend never jumps to one, so its call stays an ordinary call. So does a
+;; call that may be inline code, which a tail call would lose.
+(define (lower-tail-call-declared-define?
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [name : i64]) : bool
+  (let
+    [key : i64 (tc_core.tc-call-head-key scope.ctx scope.type-env name)]
+    [handle : i64 (tc_core.tc-call-head-key-handle scope.ctx name key)]
+    (and
+      (>= handle 0)
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-function-define))
+      (not (lower-call-inline-target? scope state name key)))))
+
 (define (lower-tail-call-direct-supported?
   [scope : LowerExprScope]
   [state : LowerState]
@@ -74812,7 +74782,9 @@
       false]
     [(lower-tail-call-direct-structural-param? scope state name) false]
     [(lower-tail-call-self-target? state name) true]
-    [(lower-symbol-function-define-id? scope.ctx name)
+    [(or
+        (lower-symbol-function-define-id? scope.ctx name)
+        (lower-tail-call-declared-define? scope state name))
       (match (lower-scope-lookup-type-id scope state name)
         [(Ok fn-ty)
           (match (tc_core.tc-type-strip-region

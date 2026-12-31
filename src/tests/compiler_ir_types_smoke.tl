@@ -4591,7 +4591,13 @@
         (compiler_ir_types.compiler-ir-test-symbol "fact_loop")
         (compiler_ir_types.compiler-ir-call-args-two (Var 3) (I64 1))
         (I64))
-      ControlFlow)
+      Unknown)
+    (compiler-ir-effect-is?
+      (TailCallIndirect
+        (Var 2)
+        (compiler_ir_types.compiler-ir-call-args-two (Var 3) (I64 1))
+        (compiler_ir_types.ir-type-pack (ast.AstType.Func 11 22)))
+      Unknown)
     (compiler-ir-effect-is?
       (Jump (compiler_ir_types.compiler-ir-label "done"))
       ControlFlow)

@@ -1183,6 +1183,9 @@
     (ci.intern-compat-state-install! owner)
     (cbi.compiler-builtin-reset!)
     (cbi.compiler-builtin-initialize-for-parse!)
+    ;; Syntax words may be interned long after other names.
+    (for [index (iterator.range 0 2000)]
+      (reader.stable-symbol-id (string.int->string index)))
     (set!
       ok
       (and
@@ -1192,6 +1195,18 @@
           (parser.compiler-parse-default-dispatch-tag-id
             (reader.stable-symbol-id "if"))
           (parser.compiler-parse-tag-expr-if))
+        (=
+          (parser.compiler-parse-default-dispatch-tag-id
+            (reader.stable-symbol-id "define"))
+          (parser.compiler-parse-tag-decl-define))
+        (=
+          (parser.compiler-parse-default-dispatch-tag-id
+            (reader.stable-symbol-id "1999"))
+          (parser.compiler-parse-tag-unknown))
+        (=
+          (parser.compiler-parse-default-dispatch-tag-id
+            (reader.stable-symbol-id "interned-after-the-syntax-words"))
+          (parser.compiler-parse-tag-unknown))
         (=
           (parser.compiler-parse-raw-i64-ref
             control

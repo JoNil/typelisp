@@ -150,8 +150,9 @@
     (OpRow mo.mir-op-atomic no no no 0 0 (Keep) no 0)
     (OpRow mo.mir-op-fp no no no 0 0 (Keep) no 0)
     ;; syscall, cpuid, xgetbv, and load and store of the current arena in %fs.
-    ;; The load reads the variable, a flag of the arena it names (`testb`) and the
-    ;; null arena's first word, for `cmovnz`. The store replaces a null `src1`.
+    ;; The load reads the variable, then a flag (`testb`) and the root word of the
+    ;; arena it names, then that root's own; the last read faults if the arena is
+    ;; destroyed, so no pass may drop the load. The store replaces a null `src1`.
     (OpRow 0 no no no 0x7c5 0x803 (Spoil) no 0)
     (OpRow 1 no no no 0x3 0xf (Keep) no 0)
     (OpRow 2 no no no 0x2 0x5 (Keep) no 0)

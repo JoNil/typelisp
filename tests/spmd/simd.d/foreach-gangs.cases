@@ -234,6 +234,138 @@ file sign_casts.tl
     (if (= bad 0) 42 bad)))
 end-file
 
+file two_paths.tl
+(defstruct Two (a (__tl_dyn-array i64)) (b (__tl_dyn-array i64)))
+(defstruct Out (x i64) (y Two) (z (Tuple (__tl_dyn-array i64) (__tl_dyn-array i64))))
+(define (nested [t : (&mut Out)] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref t.y.a i) (+ (array-ref t.y.a i) 1))
+      (set! (array-ref t.y.a i) (+ (array-ref t.y.a i) 2))
+      (set! (array-ref o i) (array-ref t.y.a i)))))
+(define (through-deref [t : (&mut Out)] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [x : i64 (array-ref (deref t).y.a i)]
+      (set! (array-ref t.y.a i) (+ x 7))
+      (set! (array-ref o i) (array-ref (deref t).y.a i)))))
+(define (struct-pattern [t : (&mut Out)] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [x : i64 (match (& (deref t)) [(Out _ (Two _ q) _) (array-ref q i)])]
+      (set! (array-ref t.y.b i) (+ x 7))
+      (set! (array-ref o i) (match (& (deref t)) [(Out _ (Two _ q) _) (array-ref q i)])))))
+(define (tuple-pattern [t : (&mut Out)] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [x : i64 (match (& t.z) [(tuple _ q) (array-ref q i)])]
+      (set! (array-ref (tuple-ref t.z 1) i) (+ x 7))
+      (set! (array-ref o i) (match (& t.z) [(tuple _ q) (array-ref q i)])))))
+(define (masked-store [t : (&mut Out)] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [x : i64 (array-ref (deref t).y.a i)]
+      (let [q (&mut t.y.a)] (when (< x 20) (set! (array-ref q i) (+ x 100))))
+      (set! (array-ref o i) (+ x (array-ref (deref t).y.a i))))))
+(define (one-branch [t : (&mut Out)] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [x : i64 (array-ref (deref t).y.a i)] [w : i64 (array-ref (deref t).y.b i)]
+      (let [p (&mut t.y.a)] [q (&mut t.y.b)]
+        (if (< x 20)
+          (set! (array-ref p i) (+ w 100))
+          (set! (array-ref q i) (+ x 200))))
+      (set! (array-ref o i) (+ (* 1000 (array-ref (deref t).y.a i)) (array-ref (deref t).y.b i))))))
+(define (counts) : (__tl_dyn-array i64)
+  (let [q (__tl_make-array i64 40)] [k : i64 0]
+    (while (< k 40) (set! (array-ref q k) k) (set! k (+ k 1)))
+    q))
+(define (expected [shape : i64] [k : i64]) : i64
+  (cond
+    [(= shape 0) (+ k 3)]
+    [(< shape 4) (+ k 7)]
+    [(= shape 4) (if (< k 20) (+ (* 2 k) 100) (* 2 k))]
+    [(< k 20) (+ (* 1000 (+ k 100)) k)]
+    [else (+ (* 1000 k) (+ k 200))]))
+(define (right? [shape : i64]) (:cold) : bool
+  (let [t (Out 1 (Two (counts) (counts)) (tuple (counts) (counts)))] [o (make-array i64 40)] [k : i64 0]
+    (cond
+      [(= shape 0) (nested (&mut t) (&mut o) 39)]
+      [(= shape 1) (through-deref (&mut t) (&mut o) 39)]
+      [(= shape 2) (struct-pattern (&mut t) (&mut o) 39)]
+      [(= shape 3) (tuple-pattern (&mut t) (&mut o) 39)]
+      [(= shape 4) (masked-store (&mut t) (&mut o) 39)]
+      [else (one-branch (&mut t) (&mut o) 39)])
+    (while (< k 39)
+      (when (!= (array-ref o k) (expected shape k)) (return false))
+      (set! k (+ k 1)))
+    (= (array-ref o 39) 0)))
+(define (main) : i64
+  (let [shape : i64 0]
+    (while (< shape 6)
+      (when (not (right? shape)) (return (+ shape 1)))
+      (set! shape (+ shape 1)))
+    42))
+end-file
+
+file late_count.tl
+(define (run [a : (&mut (Slice i64))] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [count : i64 1]
+      (set! (array-ref a i) (+ (array-ref a i) 1))
+      (set! count (- 69 (array-ref a i)))
+      (set! (array-ref o i) (shl 1 count)))))
+(define (main) : i64
+  (let [a (make-array i64 40)] [o (make-array i64 40)] [k : i64 0]
+    (while (< k 40) (set! (array-ref a k) 20) (set! k (+ k 1)))
+    (set! (array-ref a 17) 4)
+    (run (&mut a) (&mut o) 40)
+    0))
+end-file
+
+file fixed_names.tl
+(import fixed_names as me)
+(define G : (Array i64 64) (make-array i64 64))
+(defmacro (element [i : Expr]) : Expr `(array-ref G ,i))
+(defmacro (put [i : Expr] [v : Expr]) : Expr `(set! (array-ref G ,i) ,v))
+(define (clear!) (:cold) : unit
+  (let [k : i64 0] (while (< k 64) (set! (array-ref G k) 0) (set! k (+ k 1)))))
+(define (local [a : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (let [l (make-array i64 64)]
+    (foreach ([i : i64 0 n]) (set! (array-ref l i) (+ (array-ref a i) (array-ref l 0))))
+    (+ (array-ref l 1) (array-ref l 39))))
+(define (global [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref G i) (+ (array-ref a i) (array-ref G 0)))))
+(define (macro-read [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref G i) (+ (array-ref a i) (element 0)))))
+(define (macro-write [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (put i (+ (array-ref a i) (array-ref G 0)))))
+(define (import-read [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref G i) (+ (array-ref a i) (array-ref me.G 0)))))
+(define (twice [a : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (put i (+ (array-ref G i) (array-ref a i)))
+      (set! (array-ref G i) (+ (element i) (- (array-ref a i) (array-ref a i))))
+      (set! (array-ref G i) (+ (element i) 5)))))
+(define (score) : i64 (+ (array-ref G 1) (array-ref G 39)))
+(define (check) (:cold) : i64
+  (let [a (make-array i64 64)] [k : i64 0]
+    (while (< k 64) (set! (array-ref a k) (+ k 5)) (set! k (+ k 1)))
+    (when (!= (local (& a) 40) 60) (return 1))
+    (clear!) (global (& a) 40)
+    (when (!= (score) 60) (return 2))
+    (clear!) (macro-read (& a) 40)
+    (when (!= (score) 60) (return 3))
+    (clear!) (macro-write (& a) 40)
+    (when (!= (score) 60) (return 4))
+    (clear!) (import-read (& a) 40)
+    (when (!= (score) 60) (return 5))
+    (clear!) (twice (& a) 40)
+    (when (!= (score) 60) (return 6))
+    42))
+end-file
+
+file fixed_names_main.tl
+(import fixed_names as f)
+(define (main) : i64 (f.check))
+end-file
+
 # The program of #13056.
 case foreach-gangs-let
 source {{work}}/let_i32.tl
@@ -379,3 +511,53 @@ do link-run
 exit nonzero
 in stderr
 contains one_index_trap.tl:3:45: array index out of bounds: index=8 length=8
+
+# One array that a loop reads and stores by two paths. A read after the store has the
+# new elements.
+case foreach-gangs-two-paths
+source {{work}}/two_paths.tl
+do link-run
+exit 42
+
+case foreach-gangs-two-paths-gang
+source {{work}}/two_paths.tl
+do compile
+opt 0
+mode sse2 avx2 avx512
+in fn _tl_two_paths_{{each}}
+each nested through_deref struct_pattern tuple_pattern masked_store one_branch
+contains foreach_gang_ready
+
+# A shift count with a literal and another definition. The scalar loop meets the count
+# only if the gang first puts back the elements of A.
+case foreach-gangs-late-count
+source {{work}}/late_count.tl
+do link-run
+exit nonzero
+in stderr
+contains late_count.tl:6:
+contains count=64
+
+case foreach-gangs-late-count-gang
+source {{work}}/late_count.tl
+do compile
+opt 0
+mode avx2 avx512
+in asm
+contains foreach_gang_ready
+
+# A fixed array is stored to and its element 0 read in every iteration. The global has
+# several names: its own, one in a macro and one by an import. All reach one view.
+case foreach-gangs-fixed-names
+source {{work}}/fixed_names_main.tl
+do link-run
+exit 42
+
+case foreach-gangs-fixed-names-no-gang
+source {{work}}/fixed_names_main.tl
+do compile
+opt 0
+mode sse2 avx2 avx512
+in fn _tl_fixed_names_{{each}}
+each fixed_names_local fixed_names_global fixed_names_macro_read fixed_names_macro_write fixed_names_import_read
+not-contains foreach_gang_ready

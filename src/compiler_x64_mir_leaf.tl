@@ -1931,84 +1931,6 @@
       [(Some k) (< k 32)]
       [(None) false])))
 
-;; Notes `label` in `refs`.
-(define (note-label! [refs : (&mut lmap.Map)] [label : i64]) : unit
-  (lmap.insert-ref! refs label 0))
-
-;; -O0 IR keeps an empty block after an if/match whose arms all leave the
-;; function. With every other block ending in a terminator, one no control
-;; edge, BoundsCheck success label or phi predecessor names is unreachable,
-;; and the -O0 stack-only MIR path drops it. Whether every empty block
-;; of `seq` is such a block.
-(define (empty-blocks-droppable?
-  [st : bs.CompilerBackendState]
-  [seq : (& fn ir.CompilerIrBlockSeq)]) : bool
-  (when (= (empty-block-count seq) 0) (return true))
-  (when
-    (or
-      (not (bs.compiler-backend-state-unoptimized? st))
-      (match (& (array-ref seq.slots 0))
-        [(Block _ ins) (<= ins.len 0)]))
-    (return false))
-  (let
-    [refs : lmap.Map (lmap.with-capacity seq.len)]
-    (for [b (it.range 0 seq.len)]
-      (match (& (array-ref seq.slots b))
-        [(Block _ ins)
-          (for [i (it.range 0 ins.len)]
-            (let
-              [instr : (& fn ir.CompilerIrInstr) (& (array-ref ins.slots i))]
-              (match instr
-                [(BoundsCheck _ _ ok) (note-label! (&mut refs) ok)]
-                [(Phi _ inputs _)
-                  (for [k
-                    (it.range 0 (ir.compiler-ir-phi-input-seq-count inputs))]
-                    (note-label!
-                      (&mut refs)
-                      (array-ref inputs.slots (+ (cast inputs.start : i64) k)).label))]
-                [_
-                  (ir.compiler-ir-instr-visit-successors
-                    instr
-                    note-label!
-                    (&mut refs))])))]))
-    (all? [b (it.range 0 seq.len)]
-      (match (& (array-ref seq.slots b))
-        [(Block lbl ins)
-          (or
-            (> ins.len 0)
-            (< (lmap.lookup-value-or (lmap.get-borrowed (& refs) lbl) -1) 0))]))))
-
-;; The blocks of `seq` with no instruction.
-(define (empty-block-count [seq : (& ir.CompilerIrBlockSeq)]) : i64
-  (let
-    [n : i64 0]
-    (for [b (it.range 0 seq.len)]
-      (match (& (array-ref seq.slots b))
-        [(Block _ ins) (when (<= ins.len 0) (+= n 1))]))
-    n))
-
-;; `blocks` without the empty blocks `empty-blocks-droppable?` accepts: each
-;; is unreachable once precheck passed.
-(define (drop-empty-blocks [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
-  (match blocks
-    [(Array seq)
-      (let
-        [kept : i64 (- seq.len (empty-block-count seq))]
-        [slots : (__tl_dyn-array ir.CompilerIrBlock)
-          (unsafe
-            (__tl_make-array-uninit ir.CompilerIrBlock kept))]
-        [at : i64 0]
-        (for [b (it.range 0 seq.len)]
-          (match (& (array-ref seq.slots b))
-            [(Block _ ins)
-              (when
-                (> ins.len 0)
-                (set!
-                  (array-ref slots at)
-                  (ir.clone-compiler-ir-block (& (array-ref seq.slots b))))
-                (+= at 1))]))
-        (ir.CompilerIrBlockList.Array (ir.CompilerIrBlockSeq slots kept)))]))
-
 ;; -O0 IR keeps each literal operand in a temp (`%1 = mov 32`, `%2 = div %0,
 ;; %1`). A temp defined once, by such a move, and never addressed holds its
 ;; literal: `literal-temps` gives it, else -1 (a negative literal reads as
@@ -2684,9 +2606,6 @@
                       (not (var-ok? pid vars))
                       (< (vec-abi-param (& va) p) 0))
                     (return fb-precheck-param-type))]))
-            (unless
-              (empty-blocks-droppable? st seq)
-              (return fb-precheck-empty-or-phi))
             (for [b (it.range 0 seq.len)]
               (match (& (array-ref seq.slots b))
                 [(Block _ ins)
@@ -13255,16 +13174,14 @@
   (for [k (it.range bi seq.len)]
     (match (& (array-ref seq.slots k))
       [(Block _ instrs)
-        (when
-          (> instrs.len 0)
-          (let
-            [back? : bool
-              (match (& (array-ref instrs.slots (- instrs.len 1)))
-                [(Jump t) (<= (lbl-blk ctx t) bi)]
-                [(or (Branch _ t f) (TotalEnumBranch _ t f))
-                  (or (<= (lbl-blk ctx t) bi) (<= (lbl-blk ctx f) bi))]
-                [_ false])]
-            (when back? (return true))))]))
+        (let
+          [back? : bool
+            (match (& (array-ref instrs.slots (- instrs.len 1)))
+              [(Jump t) (<= (lbl-blk ctx t) bi)]
+              [(or (Branch _ t f) (TotalEnumBranch _ t f))
+                (or (<= (lbl-blk ctx t) bi) (<= (lbl-blk ctx f) bi))]
+              [_ false])]
+          (when back? (return true)))]))
   false)
 
 ;; `src` and `dst` are the base registers the thunk reads; see
@@ -13670,11 +13587,9 @@
       (any? [k (it.range 0 nb)]
         (let
           [ins (blk-instrs seq k)]
-          (and
-            (> ins.len 0)
-            (match (& (array-ref ins.slots (- ins.len 1)))
-              [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
-              [_ false]))))
+          (match (& (array-ref ins.slots (- ins.len 1)))
+            [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
+            [_ false])))
       (return (__tl_make-array i64 0)))
     (while (not done?)
       (set! done? true)
@@ -13686,11 +13601,9 @@
           [pe : i64 (array-ref ctx.blk-phi-end k)]
           [m : i64 0]
           (set! to.len 0)
-          (when
-            (> ins.len 0)
-            (ir.compiler-ir-instr-labels-into!
-              (& (array-ref ins.slots (- ins.len 1)))
-              (&mut to)))
+          (ir.compiler-ir-instr-labels-into!
+            (& (array-ref ins.slots (- ins.len 1)))
+            (&mut to))
           (for [e (it.range 0 to.len)]
             (let
               [t : i64 (lbl-blk ctx (array-ref to.slots e))]
@@ -17061,7 +16974,7 @@
          (VectorUnOp _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (TailMask _ _ _ _)
          (PredicatedLoad _) (PredicatedStore _) (VectorPrefix _) (LaneId _ _ _)
-         (GatherLoad _) (VectorConvert _))
+         (MaskReduce _ _ _ _) (GatherLoad _) (VectorConvert _))
       (ok-next (lower-vec! b ctx pi instrs ii) ii)]
     [(VectorShuffle _)
       (ok-next
@@ -18332,8 +18245,7 @@
 ;; defines, replaced by the constant. -O1 IR keeps them in such vars where
 ;; -O2's IR has the literal: a full-gang access's element offset, which no
 ;; `disp(base)` address could take otherwise, and a non-NaN splat, which lets
-;; a float op commute (`vec-non-nan!`). -O0 IR's unreachable empty blocks go,
-;; as in a scalar function.
+;; a float op commute (`vec-non-nan!`).
 (define (vec-const-indexes [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (match func
     [(Function n ps r vars blks fabi c?)
@@ -18427,9 +18339,7 @@
           (ir.clone-compiler-ir-param-seq ps)
           r
           vars
-          (if (> (empty-block-count seq) 0)
-            (drop-empty-blocks (& (ir.CompilerIrBlockList.Array seq)))
-            (ir.CompilerIrBlockList.Array seq))
+          (ir.CompilerIrBlockList.Array seq)
           (ir.clone-compiler-ir-function-abi fabi)
           c?))]))
 
@@ -21059,30 +20969,15 @@
 ;; (`out-of-line-loops!`). Last, a block that jumps back to a block whose
 ;; layout predecessor jumps elsewhere moves in front of it. Phi edges,
 ;; trampolines and branch inversion all follow from MIR block ids, so they need
-;; nothing here. A block without a terminator falls into its IR successor: such
-;; a function keeps IR order. A block ending in a `never` call leaves the
-;; function too, so it sinks as cold.
-;; -1 falls through (no terminator), 1 leaves the function, else 0.
-(define (layout-class [instrs : (& ir.CompilerIrInstrSeq)]) : i64
-  (when (= instrs.len 0) (return -1))
-  (let
-    [last (& (array-ref instrs.slots (- instrs.len 1)))]
-    (cond
-      [(match last
-          [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _)) true]
-          [(Call _ _ _ ty) (ir.ir-type-never? ty)]
-          [(CallIndirect p)
-            (match (& p.ty)
-              [(Never) true]
-              [_ false])]
-          [(CallIndirectC p)
-            (match (& p.ty)
-              [(Never) true]
-              [_ false])]
-          [_ false])
-        1]
-      [(not (ir.compiler-ir-instr-terminator? last)) -1]
-      [else 0])))
+;; nothing here. A block ending in a `never` call leaves the function too, so it
+;; sinks as cold.
+;; Whether the block with these instructions leaves the function.
+(define (blk-exits? [instrs : (& ir.CompilerIrInstrSeq)]) : bool
+  (match (& (array-ref instrs.slots (- instrs.len 1)))
+    [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Switch _ _ _ _ _)
+         (TotalEnumSwitch _ _ _ _ _))
+      false]
+    [_ true]))
 
 ;; Whether the terminator of block `bi` (`instrs`) has a backward edge; mark
 ;; in `span` (a difference array, `n + 1` long) the blocks strictly between
@@ -21243,7 +21138,7 @@
     [p : i64 (array-length ctx.order)]
     (while (and
       (> p 1)
-      (> (layout-class (blk-instrs seq (array-ref ctx.order (- p 1)))) 0))
+      (blk-exits? (blk-instrs seq (array-ref ctx.order (- p 1)))))
       (-= p 1))
     p))
 
@@ -21324,21 +21219,19 @@
   (for [k (it.range 0 seq.len)]
     (let
       [bk (blk-instrs seq k)]
-      (when
-        (> bk.len 0)
-        (match (& (array-ref bk.slots (- bk.len 1)))
-          [(Jump t) (mark-hot! lbls hot t)]
-          [(or (Branch c t f) (TotalEnumBranch c t f))
-            (when (hot-edge? bk (& c) true) (mark-hot! lbls hot t))
-            (when
-              (and (!= f t) (hot-edge? bk (& c) false))
-              (mark-hot! lbls hot f))]
-          [(or (Switch _ _ cases dl _) (TotalEnumSwitch _ _ cases dl _))
-            (mark-hot! lbls hot dl)
-            (for [c (it.range 0 cases.len)]
-              (match (ir.compiler-ir-switch-case-seq-borrow cases c)
-                [(Case _ cl) (mark-hot! lbls hot cl)]))]
-          [_ unit])))))
+      (match (& (array-ref bk.slots (- bk.len 1)))
+        [(Jump t) (mark-hot! lbls hot t)]
+        [(or (Branch c t f) (TotalEnumBranch c t f))
+          (when (hot-edge? bk (& c) true) (mark-hot! lbls hot t))
+          (when
+            (and (!= f t) (hot-edge? bk (& c) false))
+            (mark-hot! lbls hot f))]
+        [(or (Switch _ _ cases dl _) (TotalEnumSwitch _ _ cases dl _))
+          (mark-hot! lbls hot dl)
+          (for [c (it.range 0 cases.len)]
+            (match (ir.compiler-ir-switch-case-seq-borrow cases c)
+              [(Case _ cl) (mark-hot! lbls hot cl)]))]
+        [_ unit]))))
 
 ;; Whether block `bi` is a sentinel arm (the legacy layout's
 ;; `region-sentinel`): only a `jump` to its IR successor, a Phi join that
@@ -21366,7 +21259,6 @@
       (and
         (not (array-ref hot bi))
         (= ins.len 1)
-        (> prev.len 0)
         (match (& (array-ref ins.slots 0))
           [(Jump t) (= t jl)]
           [_ false])
@@ -21624,14 +21516,13 @@
     [hot : (__tl_dyn-array bool) (__tl_make-array bool n)]
     (for [bi (it.range 0 (+ n 1))]
       (set! (array-ref span bi) 0))
-    ;; IR order first: a block without a terminator keeps it whole.
+    ;; IR order first.
     (for [bi (it.range 0 n)]
       (set! (array-ref order bi) bi)
       (set! (array-ref pos bi) bi))
     (for [bi (it.range 0 n)]
       (let
         [instrs (blk-instrs seq bi)]
-        (when (< (layout-class instrs) 0) (return unit))
         (when (mark-back-span! lbls instrs bi (&mut span)) (set! back? true))))
     (for [bi (it.range 1 n)]
       (set!
@@ -21654,7 +21545,7 @@
           [sink? : i64
             (if (or
               (array-ref sunk bi)
-              (and (> (array-ref span bi) 0) (> bi 0) (= (layout-class ins) 1)))
+              (and (> (array-ref span bi) 0) (> bi 0) (blk-exits? ins)))
               1
               0)]
           (when
@@ -21714,7 +21605,7 @@
             (not (array-ref sunk e))
             (> pt 0)
             (< pt q)
-            (= (layout-class (blk-instrs seq t)) 0)
+            (not (blk-exits? (blk-instrs seq t)))
             (>= a 0)
             (!= a e)
             (>= c 0)
@@ -21873,10 +21764,6 @@
     [n : i64 seq.len]
     [src : (__tl_dyn-array i64) (__tl_make-array i64 n)]
     [w : i64 n]
-    (when
-      (any? [bi (it.range 0 n)]
-        (< (layout-class (blk-instrs seq bi)) 0))
-      (return unit))
     (for [p (it.range 1 n)]
       (match (& (array-ref seq.slots (array-ref ctx.order p)))
         [(Block xl ins)
@@ -22006,7 +21893,6 @@
     (for [bi (it.range 0 seq.len)]
       (let
         [ins (blk-instrs seq bi)]
-        (when (< (layout-class ins) 0) (return w))
         (set!
           (array-ref need bi)
           (any? [i (it.range 0 ins.len)]
@@ -25284,14 +25170,6 @@
                             (be_prepare.compiler-backend-fuse-alloc-zero-blocks
                               pi
                               (ir.clone-compiler-ir-block-list orig-blocks))))
-                        (when
-                          (and (not vo2?) (> (empty-block-count seq) 0))
-                          (set!
-                            wp.blocks
-                            (if (match (& wp.blocks)
-                              [(Array s) (> s.len 0)])
-                              (drop-empty-blocks (& wp.blocks))
-                              (drop-empty-blocks orig-blocks))))
                         (when
                           (and
                             (not vo2?)

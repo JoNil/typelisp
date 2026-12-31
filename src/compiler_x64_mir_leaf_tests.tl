@@ -3760,93 +3760,6 @@
             70
             "program exit code"))))))
 
-;; The blocks of a loop whose body (block 3) has no terminator and falls
-;; through into its latch (block 4), or with `die?` ends in a `never` call; the entry jumps to the header (block 2),
-;; which exits to block 1. `lbls` maps each label to its block.
-(define (fallthrough-loop-blocks [lbls : (&mut lmap.Map)] [die? : bool]) : ir.CompilerIrBlockList
-  (let
-    [bb (ir.compiler-ir-block-builder-with-capacity 5)]
-    [l0 (ir.compiler-ir-label "entry")]
-    [l1 (ir.compiler-ir-label "exit")]
-    [l2 (ir.compiler-ir-label "head")]
-    [l3 (ir.compiler-ir-label "body")]
-    [l4 (ir.compiler-ir-label "latch")]
-    [ib0 (ir.compiler-ir-instr-builder-with-capacity 1)]
-    [ib1 (ir.compiler-ir-instr-builder-with-capacity 1)]
-    [ib2 (ir.compiler-ir-instr-builder-with-capacity 1)]
-    [ib3 (ir.compiler-ir-instr-builder-with-capacity 1)]
-    [ib4 (ir.compiler-ir-instr-builder-with-capacity 1)]
-    (ir.compiler-ir-instr-builder-push! (&mut ib0) (ir.CompilerIrInstr.Jump l2))
-    (ir.compiler-ir-instr-builder-push!
-      (&mut ib1)
-      (ir.CompilerIrInstr.Return
-        (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 1))))
-    (ir.compiler-ir-instr-builder-push!
-      (&mut ib2)
-      (ir.CompilerIrInstr.Branch (ir.CompilerIrValue.Var 2) l3 l1))
-    (ir.compiler-ir-instr-builder-push!
-      (&mut ib3)
-      (if die?
-        (ir.ir-call
-          1
-          0
-          (ir.CompilerIrCallArgs.One (ir.CompilerIrValue.Var 0))
-          (ast.AstType.Never))
-        (ir.CompilerIrInstr.Mov 1 (ir.CompilerIrValue.Var 0) (ast.AstType.I64))))
-    (ir.compiler-ir-instr-builder-push! (&mut ib4) (ir.CompilerIrInstr.Jump l2))
-    (ir.compiler-ir-block-builder-push!
-      (&mut bb)
-      (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ib0)))
-    (ir.compiler-ir-block-builder-push!
-      (&mut bb)
-      (ir.CompilerIrBlock.Block l1 (ir.compiler-ir-instr-builder-to-seq ib1)))
-    (ir.compiler-ir-block-builder-push!
-      (&mut bb)
-      (ir.CompilerIrBlock.Block l2 (ir.compiler-ir-instr-builder-to-seq ib2)))
-    (ir.compiler-ir-block-builder-push!
-      (&mut bb)
-      (ir.CompilerIrBlock.Block l3 (ir.compiler-ir-instr-builder-to-seq ib3)))
-    (ir.compiler-ir-block-builder-push!
-      (&mut bb)
-      (ir.CompilerIrBlock.Block l4 (ir.compiler-ir-instr-builder-to-seq ib4)))
-    (lmap.insert-ref! lbls l0 0)
-    (lmap.insert-ref! lbls l1 1)
-    (lmap.insert-ref! lbls l2 2)
-    (lmap.insert-ref! lbls l3 3)
-    (lmap.insert-ref! lbls l4 4)
-    (ir.compiler-ir-block-builder-to-list bb)))
-
-(test
-  mir-block-layout-keeps-unterminated-block-order
-  ;; A block with no terminator falls through to its IR successor, so the
-  ;; whole function keeps IR order: every block is laid out exactly once.
-  (let
-    [lbls : lmap.Map (lmap.with-capacity 5)]
-    [blocks : ir.CompilerIrBlockList
-      (fallthrough-loop-blocks (&mut lbls) false)]
-    [order : (__tl_dyn-array i64) (__tl_make-array i64 5)]
-    [pos : (__tl_dyn-array i64) (__tl_make-array i64 5)]
-    (match (& blocks)
-      [(Array seq)
-        (mir_leaf.layout-blocks-core!
-          seq
-          (& (__tl_make-array i64 0))
-          -1
-          (& lbls)
-          (& (__tl_make-array bool 0))
-          true
-          (&mut order)
-          (&mut pos))])
-    (for [bi (iterator.range 0 5)]
-      (test.assert-i64-eq
-        (array-ref order bi)
-        bi
-        "an unterminated block keeps every block in IR order")
-      (test.assert-i64-eq
-        (array-ref pos bi)
-        bi
-        "an unterminated block keeps every block at its IR position"))))
-
 (test
   mir-block-layout-moves-a-back-jump-before-its-target
   ;; `edge` only jumps back to `join`, after `join` jumps on and before the
@@ -3888,11 +3801,25 @@
   ;; so the function is laid out, and the cold block sinks to the end.
   (let
     [lbls : lmap.Map (lmap.with-capacity 5)]
-    [blocks : ir.CompilerIrBlockList (fallthrough-loop-blocks (&mut lbls) true)]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           jump head
+         exit:
+           return %1
+         head:
+           branch %2, body, exit
+         body:
+           %1 = call stop(%0) : never
+         latch:
+           jump head")]
     [order : (__tl_dyn-array i64) (__tl_make-array i64 5)]
     [pos : (__tl_dyn-array i64) (__tl_make-array i64 5)]
     (match (& blocks)
       [(Array seq)
+        (for [bi (iterator.range 0 5)]
+          (match (& (array-ref seq.slots bi))
+            [(Block l _) (lmap.insert-ref! (&mut lbls) l bi)]))
         (mir_leaf.layout-blocks-core!
           seq
           (& (__tl_make-array i64 0))
@@ -20796,17 +20723,18 @@ entry:
     "__tl_spmd_ret_uniform_fb"
     "precheck:sym-runtime"
     "")
-  ;; An empty block that a branch targets.
+  ;; A phi after another instruction.
   (assert-refused
-    "function @empty_target(x=%0:bool) -> i64 vars 2 {
+    "function @late_phi(x=%0:i64) -> i64 vars 3 {
 entry:
-  branch %0, hole, done
-hole:
+  jump done
 done:
-  return 1
+  %1 = add %0, 1 : i64
+  %2 = phi [%0, entry] : i64
+  return %2
 }"
     (be_state.CompilerBackendMode.Scalar)
-    "empty_target"
+    "late_phi"
     "precheck:empty-or-phi"
     "")
   ;; A sum of lanes this narrow has no form.
@@ -22524,7 +22452,7 @@ _tl_start:
             (string.eq (& (link-run-object (& obj.bytes))) (pick-run "42|"))
             "SSE2 mask kernels match their scalar loops"))))))
 
-;; A scalar SPMD helper and its calls lower through typed MIR, with
+;; A scalar loop and the helper it calls lower through typed MIR, with
 ;; stack-passed uniforms and a call as another call's argument.
 (test
   mir-scalar-spmd-helper-calls-lower-and-run
@@ -22537,7 +22465,7 @@ _tl_start:
         "(define (stub-exit [code : i64]) : never
   (cfg windows unit (unsafe (syscall 231 code)))
   (stub-exit code))
-(define (nine [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64] [v : i64]) : i64
+(define (nine [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64] [v : i64]) (:cold) : i64
   (+ a (+ (* b 2) (+ (* c 3) (+ (* d 5) (+ (* e 7) (+ (* f 11) (+ (* g 13) (+ (* h 17) (* v 19))))))))))
 (define (main) : i64
   (let [out : (Array i64 16) (make-array i64 16)] [s : i64 9]
@@ -22554,9 +22482,9 @@ _tl_start:
       (test.assert-i64-eq
         u.fn-fallbacks.len
         0
-        "scalar SPMD helpers and their callers have zero MIR fallbacks")
+        "a scalar loop and its helper have zero MIR fallbacks")
       (test.assert-true
-        (>= (unit-fn-frame (& u) "_tl_f") 0)
+        (>= (unit-fn-frame (& u) "nine") 0)
         "the helper stays out of line")
       (match (mir_print.mir-object-unit-verify-print-parity
         (& u)
@@ -22568,7 +22496,7 @@ _tl_start:
         (be_state.compiler-backend-target-coff? target)
         (test.assert-true
           (string.eq (& (link-run-object (& obj.bytes))) (pick-run "42|"))
-          "scalar SPMD helper calls pass every argument")))))
+          "a scalar loop passes its helper every argument")))))
 
 ;; C392: a Win64 SSE2 kernel homing vectors in callee-saved XMM6..13 saves each
 ;; at `xmm-save-off + 16i(%rsp)` in XMM order, restores it from that %rsp slot
@@ -23284,23 +23212,6 @@ entry:
       1
       "a float division keeps its divsd")))
 
-;; -O0 drops an empty block nothing names.
-(test
-  mir-o0-drops-unreferenced-empty-blocks
-  (cbi.compiler-builtin-initialize-for-parse!)
-  (let
-    [text
-      "function @empty_dead(x=%0:i64) -> i64 vars 2 {
-entry:
-  return %0
-dead:
-}"]
-    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 0 true)]
-    [printed (mir_print.mir-object-unit-print-asm (& u))]
-    (test.assert-true
-      (>= (fn-asm-count (& printed) "empty_dead" "ret") 1)
-      "an unreferenced empty block is dropped and the function lowers via MIR")))
-
 ;; Asserts that no function of `src` leaves typed MIR on either target at any
 ;; level.
 (define (assert-all-mir [src : (& str)] [what : (& str)]) : unit
@@ -23325,6 +23236,21 @@ dead:
               (string.copy (& fb.symbol))
               " "
               (string.copy (& fb.reason)))))))))
+
+;; The join after an if or match whose arms all leave is unreachable; at -O0
+;; too no block of it is left for the backend.
+(test
+  mir-joins-nothing-reaches-lower
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (assert-all-mir
+    (&
+      "(defenum Pick (A) (B i64))
+(define (by-if [n : i64]) (:cold) : i64
+  (begin (if (> n 3) (return 1) (return 2)) 3))
+(define (by-match [p : Pick]) (:cold) : i64
+  (begin (match p [(A) (return 4)] [(B n) (return n)]) 5))
+(define (main) : i64 (+ (by-if 5) (+ (by-match (A)) (by-match (B 6)))))")
+    "leaving arms"))
 
 (test
   mir-unit-values-lower
