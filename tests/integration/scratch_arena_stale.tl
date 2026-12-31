@@ -35,5 +35,9 @@
           unit]
         [(= mode '7')
           (tl_array_zero (cast (ptr-addr-of (array-ref buffer 0)) : i64) 128)]
+        ;; The compiler emits this one inline.
+        [(= mode '8')
+          (tls-current-arena)
+          unit]
         [else unit]))
     42))

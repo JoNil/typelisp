@@ -316,6 +316,25 @@
       [others (contended? (- threads 1))]
       (and (= (joined spawned) 0) others))))
 
+;; `tls-current-arena` reads the header inline: 0 with no arena, else the root,
+;; also after growth.
+(define (inline-current?) : bool
+  (use! 0)
+  (let
+    [ok (= (tls-current-arena) 0)]
+    [shared (arena.tl_arena_make_atomic)]
+    [grown (arena.tl_arena_make)]
+    (for [handle (array shared grown)]
+      (use! handle)
+      (unless (= (tls-current-arena) handle) (set! ok false))
+      (for [k (iterator.range 0 70)]
+        (unsafe
+          (tl_alloc 1048576)))
+      (unless (= (tls-current-arena) handle) (set! ok false))
+      (use! 0)
+      (destroy! handle))
+    ok))
+
 (define (poisoned-released?) : bool
   (empty-slot!)
   (tl_arena_poison_enable)
@@ -336,8 +355,9 @@
     [(not (destroyed-elsewhere?)) 8]
     [(not (contended? 8)) 9]
     [(not (releases-other-size?)) 10]
+    [(not (inline-current?)) 11]
     ;; Last, because poison stays on.
-    [(not (poisoned-released?)) 11]
+    [(not (poisoned-released?)) 12]
     [else 42]))
 
 (define (main) : i64

@@ -999,18 +999,11 @@
           [(= cc 1) "cpuid"]
           [(= cc 2) "xgetbv"]
           [(= cc 3)
-            (let
-              [win64? : bool (!= (bit-and flags 1) 0)]
-              [null-sym : String
-                (if (!= (bit-and flags 2) 0)
-                  "__tl_null_arena"
-                  ".L_tl_null_arena")]
-              (str_cat.str-cat
-                (if win64?
-                  "movq %gs:0x28, %rax\n    testb $16, 48(%rax)\n    cmovnzq "
-                  "movq %fs:tl_current_arena@tpoff, %rax\n    testb $16, 48(%rax)\n    cmovnzq ")
-                null-sym
-                "(%rip), %rax"))]
+            (str_cat.str-cat
+              (if (!= (bit-and flags 1) 0)
+                "movq %gs:0x28, %rax"
+                "movq %fs:tl_current_arena@tpoff, %rax")
+              "\n    testb $16, 48(%rax)\n    cmovzq 40(%rax), %rax\n    movq 40(%rax), %rax")]
           [(= cc 4)
             (let
               [win64? : bool (!= (bit-and flags 1) 0)]

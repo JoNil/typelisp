@@ -675,9 +675,8 @@ tl_startup_profile_process_entry_tick:
 ;; Its flag word carries the shared bit (1), so an inline fast path, which tests
 ;; only that bit, takes its slow path, and the null bit (16), by which runtime
 ;; readers tell it from a real arena. Its current-segment word (56) is 0, which
-;; no real arena has. `tl_arena_current` reports it as 0, by a conditional move
-;; from its zero first word, and `tl_arena_set` stores it for 0, so arena
-;; handles keep 0 for "none". Every thread installs it before its first
+;; no real arena has. `tl_arena_current` reports it as 0, its root word (40), and
+;; `tl_arena_set` stores it for 0, so arena handles keep 0 for "none". Every thread installs it before its first
 ;; allocation, so no reader tests for 0; allocators test the null bit only on
 ;; the shared-arena branch the shared bit already sent them to.
 (define (compiler-backend-runtime-null-arena-data [in-bss : bool]) : String
