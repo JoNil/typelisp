@@ -9834,13 +9834,7 @@
       (match (compiler-load-fetched-source
         (& (compiler-load-session-invocation-paths-ref state))
         (& dictionary))
-        [(Untracked)
-          (when
-            (compiler-load-session-state-disk-observer-active? state)
-            (compiler-load-session-state-disk-observer-note-absent!
-              state
-              (& dictionary)))
-          (OkIoString "")]
+        [(Untracked) (OkIoString "")]
         [(Tracked _)
           (compiler-load-session-state-try-read-source-text
             state

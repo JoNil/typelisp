@@ -9326,7 +9326,7 @@
           [(Err _) (sem.compiler-semantic-source-index-empty)]))]))
 
 (defenum LspWorkspaceDiskState
-  (LspWorkspaceDiskReadable String i64 i64)
+  (LspWorkspaceDiskReadable i64 i64)
   (LspWorkspaceDiskAbsent)
   (LspWorkspaceDiskUnreadable))
 
@@ -9338,7 +9338,7 @@
         [text : String (byte_buf.to-string contents)]
         [fp : i64 (lsp-workspace-semantic-source-fingerprint (& text))]
         [n : i64 (string.string-length (& text))]
-        (LspWorkspaceDiskReadable text fp n))]
+        (LspWorkspaceDiskReadable fp n))]
     [(ErrIoBytes _)
       (match (io.try-file-exists? path)
         [(OkIoBool false) LspWorkspaceDiskAbsent]
@@ -9576,7 +9576,7 @@
                           (& (array-ref cache.slots cache-index))]
                         (with-scratch
                           (match (lsp-workspace-disk-probe (& source.path))
-                            [(LspWorkspaceDiskReadable _ fp n)
+                            [(LspWorkspaceDiskReadable fp n)
                               (not
                                 (and
                                   (= n entry.source-len)
@@ -9936,7 +9936,7 @@
                             (&
                               (array-ref state.semantic-cache.slots cache-index))]
                           (match (lsp-workspace-disk-probe (& source.path))
-                            [(LspWorkspaceDiskReadable _ fp n)
+                            [(LspWorkspaceDiskReadable fp n)
                               (if (and
                                 (= n entry.source-len)
                                 (= fp entry.source-fingerprint))
@@ -10038,7 +10038,7 @@
                         ;; 0 matches, 1 refreshable, 2 unreadable
                         (with-scratch
                           (match (lsp-workspace-disk-probe (& source.path))
-                            [(LspWorkspaceDiskReadable _ fp n)
+                            [(LspWorkspaceDiskReadable fp n)
                               (if (and
                                 (= n entry.source-len)
                                 (= fp entry.source-fingerprint))
