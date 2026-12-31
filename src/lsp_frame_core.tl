@@ -9536,58 +9536,64 @@
                 (+= prune-index 1)
                 (lsp-workspace-semantic-cache-remove-index! cache prune-index)))
             (lsp-workspace-semantic-cache-remove-index! cache prune-index)))))
-    (for [source-index
-      (iterator.range 0 (lsp-workspace-sources-len (& workspace.sources)))]
-      (let
-        [source : lvf.LspWorkspaceSource
-          (lsp-workspace-sources-get (& workspace.sources) source-index)]
-        (unless
-          source.overlay
-          (if source.absent
-            (let
-              [returned? : bool
-                (with-scratch
-                  (match (io.try-file-exists? (& source.path))
-                    [(OkIoBool false) false]
-                    [_ true]))]
-              (when
-                returned?
-                (compiler_load.compiler-load-program-cache-evict-path!
-                  (& source.path))
-                (lsp-workspace-semantic-cache-invalidate-path!
-                  cache
-                  (& source.path))
-                (lsp-workspace-index-refresh-path!
-                  workspace
-                  docs
-                  (& source.path)
-                  false)))
-            (let
-              [cache-index : i64
-                (lsp-workspace-semantic-cache-find-uri cache (& source.uri))]
-              (when
-                (>= cache-index 0)
-                (let
-                  [stale? : bool
-                    (let
-                      [entry : (& cache lvf.LspWorkspaceSemanticCacheEntry)
-                        (& (array-ref cache.slots cache-index))]
-                      (with-scratch
-                        (match (lsp-workspace-disk-probe (& source.path))
-                          [(LspWorkspaceDiskReadable _ fp n)
-                            (not
-                              (and
-                                (= n entry.source-len)
-                                (= fp entry.source-fingerprint)))]
-                          [(LspWorkspaceDiskAbsent) true]
-                          [(LspWorkspaceDiskUnreadable) (>= entry.source-len 0)])))]
-                  (when
-                    stale?
-                    (compiler_load.compiler-load-program-cache-evict-path!
-                      (& source.path))
-                    (lsp-workspace-semantic-cache-invalidate-path!
-                      cache
-                      (& source.path))))))))))
+    (let
+      [source-index : i64 0]
+      (while (< source-index (lsp-workspace-sources-len (& workspace.sources)))
+        (let
+          [len-before : i64 (lsp-workspace-sources-len (& workspace.sources))]
+          [source : lvf.LspWorkspaceSource
+            (lsp-workspace-sources-get (& workspace.sources) source-index)]
+          (unless
+            source.overlay
+            (if source.absent
+              (let
+                [returned? : bool
+                  (with-scratch
+                    (match (io.try-file-exists? (& source.path))
+                      [(OkIoBool false) false]
+                      [_ true]))]
+                (when
+                  returned?
+                  (compiler_load.compiler-load-program-cache-evict-path!
+                    (& source.path))
+                  (lsp-workspace-semantic-cache-invalidate-path!
+                    cache
+                    (& source.path))
+                  (lsp-workspace-index-refresh-path!
+                    workspace
+                    docs
+                    (& source.path)
+                    false)))
+              (let
+                [cache-index : i64
+                  (lsp-workspace-semantic-cache-find-uri cache (& source.uri))]
+                (when
+                  (>= cache-index 0)
+                  (let
+                    [stale? : bool
+                      (let
+                        [entry : (& cache lvf.LspWorkspaceSemanticCacheEntry)
+                          (& (array-ref cache.slots cache-index))]
+                        (with-scratch
+                          (match (lsp-workspace-disk-probe (& source.path))
+                            [(LspWorkspaceDiskReadable _ fp n)
+                              (not
+                                (and
+                                  (= n entry.source-len)
+                                  (= fp entry.source-fingerprint)))]
+                            [(LspWorkspaceDiskAbsent) true]
+                            [(LspWorkspaceDiskUnreadable)
+                              (>= entry.source-len 0)])))]
+                    (when
+                      stale?
+                      (compiler_load.compiler-load-program-cache-evict-path!
+                        (& source.path))
+                      (lsp-workspace-semantic-cache-invalidate-path!
+                        cache
+                        (& source.path))))))))
+          (unless
+            (< (lsp-workspace-sources-len (& workspace.sources)) len-before)
+            (+= source-index 1)))))
     (when
       (<
         (array-length cache.slots)
@@ -10928,6 +10934,27 @@
                         (lvf.lsp-decl-entry-clone decl)))))))))))
     results))
 
+(define (lsp-workspace-index-refresh-unavailable!
+  [index : (&mut index lvf.LspWorkspaceIndex)]
+  [existing : i64]
+  [normalized : (& str)])
+  (:cold) : unit
+  (when
+    (>= existing 0)
+    (let
+      [confirmed-absent? : bool
+        (match (io.try-file-exists? normalized)
+          [(OkIoBool false) true]
+          [_ false])]
+      (if confirmed-absent?
+        (lsp-workspace-sources-remove-index! (&mut index.sources) existing)
+        (lsp-workspace-sources-set!
+          (&mut index.sources)
+          existing
+          (lsp-workspace-source-mark-absent
+            (lsp-workspace-sources-get (& index.sources) existing)
+            false))))))
+
 (define (lsp-workspace-index-refresh-path!
   [index : (&mut index lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)]
@@ -10977,32 +11004,14 @@
                       text
                       false))]
                 [(ErrIoBytes _)
-                  (when
-                    (>= existing 0)
-                    (let
-                      [confirmed-absent? : bool
-                        (match (io.try-file-exists? (& normalized))
-                          [(OkIoBool false) true]
-                          [_ false])]
-                      (lsp-workspace-sources-set!
-                        (&mut index.sources)
-                        existing
-                        (lsp-workspace-source-mark-absent
-                          (lsp-workspace-sources-get (& index.sources) existing)
-                          confirmed-absent?))))])
-              (when
-                (>= existing 0)
-                (let
-                  [confirmed-absent? : bool
-                    (match (io.try-file-exists? (& normalized))
-                      [(OkIoBool false) true]
-                      [_ false])]
-                  (lsp-workspace-sources-set!
-                    (&mut index.sources)
+                  (lsp-workspace-index-refresh-unavailable!
+                    index
                     existing
-                    (lsp-workspace-source-mark-absent
-                      (lsp-workspace-sources-get (& index.sources) existing)
-                      confirmed-absent?)))))])))))
+                    (& normalized))])
+              (lsp-workspace-index-refresh-unavailable!
+                index
+                existing
+                (& normalized)))])))))
 
 (define (lsp-workspace-index-refresh-documents!
   [index : (&mut index lvf.LspWorkspaceIndex)]
