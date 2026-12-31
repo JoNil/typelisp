@@ -372,10 +372,7 @@
         1234567892)
       14]
     [(!=
-        (digits
-          (forward-variadic-stored-floats 4 (Floats 2.0 3.0) 1.0)
-          1
-          10)
+        (digits (forward-variadic-stored-floats 4 (Floats 2.0 3.0) 1.0) 1 10)
         1234)
       15]
     [(!= (call-tail (cast 2.0 : f32) 3 1.0) 123) 16]
