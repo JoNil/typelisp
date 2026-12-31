@@ -2396,7 +2396,7 @@
             (test.assert-true
               (string.contains
                 (& printed)
-                "    movq %gs:0x28, %rax\n    testb $16, 48(%rax)\n    cmovnzq .L_tl_null_arena(%rip), %rax\n")
+                "    movq %gs:0x28, %rax\n    testb $16, 48(%rax)\n    cmovzq 40(%rax), %rax\n    movq 40(%rax), %rax\n")
               "Win64 TLS load prints exact %gs:0x28 local-runtime sequence")
             (test.assert-true
               (string.contains
@@ -2407,7 +2407,7 @@
             (test.assert-true
               (string.contains
                 (& printed)
-                "    movq %fs:tl_current_arena@tpoff, %rax\n    testb $16, 48(%rax)\n    cmovnzq .L_tl_null_arena(%rip), %rax\n")
+                "    movq %fs:tl_current_arena@tpoff, %rax\n    testb $16, 48(%rax)\n    cmovzq 40(%rax), %rax\n    movq 40(%rax), %rax\n")
               "Linux TLS load prints exact @tpoff local-runtime sequence")
             (test.assert-true
               (string.contains
