@@ -1588,10 +1588,10 @@
         [(No) false])
       "lower-wrapped-expr-location preserves the outer ReSpan view span")
     (test.assert-true
-      (match (ast.ast-expr-canonical-span outer)
+      (match (ast.ast-expr-view-span inner)
         [(Some span) (ast.ast-source-span-eq? span inner-span)]
         [(No) false])
-      "canonical span stays on the inner source span")
+      "the inner node keeps its own span")
     (test.assert-true
       (match (lower.lower-expr-id-location pools path-id macro-respan)
         [(Some location)
@@ -17436,13 +17436,13 @@
       (lower.CompilerLowerMode.LinuxScalar)
       "lower: unsupported linux-x86_64 internal aggregate ABI for (Array u8 0); tuple/fixed-array parameters and returns require a non-zero finite inline layout"
       2
-      4)
+      3)
     (compiler-lower-mode-diagnostic-ok?
       (compiler-lower-internal-zero-array-indirect-call-source)
       (lower.CompilerLowerMode.WindowsScalar)
       "lower: unsupported windows-x86_64 internal aggregate ABI for (Array u8 0); tuple/fixed-array parameters and returns require a non-zero finite inline layout"
       2
-      4)))
+      3)))
 
 (define (compiler-lower-internal-direct-tail-structural-param-shape-ok?) : bool
   (match (lower-test-functions

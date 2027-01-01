@@ -30,7 +30,7 @@
 ;; template is identified by its module and name, and its instances take its
 ;; place, in its module (#8597).
 (defenum SpecTemplate
-  (Item i64 i64 i64 ast.AstParamList ast.AstType ast.AstExpr bool))
+  (Item i64 i64 i64 ast.AstParamList ast.AstType i64 bool))
 
 ;; Templates are collected once per program and then only counted and indexed,
 ;; so the collection is one contiguous buffer plus a live count.
@@ -297,6 +297,16 @@
   [owner : (& owner SpecOwnerContext)]
   [node : (& ast.AstExpr)]) : i64
   (ast.ast-node-pool-context-expr-push-borrowed (& owner.pools) node))
+
+;: `next`, which replaces node `like` when it is another node, at the span
+;: `like` shows.
+(define (spec-owner-rebuilt-expr
+  [owner : (& owner SpecOwnerContext)]
+  [like : i64]
+  [next : i64]) : i64
+  (if (= next like)
+    next
+    (ast.ast-expr-spanned-like-with-pools (& owner.pools) like next)))
 
 (define (spec-owner-type-push
   [owner : (& owner SpecOwnerContext)]
@@ -740,10 +750,6 @@
   (Keep)
   (Some ast.AstDecl))
 
-(defenum SpecMaybeSourceSpan
-  (None)
-  (Some ast.AstSourceSpan))
-
 (defenum ResultSpecProgram
   (:must-use)
   (Ok ast.AstProgram)
@@ -817,55 +823,48 @@
 
 (define (spec-diagnostic-at-expr
   [kind : cdiag.CompilerEmissionKind]
-  [expr : (& ast.AstExpr)]
+  [pools : (& pools ast.AstNodePoolContext)]
+  [id : i64]
   [message : String])
   (:cold) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-emission
     kind
-    (match expr
-      [(Spanned _ span)
-        (cdiag.compiler-diagnostic-from-ast-span "" span message)]
-      [_ (cdiag.compiler-diagnostic-at-start "" message)])))
+    (match (ast.ast-node-pool-context-expr-view-span pools id)
+      [(Some span) (cdiag.compiler-diagnostic-from-ast-span "" span message)]
+      [(No) (cdiag.compiler-diagnostic-at-start "" message)])))
 
 (define (spec-expr-maybe-span-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [expr : (& ast.AstExpr)]) : SpecMaybeSourceSpan
-  (match expr
-    [(Spanned _ span) (Some span)]
-    [(or (Unary _ inner) (Ann inner _) (Cast inner _) (Borrow _ _ inner))
-      (spec-expr-maybe-span-with-owner
-        owner
-        (& (spec-owner-expr-get owner inner)))]
-    [_ (None)]))
-
-(define (spec-expr-list-maybe-span-at-with-owner
-  [owner : (& owner SpecOwnerContext)]
-  [exprs : (& exprs ast.AstExprList)]) : SpecMaybeSourceSpan
-  (for [index (iterator.range 0 (ast.ast-expr-list-len exprs))]
-    (match (spec-expr-maybe-span-with-owner
-      owner
-      (& (spec-owner-expr-get owner (ast.ast-expr-list-get exprs index 0))))
-      [(Some span) (return (Some span))]
-      [(None) unit]))
-  (None))
+  [id : i64]) : ast.AstMaybeSourceSpan
+  (match (ast.ast-node-pool-context-expr-direct-span (& owner.pools) id)
+    [(Some span) (Some span)]
+    [(No)
+      (match (spec-owner-expr-get owner id)
+        [(or (Unary _ inner) (Ann inner _) (Cast inner _) (Borrow _ _ inner))
+          (spec-expr-maybe-span-with-owner owner inner)]
+        [_ (No)])]))
 
 (define (spec-expr-list-maybe-span-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [exprs : (& ast.AstExprList)]) : SpecMaybeSourceSpan
-  (spec-expr-list-maybe-span-at-with-owner owner exprs))
+  [exprs : (& exprs ast.AstExprList)]) : ast.AstMaybeSourceSpan
+  (for [index (iterator.range 0 (ast.ast-expr-list-len exprs))]
+    (match (spec-expr-maybe-span-with-owner
+      owner
+      (ast.ast-expr-list-get exprs index 0))
+      [(Some span) (return (Some span))]
+      [(No) unit]))
+  (No))
 
 (define (spec-decl-maybe-span-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [decl : (& ast.AstDecl)]) : SpecMaybeSourceSpan
+  [decl : (& ast.AstDecl)]) : ast.AstMaybeSourceSpan
   (match decl
     [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (DefMacro _ _ _ _ body))
-      (spec-expr-maybe-span-with-owner
-        owner
-        (& (spec-owner-expr-get owner body)))]
+      (spec-expr-maybe-span-with-owner owner body)]
     [(Test _ _ _ span) (Some span)]
     [(Unsafe inner-box)
       (spec-decl-maybe-span-with-owner owner (& (deref inner-box)))]
-    [_ (None)]))
+    [_ (No)]))
 
 (define (spec-generated-origin-diagnostic-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -875,10 +874,10 @@
   (:cold) : cdiag.CompilerDiagnostic
   (match (spec-decl-maybe-span-with-owner owner template)
     [(Some span) (cdiag.compiler-diagnostic-from-ast-span "" span message)]
-    [(None)
+    [(No)
       (match (spec-expr-list-maybe-span-with-owner owner args)
         [(Some span) (cdiag.compiler-diagnostic-from-ast-span "" span message)]
-        [(None) (cdiag.compiler-diagnostic-at-start "" message)])]))
+        [(No) (cdiag.compiler-diagnostic-at-start "" message)])]))
 
 (define (spec-generated-context-diagnostic-with-owner
   [_owner : (& _owner SpecOwnerContext)]
@@ -1257,14 +1256,7 @@
 (define (spec-template-clone [template : (& template SpecTemplate)]) : SpecTemplate
   (match template
     [(Item order module name params ret body cold?)
-      (Item
-        order
-        module
-        name
-        (ast.clone-ast-param-list params)
-        ret
-        (ast.ast-expr-clone-node body)
-        cold?)]))
+      (Item order module name (ast.clone-ast-param-list params) ret body cold?)]))
 
 (define (spec-template-list-clone [templates : (& templates SpecTemplateList)]) : SpecTemplateList
   (let
@@ -1471,9 +1463,7 @@
 ;; Every function with comptime parameters, in program order, with the module
 ;; its position after the program's module markers gives it. The rewrite drops
 ;; exactly these declarations, in the same order.
-(define (spec-collect-templates-with-pools
-  [pools : ast.AstNodePoolContext]
-  [decls : (& ast.AstDeclList)]) : SpecTemplateList
+(define (spec-collect-templates [decls : (& ast.AstDeclList)]) : SpecTemplateList
   (let
     [out : SpecTemplateList (spec-template-list-new)]
     [module : i64 cbi.compiler-builtin-id-fix-empty]
@@ -1496,7 +1486,7 @@
                   name
                   (ast.clone-ast-param-list params)
                   ret
-                  (ast.ast-node-pool-context-expr-get pools body-box)
+                  body-box
                   (ast.ast-decl-meta-cold? decl-meta))))]
           [_ unit])))
     out))
@@ -2531,8 +2521,7 @@
     (Ok "none" fuel)
     (let
       [head-id : i64 (ast.ast-expr-list-get exprs index 0)]
-      [head-expr : ast.AstExpr (spec-owner-expr-get owner head-id)]
-      (match (ctfe.compiler-ctfe-eval (& head-expr) env fuel)
+      (match (ctfe.compiler-ctfe-eval-id head-id env fuel)
         [(Ok value head-fuel)
           (match value
             [(String text _)
@@ -2564,7 +2553,8 @@
                 (box
                   (spec-diagnostic-at-expr
                     (GeneratedIdentity)
-                    (& head-expr)
+                    (& owner.pools)
+                    head-id
                     "generated-decl: key expression must evaluate to String")))])]
         [(Err diag) (Err diag)]))))
 
@@ -3424,7 +3414,7 @@
   [owner : (& owner SpecOwnerContext)]
   [value : (& ctfe.CompilerCtfeValue)]
   [ty : (& ast.AstType)]
-  [origin : (& ast.AstExpr)]) : ResultSpecSubExpr
+  [origin : i64]) : ResultSpecSubExpr
   (match value
     ;; At the parameter's type, as lowering spells a comptime value.
     [(or (I64 _) (F64 _) (F32 _) (Bool _) (Char _) (Unit))
@@ -3437,6 +3427,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time String value into runtime expression")))]
     [(Type ty)
@@ -3444,6 +3435,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             (str_cat.str-cat
               "cannot substitute compile-time type value "
@@ -3454,6 +3446,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time Expr value into runtime expression")))]
     [(or (ExprList _) (CapturedExprList _ _))
@@ -3461,6 +3454,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time ExprList value into runtime expression")))]
     [(or (ExprClause _) (CapturedExprClause _ _))
@@ -3468,6 +3462,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time ExprClause value into runtime expression")))]
     [(or (ExprClauseList _) (CapturedExprClauseList _ _))
@@ -3475,6 +3470,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time ExprClauseList value into runtime expression")))]
     [(ExprBindingClause _)
@@ -3482,6 +3478,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time ExprBindingClause value into runtime expression")))]
     [(ExprBindingClauseList _)
@@ -3489,6 +3486,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time ExprBindingClauseList value into runtime expression")))]
     [(Pattern _)
@@ -3496,6 +3494,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time Pattern value into runtime expression")))]
     [(PatternList _)
@@ -3503,6 +3502,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time PatternList value into runtime expression")))]
     [(MatchArm _)
@@ -3510,6 +3510,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time MatchArm value into runtime expression")))]
     [(MatchArmList _)
@@ -3517,6 +3518,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time MatchArmList value into runtime expression")))]
     [(LetBinding _)
@@ -3524,6 +3526,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time LetBinding value into runtime expression")))]
     [(LetBindingList _)
@@ -3531,6 +3534,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time LetBindingList value into runtime expression")))]
     [(TypeInfo _)
@@ -3538,6 +3542,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time TypeInfo value into runtime expression")))]
     [(TypeInfoBox _)
@@ -3545,6 +3550,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time TypeInfo box value into runtime expression")))]
     [(TypeInfoList _)
@@ -3552,6 +3558,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time TypeInfoList value into runtime expression")))]
     [(TypeField _ _)
@@ -3559,6 +3566,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time TypeField value into runtime expression")))]
     [(TypeFieldList _)
@@ -3566,6 +3574,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time TypeFieldList value into runtime expression")))]
     [(TypeVariantPayload _)
@@ -3573,6 +3582,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time TypeVariantPayload value into runtime expression")))]
     [(TypeVariantPayloadList _)
@@ -3580,6 +3590,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time TypeVariantPayloadList value into runtime expression")))]
     [(TypeVariant _ _)
@@ -3587,6 +3598,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time TypeVariant value into runtime expression")))]
     [(TypeVariantList _)
@@ -3594,6 +3606,7 @@
         (box
           (spec-diagnostic-at-expr
             (RuntimeSubstitution)
+            (& owner.pools)
             origin
             "cannot substitute compile-time TypeVariantList value into runtime expression")))]))
 
@@ -3765,7 +3778,6 @@
     [else
       (let
         [arg-id : i64 (ast.ast-expr-list-get args index 0)]
-        [arg : ast.AstExpr (spec-state-expr-get state arg-id)]
         (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
           [(Param param-name param-ty is-comptime)
             (if is-comptime
@@ -3817,7 +3829,8 @@
                       (box
                         (spec-diagnostic-at-expr
                           (SpecializationArgument)
-                          (& arg)
+                          (& (spec-state-pools state))
+                          arg-id
                           (str_cat.str-cat
                             what
                             " must be a type value such as `(type i64)`"))))))
@@ -3899,7 +3912,7 @@
         (when (= types.len 0) (return (Keep)))
         (match (spec-substitute-expr-with-owner
           owner
-          (& (spec-owner-expr-get owner body))
+          body
           (& (SpecSubst types (spec-value-subst-new))))
           [(Ok owned-body)
             (Some
@@ -4183,6 +4196,14 @@
   [state : (&mut state SpecState)]
   [expr-id : i64]) : ResultSpecSubExpr
   (let
+    [next : i64 (try (spec-rewrite-node templates state expr-id))]
+    (Ok (spec-owner-rebuilt-expr (& state.pools) expr-id next))))
+
+(define (spec-rewrite-node
+  [templates : (& templates SpecTemplateEnv)]
+  [state : (&mut state SpecState)]
+  [expr-id : i64]) : ResultSpecSubExpr
+  (let
     [expr : ast.AstExpr (spec-state-expr-get state expr-id)]
     [p : ast.AstNodePoolContext (spec-state-pools state)]
     (match (& expr)
@@ -4411,37 +4432,20 @@
   [diag : (Box cdiag.CompilerDiagnostic)]) : unit
   (unless (spec-subst-holding? held) (set! (deref held) (Held diag))))
 
-(define (spec-substitute-keep-or-push
-  [owner : (& owner SpecOwnerContext)]
-  [expr-id : i64]
-  [expr : (& ast.AstExpr)]) : i64
-  (if (>= expr-id 0)
-    expr-id
-    (spec-owner-expr-push owner expr)))
-
-(define (spec-substitute-expr-load
-  [owner : (& owner SpecOwnerContext)]
-  [expr-id : i64]
-  [expr : (& ast.AstExpr)]) : ast.AstExpr
-  (if (>= expr-id 0)
-    (spec-owner-expr-get owner expr-id)
-    (ast.ast-expr-clone-node expr)))
-
-;: Applies a specialization's type and value bindings to `expr` in one walk
+;: Applies a specialization's type and value bindings to `expr-id` in one walk
 ;: that rebuilds each node once. A type failure ends the walk. A value failure
 ;: is held while the walk goes on checking types, because a type failure
 ;: anywhere in the body outranks it: these were once two passes, types over the
 ;: whole body first.
 (define (spec-substitute-expr-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [expr : (& ast.AstExpr)]
+  [expr-id : i64]
   [subs : (& subs SpecSubst)]) : ResultSpecSubExpr
   (let
     [walk : SpecSubstWalk
       (SpecSubstWalk (None) (ast.ast-expr-child-list-with-capacity 16))]
     [rewritten : i64
-      (try
-        (spec-substitute-walk-node-with-owner owner subs (&mut walk) -1 expr))]
+      (try (spec-substitute-walk-with-owner owner subs (&mut walk) expr-id))]
     (match walk.held
       [(None) (Ok rewritten)]
       [(Held diag) (Err diag)])))
@@ -4449,7 +4453,6 @@
 (define (spec-substitute-walk-resource-with-owner
   [owner : (& owner SpecOwnerContext)]
   [expr-id : i64]
-  [expr : (& expr ast.AstExpr)]
   [bindings : (& bindings ast.AstResourceBindingList)]
   [body : (& body ast.AstExprList)]
   [subs : (& subs SpecSubst)]
@@ -4515,7 +4518,7 @@
                     (if ich
                       bout
                       (ast.clone-ast-expr-list body))))))))
-        (Ok (spec-substitute-keep-or-push owner expr-id expr))))))
+        (Ok expr-id)))))
 
 (define (spec-substitute-type-step
   [owner : (& owner SpecOwnerContext)]
@@ -4541,12 +4544,13 @@
   [owner : (& owner SpecOwnerContext)]
   [subs : (& subs SpecSubst)]
   [walk : (&mut walk SpecSubstWalk)]
-  [expr-id : i64]
-  [expr : (& ast.AstExpr)]
-  [expr-view : ast.AstExpr]) : ResultSpecSubExpr
+  [expr-id : i64]) : ResultSpecSubExpr
   (let
+    [expr : ast.AstExpr (spec-owner-expr-get owner expr-id)]
     [start : i64 walk.scratch.len]
-    (ast.ast-expr-children-into! expr-view (&mut walk.scratch))
+    (ast.ast-expr-children-into!
+      (spec-owner-expr-get owner expr-id)
+      (&mut walk.scratch))
     (let
       [end : i64 walk.scratch.len]
       [ch : bool false]
@@ -4564,7 +4568,7 @@
                   (spec-binder-scope-child
                     owner
                     (SpecBinderScope.Subst (deref subs))
-                    expr
+                    (& expr)
                     cid)))
               walk
               cid)
@@ -4611,10 +4615,10 @@
               owner
               (&
                 (ast.ast-expr-with-children-from!
-                  (spec-substitute-expr-load owner expr-id expr)
+                  (spec-owner-expr-get owner expr-id)
                   (&mut walk.scratch)
                   start)))
-            (spec-substitute-keep-or-push owner expr-id expr))]
+            expr-id)]
         (ast.ast-expr-child-list-truncate! (&mut walk.scratch) start)
         (Ok out)))))
 
@@ -4624,6 +4628,16 @@
 ;; names included, stays a type name. A fixed array's length is the one value
 ;; operand and takes the ordinary substitution. Unchanged nodes keep their id.
 (define (spec-substitute-type-expr-with-owner
+  [owner : (& owner SpecOwnerContext)]
+  [subs : (& subs SpecSubst)]
+  [walk : (&mut walk SpecSubstWalk)]
+  [expr-id : i64]) : ResultSpecSubExpr
+  (let
+    [next : i64
+      (try (spec-substitute-type-node-with-owner owner subs walk expr-id))]
+    (Ok (spec-owner-rebuilt-expr owner expr-id next))))
+
+(define (spec-substitute-type-node-with-owner
   [owner : (& owner SpecOwnerContext)]
   [subs : (& subs SpecSubst)]
   [walk : (&mut walk SpecSubstWalk)]
@@ -4676,7 +4690,7 @@
                             owner
                             (& (spec-value-subst-value (& subs.values) id))
                             (& (spec-value-subst-type (& subs.values) id))
-                            (& expr)))]
+                            arg))]
                       [(None)
                         (spec-substitute-walk-with-owner owner subs walk arg)])
                     (spec-substitute-type-expr-with-owner owner subs walk arg)))]
@@ -4714,19 +4728,17 @@
   [walk : (&mut walk SpecSubstWalk)]
   [expr-id : i64]) : ResultSpecSubExpr
   (let
-    [expr : ast.AstExpr (spec-owner-expr-get owner expr-id)]
-    (spec-substitute-walk-node-with-owner owner subs walk expr-id (& expr))))
+    [next : i64 (try (spec-substitute-node-with-owner owner subs walk expr-id))]
+    (Ok (spec-owner-rebuilt-expr owner expr-id next))))
 
-(define (spec-substitute-walk-node-with-owner
+(define (spec-substitute-node-with-owner
   [owner : (& owner SpecOwnerContext)]
   [subs : (& subs SpecSubst)]
   [walk : (&mut walk SpecSubstWalk)]
-  [expr-id : i64]
-  [expr : (& ast.AstExpr)]) : ResultSpecSubExpr
+  [expr-id : i64]) : ResultSpecSubExpr
   (let
-    [expr-view : ast.AstExpr (spec-substitute-expr-load owner expr-id expr)]
     [p : ast.AstNodePoolContext (spec-owner-pools owner)]
-    (match expr-view
+    (match (spec-owner-expr-get owner expr-id)
       [(Var name)
         (match (spec-value-subst-lookup (& subs.values) name)
           [(Some _)
@@ -4739,7 +4751,8 @@
                     (box
                       (spec-diagnostic-at-expr
                         (RuntimeSubstitution)
-                        expr
+                        (& owner.pools)
+                        expr-id
                         (str_cat.str-cat
                           "type-valued comptime parameter '"
                           (spec_ci.intern-compat-state-str
@@ -4758,13 +4771,13 @@
                       owner
                       (& val)
                       (& ty)
-                      expr)
+                      expr-id)
                       [(Ok literal)
                         (Ok (ast.ast-expr-ann-with-pools p literal (& ty)))]
                       [(Err diag)
                         (spec-subst-hold-value-failure! (&mut walk.held) diag)
-                        (Ok (spec-substitute-keep-or-push owner expr-id expr))]))]))]
-          [(None) (Ok (spec-substitute-keep-or-push owner expr-id expr))])]
+                        (Ok expr-id)]))]))]
+          [(None) (Ok expr-id)])]
       [(Lambda lambda-box)
         (match (& (__tl-box-place lambda-box))
           [(Lambda params ret body-box)
@@ -4797,7 +4810,7 @@
                       mr
                       ret)
                     mb))
-                (Ok (spec-substitute-keep-or-push owner expr-id expr))))])]
+                (Ok expr-id)))])]
       [(Let let-box)
         (match (& (__tl-box-place let-box))
           [(Let bindings body-box)
@@ -4823,7 +4836,7 @@
                       rb
                       (ast.clone-ast-let-binding-list bindings))
                     rbody))
-                (Ok (spec-substitute-keep-or-push owner expr-id expr))))])]
+                (Ok expr-id)))])]
       ;; A step's expected type is type syntax (#8783); its scopes are
       ;; `spec-binder-scope-child`'s. The slots are walked in their original
       ;; order.
@@ -4838,7 +4851,7 @@
               (spec-binder-scope-child
                 owner
                 (SpecBinderScope.Subst (deref subs))
-                expr
+                (& (spec-owner-expr-get owner expr-id))
                 (ast.ast-for-owned-step-body (& payload))))]
           [msn : i64
             (spec-sub-step
@@ -4882,7 +4895,7 @@
                 met
                 mdn
                 mbody))
-            (Ok (spec-substitute-keep-or-push owner expr-id expr))))]
+            (Ok expr-id)))]
       [(Set name value-box)
         (match (spec-value-subst-lookup (& subs.values) name)
           [(Some _)
@@ -4898,7 +4911,8 @@
                       (box
                         (spec-diagnostic-at-expr
                           (RuntimeSubstitution)
-                          expr
+                          (& owner.pools)
+                          expr-id
                           (str_cat.str-cat
                             "type-valued comptime parameter '"
                             text
@@ -4909,7 +4923,8 @@
                     (box
                       (spec-diagnostic-at-expr
                         (RuntimeSubstitution)
-                        expr
+                        (& owner.pools)
+                        expr-id
                         (str_cat.str-cat
                           "cannot assign to comptime parameter '"
                           text
@@ -4920,7 +4935,7 @@
             (try (spec-substitute-walk-with-owner owner subs walk value-box))]
           (if (!= rewritten value-box)
             (Ok (ast.ast-expr-set-id-with-pools p name rewritten))
-            (Ok (spec-substitute-keep-or-push owner expr-id expr))))]
+            (Ok expr-id)))]
       [(Match match-box)
         (match (& (__tl-box-place match-box))
           [(Match scrutinee-box arms)
@@ -4949,14 +4964,13 @@
                     (if arms-changed?
                       rewritten-arms
                       (ast.clone-ast-match-arm-list arms))))
-                (Ok (spec-substitute-keep-or-push owner expr-id expr))))])]
+                (Ok expr-id)))])]
       [(WithResource wr-box)
         (match (& (__tl-box-place wr-box))
           [(WithResource bindings body)
             (spec-substitute-walk-resource-with-owner
               owner
               expr-id
-              expr
               bindings
               body
               subs
@@ -4974,7 +4988,8 @@
                 (box
                   (spec-diagnostic-at-expr
                     (RuntimeSubstitution)
-                    expr
+                    (& owner.pools)
+                    expr-id
                     (str_cat.str-cat
                       "cannot take address of comptime value parameter '"
                       (spec_ci.intern-compat-state-str
@@ -4987,8 +5002,8 @@
               (try (spec-substitute-walk-with-owner owner subs walk place-box))]
             (if (!= rewritten place-box)
               (Ok (ast.ast-expr-ptr-addr-of-id-with-pools p rewritten))
-              (Ok (spec-substitute-keep-or-push owner expr-id expr)))))]
-      [(Literal _) (Ok (spec-substitute-keep-or-push owner expr-id expr))]
+              (Ok expr-id))))]
+      [(Literal _) (Ok expr-id)]
       ;; The clause `[name : TYPE value]` of a macro call holds type syntax.
       [(BracketClause items)
         (let
@@ -5017,27 +5032,14 @@
           (Ok
             (if ch
               (ast.ast-expr-bracket-clause-with-pools p out)
-              (spec-substitute-keep-or-push owner expr-id expr))))]
+              expr-id)))]
       ;; A borrow of a comptime parameter is not one of its value.
       [(Borrow _ _ _)
         (let
           [scope : SpecSubst (deref subs)]
           (set! scope.values (spec-value-subst-new))
-          (spec-substitute-walk-default-with-owner
-            owner
-            (& scope)
-            walk
-            expr-id
-            expr
-            expr-view))]
-      [_
-        (spec-substitute-walk-default-with-owner
-          owner
-          subs
-          walk
-          expr-id
-          expr
-          expr-view)])))
+          (spec-substitute-walk-default-with-owner owner (& scope) walk expr-id))]
+      [_ (spec-substitute-walk-default-with-owner owner subs walk expr-id)])))
 
 (define (spec-substitute-walk-let-bindings-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -5402,10 +5404,7 @@
         (match (& normalized)
           [(Program decls-box)
             (let
-              [templates : SpecTemplateList
-                (spec-collect-templates-with-pools
-                  (spec-owner-pools owner)
-                  decls-box)]
+              [templates : SpecTemplateList (spec-collect-templates decls-box)]
               ;; The checker starts only when there are templates to rewrite.
               (if (= templates.len 0)
                 (Ok normalized normalized-paths)
@@ -5505,11 +5504,9 @@
     (spec_ci.intern-compat-state-install! intern-state)
     result))
 
-(define (compiler-specialize-needed-with-pools
-  [program : (& ast.AstProgram)]
-  [pools : ast.AstNodePoolContext]) : bool
+(define (compiler-specialize-needed? [program : (& ast.AstProgram)]) : bool
   (match program
     [(Program decls-box)
       (if (gen-decls-needed? decls-box)
         true
-        (> (spec-collect-templates-with-pools pools decls-box).len 0))]))
+        (> (spec-collect-templates decls-box).len 0))]))

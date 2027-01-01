@@ -160,17 +160,13 @@
   (:cold) : ast.AstSourceSpan
   (if (< call-id 0)
     (ast.AstSourceSpan 0 0 0 0)
-    (let
-      [node : ast.AstExpr (ast.ast-node-pool-context-expr-get pools call-id)]
-      (match (& node)
-        [(or (MacroExpansion inner _ _) (Call inner _))
-          (compiler-comptime-call-span pools inner)]
-        [_
-          (match (if (< (ast.ast-expr-ref-span-wrapper-inner (& node)) 0)
-            (ast.AstMaybeSourceSpan.No)
-            (ast.ast-node-pool-context-expr-view-span pools call-id))
-            [(Some span) span]
-            [(No) (ast.AstSourceSpan 0 0 0 0)])]))))
+    (match (ast.ast-node-pool-context-expr-direct-span pools call-id)
+      [(Some span) span]
+      [(No)
+        (match (ast.ast-node-pool-context-expr-get pools call-id)
+          [(or (MacroExpansion inner _ _) (Call inner _))
+            (compiler-comptime-call-span pools inner)]
+          [_ (ast.AstSourceSpan 0 0 0 0)])])))
 
 ;; When the invocation of macro `name-id` whose native row is at the span
 ;; `call-id` has in `path-id` ran native, note it at `span` in `framed-path-id`

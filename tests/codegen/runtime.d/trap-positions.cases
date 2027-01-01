@@ -29,7 +29,7 @@ step generated-panic
 exec "{{dir}}/trap{{exe}}" 3 9
 exit 134
 stdout empty
-stderr match ^tl: (.*[/\\])?trap_positions[.]tl:19:24: panic: boom$
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:19:23: panic: boom$
 step made-node
 exec "{{dir}}/trap{{exe}}" 4 7
 exit 134

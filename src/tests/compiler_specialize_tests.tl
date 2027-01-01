@@ -430,6 +430,7 @@
   [expr : ast.AstExpr]
   [subs : (& subs spec.SpecValueSubst)]) : spec.ResultSpecSubExpr
   (let
+    [expr-id : i64 (ast.ast-node-push expr)]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [intern-state : spec_ci.InternCompatState
       (spec_ci.intern-compat-state-capture-active)]
@@ -442,7 +443,7 @@
     (spec_ci.intern-compat-state-install! intern-state)
     (let
       [result : spec.ResultSpecSubExpr
-        (spec.spec-substitute-expr-with-owner owner (& expr) (& combined))]
+        (spec.spec-substitute-expr-with-owner owner expr-id (& combined))]
       (unsafe
         (ast.ast-node-pool-context-install! pools))
       (spec_ci.intern-compat-state-install! intern-state)
@@ -464,11 +465,6 @@
     (unsafe
       (ast.ast-node-pool-context-install! pools))
     result))
-
-(define (compiler-specialize-needed? [program : (& ast.AstProgram)]) : bool
-  (spec.compiler-specialize-needed-with-pools
-    program
-    (ast.ast-node-pool-context-capture-active)))
 
 (define (compiler-specialize-type-param-ok?) : bool
   (match (parser.parse-ast-source
@@ -559,7 +555,7 @@
           cbi.compiler-builtin-id-fix-x
           (ast.ast-param-list-new)
           (I64)
-          (Literal (ast.ast-lit-int 1))
+          (ast.ast-node-push (Literal (ast.ast-lit-int 1)))
           false))]
     [_second : unit
       (spec.spec-template-list-push
@@ -570,7 +566,7 @@
           cbi.compiler-builtin-id-fix-second
           (ast.ast-param-list-new)
           (I64)
-          (Literal (ast.ast-lit-int 2))
+          (ast.ast-node-push (Literal (ast.ast-lit-int 2)))
           false))]
     [base : spec.SpecTemplateEnv
       (spec.spec-template-env-from-list (& items) (&mut owner) (& decls))]
@@ -1318,7 +1314,7 @@
             cbi.compiler-builtin-id-fix-x
             (ast.ast-param-list-new)
             (I64)
-            (Literal (ast.ast-lit-int 1))
+            (ast.ast-node-push (Literal (ast.ast-lit-int 1)))
             false))
         (spec.spec-template-list-push
           (&mut out)
@@ -1328,7 +1324,7 @@
             cbi.compiler-builtin-id-fix-second
             (ast.ast-param-list-new)
             (Bool)
-            (Literal (Bool true))
+            (ast.ast-node-push (Literal (Bool true)))
             false))
         out)]
     [template-env : spec.SpecTemplateEnv
@@ -1630,7 +1626,7 @@
   (match (compiler-generated-decl-reuse-program)
     [(Ok program)
       (and
-        (compiler-specialize-needed? program)
+        (spec.compiler-specialize-needed? program)
         (match (spec-test-specialize program)
           [(Ok normalized)
             (match normalized

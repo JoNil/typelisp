@@ -5530,9 +5530,7 @@
                                 embedded-stdlib-tlci)
                               (if (and
                                 _capture-templates?
-                                (spec.compiler-specialize-needed-with-pools
-                                  (& expanded)
-                                  pools))
+                                (spec.compiler-specialize-needed? (& expanded)))
                                 (tli-package-specialize
                                   expanded
                                   expanded-paths

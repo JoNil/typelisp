@@ -4058,11 +4058,11 @@
     [(Var name _) (tc.tc-name-id-list-add Nil name)]
     [_ (tc.tc-borrow-check-pattern-bound-names ctx scrutinee-ty pattern)]))
 
-(define (match-body-source-expr-id [body : i64])
+(define (match-body-source-expr-id [ctx : (& ctx tc.TcContext)] [body : i64])
   (:cold) : i64
   (let
     [inner : i64 (ast.ast-expr-span-wrapper-inner body)]
-    (if (and (>= inner 0) (>= (ast.ast-expr-span-wrapper-inner inner) 0))
+    (if (and (>= inner 0) (tc.tc-context-expr-direct-span? ctx inner))
       inner
       body)))
 
@@ -4084,7 +4084,7 @@
         (ast.ast-match-arm-fallback))
         [(Arm pattern body)
           (let
-            [source-body : i64 (match-body-source-expr-id body)]
+            [source-body : i64 (match-body-source-expr-id (& ctx) body)]
             [body-start : i64
               (expr-offset
                 state
@@ -4491,21 +4491,20 @@
       (!= (array-ref state.visited-expr-ids node-id) 0))
     (return unit))
   (set! (array-ref state.visited-expr-ids node-id) 1)
-  ;; A source-span wrapper hands its span to the wrapped node. The arms below
+  ;; A node without a span takes that of the enclosing one. The arms below
   ;; resolve names, scopes and fields; every other variant's children are
   ;; walked through the AstExpr child schema.
   (let
     [spanned : i64 (ast.ast-expr-span-wrapper-inner node-id)]
+    [ctx : tc.TcContext (walk-context state)]
+    [maybe-span : CompilerSemanticMaybeSpan
+      (match (ast.ast-node-pool-context-expr-direct-span
+        (tc.tc-context-pools-ref (& ctx))
+        node-id)
+        [(Some span) (Some span)]
+        [(No) maybe-span])]
     (if (>= spanned 0)
-      (walk-node-with-span!
-        state
-        scope
-        env
-        spanned
-        (match (ast.ast-expr-view-span node-id)
-          [(Some span) (Some span)]
-          [(No) maybe-span])
-        call-head?)
+      (walk-node-with-span! state scope env spanned maybe-span call-head?)
       (match (ast.ast-node-get node-id)
         [(MacroExpansion inner-id _ _)
           (walk-node-with-span! state scope env inner-id maybe-span false)]
