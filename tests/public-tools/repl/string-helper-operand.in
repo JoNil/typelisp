@@ -1,0 +1,5 @@
+.load tests/public-tools/repl/string-helper.tl
+.type (and (= (pad (string-length "Pair") 3) 7) true)
+(and (= (pad (string-length "Pair") 3) 7) true)
+.type (pad (string-length "Pair") 3)
+.exit

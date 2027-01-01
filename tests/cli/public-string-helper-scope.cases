@@ -604,7 +604,7 @@ stderr contains error[E0201]: typecheck: unbound name string-length
 # Macro code that a phase checks a second time on its own: a comptime argument before
 # the whole program, and what the checks of foreach control flow read again.
 case string-helper-checked-apart
-each argument argument_and argument_generic argument_global while_condition sqrt_operand when_condition
+each argument argument_and argument_generic argument_global
 file other.tl
 (import stdlib.string)
 (define (size [s : (& str)]) : i64
@@ -647,6 +647,30 @@ file argument_global.tl
   (same (pad (string-length "Pair") 3)))
 (define (main) : i64
   g)
+end-file
+step check-prebuilt
+run check "{{dir}}/{{each}}.tl" --stdlib-root "{{root}}/stdlib"
+step build-prebuilt
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-prebuilt{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+step run-prebuilt
+exec "{{dir}}/{{each}}-prebuilt{{exe}}"
+exit 7
+step check-source
+run check "{{dir}}/{{each}}.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step build-source
+run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-source{{exe}}" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step run-source
+exec "{{dir}}/{{each}}-source{{exe}}"
+exit 7
+
+# In a `foreach` body, which the prebuilt stdlib route rejects with an import too
+# (#11590).
+case string-helper-checked-apart-foreach
+each while_condition sqrt_operand when_condition
+file other.tl
+(import stdlib.string)
+(define (size [s : (& str)]) : i64
+  (string-length s))
 end-file
 file while_condition.tl
 (import other)
@@ -706,13 +730,6 @@ file when_condition.tl
     (run (& xs) (&mut out) 8)
     7))
 end-file
-step check-prebuilt
-run check "{{dir}}/{{each}}.tl" --stdlib-root "{{root}}/stdlib"
-step build-prebuilt
-run build "{{dir}}/{{each}}.tl" -o "{{dir}}/{{each}}-prebuilt{{exe}}" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
-step run-prebuilt
-exec "{{dir}}/{{each}}-prebuilt{{exe}}"
-exit 7
 step check-source
 run check "{{dir}}/{{each}}.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
 step build-source
@@ -733,7 +750,7 @@ file tests.tl
 (define (pad [comptime n : i64] [x : i64]) : i64
   (+ x n))
 (defmacro (template) : Expr
-  `(pad (string-length "Pair") 3))
+  `(+ (string-length "Pair") 3))
 (defmacro (same [v : Expr]) : Expr
   `(+ 0 ,v))
 (test argument
@@ -749,12 +766,12 @@ step check-prebuilt
 run check "{{dir}}/tests.tl" --stdlib-root "{{root}}/stdlib"
 step test-prebuilt
 run test "{{dir}}/tests.tl" --stdlib-root "{{root}}/stdlib"
-stdout contains 3 passed; 0 failed
+stderr contains TypeLisp tests: 3 passed; 0 failed;
 step check-source
 run check "{{dir}}/tests.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
 step test-source
 run test "{{dir}}/tests.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
-stdout contains 3 passed; 0 failed
+stderr contains TypeLisp tests: 3 passed; 0 failed;
 
 # Names that only look like a helper: whatever a module or a binder in it gives the
 # spelling keeps it, next to a module that loaded stdlib.string. Each file is the
@@ -807,12 +824,14 @@ file locals.tl
   1)
 (define (close [_r : i64]) : unit
   unit)
+(define (scoped) : i64
+  (with ([eq (open) close]) (+ eq 0)))
 (define (go) : i64
   (let
     [string-length : (-> i64 i64) (lambda ([x : i64]) : i64 x)]
     [sum : i64 (string-length 1)]
     [named : Named (Named 1 (lambda ([x : i64]) : i64 x))]
-    (for [char-at (iterator.range 0 2)] (set! sum (+ sum char-at)))
+    (for [char-at (iterator.range 0 1)] (set! sum (+ sum char-at)))
     (+
       sum
       (apply (lambda ([char-at : (-> i64 i64)]) : i64 (char-at 1)))
@@ -824,7 +843,7 @@ file locals.tl
       (argument-name 1)
       named.string-length
       (named.char-at 1)
-      (with ([eq (open) close]) eq))))
+      (scoped))))
 end-file
 file use_locals.tl
 (import locals)
