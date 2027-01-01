@@ -76,13 +76,6 @@
   (ast.ast-expr-node-pool-state-reset-to pool mark))
 
 ;; Moved from compiler_ast_types.tl: test-only pool result types and adapter.
-(defenum AstExprSpanOracleResult
-  (NotSpanned)
-  (CanonicalMatch)
-  (ReSpanMatch)
-  (MissingSidecar)
-  (UnexpectedDifference))
-
 (defenum AstExprNodePoolPushResult
   (AstExprNodePoolPushOk ast.AstExprNodePoolState i64))
 
@@ -108,7 +101,8 @@
       (int->ptr
         (ast.ast-place-address pool)
         : (MutPtr ast.AstExprNodePoolState)))
-    (& node)))
+    (& node)
+    0))
 
 (define (ast-expr-node-pool-state-push
   [pool : ast.AstExprNodePoolState]
@@ -147,58 +141,67 @@
     (& node))
   pool)
 
-(define (ast-expr-node-pool-state-canonical-span-count
-  [pool : (& ast.AstExprNodePoolState)]) : i64
-  (ast.ast-expr-span-table-count pool.canonical-span-records))
-
-(define (ast-expr-node-pool-state-span-oracle
+;; The span row `id` shows, read from the rows alone: a view's own span, the
+;; child's for a macro marker, else what the row's word holds.
+(define (ast-expr-node-pool-state-row-span
   [pool : (& pool ast.AstExprNodePoolState)]
-  [id : i64]) : AstExprSpanOracleResult
+  [id : i64]) : ast.AstMaybeSourceSpan
   (if (or (< id 0) (>= id (ast.ast-expr-node-pool-state-len pool)))
-    (NotSpanned)
+    (No)
     (match (ast-expr-node-pool-state-get pool id)
-      [(Spanned _ legacy-span)
-        (match (ast.ast-expr-node-pool-state-view-span pool id)
-          [(No) (MissingSidecar)]
-          [(Some view-span)
-            (if (not (ast.ast-source-span-eq? legacy-span view-span))
-              (UnexpectedDifference)
-              (match (ast.ast-expr-node-pool-state-canonical-span pool id)
-                [(No) (MissingSidecar)]
-                [(Some canonical-span)
-                  (if (ast.ast-source-span-eq? canonical-span view-span)
-                    (CanonicalMatch)
-                    (ReSpanMatch))]))])]
-      [_ (NotSpanned)])))
+      [(Spanned _ span) (Some span)]
+      [(MacroExpansion inner _ _)
+        (ast-expr-node-pool-state-row-span pool inner)]
+      [_
+        (let
+          [word : i64 (ast.ast-expr-span-word-get pool.span-word-bases id)]
+          (if (= word 0)
+            (No)
+            (Some (ast.ast-source-span-unpack word))))])))
 
+(define (ast-maybe-source-span-eq?
+  [a : ast.AstMaybeSourceSpan]
+  [b : ast.AstMaybeSourceSpan]) : bool
+  (match a
+    [(Some left)
+      (match b
+        [(Some right) (ast.ast-source-span-eq? left right)]
+        [(No) false])]
+    [(No)
+      (match b
+        [(Some _) false]
+        [(No) true])]))
+
+;; Every row shows the span a walk of the rows finds.
 (define (ast-expr-node-pool-state-span-oracle-ok?
-  [pool : (& ast.AstExprNodePoolState)]) : bool
-  (let
-    [id : i64 0]
-    [ok : bool true]
-    (while (and ok (< id (ast.ast-expr-node-pool-state-len pool)))
-      (match (ast-expr-node-pool-state-span-oracle pool id)
-        [(or (MissingSidecar) (UnexpectedDifference)) (set! ok false)]
-        [_ unit])
-      (+= id 1))
-    ok))
+  [pool : (& pool ast.AstExprNodePoolState)]) : bool
+  (for [id (iterator.range 0 (ast.ast-expr-node-pool-state-len pool))]
+    (unless
+      (ast-maybe-source-span-eq?
+        (ast.ast-expr-node-pool-state-view-span pool id)
+        (ast-expr-node-pool-state-row-span pool id))
+      (return false)))
+  true)
 
-(define (ast-node-pool-context-expr-respan-count
+;; How many rows are `Spanned` views.
+(define (ast-node-pool-context-expr-view-row-count
   [pools : (& pools ast.AstNodePoolContext)]) : i64
   (let
-    [state : ast.AstExprNodePoolState
-      (unsafe
-        (ptr-read (ast.ast-expr-pool-cell-ptr pools.expr-pool)))]
-    (ast.ast-expr-span-table-count state.respan-records)))
+    [count : i64 0]
+    (for [id (iterator.range 0 (ast.ast-node-pool-context-expr-len pools))]
+      (match (ast.ast-node-pool-context-expr-get pools id)
+        [(Spanned _ _) (+= count 1)]
+        [_ unit]))
+    count))
 
-(define (ast-node-pool-context-expr-span-oracle
+;; The packed span word of row `id`.
+(define (ast-node-pool-context-expr-span-word
   [pools : (& pools ast.AstNodePoolContext)]
-  [id : i64]) : AstExprSpanOracleResult
+  [id : i64]) : i64
   (let
     [state : ast.AstExprNodePoolState
-      (unsafe
-        (ptr-read (ast.ast-expr-pool-cell-ptr pools.expr-pool)))]
-    (ast-expr-node-pool-state-span-oracle (& state) id)))
+      (ast.ast-expr-pool-cell-read pools.expr-pool)]
+    (ast.ast-expr-span-word-get state.span-word-bases id)))
 
 (define (ast-node-pool-context-expr-span-oracle-ok?
   [pools : (& pools ast.AstNodePoolContext)]) : bool
@@ -467,12 +470,16 @@
     ;; shared table and let future pushes repopulate it from new candidates.
     (ast.ast-type-node-pool-state-reset-to pool count)))
 
-(define (ast-node-pool-context-expr-canonical-span
+;; The span the node under `id`'s wrappers owns.
+(define (ast-node-pool-context-expr-node-span
   [pools : (& pools ast.AstNodePoolContext)]
   [id : i64]) : ast.AstMaybeSourceSpan
-  (let
-    [bound-1 (ast.ast-expr-pool-cell-read pools.expr-pool)]
-    (ast.ast-expr-node-pool-state-canonical-span bound-1 id)))
+  (ast.ast-node-pool-context-expr-view-span
+    pools
+    (ast.ast-expr-segment-bases-peel-id
+      (ast.ast-node-pool-context-expr-segment-bases pools)
+      id
+      true)))
 
 (define (ast-ty-c-func
   [args : ast.AstTypeList]
@@ -1764,24 +1771,7 @@
       (io.panic
         "ast-expr-children-into! or ast-expr-with-children-from! failed"))))
 
-(define (ast-unwrap-memo-range-matches-naive?
-  [bases : i64]
-  [start : i64]
-  [end : i64]) : bool
-  (for [id (iterator.range start end)]
-    (let
-      [naive-all : i64 (ast.ast-expr-segment-bases-peel-id-naive bases id true)]
-      [naive-span : i64
-        (ast.ast-expr-segment-bases-peel-id-naive bases id false)]
-      (unless
-        (and
-          (= (ast.ast-expr-segment-bases-unwrapped-id bases id) naive-all)
-          (= (ast.ast-expr-segment-bases-peel-id bases id true) naive-all)
-          (= (ast.ast-expr-segment-bases-peel-id bases id false) naive-span))
-        (return false))))
-  true)
-
-(define (compiler-ast-unwrap-memo-lifecycle-ok?) : bool
+(define (compiler-ast-peel-lifecycle-ok?) : bool
   (let
     [span1 : ast.AstSourceSpan (ast.AstSourceSpan 1 1 1 5)]
     [span2 : ast.AstSourceSpan (ast.AstSourceSpan 2 1 2 9)]
@@ -1801,8 +1791,7 @@
       (ast.ast-node-pool-context-expr-push pools (MacroExpansion s2 1 1))]
     [step1-ok : bool
       (and
-        (ast-unwrap-memo-range-matches-naive? bases 0 (+ m2 1))
-        (= (ast.ast-expr-segment-bases-unwrapped-id bases m2) leaf-a)
+        (= (ast.ast-expr-segment-bases-peel-id bases m2 true) leaf-a)
         (= (ast.ast-expr-segment-bases-peel-id bases s2 false) m1)
         (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) m2)
           [(Literal _) true]
@@ -1815,11 +1804,9 @@
         leaf-a
         (& (ast.AstExpr.Var cbi.compiler-builtin-id-fix-input)))]
     [step2-ok : bool
-      (and
-        (ast-unwrap-memo-range-matches-naive? bases 0 (+ m2 1))
-        (match (ast.ast-expr-segment-bases-get-unspanned bases m2)
-          [(Var name) (= name cbi.compiler-builtin-id-fix-input)]
-          [_ false]))]
+      (match (ast.ast-expr-segment-bases-get-unspanned bases m2)
+        [(Var name) (= name cbi.compiler-builtin-id-fix-input)]
+        [_ false])]
     [_
       : unit
       ;; Retarget inner wrapper to a different leaf; outer wrappers must see leaf-b.
@@ -1828,9 +1815,7 @@
         s1
         (& (ast.AstExpr.Spanned leaf-b span1)))]
     [step3-ok : bool
-      (and
-        (ast-unwrap-memo-range-matches-naive? bases 0 (+ m2 1))
-        (= (ast.ast-expr-segment-bases-unwrapped-id bases m2) leaf-b))]
+      (= (ast.ast-expr-segment-bases-peel-id bases m2 true) leaf-b)]
     [_ : unit
       (begin
         ;; Turn a wrapper into a leaf, then turn leaf-b into a forward wrapper.
@@ -1847,13 +1832,7 @@
             pools
             leaf-b
             (& (ast.AstExpr.Spanned later span2)))))]
-    [step4-ok : bool
-      (and
-        (ast-unwrap-memo-range-matches-naive?
-          bases
-          0
-          (ast.ast-node-pool-context-expr-len (& pools)))
-        (= (ast.ast-expr-segment-bases-unwrapped-id bases m2) m1))]
+    [step4-ok : bool (= (ast.ast-expr-segment-bases-peel-id bases m2 true) m1)]
     ;; Truncate back past the dirty rewrite and reuse ids with fresh chains.
     [_ : unit (ast.ast-node-pool-context-expr-truncate! pools leaf-b)]
     [reused-leaf : i64
@@ -1863,9 +1842,8 @@
     [step5-ok : bool
       (and
         (= reused-leaf leaf-b)
-        (ast-unwrap-memo-range-matches-naive? bases 0 (+ reused-wrap 1))
         (=
-          (ast.ast-expr-segment-bases-unwrapped-id bases reused-wrap)
+          (ast.ast-expr-segment-bases-peel-id bases reused-wrap true)
           reused-leaf))]
     ;; Whole-pool reset (O(1)) and reuse.
     [_ : unit (ast.ast-node-pool-context-expr-truncate! pools 0)]
@@ -1878,9 +1856,8 @@
     [step6-ok : bool
       (and
         (= fresh-leaf 0)
-        (ast-unwrap-memo-range-matches-naive? bases 0 (+ fresh-wrap 1))
         (=
-          (ast.ast-expr-segment-bases-unwrapped-id bases fresh-wrap)
+          (ast.ast-expr-segment-bases-peel-id bases fresh-wrap true)
           fresh-leaf))]
     ;; Active pool + protected restore path.
     [active-base : i64 (ast.ast-node-pool-len)]
@@ -1889,29 +1866,21 @@
     [_ : unit (ast.ast-node-protected-floor-set! (ast.ast-node-pool-len))]
     [_ : unit (ast.ast-node-set! a-wrap (Literal (ast.ast-lit-int 88)))]
     [active-before-restore : bool
-      (and
-        (=
-          (ast.ast-expr-segment-bases-unwrapped-id
-            ast.ast-node-pool-segment-bases
-            a-wrap)
-          a-wrap)
-        (ast-unwrap-memo-range-matches-naive?
+      (=
+        (ast.ast-expr-segment-bases-peel-id
           ast.ast-node-pool-segment-bases
-          active-base
-          (ast.ast-node-pool-len)))]
+          a-wrap
+          true)
+        a-wrap)]
     [_ : unit (ast.ast-node-protected-restore!)]
     [_ : unit (ast.ast-node-protected-floor-set! 0)]
     [active-after-restore : bool
-      (and
-        (=
-          (ast.ast-expr-segment-bases-unwrapped-id
-            ast.ast-node-pool-segment-bases
-            a-wrap)
-          a-leaf)
-        (ast-unwrap-memo-range-matches-naive?
+      (=
+        (ast.ast-expr-segment-bases-peel-id
           ast.ast-node-pool-segment-bases
-          active-base
-          (ast.ast-node-pool-len)))]
+          a-wrap
+          true)
+        a-leaf)]
     [_ : unit (ast.ast-node-pool-reset-to! active-base)]
     (and
       step1-ok
@@ -2108,21 +2077,6 @@
           [_ false])]
       [_ false])))
 
-(cfg
-  test
-  (define (ast-dirty-maybe-span-eq?
-    [a : ast.AstMaybeSourceSpan]
-    [b : ast.AstMaybeSourceSpan]) : bool
-    (match a
-      [(Some left)
-        (match b
-          [(Some right) (ast.ast-source-span-eq? left right)]
-          [(No) false])]
-      [(No)
-        (match b
-          [(No) true]
-          [_ false])])))
-
 ;; Whether every row, source view and unwrap answer below the cursor is the
 ;; reference's and names only ids of the active pools.
 (cfg
@@ -2167,27 +2121,17 @@
                 "every type id lies in the active pool")]
             [_ unit])
           (dirty_support.test-dirty-require
-            (ast-dirty-maybe-span-eq?
+            (ast-maybe-source-span-eq?
               (ast.ast-expr-node-pool-state-view-span (& state) id)
               (ast.ast-expr-node-pool-state-view-span (& expected-state) id))
             "the view span is the reference's")
-          (dirty_support.test-dirty-require
-            (ast-dirty-maybe-span-eq?
-              (ast.ast-expr-node-pool-state-canonical-span (& state) id)
-              (ast.ast-expr-node-pool-state-canonical-span
-                (& expected-state)
-                id))
-            "the canonical span is the reference's")
           (dirty_support.test-dirty-require-i64-eq
-            (ast.ast-expr-segment-bases-unwrapped-id bases id)
-            (ast.ast-expr-segment-bases-unwrapped-id expected-bases id)
+            (ast.ast-expr-segment-bases-peel-id bases id true)
+            (ast.ast-expr-segment-bases-peel-id expected-bases id true)
             "the unwrapped id is the reference's")))
       (dirty_support.test-dirty-require
-        (ast-unwrap-memo-range-matches-naive? bases 0 len)
-        "the unwrap memo agrees with a walk of the reused rows")
-      (dirty_support.test-dirty-require
         (ast-expr-node-pool-state-span-oracle-ok? (& state))
-        "the span sidecar agrees with the reused rows"))))
+        "every span word agrees with its reused row"))))
 
 (cfg
   test
@@ -2580,10 +2524,10 @@
 (cfg
   test
   (test
-    compiler-ast-unwrap-memo-lifecycle
+    compiler-ast-peel-lifecycle
     (unless
-      (compiler-ast-unwrap-memo-lifecycle-ok?)
-      (io.panic "ast unwrap memo disagreed with naive peel across lifecycle"))))
+      (compiler-ast-peel-lifecycle-ok?)
+      (io.panic "a peel missed a rewritten, reused or restored row"))))
 
 (cfg
   test

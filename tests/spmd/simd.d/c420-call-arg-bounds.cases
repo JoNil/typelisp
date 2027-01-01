@@ -189,22 +189,14 @@ source tests/spmd/masked_call_bounds.tl
 do link-run
 exit 42
 
-# AVX2 and AVX-512 have no plan for a gather indexed by an out-of-line call.
+# A gather indexed by the result of a helper.
 case c420-call-arg-index-traps
 source {{work}}/index_call.tl
-mode scalar sse2
+mode scalar sse2 avx2 avx512
 do link-run
 exit 134
 in stderr
 contains array index out of bounds
-
-case c420-call-arg-index-reject
-source {{work}}/index_call.tl
-mode avx2 avx512
-do compile
-exit 1
-in stderr
-contains error[E0711]
 
 # A masked branch takes no gather in any mode.
 case c420-call-arg-masked-index-reject

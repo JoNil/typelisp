@@ -90,7 +90,8 @@
     use
     ")\n(define total : i64 0)\n(define row : (Array i64 2) (array 1 2))\n(defstruct Pair (a i64) (b i64))\n(module main)\n(define (main) : i64 0)\n"))
 
-;; The error names PLACE in the program, where USE starts at 8:3.
+;; The error names PLACE in the program, where USE starts at 8:3: the call, or
+;; the name itself where it is an argument.
 (define (agreement-test-check [use : (& str)] [place : (& str)]) : unit
   (let
     [source : String (agreement-test-program use)]
@@ -115,7 +116,7 @@
 
 (test
   lowered-tail-call-reads-the-recorded-declaration
-  (agreement-test-check "(m.right 1)" "8:4"))
+  (agreement-test-check "(m.right 1)" "8:3"))
 
 (test
   lowered-value-reads-the-recorded-declaration

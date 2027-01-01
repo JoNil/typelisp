@@ -3056,7 +3056,7 @@
         (asm-has?
           asm
           "    cmpq %r12, %rbx\n    jae .Lf1_str_bounds_ok.0.cold\n"
-          ".Lf1_str_bounds_ok.0.cold:\n    movq %r12, %rdx\n    movq %rbx, %rsi\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row _tl_pick, .L_tl_abort_site_1_bounds, .L_tl_abort_path_l16_54620537_2012834829, \"stdlib/string.tl\", 8226, tl_oob_abort_at\n")
+          ".Lf1_str_bounds_ok.0.cold:\n    movq %r12, %rdx\n    movq %rbx, %rsi\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row _tl_pick, .L_tl_abort_site_1_bounds, .L_tl_abort_path_l16_54620537_2012834829, \"stdlib/string.tl\", 8225, tl_oob_abort_at\n")
         (asm-has? asm "    call .L_tl_abort_tl_oob_abort_at\n")
         (asm-lacks? asm "tl_oob_abort:\n")
         (asm-has? asm "    .quad 2\n")
@@ -13544,9 +13544,9 @@ entry:
           "    testq %rsi, %rsi\n    je .Lf2_entry.cold\n    cmpq $1, %rax\n    jno .Lmir_l1\n    cmpq $-1, %rsi\n    je .Lf2_entry.cold\n.Lmir_l1:\n    cqto\n    idivq %rsi\n    movq %rdx, %r10\n    movq %r10, %rax\n")
         (asm-has?
           asm
-          ".Lf1_entry.cold:\n    movq %rsi, %rdx\n    movq %rax, %rsi\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_1_div_zero:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_1_div_zero, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4142, tl_div_abort_at\n")
+          ".Lf1_entry.cold:\n    movq %rsi, %rdx\n    movq %rax, %rsi\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_1_div_zero:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_1_div_zero, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4139, tl_div_abort_at\n")
         (asm-lacks? asm "tl_abort_thunk.")
-        (asm-has? asm ", 4142, tl_div_abort_at\n")
+        (asm-has? asm ", 4139, tl_div_abort_at\n")
         (asm-lacks? asm "    call tl_div_abort\n" ".globl tl_div_abort\n")
         (not
           (let
@@ -13856,7 +13856,7 @@ entry:
           "    cmpq $64, %rcx\n    jae .Lf1_entry.cold\n    movq %rax, %r10\n    shlq %cl, %r10\n")
         (asm-has?
           asm
-          ".Lf1_entry.cold:\n    movq %rcx, %rsi\n    movl $64, %edx\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_shift_abort_at\n.L_tl_abort_site_1_shift:\n    .tl_abort_row main, .L_tl_abort_site_1_shift, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4123, tl_shift_abort_at\n")
+          ".Lf1_entry.cold:\n    movq %rcx, %rsi\n    movl $64, %edx\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_shift_abort_at\n.L_tl_abort_site_1_shift:\n    .tl_abort_row main, .L_tl_abort_site_1_shift, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4118, tl_shift_abort_at\n")
         (asm-lacks? asm "tl_abort_thunk.")
         (asm-lacks? asm ".globl tl_shift_abort\n")
         (asm-lacks? asm ".L_tl_shift_msg:")

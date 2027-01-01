@@ -192,9 +192,9 @@
         (& owner)
         (& (Var cbi.compiler-builtin-id-fix-x))))
     (let
-      [body : ast.AstExpr (Begin items)]
+      [body : i64 (spec.spec-owner-expr-push (& owner) (& (Begin items)))]
       [body-rows : i64
-        (+ (- (ast.ast-node-pool-context-expr-len pools) rows-before-body) 1)]
+        (- (ast.ast-node-pool-context-expr-len pools) rows-before-body)]
       [subs : spec.SpecSubst
         (spec.SpecSubst
           (spec.spec-type-subst-cons
@@ -207,7 +207,7 @@
             (I64)
             (spec.spec-value-subst-new)))]
       [rows-before-walk : i64 (ast.ast-node-pool-context-expr-len pools)]
-      (match (spec.spec-substitute-expr-with-owner (& owner) (& body) (& subs))
+      (match (spec.spec-substitute-expr-with-owner (& owner) body (& subs))
         [(Ok result)
           (begin
             (test.assert-true

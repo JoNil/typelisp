@@ -1,0 +1,65 @@
+do none
+target -
+opt -
+
+file verify.sh
+set -eu
+compiler=$1
+cd "$2"
+here=$3
+export TYPELISP_STDLIB_ROOT=
+mkdir -p std away/sub away/std
+printf '%s\n' '(define (main) : i64 (__tl_string_length "1234567"))' > away/std/run.tl
+cp away/std/run.tl std/run.tl
+case $(uname -s) in
+  Linux*)
+    ln -s away/sub link
+    inside=away/std outside=std
+    ;;
+  *)
+    export MSYS2_ARG_CONV_EXCL='*'
+    cmd.exe /d /c mklink /J link 'away\sub'
+    inside=std outside=away/std
+    ;;
+esac
+mkdir -p "$inside/pkg"
+cp std/run.tl "$inside/pkg/run.tl"
+printf '%s\n' '(package (name "pkg") (version "1") (kind bin))' > "$inside/pkg/typelisp.pkg"
+printf '%s\n' '(define (main) : i64 (__tl_for-owned-state src idx (array 1) unit) 7)' > "$inside/step.tl"
+expect() {
+  want=$1
+  shift
+  got=0
+  "$compiler" run "$@" $route >out 2>&1 || got=$?
+  if [ "$got" = "$want" ] && { [ "$want" = 7 ] || grep -Fq 'error[E0201]' out; }; then return; fi
+  printf '%s %s expected %s got %s\n' "$*" "$route" "$want" "$got" >&2
+  cat out >&2
+  exit 1
+}
+for route in '' --no-prebuilt-stdlib; do
+  expect 1 away/std/run.tl --stdlib-root std
+  expect 7 std/run.tl --stdlib-root std
+  expect 7 "$here/away/sub/../std/run.tl" --stdlib-root "$here/away/std"
+  expect 1 link/../std/run.tl --stdlib-root "$outside" --opt-level 0
+  expect 7 link/../std/run.tl --stdlib-root "$inside"
+  expect 1 "$here/link/../std/run.tl" --stdlib-root "$here/$outside" --opt-level 2
+  expect 1 "$outside/run.tl" --stdlib-root link/../std
+  expect 7 "$inside/run.tl" --stdlib-root link/../std
+  expect 1 link/../std/pkg/run.tl --stdlib-root link/../std
+  expect 7 link/../std/step.tl --stdlib-root "$inside"
+  if "$compiler" check link/../std/step.tl --stdlib-root "$outside" $route >out 2>&1; then exit 1; fi
+  grep -Fq 'error[E0103]' out || { cat out >&2; exit 1; }
+  TYPELISP_STDLIB_ROOT="$here/link/../std" expect 1 "$outside/run.tl"
+  TYPELISP_STDLIB_ROOT="$here/link/../std" expect 7 "$inside/run.tl"
+done
+mkdir -p src away/src
+cp std/run.tl src/main.tl
+printf '%s\n' '(package (name "app") (version "1") (kind bin) (stdlib-root "link/../src"))' > typelisp.pkg
+for route in '' --no-prebuilt-stdlib; do
+  if [ "$inside" = std ]; then expect 7 --manifest-path typelisp.pkg; else expect 1 --manifest-path typelisp.pkg; fi
+done
+end-file
+
+case stdlib-parent-identity
+exec sh "{{work}}/verify.sh" "{{compiler}}" "{{dir}}" "{{native-dir}}"
+exit 0

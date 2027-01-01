@@ -282,6 +282,8 @@
   (color (__tl_dyn-array i64))
   (params ir.CompilerIrParamSeq)
   (gep-disp (__tl_dyn-array i64))
+  ;; The source variable of each one the register plan minted.
+  (origins regalloc.CompilerRegColorOrigins)
   ;; Loop depth of each planned block; empty when unknown (a SIMD plan).
   (loop-depths (__tl_dyn-array i64))
   ;; The function's vector width in bytes, or 0.
@@ -1696,7 +1698,7 @@
       (and
         (var-ok? p.dst vars)
         (>= (elem-bytes (elem-of (& p.ty))) 4)
-        (ty-vw? (vec-ty p.lanes (& p.ty)))
+        (!= (vec-ty p.lanes (& p.ty)) 0)
         (vec-index-ok? (& p.base) (& p.index) vars)
         (or (= p.lane 0) (var-val? (& p.into) vars)))]
     [(VectorShuffle p)
@@ -12462,6 +12464,22 @@
         (ast.ast-source-span-start-col (deref span))))
     -1))
 
+;; The site of INS. The register plan renames a result to the variable that
+;; carries it inside a loop, while the site keeps the IR's name for it.
+(define (abort-instr-site
+  [entries : (& ir.CompilerSourceSpansInstrEntryList)]
+  [fname : i64]
+  [origins : (& regalloc.CompilerRegColorOrigins)]
+  [ins : (& ir.CompilerIrInstr)]) : ir.CompilerInstrSite
+  (let
+    [function : ir.CompilerIrSymbolId (ir.compiler-ir-symbol-typed-id fname)]
+    [at : i64 (- (ir.compiler-ir-instr-dst ins) origins.first)]
+    (if (and (>= at 0) (< at (array-length origins.sources)))
+      (ir.compiler-source-spans-instr-entry-list-lookup
+        entries
+        (Value function (- (array-ref origins.sources at) 1)))
+      (ir.compiler-source-spans-instr-entries-lookup-site entries function ins))))
+
 (define (abort-site-val!
   [sites : (&mut lmap.Map)]
   [key : i64]
@@ -12469,16 +12487,12 @@
   [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
   [linked? : bool]
   [fname : i64]
+  [origins : (& regalloc.CompilerRegColorOrigins)]
   [ins : (& ir.CompilerIrInstr)]) : i64
   (match (if linked?
-    (ir.compiler-source-spans-instr-entries-lookup-site
-      ispans
-      (ir.compiler-ir-symbol-typed-id fname)
-      ins)
-    (ir.compiler-source-spans-lookup-instr-site
-      spans
-      (ir.compiler-ir-symbol-typed-id fname)
-      ins))
+    (abort-instr-site ispans fname origins ins)
+    (match spans
+      [(Spans _ entries _ _) (abort-instr-site entries fname origins ins)]))
     [(Some loc) (abort-location-val loc.path-id (& loc.span))]
     [(UnsignedIndex loc)
       (lmap.insert-ref! sites (bit-not key) 1)
@@ -12522,6 +12536,7 @@
   [ispan-head : i64]
   [fname : i64]
   [seq : (& ir.CompilerIrBlockSeq)]
+  [origins : (& regalloc.CompilerRegColorOrigins)]
   [scan : (&mut ScanInfo)]
   [sb : (& (__tl_dyn-array i64))]
   [win? : bool]
@@ -12596,6 +12611,7 @@
                           ispans
                           linked?
                           fname
+                          origins
                           ins)
                         (abort-site-val!
                           (&mut m)
@@ -12604,6 +12620,7 @@
                           (& lazy-ispans)
                           linked?
                           fname
+                          origins
                           ins))))]
                 (match ins
                   [(BoundsCheck _ _ label)
@@ -14332,16 +14349,17 @@
       (addr-add-disp (sym-addr! b (& label)) (* row (pick (ty-vz? t) 64 32))))
     true))
 
-;; Lower the `MaskReduce` `ins`: whether all or any lanes are active.
-(define (vec-mask-reduce!
+;; Set the flags by whether all or any lanes of the `MaskReduce` `ins` are active, with
+;; `r` as scratch, and return the condition code of a yes, or -1. Only a mask
+;; that is not in an opmask register needs `r`.
+(define (vec-mask-flags!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
-  [ins : (& c ir.CompilerIrInstr)]) : bool
+  [ins : (& c ir.CompilerIrInstr)]
+  [r : i64]) : i64
   (match ins
-    [(MaskReduce d op src lanes)
+    [(MaskReduce _ op src lanes)
       (let
-        [dr : i64 (array-ref ctx.regs d)]
-        [r : i64 (pick (gp-reg? dr) dr ctx.s1)]
         [t : i64 (vec-of (& ctx.tys) src)]
         [k? : bool (ty-vk? t)]
         [m : i64
@@ -14352,7 +14370,7 @@
           (match op
             [(All) true]
             [(Any) false])]
-        (when (or (< r 0) (< m 0)) (return false))
+        (when (or (and (< r 0) (not k?)) (< m 0)) (return -1))
         (cond
           ;; `kortest` sets the carry flag for all ones.
           [k?
@@ -14370,10 +14388,26 @@
           [k? unit]
           [all? (cmp! b mo.mir-op-cmp-ri 4 r 0 (pick (ty-vy? t) -1 65535))]
           [else (cmp! b mo.mir-op-test-rr 4 r r 0)])
-        (alu! b mo.mir-op-setcc 1 (cond [(not all?) 5] [k? 2] [else 4]) r 0 0)
-        (mov! b mo.mir-op-mov-zx 1 r r 0 0)
-        (store-var! b ctx d r))]
-    [_ false]))
+        (cond [(not all?) 5] [k? 2] [else 4]))]
+    [_ -1]))
+
+;; Lower the `MaskReduce` `ins`: whether all or any lanes are active.
+(define (vec-mask-reduce!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [ins : (& c ir.CompilerIrInstr)]) : bool
+  (let
+    [d : i64 (ir.compiler-ir-instr-dst ins)]
+    [dr : i64 (array-ref ctx.regs d)]
+    [r : i64 (pick (gp-reg? dr) dr ctx.s1)]
+    [cc : i64
+      (if (< r 0)
+        -1
+        (vec-mask-flags! b ctx ins r))]
+    (when (< cc 0) (return false))
+    (alu! b mo.mir-op-setcc 1 cc r 0 0)
+    (mov! b mo.mir-op-mov-zx 1 r r 0 0)
+    (store-var! b ctx d r)))
 
 ;; The register holding vector or opmask var `v`: its home, or `x` loaded from
 ;; its slot. -1 for no such var.
@@ -16532,8 +16566,30 @@
     (br! b mo.mir-op-jcc-local 4 skip)
     skip))
 
+;; `d` = `into` with the element at `a` in lane `lane`, in 128 bits. The lanes behind it
+;; are zero.
+(define (vec-gather-sse!
+  [b : (&mut mo.MirFnBuilder)]
+  [t : i64]
+  [d : i64]
+  [into : i64]
+  [lane : i64]
+  [dword? : bool]
+  [a : MirAddr]) : unit
+  (let
+    [w : i64 (pick dword? 4 8)]
+    (when (= lane 0) (fp-load-addr! b w d a) (return unit))
+    (fp-load-addr! b w 1 a)
+    (vmov! b t d into)
+    (cond
+      [(or (not dword?) (= lane 2)) (vop! b vf.punpcklqdq d 1)]
+      [(= lane 1) (vop! b vf.punpckldq d 1)]
+      [else
+        (vimm! b vf.pslldq-i 1 1 12)
+        (vop3! b t vop-or el-i64 d d 1)])))
+
 ;; Lower the `GatherLoad` `ins`, one lane, into `d`: broadcast the element, then
-;; blend it into the lanes before it. The upper half of 512 bits has no blend by
+;; blend it into the lanes before it. SSE2 inserts it. The upper half of 512 bits has no blend by
 ;; immediate: the lower one moves up, then each element comes in at the top and
 ;; moves the rest down.
 (define (vec-gather!
@@ -16550,10 +16606,30 @@
         [z? : bool (>= p.lane half)]
         [first? : bool (= p.lane 0)]
         [elems : i64 (load-ptr! b ctx pi (& p.base) ctx.s2)]
-        [index : i64 (load-ptr! b ctx pi (& p.index) ctx.s1)]
+        [literal : opt64.Option (const-val (resolve-val ctx (& p.index)))]
+        [index : i64
+          (match literal
+            [(Some _) no-reg]
+            [(None) (load-ptr! b ctx pi (& p.index) ctx.s1)])]
+        [scale : i64 (pick (= index no-reg) 0 (pick dword? 2 3))]
+        [disp : i64
+          (match literal
+            [(Some n) (* n (elem-bytes (elem-of (& p.ty))))]
+            [(None) 0])]
         [into : i64 (pick first? 0 (vin! b ctx ins (& p.into)))]
         [x : i64 (pick first? d 1)]
         (when (or (< d 0) (< elems 0) (< index 0) (< into 0)) (return false))
+        (when
+          (= ctx.vw 16)
+          (vec-gather-sse!
+            b
+            (array-ref ctx.tys p.dst)
+            d
+            into
+            p.lane
+            dword?
+            (MirAddr true false elems index scale disp))
+          (return true))
         (vec-mem!
           b
           (pick z? mo.mir-fp-evex-width 32)
@@ -16562,7 +16638,7 @@
             [else (pick dword? vf.vpbroadcastd vf.vpbroadcastq)])
           x
           0
-          (MirAddr true false elems index (pick dword? 2 3) 0))
+          (MirAddr true false elems index scale disp))
         (cond
           [first? unit]
           [z?
@@ -16786,6 +16862,38 @@
   [cur : i64]) : i64
   (match (& (array-ref instrs.slots ii))
     [(Phi _ _ _) (+ ii 1)]
+    ;; A branch on lanes right after they are tested takes the flags. With no
+    ;; free register the test borrows %rax: the load that restores it keeps them.
+    [(MaskReduce d _ src _)
+      (let
+        [ins : (& c ir.CompilerIrInstr) (& (array-ref instrs.slots ii))]
+        [next : i64 (+ ii 1)]
+        [borrow? : bool
+          (and (< ctx.s1 0) (not (ty-vk? (vec-of (& ctx.tys) src))))]
+        (when
+          (and
+            (< next instrs.len)
+            (= (array-ref ctx.uses d) 1)
+            (or (not borrow?) (!= ctx.emerg-off no-slot)))
+          (match (& (array-ref instrs.slots next))
+            [(Branch (Var c) tl fl)
+              (when
+                (= c d)
+                (let
+                  [tb : i64 (lbl-blk ctx tl)]
+                  [fb : i64 (lbl-blk ctx fl)]
+                  (when borrow? (rsp-store-r! b r-rax ctx.emerg-off))
+                  (let
+                    [cc : i64
+                      (vec-mask-flags! b ctx ins (pick borrow? r-rax ctx.s1))]
+                    (when borrow? (rsp-load! b r-rax ctx.emerg-off))
+                    (when (or (< tb 0) (< fb 0) (< cc 0)) (return -1))
+                    (return
+                      (ok-next
+                        (emit-phi-br! b ctx pi seq tramps from-lbl cc tb fb cur)
+                        next)))))]
+            [_ unit]))
+        (ok-next (lower-vec! b ctx pi instrs ii) ii))]
     [(or (VectorLoad _ _ _ _ _) (Splat _ _ _ _) (VectorStore _) (VectorBinOp _)
          (VectorUnOp _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (TailMask _ _ _ _)
@@ -18433,6 +18541,7 @@
             (for [i (it.range 0 n)]
               (set! (array-ref out i) (array-ref gep-disp i)))
             out)
+          no-orig
           (__tl_make-array i64 0)
           vw))]))
 
@@ -18511,6 +18620,7 @@
           color
           (empty-params)
           (remap-gep-disp gep-disp (& origins) out-vars)
+          origins
           ps.loop-depths
           0)])))
 
@@ -23496,6 +23606,7 @@
   [ipra-ctx : i64]
   [cur-scc : i64]
   [gep-disp : (& (__tl_dyn-array i64))]
+  [origins : (& regalloc.CompilerRegColorOrigins)]
   [fail-reason : (&mut i64)]) : opt64.Option
   (match use-blocks
     [(Array seq)
@@ -23895,6 +24006,7 @@
                         ispan-head
                         fname
                         seq
+                        origins
                         (&mut scan)
                         (& sb)
                         win?
@@ -24641,10 +24753,19 @@
                     (let
                       [col (__tl_make-array i64 (array-length o2p.color))]
                       [gd (__tl_make-array i64 (array-length o2p.gep-disp))]
+                      [minted : i64 (array-length o2p.origins.sources)]
+                      [origins
+                        (regalloc.compiler-reg-color-origins
+                          o2p.origins.first
+                          minted)]
                       (for [i (it.range 0 (array-length col))]
                         (set! (array-ref col i) (array-ref o2p.color i)))
                       (for [i (it.range 0 (array-length gd))]
                         (set! (array-ref gd i) (array-ref o2p.gep-disp i)))
+                      (for [i (it.range 0 minted)]
+                        (set!
+                          (array-ref origins.sources i)
+                          (array-ref o2p.origins.sources i)))
                       (unsafe
                         (ptr-write!
                           (int->ptr dst-slot : (MutPtr O2Plan))
@@ -24671,6 +24792,7 @@
                               (ir.clone-compiler-ir-param-seq params)
                               (empty-params))
                             gd
+                            origins
                             (__tl_make-array i64 0)
                             o2p.vec-bytes)))))))
               o2p)]))]))
@@ -24968,6 +25090,7 @@
               (__tl_make-array i64 0)
               (empty-params)
               (__tl_make-array i64 0)
+              (regalloc.compiler-reg-color-origins 0 0)
               (__tl_make-array i64 0)
               0)]
           [taken : O2Plan
@@ -25157,6 +25280,7 @@
                           ipra-ctx
                           cur-scc
                           (& wp.gep-disp)
+                          (& wp.origins)
                           (&mut fail-reason))])))))
               [(Some v) (Some v)]
               [(None) (None)])))])))

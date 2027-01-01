@@ -3138,6 +3138,10 @@
         (compiler-driver-lowered-input-chunk-bounds lower-state)
         (compiler-driver-take-pending-external-summaries!)
         false)]
+    [sited : compiler_ir_types.CompilerSourceSpans
+      (compiler_optimize.compiler-opt-debug-mark-imported-sites
+        (& program)
+        spans)]
     [output : i64 (compiler-driver-optimize-output-begin!)]
     [result : compiler_optimize.CompilerOptimizedProgram
       (in-arena
@@ -3145,9 +3149,15 @@
           (arena.from-raw-handle output))
         (compiler_optimize.optimize-program-with-representations
           program
-          spans
+          sited
           request
           representations))]
+    [_sites : unit
+      (match (& result)
+        [(compiler_optimize.CompilerOptimizedProgram.Program optimized located)
+          (compiler_optimize.compiler-opt-debug-verify-abort-sites!
+            optimized
+            located)])]
     [startup-plan : tli_compact_ir.TliStartupInitPlan
       (compiler-driver-take-pending-startup-plan!)]
     (when
