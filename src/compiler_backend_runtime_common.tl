@@ -228,63 +228,6 @@ LOOP_release:
     k3
     v3))
 
-;; SSE2 and these scratch registers are volatile on both x86-64 ABIs. Every
-;; vector load has at least 16 bytes remaining; the byte tail reads only the
-;; caller's range, including at a page boundary. pmovmskb orders bits by byte
-;; address, so bsf selects the first match even for NUL and high-bit bytes.
-(define (compiler-backend-runtime-memchr-body
-  [data : String]
-  [count : String]
-  [byte : String]) : String
-  (compiler-backend-runtime-replace-all
-    (compiler-backend-runtime-replace-all
-      (compiler-backend-runtime-replace-all
-        "tl_memchr:
-    testq COUNT, COUNT
-    jle .Ltl_memchr_not_found
-    xorq %rax, %rax
-    cmpq $16, COUNT
-    jl .Ltl_memchr_loop
-    movzbl BYTE, %r9d
-    movd %r9d, %xmm0
-    punpcklbw %xmm0, %xmm0
-    punpcklwd %xmm0, %xmm0
-    pshufd $0, %xmm0, %xmm0
-    movq COUNT, %r10
-.Ltl_memchr_wide:
-    movdqu (DATA,%rax), %xmm1
-    pcmpeqb %xmm0, %xmm1
-    pmovmskb %xmm1, %r9d
-    testl %r9d, %r9d
-    jne .Ltl_memchr_wide_found
-    addq $16, %rax
-    subq $16, %r10
-    cmpq $16, %r10
-    jae .Ltl_memchr_wide
-    testq %r10, %r10
-    je .Ltl_memchr_not_found
-.Ltl_memchr_loop:
-    cmpb BYTE, (DATA,%rax)
-    je .Ltl_memchr_found
-    incq %rax
-    cmpq COUNT, %rax
-    jl .Ltl_memchr_loop
-.Ltl_memchr_not_found:
-    movq $-1, %rax
-.Ltl_memchr_found:
-    ret
-.Ltl_memchr_wide_found:
-    bsfl %r9d, %r9d
-    addq %r9, %rax
-    ret
-"
-        "DATA"
-        data)
-      "COUNT"
-      count)
-    "BYTE"
-    byte))
-
 ;; The arena-debug root registry and its checked entry points for one target:
 ;; ARG is the first argument register, IDX the slot index, and SUFFIX tells the
 ;; target's local labels apart. The ELF leaf closes each symbol's extent and
@@ -528,18 +471,6 @@ tl_alloc_global:
     (if elf?
       "    .size tl_alloc_global, . - tl_alloc_global\n\n"
       "\n")))
-
-(define (compiler-backend-runtime-startup-profile-functions
-  [startup-profile : bool]) : String
-  (if startup-profile
-    "    .text
-    .globl tl_startup_profile_process_entry_tick
-tl_startup_profile_process_entry_tick:
-    movq .L_tl_startup_profile_process_entry_tick(%rip), %rax
-    ret
-
-"
-    ""))
 
 (define (compiler-backend-runtime-win-profile-load
   [ptr : (& str)]
@@ -1115,67 +1046,6 @@ tl_region_mark:
 
 "))
 
-(define (compiler-backend-runtime-win-profile-getter
-  [name : (& str)]
-  [offset : (& str)]) : String
-  (let
-    [done (str_cat.str-cat ".L_" name "_done")]
-    (str_cat.str-cat
-      (compiler-backend-runtime-replace-ref
-        "    .globl NM\nNM:\n    xorl %eax, %eax\n"
-        "NM"
-        name)
-      (compiler-backend-runtime-win-profile-load "%rcx" (& done))
-      (compiler-backend-runtime-sub2
-        "    movq OFF(%rcx), %rax\nDN:\n    ret\n\n"
-        "OFF"
-        offset
-        "DN"
-        (& done)))))
-
-(define (compiler-backend-runtime-profile-functions [win? : bool]) : String
-  (if win?
-    (str_cat.str-cat
-      (compiler-backend-runtime-win-profile-getter "tl_profile_alloc_total" "0")
-      (compiler-backend-runtime-win-profile-getter "tl_profile_alloc_live" "8")
-      (compiler-backend-runtime-win-profile-getter "tl_profile_alloc_peak" "16")
-      "    .globl tl_profile_alloc_reset_peak
-tl_profile_alloc_reset_peak:
-"
-      (compiler-backend-runtime-win-profile-load
-        "%rcx"
-        ".L_tl_profile_alloc_reset_peak_done")
-      "    movq 8(%rcx), %rax
-    movq %rax, 16(%rcx)
-.L_tl_profile_alloc_reset_peak_done:
-    xorq %rax, %rax
-    ret
-
-")
-    "    .globl tl_profile_alloc_total
-tl_profile_alloc_total:
-    movq %fs:tl_profile_alloc_total_bytes@tpoff, %rax
-    ret
-
-    .globl tl_profile_alloc_live
-tl_profile_alloc_live:
-    movq %fs:tl_profile_alloc_live_bytes@tpoff, %rax
-    ret
-
-    .globl tl_profile_alloc_peak
-tl_profile_alloc_peak:
-    movq %fs:tl_profile_alloc_peak_bytes@tpoff, %rax
-    ret
-
-    .globl tl_profile_alloc_reset_peak
-tl_profile_alloc_reset_peak:
-    movq %fs:tl_profile_alloc_live_bytes@tpoff, %rax
-    movq %rax, %fs:tl_profile_alloc_peak_bytes@tpoff
-    xorq %rax, %rax
-    ret
-
-"))
-
 (define (compiler-backend-runtime-elf-type [elf? : bool] [sym : (& str)]) : String
   (if elf?
     (str_cat.str-cat "    .type " sym ",@function\n")
@@ -1270,88 +1140,3 @@ PREFIX_locked_cas:
 "
     (compiler-backend-runtime-elf-size elf? "tl_arena_poison_enable")
     "\n"))
-
-;; Fill `count` pointer-sized slots at `buf` with `value`, one instruction per
-;; slot under the deterministic instruction-count gate (`rep stosq` is one Ir
-;; per iteration). Deliberately not `tl_array_zero` (no virgin-arena skip);
-;; the explicit `jle` guards unsigned `%rcx` against non-positive counts.
-(define (compiler-backend-runtime-mem-fill8-body [elf? : bool]) : String
-  (compiler-backend-runtime-sub2
-    (str_cat.str-cat
-      "    .globl tl_mem_fill8
-tl_mem_fill8:
-    testq CNT, CNT
-    jle .Ltl_mem_fill8_done
-"
-      (if elf?
-        ""
-        "    pushq %rdi
-    movq %rcx, %rdi
-")
-      "    movq CNT, %rcx
-    movq VAL, %rax
-    rep stosq
-"
-      (if elf?
-        ""
-        "    popq %rdi\n")
-      ".Ltl_mem_fill8_done:
-    ret
-")
-    "CNT"
-    (if elf?
-      "%rsi"
-      "%rdx")
-    "VAL"
-    (if elf?
-      "%rdx"
-      "%r8")))
-
-;; Arena pages arrive zeroed from the OS and bump forward until
-;; `tl_region_reset` marks the arena reused (flags bit 2). While virgin and
-;; non-atomic, fills of >=64 bytes are a no-op; smaller fills skip the check.
-(define (compiler-backend-runtime-array-zero-body
-  [elf? : bool]
-  [current-arena-load : (& str)]) : String
-  (str_cat.str-cat
-    "    .globl tl_array_zero\n"
-    (compiler-backend-runtime-elf-type elf? "tl_array_zero")
-    (compiler-backend-runtime-replace-ref
-      (str_cat.str-cat
-        "tl_array_zero:
-    cmpq $64, CNT
-    jb .Ltl_array_zero_fill
-"
-        current-arena-load
-        "    testq %r8, %r8
-    jz .Ltl_array_zero_fill
-    testb $17, 48(%r8)
-    jnz .Ltl_array_zero_fill
-    movq 56(%r8), %r8
-    testq $5, 48(%r8)
-    jnz .Ltl_array_zero_fill
-    ret
-.Ltl_array_zero_fill:
-"
-        (if elf?
-          ""
-          "    pushq %rdi
-    movq %rcx, %rdi
-")
-        "    movq CNT, %rcx
-    shrq $3, %rcx
-    xorl %eax, %eax
-    rep stosq
-    movq CNT, %rcx
-    andq $7, %rcx
-    rep stosb
-"
-        (if elf?
-          ""
-          "    popq %rdi\n")
-        "    ret\n")
-      "CNT"
-      (if elf?
-        "%rsi"
-        "%rdx"))
-    (compiler-backend-runtime-elf-size elf? "tl_array_zero")))

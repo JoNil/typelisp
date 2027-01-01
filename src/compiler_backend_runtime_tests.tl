@@ -8,6 +8,7 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_str_cat as str_cat)
+(import compiler_x64_mir_helpers as mir_helpers)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_print as mir_print)
 (import stdlib.hash)
@@ -15,17 +16,6 @@
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.text_buf)
-
-;; The typed MIR functions of the Windows runtime, printed.
-(define (windows-mir-functions
-  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]) : String
-  (let
-    [sink (mir_obj.mir-data-sink-new true false)]
-    (runtime_windows.compiler-backend-runtime-windows-commit-functions!
-      sink
-      features)
-    (mir_print.mir-object-unit-print-asm
-      (& (mir_obj.mir-data-sink-finish sink (text_buf.empty))))))
 
 (test
   compiler-builtin-global-allocator-lifecycle
@@ -199,20 +189,36 @@
           (& (string.replace header ".section .bss\n" ".section .bss,\"bw\"\n"))))
       "both targets start with a fully committed atomic page and a self-owned root")))
 
+;; Where `needle` starts in `text`, at `from` or after it. It is there.
+(define (find [text : (& str)] [needle : (& str)] [from : i64]) : i64
+  (for [at (iterator.range from (string.string-length text))]
+    (when (string.is-string-prefix-at text needle at) (return at)))
+  (test.assert-true false (string.copy needle))
+  0)
+
+;; The printed `tl_memchr`, to the last of its returns.
+(define (printed-memchr [text : String]) : String
+  (let
+    [start : i64 (find (& text) "tl_memchr:\n" 0)]
+    [last : i64 (find (& text) ".Ltl_memchr_wide_found:\n" start)]
+    (string.substring (& text) start (- (find (& text) "    ret\n" last) start))))
+
 (test
   compiler-backend-runtime-memchr-parity
   (let
-    [linux : String (runtime_linux.compiler-backend-runtime-memchr-functions)]
+    [minimal : runtime_common.CompilerBackendRuntimeFeatures
+      (compiler-backend-runtime-test-minimal-features)]
+    [linux : String
+      (printed-memchr
+        (test_support.compiler-backend-test-linux-mir-runtime (& minimal)))]
     [windows : String
-      (runtime_windows.compiler-backend-runtime-memchr-functions)]
+      (printed-memchr
+        (test_support.compiler-backend-test-windows-mir-runtime (& minimal)))]
     [normalized : String
       (runtime_common.compiler-backend-runtime-replace-all
         (runtime_common.compiler-backend-runtime-replace-all
           (runtime_common.compiler-backend-runtime-replace-all
-            (string.replace
-              (string.replace linux "    .type tl_memchr,@function\n" "")
-              "    .size tl_memchr, . - tl_memchr\n"
-              "")
+            linux
             "%rdi"
             "%rcx")
           "%rsi"
@@ -225,10 +231,69 @@
     (test.assert-true
       (and
         (string.contains (& windows) "    cmpq $16, %rdx\n")
-        (string.contains (& windows) "    movdqu (%rcx,%rax), %xmm1\n")
+        (string.contains (& windows) "    movdqu (%rcx,%rax,1), %xmm1\n")
         (string.contains (& windows) "    pcmpeqb %xmm0, %xmm1\n")
+        (string.contains (& windows) "    cmpb %r8b, (%rcx,%rax,1)\n")
+        (string.contains (& windows) "    movq $-1, %rax\n")
         (string.contains (& windows) "    bsfl %r9d, %r9d\n"))
       "full blocks compare bytes in parallel and return the first matching byte")))
+
+;; In a closed executable a call of either entry keeps `tl_memcpy`.
+(test
+  compiler-backend-runtime-memcpy-kept-by-either-entry
+  (for [called (array "tl_memcpy" "tl_memcpy_fresh" "elsewhere")]
+    (let
+      [sink (mir_obj.mir-data-sink-new false true)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [name : i64 (mir_obj.mir-fn-builder-intern-sym! (&mut b) (& called))]
+      [kept? : bool false]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-jmp-sym
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        name)
+      (mir_obj.mir-fn-builder-commit! sink "main" false false 1 (& b))
+      (mir_helpers.commit-runtime-helpers!
+        sink
+        (& (compiler-backend-runtime-test-minimal-features))
+        (& (mir_helpers.HelperTarget false false false false))
+        true)
+      (mir_obj.mir-prune-optional-functions! sink.address "")
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        (for [i (iterator.range 0 u.fn-units.len)]
+          (when
+            (string.eq (& (array-ref u.fn-units.slots i).symbol) "tl_memcpy")
+            (set! kept? true))))
+      (test.assert-true
+        (= kept? (not (string.eq (& called) "elsewhere")))
+        called))))
+
+;; A shared object finds a thread-local by a register: the store's cannot be the
+;; one it stores.
+(test
+  compiler-backend-runtime-shared-object-peak-reset
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    (mir_helpers.commit-runtime-helpers!
+      sink
+      (& (compiler-backend-runtime-test-full-features))
+      (& (mir_helpers.HelperTarget false false true false))
+      false)
+    (test.assert-true
+      (string.contains
+        (&
+          (mir_print.mir-object-unit-print-asm
+            (& (mir_obj.mir-data-sink-finish sink (text_buf.empty)))))
+        "tl_profile_alloc_reset_peak:\n    movq tl_profile_alloc_live_bytes@gottpoff(%rip), %rcx\n    movq %fs:(%rcx), %rcx\n    movq tl_profile_alloc_peak_bytes@gottpoff(%rip), %rax\n    movq %rcx, %fs:(%rax)\n    xorq %rax, %rax\n    ret\n")
+      "the peak becomes the live count")))
 
 (test
   compiler-backend-runtime-leaf-feature-subsets
@@ -274,23 +339,13 @@
         false
         false)]
     [linux-min-functions : String
-      (runtime_linux.compiler-backend-runtime-functions-for-executable
-        (& minimal)
-        false
-        false)]
+      (test_support.compiler-backend-test-runtime-functions false (& minimal))]
     [windows-min-functions : String
-      (runtime_windows.compiler-backend-runtime-functions-for-executable
-        (& minimal)
-        true)]
+      (test_support.compiler-backend-test-runtime-functions true (& minimal))]
     [linux-full-functions : String
-      (runtime_linux.compiler-backend-runtime-functions-for-executable
-        (& full)
-        false
-        false)]
+      (test_support.compiler-backend-test-runtime-functions false (& full))]
     [windows-full-functions : String
-      (runtime_windows.compiler-backend-runtime-functions-for-executable
-        (& full)
-        true)]
+      (test_support.compiler-backend-test-runtime-functions true (& full))]
     [linux-ordinary-alloc : String
       (runtime_linux.compiler-backend-runtime-linux-alloc-functions-base
         false
@@ -450,7 +505,9 @@
               "tl_backtrace_map_begin"))
           (not
             (compiler-backend-runtime-test-contains?
-              (& (windows-mir-functions (& minimal)))
+              (&
+                (test_support.compiler-backend-test-windows-mir-runtime
+                  (& minimal)))
               "tl_backtrace_map_begin")))
         "minimal runtimes omit backtrace accessors")
       (test.assert-true
@@ -459,7 +516,8 @@
             (& (test_support.compiler-backend-test-linux-mir-runtime (& full)))
             "tl_backtrace_map_begin:\n    leaq __start_tl_backtrace_map_data(%rip), %rax\n    ret\n")
           (compiler-backend-runtime-test-contains?
-            (& (windows-mir-functions (& full)))
+            (&
+              (test_support.compiler-backend-test-windows-mir-runtime (& full)))
             "tl_backtrace_map_begin:\n    leaq tl_backtrace_map_data_begin(%rip), %rax\n    ret\n"))
         "backtrace runtimes emit map accessors")
       (test.assert-true
@@ -470,12 +528,12 @@
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& linux-min-functions)
-          ".Ltl_memcpy_fwd_bulk:\n    movq -8(%rsi,%rdx), %r8\n    leaq -8(%rdi,%rdx), %r9\n    shrq $3, %rcx\n    rep movsq\n    movq %r8, (%r9)\n    ret")
+          ".Ltl_memcpy_fwd_bulk:\n    movq -8(%rsi,%rdx,1), %r8\n    leaq -8(%rdi,%rdx,1), %r9\n    shrq $3, %rcx\n    rep movsq\n    movq %r8, (%r9)\n    ret")
         "Linux tl_memcpy bulk forward path uses rep movsq with preloaded 8B overlap-safe tail")
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& linux-min-functions)
-          "tl_memcpy_fresh:\n    cmpq $1, %rdx\n    je .Ltl_memcpy_one\n    movq %rdx, %rcx\n    cmpq $64, %rcx\n    jbe .Ltl_memcpy_small\n    jmp .Ltl_memcpy_fwd_bulk\n.Ltl_memcpy_fwd:\n    cmpq $8, %rcx\n    jae .Ltl_memcpy_fwd_bulk\n    rep movsb\n    ret")
+          "tl_memcpy_fresh:\n    cmpq $1, %rdx\n    je .Ltl_memcpy_one\n    movq %rdx, %rcx\n    cmpq $64, %rcx\n    jbe .Ltl_memcpy_small\n    jmp .Ltl_memcpy_fwd_bulk\n")
         "Linux fresh-copy entry keeps 1-byte shortcut and shares the >64B bulk forward core")
       (test.assert-true
         (and
@@ -484,7 +542,7 @@
             "tl_memcpy:\n    cmpq $64, %r8\n    jbe .Ltl_memcpy_small\n.Ltl_memcpy_setup:")
           (compiler-backend-runtime-test-contains?
             (& windows-min-functions)
-            "tl_memcpy_fresh:\n    cmpq $64, %r8\n    jbe .Ltl_memcpy_small\n.Ltl_memcpy_fresh_setup:\n    movq %rdi, %rax\n    movq %rsi, %r10"))
+            "tl_memcpy_fresh:\n    cmpq $64, %r8\n    jbe .Ltl_memcpy_small\n    movq %rdi, %rax\n    movq %rsi, %r10"))
         "Windows tl_memcpy and tl_memcpy_fresh check <=64B before setup and preserve nonvolatile registers")
       (test.assert-true
         (compiler-backend-runtime-test-contains?
@@ -561,9 +619,11 @@
           (& linux-min-functions)
           ".globl tl_arena_current")
         "minimal Linux functions keep the arena API")
-      (test.assert-string-eq
-        (test_support.compiler-backend-test-linux-mir-runtime (& minimal))
-        ".text\n.globl tl_thread_init\n    .type tl_thread_init,@function\ntl_thread_init:\n    xorl %edi, %edi\n    movl $4096, %esi\n    movl $3, %edx\n    movl $34, %r10d\n    movq $-1, %r8\n    xorl %r9d, %r9d\n    movl $9, %eax\n    syscall\n    testq %rax, %rax\n    js .Lmir_f0_b3\n    leaq 4080(%rax), %rsi\n    movq %rsi, (%rsi)\n    movl $4098, %edi\n    movl $158, %eax\n    syscall\n    testq %rax, %rax\n    js .Lmir_f0_b3\n    leaq .L_tl_null_arena(%rip), %rsi\n    movq %rsi, %fs:tl_current_arena@tpoff\n    ret\n.Lmir_f0_b3:\n    movl $231, %eax\n    movl $134, %edi\n    syscall\n    .size tl_thread_init, . - tl_thread_init\n.text\n.globl tl_thread_local_word_addr\n    .type tl_thread_local_word_addr,@function\ntl_thread_local_word_addr:\n    movq %fs:0, %rax\n    addq $tl_thread_local_word@tpoff, %rax\n    ret\n    .size tl_thread_local_word_addr, . - tl_thread_local_word_addr\n.text\n.globl tl_linux_clone\n    .type tl_linux_clone,@function\ntl_linux_clone:\n    cmpq $48, %rsi\n    jb .Lmir_f2_b4\n    testq %rcx, %rcx\n    je .Lmir_f2_b4\n    movq (%rcx), %rcx\n    andq $-16, %rsi\n    subq $32, %rsi\n    movq (%rcx), %r8\n    movq %r8, (%rsi)\n    movq 8(%rcx), %r8\n    movq %r8, 8(%rsi)\n    movq %rdx, 16(%rsi)\n    movq %rdx, %r10\n    xorl %edx, %edx\n    xorl %r8d, %r8d\n    movl $56, %eax\n    syscall\n    testq %rax, %rax\n    jne .Lmir_f2_b5\n    xorl %ebp, %ebp\n    popq %rax\n    popq %rdi\n    popq %rsi\n    addq $8, %rsp\n    call *%rax\n    movq %rax, %rdi\n    movl $60, %eax\n    syscall\n    ud2\n.Lmir_f2_b4:\n    movq $-22, %rax\n.Lmir_f2_b5:\n    ret\n    .size tl_linux_clone, . - tl_linux_clone\n"
+      ;; They come after the seven helpers.
+      (test.assert-true
+        (string.contains
+          (& linux-min-functions)
+          ".text\n.globl tl_thread_init\n    .type tl_thread_init,@function\ntl_thread_init:\n    xorl %edi, %edi\n    movl $4096, %esi\n    movl $3, %edx\n    movl $34, %r10d\n    movq $-1, %r8\n    xorl %r9d, %r9d\n    movl $9, %eax\n    syscall\n    testq %rax, %rax\n    js .Lmir_f7_b3\n    leaq 4080(%rax), %rsi\n    movq %rsi, (%rsi)\n    movl $4098, %edi\n    movl $158, %eax\n    syscall\n    testq %rax, %rax\n    js .Lmir_f7_b3\n    leaq .L_tl_null_arena(%rip), %rsi\n    movq %rsi, %fs:tl_current_arena@tpoff\n    ret\n.Lmir_f7_b3:\n    movl $231, %eax\n    movl $134, %edi\n    syscall\n    .size tl_thread_init, . - tl_thread_init\n.text\n.globl tl_thread_local_word_addr\n    .type tl_thread_local_word_addr,@function\ntl_thread_local_word_addr:\n    movq %fs:0, %rax\n    addq $tl_thread_local_word@tpoff, %rax\n    ret\n    .size tl_thread_local_word_addr, . - tl_thread_local_word_addr\n.text\n.globl tl_linux_clone\n    .type tl_linux_clone,@function\ntl_linux_clone:\n    cmpq $48, %rsi\n    jb .Lmir_f9_b4\n    testq %rcx, %rcx\n    je .Lmir_f9_b4\n    movq (%rcx), %rcx\n    andq $-16, %rsi\n    subq $32, %rsi\n    movq (%rcx), %r8\n    movq %r8, (%rsi)\n    movq 8(%rcx), %r8\n    movq %r8, 8(%rsi)\n    movq %rdx, 16(%rsi)\n    movq %rdx, %r10\n    xorl %edx, %edx\n    xorl %r8d, %r8d\n    movl $56, %eax\n    syscall\n    testq %rax, %rax\n    jne .Lmir_f9_b5\n    xorl %ebp, %ebp\n    popq %rax\n    popq %rdi\n    popq %rsi\n    addq $8, %rsp\n    call *%rax\n    movq %rax, %rdi\n    movl $60, %eax\n    syscall\n    ud2\n.Lmir_f9_b4:\n    movq $-22, %rax\n.Lmir_f9_b5:\n    ret\n    .size tl_linux_clone, . - tl_linux_clone\n")
         "the thread functions of the minimal Linux runtime")
       (test.assert-true
         (not
@@ -1032,14 +1092,13 @@
             ;; arena sanitizer entry.
             95)]
         [linux : String
-          (runtime_linux.compiler-backend-runtime-functions-for-executable
-            (& features)
+          (test_support.compiler-backend-test-runtime-functions
             false
-            false)]
+            (& features))]
         [windows : String
-          (runtime_windows.compiler-backend-runtime-functions-for-executable
-            (& features)
-            true)]
+          (test_support.compiler-backend-test-runtime-functions
+            true
+            (& features))]
         (test.assert-true
           (string.contains (& linux) "tl_arena_sanitize_enable:")
           "Linux selects the sanitizer entry")
@@ -1086,14 +1145,9 @@
         extra-features
         63)]
     [linux : String
-      (runtime_linux.compiler-backend-runtime-functions-for-executable
-        (& features)
-        false
-        false)]
+      (test_support.compiler-backend-test-runtime-functions false (& features))]
     [windows : String
-      (runtime_windows.compiler-backend-runtime-functions-for-executable
-        (& features)
-        true)]
+      (test_support.compiler-backend-test-runtime-functions true (& features))]
     (test.assert-true
       (and
         (string.contains
