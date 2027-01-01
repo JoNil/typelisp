@@ -6709,6 +6709,16 @@
         (ir.ir-binop cl (BitAnd) (Var wv) (I64 cmask) (U64)))
       cl)))
 
+;; A scalar literal's bits, wider than its type where it is negative.
+(define (opt-split-literal-bits [val : (& ir.CompilerIrValue)]) : option_i64.Option
+  (match val
+    [(Bool b)
+      (Some
+        (if b
+          1
+          0))]
+    [_ (opt-value-to-i64 val)]))
+
 (define (opt-split-emit-packed-store!
   [bldr : (&mut bldr ir.CompilerIrInstrBuilder)]
   [cursor : (&mut cursor (__tl_dyn-array i64))]
@@ -6729,25 +6739,16 @@
         byte
         sz
         (bit-not (shl mask sh)))]
-    (match val
-      [(or (I64 _) (Bool _) (Char _))
+    (match (opt-split-literal-bits val)
+      [(Some raw)
         (let
-          [raw : i64
-            (match val
-              [(I64 n) (bit-and n mask)]
-              [(Bool b)
-                (if b
-                  1
-                  0)]
-              [(Char c) (bit-and (cast c : i64) 255)]
-              [_ 0])]
-          [bits : i64 (shl raw sh)]
+          [bits : i64 (shl (bit-and raw mask) sh)]
           (ir.compiler-ir-instr-builder-push!
             bldr
             (if (= bits 0)
               (ir.CompilerIrInstr.Mov wv (Var cl) (U64))
               (ir.ir-binop wv (BitOr) (Var cl) (I64 bits) (U64)))))]
-      [_
+      [(None)
         (let
           [wide : i64 (opt-split-fresh-var! cursor)]
           (if (and (opt-split-lane-signed? code) (< (+ byte sz) 8))
@@ -6778,9 +6779,76 @@
               bldr
               (ir.ir-binop wv (BitOr) (Var cl) (Var shv) (U64)))))])))
 
+;; The literal bits the current block has stored in each packed word. The masks of
+;; a packed access would hide them from every later pass.
+(defstruct OptSplitKnown
+  (mask (__tl_dyn-array i64))
+  (bits (__tl_dyn-array i64))
+  ;; The block a word's entry is about; any other block knows nothing.
+  (block (__tl_dyn-array i64))
+  (now i64))
+
+(define (opt-split-known-mask [known : (& OptSplitKnown)] [slot : i64]) : i64
+  (if (= (array-ref known.block slot) known.now)
+    (array-ref known.mask slot)
+    0))
+
+(define (opt-split-known-store!
+  [known : (&mut OptSplitKnown)]
+  [slot : i64]
+  [lane : i64]
+  [shift : i64]
+  [val : (& ir.CompilerIrValue)]) : unit
+  (let
+    [rest : i64
+      (bit-and
+        (opt-split-known-mask (& (deref known)) slot)
+        (bit-not (shl lane shift)))]
+    [literal : option_i64.Option (opt-split-literal-bits val)]
+    [stored : i64
+      (if (option_i64.is-some? (& literal))
+        lane
+        0)]
+    [raw : i64 (option_i64.value-or literal 0)]
+    (set! (array-ref known.block slot) known.now)
+    (set! (array-ref known.mask slot) (bit-or rest (shl stored shift)))
+    (set!
+      (array-ref known.bits slot)
+      (bit-or
+        (bit-and (array-ref known.bits slot) rest)
+        (shl (bit-and raw stored) shift)))))
+
+(define (opt-split-known-forget!
+  [plan : (& OptSplitPlan)]
+  [known : (&mut OptSplitKnown)]
+  [idx : i64]) : unit
+  (for [w (iterator.range 0 (opt-split-get plan.cand idx 2))]
+    (set! (array-ref known.block (opt-split-widx idx w)) -1)))
+
+;; The literal a lane load reads, when the block stored all of the lane.
+(define (opt-split-known-lane
+  [known : (& OptSplitKnown)]
+  [slot : i64]
+  [lane : i64]
+  [shift : i64]
+  [ty : (& ast.AstType)]) : ir.CompilerIrMaybeValue
+  (let
+    [want : i64 (shl lane shift)]
+    [raw : i64
+      (bit-and (shr (bit-and (array-ref known.bits slot) want) shift) lane)]
+    (cond
+      [(!= (bit-and (opt-split-known-mask known slot) want) want) (No)]
+      [(opt-integer-type? ty) (Some (I64 (opt-normalize-int-to-i64 raw ty)))]
+      [else
+        (match ty
+          [(Bool) (Some (Bool (!= raw 0)))]
+          [(Char) (Some (Char (cast raw : char)))]
+          [_ (No)])])))
+
 (define (opt-split-rewrite-access!
   [tsb : i64]
   [plan : (& plan OptSplitPlan)]
+  [known : (&mut OptSplitKnown)]
   [bldr : (&mut bldr ir.CompilerIrInstrBuilder)]
   [cursor : (&mut cursor (__tl_dyn-array i64))]
   [idx : i64]
@@ -6804,11 +6872,40 @@
             (array-ref plan.word-lanes slot)
             (% off 8)))
         (opt-split-word-var plan idx w))]
+    (unless
+      (or load? (and (= st 3) (> code 0)))
+      (set! (array-ref known.block slot) -1))
     (cond
       [(and (= st 3) (> code 0))
-        (if load?
-          (opt-split-emit-packed-load! bldr cursor dst wv (% off 8) code ty)
-          (opt-split-emit-packed-store! bldr cursor wv val (% off 8) code ty))]
+        (let
+          [lane : i64
+            (opt-split-lane-mask (opt-aggregate-split-lane-size code))]
+          [shift : i64 (* (% off 8) 8)]
+          (if load?
+            (match (opt-split-known-lane (& (deref known)) slot lane shift ty)
+              [(Some literal)
+                (ir.compiler-ir-instr-builder-push!
+                  bldr
+                  (ir.CompilerIrInstr.Mov dst literal plain))]
+              [(No)
+                (opt-split-emit-packed-load!
+                  bldr
+                  cursor
+                  dst
+                  wv
+                  (% off 8)
+                  code
+                  ty)])
+            (begin
+              (opt-split-known-store! known slot lane shift val)
+              (opt-split-emit-packed-store!
+                bldr
+                cursor
+                wv
+                val
+                (% off 8)
+                code
+                ty))))]
       [(and
           (or (= st 1) (= st 3))
           (not (opt-type-eq tsb (& (opt-split-word-ty plan idx w)) (& plain))))
@@ -6827,6 +6924,7 @@
 (define (opt-split-rewrite-instr!
   [tsb : i64]
   [plan : (& plan OptSplitPlan)]
+  [known : (&mut OptSplitKnown)]
   [bldr : (&mut bldr ir.CompilerIrInstrBuilder)]
   [cursor : (&mut cursor (__tl_dyn-array i64))]
   [instr : ir.CompilerIrInstr]) : unit
@@ -6837,7 +6935,9 @@
         (if (and
           (opt-split-accepted? plan i)
           (= (opt-split-get plan.cand i 1) storage))
-          (opt-split-emit-init! plan bldr i)
+          (begin
+            (opt-split-known-forget! plan known i)
+            (opt-split-emit-init! plan bldr i))
           (ir.compiler-ir-instr-builder-push! bldr instr)))]
     [(or (Gep dst _ _ _) (Mov dst _ _))
       (unless
@@ -6850,6 +6950,7 @@
           (opt-split-rewrite-access!
             tsb
             plan
+            known
             bldr
             cursor
             i
@@ -6866,6 +6967,7 @@
           (opt-split-rewrite-access!
             tsb
             plan
+            known
             bldr
             cursor
             i
@@ -6881,6 +6983,7 @@
         [si : i64 (opt-split-value-cand plan.ptr src)]
         [da? : bool (opt-split-accepted? plan di)]
         [sa? : bool (opt-split-accepted? plan si)]
+        (when da? (opt-split-known-forget! plan known di))
         (cond
           [(and da? sa?)
             (for [w (iterator.range 0 (/ sz 8))]
@@ -6906,7 +7009,9 @@
           (opt-split-accepted? plan i)
           (= (opt-split-get plan.cand i 0) dst)
           (= (opt-split-get plan.cand i 6) 1))
-          (opt-split-emit-init! plan bldr i)
+          (begin
+            (opt-split-known-forget! plan known i)
+            (opt-split-emit-init! plan bldr i))
           (ir.compiler-ir-instr-builder-push! bldr instr)))]
     [_ (ir.compiler-ir-instr-builder-push! bldr instr)]))
 
@@ -7105,7 +7210,17 @@
                         [out
                           (unsafe
                             (__tl_make-array-uninit ir.CompilerIrBlock n))]
+                        [words : i64
+                          (* plan.count (opt-aggregate-split-word-limit))]
+                        [known : OptSplitKnown
+                          (OptSplitKnown
+                            (__tl_make-array i64 words)
+                            (__tl_make-array i64 words)
+                            (__tl_make-array i64 words)
+                            0)]
                         (for [b (iterator.range 0 n)]
+                          ;; From 1: a new entry is about no block.
+                          (set! known.now (+ b 1))
                           (set!
                             (array-ref out b)
                             (match (ir.compiler-ir-block-seq-take! (&mut seq) b)
@@ -7120,6 +7235,7 @@
                                     (opt-split-rewrite-instr!
                                       tsb
                                       plan
+                                      (&mut known)
                                       (&mut bldr)
                                       (&mut cursor)
                                       (ir.compiler-ir-instr-seq-take!
@@ -64401,6 +64517,7 @@
 ;;   1 = block too long to scan cheaply      2 = fold/strength seed present
 ;;   4 = duplicate CSE key                   8 = >=2 StorePtr (dead store gate)
 ;;  16 = load-CSE producer pair             32 = copy binding with a later use
+;; The fold pass adds 256 where the load-CSE stage is off.
 (define (opt-block-fold-scan
   [used-later : (&mut (__tl_dyn-array i64))]
   [ids : (&mut ir.CompilerIrIdList)]
@@ -64511,6 +64628,7 @@
 (define (opt-block-load-cse-may-fire?
   [mask : i64]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
+  (when (!= (bit-and mask 256) 0) (return false))
   (when (opt-block-scan-may-fire? mask 16) (return true))
   (for [index (iterator.range 0 instrs.len)]
     (match (ir.compiler-ir-instr-seq-borrow instrs index)
@@ -64684,6 +64802,7 @@
   [profile-state : profile_state.CompilerProfileMetrics]
   [_pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
+  [load-cse? : bool]
   [frame : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [no-mid? : (&mut bool)]
@@ -64697,9 +64816,17 @@
     [view (ir.compiler-ir-block-list-view (& blocks))]
     [flags : i64 0]
     (for [i (iterator.range 0 (array-length view))]
-      (set!
-        (array-ref masks i)
-        (opt-block-scan-mask (&mut scan-work) (&mut ids) (& (array-ref view i))))
+      (let
+        [mask : i64
+          (opt-block-scan-mask
+            (&mut scan-work)
+            (&mut ids)
+            (& (array-ref view i)))]
+        (set!
+          (array-ref masks i)
+          (if load-cse?
+            mask
+            (bit-or (bit-and mask (bit-not 16)) 256))))
       (set! flags (bit-or flags (array-ref masks i))))
     (when (!= (bit-and flags 129) 0) (set! (deref no-mid?) false))
     (if (= (bit-and flags 127) 0)
@@ -64719,7 +64846,9 @@
             (& hs)
             (opt-cfg-entry-label blocks))]
         [seed-facts : OptAliasFacts
-          (opt-alias-seed-params type-segment-bases params)]
+          (if load-cse?
+            (opt-alias-seed-params type-segment-bases params)
+            (opt-alias-empty))]
         ;; One frame-sized dense workspace per pass, rather than sparse
         ;; per-block tables that would be allocated even for
         ;; the blocks the prescan then skips.
@@ -64755,6 +64884,7 @@
       profile-state
       pools
       type-segment-bases
+      true
       frame
       params
       (&mut no-mid?)
@@ -97964,6 +98094,11 @@
         (let
           [nm? : bool true]
           [taken : ir.CompilerIrBlockList (opt-pass-take-blocks! s)]
+          ;; `gvn` below reuses loads across the whole function. It only reuses
+          ;; values with one definition, though, and a vector or mask variable
+          ;; stays outside SSA: reductions over them would load again.
+          [load-cse? : bool
+            (opt-blocks-any-borrowed? (& taken) opt-unroll-simd-vector-instr?)]
           [r
             (opt-pass-with-block-result-taken
               (optimize-block-list-for-function-pass
@@ -97971,6 +98106,7 @@
                   (deref (& summaries.profile-state)))
                 pools
                 type-segment-bases
+                load-cse?
                 (opt-pass-frame s)
                 (opt-pass-params s)
                 (&mut nm?)
