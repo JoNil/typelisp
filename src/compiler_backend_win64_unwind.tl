@@ -833,10 +833,7 @@
     (CompilerBackendWin64UnwindBody close close-end stack? trailing-call?)))
 
 ;; The `.xdata` label of `info`, interning it in the emission's table on first
-;; use when `publish?` is true; the returned flag says the record is new and
-;; must be emitted. Conditional assembly blocks (`.ifdef`/`.ifndef`/`.if`) pass
-;; `publish? = false` so they still reuse already-emitted unconditional records
-;; without exposing a conditionally-defined label to later unconditional code.
+;; use; the returned flag says the record is new and must be emitted.
 ;; A record first published by a COMDAT function (`comdat?`) is named by its
 ;; bytes and lives in a `discard` COMDAT of its own: the PE linker's section GC
 ;; keeps it exactly while a surviving `.pdata` row names it, and equal names
@@ -845,7 +842,6 @@
 (define (compiler-backend-win64-unwind-intern!
   [stream : be_state.CompilerBackendStreamState]
   [info : String]
-  [publish? : bool]
   [comdat? : bool]
   [home : arena.Arena]) : (Tuple String bool)
   (let
@@ -854,7 +850,6 @@
     [ids : backend_string_i64_map.Map
       (unsafe
         (deref data).win64-xdata-ids)]
-    [named? : bool (and publish? comdat?)]
     (match (backend_string_i64_map.get-borrowed (& ids) (& info))
       [(LookupFound id)
         (tuple (compiler-backend-win64-xdata-label (& info) id) false)]
@@ -865,19 +860,17 @@
               (deref data).win64-xdata-count)]
           ;; A negative id marks a record named by its bytes.
           [key : i64
-            (if named?
+            (if comdat?
               (- -1 id)
               id)]
           (unsafe
-            (when
-              publish?
-              (in-arena
-                (arena.from-raw-handle (arena.raw-handle home))
-                (backend_string_i64_map.insert-ref!
-                  (&mut ids)
-                  (string.copy (& info))
-                  key))
-              (set! (deref data).win64-xdata-ids ids))
+            (in-arena
+              (arena.from-raw-handle (arena.raw-handle home))
+              (backend_string_i64_map.insert-ref!
+                (&mut ids)
+                (string.copy (& info))
+                key))
+            (set! (deref data).win64-xdata-ids ids)
             (set! (deref data).win64-xdata-count (+ id 1)))
           (tuple (compiler-backend-win64-xdata-label (& info) key) true))])))
 
@@ -925,7 +918,6 @@
   [stream : be_state.CompilerBackendStreamState]
   [symbol : String]
   [comdat : (& str)]
-  [publish-xdata? : bool]
   [pro : (& pro CompilerBackendWin64Prologue)]
   [home : arena.Arena]) : String
   (let
@@ -943,7 +935,6 @@
       (compiler-backend-win64-unwind-intern!
         stream
         (string.copy (& pro.info))
-        publish-xdata?
         (> (string.string-length comdat) 0)
         home)]
     [xdata : String (tuple-ref interned 0)]
@@ -999,8 +990,6 @@
     ;; The `one_only` or `discard` COMDAT symbol of the active `.text` section,
     ;; or "".
     [comdat : String ""]
-    ;; Nesting depth inside `.ifdef`/`.ifndef`/`.if` conditional assembly.
-    [ifdef-depth : i64 0]
     [i : i64 0]
     (while (< i n)
       (let
@@ -1010,10 +999,6 @@
         (when
           (and (< first e) (asm-byte-is? data first 46))
           (cond
-            [(asm-any? asm-prefix? data first e ".ifdef " ".ifndef " ".if ")
-              (+= ifdef-depth 1)]
-            [(asm-prefix? data first e ".endif")
-              (when (> ifdef-depth 0) (-= ifdef-depth 1))]
             [(asm-any?
                 asm-prefix?
                 data
@@ -1081,7 +1066,6 @@
                             stream
                             symbol
                             (& comdat)
-                            (= ifdef-depth 0)
                             (& pro)
                             home)))]
                     [j : i64 i]

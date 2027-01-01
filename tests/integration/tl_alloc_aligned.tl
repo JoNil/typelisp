@@ -199,7 +199,7 @@
         [mark : arena.ArenaMark (arena.mark)]
         (while (< length 2097152)
           (let
-            [end : i64 (chunk-word chunk 24)]
+            [end : i64 (chunk-word chunk 8)]
             [cursor : i64 (chunk-word chunk 16)]
             [fill : i64
               (let
@@ -220,7 +220,7 @@
                 (= (chunk-word next 0) chunk)))
             (set! chunk next)
             (set! length (* length 2))))
-        (set! valid (and valid (= (chunk-word chunk 24) (+ chunk length))))
+        (set! valid (and valid (= (chunk-word chunk 8) (+ chunk length))))
         (unsafe
           ;; lint-allow: raw-arena-op -- retire all growth chunks in one rewind.
           (arena.rewind mark))
@@ -264,9 +264,9 @@
         [ok : bool
           (and
             (= huge (+ huge-chunk 4096))
-            (= (chunk-word huge-chunk 24) (+ huge-chunk 67117056))
+            (= (chunk-word huge-chunk 8) (+ huge-chunk 67117056))
             (= (chunk-word next 0) huge-chunk)
-            (= (chunk-word next 24) (+ next 67108864)))]
+            (= (chunk-word next 8) (+ next 67108864)))]
         (unsafe
           ;; lint-allow: raw-arena-op -- restore the caller before retiring owner.
           (arena.set! home)

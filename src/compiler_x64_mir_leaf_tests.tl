@@ -5508,6 +5508,7 @@ entry:
                   ": "
                   (string.copy check)))]))])
     (arena.destroy-safe! scratch)
+    (be_debug.compiler-backend-emit-abort-bounds! sink target)
     (mir_obj.mir-data-sink-finish
       sink
       (text_buf.append
@@ -5515,7 +5516,6 @@ entry:
         (be_debug.compiler-backend-abort-table-trailer
           target
           false
-          0
           (mir_obj.mir-data-sink-abort-kinds sink.address)
           false
           false
@@ -5898,6 +5898,7 @@ entry:
             [(Some _) unit]
             [(None) (io.panic "Linux abort span-index probe missed MIR")]))])
     (arena.destroy-safe! scratch)
+    (be_debug.compiler-backend-emit-abort-bounds! sink target)
     (mir_obj.mir-data-sink-finish
       sink
       (text_buf.append
@@ -5905,7 +5906,6 @@ entry:
         (be_debug.compiler-backend-abort-table-trailer
           target
           false
-          0
           (mir_obj.mir-data-sink-abort-kinds sink.address)
           false
           false
@@ -16738,10 +16738,8 @@ entry:
                 (>= (unit-fn-frame (& u) "boom") 0)
                 "boom lowers through MIR")
               (test.assert-true
-                (string.contains
-                  (& u.legacy-asm)
-                  ".set .L_tl_abort_used_tl_panic_at, 1")
-                "trailer enables .L_tl_abort_used_tl_panic_at for MIR kind 8")
+                (string.contains (& u.legacy-asm) ".L_tl_abort_tl_panic_at:\n")
+                "trailer defines the panic stub for MIR kind 8")
               (for [r (iterator.range 0 u.fn-rows.len)]
                 (when
                   (= (array-ref u.fn-rows.slots r).kind 8)

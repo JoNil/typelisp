@@ -1,7 +1,6 @@
 ;; compiler_backend.tl - Selfhost CompilerIrProgram -> x86_64 .s emitter.
 (import compiler_backend_copy_thunks as be_copy)
 (import compiler_linux_asm_layout as asm)
-(import compiler_linux_asm_reader as asm_reader)
 (import compiler_linux_asm_resolve as asm_resolve)
 (import compiler_linux_asm_symbols as asm_sym)
 (import compiler_backend_calls as be_calls)
@@ -31,7 +30,6 @@
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_windows as runtime_windows)
 (import stdlib.text_buf)
-(import stdlib.text_buf_borrowed)
 (import compiler_intern as ci)
 (import stdlib.arena)
 (import stdlib.clone)
@@ -1702,16 +1700,12 @@
         (be_state.compiler-backend-profile-start program-index.profile-state))
       (let
         ;; Prefix composition (string/bytes/float rodata, closure descriptors,
-        ;; switch tables, runtime data, externs, debug prefix and the rendered
-        ;; prefix string) is pure output text. Once the streaming emitter has
-        ;; copied those bytes into the home-owned output stream, nothing reads
-        ;; them again, so they are rewound rather than left resident in the
-        ;; backend emit arena for the whole per-function loop.
-        ;; Everything allocated after this mark is pure prefix output and may
-        ;; be released once the stream has consumed it.
+        ;; switch tables, runtime data, externs, debug prefix) only fills the
+        ;; data sink, which owns what it keeps. A streaming emission has its own
+        ;; arena, so everything allocated after this mark is released.
         [prefix-mark : arena.ArenaMark (arena.mark)]
-        [base-prefix-buf : text_buf.TextBuf
-          (be_data.compiler-backend-emit-program-prefix-buffer
+        [_prefix : unit
+          (be_data.compiler-backend-emit-program-prefix!
             type-segment-bases
             target
             functions
@@ -1756,31 +1750,13 @@
             target
             (& span-index)
             (& spans))]
-        [prefix-buf : text_buf.TextBuf
-          (text_buf.append
-            base-prefix-buf
-            (be_debug.compiler-backend-abort-table-prefix
-              target
-              (be_state.compiler-backend-state-function-sections?
-                backend-state
-                target)
-              target-policy.shared-object))]
-        [function-input : text_buf.TextBuf
-          (if streaming?
-            (begin
-              (compiler-backend-assembly-stream-append-buffer!
-                prefix-buf
-                stream
-                false)
-              ;; The prefix bytes now live in the flushed output stream, and the
-              ;; symbol cache that could still name region-owned strings is
-              ;; cleared before the region goes away.
-              (be_state.compiler-backend-state-user-symbol-cache-reset!
-                backend-state)
-              (unsafe
-                (arena.rewind prefix-mark))
-              (text_buf.empty))
-            prefix-buf)]
+        (when
+          streaming?
+          ;; The symbol cache could still name region-owned strings.
+          (be_state.compiler-backend-state-user-symbol-cache-reset!
+            backend-state)
+          (unsafe
+            (arena.rewind prefix-mark)))
         (begin
           ;; Report the prefix-composition window before the next start
           ;; overwrites it, so it shows in the phase breakdown.
@@ -1834,8 +1810,8 @@
             span-index
             emit-entry
             crt-entry
-            function-input)
-            [(Ok with-functions)
+            (text_buf.empty))
+            [(Ok _)
               (begin
                 (compiler-backend-cold-callees-clear!)
                 ;; Before the check for optional functions below.
@@ -1868,32 +1844,6 @@
                         backend-state)
                       (not archive-runtime?)
                       (mir_obj.mir-data-sink-has-optional? sink))]
-                  [defer-so-trailers? : bool
-                    (and target-policy.shared-object (!= sink 0))]
-                  [emit-trailers
-                    (lambda () : String
-                      (str_cat.str-cat
-                        (if defer-so-trailers?
-                          ""
-                          (be_debug.compiler-backend-abort-table-trailer
-                            target
-                            target-policy.shared-object
-                            0
-                            (mir_obj.mir-data-sink-abort-kinds sink)
-                            debug?
-                            backtrace?
-                            (and
-                              emit-entry
-                              (not crt-entry)
-                              (not debug?)
-                              (compiler-backend-compact-abort-candidate?
-                                backend-state
-                                target-policy
-                                externs))))
-                        (be_debug.compiler-backend-debug-trailer
-                          target
-                          debug?
-                          backend-state)))]
                   [adapters : compiler_ir_types.CompilerIrFunctionSeq
                     (compiler-backend-closure-entry-adapters
                       type-segment-bases
@@ -1918,10 +1868,8 @@
                     no-span-index
                     emit-entry
                     crt-entry
-                    (if prune-opt-mir?
-                      with-functions
-                      (text_buf.append with-functions (emit-trailers))))
-                    [(Ok with-adapters)
+                    (text_buf.empty))
+                    [(Ok _)
                       (begin
                         (cfg
                           compile-profile
@@ -1940,88 +1888,93 @@
                             (mir_obj.mir-data-sink-from-address sink)
                             (& runtime-features)))
                         (let
+                          [runtime : String
+                            (cond
+                              [inline-runtime?
+                                (be_data.compiler-backend-runtime-functions-for-target
+                                  target
+                                  runtime-features
+                                  (and
+                                    (be_state.compiler-backend-target-elf?
+                                      target)
+                                    (be_state.compiler-backend-state-closed-executable?
+                                      backend-state))
+                                  (be_state.compiler-backend-state-optimize-for-size?
+                                    backend-state)
+                                  ;; COFF skips the assembly-level runtime
+                                  ;; prune, so each helper gets its own
+                                  ;; COMDAT (with associative `.pdata`) for
+                                  ;; the linker's section GC to drop.
+                                  (or
+                                    (be_state.compiler-backend-target-coff?
+                                      target)
+                                    archive-runtime?)
+                                  (not
+                                    (or crt-entry target-policy.shared-object)))]
+                              [(and runtime-member? target-policy.windows)
+                                (be_data.compiler-backend-runtime-sectioned-functions
+                                  target
+                                  (&
+                                    (runtime_windows.compiler-backend-runtime-global-alloc
+                                      (& runtime-features))))]
+                              [else ""])]
+                          [_prune : unit
+                            (when
+                              prune-opt-mir?
+                              (with-arena
+                                mir-prune-scratch
+                                (mir_obj.mir-prune-optional-functions!
+                                  sink
+                                  (& runtime))))]
+                          [kinds : i64
+                            (if target-policy.shared-object
+                              0
+                              (mir_obj.mir-data-sink-abort-kinds sink))]
+                          [_abort-bounds : unit
+                            (when
+                              (!= kinds 0)
+                              (be_debug.compiler-backend-emit-abort-bounds!
+                                (mir_obj.mir-data-sink-from-address sink)
+                                target))]
                           [buf : text_buf.TextBuf
                             (text_buf.append
-                              with-adapters
+                              (text_buf.empty)
                               (str_cat.str-cat
-                                (if inline-runtime?
-                                  (be_data.compiler-backend-runtime-functions-for-target
-                                    target
-                                    runtime-features
-                                    (and
-                                      (be_state.compiler-backend-target-elf?
-                                        target)
-                                      (be_state.compiler-backend-state-closed-executable?
-                                        backend-state))
-                                    (be_state.compiler-backend-state-optimize-for-size?
-                                      backend-state)
-                                    ;; COFF skips the assembly-level runtime
-                                    ;; prune, so each helper gets its own
-                                    ;; COMDAT (with associative `.pdata`) for
-                                    ;; the linker's section GC to drop.
-                                    (or
-                                      (be_state.compiler-backend-target-coff?
-                                        target)
-                                      archive-runtime?)
-                                    (not
-                                      (or crt-entry target-policy.shared-object)))
-                                  (if (and
-                                    runtime-member?
-                                    target-policy.windows)
-                                    (be_data.compiler-backend-runtime-sectioned-functions
-                                      target
-                                      (&
-                                        (runtime_windows.compiler-backend-runtime-global-alloc
-                                          (& runtime-features))))
-                                    ""))))]
-                          (begin
-                            (cfg
-                              compile-profile
-                              (be_state.compiler-backend-profile-finish
-                                program-index.profile-state
-                                "compose_tail"))
-                            (Ok
-                              (if streaming?
-                                (begin
-                                  (compiler-backend-assembly-stream-append-buffer!
-                                    buf
-                                    stream
-                                    target-policy.seh-unwind)
-                                  (when
-                                    prune-opt-mir?
-                                    (let
-                                      [out-buf : text_buf.TextBuf
-                                        (compiler-backend-assembly-stream-output
-                                          stream)]
-                                      (with-arena
-                                        mir-prune-scratch
-                                        (let
-                                          [rendered : String
-                                            (text_buf.render out-buf)]
-                                          (mir_obj.mir-prune-optional-functions!
-                                            sink
-                                            (& rendered))))
-                                      (compiler-backend-assembly-stream-append-buffer!
-                                        (text_buf.append
-                                          (text_buf.empty)
-                                          (emit-trailers))
-                                        stream
-                                        target-policy.seh-unwind)))
-                                  (compiler-backend-assembly-stream-output
-                                    stream))
-                                (if prune-opt-mir?
-                                  (begin
-                                    (with-arena
-                                      mir-prune-scratch
-                                      (let
-                                        [rendered : String
-                                          (text_buf.render
-                                            (text_buf.clone-text-buf (& buf)))]
-                                        (mir_obj.mir-prune-optional-functions!
-                                          sink
-                                          (& rendered))))
-                                    (text_buf.append buf (emit-trailers)))
-                                  buf))))))]
+                                ;; Apart from the line rows of user code.
+                                (cond
+                                  [(string.eq runtime "") ""]
+                                  [(and debug? target-policy.linux)
+                                    "    .section .text.typelisp_runtime,\"ax\"\n"]
+                                  [else ".text\n"])
+                                runtime
+                                (be_debug.compiler-backend-abort-table-trailer
+                                  target
+                                  false
+                                  kinds
+                                  debug?
+                                  backtrace?
+                                  (and
+                                    emit-entry
+                                    (not crt-entry)
+                                    (not debug?)
+                                    (compiler-backend-compact-abort-candidate?
+                                      backend-state
+                                      target-policy
+                                      externs)))))]
+                          (cfg
+                            compile-profile
+                            (be_state.compiler-backend-profile-finish
+                              program-index.profile-state
+                              "compose_tail"))
+                          (Ok
+                            (if streaming?
+                              (begin
+                                (compiler-backend-assembly-stream-append-buffer!
+                                  buf
+                                  stream
+                                  target-policy.seh-unwind)
+                                (compiler-backend-assembly-stream-output stream))
+                              buf))))]
                     [(Err message)
                       (begin
                         (cfg
@@ -2529,11 +2482,13 @@
   [unit-out : (& mir_obj.MirObjectUnit)]) : String
   (let
     [debug? : bool (be_state.compiler-backend-state-debug-info? backend-state)]
+    [kinds : i64 0]
+    (for [i (iterator.range 0 unit-out.fn-rows.len)]
+      (set! kinds (bit-or kinds (array-ref unit-out.fn-rows.slots i).kind)))
     (be_debug.compiler-backend-abort-table-trailer
       target
       true
-      unit-out.fn-rows.len
-      0
+      kinds
       debug?
       debug?
       false)))
@@ -2621,42 +2576,6 @@
               (be_state.ResultCompilerBackend.Ok (string.copy (& rendered)))]
             [(Err diag)
               (be_state.ResultCompilerBackend.Err
-                (in-arena
-                  (unsafe
-                    (arena.from-raw-handle caller-handle))
-                  (box
-                    (compiler_diagnostic.compiler-diagnostic-copy (deref diag)))))])]
-        (unsafe
-          (arena.tl_arena_destroy tmp-handle))
-        out))))
-
-(define (compiler-backend-print-mir-pic
-  [backend-state : be_state.CompilerBackendState]
-  [target : be_state.CompilerBackendTarget]
-  [unit-out : (& u mir_obj.MirObjectUnit)]) : be_state.ResultCompilerBackendPic
-  (let
-    [caller-arena : arena.Arena (arena.current)]
-    [caller-handle : i64 (arena.raw-handle caller-arena)]
-    [tmp : arena.Arena (arena.make)]
-    [tmp-handle : i64 (arena.raw-handle tmp)]
-    (unsafe
-      (arena.set! tmp))
-    (let
-      [res : be_state.ResultCompilerBackend
-        (match (compiler-backend-print-mir-asm-buf
-          backend-state
-          target
-          unit-out)
-          [(Ok buf) (be_state.ResultCompilerBackend.Ok (text_buf.render buf))]
-          [(Err diag) (be_state.ResultCompilerBackend.Err diag)])]
-      (unsafe
-        (arena.set! caller-arena))
-      (let
-        [out : be_state.ResultCompilerBackendPic
-          (match res
-            [(Ok final-text) (compiler-backend-pic-asm (& final-text) target)]
-            [(Err diag)
-              (be_state.ResultCompilerBackendPic.Err
                 (in-arena
                   (unsafe
                     (arena.from-raw-handle caller-handle))
@@ -2983,157 +2902,102 @@
 
 ;; An extern that the program refers to, or "".
 (define (compiler-backend-pic-extern
-  [text : (& str)]
+  [unit-out : (& mir_obj.MirObjectUnit)]
   [table : (& asm_sym.Table)]
   [values : (& asm_resolve.Values)]) : String
   ;; The emitter declares the program's referenced externs explicitly.
   ;; Implicit references to runtime helpers and linker-defined symbols can
   ;; remain in runtime-free PIC assembly.
-  (let
-    [n (string.string-length text)]
-    [start : i64 0]
-    (while (< start n)
-      (let
-        [newline (string.index-of-byte text start 10)]
-        [end
-          (if (< newline 0)
-            n
-            newline)]
-        (when
-          (string.is-string-prefix-at text ".extern " start)
-          (let
-            [name : String
-              (string.substring text (+ start 8) (- end (+ start 8)))]
-            [symbol (asm_sym.lookup table (& name))]
-            (when
-              (and
-                (>= symbol 0)
-                (=
-                  (array-ref values.items symbol).section
-                  asm_resolve.undefined))
-              (return name))))
-        (set! start (+ end 1))))
-    ""))
+  (for [i (iterator.range 0 unit-out.items.len)]
+    (match (& (array-ref unit-out.items.slots i))
+      [(Extern name)
+        (let
+          [symbol (asm_sym.lookup-named table name)]
+          (when
+            (and
+              (>= symbol 0)
+              (= (array-ref values.items symbol).section asm_resolve.undefined))
+            (return (string.copy name))))]
+      [_ unit]))
+  "")
 
-(defenum ResultCompilerBackendPicPatches
+;; The data items of UNIT-OUT that are pointer slots, and their fixup rows.
+;; A slot's site is the last label before it with no alignment between. Several
+;; slots of one array share a site and differ in offset.
+(define (compiler-backend-pic-slot-items
+  [unit-out : (& mir_obj.MirObjectUnit)]
+  [image : (& asm.Image)]
+  [values : (& asm_resolve.Values)]
+  [count : i64]) : ResultCompilerBackendPicFixups
+  (let
+    [rows (text_buf.append (text_buf.empty) "typelisp-pic-fixups v1\n")]
+    [slots (__tl_make-array i64 count)]
+    [found : i64 0]
+    ;; Leading units, such as function descriptors, print first.
+    (for [pass (iterator.range 0 2)]
+      (for [u (iterator.range 0 unit-out.units.len)]
+        (let
+          [tier (array-ref unit-out.units.slots u).optional-tier]
+          [start (array-ref unit-out.units.slots u).item-start]
+          [len (array-ref unit-out.units.slots u).item-len]
+          [site : i64 -1]
+          [offset : i64 0]
+          (when (!= (< tier 0) (= pass 0)) (continue))
+          (for [i (iterator.range start (+ start len))]
+            (match (& (array-ref unit-out.items.slots i))
+              [(Align _) (set! site -1)]
+              [(Label name)
+                (set! site (asm_sym.lookup (& image.table) name))
+                (when
+                  (>= site 0)
+                  (set! offset (array-ref values.items site).offset)
+                  ;; A pruned unit defines no labels.
+                  (when
+                    (< (array-ref values.items site).section 0)
+                    (set! site -1)))]
+              [(Bytes _ size) (+= offset size)]
+              [(Zero size) (+= offset size)]
+              [(or (WordConst _ width) (WordDiff _ _ width)) (+= offset width)]
+              [(WordSymbol target _ width)
+                (when
+                  (and (= width 8) (>= site 0))
+                  (when (< found count) (set! (array-ref slots found) i))
+                  (+= found 1)
+                  (set!
+                    rows
+                    (text_buf.append
+                      rows
+                      (str_cat.str-cat
+                        (compiler-backend-pic-section-name
+                          (&
+                            (array-ref
+                              image.items.slots
+                              (array-ref values.items site).section).name))
+                        " "
+                        (string.int->string offset)
+                        " "
+                        (& (array-ref image.table.entries.slots site).name)
+                        " "
+                        target
+                        "\n"))))
+                (+= offset width)]
+              [_ unit])))))
+    (if (= found count)
+      (Ok slots (text_buf.render rows))
+      (Err (string.copy (& compiler-backend-pic-slot-message))))))
+
+(defenum ResultCompilerBackendPicFixups
   (:must-use)
   (Ok (__tl_dyn-array i64) String)
   (ExternalSymbol String)
   (Err String))
 
-(clone.gen-clone ResultCompilerBackendPicPatches)
+(clone.gen-clone ResultCompilerBackendPicFixups)
 
-;; Pair each pointer slot with the `.quad` line that emitted it. A section's
-;; relocations follow the order of its lines, so a line can only be its
-;; section's next slot, and must spell that slot's target. The slot's site is
-;; the label that opens its run of `.quad` and `.byte` lines. Several slots of
-;; one array share a site and differ in offset.
-(define (compiler-backend-pic-patches
-  [text : (& str)]
-  [image : (& img asm.Image)]
-  [values : (& asm_resolve.Values)]
-  [count : i64]) : ResultCompilerBackendPicPatches
+(define (compiler-backend-pic-fixups [unit-out : (& mir_obj.MirObjectUnit)]) : ResultCompilerBackendPicFixups
   (let
-    [n (string.string-length text)]
-    [start : i64 0]
-    [label : i64 0]
-    [label-end : i64 -1]
-    [next (__tl_make-array i64 image.items.len)]
-    [patches (__tl_make-array i64 (* count 2))]
-    [remaining : i64 count]
-    [rows (text_buf.append (text_buf.empty) "typelisp-pic-fixups v1\n")]
-    (while (and (> remaining 0) (< start n))
-      (let
-        [line start]
-        [newline (string.index-of-byte text start 10)]
-        [end
-          (if (< newline 0)
-            n
-            newline)]
-        [operand (+ start 10)]
-        (set! start (+ end 1))
-        (when
-          (not (string.is-string-prefix-at text "    .quad " line))
-          (cond
-            [(and (> end line) (= (string.string-ref text (- end 1)) ':'))
-              (set! label line)
-              (set! label-end (- end 1))]
-            [(not (string.is-string-prefix-at text "    .byte " line))
-              (set! label-end -1)]
-            [else unit])
-          (continue))
-        (when (< label-end 0) (continue))
-        (let
-          [site
-            (asm_sym.lookup
-              (& image.table)
-              (string.substring-view text label (- label-end label)))]
-          (when (< site 0) (continue))
-          (let
-            [id (array-ref values.items site).section]
-            (when (< id 0) (continue))
-            (let
-              [section : (& img asm.Section)
-                (& (array-ref image.items.slots id))]
-              [kind (compiler-backend-pic-section-name (& section.name))]
-              [slot (array-ref next id)]
-              (while (and
-                (< slot section.relocations.len)
-                (!= (array-ref section.relocations.slots slot).ty 1))
-                (+= slot 1))
-              (set! (array-ref next id) slot)
-              (when
-                (or (string.eq (& kind) "") (= slot section.relocations.len))
-                (continue))
-              (let
-                [reloc : (& img asm.Rela)
-                  (& (array-ref section.relocations.slots slot))]
-                [symbol
-                  (match reloc.target
-                    [(Named symbol) symbol]
-                    [_ (continue)])]
-                [target : (& img str)
-                  (& (array-ref image.table.entries.slots symbol).name)]
-                [site-name : (& img str)
-                  (& (array-ref image.table.entries.slots site).name)]
-                (unless
-                  (and
-                    (= (string.string-length target) (- end operand))
-                    (string.is-string-prefix-at text target operand))
-                  (continue))
-                (let
-                  [patch (* (- count remaining) 2)]
-                  (set! (array-ref patches patch) operand)
-                  (set! (array-ref patches (+ patch 1)) end))
-                (set!
-                  rows
-                  (text_buf.append
-                    rows
-                    (str_cat.str-cat
-                      kind
-                      " "
-                      (string.int->string reloc.offset)
-                      " "
-                      site-name
-                      " "
-                      target
-                      "\n")))
-                (set! (array-ref next id) (+ slot 1))
-                (-= remaining 1)))))))
-    (unless
-      (= remaining 0)
-      (return (Err (string.copy (& compiler-backend-pic-slot-message)))))
-    (Ok patches (text_buf.render rows))))
-
-(define (compiler-backend-pic-plan
-  [final-text : (& str)]
-  [target : be_state.CompilerBackendTarget]) : ResultCompilerBackendPicPatches
-  (let
-    [parser
-      (if (be_state.compiler-backend-target-elf? target)
-        (asm_reader.new-reader)
-        (asm_reader.new-windows-reader))]
-    (match (asm_reader.parse-final! (&mut parser) final-text)
+    [parser (mir_obj.mir-object-new-reader unit-out)]
+    (match (mir_obj.mir-object-populate-reader! (&mut parser) unit-out)
       [(Ok _) unit]
       [(Err reason) (return (Err reason))])
     (let
@@ -3151,37 +3015,12 @@
             [(Ok resolved) resolved]
             [(Err reason) (return (Err reason))])]
         [symbol : String
-          (compiler-backend-pic-extern final-text (& image.table) (& values))]
+          (compiler-backend-pic-extern unit-out (& image.table) (& values))]
         (unless (string.eq symbol "") (return (ExternalSymbol symbol)))
         (match (compiler-backend-pic-slots! image (&mut values))
           [(Ok count)
-            (compiler-backend-pic-patches final-text image (& values) count)]
+            (compiler-backend-pic-slot-items unit-out image (& values) count)]
           [(Err message) (Err message)])))))
-
-(define (compiler-backend-pic-render
-  [text : (& text str)]
-  [patches : (& (__tl_dyn-array i64))]) : String
-  (let
-    [copied : i64 0]
-    [out : (text_buf_borrowed.TextBufBorrowed text)
-      (text_buf_borrowed.empty-like text)]
-    (set!
-      out
-      (text_buf_borrowed.append-copy out (& compiler-backend-pic-asm-prefix)))
-    (for [i (iterator.range 0 (/ (array-length patches) 2))]
-      (let
-        [operand (array-ref patches (* i 2))]
-        (set!
-          out
-          (text_buf_borrowed.append-slice out text copied (- operand copied)))
-        (set! out (text_buf_borrowed.append-char out '0'))
-        (set! copied (array-ref patches (+ (* i 2) 1)))))
-    (text_buf_borrowed.render
-      (text_buf_borrowed.append-slice
-        out
-        text
-        copied
-        (- (string.string-length text) copied)))))
 
 (define (compiler-backend-pic-error [message : String])
   (:cold) : (Box compiler_diagnostic.CompilerDiagnostic)
@@ -3190,15 +3029,24 @@
       (PicExternal)
       (compiler_diagnostic.compiler-diagnostic-at-start "" message))))
 
-(define (compiler-backend-pic-asm
-  [final-text : (& str)]
-  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackendPic
-  (match (with-scratch (compiler-backend-pic-plan final-text target))
-    [(Ok patches rows)
-      (Ok
-        (be_state.CompilerBackendPicOutput
-          (compiler-backend-pic-render final-text (& patches))
-          rows))]
+;; Print UNIT-OUT with every pointer slot zero, and the fixups that fill them.
+(define (compiler-backend-print-mir-pic
+  [backend-state : be_state.CompilerBackendState]
+  [target : be_state.CompilerBackendTarget]
+  [unit-out : (&mut mir_obj.MirObjectUnit)]) : be_state.ResultCompilerBackendPic
+  (match (with-scratch (compiler-backend-pic-fixups unit-out))
+    [(Ok slots fixups)
+      (for [i (iterator.range 0 (array-length slots))]
+        (set!
+          (array-ref unit-out.items.slots (array-ref slots i))
+          (WordConst 0 8)))
+      (match (compiler-backend-print-mir-asm backend-state target unit-out)
+        [(Ok text)
+          (Ok
+            (be_state.CompilerBackendPicOutput
+              (str_cat.str-cat compiler-backend-pic-asm-prefix text)
+              fixups))]
+        [(Err diag) (Err diag)])]
     [(ExternalSymbol symbol)
       (Err
         (compiler-backend-pic-error

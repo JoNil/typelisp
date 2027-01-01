@@ -32,7 +32,7 @@ file findings.tl
 
 (define (discard-emission-carriers
   [f0 : (-> backend.ResultCompilerBackendPicSlots)]
-  [f1 : (-> backend.ResultCompilerBackendPicPatches)]
+  [f1 : (-> backend.ResultCompilerBackendPicFixups)]
   [f2 : (-> be_data.ResultCompilerBackendGlobals)]
   [f3 : (-> be_data.CompilerBackendSharedObjectLine)]) : unit
   (f0)
@@ -101,7 +101,7 @@ file handled.tl
 
 (define (acknowledge-emission-carriers
   [f0 : (-> backend.ResultCompilerBackendPicSlots)]
-  [f1 : (-> backend.ResultCompilerBackendPicPatches)]
+  [f1 : (-> backend.ResultCompilerBackendPicFixups)]
   [f2 : (-> be_data.ResultCompilerBackendGlobals)]
   [f3 : (-> be_data.CompilerBackendSharedObjectLine)]) : unit
   (let
@@ -113,12 +113,12 @@ file handled.tl
 
 (define (handle-emission-carriers
   [f0 : (-> backend.ResultCompilerBackendPicSlots)]
-  [f1 : (-> backend.ResultCompilerBackendPicPatches)]
+  [f1 : (-> backend.ResultCompilerBackendPicFixups)]
   [f2 : (-> be_data.ResultCompilerBackendGlobals)]
   [f3 : (-> be_data.CompilerBackendSharedObjectLine)]) : unit
   (let
-    [_m0 (match (f0) [(Ok _ _) 1] [(Err _) -1])]
-    [_m1 (match (f1) [(Ok _ _) 1] [(ExternalSymbol) 0] [(Err _) -1])]
+    [_m0 (match (f0) [(Ok _) 1] [(Err _) -1])]
+    [_m1 (match (f1) [(Ok _ _) 1] [(ExternalSymbol _) 0] [(Err _) -1])]
     [_m2 (match (f2) [(Ok _) 1] [(Err _) -1])]
     [_m3 (match (f3) [(Ok _) 1] [(Err _) -1])]
     unit))
@@ -172,7 +172,7 @@ stdout contains findings.tl:18:3: unused must-use value of type compiler_backend
 stdout contains findings.tl:19:3: unused must-use value of type compiler_backend_state/ResultCompilerBackendSymbolValidation
 stdout contains findings.tl:20:3: unused must-use value of type compiler_backend_state/ResultBackendRuntimePlan
 stdout contains findings.tl:28:3: unused must-use value of type compiler_backend/ResultCompilerBackendPicSlots
-stdout contains findings.tl:29:3: unused must-use value of type compiler_backend/ResultCompilerBackendPicPatches
+stdout contains findings.tl:29:3: unused must-use value of type compiler_backend/ResultCompilerBackendPicFixups
 stdout contains findings.tl:30:3: unused must-use value of type compiler_backend_program_data/ResultCompilerBackendGlobals
 stdout contains findings.tl:31:3: unused must-use value of type compiler_backend_program_data/CompilerBackendSharedObjectLine
 stdout contains findings.tl:38:3: unused must-use value of type compiler_x64_mir_object/ResultMirObjectUnit

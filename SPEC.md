@@ -10719,10 +10719,13 @@ Each new worker starts without an arena. Its first allocation creates an
 independent default arena chain. Once a chain exists, the slot contains its
 stable root. The allocator and mark/reset helpers reach the changing physical
 head through the root's `root.current` field. Before the first allocation and
-after a full reset, they see a static null-arena sentinel. Its flag word
-marks it shared, so
-inline allocation fast paths take the runtime slow path without a separate
-null test, and runtime helpers recognize it by a dedicated null flag.
+after a full reset, they see a static null-arena sentinel. An inline
+allocation fast path makes one signed comparison of its new cursor with the
+limit word (header offset `+24`) of the current segment. That word is the end
+of an ordinary segment (on Windows, of its committed part) and -1 in an atomic
+arena and in the sentinel, which therefore take the other path without a
+separate test. The fixed segment end is at offset `+8`. Runtime helpers
+recognize the sentinel by a dedicated null flag.
 `tl_arena_current` and `(tls-current-arena)` still report it as zero, and
 `tl_arena_set` and `(tls-current-arena-set!)` select it for zero. The Linux
 TLS image includes the sentinel. Freestanding entry and raw worker startup

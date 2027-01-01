@@ -18119,7 +18119,8 @@
   [func : (& ir.CompilerIrFunction)]
   [gep-disp : (& (__tl_dyn-array i64))]
   [rbp? : bool]
-  [crypto? : bool]) : O2Plan
+  [crypto? : bool]
+  [fold-addresses? : bool]) : O2Plan
   (when
     (> vw 0)
     (return
@@ -18128,8 +18129,16 @@
           (if (be_simd.compiler-backend-simd-select-factor-has-candidate? blks)
             (let
               [ff : ir.CompilerIrFunction (vec-factored func)]
-              (plan-o2-vec vw bases fn-abi st pi (& ff) gep-disp))
-            (plan-o2-vec vw bases fn-abi st pi func gep-disp))])))
+              (plan-o2-vec
+                vw
+                bases
+                fn-abi
+                st
+                pi
+                (& ff)
+                gep-disp
+                fold-addresses?))
+            (plan-o2-vec vw bases fn-abi st pi func gep-disp fold-addresses?))])))
   (if (and (not crypto?) (cold-call-split? bases fn-abi func))
     (match (regalloc.compiler-reg-cold-call-rewrite-function-with-representations
       bases
@@ -18138,7 +18147,16 @@
       [(Rewrite cf start)
         (let
           [o2p : O2Plan
-            (plan-o2-split bases fn-abi st pi (& cf) start gep-disp rbp?)]
+            (plan-o2-split
+              bases
+              fn-abi
+              st
+              pi
+              (& cf)
+              start
+              gep-disp
+              rbp?
+              fold-addresses?)]
           (when
             (match (& o2p.blocks)
               [(Array s) (= s.len 0)])
@@ -18147,7 +18165,69 @@
               (match cf
                 [(Function _ _ _ _ b _ _) b])))
           o2p)])
-    (plan-o2-split bases fn-abi st pi func -1 gep-disp rbp?)))
+    (plan-o2-split bases fn-abi st pi func -1 gep-disp rbp? fold-addresses?)))
+
+;; What a plan of `func` leaves on the stack; it has no blocks when it kept those.
+(define (plan-stack-cost
+  [blocks : (& ir.CompilerIrBlockList)]
+  [vars : i64]
+  [asgn : regalloc.CompilerRegAssignmentTable]
+  [func : (& ir.CompilerIrFunction)]) : i64
+  (match func
+    [(Function name _ _ _ blks _ _)
+      (let
+        [same? : bool
+          (match blocks
+            [(Array s) (= s.len 0)])]
+        [planned : ir.CompilerIrFunction
+          (ir.CompilerIrFunction.Function
+            name
+            (empty-params)
+            (ast.AstType.Unit)
+            vars
+            (if same?
+              (ir.clone-compiler-ir-block-list blks)
+              (ir.clone-compiler-ir-block-list blocks))
+            (ir.CompilerIrFunctionAbi.Ordinary)
+            false)]
+        (regalloc.compiler-reg-stack-cost (& planned) asgn))]))
+
+;; `first`, or the plan of `func` that weighs an address the backend folds by its base
+;; and index, if that one reads the stack less. It is made only when a loop of `first`
+;; reads the stack while a folded address there holds a register.
+(define (plan-o2-folding
+  [first : O2Plan]
+  [vw : i64]
+  [bases : i64]
+  [fn-abi : abi.CompilerRegTargetAbi]
+  [st : bs.CompilerBackendState]
+  [pi : bs.CompilerBackendProgramIndex]
+  [func : (& ir.CompilerIrFunction)]
+  [gep-disp : (& (__tl_dyn-array i64))]
+  [rbp? : bool]) : O2Plan
+  (unless
+    (and
+      (regalloc.compiler-reg-assignment-table-has-spill? first.asgn)
+      (match func
+        [(Function _ _ _ _ blks _ _)
+          (match (& first.blocks)
+            [(Array s)
+              (if (= s.len 0)
+                (regalloc.compiler-reg-idle-loop-address? blks first.asgn)
+                (regalloc.compiler-reg-idle-loop-address?
+                  (& first.blocks)
+                  first.asgn))])]))
+    (return first))
+  (let
+    [second : O2Plan
+      (plan-o2 vw bases fn-abi st pi func gep-disp rbp? false true)]
+    (if (and
+      (= second.fail-reason fb-ok)
+      (<
+        (plan-stack-cost (& second.blocks) second.vars second.asgn func)
+        (plan-stack-cost (& first.blocks) first.vars first.asgn func)))
+      second
+      first)))
 
 ;; `func` after the pre-regalloc SIMD select-add/sub factoring
 ;; (be_simd.compiler-backend-simd-select-add-factor-blocks), which may add vars.
@@ -18436,7 +18516,8 @@
   [st : bs.CompilerBackendState]
   [pi : bs.CompilerBackendProgramIndex]
   [func : (& ir.CompilerIrFunction)]
-  [gep-disp : (& (__tl_dyn-array i64))]) : O2Plan
+  [gep-disp : (& (__tl_dyn-array i64))]
+  [fold-addresses? : bool]) : O2Plan
   (regalloc.compiler-reg-set-rbp-pool-enabled! false)
   (match func
     [(Function _ params _ vars blks fabi _)
@@ -18451,14 +18532,16 @@
                   func
                   (bs.compiler-backend-program-index-representations-borrow pi)
                   (bs.compiler-backend-state-metrics st)
-                  (bs.compiler-backend-state-advisory-sink st))
+                  (bs.compiler-backend-state-advisory-sink st)
+                  fold-addresses?)
                 (regalloc.compiler-reg-plan-function-avx2-with-type-segment-bases-for-abi-and-representations-and-metrics-and-advisory-sink
                   bases
                   fn-abi
                   func
                   (bs.compiler-backend-program-index-representations-borrow pi)
                   (bs.compiler-backend-state-metrics st)
-                  (bs.compiler-backend-state-advisory-sink st)))])]
+                  (bs.compiler-backend-state-advisory-sink st)
+                  fold-addresses?))])]
         [no-orig : regalloc.CompilerRegColorOrigins
           (regalloc.compiler-reg-color-origins vars 0)]
         (O2Plan
@@ -18492,7 +18575,8 @@
   [func : (& ir.CompilerIrFunction)]
   [temp-start : i64]
   [gep-disp : (& (__tl_dyn-array i64))]
-  [rbp? : bool]) : O2Plan
+  [rbp? : bool]
+  [fold-addresses? : bool]) : O2Plan
   ;; %rbp is the last register the plan takes.
   (regalloc.compiler-reg-set-rbp-pool-enabled! rbp?)
   (let
@@ -18508,7 +18592,8 @@
         temp-start
         wt
         (bs.compiler-backend-program-index-representations-borrow pi)
-        (bs.compiler-backend-state-advisory-sink st))]
+        (bs.compiler-backend-state-advisory-sink st)
+        fold-addresses?)]
     [split : regalloc.CompilerRegCallHoleSplit ps.split]
     [fblks
       (match func
@@ -24537,8 +24622,19 @@
                     (not (bs.compiler-backend-state-optimize-for-size? st))
                     (< (+ orig-vars (object-words-of orig-blocks 1)) 32)))]
               [no-disp : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+              [offsets? : bool false]
               [o2p : O2Plan
-                (plan-o2 vw bases tp.abi st pi pf (& no-disp) rbp? crypto?)]
+                (plan-o2
+                  vw
+                  bases
+                  tp.abi
+                  st
+                  pi
+                  pf
+                  (& no-disp)
+                  rbp?
+                  crypto?
+                  false)]
               (when (!= o2p.fail-reason fb-ok) (return o2p))
               ;; Only keep pre-regalloc `fold-gep-offsets` when `plan-o2`
               ;; actually spills and folding eliminates at least one spill of a
@@ -24589,7 +24685,8 @@
                           (& fsfn)
                           (& fg.disp)
                           rbp?
-                          crypto?)]
+                          crypto?
+                          false)]
                       (when
                         (and
                           (= fo2p.fail-reason fb-ok)
@@ -24602,6 +24699,21 @@
                               o2p.asgn
                               (& fg.dropped)
                               orig-vars)))
+                        (unless
+                          cold?
+                          (set!
+                            fo2p
+                            (plan-o2-folding
+                              fo2p
+                              vw
+                              bases
+                              tp.abi
+                              st
+                              pi
+                              (& fsfn)
+                              (& fg.disp)
+                              rbp?)))
+                        (set! offsets? true)
                         (when
                           (match (& fo2p.blocks)
                             [(Array s) (= s.len 0)])
@@ -24610,6 +24722,20 @@
                             (match fsfn
                               [(Function _ _ _ _ fb _ _) fb])))
                         (set! o2p fo2p))))))
+              (unless
+                (or crypto? cold? offsets?)
+                (set!
+                  o2p
+                  (plan-o2-folding
+                    o2p
+                    vw
+                    bases
+                    tp.abi
+                    st
+                    pi
+                    pf
+                    (& no-disp)
+                    rbp?)))
               (if (= dst-arena 0)
                 (begin
                   (when

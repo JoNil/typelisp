@@ -2033,10 +2033,8 @@
         (set! start next)))
     (text_buf.render
       (text_buf.append
-        (text_buf.append
-          buf
-          (string.substring body run-start (- limit run-start)))
-        ".text\n"))))
+        buf
+        (string.substring body run-start (- limit run-start))))))
 
 (define (compiler-backend-runtime-functions-for-target
   [target : be_state.CompilerBackendTarget]
@@ -2667,7 +2665,7 @@
               out
               (string.substring (& text) copied (- length copied)))))))))
 
-(define (compiler-backend-emit-program-prefix-buffer
+(define (compiler-backend-emit-program-prefix!
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
@@ -2691,7 +2689,7 @@
   [uses-f32-neg : bool]
   [emit-entry : bool]
   [runtime-member? : bool]
-  [crt-entry : bool]) : text_buf.TextBuf
+  [crt-entry : bool]) : unit
   (let
     [sink : mir_obj.MirDataSinkHandle
       (mir_obj.mir-data-sink-from-address
@@ -2793,8 +2791,7 @@
       compile-profile
       (be_state.compiler-backend-profile-finish
         program-index.profile-state
-        "compose.runtime_data"))
-    (text_buf.append (text_buf.empty) ".text\n")))
+        "compose.runtime_data"))))
 
 ;; The `.comm` size and every fold read the
 ;; published IR storage, so it is published before globals are spelled.

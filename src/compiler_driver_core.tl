@@ -3557,7 +3557,7 @@
                                   (match (compiler_backend.compiler-backend-print-mir-pic
                                     backend-state
                                     emit-target
-                                    (& unit-out))
+                                    (&mut unit-out))
                                     [(Ok output) (Pic output)]
                                     [(Err diagnostic) (Err diagnostic)])]
                                 [(Assembly)
