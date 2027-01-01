@@ -2029,7 +2029,7 @@
 (test
   tc-poison-module-env-cache-identity-and-suffix
   (let
-    [saved-poison-observed : bool tc_core.tc-poison-observed]
+    [saved-poison-observed : bool (deref tc_core.tc-worker).poison-observed]
     [env : tc_core.TcTypeEnv (tc_core.tc-empty-env)]
     [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
     [other : tc_core.TcTypeEnv (tc_core.tc-empty-env-with-job-state job)]
@@ -5497,7 +5497,7 @@
 
 (define (tc-type-env-binding-layout-lookup-parity?) : bool
   (let
-    [saved-poison : bool tc_core.tc-poison-observed]
+    [saved-poison : bool (deref tc_core.tc-worker).poison-observed]
     [k-base : i64 (ci.intern "binding-layout-parity-base")]
     [k-shadow : i64 (ci.intern "binding-layout-parity-shadow")]
     [k-layer : i64 (ci.intern "binding-layout-parity-layer")]
@@ -5540,7 +5540,7 @@
         (match (tc_core.tc-lookup-persistent-id poison-env k-poison)
           [(Ok _) true]
           [_ false])
-        tc_core.tc-poison-observed)]
+        (deref tc_core.tc-worker).poison-observed)]
     (if saved-poison
       (let
         [poison-ty : ast.AstType (tc_core.tc-poison-type)]
@@ -7746,8 +7746,10 @@
               node
               (ast_tests.ty-node-push-raw (& (ast.ast-ty-tuple elems))))))
         (let
-          [expansions : i64 tc_core.tc-lifetime-subst-shared-expansions]
-          [created : i64 tc_core.tc-lifetime-subst-shared-new-nodes]
+          [expansions : i64
+            (deref tc_core.tc-worker).lifetime-subst-shared-expansions]
+          [created : i64
+            (deref tc_core.tc-worker).lifetime-subst-shared-new-nodes]
           [fields : ast.AstTypeList (ast.ast-type-list-with-capacity depth)]
           (for [_field (iterator.range 0 depth)]
             (ast.ast-type-list-push (&mut fields) node))
@@ -7758,10 +7760,15 @@
               (tc_core.tc-constructor-context-params rename (& fields))]
             [out : i64 (ast.ast-type-list-get (& hints) 0 -1)]
             [expanded : i64
-              (- tc_core.tc-lifetime-subst-shared-expansions expansions)]
+              (-
+                (deref tc_core.tc-worker).lifetime-subst-shared-expansions
+                expansions)]
             [new-nodes : i64
-              (- tc_core.tc-lifetime-subst-shared-new-nodes created)]
-            [before-identity : i64 tc_core.tc-lifetime-subst-shared-new-nodes]
+              (-
+                (deref tc_core.tc-worker).lifetime-subst-shared-new-nodes
+                created)]
+            [before-identity : i64
+              (deref tc_core.tc-worker).lifetime-subst-shared-new-nodes]
             [identity : ast.AstTypeList
               (tc_core.tc-constructor-context-params same (& fields))]
             (unless
@@ -7773,7 +7780,9 @@
                 (= hints.len depth)
                 (= out (ast.ast-type-list-get (& hints) (- depth 1) -1))
                 (= node (ast.ast-type-list-get (& identity) 0 -1))
-                (= tc_core.tc-lifetime-subst-shared-new-nodes before-identity)
+                (=
+                  (deref tc_core.tc-worker).lifetime-subst-shared-new-nodes
+                  before-identity)
                 (match (ast.ty-node-get out)
                   [(Tuple elems)
                     (=

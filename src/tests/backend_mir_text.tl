@@ -11,16 +11,15 @@
 (import compiler_lower as lower)
 (import compiler_profile_state as profile_state)
 (import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_print as mir_print)
 (import stdlib.text_buf)
 
 (define (finish-program
   [state : be_state.CompilerBackendState]
-  [target : be_state.CompilerBackendTarget]
   [sink : mir_obj.MirDataSinkHandle]
   [emitted : be_state.ResultCompilerBackendBuffer]) : be_state.ResultCompilerBackendBuffer
-  (match (mir_obj.mir-data-sink-detach-and-finish state sink emitted)
-    [(Ok unit-out)
-      (backend.compiler-backend-print-mir-asm-buf state target (& unit-out))]
+  (match (backend.compiler-backend-finish-mir-object state sink emitted)
+    [(Ok unit-out) (mir_print.mir-object-unit-print-asm-buf (& unit-out))]
     [(Err diag) (Err diag)]))
 
 (define (emit-program-with-state
@@ -37,7 +36,6 @@
     [sink (mir_obj.mir-data-sink-attach! state target)]
     (finish-program
       state
-      target
       sink
       (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
         state
@@ -66,7 +64,6 @@
       (try
         (finish-program
           state
-          target
           sink
           (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
             state
