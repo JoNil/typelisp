@@ -5,6 +5,7 @@
 ;; `spanned-result` reads source forms for the parser; `data-result` reads one
 ;; plain data form (a lockfile, TLCI metadata) from source text. Consumers that
 ;; do not need spans walk a tree through `sexpr-view`.
+(cfg compile-profile (import compiler_profile_counters as counters))
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 
@@ -547,7 +548,7 @@
           (allocation_profile.compiler-allocation-profile-arena-bump-bytes
             sp-node-pool-base-arena)]
         (with-scratch
-          (io.print-error
+          (counters.print-row!
             (str_cat.str-cat
               "compile-profile|reader.retained.rows|"
               (string.int->string sp-node-pool-count)

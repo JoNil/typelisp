@@ -1075,7 +1075,7 @@
           (profile_state.compiler-profile-state-metric-value
             state
             compiler-opt-profile-start-live-metric))]
-      (io.print-error
+      (counters.print-row!
         (str_cat.str-cat
           "compile-profile|optimize."
           phase
@@ -1138,7 +1138,7 @@
               elapsed))
           unit)
         (if (>= elapsed 1)
-          (io.print-error
+          (counters.print-row!
             (str_cat.str-cat
               "compile-profile-detail|optimize."
               phase
@@ -1178,7 +1178,7 @@
           pass
           elapsed)
         (if (>= elapsed 1)
-          (io.print-error
+          (counters.print-row!
             (str_cat.str-cat
               "compile-profile-detail|optimize.pass."
               pass
@@ -1201,7 +1201,7 @@
       (cfg
         compile-profile-summary
         unit
-        (io.print-error
+        (counters.print-row!
           (str_cat.str-cat
             "compile-profile-detail|optimize.escape."
             phase

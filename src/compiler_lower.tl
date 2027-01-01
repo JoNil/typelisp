@@ -3911,7 +3911,7 @@
             state
             compiler-lower-profile-start-live-metric))]
       (begin
-        (io.print-error
+        (counters.print-row!
           (str_cat.str-cat
             "compile-profile|lower."
             phase
@@ -3938,7 +3938,7 @@
         (cfg
           compile-profile-summary
           unit
-          (io.print-error
+          (counters.print-row!
             (str_cat.str-cat
               "compile-profile-detail|intern.lower_phase.render|"
               phase
@@ -3977,7 +3977,7 @@
         compile-profile-summary
         unit
         (if (>= elapsed 1)
-          (io.print-error
+          (counters.print-row!
             (str_cat.str-cat
               "compile-profile-detail|lower."
               phase
@@ -3993,7 +3993,7 @@
   ;; Counter rows reuse the six-field phase schema so benchmark profile.tsv
   ;; extraction preserves them; the counter value lives in the live-delta slot.
   (define (compiler-lower-profile-counter [name : String] [value : i64]) : unit
-    (io.print-error
+    (counters.print-row!
       (str_cat.str-cat
         "compile-profile|lower."
         name

@@ -92,7 +92,7 @@
           (profile_state.compiler-profile-state-metric-value
             state
             compiler-backend-profile-start-live-metric))]
-      (io.print-error
+      (counters.print-row!
         (str_cat.str-cat
           "compile-profile|backend."
           phase

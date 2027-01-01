@@ -21635,6 +21635,39 @@
           (compiler-load-cfg-key-copy cfgs)
           tested)))))
 
+;; The entry's own declarations: SOURCE, or else the file.
+(define (compiler-load-package-entry-body
+  [input-path : (& str)]
+  [source : CompilerLoadMaybeString]
+  [prelude-seen : sym_i64_env.SymI64Env]
+  [stdlib-roots : (& svec.Vec)]
+  [manifest-dir : (& str)]
+  [deps : (& CompilerPkgDeps)]
+  [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
+  (match source
+    [(CompilerLoadNoString)
+      (compiler-load-package-entry-file-with-paths-and-roots-cfg
+        input-path
+        prelude-seen
+        stdlib-roots
+        manifest-dir
+        deps
+        cfgs)]
+    [(CompilerLoadSomeString text)
+      (compiler-load-package-source-with-roots-cfg
+        input-path
+        (& text)
+        (compiler-load-parse-identity
+          input-path
+          (& (compiler-load-canonical-module-id-from-path input-path))
+          No)
+        prelude-seen
+        stdlib-roots
+        manifest-dir
+        deps
+        cfgs
+        false)]))
+
 (define (compiler-load-package-entry-with-runtime-cfg
   [input-path : (& str)]
   [source : CompilerLoadMaybeString]
@@ -21671,31 +21704,14 @@
               deps
               prelude-cfgs)
               [(Ok macro-decls macro-paths macro-modules prelude-seen)
-                (match (match source
-                  [(CompilerLoadNoString)
-                    (compiler-load-package-entry-file-with-paths-and-roots-cfg
-                      input-path
-                      prelude-seen
-                      stdlib-roots
-                      manifest-dir
-                      deps
-                      cfgs)]
-                  [(CompilerLoadSomeString text)
-                    (compiler-load-package-source-with-roots-cfg
-                      input-path
-                      (& text)
-                      (compiler-load-parse-identity
-                        input-path
-                        (&
-                          (compiler-load-canonical-module-id-from-path
-                            input-path))
-                        No)
-                      prelude-seen
-                      stdlib-roots
-                      manifest-dir
-                      deps
-                      cfgs
-                      false)])
+                (match (compiler-load-package-entry-body
+                  input-path
+                  source
+                  prelude-seen
+                  stdlib-roots
+                  manifest-dir
+                  deps
+                  cfgs)
                   [(Ok entry-decls entry-paths entry-modules seen)
                     (Ok
                       (compiler-load-decl-list-append
@@ -21727,8 +21743,9 @@
           deps
           prelude-cfgs)
           [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
-            (match (compiler-load-package-entry-file-with-paths-and-roots-cfg
+            (match (compiler-load-package-entry-body
               input-path
+              source
               prelude-seen
               stdlib-roots
               manifest-dir
