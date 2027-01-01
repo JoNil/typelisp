@@ -19,6 +19,33 @@ in fn _tl_gather_lane_checks_gangs
 contains foreach_gang_ready
 contains foreach_gang_restore
 
+case gather-lane-checks-fields
+source tests/spmd/gather_lane_checks.tl
+do link-run
+args --cfg fields
+exit 0
+stderr empty
+
+case gather-lane-checks-fields-gang
+source tests/spmd/gather_lane_checks.tl
+do compile
+opt 0
+mode avx2 avx512
+args --cfg fields
+in fn _tl_gather_lane_checks_field_gangs
+contains foreach_gang_ready
+contains foreach_gang_restore
+
+case gather-lane-checks-fields-{{each}}
+source tests/spmd/gather_lane_checks.tl
+each trap-short trap-order
+do link-run
+args --cfg fields --cfg {{each}}
+exit 134
+in stderr
+contains tests/spmd/gather_lane_checks.tl:
+contains array index out of bounds: index=30 length=23
+
 case gather-lane-checks-{{each}}
 source tests/spmd/gather_lane_checks.tl
 each trap-short trap-order
