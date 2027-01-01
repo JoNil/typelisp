@@ -326,8 +326,10 @@
 (define mir-fp-vec-flag : i64
   2)
 
-;; `flags` bit of `mir-fp-g2x` / `mir-fp-x2g` selecting the VEX.128 `vmovq`.
-(define mir-fp-vex-movq-flag : i64
+;; `flags` bit of an instruction on XMM registers (`mir-sse?`) selecting its
+;; VEX.128 form, which clears the bits of its destination above 128. The forms
+;; that keep some of `dst`, or read it, take it as their second source too.
+(define mir-vex-flag : i64
   16)
 
 ;; `width` of an AVX-512 `mir-fp-vec` (512-bit ZMM, EVEX.L'L = 2), plus
@@ -1044,8 +1046,10 @@
   (readable-symbol String)
   (local? bool)
   (keep-shape? bool)
-  ;; The function writes YMM registers: every call it makes clears their
-  ;; upper halves first (`mir-fn-builder-push-instr!`).
+  ;; The function writes YMM or ZMM registers. Every call it makes clears their
+  ;; upper halves first (`mir-fn-builder-push-instr!`), and it has no legacy SSE
+  ;; instruction (`mir-fn-builder-commit!`): with an upper half in use, each of
+  ;; those costs a merge or a state switch.
   (vzeroupper? bool))
 
 (define (mir-fn-builder-new) : MirFnBuilder
@@ -1520,6 +1524,37 @@
           (& (array-ref syms.slots sx))
           (& (array-ref syms.slots (mir-instr-sym y))))))))
 
+;; Whether `ins` is one of the instructions on XMM registers that have a legacy
+;; form and, with `mir-vex-flag`, a VEX one. The rows of vector instructions name
+;; one or the other.
+(define (mir-sse? [ins : (& MirInstr)]) : bool
+  (let
+    [op : i64 (cast ins.op : i64)]
+    (or
+      (= op mir-op-xorps-zero)
+      (= op mir-op-load-xmm)
+      (= op mir-op-store-xmm)
+      (and (= op mir-op-fp) (< (cast ins.cc : i64) mir-fp-bsr)))))
+
+;; Whether the VEX form of `mir-op-fp` sub-op `cc` has `dst` as a source.
+(define (mir-fp-dst-source? [cc : i64] [flags : i64]) : bool
+  (or
+    (and (>= cc mir-fp-arith) (<= cc mir-fp-neg))
+    (= cc mir-fp-cvt-ff)
+    (= cc mir-fp-cvt-i2f)
+    (and (>= cc mir-fp-logic) (<= cc mir-fp-cmps))
+    ;; A `movss` or `movsd` between registers.
+    (and (= cc mir-fp-mov) (!= (bit-and flags 1) 0))))
+
+;; Instruction `i` of `b` in its final form.
+(define (mir-fn-builder-final [b : (& MirFnBuilder)] [i : i64]) : MirInstr
+  (let
+    [ins : MirInstr (array-ref b.instrs.slots i)]
+    (when
+      (and b.vzeroupper? (mir-sse? (& ins)))
+      (set! ins.flags (cast (bit-or (cast ins.flags : i64) mir-vex-flag) : u8)))
+    ins))
+
 (define (mir-fn-builder-commit!
   [handle : MirDataSinkHandle]
   [symbol : (& str)]
@@ -1577,7 +1612,7 @@
           (if materialized?
             (for [i (iterator.range 0 b.instrs.len)]
               (let
-                [ins : MirInstr (array-ref b.instrs.slots i)]
+                [ins : MirInstr (mir-fn-builder-final b i)]
                 (when
                   (mir-op-sym-ref? (cast ins.op : i64))
                   (set! ins.imm (+ sym-base ins.imm)))
@@ -1614,7 +1649,7 @@
                     [chunks : mir_instr_chunks.Vec (deref ptr).fn-instr-chunks]
                     (for [i (iterator.range 0 b.instrs.len)]
                       (let
-                        [ins : MirInstr (array-ref b.instrs.slots i)]
+                        [ins : MirInstr (mir-fn-builder-final b i)]
                         (when
                           (mir-op-sym-ref? (cast ins.op : i64))
                           (set! ins.imm (+ sym-base ins.imm)))
@@ -3233,6 +3268,11 @@
         [(> immediate 0) (mir-code-byte! c (* 16 ins.imm))]
         [else unit]))))
 
+;; Give what follows in `c` a VEX.128 prefix of second source `vvvv` if `flags`
+;; has `mir-vex-flag`.
+(define (mir-code-vex! [c : (&mut MirCode)] [flags : i64] [vvvv : i64]) : unit
+  (when (!= (bit-and flags mir-vex-flag) 0) (set! c.vex (* 2 vvvv))))
+
 (define (mir-encode-fp!
   [c : (&mut MirCode)]
   [width : i64]
@@ -3338,17 +3378,11 @@
         (cond
           [(and w48? (= flags 0))
             (mir-code-pfx-rr! c 1 (= width 8) 1 0x6e dst src1)]
-          [(and (= width 8) (= flags mir-fp-vex-movq-flag))
-            (set! c.vex 0)
-            (mir-code-pfx-rr! c 1 true 1 0x6e dst src1)]
           [else (set! c.valid false)])]
       [(= cc mir-fp-x2g)
         (cond
           [(and w48? (= flags 0))
             (mir-code-pfx-rr! c 1 (= width 8) 1 0x7e src1 dst)]
-          [(and (= width 8) (= flags mir-fp-vex-movq-flag))
-            (set! c.vex 0)
-            (mir-code-pfx-rr! c 1 true 1 0x7e src1 dst)]
           [(and (= width 4) (= flags mir-fp-vec-flag))
             (mir-code-pfx-rr! c 1 false 1 0xd7 dst src1)]
           [else (set! c.valid false)])]
@@ -3911,11 +3945,14 @@
               (mir-code-field! c imm 1 false))
             (mir-code-rr! c bw 1 0xa3 src1 false dst false)))]
       [(= opcode mir-op-xorps-zero)
-        (mir-code-rr! c 16 1 0x57 dst false dst false)]
+        (mir-code-vex! c flags dst)
+        (mir-code-pfx-rr! c 0 false 1 0x57 dst dst)]
       [(= opcode mir-op-load-xmm)
-        (mir-code-mem! c 16 1 0x10 dst false src1 src2 scale imm)]
+        (mir-code-vex! c flags 0)
+        (mir-code-pfx-mem! c 0 false 1 0x10 dst src1 src2 scale imm)]
       [(= opcode mir-op-store-xmm)
-        (mir-code-mem! c 16 1 0x11 src2 false src1 dst scale imm)]
+        (mir-code-vex! c flags 0)
+        (mir-code-pfx-mem! c 0 false 1 0x11 src2 src1 dst scale imm)]
       [(= opcode mir-op-push-r) (mir-code-plus-r! c 4 0x50 src1)]
       [(= opcode mir-op-pop-r) (mir-code-plus-r! c 4 0x58 dst)]
       [(= opcode mir-op-ret) (mir-code-byte! c 0xc3)]
@@ -3930,6 +3967,23 @@
             (mir-code-byte! c 0xc5)
             (mir-code-byte! c 0xf8)
             (mir-code-byte! c 0x77)]
+          [(mir-sse? ins)
+            (mir-code-vex!
+              c
+              flags
+              (if (mir-fp-dst-source? cc flags)
+                dst
+                0))
+            (mir-encode-fp!
+              c
+              width
+              cc
+              dst
+              src1
+              src2
+              scale
+              (bit-and flags (bit-not mir-vex-flag))
+              imm)]
           [else (mir-encode-fp! c width cc dst src1 src2 scale flags imm)])]
       [else (set! c.valid false)])))
 
