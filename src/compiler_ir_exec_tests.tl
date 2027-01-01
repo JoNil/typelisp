@@ -3084,3 +3084,72 @@
     "callee reads"
     (with-stored "%8 = mov %0 : (Ptr i64)" "store_ptr %9, %7 : i64")
     (only-stored "%8 = mov %0 : (Ptr i64)" "store_ptr %9, %6 : i64")))
+
+;; A C struct result is written through the first argument, and a struct in
+;; memory is one argument. The parameters after them keep their own types.
+(define c-struct-externs : String
+  "extern @zero symbol \"zero\" : (-> Big) abi c return-storage sysv arg 0 bytes 24 align 8 output Big result u64 params (u64) source (-> Big)
+   extern @tail symbol \"tail\" : (-> Big) abi c-varargs:(Tuple u64 (MutPtr i64) f32) return-storage sysv arg 0 bytes 24 align 8 output Big result u64 params (u64) source (-> Big)
+   extern @target symbol \"target\" : (-> (MutPtr i64) f32 Big) abi c return-storage sysv arg 0 bytes 24 align 8 output Big result u64 params (u64 (MutPtr i64) f32) source (-> (MutPtr i64) f32 Big)
+   extern @modify symbol \"modify\" : (-> __tl_internal_abi_mem_s24__Big f64 (MutPtr i64) Big) abi c return-storage sysv arg 0 bytes 24 align 8 output Big result u64 params (u64 __tl_internal_abi_mem_s24__Big f64 (MutPtr i64)) source (-> Big f64 (MutPtr i64) Big)
+   ")
+
+;; `call` between a store to %1 and a read of it, which gives `result`.
+(define (around-c-call [call : (& str)] [result : (& str)]) : String
+  (str_cat.str-cat
+    "function @f(s=%0:i64) -> i64 vars 12 {
+     entry:
+       %1 = addr_of %2 storage 1 : i64
+       store_ptr %1, 13 : i64
+       %3 = addr_of %4 storage 3 : Big
+       %5 = addr_of %6 storage 3 : Big
+       %8 = gep %5, 1 : i64
+       %9 = gep %5, 2 : i64
+       store_ptr %5, 1 : i64
+       store_ptr %8, 2 : i64
+       store_ptr %9, 3 : i64
+       %7 = call "
+    call
+    " : u64
+       %10 = load %1 : i64
+       return "
+    result
+    "
+     }"))
+
+(define (with-c-structs [f : String]) : String
+  (str_cat.str-cat (string.copy (& c-struct-externs)) f))
+
+(define (writes-through! [name : (& str)] [call : (& str)]) : unit
+  (let
+    [before (with-c-structs (around-c-call call "%10"))]
+    (same!
+      (string.copy name)
+      (string.copy (& before))
+      (around-c-call call "%10"))
+    (differs! (string.copy name) "return" before (around-c-call call "13"))))
+
+(test
+  ir-exec-c-struct-result-without-parameters
+  (same!
+    "a call without parameters leaves the local alone"
+    (with-c-structs (around-c-call "zero([sret arg 0] %3)" "%10"))
+    (around-c-call "zero([sret arg 0] %3)" "13")))
+
+(test
+  ir-exec-c-struct-result-and-pointer
+  (writes-through!
+    "a pointer after a hidden result"
+    "target([sret arg 0] %3, %1, float-bits:1069547520)"))
+
+(test
+  ir-exec-c-struct-in-memory-and-pointer
+  (writes-through!
+    "a pointer after a struct in memory"
+    "modify([sret arg 0] %3, %5, float-bits:0, %1)"))
+
+(test
+  ir-exec-c-variadic-tail-pointer
+  (writes-through!
+    "a pointer in a variadic tail"
+    "tail([sret arg 0] %3, %1, float-bits:0)"))

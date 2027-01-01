@@ -5087,36 +5087,18 @@ entry:
       (=
         (ir.compiler-ir-representation-abi-group-mask bases (& empty-group-key))
         -1)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& memory24)) 24)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& memory9)) 9)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& bad-memory)) 0)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref
-          bases
-          (& overflow-memory))
-        0)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& ordinary)) 0)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref
-          bases
-          (& empty-memory-key))
-        0)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref
-          bases
-          (& nondigit-memory))
-        0)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref
-          bases
-          (& negative-memory))
-        0)
+      (= (ir.compiler-ir-abi-memory-size bases (& memory24)) 24)
+      (= (ir.compiler-ir-abi-memory-size bases (& memory9)) 9)
+      (= (ir.compiler-ir-abi-memory-size bases (& bad-memory)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& overflow-memory)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& ordinary)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& empty-memory-key)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& nondigit-memory)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& negative-memory)) 0)
       (=
         (ir.compiler-ir-representation-abi-group-mask bases (& source-group))
         -1)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref bases (& source-memory))
-        0)
+      (= (ir.compiler-ir-abi-memory-size bases (& source-memory)) 0)
       (not
         (reg_tests.compiler-reg-private-memory-type?
           bases
@@ -5202,7 +5184,7 @@ entry:
         memory24-name)
       (= (ir.compiler-ir-representation-abi-group-mask bases (& group0)) 0)
       (= (ir.compiler-ir-representation-abi-group-mask bases (& group2)) 2)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& memory24)) 24)
+      (= (ir.compiler-ir-abi-memory-size bases (& memory24)) 24)
       (be_facts.compiler-backend-group-type? bases index group0)
       (be_facts.compiler-backend-group-type? bases index group2)
       (= (compiler-backend-group-word-count bases index (deref (& group0))) 2)
@@ -22111,7 +22093,7 @@ entry:
         "entry:
            switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0 : i64
          c0:
-           %1 = call_c* %0(%0, 16384, unit) : (-> __tl_internal_abi_mem_s16384__Wide i64)
+           %1 = call_c* %0(%0) : (-> __tl_internal_abi_mem_s16384__Wide i64)
            return %1
          c1:
            return 1
