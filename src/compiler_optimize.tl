@@ -73734,10 +73734,34 @@
     (No)))
 
 ;; Direct gang unrolling advances the scalar index once per group. Every
-;; VectorLoad and VectorStore must therefore read the canonical counter and use
-;; one vector-width step; no other body instruction may consume that counter.
+;; VectorLoad and VectorStore must therefore read the canonical counter, or the
+;; counter plus a literal, and use one vector-width step; no other body
+;; instruction may consume either.
 ;; Record every invariant base/type pair so the unrolled group can compute one
 ;; Gep(base, group-index) per array, then use literal lane-group offsets from it.
+;;
+;; `counter + K` in copy C is then element `C * step + K` from that Gep. An address
+;; is computed modulo 2^64, and there base + (i + C * step + K) * size equals
+;; (base + i * size) + (C * step + K) * size for every i, also where one of the sums
+;; wraps. The one limit is the encoding: the bytes from the Gep must fit a signed
+;; 32-bit displacement. The largest element has 8 bytes, and no lane of a group is
+;; more than 16 gangs of 64 bytes ahead of the Gep, so K may be this far from 0.
+(define opt-unroll-simd-ahead-limit : i64
+  268434432)
+
+;; K if INSTR is `INDEX + K` for a K that a displacement holds.
+(define (opt-unroll-simd-ahead [instr : (& ir.CompilerIrInstr)] [index : i64]) : option_i64.Option
+  (match instr
+    [(BinOp _ (Add) (Var from) (I64 k) ty)
+      (if (and
+        (= from index)
+        (ir.ir-type-i64? ty)
+        (<= k opt-unroll-simd-ahead-limit)
+        (>= k (- 0 opt-unroll-simd-ahead-limit)))
+        (Some k)
+        (None))]
+    [_ (None)]))
+
 (define (opt-unroll-simd-memory-new) : OptUnrollSimdMemoryList
   (OptUnrollSimdMemoryList (opt_unroll_simd_memory_vec.with-capacity 4)))
 
@@ -73800,9 +73824,24 @@
   (index-var i64)
   (step i64))
 
+(define (opt-unroll-simd-counter?
+  [counters : (& (__tl_dyn-array i64))]
+  [var : i64]) : bool
+  (for [i (iterator.range 0 (array-length counters))]
+    (when (= (array-ref counters i) var) (return true)))
+  false)
+
+(define (opt-unroll-simd-uses-counter?
+  [instr : (& ir.CompilerIrInstr)]
+  [counters : (& (__tl_dyn-array i64))]) : bool
+  (for [i (iterator.range 0 (array-length counters))]
+    (when (opt-instr-uses-var? instr (array-ref counters i)) (return true)))
+  false)
+
 (define (opt-unroll-simd-memory-record
   [type-segment-bases : i64]
   [defs : (& OptVarSet)]
+  [counters : (& (__tl_dyn-array i64))]
   [scan : OptUnrollSimdScan]
   [base : (& ir.CompilerIrValue)]
   [offset : (& ir.CompilerIrValue)]
@@ -73813,7 +73852,7 @@
   (match offset
     [(Var offset-id)
       (if (and
-        (= offset-id scan.index-var)
+        (opt-unroll-simd-counter? counters offset-id)
         (= lanes scan.step)
         (opt-var-set-invariant-bound? defs base))
         (match state
@@ -73852,44 +73891,62 @@
   [index : i64]
   [scan : OptUnrollSimdScan]
   [state : OptUnrollSimdMemoryShape]) : OptUnrollSimdMemoryShape
-  (for [at (iterator.range index scan.last)]
-    (set!
-      state
-      (match (ir.compiler-ir-instr-seq-borrow instrs at)
-        [(VectorLoad _ base offset lanes ty)
-          (opt-unroll-simd-memory-record
-            type-segment-bases
-            defs
-            scan
-            base
-            offset
-            lanes
-            (& (ir-ty ty))
-            true
-            state)]
-        [(VectorStore payload)
-          (when
-            (opt-value-is-var? (& payload.value) scan.index-var)
-            (return (Fail)))
-          (opt-unroll-simd-memory-record
-            type-segment-bases
-            defs
-            scan
-            (& payload.base)
-            (& payload.index)
-            payload.lanes
-            (& payload.ty)
-            false
-            state)]
-        [_
-          (if (opt-instr-uses-var?
-            (ir.compiler-ir-instr-seq-borrow instrs at)
-            scan.index-var)
-            (Fail)
-            state)]))
-    (match (& state)
-      [(Fail) (return (Fail))]
-      [_ unit]))
+  (let
+    ;; The counter and the variables that hold it plus a literal.
+    [counters : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    (set! (array-ref counters 0) scan.index-var)
+    (for [at (iterator.range index scan.last)]
+      (when
+        (opt-unroll-simd-counter?
+          (& counters)
+          (ir.compiler-ir-instr-dst (ir.compiler-ir-instr-seq-borrow instrs at)))
+        (return (Fail)))
+      (set!
+        state
+        (match (ir.compiler-ir-instr-seq-borrow instrs at)
+          [(VectorLoad _ base offset lanes ty)
+            (opt-unroll-simd-memory-record
+              type-segment-bases
+              defs
+              (& counters)
+              scan
+              base
+              offset
+              lanes
+              (& (ir-ty ty))
+              true
+              state)]
+          [(VectorStore payload)
+            (when
+              (match (& payload.value)
+                [(Var value) (opt-unroll-simd-counter? (& counters) value)]
+                [_ false])
+              (return (Fail)))
+            (opt-unroll-simd-memory-record
+              type-segment-bases
+              defs
+              (& counters)
+              scan
+              (& payload.base)
+              (& payload.index)
+              payload.lanes
+              (& payload.ty)
+              false
+              state)]
+          [_
+            (let
+              [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
+              (match (opt-unroll-simd-ahead instr scan.index-var)
+                [(Some _)
+                  (__tl_array-push! counters (ir.compiler-ir-instr-dst instr))
+                  state]
+                [(None)
+                  (if (opt-unroll-simd-uses-counter? instr (& counters))
+                    (Fail)
+                    state)]))]))
+      (match (& state)
+        [(Fail) (return (Fail))]
+        [_ unit])))
   state)
 
 (defstruct OptUnrollSimdSite
@@ -74145,7 +74202,6 @@
   [cell : (&mut cell (__tl_dyn-array i64))]
   [memory-bases : (& memory-bases OptUnrollSimdMemoryList)]
   [group-bases : (& group-bases (__tl_dyn-array i64))]
-  [step : i64]
   [copy : i64]
   [instr : (& ir.CompilerIrInstr)]) : ir.CompilerIrInstr
   (match (opt-unroll-simd-recurrent-vector-dst instr)
@@ -74156,7 +74212,7 @@
       (opt-region-clone-instr edits rw remap (& (Keep)) instr)]
     [(None)
       (match instr
-        [(VectorLoad dst base _ lanes ty)
+        [(VectorLoad dst base index lanes ty)
           (VectorLoad
             (opt-unroll-clone-dst remap cell dst)
             (Var
@@ -74168,7 +74224,7 @@
                   base
                   (& (ir-ty ty))
                   0)))
-            (I64 (* copy step))
+            (opt-unroll-subst-value remap index)
             lanes
             ty)]
         [(VectorStore payload)
@@ -74182,13 +74238,14 @@
                   (& payload.base)
                   (& payload.ty)
                   0)))
-            (I64 (* copy step))
+            (opt-unroll-subst-value remap (deref (& payload.index)))
             (opt-unroll-subst-value remap (deref (& payload.value)))
             payload.lanes
             (deref (& payload.ty)))]
         [_ (opt-unroll-clone-instr! edits rw remap cell copy instr)])]))
 
-;; Emit sequential remapped copies for the selected group size.
+;; Emit sequential remapped copies for the selected group size. In a copy, the counter
+;; and the counter plus a literal are literals: elements from the group's Gep.
 (define (opt-unroll-simd-copies
   [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
@@ -74198,6 +74255,7 @@
   [cell : (&mut cell (__tl_dyn-array i64))]
   [memory-bases : (& memory-bases OptUnrollSimdMemoryList)]
   [group-bases : (& group-bases (__tl_dyn-array i64))]
+  [index-var : i64]
   [step : i64]
   [gangs : i64]) : ir.CompilerIrInstrSeq
   (let
@@ -74205,20 +74263,29 @@
       (ir.compiler-ir-instr-builder-with-capacity (* gangs last))]
     [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
     (for [copy (iterator.range 0 gangs)]
+      (opt-unroll-remap-set remap index-var (I64 (* copy step)))
       (for [index (iterator.range 0 last)]
-        (ir.compiler-ir-instr-builder-push!
-          (&mut out)
-          (opt-unroll-simd-clone-instr
-            edits
-            (&mut rw)
-            type-segment-bases
-            remap
-            cell
-            memory-bases
-            group-bases
-            step
-            copy
-            (ir.compiler-ir-instr-seq-borrow instrs index)))))
+        (let
+          [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
+          (match (opt-unroll-simd-ahead instr index-var)
+            [(Some k)
+              (opt-unroll-remap-set
+                remap
+                (ir.compiler-ir-instr-dst instr)
+                (I64 (+ (* copy step) k)))]
+            [(None)
+              (ir.compiler-ir-instr-builder-push!
+                (&mut out)
+                (opt-unroll-simd-clone-instr
+                  edits
+                  (&mut rw)
+                  type-segment-bases
+                  remap
+                  cell
+                  memory-bases
+                  group-bases
+                  copy
+                  instr))]))))
     (ir.compiler-ir-instr-builder-to-seq out)))
 
 (define (opt-unroll-simd-group-vars!
@@ -74297,6 +74364,7 @@
             (&mut cell)
             memory-bases
             group-bases
+            index-var
             step
             shape.gangs)]
         [end-index : i64 (opt-bce-version-alloc-var (&mut cell))]
