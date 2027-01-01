@@ -1624,13 +1624,30 @@
 
 ;; Per-source traversal data stays explicit without widening the hot recursive
 ;; declaration-loader call for each independently owned field.
+(defenum CompilerLoadDeclRoute
+  (:lifetimes deps)
+  (OrdinaryFile ast.AstNodePoolContext)
+  (PackageFile (& deps CompilerPkgDeps)))
+
 (defstruct CompilerLoadTraversalContext
-  (:lifetimes scan)
-  (importer-path-id i64)
-  (importer-decl-owner-id i64)
-  ;; The owner id of the markers that resume the module being walked.
-  (marker-owner-id i64)
+  (:lifetimes path roots root source deps scan)
+  (path (& path str))
+  (path-id i64)
+  (stdlib-roots (& roots svec.Vec))
+  (root (& root str))
+  (source-root (& source str))
+  (route (CompilerLoadDeclRoute deps))
+  (cfgs sym_i64_env.SymI64Env)
   (importer-scan-decls (& scan ast.AstDeclList)))
+
+(defstruct CompilerLoadDeclScope
+  (:lifetimes name)
+  (module-id i64)
+  (source-module (& name str))
+  (source-module-id i64)
+  (row-module-id i64)
+  (owner-id i64)
+  (marker-owner-id i64))
 
 (define (compiler-load-session-state-bool-cell [value : bool]) : (__tl_dyn-array
     bool)
@@ -11189,24 +11206,6 @@
           [_ unit])))
     false))
 
-(define (compiler-load-decl-list-has-module-id-from?
-  [decls : (& ast.AstDeclList)]
-  [start : i64]
-  [want : i64]) : bool
-  (let
-    [count : i64 (ast.ast-decl-list-len decls)]
-    (for [index (iterator.range start count)]
-      (match (ast.ast-decl-list-ref-borrowed decls index)
-        [(Module name) (when (= name want) (return true))]
-        [(ModuleBody name body-box)
-          (when
-            (or
-              (= name want)
-              (compiler-load-decl-list-has-module-id? body-box want))
-            (return true))]
-        [_ unit]))
-    false))
-
 (define (compiler-load-contextual-moduleless-decls
   [decls : ast.AstDeclList]
   [source-module : (& str)]
@@ -16560,14 +16559,6 @@
         after-alias)
       after-alias)))
 
-;; A declaration is "ordinary" exactly when it reaches the `[_ ...]` arm of
-;; `compiler-load-decls-with-module-and-roots-cfg-root-with-pools-at-special-head`
-;; below: it is not a module body, an import, or one of the four include forms.
-;; Ordinary declarations are nearly all of a module's top level and contribute
-;; one row to each of the three output lists without touching `seen`, so
-;; `compiler-load-decls-with-module-and-roots-cfg-root-with-pools` folds a whole
-;; run of them in a loop. Keep the six constructors here and that match's arms in
-;; sync; the arm order below mirrors the arm order there so they cannot drift.
 (define (compiler-load-decl-ordinary? [decl : (& ast.AstDecl)]) : bool
   (match decl
     [(or (ModuleBody _ _) (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
@@ -16617,728 +16608,585 @@
               ""))))
       (& (cdiag.CompilerDiagnosticSomeString "imported here")))))
 
-;; The declaration walk for a list whose head is NOT an ordinary declaration.
-;; Every arm recurses through
-;; `compiler-load-decls-with-module-and-roots-cfg-root-with-pools`, which folds
-;; the ordinary run that follows before handing the next special declaration
-;; back here, so this function is entered once per module body / import / include
-;; rather than once per declaration. Its `[_ ...]` arm is therefore unreachable
-;; from that entry point; it is kept as the exhaustive fallback for `AstDecl` and
-;; as the fail-safe if `compiler-load-decl-ordinary?` ever drifts from the arms
-;; above it.
-(define (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-at-special-head
-  [load-state : (&mut load-state CompilerLoadSessionState)]
-  [traversal : (CompilerLoadTraversalContext scan)]
+(define (compiler-load-walk-import
+  [state : (&mut state CompilerLoadSessionState)]
+  [walk : (& (CompilerLoadTraversalContext path roots root source deps scan))]
+  [scope : (& (CompilerLoadDeclScope name))]
   [decls : (& ast.AstDeclList)]
   [index : i64]
-  [importer-path : String]
-  [importer-module : String]
-  [importer-module-id : i64]
-  [importer-source-module : (& str)]
-  [importer-source-module-id : i64]
   [seen : sym_i64_env.SymI64Env]
-  [stdlib-roots : (& svec.Vec)]
-  [import-root : String]
-  [cfgs : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
+  [import-kind : (& ast.AstImportKind)]
+  [path : (& str)]
+  [expected : ast.AstMaybeModuleName]
+  [import-alias : ast.AstMaybeImportAlias]
+  [span : (& ast.AstSourceSpan)]) : ResultCompilerLoadWithPaths
   (let
-    [count : i64 (ast.ast-decl-list-len decls)]
-    (if (>= index count)
+    [origin (compiler-load-importer-origin walk.path walk.path-id)]
+    [file (ci.intern-str walk.path-id)]
+    [resolver
+      (CompilerLoadImportResolver
+        (& file)
+        walk.stdlib-roots
+        (match (& walk.route)
+          [(OrdinaryFile _) (Ordinary walk.root)]
+          [(PackageFile deps) (Package walk.root deps)])
+        (compiler-load-session-state-tli-box-ptr state))]
+    [import
+      (match (compiler-load-resolved-import-beside-importer-with-state
+        (compiler-load-resolve-import-spec-classified-with-state
+          state
+          (& resolver)
+          (ast.clone-ast-import-kind import-kind)
+          (string.copy path)
+          expected
+          import-alias)
+        state
+        walk.path
+        walk.source-root
+        walk.stdlib-roots)
+        [(Ok resolved) resolved]
+        [(ManifestError diag)
+          (return (Err (compiler-load-imported-here diag (& origin) span)))]
+        [(Err message)
+          (compiler-load-session-state-partial-report-import!
+            state
+            walk.path
+            (ast.clone-ast-source-span span)
+            ImportResolution
+            message)
+          (return
+            (compiler-load-walk-decls state walk scope decls (+ index 1) seen))])]
+    [seen (compiler-load-import-nameless-entry! state seen (&mut import))]
+    [resolved : String import.resolved]
+    [kind : ast.AstImportKind import.kind]
+    [import-path : String import.module-name]
+    [expected-module : ast.AstMaybeModuleName import.expected-module]
+    [alias : ast.AstMaybeImportAlias import.alias]
+    [resolved-id (compiler-load-source-path-id resolved)]
+    [importer-cfgs
+      (sym_i64_env.SymI64Env
+        walk.cfgs.store-address
+        walk.cfgs.head
+        walk.cfgs.key-bloom)]
+    [package?
+      (match (& walk.route)
+        [(OrdinaryFile _) false]
+        [(PackageFile _) true])]
+    [externs?
+      (match (& walk.route)
+        [(OrdinaryFile _) false]
+        [(PackageFile deps)
+          (compiler-load-package-import-externs?
+            kind
+            (& import-path)
+            expected-module
+            deps)])]
+    [fallback
+      (if package?
+        (compiler-load-canonical-module-id-from-import
+          kind
+          (string.copy import-path)
+          (& resolved))
+        "")]
+    [source-fallback
+      (if package?
+        (compiler-load-canonical-source-module-from-import
+          kind
+          (string.copy import-path)
+          (& resolved)
+          expected-module
+          scope.source-module)
+        "")]
+    [hint
+      (if (and package? (string.eq (& source-fallback) scope.source-module))
+        scope.source-module-id
+        -1)]
+    [ordinary-cfgs
+      (if (and (not package?) (compiler-load-multi-view? state))
+        (compiler-load-provider-cfgs (& resolved) importer-cfgs)
+        importer-cfgs)]
+    [tli-hit
+      (and
+        (not externs?)
+        (or
+          (not package?)
+          (compiler-load-string-prefix-at? (& import-path) "stdlib." 0))
+        (compiler-load-session-state-tli-has-module? state (& import-path)))]
+    [candidate
+      (and
+        (not externs?)
+        (not
+          (compiler-load-expected-module-same-source-seen?
+            state
+            seen
+            expected-module
+            resolved-id
+            tli-hit))
+        (compiler-load-session-state-lazy-import-preload-candidate?
+          state
+          walk.path
+          kind
+          alias))]
+    [pools
+      (match (& walk.route)
+        [(OrdinaryFile pools) pools]
+        [(PackageFile _) (ast.ast-node-pool-context-capture-active)])]
+    [cfgs
+      (if package?
+        (compiler-load-provider-cfgs (& resolved) importer-cfgs)
+        ordinary-cfgs)]
+    [demand
+      (compiler-load-session-state-lazy-import-preload-demand
+        state
+        candidate
+        alias
+        walk.importer-scan-decls
+        pools)]
+    [skip?
+      (and
+        candidate
+        (not (or demand.qualified demand.unknown))
+        (let
+          [settled
+            (match (compiler-load-lazy-preload-settled-path
+              state
+              tli-hit
+              (& import-path)
+              (& resolved)
+              walk.stdlib-roots)
+              [(Ok settled) settled]
+              [(ManifestError diag) (return (Err diag))]
+              [(Err _) (string.copy resolved)])]
+          [settled-id (compiler-load-source-path-id (& settled))]
+          (compiler-load-lazy-import-preload-summary-with-state-and-pools
+            state
+            (& settled)
+            settled-id
+            walk.stdlib-roots
+            expected-module
+            walk.root
+            (if package?
+              (compiler-load-provider-cfgs (& settled) importer-cfgs)
+              cfgs)
+            pools)
+          (compiler-load-lazy-import-skip-with-state?
+            state
+            walk.path
+            kind
+            (& settled)
+            settled-id
+            expected-module
+            alias
+            walk.importer-scan-decls
+            pools
+            demand
+            walk.stdlib-roots)))]
+    [dep-module-id : i64 -1]
+    [mark (compiler-load-session-state-partial-count state)]
+    [loaded : ResultCompilerLoadWithPaths
+      (cond
+        [skip?
+          (Ok
+            (ast.ast-decl-list-new)
+            (ast.ast-decl-path-list-new)
+            (ast.ast-decl-module-list-new)
+            seen)]
+        [tli-hit
+          (compiler-load-session-state-tli-hydrate-module!
+            state
+            (& import-path)
+            seen
+            walk.stdlib-roots
+            pools)]
+        [externs?
+          (match (compiler-load-package-dependency-import!
+            (string.copy resolved)
+            resolved-id
+            seen
+            walk.stdlib-roots
+            (compiler-load-package-source-expected-module
+              kind
+              expected-module
+              externs?)
+            importer-cfgs
+            (string.copy fallback)
+            (& fallback)
+            pools)
+            [(Ok d p m s mod-id)
+              (set! dep-module-id mod-id)
+              (ResultCompilerLoadWithPaths.Ok d p m s)]
+            [(Err diag) (ResultCompilerLoadWithPaths.Err diag)])]
+        [else
+          (match (& walk.route)
+            [(PackageFile deps)
+              (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback
+                (string.copy resolved)
+                resolved-id
+                seen
+                walk.stdlib-roots
+                expected-module
+                true
+                walk.root
+                walk.source-root
+                deps
+                cfgs
+                true
+                (string.copy fallback)
+                (string.copy source-fallback)
+                hint)]
+            [(OrdinaryFile _)
+              (compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
+                state
+                (& resolved)
+                resolved-id
+                seen
+                walk.stdlib-roots
+                kind
+                (string.copy import-path)
+                expected-module
+                walk.root
+                cfgs
+                pools
+                scope.source-module
+                scope.source-module-id)])])]
+    (match (compiler-load-session-state-partial-imported-here
+      loaded
+      state
+      mark
+      (& origin)
+      span)
+      [(Err diag)
+        (if (compiler-load-session-state-partial-report-missing-import?
+          state
+          (or tli-hit externs?)
+          (& origin)
+          (ast.clone-ast-source-span span)
+          (& resolved))
+          (compiler-load-walk-decls state walk scope decls (+ index 1) seen)
+          (Err (compiler-load-imported-here diag (& origin) span)))]
+      [(Ok imported-decls imported-paths imported-modules import-seen)
+        (let
+          [validated : ast.AstMaybeModuleName
+            (cond
+              [(>= dep-module-id 0) (Some dep-module-id)]
+              [tli-hit expected-module]
+              [else
+                (compiler-load-after-import-expected-module
+                  state
+                  resolved-id
+                  kind
+                  expected-module
+                  alias
+                  (& imported-decls))])]
+          (when
+            externs?
+            (match (compiler-load-check-imported-closure
+              state
+              (& imported-decls)
+              (& imported-paths)
+              seen
+              true)
+              [(Err diag)
+                (return
+                  (Err (compiler-load-imported-here diag (& origin) span)))]
+              [_ unit]))
+          (unless
+            (or
+              (compiler-load-expected-module-seen? seen validated)
+              (compiler-load-selected-item-present-or-pending?
+                kind
+                validated
+                (& imported-decls))
+              (> (compiler-load-session-state-partial-count state) 0))
+            (return
+              (Err
+                (box
+                  (cdiag.compiler-diagnostic-load
+                    SelectedItem
+                    (cdiag.compiler-diagnostic-from-ast-span
+                      (string.copy walk.path)
+                      (ast.clone-ast-source-span span)
+                      (compiler-load-missing-selected-item-message
+                        import-path
+                        kind)))))))
+          (match (compiler-load-walk-decls
+            state
+            walk
+            scope
+            decls
+            (+ index 1)
+            import-seen)
+            [(Err diag) (Err diag)]
+            [(Ok rest-decls rest-paths rest-modules rest-seen)
+              (compiler-load-surface-import-declared!
+                state
+                walk.path-id
+                scope.module-id
+                alias
+                expected-module
+                validated)
+              (when
+                skip?
+                (let
+                  [empty : String ""]
+                  (compiler-load-session-state-lazy-import-record-skip! state)
+                  (compiler-load-session-state-deferred-import-record!
+                    state
+                    package?
+                    (& resolved)
+                    resolved-id
+                    (& import-path)
+                    expected-module
+                    (if package?
+                      (& empty)
+                      walk.root)
+                    cfgs
+                    scope.source-module
+                    scope.source-module-id
+                    (if package?
+                      walk.root
+                      (& empty))
+                    (if package?
+                      walk.source-root
+                      (& empty))
+                    (& fallback)
+                    (& source-fallback)
+                    hint)))
+              (let
+                [after-decls
+                  (compiler-load-decls-after-import
+                    kind
+                    resolved
+                    validated
+                    alias
+                    (ast.clone-ast-source-span span)
+                    scope.source-module
+                    scope.source-module-id
+                    decls
+                    index
+                    (& imported-decls)
+                    rest-decls)]
+                [after-paths
+                  (compiler-load-paths-after-import
+                    (string.copy walk.path)
+                    walk.path-id
+                    scope.owner-id
+                    scope.marker-owner-id
+                    alias
+                    (& imported-decls)
+                    rest-paths)]
+                [after-modules
+                  (compiler-load-modules-after-import
+                    scope.row-module-id
+                    alias
+                    imported-decls
+                    rest-modules)]
+                (if skip?
+                  (Ok after-decls after-paths after-modules rest-seen)
+                  (Ok
+                    (compiler-load-decl-list-append-onto
+                      (& imported-decls)
+                      after-decls)
+                    (compiler-load-decl-path-list-append-onto
+                      (& imported-paths)
+                      after-paths)
+                    (compiler-load-decl-module-list-append-onto
+                      (& imported-modules)
+                      after-modules)
+                    rest-seen)))]))])))
+
+(define (compiler-load-walk-head
+  [state : (&mut state CompilerLoadSessionState)]
+  [walk : (& (CompilerLoadTraversalContext path roots root source deps scan))]
+  [scope : (& (CompilerLoadDeclScope name))]
+  [decls : (& ast.AstDeclList)]
+  [index : i64]
+  [seen : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
+  (when
+    (>= index (ast.ast-decl-list-len decls))
+    (return
       (Ok
         (ast.ast-decl-list-new)
         (ast.ast-decl-path-list-new)
         (ast.ast-decl-module-list-new)
-        seen)
-      (let
-        [decl (ast.ast-decl-list-ref-borrowed decls index)]
-        [importer-path-id : i64 traversal.importer-path-id]
-        [importer-origin : String
-          (compiler-load-importer-origin (& importer-path) importer-path-id)]
-        [importer-decl-owner-id : i64 traversal.importer-decl-owner-id]
-        (match decl
-          [(ModuleBody target-module-id body-box)
-            (let
-              [target-module : String (ci.intern-str target-module-id)]
-              ;; Copy the list without cloning nested bodies or losing origins.
-              [body : ast.AstDeclList
-                (compiler-load-decl-list-append
-                  body-box
-                  (& (ast.ast-decl-list-new)))]
-              (if (or
-                (compiler-load-decl-list-has-module-id?
-                  (& body)
-                  target-module-id)
-                (compiler-load-decl-list-has-module-id-from?
+        seen)))
+  (let
+    [decl (ast.ast-decl-list-ref-borrowed decls index)]
+    (match decl
+      [(ModuleBody id body)
+        (let
+          [name (ci.intern-str id)]
+          [owner-id
+            (match (& walk.route)
+              [(OrdinaryFile _) id]
+              [(PackageFile _) walk.path-id])]
+          [inner (CompilerLoadDeclScope id (& name) id id owner-id id)]
+          (return
+            (match (compiler-load-walk-decls state walk (& inner) body 0 seen)
+              [(Err diag) (Err diag)]
+              [(Ok body-decls body-paths body-modules body-seen)
+                (match (compiler-load-walk-decls
+                  state
+                  walk
+                  scope
                   decls
                   (+ index 1)
-                  target-module-id))
-                (Err
-                  (compiler-load-duplicate-module-diagnostic
-                    (string.copy importer-path)))
-                (match (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-from
-                  load-state
-                  (CompilerLoadTraversalContext
-                    importer-path-id
-                    target-module-id
-                    target-module-id
-                    traversal.importer-scan-decls)
-                  (& body)
-                  0
-                  (string.copy importer-path)
-                  (string.copy target-module)
-                  target-module-id
-                  (& target-module)
-                  target-module-id
-                  seen
-                  stdlib-roots
-                  (string.copy import-root)
-                  cfgs
-                  pools)
-                  [(Ok body-decls body-paths body-modules body-seen)
-                    (match (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-from
-                      load-state
-                      traversal
-                      decls
-                      (+ index 1)
-                      (string.copy importer-path)
-                      importer-module
-                      importer-module-id
-                      importer-source-module
-                      importer-source-module-id
-                      body-seen
-                      stdlib-roots
-                      import-root
-                      cfgs
-                      pools)
-                      [(Ok rest-decls rest-paths rest-modules rest-seen)
-                        (Ok
+                  body-seen)
+                  [(Err diag) (Err diag)]
+                  [(Ok rest-decls rest-paths rest-modules rest-seen)
+                    (Ok
+                      (compiler-load-decl-list-prepend-module
+                        id
+                        (compiler-load-decl-list-append-onto
+                          (& body-decls)
                           (compiler-load-decl-list-prepend-module
-                            target-module-id
-                            (compiler-load-decl-list-append-onto
-                              (& body-decls)
-                              (compiler-load-decl-list-prepend-module
-                                importer-source-module-id
-                                rest-decls)))
+                            scope.source-module-id
+                            rest-decls)))
+                      (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
+                        (string.copy walk.path)
+                        id
+                        walk.path-id
+                        (compiler-load-decl-path-list-append-onto
+                          (& body-paths)
                           (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-                            (string.copy importer-path)
-                            target-module-id
-                            importer-path-id
-                            (compiler-load-decl-path-list-append-onto
-                              (& body-paths)
-                              (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-                                importer-path
-                                traversal.marker-owner-id
-                                importer-path-id
-                                rest-paths)))
+                            (string.copy walk.path)
+                            scope.marker-owner-id
+                            walk.path-id
+                            rest-paths)))
+                      (ast.ast-decl-module-list-prepend-builder-id
+                        id
+                        (compiler-load-decl-module-list-append-onto
+                          (& body-modules)
                           (ast.ast-decl-module-list-prepend-builder-id
-                            target-module-id
-                            (compiler-load-decl-module-list-append-onto
-                              (& body-modules)
-                              (ast.ast-decl-module-list-prepend-builder-id
-                                importer-source-module-id
-                                rest-modules)))
-                          rest-seen)]
-                      [(Err diag) (Err diag)])]
-                  [(Err diag) (Err diag)])))]
-          [(Import decl-meta (Spec kind import-path expected-module alias span))
-            (compiler-load-module-view-read!
-              (& compiler-load-active-session-state)
-              (not
-                (or
-                  (compiler-load-macro-import-kind? kind)
-                  (compiler-load-string-prefix-at? import-path "stdlib." 0)))
-              "")
-            (if (compiler-load-macro-import-kind? kind)
-              (match (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-from
-                load-state
-                traversal
-                decls
-                (+ index 1)
-                (string.copy importer-path)
-                importer-module
-                importer-module-id
-                importer-source-module
-                importer-source-module-id
-                seen
-                stdlib-roots
-                import-root
-                cfgs
-                pools)
-                [(Ok rest-decls rest-paths rest-modules rest-seen)
-                  (Ok
-                    (compiler-load-decl-list-prepend-from-source
-                      (ast.clone-ast-decl decl)
-                      decls
-                      index
-                      rest-decls)
-                    (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-                      (string.copy importer-path)
-                      importer-decl-owner-id
-                      importer-path-id
-                      rest-paths)
-                    (ast.ast-decl-module-list-prepend-builder-id
-                      importer-source-module-id
-                      rest-modules)
-                    rest-seen)]
-                [(Err diag) (Err diag)])
-              (match (compiler-load-resolved-import-beside-importer-with-state
-                (compiler-load-resolve-import-spec-with-tli-and-roots-classified-with-state
-                  load-state
-                  (array-ref
-                    (compiler-load-session-data load-state).tli-catalog-ptr
-                    0)
-                  (& (ci.intern-str importer-path-id))
-                  (& import-root)
-                  (ast.clone-ast-import-kind kind)
-                  (string.copy import-path)
-                  expected-module
-                  alias
-                  stdlib-roots)
-                load-state
-                (& importer-path)
-                (& import-root)
-                stdlib-roots)
-                [(Ok import)
-                  (let
-                    [seen : sym_i64_env.SymI64Env
-                      (compiler-load-import-nameless-entry!
-                        load-state
-                        seen
-                        (&mut import))]
-                    [resolved : String import.resolved]
-                    [kind : ast.AstImportKind import.kind]
-                    [import-path : String import.module-name]
-                    [expected-module : ast.AstMaybeModuleName
-                      import.expected-module]
-                    [alias : ast.AstMaybeImportAlias import.alias]
-                    [resolved-id : i64 (compiler-load-source-path-id resolved)]
-                    ;; A package load reads each stdlib module in its own view.
-                    [import-cfgs : sym_i64_env.SymI64Env
-                      (if (compiler-load-multi-view? load-state)
-                        (compiler-load-provider-cfgs (& resolved) cfgs)
-                        cfgs)]
-                    [tli-hit : bool
-                      (compiler-load-session-state-tli-has-module?
-                        load-state
-                        (& import-path))]
-                    [preload-candidate : bool
-                      (and
-                        (not
-                          (compiler-load-expected-module-same-source-seen?
-                            load-state
-                            seen
-                            expected-module
-                            resolved-id
-                            tli-hit))
-                        (compiler-load-session-state-lazy-import-preload-candidate?
-                          load-state
-                          (& (string.copy importer-path))
-                          kind
-                          alias))]
-                    [preload-demand : CompilerLoadLazyAliasDemand
-                      (compiler-load-session-state-lazy-import-preload-demand
-                        load-state
-                        preload-candidate
-                        alias
-                        traversal.importer-scan-decls
-                        pools)]
-                    [preload-summary-needed : bool
-                      (and
-                        preload-candidate
-                        (not
-                          (or preload-demand.qualified preload-demand.unknown)))]
-                    [preload-resolved : String
-                      (if preload-summary-needed
-                        (match (compiler-load-lazy-preload-settled-path
-                          load-state
-                          tli-hit
-                          (& import-path)
-                          (& resolved)
-                          stdlib-roots)
-                          [(Ok settled) settled]
-                          [(ManifestError diag) (return (Err diag))]
-                          [(Err _) (string.copy resolved)])
-                        "")]
-                    [preload-resolved-id : i64
-                      (if preload-summary-needed
-                        (compiler-load-source-path-id (& preload-resolved))
-                        resolved-id)]
-                    [_preload-summary : unit
-                      (if preload-summary-needed
-                        (compiler-load-lazy-import-preload-summary-with-state-and-pools
-                          load-state
-                          (& (string.copy preload-resolved))
-                          preload-resolved-id
-                          stdlib-roots
-                          expected-module
-                          (& (string.copy import-root))
-                          import-cfgs
-                          pools)
-                        unit)]
-                    [preload-skip : bool
-                      (if preload-summary-needed
-                        (compiler-load-lazy-import-skip-with-state?
-                          load-state
-                          (& (string.copy importer-path))
-                          kind
-                          (& (string.copy preload-resolved))
-                          preload-resolved-id
-                          expected-module
-                          alias
-                          traversal.importer-scan-decls
-                          pools
-                          preload-demand
-                          stdlib-roots)
-                        false)]
-                    [partial-mark : i64
-                      (compiler-load-session-state-partial-count load-state)]
-                    (match (compiler-load-session-state-partial-imported-here
-                      (if preload-skip
-                        (ResultCompilerLoadWithPaths.Ok
-                          (ast.ast-decl-list-new)
-                          (ast.ast-decl-path-list-new)
-                          (ast.ast-decl-module-list-new)
-                          seen)
-                        (if tli-hit
-                          (compiler-load-session-state-tli-hydrate-module!
-                            load-state
-                            (& import-path)
-                            seen
-                            stdlib-roots
-                            pools)
-                          (compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
-                            load-state
-                            (& (string.copy resolved))
-                            resolved-id
-                            seen
-                            stdlib-roots
-                            kind
-                            (string.copy import-path)
-                            expected-module
-                            (& (string.copy import-root))
-                            import-cfgs
-                            pools
-                            importer-source-module
-                            importer-source-module-id)))
-                      load-state
-                      partial-mark
-                      (& importer-origin)
-                      span)
-                      [(Ok
-                          imported-decls
-                          imported-paths
-                          imported-modules
-                          import-seen)
-                        (let
-                          [lazy-skip : bool preload-skip]
-                          [after-import-seen : sym_i64_env.SymI64Env
-                            (if lazy-skip
-                              seen
-                              import-seen)]
-                          [validated-module : ast.AstMaybeModuleName
-                            (if tli-hit
-                              expected-module
-                              (compiler-load-after-import-expected-module
-                                load-state
-                                resolved-id
-                                kind
-                                expected-module
-                                alias
-                                (& imported-decls)))]
-                          (when
-                            (not
-                              (or
-                                (compiler-load-expected-module-seen?
-                                  seen
-                                  validated-module)
-                                (compiler-load-selected-item-present-or-pending?
-                                  kind
-                                  validated-module
-                                  (& imported-decls))
-                                ;; A failed import may have dropped it.
-                                (>
-                                  (compiler-load-session-state-partial-count
-                                    load-state)
-                                  0)))
-                            (return
-                              (Err
-                                (box
-                                  (cdiag.compiler-diagnostic-load
-                                    SelectedItem
-                                    (cdiag.compiler-diagnostic-from-ast-span
-                                      importer-path
-                                      (ast.clone-ast-source-span span)
-                                      (compiler-load-missing-selected-item-message
-                                        import-path
-                                        kind)))))))
-                          (match (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-from
-                            load-state
-                            traversal
-                            decls
-                            (+ index 1)
-                            (string.copy (& importer-path))
-                            importer-module
-                            importer-module-id
-                            importer-source-module
-                            importer-source-module-id
-                            after-import-seen
-                            stdlib-roots
-                            (string.copy import-root)
-                            cfgs
-                            pools)
-                            [(Ok rest-decls rest-paths rest-modules rest-seen)
-                              (let
-                                [after-import-expected : ast.AstMaybeModuleName
-                                  validated-module]
-                                [_ : unit
-                                  (compiler-load-surface-import-declared!
-                                    load-state
-                                    importer-path-id
-                                    importer-module-id
-                                    alias
-                                    expected-module
-                                    validated-module)]
-                                (if lazy-skip
-                                  (begin
-                                    (compiler-load-session-state-lazy-import-record-skip!
-                                      load-state)
-                                    (compiler-load-session-state-deferred-import-record!
-                                      load-state
-                                      false
-                                      (& resolved)
-                                      resolved-id
-                                      (& import-path)
-                                      expected-module
-                                      (& import-root)
-                                      import-cfgs
-                                      (& importer-source-module)
-                                      importer-source-module-id
-                                      (& "")
-                                      (& "")
-                                      (& "")
-                                      (& "")
-                                      -1)
-                                    (Ok
-                                      (compiler-load-decls-after-import
-                                        kind
-                                        resolved
-                                        after-import-expected
-                                        alias
-                                        (ast.clone-ast-source-span span)
-                                        importer-source-module
-                                        importer-source-module-id
-                                        decls
-                                        index
-                                        (& (ast.ast-decl-list-new))
-                                        rest-decls)
-                                      (compiler-load-paths-after-import
-                                        importer-path
-                                        importer-path-id
-                                        importer-decl-owner-id
-                                        traversal.marker-owner-id
-                                        alias
-                                        (& (ast.ast-decl-list-new))
-                                        rest-paths)
-                                      (let
-                                        [bound-7 (ast.ast-decl-list-new)]
-                                        (compiler-load-modules-after-import
-                                          importer-source-module-id
-                                          alias
-                                          bound-7
-                                          rest-modules))
-                                      rest-seen))
-                                  (let
-                                    [after-decls : ast.AstDeclList
-                                      (compiler-load-decls-after-import
-                                        kind
-                                        resolved
-                                        after-import-expected
-                                        alias
-                                        (ast.clone-ast-source-span span)
-                                        importer-source-module
-                                        importer-source-module-id
-                                        decls
-                                        index
-                                        (& imported-decls)
-                                        rest-decls)]
-                                    [after-paths : ast.AstDeclPathList
-                                      (compiler-load-paths-after-import
-                                        importer-path
-                                        importer-path-id
-                                        importer-decl-owner-id
-                                        traversal.marker-owner-id
-                                        alias
-                                        (& imported-decls)
-                                        rest-paths)]
-                                    [after-modules : ast.AstDeclModuleList
-                                      (compiler-load-modules-after-import
-                                        importer-source-module-id
-                                        alias
-                                        imported-decls
-                                        rest-modules)]
-                                    (Ok
-                                      (compiler-load-decl-list-append-onto
-                                        (& imported-decls)
-                                        after-decls)
-                                      (compiler-load-decl-path-list-append-onto
-                                        (& imported-paths)
-                                        after-paths)
-                                      (compiler-load-decl-module-list-append-onto
-                                        (& imported-modules)
-                                        after-modules)
-                                      rest-seen))))]
-                            [(Err diag) (Err diag)]))]
-                      [(Err diag)
-                        (if (compiler-load-session-state-partial-report-missing-import?
-                          load-state
-                          tli-hit
-                          (& importer-origin)
-                          (ast.clone-ast-source-span span)
-                          (& resolved))
-                          (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-from
-                            load-state
-                            traversal
-                            decls
-                            (+ index 1)
-                            (string.copy importer-path)
-                            importer-module
-                            importer-module-id
-                            importer-source-module
-                            importer-source-module-id
-                            seen
-                            stdlib-roots
-                            import-root
-                            cfgs
-                            pools)
-                          (Err
-                            (compiler-load-imported-here
-                              diag
-                              (& importer-origin)
-                              span)))]))]
-                [(ManifestError diag)
-                  (Err
-                    (compiler-load-imported-here diag (& importer-origin) span))]
-                [(Err message)
-                  (compiler-load-session-state-partial-report-import!
-                    load-state
-                    (& importer-path)
-                    (ast.clone-ast-source-span span)
-                    ImportResolution
-                    message)
-                  (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-from
-                    load-state
-                    traversal
-                    decls
-                    (+ index 1)
-                    (string.copy importer-path)
-                    importer-module
-                    importer-module-id
-                    importer-source-module
-                    importer-source-module-id
-                    seen
-                    stdlib-roots
-                    import-root
-                    cfgs
-                    pools)]))]
-          [(or (IncludeStr name include-path)
-               (IncludeStrComptime name include-path)
-               (IncludeStrLzss name include-path)
-               (IncludeBin name include-path))
-            (let
-              [kind : CompilerLoadIncludeKind (compiler-load-include-kind decl)]
-              [expanded
-                (try
+                            scope.row-module-id
+                            rest-modules)))
+                      rest-seen)])])))]
+      [(Import _ (Spec kind path expected alias span))
+        (compiler-load-module-view-read!
+          (& compiler-load-active-session-state)
+          (not
+            (or
+              (compiler-load-macro-import-kind? kind)
+              (compiler-load-string-prefix-at? path "stdlib." 0)))
+          "")
+        (unless
+          (compiler-load-macro-import-kind? kind)
+          (return
+            (compiler-load-walk-import
+              state
+              walk
+              scope
+              decls
+              index
+              seen
+              kind
+              path
+              expected
+              alias
+              span)))]
+      [(or (IncludeStr name path) (IncludeStrComptime name path)
+           (IncludeStrLzss name path) (IncludeBin name path))
+        (let
+          [kind (compiler-load-include-kind decl)]
+          [origin (compiler-load-importer-origin walk.path walk.path-id)]
+          [expanded
+            (try
+              (match (& walk.route)
+                [(OrdinaryFile pools)
                   (compiler-load-expand-include-with-pools-with-state
-                    load-state
+                    state
                     kind
                     decls
                     index
-                    (string.copy importer-origin)
-                    (string.copy include-path)
+                    origin
+                    (string.copy path)
                     name
-                    stdlib-roots
-                    pools))]
-              (compiler-load-prepend-include
-                kind
-                expanded
-                decls
-                index
-                (string.copy importer-path)
-                importer-decl-owner-id
-                importer-path-id
-                importer-source-module-id
-                (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-from
-                  load-state
-                  traversal
-                  decls
-                  (+ index 1)
-                  (string.copy importer-path)
-                  importer-module
-                  importer-module-id
-                  (& (string.copy importer-source-module))
-                  importer-source-module-id
-                  seen
-                  stdlib-roots
-                  (string.copy import-root)
-                  cfgs
-                  pools)))]
-          [_
-            (match (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-from
-              load-state
-              traversal
-              decls
-              (+ index 1)
-              (string.copy importer-path)
-              importer-module
-              importer-module-id
-              (& (string.copy importer-source-module))
-              importer-source-module-id
-              seen
-              stdlib-roots
-              (string.copy import-root)
-              cfgs
-              pools)
-              [(Ok rest-decls rest-paths rest-modules rest-seen)
-                (Ok
-                  (compiler-load-decl-list-prepend-from-source
-                    (ast.clone-ast-decl decl)
+                    walk.stdlib-roots
+                    pools)]
+                [(PackageFile deps)
+                  (compiler-load-package-expand-include-at
+                    kind
                     decls
                     index
-                    rest-decls)
-                  (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-                    (string.copy importer-path)
-                    importer-decl-owner-id
-                    importer-path-id
-                    rest-paths)
-                  (ast.ast-decl-module-list-prepend-builder-id
-                    importer-source-module-id
-                    rest-modules)
-                  rest-seen)]
-              [(Err diag) (Err diag)])])))))
+                    origin
+                    (string.copy path)
+                    name
+                    walk.stdlib-roots
+                    (string.copy walk.root)
+                    deps)]))]
+          (return
+            (compiler-load-prepend-include
+              kind
+              expanded
+              decls
+              index
+              (string.copy walk.path)
+              scope.owner-id
+              walk.path-id
+              scope.row-module-id
+              (compiler-load-walk-decls state walk scope decls (+ index 1) seen))))]
+      [_ unit])
+    (match (compiler-load-walk-decls state walk scope decls (+ index 1) seen)
+      [(Err diag) (Err diag)]
+      [(Ok rest-decls rest-paths rest-modules rest-seen)
+        (Ok
+          (compiler-load-decl-list-prepend-from-source
+            (ast.clone-ast-decl decl)
+            decls
+            index
+            rest-decls)
+          (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
+            (string.copy walk.path)
+            scope.owner-id
+            walk.path-id
+            rest-paths)
+          (ast.ast-decl-module-list-prepend-builder-id
+            scope.row-module-id
+            rest-modules)
+          rest-seen)])))
 
-;; Entry point of the loader's declaration walk.
-;;
-;; Recursing once per declaration would make the walk's depth equal to the
-;; module's top-level declaration count. The walked frame carries the per-arm
-;; clones and the return temporaries of nine recursive call sites, so a module
-;; with a few thousand top-level forms could exhaust the Windows stack reserve.
-;; The list length is a module property, not a bound the loader controls, so the
-;; walk iterates over the maximal run of ordinary declarations; only module
-;; bodies, imports and includes still cost a frame.
-;;
-;; Advance the owned slice to the first special declaration. As the prefix
-;; folds back onto the result, each prepend borrows the current source slot
-;; only until its origin is recorded. Saving shallow cursor copies across
-;; updates can attribute every declaration to the next slot.
-(define (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
-  [load-state : (&mut load-state CompilerLoadSessionState)]
-  [traversal : (CompilerLoadTraversalContext scan)]
-  [decls : ast.AstDeclList]
-  [importer-path : String]
-  [importer-module : String]
-  [importer-module-id : i64]
-  [importer-source-module : (& str)]
-  [importer-source-module-id : i64]
-  [seen : sym_i64_env.SymI64Env]
-  [stdlib-roots : (& svec.Vec)]
-  [import-root : String]
-  [cfgs : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
-  (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-from
-    load-state
-    traversal
-    (& decls)
-    0
-    importer-path
-    importer-module
-    importer-module-id
-    importer-source-module
-    importer-source-module-id
-    seen
-    stdlib-roots
-    import-root
-    cfgs
-    pools))
-
-(define (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-from
-  [load-state : (&mut load-state CompilerLoadSessionState)]
-  [traversal : (CompilerLoadTraversalContext scan)]
+(define (compiler-load-walk-decls
+  [state : (&mut state CompilerLoadSessionState)]
+  [walk : (& (CompilerLoadTraversalContext path roots root source deps scan))]
+  [scope : (& (CompilerLoadDeclScope name))]
   [decls : (& ast.AstDeclList)]
   [index : i64]
-  [importer-path : String]
-  [importer-module : String]
-  [importer-module-id : i64]
-  [importer-source-module : (& str)]
-  [importer-source-module-id : i64]
-  [seen : sym_i64_env.SymI64Env]
-  [stdlib-roots : (& svec.Vec)]
-  [import-root : String]
-  [cfgs : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
+  [seen : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
   (let
-    [run-length : i64 (compiler-load-decl-ordinary-run-length-from decls index)]
-    (if (<= run-length 0)
-      (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-at-special-head
-        load-state
-        traversal
-        decls
-        index
-        importer-path
-        importer-module
-        importer-module-id
-        importer-source-module
-        importer-source-module-id
-        seen
-        stdlib-roots
-        import-root
-        cfgs
-        pools)
-      (let
-        [importer-path-id : i64 traversal.importer-path-id]
-        [importer-decl-owner-id : i64 traversal.importer-decl-owner-id]
-        (match (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-at-special-head
-          load-state
-          traversal
-          decls
-          (+ index run-length)
-          (string.copy (& importer-path))
-          importer-module
-          importer-module-id
-          importer-source-module
-          importer-source-module-id
-          seen
-          stdlib-roots
-          import-root
-          cfgs
-          pools)
-          [(Ok rest-decls rest-paths rest-modules rest-seen)
-            (let
-              [out-decls : ast.AstDeclList rest-decls]
-              [out-paths : ast.AstDeclPathList rest-paths]
-              [out-modules : ast.AstDeclModuleList rest-modules]
-              [cursor : i64 (+ index run-length)]
-              (while (> cursor index)
-                (-= cursor 1)
-                (set!
-                  out-decls
-                  (compiler-load-decl-list-prepend-row-from-source
-                    decls
-                    cursor
-                    out-decls))
-                (set!
-                  out-paths
-                  (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-                    (string.copy (& importer-path))
-                    importer-decl-owner-id
-                    importer-path-id
-                    out-paths))
-                (set!
-                  out-modules
-                  (ast.ast-decl-module-list-prepend-builder-id
-                    importer-source-module-id
-                    out-modules)))
-              (Ok out-decls out-paths out-modules rest-seen))]
-          [(Err diag) (Err diag)])))))
+    [cursor (+ index (compiler-load-decl-ordinary-run-length-from decls index))]
+    (match (compiler-load-walk-head state walk scope decls cursor seen)
+      [(Err diag) (Err diag)]
+      [(Ok rest-decls rest-paths rest-modules rest-seen)
+        (while (> cursor index)
+          (-= cursor 1)
+          (set!
+            rest-decls
+            (match (& walk.route)
+              [(OrdinaryFile _)
+                (compiler-load-decl-list-prepend-row-from-source
+                  decls
+                  cursor
+                  rest-decls)]
+              [(PackageFile _)
+                (compiler-load-decl-list-prepend-from-source
+                  (ast.clone-ast-decl
+                    (ast.ast-decl-list-ref-borrowed decls cursor))
+                  decls
+                  cursor
+                  rest-decls)]))
+          (set!
+            rest-paths
+            (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
+              (string.copy walk.path)
+              scope.owner-id
+              walk.path-id
+              rest-paths))
+          (set!
+            rest-modules
+            (ast.ast-decl-module-list-prepend-builder-id
+              scope.row-module-id
+              rest-modules)))
+        (Ok rest-decls rest-paths rest-modules rest-seen)])))
 
 (define (compiler-load-program-with-paths-and-roots-expect-cfg
   [path : (& path str)]
@@ -17750,19 +17598,28 @@
                               (compiler-load-own-first-marker
                                 marker-owner-id
                                 (& source-module)
-                                (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
+                                (compiler-load-walk-decls
                                   load-state
-                                  (CompilerLoadTraversalContext
-                                    source-path-id
-                                    parse-identity.decl-owner-id
-                                    marker-owner-id
-                                    (& scan-decls))
-                                  load-decls
-                                  (string.copy source-path)
-                                  (string.copy module-id)
-                                  module-name-id
-                                  (& (string.copy source-module))
-                                  source-module-id
+                                  (&
+                                    (CompilerLoadTraversalContext
+                                      (& source-path)
+                                      source-path-id
+                                      stdlib-roots
+                                      (& import-root)
+                                      (& import-root)
+                                      (OrdinaryFile pools)
+                                      cfgs
+                                      (& scan-decls)))
+                                  (&
+                                    (CompilerLoadDeclScope
+                                      module-name-id
+                                      (& source-module)
+                                      source-module-id
+                                      source-module-id
+                                      parse-identity.decl-owner-id
+                                      marker-owner-id))
+                                  (& load-decls)
+                                  0
                                   ;; An import gives an entry its name.
                                   (sym_i64_env.sym-i64-bind-id
                                     seen
@@ -17772,11 +17629,7 @@
                                       module-name-id)
                                     (if (>= entry-name 0)
                                       (- -2 entry-name)
-                                      source-path-id))
-                                  stdlib-roots
-                                  import-root
-                                  cfgs
-                                  pools))]
+                                      source-path-id))))]
                             [(Err diag) (Err diag)]))
                         skip
                         seen?))]
@@ -20412,698 +20265,6 @@
     manifest-dir
     deps))
 
-(define (compiler-load-package-decls-with-module-and-roots
-  [decls : (& ast.AstDeclList)]
-  [importer-scan-decls : (& ast.AstDeclList)]
-  [importer-path : String]
-  [importer-path-id : i64]
-  [marker-owner-id : i64]
-  [importer-module : (& str)]
-  [importer-module-id : i64]
-  [importer-source-module : (& str)]
-  [importer-source-module-id : i64]
-  [seen : sym_i64_env.SymI64Env]
-  [stdlib-roots : (& svec.Vec)]
-  [manifest-dir : String]
-  [source-root : (& str)]
-  [deps : (& CompilerPkgDeps)]
-  [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
-  (compiler-load-package-decls-with-module-and-roots-from
-    decls
-    0
-    importer-scan-decls
-    importer-path
-    importer-path-id
-    marker-owner-id
-    importer-module
-    importer-module-id
-    importer-source-module
-    importer-source-module-id
-    seen
-    stdlib-roots
-    manifest-dir
-    source-root
-    deps
-    cfgs))
-
-(define (compiler-load-package-decls-with-module-and-roots-from
-  [decls : (& ast.AstDeclList)]
-  [index : i64]
-  [importer-scan-decls : (& ast.AstDeclList)]
-  [importer-path : String]
-  [importer-path-id : i64]
-  [marker-owner-id : i64]
-  [importer-module : (& str)]
-  [importer-module-id : i64]
-  [importer-source-module : (& str)]
-  [importer-source-module-id : i64]
-  [seen : sym_i64_env.SymI64Env]
-  [stdlib-roots : (& svec.Vec)]
-  [manifest-dir : String]
-  [source-root : (& str)]
-  [deps : (& CompilerPkgDeps)]
-  [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
-  (let
-    [count : i64 (ast.ast-decl-list-len decls)]
-    (if (>= index count)
-      (Ok
-        (ast.ast-decl-list-new)
-        (ast.ast-decl-path-list-new)
-        (ast.ast-decl-module-list-new)
-        seen)
-      (let
-        [decl (ast.ast-decl-list-ref-borrowed decls index)]
-        [importer-file : String (ci.intern-str importer-path-id)]
-        [importer-origin : String
-          (compiler-load-importer-origin (& importer-path) importer-path-id)]
-        (match decl
-          [(ModuleBody target-module-id body-box)
-            (let
-              [target-module : String (ci.intern-str target-module-id)]
-              (match (compiler-load-package-decls-with-module-and-roots-from
-                body-box
-                0
-                importer-scan-decls
-                (string.copy importer-path)
-                importer-path-id
-                target-module-id
-                (& target-module)
-                target-module-id
-                (& (string.copy target-module))
-                target-module-id
-                seen
-                stdlib-roots
-                (string.copy manifest-dir)
-                source-root
-                deps
-                cfgs)
-                [(Ok body-decls body-paths body-modules body-seen)
-                  (match (compiler-load-package-decls-with-module-and-roots-from
-                    decls
-                    (+ index 1)
-                    importer-scan-decls
-                    (string.copy importer-path)
-                    importer-path-id
-                    marker-owner-id
-                    importer-module
-                    importer-module-id
-                    importer-source-module
-                    importer-source-module-id
-                    body-seen
-                    stdlib-roots
-                    manifest-dir
-                    source-root
-                    deps
-                    cfgs)
-                    [(Ok rest-decls rest-paths rest-modules rest-seen)
-                      (Ok
-                        (compiler-load-decl-list-prepend-module
-                          target-module-id
-                          (compiler-load-decl-list-append-onto
-                            (& body-decls)
-                            (compiler-load-decl-list-prepend-module
-                              importer-source-module-id
-                              rest-decls)))
-                        (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-                          (string.copy importer-path)
-                          target-module-id
-                          importer-path-id
-                          (compiler-load-decl-path-list-append-onto
-                            (& body-paths)
-                            (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-                              importer-path
-                              marker-owner-id
-                              importer-path-id
-                              rest-paths)))
-                        (ast.ast-decl-module-list-prepend-builder-id
-                          target-module-id
-                          (compiler-load-decl-module-list-append-onto
-                            (& body-modules)
-                            (ast.ast-decl-module-list-prepend-builder-id
-                              importer-module-id
-                              rest-modules)))
-                        rest-seen)]
-                    [(Err diag) (Err diag)])]
-                [(Err diag) (Err diag)]))]
-          [(Import decl-meta (Spec kind import-path expected-module alias span))
-            (compiler-load-module-view-read!
-              (& compiler-load-active-session-state)
-              (not
-                (or
-                  (compiler-load-macro-import-kind? kind)
-                  (compiler-load-string-prefix-at? import-path "stdlib." 0)))
-              "")
-            (if (compiler-load-macro-import-kind? kind)
-              (match (compiler-load-package-decls-with-module-and-roots-from
-                decls
-                (+ index 1)
-                importer-scan-decls
-                (string.copy importer-path)
-                importer-path-id
-                marker-owner-id
-                importer-module
-                importer-module-id
-                (& (string.copy importer-source-module))
-                importer-source-module-id
-                seen
-                stdlib-roots
-                (string.copy manifest-dir)
-                source-root
-                deps
-                cfgs)
-                [(Ok rest-decls rest-paths rest-modules rest-seen)
-                  (Ok
-                    (compiler-load-decl-list-prepend-from-source
-                      (ast.clone-ast-decl decl)
-                      decls
-                      index
-                      rest-decls)
-                    (ast.ast-decl-path-list-prepend-builder-with-owner-id
-                      (string.copy importer-path)
-                      importer-path-id
-                      rest-paths)
-                    (ast.ast-decl-module-list-prepend-builder-id
-                      importer-module-id
-                      rest-modules)
-                    rest-seen)]
-                [(Err diag) (Err diag)])
-              (match (compiler-load-resolved-import-beside-importer
-                (compiler-load-resolve-import-spec-classified-with-state
-                  (&mut compiler-load-active-session-state)
-                  (&
-                    (CompilerLoadImportResolver
-                      (& importer-file)
-                      stdlib-roots
-                      (Package (& manifest-dir) deps)
-                      (array-ref
-                        (compiler-load-session-data
-                          compiler-load-active-session-state).tli-catalog-ptr
-                        0)))
-                  (ast.clone-ast-import-kind kind)
-                  (string.copy import-path)
-                  expected-module
-                  alias)
-                (& importer-path)
-                source-root
-                stdlib-roots)
-                [(Ok import)
-                  (let
-                    [seen : sym_i64_env.SymI64Env
-                      (compiler-load-import-nameless-entry!
-                        (& compiler-load-active-session-state)
-                        seen
-                        (&mut import))]
-                    [resolved : String import.resolved]
-                    [kind : ast.AstImportKind import.kind]
-                    [import-path : String import.module-name]
-                    [expected-module : ast.AstMaybeModuleName
-                      import.expected-module]
-                    [alias : ast.AstMaybeImportAlias import.alias]
-                    [resolved-id : i64 (compiler-load-source-path-id resolved)]
-                    [package-externs : bool
-                      (compiler-load-package-import-externs?
-                        kind
-                        (& (string.copy import-path))
-                        expected-module
-                        deps)]
-                    [source-expected-module : ast.AstMaybeModuleName
-                      (compiler-load-package-source-expected-module
-                        kind
-                        expected-module
-                        package-externs)]
-                    [fallback : String
-                      (compiler-load-canonical-module-id-from-import
-                        kind
-                        (string.copy import-path)
-                        (& (string.copy resolved)))]
-                    [source-fallback : String
-                      (compiler-load-canonical-source-module-from-import
-                        kind
-                        (string.copy import-path)
-                        (& (string.copy resolved))
-                        expected-module
-                        (& (string.copy importer-source-module)))]
-                    [tli-hit : bool
-                      (and
-                        (not package-externs)
-                        (compiler-load-string-prefix-at?
-                          (& import-path)
-                          "stdlib."
-                          0)
-                        (compiler-load-tli-has-module? (& import-path)))]
-                    [preload-candidate : bool
-                      (and
-                        (not package-externs)
-                        (not
-                          (compiler-load-expected-module-same-source-seen?
-                            (& compiler-load-active-session-state)
-                            seen
-                            expected-module
-                            resolved-id
-                            tli-hit))
-                        (compiler-load-lazy-import-preload-candidate?
-                          (& (string.copy importer-path))
-                          kind
-                          alias))]
-                    [preload-pools : ast.AstNodePoolContext
-                      (ast.ast-node-pool-context-capture-active)]
-                    [provider-cfgs : sym_i64_env.SymI64Env
-                      (compiler-load-provider-cfgs (& resolved) cfgs)]
-                    [preload-demand : CompilerLoadLazyAliasDemand
-                      (compiler-load-lazy-import-preload-demand
-                        preload-candidate
-                        alias
-                        importer-scan-decls
-                        preload-pools)]
-                    [preload-summary-needed : bool
-                      (and
-                        preload-candidate
-                        (not
-                          (or preload-demand.qualified preload-demand.unknown)))]
-                    [preload-resolved : String
-                      (if preload-summary-needed
-                        (match (compiler-load-lazy-preload-settled-path
-                          (&mut compiler-load-active-session-state)
-                          tli-hit
-                          (& import-path)
-                          (& resolved)
-                          stdlib-roots)
-                          [(Ok settled) settled]
-                          [(ManifestError diag) (return (Err diag))]
-                          [(Err _) (string.copy resolved)])
-                        "")]
-                    [preload-resolved-id : i64
-                      (if preload-summary-needed
-                        (compiler-load-source-path-id (& preload-resolved))
-                        resolved-id)]
-                    [_preload-summary : unit
-                      (if preload-summary-needed
-                        (compiler-load-lazy-import-preload-summary-with-pools
-                          (& (string.copy preload-resolved))
-                          preload-resolved-id
-                          stdlib-roots
-                          expected-module
-                          (& (string.copy manifest-dir))
-                          (compiler-load-provider-cfgs
-                            (& preload-resolved)
-                            cfgs)
-                          preload-pools)
-                        unit)]
-                    [preload-skip : bool
-                      (if preload-summary-needed
-                        (compiler-load-lazy-import-skip?
-                          (& (string.copy importer-path))
-                          kind
-                          (& (string.copy preload-resolved))
-                          preload-resolved-id
-                          expected-module
-                          alias
-                          importer-scan-decls
-                          preload-pools
-                          preload-demand
-                          stdlib-roots)
-                        false)]
-                    [dep-tli-mod-id : i64 -1]
-                    [partial-mark : i64
-                      (compiler-load-session-state-partial-count
-                        (& compiler-load-active-session-state))]
-                    (match (compiler-load-session-state-partial-imported-here
-                      (cond
-                        [preload-skip
-                          (ResultCompilerLoadWithPaths.Ok
-                            (ast.ast-decl-list-new)
-                            (ast.ast-decl-path-list-new)
-                            (ast.ast-decl-module-list-new)
-                            seen)]
-                        [tli-hit
-                          (compiler-load-session-state-tli-hydrate-module!
-                            (&mut (compiler-load-serial-test-session-state))
-                            (& import-path)
-                            seen
-                            stdlib-roots
-                            preload-pools)]
-                        [package-externs
-                          (match (compiler-load-package-dependency-import!
-                            (string.copy resolved)
-                            resolved-id
-                            seen
-                            stdlib-roots
-                            source-expected-module
-                            cfgs
-                            (string.copy fallback)
-                            (& (string.copy fallback))
-                            preload-pools)
-                            [(Ok d p m s mod-id)
-                              (set! dep-tli-mod-id mod-id)
-                              (ResultCompilerLoadWithPaths.Ok d p m s)]
-                            [(Err diag) (ResultCompilerLoadWithPaths.Err diag)])]
-                        [else
-                          (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback
-                            (string.copy resolved)
-                            resolved-id
-                            seen
-                            stdlib-roots
-                            expected-module
-                            true
-                            (& (string.copy manifest-dir))
-                            source-root
-                            deps
-                            provider-cfgs
-                            true
-                            (string.copy fallback)
-                            (string.copy source-fallback)
-                            (if (string.eq
-                              source-fallback
-                              importer-source-module)
-                              importer-source-module-id
-                              -1))])
-                      (& compiler-load-active-session-state)
-                      partial-mark
-                      (& importer-origin)
-                      span)
-                      [(Ok
-                          imported-decls
-                          imported-paths
-                          imported-modules
-                          import-seen)
-                        (let
-                          [lazy-skip : bool preload-skip]
-                          [after-import-seen : sym_i64_env.SymI64Env
-                            (if lazy-skip
-                              seen
-                              import-seen)]
-                          [validated-module : ast.AstMaybeModuleName
-                            (cond
-                              [(>= dep-tli-mod-id 0) (Some dep-tli-mod-id)]
-                              [tli-hit expected-module]
-                              [else
-                                (compiler-load-after-import-expected-module
-                                  (& compiler-load-active-session-state)
-                                  resolved-id
-                                  kind
-                                  expected-module
-                                  alias
-                                  (& imported-decls))])]
-                          (when
-                            package-externs
-                            (match (compiler-load-check-imported-closure
-                              (& compiler-load-active-session-state)
-                              (& imported-decls)
-                              (& imported-paths)
-                              seen
-                              true)
-                              [(Err diag)
-                                (return
-                                  (Err
-                                    (compiler-load-imported-here
-                                      diag
-                                      (& importer-origin)
-                                      span)))]
-                              [_ unit]))
-                          (when
-                            (not
-                              (or
-                                (compiler-load-expected-module-seen?
-                                  seen
-                                  validated-module)
-                                (compiler-load-selected-item-present-or-pending?
-                                  kind
-                                  validated-module
-                                  (& imported-decls))
-                                ;; A failed import may have dropped it.
-                                (>
-                                  (compiler-load-session-state-partial-count
-                                    (& compiler-load-active-session-state))
-                                  0)))
-                            (return
-                              (Err
-                                (box
-                                  (cdiag.compiler-diagnostic-load
-                                    SelectedItem
-                                    (cdiag.compiler-diagnostic-from-ast-span
-                                      importer-path
-                                      (ast.clone-ast-source-span span)
-                                      (compiler-load-missing-selected-item-message
-                                        import-path
-                                        kind)))))))
-                          (match (compiler-load-package-decls-with-module-and-roots-from
-                            decls
-                            (+ index 1)
-                            importer-scan-decls
-                            (string.copy (& importer-path))
-                            importer-path-id
-                            marker-owner-id
-                            importer-module
-                            importer-module-id
-                            importer-source-module
-                            importer-source-module-id
-                            after-import-seen
-                            stdlib-roots
-                            (string.copy manifest-dir)
-                            source-root
-                            deps
-                            cfgs)
-                            [(Ok rest-decls rest-paths rest-modules rest-seen)
-                              (let
-                                [after-import-expected : ast.AstMaybeModuleName
-                                  validated-module]
-                                [_ : unit
-                                  (compiler-load-surface-import-declared!
-                                    (& compiler-load-active-session-state)
-                                    importer-path-id
-                                    importer-module-id
-                                    alias
-                                    expected-module
-                                    validated-module)]
-                                (if lazy-skip
-                                  (begin
-                                    (compiler-load-session-state-lazy-import-record-skip!
-                                      (& compiler-load-active-session-state))
-                                    (compiler-load-session-state-deferred-import-record!
-                                      (& compiler-load-active-session-state)
-                                      true
-                                      (& resolved)
-                                      resolved-id
-                                      (& import-path)
-                                      expected-module
-                                      (& "")
-                                      provider-cfgs
-                                      (& importer-source-module)
-                                      importer-source-module-id
-                                      (& manifest-dir)
-                                      (& source-root)
-                                      (& fallback)
-                                      (& source-fallback)
-                                      (if (string.eq
-                                        (& source-fallback)
-                                        (& importer-source-module))
-                                        importer-source-module-id
-                                        -1))
-                                    (Ok
-                                      (compiler-load-decls-after-import
-                                        kind
-                                        resolved
-                                        after-import-expected
-                                        alias
-                                        (ast.clone-ast-source-span span)
-                                        importer-source-module
-                                        importer-source-module-id
-                                        decls
-                                        index
-                                        (& (ast.ast-decl-list-new))
-                                        rest-decls)
-                                      (compiler-load-paths-after-import
-                                        importer-path
-                                        importer-path-id
-                                        importer-path-id
-                                        marker-owner-id
-                                        alias
-                                        (& (ast.ast-decl-list-new))
-                                        rest-paths)
-                                      (let
-                                        [bound-8 (ast.ast-decl-list-new)]
-                                        (compiler-load-modules-after-import
-                                          importer-module-id
-                                          alias
-                                          bound-8
-                                          rest-modules))
-                                      rest-seen))
-                                  (let
-                                    [after-decls : ast.AstDeclList
-                                      (compiler-load-decls-after-import
-                                        kind
-                                        resolved
-                                        after-import-expected
-                                        alias
-                                        (ast.clone-ast-source-span span)
-                                        importer-source-module
-                                        importer-source-module-id
-                                        decls
-                                        index
-                                        (& imported-decls)
-                                        rest-decls)]
-                                    [after-paths : ast.AstDeclPathList
-                                      (compiler-load-paths-after-import
-                                        importer-path
-                                        importer-path-id
-                                        importer-path-id
-                                        marker-owner-id
-                                        alias
-                                        (& imported-decls)
-                                        rest-paths)]
-                                    [after-modules : ast.AstDeclModuleList
-                                      (compiler-load-modules-after-import
-                                        importer-module-id
-                                        alias
-                                        imported-decls
-                                        rest-modules)]
-                                    (Ok
-                                      (compiler-load-decl-list-append-onto
-                                        (& imported-decls)
-                                        after-decls)
-                                      (compiler-load-decl-path-list-append-onto
-                                        (& imported-paths)
-                                        after-paths)
-                                      (compiler-load-decl-module-list-append-onto
-                                        (& imported-modules)
-                                        after-modules)
-                                      rest-seen))))]
-                            [(Err diag) (Err diag)]))]
-                      [(Err diag)
-                        (if (compiler-load-session-state-partial-report-missing-import?
-                          (& compiler-load-active-session-state)
-                          (or tli-hit package-externs)
-                          (& importer-origin)
-                          (ast.clone-ast-source-span span)
-                          (& resolved))
-                          (compiler-load-package-decls-with-module-and-roots-from
-                            decls
-                            (+ index 1)
-                            importer-scan-decls
-                            (string.copy importer-path)
-                            importer-path-id
-                            marker-owner-id
-                            importer-module
-                            importer-module-id
-                            (& (string.copy importer-source-module))
-                            importer-source-module-id
-                            seen
-                            stdlib-roots
-                            (string.copy manifest-dir)
-                            source-root
-                            deps
-                            cfgs)
-                          (Err
-                            (compiler-load-imported-here
-                              diag
-                              (& importer-origin)
-                              span)))]))]
-                [(ManifestError diag)
-                  (Err
-                    (compiler-load-imported-here diag (& importer-origin) span))]
-                [(Err message)
-                  (compiler-load-session-state-partial-report-import!
-                    (& compiler-load-active-session-state)
-                    (& importer-path)
-                    (ast.clone-ast-source-span span)
-                    ImportResolution
-                    message)
-                  (compiler-load-package-decls-with-module-and-roots-from
-                    decls
-                    (+ index 1)
-                    importer-scan-decls
-                    (string.copy importer-path)
-                    importer-path-id
-                    marker-owner-id
-                    importer-module
-                    importer-module-id
-                    (& (string.copy importer-source-module))
-                    importer-source-module-id
-                    seen
-                    stdlib-roots
-                    (string.copy manifest-dir)
-                    source-root
-                    deps
-                    cfgs)]))]
-          [(or (IncludeStr name include-path)
-               (IncludeStrComptime name include-path)
-               (IncludeStrLzss name include-path)
-               (IncludeBin name include-path))
-            (let
-              [kind : CompilerLoadIncludeKind (compiler-load-include-kind decl)]
-              [expanded
-                (try
-                  (compiler-load-package-expand-include-at
-                    kind
-                    decls
-                    index
-                    (string.copy importer-origin)
-                    (string.copy include-path)
-                    name
-                    stdlib-roots
-                    (string.copy manifest-dir)
-                    deps))]
-              (compiler-load-prepend-include
-                kind
-                expanded
-                decls
-                index
-                (string.copy importer-path)
-                importer-path-id
-                importer-path-id
-                importer-module-id
-                (compiler-load-package-decls-with-module-and-roots-from
-                  decls
-                  (+ index 1)
-                  importer-scan-decls
-                  (string.copy importer-path)
-                  importer-path-id
-                  marker-owner-id
-                  importer-module
-                  importer-module-id
-                  (& (string.copy importer-source-module))
-                  importer-source-module-id
-                  seen
-                  stdlib-roots
-                  (string.copy manifest-dir)
-                  source-root
-                  deps
-                  cfgs)))]
-          [_
-            (match (compiler-load-package-decls-with-module-and-roots-from
-              decls
-              (+ index 1)
-              importer-scan-decls
-              (string.copy importer-path)
-              importer-path-id
-              marker-owner-id
-              importer-module
-              importer-module-id
-              (& (string.copy importer-source-module))
-              importer-source-module-id
-              seen
-              stdlib-roots
-              (string.copy manifest-dir)
-              source-root
-              deps
-              cfgs)
-              [(Ok rest-decls rest-paths rest-modules rest-seen)
-                (Ok
-                  (compiler-load-decl-list-prepend-from-source
-                    (ast.clone-ast-decl decl)
-                    decls
-                    index
-                    rest-decls)
-                  (ast.ast-decl-path-list-prepend-builder-with-owner-id
-                    (string.copy importer-path)
-                    importer-path-id
-                    rest-paths)
-                  (ast.ast-decl-module-list-prepend-builder-id
-                    importer-module-id
-                    rest-modules)
-                  rest-seen)]
-              [(Err diag) (Err diag)])])))))
-
 ;; The package walker's shared parse: into the active pools, reaching the
 ;; session state as the walker does, borrowed only to look up and record.
 (define (compiler-load-package-parse-shared
@@ -21332,32 +20493,43 @@
                               (compiler-load-own-first-marker
                                 marker-owner-id
                                 (& source-module)
-                                (compiler-load-package-decls-with-module-and-roots
-                                  (& load-decls)
-                                  (&
+                                (let
+                                  [scan-decls
                                     (compiler-load-importer-scan-decls
-                                      (& load-decls)))
-                                  (string.copy source-path)
-                                  source-path-id
-                                  marker-owner-id
-                                  (& (string.copy module-id))
-                                  module-name-id
-                                  (& (string.copy source-module))
-                                  source-module-id
-                                  (sym_i64_env.sym-i64-bind-id
-                                    seen
-                                    (if (>= entry-name 0)
-                                      (compiler-load-entry-key-id
-                                        cbi.compiler-builtin-id-fix-empty)
-                                      module-name-id)
-                                    (if (>= entry-name 0)
-                                      (- -2 entry-name)
-                                      source-path-id))
-                                  stdlib-roots
-                                  (string.copy manifest-dir)
-                                  source-root
-                                  deps
-                                  cfgs))]
+                                      (& load-decls))]
+                                  [load-state : CompilerLoadSessionState
+                                    compiler-load-active-session-state]
+                                  (compiler-load-walk-decls
+                                    (&mut load-state)
+                                    (&
+                                      (CompilerLoadTraversalContext
+                                        (& source-path)
+                                        source-path-id
+                                        stdlib-roots
+                                        manifest-dir
+                                        source-root
+                                        (PackageFile deps)
+                                        cfgs
+                                        (& scan-decls)))
+                                    (&
+                                      (CompilerLoadDeclScope
+                                        module-name-id
+                                        (& source-module)
+                                        source-module-id
+                                        module-name-id
+                                        source-path-id
+                                        marker-owner-id))
+                                    (& load-decls)
+                                    0
+                                    (sym_i64_env.sym-i64-bind-id
+                                      seen
+                                      (if (>= entry-name 0)
+                                        (compiler-load-entry-key-id
+                                          cbi.compiler-builtin-id-fix-empty)
+                                        module-name-id)
+                                      (if (>= entry-name 0)
+                                        (- -2 entry-name)
+                                        source-path-id)))))]
                             [(Err diag) (Err diag)]))
                         skip
                         seen?))]

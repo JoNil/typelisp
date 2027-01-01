@@ -369,7 +369,7 @@
   [importer-path : String]
   [importer-path-id : i64]
   [importer-decl-owner-id : i64]
-  [importer-module : String]
+  [_importer-module : String]
   [importer-module-id : i64]
   [importer-source-module : String]
   [importer-source-module-id : i64]
@@ -384,24 +384,29 @@
     [scan-decls : ast.AstDeclList
       (load.compiler-load-importer-scan-decls (& decls))]
     [result : load.ResultCompilerLoadWithPaths
-      (load.compiler-load-decls-with-module-and-roots-cfg-root-with-pools
+      (load.compiler-load-walk-decls
         (&mut active-state)
-        (load.CompilerLoadTraversalContext
-          importer-path-id
-          importer-decl-owner-id
-          importer-decl-owner-id
-          (& scan-decls))
-        decls
-        importer-path
-        importer-module
-        importer-module-id
-        (& importer-source-module)
-        importer-source-module-id
-        seen
-        (& stdlib-roots)
-        import-root
-        cfgs
-        pools)]
+        (&
+          (load.CompilerLoadTraversalContext
+            (& importer-path)
+            importer-path-id
+            (& stdlib-roots)
+            (& import-root)
+            (& import-root)
+            (load.CompilerLoadDeclRoute.OrdinaryFile pools)
+            cfgs
+            (& scan-decls)))
+        (&
+          (load.CompilerLoadDeclScope
+            importer-module-id
+            (& importer-source-module)
+            importer-source-module-id
+            importer-source-module-id
+            importer-decl-owner-id
+            importer-decl-owner-id))
+        (& decls)
+        0
+        seen)]
     (unsafe
       (ast.ast-node-pool-context-install! pools))
     result))
