@@ -1,0 +1,115 @@
+# A call of an imported variadic extern takes extra arguments like a call in the
+# extern's own module, with the extern read from source or from a package
+# interface (#13501). Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case variadic-extern-through-package-interface
+hosts linux
+each 0 1 2 s
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(defstruct Big (:repr c) (a i64) (b f64) (c i64))
+(unsafe (extern (fold [kind : i64] ...) : i64))
+(unsafe (extern (fold-ints [kind : i64] [rest : ...i32]) : i64 (:symbol "fold")))
+(define (local) : i64 (unsafe (fold 1 2 3.5 (Big 4 5.0 6))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind staticlib) (entry "src/lib.tl") (dependencies (dep "../dep")))
+end-file
+file app/src/lib.tl
+(import dep.src.lib as dep)
+(import dep.src.lib.fold as renamed)
+(define (answer) (:export-symbol "answer") : i64
+  (let
+    [x : f32 3.5]
+    (cond
+      [(!= (dep.local) 2366) 1]
+      [(!= (unsafe (dep.fold 1 2 x (dep.Big 4 5.0 6))) 2366) 2]
+      [(!= (unsafe (renamed 1 2 3.5 (dep.Big 4 5.0 7))) 2367) 3]
+      [(!= (unsafe (dep.fold-ints 2 20 22)) 42) 4]
+      [(!= (unsafe (dep.fold 0)) 9) 5]
+      [else 42])))
+end-file
+file main.c
+#include <stdarg.h>
+typedef struct { long long a; double b; long long c; } Big;
+long long answer(void);
+long long fold(long long kind, ...) {
+  va_list v;
+  long long out = 9;
+  va_start(v, kind);
+  if (kind == 1) {
+    out = va_arg(v, int) * 1000;
+    out += (long long)(va_arg(v, double) * 80.0);
+    Big s = va_arg(v, Big);
+    out += s.a * 20 + (long long)s.b * 0 + s.c;
+  } else if (kind == 2) {
+    out = va_arg(v, int);
+    out += va_arg(v, int);
+  }
+  va_end(v);
+  return out;
+}
+int main(void) { return (int)answer(); }
+end-file
+step build
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{each}}
+stdout contains Built
+step link
+exec cc "{{dir}}/main.c" "{{dir}}/app/target/dev/libapp.a" "{{dir}}/dep/target/dev/deps/libdep.a" -o "{{dir}}/prog"
+step run
+exec "{{dir}}/prog"
+exit 42
+
+case imported-variadic-extern-diagnostics
+file lib.tl
+(unsafe (extern (fold [kind : i64] [unit : i64] ...) : i64))
+end-file
+file few.tl
+(import lib)
+(define (main) : i64
+  (unsafe (lib.fold 1)))
+end-file
+file value.tl
+(import lib)
+(define (main) : i64
+  (let [f lib.fold] 0))
+end-file
+# A constructor and an imported extern of one name stay apart.
+file both.tl
+(import lib)
+(defstruct fold (a i64) (b i64))
+(define (main) : i64
+  (let [x (fold 1 2)] (+ x.a (unsafe (lib.fold 1 2 3)))))
+end-file
+file many.tl
+(import lib)
+(defstruct fold (a i64) (b i64))
+(define (main) : i64
+  (let [x (fold 1 2 3)] (+ x.a (unsafe (lib.fold 1 2 3)))))
+end-file
+step few
+run check "{{dir}}/few.tl"
+exit 1
+stdout empty
+stderr contains error[E0202]: typecheck: call arity mismatch: lib.fold expected 2 arguments, got 1 argument
+stderr contains few.tl:3:11
+step value
+run check "{{dir}}/value.tl"
+exit 1
+stdout empty
+stderr contains error[E0209]: typecheck: lib/fold requires unsafe context
+stderr contains value.tl:3:3
+step both
+run compile "{{dir}}/both.tl" --target {{host-target}} -o "{{dir}}/both.s"
+step many
+run check "{{dir}}/many.tl"
+exit 1
+stdout empty
+stderr contains error[E0202]: typecheck: call arity mismatch: fold expected 2 arguments, got 3 arguments
+stderr contains many.tl:4:11
