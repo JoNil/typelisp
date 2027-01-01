@@ -228,141 +228,103 @@ LOOP_release:
     k3
     v3))
 
-;; The arena-debug root registry and its checked entry points for one target:
-;; ARG is the first argument register, IDX the slot index, and SUFFIX tells the
-;; target's local labels apart. The ELF leaf closes each symbol's extent and
-;; jumps to the aborts; Win64 calls them from a shadow-space frame.
-(define (compiler-backend-runtime-arena-debug-functions
-  [arg : String]
-  [idx : String]
-  [suffix : String]
-  [elf : bool]) : String
-  (compiler-backend-runtime-replace-all
-    (compiler-backend-runtime-replace-all
-      (compiler-backend-runtime-replace-all
-        (str_cat.str-cat
-          ".L_tl_arena_debug_register_root:
+;; The arena-debug root registry and its checked entry points.
+(define (compiler-backend-runtime-arena-debug-functions) : String
+  ".L_tl_arena_debug_register_root:
     leaq .L_tl_arena_debug_roots(%rip), %r8
-    xorq %idx, %idx
-.L_tl_arena_debug_register_root_SFX_loop:
-    cmpq $4096, %idx
-    jae .L_tl_arena_debug_protect_SFX_invalid
+    xorq %rdx, %rdx
+.L_tl_arena_debug_register_root_win_loop:
+    cmpq $4096, %rdx
+    jae .L_tl_arena_debug_protect_win_invalid
     xorq %rax, %rax
-    lock cmpxchgq %arg, (%r8,%idx,8)
-    je .L_tl_arena_debug_register_root_SFX_done
-    cmpq %arg, %rax
-    je .L_tl_arena_debug_register_root_SFX_done
-    incq %idx
-    jmp .L_tl_arena_debug_register_root_SFX_loop
-.L_tl_arena_debug_register_root_SFX_done:
-    movq %arg, %rax
+    lock cmpxchgq %rcx, (%r8,%rdx,8)
+    je .L_tl_arena_debug_register_root_win_done
+    cmpq %rcx, %rax
+    je .L_tl_arena_debug_register_root_win_done
+    incq %rdx
+    jmp .L_tl_arena_debug_register_root_win_loop
+.L_tl_arena_debug_register_root_win_done:
+    movq %rcx, %rax
     ret
 
 .L_tl_arena_debug_unregister_root:
     leaq .L_tl_arena_debug_roots(%rip), %r8
-    xorq %idx, %idx
-.L_tl_arena_debug_unregister_root_SFX_loop:
-    cmpq $4096, %idx
-    jae .L_tl_arena_debug_unregister_root_SFX_done
-    movq (%r8,%idx,8), %rax
-    cmpq %arg, %rax
-    jne .L_tl_arena_debug_unregister_root_SFX_next
+    xorq %rdx, %rdx
+.L_tl_arena_debug_unregister_root_win_loop:
+    cmpq $4096, %rdx
+    jae .L_tl_arena_debug_unregister_root_win_done
+    movq (%r8,%rdx,8), %rax
+    cmpq %rcx, %rax
+    jne .L_tl_arena_debug_unregister_root_win_next
     xorq %r9, %r9
-    lock cmpxchgq %r9, (%r8,%idx,8)
-    jne .L_tl_arena_debug_unregister_root_SFX_loop
+    lock cmpxchgq %r9, (%r8,%rdx,8)
+    jne .L_tl_arena_debug_unregister_root_win_loop
     ret
-.L_tl_arena_debug_unregister_root_SFX_next:
-    incq %idx
-    jmp .L_tl_arena_debug_unregister_root_SFX_loop
-.L_tl_arena_debug_unregister_root_SFX_done:
+.L_tl_arena_debug_unregister_root_win_next:
+    incq %rdx
+    jmp .L_tl_arena_debug_unregister_root_win_loop
+.L_tl_arena_debug_unregister_root_win_done:
     ret
 
     .globl tl_arena_debug_protect_never_reset
-"
-          (if elf
-            "    .type tl_arena_debug_protect_never_reset,@function\n"
-            "")
-          "tl_arena_debug_protect_never_reset:
-    testq %arg, %arg
-    jz .L_tl_arena_debug_protect_SFX_invalid
+tl_arena_debug_protect_never_reset:
+    testq %rcx, %rcx
+    jz .L_tl_arena_debug_protect_win_invalid
     leaq .L_tl_arena_debug_roots(%rip), %r8
-    xorq %idx, %idx
-.L_tl_arena_debug_protect_SFX_find:
-    cmpq $4096, %idx
-    jae .L_tl_arena_debug_protect_SFX_invalid
-    cmpq %arg, (%r8,%idx,8)
-    je .L_tl_arena_debug_protect_SFX_found
-    incq %idx
-    jmp .L_tl_arena_debug_protect_SFX_find
-.L_tl_arena_debug_protect_SFX_found:
-    cmpq %arg, 40(%arg)
-    jne .L_tl_arena_debug_protect_SFX_invalid
-    testq $1, 48(%arg)
-    jnz .L_tl_arena_debug_protect_SFX_invalid
-    orq $8, 48(%arg)
+    xorq %rdx, %rdx
+.L_tl_arena_debug_protect_win_find:
+    cmpq $4096, %rdx
+    jae .L_tl_arena_debug_protect_win_invalid
+    cmpq %rcx, (%r8,%rdx,8)
+    je .L_tl_arena_debug_protect_win_found
+    incq %rdx
+    jmp .L_tl_arena_debug_protect_win_find
+.L_tl_arena_debug_protect_win_found:
+    cmpq %rcx, 40(%rcx)
+    jne .L_tl_arena_debug_protect_win_invalid
+    testq $1, 48(%rcx)
+    jnz .L_tl_arena_debug_protect_win_invalid
+    orq $8, 48(%rcx)
     ret
-.L_tl_arena_debug_protect_SFX_invalid:
-"
-          (if elf
-            "    jmp tl_arena_debug_protect_abort
-    .size tl_arena_debug_protect_never_reset, . - tl_arena_debug_protect_never_reset
-"
-            "    subq $40, %rsp
+.L_tl_arena_debug_protect_win_invalid:
+    subq $40, %rsp
     call tl_arena_debug_protect_abort
-")
-          "
+
     .globl tl_arena_debug_retire_protected
 tl_arena_debug_retire_protected:
-    testq %arg, %arg
-    jz .L_tl_arena_debug_protect_SFX_invalid
+    testq %rcx, %rcx
+    jz .L_tl_arena_debug_protect_win_invalid
     leaq .L_tl_arena_debug_roots(%rip), %r8
-    xorq %idx, %idx
-.L_tl_arena_debug_retire_SFX_find:
-    cmpq $4096, %idx
-    jae .L_tl_arena_debug_protect_SFX_invalid
-    cmpq %arg, (%r8,%idx,8)
-    je .L_tl_arena_debug_retire_SFX_found
-    incq %idx
-    jmp .L_tl_arena_debug_retire_SFX_find
-.L_tl_arena_debug_retire_SFX_found:
-    cmpq %arg, 40(%arg)
-    jne .L_tl_arena_debug_protect_SFX_invalid
-    testq $8, 48(%arg)
-    jz .L_tl_arena_debug_protect_SFX_invalid
-    andq $-9, 48(%arg)
+    xorq %rdx, %rdx
+.L_tl_arena_debug_retire_win_find:
+    cmpq $4096, %rdx
+    jae .L_tl_arena_debug_protect_win_invalid
+    cmpq %rcx, (%r8,%rdx,8)
+    je .L_tl_arena_debug_retire_win_found
+    incq %rdx
+    jmp .L_tl_arena_debug_retire_win_find
+.L_tl_arena_debug_retire_win_found:
+    cmpq %rcx, 40(%rcx)
+    jne .L_tl_arena_debug_protect_win_invalid
+    testq $8, 48(%rcx)
+    jz .L_tl_arena_debug_protect_win_invalid
+    andq $-9, 48(%rcx)
     jmp tl_arena_destroy
 
     .globl tl_arena_debug_assert_pool_install
-"
-          (if elf
-            "    .type tl_arena_debug_assert_pool_install,@function\n"
-            "")
-          "tl_arena_debug_assert_pool_install:
-    testq %arg, %arg
-    jz .L_tl_arena_debug_pool_install_SFX_done
-    movq 40(%arg), %rax
+tl_arena_debug_assert_pool_install:
+    testq %rcx, %rcx
+    jz .L_tl_arena_debug_pool_install_win_done
+    movq 40(%rcx), %rax
     testq $8, 48(%rax)
-"
-          (if elf
-            "    jnz tl_arena_debug_pool_install_abort\n"
-            "    jnz .L_tl_arena_debug_pool_install_SFX_abort\n")
-          ".L_tl_arena_debug_pool_install_SFX_done:
+    jnz .L_tl_arena_debug_pool_install_win_abort
+.L_tl_arena_debug_pool_install_win_done:
     ret
-"
-          (if elf
-            "    .size tl_arena_debug_assert_pool_install, . - tl_arena_debug_assert_pool_install
-"
-            ".L_tl_arena_debug_pool_install_SFX_abort:
+.L_tl_arena_debug_pool_install_win_abort:
     subq $40, %rsp
     call tl_arena_debug_pool_install_abort
+
 ")
-          "\n")
-        "%arg"
-        arg)
-      "%idx"
-      idx)
-    "_SFX"
-    suffix))
 
 (define (compiler-backend-runtime-emit-entry-data!
   [sink : mir_obj.MirDataSinkHandle]) : unit
@@ -446,12 +408,8 @@ tl_arena_debug_retire_protected:
 (define (compiler-backend-runtime-global-alloc-functions
   [save-current : String]
   [select-global : String]
-  [restore-current : String]
-  [elf? : bool]) : String
+  [restore-current : String]) : String
   (str_cat.str-cat
-    (if elf?
-      "    .type tl_alloc_global,@function\n"
-      "")
     "    .globl tl_alloc_global
 tl_alloc_global:
     pushq %rbx
@@ -467,10 +425,8 @@ tl_alloc_global:
     popq %r13
     popq %rbx
     ret
-"
-    (if elf?
-      "    .size tl_alloc_global, . - tl_alloc_global\n\n"
-      "\n")))
+
+"))
 
 (define (compiler-backend-runtime-win-profile-load
   [ptr : (& str)]
@@ -499,11 +455,8 @@ tl_alloc_global:
 
 (define (compiler-backend-runtime-profile-slot
   [win-ptr : (& str)]
-  [linux-sym : (& str)]
   [offset : (& str)]) : String
-  (if (> (string.string-length win-ptr) 0)
-    (str_cat.str-cat offset "(" win-ptr ")")
-    (str_cat.str-cat "%fs:" linux-sym "@tpoff")))
+  (str_cat.str-cat offset "(" win-ptr ")"))
 
 (define (compiler-backend-runtime-profile-alloc-account
   [size-reg : (& size-reg str)]
@@ -531,25 +484,11 @@ tl_alloc_global:
   [win-ptr : (& str)]) : String
   (if profile
     (let
-      [total
-        (compiler-backend-runtime-profile-slot
-          win-ptr
-          "tl_profile_alloc_total_bytes"
-          "0")]
-      [live
-        (compiler-backend-runtime-profile-slot
-          win-ptr
-          "tl_profile_alloc_live_bytes"
-          "8")]
-      [peak
-        (compiler-backend-runtime-profile-slot
-          win-ptr
-          "tl_profile_alloc_peak_bytes"
-          "16")]
+      [total (compiler-backend-runtime-profile-slot win-ptr "0")]
+      [live (compiler-backend-runtime-profile-slot win-ptr "8")]
+      [peak (compiler-backend-runtime-profile-slot win-ptr "16")]
       (str_cat.str-cat
-        (if (> (string.string-length win-ptr) 0)
-          (compiler-backend-runtime-win-profile-load win-ptr (& done-label))
-          "")
+        (compiler-backend-runtime-win-profile-load win-ptr (& done-label))
         (compiler-backend-runtime-sub3
           (compiler-backend-runtime-sub3
             (compiler-backend-runtime-replace-ref
@@ -579,16 +518,9 @@ tl_alloc_global:
   [done-label : (& str)]) : String
   (if profile
     (let
-      [win? : bool (> (string.string-length win-ptr) 0)]
-      [live
-        (compiler-backend-runtime-profile-slot
-          win-ptr
-          "tl_profile_alloc_live_bytes"
-          "8")]
+      [live (compiler-backend-runtime-profile-slot win-ptr "8")]
       (str_cat.str-cat
-        (if win?
-          (compiler-backend-runtime-win-profile-load win-ptr done-label)
-          "")
+        (compiler-backend-runtime-win-profile-load win-ptr done-label)
         (compiler-backend-runtime-sub3
           (compiler-backend-runtime-replace-ref
             "    movq 16(AR), US\n    subq SB, US\n    subq US, LIV\n"
@@ -600,9 +532,8 @@ tl_alloc_global:
           (& sub-op)
           "US"
           (& used-reg))
-        (if win?
-          (str_cat.str-cat done-label ":\n")
-          "")))
+        done-label
+        ":\n"))
     ""))
 
 (define (compiler-backend-runtime-profile-live-sub
@@ -613,14 +544,7 @@ tl_alloc_global:
   [done-label : (& str)]) : String
   (compiler-backend-runtime-profile-live-delta
     (string.copy (& arena-reg))
-    (str_cat.str-cat
-      arena-reg
-      ", "
-      used-reg
-      "\n    subq $"
-      (if (> (string.string-length win-ptr) 0)
-        "72"
-        "64"))
+    (str_cat.str-cat arena-reg ", " used-reg "\n    subq $72")
     used-reg
     profile
     win-ptr
@@ -694,16 +618,11 @@ tl_alloc_global:
   [size : i64]
   [size-reg : (& size-reg str)]
   [next-reg : (& next-reg str)]
-  [profile : bool]
-  [win? : bool]) : String
+  [profile : bool]) : String
   (let
     [size-text : String (string.int->string size)]
     [size-imm : String (str_cat.str-cat "$" size-text)]
     [label : String (compiler-backend-runtime-fast-alloc-label size false)]
-    [win-ptr : String
-      (if win?
-        "%r11"
-        "")]
     [text : String
       (str_cat.str-cat
         "LABEL:\n"
@@ -719,7 +638,7 @@ LABEL_retry:
           "LABEL_slow"
           size-imm
           profile
-          (& win-ptr))
+          "%r11")
         "LABEL_slow:
     movq $SIZE, "
         size-reg
@@ -766,10 +685,9 @@ LB_shared:
     cmpq 8(%r9), NX
     jae SLOW
 "
-        (if (> (string.string-length win-ptr) 0)
-          "    cmpq 64(%r9), NX\n    ja SLOW\n"
-          "")
-        "    lock cmpxchgq NX, 16(%r9)
+        "    cmpq 64(%r9), NX
+    ja SLOW
+    lock cmpxchgq NX, 16(%r9)
     jne LB_retry
 ")
       "NX"
@@ -790,8 +708,7 @@ LB_shared:
   [current-arena-load : (& str)]
   [size-reg : (& str)]
   [next-reg : (& str)]
-  [profile : bool]
-  [win? : bool]) : String
+  [profile : bool]) : String
   (let
     [out : String ""]
     [size : i64 8]
@@ -805,8 +722,7 @@ LB_shared:
             size
             size-reg
             next-reg
-            profile
-            win?)
+            profile)
           ""
           ""))
       (+= size 8))
@@ -820,24 +736,19 @@ LB_shared:
 ;; `.L_tl_alloc_zeroed_slow`, which `slow-body` defines, with the byte count in
 ;; %rdx; it may return through `.L_tl_alloc_zeroed_check` with the buffer in
 ;; %rax, the current segment in %r9 and the byte count in %rdx.
-;; `zero-size-takes-slot` mirrors a `tl_alloc` that rounds a zero-byte request up
-;; to one slot. The fill uses only SysV/Win64 volatile registers (%rcx, %r8,
-;; %xmm0) and never clobbers %rdi;
+;; As in `tl_alloc`, a zero-byte request takes one slot. The fill uses only
+;; volatile registers (%rcx, %r8, %xmm0);
 ;; `<=16 B` uses exact overlapping 8B/4B/2B/1B immediate-zero stores, `17-63 B`
 ;; overlapping 16B `movups` of a zeroed %xmm0, and `>=64 B` 128B-unrolled SSE2
 ;; `movups` with an overlapping 64B tail.
 (define (compiler-backend-runtime-alloc-zeroed-function
   [current-arena-load : (& current-arena-load str)]
   [size-reg : (& size-reg str)]
-  [zero-size-takes-slot : bool]
   [profile : bool]
-  [win? : bool]
   [slow-body : String]) : String
   (let
     [round : String
-      (if zero-size-takes-slot
-        (str_cat.str-cat "    cmpq $1, %rdx\n    adcq $7, " size-reg "\n")
-        (str_cat.str-cat "    addq $7, " size-reg "\n"))]
+      (str_cat.str-cat "    cmpq $1, %rdx\n    adcq $7, " size-reg "\n")]
     [head : String
       (str_cat.str-cat
         "tl_alloc_zeroed:\n    movq "
@@ -862,9 +773,7 @@ LB_shared:
         size-reg
         ".L_tl_alloc_zeroed_profile_done"
         profile
-        (if win?
-          "%r11"
-          ""))]
+        "%r11")]
     [fill : String
       ".L_tl_alloc_zeroed_check:
     testq $5, 48(%r9)
@@ -971,22 +880,15 @@ LB_shared:
   [current-arena-load : (& current-arena-load str)]
   [end-reg : (& end-reg str)]
   [delta-reg : (& delta-reg str)]
-  [elf? : bool]
   [profile : bool]
   [grow : (& grow str)]) : String
-  (let
-    [win-ptr : String
-      (if elf?
-        ""
-        "%r11")]
-    (str_cat.str-cat
-      "    .globl tl_alloc_tail\n"
-      (compiler-backend-runtime-elf-type elf? "tl_alloc_tail")
-      (compiler-backend-runtime-sub2
-        (str_cat.str-cat
-          "tl_alloc_tail:\n"
-          current-arena-load
-          "    movq 56(%r8), %r9
+  (str_cat.str-cat
+    "    .globl tl_alloc_tail\n"
+    (compiler-backend-runtime-sub2
+      (str_cat.str-cat
+        "tl_alloc_tail:\n"
+        current-arena-load
+        "    movq 56(%r8), %r9
     cmpq 16(%r9), END
     jne .L_tl_alloc_tail_fail
     cmpq $0x7fffffff, DELTA
@@ -996,12 +898,12 @@ LB_shared:
     jg .L_tl_alloc_tail_slow
     movq %r10, 16(%r9)
 "
-          (compiler-backend-runtime-profile-alloc-account
-            delta-reg
-            ".L_tl_alloc_tail_profile_done"
-            profile
-            (& win-ptr))
-          "    movq END, %rax
+        (compiler-backend-runtime-profile-alloc-account
+          delta-reg
+          ".L_tl_alloc_tail_profile_done"
+          profile
+          "%r11")
+        "    movq END, %rax
     ret
 .L_tl_alloc_tail_slow:
     testb $16, 48(%r8)
@@ -1012,26 +914,25 @@ LB_shared:
     cmpq 8(%r9), %r10
     ja .L_tl_alloc_tail_fail
 "
-          grow
-          "    movq END, %rax
+        grow
+        "    movq END, %rax
     lock cmpxchgq %r10, 16(%r9)
     jne .L_tl_alloc_tail_fail
 "
-          (compiler-backend-runtime-profile-alloc-account
-            delta-reg
-            ".L_tl_alloc_tail_profile_atomic_done"
-            profile
-            (& win-ptr))
-          "    ret
+        (compiler-backend-runtime-profile-alloc-account
+          delta-reg
+          ".L_tl_alloc_tail_profile_atomic_done"
+          profile
+          "%r11")
+        "    ret
 .L_tl_alloc_tail_fail:
     xorl %eax, %eax
     ret
 ")
-        "END"
-        end-reg
-        "DELTA"
-        delta-reg)
-      (compiler-backend-runtime-elf-size elf? "tl_alloc_tail"))))
+      "END"
+      end-reg
+      "DELTA"
+      delta-reg)))
 
 (define (compiler-backend-runtime-region-mark-functions
   [current-arena-load : String]) : String
@@ -1056,14 +957,12 @@ tl_region_mark:
     (str_cat.str-cat "    .size " sym ", . - " sym "\n")
     ""))
 
-(define (rt-atomic-spinlock [prefix : (& str)] [win? : bool]) : String
+(define (rt-atomic-spinlock [prefix : (& str)]) : String
   (compiler-backend-runtime-sub3
     (str_cat.str-cat
       "PREFIX_ENTRY:\n"
-      (if win?
-        "    movq -24(%rbp), %r9\n"
-        "")
-      "    movq $1, %rax
+      "    movq -24(%rbp), %r9
+    movq $1, %rax
     movq $3, REG
     lock cmpxchgq REG, 48(%r9)
     je PREFIX_locked
@@ -1077,13 +976,9 @@ PREFIX_locked_cas:
     "PREFIX"
     prefix
     "ENTRY"
-    (if win?
-      "lock"
-      "new_arena")
+    "lock"
     "REG"
-    (if win?
-      "%r10"
-      "%rcx")))
+    "%r10"))
 
 ;; A live arena's root word (40) names its root, whose own names itself. Null
 ;; reads 0 there and so does a kept, destroyed arena, so a handle that is not
@@ -1091,11 +986,9 @@ PREFIX_locked_cas:
 (define (compiler-backend-runtime-arena-basic-functions
   [arg-reg : (& str)]
   [load-current : (& str)]
-  [store-current : (& str)]
-  [elf? : bool]) : String
+  [store-current : (& str)]) : String
   (str_cat.str-cat
     "    .globl tl_arena_current\n"
-    (compiler-backend-runtime-elf-type elf? "tl_arena_current")
     "tl_arena_current:\n"
     load-current
     "    testb $16, 48(%rax)
@@ -1105,11 +998,9 @@ PREFIX_locked_cas:
 .L_tl_arena_current_done:
     ret
 "
-    (compiler-backend-runtime-elf-size elf? "tl_arena_current")
     "
     .globl tl_arena_set
 "
-    (compiler-backend-runtime-elf-type elf? "tl_arena_set")
     (compiler-backend-runtime-replace-ref
       "tl_arena_set:
     testq ARG, ARG
@@ -1129,14 +1020,11 @@ PREFIX_locked_cas:
 "
       "ARG"
       arg-reg)
-    (compiler-backend-runtime-elf-size elf? "tl_arena_set")
     "
     .globl tl_arena_poison_enable
 "
-    (compiler-backend-runtime-elf-type elf? "tl_arena_poison_enable")
     "tl_arena_poison_enable:
     movq $1, .L_tl_arena_poison_enabled(%rip)
     ret
 "
-    (compiler-backend-runtime-elf-size elf? "tl_arena_poison_enable")
     "\n"))

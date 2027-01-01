@@ -2039,18 +2039,12 @@
 (define (compiler-backend-runtime-functions-for-target
   [target : be_state.CompilerBackendTarget]
   [features : runtime_common.CompilerBackendRuntimeFeatures]
-  [closed : bool]
-  [opt-size? : bool]
   [archives : bool]
   [freestanding : bool]) : String
   (let
     [body : String
       (match target
-        [(be_state.CompilerBackendTarget.Linux)
-          (runtime_linux.compiler-backend-runtime-functions-for-executable
-            features
-            closed
-            (and opt-size? freestanding (or closed archives)))]
+        [(be_state.CompilerBackendTarget.Linux) ""]
         [(be_state.CompilerBackendTarget.Windows)
           (runtime_windows.compiler-backend-runtime-functions-for-executable
             features
@@ -2064,24 +2058,6 @@
 ;; local-exec TLS and no exported internal symbol. The typed functions and data
 ;; are emitted so (`compiler-backend-share-mir-object!`); the runtime that is
 ;; still text is rewritten here.
-;; The register a TLS store or compare of the runtime text borrows, by enclosing
-;; function, or "" for none. An initial-exec store reaches the variable through
-;; its GOT offset, which must be loaded into a register first. Each function
-;; that stores TLS names a register dead at its stores.
-(define (compiler-backend-shared-object-tls-scratch
-  [function : (& function str)]
-  [symbol : (& symbol str)]) : String
-  (if (string.is-string-prefix-at symbol "tl_profile_alloc_" 0)
-    (if (string.eq function "tl_region_reset")
-      "%rax"
-      "%r11")
-    (cond
-      [(or (string.eq function "tl_alloc") (string.eq function "tl_arena_set"))
-        "%rax"]
-      [(string.eq function "tl_alloc_global") "%r11"]
-      [(string.eq function "tl_region_reset") "%rbx"]
-      [else ""])))
-
 (defenum CompilerBackendSharedObjectLine
   (:must-use)
   (Ok String)
@@ -2099,116 +2075,41 @@
       "")))
 
 ;; One instruction line holding `@tpoff`, rewritten from local-exec to
-;; initial-exec: a load reads the GOT offset into its own destination, and a
-;; store or compare borrows a scratch register.
-(define (compiler-backend-shared-object-tls-line
-  [line : (& line str)]
-  [function : (& function str)]) : CompilerBackendSharedObjectLine
+;; initial-exec. Only loads are left in the text: one reads the GOT offset into its
+;; own destination.
+(define (compiler-backend-shared-object-tls-line [line : (& line str)]) : CompilerBackendSharedObjectLine
   (let
     [text : String (string.trim line)]
-    [space : i64 (string.index-of-byte (& text) 0 (cast 32 : u8))]
     [comma : i64 (string.index-of-byte (& text) 0 (cast 44 : u8))]
-    [unsupported : String
-      (str_cat.str-cat
-        "backend: no shared-object form for TLS access `"
-        text
-        "` in "
-        function)]
-    (if (or (< space 0) (< comma space))
-      (Err unsupported)
+    [symbol : String
+      (if (and
+        (string.is-string-prefix-at (& text) "movq " 0)
+        (string.is-string-prefix-at (& text) ", %" comma))
+        (compiler-backend-shared-object-tls-symbol
+          (& (string.substring (& text) 5 (- comma 5))))
+        "")]
+    (if (= (string.string-length (& symbol)) 0)
+      (Err
+        (str_cat.str-cat
+          "backend: no shared-object form for TLS access `"
+          text
+          "`"))
       (let
-        [mnemonic : String (string.substring (& text) 0 space)]
-        [source : String
-          (string.trim
-            (& (string.substring (& text) (+ space 1) (- comma (+ space 1)))))]
         [dest : String
-          (string.trim
-            (&
-              (string.substring
-                (& text)
-                (+ comma 1)
-                (- (string.string-length (& text)) (+ comma 1)))))]
-        [load-symbol : String
-          (compiler-backend-shared-object-tls-symbol (& source))]
-        [store-symbol : String
-          (compiler-backend-shared-object-tls-symbol (& dest))]
-        (cond
-          [(and
-              (string.eq mnemonic "movq")
-              (> (string.string-length (& load-symbol)) 0)
-              (string.is-string-prefix-at dest "%" 0))
-            (Ok
-              (str_cat.str-cat
-                "    movq "
-                load-symbol
-                "@gottpoff(%rip), "
-                dest
-                "\n    movq %fs:("
-                dest
-                "), "
-                dest))]
-          [(and
-              (string.eq mnemonic "cmpq")
-              (> (string.string-length (& load-symbol)) 0)
-              (string.is-string-prefix-at dest "%" 0))
-            (let
-              [scratch : String
-                (compiler-backend-shared-object-tls-scratch
-                  function
-                  (& load-symbol))]
-              (if (or
-                (= (string.string-length (& scratch)) 0)
-                (string.eq scratch dest))
-                (Err
-                  (str_cat.str-cat
-                    "backend: no shared-object scratch register for TLS compare `"
-                    text
-                    "` in "
-                    function))
-                (Ok
-                  (str_cat.str-cat
-                    "    movq "
-                    load-symbol
-                    "@gottpoff(%rip), "
-                    scratch
-                    "\n    cmpq %fs:("
-                    scratch
-                    "), "
-                    dest))))]
-          [(and
-              (or
-                (string.eq mnemonic "movq")
-                (string.eq mnemonic "addq")
-                (string.eq mnemonic "subq"))
-              (> (string.string-length (& store-symbol)) 0))
-            (let
-              [scratch : String
-                (compiler-backend-shared-object-tls-scratch
-                  function
-                  (& store-symbol))]
-              (if (or
-                (= (string.string-length (& scratch)) 0)
-                (string.eq scratch source))
-                (Err
-                  (str_cat.str-cat
-                    "backend: no shared-object scratch register for TLS store `"
-                    text
-                    "` in "
-                    function))
-                (Ok
-                  (str_cat.str-cat
-                    "    movq "
-                    store-symbol
-                    "@gottpoff(%rip), "
-                    scratch
-                    "\n    "
-                    mnemonic
-                    " "
-                    source
-                    ", %fs:("
-                    scratch
-                    ")"))))]
-          [else (Err unsupported)])))))
+          (string.substring
+            (& text)
+            (+ comma 2)
+            (- (string.string-length (& text)) (+ comma 2)))]
+        (Ok
+          (str_cat.str-cat
+            "    movq "
+            symbol
+            "@gottpoff(%rip), "
+            dest
+            "\n    movq %fs:("
+            dest
+            "), "
+            dest))))))
 
 ;; The first offset in [START, END) of TEXT that is not a space or tab.
 (define (compiler-backend-shared-object-skip-blank
@@ -2249,7 +2150,6 @@
     [length : i64 (string.string-length text)]
     [out : text_buf.TextBuf (text_buf.empty)]
     [copied : i64 0]
-    [function : String ""]
     [start : i64 0]
     (while (< start length)
       (let
@@ -2271,12 +2171,6 @@
                   "\n    .hidden ")
                 (string.substring text (+ first 7) (- end (+ first 7)))))
             (set! copied end)]
-          [(and
-              (= first start)
-              (> end (+ start 1))
-              (!= (string.char-at text start) '.')
-              (= (string.char-at text (- end 1)) ':'))
-            (set! function (string.substring text start (- (- end start) 1)))]
           ;; Only an instruction is rewritten; a `.string` or `.ascii`
           ;; directive may spell `@tpoff` as data.
           [(and
@@ -2284,8 +2178,7 @@
               (!= (string.char-at text first) '.')
               (compiler-backend-shared-object-tls-line? text first end))
             (match (compiler-backend-shared-object-tls-line
-              (& (string.substring text start (- end start)))
-              (& function))
+              (& (string.substring text start (- end start))))
               [(Ok rewritten)
                 (set!
                   out

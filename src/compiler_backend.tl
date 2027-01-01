@@ -1685,6 +1685,8 @@
               (not debug?)
               (unsafe
                 (deref (be_state.compiler-backend-state-view backend-state)).win64-runtime)))
+          ;; A shared object such a program loads may take any runtime symbol
+          ;; from it; the member brings only those the program itself uses.
           (not (or crt-entry target-policy.shared-object))
           (runtime_common.compiler-backend-runtime-default?
             (& runtime-features))))]
@@ -1822,6 +1824,14 @@
                     (& runtime-features)
                     (be_state.compiler-backend-state-closed-executable?
                       backend-state)
+                    (and
+                      (be_state.compiler-backend-state-optimize-for-size?
+                        backend-state)
+                      (not (or crt-entry target-policy.shared-object))
+                      (or
+                        (be_state.compiler-backend-state-closed-executable?
+                          backend-state)
+                        archive-runtime?))
                     target-policy.shared-object
                     archive-runtime?
                     ".L_tl_null_arena"))
@@ -1895,13 +1905,6 @@
                                 (be_data.compiler-backend-runtime-functions-for-target
                                   target
                                   runtime-features
-                                  (and
-                                    (be_state.compiler-backend-target-elf?
-                                      target)
-                                    (be_state.compiler-backend-state-closed-executable?
-                                      backend-state))
-                                  (be_state.compiler-backend-state-optimize-for-size?
-                                    backend-state)
                                   ;; COFF skips the assembly-level runtime
                                   ;; prune, so each helper gets its own
                                   ;; COMDAT (with associative `.pdata`) for

@@ -686,7 +686,8 @@
 ;; per iteration). Deliberately not `tl_array_zero` (no virgin-arena skip).
 (define (commit-fill8!
   [sink : mo.MirDataSinkHandle]
-  [target : (& HelperTarget)]) : unit
+  [target : (& HelperTarget)]
+  [optional? : bool]) : unit
   (let
     [b (new-function)]
     [done ".Ltl_mem_fill8_done"]
@@ -700,6 +701,7 @@
     (if target.host?
       (ret! (&mut b))
       (return-empty! (&mut b) false done))
+    (set! b.optional optional?)
     (commit! sink "tl_mem_fill8" target (&mut b))))
 
 ;; `tl_array_zero(buf, bytes)`. Arena pages arrive zeroed from the OS and bump
@@ -930,8 +932,9 @@
     (commit! sink "tl_startup_profile_process_entry_tick" target (&mut b))))
 
 ;; The helpers of a runtime with `features`. An ELF one leaves out those no extern
-;; asks for, and if it is `closed` keeps `tl_memcpy` and `tl_array_zero` only where
-;; something reaches them; in a COFF one that is up to the linker.
+;; asks for, and if it is `closed` keeps `tl_memcpy`, `tl_array_zero` and
+;; `tl_mem_fill8` only where something reaches them; in a COFF one that is up to
+;; the linker.
 (define (commit-runtime-helpers!
   [sink : mo.MirDataSinkHandle]
   [features : (& runtime_common.CompilerBackendRuntimeFeatures)]
@@ -953,7 +956,8 @@
     (when (wanted? 8) (commit-copy8-fwd! sink target))
     (when (wanted? 1) (commit-memchr! sink target))
     (commit-array-zero! sink target closed)
-    (when (wanted? 16) (commit-fill8! sink target))
+    ;; The arena module clears memory with it.
+    (commit-fill8! sink target closed)
     (when (wanted? 2) (commit-tlci-entry! sink target false))
     (when features.tlci-macro-entry (commit-tlci-entry! sink target true))
     (when features.profile (commit-profile-readers! sink target))

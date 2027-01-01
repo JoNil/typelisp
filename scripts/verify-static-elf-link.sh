@@ -242,10 +242,11 @@ capture "$RUN/h" "$RUN/hydrated" hello
 test "$(cat "$RUN/h.status")" = 37
 test "$(cat "$RUN/h.out")" = 'argument hello'
 
-# The sysroot must apply the executable peepholes before assembling the member.
+# The member holds the allocator's finished code: an -O2 `tl_region_reset` walks
+# from the arena to its segment in one register.
 runtime="$RUN/archive-objects/tl_runtime.o"
 nm -u "$runtime" | grep -q ' U tl_oom_abort$'
-objdump -d --disassemble=tl_region_reset "$runtime" | grep -Fq '0x38(%r12),%r9'
+objdump -d --disassemble=tl_region_reset "$runtime" | grep -Fq '0x38(%rax),%rax'
 objdump -d --disassemble=tl_alloc_zeroed "$runtime" | grep -Eq 'movups[[:space:]]+%xmm[0-9]+,0x10\(%rax\)'
 objdump -d --disassemble=tl_mem_copy8_fwd "$runtime" | grep -Fq 'rep movsq'
 cat > "$RUN/member.tl" <<'TL'

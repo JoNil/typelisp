@@ -2,6 +2,8 @@
 ;; source manifest. Macro bodies the native producer cannot lower stay on the
 ;; interpreted path.
 (import compiler_parse_core)
+(import compiler_driver_core as driver)
+(import compiler_runtime_module as runtime_module)
 (import compiler_backend_runtime_common as common)
 (import compiler_backend_runtime_windows as windows)
 (import compiler_backend_program_data as program)
@@ -299,20 +301,12 @@
         false
         false
         31)]
-    [render
-      (lambda ([size? : bool]) : String
-        (program.compiler-backend-runtime-functions-for-target
-          (backend.CompilerBackendTarget.Windows)
-          features
-          false
-          size?
-          true
-          true))]
-    [body (render false)]
-    [_
-      (unless
-        (string.eq (& body) (& (render true)))
-        (io.panic "inconsistent Windows runtime templates"))]
+    [body
+      (program.compiler-backend-runtime-functions-for-target
+        (backend.CompilerBackendTarget.Windows)
+        features
+        true
+        true)]
     [text
       (be_unwind.compiler-backend-win64-lower-unwind
         (backend.compiler-backend-stream-state-new)
@@ -433,6 +427,10 @@
               [raw : byte_buf.ByteBuf (byte_buf.from-array ordinary)]
               [packed : byte_buf.ByteBuf (byte_buf.from-array payload)]
               [runtime (windows-runtime-object)]
+              ;; The Linux arena runtime, for `compiler_runtime_module.tl`.
+              (driver.compiler-driver-prepare-runtime-module!)
+              (runtime_module.write-image!
+                (& (str_cat.str-cat (& output) ".runtime")))
               (io.write-file
                 (str_cat.str-cat (& output) ".obj")
                 (byte_buf.str-as-bytes (& runtime)))

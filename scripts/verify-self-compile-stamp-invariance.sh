@@ -107,6 +107,7 @@ cp target/bootstrap-fixpoint/stage2.s "$OUT/a-stage2.s"
 cp target/embedded-stdlib-tlci/stdlib.tlci "$OUT/a.tlci"
 cp target/embedded-stdlib-tlci/stdlib.tlci.tlch "$OUT/a.tlch"
 cp target/embedded-stdlib-tlci/stdlib.tlci.obj "$OUT/a.obj"
+cp target/embedded-stdlib-tlci/stdlib.tlci.runtime "$OUT/a.runtime"
 cp target/self-compile/measurement/gate.icount.out "$OUT/a.icount.out"
 SEED="$ROOT/target/stage0/typelisp"
 [ -x "$SEED" ]
@@ -141,9 +142,11 @@ cp target/bootstrap-fixpoint/stage2.s "$OUT/b-stage2.s"
 cp target/embedded-stdlib-tlci/stdlib.tlci "$OUT/b.tlci"
 cp target/embedded-stdlib-tlci/stdlib.tlci.tlch "$OUT/b.tlch"
 cp target/embedded-stdlib-tlci/stdlib.tlci.obj "$OUT/b.obj"
+cp target/embedded-stdlib-tlci/stdlib.tlci.runtime "$OUT/b.runtime"
 cmp "$OUT/a.tlci" "$OUT/b.tlci"
 cmp "$OUT/a.tlch" "$OUT/b.tlch"
 cmp "$OUT/a.obj" "$OUT/b.obj"
+cmp "$OUT/a.runtime" "$OUT/b.runtime"
 
 stamp_run_logged "$OUT/measure-b.log" \
     env -u BASH_ENV scripts/run-memory-bounded.sh --limit-mib 6144 \

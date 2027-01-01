@@ -6,6 +6,7 @@
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_state as bs)
 (import compiler_ir_types as ir)
+(import compiler_runtime_module as runtime_module)
 (import compiler_x64_mir_helpers as helpers)
 (import compiler_x64_mir_leaf as leaf)
 (import compiler_x64_mir_object as mo)
@@ -506,25 +507,23 @@
     (helpers.ret! (&mut b))
     (helpers.commit-blocks! sink "tl_backtrace_stack_set" sectioned? (&mut b))))
 
-;; The functions of an emitted Linux runtime that are typed MIR. The rest is
-;; `compiler-backend-runtime-functions-for-executable`, and as there a `closed`
-;; plain runtime keeps only the thread functions the program reaches.
+;; The functions of an emitted Linux runtime. A `closed` plain runtime keeps only
+;; what the program reaches, and with `compact?` its allocator is the one for
+;; size.
 (define (commit-linux-runtime!
   [sink : mo.MirDataSinkHandle]
   [features : (& runtime_common.CompilerBackendRuntimeFeatures)]
   [closed : bool]
+  [compact? : bool]
   [shared-object? : bool]
   [sectioned? : bool]
   [null-arena : (& str)]) : unit
   (let
-    [optional? : bool
-      (and
-        closed
-        (not
-          (or
-            features.profile
-            features.arena-debug
-            (runtime_common.compiler-backend-runtime-features-leaf? features 64))))]
+    [sanitize? : bool
+      (runtime_common.compiler-backend-runtime-features-leaf? features 64)]
+    [plain? : bool
+      (not (or features.profile (or features.arena-debug sanitize?)))]
+    [optional? : bool (and closed plain?)]
     [init (helpers.new-function)]
     [word (helpers.new-function)]
     [clone (helpers.new-function)]
@@ -553,4 +552,28 @@
     (emit-clone! (&mut clone))
     (set! clone.optional optional?)
     (helpers.commit-blocks! sink "tl_linux_clone" sectioned? (&mut clone))
-    (when features.backtrace (commit-backtrace! sink shared-object? sectioned?))))
+    (when features.backtrace (commit-backtrace! sink shared-object? sectioned?))
+    (runtime_module.commit-variant!
+      (if (and
+        compact?
+        plain?
+        (not (or features.backtrace features.startup-profile)))
+        8
+        (runtime_module.variant
+          features.profile
+          sanitize?
+          (runtime_common.compiler-backend-runtime-arena-debug-text?
+            features.arena-debug)))
+      (&
+        (runtime_module.Roots
+          features.alloc
+          (runtime_common.compiler-backend-runtime-features-leaf? features 32)
+          features.region-mark
+          features.region-reset))
+      (&
+        (runtime_module.Placement
+          optional?
+          shared-object?
+          sectioned?
+          (string.copy null-arena)))
+      sink)))

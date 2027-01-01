@@ -10,13 +10,13 @@
 (import linker_archive_core as archive_core)
 (import linker_coff_unwind_rows as unwind_rows)
 (import compiler_ast_types as ast)
-(import compiler_backend_program_data as be_data)
 (import compiler_backend_runtime_common as common)
 (import compiler_backend_runtime_linux as linux)
 (import compiler_backend_runtime_windows as windows)
 (import compiler_backend_state as be_state)
 (import compiler_cfg_core as cfg_core)
 (import compiler_diagnostic as diag)
+(import compiler_driver_core as driver)
 (import compiler_embedded_stdlib as embedded)
 (cfg embedded-stdlib-tlci (import compiler_embedded_stdlib_tlci as tlci))
 (import compiler_load as load)
@@ -433,19 +433,11 @@
             sink
             (& features)
             false
+            (= pass 1)
             false
             true
             "__tl_null_arena")
-          (common.compiler-backend-runtime-replace-ref
-            (be_data.compiler-backend-runtime-functions-for-target
-              backend-target
-              features
-              false
-              (= pass 1)
-              true
-              true)
-            ".L_tl_null_arena"
-            "__tl_null_arena")))]
+          ""))]
     [unit-out
       (mir_obj.mir-data-sink-finish
         sink
@@ -619,6 +611,7 @@
   [opt-level : i64]
   [producer-identity : (& str)]
   [debug? : bool]) : unit
+  (driver.compiler-driver-prepare-runtime-module!)
   (let
     [windows? : bool
       (cond

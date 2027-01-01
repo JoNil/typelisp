@@ -22,6 +22,7 @@
 
 (import compiler_liveness as live)
 (import compiler_regalloc as regalloc)
+(import compiler_runtime_module as runtime_module)
 (import compiler_tli_types as tli)
 (import compiler_x64_mir_debug as mir_dbg)
 (import compiler_x64_mir_effects as fx)
@@ -4775,9 +4776,45 @@
     [_ ""]))
 
 (define (extern-got-global? [pi : bs.CompilerBackendProgramIndex] [g : i64]) : bool
+  (or
+    (and
+      (bs.compiler-backend-state-emission-target-policy pi.backend-state).shared-object
+      (import-global? pi g))
+    (thread-word? pi g)))
+
+;; Whether `g` is one of the thread's words, which the runtime module alone names
+;; as globals. No instruction but the `sys` ones below reaches it.
+(define (thread-word? [pi : bs.CompilerBackendProgramIndex] [g : i64]) : bool
   (and
-    (bs.compiler-backend-state-emission-target-policy pi.backend-state).shared-object
-    (import-global? pi g)))
+    (runtime_module.compiling?)
+    (> (str.string-length (& (thread-word-name pi g))) 0)))
+
+(define (thread-word-name [pi : bs.CompilerBackendProgramIndex] [g : i64]) : String
+  (runtime_module.thread-name
+    (& (bo.compiler-backend-function-or-global-addr-symbol pi g))))
+
+;; Load thread word `g` into `dst` (`cc` 5), or store `src` in it by way of `dst`
+;; (6).
+(define (thread-word!
+  [b : (&mut mo.MirFnBuilder)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [cc : i64]
+  [dst : i64]
+  [src : i64]
+  [g : i64]) : unit
+  (let
+    [sid : i64 (mo.mir-fn-builder-intern-sym! b (& (thread-word-name pi g)))]
+    (mo.mir-fn-builder-push-instr!
+      b
+      mo.mir-op-sys
+      8
+      cc
+      dst
+      mo.mir-rip-reg
+      src
+      0
+      0
+      (shl (+ sid 1) 32))))
 
 ;; The global whose address `v` is, or -1.
 (define (addr-global [v : (& ir.CompilerIrValue)]) : i64
@@ -4903,6 +4940,11 @@
             [(= sr reg-remat-load)
               (let
                 [g : i64 (array-ref ctx.remat-loads id)]
+                [_thread : unit
+                  (when
+                    (thread-word? pi g)
+                    (thread-word! b pi 5 d no-reg g)
+                    (return true))]
                 [sid : i64 (global-sym! b pi g)]
                 (if (extern-got-global? pi g)
                   (begin
@@ -17097,6 +17139,19 @@
         (when (= t 0) (return -1))
         (when m.ok (return (ok-next (emit-store-addr! b ctx pi m val ty) ii)))
         (when
+          (thread-word? pi g)
+          (let
+            [home : i64 (gp-home ctx val)]
+            [src : i64 (pick (>= home 0) home ctx.s1)]
+            [through : i64 (free-gp-scr ctx src -1)]
+            (when
+              (or
+                (< through 0)
+                (and (< home 0) (not (load! b ctx pi val t src))))
+              (return -1))
+            (thread-word! b pi 6 through src g)
+            (return (+ ii 1))))
+        (when
           (extern-got-global? pi g)
           (when (< ctx.s1 0) (return -1))
           (let
@@ -17522,9 +17577,17 @@
         [t : i64 (cty ctx pi ty)]
         [dr : i64 (array-ref ctx.regs dst)]
         [pa : MirAddr (pointee! b ctx pi ptr)]
+        [cell : i64 (addr-global (resolve-val ctx ptr))]
         (when pa.ok (return (ok-next (single-read! b ctx dst t pa) ii)))
         (when (reg-skip? dr) (return (+ ii 1)))
         (when (= t 0) (return -1))
+        (when
+          (and (>= cell 0) (thread-word? pi cell))
+          (let
+            [into : i64 (pick (gp-reg? dr) dr ctx.s1)]
+            (when (< into 0) (return -1))
+            (thread-word! b pi 5 into no-reg cell)
+            (return (ok-next (store-var! b ctx dst into) ii))))
         (let
           [pt : i64 (pick (and (not (ty-f? t)) (gp-reg? dr)) dr ctx.s1)]
           [brg : i64

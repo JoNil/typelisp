@@ -310,6 +310,7 @@
       (__tl_make-array TlTestStagedGroup 0))))
 
 (define (tltest-invocation) : TestInvocation
+  (driver.compiler-driver-prepare-runtime-module!)
   (tltest-invocation-with-paths (cli_option.compiler-invocation-paths)))
 
 (define (tltest-selection-set? [invocation : (& TestInvocation)])

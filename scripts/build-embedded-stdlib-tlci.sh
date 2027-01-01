@@ -268,6 +268,10 @@ ENVELOPE="$OUTPUT.tlch"
     echo "embedded stdlib builder emitted no Windows runtime: $OUTPUT.obj" >&2
     exit 1
 }
+[ -s "$OUTPUT.runtime" ] || {
+    echo "embedded stdlib builder emitted no Linux runtime: $OUTPUT.runtime" >&2
+    exit 1
+}
 [ -s "$ENVELOPE" ] || {
     echo "embedded stdlib tlci encoder emitted no envelope: $ENVELOPE" >&2
     exit 1

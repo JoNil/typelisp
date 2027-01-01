@@ -478,6 +478,8 @@
   ;; those costs a merge or a state switch.
   (vzeroupper? bool))
 
+;; An image of the runtime module (`compiler_runtime_module.tl`) depends on all
+;; of the file up to this line. ------------------------------------------------
 (import (vector.vector MirFunctionUnit core) as mir_fn_units)
 
 ;; One function that typed MIR refused, which ends the emission with an internal
