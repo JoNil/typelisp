@@ -113590,18 +113590,39 @@
                                     collector
                                     site))
                                 mutated)]
+                            [clean-arg : i64
+                              (if (or
+                                (!= mutated held)
+                                (and
+                                  (!= clean-fn -1)
+                                  (!=
+                                    (bit-and
+                                      (tc-flow-read!
+                                        collector
+                                        clean-fn
+                                        tc-flow-called)
+                                      1)
+                                    0)
+                                  (tc-res-body-mutates?
+                                    (deref ctx)
+                                    bindings
+                                    (+ index 1)
+                                    body
+                                    name)))
+                                -1
+                                init)]
                             (tc-flow-clean!
                               (deref ctx)
                               collector
                               clean-fn
-                              held
+                              mutated
                               clean-ask
                               (tc-global-effect-known-type
                                 (deref ctx)
                                 collector
                                 site
                                 collector.bindings.len)
-                              init
+                              clean-arg
                               clean-at)))
                         (tc-global-effect-call-edge!
                           ctx
@@ -117595,14 +117616,12 @@
         (return true)))
     false))
 
-(define (tc-res-mut?
+(define (tc-res-body-mutates?
   [c : TcContext]
-  [ty : (& ast.AstType)]
   [bs : (& ast.AstResourceBindingList)]
   [from : i64]
   [bd : (& ast.AstExprList)]
   [nm : i64]) : bool
-  (unless (tc-fnflow-value? c ty) (return false))
   (let
     [fb (ast.ast-resource-binding-fallback)]
     (for [i (iterator.range from bs.len)]
@@ -117616,6 +117635,15 @@
       (tc-expr-mutates-name? c (ast.ast-expr-list-get bd i 0) nm)
       (return true)))
   false)
+
+(define (tc-res-mut?
+  [c : TcContext]
+  [ty : (& ast.AstType)]
+  [bs : (& ast.AstResourceBindingList)]
+  [from : i64]
+  [bd : (& ast.AstExprList)]
+  [nm : i64]) : bool
+  (and (tc-fnflow-value? c ty) (tc-res-body-mutates? c bs from bd nm)))
 
 (define (tc-temporary-cleanup-arena-store-note!
   [ctx : TcContext]
@@ -121003,7 +121031,16 @@
             [(!= c.outside 0) (tc-flow-opaque! c c.function)]
             [(< arg 0)
               (when
-                (tc-flow-value-call! ctx c c.function site ty 0 ask-value)
+                (tc-flow-value-call!
+                  ctx
+                  c
+                  c.function
+                  site
+                  (match (tc-flow-param-type ctx cleanup 0)
+                    [(Some pt) (Some pt)]
+                    [(No) ty])
+                  0
+                  ask-value)
                 (tc-flow-add! c c.function 0 value))]
             [else
               (let
