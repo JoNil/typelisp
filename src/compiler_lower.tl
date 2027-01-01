@@ -16783,21 +16783,28 @@
     [_ false]))
 
 ;; Release paths use the canonical stdlib names shared by disk and embedded
-;; bootstrap inputs. Debug rows can also describe the loaded source identity.
+;; bootstrap inputs. The current declaration's path has its name already; any
+;; other is the file of a macro, as the loader spells it. Debug rows describe
+;; the loaded source identity instead.
 (define (lower-instruction-source-path-id [state : LowerState] [path-id : i64]) : i64
-  (if (and
-    (__tl-project-field (__tl-box-place (lower-state-box state)) debug-info)
-    (!= path-id (lower-state-current-source-path-id state)))
+  (if (or (<= path-id 0) (= path-id (lower-state-current-source-path-id state)))
+    path-id
     (let
       [path : String (ci.intern-str path-id)]
-      (if (and
-        (string.is-string-prefix-at (& path) "stdlib/" 0)
-        (=
-          (load.compiler-load-embedded-stdlib-path-origin (& path))
-          load.compiler-load-stdlib-origin-embedded))
-        (load.compiler-load-source-path-id (str_cat.str-cat "embedded:" path))
-        path-id))
-    path-id))
+      (cond
+        [(not
+            (__tl-project-field
+              (__tl-box-place (lower-state-box state))
+              debug-info))
+          (load.compiler-load-source-path-id
+            (load.compiler-load-canonical-stdlib-path path))]
+        [(and
+            (string.is-string-prefix-at (& path) "stdlib/" 0)
+            (=
+              (load.compiler-load-embedded-stdlib-path-origin (& path))
+              load.compiler-load-stdlib-origin-embedded))
+          (load.compiler-load-source-path-id (str_cat.str-cat "embedded:" path))]
+        [else path-id]))))
 
 ;; Update the boxed `CompilerSourceSpans` cell in place without re-boxing or
 ;; taking a `*-shared-view` copy.
