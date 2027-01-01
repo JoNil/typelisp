@@ -409,41 +409,39 @@
   (store! b 8 r8 r9 no-reg 0)
   (ret! b))
 
+(define (linux-dispatch! [b : (&mut mo.MirFnBuilder)]) : unit
+  (jump-if! b rdx equal 1 ".Ltl_memcpy_one")
+  (leaf.rr! b rcx rdx)
+  (jump-if! b rcx below-equal 64 ".Ltl_memcpy_small"))
+
 (define (linux-memcpy! [b : (&mut mo.MirFnBuilder)]) : unit
-  (let
-    [size-dispatch!
-      (lambda ([b : (&mut mo.MirFnBuilder)]) : unit
-        (begin
-          (jump-if! b rdx equal 1 ".Ltl_memcpy_one")
-          (leaf.rr! b rcx rdx)
-          (jump-if! b rcx below-equal 64 ".Ltl_memcpy_small")))]
-    (size-dispatch! b)
-    (leaf.rr! b rax rdi)
-    (leaf.alu! b mo.mir-op-alu-rr 8 mo.mir-alu-sub rax rsi 0)
-    (jump-if-regs! b rax below rcx ".Ltl_memcpy_overlap")
-    (label! b ".Ltl_memcpy_fwd_bulk")
-    (bulk-forward! b)
-    (label! b ".Ltl_memcpy_overlap")
-    (test! b 8 rax)
-    (jump! b equal ".Ltl_memcpy_small_done")
-    (lea! b rdi rdi rcx 0 -1)
-    (lea! b rsi rsi rcx 0 -1)
-    (string! b 1 mo.mir-rep-movs-down)
-    (ret! b)
-    (label! b ".Ltl_memcpy_small")
-    (jump-if! b rcx above 16 ".Ltl_memcpy_above_16")
-    (jump-if! b rcx above-equal 8 ".Ltl_memcpy_small_16")
-    (jump-if! b rcx above-equal 4 ".Ltl_memcpy_small_8")
-    (jump-if! b rcx above-equal 2 ".Ltl_memcpy_small_4")
-    (test! b 8 rcx)
-    (jump! b equal ".Ltl_memcpy_small_done")
-    (one-byte-copy! b rdi rsi)
-    (label! b ".Ltl_memcpy_small_4")
-    (small-copy! b 2 rdi rsi rcx rax rdx)
-    (small-classes! b rdi rsi rcx rdx)
-    (second-entry! b "tl_memcpy_fresh")
-    (size-dispatch! b)
-    (jump-always! b ".Ltl_memcpy_fwd_bulk")))
+  (linux-dispatch! b)
+  (leaf.rr! b rax rdi)
+  (leaf.alu! b mo.mir-op-alu-rr 8 mo.mir-alu-sub rax rsi 0)
+  (jump-if-regs! b rax below rcx ".Ltl_memcpy_overlap")
+  (label! b ".Ltl_memcpy_fwd_bulk")
+  (bulk-forward! b)
+  (label! b ".Ltl_memcpy_overlap")
+  (test! b 8 rax)
+  (jump! b equal ".Ltl_memcpy_small_done")
+  (lea! b rdi rdi rcx 0 -1)
+  (lea! b rsi rsi rcx 0 -1)
+  (string! b 1 mo.mir-rep-movs-down)
+  (ret! b)
+  (label! b ".Ltl_memcpy_small")
+  (jump-if! b rcx above 16 ".Ltl_memcpy_above_16")
+  (jump-if! b rcx above-equal 8 ".Ltl_memcpy_small_16")
+  (jump-if! b rcx above-equal 4 ".Ltl_memcpy_small_8")
+  (jump-if! b rcx above-equal 2 ".Ltl_memcpy_small_4")
+  (test! b 8 rcx)
+  (jump! b equal ".Ltl_memcpy_small_done")
+  (one-byte-copy! b rdi rsi)
+  (label! b ".Ltl_memcpy_small_4")
+  (small-copy! b 2 rdi rsi rcx rax rdx)
+  (small-classes! b rdi rsi rcx rdx)
+  (second-entry! b "tl_memcpy_fresh")
+  (linux-dispatch! b)
+  (jump-always! b ".Ltl_memcpy_fwd_bulk"))
 
 (define (second-entry! [b : (&mut mo.MirFnBuilder)] [name : (& str)]) : unit
   (mo.mir-fn-builder-begin-block! b)
@@ -480,58 +478,56 @@
   (string! b 1 mo.mir-rep-movs)
   (end-frame! b host? ""))
 
+(define (windows-small! [b : (&mut mo.MirFnBuilder)]) : unit
+  (label! b ".Ltl_memcpy_small")
+  (jump-if! b r8 equal 1 ".Ltl_memcpy_one")
+  (jump-if! b r8 above 16 ".Ltl_memcpy_above_16")
+  (jump-if! b r8 above-equal 8 ".Ltl_memcpy_small_16")
+  (jump-if! b r8 above-equal 4 ".Ltl_memcpy_small_8")
+  (jump-if! b r8 below 2 ".Ltl_memcpy_small_done")
+  (small-copy! b 2 rcx rdx r8 rax r9)
+  (one-byte-copy! b rcx rdx)
+  (small-classes! b rcx rdx r8 r9))
+
 (define (windows-memcpy! [b : (&mut mo.MirFnBuilder)] [host? : bool]) : unit
-  (let
-    [small!
-      (lambda ([b : (&mut mo.MirFnBuilder)]) : unit
-        (begin
-          (label! b ".Ltl_memcpy_small")
-          (jump-if! b r8 equal 1 ".Ltl_memcpy_one")
-          (jump-if! b r8 above 16 ".Ltl_memcpy_above_16")
-          (jump-if! b r8 above-equal 8 ".Ltl_memcpy_small_16")
-          (jump-if! b r8 above-equal 4 ".Ltl_memcpy_small_8")
-          (jump-if! b r8 below 2 ".Ltl_memcpy_small_done")
-          (small-copy! b 2 rcx rdx r8 rax r9)
-          (one-byte-copy! b rcx rdx)
-          (small-classes! b rcx rdx r8 r9)))]
-    ;; The unwind range of a host's frame runs to the end of the function, so what
-    ;; has no frame comes first, and both entries share it.
-    (when host? (second-entry! b "tl_memcpy_fresh"))
-    (compare! b r8 64)
-    (if host?
-      (begin
-        (jump! b above ".Ltl_memcpy_setup")
-        (small! b))
-      (jump! b below-equal ".Ltl_memcpy_small"))
-    (label! b ".Ltl_memcpy_setup")
-    (begin-frame! b host? rcx rdx r8)
-    (jump-if-regs! b rdi below-equal rsi ".Ltl_memcpy_fwd_64")
-    (leaf.rr! b r9 rsi)
-    (add-reg! b r9 rcx)
-    (jump-if-regs! b rdi above-equal r9 ".Ltl_memcpy_fwd_64")
-    (label! b ".Ltl_memcpy_bwd_64")
-    (copy-block! b 64 true ".Ltl_memcpy_bwd_32")
-    (jump-always! b ".Ltl_memcpy_bwd_64")
-    (label! b ".Ltl_memcpy_bwd_32")
-    (copy-block! b 32 true ".Ltl_memcpy_bwd_16")
-    (label! b ".Ltl_memcpy_bwd_16")
-    (copy-block! b 16 true ".Ltl_memcpy_bwd_tail")
-    (label! b ".Ltl_memcpy_bwd_tail")
-    (test! b 8 rcx)
-    (jump! b equal ".Ltl_memcpy_done")
-    (lea! b rdi rdi rcx 0 -1)
-    (lea! b rsi rsi rcx 0 -1)
-    (string! b 1 mo.mir-rep-movs-down)
-    (label! b ".Ltl_memcpy_done")
-    (end-frame! b host? "")
-    (windows-forward! b host?)
-    (unless
-      host?
-      (small! b)
-      (second-entry! b "tl_memcpy_fresh")
-      (jump-if! b r8 below-equal 64 ".Ltl_memcpy_small")
-      (begin-frame! b false rcx rdx r8)
-      (jump-always! b ".Ltl_memcpy_fwd_64"))))
+  ;; The unwind range of a host's frame runs to the end of the function, so what
+  ;; has no frame comes first, and both entries share it.
+  (when host? (second-entry! b "tl_memcpy_fresh"))
+  (compare! b r8 64)
+  (if host?
+    (begin
+      (jump! b above ".Ltl_memcpy_setup")
+      (windows-small! b))
+    (jump! b below-equal ".Ltl_memcpy_small"))
+  (label! b ".Ltl_memcpy_setup")
+  (begin-frame! b host? rcx rdx r8)
+  (jump-if-regs! b rdi below-equal rsi ".Ltl_memcpy_fwd_64")
+  (leaf.rr! b r9 rsi)
+  (add-reg! b r9 rcx)
+  (jump-if-regs! b rdi above-equal r9 ".Ltl_memcpy_fwd_64")
+  (label! b ".Ltl_memcpy_bwd_64")
+  (copy-block! b 64 true ".Ltl_memcpy_bwd_32")
+  (jump-always! b ".Ltl_memcpy_bwd_64")
+  (label! b ".Ltl_memcpy_bwd_32")
+  (copy-block! b 32 true ".Ltl_memcpy_bwd_16")
+  (label! b ".Ltl_memcpy_bwd_16")
+  (copy-block! b 16 true ".Ltl_memcpy_bwd_tail")
+  (label! b ".Ltl_memcpy_bwd_tail")
+  (test! b 8 rcx)
+  (jump! b equal ".Ltl_memcpy_done")
+  (lea! b rdi rdi rcx 0 -1)
+  (lea! b rsi rsi rcx 0 -1)
+  (string! b 1 mo.mir-rep-movs-down)
+  (label! b ".Ltl_memcpy_done")
+  (end-frame! b host? "")
+  (windows-forward! b host?)
+  (unless
+    host?
+    (windows-small! b)
+    (second-entry! b "tl_memcpy_fresh")
+    (jump-if! b r8 below-equal 64 ".Ltl_memcpy_small")
+    (begin-frame! b false rcx rdx r8)
+    (jump-always! b ".Ltl_memcpy_fwd_64")))
 
 ;; `tl_mem_copy_fwd` and `tl_mem_copy8_fwd` are deliberately NOT memmove. Each is
 ;; the exact machine equivalent of the source-level forward loop
