@@ -78275,7 +78275,10 @@
             (return true))]
         [(ForOwnedState payload)
           (let
-            [sn : i64 (ast.ast-for-owned-state-source-name (& payload))]
+            [sn : i64
+              (tc-expr-source-id
+                ctx
+                (ast.ast-for-owned-state-source-name (& payload)))]
             [ts : tc_i64_i64_map.Map
               (unsafe
                 (deref (tc-global-call-effects-ensure! ctx)).typed-temporaries)]
@@ -78286,7 +78289,12 @@
               (unsafe
                 (deref (tc-global-call-effects-ensure! ctx)).typed-temporaries)]
             (when
-              (> (tc_i64_i64_map.get-value-or (& ts) place 0) 0)
+              (>
+                (tc_i64_i64_map.get-value-or
+                  (& ts)
+                  (tc-expr-source-id ctx place)
+                  0)
+                0)
               (return true))
             (let
               [bound : effect_words.Vec (effect_words.new)]
@@ -83631,7 +83639,7 @@
                     [cleanups (tc-loop-cleanup-handles ctx fact)]
                     (tc-global-effect-publish-cleanups!
                       ctx
-                      source-name-id
+                      (tc-expr-source-id ctx source-name-id)
                       fact
                       (& cleanups)))
                   (tc-temporary-cleanup-arena-store-note!
@@ -170392,7 +170400,7 @@
                                   (&
                                     (unsafe
                                       (deref state).typed-temporaries))
-                                  expr
+                                  (tc-expr-source-id ctx expr)
                                   0)]
                               (when
                                 (> temp-cl 0)
