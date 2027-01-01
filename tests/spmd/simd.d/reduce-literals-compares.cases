@@ -23,3 +23,11 @@ narrow ranges:^[.]L[^ ]*_foreach_group_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_f
 count = 20 vpbroadcastq
 not-match vmovdqu
 not-match %rsp
+
+# Lanes that get wider don't go through the stack: that is slower than one by one.
+case reduce-widened-lanes
+source tests/spmd/reduce_literals_compares.tl
+mode sse2 avx2
+opt 2
+in fn _tl_reduce_literals_compares_sum_widened
+not-match %rsp

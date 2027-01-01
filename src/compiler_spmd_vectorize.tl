@@ -885,6 +885,15 @@
       (let
         [each : i64 (scalars! g at from to)]
         (when (< (lane-bytes to) g.bytes) (return each))
+        ;; The vector is loaded right after its lanes are stored one by one, which stalls.
+        ;; A scalar loop folds wider lanes faster than that.
+        (when
+          (> (lane-bytes to) (lane-bytes from))
+          (match (& g.loop.fold)
+            [(Some _)
+              (give-up! g "a fold of lanes that get wider")
+              (return each)]
+            [(No) unit]))
         (let
           [buffer : ir.CompilerIrValue (buffer! g to)]
           (for [lane (iterator.range 0 g.lanes)]
@@ -3226,6 +3235,20 @@
           fold-sums)]
       [_ fold-sums])))
 
+;; End the open block: NEXT is the index LANES further on, and BODY follows if that FITS
+;; below STOP, else REST, which opens.
+(define (gang-test!
+  [g : (&mut Gangs)]
+  [lanes : i64]
+  [stop : ir.CompilerIrValue]
+  [next : i64]
+  [fits : i64]
+  [body : i64]
+  [rest : i64]) : unit
+  (emit! g (ir.ir-binop next Add (Var g.loop.index) (I64 lanes) (I64)))
+  (emit! g (ir.ir-binop fits Le (Var next) stop (I64)))
+  (end-block! g (Branch (Var fits) body rest) rest))
+
 ;; Instructions in front of the gang loop.
 (defstruct Guard
   (out ir.CompilerIrInstrBuilder)
@@ -3716,6 +3739,9 @@
       [wide-header : i64 (fresh-label! (&mut g) "foreach_group_header")]
       [wide-body : i64 -1]
       [wide-blocks : i64 0]
+      ;; Each loop tests again at its end, which saves a jump back for each gang.
+      [latch : i64 (fresh-label! (&mut g) "foreach_gang_next")]
+      [wide-latch : i64 (fresh-label! (&mut g) "foreach_group_next")]
       (match (& g.loop.fold)
         [(Some fold)
           (set! masks? false)
@@ -3743,7 +3769,7 @@
           (gang-body! (&mut g) (No))
           (when (gave-up? (& g)) (return (Unsupported g.why))))
         (emit! (&mut g) (Mov index (Var wide) (I64)))
-        (end-block! (&mut g) (Jump wide-header) header)
+        (end-block! (&mut g) (Jump wide-latch) header)
         (set! wide-blocks g.blocks.len)
         (set! g.copies 1)
         (set! g.part 0)
@@ -3756,7 +3782,7 @@
         (reorders? (& g))
         (return (Unsupported "accesses that a gang would reorder")))
       (emit! (&mut g) (Mov index (Var next) (I64)))
-      (end-block! (&mut g) (Jump header) header)
+      (end-block! (&mut g) (Jump latch) header)
       (let
         [guard : Guard (Guard (ir.compiler-ir-instr-builder-new) (Bool true))]
         [full : i64 g.blocks.len]
@@ -3823,34 +3849,34 @@
               (end-block! (&mut g) (Jump header) header)
               (begin
                 (end-block! (&mut g) (Jump wide-header) wide-header)
-                (emit!
+                (gang-test!
                   (&mut g)
-                  (ir.ir-binop
-                    wide
-                    Add
-                    (Var index)
-                    (I64 (* group g.lanes))
-                    (I64)))
-                (emit!
-                  (&mut g)
-                  (ir.ir-binop wide-fits Le (Var wide) stop (I64)))
-                (end-block!
-                  (&mut g)
-                  (Branch (Var wide-fits) wide-body header)
+                  (* group g.lanes)
+                  stop
+                  wide
+                  wide-fits
+                  wide-body
                   header)
                 (for [i (iterator.range 0 wide-blocks)]
                   (ir.compiler-ir-block-builder-push!
                     (&mut g.blocks)
-                    (owned_view.compiler-owned-element-view (& gangs.slots) i)))))
-            (emit!
-              (&mut g)
-              (ir.ir-binop next Add (Var index) (I64 g.lanes) (I64)))
-            (emit! (&mut g) (ir.ir-binop fits Le (Var next) stop (I64)))
-            (end-block! (&mut g) (Branch (Var fits) body rest) rest)
+                    (owned_view.compiler-owned-element-view (& gangs.slots) i)))
+                (set! g.label wide-latch)
+                (gang-test!
+                  (&mut g)
+                  (* group g.lanes)
+                  stop
+                  wide
+                  wide-fits
+                  wide-body
+                  header)))
+            (gang-test! (&mut g) g.lanes stop next fits body rest)
             (for [i (iterator.range wide-blocks full)]
               (ir.compiler-ir-block-builder-push!
                 (&mut g.blocks)
                 (owned_view.compiler-owned-element-view (& gangs.slots) i)))
+            (set! g.label latch)
+            (gang-test! (&mut g) g.lanes stop next fits body rest)
             (when
               masks?
               (emit! (&mut g) (ir.ir-binop more Lt (Var index) end (I64)))

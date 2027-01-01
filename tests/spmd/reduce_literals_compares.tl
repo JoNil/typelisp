@@ -35,6 +35,10 @@
     (array-ref xs (array-ref at 0))
     (array-ref xs (array-ref at i))))
 
+;; Lanes that get wider: a gang would put each of them on the stack for that.
+(define (sum-widened [xs : (& (Slice i32))] [n : i64]) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (cast (array-ref xs i) : i64)))
+
 (define (take-at!
   [at : (&mut (Slice i64))]
   [xs : (& (Slice i64))]
@@ -127,5 +131,14 @@
           (= (array-ref at i) -1)
           (= (array-ref out i) (* 1000 (% (* i 37) 64))))
         (set! result 3)))
+    (let
+      [narrow (make-array i32 64)]
+      (for [i (iterator.range 0 64)]
+        (set! (array-ref narrow i) (cast (- 2147483647 (* i 100000000)) : i32)))
+      (let
+        [sum : i64 0]
+        (for [i (iterator.range 0 63)]
+          (+= sum (cast (array-ref narrow i) : i64)))
+        (unless (= (sum-widened (& narrow) 63) sum) (set! result 5))))
     (unless (= (sum-nested (& xs) 5) (+ 1 (* 24 3332))) (set! result 4))
     result))
