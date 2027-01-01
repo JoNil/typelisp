@@ -1263,3 +1263,330 @@ step build-o2-source
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+
+# Temporary cleanups on `Construct`/`Call`, `for`-drain container cleanups, and
+# explicit `:cleanup` discharges carrying arena content must flush `.tli`
+# assumptions on both stdlib routes and optimization levels; safe controls
+# holding no arena content must be accepted.
+case temporary-and-for-drain-cleanups
+each borrow-construct borrow-call for-drain explicit-discharge
+file -x worker/typelisp.pkg
+(package (name "worker") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (cfg "{{each}}"))
+end-file
+file worker/src/lib.tl
+(module worker.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(define (quiet [_text : String]) : unit unit)
+(define hook : (-> String unit) quiet)
+(define (close-text [text : String]) : unit (hook text))
+(defstruct Boxed (:cleanup drop-boxed) (text String (:cleanup close-text)))
+(define (peek [_b : (& Boxed)]) : unit unit)
+(define (make-boxed [text : String]) : Boxed (Boxed text))
+(define (make-arr [text : String]) : (Array Boxed 2)
+  (array (Boxed "ok") (Boxed text)))
+(define (fill [a : (& arena.Arena)]) : String
+  (in-arena (deref a) (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (work) : unit
+  (let [a (arena.make)]
+    (let [s (fill (& a))]
+      (cfg
+        borrow-construct
+        (peek (& (Boxed s)))
+        (cfg
+          borrow-call
+          (peek (& (make-boxed s)))
+          (cfg
+            for-drain
+            (for [b (make-arr s)] (drop-boxed b) (break))
+            (let [b (Boxed s)] (drop-boxed b))))))
+    (arena.destroy-safe! a)))
+end-file
+file -x safe-worker/typelisp.pkg
+(package (name "safe_worker") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (cfg "{{each}}"))
+end-file
+file safe-worker/src/lib.tl
+(module safe_worker.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(define (quiet [_text : String]) : unit unit)
+(define hook : (-> String unit) quiet)
+(define (close-text [text : String]) : unit (hook text))
+(defstruct Boxed (:cleanup drop-boxed) (text String (:cleanup close-text)))
+(define (peek [_b : (& Boxed)]) : unit unit)
+(define (make-boxed [text : String]) : Boxed (Boxed text))
+(define (make-arr [text : String]) : (Array Boxed 2)
+  (array (Boxed "ok") (Boxed text)))
+(define (fill [a : (& arena.Arena)]) : String
+  (in-arena (deref a) (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (work) : unit
+  (let [a (arena.make)]
+    (let [_s (fill (& a))]
+      (cfg
+        borrow-construct
+        (peek (& (Boxed "done")))
+        (cfg
+          borrow-call
+          (peek (& (make-boxed "done")))
+          (cfg
+            for-drain
+            (for [b (make-arr "done")] (drop-boxed b) (break))
+            (let [b (Boxed "done")] (drop-boxed b))))))
+    (arena.destroy-safe! a)))
+end-file
+file keeper/typelisp.pkg
+(package (name "keeper") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file keeper/src/lib.tl
+(module keeper.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(define home : arena.Arena (arena.current))
+(define saved : String "")
+(define (keep [_text : String]) : unit
+  (set! saved (in-arena home (string.append "aaaaaaaa" "bbbbbbbb"))))
+(define kept : (-> String unit) keep)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (worker "../worker") (keeper "../keeper")))
+end-file
+file app/src/main.tl
+(import worker.src.lib as worker)
+(import keeper.src.lib as keeper)
+(define (main) : i64 (worker.work) (keeper.keep "x") 0)
+end-file
+file safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (safe_worker "../safe-worker") (keeper "../keeper")))
+end-file
+file safe/src/main.tl
+(import safe_worker.src.lib as worker)
+(import keeper.src.lib as keeper)
+(define (main) : i64 (worker.work) (keeper.keep "x") 42)
+end-file
+step check-prebuilt
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step check-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step build-o0-prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step build-o2-prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step build-o0-source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step build-o2-source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step safe-check-prebuilt
+run check --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}}
+exit 0
+step safe-check-source
+run check --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step safe-run-o0-prebuilt
+run run --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step safe-run-o2-source
+run run --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 42
+
+# Direct and mutual recursion passing arena content into a parameter that
+# reaches a callback must flush `.tli` assumptions on both routes; a recursive
+# control that passes no arena content must be accepted.
+case recursive-arena-content-callbacks
+each direct mutual
+file -x worker/typelisp.pkg
+(package (name "worker") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (cfg "{{each}}"))
+end-file
+file worker/src/lib.tl
+(module worker.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(define (quiet [_text : String]) : unit unit)
+(define hook : (-> String unit) quiet)
+(define (fill [a : (& arena.Arena)]) : String
+  (in-arena (deref a) (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (helper [s : String]) : unit (work 1 s))
+(define (work [depth : i64] [s : String]) : unit
+  (if (= depth 0)
+    (let [a (arena.make)]
+      (let [t (fill (& a))]
+        (cfg
+          direct (work 1 t)
+          (helper t)))
+      (arena.destroy-safe! a))
+    (hook s)))
+end-file
+file safe-worker/typelisp.pkg
+(package (name "safe_worker") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file safe-worker/src/lib.tl
+(module safe_worker.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(define (quiet [_text : String]) : unit unit)
+(define hook : (-> String unit) quiet)
+(define (fill [a : (& arena.Arena)]) : String
+  (in-arena (deref a) (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (work [depth : i64] [s : String]) : unit
+  (if (= depth 0)
+    (begin
+      (let [a (arena.make)]
+        (let [_t (fill (& a))]
+          (work 1 "done"))
+        (arena.destroy-safe! a)))
+    (hook s)))
+end-file
+file keeper/typelisp.pkg
+(package (name "keeper") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file keeper/src/lib.tl
+(module keeper.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(define home : arena.Arena (arena.current))
+(define saved : String "")
+(define (keep [_text : String]) : unit
+  (set! saved (in-arena home (string.append "aaaaaaaa" "bbbbbbbb"))))
+(define kept : (-> String unit) keep)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (worker "../worker") (keeper "../keeper")))
+end-file
+file app/src/main.tl
+(import worker.src.lib as worker)
+(import keeper.src.lib as keeper)
+(define (main) : i64 (worker.work 0 "init") (keeper.keep "x") 0)
+end-file
+file safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (safe_worker "../safe-worker") (keeper "../keeper")))
+end-file
+file safe/src/main.tl
+(import safe_worker.src.lib as worker)
+(import keeper.src.lib as keeper)
+(define (main) : i64 (worker.work 0 "init") (keeper.keep "x") 42)
+end-file
+step check-prebuilt
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step check-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step build-o0-prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step build-o2-prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step build-o0-source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step build-o2-source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type
+step safe-check-prebuilt
+run check --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}}
+exit 0
+step safe-check-source
+run check --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step safe-run-o0-prebuilt
+run run --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step safe-run-o2-source
+run run --manifest-path "{{dir}}/safe/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 42
+
+# An owned `arena.make` alongside an unrelated `with` inside `in-arena` over a
+# borrowed arena parameter must not spuriously export the `with` cleanup's
+# callback type.
+case with-binder-in-borrowed-arena
+each direct-hook helper-hook
+file -x worker/typelisp.pkg
+(package (name "worker") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (cfg "{{each}}"))
+end-file
+file worker/src/lib.tl
+(module worker.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(define (quiet [_n : i64]) : unit unit)
+(define hook : (-> i64 unit) quiet)
+(define (call-hook [n : i64]) : unit (hook n))
+(define (work [borrowed : (& arena.Arena)]) : unit
+  (let [a (arena.make)]
+    (in-arena a
+      (let [_s (string.append "aaaaaaaa" "bbbbbbbb")] unit))
+    (arena.destroy-safe! a))
+  (in-arena (deref borrowed)
+    (cfg
+      direct-hook
+      (with ([n 1 hook]) unit)
+      (with ([n 1 call-hook]) unit))))
+end-file
+file storer/typelisp.pkg
+(package (name "storer") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file storer/src/lib.tl
+(module storer.src.lib)
+(import stdlib.string)
+(define saved : String "")
+(define (store [_n : i64]) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define stored : (-> i64 unit) store)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (worker "../worker") (storer "../storer")))
+end-file
+file app/src/main.tl
+(import stdlib.arena)
+(import worker.src.lib as worker)
+(import storer.src.lib as storer)
+(define (main) : i64
+  (let [b (arena.current)]
+    (worker.work (& b))
+    (storer.store 1)
+    42))
+end-file
+step check-prebuilt
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 0
+step check-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step build-o0-prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+step build-o2-prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2
+exit 0
+step build-o0-source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 0
+step build-o2-source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 0
