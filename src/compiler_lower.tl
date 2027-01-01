@@ -5671,6 +5671,13 @@
         (compiler-lower-state-structural-session
           (compiler-lower-state-from-name-cache cache))
         source-id)]
+    ;; A recorded declaration without a row is its lookup key.
+    [missing : i64
+      (if (= fallback source-id)
+        (tc_core.tc-declaration-key-id
+          (lower-name-cache-structural-session cache)
+          source-id)
+        fallback)]
     ;; Qualified macro-hygiene symbols carry the macro definition module as
     ;; their qualifier and the parsed source lookup ID as their base. A dotted
     ;; base therefore has all of the structural path information needed to
@@ -5761,8 +5768,8 @@
                       -1)]
                   (if (>= path-logical-id 0)
                     path-logical-id
-                    fallback))))
-            fallback))))))
+                    missing))))
+            missing))))))
 
 (define (lower-name-cache-resolve-symbol-id
   [cache : (& cache LowerNameCache)]
@@ -6081,6 +6088,120 @@
               [(Err _) (Err message)])]
           [(No) (Err message)])])))
 
+;; The lookup key of the declaration that typecheck recorded for the use NAME
+;; (`tc-declaration-notes-write!`), or NAME itself: a local, or a name no
+;; declaration has.
+(define (lower-declaration-key
+  [ctx : tc_core.TcContext]
+  [env : sym_i64_env.SymI64Env]
+  [name : i64]) : i64
+  (let
+    [key : i64
+      (tc_core.tc-declaration-key-id
+        (tc_core.tc-context-structural-session ctx)
+        name)]
+    (if (= key name)
+      name
+      (lower-hygiene-root-lookup-id ctx env name key))))
+
+;; The spelling and lookup key of the declaration that the checked use NAME,
+;; which is no local, denotes. Lowering resolves no name: a declaration without
+;; a record is a compiler error. A builtin, a variant and an arena form have no
+;; record, and keep their name.
+(define (lower-checked-name
+  [ctx : tc_core.TcContext]
+  [env : sym_i64_env.SymI64Env]
+  [name : i64]) : tc_core.TcNameLookup
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc_core.tc-context-structural-session ctx)]
+    [key : i64 (lower-declaration-key ctx env name)]
+    (cond
+      [(!= key name) (Ok (tc_core.tc-env-key-display session key) key)]
+      [(lower-unrecorded-declaration? ctx name)
+        (Err (lower-unrecorded-declaration-message session name))]
+      [(tc_core.macro-hygiene-global-id? session name)
+        (let
+          [source : i64
+            (tc_core.macro-hygiene-global-source-name-id-or session name name)]
+          (Ok
+            (lower-context-intern-str ctx source)
+            (cond
+              [(tc_core.tc-declaration-name-id? session name) name]
+              [(or
+                  (tc_core.macro-hygiene-global-legacy-id? session name)
+                  (>= (tc_core.tc-name-first-dot-id session source) 0))
+                source]
+              [else
+                (lower-hygiene-root-lookup-id
+                  ctx
+                  env
+                  name
+                  (tc_core.tc-env-name-key-id session name))])))]
+      [else
+        (Ok (tc_core.tc-hygiene-name-text-id-for-session session name) name)])))
+
+;; Whether the recorded name NAME is a declaration of the module that uses it.
+(define (lower-own-declaration? [ctx : tc_core.TcContext] [name : i64]) : bool
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc_core.tc-context-structural-session ctx)]
+    [module-id : i64 (tc_core.tc-context-module-id ctx)]
+    (and
+      (tc_core.tc-declaration-name-id? session name)
+      (let
+        [owner : i64 (tc_core.macro-hygiene-global-module-id session name)]
+        (or
+          (= owner module-id)
+          (and
+            (csym.compiler-symbol-root-module-id? owner)
+            (csym.compiler-symbol-root-module-id? module-id)))))))
+
+;; Whether the macro-made name NAME belongs to the named module that uses it.
+(define (lower-own-made-name? [ctx : tc_core.TcContext] [name : i64]) : bool
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc_core.tc-context-structural-session ctx)]
+    (and
+      (tc_core.macro-hygiene-global-id? session name)
+      (not (tc_core.macro-hygiene-global-legacy-id? session name))
+      (=
+        (tc_core.macro-hygiene-global-module-id session name)
+        (tc_core.tc-context-module-id ctx)))))
+
+;; Whether NAME, which has no record, denotes a declaration typecheck should
+;; have recorded. A lookup key is one that lowering made.
+(define (lower-unrecorded-declaration? [ctx : tc_core.TcContext] [name : i64]) : bool
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc_core.tc-context-structural-session ctx)]
+    (and
+      (>= name 0)
+      (not (tc_core.tc-name-qualified-id? session name))
+      (let
+        [handle : i64
+          (tc_core.tc-visible-value-symbol-handle
+            ctx
+            ;; A macro-made name is looked up in its own module, not in CTX's.
+            (if (and
+              (tc_core.macro-hygiene-global-id? session name)
+              (not (tc_core.macro-hygiene-global-legacy-id? session name)))
+              name
+              (tc_core.tc-env-name-key-id session name)))]
+        [identity : i64 (tc_core.tc-declaration-handle-identity ctx handle)]
+        (and
+          (>= identity 0)
+          (not (tc_core.tc-declaration-kept-name? ctx name identity)))))))
+
+(define (lower-unrecorded-declaration-message
+  [session : cis.InternStructuralSessionHandle]
+  [name : i64])
+  (:cold) : String
+  (str_cat.str-cat
+    "lower: internal error: typecheck recorded no declaration for `"
+    (tc_core.tc-hygiene-name-text-id-for-session session name)
+    "`; please report this compiler bug"))
+
 (define (lower-source-name-lookup-key-id
   [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
@@ -6290,18 +6411,13 @@
   [name-id : i64]) : tc_core.ResultTcType
   (unless
     (sym_i64_env.sym-i64-contains-id scope.env name-id)
-    (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
-      scope.ctx
-      scope.type-env
-      (tc_core.tc-hygiene-name-text-id name-id)
-      name-id
-      false)
+    (match (lower-checked-name scope.ctx scope.env name-id)
       [(Ok _ lookup-id)
         (let
           [message : String
             (lower-name-disagreement (& scope.ctx) state name-id lookup-id)]
           (when (> (string.string-length message) 0) (return (Err message))))]
-      [(Err _) unit]))
+      [(Err message) (return (Err message))]))
   (lower-scope-lookup-type-id scope state name-id))
 
 (define (lower-lookup-type-id
@@ -6986,10 +7102,27 @@
       symbol-id
       names)))
 
-(define (lower-resolve-name-id [state : LowerState] [source-id : i64]) : String
+;; The lookup key of the recorded declaration NAME-ID: a declaration without a
+;; row, such as an instance of a generic, has its key as its symbol's name. An
+;; entry declaration with a row keeps the identity that no module's alias captures.
+(define (lower-name-cache-declaration-key
+  [names : (& LowerNameCache)]
+  [name-id : i64]) : i64
+  (if (or
+    (< name-id (ci.intern-structural-key-base))
+    (and
+      (lower-name-cache-entry-identity? names name-id)
+      (>= (lower-name-cache-resolve-logical-id names name-id -1) 0)))
+    name-id
+    (tc_core.tc-declaration-key-id
+      (lower-name-cache-structural-session names)
+      name-id)))
+
+(define (lower-resolve-name-id [state : LowerState] [written-id : i64]) : String
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
     [names (& (__tl-project-field (__tl-box-place data) names))]
+    [source-id : i64 (lower-name-cache-declaration-key names written-id)]
     (lower-name-cache-display-name
       names
       source-id
@@ -7036,13 +7169,14 @@
 ;; root helper and an inline builtin both reach this path legitimately.
 (define (lower-resolve-name-symbol-id-with
   [state : LowerState]
-  [source-id : i64]
+  [written-id : i64]
   [lookup-id : i64]
   [display-name : (& str)]
   [with-display? : bool]) : i64
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
     [names (& (__tl-project-field (__tl-box-place data) names))]
+    [source-id : i64 (lower-name-cache-declaration-key names written-id)]
     [resolved-id : i64 (lower-name-cache-resolve-logical-id names source-id -1)]
     [logical-id : i64
       (if (< resolved-id 0)
@@ -10144,7 +10278,19 @@
             [(tc_core.macro-hygiene-global-id?
                 (tc_core.tc-context-structural-session ctx)
                 raw-name)
-              (Ok raw-text raw-name)]
+              (let
+                [key : i64
+                  (lower-declaration-key
+                    ctx
+                    (sym_i64_env.sym-i64-empty)
+                    raw-name)]
+                (if (= key raw-name)
+                  (Ok raw-text raw-name)
+                  (Ok
+                    (tc_core.tc-env-key-display
+                      (tc_core.tc-context-structural-session ctx)
+                      key)
+                    key)))]
             [(tc_core.tc-hygiene-global-name? raw-text)
               (Ok (tc_core.tc-hygiene-global-call-name raw-text) source-id)]
             [(tc_core.tc-source-slash-qualified-id?
@@ -20819,34 +20965,25 @@
 ;; expensive for a concat tree that will lower to runtime calls rather than a
 ;; tail call. Recognize the public concat target once at the root and take the
 ;; ordinary return-expression path directly.
-(define (lower-string-concat-public-lookup-key-id
-  [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
-  [source-id : i64]
-  [name-id : i64]) : tc_core.ResultTcString
-  (let
-    [source-name : String (lower-context-intern-str ctx source-id)]
-    (if (and
-      (= source-id name-id)
-      (tc_core.tc-source-slash-qualified-id?
+(define (lower-string-concat-public-key? [ctx : tc_core.TcContext] [key : i64]) : bool
+  (and
+    (tc_core.tc-name-qualified-id?
+      (tc_core.tc-context-structural-session ctx)
+      key)
+    (lower-string-concat-public-target?
+      ctx
+      (tc_core.tc-env-key-display
         (tc_core.tc-context-structural-session ctx)
-        (& source-name)
-        source-id))
-      (Ok source-name)
-      (tc_core.tc-source-name-lookup-key-with-field-check
-        ctx
-        type-env
-        source-name
-        name-id
-        false))))
+        key))))
 
 (define (lower-string-concat-call-source?
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
   [state : LowerState]
   [type-env : tc_core.TcTypeEnv]
-  [name-id : i64]) : bool
+  [written-id : i64]) : bool
   (let
+    [name-id : i64 (lower-declaration-key ctx env written-id)]
     [source-id : i64
       (tc_core.macro-hygiene-global-source-name-id-or
         (tc_core.tc-context-structural-session ctx)
@@ -20862,14 +20999,9 @@
           type-env
           source-id
           name-id)
-        (match (lower-string-concat-public-lookup-key-id
-          ctx
-          type-env
-          source-id
-          name-id)
-          [(Ok lookup-name)
-            (lower-string-concat-public-target? ctx lookup-name)]
-          [(Err _) false])))))
+        (and
+          (not (lower-own-declaration? ctx written-id))
+          (lower-string-concat-public-key? ctx name-id))))))
 
 (define (lower-string-concat-call-parts
   [ctx : tc_core.TcContext]
@@ -20884,8 +21016,9 @@
         (match (ast.ast-node-pool-context-expr-get-unspanned
           (& pools)
           callee-box)
-          [(Var name)
+          [(Var written)
             (let
+              [name : i64 (lower-declaration-key ctx env written)]
               [raw-name-id : i64
                 (tc_core.macro-hygiene-global-source-name-id-or
                   (tc_core.tc-context-structural-session ctx)
@@ -20902,14 +21035,9 @@
                     type-env
                     raw-name-id
                     name)
-                  (match (lower-string-concat-public-lookup-key-id
-                    ctx
-                    type-env
-                    raw-name-id
-                    name)
-                    [(Ok lookup-name)
-                      (lower-string-concat-public-target? ctx lookup-name)]
-                    [(Err _) false]))
+                  (and
+                    (not (lower-own-declaration? ctx written))
+                    (lower-string-concat-public-key? ctx name)))
                   (Some
                     (ast.ast-expr-list-get (& args) 0 0)
                     (ast.ast-expr-list-get (& args) 1 0))
@@ -25534,14 +25662,16 @@
   [expr-bases : i64]
   [outer-env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
+  [params : (& ast.AstParamList)]
   [body : (& ast.AstExpr)]
-  [bound : (& tc_core.TcFreeVarBound)]
   [plan : LowerCapturePlan]
   [origin : i64]) : ResultLowerCapturePlan
   (match (sym_i64_env.sym-i64-view outer-env)
     [(SymI64ViewNil) (Ok plan)]
     [(SymI64ViewBind name-id var-id rest)
       (let
+        [session : cis.InternStructuralSessionHandle
+          (tc_core.tc-context-structural-session ctx)]
         [cursor : i64
           (match (& plan)
             [(No) 0]
@@ -25552,22 +25682,19 @@
         (if (or
           (< cursor 0)
           (not
-            (tc_core.tc-expr-uses-free-var?
+            (tc_core.tc-expr-uses-free-key?
+              session
               expr-bases
               body
-              (&
-                (tc_core.TcFreeVarQuery.Names
-                  (tc_core.TcStringList.One
-                    (tc_core.tc-env-key-name-text name-id))
-                  false))
-              bound)))
+              (tc_core.tc-free-var-key session name-id)
+              params)))
           (lower-capture-plan-scan
             ctx
             expr-bases
             rest
             type-env
+            params
             body
-            bound
             plan
             origin)
           (match (tc_core.tc-lookup-id type-env name-id)
@@ -25602,8 +25729,8 @@
                     expr-bases
                     rest
                     type-env
+                    params
                     body
-                    bound
                     (Plan
                       (lower-capture-list-add-front
                         captures
@@ -25623,8 +25750,8 @@
     (tc_core.tc-context-expr-bases ctx)
     outer-env
     type-env
+    params
     body
-    (& (tc_core.TcFreeVarBound.Names (tc_core.tc-param-bound-names params)))
     (No)
     origin))
 
@@ -27439,7 +27566,13 @@
   [name-id : i64]) : i64
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
-    [root-id : i64 (lower-hygiene-root-source-id ctx name-id)]
+    [root-id : i64
+      (let
+        [key : i64
+          (lower-declaration-key ctx (sym_i64_env.sym-i64-empty) name-id)]
+        (if (= key name-id)
+          (lower-hygiene-root-source-id ctx name-id)
+          key))]
     (if (or
       (!= root-id name-id)
       (= (string.string-length (tc_core.tc-context-module ctx)) 0)
@@ -31575,59 +31708,33 @@
           state
           local-id
           expr-ty))
-      (let
-        [name : String
-          (lower-context-intern-str
+      (match (lower-checked-name scope.ctx scope.env name-id)
+        [(Ok _ key)
+          (lower-with-expression-source
             scope.ctx
-            (tc_core.macro-hygiene-global-source-name-id-or
-              (tc_core.tc-context-structural-session scope.ctx)
-              name-id
-              name-id))]
-        (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
-          scope.ctx
-          scope.type-env
-          name
-          name-id
-          false)
-          [(Ok _ lookup-name-id)
-            (let
-              [message : String
-                (lower-name-disagreement
-                  (& scope.ctx)
-                  state
-                  name-id
-                  lookup-name-id)]
-              (when
-                (> (string.string-length message) 0)
-                (return (Err (lower-err-at-id scope.ctx origin message)))))
-            (lower-with-expression-source
-              scope.ctx
-              state
-              origin
-              -1
-              (lower-nullary-variant-or-function-value
-                (LowerExprScope
-                  scope.ctx
-                  (if (and
-                    (tc_core.macro-hygiene-global-id?
+            state
+            origin
+            -1
+            (lower-nullary-variant-or-function-value
+              (LowerExprScope
+                scope.ctx
+                ;; No use-site local captures the declaration's bare key.
+                (if (and
+                  (tc_core.macro-hygiene-global-id?
+                    (tc_core.tc-context-structural-session scope.ctx)
+                    name-id)
+                  (not
+                    (tc_core.macro-hygiene-global-legacy-id?
                       (tc_core.tc-context-structural-session scope.ctx)
-                      name-id)
-                    (not
-                      (tc_core.macro-hygiene-global-legacy-id?
-                        (tc_core.tc-context-structural-session scope.ctx)
-                        name-id)))
-                    (sym_i64_env.sym-i64-empty)
-                    scope.env)
-                  scope.type-env)
-                state
-                name-id
-                (lower-hygiene-root-lookup-id
-                  scope.ctx
-                  scope.env
-                  name-id
-                  lookup-name-id)
-                expr-ty))]
-          [(Err message) (Err (lower-err message))])))))
+                      name-id)))
+                  (sym_i64_env.sym-i64-empty)
+                  scope.env)
+                scope.type-env)
+              state
+              name-id
+              key
+              expr-ty))]
+        [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))))
 
 (define (lower-bare-length-call? [name-id : i64] [arg-count : i64]) : bool
   (and (= name-id cbi.compiler-builtin-id-length) (= arg-count 1)))
@@ -34298,7 +34405,6 @@
     [(Set name value-box)
       (let
         [name-id : i64 name]
-        [name-text : String (tc_core.tc-env-key-name-text name)]
         (match (lower-scope-lookup-symbol-type-id scope state name-id)
           [(Ok store-ty)
             (let
@@ -34444,14 +34550,7 @@
                         rhs-mark
                         origin
                         expr-ty)))]))]
-          [(Err _)
-            (Err
-              (lower-err-at-id
-                scope.ctx
-                origin
-                (str_cat.str-cat
-                  "lower: assignment to unknown local "
-                  name-text)))]))]
+          [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
     [(If cond-box then-branch-box else-branch-box)
       (lower-if-branch-ids
         scope
@@ -40595,12 +40694,12 @@
               [first-var : i64 (lower-state-next-var state)]
               [lowered
                 (try
-                  (lower-var-or-nullary-variant-id
+                  (lower-nullary-variant-or-function-value
                     scope
                     state
                     names.source-id
-                    (ast.AstType.CFunc signature mode)
-                    origin))]
+                    names.lookup-id
+                    (ast.AstType.CFunc signature mode)))]
               (match lowered
                 [(Expr value-state value _)
                   (lower-indirect-call-dispatch
@@ -41653,12 +41752,12 @@
           [first-var : i64 (lower-state-next-var state)]
           [lowered-func
             (try
-              (lower-var-or-nullary-variant-id
+              (lower-nullary-variant-or-function-value
                 scope
                 state
                 names.source-id
-                (deref (& fn-ty))
-                origin))]
+                names.lookup-id
+                (deref (& fn-ty))))]
           (match lowered-func
             [(Expr func-state func-value _)
               (lower-indirect-call
@@ -41801,19 +41900,9 @@
     (let
       [source-name : String (lower-hygiene-source-name (& name))]
       [lookup-name-id : i64
-        (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
-          scope.ctx
-          scope.type-env
-          name
-          raw-name-id
-          false)
-          [(Ok _ resolved-id)
-            (lower-hygiene-root-lookup-id
-              scope.ctx
-              scope.env
-              raw-name-id
-              resolved-id)]
-          [(Err _) raw-name-id])]
+        (match (lower-checked-name scope.ctx scope.env raw-name-id)
+          [(Ok _ key) key]
+          [(Err message) (return (Err (lower-err message)))])]
       [callable-lookup-id : i64
         (lower-callable-lookup-id scope.ctx raw-name-id lookup-name-id)]
       [variant-handle : i64
@@ -41973,6 +42062,15 @@
       [(Var name)
         (when
           (and
+            ;; The name of a declaration, recorded or macro-made, is no index.
+            (or
+              (not
+                (tc_core.macro-hygiene-global-id?
+                  (tc_core.tc-context-structural-session ctx)
+                  name))
+              (tc_core.macro-hygiene-global-legacy-id?
+                (tc_core.tc-context-structural-session ctx)
+                name))
             (string.eq (tc_core.tc-env-key-name-text name) index)
             (!=
               (sym_i64_env.sym-i64-lookup-id-or (& scope.env) name -1)
@@ -42290,17 +42388,21 @@
                         result-ty
                         origin)]))]
               [(Err message) (Err (lower-err-at-id scope.ctx func-id message))])])]
-      [(Var raw-name)
+      [(Var written-name)
         ;; Builtins reached from a macro expansion arrive hygiene-renamed
         ;; (`__tl_macro_global$string.string-length`); strip the prefix so the builtin
         ;; dispatch below (length/string-length inline loads, etc.) fires just as it
         ;; does for hand-written calls. `raw-name` still keys the local-variable
         ;; lookup, and the generic call path strips the prefix itself.
         (let
+          [raw-name : i64
+            (lower-declaration-key scope.ctx scope.env written-name)]
           [local-id : i64
-            (sym_i64_env.sym-i64-lookup-id-or
-              scope.env
-              raw-name
+            (if (= raw-name written-name)
+              (sym_i64_env.sym-i64-lookup-id-or
+                scope.env
+                raw-name
+                (csym.compiler-symbols-missing-handle))
               (csym.compiler-symbols-missing-handle))]
           (if (csym.compiler-symbols-handle-found? local-id)
             (match (tc_core.tc-lookup-id scope.type-env raw-name)
@@ -42344,36 +42446,7 @@
                     (tc_core.tc-context-structural-session scope.ctx)
                     raw-name)
                   (tc_core.tc-hygiene-global-name? raw-text))]
-              (match (if hygiene-global
-                (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
-                  scope.ctx
-                  scope.type-env
-                  (string.copy (& raw-text))
-                  raw-name
-                  false)
-                  [(Ok _ resolved-id)
-                    (tc_core.TcNameLookup.Ok
-                      (tc_core.tc-hygiene-global-call-name raw-text)
-                      (lower-hygiene-root-lookup-id
-                        scope.ctx
-                        scope.env
-                        raw-name
-                        resolved-id))]
-                  [(Err _)
-                    (tc_core.TcNameLookup.Ok
-                      (tc_core.tc-hygiene-global-call-name raw-text)
-                      raw-name)])
-                (if (tc_core.tc-source-slash-qualified-id?
-                  (tc_core.tc-context-structural-session scope.ctx)
-                  (& raw-text)
-                  raw-name)
-                  (tc_core.TcNameLookup.Ok raw-text raw-name)
-                  (tc_core.tc-source-name-lookup-key-with-field-check-lookup
-                    scope.ctx
-                    scope.type-env
-                    raw-text
-                    raw-name
-                    false)))
+              (match (lower-checked-name scope.ctx scope.env written-name)
                 [(Ok name lookup-name-id)
                   ;; `array-length`/`length` on a dynamic array and private
                   ;; string intrinsics load fat-value fields directly instead of
@@ -75471,13 +75544,16 @@
   (let
     [key-text : String (tc_core.tc-env-key-name-text key)]
     (or
-      (tc_core.tc-call-head-builtin?
-        scope.ctx
-        (tc_core.tc-call-head-binding scope.ctx scope.type-env name)
-        (tc_core.macro-hygiene-global-source-name-id-or
-          (tc_core.tc-context-structural-session scope.ctx)
-          name
-          name))
+      (and
+        (not (lower-own-declaration? scope.ctx name))
+        (not (lower-own-made-name? scope.ctx name))
+        (tc_core.tc-call-head-builtin?
+          scope.ctx
+          (tc_core.tc-call-head-binding scope.ctx scope.type-env name)
+          (tc_core.macro-hygiene-global-source-name-id-or
+            (tc_core.tc-context-structural-session scope.ctx)
+            name
+            name)))
       (>
         (string.string-length
           (lower-atomic-call-symbol (lower-state-owner state) scope.ctx key))
@@ -75526,7 +75602,12 @@
     [(lower-tail-call-direct-structural-param? scope state name) false]
     [(lower-tail-call-self-target? state name) true]
     [(or
-        (lower-symbol-function-define-id? scope.ctx name)
+        (and
+          (not
+            (tc_core.tc-declaration-name-id?
+              (tc_core.tc-context-structural-session scope.ctx)
+              name))
+          (lower-symbol-function-define-id? scope.ctx name))
         (lower-tail-call-declared-define? scope state name))
       (match (lower-scope-lookup-type-id scope state name)
         [(Ok fn-ty)
@@ -75971,67 +76052,20 @@
       [(ast.AstExpr.Var raw-name)
         (if (sym_i64_env.sym-i64-contains-id scope.env raw-name)
           (LowerSlotStore.No state)
-          (let
-            [source-id : i64
-              (tc_core.macro-hygiene-global-source-name-id-or
-                (tc_core.tc-context-structural-session scope.ctx)
+          (match (lower-checked-name scope.ctx scope.env raw-name)
+            [(tc_core.TcNameLookup.Ok name lookup-name-id)
+              (lower-call-name-into-slot
+                scope
+                state
+                name
                 raw-name
-                raw-name)]
-            [raw-text : String (lower-context-intern-str scope.ctx source-id)]
-            (match (if (or
-              (tc_core.macro-hygiene-global-id?
-                (tc_core.tc-context-structural-session scope.ctx)
-                raw-name)
-              (tc_core.tc-hygiene-global-name? raw-text))
-              (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
-                scope.ctx
-                scope.type-env
-                raw-text
-                raw-name
-                false)
-                [(tc_core.TcNameLookup.Ok _ resolved-id)
-                  (tc_core.TcNameLookup.Ok
-                    (lower-hygiene-source-name-in-context-id
-                      (lower-state-owner state)
-                      scope.ctx
-                      scope.type-env
-                      raw-name)
-                    (lower-hygiene-root-lookup-id
-                      scope.ctx
-                      scope.env
-                      raw-name
-                      resolved-id))]
-                [(tc_core.TcNameLookup.Err _)
-                  (tc_core.TcNameLookup.Ok
-                    (lower-hygiene-source-name-in-context-id
-                      (lower-state-owner state)
-                      scope.ctx
-                      scope.type-env
-                      raw-name)
-                    raw-name)])
-              (if (tc_core.tc-source-slash-qualified-id?
-                (tc_core.tc-context-structural-session scope.ctx)
-                (& raw-text)
-                source-id)
-                (tc_core.TcNameLookup.Ok raw-text source-id)
-                (tc_core.tc-source-name-lookup-key-with-field-check-lookup
-                  scope.ctx
-                  scope.type-env
-                  raw-text
-                  raw-name
-                  false)))
-              [(tc_core.TcNameLookup.Ok name lookup-name-id)
-                (lower-call-name-into-slot
-                  scope
-                  state
-                  name
-                  raw-name
-                  lookup-name-id
-                  args
-                  (deref ret-ty)
-                  slot
-                  origin)]
-              [(tc_core.TcNameLookup.Err _) (LowerSlotStore.No state)])))]
+                lookup-name-id
+                args
+                (deref ret-ty)
+                slot
+                origin)]
+            [(tc_core.TcNameLookup.Err message)
+              (LowerSlotStore.Err (lower-err-at-id scope.ctx origin message))]))]
       [_ (LowerSlotStore.No state)])))
 
 (define (lower-return-expr
@@ -78425,6 +78459,36 @@
     [(Literal lit) (tc_core.tc-literal-type lit)]
     [_ (deref to-ty)]))
 
+;; The internal error of a global whose initializer EXPR names a declaration
+;; without a record, or "". `lower-global-init` cannot report it: a library's
+;; interface asks that about trees that are never lowered and have no records.
+(define (lower-unrecorded-initializer
+  [ctx : tc_core.TcContext]
+  [expr : (& expr ast.AstExpr)]) : String
+  (let
+    [uview
+      (ast.ast-expr-unspan-view-with-segment-bases
+        (tc_core.tc-context-expr-bases ctx)
+        expr)]
+    (match (ast.ast-expr-unspan-view-ref (& uview))
+      [(or (Ann inner _) (Cast inner _))
+        (lower-unrecorded-initializer
+          ctx
+          (& (lower-context-expr-get ctx inner)))]
+      [(Unsafe items)
+        (if (= items.len 1)
+          (lower-unrecorded-initializer
+            ctx
+            (& (lower-context-expr-get ctx (ast.ast-expr-list-get items 0 0))))
+          "")]
+      [(Var name)
+        (if (lower-unrecorded-declaration? ctx name)
+          (lower-unrecorded-declaration-message
+            (tc_core.tc-context-structural-session ctx)
+            name)
+          "")]
+      [_ ""])))
+
 (define (lower-global-init
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
@@ -78481,8 +78545,9 @@
                 (& (binary_data.binary-data-bytes (& (deref bytes))))))))]
       [(SpmdProgramIndex) (Ok (Const (I64 0)))]
       [(SpmdProgramCount) (Ok (Const (I64 1)))]
-      [(Var name)
+      [(Var written)
         (let
+          [name : i64 (lower-name-cache-declaration-key names written)]
           [logical-id : i64
             (lower-name-cache-resolve-logical-id names name name)]
           [lookup-ctx : tc_core.TcContext
@@ -79650,22 +79715,24 @@
             "lower: owned cleanup field type is not a cleanup-owning aggregate "
             (tc_core.tc-type-render resolved)))])))
 
-;; The callee of a synthesized owned-field cleanup. A declared cleanup of an
-;; entry-module type is not visible from a named module (a generated module of
-;; `(vector.vector T)`, for one), so it is named by its canonical identity.
+;; The callee of a synthesized owned-field cleanup. A bare name is the cleanup of
+;; an entry-module type, which a named module (a generated one of
+;; `(vector.vector T)`, for one) does not see: its canonical identity names it.
 (define (lower-owned-cleanup-callee-id
   [ctx : tc_core.TcContext]
   [cleanup-name-id : i64]) : i64
-  (if (and
-    (not
-      (csym.compiler-symbol-root-module-id? (tc_core.tc-context-module-id ctx)))
-    (tc_core.tc-entry-hidden-contains? cleanup-name-id))
-    (tc_core.macro-hygiene-global-id
-      (tc_core.tc-context-structural-session ctx)
-      cbi.compiler-builtin-id-fix-empty
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc_core.tc-context-structural-session ctx)]
+    (if (or
+      (tc_core.tc-name-qualified-id? session cleanup-name-id)
+      (tc_core.macro-hygiene-global-id? session cleanup-name-id))
       cleanup-name-id
-      false)
-    cleanup-name-id))
+      (tc_core.macro-hygiene-global-id
+        session
+        cbi.compiler-builtin-id-fix-empty
+        cleanup-name-id
+        false))))
 
 (define (lower-struct-cleanup-call-expr
   [pools : ast.AstNodePoolContext]
@@ -79681,6 +79748,18 @@
         (ast.ast-node-pool-context-expr-push pools (Var value-name-id))
         field-name-id)
       (& (ast.ast-expr-list-new)))))
+
+;; The declaration that typecheck recorded for the cleanup hook CLEANUP-NAME of a
+;; field or payload of a type that CTX's module declares.
+(define (lower-cleanup-hook-id [ctx : tc_core.TcContext] [cleanup-name : i64]) : tc_core.ResultTcExprId
+  (let
+    [hook : i64 (tc_core.tc-declaration-hook-id ctx cleanup-name)]
+    (if (< hook 0)
+      (Err
+        (lower-unrecorded-declaration-message
+          (tc_core.tc-context-structural-session ctx)
+          cleanup-name))
+      (Ok hook))))
 
 (define (lower-struct-cleanup-field-exprs
   [lower-state : CompilerLowerState]
@@ -79698,7 +79777,10 @@
             (ast.ast-expr-cons
               (lower-struct-cleanup-call-expr
                 pools
-                (ci.intern-syntax-id-value cleanup-name)
+                (try
+                  (lower-cleanup-hook-id
+                    ctx
+                    (ci.intern-syntax-id-value cleanup-name)))
                 value-name-id
                 (ci.intern-syntax-id-value field-name))
               (& acc)))]
@@ -79944,7 +80026,10 @@
               (ast.ast-expr-cons
                 (lower-enum-cleanup-call-expr
                   pools
-                  (ci.intern-syntax-id-value cleanup-name)
+                  (try
+                    (lower-cleanup-hook-id
+                      ctx
+                      (ci.intern-syntax-id-value cleanup-name)))
                   value-name-id)
                 (& acc)))]
           [(Owned)
@@ -82468,6 +82553,22 @@
                                     global-id
                                     name
                                     global-name)]
+                                [unrecorded : String
+                                  (lower-unrecorded-initializer
+                                    decl-ctx
+                                    (& expr))]
+                                [_recorded : unit
+                                  (when
+                                    (> (string.string-length (& unrecorded)) 0)
+                                    (return
+                                      (Err
+                                        (lower-err-in-decl
+                                          (& decl-ctx)
+                                          (& paths)
+                                          cursor.index
+                                          (& decl-path)
+                                          expr-box
+                                          (lower-err unrecorded)))))]
                                 [static-init : ResultLowerGlobalInit
                                   (lower-global-init
                                     decl-ctx
@@ -84184,6 +84285,7 @@
       (tc_core.tc-type-walk-bind! (tc_core.tc-context-job-state ctx))]
     ;; Lowering re-reads code typecheck admitted (#8733).
     (tc_core.tc-context-with-admitted-provider! ctx)
+    (tc_core.tc-declaration-notes-write! ctx)
     ;; Checked typechecking can probe aggregate layout with helper contexts
     ;; before final lowering. Emitted code must use one internally consistent
     ;; layout view for all functions in this pass.
