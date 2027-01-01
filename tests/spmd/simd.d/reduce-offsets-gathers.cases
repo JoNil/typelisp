@@ -4,6 +4,27 @@ target -
 opt 0 2
 mode scalar sse2 avx2 avx512
 
+# Sums of k * k and k * (k - 3), and of the element k - 20 behind index k, for k below 40.
+file plain.tl
+(define (squares [n : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (* i i)))
+(define (scaled [a : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (* (array-ref a i) i)))
+(define (gathered [a : (& (Slice i32))] [x : (& (Slice i32))] [n : i64]) (:cold) : i32
+  (spmd-reduce sum ([i : i64 0 n]) (cast 0 : i32) (array-ref a (cast (array-ref x i) : i64))))
+(define (main) : i64
+  (let [a (make-array i64 40)] [b (make-array i32 40)] [x (make-array i32 40)] [k : i64 0]
+    (while (< k 40)
+      (set! (array-ref a k) (- k 3))
+      (set! (array-ref b k) (cast (- k 20) : i32))
+      (set! (array-ref x k) (cast (- 39 k) : i32))
+      (set! k (+ k 1)))
+    (when (!= (squares 40) 20540) (return 1))
+    (when (!= (scaled (& a) 40) 18200) (return 2))
+    (when (!= (cast (gathered (& b) (& x) 40) : i64) -20) (return 3))
+    42))
+end-file
+
 case reduce-offsets-gathers
 source tests/spmd/reduce_offsets_gathers.tl
 do link-run
@@ -27,3 +48,35 @@ exit 134
 in stderr
 contains tests/spmd/reduce_offsets_gathers.tl:49:
 contains array index out of bounds: index=100 length=100
+
+case reduce-plain-loops
+source {{work}}/plain.tl
+do link-run
+exit 42
+in stderr
+empty
+
+# The scalar loop is faster than two lanes with an index among them, and than four small
+# elements that are only put together to be added. It adds them from memory.
+case reduce-plain-loops-sse2
+source {{work}}/plain.tl
+opt 2
+mode sse2
+in fn _tl_plain_squares
+not-match foreach_(avx2|group)_body
+in fn _tl_plain_scaled
+not-match foreach_(avx2|group)_body
+in fn _tl_plain_gathered
+not-match foreach_(avx2|group)_body
+match ^[[:space:]]+addl \(%r[a-z0-9]+,%r[a-z0-9]+,4\), %
+
+case reduce-plain-loops-gangs
+source {{work}}/plain.tl
+opt 2
+mode avx2
+in fn _tl_plain_squares
+match foreach_(avx2|group)_body
+in fn _tl_plain_scaled
+match foreach_(avx2|group)_body
+in fn _tl_plain_gathered
+match foreach_(avx2|group)_body

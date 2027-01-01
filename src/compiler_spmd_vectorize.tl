@@ -2218,6 +2218,31 @@
           (& word))]
       (Mask (value-at g mask)))))
 
+;; A fold on SSE2 of a product in 64 bits with the index as a factor. It takes three
+;; products of 32 bits for two lanes, and the scalar loop needs no load for the index.
+(define (slow-product?
+  [g : (& Gangs)]
+  [op : (& ir.CompilerIrBinOp)]
+  [a : (& Fact)]
+  [b : (& Fact)]) : bool
+  (and
+    (match op
+      [(Mul) true]
+      [_ false])
+    (match (& g.loop.backend)
+      [(Sse2) true]
+      [_ false])
+    (match (& g.loop.fold)
+      [(Some _) true]
+      [(No) false])
+    (or
+      (match a
+        [(Linear _ _) true]
+        [_ false])
+      (match b
+        [(Linear _ _) true]
+        [_ false]))))
+
 (define (binary!
   [g : (&mut Gangs)]
   [dst : i64]
@@ -2286,6 +2311,9 @@
       (or (< (lane-bytes (& ty)) g.bytes) (not (packed? g op (& ty))))
       (return (unsupported! g "an operation without a packed form")))
     (when (ir.compiler-ir-binop-shift? op) (return (shift! g op a b (& ty))))
+    (when
+      (and word (slow-product? g op a b))
+      (return (unsupported! g "a product with the index in two lanes")))
     (let
       [x : i64 (lanes-of! g a (& ty))]
       [y : i64 (lanes-of! g b (& ty))]
@@ -3079,6 +3107,28 @@
       (ir.ir-binop next op (Var fold.acc) (Var value) (deref (& fold.ty))))
     (emit! g (Mov fold.acc (Var next) (deref (& fold.ty))))))
 
+;; A sum on SSE2 of nothing but integers of 32 bits that the gang has just gathered through
+;; indexes of 32 bits. To add them one by one is faster than to put them into a register.
+(define (only-gathers? [g : (& Gangs)] [fold : (& Fold)]) : bool
+  (and
+    (match (& g.loop.backend)
+      [(Sse2) true]
+      [_ false])
+    (match fold.op
+      [(Sum) true]
+      [_ false])
+    (lane-integer? (& fold.ty))
+    (= (lane-bytes (& fold.ty)) 4)
+    (> g.lane-checks.len 0)
+    (=
+      (lane-bytes
+        (& (array-ref g.lane-checks.slots (- g.lane-checks.len 1)).ty))
+      4)
+    (> g.body.len 0)
+    (match (& (array-ref g.body.slots (- g.body.len 1)))
+      [(GatherLoad _) true]
+      [_ false])))
+
 ;; Fold the values of the open gang, at the end of its body.
 (define (fold-gang! [g : (&mut Gangs)] [fold : (& Fold)]) : unit
   (let
@@ -3100,6 +3150,10 @@
         [at : i64 (lanes-of! g (& fact) (& fold.ty))]
         [count : i64 (registers g (& fold.ty))]
         (when (gave-up? g) (return unit))
+        (when
+          (only-gathers? g fold)
+          (give-up! g "a sum of small gathered elements")
+          (return unit))
         (for [i (iterator.range 0 count)]
           (if (folds-in-registers? fold)
             (fold-lanes!

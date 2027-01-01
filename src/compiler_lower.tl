@@ -66163,17 +66163,20 @@
       (lower-state-emit state (Mov fold.acc (Var acc) (deref ty))))
     unit))
 
-;; The accumulator's step for one lane, in a block of its own.
+;; The accumulator's step for one lane. APART? puts it in a block of its own, where the
+;; vectorizer finds it. A loop that stays scalar adds from memory if it is not apart.
 (define (lower-fold-step!
   [state : LowerState]
   [fold : (& vectorize.Fold)]
-  [value : ir.CompilerIrValue]) : LowerState
+  [value : ir.CompilerIrValue]
+  [apart? : bool]) : LowerState
   (let
-    [step : i64 (lower-fresh-block-id state "foreach_fold")]
+    [held : LowerState
+      (lower-state-emit state (Mov fold.value value (deref (& fold.ty))))]
     [s : LowerState
-      (lower-spmd-jump-to
-        (lower-state-emit state (Mov fold.value value (deref (& fold.ty))))
-        step)]
+      (if apart?
+        (lower-spmd-jump-to held (lower-fresh-block-id held "foreach_fold"))
+        held)]
     [next : i64 (lower-fresh-var-id s)]
     [acc : ir.CompilerIrValue (Var fold.acc)]
     [one : ir.CompilerIrValue (Var fold.value)]
@@ -66308,7 +66311,7 @@
                   (set! same parts.same)
                   (set!
                     post-body-state
-                    (lower-fold-step! post-body-state step parts.value)))]
+                    (lower-fold-step! post-body-state step parts.value tail?)))]
               [(No) unit])
             (let
               [done : LowerState
