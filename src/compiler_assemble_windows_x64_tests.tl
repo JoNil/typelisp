@@ -215,6 +215,42 @@ ret
       "a labelled row keeps its place")))
 
 (test
+  windows-assembler-sorts-descending-unwind-rows
+  (let
+    [obj
+      (assemble
+        ".text
+.La:
+nop
+.Lb:
+nop
+.Lc:
+nop
+.Ld:
+nop
+.Le:
+ret
+.Lend:
+.section .xdata,\"dr\"
+.Lleaf:
+.byte 1,0,0,0
+.section .pdata,\"dr\"
+.rva .Le, .Lend, .Lleaf, .Ld, .Le, .Lleaf, .Lb, .Lc, .Lleaf
+.rva .Lc, .Ld, .Lleaf, .La, .Lb, .Lleaf
+")]
+    [pdata (header (& obj) ".pdata" false)]
+    [p (layout.compiler-object-layout-u32-at (& obj) (+ pdata 20))]
+    (for [i (iterator.range 0 5)]
+      (test.assert-i64-eq
+        (layout.compiler-object-layout-u32-at (& obj) (+ p (* 12 i)))
+        i
+        "start of a row")
+      (test.assert-i64-eq
+        (layout.compiler-object-layout-u32-at (& obj) (+ p (* 12 i) 4))
+        (+ i 1)
+        "end of a row"))))
+
+(test
   windows-assembler-inline-relocation-addends
   (let
     [obj
