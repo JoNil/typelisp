@@ -6,6 +6,7 @@
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_state as bs)
 (import compiler_ir_types as ir)
+(import compiler_x64_mir_helpers as helpers)
 (import compiler_x64_mir_leaf as leaf)
 (import compiler_x64_mir_object as mo)
 (import compiler_str_cat as str_cat)
@@ -569,6 +570,11 @@
     [init (new-function 19)]
     [word (new-function 2)]
     [clone (new-function 33)]
+    (helpers.commit-runtime-helpers!
+      sink
+      features
+      (& (helpers.HelperTarget false false shared-object? sectioned?))
+      closed)
     (emit-thread-init! (&mut init) shared-object? null-arena)
     (set! init.optional optional?)
     (commit! sink "tl_thread_init" sectioned? (&mut init))

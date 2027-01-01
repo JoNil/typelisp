@@ -721,8 +721,13 @@
               (str_cat.str-cat "cmp" (& ss) " " (imm-text imm) ", " r1 ", " r0)))
           "")]
       [(= cc mir_obj.mir-fp-bsr)
-        (if (and (= width 8) (= flags 0))
-          (line2 "bsrq" (reg-name src1 8) (reg-name dst 8))
+        (if (or
+          (and (= width 8) (= flags 0))
+          (and w48? (= flags mir_obj.mir-fp-bsf-flag)))
+          (line2
+            (cond [(= flags 0) "bsrq"] [(= width 8) "bsfq"] [else "bsfl"])
+            (reg-name src1 width)
+            (reg-name dst width))
           "")]
       [(= cc mir_obj.mir-fp-bts-ri)
         (if (and (= width 8) (= flags 0) (>= imm 0) (<= imm 63))
@@ -1110,8 +1115,33 @@
                   "\n    "
                   store)))]
           [(= cc 6) (tls-text cc flags src2 sym-name)]
-          [else (tls-text cc flags dst sym-name)])]
-      [(= opcode mir_obj.mir-op-rep-stosq) "rep stosq"]
+          [(or (= cc 5) (= cc 7)) (tls-text cc flags dst sym-name)]
+          [(and (= cc mir_obj.mir-sys-load-gs) (mir_obj.mir-load-gs-valid? ins))
+            (line2
+              "movq"
+              (str_cat.str-cat
+                "%gs:"
+                (if (and (= imm 0) (!= src1 mir_obj.mir-no-reg))
+                  ""
+                  (string.int->string imm))
+                (if (= src1 mir_obj.mir-no-reg)
+                  ""
+                  (str_cat.str-cat "(" (reg-name src1 8) ")")))
+              (reg-name dst 8))]
+          [else ""])]
+      [(= opcode mir_obj.mir-op-rep-stosq)
+        (let
+          [quads? : bool (= width 8)]
+          [bytes? : bool (= width 1)]
+          (cond
+            [(and (= cc mir_obj.mir-rep-stos) (or quads? (= width 0)))
+              "rep stosq"]
+            [(and (= cc mir_obj.mir-rep-stos) bytes?) "rep stosb"]
+            [(and (= cc mir_obj.mir-rep-movs) quads?) "rep movsq"]
+            [(and (= cc mir_obj.mir-rep-movs) bytes?) "rep movsb"]
+            [(and (= cc mir_obj.mir-rep-movs-down) bytes?)
+              "std\n    rep movsb\n    cld"]
+            [else ""]))]
       [(= opcode mir_obj.mir-op-atomic)
         (if (and (or (= width 4) (= width 8)) (<= cc 3))
           (let
@@ -1915,6 +1945,11 @@
           (push-str! out "    jmp ")
           (push-str! out nm)
           (push-nl! out))]
+      [(and
+          (= opcode mir_obj.mir-op-sys)
+          (= (cast ins.cc : i64) mir_obj.mir-sys-load-gs)
+          (not object-unit.coff))
+        (return false)]
       [else
         (let
           [sym-idx : i64 (mir_obj.mir-instr-sym ins)]
@@ -2038,6 +2073,33 @@
             (push-str! out "    .type ")
             (push-str! out fsym)
             (push-str! out ",@function\n"))))
+      (let
+        [entry : i64
+          (mir_obj.mir-second-entry
+            fn-unit
+            (& object-unit.fn-block-starts)
+            (& object-unit.fn-instrs)
+            (& object-unit.fn-syms))]
+        (when
+          (>= entry 0)
+          (let
+            [name (& (array-ref object-unit.fn-syms.slots entry))]
+            (mark-symbol-name! interned name)
+            (unless
+              fn-unit.local?
+              (push-str! out ".globl ")
+              (push-str! out name)
+              (push-nl! out)
+              (when
+                (and (not coff) object-unit.shared-object)
+                (push-str! out ".hidden ")
+                (push-str! out name)
+                (push-nl! out)))
+            (unless
+              coff
+              (push-str! out "    .type ")
+              (push-str! out name)
+              (push-str! out ",@function\n")))))
       (when
         (> (string.string-length (& fn-unit.entry)) 0)
         (mark-symbol-name! interned (& fn-unit.entry))

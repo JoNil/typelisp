@@ -1389,8 +1389,8 @@
           (unwrap-object (mir_obj.mir-object-unit-assemble (& mir-out) false))]
         (test.assert-i64-eq
           mir-out.fn-units.len
-          8
-          "all 3 leaf IR functions plus main, the entry and three thread functions must emit via MIR")
+          10
+          "all 3 leaf IR functions plus main, the entry, two memory helpers and three thread functions must emit via MIR")
         (let
           [_mk (fs.mkdir-status "target")]
           [_mk2 (fs.mkdir-status "target/exp")]
@@ -1795,12 +1795,12 @@
                         (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
                     (if (= opt-lvl 1)
                       (test.assert-true
-                        (>= fn-cnt 12)
-                        "framed/calling/phi/alloc/tailcall/indirect functions plus main and the entry must route through -O1 MIR")
+                        (>= fn-cnt 14)
+                        "framed/calling/phi/alloc/tailcall/indirect functions plus main, the entry and two memory helpers must route through -O1 MIR")
                       (test.assert-i64-eq
                         fn-cnt
-                        14
-                        "-O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, the program entry, and three thread functions through MIR"))
+                        16
+                        "-O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, the program entry, two memory helpers and three thread functions through MIR"))
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -1843,9 +1843,9 @@
                         (mir_obj.mir-object-unit-assemble (& mir-win) false))]
                     (test.assert-true
                       (if (= opt-lvl 1)
-                        (>= win-cnt 9)
-                        (= win-cnt 11))
-                      "Win64 -O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, and the stack probe through MIR")
+                        (>= win-cnt 16)
+                        (= win-cnt 18))
+                      "Win64 -O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, seven helpers and the stack probe through MIR")
                     (test.assert-true
                       (string.contains (& obj-win.bytes) ".pdata")
                       "Win64 framed COFF64 must emit .pdata")
@@ -2133,13 +2133,13 @@
       (test.assert-i64-eq
         u.fn-units.len
         (if (= i 0)
-          6
-          3)
-        "typed function, main, and the Linux entry and thread functions or the Win64 stack probe")
+          8
+          10)
+        "typed function, main, the runtime's helpers, and the Linux entry and thread functions or the Win64 stack probe")
       (test.assert-true
         (and
           (not (string.contains asm "\nmain:\n"))
-          (string.contains asm "\ntl_memcpy:\n"))
+          (>= (unit-find-fn (& u) "tl_memcpy") 0))
         "the runtime must survive the flush while main uses MIR")
       (match target
         [(be_state.CompilerBackendTarget.Linux)

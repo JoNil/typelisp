@@ -1,6 +1,7 @@
 ;; The direct MIR encoder (`mir_obj.mir-encode-instr!`) must stay
 ;; byte-identical to the AT&T text encoder. Every non-branch MIR opcode form is
 ;; rendered as the text the MIR path once emitted and encoded both ways.
+(import compiler_abi as abi)
 (import compiler_x64_encode as x64)
 (import compiler_x64_encode_bytes as enc)
 (import compiler_x64_encode_vector_forms as forms)
@@ -12,6 +13,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
+(import stdlib.text_buf)
 
 ;; Labels, direct branches and calls go through the layout, not the encoder.
 (define (layout-opcode? [opcode : i64]) : bool
@@ -149,7 +151,9 @@
                   (= opcode mir_obj.mir-op-alu-mr))
                 6]
               [(= opcode mir_obj.mir-op-muldiv) 5]
-              [(= opcode mir_obj.mir-op-sys) 3]
+              [(= opcode mir_obj.mir-op-sys) (+ mir_obj.mir-sys-load-gs 1)]
+              ;; `mir-rep-movs-down` is more than one line.
+              [(= opcode mir_obj.mir-op-rep-stosq) mir_obj.mir-rep-movs-down]
               [(= opcode mir_obj.mir-op-atomic) 4]
               [(= opcode mir_obj.mir-op-fp) mir_obj.mir-fp-count]
               [(or
@@ -184,7 +188,10 @@
                           (cast (% variant 2) : u8)
                           (array-ref imms k))]
                       (when
-                        (< failures 12)
+                        (and
+                          (< failures 12)
+                          ;; A thread-local's code is `mir-tls-code`.
+                          (not (mir_obj.mir-thread-local? (& ins))))
                         (let
                           [failure (check-form! ins scratch (&mut accepted))]
                           (when
@@ -382,6 +389,115 @@
         (mir_obj.MirInstr (cast mir_obj.mir-op-sys : u8) 0 3 0 0 0 0 0 0))
       "sys rejects unknown cc 3")))
 
+(define (load-gs [dst : i64] [offset : i64] [imm : i64]) : mir_obj.MirInstr
+  (mir_obj.MirInstr
+    (cast mir_obj.mir-op-sys : u8)
+    8
+    (cast mir_obj.mir-sys-load-gs : u8)
+    (cast dst : u8)
+    (cast offset : u8)
+    (cast mir_obj.mir-no-reg : u8)
+    0
+    1
+    imm))
+
+;; Whether `ins` alone makes an object. The printer has a text just then.
+(define (emits? [ins : mir_obj.MirInstr] [coff? : bool]) : bool
+  (let
+    [sink (mir_obj.mir-data-sink-new coff? false)]
+    [b (mir_obj.mir-fn-builder-new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      (cast ins.op : i64)
+      (cast ins.width : i64)
+      (cast ins.cc : i64)
+      (cast ins.dst : i64)
+      (cast ins.src1 : i64)
+      (cast ins.src2 : i64)
+      (cast ins.scale : i64)
+      (cast ins.flags : i64)
+      ins.imm)
+    (mir_obj.mir-fn-builder-commit! sink "probe" false false 1 (& b))
+    (let
+      [unit-out (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [encodes? : bool
+        (match (mir_obj.mir-object-unit-assemble (& unit-out) false)
+          [(Ok _) true]
+          [(Err _) false])]
+      (test.assert-true
+        (=
+          (match (mir_print.mir-object-unit-print-asm-buf (& unit-out))
+            [(Ok _) true]
+            [(Err _) false])
+          encodes?)
+        "the printer and the encoder disagree")
+      encodes?)))
+
+(test
+  x64-mir-thread-block-load-encodings
+  (for [case
+    (array
+      (tuple (load-gs 8 mir_obj.mir-no-reg 0x28) "40, %r8" "654c8b042528000000")
+      (tuple (load-gs 1 1 0) "(%rcx), %rcx" "65488b09")
+      (tuple (load-gs 0 5 0) "(%rbp), %rax" "65488b4500")
+      (tuple (load-gs 0 12 0) "(%r12), %rax" "65498b0424")
+      (tuple (load-gs 9 13 -8) "-8(%r13), %r9" "654d8b4df8")
+      (tuple (load-gs 2 15 0x1000) "4096(%r15), %rdx" "65498b9700100000"))]
+    (let
+      [ins : mir_obj.MirInstr (tuple-ref case 0)]
+      [text : String (str_cat.str-cat "movq %gs:" (tuple-ref case 1))]
+      [code (mir_obj.mir-code-new)]
+      [hex : String ""]
+      (mir_obj.mir-encode-instr! (&mut code) (& ins))
+      (for [i (iterator.range 0 code.len)]
+        (let
+          [byte : i64 (cast (array-ref code.bytes i) : i64)]
+          (for [digit (array (shr byte 4) (bit-and byte 15))]
+            (set!
+              hex
+              (str_cat.str-cat
+                hex
+                (string.substring "0123456789abcdef" digit 1))))))
+      (test.assert-string-eq hex (tuple-ref case 2) (string.copy (& text)))
+      (test.assert-i64-eq
+        (mir_obj.mir-instr-bytes (& ins))
+        code.len
+        (string.copy (& text)))
+      (test.assert-string-eq
+        (mir_print.format-non-layout-instr (& ins) "sym" 0)
+        text
+        "text")
+      (test.assert-i64-eq (mir_obj.mir-instr-sym (& ins)) -1 "names a symbol")
+      (test.assert-false
+        (mir_obj.mir-thread-local? (& ins))
+        "takes the way of a thread-local variable")
+      (test.assert-true (and code.valid (emits? ins true)) "Win64")
+      (test.assert-false (emits? ins false) "ELF")))
+  ;; One field wrong at a time.
+  (for [field (iterator.range 0 8)]
+    (let
+      [ins : mir_obj.MirInstr (load-gs 1 1 0)]
+      (match field
+        [0 (set! ins.src1 (cast abi.compiler-reg-id-rsp : u8))]
+        [1 (set! ins.src1 (cast mir_obj.mir-rip-reg : u8))]
+        [2 (set! ins.src1 16)]
+        [3 (set! ins.src2 2)]
+        [4 (set! ins.scale 1)]
+        [5 (set! ins.width 4)]
+        [6 (set! ins.imm 0x80000000)]
+        [_ (set! ins.dst 16)])
+      (test.assert-false
+        (or (direct-valid? ins) (emits? ins true))
+        (string.int->string field))))
+  (for [flags (array (cast 0 : i64) 2 3 4 5 9)]
+    (let
+      [ins : mir_obj.MirInstr (load-gs 1 1 0)]
+      (set! ins.flags (cast flags : u8))
+      (test.assert-false
+        (or (direct-valid? ins) (emits? ins true))
+        "one value of flags"))))
+
 (test
   x64-mir-rep-stosq-and-atomic-encodings
   (let
@@ -392,6 +508,46 @@
       (& (array 0xf3 0x48 0xab 0 0 0 0 0))
       3
       "rep stosq")
+    ;; Every `cc` and width; 0 bytes is a refusal.
+    (for [cc (iterator.range 0 4)]
+      (for [width (array (cast 0 : i64) 1 2 4 8 16)]
+        (let
+          [ins
+            (mir_obj.MirInstr
+              (cast mir_obj.mir-op-rep-stosq : u8)
+              (cast width : u8)
+              (cast cc : u8)
+              0
+              0
+              0
+              0
+              0
+              0)]
+          [what
+            (str_cat.str-cat
+              "rep "
+              (string.int->string cc)
+              ", width "
+              (string.int->string width))]
+          [bytes : (Array i64 8)
+            (match (+ (* cc 100) width)
+              [(or 0 8) (array 0xf3 0x48 0xab 0 0 0 0 0)]
+              [1 (array 0xf3 0xaa 0 0 0 0 0 0)]
+              [101 (array 0xf3 0xa4 0 0 0 0 0 0)]
+              [108 (array 0xf3 0x48 0xa5 0 0 0 0 0)]
+              [201 (array 0xfd 0xf3 0xa4 0xfc 0 0 0 0)]
+              [_ (array 0 0 0 0 0 0 0 0)])]
+          [count : i64 0]
+          (while (!= (array-ref bytes count) 0)
+            (+= count 1))
+          (if (> count 0)
+            (bt-bytes-ok ins (& bytes) count what)
+            (begin
+              (test.assert-false (direct-valid? ins) (string.copy (& what)))
+              (test.assert-string-eq
+                (mir_print.format-non-layout-instr (& ins) "sym" 0)
+                ""
+                what))))))
     ;; cc 0: xchg (implicit lock)
     (bt-bytes-ok
       (mir_obj.MirInstr at 4 0 6 7 no-reg 0 0 0)
@@ -561,6 +717,22 @@
       (direct-valid?
         (mir_obj.MirInstr op 4 (cast mir_obj.mir-fp-bsr : u8) 0 1 no-reg 0 0 0))
       "bsrq rejects width 4")
+    (for [flags (iterator.range 1 256)]
+      (test.assert-true
+        (=
+          (direct-valid?
+            (mir_obj.MirInstr
+              op
+              4
+              (cast mir_obj.mir-fp-bsr : u8)
+              0
+              1
+              no-reg
+              0
+              (cast flags : u8)
+              0))
+          (= flags mir_obj.mir-fp-bsf-flag))
+        "bsf has one flag"))
     (test.assert-false
       (direct-valid?
         (mir_obj.MirInstr op 8 (cast mir_obj.mir-fp-cmps : u8) 0 1 no-reg 0 0 8))

@@ -78,9 +78,10 @@
   (mem i64)
   (bytes i64))
 
-;; By opcode; then the sub-ops of `sys`, `atomic` and `fp` by `cc`, whose own
-;; rows and those of the vector sub-ops say nothing.
-(define op-rows : (Array OpRow 95)
+;; By opcode; then the sub-ops of `sys` (to 7), `atomic` and `fp` by `cc`, whose
+;; own rows and those of the vector sub-ops say nothing; then the rows that
+;; `row-of` names.
+(define op-rows : (Array OpRow 97)
   (array
     (OpRow mo.mir-op-mov-rr wr rd no 0 0 (Keep) no 0)
     (OpRow mo.mir-op-mov-ri wr no no 0 0 (Zero) no 0)
@@ -145,7 +146,7 @@
     ;; The memory is the target's, not the return address's.
     (OpRow mo.mir-op-call-m no ad ad 0x10 0 (Spoil) rd 8)
     (OpRow mo.mir-op-sys no no no 0 0 (Keep) no 0)
-    ;; %rcx qwords at (%rdi).
+    ;; %rcx elements at (%rdi), for `mir-rep-stos`.
     (OpRow mo.mir-op-rep-stosq no no no 0x83 0x82 (Keep) wr -1)
     (OpRow mo.mir-op-atomic no no no 0 0 (Keep) no 0)
     (OpRow mo.mir-op-fp no no no 0 0 (Keep) no 0)
@@ -191,7 +192,15 @@
     (OpRow mo.mir-fp-vec-mem no no no 0 0 (Keep) no 0)
     ;; Clears bits 128 and up of all sixteen vector registers, which no field here
     ;; can say: no 256-bit value survives it.
-    (OpRow mo.mir-fp-vzeroupper no no no 0 0 (Keep) no 0)))
+    (OpRow mo.mir-fp-vzeroupper no no no 0 0 (Keep) no 0)
+    ;; `rep movs`, either way: %rcx elements from (%rsi) to (%rdi).
+    (OpRow mo.mir-rep-movs no no no 0xc2 0xc2 (Keep) rw -1)
+    ;; `src1` is an offset into the %gs segment, not an address.
+    (OpRow mo.mir-sys-load-gs wr rd no 0 0 (Keep) rd 8)))
+(define copy-row : i64
+  95)
+(define load-gs-row : i64
+  96)
 
 ;; The `flags` bits of `fp` sub-op `cc` that make its source memory, its address
 ;; in `src1` and `src2`: 0 if it has one form.
@@ -215,10 +224,15 @@
     [op : i64 (cast ins.op : i64)]
     [cc : i64 (cast ins.cc : i64)]
     (cond
-      [(or (< op mo.mir-op-sys) (= op mo.mir-op-rep-stosq)) op]
-      [(= op mo.mir-op-sys) (+ mo.mir-op-count cc)]
+      [(< op mo.mir-op-sys) op]
+      [(= op mo.mir-op-fp) (+ (+ mo.mir-op-count 12) cc)]
       [(= op mo.mir-op-atomic) (+ (+ mo.mir-op-count 8) cc)]
-      [else (+ (+ mo.mir-op-count 12) cc)])))
+      [(= op mo.mir-op-sys)
+        (if (= cc mo.mir-sys-load-gs)
+          load-gs-row
+          (+ mo.mir-op-count cc))]
+      [(= cc mo.mir-rep-stos) op]
+      [else copy-row])))
 
 ;; Whether `ins`, an `fp` sub-op, has its memory form where there are two.
 (define (memory-form? [ins : (& mo.MirInstr)]) : bool
@@ -488,8 +502,9 @@
     (cast ins.src2 : i64)))
 
 ;; Whether `ins` reads (`rd`), writes (`wr`) or updates (`rw`) memory: its operand,
-;; a global's cell, the stack, the arena variable, or for `rep stosq` and
-;; `vmaskmovdqu` what %rdi points to. `call-m` reports the read of its target, not
+;; a global's cell, the stack, the arena variable, a word of the thread
+;; block, or for `rep stos`, `rep movs` and `vmaskmovdqu` what %rdi and %rsi point
+;; to. `call-m` reports the read of its target, not
 ;; the push of the return address. The words through which a shared object finds
 ;; a symbol are left out: only the loader writes them.
 (define (mir-instr-mem-access [ins : (& mo.MirInstr)]) : i64

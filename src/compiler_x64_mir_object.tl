@@ -178,7 +178,8 @@
 (define mir-op-jmp-r : i64
   43)
 
-;; Define symbol `imm` at this point of the instruction stream.
+;; Define symbol `imm` at this point of the instruction stream. A function that
+;; keeps its shape may have one whose name is no `.L` one: see `mir-second-entry`.
 (define mir-op-label : i64
   44)
 
@@ -239,13 +240,28 @@
 ;; = load and store of the current arena (`mir-emit-tls-arena!`). On ELF, 5 loads
 ;; a thread-local variable into `dst`, 6 stores `src2` in it and 7 takes its
 ;; address in `dst`; `src1` is `mir-rip-reg`, `imm` names the variable and has no
-;; offset.
+;; offset. On Win64, `mir-sys-load-gs` loads `%gs:imm(src1)`, a word of the thread
+;; block, into `dst`; `src1` is a register that holds an offset into the block, or
+;; absent, and `flags` is 1, as in `mir-emit-tls-arena!`.
 (define mir-op-sys : i64
   59)
+(define mir-sys-load-gs : i64
+  8)
 
-;; `rep stosq`: fills %rcx qwords at (%rdi) with %rax; writes %rcx and %rdi.
+;; `rep stosq`, and by `cc` the other string instructions. Each works on %rcx
+;; elements of `width` bytes, 1 or 8, and leaves %rcx 0 and the pointers past the
+;; last element. `mir-rep-stos` (0 for the width means 8) fills (%rdi) with %rax;
+;; `mir-rep-movs` copies (%rsi) to (%rdi). `mir-rep-movs-down` copies bytes from
+;; the last to the first: `std`, `rep movsb`, `cld`, so the direction flag is
+;; clear between any two MIR instructions, as the ABI has it.
 (define mir-op-rep-stosq : i64
   60)
+(define mir-rep-stos : i64
+  0)
+(define mir-rep-movs : i64
+  1)
+(define mir-rep-movs-down : i64
+  2)
 
 ;; Atomic memory-destination RMW at `width` (4 or 8) on `disp(src1,src2,scale)`
 ;; with register operand `dst`; cc: 0 = xchg (implicit lock), 1 = lock add,
@@ -296,8 +312,12 @@
   13)
 (define mir-fp-cmps : i64
   14)
+
+;; `bsrq`, or `bsfq` and `bsfl` with `mir-fp-bsf-flag`, of a general register.
 (define mir-fp-bsr : i64
   15)
+(define mir-fp-bsf-flag : i64
+  1)
 (define mir-fp-bts-ri : i64
   16)
 
@@ -2157,6 +2177,31 @@
             (<= d 57)
             (= (ptr-read (ptr-offset data (- end 2))) 58)))))))
 
+;; The symbol, an index in `syms`, by which others enter `fu` at a `mir-op-label`
+;; that starts one of its blocks, or -1. It is as global as the function's own. Only
+;; what the backend writes itself has one (`keep-shape?`).
+(define (mir-second-entry
+  [fu : (& MirFunctionUnit)]
+  [blocks : (& mir_i64s.Vec)]
+  [instrs : (& mir_instrs.Vec)]
+  [syms : (& mir_strings.Vec)]) : i64
+  (when
+    fu.keep-shape?
+    (for [b (iterator.range fu.block-start (+ fu.block-start fu.block-count))]
+      (let
+        [k : i64 (array-ref blocks.slots b)]
+        (when
+          (and
+            (< k (+ fu.instr-start fu.instr-len))
+            (= (cast (array-ref instrs.slots k).op : i64) mir-op-label)
+            (not
+              (string.is-string-prefix-at
+                (& (array-ref syms.slots (array-ref instrs.slots k).imm))
+                ".L"
+                0)))
+          (return (array-ref instrs.slots k).imm)))))
+  -1)
+
 (define (mir-prune-index-hash!
   [h : i64]
   [node : i64]
@@ -2181,6 +2226,7 @@
     (unsafe
       (let
         [units : mir_fn_units.Vec (deref ptr).fn-units]
+        [blocks : mir_i64s.Vec (deref ptr).fn-block-starts]
         [instrs : mir_instrs.Vec (deref ptr).fn-instrs]
         [syms : mir_strings.Vec (deref ptr).fn-syms]
         [rows : mir_rows.Vec (deref ptr).fn-rows]
@@ -2258,6 +2304,17 @@
                     (&mut labels)
                     (&mut owners)
                     (&mut next))
+                  (let
+                    [entry : i64
+                      (mir-second-entry fu (& blocks) (& instrs) (& syms))]
+                    (when
+                      (>= entry 0)
+                      (mir-prune-index-hash!
+                        (mir-prune-sym-hash (& (array-ref syms.slots entry)))
+                        i
+                        (&mut labels)
+                        (&mut owners)
+                        (&mut next))))
                   (when
                     (or
                       (string.eq (& fu.symbol) "tl_oob_abort_at")
@@ -3410,8 +3467,19 @@
             (mir-code-field! c imm 1 false))
           (set! c.valid false))]
       [(= cc mir-fp-bsr)
-        (if (and (= width 8) (= flags 0))
-          (mir-code-pfx-rr! c 0 true 1 0xbd dst src1)
+        (if (or
+          (and (= width 8) (= flags 0))
+          (and w48? (= flags mir-fp-bsf-flag)))
+          (mir-code-pfx-rr!
+            c
+            0
+            (= width 8)
+            1
+            (if (= flags 0)
+              0xbd
+              0xbc)
+            dst
+            src1)
           (set! c.valid false))]
       [(= cc mir-fp-bts-ri)
         (if (and (= width 8) (= flags 0) (>= imm 0) (<= imm 63))
@@ -3581,6 +3649,72 @@
   (if (= width 1)
     0
     1))
+
+;; Whether `mir-sys-load-gs` has only the fields it takes. %rsp holds no offset
+;; into the thread block.
+(define (mir-load-gs-valid? [ins : (& MirInstr)]) : bool
+  (let
+    [offset : i64 (cast ins.src1 : i64)]
+    (and
+      (= (cast ins.width : i64) 8)
+      (= (cast ins.flags : i64) 1)
+      (<= (cast ins.dst : i64) 15)
+      (or
+        (= offset mir-no-reg)
+        (and (<= offset 15) (!= offset abi.compiler-reg-id-rsp)))
+      (= (cast ins.src2 : i64) mir-no-reg)
+      (= (cast ins.scale : i64) 0)
+      (enc.signed-fit? ins.imm 4))))
+
+;; `movq %gs:imm(src1), dst`.
+(define (mir-code-load-gs! [c : (&mut MirCode)] [ins : (& MirInstr)]) : unit
+  (let
+    [base : i64 (cast ins.src1 : i64)]
+    (unless (mir-load-gs-valid? ins) (set! c.valid false))
+    (mir-code-byte! c 0x65)
+    (if (= base mir-no-reg)
+      (begin
+        ;; No base and no index: an absolute displacement.
+        (mir-code-op! c 8 (* 4 (mir-reg-bit (cast ins.dst : i64))) false 0 0x8b)
+        (mir-code-byte! c (+ 0x04 (* (bit-and (cast ins.dst : i64) 7) 8)))
+        (mir-code-byte! c 0x25)
+        (mir-code-field! c ins.imm 4 true))
+      (mir-code-mem!
+        c
+        8
+        0
+        0x8b
+        (cast ins.dst : i64)
+        false
+        base
+        mir-no-reg
+        0
+        ins.imm))))
+
+;; The string instruction `cc` on elements of `width` bytes.
+(define (mir-code-rep! [c : (&mut MirCode)] [cc : i64] [width : i64]) : unit
+  (let
+    [quads? : bool (or (= width 8) (and (= width 0) (= cc mir-rep-stos)))]
+    [down? : bool (= cc mir-rep-movs-down)]
+    (when
+      (or
+        (> cc mir-rep-movs-down)
+        (not (or quads? (= width 1)))
+        (and down? quads?))
+      (set! c.valid false))
+    (when down? (mir-code-byte! c 0xfd))
+    (mir-code-byte! c 0xf3)
+    (when quads? (mir-code-byte! c 0x48))
+    (mir-code-byte!
+      c
+      (+
+        (if (= cc mir-rep-stos)
+          0xaa
+          0xa4)
+        (if quads?
+          1
+          0)))
+    (when down? (mir-code-byte! c 0xfc))))
 
 ;; Encode every non-branch MIR opcode; anything else leaves `c` invalid.
 (define (mir-encode-instr! [c : (&mut MirCode)] [ins : (& MirInstr)]) : unit
@@ -3811,11 +3945,9 @@
             (mir-code-byte! c 0x0f)
             (mir-code-byte! c 0x01)
             (mir-code-byte! c 0xd0)]
+          [(= cc mir-sys-load-gs) (mir-code-load-gs! c ins)]
           [else (set! c.valid false)])]
-      [(= opcode mir-op-rep-stosq)
-        (mir-code-byte! c 0xf3)
-        (mir-code-byte! c 0x48)
-        (mir-code-byte! c 0xab)]
+      [(= opcode mir-op-rep-stosq) (mir-code-rep! c cc width)]
       [(= opcode mir-op-atomic)
         (if (and (or (= width 4) (= width 8)) (<= cc 3))
           (cond
@@ -4036,7 +4168,7 @@
           (= opcode mir-op-jmp-sym)
           (= opcode mir-op-call-helper))
         5]
-      [(and (= opcode mir-op-sys) (> (cast ins.cc : i64) 2))
+      [(and (= opcode mir-op-sys) (mir-thread-local? ins))
         (+
           (mir-codes-length (& (mir-tls-code ins)))
           (cond
@@ -4062,6 +4194,14 @@
 ;; Local label `k` (rebased to a unit-wide label count at commit).
 (define (mir-local-name [k : i64]) : String
   (str_cat.str-cat ".Lmir_l" (string.int->string k)))
+
+;; Whether `ins` loads, stores or addresses a thread-local variable, the current
+;; arena's among them: `mir-tls-code` encodes it.
+(define (mir-thread-local? [ins : (& MirInstr)]) : bool
+  (and
+    (= (cast ins.op : i64) mir-op-sys)
+    (> (cast ins.cc : i64) 2)
+    (< (cast ins.cc : i64) mir-sys-load-gs)))
 
 ;; The bytes of one or two machine instructions.
 (define (mir-codes-length [codes : (& (Tuple MirCode MirCode))]) : i64
@@ -4289,12 +4429,16 @@
   (let
     [opcode : i64 (cast ins.op : i64)]
     (cond
+      ;; The opcode first: this runs for every instruction.
+      [(and (= opcode mir-op-sys) (mir-thread-local? ins))
+        (if (< (cast ins.cc : i64) 5)
+          (mir-emit-tls-arena! image ins)
+          (mir-emit-tls-symbol! image ins fn-syms))]
       [(and
           (= opcode mir-op-sys)
-          (or (= (cast ins.cc : i64) 3) (= (cast ins.cc : i64) 4)))
-        (mir-emit-tls-arena! image ins)]
-      [(and (= opcode mir-op-sys) (> (cast ins.cc : i64) 4))
-        (mir-emit-tls-symbol! image ins fn-syms)]
+          (= (cast ins.cc : i64) mir-sys-load-gs)
+          (not image.coff))
+        (Err "mir: %gs load outside Win64")]
       [(= opcode mir-op-jmp)
         (asm.emit-branch-direct! image 0xeb (array-ref block-labels ins.imm))]
       [(= opcode mir-op-label)
@@ -5014,6 +5158,35 @@
       (+= i 1))
     (+ push-bytes sub-bytes)))
 
+;; Give the symbol of a second entry, if `fn-unit` has one, its type and binding.
+(define (mir-declare-second-entry!
+  [image : (&mut asm.Image)]
+  [object-unit : (& u MirObjectUnit)]
+  [fn-unit : (& MirFunctionUnit)]) : asm.Status
+  (let
+    [entry : i64
+      (mir-second-entry
+        fn-unit
+        (& object-unit.fn-block-starts)
+        (& object-unit.fn-instrs)
+        (& object-unit.fn-syms))]
+    (when
+      (>= entry 0)
+      (let
+        [id : i64
+          (sym.named!
+            (&mut image.table)
+            (& (array-ref object-unit.fn-syms.slots entry)))]
+        (when (< id 0) (return (Err "invalid second function entry")))
+        (unless
+          fn-unit.local?
+          (sym.set-symbol-global! (&mut image.table) id)
+          (when
+            (and (not image.coff) object-unit.shared-object)
+            (set! (array-ref image.table.entries.slots id).visibility 2)))
+        (unless image.coff (sym.set-symbol-type! (&mut image.table) id 2))))
+    (Ok unit)))
+
 (define (mir-emit-function!
   [image : (&mut asm.Image)]
   [debug : (&mut dbg.Debug)]
@@ -5069,6 +5242,9 @@
           (set! (array-ref image.table.entries.slots fid).visibility 2))
         (unless image.coff (sym.set-symbol-type! (&mut image.table) fid 2))
         (set! (array-ref fold-ids fi-pos) fid)))
+    (when
+      fn-unit.keep-shape?
+      (try (mir-declare-second-entry! image object-unit fn-unit)))
     (when
       (> (string.string-length (& fn-unit.entry)) 0)
       (let

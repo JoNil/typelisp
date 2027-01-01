@@ -297,6 +297,38 @@
     (push-op! (&mut b) mir_obj.mir-op-sys 0 1 0 0 0 0 0 0)
     (push-op! (&mut b) mir_obj.mir-op-sys 0 2 0 0 0 0 0 0)
     (push-op! (&mut b) mir_obj.mir-op-rep-stosq 0 0 0 0 0 0 0 0)
+    (for [form
+      (array
+        (array mir_obj.mir-rep-stos 1)
+        (array mir_obj.mir-rep-stos 8)
+        (array mir_obj.mir-rep-movs 1)
+        (array mir_obj.mir-rep-movs 8)
+        (array mir_obj.mir-rep-movs-down 1))]
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-rep-stosq
+        (array-ref form 1)
+        (array-ref form 0)
+        0
+        0
+        0
+        0
+        0
+        0))
+    (when
+      coff
+      (for [offset (array no-reg 1 5 12 13)]
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-sys
+          8
+          mir_obj.mir-sys-load-gs
+          8
+          offset
+          no-reg
+          0
+          1
+          0x28)))
     (for [cc (iterator.range 0 4)]
       (push-op! (&mut b) mir_obj.mir-op-atomic 4 cc 6 7 no-reg 0 0 0)
       (push-op! (&mut b) mir_obj.mir-op-atomic 8 cc 8 9 no-reg 0 0 16))
@@ -341,6 +373,36 @@
     [coff-unit (build-all-opcodes-unit true)]
     (assert-roundtrip-identical! (& elf-unit) false "all-opcodes-elf")
     (assert-roundtrip-identical! (& coff-unit) false "all-opcodes-coff")))
+
+;; Others enter a function that keeps its shape at a label of its body, too: as
+;; global as the function's own.
+(test
+  mir-print-second-entry-parity
+  (for [variant (iterator.range 0 3)]
+    (let
+      [coff? : bool (= variant 1)]
+      [shared? : bool (= variant 2)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [second : i64 (mir_obj.mir-fn-builder-intern-sym! (&mut b) "second")]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-label 0 0 0 0 0 0 0 second)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (set! b.keep-shape? true)
+      (mir_obj.mir-fn-builder-commit! sink "first" false false 1 (& b))
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [_ (set! u.shared-object shared?)]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains (& printed) ".globl second\n")
+          "a second entry is global")
+        (test.assert-true
+          (= (string.contains (& printed) ".hidden second\n") shared?)
+          "and hidden in a shared object")
+        (assert-roundtrip-identical! (& u) false "second-entry")))))
 
 (define (build-fold-and-entry-unit [coff : bool]) : mir_obj.MirObjectUnit
   (let
@@ -2229,6 +2291,18 @@
       (push-op! (&mut b) mir_obj.mir-op-fp 4 mir_obj.mir-fp-minmax 3 1 0 0 1 0)
       (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-cmps 2 0 0 0 0 1)
       (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-bsr 0 8 0 0 0 0)
+      (for [width (array (cast 4 : i64) 8)]
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-fp
+          width
+          mir_obj.mir-fp-bsr
+          0
+          8
+          0
+          0
+          mir_obj.mir-fp-bsf-flag
+          0))
       (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-bts-ri 0 0 0 0 0 63)
       (push-op!
         (&mut b)
@@ -2265,6 +2339,11 @@
         (test.assert-true
           (string.contains (& printed) "    bsrq %r8, %rax\n")
           "bsrq prints")
+        (test.assert-true
+          (string.contains
+            (& printed)
+            "    bsfl %r8d, %eax\n    bsfq %r8, %rax\n")
+          "bsfl and bsfq print")
         (test.assert-true
           (string.contains (& printed) "    btsq $63, %rax\n")
           "btsq prints")
