@@ -20967,7 +20967,7 @@
         (__tl_make-array tli.TliDispatchDecl 0)
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
-        -1
+        (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
@@ -21014,7 +21014,7 @@
         (__tl_make-array tli.TliDispatchDecl 0)
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
-        -1
+        (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
@@ -24181,7 +24181,7 @@
     (__tl_make-array tli.TliDispatchDecl 0)
     (__tl_make-array tli.TliType 0)
     (__tl_make-array (__tl_dyn-array i64) 0)
-    -1
+    (__tl_make-array i64 0)
     (__tl_make-array i64 0)
     (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
     (__tl_make-array tli.TliGeneratedRow 0)

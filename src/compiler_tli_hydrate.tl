@@ -1222,7 +1222,7 @@
   (arena-call-sets archive_symbols_vec.Vec)
   ;; The `arena-call-sets` slot of row 0 of the record being projected.
   (arena-call-set-base i64)
-  ;; The slot of each projected record's `assumed-call-set`.
+  ;; Every projected record's `assumed-calls`, rows as `arena-call-sets` slots.
   (arena-assumed tli_i64_vec.Vec)
   ;; Every projected record's `borrowed-calls`, as slots of the facts' sets.
   (borrowed-calls tli_i64_vec.Vec)
@@ -1390,21 +1390,6 @@
   [facts : (& facts TliHydratedFacts)]
   [slot : i64]) : (& facts (__tl_dyn-array i64))
   (& (array-ref facts.arena-call-sets.slots slot)))
-
-;; Whether the assumed call set in `slot` stands for any function value: it
-;; names the type `unit` (`TliModuleRecord.assumed-call-set`).
-(define (tli-hydrated-facts-assumes-any?
-  [facts : (& TliHydratedFacts)]
-  [slot : i64]) : bool
-  (let
-    [calls (tli-hydrated-facts-arena-call-set facts slot)]
-    (for [entry (iterator.range 0 (array-length (deref calls)))]
-      (match (tli-hydrated-facts-arena-call-type
-        facts
-        (array-ref (deref calls) entry))
-        [(tli.TliType.Unit) (return true)]
-        [_ unit]))
-    false))
 
 (define (tli-hydrated-facts-arena-call-type
   [facts : (& facts TliHydratedFacts)]
@@ -3012,11 +2997,14 @@
         (for [k (iterator.range 0 (array-length out))]
           (set! (array-ref out k) (+ type-base (array-ref (deref set) k))))
         (archive_symbols_vec.push-ref! (&mut facts.arena-call-sets) out)))
-    (when
-      (>= record.assumed-call-set 0)
+    (for [i (iterator.range 0 (array-length record.assumed-calls))]
       (tli_i64_vec.push-ref!
         (&mut facts.arena-assumed)
-        (+ facts.arena-call-set-base record.assumed-call-set)))
+        (+
+          (array-ref record.assumed-calls i)
+          (if (= (% i 2) 0)
+            facts.arena-call-set-base
+            0))))
     (set! facts.write-set-base facts.write-sets.len)
     (for [i (iterator.range 0 (array-length record.global-write-sets))]
       (let
