@@ -3,7 +3,6 @@
 (import compiler_abi as abi)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
-(import compiler_backend_program_data as be_data)
 (import compiler_ir_types as ir_types)
 (import compiler_object_archive as archive)
 (import compiler_x64_mir_debug as mir_dbg)
@@ -1041,6 +1040,7 @@
         0
         0)
       (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (set! b.local? true)
       (mir_obj.mir-fn-builder-commit! sink "__tl$c_entry" false false 1 (& b)))
     (let
       [b (mir_obj.mir-fn-builder-new)]
@@ -1091,6 +1091,7 @@
       (set! b.debug-fn df-idx)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (set! b.local? true)
       (mir_obj.mir-fn-builder-commit! sink "__tl$c_entry" false false 1 (& b)))
     (let
       [b (mir_obj.mir-fn-builder-new)]
@@ -1992,8 +1993,9 @@
       (mir_obj.mir-fn-builder-commit! sink "dso_fault" fn-sec? false 1 (& b))
       (let
         [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
-        [so-asm (mir_print.mir-object-unit-print-asm-with-mode (& u) true)]
         [exe-asm (mir_print.mir-object-unit-print-asm (& u))]
+        [_shared : unit (set! u.shared-object true)]
+        [so-asm (mir_print.mir-object-unit-print-asm (& u))]
         (test.assert-true
           (string.contains
             (& so-asm)
@@ -2009,7 +2011,8 @@
           "shared-object printer keeps read-only backtrace string section")
         (test.assert-true
           (string.contains (& exe-asm) "tl_backtrace_map_data")
-          "executable printer keeps tl_backtrace_map_data")))))
+          "executable printer keeps tl_backtrace_map_data")
+        (assert-roundtrip-identical! (& u) false "shared-object-backtrace")))))
 
 (test
   mir-print-int-literal-pool-roundtrip-parity
@@ -2350,7 +2353,7 @@
             "cmp-mr-reg-mem-elf"))))))
 
 (test
-  mir-print-tls-current-arena-roundtrip-and-shared-object
+  mir-print-tls-current-arena-roundtrip
   (for [c (iterator.range 0 2)]
     (let
       [coff? : bool (= c 1)]
@@ -2413,32 +2416,104 @@
               (string.contains
                 (& printed)
                 "    leaq __tl_null_arena(%rip), %r11\n    testq %rdi, %rdi\n    cmovzq %r11, %rdi\n    movq %rdi, %fs:tl_current_arena@tpoff\n")
-              "Linux TLS store prints exact @tpoff external-runtime sequence")
-            (match (be_data.compiler-backend-shared-object-assembly
-              (string.copy (& printed)))
-              [(Ok so-buf)
-                (let
-                  [so-asm : String (text_buf.render so-buf)]
-                  (test.assert-true
-                    (string.contains
-                      (& so-asm)
-                      "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %fs:(%rax), %rax\n")
-                    "shared-object rewrites MIR TLS load to initial-exec @gottpoff")
-                  (test.assert-true
-                    (string.contains
-                      (& so-asm)
-                      "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n")
-                    "shared-object rewrites MIR TLS store to initial-exec @gottpoff")
-                  (test.assert-true
-                    (not (string.contains (& so-asm) "@tpoff"))
-                    "shared-object leaves no local-exec @tpoff"))]
-              [(Err _)
-                (test.assert-true
-                  false
-                  "shared-object rewrite of MIR TLS sequence must succeed")])))
+              "Linux TLS store prints exact @tpoff external-runtime sequence")))
         (assert-roundtrip-identical!
           (& u)
           false
           (if coff?
             "tls-arena-coff"
             "tls-arena-elf"))))))
+
+;; The access to a thread-local by name, whose registers need every prefix.
+(define (tls-unit [coff : bool] [offset : i64]) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new coff false)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [no-reg : i64 mir_obj.mir-no-reg]
+    [name : i64 (mir_obj.mir-fn-builder-intern-sym! (&mut b) "tl_tls_var")]
+    [imm : i64 (+ (shl (+ name 1) 32) offset)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (for [reg (array (cast 0 : i64) 3 4 5 9 12 13)]
+      (for [access
+        (array
+          (array (cast 5 : i64) reg no-reg)
+          (array 6 no-reg reg)
+          (array 7 reg no-reg))]
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-sys
+          8
+          (array-ref access 0)
+          (array-ref access 1)
+          mir_obj.mir-rip-reg
+          (array-ref access 2)
+          0
+          0
+          imm)))
+    (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+    (mir_obj.mir-fn-builder-commit! sink "tls_access" false false 16 (& b))
+    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
+
+(test
+  mir-print-thread-local-symbol-parity
+  (assert-roundtrip-identical! (& (tls-unit false 0)) false "tls-symbol")
+  ;; An offset and a COFF object have no such form.
+  (for [bad (array (tls-unit false 8) (tls-unit true 0))]
+    (match (mir_obj.mir-object-unit-assemble (& bad) false)
+      [(Ok _) (test.assert-true false "takes no such access")]
+      [(Err _) unit])))
+
+(test
+  mir-print-weak-symbol-and-init-array-parity
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [cell (mir_obj.mir-data-sink-begin-unit sink)]
+    (mir_obj.mir-data-sink-push-align! sink 8)
+    (mir_obj.mir-data-sink-push-weak! sink "weak_cell")
+    (mir_obj.mir-data-sink-push-label! sink "weak_cell")
+    (mir_obj.mir-data-sink-push-zero! sink 8)
+    (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Data)) 0 cell)
+    (let
+      [slot (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-word-symbol! sink "weak_cell" 0 8)
+      (mir_obj.mir-data-sink-end-unit!
+        sink
+        (& (mir_obj.MirSectionSpec.Named ".init_array.00101" 14 3 ""))
+        0
+        slot))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [printed (mir_print.mir-object-unit-print-asm (& u))]
+      (test.assert-true
+        (string.contains (& printed) ".weak weak_cell\n")
+        "weak")
+      (test.assert-true
+        (string.contains
+          (& printed)
+          ".section .init_array.00101,\"aw\",@init_array\n")
+        "section type")
+      (assert-roundtrip-identical! (& u) false "weak-init-array"))))
+
+(test
+  mir-merge-tails-leaves-kept-shape
+  ;; Two blocks with one tail merge, but not where the function keeps its shape.
+  (for [keep? (array false true)]
+    (let
+      [sink (mir_obj.mir-data-sink-new false false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-cmp-ri 8 0 0 7 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-jcc 0 4 0 0 0 0 0 2)
+      (for [arm (iterator.range 0 2)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 (+ 10 arm))
+        (for [reg (array (cast 1 : i64) 2 6 8 9)]
+          (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 reg 0 0 0 0 0x12345678))
+        (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0))
+      (set! b.keep-shape? keep?)
+      (mir_obj.mir-fn-builder-commit! sink "two_tails" false false 16 (& b))
+      (mir_shrink.merge-tails! sink.address true true)
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        (test.assert-bool-eq (> u.fn-tail.len 0) (not keep?) "tails merge")))))

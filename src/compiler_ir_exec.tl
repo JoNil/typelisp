@@ -1607,7 +1607,7 @@
         indirect
         (& payload.callee)
         (& payload.args)
-        (type-code x (& payload.ty))
+        (type-code x (& (ir.compiler-ir-c-call-result payload)))
         -1)]
     [(or (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _))
       (unsupported! x -1 "C aggregate result")]
@@ -3828,12 +3828,16 @@
                 (array-ref x.obj-size v))]
             [else (set! (array-ref x.obj-kind slot) obj-input)]))])))
 
-(define (signature-params [x : (& Exec)] [list : i64]) : (__tl_dyn-array i64)
+(define (type-codes [x : (& Exec)] [list : (& ast.AstTypeList)]) : (__tl_dyn-array
+    i64)
   (let
-    [n (ast.ast-type-list-store-len x.bases list)]
-    [out (words n)]
-    (for [i (iterator.range 0 n)]
-      (set! (array-ref out i) (listed-type x list i)))
+    [out (words list.len)]
+    (for [i (iterator.range 0 list.len)]
+      (set!
+        (array-ref out i)
+        (type-code
+          x
+          (& (ast.ast-type-segment-bases-get x.bases (array-ref list.slots i))))))
     out))
 
 ;; One argument of the callee points at the memory for its result.
@@ -3889,7 +3893,7 @@
           (imap.insert-ref! (&mut x.form-index) name i))]))
   (for [i (iterator.range 0 externs.len)]
     (match (& (array-ref externs.slots i))
-      [(Extern name _ _ ty _ symbol _ _ result-storage _ storage _)
+      [(Extern name _ _ ty abi symbol _ _ result-storage _ storage _)
         (imap.insert-ref! (&mut x.links) name symbol)
         (match ty
           [(Func params result)
@@ -3902,7 +3906,17 @@
                     (type-code
                       x
                       (& (ast.ast-type-segment-bases-get x.bases result))))]
-                (set! callee.params (signature-params x params))
+                ;; What a call passes: the pointer to a result in memory is listed too.
+                (set!
+                  callee.params
+                  (type-codes
+                    x
+                    (&
+                      (ir.compiler-ir-extern-passed-types
+                        x.bases
+                        (ast.ast-type-list-from-store x.bases params)
+                        (& abi)
+                        (& result-storage)))))
                 (match result-storage
                   [(Some storage) (note-output! x (&mut callee) storage)]
                   [(None) unit])

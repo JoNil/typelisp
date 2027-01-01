@@ -2826,8 +2826,8 @@
                             (or
                               (> (lower-test-instr-copy-mov-count (& instr)) 0)
                               (> (lower-test-instr-load-count (& instr)) 0)
-                              (match (ir.compiler-ir-instr-effect (& instr))
-                                [(Pure)
+                              (match (ir.compiler-ir-instr-mem-access (& instr))
+                                [(None)
                                   (lower-test-captured-use?
                                     (& instr)
                                     (& captured))]
@@ -5024,7 +5024,7 @@
                                   ok?
                                   (compiler-lower-never-call-args-ok?
                                     (& payload.args)
-                                    (deref (& payload.ty)))))]
+                                    (ir.compiler-ir-c-call-result payload))))]
                             [_ unit])
                           (set! i (+ i 1)))))])
                 (set! b (+ b 1))))
@@ -6440,6 +6440,47 @@
             (lower-test-instr-seq-count instrs (Load))
             (lower-test-blocks-label-load-count rest want-label))])]))
 
+(define (lower-test-blocks-branch-to-count
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
+  [want-label : String]) : i64
+  (match blocks
+    [(slice) 0]
+    [(slice block & rest)
+      (match block
+        [(Block _ instrs)
+          (let
+            [count : i64
+              (lower-test-blocks-branch-to-count rest (string.copy want-label))]
+            (for [index (iterator.range 0 instrs.len)]
+              (match (& (array-ref instrs.slots index))
+                [(Branch _ target _)
+                  (when
+                    (string.eq (ir.compiler-ir-label-text target) want-label)
+                    (+= count 1))]
+                [_ unit]))
+            count)])]))
+
+(define (lower-test-blocks-label-limit-count
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
+  [want-label : String]
+  [var : i64]
+  [limit : i64]) : i64
+  (match blocks
+    [(slice) (- 0 1)]
+    [(slice block & rest)
+      (match block
+        [(Block label instrs)
+          (if (string.eq (ir.compiler-ir-label-text label) want-label)
+            (let
+              [count : i64 0]
+              (for [index (iterator.range 0 instrs.len)]
+                (match (& (array-ref instrs.slots index))
+                  [(BinOp _ (Le) (Var tested) (I64 bound) _)
+                    (when (and (= tested var) (= bound limit)) (+= count 1))]
+                  [_ unit]))
+              count)
+            (lower-test-blocks-label-limit-count rest want-label var limit))])]))
+
 (define (lower-test-blocks-pack-shape-count
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [pools : (& pools ast.AstNodePoolContext)]) : i64
@@ -6693,6 +6734,25 @@
             (ir.compiler-ir-block-list-view blocks)
             want-label)])]))
 
+;; How often block `want-label` tests that variable `var` is at most `limit`.
+;; -1: there is no such function or block.
+(define (lower-test-function-label-limit-count
+  [funcs : (& funcs ir.CompilerIrFunctionSeq)]
+  [name : String]
+  [want-label : String]
+  [var : i64]
+  [limit : i64]) : i64
+  (match (lower-test-function-seq-find funcs name)
+    [(No) (- 0 1)]
+    [(Some func)
+      (match func
+        [(Function _ _ _ _ blocks _ _)
+          (lower-test-blocks-label-limit-count
+            (ir.compiler-ir-block-list-view blocks)
+            want-label
+            var
+            limit)])]))
+
 (define (lower-test-function-pack-shape-count
   [funcs : (& funcs ir.CompilerIrFunctionSeq)]
   [name : String]
@@ -6705,6 +6765,21 @@
           (lower-test-blocks-pack-shape-count
             (ir.compiler-ir-block-list-view blocks)
             pools)])]))
+
+;; How many branches of function NAME go to block `want-label` on true. -1: there is no
+;; such function.
+(define (lower-test-function-branch-to-count
+  [funcs : (& funcs ir.CompilerIrFunctionSeq)]
+  [name : String]
+  [want-label : String]) : i64
+  (match (lower-test-function-seq-find funcs name)
+    [(No) (- 0 1)]
+    [(Some func)
+      (match func
+        [(Function _ _ _ _ blocks _ _)
+          (lower-test-blocks-branch-to-count
+            (ir.compiler-ir-block-list-view blocks)
+            want-label)])]))
 
 (define (lower-test-functions-call-count
   [funcs : (& funcs ir.CompilerIrFunctionSeq)]
@@ -10860,7 +10935,7 @@
   "(define (fill [a : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (set! (array-ref out i) (+ (array-ref a (+ i 1)) 1))))")
+    (set! (array-ref out i) (% (array-ref a i) 3))))")
 
 (define (compiler-lower-spmd-numeric-i64-division-source) : String
   "(define (fill [a : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit
@@ -11091,8 +11166,7 @@
   [mode : lower.CompilerLowerMode]
   [backend : String]) : bool
   (and
-    ;; Both directions of every representation-changing 32-bit row, and a
-    ;; same-width signedness change, which has no checked classification.
+    ;; Both directions of every representation-changing 32-bit row.
     (compiler-lower-masked-cast-rejected?
       "i32"
       "f32"
@@ -11113,8 +11187,11 @@
       "u32"
       mode
       (string.copy backend))
-    (compiler-lower-masked-cast-rejected? "i32" "u32" mode backend)
-    ;; An identity cast and a casted literal still lower as masked vectors.
+    ;; A same-width signedness change, an identity cast and a casted literal
+    ;; lower as masked vectors.
+    (compiler-lower-masked-cast-vectorized?
+      (compiler-lower-masked-cast-value-source "i32" "u32")
+      mode)
     (compiler-lower-masked-cast-vectorized?
       (compiler-lower-masked-cast-value-source "i32" "i32")
       mode)
@@ -11323,6 +11400,8 @@
     true
     true))
 
+;; The gang and its masked tail share the splat of a uniform, so the WANT-SHAPES vector
+;; instructions of both are odd with one uniform.
 (define (compiler-lower-avx2-foreach-uniform-source-shape-ok?
   [src : String]
   [elem-ty : ast.AstType]
@@ -11356,7 +11435,7 @@
           (= pred-load-count want-loads)
           (= pred-store-count 1)
           (= tail-mask-count 1)
-          (= shape-count (* want-shapes 2))
+          (= shape-count want-shapes)
           (> tail-store-count 0)))]
     [_ false]))
 
@@ -11368,77 +11447,77 @@
       4
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-i32-source)
       (I32)
       8
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u64-source)
       (U64)
       4
       2
       3
-      8)
+      14)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u32-source)
       (U32)
       8
       2
       3
-      8)
+      14)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-i16-source)
       (I16)
       16
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u16-source)
       (U16)
       16
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-f64-source)
       (F64)
       4
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-f32-source)
       (F32)
       8
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-i8-source)
       (I8)
       32
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u8-source)
       (U8)
       32
       2
       2
-      6)
+      11)
     (compiler-lower-avx2-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-zip-uniform-source)
       (I64)
       4
       3
       3
-      8)))
+      15)))
 
 ;; Three bodies: the vector gang (splat, store), the predicated tail (mask,
 ;; splat, predicated store) and the gang tail, which stages its lanes and stores
@@ -11635,7 +11714,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-i32-source)
       (I32)
@@ -11643,7 +11722,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u64-source)
       (U64)
@@ -11651,7 +11730,7 @@
       2
       2
       6
-      16)
+      14)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u32-source)
       (U32)
@@ -11659,7 +11738,7 @@
       2
       2
       6
-      16)
+      14)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-i16-source)
       (I16)
@@ -11667,7 +11746,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u16-source)
       (U16)
@@ -11675,7 +11754,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-f64-source)
       (F64)
@@ -11683,7 +11762,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-f32-source)
       (F32)
@@ -11691,7 +11770,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-i8-source)
       (I8)
@@ -11699,7 +11778,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-map-uniform-u8-source)
       (U8)
@@ -11707,7 +11786,7 @@
       2
       2
       4
-      12)
+      11)
     (compiler-lower-avx512-foreach-uniform-source-shape-ok?
       (compiler-lower-avx2-foreach-zip-uniform-source)
       (I64)
@@ -11715,7 +11794,7 @@
       3
       3
       6
-      16)))
+      15)))
 
 (define (compiler-lower-spmd-broadcast-avx512-shape-ok?) : bool
   (and
@@ -11861,20 +11940,28 @@
         (=
           (lower-test-function-splat-shape-count functions "fill" lanes (I64))
           2)
-        ;; Dynamic-array slot-0 loads live in entry, never in either vector
-        ;; body. The scalar tail deliberately retains its checked reloads.
-        (= (lower-test-function-label-load-count functions "fill" "entry") 4)
+        ;; The guard in entry loads both lengths, and the block it leads to
+        ;; loads both data pointers. Neither vector body loads them again. The
+        ;; scalar tail deliberately retains its checked reloads. A label that
+        ;; names no block counts -1, so every line here also requires its block.
+        (= (lower-test-function-label-load-count functions "fill" "entry") 2)
         (=
           (lower-test-function-label-load-count
             functions
             "fill"
-            "foreach_avx512_mask_body.1")
+            "foreach_gang_ready.10")
+          2)
+        (=
+          (lower-test-function-label-load-count
+            functions
+            "fill"
+            "foreach_avx512_mask_body.9")
           0)
         (=
           (lower-test-function-label-load-count
             functions
             "fill"
-            "foreach_tail_mask.4")
+            "foreach_tail_mask.12")
           0))]
     [_ false]))
 
@@ -12090,7 +12177,8 @@
           (= load-count 1)
           (= store-count 0)
           (>= binop-count 2)
-          (>= pred-load-count 3)
+          ;; The branches reuse the lanes that the condition has loaded.
+          (= pred-load-count 1)
           (>= pred-store-count 4)
           (= tail-mask-count 1)
           (> tail-store-count 0)
@@ -12279,8 +12367,14 @@
                     functions
                     "fill"
                     (ShrI64))]
+                ;; A bad count leaves the gang for the scalar loop, which traps.
                 [abort-count : i64
                   (lower-test-functions-call-count functions "tl_shift_abort")]
+                [replay-count : i64
+                  (lower-test-function-branch-to-count
+                    functions
+                    "fill"
+                    "foreach_tail_header.0")]
                 [shape-count : i64
                   (lower-test-function-vector-shape-count
                     functions
@@ -12294,10 +12388,13 @@
                   (= shr-count 2)
                   (io.panic "lower: masked shift shr IR count mismatch"))
                 (unless
-                  (= abort-count 4)
+                  (= replay-count 4)
+                  (io.panic "lower: masked shift replay branch count mismatch"))
+                (unless
+                  (= abort-count 0)
                   (io.panic "lower: masked shift abort call count mismatch"))
                 (unless
-                  (>= shape-count 20)
+                  (= shape-count 14)
                   (io.panic "lower: masked shift vector shape count mismatch"))
                 true)])]
         (lower.compiler-lower-arena-state-release!
@@ -12328,8 +12425,14 @@
                     functions
                     "fill"
                     (ShrI16))]
+                ;; A bad count leaves the gang for the scalar loop, which traps.
                 [abort-count : i64
                   (lower-test-functions-call-count functions "tl_shift_abort")]
+                [replay-count : i64
+                  (lower-test-function-branch-to-count
+                    functions
+                    "fill"
+                    "foreach_tail_header.0")]
                 [shape-count : i64
                   (lower-test-function-vector-shape-count
                     functions
@@ -12349,13 +12452,16 @@
                       "lower: narrow masked shift shr IR count mismatch: "
                       (string.int->string shr-count))))
                 (unless
-                  (= abort-count 4)
+                  (= replay-count 4)
+                  (io.panic "lower: masked shift replay branch count mismatch"))
+                (unless
+                  (= abort-count 0)
                   (io.panic
                     (str_cat.str-cat
                       "lower: narrow masked shift abort call count mismatch: "
                       (string.int->string abort-count))))
                 (unless
-                  (>= shape-count 10)
+                  (= shape-count 14)
                   (io.panic
                     (str_cat.str-cat
                       "lower: narrow masked shift vector shape count mismatch: "
@@ -12505,15 +12611,21 @@
       (lower.CompilerLowerMode.Avx512)
       (lower.lower-spmd-shuffle-diagnostic))))
 
+;; A `while` keeps a helper out of the gangs of a loop that calls it, so the loop makes a
+;; private call. Its condition varies, since a call under a mask takes no uniform `while`.
+;; The sources of the private ABI tests all have it.
 (define (compiler-lower-spmd-out-of-line-value-source) : String
   "(define (heavy [x : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64]) : unit
   (foreach ([i : i64 0 n]) (set! (array-ref out i) (heavy i))))")
 
 (define (compiler-lower-spmd-out-of-line-unit-source) : String
   "(define (touch-heavy [x : i64]) : unit
   (begin
+    (while (< x 0) unit)
     (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)
     unit))
 (define (fill [n : i64]) : unit
@@ -12521,7 +12633,9 @@
 
 (define (compiler-lower-spmd-out-of-line-masked-source) : String
   "(define (heavy [x : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
@@ -12573,7 +12687,9 @@
 
 (define (compiler-lower-spmd-varying-local-call-source) : String
   "(define (heavy [x : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
@@ -12583,7 +12699,9 @@
 
 (define (compiler-lower-spmd-uniform-arg-call-source) : String
   "(define (heavy [x : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64] [offset : i64]) : unit
   (foreach
     ([i : i64 0 n])
@@ -13111,32 +13229,41 @@
 ;; Uniform `&mut` reference, varying i64, and two mask (varying bool) sources.
 (define (compiler-lower-spmd-private-abi-mask-arg-source) : String
   "(define (heavy-store [out : (&mut out (__tl_dyn-array i64))] [i : i64] [take0 : bool] [take1 : bool]) : unit
-  (if take0
-    (if take1
-      (set! (array-ref out i) (+ (+ (+ (+ (+ (+ (+ i 1) 2) 3) 4) 5) 6) 7))
-      (set! (array-ref out i) (- (- (- (- (- (- (- i 1) 2) 3) 4) 5) 6) 7)))
-    (set! (array-ref out i) 0)))
+  (begin
+    (while (< i 0) unit)
+    (if take0
+      (if take1
+        (set! (array-ref out i) (+ (+ (+ (+ (+ (+ (+ i 1) 2) 3) 4) 5) 6) 7))
+        (set! (array-ref out i) (- (- (- (- (- (- (- i 1) 2) 3) 4) 5) 6) 7)))
+      (set! (array-ref out i) 0))))
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
   (foreach ([i : i64 0 n]) (heavy-store out i (< i 7) (= (% i 3) 0))))")
 
 ;; A varying bool result is a mask.
 (define (compiler-lower-spmd-private-abi-bool-result-source) : String
   "(define (large-enough? [x : i64]) : bool
-  (> (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7) 30))
+  (begin
+    (while (< x 0) unit)
+    (> (+ (+ (+ (+ (+ (+ (+ x 1) 2) 3) 4) 5) 6) 7) 30)))
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
   (foreach ([i : i64 0 n]) (if (large-enough? i) (set! (array-ref out i) 1) (set! (array-ref out i) 0))))")
 
-;; The result depends only on the uniform argument.
+;; The result depends only on the uniform argument, and so does the `while`: a varying one
+;; would make the result varying.
 (define (compiler-lower-spmd-private-abi-uniform-result-source) : String
   "(define (heavy [x : i64] [k : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ k 1) 2) 3) 4) 5) 6) 7))
+  (begin
+    (while (< k 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ k 1) 2) 3) 4) 5) 6) 7)))
 (define (fill [out : (__tl_dyn-array i64)] [n : i64] [k : i64]) : unit
   (foreach ([i : i64 0 n]) (set! (array-ref out i) (heavy i k))))")
 
 ;; f64 sources and result, and a varying argument that is not the index.
 (define (compiler-lower-spmd-private-abi-f64-source) : String
   "(define (heavy [x : f64] [s : f64]) : f64
-  (+ (+ (+ (+ (+ (+ (+ (* x s) 1.0) 2.0) 3.0) 4.0) 5.0) 6.0) 7.0))
+  (begin
+    (while (< x 0.0) unit)
+    (+ (+ (+ (+ (+ (+ (+ (* x s) 1.0) 2.0) 3.0) 4.0) 5.0) 6.0) 7.0)))
 (define (fill [out : (__tl_dyn-array f64)] [xs : (__tl_dyn-array f64)] [n : i64] [s : f64]) : unit
   (foreach ([i : i64 0 n]) (set! (array-ref out i) (heavy (array-ref xs i) s))))")
 
@@ -15984,7 +16111,7 @@
       [session-b : cis.InternStructuralSessionHandle
         (cis.intern-structural-session-handle-from-source-names
           (ci.intern-source-name-session-handle-from-state intern-b))]
-      [identities : (__tl_dyn-array i64) (__tl_make-array i64 24)]
+      [identities : (__tl_dyn-array i64) (__tl_make-array i64 25)]
       [ok : bool true]
       (set!
         (array-ref identities 0)
@@ -16058,8 +16185,11 @@
       (set!
         (array-ref identities 23)
         (compiler-lower-private-identity-raw session-a (SpmdRowView 2)))
-      (for [left (iterator.range 0 24)]
-        (for [right (iterator.range (+ left 1) 24)]
+      (set!
+        (array-ref identities 24)
+        (compiler-lower-private-identity-raw session-a LoopTarget))
+      (for [left (iterator.range 0 25)]
+        (for [right (iterator.range (+ left 1) 25)]
           (when
             (= (array-ref identities left) (array-ref identities right))
             (set! ok false))))
@@ -16163,6 +16293,11 @@
           (array-ref identities 23))
           [(Some (SpmdRowView ordinal)) (unless (= ordinal 2) (set! ok false))]
           [_ (set! ok false)])
+        (match (cis_tests.intern-structural-session-lower-private-record-for-raw
+          session-a
+          (array-ref identities 24))
+          [(Some (LoopTarget)) unit]
+          [_ (set! ok false)])
         (for [index (iterator.range 0 700)]
           (compiler-lower-private-identity-raw
             session-a
@@ -16182,10 +16317,10 @@
             (cis_tests.intern-structural-session-kind-count
               session-a
               (ci.intern-structural-kind-lower-private))
-            729)
+            730)
           (set! ok false))
         (unless
-          (= (ci.intern-compat-state-structural-count intern-a) 730)
+          (= (ci.intern-compat-state-structural-count intern-a) 731)
           (set! ok false))
         (unless
           (=
@@ -18787,6 +18922,7 @@
     [(UnsupportedMap) "UnsupportedMap"]
     [(ForeachActive) "ForeachActive"]
     [(PrivateHelper) "PrivateHelper"]
+    [(HelperSize) "HelperSize"]
     [(NotLowered) "NotLowered"]
     [(UnsupportedSource) "UnsupportedSource"]))
 
@@ -18848,7 +18984,7 @@
 (test
   compiler-lower-spmd-decisions-routes
   (let
-    [cases : (Array LowerSpmdDecisionCase 26)
+    [cases : (Array LowerSpmdDecisionCase 27)
       (array
         (LowerSpmdDecisionCase
           "(defmacro (twice [body : Expr]) : Expr `(begin ,body ,body)) (define (f) : unit (twice (twice (foreach ([i : i64 0 0]) unit))))"
@@ -18894,6 +19030,9 @@
           "0:foreach:native:DirectMap:4:-1\n1:shuffle:native:DirectMap:4:0\n")
         (LowerSpmdDecisionCase
           "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (foreach ([i : i64 0 n]) (set! (array-ref out i) (array-ref xs (+ i 1)))))"
+          "0:foreach:native:DirectMap:4:-1\n")
+        (LowerSpmdDecisionCase
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (foreach ([i : i64 0 n]) (set! (array-ref out i) (% (array-ref xs i) 3))))"
           "error\n0:foreach:rejected:UnsupportedMap:1:-1\n")
         (LowerSpmdDecisionCase
           "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (foreach ([y : i64 0 2] [x : i64 0 3]) unit))"
@@ -18920,7 +19059,7 @@
           "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)]) : unit (begin (foreach ([i : i64 0 0]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0))) (foreach ([k : i64 0 1]) unit)))"
           "0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n2:foreach:fallback:MapShape:1:-1\n")
         (LowerSpmdDecisionCase
-          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (foreach ([i : i64 0 0]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0))) (foreach ([k : i64 0 n]) (set! (array-ref out k) (array-ref xs (+ k 1)))) (foreach ([m : i64 0 1]) unit)))"
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (foreach ([i : i64 0 0]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0))) (foreach ([k : i64 0 n]) (set! (array-ref out k) (% (array-ref xs k) 3))) (foreach ([m : i64 0 1]) unit)))"
           "error\n0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n2:foreach:rejected:UnsupportedMap:1:-1\n3:foreach:inactive:NotLowered:0:-1\n")
         (LowerSpmdDecisionCase
           "(define (f) : (-> unit) (lambda () : unit (foreach ([i : i64 0 0]) unit)))"
@@ -18943,8 +19082,8 @@
   (let
     [cases : (Array String 2)
       (array
-        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_bad : (-> (__tl_dyn-array i64) unit) (lambda ([out : (__tl_dyn-array i64)]) : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))"
-        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_ok : (-> unit) (lambda () : unit unit)] unit) (let [_bad : (-> (__tl_dyn-array i64) unit) (lambda ([out : (__tl_dyn-array i64)]) : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))")]
+        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_bad : (-> (__tl_dyn-array i64) unit) (lambda ([out : (__tl_dyn-array i64)]) : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (% (array-ref xs j) 3))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))"
+        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_ok : (-> unit) (lambda () : unit unit)] unit) (let [_bad : (-> (__tl_dyn-array i64) unit) (lambda ([out : (__tl_dyn-array i64)]) : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (% (array-ref xs j) 3))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))")]
     (for [index (iterator.range 0 (array-length cases))]
       (let
         [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
@@ -19070,6 +19209,227 @@
           (compiler-lower-spmd-facts-text (& facts))
           expected
           "backend and native lane shape")))))
+
+;; A loop that no gang may run, as its helper stores what the next iteration reads. The
+;; helpers are lowered for the attempt, and again as functions of the program.
+(define (lower-test-dropped-gang-source) : String
+  "(defstruct P (x i64) (y i64))
+(define (step [k : i64] [x : i64]) : i64 (if (> x 3) (+ x k) (- x k)))
+(define (push [o : (&mut (Slice i64))] [i : i64] [k : i64] [x : i64]) : unit
+  (set! (array-ref o (+ i 1)) (+ (array-ref o i) (step k x))))
+(define (grow [q : (&mut P)] [t : i64]) : unit (set! q.y (+ q.y t)))
+(define (run [a : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64]) : i64
+  (let [p : P (P n 2)] [t : i64 5]
+    (foreach ([i : i64 0 n]) (push o i t (array-ref a i)))
+    (grow (&mut p) t)
+    (let [f (lambda ([x : i64]) : i64 (+ x n))] [j : i64 0]
+      (while (< j n) (set! t (+ t (f (array-ref o j)))) (set! j (+ j 1)))
+      (match (array-ref o 0) [0 t] [v (+ v p.y)]))))
+(define (after [p : (& P)]) : i64 (step p.x p.y))
+(define (main) : i64
+  (let [a (make-array i64 9)] [o (make-array i64 9)] (+ (run (& a) (&mut o) 8) (after (& (P 1 2))))))")
+
+;; TEXT with the variables and labels of each function numbered in the order they come
+;; in, and without its count of variables.
+(define (lower-test-renumbered-ir [text : String]) : String
+  (let
+    [out : String ""]
+    [done : i64 0]
+    [numbers : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 64)]
+    [end : i64 (string.string-length (& text))]
+    [at : i64 0]
+    (while (< at end)
+      (let
+        [ch : char (string.char-at (& text) at)]
+        [vars? : bool (string.is-string-prefix-at (& text) " vars " (- at 5))]
+        [mark? : bool (or vars? (= ch '%') (= ch '.'))]
+        [value : i64 0]
+        [digits : i64 0]
+        (+= at 1)
+        (when (= ch '}') (set! numbers (lower_i64_i64_map.with-capacity 64)))
+        (while (and
+          mark?
+          (< at end)
+          (>= (string.char-at (& text) at) '0')
+          (<= (string.char-at (& text) at) '9'))
+          (set!
+            value
+            (+ (* value 10) (- (cast (string.char-at (& text) at) : i64) 48)))
+          (+= digits 1)
+          (+= at 1))
+        (when
+          (> digits 0)
+          (let
+            [key : i64
+              (+
+                (* value 2)
+                (if (= ch '%')
+                  1
+                  0))]
+            (unless
+              (lower_i64_i64_map.contains? (& numbers) key)
+              (lower_i64_i64_map.insert-ref!
+                (&mut numbers)
+                key
+                (lower_i64_i64_map.len (& numbers))))
+            (set!
+              out
+              (str_cat.str-cat
+                out
+                (string.substring (& text) done (- (- at digits) done))
+                (if vars?
+                  ""
+                  (string.int->string
+                    (lower_i64_i64_map.get-value-or (& numbers) key -1)))))
+            (set! done at)))))
+    (str_cat.str-cat out (string.substring (& text) done (- end done)))))
+
+(define (lower-test-gang-ir
+  [source : String]
+  [mode : lower.CompilerLowerMode]
+  [debug-records : (&mut i64)]) : String
+  (let
+    [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
+    (lower.compiler-lower-state-set-debug-info! owner true)
+    (let
+      [text : String
+        (match (lower.lower-compiler-source-with-path-mode-and-state
+          owner
+          "app.tl"
+          source
+          mode)
+          [(Ok program _ _)
+            (lower-test-renumbered-ir (irt.program-text program))]
+          [(Err message) (string.copy (& (deref message).message))])]
+      (set!
+        (deref debug-records)
+        (lower.compiler-lower-state-debug-bindings owner).len)
+      (lower.compiler-lower-arena-state-release!
+        (lower.compiler-lower-state-arenas owner))
+      text)))
+
+(test
+  compiler-lower-gang-attempt-leaves-no-trace
+  (let
+    [records : i64 0]
+    [tried-records : i64 0]
+    [plain : String
+      (lower-test-gang-ir
+        (lower-test-dropped-gang-source)
+        (lower.CompilerLowerMode.LinuxScalar)
+        (&mut records))]
+    [tried : String
+      (lower-test-gang-ir
+        (lower-test-dropped-gang-source)
+        (lower.lower-mode-of
+          (lower.LowerModeAbi.Linux)
+          (lower.LowerModeSimd.Sse2))
+        (&mut tried-records))]
+    (test.assert-true (string.contains (& plain) "call") "the loop calls")
+    (test.assert-owned-string-eq tried plain "the IR of scalar mode")
+    (test.assert-i64-eq tried-records records "its debug records")))
+
+;; The proof input takes each function of the program once.
+(define (lower-test-gang-helper-proof-ok? [source : String]) : bool
+  (let
+    [input : proof.PointerProofInput (proof.pointer-proof-input-new)]
+    [request : lower.CompilerLowerRequest
+      (lower.compiler-lower-request (lower.CompilerLowerMode.LinuxAvx2))]
+    (set! request.pointer-proof (Requested input))
+    (let
+      [lowered : lower.ResultCompilerLower
+        (lower.lower-compiler-source-with-request "app.tl" source (& request))]
+      [ok : bool
+        (match (lower.lower-compiler-pointer-proof-result (& request) lowered)
+          [(Err _) false]
+          [(Ok _ _ _ _) true])]
+      (proof.pointer-proof-input-release! input)
+      ok)))
+
+(define (lower-test-gang-helper-source) : String
+  "(define (add [x : i64]) : i64 (if (> x 3) (+ (+ (+ (+ x 1) 2) 3) 4) (- (- (- (- x 5) 6) 7) 8))) (define (f [xs : (__tl_dyn-array i64)] [n : i64]) : unit (foreach ([i : i64 0 n]) (set! (array-ref xs i) (add (array-ref xs i))))) (define (main) : i64 0)")
+
+(test
+  compiler-lower-gang-helper-recorded-once
+  (test.assert-true
+    (lower-test-gang-helper-proof-ok? (lower-test-gang-helper-source))
+    "the pointer proof has the helper once")
+  (let
+    [records : i64 0]
+    [gang-records : i64 0]
+    [plain : String
+      (lower-test-gang-ir
+        (lower-test-gang-helper-source)
+        (lower.CompilerLowerMode.LinuxScalar)
+        (&mut records))]
+    [gangs : String
+      (lower-test-gang-ir
+        (lower-test-gang-helper-source)
+        (lower.CompilerLowerMode.LinuxAvx2)
+        (&mut gang-records))]
+    (test.assert-true
+      (not (string.contains (& plain) "foreach_gang_ready"))
+      "no gangs in scalar mode")
+    (test.assert-true
+      (string.contains (& gangs) "foreach_gang_ready")
+      "the loop runs in gangs")
+    (test.assert-i64-eq gang-records records "and so do the debug records")))
+
+;; DEPTH helpers that each call the next one twice, around a loop.
+(define (lower-test-doubling-helpers [depth : i64]) : String
+  (let
+    [out : String "(define (h0 [x : i32]) : i32 (- (* x 3) 1))\n"]
+    (for [i (iterator.range 1 (+ depth 1))]
+      (let
+        [n : String (string.int->string i)]
+        [below : String (string.int->string (- i 1))]
+        (set!
+          out
+          (str_cat.str-cat
+            out
+            "(define (h"
+            (string.copy (& n))
+            " [x : i32]) : i32 (if (> x "
+            (string.copy (& n))
+            ") (h"
+            (string.copy (& below))
+            " (+ x 1)) (h"
+            (string.copy (& below))
+            " x)))\n"))))
+    (str_cat.str-cat
+      out
+      "(define (f [xs : (& (Slice i32))] [out : (&mut (Slice i32))] [n : i64]) : unit (foreach ([i : i64 0 n]) (set! (array-ref out i) (h"
+      (string.int->string depth)
+      " (array-ref xs i)))))")))
+
+(test
+  compiler-lower-gang-helper-size
+  (let
+    [sse2 : lower.CompilerLowerMode
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Linux)
+        (lower.LowerModeSimd.Sse2))]
+    ;; 761 and 1,529 instructions of helpers, and 3,065.
+    (test.assert-owned-string-eq
+      (compiler-lower-spmd-decisions-text
+        (lower-test-doubling-helpers 6)
+        (lower.CompilerLowerMode.LinuxAvx2))
+      "0:foreach:native:MaskedMap:8:-1\n"
+      "six levels are gangs, whatever their number of blocks")
+    (test.assert-owned-string-eq
+      (compiler-lower-spmd-decisions-text (lower-test-doubling-helpers 7) sse2)
+      "0:foreach:native:MaskedMap:4:-1\n"
+      "seven levels are within the size limit")
+    (test.assert-owned-string-eq
+      (compiler-lower-spmd-decisions-text (lower-test-doubling-helpers 8) sse2)
+      "0:foreach:native:HelperSize:4:-1\n"
+      "eight levels in SSE2, by another route")
+    (test.assert-owned-string-eq
+      (compiler-lower-spmd-decisions-text
+        (lower-test-doubling-helpers 8)
+        (lower.CompilerLowerMode.LinuxAvx2))
+      "0:foreach:native:HelperSize:8:-1\n"
+      "eight levels in AVX2, by another route")))
 
 (test
   compiler-lower-spmd-decisions-atomic
@@ -21748,6 +22108,98 @@
 (define (lower-test-fn-param-count [func : (& ir.CompilerIrFunction)]) : i64
   (match func
     [(ir.CompilerIrFunction.Function _ params _ _ _ _ _) params.len]))
+
+;; The part of an ABI type's name that says how it is passed. A key of the struct,
+;; which depends on what else the process interned, follows it.
+(define (lower-test-abi-type-text [ty : (& ast.AstType)]) : String
+  (let
+    [text : String (lower-test-ir-type-text ty)]
+    [prefix : String "__tl_internal_abi_"]
+    [end : i64 (string.string-length prefix)]
+    (if (string.is-string-prefix-at text prefix 0)
+      (begin
+        (while (not (string.is-string-prefix-at text "__" end))
+          (+= end 1))
+        (string.substring text 0 end))
+      text)))
+
+;; The parameters of the extern named `name`, each followed by a space.
+(define (lower-test-extern-params
+  [externs : (& ir.CompilerIrExternSeq)]
+  [name : (& str)]) : String
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [out : String ""]
+    (for [i (iterator.range 0 (ir.compiler-ir-extern-seq-count externs))]
+      (match (ir.compiler-ir-extern-seq-borrow externs i)
+        [(Extern _ _ symbol (Func params _) _ _ _ _ _ _ _ _)
+          (when
+            (string.eq symbol name)
+            (let
+              [types : ast.AstTypeList
+                (ast.ast-type-list-from-store bases params)]
+              (for [at (iterator.range 0 types.len)]
+                (set!
+                  out
+                  (str_cat.str-cat
+                    out
+                    (lower-test-abi-type-text
+                      (&
+                        (ast.ast-type-segment-bases-get
+                          bases
+                          (array-ref types.slots at))))
+                    " ")))))]
+        [_ unit]))
+    out))
+
+;; An extern lists what a call passes: the backend places arguments by it.
+(define (lower-test-c-extern-types
+  [abi : lower.LowerModeAbi]
+  [want : (Array String 4)]) : unit
+  (let
+    [src : String
+      "(defstruct Pair (:repr c) (i i64) (f f64))
+(defstruct Big (:repr c) (a i64) (b i64) (c i64))
+(unsafe (extern (scalars [a : u8] [b : i16] [c : bool] [d : f32] [e : u32]) : i64))
+(unsafe (extern (structs [a : Pair] [b : Big] [c : f32]) : i64))
+(unsafe (extern (fifth [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [p : Pair] [g : i64]) : i64))
+(unsafe (extern (stored [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [p : Pair] [g : i64]) : Big))
+(define (main) : i64 0)"]
+    [names : (Array String 4) (array "scalars" "structs" "fifth" "stored")]
+    (match (lower.lower-compiler-source-with-mode
+      src
+      (lower.lower-mode-of abi (lower.LowerModeSimd.Scalar)))
+      [(Ok program _ _)
+        (match (& program)
+          [(ir.CompilerIrProgram.Program _ _ externs _)
+            (for [i (iterator.range 0 4)]
+              (test.assert-owned-string-eq
+                (lower-test-extern-params externs (& (array-ref names i)))
+                (string.copy (array-ref want i))
+                (string.copy (array-ref names i))))])]
+      [(Err diagnostic)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-render (& (deref diagnostic))))])))
+
+(test
+  compiler-lower-c-extern-physical-parameters
+  (lower-test-c-extern-types
+    (lower.LowerModeAbi.Linux)
+    (array
+      "i32 i32 bool f32 u32 "
+      "u64 f64 __tl_internal_abi_mem_s24 f32 "
+      ;; The last integer register is free for the pair unless the hidden result
+      ;; pointer takes one.
+      "i64 i64 i64 i64 i64 u64 f64 i64 "
+      "i64 i64 i64 i64 i64 __tl_internal_abi_group_m2 i64 "))
+  (lower-test-c-extern-types
+    (lower.LowerModeAbi.Windows)
+    (array
+      "u8 i16 bool f32 u32 "
+      "u64 u64 f32 "
+      "i64 i64 i64 i64 i64 u64 i64 "
+      "i64 i64 i64 i64 i64 u64 i64 ")))
 
 (test
   compiler-lower-c-export-bool-and-struct-wrappers
@@ -24593,8 +25045,17 @@
           "SSE2 direct-map foreach skips PredicatedStore")
         (test.assert-i64-eq
           (lower-test-count functions "fill" (ScalarSelect))
-          3
+          2
           "vector loop limit uses scalar Select instead of bit-hack")
+        (test.assert-i64-eq
+          (lower-test-function-label-limit-count
+            functions
+            "fill"
+            "entry"
+            2
+            2305843009213693952)
+          1
+          "guard keeps n below the index limit")
         (test.assert-true
           (> (lower-test-count functions "fill" (StorePtr)) 0)
           "SSE2 direct-map foreach retains scalar tail loop")]
@@ -24608,8 +25069,17 @@
           "AVX2 direct-map foreach keeps predicated TailMask")
         (test.assert-i64-eq
           (lower-test-count functions "fill" (ScalarSelect))
-          3
-          "AVX2 vector loop limit uses scalar Select instead of bit-hack")]
+          2
+          "AVX2 vector loop limit uses scalar Select instead of bit-hack")
+        (test.assert-i64-eq
+          (lower-test-function-label-limit-count
+            functions
+            "fill"
+            "entry"
+            2
+            2305843009213693952)
+          1
+          "AVX2 guard keeps n below the index limit")]
       [_ (io.panic "AVX2 direct-map lowering failed")])))
 
 (test

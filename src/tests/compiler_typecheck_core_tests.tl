@@ -2029,7 +2029,7 @@
 (test
   tc-poison-module-env-cache-identity-and-suffix
   (let
-    [saved-poison-observed : bool tc_core.tc-poison-observed]
+    [saved-poison-observed : bool (deref tc_core.tc-worker).poison-observed]
     [env : tc_core.TcTypeEnv (tc_core.tc-empty-env)]
     [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
     [other : tc_core.TcTypeEnv (tc_core.tc-empty-env-with-job-state job)]
@@ -2086,7 +2086,7 @@
           other
           (& names))]
       [different-scope : tc_core.TcTypeEnv
-        (tc_core.TcTypeEnv other.store other.head env.abi-pad)]
+        (tc_core.TcTypeEnv other.store other.head env.abi-pad env.body)]
       [global-scope : tc_core.TcPoisonModuleEnv
         (tc_core.tc-poison-module-envs-enter!
           (&mut cached)
@@ -2599,7 +2599,7 @@
     [escape-at : String
       (tc_core.tc-rich-escape-at-expr
         pools
-        (ast.ast-expr-clone-node (& root))
+        root-id
         "typecheck: reference value would escape lexical scope"
         "span isolation")]
     [pattern : String
@@ -2622,10 +2622,10 @@
 
 (define (tc-diagnostic-span-isolation-expect-message
   [ctx : tc_core.TcContext]
-  [root : ast.AstExpr]) : String
+  [root-id : i64]) : String
   (match (tc_core.tc-expect-at-expr
     ctx
-    root
+    root-id
     (I64)
     (Bool)
     "typecheck: span isolation")
@@ -2672,8 +2672,6 @@
         pools-a)]
     [session : cis.InternStructuralSessionHandle
       (tc_core.tc-context-structural-session ctx-a)]
-    [bases-a : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools-a))]
-    [root-expr : ast.AstExpr (ast.ast-expr-segment-bases-get bases-a root-a)]
     [_install-owner : unit
       (unsafe
         (ast.ast-node-pool-context-install! pools-a))]
@@ -2683,16 +2681,14 @@
         session
         root-a)]
     [serial-expect : String
-      (tc-diagnostic-span-isolation-expect-message
-        ctx-a
-        (ast.ast-expr-clone-node (& root-expr)))]
+      (tc-diagnostic-span-isolation-expect-message ctx-a root-a)]
     [_install-decoy : unit
       (unsafe
         (ast.ast-node-pool-context-install! pools-b))]
     [isolated : String
       (tc-diagnostic-span-isolation-transcript (& pools-a) session root-a)]
     [isolated-expect : String
-      (tc-diagnostic-span-isolation-expect-message ctx-a root-expr)]
+      (tc-diagnostic-span-isolation-expect-message ctx-a root-a)]
     [decoy : String
       (tc-diagnostic-span-isolation-transcript (& pools-b) session root-b)]
     [owner-line? : bool
@@ -3617,14 +3613,6 @@
   [sidecar : (&mut sidecar tc_core.TcTypeEnvScopedSidecar)]) : tc_core.TcTypeEnvScopedMark
   (tc-type-env-scoped-stack-save! (&mut sidecar.stack)))
 
-(define (tc-type-env-scoped-sidecar-enter-unsafe
-  [sidecar : tc_core.TcTypeEnvScopedSidecar]) : tc_core.TcTypeEnvScopedSidecar
-  (tc_core.tc-type-env-scoped-sidecar-bind-marker-id
-    sidecar
-    (tc_core.tc-unsafe-marker-id)
-    (Unit)
-    UnsafeContext))
-
 (define (tc-type-env-scoped-sidecar-bind-default-boundary
   [sidecar : tc_core.TcTypeEnvScopedSidecar]) : tc_core.TcTypeEnvScopedSidecar
   (tc_core.tc-type-env-scoped-sidecar-bind-marker-id
@@ -3689,13 +3677,6 @@
 
 (define (tc-type-env-scoped-carrier-new) : tc_core.TcTypeEnvScopedCarrier
   (tc_core.tc-type-env-scoped-carrier-from-env (tc_core.tc-empty-env)))
-
-(define (tc-type-env-scoped-carrier-enter-unsafe
-  [carrier : tc_core.TcTypeEnvScopedCarrier]) : tc_core.TcTypeEnvScopedCarrier
-  (tc_core.TcTypeEnvScopedCarrier
-    carrier.env
-    (tc-type-env-scoped-sidecar-enter-unsafe carrier.sidecar)
-    true))
 
 (define (tc-type-env-scoped-carrier-bind-default-boundary
   [carrier : tc_core.TcTypeEnvScopedCarrier]) : tc_core.TcTypeEnvScopedCarrier
@@ -5523,7 +5504,7 @@
 
 (define (tc-type-env-binding-layout-lookup-parity?) : bool
   (let
-    [saved-poison : bool tc_core.tc-poison-observed]
+    [saved-poison : bool (deref tc_core.tc-worker).poison-observed]
     [k-base : i64 (ci.intern "binding-layout-parity-base")]
     [k-shadow : i64 (ci.intern "binding-layout-parity-shadow")]
     [k-layer : i64 (ci.intern "binding-layout-parity-layer")]
@@ -5566,7 +5547,7 @@
         (match (tc_core.tc-lookup-persistent-id poison-env k-poison)
           [(Ok _) true]
           [_ false])
-        tc_core.tc-poison-observed)]
+        (deref tc_core.tc-worker).poison-observed)]
     (if saved-poison
       (let
         [poison-ty : ast.AstType (tc_core.tc-poison-type)]
@@ -5588,9 +5569,13 @@
       (tc_core.tc-bind-id (tc_core.tc-empty-env) base-id (String))]
     [first-cache : tc_core.TcTypeEnv (tc_core.tc-env-with-cache base)]
     [grown : tc_core.TcTypeEnv
-      (tc_core.TcTypeEnv base.store base.head base.abi-pad)]
+      (tc_core.TcTypeEnv base.store base.head base.abi-pad base.body)]
     [latest-cache : tc_core.TcTypeEnv
-      (tc_core.TcTypeEnv first-cache.store first-cache.head first-cache.abi-pad)]
+      (tc_core.TcTypeEnv
+        first-cache.store
+        first-cache.head
+        first-cache.abi-pad
+        first-cache.body)]
     [binding-restored? : bool false]
     [latest-cache-valid? : bool false]
     (unsafe
@@ -5787,7 +5772,8 @@
       (tc_core.TcTypeEnv
         segment-base.store
         segment-base.head
-        segment-base.abi-pad)]
+        segment-base.abi-pad
+        segment-base.body)]
     [cache-segment-id : i64 (ci.intern "cache-segment-base")]
     [cache-segment-base : tc_core.TcTypeEnv
       (tc_core.tc-bind-id (tc_core.tc-empty-env) cache-segment-id (String))]
@@ -5797,7 +5783,8 @@
       (tc_core.TcTypeEnv
         cache-segment-first.store
         cache-segment-first.head
-        cache-segment-first.abi-pad)]
+        cache-segment-first.abi-pad
+        cache-segment-first.body)]
     [env : tc_core.TcTypeEnv
       (tc_core.tc-bind-return-type
         (tc_core.tc-bind-id
@@ -5870,7 +5857,7 @@
         (match (tc_core.tc-lookup-id cache-segment-latest cache-segment-id)
           [(Ok (String)) true]
           [_ false])
-        (= (tc_core.tc-env-cache-count cached) 4)
+        (= (tc_core.tc-env-cache-count cached) 3)
         (match (tc_core.tc-lookup-id cached (ci.intern "x"))
           [(Ok (Bool)) true]
           [_ false])
@@ -5954,7 +5941,7 @@
         (ci.intern "shadow")
         (Bool))]
     [cached : tc_core.TcTypeEnv
-      (tc-type-env-bind-many shadowed (- (tc_core.tc-local-cache-threshold) 6))]
+      (tc-type-env-bind-many shadowed (- (tc_core.tc-local-cache-threshold) 5))]
     (and
       (tc-type-env-cache-head? cached)
       (match (tc_core.tc-lookup-id cached (ci.intern "shadow"))
@@ -7043,20 +7030,6 @@
         [(No) true]
         [_ false])]))
 
-(define (tc-type-env-scoped-carrier-return-matches-env?
-  [carrier : (& tc_core.TcTypeEnvScopedCarrier)]) : bool
-  (match (tc_core.tc-type-env-scoped-carrier-current-return-type carrier)
-    [(Ok carrier-ty)
-      (match (tc_core.tc-current-return-type
-        (tc_core.tc-type-env-scoped-carrier-env carrier))
-        [(Ok env-ty) (tc_core.tc-type-eq carrier-ty env-ty)]
-        [_ false])]
-    [(Err _)
-      (match (tc_core.tc-current-return-type
-        (tc_core.tc-type-env-scoped-carrier-env carrier))
-        [(Err _) true]
-        [_ false])]))
-
 (define (tc-type-env-scoped-carrier-smoke?) : bool
   (let
     [_outer-id : i64 (ci.intern "outer")]
@@ -7070,15 +7043,12 @@
           (tc_core.tc-empty-env)
           (ci.intern "cached-base")))]
     [carrier : tc_core.TcTypeEnvScopedCarrier
-      (tc_core.tc-type-env-scoped-carrier-from-env base)]
+      (tc_core.tc-type-env-scoped-carrier-from-env
+        (tc_core.tc-bind-return-type (tc_core.tc-enter-unsafe base) (I64)))]
     [fn-id : i64 (ci.intern "carrier-callback")]
     [callback-ty : ast.AstType (tc_core.tc-fn0 (I64))]
     (set! carrier (tc-type-env-scoped-carrier-bind-default-boundary carrier))
     (set! carrier (tc-type-env-scoped-carrier-push-region carrier _outer-id))
-    (set! carrier (tc-type-env-scoped-carrier-enter-unsafe carrier))
-    (set!
-      carrier
-      (tc_core.tc-type-env-scoped-carrier-bind-return-type carrier (I64)))
     (set!
       carrier
       (tc-type-env-scoped-carrier-bind-cleanup-owner carrier _resource-id))
@@ -7114,8 +7084,6 @@
         [before-restore : bool
           (and
             (tc-type-env-scoped-carrier-region-matches-env? (& deep))
-            (tc-type-env-scoped-carrier-return-matches-env? (& deep))
-            (tc_core.tc-type-env-scoped-carrier-in-unsafe? (& deep))
             (tc_core.tc-in-unsafe?
               (tc_core.tc-type-env-scoped-carrier-env (& deep)))
             (match (tc_core.tc-type-env-scoped-carrier-active-region (& deep))
@@ -7130,17 +7098,18 @@
             (tc_core.tc-atomic-arena-owner-active-id?
               (tc_core.tc-type-env-scoped-carrier-env (& deep))
               _atomic-id)
-            (tc_core.tc-type-env-scoped-carrier-in-unsafe? (& snapshot))
+            (tc_core.tc-in-unsafe?
+              (tc_core.tc-type-env-scoped-carrier-env (& snapshot)))
             (match (tc_core.tc-type-env-scoped-carrier-active-region
               (& snapshot))
               [(Some region) (= region _inner-id)]
               [_ false])
-            (match (tc_core.tc-type-env-scoped-carrier-current-return-type
-              (& snapshot))
+            (match (tc_core.tc-current-return-type
+              (tc_core.tc-type-env-scoped-carrier-env (& snapshot)))
               [(Ok (I64)) true]
               [_ false])
-            (tc_core.tc-type-env-scoped-carrier-cleanup-owner-active?
-              (& snapshot)
+            (tc_core.tc-cleanup-owner-active-id?
+              (tc_core.tc-type-env-scoped-carrier-env (& snapshot))
               _resource-id)
             (tc-type-env-scoped-carrier-ordinary-arena-owner-active?
               (& snapshot)
@@ -7784,8 +7753,10 @@
               node
               (ast_tests.ty-node-push-raw (& (ast.ast-ty-tuple elems))))))
         (let
-          [expansions : i64 tc_core.tc-lifetime-subst-shared-expansions]
-          [created : i64 tc_core.tc-lifetime-subst-shared-new-nodes]
+          [expansions : i64
+            (deref tc_core.tc-worker).lifetime-subst-shared-expansions]
+          [created : i64
+            (deref tc_core.tc-worker).lifetime-subst-shared-new-nodes]
           [fields : ast.AstTypeList (ast.ast-type-list-with-capacity depth)]
           (for [_field (iterator.range 0 depth)]
             (ast.ast-type-list-push (&mut fields) node))
@@ -7796,10 +7767,15 @@
               (tc_core.tc-constructor-context-params rename (& fields))]
             [out : i64 (ast.ast-type-list-get (& hints) 0 -1)]
             [expanded : i64
-              (- tc_core.tc-lifetime-subst-shared-expansions expansions)]
+              (-
+                (deref tc_core.tc-worker).lifetime-subst-shared-expansions
+                expansions)]
             [new-nodes : i64
-              (- tc_core.tc-lifetime-subst-shared-new-nodes created)]
-            [before-identity : i64 tc_core.tc-lifetime-subst-shared-new-nodes]
+              (-
+                (deref tc_core.tc-worker).lifetime-subst-shared-new-nodes
+                created)]
+            [before-identity : i64
+              (deref tc_core.tc-worker).lifetime-subst-shared-new-nodes]
             [identity : ast.AstTypeList
               (tc_core.tc-constructor-context-params same (& fields))]
             (unless
@@ -7811,7 +7787,9 @@
                 (= hints.len depth)
                 (= out (ast.ast-type-list-get (& hints) (- depth 1) -1))
                 (= node (ast.ast-type-list-get (& identity) 0 -1))
-                (= tc_core.tc-lifetime-subst-shared-new-nodes before-identity)
+                (=
+                  (deref tc_core.tc-worker).lifetime-subst-shared-new-nodes
+                  before-identity)
                 (match (ast.ty-node-get out)
                   [(Tuple elems)
                     (=
@@ -9154,6 +9132,10 @@
   ;;   4   expansion of 3        expansion of 2
   ;;   5   expansion of 4        expansion of 4
   ;;   6   Unit (not a view)     view of 0
+  ;;   7   expansion of 1        expansion of 1
+  ;;   8   expansion of 2        expansion of 2
+  ;;   9   expansion of 5        expansion of 5
+  ;;   10  expansion of 6        expansion of 6
   (define (tc-call-arg-fact-test-pool
     [pools : ast.AstNodePoolContext]
     [owner? : bool]) : i64
@@ -9208,6 +9190,14 @@
             pools
             first
             (ast.ast-source-span (+ line 2) 3 (+ line 2) 5)))]
+      [over-second : i64
+        (ast.ast-node-pool-context-expr-push pools (MacroExpansion second 0 0))]
+      [over-view : i64
+        (ast.ast-node-pool-context-expr-push pools (MacroExpansion view 0 0))]
+      [over-chained : i64
+        (ast.ast-node-pool-context-expr-push pools (MacroExpansion chained 0 0))]
+      [over-tail : i64
+        (ast.ast-node-pool-context-expr-push pools (MacroExpansion tail 0 0))]
       (if (and
         (= first 0)
         (= second 1)
@@ -9215,7 +9205,11 @@
         (= nested 3)
         (= expanded 4)
         (= chained 5)
-        (= tail 6))
+        (= tail 6)
+        (= over-second 7)
+        (= over-view 8)
+        (= over-chained 9)
+        (= over-tail 10))
         tail
         (io.panic "typecheck: call-argument fact fixture ids do not collide")))))
 
@@ -9224,11 +9218,18 @@
   (define (tc-call-arg-fact-test-type-is?
     [ctx : tc_core.TcContext]
     [env : tc_core.TcTypeEnv]
-    [arg : ast.AstExpr]
+    [arg-id : i64]
     [want : ast.AstType]) : bool
-    (match (tc_core.tc-call-arg-expr-type ctx env arg)
+    (match (tc_core.tc-call-arg-expr-type ctx env arg-id)
       [(Ok ty) (tc_core.tc-type-eq ty want)]
       [(Err _) false])))
+
+(cfg
+  test
+  (define (tc-call-arg-fact-test-key [ctx : tc_core.TcContext] [arg-id : i64]) : i64
+    (tc_core.tc-call-arg-fact-key-id-with-bases
+      (tc_core.tc-context-expr-bases ctx)
+      arg-id)))
 
 (cfg
   test
@@ -9238,22 +9239,18 @@
     [ctx : tc_core.TcContext]
     [env : tc_core.TcTypeEnv]) : bool
     (and
-      (tc-call-arg-fact-test-type-is? ctx env (MacroExpansion 2 0 0) (I64))
-      (tc-call-arg-fact-test-type-is? ctx env (MacroExpansion 3 0 0) (F64))
-      (tc-call-arg-fact-test-type-is? ctx env (MacroExpansion 5 0 0) (F64))
-      (tc-call-arg-fact-test-type-is?
-        ctx
-        env
-        (tc_core.tc-context-expr-get ctx 2)
-        (I64)))))
+      (tc-call-arg-fact-test-type-is? ctx env 8 (I64))
+      (tc-call-arg-fact-test-type-is? ctx env 4 (F64))
+      (tc-call-arg-fact-test-type-is? ctx env 9 (F64))
+      (tc-call-arg-fact-test-type-is? ctx env 2 (I64)))))
 
 (test
   tc-call-arg-fact-key-pool-isolation
   (let
     [pools-a : ast.AstNodePoolContext
-      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+      (ast.ast-node-pool-context-new-with-capacities 16 8)]
     [pools-b : ast.AstNodePoolContext
-      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+      (ast.ast-node-pool-context-new-with-capacities 16 8)]
     [_tail-a : i64 (tc-call-arg-fact-test-pool pools-a true)]
     [_tail-b : i64 (tc-call-arg-fact-test-pool pools-b false)]
     [ctx-a : tc_core.TcContext (tc-literal-pool-test-context pools-a)]
@@ -9267,35 +9264,27 @@
     [consuming-ok? : bool false]
     [cleared-ok? : bool false]
     [restart-ok? : bool false]
-    ;; Every argument below is a copied owner-A expression. The unrelated
-    ;; installed pool holds other valid views at the same ids.
+    ;; Every argument below is an owner-A node id. The unrelated installed
+    ;; pool holds other valid views at the same ids.
     (unsafe
       (ast.ast-node-pool-context-install! pools-b))
     (set!
       keys-ok?
       (and
         ;; A direct source view is its own immediate payload and reads no pool.
-        (=
-          (tc_core.tc-call-arg-fact-key
-            ctx-a
-            (& (ast.ast-node-pool-context-expr-get pools-a 2)))
-          1)
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 2 0 0))) 1)
+        (= (tc-call-arg-fact-test-key ctx-a 2) 1)
+        (= (tc-call-arg-fact-test-key ctx-a 8) 1)
         ;; A nested view keys on its immediate payload, not the deepest leaf.
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 3 0 0))) 2)
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 5 0 0))) 2)
+        (= (tc-call-arg-fact-test-key ctx-a 4) 2)
+        (= (tc-call-arg-fact-test-key ctx-a 9) 2)
         ;; The decoy holds a view where the owner holds a non-view.
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 6 0 0))) -1)
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 1 0 0))) -1)
-        (=
-          (tc_core.tc-call-arg-fact-key
-            ctx-a
-            (& (Literal (ast.ast-lit-int-from-text 17 "17"))))
-          -1)
+        (= (tc-call-arg-fact-test-key ctx-a 10) -1)
+        (= (tc-call-arg-fact-test-key ctx-a 7) -1)
+        (= (tc-call-arg-fact-test-key ctx-a 1) -1)
         ;; The decoy's own context selects the decoy's keys for the same ids.
-        (= (tc_core.tc-call-arg-fact-key ctx-b (& (MacroExpansion 2 0 0))) 0)
-        (= (tc_core.tc-call-arg-fact-key ctx-b (& (MacroExpansion 5 0 0))) 0)
-        (= (tc_core.tc-call-arg-fact-key ctx-b (& (MacroExpansion 6 0 0))) 0)))
+        (= (tc-call-arg-fact-test-key ctx-b 8) 0)
+        (= (tc-call-arg-fact-test-key ctx-b 9) 0)
+        (= (tc-call-arg-fact-test-key ctx-b 10) 0)))
     ;; A compatibility pool context does not redirect typechecker reads: the
     ;; owner-A context keeps its own keys for the same ids.
     (unsafe
@@ -9303,13 +9292,9 @@
     (set!
       compat-ok?
       (and
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 2 0 0))) 1)
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 3 0 0))) 2)
-        (=
-          (tc_core.tc-call-arg-fact-key
-            ctx-a
-            (& (ast.ast-node-pool-context-expr-get pools-a 2)))
-          1)))
+        (= (tc-call-arg-fact-test-key ctx-a 8) 1)
+        (= (tc-call-arg-fact-test-key ctx-a 4) 2)
+        (= (tc-call-arg-fact-test-key ctx-a 2) 1)))
     (ast.ast-node-pool-compat-context-clear!)
     ;; Seed three valid keys with distinct types that inference cannot
     ;; produce for these literals, so a hit is distinguishable from a re-walk
@@ -9338,7 +9323,7 @@
     (set!
       cleared-ok?
       (and
-        (tc-call-arg-fact-test-type-is? ctx-a env (MacroExpansion 2 0 0) (I32))
+        (tc-call-arg-fact-test-type-is? ctx-a env 8 (I32))
         (< (tc_core.tc-body-type-fact-slot state 0) 0)
         (< (tc_core.tc-body-type-fact-slot state 1) 0)
         (< (tc_core.tc-body-type-fact-slot state 2) 0)))
@@ -9348,7 +9333,7 @@
     (set!
       restart-ok?
       (and
-        (tc-call-arg-fact-test-type-is? ctx-a env (MacroExpansion 2 0 0) (I32))
+        (tc-call-arg-fact-test-type-is? ctx-a env 8 (I32))
         (>= (tc_core.tc-body-type-fact-slot state 1) 0)
         (< (tc_core.tc-body-type-fact-slot state 0) 0)
         (match (tc_core.tc-call-arg-fact-lookup state 1)
@@ -10609,7 +10594,7 @@
           right-tail)]
       [right-address : i64 (macro-decl-path-list-slots-address (& right))]
       [reused : ast.AstDeclPathList
-        (tc_core.macro-decl-path-list-append left right)]
+        (cload.compiler-load-decl-path-list-append-onto (& left) right)]
       [alias-right-base : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
       [alias-right-tail : ast.AstDeclPathList
         (ast.ast-decl-path-list-prepend-builder-with-owner-id
@@ -10635,7 +10620,9 @@
             1
             false))]
       [copied : ast.AstDeclPathList
-        (tc_core.macro-decl-path-list-append alias-left alias-right)]
+        (cload.compiler-load-decl-path-list-append-onto
+          (& alias-left)
+          alias-right)]
       [reserve-right-base : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
       [reserve-right-tail : ast.AstDeclPathList
         (ast.ast-decl-path-list-prepend-builder-with-owner-id
@@ -10766,8 +10753,8 @@
           (- suffix-offset prefix-count)
           (+ prefix-count suffix.len)
           false))
-      (tc_core.macro-decl-path-list-append
-        (tc_core.macro-decl-path-list-reverse prefix-rev)
+      (cload.compiler-load-decl-path-list-append-onto
+        (& (tc_core.macro-decl-path-list-reverse prefix-rev))
         suffix))))
 
 (define (macro-segmented-program-decl-at
@@ -10947,6 +10934,8 @@
           (ast.ast-decl-path-list-new)
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (tc_core.macro-module-chain-heads-new)
           0
           0
           0
@@ -11270,6 +11259,43 @@
       (+= index 1))
     ok))
 
+;; The rows of `module-id` found through its marker chain are the rows that a
+;; walk over the flat program collects.
+(define (macro-segmented-module-rows-match-flat?
+  [state : tc_core.TcJobState]
+  [module-id : i64]) : bool
+  (let
+    [flat : tc_core.MacroSegmentedProgramFlatView
+      (tc_core.macro-segmented-program-flatten-raw state)]
+    [flat-decls : ast.AstDeclList flat.decls]
+    [expected : ast.AstDeclList
+      (tc_core.macro-collect-module-body-decls
+        (& flat-decls)
+        (& (tc_core.tc-env-key-name-text module-id))
+        (& (tc_core.tc-env-key-name-text cbi.compiler-builtin-id-fix-empty)))]
+    [actual : ast.AstDeclList
+      (match (tc_core.macro-segmented-module-body-scan state module-id -1)
+        [(Some rows) rows]
+        [(No) (ast.ast-decl-list-new)])]
+    [count : i64 (ast.ast-decl-list-len (& expected))]
+    (when (!= count (ast.ast-decl-list-len (& actual))) (return false))
+    (for [index (iterator.range 0 count)]
+      (unless
+        (=
+          (macro-segmented-row-name (& expected) index)
+          (macro-segmented-row-name (& actual) index))
+        (return false)))
+    true))
+
+;; The function a row declares or the module it imports, else -1.
+(define (macro-segmented-row-name
+  [decls : (& decls ast.AstDeclList)]
+  [index : i64]) : i64
+  (match (ast.ast-decl-list-unwrapped-ref-at decls index)
+    [(DefFn _ name _ _ _ _) name]
+    [(Import _ (Spec _ _ (Some target) _ _)) target]
+    [_ -1]))
+
 ;; The alias index built from the events answers every (module, alias) pair of
 ;; `pairs` exactly as the full flat build does.
 (define (macro-segmented-alias-index-matches-flat?
@@ -11284,7 +11310,7 @@
     [count : i64 (array-length pairs)]
     [segmented : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [index : i64 0]
-    [retained? : bool (tc_core.macro-alias-cache-segmented-current? state 0)]
+    [retained? : bool (tc_core.macro-alias-cache-segmented-current? state)]
     [ok : bool true]
     (unless
       retained?
@@ -11368,6 +11394,16 @@
           out-paths-rev))
       (tc_core.macro-segmented-program-advance! state))
     (tc_core.macro-segmented-program-prefix-set! state out-rev out-paths-rev)))
+
+(define (macro-segmented-program-matches-flat?
+  [state : tc_core.TcJobState]
+  [m1 : i64]
+  [m2 : i64]) : bool
+  (and
+    (macro-segmented-events-match-flat? state)
+    (macro-segmented-module-rows-match-flat? state m1)
+    (macro-segmented-module-rows-match-flat? state m2)
+    (macro-segmented-module-rows-match-flat? state (ci.intern "seg-event-none"))))
 
 (define (macro-segmented-events-smoke?) : bool
   (let
@@ -11508,7 +11544,7 @@
       (ast.clone-ast-decl-list (& source))
       (tc_core.macro-paths-for-decls macro-state source (ci.intern "source")))
     (let
-      [initial-ok : bool (macro-segmented-events-match-flat? state)]
+      [initial-ok : bool (macro-segmented-program-matches-flat? state m1 m2)]
       [initial-alias-ok : bool
         (macro-segmented-alias-index-matches-flat? state (& pairs))]
       [first-import-ok : bool
@@ -11536,9 +11572,9 @@
             state
             (& delta)
             (& delta-paths)
-            cbi.compiler-builtin-id-fix-empty
+            m1
             false))]
-      [split-ok : bool (macro-segmented-events-match-flat? state)]
+      [split-ok : bool (macro-segmented-program-matches-flat? state m1 m2)]
       [split-alias-ok : bool
         (macro-segmented-alias-index-matches-flat? state (& pairs))]
       ;; Emit through the delta and replace the first row of the suffix
@@ -11555,9 +11591,9 @@
             state
             (& plain)
             (& plain-paths)
-            cbi.compiler-builtin-id-fix-empty
+            m1
             false))]
-      [boundary-ok : bool (macro-segmented-events-match-flat? state)]
+      [boundary-ok : bool (macro-segmented-program-matches-flat? state m1 m2)]
       [boundary-alias-ok : bool
         (macro-segmented-alias-index-matches-flat? state (& pairs))]
       ;; Everything emitted: the prefix alone holds every event.
@@ -11571,7 +11607,7 @@
       [drained-ok : bool
         (and
           (tc_core.macro-segmented-program-empty? state)
-          (macro-segmented-events-match-flat? state))]
+          (macro-segmented-program-matches-flat? state m1 m2))]
       [drained-alias-ok : bool
         (macro-segmented-alias-index-matches-flat? state (& pairs))]
       (tc_core.macro-segmented-program-end! state)
@@ -11705,46 +11741,18 @@
               1))
           (let
             [_event-module : i64
-              (tc_core.macro-alias-cache-index-at!
-                state
-                (& decls)
-                2
-                module-id
-                false)]
+              (tc_core.macro-alias-cache-index-at! state (& decls) 2 module-id)]
             unit)
           (test.assert-true
             (= (tc_core.tc-macro-import-index-control state 6) 0)
             "half-load index is incomplete"))
         (let
-          [inert? : bool
-            (tc_core.macro-alias-cache-splice-inert? ctx (& delta) module-id)]
           [complete : i64 (tc_core.tc-macro-import-index-control state 6)]
-          (test.assert-true inert? "fresh function delta is eligible")
-          (test.assert-true
-            (not (tc_core.macro-alias-cache-splice-inert? ctx (& delta) -1))
-            "root additions rebuild")
-          (for [rejected (iterator.range 0 4)]
-            (let
-              [bad-source : String
-                (match rejected
-                  [0 "(define (shadowed) : i64 2)"]
-                  [1 "(define (other.dotted) : i64 2)"]
-                  [2 "(import another as a)"]
-                  [_ "(module changed)"])]
-              [bad : ast.AstDeclList
-                (tc-module-carry-test-decls pools (& bad-source))]
-              (test.assert-true
-                (not
-                  (tc_core.macro-alias-cache-splice-inert?
-                    ctx
-                    (& bad)
-                    module-id))
-                "shadows, dotted names, imports and markers rebuild")))
           (tc_core.macro-segmented-program-splice-current!
             job
             (& delta)
             (& delta-paths)
-            cbi.compiler-builtin-id-fix-empty
+            module-id
             true)
           (test.assert-true
             (tc_core.macro-live-symbols-insert-decls!
@@ -11769,8 +11777,7 @@
             base
             (& delta)
             (& delta-paths)
-            (No)
-            inert?)
+            (No))
             [(Ok next-ctx next-top)
               (test.assert-true
                 (and
@@ -11797,7 +11804,7 @@
         false)
       (test.assert-true
         (and
-          (tc_core.macro-alias-cache-segmented-current? job 0)
+          (tc_core.macro-alias-cache-segmented-current? job)
           (=
             (tc_core.macro-alias-cache-get state module-id missing)
             (ci.intern "lazy-target")))
@@ -11813,7 +11820,7 @@
         "new lazy target replaces the retained negative")
       (tc_core.tc-lazy-import-stubs-reset-for-job! job)
       (test.assert-true
-        (not (tc_core.macro-alias-cache-segmented-current? job 0))
+        (not (tc_core.macro-alias-cache-segmented-current? job))
         "stub reset invalidates lazy-derived answers")
       (test.assert-true
         (match (tc_core.macro-import-alias-target-cached-id-in-context
@@ -11980,7 +11987,7 @@
       job
       (& non-event-delta)
       (& non-event-paths)
-      cbi.compiler-builtin-id-fix-empty
+      module-id
       true)
     (tc_core.macro-live-symbols-invalidate! state)
     (tc_core.macro-live-registries-invalidate! state)
@@ -11996,15 +12003,14 @@
         base
         (& non-event-delta)
         (& flat.paths)
-        (No)
-        false)
+        (No))
         [(Ok next-ctx next-top)
           (set! ctx next-ctx)
           (set! base next-top)]
         [_ (io.panic "non-event splice rebuild failed")]))
     (test.assert-true
       (and
-        (tc_core.macro-alias-cache-segmented-current? job 0)
+        (tc_core.macro-alias-cache-segmented-current? job)
         (= (tc_core.macro-alias-cache-get state module-id d-id) dep-id)
         (= (tc_core.macro-alias-cache-get state module-id missing-id) -1))
       "non-Module/Import splice retains valid alias table and negative entries")
@@ -12012,16 +12018,19 @@
       (macro-segmented-alias-index-matches-flat? job (& pairs))
       "retained alias cache after non-event splice matches flat oracle")
     (macro-segmented-events-emit! job 2)
-    ;; (b) Splicing an Import declaration invalidates and reflects the new alias.
+    ;; (b) Splicing an Import declaration adds the new alias to the table.
     (tc_core.macro-segmented-program-splice-current!
       job
       (& import-delta)
       (& import-paths)
-      cbi.compiler-builtin-id-fix-empty
+      module-id
       true)
     (test.assert-true
-      (not (tc_core.macro-alias-cache-segmented-current? job 0))
-      "Import splice invalidates segmented alias cache")
+      (and
+        (tc_core.macro-alias-cache-segmented-current? job)
+        (= (tc_core.macro-alias-cache-get state module-id d-id) dep-id)
+        (= (tc_core.macro-alias-cache-get state module-id e-id) extra-id))
+      "Import splice adds its alias to the segmented alias cache")
     (test.assert-true
       (match (tc_core.macro-import-alias-target-cached-id-in-context
         ctx
@@ -12039,10 +12048,10 @@
       job
       (& non-event-delta)
       (& non-event-paths)
-      cbi.compiler-builtin-id-fix-empty
+      module-id
       true)
     (test.assert-true
-      (not (tc_core.macro-alias-cache-segmented-current? job 0))
+      (not (tc_core.macro-alias-cache-segmented-current? job))
       "replacing an aliased Import invalidates segmented alias cache")
     (test.assert-true
       (match (tc_core.macro-import-alias-target-cached-id-in-context
@@ -12059,10 +12068,10 @@
       job
       (& module-delta)
       (& module-paths)
-      cbi.compiler-builtin-id-fix-empty
+      module-id
       true)
     (test.assert-true
-      (not (tc_core.macro-alias-cache-segmented-current? job 0))
+      (not (tc_core.macro-alias-cache-segmented-current? job))
       "Module splice invalidates segmented alias cache")
     (test.assert-true
       (match (tc_core.macro-import-alias-target-cached-id-in-context
@@ -12086,7 +12095,7 @@
       false)
     (test.assert-true
       (and
-        (tc_core.macro-alias-cache-segmented-current? job 0)
+        (tc_core.macro-alias-cache-segmented-current? job)
         (= (tc_core.macro-alias-cache-get state module-id missing-id) extra-id))
       "lazy stub record patches alias cache in place")
     (test.assert-true
@@ -12107,7 +12116,7 @@
       (tc-test-copy-decl-list (& decls))
       (ast.clone-ast-decl-path-list (& paths)))
     (test.assert-true
-      (not (tc_core.macro-alias-cache-segmented-current? job 0))
+      (not (tc_core.macro-alias-cache-segmented-current? job))
       "new segmented view invalidates alias cache")
     (test.assert-true
       (match (tc_core.macro-import-alias-target-cached-id-in-context
@@ -12144,138 +12153,108 @@
       "interleaved alias slots probe, update, collide and wrap")))
 
 (test
-  macro-segmented-alias-prefix-snapshot-growth-and-invalidation
+  macro-segmented-alias-cache-splice-in-place
   (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
     [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
-    [root : i64 (ci.intern "alias-snapshot-mod")]
-    [t1 : i64 (ci.intern "alias-snapshot-t1")]
-    [t2 : i64 (ci.intern "alias-snapshot-t2")]
-    [t3 : i64 (ci.intern "alias-snapshot-t3")]
-    [t4 : i64 (ci.intern "alias-snapshot-t4")]
-    [specs : (__tl_dyn-array i64) (__tl_make-array i64 10)]
-    [_specs : unit
+    [module-id : i64 (ci.intern "alias-place")]
+    [other-id : i64 (ci.intern "alias-place-made")]
+    [a-id : i64 (ci.intern "a")]
+    [b-id : i64 (ci.intern "b")]
+    [one-id : i64 (ci.intern "one")]
+    [two-id : i64 (ci.intern "two")]
+    [pairs : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [_pairs : unit
       (begin
-        (set! (array-ref specs 0) 0)
-        (set! (array-ref specs 1) root)
-        (set! (array-ref specs 2) 1)
-        (set! (array-ref specs 3) t1)
-        (set! (array-ref specs 4) 1)
-        (set! (array-ref specs 5) t2)
-        (set! (array-ref specs 6) 1)
-        (set! (array-ref specs 7) t3)
-        (set! (array-ref specs 8) 1)
-        (set! (array-ref specs 9) t4))]
-    [source : ast.AstDeclList (macro-segmented-event-rows (& specs))]
-    [paths : ast.AstDeclPathList
-      (tc_core.macro-paths-for-decls
-        state
-        (& source)
-        (ci.intern "alias-snapshot"))]
-    [view : i64 0]
-    [stub : i64 0]
+        (set! (array-ref pairs 0) module-id)
+        (set! (array-ref pairs 1) a-id)
+        (set! (array-ref pairs 2) module-id)
+        (set! (array-ref pairs 3) b-id)
+        (set! (array-ref pairs 4) other-id)
+        (set! (array-ref pairs 5) a-id)
+        (set! (array-ref pairs 6) other-id)
+        (set! (array-ref pairs 7) b-id))]
     (tc_core.macro-expand-scratch-begin! state)
-    (tc_core.macro-segmented-program-begin!
-      job
-      (ast.ast-decl-list-new)
-      (ast.ast-decl-path-list-new)
-      (tc-test-copy-decl-list (& source))
-      (ast.clone-ast-decl-path-list (& paths)))
-    (set! view (tc_core.tc-job-state-macro-program-view-address job))
-    ;; Emit the module marker and two imports into the prefix.
-    (macro-segmented-events-emit! job 3)
-    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
-    (set! stub (tc_core.tc-macro-import-index-control state 14))
-    (test.assert-true
-      (and
-        (= (tc_core.tc-macro-import-index-control state 15) 3)
-        (= (tc_core.tc-macro-import-index-control state 16) 2)
-        (= (tc_core.tc-macro-import-index-control state 0) 4)
-        (= (tc_core.macro-alias-cache-get state root (+ t1 1)) t1)
-        (= (tc_core.macro-alias-cache-get state root (+ t2 1)) t2)
-        (= (tc_core.macro-alias-cache-get state root (+ t3 1)) t3)
-        (= (tc_core.macro-alias-cache-get state root (+ t4 1)) t4))
-      "prefix snapshot excludes suffix and table indexes every alias")
-    (test.assert-true
-      (and
-        (= (tc_core.macro-alias-prefix-snapshot-restore! state view 3 stub) 3)
-        (= (tc_core.tc-macro-import-index-control state 0) 2)
-        (= (tc_core.tc-macro-import-index-control state 6) 1))
-      "valid prefix snapshot restores occupied slots and counts")
-    (tc_core.macro-alias-index-invalidate! state)
-    (macro-segmented-events-emit! job 1)
-    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
-    (test.assert-true
-      (and
-        (= (tc_core.tc-macro-import-index-control state 15) 4)
-        (= (tc_core.tc-macro-import-index-control state 16) 3)
-        (= (tc_core.tc-macro-import-index-control state 0) 4)
-        (= (tc_core.macro-alias-cache-get state root (+ t1 1)) t1)
-        (= (tc_core.macro-alias-cache-get state root (+ t2 1)) t2)
-        (= (tc_core.macro-alias-cache-get state root (+ t3 1)) t3)
-        (= (tc_core.macro-alias-cache-get state root (+ t4 1)) t4))
-      "prefix growth restores snapshot and appends only new prefix slots")
-    (test.assert-true
-      (and
-        (=
-          (tc_core.macro-alias-prefix-snapshot-restore! state (+ view 1) 4 stub)
-          0)
-        (= (tc_core.tc-macro-import-index-control state 15) -1)
-        (= (tc_core.tc-macro-import-index-control state 16) 0))
-      "view mismatch fails closed and drops prefix snapshot")
-    (tc_core.macro-alias-index-invalidate! state)
-    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
-    (test.assert-true
-      (and
-        (= (tc_core.tc-macro-import-index-control state 15) 4)
-        (= (tc_core.tc-macro-import-index-control state 16) 3)
-        (=
-          (tc_core.macro-alias-prefix-snapshot-restore! state view 4 (+ stub 1))
-          0)
-        (= (tc_core.tc-macro-import-index-control state 15) -1)
-        (= (tc_core.tc-macro-import-index-control state 16) 0))
-      "stub-count mismatch fails closed and drops prefix snapshot")
-    (tc_core.macro-alias-index-invalidate! state)
-    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
-    (let
-      [saved : ci.InternSourceNameSessionHandle
-        (tc_core.tc-macro-state-source-names state)]
-      [other : ci.InternCompatState (ci.intern-compat-state-new)]
-      (tc_core.tc-macro-state-bind-source-names!
-        state
-        (ci.intern-source-name-session-handle-from-state other))
-      (test.assert-true
-        (and
-          (= (tc_core.macro-alias-prefix-snapshot-restore! state view 4 stub) 0)
-          (= (tc_core.tc-macro-import-index-control state 15) -1)
-          (= (tc_core.tc-macro-import-index-control state 16) 0))
-        "table-id mismatch fails closed and drops prefix snapshot")
-      (tc_core.macro-alias-cache-ensure! state)
-      (test.assert-true
-        (= (tc_core.tc-macro-import-index-control state 15) -1)
-        "table-id change invalidates prefix snapshot")
-      (tc_core.macro-alias-cache-build-segmented!
-        job
-        tc_core.IndexModuleAliases)
-      (set! stub (tc_core.tc-macro-import-index-control state 14))
-      (test.assert-true
-        (and
-          (= (tc_core.tc-macro-import-index-control state 15) 4)
-          (= (tc_core.tc-macro-import-index-control state 16) 3))
-        "prefix snapshot rebuilds after source owner change")
-      (ci.intern-compat-state-reset! (&mut other))
-      (tc_core.tc-macro-state-bind-source-names!
-        state
-        (ci.intern-source-name-session-handle-from-state other))
-      (test.assert-true
-        (and
-          (= (tc_core.macro-alias-prefix-snapshot-restore! state view 4 stub) 0)
-          (= (tc_core.tc-macro-import-index-control state 15) -1)
-          (= (tc_core.tc-macro-import-index-control state 16) 0))
-        "reset-generation mismatch fails closed and drops prefix snapshot")
-      (tc_core.tc-macro-state-bind-source-names! state saved))
-    (tc_core.macro-segmented-program-end! job)
-    (tc_core.macro-live-symbols-clear! state)
+    (for [round (iterator.range 0 7)]
+      (let
+        ;; The row after the module marker is replaced by the splice; the
+        ;; import behind it stays.
+        [replaced : String
+          (match round
+            [(or 4 5 6) "(import one as a)"]
+            [_ "(generate)"])]
+        [spliced : String
+          (match round
+            [0 "(import one as a)"]
+            [1
+              "(module alias-place-made)\n(import two as a)\n(module alias-place)"]
+            [2 "(import one as b)"]
+            [3 "(module alias-place-made)\n(import one as a)"]
+            [4 "(import one as a)"]
+            [5 "(import two as a)"]
+            [_ "(generate)"])]
+        [kept? : bool
+          (match round
+            [(or 0 1 4) true]
+            [_ false])]
+        [source : String
+          (string.concat
+            "(module alias-place)\n"
+            (string.concat (& replaced) "\n(import two as b)"))]
+        [decls : ast.AstDeclList (tc-module-carry-test-decls pools (& source))]
+        [delta : ast.AstDeclList (tc-module-carry-test-decls pools (& spliced))]
+        [paths : ast.AstDeclPathList
+          (tc_core.macro-paths-for-decls state (& decls) module-id)]
+        [delta-paths : ast.AstDeclPathList
+          (tc_core.macro-paths-for-decls state (& delta) module-id)]
+        (tc_core.macro-segmented-program-begin!
+          job
+          (ast.ast-decl-list-new)
+          (ast.ast-decl-path-list-new)
+          (tc-test-copy-decl-list (& decls))
+          (ast.clone-ast-decl-path-list (& paths)))
+        (macro-segmented-events-emit! job 1)
+        (tc_core.macro-alias-cache-build-segmented!
+          job
+          tc_core.IndexModuleAliases)
+        (test.assert-true
+          (= (tc_core.macro-alias-cache-get state module-id b-id) two-id)
+          "the row behind the splice is indexed")
+        (tc_core.macro-segmented-program-splice-current!
+          job
+          (& delta)
+          (& delta-paths)
+          module-id
+          true)
+        (test.assert-true
+          (= (tc_core.macro-alias-cache-segmented-current? job) kept?)
+          (match round
+            [0 "a new alias joins the table"]
+            [1 "a made module's alias joins the table"]
+            [2 "an earlier alias that takes a known name drops the table"]
+            [3 "a splice that ends in another module drops the table"]
+            [4 "a replaced alias that comes back keeps the table"]
+            [5 "a replaced alias with a new target drops the table"]
+            [_ "a removed alias drops the table"]))
+        (when
+          kept?
+          (test.assert-true
+            (=
+              (tc_core.macro-alias-cache-get
+                state
+                (if (= round 1)
+                  other-id
+                  module-id)
+                a-id)
+              (if (= round 1)
+                two-id
+                one-id))
+            "the kept table has the new target"))
+        (test.assert-true
+          (macro-segmented-alias-index-matches-flat? job (& pairs))
+          "the table answers as a flat build does")
+        (tc_core.macro-segmented-program-end! job)))
     (tc_core.macro-expand-scratch-release! state)))
 
 (define (macro-alias-test-import [target : i64] [alias : i64]) : ast.AstDecl
@@ -12469,7 +12448,7 @@
       false)
     (test.assert-true
       (and
-        (tc_core.macro-alias-cache-segmented-current? job 0)
+        (tc_core.macro-alias-cache-segmented-current? job)
         (= (tc_core.macro-alias-cache-get state m self-stub) -3))
       "self-alias stub stores -3 without invalidating segmented cache")
     (tc_core.tc-lazy-import-stub-record-for-job!
@@ -12487,8 +12466,8 @@
       false)
     (test.assert-true
       (and
-        (tc_core.macro-alias-cache-segmented-current? job 0)
-        (= (tc_core.tc-macro-import-index-control state 14) 7)
+        (tc_core.macro-alias-cache-segmented-current? job)
+        (= (tc_core.tc-macro-import-index-control state 13) 7)
         (= (tc_core.macro-alias-cache-get state m abs-a) abs-t)
         (= (tc_core.macro-alias-cache-get state m neg-a) neg-t)
         (= (tc_core.macro-alias-cache-get state m self-a) self-t)
@@ -12500,7 +12479,7 @@
     (tc_core.tc-lazy-import-stub-record-for-job! job m abs-a abs-t2 false)
     (test.assert-true
       (and
-        (not (tc_core.macro-alias-cache-segmented-current? job 0))
+        (not (tc_core.macro-alias-cache-segmented-current? job))
         (= (tc_core.tc-macro-import-index-control state 3) 0))
       "replacing an existing concrete stub fails closed")
     ;; Source table-id mismatch also fails closed.
@@ -12515,7 +12494,7 @@
       (tc_core.tc-lazy-import-stub-record-for-job! job m abs-a abs-t false)
       (test.assert-true
         (and
-          (not (tc_core.macro-alias-cache-segmented-current? job 0))
+          (not (tc_core.macro-alias-cache-segmented-current? job))
           (= (tc_core.tc-macro-import-index-control state 3) 0))
         "source table-id mismatch fails closed")
       (tc_core.tc-macro-state-bind-source-names! state saved))
@@ -12546,7 +12525,7 @@
     (tc_core.tc-lazy-import-stub-record-for-job! job m a t false)
     (test.assert-true
       (and
-        (not (tc_core.macro-alias-cache-segmented-current? job 0))
+        (not (tc_core.macro-alias-cache-segmented-current? job))
         (= (tc_core.tc-macro-import-index-control state 3) 0))
       "half-load alias cache fails closed on lazy stub record")
     (tc_core.macro-alias-cache-ensure! state)
@@ -12620,7 +12599,7 @@
       "lazy-stub reset clears interleaved slots")))
 
 (test
-  macro-alias-cache-marker-patch-preserves-and-fails-closed
+  macro-alias-cache-marker-splice-keeps-or-drops-the-table
   (let
     [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
     [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
@@ -12646,61 +12625,43 @@
         (ast.ast-decl-list-push (&mut decls) (Module m))
         (ast.ast-decl-list-push (&mut decls) placeholder))]
     (tc_core.macro-expand-scratch-begin! state)
-    (tc_core.macro-segmented-program-begin!
-      job
-      (ast.ast-decl-list-new)
-      (ast.ast-decl-path-list-new)
-      (tc-test-copy-decl-list (& decls))
-      (tc_core.macro-paths-for-decls state (& decls) (ci.intern "marker-patch")))
-    (macro-segmented-events-emit! job 1)
-    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
-    ;; Conflicting concrete target in cache must fail closed while cursor is on placeholder.
-    (let
-      [conflict-list : ast.AstDeclList
-        (tc_core.macro-module-import-marker-decls other-t (Some alias) span)]
-      (tc_core.macro-alias-cache-put! state m alias other-t)
-      (let
-        [rejected : (Tuple i64 i64)
-          (tc_core.macro-alias-cache-marker-patch job (& marker-list) m)]
-        (test.assert-true
-          (< (tuple-ref rejected 0) 0)
-          "conflicting concrete import rejects marker patch"))
-      (tc_core.macro-alias-index-invalidate! state)
+    (for [round (iterator.range 0 2)]
+      (tc_core.macro-segmented-program-begin!
+        job
+        (ast.ast-decl-list-new)
+        (ast.ast-decl-path-list-new)
+        (tc-test-copy-decl-list (& decls))
+        (tc_core.macro-paths-for-decls state (& decls) (ci.intern "marker")))
+      (macro-segmented-events-emit! job 1)
       (tc_core.macro-alias-cache-build-segmented!
         job
         tc_core.IndexModuleAliases)
-      (let
-        [accepted : (Tuple i64 i64)
-          (tc_core.macro-alias-cache-marker-patch job (& conflict-list) m)]
-        (test.assert-true
-          (= (tuple-ref accepted 0) alias)
-          "rebuilt self-alias placeholder accepts marker patch")))
-    (let
-      [patch : (Tuple i64 i64)
-        (tc_core.macro-alias-cache-marker-patch job (& marker-list) m)]
-      (test.assert-true
-        (and (= (tuple-ref patch 0) alias) (= (tuple-ref patch 1) tgt))
-        "self-alias placeholder is marker-patchable")
+      ;; In the second round another import already gives the alias a target.
+      (when (= round 1) (tc_core.macro-alias-cache-put! state m alias other-t))
       (let
         [marker-paths : ast.AstDeclPathList
           (tc_core.macro-paths-for-decls
             state
             (& marker-list)
-            (ci.intern "marker-patch"))]
+            (ci.intern "marker"))]
         (tc_core.macro-segmented-program-splice-current!
           job
           (& marker-list)
           (& marker-paths)
-          cbi.compiler-builtin-id-fix-empty
+          m
           true))
-      (tc_core.tc-lazy-import-stub-record-for-job! job m alias tgt false)
-      (tc_core.macro-alias-cache-marker-finish! job patch m)
       (test.assert-true
-        (and
-          (tc_core.macro-alias-cache-segmented-current? job 0)
-          (= (tc_core.macro-alias-cache-get state m alias) tgt))
-        "marker finish retains segmented cache and patches alias target"))
-    (tc_core.macro-segmented-program-end! job)
+        (= (tc_core.macro-alias-cache-segmented-current? job) (= round 0))
+        "a self-alias placeholder becomes its target; a conflict drops the table")
+      (when
+        (= round 0)
+        (tc_core.tc-lazy-import-stub-record-for-job! job m alias tgt false)
+        (test.assert-true
+          (and
+            (tc_core.macro-alias-cache-segmented-current? job)
+            (= (tc_core.macro-alias-cache-get state m alias) tgt))
+          "the marker's stub keeps the table and its target"))
+      (tc_core.macro-segmented-program-end! job))
     (tc_core.macro-live-symbols-clear! state)
     (tc_core.macro-expand-scratch-release! state)))
 
@@ -13542,9 +13503,9 @@
             concrete-id
             (tc_core.tc-fn2 a (Var (ci.intern "Expr")) b)))]
       (for [_round (iterator.range 0 4)]
-        (tc_core.tc-top-env-resolution-inputs-changed!)
-        (tc_core.tc-top-env-reresolve-caches! ctx top)
-        (tc_core.tc-top-env-reresolve-caches! ctx top)
+        (tc_core.tc-type-event! (tc_core.tc-context-job-state ctx) (AnyType))
+        (tc_core.tc-top-env-wake-types! ctx top)
+        (tc_core.tc-top-env-wake-types! ctx top)
         (test.assert-true
           (match (tc_core.tc-lookup-unsafe-key-id top waiting-id)
             [(Ok ty _) (tc_core.tc-type-eq ty triple)]
@@ -13606,8 +13567,7 @@
             (ci.intern "prior-binding")
             (tc_core.tc-fn0 (Var (ci.intern "Waiting")))))]
       (test.assert-i64-eq child peer "overlap numeric ids")
-      (tc_core.tc-top-env-resolution-inputs-changed!)
-      (tc_core.tc-top-env-reresolve-caches! ctx env)
+      (tc_core.tc-top-env-wake-types! ctx env)
       (unsafe
         (ast.ast-node-pool-context-install! b))
       (test.assert-true
@@ -13638,7 +13598,10 @@
           (tc-checked-nominal-test-context a job "(defstruct Later (x i64))")]
         (tc_core.tc-nominal-owner-cache-reset-for-job! job)
         (tc_core.tc-top-env-resolution-inputs-changed!)
-        (tc_core.tc-top-env-reresolve-caches! known next)
+        (tc_core.tc-type-event!
+          (tc_core.tc-context-job-state known)
+          (TypeNamed (ci.intern "Later")))
+        (tc_core.tc-top-env-wake-types! known next)
         (test.assert-true
           (match (tc_core.tc-lookup-unsafe-key-id next name)
             [(Ok (Func _ id) _)
@@ -13653,7 +13616,7 @@
 (cfg
   test
   (test
-    splice-resolution-reissued-leaf
+    splice-resolution-wakes-only-the-named-type
     (let
       [saved : ast.AstNodePoolContext
         (ast.ast-node-pool-context-capture-active)]
@@ -13663,7 +13626,7 @@
         (unsafe
           (ast.ast-node-pool-context-install! pools))]
       [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
-      [ctx : tc_core.TcContext
+      [empty : tc_core.TcContext
         (tc_core.tc-context-new-with-source-names-and-job-state
           (ast.ast-program (ast.ast-decl-list-new))
           (csym.compiler-symbols-empty)
@@ -13674,32 +13637,46 @@
           (ci.intern-source-name-session-capture-active-handle)
           job)]
       [name : i64 (ci.intern "waiting")]
-      [child : i64 (ast.ty-node-push (& (Var (ci.intern "Later"))))]
       [env : tc_core.TcTypeEnv
         (tc_core.tc-env-with-cache-layer-over-explicit
           (tc_core.tc-bind-id
             (tc_core.tc-empty-env-with-job-state job)
             name
-            (tc_core.tc-fn0 (ast.ty-node-get child))))]
-      (tc_core.tc-top-env-resolution-inputs-changed!)
-      (tc_core.tc-top-env-reresolve-caches! ctx env)
-      (tc_core.tc-top-env-resolution-inputs-changed!)
-      (tc_core.tc-top-env-reresolve-caches! ctx env)
-      (ast.ty-node-pool-truncate! child)
-      (test.assert-i64-eq
-        child
-        (ast.ty-node-push (& (Var (ci.intern "Expr"))))
-        "reuse the result type ID in a new revision")
-      (tc_core.tc-top-env-resolution-inputs-changed!)
-      (tc_core.tc-top-env-reresolve-caches! ctx env)
-      (test.assert-true
-        (match (tc_core.tc-lookup-unsafe-key-id env name)
-          [(Ok (Func _ ret) _)
-            (match (ast.ty-node-get ret)
-              [(Expr) true]
-              [_ false])]
-          [_ false])
-        "resolve the new leaf at the same slot")
+            (tc_core.tc-fn0 (Var (ci.intern "Later")))))]
+      ;; File the signature and use up the job's first event.
+      [_file : unit (tc_core.tc-top-env-wake-types! empty env)]
+      [_first : unit (tc_core.tc-top-env-wake-types! empty env)]
+      [known : tc_core.TcContext
+        (tc-checked-nominal-test-context
+          pools
+          job
+          "(defstruct Later (x i64)) (defstruct Other (x i64))")]
+      (tc_core.tc-nominal-owner-cache-reset-for-job! job)
+      (for [round (iterator.range 0 3)]
+        (tc_core.tc-top-env-resolution-inputs-changed!)
+        (match round
+          [0
+            (tc_core.tc-type-event!
+              (tc_core.tc-context-job-state known)
+              (TypeNamed (ci.intern "Other")))]
+          [1
+            (tc_core.tc-type-event!
+              (tc_core.tc-context-job-state known)
+              (ModuleImports (ci.intern "another-module")))]
+          [_
+            (tc_core.tc-type-event!
+              (tc_core.tc-context-job-state known)
+              (TypeNamed (ci.intern "Later")))])
+        (tc_core.tc-top-env-wake-types! known env)
+        (test.assert-true
+          (match (tc_core.tc-lookup-unsafe-key-id env name)
+            [(Ok (Func _ ret) _)
+              (match (ast.ty-node-get ret)
+                [(Struct _) (= round 2)]
+                [(Var _) (< round 2)]
+                [_ false])]
+            [_ false])
+          "only the event that names the type wakes its signature"))
       (unsafe
         (ast.ast-node-pool-context-install! saved)))))
 
@@ -14756,18 +14733,12 @@
     [env : tc_core.TcTypeEnv (tc_core.tc-type-env-new)]
     [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [failed? : bool
-      (match (tc_core.tc-expr-discarding-errors
-        ctx
-        env
-        (tc_core.tc-context-expr-get ctx missing))
+      (match (tc_core.tc-expr-discarding-errors ctx env missing)
         [(Err _) true]
         [(Ok _) false])]
     [after-error : i64 (tc_core.tc-unbound-suggestion-suppress-depth env)]
     [succeeded? : bool
-      (match (tc_core.tc-expr-discarding-errors
-        ctx
-        env
-        (tc_core.tc-context-expr-get ctx literal))
+      (match (tc_core.tc-expr-discarding-errors ctx env literal)
         [(Ok ty) (tc_core.tc-type-eq ty (Bool))]
         [(Err _) false])]
     [after-success : i64 (tc_core.tc-unbound-suggestion-suppress-depth env)]
@@ -16535,8 +16506,8 @@
         ctx
         (tc_core.tc-empty-env)
         ast.AstBinOp.Lt
-        (ast.AstExpr.Unary ast.AstUnOp.Neg number)
-        (ast.AstExpr.Literal (ast.ast-lit-int 42)))
+        negative
+        number)
         [(tc_core.ResultTcBinOpTypes.Ok types)
           (match types
             [(tc_core.TcBinOpTypes left-ty right-ty result-ty)
@@ -17166,11 +17137,9 @@
         global
         ast.AstType.I32)]
     [carrier : tc_core.TcTypeEnvScopedCarrier
-      (tc_core.tc-type-env-scoped-carrier-bind-return-type
-        (tc_core.tc-type-env-scoped-carrier-bind-id
-          (tc_core.tc-type-env-scoped-carrier-from-env base)
-          name
-          ast.AstType.I64)
+      (tc_core.tc-type-env-scoped-carrier-bind-id
+        (tc_core.tc-type-env-scoped-carrier-from-env base)
+        name
         ast.AstType.I64)]
     [env : tc_core.TcTypeEnv (tc_core.tc-type-env-scoped-carrier-env carrier)]
     [save : tc_core.TcTypeEnvScopedRuntimeSave
@@ -23022,7 +22991,27 @@
         (test.assert-i64-eq
           (tc_core.tc-flow-get (& c) 3 0)
           4
-          "dense key unaffected by overflow writes")))))
+          "dense key unaffected by overflow writes"))
+      ;; The foreign fact shares no place with another fact of any key.
+      (for [key : i64 (array (cast 3 : i64) 16 -5)]
+        (tc_core.tc-flow-add! (&mut c) key tc_core.tc-flow-foreign 32)
+        (test.assert-i64-eq
+          (tc_core.tc-flow-get (& c) key tc_core.tc-flow-foreign)
+          32
+          "the foreign fact is kept")
+        (for [role (iterator.range 0 tc_core.tc-flow-changed)]
+          (test.assert-i64-eq
+            (bit-and (tc_core.tc-flow-get (& c) key role) 32)
+            0
+            "the foreign fact is not another role's")
+          (test.assert-i64-eq
+            (bit-and
+              (tc_core.tc-flow-get (& c) (+ key tc_core.tc-flow-wanted) role)
+              32)
+            (if (and (= role 1) (>= key 0))
+              32
+              0)
+            "the key of followed parameters lends its unused role"))))))
 
 (cfg
   test
@@ -23170,11 +23159,13 @@
                   "c367_missing_bare"))]
             [_ false])
           "bare-var unbound diagnostic preserves exact prefix and name"))
-      ;; 4. macro-segmented-pieces-next! hoisted scan over multi-module events.
+      ;; 4. macro-segmented-pieces-next! over multi-module events.
       (let
         [events : (__tl_dyn-array i64) (__tl_make-array i64 8)]
         [pieces : tc_core.MacroSegmentedPieces
-          (tc_core.MacroSegmentedPieces false 4 0 0 15 false 10 0 0 false)]
+          (tc_core.macro-segmented-pieces-new)]
+        [next : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+        [heads : (__tl_dyn-array i64) (tc_core.macro-module-chain-heads-new)]
         (set! (array-ref events 0) 2)
         (set! (array-ref events 1) tc_core.macro-event-no-module)
         (set! (array-ref events 2) 5)
@@ -23183,56 +23174,97 @@
         (set! (array-ref events 5) 10)
         (set! (array-ref events 6) 11)
         (set! (array-ref events 7) 30)
+        (for [event (iterator.range 0 4)]
+          (set! (array-ref next event) -1)
+          (tc_core.macro-module-chain-push!
+            (&mut next)
+            (&mut heads)
+            event
+            (array-ref events (+ (* event 2) 1))))
+        (set! pieces.current-module 10)
+        (tc_core.macro-segmented-pieces-enter!
+          (&mut pieces)
+          false
+          0
+          15
+          0
+          4
+          (& events)
+          (& next)
+          (& heads)
+          10)
         (test.assert-true
-          (tc_core.macro-segmented-pieces-next! (&mut pieces) (& events) 10)
+          (tc_core.macro-segmented-pieces-next!
+            (&mut pieces)
+            (& events)
+            (& next)
+            10)
           "first piece of module 10 found")
         (test.assert-i64-eq pieces.lo 0 "first piece lo")
         (test.assert-i64-eq pieces.hi 5 "first piece hi stops at mod 20 marker")
         (test.assert-false pieces.marker? "first piece not preceded by marker")
         (test.assert-true
-          (tc_core.macro-segmented-pieces-next! (&mut pieces) (& events) 10)
+          (tc_core.macro-segmented-pieces-next!
+            (&mut pieces)
+            (& events)
+            (& next)
+            10)
           "second piece of module 10 found")
         (test.assert-i64-eq pieces.lo 9 "second piece lo after mod 10 marker")
         (test.assert-i64-eq pieces.hi 11 "second piece hi stops at mod 30")
         (test.assert-true pieces.marker? "second piece preceded by marker")
         (test.assert-false
-          (tc_core.macro-segmented-pieces-next! (&mut pieces) (& events) 10)
-          "no third piece of module 10"))
-      ;; 5. macro-segmented-pieces-next! negative next-event bounds guard.
-      (let
-        [empty-events : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-        [neg-match : tc_core.MacroSegmentedPieces
-          (tc_core.MacroSegmentedPieces false 0 -1 0 5 false 10 0 0 false)]
-        [neg-skip : tc_core.MacroSegmentedPieces
-          (tc_core.MacroSegmentedPieces false 0 -1 0 5 false 10 0 0 false)]
-        (test.assert-true
           (tc_core.macro-segmented-pieces-next!
-            (&mut neg-match)
-            (& empty-events)
+            (&mut pieces)
+            (& events)
+            (& next)
             10)
-          "negative next-event returns whole span for matching module")
-        (test.assert-i64-eq neg-match.lo 0 "negative next-event piece lo")
-        (test.assert-i64-eq neg-match.hi 5 "negative next-event piece hi")
+          "no third piece of module 10")
         (test.assert-i64-eq
-          neg-match.next-event
-          -1
-          "negative next-event unchanged on matching span")
-        (test.assert-false
-          (tc_core.macro-segmented-pieces-next!
-            (&mut neg-match)
-            (& empty-events)
-            10)
-          "negative next-event has no second piece")
-        (test.assert-false
-          (tc_core.macro-segmented-pieces-next!
-            (&mut neg-skip)
-            (& empty-events)
-            20)
-          "negative next-event skips non-matching module safely")
-        (test.assert-i64-eq
-          neg-skip.next-event
-          -1
-          "negative next-event unchanged on skipped span")))))
+          pieces.current-module
+          30
+          "the last marker's module carries to the next list"))
+      ;; 5. macro-segmented-pieces-next! over a list without events.
+      (for [module-id (iterator.range 10 12)]
+        (let
+          [empty : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+          [heads : (__tl_dyn-array i64) (tc_core.macro-module-chain-heads-new)]
+          [pieces : tc_core.MacroSegmentedPieces
+            (tc_core.macro-segmented-pieces-new)]
+          (set! pieces.current-module 10)
+          (tc_core.macro-segmented-pieces-enter!
+            (&mut pieces)
+            false
+            0
+            5
+            0
+            0
+            (& empty)
+            (& empty)
+            (& heads)
+            module-id)
+          (when
+            (= module-id 10)
+            (test.assert-true
+              (tc_core.macro-segmented-pieces-next!
+                (&mut pieces)
+                (& empty)
+                (& empty)
+                module-id)
+              "a list without events is one piece of the carried module")
+            (test.assert-i64-eq pieces.lo 0 "whole-list piece lo")
+            (test.assert-i64-eq pieces.hi 5 "whole-list piece hi"))
+          (test.assert-false
+            (tc_core.macro-segmented-pieces-next!
+              (&mut pieces)
+              (& empty)
+              (& empty)
+              module-id)
+            "no further piece")
+          (test.assert-i64-eq
+            pieces.current-module
+            10
+            "a list without markers keeps the carried module"))))))
 
 (cfg
   test

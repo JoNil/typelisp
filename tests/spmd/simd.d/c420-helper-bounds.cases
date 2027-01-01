@@ -61,7 +61,7 @@ file c420_helper_reject_slice.tl
   (let [a : (__tl_dyn-array i64) (__tl_make-array i64 9)] (run (&mut a) 4) 7))
 end-file
 
-file c420_helper_reject_before.tl
+file c420_helper_before.tl
 (define (put [a : (&mut a (__tl_dyn-array i64))] [i : i64] [v : i64]) : unit
   (if (> v 40) (set! (array-ref a (- i 1)) v) (set! (array-ref a (- i 1)) (+ v 0))))
 (define (run [a : (&mut a (__tl_dyn-array i64))] [n : i64]) : unit
@@ -70,7 +70,7 @@ file c420_helper_reject_before.tl
   (let [a : (__tl_dyn-array i64) (__tl_make-array i64 18)] (run (&mut a) 16) 7))
 end-file
 
-file c420_helper_reject_fixed.tl
+file c420_helper_fixed.tl
 (define (put [a : (&mut a (Array i64 9))] [i : i64] [v : i64]) : unit
   (if (> v 40) (set! (array-ref a i) v) (set! (array-ref a i) (+ v 0))))
 (define (run [a : (&mut a (Array i64 9))] [n : i64]) : unit
@@ -324,16 +324,15 @@ if-mode avx512
 contains-any shift count out of range || tests/spmd/c420_helper_bounds.tl:119:24: array index out of bounds: index=13 length=13
 end-if
 
-# The loops stay in gangs and their helper checks each one, whether or not the
-# loop observes lane identity.
+# The loops stay in gangs. If the loop observes lane identity, it calls the helper,
+# which checks each gang.
 case c420-helper-bounds-gangs
 source {{work}}/c420_helper_gangs.tl
 do compile
 mode sse2 avx2 avx512
 exit 0
 in asm
-contains foreach_avx512_mask_body
-contains gang_bounds_lanes
+contains foreach_gang_ready
 
 case c420-helper-bounds-identity-gangs
 source {{work}}/c420_helper_gangs.tl
@@ -362,25 +361,22 @@ exit nonzero
 in stderr
 contains error[E0205]
 
-# Accepted by the scalar reference, which traps; no gang lowering yet.
-
-case c420-helper-bounds-reject-{{each}}-gang
-source {{work}}/c420_helper_reject_{{each}}.tl
-each before fixed
-do compile
-mode sse2 avx2 avx512
-exit nonzero
-in stderr
-contains error[E0711]
-
-case c420-helper-bounds-{{each}}-scalar
-source {{work}}/c420_helper_reject_{{each}}.tl
-each before fixed
+# An element in front of the index.
+case c420-helper-bounds-before
+source {{work}}/c420_helper_before.tl
 do link-run
-mode scalar
 exit 134
 in stderr
-contains array index out of bounds
+contains c420_helper_before.tl:2:66: array index out of bounds: index=-1 length=18
+
+# A helper that takes a whole fixed array.
+case c420-helper-bounds-fixed
+source {{work}}/c420_helper_fixed.tl
+do link-run
+mode scalar sse2 avx2 avx512
+exit 134
+in stderr
+contains array index out of bounds: index=9 length=9
 
 case c420-helper-divide-trap
 source {{work}}/c420_helper_divide.tl
@@ -654,15 +650,5 @@ case c420-index-cast-literal
 source {{work}}/c420_index_literal_cast.tl
 do link-run
 opt 0 2
-mode scalar sse2
+mode scalar sse2 avx2 avx512
 exit 7
-
-case c420-index-cast-literal-reject
-source {{work}}/c420_index_literal_cast.tl
-do compile
-opt 0 2
-mode avx2 avx512
-exit nonzero
-in stderr
-contains error[E0711]
-contains use scalar backend; in an array index, use the i64 foreach index plus a literal offset, without a narrowing cast

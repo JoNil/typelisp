@@ -285,6 +285,7 @@ file lib.tl
 (module lib)
 (define count : i64 7)
 (define (step [x : i64]) : i64 (+ x 100))
+(defmacro (count-of) : Expr `(+ count 1))
 (defmacro (plus-none [e : Expr]) : Expr
   `(let [v : i64 77] (+ ,e (* 0 v))))
 end-file
@@ -303,7 +304,9 @@ file ended.tl
     [count : String (in-arena owner (big 20))]
     (io.println "{}" (string.string-length count))
     (arena.destroy-safe! owner)
-    (let [f (lambda () : i64 (+ lib.count 1))] (if (= (f) 8) 42 1))))
+    (let
+      [f (lambda () : i64 (+ lib.count (lib.count-of)))]
+      (if (= (f) 15) 42 1))))
 end-file
 file refused.tl
 (import lib)

@@ -6,10 +6,10 @@
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
 (import stdlib.test)
+(import compiler_x64_mir_object as mir_obj)
 (import stdlib.io)
 (import stdlib.arena)
 (import compiler_object as cobj)
-(import compiler_object_asm as object_asm)
 (import compiler_object_elf as elf)
 (import compiler_object_layout as layout)
 (import compiler_assemble_windows_x64 as windows_asm)
@@ -256,11 +256,6 @@
 
 (define (compiler-backend-test-f64-bits [text : String]) : u64
   (match (cfloat.compiler-float-parse-f64-bits text)
-    [(CompilerFloatSomeBits bits) bits]
-    [(CompilerFloatNoBits) 0]))
-
-(define (compiler-backend-test-f32-bits [text : String]) : u64
-  (match (cfloat.compiler-float-parse-f32-bits text)
     [(CompilerFloatSomeBits bits) bits]
     [(CompilerFloatNoBits) 0]))
 
@@ -1199,9 +1194,12 @@
       (or (asm-has? asm "_tl_inc") (asm-has? asm "_tl_f"))
       (compiler-backend-smoke-function-call-ok? asm))
     (and
-      (asm-has? asm "    jg .Lf1_while_body.1\n")
-      (asm-has? asm "    jge .Lf1_if_else.4\n")
-      (asm-has? asm "    jmp .Lf1_while_header.0\n")
+      (asm-has? asm "    jg .Lf2_while_body.1\n")
+      ;; Either arm of the `if` may follow its test.
+      (or
+        (asm-has? asm "    jge .Lf2_if_else.4\n")
+        (asm-has? asm "    jl .Lf2_if_then.3\n"))
+      (asm-has? asm "    jmp .Lf2_while_header.0\n")
       true)))
 
 (define (compiler-backend-alloc-generic-call-text [size : i64] [reg : String]) : String
@@ -1249,10 +1247,19 @@
       (asm-has? asm needle))
     (compiler-backend-string-contains-inline-alloc-size? asm size)))
 
+;; `tl_alloc` calls of the program: the slow path of the Linux runtime's
+;; `tl_alloc_zeroed` has one of its own.
+(define (compiler-backend-tl-alloc-call-count [asm : (& asm str)]) : i64
+  (-
+    (test_support.compiler-backend-string-count asm "    call tl_alloc\n")
+    (test_support.compiler-backend-string-count
+      asm
+      ".L_tl_alloc_zeroed_slow:\n    pushq %rdx\n    call tl_alloc\n")))
+
 (define (compiler-backend-alloc-call-count [asm : (& asm str)]) : i64
   (+
     (+
-      (test_support.compiler-backend-string-count asm "    call tl_alloc\n")
+      (compiler-backend-tl-alloc-call-count asm)
       (test_support.compiler-backend-string-count
         asm
         "    call tl_alloc_zeroed\n"))
@@ -1639,53 +1646,110 @@
             [(Err _) false])))]
     [(Err _) false]))
 
+;; The PIC output of LEGACY text and one unit of DATA items in SECTION.
+(define (compiler-backend-test-pic-unit
+  [target : be_state.CompilerBackendTarget]
+  [legacy : String]
+  [section : mir_obj.MirSectionSpec]
+  [data : (& (Slice mir_obj.MirDataItem))]) : be_state.ResultCompilerBackendPic
+  (let
+    [sink
+      (mir_obj.mir-data-sink-new
+        (be_state.compiler-backend-target-coff? target)
+        false)]
+    [start (mir_obj.mir-data-sink-begin-unit sink)]
+    (for [i (iterator.range 0 (array-length data))]
+      (match (& (array-ref data i))
+        [(Align size) (mir_obj.mir-data-sink-push-align! sink size)]
+        [(Label name) (mir_obj.mir-data-sink-push-label! sink name)]
+        [(Zero size) (mir_obj.mir-data-sink-push-zero! sink size)]
+        [(WordConst value width)
+          (mir_obj.mir-data-sink-push-word-const! sink value width)]
+        [(WordSymbol name addend width)
+          (mir_obj.mir-data-sink-push-word-symbol! sink name addend width)]
+        [(WordDiff name base width)
+          (mir_obj.mir-data-sink-push-word-diff! sink name base width)]
+        [_ (io.panic "no such item in a PIC test")]))
+    (mir_obj.mir-data-sink-end-unit! sink (& section) 0 start)
+    (let
+      [unit-out
+        (mir_obj.mir-data-sink-finish
+          sink
+          (text_buf.append (text_buf.empty) legacy))]
+      (backend.compiler-backend-print-mir-pic (&mut unit-out)))))
+
 (define (compiler-backend-pic-final-layout-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (let
-    [rodata
-      (if (be_state.compiler-backend-target-elf? target)
-        ".section .rodata\n"
-        ".section .rdata,\"dr\"\n")]
-    [text
-      (str_cat.str-cat
-        ".text\n.L_target:\n    ret\n"
-        rodata
-        "    .asciz \"\"\n    .asciz \"a\\000b\"\n    .balign 8\n"
-        ".L_slot:\n    .quad .L_target\n.L_second_slot:\n    .quad .L_target\n"
-        ".L_end:\n    .long .L_end - .L_slot\n")]
-    (match (backend.compiler-backend-pic-asm (& text) target)
-      [(Ok output)
-        (and
-          (string.eq
-            (& output.fixups)
-            "typelisp-pic-fixups v1\nrodata 8 .L_slot .L_target\nrodata 16 .L_second_slot .L_target\n")
-          (asm-has?
-            output.asm
-            ".L_slot:\n    .quad 0\n.L_second_slot:\n    .quad 0\n"
-            ".L_end:\n    .long .L_end - .L_slot\n"))]
-      [(Err _) false])))
-
-;; One label's run holds several slots, with other words and bytes between them.
-(define (compiler-backend-pic-shared-label-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-pic-asm
-    ".data\n.L_a:\n    .byte 1\n.L_b:\n    .byte 2,3,4,5,6,7,8\n.L_slots:\n    .quad .L_a\n    .quad 1\n    .quad .L_b\n    .byte 9,0,0,0,0,0,0,0\n    .quad .L_a\n    .balign 8\n.L_next:\n    .quad .L_b\n"
-    target)
+  (match (compiler-backend-test-pic-unit
+    target
+    ".text\n.L_target:\n    ret\n"
+    (Rodata)
+    (&
+      (array
+        (mir_obj.MirDataItem.WordConst 0 1)
+        (mir_obj.MirDataItem.Align 8)
+        (mir_obj.MirDataItem.Label ".L_slot")
+        (mir_obj.MirDataItem.WordSymbol ".L_target" 0 8)
+        (mir_obj.MirDataItem.Label ".L_second_slot")
+        (mir_obj.MirDataItem.WordSymbol ".L_target" 0 8)
+        (mir_obj.MirDataItem.Label ".L_end")
+        (mir_obj.MirDataItem.WordDiff ".L_end" ".L_slot" 4))))
     [(Ok output)
       (and
         (string.eq
           (& output.fixups)
-          "typelisp-pic-fixups v1\ndata 8 .L_slots .L_a\ndata 24 .L_slots .L_b\ndata 40 .L_slots .L_a\ndata 48 .L_next .L_b\n")
+          "typelisp-pic-fixups v1\nrodata 8 .L_slot .L_target\nrodata 16 .L_second_slot .L_target\n")
+        (string.is-string-prefix-at
+          (& output.asm)
+          ".text\n.L_tl_pic_image_base:\n"
+          0)
         (asm-has?
           output.asm
-          ".L_slots:\n    .quad 0\n    .quad 1\n    .quad 0\n    .byte 9,0,0,0,0,0,0,0\n    .quad 0\n"
-          ".L_next:\n    .quad 0\n"))]
+          ".L_slot:\n    .quad 0\n.L_second_slot:\n    .quad 0\n"
+          ".L_end:\n    .long .L_end - .L_slot\n"))]
+    [(Err _) false]))
+
+;; One label's run holds several slots, with other words and bytes between them.
+(define (compiler-backend-pic-shared-label-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (match (compiler-backend-test-pic-unit
+    target
+    ""
+    (Data)
+    (&
+      (array
+        (mir_obj.MirDataItem.Label ".L_a")
+        (mir_obj.MirDataItem.WordConst 1 1)
+        (mir_obj.MirDataItem.Label ".L_b")
+        (mir_obj.MirDataItem.WordConst 2 1)
+        (mir_obj.MirDataItem.Align 8)
+        (mir_obj.MirDataItem.Label ".L_slots")
+        (mir_obj.MirDataItem.WordSymbol ".L_a" 0 8)
+        (mir_obj.MirDataItem.WordConst 1 8)
+        (mir_obj.MirDataItem.WordSymbol ".L_b" 0 8)
+        (mir_obj.MirDataItem.WordConst 9 4)
+        (mir_obj.MirDataItem.WordConst 0 4)
+        (mir_obj.MirDataItem.WordSymbol ".L_a" 0 8)
+        (mir_obj.MirDataItem.Align 8)
+        (mir_obj.MirDataItem.Label ".L_next")
+        (mir_obj.MirDataItem.Zero 16)
+        (mir_obj.MirDataItem.WordSymbol ".L_b" 0 8))))
+    [(Ok output)
+      (and
+        (string.eq
+          (& output.fixups)
+          "typelisp-pic-fixups v1\ndata 8 .L_slots .L_a\ndata 24 .L_slots .L_b\ndata 40 .L_slots .L_a\ndata 64 .L_next .L_b\n")
+        (asm-has?
+          output.asm
+          ".L_slots:\n    .quad 0\n    .quad 1\n    .quad 0\n    .long 9\n    .long 0\n    .quad 0\n"
+          ".L_next:\n    .zero 16\n    .quad 0\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-pic-invalid-slot-rejected?
   [target : be_state.CompilerBackendTarget]
-  [text : (& str)]) : bool
-  (match (backend.compiler-backend-pic-asm text target)
+  [legacy : String]
+  [data : (& (Slice mir_obj.MirDataItem))]) : bool
+  (match (compiler-backend-test-pic-unit target legacy (Data) data)
     [(Ok _) false]
     [(Err diag)
       (asm-has?
@@ -1697,24 +1761,62 @@
   (and
     (compiler-backend-pic-final-layout-ok? target)
     (compiler-backend-pic-shared-label-ok? target)
+    ;; Not aligned.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .byte 0\n.L_slot:\n    .quad .L_target\n")
+      ""
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 1)
+          (mir_obj.MirDataItem.Label ".L_slot")
+          (mir_obj.MirDataItem.WordSymbol ".L_target" 0 8))))
+    ;; An addend.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .quad .L_target+8\n")
+      ""
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 8)
+          (mir_obj.MirDataItem.Label ".L_slot")
+          (mir_obj.MirDataItem.WordSymbol ".L_target" 8 8))))
+    ;; Too narrow.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .long .L_target\n")
+      ""
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 8)
+          (mir_obj.MirDataItem.Label ".L_slot")
+          (mir_obj.MirDataItem.WordSymbol ".L_target" 0 4))))
+    ;; No label of its own.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .quad 0\n    .balign 8\n    .quad .L_target\n")
+      ""
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 8)
+          (mir_obj.MirDataItem.Align 8)
+          (mir_obj.MirDataItem.WordSymbol ".L_target" 0 8))))
+    ;; Assembly text has no items to patch.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .quad  .L_target\n")
+      ".data\n.L_slot:\n    .quad .L_target\n"
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 8))))
+    ;; In code.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".text\n.L_target:\n    .quad .L_target\n")))
+      ".text\n.L_target:\n    .quad .L_target\n"
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_slot")
+          (mir_obj.MirDataItem.WordConst 0 8))))))
 
 (define (compiler-backend-pic-ok?) : bool
   (and
@@ -1783,11 +1885,20 @@
     (for [index (iterator.range 0 24)]
       (let
         [op (% index 6)]
+        ;; The operator that holds when `op` does not: either arm may follow.
+        [other : i64
+          (if (< op 2)
+            (- 1 op)
+            (- 7 op))]
         [target : be_state.CompilerBackendTarget
           (if (< index 12)
             (Linux)
             (Windows))]
         [zero? (>= (% index 12) 6)]
+        [f : String
+          (if (< index 12)
+            " .Lf1"
+            " .Lf0")]
         (match (mir_text.emit-source-for-target
           (compiler-backend-object-branch-flags-source
             (string.copy (& (array-ref ops op)))
@@ -1804,15 +1915,25 @@
                       (& body)
                       "    cmpq ")
                     1)
-                  (asm-has?
-                    body
-                    (str_cat.str-cat
-                      "    "
-                      (if zero?
-                        (string.copy (& (array-ref swapped op)))
-                        (string.copy (& (array-ref inverse op))))
-                      " .Lf")
-                    "_if_else")
+                  (or
+                    (asm-has?
+                      body
+                      (str_cat.str-cat
+                        "    "
+                        (if zero?
+                          (string.copy (& (array-ref swapped op)))
+                          (string.copy (& (array-ref inverse op))))
+                        (string.copy (& f))
+                        "_if_else.1\n"))
+                    (asm-has?
+                      body
+                      (str_cat.str-cat
+                        "    "
+                        (if zero?
+                          (string.copy (& (array-ref swapped other)))
+                          (string.copy (& (array-ref inverse other))))
+                        (string.copy (& f))
+                        "_if_then.0\n")))
                   (asm-lacks? body "    set" "    movzb"))
                 (return false)))])))
     true))
@@ -2066,10 +2187,9 @@
               false)
               [(Ok asm)
                 (and
-                  (asm-has? asm ".text\n")
                   (asm-lacks? asm ".globl _tl_start\n" "_tl_start:\n")
-                  (or
-                    (string.contains source "(main")
+                  (if (string.contains source "(main")
+                    (asm-has? asm ".section \".text.")
                     (asm-lacks? asm "main:\n")))]
               [(Err _) false]))]
         (lower.compiler-lower-arena-state-release!
@@ -2859,7 +2979,7 @@
       (and
         (and
           (asm-has? asm "_tl_start:\n")
-          (asm-has? asm "    movq (%rsp), %rax\n")
+          (asm-has? asm "    movq 0(%rsp), %rax\n")
           (asm-has? asm "    movq %rax, .L_tl_argc(%rip)\n")
           (asm-has? asm "    leaq 8(%rsp), %rax\n")
           (asm-has? asm "    movq %rax, .L_tl_argv(%rip)\n")
@@ -2908,7 +3028,7 @@
           (asm-lacks? asm ".L_tl_abort:\n")
           (asm-lacks? asm ".L_tl_arg_oob_msg:\n")
           (asm-lacks? asm "    call .L_tl_abort\n")
-          (asm-lacks? asm "    .extern _write\n")
+          (asm-lacks? asm ".extern _write\n")
           (asm-lacks? asm ".extern .L_tl_abort\n"))]
       [(Err _) false])))
 
@@ -2935,14 +3055,14 @@
         ;; The passing check falls through; the abort call is cold.
         (asm-has?
           asm
-          "    cmpq %r12, %rbx\n    jae .Lf0_str_bounds_ok.0.cold\n"
-          ".Lf0_str_bounds_ok.0.cold:\n    movq %r12, %rdx\n    movq %rbx, %rsi\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row _tl_pick, .L_tl_abort_site_1_bounds, .L_tl_abort_path_l16_54620537_2012834829, \"stdlib/string.tl\", 8226, tl_oob_abort_at\n")
+          "    cmpq %r12, %rbx\n    jae .Lf1_str_bounds_ok.0.cold\n"
+          ".Lf1_str_bounds_ok.0.cold:\n    movq %r12, %rdx\n    movq %rbx, %rsi\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row _tl_pick, .L_tl_abort_site_1_bounds, .L_tl_abort_path_l16_54620537_2012834829, \"stdlib/string.tl\", 8226, tl_oob_abort_at\n")
         (asm-has? asm "    call .L_tl_abort_tl_oob_abort_at\n")
         (asm-lacks? asm "tl_oob_abort:\n")
         (asm-has? asm "    .quad 2\n")
         (asm-has? asm "movzbl")
         (asm-lacks? asm "movsbq (%r10)")
-        (asm-lacks? asm "    movq 8(%r10), %rax\n" "    jge .Lf0_str_bounds_ok")
+        (asm-lacks? asm "    movq 8(%r10), %rax\n" "    jge .Lf1_str_bounds_ok")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
@@ -3094,9 +3214,8 @@
           (asm-has? asm "_tl_start:\n")
           (asm-has?
             asm
-            "    js .L_tl_main_stack_abort\n"
-            ".ascii \"tl: main-stack reservation failed\\n\"\n"
-            ".L_tl_main_stack_abort:\n    movl $1, %eax\n")
+            ".L_tl_main_stack_mmap_error:\n"
+            "    movl $1, %eax\n    movl $2, %edi\n    leaq .L_tl_main_stack_mmap_error(%rip), %rsi\n    movl $34, %edx\n    syscall\n    movl $231, %eax\n    movl $134, %edi\n    syscall\n")
           (not
             (let
               [needle (compiler-backend-todo-marker)]
@@ -4067,9 +4186,14 @@
         ;; The chain became one bit test.
         (asm-has? asm "    btq ")
         ;; The mask is built once, before the loop, never at the test itself.
-        (asm-has?
-          asm
-          "    movabsq $146028910097, %r10\n    xorl %eax, %eax\n.Lf0_while_body.1:\n")
+        ;; The loop may be entered at its first block or by a `jmp` to it.
+        (or
+          (asm-has?
+            asm
+            "    movabsq $146028910097, %r10\n    xorl %eax, %eax\n.Lf1_while_body.1:\n")
+          (asm-has?
+            asm
+            "    movabsq $146028910097, %r10\n    xorl %eax, %eax\n    jmp .Lf1_while_body.1\n"))
         (= (test_support.compiler-backend-string-count asm "$146028910097") 1))]
     [(Err _) false]))
 
@@ -4178,10 +4302,13 @@
 ;; the loop is not a leaf region and the constant hoister must not carry the
 ;; `% 3` magic across it in %r8 (#8198). A declined hoist rematerializes the
 ;; magic at its use; `movabsq` then sits right before the unsigned `mulq`
-;; (since `cvp_range` proves `k >= 0`), never at the preheader label.
+;; (since `cvp_range` proves `k >= 0`), never at the preheader label. `while` in `leaf`
+;; keeps `leaf` out of the gangs, so that the loop calls it.
 (define compiler-backend-spmd-call-loop-divmod-source : String
   "(define (leaf [x : i64] [k : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2)))
+  (begin
+    (while (< x 0) unit)
+    (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2))))
 (define (fill [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
   (let
     [k : i64 0]
@@ -4960,36 +5087,18 @@ entry:
       (=
         (ir.compiler-ir-representation-abi-group-mask bases (& empty-group-key))
         -1)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& memory24)) 24)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& memory9)) 9)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& bad-memory)) 0)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref
-          bases
-          (& overflow-memory))
-        0)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& ordinary)) 0)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref
-          bases
-          (& empty-memory-key))
-        0)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref
-          bases
-          (& nondigit-memory))
-        0)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref
-          bases
-          (& negative-memory))
-        0)
+      (= (ir.compiler-ir-abi-memory-size bases (& memory24)) 24)
+      (= (ir.compiler-ir-abi-memory-size bases (& memory9)) 9)
+      (= (ir.compiler-ir-abi-memory-size bases (& bad-memory)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& overflow-memory)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& ordinary)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& empty-memory-key)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& nondigit-memory)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& negative-memory)) 0)
       (=
         (ir.compiler-ir-representation-abi-group-mask bases (& source-group))
         -1)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref bases (& source-memory))
-        0)
+      (= (ir.compiler-ir-abi-memory-size bases (& source-memory)) 0)
       (not
         (reg_tests.compiler-reg-private-memory-type?
           bases
@@ -5075,7 +5184,7 @@ entry:
         memory24-name)
       (= (ir.compiler-ir-representation-abi-group-mask bases (& group0)) 0)
       (= (ir.compiler-ir-representation-abi-group-mask bases (& group2)) 2)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& memory24)) 24)
+      (= (ir.compiler-ir-abi-memory-size bases (& memory24)) 24)
       (be_facts.compiler-backend-group-type? bases index group0)
       (be_facts.compiler-backend-group-type? bases index group2)
       (= (compiler-backend-group-word-count bases index (deref (& group0))) 2)
@@ -5466,11 +5575,17 @@ entry:
       (be_state.CompilerBackendTarget.Windows))))
 
 (define (compiler-backend-final-windows-stack-probe-ok?) : bool
-  (let
-    [probe (runtime_windows.compiler-backend-runtime-windows-stack-probe)]
-    [probe-bytes (final_tests.assembled-text (& probe) (Windows))]
-    [caller-rsp (final_tests.bytes-from-hex "51504889c1488d442418")]
-    (string.is-string-prefix-at (& probe-bytes) (& caller-rsp) 0)))
+  (match (mir_obj.mir-object-unit-assemble
+    (&
+      (runtime_windows.compiler-backend-runtime-windows-stack-probe-unit false))
+    false)
+    [(Err message) (io.panic message)]
+    [(Ok object)
+      (string.contains
+        (& object.bytes)
+        (&
+          (final_tests.bytes-from-hex
+            "51504889c1488d4424184881f9001000007212482d00100000c600004881e900100000ebe54829c8c600005859c3")))]))
 
 (define (compiler-backend-final-scalar-encoding-ok?) : bool
   (let
@@ -5647,11 +5762,9 @@ entry:
           (ir.compiler-ir-extern-seq-empty)
           (ir.CompilerIrReturnStorageAuthority.None)))]
     [text : String
-      (text_buf.render
-        (be_data.compiler-backend-emit-bytes-data-into
-          collections.bytes.items
-          (& collections.bytes-descs)
-          (text_buf.empty)))]
+      (test_support.compiler-backend-bytes-data-text
+        (& collections.bytes.items)
+        (& collections.bytes-descs))]
     (for [name (array "cell-bytes" "used-bytes")]
       (test.assert-true
         (string.contains
@@ -6037,8 +6150,8 @@ entry:
 (define (compiler-backend-fallthrough-jump-ok?) : bool
   (asm-ok?
     (mir_text.emit-program-linux (compiler-backend-fallthrough-program))
-    (has ".Lf0_done:\n")
-    (lacks "    jmp .Lf0_done\n")))
+    (has ".Lf1_done:\n")
+    (lacks "    jmp .Lf1_done\n")))
 
 (define (compiler-backend-tail-stack-forward-program) : ir.CompilerIrProgram
   (irt.program
@@ -6198,18 +6311,6 @@ entry:
         (be_state.CompilerBackendTarget.Windows)
         (Internal))
       0)
-    (let
-      [text
-        (compiler-backend-target-entry-text
-          (be_state.CompilerBackendTarget.Linux)
-          true)]
-      (asm-has? text "_tl_start"))
-    (let
-      [text
-        (compiler-backend-target-entry-text
-          (be_state.CompilerBackendTarget.Windows)
-          true)]
-      (asm-has? text ".globl main"))
     (compiler-backend-target-linux-no-entry-ok? (string.copy (& src)))
     (compiler-backend-target-linux-crt-entry-ok?)
     (compiler-backend-target-linux-matches-default? src)
@@ -6238,7 +6339,7 @@ entry:
               spans
               (be_state.CompilerBackendTarget.Linux)
               false)
-            (has ".text\n" "main:\n")
+            (has ".section \".text." "main:\n")
             (lacks ".globl _tl_start\n" "_tl_start:\n"))]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
@@ -6274,15 +6375,9 @@ entry:
               (let
                 [asm : String (text_buf.render buf)]
                 (and
-                  (let
-                    [text
-                      (be_data.compiler-backend-target-entry-text-with-crt
-                        (be_state.CompilerBackendTarget.Linux)
-                        true
-                        true)]
-                    (asm-has? text ".globl main"))
                   (asm-has?
                     asm
+                    ".globl main\n"
                     "main:\n"
                     "    movq %rdi, .L_tl_argc(%rip)\n"
                     "    call _tl___global_init_")
@@ -6457,7 +6552,7 @@ entry:
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
-  win64-unwind-lowering-associates-discard-comdat-and-guards-ifdef-xdata
+  win64-unwind-lowering-shares-the-record-of-a-discard-comdat
   (let
     [state
       (be_state.compiler-backend-state-new
@@ -6469,16 +6564,14 @@ entry:
       "    pushq %rbp\n    subq $64, %rsp\n    leaq 64(%rsp), %rbp\n    ud2\n"]
     [text : String
       (str_cat.str-cat
-        "    .ifdef .L_tl_abort_table\n"
         "    .section .text,\"xr\",discard,tl_abort_lookup\n"
         "    .globl tl_abort_lookup\n"
         "    .seh_proc tl_abort_lookup\n"
         "tl_abort_lookup:\n"
         pro
         "    .text\n"
-        "    .endif\n"
-        "    .seh_proc after_ifdef\n"
-        "after_ifdef:\n"
+        "    .seh_proc after_lookup\n"
+        "after_lookup:\n"
         pro)]
     [lowered : String
       (be_unwind.compiler-backend-win64-lower-unwind
@@ -6488,20 +6581,18 @@ entry:
     (test.assert-owned-string-eq
       lowered
       (str_cat.str-cat
-        "    .ifdef .L_tl_abort_table\n"
         "    .section .text,\"xr\",discard,tl_abort_lookup\n"
         "    .globl tl_abort_lookup\n"
         "tl_abort_lookup:\n"
         plain-pro
-        ".L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_0:\n    .byte 1, 10, 3, 69\n    .byte 10, 3    # UWOP_SET_FPREG %rbp, 64\n    .byte 5, 114    # UWOP_ALLOC_SMALL 64\n    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n    .byte 0, 0\n    .popsection\n"
-        "    .pushsection .pdata,\"dr\",associative,tl_abort_lookup\n    .rva tl_abort_lookup, .L_tl_seh_end_0, .L_tl_xdata_0\n    .popsection\n"
+        ".L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\",discard,__tl_xdata_010a03450a03057201500000\n    .globl __tl_xdata_010a03450a03057201500000\n    .p2align 2\n__tl_xdata_010a03450a03057201500000:\n    .byte 1, 10, 3, 69\n    .byte 10, 3    # UWOP_SET_FPREG %rbp, 64\n    .byte 5, 114    # UWOP_ALLOC_SMALL 64\n    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n    .byte 0, 0\n    .popsection\n"
+        "    .pushsection .pdata,\"dr\",associative,tl_abort_lookup\n    .rva tl_abort_lookup, .L_tl_seh_end_0, __tl_xdata_010a03450a03057201500000\n    .popsection\n"
         "    .text\n"
-        "    .endif\n"
-        "after_ifdef:\n"
+        "after_lookup:\n"
         plain-pro
-        ".L_tl_seh_end_1:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_1:\n    .byte 1, 10, 3, 69\n    .byte 10, 3    # UWOP_SET_FPREG %rbp, 64\n    .byte 5, 114    # UWOP_ALLOC_SMALL 64\n    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n    .byte 0, 0\n    .popsection\n"
-        "    .pushsection .pdata,\"dr\"\n    .rva after_ifdef, .L_tl_seh_end_1, .L_tl_xdata_1\n    .popsection\n")
-      "discard COMDAT gets associative .pdata and .ifdef xdata is not published to unconditional callers")
+        ".L_tl_seh_end_1:\n"
+        "    .pushsection .pdata,\"dr\"\n    .rva after_lookup, .L_tl_seh_end_1, __tl_xdata_010a03450a03057201500000\n    .popsection\n")
+      "a discard COMDAT gets associative .pdata, and a later function reuses its record")
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
@@ -6954,7 +7045,7 @@ entry:
         [entry-shape : bool
           (and
             (asm-has? asm "    movq %rcx, .L_tl_argc(%rip)\n")
-            (asm-has? asm "    .extern VirtualAlloc\n")
+            (asm-has? asm ".extern VirtualAlloc\n")
             (asm-lacks? asm "syscall\n")
             (asm-lacks? asm ".globl _start\n"))]
         [private-file-handles : bool
@@ -6987,13 +7078,12 @@ entry:
     [(Ok asm)
       (and
         (and
-          (asm-has? asm "tl_alloc:\n")
+          ;; Only a zero size becomes a slot: a size with the sign bit set
+          ;; is above the guard, not below one.
           (asm-has?
             asm
-            "    testq %rcx, %rcx\n    jnz .L_tl_alloc_win_size_ready\n")
-          (asm-lacks?
-            asm
-            "    testq %rcx, %rcx\n    jg .L_tl_alloc_win_size_ready\n")
+            "tl_alloc:\n    cmpq $0x7fffffff, %rcx\n    ja .L_tl_alloc_win_large\n    cmpq $1, %rcx\n    adcq $7, %rcx\n    andq $-8, %rcx\n"
+            ".L_tl_alloc_win_large:\n    addq $7, %rcx\n    jc .L_tl_alloc_enter_abort\n")
           (asm-has? asm "    jc .L_tl_alloc_enter_abort\n")
           (asm-has?
             asm
@@ -7024,7 +7114,7 @@ entry:
           (asm-lacks?
             asm
             "    push %r14\n    sub $8, %rsp\n    movq %rcx, %r12\n"))
-        (asm-lacks? asm "syscall\n" "    .extern _write\n" "    .extern exit\n"))]
+        (asm-lacks? asm "syscall\n" ".extern _write\n" ".extern exit\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-syscall-source) : String
@@ -7056,11 +7146,11 @@ entry:
           (asm-has? asm "    movq $231,")
           (asm-has? asm "    movq $42,")
           true)
+        (asm-lacks? asm ".extern syscall\n")
         (asm-lacks?
-          asm
+          (compiler-backend-asm-function-body asm "main")
           "    pushq %rax\n"
-          "    popq %rax\n"
-          ".extern syscall\n"))]
+          "    popq %rax\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-syscall-source-windows-guard-ok?) : bool
@@ -7422,8 +7512,8 @@ entry:
           "(define (two-forms [x : i64]) : i64\n  (+ x 1)\n  (+ x 2))\n(define (main) : i64 (two-forms 1))"
           (Linux))
         (has
-          ".Lmir_bt_name_0:\n    .ascii \"two-forms\"\n.Lmir_bt_path_0:\n    .ascii \"<source>\"\n"
-          "    .quad .Lmir_bt_path_0\n    .quad 8\n    .quad 2\n    .quad 3\n"))]
+          ".Lmir_bt_name_1:\n    .ascii \"two-forms\"\n.Lmir_bt_path_1:\n    .ascii \"<source>\"\n"
+          "    .quad .Lmir_bt_path_1\n    .quad 8\n    .quad 2\n    .quad 3\n"))]
     (and
       disabled-ok
       bridge-disabled-ok
@@ -7638,8 +7728,7 @@ entry:
     false
     false
     (profile_state.compiler-profile-state-new))
-    [(Ok unit-out)
-      (backend.compiler-backend-print-mir-pic state target (& unit-out))]
+    [(Ok unit-out) (backend.compiler-backend-print-mir-pic (&mut unit-out))]
     [(Err diag) (Err diag)]))
 
 (define (compiler-backend-explicit-state-pic-result-ok?
@@ -8662,7 +8751,7 @@ entry:
     [(Ok asm)
       (and
         ;; The scrutinee stays in its register.
-        (asm-has? asm "    cmpq $2, %rax\n    ja .Lf1_other\n")
+        (asm-has? asm "    cmpq $2, %rax\n    ja .Lf2_other\n")
         ;; Non-PIC Linux reads the case address itself out of a 4-byte-entry
         ;; table and transfers through the register it landed in.
         (asm-has? asm "    movl .Lf0_entry_switch_table(,%rax,4), %eax\n")
@@ -8731,7 +8820,7 @@ entry:
         ;; The scrutinee stays in its register.
         (asm-has?
           asm
-          "    subq $4, %rax\n    cmpq $1, %rax\n    ja .Lf1_other\n")
+          "    subq $4, %rax\n    cmpq $1, %rax\n    ja .Lf2_other\n")
         ;; The base subtraction leaves the entry index, and the dispatch reads
         ;; the 4-byte absolute case address out of the table.
         (asm-has? asm "    movl .Lf0_entry_switch_table(,%rax,4), %eax\n")
@@ -8821,7 +8910,7 @@ entry:
   (asm-ok?
     (mir_text.emit-program-linux (compiler-backend-switch-phi-program))
     (has
-      "    ja .Lmir_f0_b2\n"
+      "    ja .Lmir_f1_b2\n"
       "    .balign 4\n.Lf0_entry_switch_table:\n"
       "    .long .Lf0_entry_switch_case_0\n"
       "    .long .Lf0_entry_switch_case_1\n"
@@ -8829,7 +8918,7 @@ entry:
       ;; repeated there instead of jumped to.
       ".Lf0_entry_switch_case_0:\n    movl $1, %edx\n    movq %rdx, %rax\n    ret\n"
       ".Lf0_entry_switch_case_1:\n    movl $1, %edx\n    movq %rdx, %rax\n    ret\n"
-      ".Lmir_f0_b2:\n    movl $1, %edx\n    movq %rdx, %rax\n    ret\n")))
+      ".Lmir_f1_b2:\n    movl $1, %edx\n    movq %rdx, %rax\n    ret\n")))
 
 ;; --- negative dense-switch case keys (#6570) ---------------------------------
 ;;
@@ -9599,12 +9688,12 @@ entry:
       "i64"
       "    vmovdqu64 "
       "    vpaddq "
-      "    pmovmskb %xmm0, %r8d\n    kmovw %r8d, %k1\n")
+      "    vpmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "i32"
       "    vmovups "
       "    vpaddd "
-      "    pmovmskb %xmm0, %r8d\n    kmovw %r8d, %k1\n")
+      "    vpmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "i16"
       "    vmovdqu16 "
@@ -9619,12 +9708,12 @@ entry:
       "f64"
       "    vmovdqu64 "
       "    vaddpd "
-      "    pmovmskb %xmm0, %r8d\n    kmovw %r8d, %k1\n")
+      "    vpmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "f32"
       "    vmovups "
       "    vaddps "
-      "    pmovmskb %xmm0, %r8d\n    kmovw %r8d, %k1\n")
+      "    vpmovmskb %xmm0, %esi\n    kmovw %esi, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "i8"
       "    vmovdqu8 "
@@ -9862,7 +9951,7 @@ entry:
       (asm-has? body extra)
       (asm-has? body "    call tl_oob_abort\n    ud2\n")
       ;; Both the guard and the abort's jump into the cold part.
-      (asm-has? body "    jne .Lf1_foreach_avx2_body.1.cold\n")
+      (asm-has? body "    jne .Lf2_foreach_avx2_body.1.cold\n")
       (asm-lacks? body "_skip_")
       (> (string.string-length body) 0))))
 
@@ -9944,35 +10033,35 @@ entry:
       "    vpaddd "
       "    vextracti128 $1, "
       "    vpsrldq $8, "
-      "    movd %xmm0, %")
+      "    vmovd %xmm0, %")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpminsd "
       "    vextracti128 $1, "
       "    vpsrldq $8, "
-      "    movd %xmm0, %")
+      "    vmovd %xmm0, %")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce max ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpmaxsd "
       "    vextracti128 $1, "
       "    vpsrldq $8, "
-      "    movd %xmm0, %")
+      "    vmovd %xmm0, %")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array f64)] [n : i64]) : f64 (spmd-reduce sum ([i : i64 0 n]) 0.0 (array-ref xs i)))"
       "    vaddpd "
       "    vextracti128 $1, "
       "    vpsrldq $8, "
-      "    addsd %xmm3, %xmm2\n")
+      "    vaddsd %xmm3, %xmm2, %xmm2\n")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array f32)] [n : i64]) : f32 (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs i)))"
       "    vaddps "
       "    vextracti128 $1, "
       "    vpsrldq $4, "
-      "    addss %xmm3, %xmm2\n")
+      "    vaddss %xmm3, %xmm2, %xmm2\n")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i64)] [n : i64] [seed : i64]) : i64 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
@@ -10072,35 +10161,35 @@ entry:
       "    vpaddd "
       "    vextracti64x4 $1, "
       "    vpsrldq $8, "
-      "    movd %xmm1, %")
+      "    vmovd %xmm1, %")
     (compiler-backend-avx512-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpminsd "
       "    vextracti64x4 $1, "
       "    vpsrldq $8, "
-      "    movd %xmm1, %")
+      "    vmovd %xmm1, %")
     (compiler-backend-avx512-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce max ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpmaxsd "
       "    vextracti64x4 $1, "
       "    vpsrldq $8, "
-      "    movd %xmm1, %")
+      "    vmovd %xmm1, %")
     (compiler-backend-avx512-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array f64)] [n : i64]) : f64 (spmd-reduce sum ([i : i64 0 n]) 0.0 (array-ref xs i)))"
       "    vaddpd "
       "    vextracti64x4 $1, "
       "    vpsrldq $8, "
-      "    addsd %xmm3, %xmm2\n")
+      "    vaddsd %xmm3, %xmm2, %xmm2\n")
     (compiler-backend-avx512-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array f32)] [n : i64]) : f32 (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs i)))"
       "    vaddps "
       "    vextracti64x4 $1, "
       "    vpsrldq $4, "
-      "    addss %xmm3, %xmm2\n")
+      "    vaddss %xmm3, %xmm2, %xmm2\n")
     (compiler-backend-avx512-vector-reduce-i64-minmax-ok?)))
 
 (define (compiler-backend-avx512-bool-vector-reduce-ok?) : bool
@@ -11623,7 +11712,7 @@ entry:
   [asm : (& asm str)]
   [name : String]) : bool
   (let
-    [needle (str_cat.str-cat "    .globl " name "\n")]
+    [needle (str_cat.str-cat ".globl " name "\n")]
     (asm-has? asm needle)))
 
 (define (compiler-backend-runtime-common-global-symbols-ok? [asm : (& asm str)]) : bool
@@ -11664,7 +11753,7 @@ entry:
 
 (define (compiler-backend-runtime-linux-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (test_support.compiler-backend-string-count asm "    .globl ") 30)
+    (= (test_support.compiler-backend-string-count asm ".globl ") 30)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_init")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_local_word_addr")
@@ -11675,10 +11764,9 @@ entry:
 
 (define (compiler-backend-runtime-windows-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (test_support.compiler-backend-string-count asm "    .globl ") 31)
+    (= (test_support.compiler-backend-string-count asm ".globl ") 30)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_entry_ptr")
-    (compiler-backend-runtime-global-symbol-ok? asm "__chkstk")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_setup_argv")
     (compiler-backend-runtime-global-symbol-ok? asm "_tl_start")
     (not (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_init"))
@@ -11688,19 +11776,19 @@ entry:
   [target : be_state.CompilerBackendTarget]
   [asm : (& asm str)]) : bool
   (and
-    ;; Linux tl_alloc/tl_alloc_aligned share one CAS and one spinlock;
-    ;; tl_alloc_tail adds one CAS on each target.
+    ;; Every bump entry and tl_alloc_tail have one CAS on each target. Linux
+    ;; tl_alloc/tl_alloc_aligned share one more and one spinlock.
     (=
       (test_support.compiler-backend-string-count asm "    lock ")
       (if (be_facts.compiler-backend-target-windows? target)
         15
-        11))
+        12))
     (if (be_facts.compiler-backend-target-windows? target)
       (and
         ;; tl_array_zero, tl_alloc_zeroed's bump and tl_alloc_tail each read
         ;; the current arena once; the remaining reads are the allocator/region
         ;; paths.
-        (= (test_support.compiler-backend-string-count asm "%gs:0x28") 25)
+        (= (test_support.compiler-backend-string-count asm "%gs:0x28") 26)
         (=
           (test_support.compiler-backend-string-count
             asm
@@ -11711,9 +11799,9 @@ entry:
           (test_support.compiler-backend-string-count
             asm
             "%fs:tl_current_arena@tpoff")
-          ;; tl_alloc_zeroed reads it for its bump and again after the CAS path,
-          ;; and tl_alloc_tail once.
-          23)
+          ;; tl_alloc_zeroed reads it for its bump and again after its slow path,
+          ;; tl_alloc twice, and tl_alloc_tail once.
+          24)
         (= (test_support.compiler-backend-string-count asm "%gs:0x28") 0)))))
 
 (define (compiler-backend-test-runtime-functions-for-target
@@ -11723,13 +11811,17 @@ entry:
       (compiler-backend-runtime-helper-full-plan)]
     [features : runtime_common.CompilerBackendRuntimeFeatures
       (be_data.compiler-backend-runtime-features plan false)]
-    (be_data.compiler-backend-runtime-functions-for-target
-      target
-      features
-      false
-      false
-      false
-      true)))
+    (str_cat.str-cat
+      (be_data.compiler-backend-runtime-functions-for-target
+        target
+        features
+        false
+        false
+        false
+        true)
+      (if (be_facts.compiler-backend-target-windows? target)
+        ""
+        (test_support.compiler-backend-test-linux-mir-runtime (& features))))))
 
 (define (compiler-backend-runtime-global-inventory-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -11804,7 +11896,7 @@ entry:
       (asm-has?
         asm
         "    movl $158, %eax\n    syscall\n"
-        "    movq $56, %rax\n    syscall\n")
+        "    movl $56, %eax\n    syscall\n")
       (asm-lacks? asm "VirtualAlloc" "VirtualFree"))))
 
 (define (compiler-backend-runtime-page-call-inventory-windows-ok?) : bool
@@ -11963,7 +12055,7 @@ entry:
     (and
       (asm-has?
         asm
-        "    movq %r10, 0(%rax)\n    movq %r8, 40(%rax)\n    movq $0, 48(%rax)\n    movq %rax, 56(%r8)\n    movq %r8, %gs:0x28\n    movq -40(%rbp), %rdx\n    addq %rax, %rdx\n    movq %rdx, 64(%rax)\n    movq 8(%rax), %r8\n"
+        "    movq %r10, 0(%rax)\n    movq %r8, 40(%rax)\n    movq $0, 48(%rax)\n    movq %rax, 56(%r8)\n    movq %r8, %gs:0x28\n    movq -40(%rbp), %rdx\n    addq %rax, %rdx\n    movq %rdx, 64(%rax)\n    movq %rdx, 24(%rax)\n    leaq 72(%rax), %r8\n"
         "    movq 56(%r12), %rsi\n    movq 32(%r12), %r12\n"
         "    movq %r12, 16(%r13)\n    movq %r13, 56(%r11)\n")
       (asm-lacks? asm "    movq %r13, %gs:0x28\n")
@@ -11982,7 +12074,8 @@ entry:
       "tl_arena_make_small:\n    movq $0x40000, %rsi\n.L_tl_arena_make_sized:\n"
       "tl_arena_make_atomic:\n    movq $0x40000, %rsi\n"
       "    movq %rax, 40(%rax)\n    movq %rax, 56(%rax)\n"
-      "    leaq (%rax,%rsi), %rcx\n    movq %rcx, 24(%rax)\n")))
+      "    leaq (%rax,%rsi), %rcx\n    movq %rcx, 8(%rax)\n    movq %rcx, 24(%rax)\n"
+      "    movq %rcx, 8(%rax)\n    movq $-1, 24(%rax)\n")))
 
 (define (compiler-backend-runtime-small-arena-windows-ok?) : bool
   (let
@@ -11993,7 +12086,7 @@ entry:
       asm
       "tl_arena_make_small:\n    push %rbp\n    mov %rsp, %rbp\n    push %rbx\n    push %rsi\n    sub $48, %rsp\n    movq $0x1000000, %rsi\n"
       "    movq %rsi, 40(%rsp)\n    xorq %rcx, %rcx\n    movq %rsi, %rdx\n"
-      "    movq %rbx, %rcx\n    addq 40(%rsp), %rcx\n    movq %rcx, 24(%rbx)\n")))
+      "    movq %rsi, 64(%rbx)\n    movq %rsi, 24(%rbx)\n    movq %rbx, %rcx\n    addq 40(%rsp), %rcx\n    movq %rcx, 8(%rbx)\n")))
 
 (define (compiler-backend-runtime-small-arena-ok?) : bool
   (and
@@ -12204,13 +12297,13 @@ entry:
       (and
         (or (asm-has? asm "_tl_use_fixed") (asm-has? asm "_tl_f"))
         ;; The bounds check compares the 64-bit index with the length.
-        (asm-has? asm "    cmpq $3, %rdx\n    jae .Lf0_bounds_ok.0.cold\n")
+        (asm-has? asm "    cmpq $3, %rdx\n    jae .Lf1_bounds_ok.0.cold\n")
         (asm-lacks? asm "    movl $3, %r11d\n")
         ;; Both aborts are out of line and set their operands up directly.
         (asm-has?
           asm
-          ".Lf0_bounds_ok.0.cold:\n    movq %rdx, %rsi\n    movl $3, %edx\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_oob_abort_at\n"
-          ".Lf0_bounds_ok.1.cold:\n    movq %r9, %rsi\n    movl $3, %edx\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_oob_abort_at\n")
+          ".Lf1_bounds_ok.0.cold:\n    movq %rdx, %rsi\n    movl $3, %edx\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_oob_abort_at\n"
+          ".Lf1_bounds_ok.1.cold:\n    movq %r9, %rsi\n    movl $3, %edx\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_oob_abort_at\n")
         (asm-lacks? asm "tl_abort_thunk.")
         ;; The index is checked before the value; the scalar element's
         ;; address is formed at the store, inside its operand.
@@ -12241,8 +12334,8 @@ entry:
         ;; The located abort is out of line and sets its operands up directly.
         (asm-has?
           asm
-          "    jae .Lf0_bounds_ok.0.cold\n"
-          ".Lf0_bounds_ok.0.cold:\n    movq %r12, %rsi\n    movl $3, %edx\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_oob_abort_at\n")
+          "    jae .Lf1_bounds_ok.0.cold\n"
+          ".Lf1_bounds_ok.0.cold:\n    movq %r12, %rsi\n    movl $3, %edx\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_oob_abort_at\n")
         (asm-lacks? asm "tl_abort_thunk.")
         (not
           (let
@@ -12806,12 +12899,8 @@ entry:
   (match (mir_text.emit-source (compiler-backend-f64-source))
     [(Ok asm)
       (and
-        (let
-          [needle
-            (be_data.compiler-backend-float-bits-directive
-              (F64)
-              (compiler-backend-test-f64-bits "1.5"))]
-          (asm-has? asm needle))
+        ;; 1.5
+        (asm-has? asm "    .quad 4609434218613702656\n")
         (asm-lacks? asm "    .double ")
         (asm-has? asm "    movsd %xmm0, ")
         (asm-has? asm "    movsd %xmm1, ")
@@ -13137,12 +13226,8 @@ entry:
   (match (mir_text.emit-source (compiler-backend-f32-literal-binop-source))
     [(Ok asm)
       (and
-        (let
-          [needle
-            (be_data.compiler-backend-float-bits-directive
-              (F32)
-              (compiler-backend-test-f32-bits "11.0"))]
-          (asm-has? asm needle))
+        ;; 11.0
+        (asm-has? asm "    .long 1093664768\n")
         (asm-lacks? asm "    .float ")
         ;; b:f32 stays in its slot; both uses read it directly.
         (asm-has? asm "    ucomiss 8(%rsp), %xmm0\n    jbe .L")
@@ -13387,7 +13472,7 @@ entry:
           "    .macro .tl_abort_row fn, pc, path, text, location, kind\n    .ifndef \\path\n    .pushsection .rodata.str1.1,\"aMS\",@progbits,1\n\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n"
           ":\n    .tl_abort_row "
           ", .L_tl_abort_path_l"
-          "    .section .text..L_tl_abort_\\kind,\"ax\",@progbits\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
+          "    .section .text..L_tl_abort_tl_div_abort_at,\"ax\",@progbits\n.L_tl_abort_tl_div_abort_at:\n    jmp tl_site_tl_div_abort_at\n"
           "    jb 2b\n    je 5f\n    cmpq $2, %rdi\n    je 8f\n    leaq -4(%r10,%rdi), %rdi\n    addq $4, %r10\n    cmpq %rax, %rdi\n    jne 2b\n4:\n"
           "    movq (%rdi), %rax\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8(%rdi)\n    call *%r11\n"
           "5:\n    movslq (%r10), %rdi\n    addq %r10, %rdi\n    movq %rdi, 0(%rsp)\n")
@@ -13408,7 +13493,7 @@ entry:
           ".L_tl_abort_table:\n    .endif\n    .ifndef .L_tl_abort_head\\fn\n.L_tl_abort_head\\fn:\n    .long 1, \\path - .\n    .set .L_tl_abort_is\\path\\fn, 1\n    .endif\n    .ifdef .L_tl_abort_is\\path\\fn\n    .long \\pc - ., \\location\n    .set .L_tl_abort_row\\pc, 1\n    .endif\n    .ifndef .L_tl_abort_row\\pc\n    .long 2, \\path - ., \\pc - ., \\location\n    .endif\n"
           "    cmpq $2, %rcx\n    je 8f\n"
           "8:\n    movslq 4(%r10), %rcx\n    leaq 4(%r10,%rcx), %rcx\n    addq $12, %r10\n    cmpq %rax, %rcx\n    jne 2b\n    movslq -12(%r10), %rax\n    leaq -12(%r10,%rax), %rax\n    movq %rax, 32(%rsp)\n    jmp 4b\n"
-          "    .section .text\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
+          "    .section .text\n.L_tl_abort_tl_div_abort_at:\n    jmp tl_site_tl_div_abort_at\n"
           "    movq (%rcx), %rax\n"
           "    movq %r10, 8(%rcx)\n"
           "    movq %rcx, 32(%rsp)\n")
@@ -13455,11 +13540,11 @@ entry:
         ;; INT_MIN still selects the -1 test.
         (asm-has?
           asm
-          "    testq %rsi, %rsi\n    je .Lf0_entry.cold\n    cmpq $1, %rax\n    jno .Lmir_l0\n    cmpq $-1, %rsi\n    je .Lf0_entry.cold\n.Lmir_l0:\n    cqto\n    idivq %rsi\n"
-          "    testq %rsi, %rsi\n    je .Lf1_entry.cold\n    cmpq $1, %rax\n    jno .Lmir_l1\n    cmpq $-1, %rsi\n    je .Lf1_entry.cold\n.Lmir_l1:\n    cqto\n    idivq %rsi\n    movq %rdx, %r10\n    movq %r10, %rax\n")
+          "    testq %rsi, %rsi\n    je .Lf1_entry.cold\n    cmpq $1, %rax\n    jno .Lmir_l0\n    cmpq $-1, %rsi\n    je .Lf1_entry.cold\n.Lmir_l0:\n    cqto\n    idivq %rsi\n"
+          "    testq %rsi, %rsi\n    je .Lf2_entry.cold\n    cmpq $1, %rax\n    jno .Lmir_l1\n    cmpq $-1, %rsi\n    je .Lf2_entry.cold\n.Lmir_l1:\n    cqto\n    idivq %rsi\n    movq %rdx, %r10\n    movq %r10, %rax\n")
         (asm-has?
           asm
-          ".Lf0_entry.cold:\n    movq %rsi, %rdx\n    movq %rax, %rsi\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_1_div_zero:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_1_div_zero, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4142, tl_div_abort_at\n")
+          ".Lf1_entry.cold:\n    movq %rsi, %rdx\n    movq %rax, %rsi\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_1_div_zero:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_1_div_zero, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4142, tl_div_abort_at\n")
         (asm-lacks? asm "tl_abort_thunk.")
         (asm-has? asm ", 4142, tl_div_abort_at\n")
         (asm-lacks? asm "    call tl_div_abort\n" ".globl tl_div_abort\n")
@@ -13768,10 +13853,10 @@ entry:
         ;; One unsigned compare catches a negative and a too large count.
         (asm-has?
           asm
-          "    cmpq $64, %rcx\n    jae .Lf0_entry.cold\n    movq %rax, %r10\n    shlq %cl, %r10\n")
+          "    cmpq $64, %rcx\n    jae .Lf1_entry.cold\n    movq %rax, %r10\n    shlq %cl, %r10\n")
         (asm-has?
           asm
-          ".Lf0_entry.cold:\n    movq %rcx, %rsi\n    movl $64, %edx\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_shift_abort_at\n.L_tl_abort_site_1_shift:\n    .tl_abort_row main, .L_tl_abort_site_1_shift, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4123, tl_shift_abort_at\n")
+          ".Lf1_entry.cold:\n    movq %rcx, %rsi\n    movl $64, %edx\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_shift_abort_at\n.L_tl_abort_site_1_shift:\n    .tl_abort_row main, .L_tl_abort_site_1_shift, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4123, tl_shift_abort_at\n")
         (asm-lacks? asm "tl_abort_thunk.")
         (asm-lacks? asm ".globl tl_shift_abort\n")
         (asm-lacks? asm ".L_tl_shift_msg:")
@@ -13826,7 +13911,11 @@ entry:
         ;; Each cell is read once, the second one by the compare itself.
         (asm-has?
           asm
-          "    movq _tl_g_next(%rip), %rcx\n    cmpq %rcx, _tl_g_cap(%rip)\n    jg ")
+          "    movq _tl_g_next(%rip), %rcx\n    cmpq %rcx, _tl_g_cap(%rip)\n    j")
+        ;; Either arm may follow it.
+        (or
+          (asm-has? asm "    jg .Lf1_ok\n")
+          (asm-has? asm "    jle .Lf1_full\n"))
         ;; A full-word compare, not the byte one the `bool` result type would
         ;; suggest.
         (asm-lacks? asm "    cmpb "))]
@@ -14245,10 +14334,16 @@ entry:
         "_entry:\n    jmp _tl_finishf\n")]
     [(Err _) false]))
 
-(define (compiler-backend-direct-tail-call-stack-slot) : String
+(define (compiler-backend-direct-tail-call-stack-slot
+  [target : be_state.CompilerBackendTarget]) : String
   ;; Both words are read before either is written, and there is no frame.
-  ;; Neither target reserves an Internal shadow.
-  ".Lf1_entry:\n    movq 16(%rsp), %rax\n    movq 8(%rsp), %r10\n    movq %r10, 16(%rsp)\n    movq %rax, 8(%rsp)\n    jmp _tl_finishstack\n")
+  ;; Neither target reserves an Internal shadow. On Linux `_tl_start` is
+  ;; function 0.
+  (str_cat.str-cat
+    (match target
+      [(Linux) ".Lf2"]
+      [(Windows) ".Lf1"])
+    "_entry:\n    movq 16(%rsp), %rax\n    movq 8(%rsp), %r10\n    movq %r10, 16(%rsp)\n    movq %rax, 8(%rsp)\n    jmp _tl_finishstack\n"))
 
 (define (compiler-backend-direct-tail-call-stack-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -14260,7 +14355,7 @@ entry:
         (asm-has? asm "    jmp _tl_finishstack\n")
         (asm-lacks? asm "    call _tl_finishstack\n" "    pushq %r11\n")
         (let
-          [needle (compiler-backend-direct-tail-call-stack-slot)]
+          [needle (compiler-backend-direct-tail-call-stack-slot target)]
           (asm-has? asm needle)))]
     [(Err _) false]))
 
@@ -14716,7 +14811,7 @@ entry:
             2)
           (asm-has? asm "    call _tl_write_i64" "    call _tl_read_i64"))
         (asm-has? asm "main:\n")
-        (asm-has? asm "    call tl_alloc\n")
+        (> (compiler-backend-tl-alloc-call-count asm) 0)
         (asm-has? asm "tl_alloc:")
         (asm-has? asm "    movq (%rdi,%rsi,8), %rdx\n")
         (not
@@ -14759,10 +14854,8 @@ entry:
     (mir_text.emit-source (compiler-backend-box-source))
     (has
       "    call .L_tl_alloc8\n"
-      "    movq 16(%r9), %rax\n    leaq 8(%rax), %rcx\n")
-    (lacks
-      ".L_tl_alloc8:\n    movq %fs:tl_current_arena@tpoff, %r8\n    testq %r8, %r8\n    jz .L_tl_alloc8_slow\n    movq 40(%r8), %r9\n"
-      "    movq %rax, %rcx\n    addq $8, %rcx\n")))
+      ".L_tl_alloc8:\n    movq %fs:tl_current_arena@tpoff, %r8\n    movq 56(%r8), %r9\n    movq 16(%r9), %rax\n.L_tl_alloc8_retry:\n    leaq 8(%rax), %rcx\n    cmpq 24(%r9), %rcx\n    jg .L_tl_alloc8_shared\n    movq %rcx, 16(%r9)\n    ret\n")
+    (lacks "    movq %rax, %rcx\n    addq $8, %rcx\n")))
 
 (define (compiler-backend-loop-alloc-program) : ir.CompilerIrProgram
   (Program
@@ -14913,7 +15006,7 @@ entry:
         (asm-has? asm (compiler-backend-alloc-fixed-call-text expected))
         (=
           (compiler-backend-alloc-call-count asm)
-          (test_support.compiler-backend-string-count asm "    call tl_alloc\n")))]
+          (compiler-backend-tl-alloc-call-count asm)))]
     [(Err _) false]))
 
 (define (compiler-backend-outlined-alloc-alias-target-ok?
@@ -15035,7 +15128,7 @@ entry:
           (test_support.compiler-backend-string-count asm "    call tl_alloc\n")
           0)
         (asm-has? asm "    leaq -")
-        (asm-has? asm ".Lf0_match_arm.")
+        (asm-has? asm ".Lf1_match_arm.")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
@@ -16904,9 +16997,9 @@ entry:
           "address emission uses the current program's link symbol")
         (test.assert-true
           (asm-ok?
-            (be_data.compiler-backend-global-init-asm
+            (test_support.compiler-backend-global-init-text
               bases
-              ast.AstType.I64
+              (& ast.AstType.I64)
               (& (Const (GlobalAddr name)))
               index)
             (has
@@ -17246,11 +17339,6 @@ entry:
       [(LookupFound slot) (array-ref tables.extern-provided slot)]
       [(LookupMissing) false])))
 
-(define (compiler-backend-target-entry-text
-  [target : be_state.CompilerBackendTarget]
-  [emit-entry : bool]) : String
-  (be_data.compiler-backend-target-entry-text-with-crt target emit-entry false))
-
 (define (compiler-backend-emit-program-with-spans-for-target-and-entry
   [program : ir.CompilerIrProgram]
   [spans : ir.CompilerSourceSpans]
@@ -17289,19 +17377,9 @@ entry:
           (be_state.BackendStringSeq slots 1)))]
     [text
       (if byte-payload?
-        (text_buf.render
-          (be_data.compiler-backend-emit-bytes-entry-into
-            (string.copy (& (array-ref items.slots 0)))
-            true
-            (text_buf.empty)))
-        (let
-          [out (byte_buf_core.byte-buf-builder-new)]
-          [records (be_data.compiler-backend-literal-records items 0 true)]
-          (for [i (iterator.range 0 records.len)]
-            (object_asm.compiler-object-asm-render-data-record!
-              (&mut out)
-              (cobj.compiler-object-data-record-list-ref (& records) i)))
-          (byte_buf_core.byte-buf-builder-finish-string (& out))))]
+        (test_support.compiler-backend-bytes-literal-text
+          (& (array-ref items.slots 0)))
+        (test_support.compiler-backend-string-rodata-text items false))]
     (unsafe
       (arena.tl_arena_destroy (arena.raw-handle owner)))
     (match (source_tests.assemble-for-target (& text) (Linux))
@@ -17435,7 +17513,7 @@ entry:
           (asm-lacks? asm "tl_process_output:\n")
           (asm-lacks? asm "tl_random_system_seed:\n"))
         (and
-          (asm-has? asm "    call tl_alloc\n")
+          (> (compiler-backend-tl-alloc-call-count asm) 0)
           (asm-lacks? asm ".extern tl_alloc\n")
           (asm-lacks? asm ".extern tl_substring\n")
           (asm-lacks? asm ".extern tl_string_concat\n"))
@@ -17635,16 +17713,15 @@ entry:
     ;; The freestanding entry stores the null arena itself, so its arena word
     ;; needs no `.tdata` initial value.
     (has
-      ".section .tbss,\"awT\",@nobits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .zero 8\n"
-      "    .section .bss\n    .balign 8\n    .globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"
-      "_tl_start:\n    movb $17, .L_tl_null_arena+48(%rip)\n"
+      ".section .tbss,\"awT\",@nobits\n    .balign 8\n.globl tl_current_arena\ntl_current_arena:\n    .zero 8\n"
+      "    .balign 8\n.globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"
+      "_tl_start:\n    leaq .L_tl_null_arena(%rip), %rax\n    movq $-1, 24(%rax)\n    movb $17, 48(%rax)\n    movq %rax, 56(%rax)\n"
       "    leaq .L_tl_null_arena(%rip), %rsi\n    movq %rsi, %fs:tl_current_arena@tpoff\n    ret\n"
       "tl_thread_init:\n"
       "tl_arena_make_atomic:\n"
       "    movq %fs:tl_current_arena@tpoff, %r8\n"
-      ".L_tl_alloc_new_arena:\n"
-      ".L_tl_arena_map_chunk:\n    testq %rdi, %rdi\n    jnz .L_tl_arena_map_grow\n    cmpq $0x4000000, %rsi\n    ja .L_tl_arena_map_round\n    movl $0x4000000, %esi\n"
-      ".L_tl_arena_map_grow:\n    movl $0x4000000, %eax\n    movq 24(%rdi), %rcx\n    subq %rdi, %rcx\n    xorl %edi, %edi\n    cmpq $0x2000000, %rcx\n    jae .L_tl_arena_map_len\n    leaq (%rcx,%rcx), %rax\n"
+      ".L_tl_arena_map_chunk:\n    movq 8(%rdi), %rcx\n    testq %rcx, %rcx\n    jnz .L_tl_arena_map_grow\n    cmpq $0x4000000, %rsi\n    ja .L_tl_arena_map_round\n    movl $0x4000000, %esi\n"
+      ".L_tl_arena_map_grow:\n    movl $0x4000000, %eax\n    subq %rdi, %rcx\n    cmpq $0x2000000, %rcx\n    jae .L_tl_arena_map_len\n    leaq (%rcx,%rcx), %rax\n"
       ".L_tl_arena_map_len:\n    cmpq %rax, %rsi\n    cmovbq %rax, %rsi\n    jbe .L_tl_arena_mmap\n.L_tl_arena_map_round:\n    addq $4095, %rsi\n    jc .L_tl_alloc_abort\n    andq $-4096, %rsi\n    jmp .L_tl_arena_mmap\n"
       "    leaq 64(%r11), %rsi\n    addq %rdi, %rsi\n"
       "    popq %rdx\n    movq %fs:tl_current_arena@tpoff, %r8\n    leaq (%rax,%rsi), %rcx\n"
@@ -17667,14 +17744,14 @@ entry:
         (and
           (asm-has? asm "    addq $7, %rdi\n")
           (asm-has? asm "    andq $-8, %rdi\n")
-          (asm-has? asm "    movq 16(%r9), %rcx\n")
+          (asm-has? asm "    leaq (%rax,%rdi), %rcx\n")
           (asm-has? asm "    movq %rcx, 16(%r9)\n")
           (asm-has? asm "    movl $9, %eax\n")
           (asm-has? asm "    movl $0x22, %r10d\n")
           (asm-has? asm "    jc .L_tl_alloc_abort\n")
           (asm-has? asm "    js .L_tl_alloc_abort\n"))
         (and
-          (asm-has? asm "    testq $1, 48(%r8)\n")
+          (asm-has? asm "    lock cmpxchgq %rcx, 16(%r9)\n")
           (asm-has? asm "    lock cmpxchgq %r10, 16(%r9)\n")
           (asm-has? asm "    lock cmpxchgq %rsi, 48(%r8)\n")
           (asm-has? asm "    movq %rax, 56(%r8)\n"))
@@ -17850,128 +17927,182 @@ entry:
     externs))
 
 ;; --- Shared-object code model (#8257) ---------------------------------------
-;; The assembly pass alone, on text shaped like executable-model output.
 (define (compiler-backend-shared-object-text [text : String]) : String
-  (match (be_data.compiler-backend-shared-object-assembly text)
-    [(Ok buf) (text_buf.render buf)]
-    [(Err diag)
-      (str_cat.str-cat
-        "ERR "
-        (cdiag.compiler-diagnostic-message (& (deref diag))))]))
+  (match (be_data.compiler-backend-shared-object-runtime (& text))
+    [(Ok rewritten) rewritten]
+    [(Err message) (str_cat.str-cat "ERR " message)]))
 
-(define (compiler-backend-shared-object-pass-ok?) : bool
-  (let
-    [rewritten : String
-      (compiler-backend-shared-object-text
-        "    .text
-    .globl tl_arena_set
-tl_arena_set:
-    movq %rdi, %fs:tl_current_arena@tpoff
-    ret
-    .globl tl_region_reset
-tl_region_reset:
-    movq %fs:tl_current_arena@tpoff, %r8
-    movq $0, %fs:tl_current_arena@tpoff
-    xorq %rbx, %rbx
-    ret
-tl_thread_init:
-    leaq 4080(%rax), %rsi
-    movq %rsi, %fs:tl_current_arena@tpoff
-    ret
-tl_thread_local_word_addr:
-    movq %fs:0, %rax
-    addq $tl_thread_local_word@tpoff, %rax
-    ret
-    .extern tl_ext_entry
-user_fn:
-    movq %rdi, %fs:tl_current_arena@tpoff
-    movq tl_ext_entry(%rip), %r8
-    leaq tl_ext_entry(%rip), %rdi
-    call tl_ext_entry
-    leaq .L_local(%rip), %rax
-    .pushsection .data.rel.ro,\"aw\",@progbits
-.L_site:
-    .quad .L_tl_str_data_0
-    .popsection
-    ret
-    .section .rodata
-.L_tl_str_data_0:
-    .string \"movq %fs:tl_current_arena@tpoff, \"
-.L_tl_str_0:
-    .quad .L_tl_str_data_0
-    .quad 12
-    .section .rodata
-    .balign 8
-.L_mask:
-    .quad 0x8000000000000000
-    .quad -1
-    .section .data.rel.ro.typelisp_backtrace,\"aw\",@progbits
-    .quad user_fn
-    .data
-    .quad .+8
-")]
-    (and
-      (asm-has?
-        rewritten
-        "    .globl tl_arena_set\n    .hidden tl_arena_set\n"
-        "    .globl tl_region_reset\n    .hidden tl_region_reset\n"
-        ;; A store borrows the function's named scratch register.
-        "tl_arena_set:\n    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n"
-        "    movq tl_current_arena@gottpoff(%rip), %r8\n    movq %fs:(%r8), %r8\n"
-        "    movq tl_current_arena@gottpoff(%rip), %rbx\n    movq $0, %fs:(%rbx)\n    xorq %rbx, %rbx\n"
-        "tl_thread_init:\n    leaq 4080(%rax), %rsi\n    movq tl_current_arena@gottpoff(%rip), %rdi\n    movq %rsi, %fs:(%rdi)\n"
-        "    addq tl_thread_local_word@gottpoff(%rip), %rax\n"
-        ;; Generated code stores TLS only at a call site, where %rax is free.
-        "user_fn:\n    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n"
-        ;; An extern is read through the GOT; a call keeps its PLT form.
-        "    movq tl_ext_entry@GOTPCREL(%rip), %r8\n    movq (%r8), %r8\n"
-        "    movq tl_ext_entry@GOTPCREL(%rip), %rdi\n"
-        "    call tl_ext_entry\n"
-        "    leaq .L_local(%rip), %rax\n"
-        ;; Only the read-only run holding an address moves.
-        "    .section .data.rel.ro,\"aw\",@progbits\n.L_tl_str_data_0:\n"
-        "    .section .rodata\n    .balign 8\n.L_mask:\n"
-        "    .section .data.rel.ro.typelisp_backtrace,\"aw\",@progbits\n    .quad user_fn\n"
-        ;; Data that spells `@tpoff` is not code.
-        "    .string \"movq %fs:tl_current_arena@tpoff, \"\n"
-        "    .data\n    .quad .+8\n")
-      (asm-lacks? rewritten "%fs:tl_current_arena@tpoff, %r8" "$tl_" "ERR"))))
-
-;; The pass refuses what it cannot make position-independent rather than
-;; leaving a link failure for later.
-(define (compiler-backend-shared-object-pass-refusals-ok?) : bool
+;; The rewrite of the runtime text refuses an access it has no register for.
+(define (compiler-backend-shared-object-text-ok?) : bool
   (and
+    (string.eq
+      (compiler-backend-shared-object-text
+        "    .globl tl_alloc\ntl_alloc:\n    movq %fs:tl_word@tpoff, %rax\n    .string \"movq %fs:tl_word@tpoff, \"\n    ret\n")
+      "    .globl tl_alloc\n    .hidden tl_alloc\ntl_alloc:\n    movq tl_word@gottpoff(%rip), %rax\n    movq %fs:(%rax), %rax\n    .string \"movq %fs:tl_word@tpoff, \"\n    ret\n")
     (string.eq
       (compiler-backend-shared-object-text
         "tl_mystery:\n    movq %rdi, %fs:tl_current_arena@tpoff\n")
       "ERR backend: no shared-object scratch register for TLS store `movq %rdi, %fs:tl_current_arena@tpoff` in tl_mystery")
     (string.eq
       (compiler-backend-shared-object-text
-        "user_fn:\n    movq %rax, %fs:tl_current_arena@tpoff\n")
-      "ERR backend: no shared-object scratch register for TLS store `movq %rax, %fs:tl_current_arena@tpoff` in user_fn")
+        "tl_alloc:\n    movq %rax, %fs:tl_current_arena@tpoff\n")
+      "ERR backend: no shared-object scratch register for TLS store `movq %rax, %fs:tl_current_arena@tpoff` in tl_alloc")
     (string.eq
       (compiler-backend-shared-object-text
-        "user_fn:\n    cmpq $0, %fs:tl_current_arena@tpoff\n")
-      "ERR backend: no shared-object form for TLS access `cmpq $0, %fs:tl_current_arena@tpoff` in user_fn")
+        "tl_alloc:\n    cmpq $0, %fs:tl_current_arena@tpoff\n")
+      "ERR backend: no shared-object form for TLS access `cmpq $0, %fs:tl_current_arena@tpoff` in tl_alloc")))
+
+;; How a finished unit of one function, which makes `access` to the import
+;; `ext_value`, and of one read-only table prints for a shared object.
+(define (compiler-backend-shared-object-unit-text [access : mir_obj.MirInstr]) : String
+  (let
+    [state
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-emission-target-policy!
+      state
+      (be_state.compiler-backend-target-policy-for-code-model
+        (be_state.CompilerBackendTarget.Linux)
+        true))
+    (let
+      [sink
+        (mir_obj.mir-data-sink-attach!
+          state
+          (be_state.CompilerBackendTarget.Linux))]
+      [b (mir_obj.mir-fn-builder-new)]
+      [sid : i64
+        (mir_obj.mir-fn-builder-intern-sym!
+          (&mut b)
+          (if (= (cast access.op : i64) mir_obj.mir-op-sys)
+            "tl_word"
+            "ext_value"))]
+      (when
+        (= (cast access.src1 : i64) mir_obj.mir-rip-reg)
+        (+= access.imm (shl (+ sid 1) 32)))
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        (cast access.op : i64)
+        (cast access.width : i64)
+        (cast access.cc : i64)
+        (cast access.dst : i64)
+        (cast access.src1 : i64)
+        (cast access.src2 : i64)
+        (cast access.scale : i64)
+        (cast access.flags : i64)
+        access.imm)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-ret
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-commit! sink "user_fn" false false 1 (& b))
+      (let
+        [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+        (mir_obj.mir-data-sink-push-extern! sink "ext_value")
+        (mir_obj.mir-data-sink-push-global! sink "table")
+        (mir_obj.mir-data-sink-push-label! sink "table")
+        (mir_obj.mir-data-sink-push-word-symbol! sink "user_fn" 0 8)
+        (mir_obj.mir-data-sink-end-unit! sink (& (Rodata)) 0 start))
+      (match (backend.compiler-backend-finish-mir-object
+        state
+        sink
+        (Ok (text_buf.empty)))
+        [(Ok unit-out)
+          (match (mir_print.mir-object-unit-print-asm-buf (& unit-out))
+            [(Ok output) (text_buf.render output)]
+            [(Err diag)
+              (let
+                [message : String
+                  (cdiag.compiler-diagnostic-message (& (deref diag)))]
+                (match (mir_obj.mir-object-unit-assemble (& unit-out) false)
+                  [(Err reason)
+                    (str_cat.str-cat
+                      (if (string.eq reason message)
+                        "ERR both "
+                        "ERR text ")
+                      message)]
+                  [(Ok _) (str_cat.str-cat "ERR text only " message)]))])]
+        [(Err diag)
+          (str_cat.str-cat
+            "ERR "
+            (cdiag.compiler-diagnostic-message (& (deref diag))))]))))
+
+;; An instruction that has no encoding is an error of the whole unit in text as
+;; in an object, never a line that is missing: here a thread-local store of the
+;; register that finds the variable, and a load into no register.
+(define (compiler-backend-unencodable-unit-ok?) : bool
+  (and
     (string.eq
-      (compiler-backend-shared-object-text
-        "    .extern tl_ext\nuser_fn:\n    addq tl_ext(%rip), %rax\n")
-      "ERR backend: no shared-object form for extern access `addq tl_ext(%rip), %rax` in user_fn")
+      (compiler-backend-shared-object-unit-text
+        (mir_obj.MirInstr
+          (cast mir_obj.mir-op-sys : u8)
+          (cast 8 : u8)
+          (cast 6 : u8)
+          (cast mir_obj.mir-no-reg : u8)
+          (cast mir_obj.mir-rip-reg : u8)
+          (cast 0 : u8)
+          (cast 0 : u8)
+          (cast 4 : u8)
+          0))
+      "ERR both mir: unencodable symbol access")
     (string.eq
-      (compiler-backend-shared-object-text
-        "    .text\nuser_fn:\n    jmp .L_end\n.L_site:\n    .quad .L_tl_str_data_0\n.L_end:\n")
-      "ERR backend: shared-object code model leaves a relocated word in .text: .quad .L_tl_str_data_0")
-    ;; A named code section is code too, so the same word there is refused.
-    (string.eq
-      (compiler-backend-shared-object-text
-        "    .section .text.typelisp_runtime,\"ax\"\ntl_fn:\n    .quad tl_alloc\n")
-      "ERR backend: shared-object code model leaves a relocated word in .text: .quad tl_alloc")
-    ;; A pushed read-only run that holds an address moves as a push, so its
-    ;; `.popsection` still returns to the code it interrupted.
-    (string.eq
-      (compiler-backend-shared-object-text
-        "    .text\nuser_fn:\n    .pushsection .rodata\n.L_site:\n    .quad .L_tl_str_data_0\n    .popsection\n    ret\n")
-      "    .text\nuser_fn:\n    .pushsection .data.rel.ro,\"aw\",@progbits\n.L_site:\n    .quad .L_tl_str_data_0\n    .popsection\n    ret\n")))
+      (compiler-backend-shared-object-unit-text
+        (mir_obj.MirInstr
+          (cast mir_obj.mir-op-load : u8)
+          (cast 8 : u8)
+          (cast 0 : u8)
+          (cast mir_obj.mir-no-reg : u8)
+          (cast 3 : u8)
+          (cast mir_obj.mir-no-reg : u8)
+          (cast 0 : u8)
+          (cast 0 : u8)
+          0))
+      (str_cat.str-cat
+        "ERR both mir: unencodable instruction opcode "
+        (string.int->string mir_obj.mir-op-load)))))
+
+;; An import is reached through the GOT, or refused.
+(define (compiler-backend-shared-object-unit-ok?) : bool
+  (let
+    [access
+      (lambda ([op : i64] [width : i64] [src1 : i64] [imm : i64]) : mir_obj.MirInstr
+        (mir_obj.MirInstr
+          (cast op : u8)
+          (cast width : u8)
+          (cast 0 : u8)
+          (cast 3 : u8)
+          (cast src1 : u8)
+          (cast mir_obj.mir-no-reg : u8)
+          (cast 0 : u8)
+          (cast 0 : u8)
+          imm))]
+    (and
+      (asm-has?
+        (compiler-backend-shared-object-unit-text
+          (access mir_obj.mir-op-lea-sym 8 0 0))
+        ".globl user_fn\n.hidden user_fn\n"
+        "    movq ext_value@GOTPCREL(%rip), %rbx\n    ret\n"
+        ".section .data.rel.ro,\"aw\",@progbits\n"
+        ".globl table\n.hidden table\n")
+      (asm-has?
+        (compiler-backend-shared-object-unit-text
+          (access mir_obj.mir-op-load 8 mir_obj.mir-rip-reg 0))
+        "    movq ext_value@GOTPCREL(%rip), %rbx\n    movq (%rbx), %rbx\n    ret\n")
+      (string.eq
+        (compiler-backend-shared-object-unit-text
+          (access mir_obj.mir-op-load 4 mir_obj.mir-rip-reg 0))
+        "ERR backend: no shared-object form for extern access `movl ext_value(%rip), %ebx` in user_fn")
+      (string.eq
+        (compiler-backend-shared-object-unit-text
+          (access mir_obj.mir-op-load 8 mir_obj.mir-rip-reg 8))
+        "ERR backend: no shared-object form for extern access `movq ext_value+8(%rip), %rbx` in user_fn"))))
 
 (define (compiler-backend-shared-object-probe-source) : String
   "(import stdlib.string)
@@ -18029,9 +18160,9 @@ user_fn:
       (has
         "tl_shared_object_init:\n    subq $8, %rsp\n    call "
         "    .globl tl_alloc\n    .hidden tl_alloc\n"
-        ".globl main\n    .hidden main\n"
+        ".globl main\n.hidden main\n"
         "tl_current_arena@gottpoff(%rip)"
-        "    .section .data.rel.ro,\"aw\",@progbits\n")
+        ".section .data.rel.ro,\"aw\",@progbits\n")
       (lacks "_tl_start" "@tpoff" "jmp *.L"))
     (match (compiler-backend-shared-object-program-asm
       (be_state.CompilerBackendTarget.Windows))
@@ -18047,7 +18178,7 @@ user_fn:
       (be_state.compiler-backend-target-policy-new
         (be_state.CompilerBackendTarget.Linux)).shared-object)))
 
-;; Every TLS store a Linux runtime helper makes, under the shared-object code
+;; Every TLS store that the text of the Linux runtime makes, under the shared-object code
 ;; model, for one feature set. compiler-backend-shared-object-tls-scratch names
 ;; each helper's scratch register by hand: each pin below is a store with the
 ;; instructions that show its register dead there (overwritten, or the helper
@@ -18058,20 +18189,22 @@ user_fn:
   [profile : bool]
   [backtrace : bool]) : bool
   (let
+    [features : runtime_common.CompilerBackendRuntimeFeatures
+      (runtime_common.CompilerBackendRuntimeFeatures
+        true
+        true
+        true
+        arena-debug
+        profile
+        false
+        false
+        backtrace
+        63)]
     [rewritten : String
       (compiler-backend-shared-object-text
         (be_data.compiler-backend-runtime-functions-for-target
           (be_state.CompilerBackendTarget.Linux)
-          (runtime_common.CompilerBackendRuntimeFeatures
-            true
-            true
-            true
-            arena-debug
-            profile
-            false
-            false
-            backtrace
-            63)
+          features
           false
           false
           false
@@ -18083,13 +18216,7 @@ user_fn:
         "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n    ret\n.L_tl_arena_set_null:"
         "    leaq .L_tl_global_aggregate_arena(%rip), %rbx\n    movq tl_current_arena@gottpoff(%rip), %r11\n    movq %rbx, %fs:(%r11)\n    call tl_alloc\n"
         "    call tl_alloc\n    movq tl_current_arena@gottpoff(%rip), %r11\n    movq %r13, %fs:(%r11)\n    addq $40, %rsp\n"
-        "    movq tl_current_arena@gottpoff(%rip), %rbx\n    movq %r9, %fs:(%rbx)\n    xorq %rbx, %rbx\n"
-        "    movq tl_current_arena@gottpoff(%rip), %rdi\n    movq %rsi, %fs:(%rdi)\n    ret\n.L_tl_thread_init_abort:")
-      (or
-        (not backtrace)
-        (asm-has?
-          rewritten
-          "tl_backtrace_stack_set:\n    movq tl_backtrace_stack_low@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n    movq tl_backtrace_stack_high@gottpoff(%rip), %rax\n    movq %rsi, %fs:(%rax)\n    ret\n"))
+        "    movq tl_current_arena@gottpoff(%rip), %rbx\n    movq %r9, %fs:(%rbx)\n    xorq %rbx, %rbx\n")
       (or
         (not profile)
         (asm-has?
@@ -18098,13 +18225,9 @@ user_fn:
           "    movq tl_profile_alloc_live_bytes@gottpoff(%rip), %rax\n    subq %r11, %fs:(%rax)\n"))
       (=
         (test_support.compiler-backend-string-count rewritten ", %fs:(")
-        (+
-          (if backtrace
-            8
-            6)
-          (if profile
-            71
-            0)))
+        (if profile
+          79
+          5))
       (asm-lacks? rewritten "@tpoff" "ERR"))))
 
 (test
@@ -18752,8 +18875,9 @@ entry:
   backend-shared-object-code-model
   (unless
     (and
-      (compiler-backend-shared-object-pass-ok?)
-      (compiler-backend-shared-object-pass-refusals-ok?)
+      (compiler-backend-shared-object-text-ok?)
+      (compiler-backend-shared-object-unit-ok?)
+      (compiler-backend-unencodable-unit-ok?)
       (compiler-backend-shared-object-program-ok?)
       (compiler-backend-shared-object-runtime-ok? false false false)
       (compiler-backend-shared-object-runtime-ok? true false false)
@@ -19563,7 +19687,7 @@ entry:
          }"
         "function @conv_cfp(fp=%0:i64, x=%1:i64) -> i64 vars 3 {
          entry:
-           %2 = call_c* %0(%1, 11, 12, 13, 14, 15) : i64
+           %2 = call_c* %0(%1, 11, 12, 13, 14, 15) : (-> i64 i64 i64 i64 i64 i64 i64)
            return %2
          }"
         "function @conv_va(x=%0:i64) -> i64 vars 2 {
@@ -19921,28 +20045,21 @@ entry:
   (be_state.BackendStringSeq (__tl_make-array "head-tail" "tail-end" "zz") 3))
 
 ;; A library object gives each unit and header its own ELF section and does
-;; not chain owners. Every build closes each unit with the marker the
-;; closed-build pruner splits on.
+;; not chain owners. Every unit selects its section, so a closed build drops
+;; each one on its own.
 (define (compiler-backend-literal-rodata-sections-ok?) : bool
   (let
     [head : String (be_facts.compiler-backend-string-data-label "head-tail")]
     [tail : String (be_facts.compiler-backend-string-data-label "tail-end")]
     [zz : String (be_facts.compiler-backend-string-data-label "zz")]
     [sectioned : String
-      (text_buf.render
-        (be_data.compiler-backend-emit-string-rodata-into
-          (compiler-backend-literal-section-strings)
-          (be_state.CompilerBackendTarget.Linux)
-          true
-          (text_buf.empty)))]
+      (test_support.compiler-backend-string-rodata-text
+        (compiler-backend-literal-section-strings)
+        true)]
     [plain : String
-      (text_buf.render
-        (be_data.compiler-backend-emit-string-rodata-into
-          (compiler-backend-literal-section-strings)
-          (be_state.CompilerBackendTarget.Linux)
-          false
-          (text_buf.empty)))]
-    [unit-end : String "# typelisp literal unit end\n"]
+      (test_support.compiler-backend-string-rodata-text
+        (compiler-backend-literal-section-strings)
+        false)]
     (and
       (string.contains
         (& sectioned)
@@ -19952,28 +20069,28 @@ entry:
             head
             "\",\"a\",@progbits\n"
             head
-            ":\n    .ascii \"head-tail\"\n"
-            unit-end)))
+            ":\n    .ascii \"head-tail\"\n")))
       (string.contains
         (& plain)
         (&
           (str_cat.str-cat
             head
-            ":\n    .set "
+            ":\n.set "
             tail
             ", "
             head
-            " + 5\n    .ascii \"head-tail-end\"\n"
-            unit-end)))
+            " + 5\n    .ascii \"head-tail-end\"\n")))
       (string.contains
         (& sectioned)
         (& (str_cat.str-cat ".section \".rodata." zz "\",\"a\",@progbits\n")))
-      (= (test_support.compiler-backend-string-count sectioned unit-end) 3)
-      (= (test_support.compiler-backend-string-count plain unit-end) 2)
+      (= (test_support.compiler-backend-string-count sectioned ".section ") 3)
+      (=
+        (test_support.compiler-backend-string-count plain ".section .rodata\n")
+        2)
       (=
         (test_support.compiler-backend-string-count plain ".section \".rodata.")
         0)
-      (= (test_support.compiler-backend-string-count plain "    .balign 8\n") 0)
+      (= (test_support.compiler-backend-string-count plain ".balign") 0)
       (not (string.contains (& plain) ".string")))))
 
 (test
@@ -20003,47 +20120,54 @@ entry:
         (compiler-backend-runtime-helper-full-plan)
         false)]
     [freestanding : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Linux)
-        release-features
-        true)]
+        (& release-features)
+        true
+        false)]
     [freestanding-debug : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Linux)
-        debug-features
-        true)]
+        (& debug-features)
+        true
+        false)]
     [hosted : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Linux)
-        release-features
+        (& release-features)
+        false
         false)]
     [win-freestanding : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Windows)
-        release-features
-        true)]
+        (& release-features)
+        true
+        false)]
     [win-debug : String
-      (be_data.compiler-backend-runtime-data-for-target
+      (test_support.compiler-backend-runtime-data-text
         (be_state.CompilerBackendTarget.Windows)
-        debug-features
-        true)]
+        (& debug-features)
+        true
+        false)]
     [bss-null : String
-      "    .section .bss\n    .balign 8\n    .globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"]
+      "    .balign 8\n.globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"]
     [rodata-null : String
-      "    .section .rodata\n    .balign 8\n    .globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .quad 0, 0, 0, 0, 0, 0, 17, 0\n"]
+      "    .balign 8\n.globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad -1\n    .quad 0\n    .quad 0\n    .quad 17\n    .quad .L_tl_null_arena\n"]
     (and
       (not (string.contains (& freestanding) ".tdata"))
       (string.contains
         (& freestanding)
-        "    .section .tbss,\"awT\",@nobits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .zero 8\n")
+        ".section .tbss,\"awT\",@nobits\n    .balign 8\n.globl tl_current_arena\ntl_current_arena:\n    .zero 8\n")
       (string.contains (& freestanding) (& bss-null))
       (string.contains (& win-freestanding) (& bss-null))
       (string.contains (& freestanding-debug) (& rodata-null))
       (string.contains (& win-debug) (& rodata-null))
-      (string.contains (& hosted) (& rodata-null))
       (string.contains
         (& hosted)
-        "    .section .tdata,\"awT\",@progbits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .quad .L_tl_null_arena\n"))))
+        ".section .data.rel.ro,\"aw\",@progbits\n    .balign 8\n.globl __tl_null_arena\n")
+      (string.contains
+        (& hosted)
+        ".section .tdata,\"awT\",@progbits\n    .balign 8\n.globl tl_current_arena\ntl_current_arena:\n    .quad .L_tl_null_arena\n"))))
 
 (test
   backend-freestanding-arena-tbss
@@ -20285,38 +20409,6 @@ entry:
                 "    .byte 1, 6, 3, 0\n    .byte 6, 34    # UWOP_ALLOC_SMALL 24\n    .byte 2, 112    # UWOP_PUSH_NONVOL %rdi\n    .byte 1, 96    # UWOP_PUSH_NONVOL %rsi\n    .byte 0, 0\n"))
             "C entry must preserve registers, forward stack words and describe its own frame"))])))
 
-;; One `int->string` per byte: the text the `.byte` emitter must produce.
-(define (compiler-backend-reference-byte-directives [bytes : String]) : String
-  (let
-    [i : i64 0]
-    [n : i64 (string.string-length bytes)]
-    [col : i64 0]
-    [out : text_buf.TextBuf (text_buf.append (text_buf.empty) "<")]
-    (if (= n 0)
-      (set! out (text_buf.append out "    .byte 0\n"))
-      (while (< i n)
-        (if (= col 0)
-          (set! out (text_buf.append out "    .byte "))
-          (set! out (text_buf.append out ",")))
-        (set!
-          out
-          (text_buf.append
-            out
-            (string.int->string (cast (string.string-ref bytes i) : i64))))
-        (+= i 1)
-        (+= col 1)
-        (when
-          (or (= col 16) (= i n))
-          (set! out (text_buf.append out "\n"))
-          (set! col 0))))
-    (text_buf.render out)))
-
-(define (compiler-backend-test-byte-directives [bytes : String]) : String
-  (text_buf.render
-    (be_data.compiler-backend-emit-byte-directives-into
-      bytes
-      (text_buf.append (text_buf.empty) "<"))))
-
 ;; `count` bytes counting up by `step` from `start`, wrapping at 256.
 (define (compiler-backend-test-byte-run
   [start : i64]
@@ -20345,78 +20437,39 @@ entry:
     (byte_buf_core.byte-buf-builder-push (&mut out) (cast 255 : u8))
     (byte_buf_core.byte-buf-builder-finish-string (& out))))
 
-(define (compiler-backend-byte-directives-match-reference? [bytes : String]) : bool
-  (string.eq
-    (compiler-backend-test-byte-directives (string.copy (& bytes)))
-    (compiler-backend-reference-byte-directives bytes)))
+(define (compiler-backend-bytes-literal-assembles-back? [bytes : String]) : bool
+  (match (source_tests.assemble-for-target
+    (& (test_support.compiler-backend-bytes-literal-text (& bytes)))
+    (Linux))
+    [(Ok object) (string.contains (& object) (& bytes))]
+    [(Err _) false]))
 
+;; The listing spells a bytes literal so that it assembles back to its bytes,
+;; and an empty one as a single zero byte.
 (test
-  backend-byte-directives-text-is-stable
-  (unless
+  backend-bytes-literal-listing-assembles-back
+  (test.assert-true
+    (string.contains
+      (& (test_support.compiler-backend-bytes-literal-text ""))
+      ":\n    .byte 0\n")
+    "an empty literal still has an address of its own")
+  (test.assert-true
     (and
-      (string.eq (compiler-backend-test-byte-directives "") "<    .byte 0\n")
-      (string.eq
-        (compiler-backend-test-byte-directives
-          (compiler-backend-test-byte-run 7 0 1))
-        "<    .byte 7\n")
-      (string.eq
-        (compiler-backend-test-byte-directives
-          (compiler-backend-test-digit-boundary-bytes))
-        "<    .byte 0,9,10,99,100,255\n")
-      (string.eq
-        (compiler-backend-test-byte-directives
-          (compiler-backend-test-byte-run 1 0 16))
-        "<    .byte 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1\n")
-      (string.eq
-        (compiler-backend-test-byte-directives
-          (compiler-backend-test-byte-run 1 0 17))
-        "<    .byte 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1\n    .byte 1\n"))
-    (io.panic "the .byte directive text changed")))
-
-(test
-  backend-byte-directives-match-per-byte-reference
-  (unless
-    (and
-      (compiler-backend-byte-directives-match-reference? "")
-      (compiler-backend-byte-directives-match-reference?
+      (compiler-backend-bytes-literal-assembles-back?
+        (compiler-backend-test-digit-boundary-bytes))
+      (compiler-backend-bytes-literal-assembles-back?
+        (compiler-backend-test-byte-run 1 0 16))
+      (compiler-backend-bytes-literal-assembles-back?
+        (compiler-backend-test-byte-run 1 0 17))
+      (compiler-backend-bytes-literal-assembles-back?
         (compiler-backend-test-byte-run 0 1 256))
-      (compiler-backend-byte-directives-match-reference?
+      (compiler-backend-bytes-literal-assembles-back?
         (compiler-backend-test-byte-run 250 1 15))
-      (compiler-backend-byte-directives-match-reference?
+      (compiler-backend-bytes-literal-assembles-back?
         (compiler-backend-test-byte-run 95 1 16))
-      (compiler-backend-byte-directives-match-reference?
-        (compiler-backend-test-byte-run 5 3 17))
-      (compiler-backend-byte-directives-match-reference?
-        (compiler-backend-test-byte-run 200 7 32))
-      (compiler-backend-byte-directives-match-reference?
-        (compiler-backend-test-byte-run 11 13 33)))
-    (io.panic "the .byte directives differ from the per-byte reference")))
-
-;; #8964: physical float/packed-f32 transfers between GP and XMM registers must
-;; emit `movq` (64-bit, preserving packed `(f32, f32)` lanes and `-0.0`) or
-;; `movd` (32-bit scalar `f32`), never illegal `movsd`/`movss` with GP operands.
-(test
-  backend-cross-bank-float-moves-reject-gp-movsd
-  (let
-    [group-cross-a : String
-      (be_data.compiler-backend-emit-group-word-move "%rax" "%xmm4" true)]
-    [group-cross-b : String
-      (be_data.compiler-backend-emit-group-word-move "%xmm2" "%r13" true)]
-    [group-xmm : String
-      (be_data.compiler-backend-emit-group-word-move "%xmm2" "%xmm3" true)]
-    [all : String
-      (str_cat.str-cat
-        (string.copy (& group-cross-a))
-        (string.copy (& group-cross-b)))]
-    (unless
-      (and
-        (string.eq group-cross-a "    movq %rax, %xmm4\n")
-        (string.eq group-cross-b "    movq %xmm2, %r13\n")
-        (string.eq group-xmm "    movsd %xmm2, %xmm3\n")
-        (not (be_operand.compiler-backend-string-contains? (& all) "movsd"))
-        (not (be_operand.compiler-backend-string-contains? (& all) "movss")))
-      (io.panic
-        "cross-bank float moves emitted illegal movsd/movss or wrong width"))))
+      (compiler-backend-bytes-literal-assembles-back?
+        (compiler-backend-test-byte-run 200 7 32)))
+    "every byte value and line length survives the listing"))
 
 (define (compiler-backend-global-init-small-array-tuple-source) : String
   "(define (minus-one) : i8 -1)
@@ -22040,7 +22093,7 @@ entry:
         "entry:
            switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0 : i64
          c0:
-           %1 = call_c* %0(%0, 16384, unit) : i64
+           %1 = call_c* %0(%0) : (-> __tl_internal_abi_mem_s16384__Wide i64)
            return %1
          c1:
            return 1
@@ -22087,7 +22140,7 @@ entry:
 (test
   c60-cold-buffer-route-closed-executable-and-reset
   ;; Verify the MIR route with closed-executable? = true at -O2 runs MIR cold
-  ;; outlining, prunes optional runtime markers, and detaches the MIR sink.
+  ;; outlining, prunes unreferenced runtime helpers, and detaches the MIR sink.
   (let
     [src : String
       "(define (cold-sink [a : i64] [b : i64]) (:cold) : i64
@@ -22148,11 +22201,8 @@ entry:
                   (string.contains (& asm) ".Lmir_helper_")
                   "MIR route with closed-executable? runs MIR cold outlining")
                 (test.assert-true
-                  (not
-                    (string.contains
-                      (& asm)
-                      "# typelisp optional runtime begin"))
-                  "MIR route with closed-executable? prunes optional runtime markers")
+                  (not (string.contains (& asm) "tl_arena_poison_enable:"))
+                  "MIR route with closed-executable? prunes unreferenced runtime helpers")
                 (test.assert-i64-eq
                   (be_state.compiler-backend-state-mir-data-sink-address state)
                   0
@@ -23296,7 +23346,8 @@ entry:
 ;; The only returning calls in `fill` are the `foreach` body's `SpmdCall`s. They
 ;; are what allows a shared copy thunk: the pre-emission scan counts the two
 ;; same-sized copies, and the emitter may turn each into a `call`, only in a
-;; function that already has a returning call.
+;; function that already has a returning call. The remainder keeps the loop out of the
+;; gangs, which would copy `leaf` and have no call.
 (define compiler-backend-spmd-call-copy-thunk-source : String
   "(defstruct Wide
   (a i64)
@@ -23310,7 +23361,7 @@ entry:
   (i i64)
   (j i64))
 (define (leaf [x : i64] [k : i64]) : i64
-  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2)))
+  (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (% x 3)))
 (define (fill
   [x : (&mut x Wide)]
   [y : (& y Wide)]

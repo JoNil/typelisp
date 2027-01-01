@@ -74,6 +74,7 @@
     (& (ir.compiler-ir-representation-index-empty))
     (reg.compiler-reg-assignment-table-empty)
     false
+    false
     false).plan)
 
 (define (compiler-reg-plan-function-scalar-for-abi
@@ -1776,7 +1777,8 @@
           (- 0 1)
           type-info
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new)).split]
+          (cdiag.compiler-advisory-sink-new)
+          false).split]
       [split-plan : reg.CompilerRegPlan
         (reg.compiler-reg-call-hole-split-plan split-res)]
       [rw : reg.CompilerRegCallSaveRewrite
@@ -2275,6 +2277,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [a-blk : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-blk.plan))]
@@ -2326,6 +2329,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [a-ok : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-ok.plan))]
@@ -2390,6 +2394,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [a-cu : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-cu.plan))]
@@ -2451,6 +2456,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [a-mm : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-mm.plan))]
@@ -2531,6 +2537,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [pa : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& init.plan))]
@@ -2653,6 +2660,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [a-ctl : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-ctl.plan))]
@@ -2683,6 +2691,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [a-sh : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-sh.plan))]
@@ -2806,6 +2815,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [p-end : i64 (array-ref i-at.base.interval-index.ends 0)]
       [a-at : reg.CompilerRegAssignmentTable
@@ -2884,6 +2894,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [a-after : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-after.plan))]
@@ -2986,6 +2997,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
+          false
           false)]
       [pa : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& init.plan))]
@@ -3214,6 +3226,7 @@
               (& (ir.compiler-ir-representation-index-empty))
               (reg.compiler-reg-assignment-table-empty)
               true
+              false
               false)]
           [asgn : reg.CompilerRegAssignmentTable
             (reg.compiler-reg-assignment-table-merge
@@ -5681,7 +5694,8 @@
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new)).split]
+          (cdiag.compiler-advisory-sink-new)
+          false).split]
       (match (& sp)
         [(Split _ _ splan _ _) (test-rewritten-ir-no-interference? func splan)]))))
 
@@ -6510,6 +6524,48 @@
         (=
           (array-ref prefs 2)
           (reg.compiler-reg-id-seq-index-of pool cabi.compiler-reg-id-rdx 0))))))
+
+(cfg
+  test
+  ;; A System V C struct in memory takes no argument register, so the arguments
+  ;; after it take the first ones.
+  (define (compiler-reg-memory-struct-arg-prefs-ok?) : bool
+    (let
+      [pool : reg.CompilerRegIdSeq
+        (reg.compiler-reg-greedy-integer-pool-for-abi Linux)]
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @memory_struct_arg_prefs(f=%0:i64, s=%1:i64, a=%2:i64, b=%3:i64) -> i64 vars 5 {
+       entry:
+         %4 = call_c* %0(%1, %2, %3) : (-> __tl_internal_abi_mem_s24__S i64 i64 i64)
+         return %4
+       }")]
+      [identity-coalesce (compiler-reg-test-identity-coalesce 5)]
+      [cache (reg.compiler-reg-plan-lazy-cache-empty)]
+      [prefs : (__tl_dyn-array i64)
+        (reg.compiler-reg-function-arg-prefs-cached
+          Linux
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (compiler-reg-function-var-types (& func))
+          (& (ir.compiler-ir-representation-index-empty))
+          (& func)
+          (& identity-coalesce)
+          5
+          (&mut cache))]
+      (and
+        (= (array-ref prefs 1) -1)
+        (=
+          (array-ref prefs 2)
+          (reg.compiler-reg-id-seq-index-of-ref
+            (& pool)
+            cabi.compiler-reg-id-rdi
+            0))
+        (=
+          (array-ref prefs 3)
+          (reg.compiler-reg-id-seq-index-of-ref
+            (& pool)
+            cabi.compiler-reg-id-rsi
+            0))))))
 
 (cfg
   test
@@ -9222,7 +9278,7 @@
         [indirect-c-call-caller-unsafe : live.CompilerLiveI64Set
           (reg.compiler-reg-group-pair-caller-unsafe-instr
             (live.compiler-live-set-empty)
-            (& (irt.instr "%1 = call_c* %2(%0) : i64")))]
+            (& (irt.instr "%1 = call_c* %2(%0) : (-> i64 i64)")))]
         [shadow-cost : i64
           (compiler-reg-test-group-pair-register-cost
             assignments
@@ -14032,7 +14088,7 @@
     (array
       "%6 = call use(%5, %0, %3, %2, %4) : i64"
       "%6 = call* %1(%5, %0, %3, %2, %4) : i64"
-      "%6 = call_c* %1(%5, %0, %3, %2, %4) : i64")]
+      "%6 = call_c* %1(%5, %0, %3, %2, %4) : (-> f32 String f64 i64 i64 i64)")]
     (let
       [indirect? : bool (string.contains call "%1")]
       [func
@@ -15511,13 +15567,15 @@
                   target
                   (& func)
                   (& (ir.compiler-ir-representation-index-empty))
-                  (reg.compiler-reg-profile-metrics-new))
+                  (reg.compiler-reg-profile-metrics-new)
+                  false)
                 (reg.compiler-reg-plan-function-with-type-segment-bases-for-abi-and-representations-and-metrics
                   (ast.ast-node-pool-reader-type-segment-bases)
                   target
                   (& func)
                   (& (ir.compiler-ir-representation-index-empty))
-                  (reg.compiler-reg-profile-metrics-new)))]
+                  (reg.compiler-reg-profile-metrics-new)
+                  false))]
             ;; A spill-only control exercises width admission independently
             ;; from call-span exclusions, with the same real scalar types.
             [plan : reg.CompilerRegPlan
@@ -17594,6 +17652,7 @@
     (cfg test (compiler-reg-scalar-windows-rsi-rdi-pool-ok?) true)
     (cfg test (compiler-reg-win64-arg-result-prefs-ok?) true)
     (cfg test (compiler-reg-indirect-call-arg-prefs-ok?) true)
+    (cfg test (compiler-reg-memory-struct-arg-prefs-ok?) true)
     (cfg test (compiler-reg-scalar-param-clobber-ok?) true)
     (cfg test (compiler-reg-scalar-param-const-shift-pin-ok?) true)
     (cfg test (compiler-reg-scalar-param-var-shift-pin-ok?) true)
@@ -18319,6 +18378,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-make 0)
           false
+          false
           false).plan]
       (test.assert-i64-eq
         (compiler-reg-liveness-census-baseline-count metrics)
@@ -18956,10 +19016,16 @@
     (cond
       [(= k 0) (ir.ir-call 1 symbol args (I64))]
       [(= k 1) (ir.ir-instr-call-indirect 1 callee args (I64) (Unit))]
-      [(= k 2) (ir.ir-instr-call-indirect-c 1 callee args (I64))]
+      [(= k 2)
+        (ir.ir-instr-call-indirect-c 1 callee args (ir.ir-type-pack (I64)))]
       [(= k 3) (ir.ir-instr-call-cabi-store-result callee symbol args slots)]
       [(= k 4)
-        (ir.ir-instr-call-indirect-cabi-store-result (Var 1) callee args slots)]
+        (ir.ir-instr-call-indirect-cabi-store-result
+          (Var 1)
+          callee
+          args
+          slots
+          (ir.ir-type-pack (Unit)))]
       [(= k 5)
         (ir.ir-instr-spmd-call-with-origin
           symbol
@@ -19289,7 +19355,8 @@
     target-abi
     (& func)
     (& representations)
-    (reg.compiler-reg-profile-metrics-new)))
+    (reg.compiler-reg-profile-metrics-new)
+    false))
 
 (define (compiler-reg-plan-function-with-type-segment-bases-for-abi
   [type-segment-bases : i64]
@@ -19322,7 +19389,8 @@
     target-abi
     (& func)
     (& representations)
-    (reg.compiler-reg-profile-metrics-new)))
+    (reg.compiler-reg-profile-metrics-new)
+    false))
 
 (define (compiler-reg-plan-function-avx2-with-type-segment-bases-for-abi
   [type-segment-bases : i64]
@@ -23015,7 +23083,8 @@
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new)).split]
+          (cdiag.compiler-advisory-sink-new)
+          false).split]
       [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
       [found-x : bool false]
@@ -23125,7 +23194,8 @@
           (- 0 1)
           (compiler-reg-function-var-types (& f-call))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new)).split]
+          (cdiag.compiler-advisory-sink-new)
+          false).split]
       [p-c (reg.compiler-reg-call-hole-split-plan sp-c)]
       [le-c (reg.compiler-reg-plan-caller-save-loop-edit (& p-c))]
       [sp-a : reg.CompilerRegCallHoleSplit
@@ -23136,7 +23206,8 @@
           (- 0 1)
           (compiler-reg-function-var-types (& f-addr))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new)).split]
+          (cdiag.compiler-advisory-sink-new)
+          false).split]
       [p-a (reg.compiler-reg-call-hole-split-plan sp-a)]
       [le-a (reg.compiler-reg-plan-caller-save-loop-edit (& p-a))]
       [c-has-xmm : bool false]
@@ -23231,7 +23302,8 @@
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new)).split]
+          (cdiag.compiler-advisory-sink-new)
+          false).split]
       [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
       [found-xmm : bool false]
@@ -23296,7 +23368,8 @@
           (- 0 1)
           (compiler-reg-function-var-types (& func))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new)).split]
+          (cdiag.compiler-advisory-sink-new)
+          false).split]
       [p (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& p))]
       (test.assert-true
@@ -25022,7 +25095,7 @@ entry:
       (array
         "%5 = call g(%0) : i64"
         "%5 = call* %1(%0) : i64"
-        "%5 = call_c* %1(%0) : i64"
+        "%5 = call_c* %1(%0) : (-> i64 i64)"
         "%5 = syscall(60, %0)"
         "%5 = cpuid 7, 0 word 1"
         "%5 = xgetbv 0")]
@@ -25279,6 +25352,64 @@ entry:
     [ids : live.CompilerLiveLabelMap
       (live.compiler-live-label-map-build-seq seq)]
     (reg.compiler-reg-call-hole-flow-cfg-build-with-ids seq (& ids))))
+
+;; A call that never comes back writes nothing a later read here sees, by its result
+;; type alone. The same callee with a result may write every cell. For register
+;; clobbers only the runtime's own aborts are left out.
+(test
+  regalloc-never-call-is-no-write
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [never? (array true false)]
+    (let
+      [blocks
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:
+               branch %0, stop, go
+             stop:
+               %1 = call die() : "
+            (if never?
+              "never
+             "
+              "unit
+               jump go
+             ")
+            "go:
+               %2 = load &@cell : i64
+               return %2"))]
+      [func : ir.CompilerIrFunction
+        (Function
+          (ir.compiler-ir-test-symbol "never_call_write")
+          (irt.params "stop=%0:i64")
+          (I64)
+          3
+          blocks
+          Ordinary
+          false)]
+      [call
+        (irt.instr
+          (if never?
+            "%1 = call die() : never"
+            "%1 = call die() : unit"))]
+      (test.assert-true
+        (= (ir.compiler-ir-instr-never-returns? (& call)) never?)
+        "the result type says whether a call comes back")
+      (test.assert-true
+        (= (ir.compiler-ir-instr-terminator? (& call)) never?)
+        "a call that never comes back ends its block")
+      (test.assert-true
+        (not (reg.compiler-reg-noreturn-call-instr? (& call)))
+        "a function of the program clobbers registers either way")
+      (test.assert-true
+        (= (reg.compiler-reg-remat-invariant-loads-ok? (& func)) never?)
+        "only a call that comes back writes")
+      (test.assert-true
+        (=
+          (reg.compiler-reg-invariant-facts-build
+            (& func)
+            (compiler-reg-function-var-types func)).cells-clean
+          never?)
+        "only a call that comes back can change a cell"))))
 
 ;; Whether reads in a function of `text` may be repeated anywhere in it.
 (define (compiler-reg-test-reads-repeatable? [text : String]) : bool

@@ -249,6 +249,7 @@
     source
     decls
     paths
+    (& (cli_svec.new))
     (& (tltest.tltest-invocation)))
     [(Harness program harness-paths count _)
       (match program
@@ -1226,6 +1227,7 @@
               (& source)
               (& decls)
               (& paths)
+              (& roots)
               (& (tltest.tltest-invocation)))
               [(Collect runtime-decls runtime-paths tests)
                 (and
@@ -1778,38 +1780,6 @@
         4))
     (io.panic "test CLI backend mode did not select its paired lower mode")))
 
-;; #8813: a named module of the implicit prelude gets its own stdlib root only
-;; when it matches the embedded stdlib (which this seed build lacks) and no
-;; configured root already resolves it; other sources keep their roots.
-(test
-  test-cli-prelude-source-roots-name-the-source-root
-  (let
-    ;; No TYPELISP_STDLIB_ROOT: the unit gate's would resolve the module (#12744).
-    [paths (compiler_load.compiler-load-active-invocation-paths)]
-    [saved : compiler_load.CompilerCommandSession
-      (begin
-        (set! paths.stdlib-fallback "")
-        (compiler_load.compiler-command-session-enter (& paths)))]
-    [configured-in : cli_svec.Vec (cli_svec.new)]
-    [_ : unit (cli_svec.push-ref! (&mut configured-in) "stdlib")]
-    [own : cli_svec.Vec
-      (tltest.tltest-source-roots "stdlib/core_macros.tl" (cli_svec.new))]
-    [dotted : cli_svec.Vec
-      (tltest.tltest-source-roots "./stdlib/runtime.tl" (cli_svec.new))]
-    [configured : cli_svec.Vec
-      (tltest.tltest-source-roots "stdlib/core_macros.tl" configured-in)]
-    [ordinary : cli_svec.Vec
-      (tltest.tltest-source-roots "stdlib/math.tl" (cli_svec.new))]
-    (compiler_load.compiler-command-session-finish saved 0)
-    (unless
-      (and
-        (= (cli_svec.len (& own)) 0)
-        (= (cli_svec.len (& dotted)) 0)
-        (= (cli_svec.len (& configured)) 1)
-        (string.eq (cli_svec.get (& configured) 0 "") "stdlib")
-        (= (cli_svec.len (& ordinary)) 0))
-      (io.panic "test CLI prelude source roots mismatch"))))
-
 (define (tltest-paths-all-implicit-prelude?
   [paths : (& paths ast.AstDeclPathList)]) : bool
   (for [index (iterator.range 0 (ast.ast-decl-path-list-len paths))]
@@ -1967,6 +1937,7 @@
       (& display)
       (& decls)
       (& paths)
+      (& (cli_svec.new))
       (& (tltest.tltest-invocation)))
       [(Collect runtime-decls runtime-paths tests)
         (and

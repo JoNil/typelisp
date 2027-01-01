@@ -203,7 +203,9 @@ case foreach-2d-native-row-gangs
 source tests/spmd/foreach_2d_native.tl
 mode avx2 avx512
 in fn _tl_foreach_2d_native_map_i64
-order foreach2_header || foreach2_row || foreach_avx2_body
+narrow labeled-block:foreach2_row
+match ^[[:space:]]+jmp [.]L[^ ]*_foreach_avx2_header[.][0-9]+$
+in fn _tl_foreach_2d_native_map_i64
 contains row_origin_native
 contains row_origin_scalar
 contains foreach_tail_mask

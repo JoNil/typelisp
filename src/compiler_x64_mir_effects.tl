@@ -80,7 +80,7 @@
 
 ;; By opcode; then the sub-ops of `sys`, `atomic` and `fp` by `cc`, whose own
 ;; rows and those of the vector sub-ops say nothing.
-(define op-rows : (Array OpRow 92)
+(define op-rows : (Array OpRow 95)
   (array
     (OpRow mo.mir-op-mov-rr wr rd no 0 0 (Keep) no 0)
     (OpRow mo.mir-op-mov-ri wr no no 0 0 (Zero) no 0)
@@ -158,6 +158,10 @@
     (OpRow 2 no no no 0x2 0x5 (Keep) no 0)
     (OpRow 3 no no no 0 0x1 (Logic) rd -1)
     (OpRow 4 no rw no 0 0x800 (Logic) wr 8)
+    ;; Load, store and address of a thread-local variable.
+    (OpRow 5 wr no no 0 0 (Keep) rd 8)
+    (OpRow 6 no no rd 0 0 (Keep) wr 8)
+    (OpRow 7 wr no no 0 0 (Arith) rd 8)
     ;; xchg, lock add, lock xadd, lock cmpxchg.
     (OpRow 0 rw ad ad 0 0 (Keep) rw 0)
     (OpRow 1 rd ad ad 0 0 (Arith) rw 0)
@@ -213,8 +217,8 @@
     (cond
       [(or (< op mo.mir-op-sys) (= op mo.mir-op-rep-stosq)) op]
       [(= op mo.mir-op-sys) (+ mo.mir-op-count cc)]
-      [(= op mo.mir-op-atomic) (+ (+ mo.mir-op-count 5) cc)]
-      [else (+ (+ mo.mir-op-count 9) cc)])))
+      [(= op mo.mir-op-atomic) (+ (+ mo.mir-op-count 8) cc)]
+      [else (+ (+ mo.mir-op-count 12) cc)])))
 
 ;; Whether `ins`, an `fp` sub-op, has its memory form where there are two.
 (define (memory-form? [ins : (& mo.MirInstr)]) : bool
@@ -321,9 +325,11 @@
 (define (mir-fixed-writes [ins : (& mo.MirInstr)]) : i64
   (bit-or
     (array-ref op-rows (row-of ins)).writes
-    ;; In a shared object the arena store finds the variable by %rax
-    ;; (`compiler-backend-shared-object-tls-line`).
-    (if (and (= (cast ins.op : i64) mo.mir-op-sys) (= (cast ins.cc : i64) 4))
+    ;; In a shared object a thread-local store finds the variable by %rax
+    ;; (`mir-tls-code`).
+    (if (and
+      (= (cast ins.op : i64) mo.mir-op-sys)
+      (or (= (cast ins.cc : i64) 4) (= (cast ins.cc : i64) 6)))
       (shr (bit-and (cast ins.flags : i64) 4) 2)
       0)))
 
@@ -331,7 +337,7 @@
 ;; a merging opmask the old result. Not `dst` where it writes only some of its
 ;; bytes and keeps the others: `setcc`, and between registers `movss`, `movsd`,
 ;; `sqrtss`, `sqrtsd`, `cvtss2sd`, `cvtsd2ss` and `cvtsi2s*`, the last five from
-;; memory too.
+;; memory too; the VEX forms name those bytes' register as a source.
 (define (mir-instr-reads [ins : (& mo.MirInstr)]) : i64
   (if (vec? ins)
     (vec-regs ins rd)
@@ -535,7 +541,7 @@
       [(!= op mo.mir-op-fp) (mo.mir-store-width w)]
       [(and
           (<= cc mo.mir-fp-store)
-          (= (cast ins.flags : i64) mo.mir-fp-vec-flag))
+          (!= (bit-and (cast ins.flags : i64) mo.mir-fp-vec-flag) 0))
         16]
       ;; The width is the result's.
       [(= cc mo.mir-fp-cvt-ff) (- 12 w)]

@@ -12,33 +12,13 @@
 (import (hashmap.hashmap i64 i64) as label_map)
 (import (vector.vector String core) as root_vec)
 
-(define optional-begin : String
-  "# typelisp optional runtime begin\n")
-(define optional-end : String
-  "# typelisp optional runtime end\n")
 (define bundle-begin : String
   "# typelisp runtime bundle begin\n")
 (define bundle-end : String
   "# typelisp runtime bundle end\n")
 
-(define (optional-fragment [body : String]) : String
-  (str_cat.str-cat optional-begin body optional-end))
-
 (define (optional-bundle [body : String]) : String
   (str_cat.str-cat bundle-begin body bundle-end))
-
-(define (literal-begin) : String
-  "# typelisp literal bundle begin\n")
-
-(define (literal-end) : String
-  "# typelisp literal bundle end\n")
-
-(define (literal-unit-end) : String
-  "# typelisp literal unit end\n")
-
-;; A literal unit sets each label at an interior offset of its bytes.
-(define set-prefix : String
-  "    .set ")
 
 (defstruct RuntimeFragment
   (start i64)
@@ -92,10 +72,7 @@
 ;; Allocator fast entries are object-local functions. Other labels belong to
 ;; the current function, including cross-entry branch targets.
 (define (bundle-entry? [data : (Ptr u8)] [start : i64] [end : i64]) : bool
-  (or
-    (has-prefix? data start end "    .globl ")
-    (fast-entry? data start end)
-    (has-prefix? data start end ".L_tl_alloc_win_commit_to:")))
+  (or (has-prefix? data start end "    .globl ") (fast-entry? data start end)))
 
 ;; A label definition: the whole line before its newline is one symbol and a
 ;; colon.
@@ -116,10 +93,6 @@
     (>= start 0)
     (fragment_vec.push-ref! ranges (RuntimeFragment start end))))
 
-;; A literal bundle holds string data and {ptr,len} headers. Each entry starts
-;; at a label. The labels, `.set` interior labels, and `.ascii` record of one
-;; unit of shared bytes run on until its end marker, so a unit is kept or
-;; dropped whole. A header is a label and two `.quad`s.
 ;; Returns false when a marker is left open; nothing is pruned then.
 (define (find-ranges!
   [data : (Ptr u8)]
@@ -129,51 +102,21 @@
     [pos : i64 0]
     [start : i64 -1]
     [bundle : bool false]
-    [literal : bool false]
-    [continued : bool false]
     (while (< pos length)
       (let
         [end : i64 (line-end data pos length)]
         (cond
-          [(has-prefix? data pos end (& optional-begin)) (set! start pos)]
-          [(has-prefix? data pos end (& optional-end))
-            (record-range! ranges start end)
-            (set! start -1)]
           [(has-prefix? data pos end (& bundle-begin)) (set! bundle true)]
           [(has-prefix? data pos end (& bundle-end))
             (record-range! ranges start end)
             (set! start -1)
             (set! bundle false)]
-          [(has-prefix? data pos end (& (literal-begin)))
-            (set! literal true)
-            (set! continued false)]
-          [(has-prefix? data pos end (& (literal-unit-end)))
-            (record-range! ranges start end)
-            (set! start -1)
-            (set! continued false)]
-          [(has-prefix? data pos end (& (literal-end)))
-            (record-range! ranges start pos)
-            (set! start -1)
-            (set! literal false)]
           [(and bundle (bundle-entry? data pos end))
             (record-range! ranges start pos)
             (set! start pos)]
-          [literal
-            (let
-              [label? : bool (label-line? data pos end)]
-              (when
-                (and label? (not continued))
-                (record-range! ranges start pos)
-                (set! start pos))
-              (set!
-                continued
-                (or
-                  label?
-                  (has-prefix? data pos end (& set-prefix))
-                  (has-prefix? data pos end "    .ascii "))))]
           [else unit])
         (set! pos end)))
-    (not (or bundle literal (>= start 0)))))
+    (not (or bundle (>= start 0)))))
 
 (define (symbol-byte? [byte : u8]) : bool
   (or
@@ -228,19 +171,9 @@
       (let
         [end : i64 (line-end data pos range.end)]
         (when
-          (or
-            (label-line? data pos end)
-            (has-prefix? data pos end (& set-prefix)))
+          (label-line? data pos end)
           (let
-            [hash : i64
-              (tuple-ref
-                (symbol-token
-                  data
-                  (if (label-line? data pos end)
-                    pos
-                    (+ pos (string.string-length (& set-prefix))))
-                  end)
-                0)]
+            [hash : i64 (tuple-ref (symbol-token data pos end) 0)]
             (i64_vec.push-ref! owners fragment)
             (i64_vec.push-ref! next (label_map.get-value-or (& labels) hash 0))
             (label_map.insert-ref! labels hash (i64_vec.len (& owners)))))
@@ -268,14 +201,12 @@
             (< cursor end)
             (<= (ptr-read (ptr-offset data cursor)) 32))
             (+= cursor 1))
-          ;; Abort rows record the uses of each handler in the .irp list.
           (unless
             (or
               (has-prefix? data cursor end ".extern ")
               (has-prefix? data cursor end ".globl ")
               (has-prefix? data cursor end ".type ")
-              (has-prefix? data cursor end ".size ")
-              (has-prefix? data cursor end ".irp "))
+              (has-prefix? data cursor end ".size "))
             (while (< cursor end)
               (let
                 [byte : u8 (ptr-read (ptr-offset data cursor))]

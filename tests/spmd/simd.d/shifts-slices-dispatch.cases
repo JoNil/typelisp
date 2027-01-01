@@ -14,19 +14,19 @@ mode avx2
 in fn _tl_masked_if_shift_value_types_case_i32
 contains vpsllv
 contains vpsravd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains %ymm
 in fn _tl_masked_if_shift_value_types_case_u32
 contains vpsllv
 contains vpsrlvd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains %ymm
 in fn _tl_masked_if_shift_value_types_case_i64
 contains vpsllv
 contains vpsrlvq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains vpcmpgtq
 contains vpsllvq
@@ -35,7 +35,7 @@ contains %ymm
 in fn _tl_masked_if_shift_value_types_case_u64
 contains vpsllv
 contains vpsrlvq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains %ymm
 
@@ -45,25 +45,25 @@ mode avx512
 in fn _tl_masked_if_shift_value_types_case_i32
 contains vpsllv
 contains vpsravd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 in fn _tl_masked_if_shift_value_types_case_u32
 contains vpsllv
 contains vpsrlvd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 in fn _tl_masked_if_shift_value_types_case_i64
 contains vpsllv
 contains vpsravq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 in fn _tl_masked_if_shift_value_types_case_u64
 contains vpsllv
 contains vpsrlvq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 
@@ -73,19 +73,19 @@ mode avx2
 in fn _tl_map_shift_value_types_case_i32
 contains vpsllv
 contains vpsravd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains %ymm
 in fn _tl_map_shift_value_types_case_u32
 contains vpsllv
 contains vpsrlvd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains %ymm
 in fn _tl_map_shift_value_types_case_i64
 contains vpsllv
 contains vpsrlvq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains vpcmpgtq
 contains vpsllvq
@@ -94,7 +94,7 @@ contains %ymm
 in fn _tl_map_shift_value_types_case_u64
 contains vpsllv
 contains vpsrlvq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains %ymm
 
@@ -104,25 +104,25 @@ mode avx512
 in fn _tl_map_shift_value_types_case_i32
 contains vpsllv
 contains vpsravd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 in fn _tl_map_shift_value_types_case_u32
 contains vpsllv
 contains vpsrlvd
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 in fn _tl_map_shift_value_types_case_i64
 contains vpsllv
 contains vpsravq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 in fn _tl_map_shift_value_types_case_u64
 contains vpsllv
 contains vpsrlvq
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 
@@ -133,9 +133,9 @@ case byte-shift
 source tests/spmd/byte_shift_value_types.tl
 mode avx2 avx512
 in fn _tl_byte_shift_value_types_run_direct_i8
-narrow ranges:foreach_avx2_body~foreach_tail_header
-match ^[[:space:]]+jne [.]L[^ ]*_spmd_shift_abort[.][0-9]+$
-not-match ^[[:space:]]+(sal|sar|shr)b[[:space:]]
+narrow ranges:foreach_avx2_body~foreach_gang_rest[.]
+match ^[[:space:]]+jne [.]L[^ ]*_foreach_(tail_header|gang_restore)[.][0-9]+$
+not-match ^[[:space:]]+(sal|sar|shl|shr)b[[:space:]]
 not-match vpackusdw|vperm|vpmov[sz]x
 if-mode avx2
 contains vpsllvd
@@ -145,9 +145,9 @@ contains vpsllvw
 contains vpsravw
 end-if
 in fn _tl_byte_shift_value_types_run_direct_u8
-narrow ranges:foreach_avx2_body~foreach_tail_header
-match ^[[:space:]]+jne [.]L[^ ]*_spmd_shift_abort[.][0-9]+$
-not-match ^[[:space:]]+(sal|sar|shr)b[[:space:]]
+narrow ranges:foreach_avx2_body~foreach_gang_rest[.]
+match ^[[:space:]]+jne [.]L[^ ]*_foreach_(tail_header|gang_restore)[.][0-9]+$
+not-match ^[[:space:]]+(sal|sar|shl|shr)b[[:space:]]
 not-match vpackusdw|vperm|vpmov[sz]x
 if-mode avx2
 contains vpsllvd
@@ -157,15 +157,15 @@ contains vpsllvw
 contains vpsrlvw
 end-if
 in asm
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 
 case word-shift
 source tests/spmd/word_shift_value_types.tl
 mode avx2 avx512
 in fn _tl_word_shift_value_types_run_direct_i16
-narrow ranges:foreach_avx2_body~foreach_tail_header
-match ^[[:space:]]+jne [.]L[^ ]*_spmd_shift_abort[.][0-9]+$
-not-match ^[[:space:]]+(sal|sar|shr)w[[:space:]]
+narrow ranges:foreach_avx2_body~foreach_gang_rest[.]
+match ^[[:space:]]+jne [.]L[^ ]*_foreach_(tail_header|gang_restore)[.][0-9]+$
+not-match ^[[:space:]]+(sal|sar|shl|shr)w[[:space:]]
 not-match vpackusdw|vperm|vpmov[sz]x
 if-mode avx2
 contains vpsllvd
@@ -175,9 +175,9 @@ contains vpsllvw
 contains vpsravw
 end-if
 in fn _tl_word_shift_value_types_run_direct_u16
-narrow ranges:foreach_avx2_body~foreach_tail_header
-match ^[[:space:]]+jne [.]L[^ ]*_spmd_shift_abort[.][0-9]+$
-not-match ^[[:space:]]+(sal|sar|shr)w[[:space:]]
+narrow ranges:foreach_avx2_body~foreach_gang_rest[.]
+match ^[[:space:]]+jne [.]L[^ ]*_foreach_(tail_header|gang_restore)[.][0-9]+$
+not-match ^[[:space:]]+(sal|sar|shl|shr)w[[:space:]]
 not-match vpackusdw|vperm|vpmov[sz]x
 if-mode avx2
 contains vpsllvd
@@ -187,7 +187,7 @@ contains vpsllvw
 contains vpsrlvw
 end-if
 in asm
-match call (\.L_tl_abort_)?tl_shift_abort
+match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 
 # Active invalid counts keep scalar trap semantics in masked control flow and
 # direct maps: signed negative counts, and unsigned counts equal to the byte,
@@ -227,34 +227,46 @@ contains shift count out of range
 case byte-shift-negative-trap
 source tests/spmd/byte_shift_negative_trap.tl
 do link-run
-mode scalar avx2 avx512
+mode scalar sse2 avx2 avx512
+opt 0 2
 exit 129
+in stdout
+empty
 in stderr
-contains shift count out of range
+contains tests/spmd/byte_shift_negative_trap.tl:20:31: shift count out of range: count=-1 width=8
 
 case byte-shift-large-trap
 source tests/spmd/byte_shift_large_trap.tl
 do link-run
-mode scalar avx2 avx512
+mode scalar sse2 avx2 avx512
+opt 0 2
 exit 129
+in stdout
+empty
 in stderr
-contains shift count out of range
+contains tests/spmd/byte_shift_large_trap.tl:25:13: shift count out of range: count=8 width=8
 
 case word-shift-negative-trap
 source tests/spmd/word_shift_negative_trap.tl
 do link-run
-mode scalar avx2 avx512
+mode scalar sse2 avx2 avx512
+opt 0 2
 exit 129
+in stdout
+empty
 in stderr
-contains shift count out of range
+contains tests/spmd/word_shift_negative_trap.tl:20:31: shift count out of range: count=-1 width=16
 
 case word-shift-large-trap
 source tests/spmd/word_shift_large_trap.tl
 do link-run
-mode scalar avx2 avx512
+mode scalar sse2 avx2 avx512
+opt 0 2
 exit 129
+in stdout
+empty
 in stderr
-contains shift count out of range
+contains tests/spmd/word_shift_large_trap.tl:25:13: shift count out of range: count=16 width=16
 
 # ------------------------------------------------------------ native Slices
 
@@ -357,6 +369,7 @@ stderr empty
 
 case private-uniform-call-clamp
 source tests/spmd/private_uniform_call_clamp.tl
+args --cfg call
 do link-run
 mode scalar avx2 avx512
 opt 0 1 2
@@ -379,17 +392,9 @@ in stderr
 empty
 in asm
 if-mode avx2 avx512
-match call _tl___tl_spmd_
+contains foreach_gang_ready
 match vcmpp[sd]
 end-if
-
-# Opt2 legitimately inlines these small scalar min/max bodies. The numeric
-# pressure case below retains ordinary f32/f64 calls at every optimization.
-case private-uniform-call-float-minmax-calls
-source tests/spmd/private_uniform_call_float.tl
-mode avx2 avx512
-opt 0 1
-match call _tl_stdlib_math_stdlib_math_f64_(min|max)
 
 case private-uniform-call-numeric
 source tests/spmd/private_uniform_call_numeric.tl
@@ -401,9 +406,6 @@ in stderr
 empty
 in asm
 if-mode avx2 avx512
-match call _tl___tl_spmd_
-match call _tl_private_uniform_call_numeric_uniform_bias_
-match call _tl_private_uniform_call_numeric_uniform_bias_f32
-match call _tl_private_uniform_call_numeric_uniform_bias_f64
+contains foreach_gang_ready
 match vpadd[bwdq]|vaddp[sd]
 end-if

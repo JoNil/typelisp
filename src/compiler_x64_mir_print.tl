@@ -8,6 +8,7 @@
 (import compiler_abi as abi)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
+(import compiler_backend_debug_tables as be_debug)
 (import compiler_backend_state as be_state)
 (import compiler_diagnostic)
 (import compiler_ir_types as ir_types)
@@ -669,8 +670,6 @@
                 "movq")
               (reg-name src1 width)
               (reg-name dst 16))]
-          [(and (= width 8) (= flags mir_obj.mir-fp-vex-movq-flag))
-            (line2 "vmovq" (reg-name src1 8) (reg-name dst 16))]
           [else ""])]
       [(= cc mir_obj.mir-fp-x2g)
         (cond
@@ -683,8 +682,6 @@
               (reg-name dst width))]
           [(and (= width 4) (= flags mir_obj.mir-fp-vec-flag))
             (line2 "pmovmskb" (reg-name src1 16) (reg-name dst 4))]
-          [(and (= width 8) (= flags mir_obj.mir-fp-vex-movq-flag))
-            (line2 "vmovq" (reg-name src1 16) (reg-name dst 8))]
           [else ""])]
       [(= cc mir_obj.mir-fp-logic)
         (if (and w48? (or (= flags 0) (= flags 1)))
@@ -733,6 +730,82 @@
           "")]
       [else ""])))
 
+;; `text`, a legacy SSE instruction, as its VEX form if `flags` has
+;; `mir-vex-flag`. `also` is the destination again, if that is a source too.
+(define (vex-text [text : (& str)] [flags : i64] [also : (& str)]) : String
+  (cond
+    [(or
+        (= (bit-and flags mir_obj.mir-vex-flag) 0)
+        (= (string.string-length text) 0))
+      (string.copy text)]
+    [(= (string.string-length also) 0) (str_cat.str-cat "v" text)]
+    [else (str_cat.str-cat "v" text ", " also)]))
+
+;; The text of `mir-tls-code` for register `reg`.
+(define (tls-text [cc : i64] [flags : i64] [reg : i64] [symbol : (& str)]) : String
+  (let
+    [store? : bool (or (= cc 4) (= cc 6))]
+    [shared? : bool (!= (bit-and flags 4) 0)]
+    [win64? : bool (and (< cc 5) (!= (bit-and flags 1) 0))]
+    [name : String (reg-name reg 8)]
+    [base : String
+      (if store?
+        "%rax"
+        (string.copy (& name)))]
+    [word : String
+      (str_cat.str-cat
+        symbol
+        (if shared?
+          "@gottpoff(%rip)"
+          "@tpoff"))]
+    [place : String
+      (if win64?
+        "%gs:0x28"
+        (str_cat.str-cat "%fs:" (& word)))]
+    (cond
+      [(or
+          (string.eq name "")
+          (> cc 7)
+          (and shared? win64?)
+          (and shared? store? (string.eq name "%rax")))
+        ""]
+      [(= cc 7)
+        (str_cat.str-cat
+          "movq %fs:0, "
+          (& name)
+          (if shared?
+            "\n    addq "
+            "\n    addq $")
+          word
+          ", "
+          (& name))]
+      [shared?
+        (str_cat.str-cat
+          "movq "
+          word
+          ", "
+          (& base)
+          "\n    "
+          (if store?
+            (line2 "movq" name "%fs:(%rax)")
+            (line2 "movq" (str_cat.str-cat "%fs:(" base ")") name)))]
+      [store? (line2 "movq" name place)]
+      [else (line2 "movq" place name)])))
+
+;; The text of `mir-got-code`.
+(define (got-text [ins : (& mir_obj.MirInstr)] [symbol : (& str)]) : String
+  (let
+    [op : i64 (cast ins.op : i64)]
+    [name : String (reg-name (cast ins.dst : i64) 8)]
+    (str_cat.str-cat
+      "movq "
+      symbol
+      "@GOTPCREL(%rip), "
+      (& name)
+      (if (or (= op mir_obj.mir-op-load-sym) (= op mir_obj.mir-op-load))
+        (str_cat.str-cat "\n    movq (" (& name) "), " (& name))
+        ""))))
+
 ;; Format one non-layout MIR instruction using explicit symbol name `sym-name`
 ;; and RIP displacement `rip-disp`. Returns "" when a register field does not
 ;; name a valid register or the opcode is a layout op.
@@ -760,6 +833,7 @@
         imm)]
     [sw : i64 (store-width width)]
     (cond
+      [(mir_obj.mir-got-access? ins) (got-text ins sym-name)]
       [(= opcode mir_obj.mir-op-mov-rr)
         (if (= width 4)
           (line2 "movl" (reg-name src1 4) (reg-name dst 4))
@@ -927,19 +1001,30 @@
               (reg-name src1 bw)
               (reg-name dst bw))))]
       [(= opcode mir_obj.mir-op-xorps-zero)
-        (line2 "xorps" (reg-name dst 16) (reg-name dst 16))]
+        (vex-text
+          (& (line2 "xorps" (reg-name dst 16) (reg-name dst 16)))
+          flags
+          (& (reg-name dst 16)))]
       [(= opcode mir_obj.mir-op-store-xmm)
-        (line2
-          "movups"
-          (reg-name src2 16)
-          (if (and (= src1 4) (= dst mir_obj.mir-no-reg) (= imm 0))
-            (string.copy "(%rsp)")
-            (mem-text-ext src1 dst scale imm sym-name rip-disp true false)))]
+        (vex-text
+          (&
+            (line2
+              "movups"
+              (reg-name src2 16)
+              (if (and (= src1 4) (= dst mir_obj.mir-no-reg) (= imm 0))
+                (string.copy "(%rsp)")
+                (mem-text-ext src1 dst scale imm sym-name rip-disp true false))))
+          flags
+          "")]
       [(= opcode mir_obj.mir-op-load-xmm)
-        (line2
-          "movups"
-          (mem-text src1 src2 scale imm sym-name rip-disp)
-          (reg-name dst 16))]
+        (vex-text
+          (&
+            (line2
+              "movups"
+              (mem-text src1 src2 scale imm sym-name rip-disp)
+              (reg-name dst 16)))
+          flags
+          "")]
       [(= opcode mir_obj.mir-op-alu-mi)
         (line2
           (alu-name cc width)
@@ -998,37 +1083,34 @@
           [(= cc 1) "cpuid"]
           [(= cc 2) "xgetbv"]
           [(= cc 3)
-            (str_cat.str-cat
-              (if (!= (bit-and flags 1) 0)
-                "movq %gs:0x28, %rax"
-                "movq %fs:tl_current_arena@tpoff, %rax")
-              "\n    testb $16, 48(%rax)\n    cmovzq 40(%rax), %rax\n    movq 40(%rax), %rax")]
+            (let
+              [load : String (tls-text cc flags 0 "tl_current_arena")]
+              (if (string.eq load "")
+                ""
+                (str_cat.str-cat
+                  load
+                  "\n    testb $16, 48(%rax)\n    cmovzq 40(%rax), %rax\n    movq 40(%rax), %rax")))]
           [(= cc 4)
             (let
-              [win64? : bool (!= (bit-and flags 1) 0)]
-              [null-sym : String
-                (if (!= (bit-and flags 2) 0)
-                  "__tl_null_arena"
-                  ".L_tl_null_arena")]
+              [store : String (tls-text cc flags src1 "tl_current_arena")]
               [reg : String (reg-name src1 8)]
-              (if (= (string.string-length (& reg)) 0)
+              (if (= (string.string-length (& store)) 0)
                 ""
                 (str_cat.str-cat
                   "leaq "
-                  null-sym
+                  (if (!= (bit-and flags 2) 0)
+                    "__tl_null_arena"
+                    ".L_tl_null_arena")
                   "(%rip), %r11\n    testq "
                   (string.copy (& reg))
                   ", "
                   (string.copy (& reg))
                   "\n    cmovzq %r11, "
-                  (string.copy (& reg))
-                  (if win64?
-                    (str_cat.str-cat "\n    movq " reg ", %gs:0x28")
-                    (str_cat.str-cat
-                      "\n    movq "
-                      reg
-                      ", %fs:tl_current_arena@tpoff")))))]
-          [else ""])]
+                  reg
+                  "\n    "
+                  store)))]
+          [(= cc 6) (tls-text cc flags src2 sym-name)]
+          [else (tls-text cc flags dst sym-name)])]
       [(= opcode mir_obj.mir-op-rep-stosq) "rep stosq"]
       [(= opcode mir_obj.mir-op-atomic)
         (if (and (or (= width 4) (= width 8)) (<= cc 3))
@@ -1070,6 +1152,25 @@
           [(or (= cc mir_obj.mir-fp-vec) (= cc mir_obj.mir-fp-vec-mem))
             (format-vec-instr ins sym-name rip-disp)]
           [(= cc mir_obj.mir-fp-vzeroupper) "vzeroupper"]
+          [(mir_obj.mir-sse? ins)
+            (vex-text
+              (&
+                (format-fp-instr
+                  width
+                  cc
+                  dst
+                  src1
+                  src2
+                  scale
+                  (bit-and flags (bit-not mir_obj.mir-vex-flag))
+                  imm
+                  sym-name
+                  rip-disp))
+              flags
+              (&
+                (if (mir_obj.mir-fp-dst-source? cc flags)
+                  (reg-name dst 16)
+                  "")))]
           [else
             (format-fp-instr
               width
@@ -1127,7 +1228,6 @@
   (taken name_map.Map)
   (defined-xdata name_map.Map)
   (cv-fn-count i64)
-  (has-abort-row-macro bool)
   (next-seh-end i64)
   (next-xdata-id i64)
   (next-abort-site i64)
@@ -1139,7 +1239,6 @@
     [taken (name_map.new)]
     [defined-xdata (name_map.new)]
     [cv-fn-count : i64 object-unit.debug.cv-function-ids.len]
-    [has-abort-macro : bool false]
     [next-seh-end : i64 0]
     [next-xdata-id : i64 0]
     [next-abort-site : i64 1]
@@ -1153,12 +1252,6 @@
       (when
         parse-ok
         (set! cv-fn-count parser.codeview.functions.len)
-        (for [mi (iterator.range 0 parser.definitions.len)]
-          (when
-            (string.eq
-              (& (array-ref parser.definitions.slots mi).name)
-              ".tl_abort_row")
-            (set! has-abort-macro true)))
         (let
           [entries (& parser.image.table.entries)]
           [count : i64 entries.len]
@@ -1211,7 +1304,6 @@
       taken
       defined-xdata
       cv-fn-count
-      has-abort-macro
       next-seh-end
       next-xdata-id
       next-abort-site
@@ -1420,76 +1512,12 @@
       (set! st.epilogue 2)]
     [else unit]))
 
-(define (print-abort-row-macro!
-  [out : (&mut buf.ByteBufBuilder)]
-  [coff : bool]
-  [library? : bool]) : unit
-  (let
-    [key : String
-      (if library?
-        "\\path\\fn"
-        "\\path")]
-    (push-str!
-      out
-      "    .macro .tl_abort_row fn, pc, path, text, location, kind\n    .ifndef \\path\n")
-    (if coff
-      (push-str! out "    .pushsection .rdata,\"dr\"\n")
-      (push-str! out "    .pushsection .rodata.str1.1,\"aMS\",@progbits,1\n"))
-    (push-str!
-      out
-      "\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n")
-    (cond
-      [(and coff library?)
-        (push-str! out "    .pushsection .rdata$TLAS,\"dr\",associative,\\fn\n")]
-      [coff (push-str! out "    .pushsection .rdata$TLAS\\path,\"dr\"\n")]
-      [else
-        (push-str! out "    .ifndef .L_tl_abort_key")
-        (push-str! out (& key))
-        (if library?
-          (push-str! out "\n")
-          (push-str! out "\n    .pushsection .text\n"))
-        (push-str! out ".L_tl_abort_key")
-        (push-str! out (& key))
-        (if library?
-          (push-str! out ":\n    .endif\n")
-          (push-str! out ":\n    .popsection\n    .endif\n"))
-        (push-str!
-          out
-          "    .pushsection tl_abort_sites,\"ao\",@progbits,.L_tl_abort_key")
-        (push-str! out (& key))
-        (push-str! out "\n")])
-    (push-str!
-      out
-      "    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n")
-    (if (and coff library?)
-      (push-str!
-        out
-        "    .ifndef .L_tl_abort_head\\fn\n.L_tl_abort_head\\fn:\n    .long 1, \\path - .\n    .set .L_tl_abort_is\\path\\fn, 1\n    .endif\n    .ifdef .L_tl_abort_is\\path\\fn\n    .long \\pc - ., \\location\n    .set .L_tl_abort_row\\pc, 1\n    .endif\n    .ifndef .L_tl_abort_row\\pc\n    .long 2, \\path - ., \\pc - ., \\location\n    .endif\n")
-      (begin
-        (push-str! out "    .ifndef .L_tl_abort_head")
-        (push-str! out (& key))
-        (push-str! out "\n.L_tl_abort_head")
-        (push-str! out (& key))
-        (push-str!
-          out
-          ":\n    .long 1, \\path - .\n    .endif\n    .long \\pc - ., \\location\n")))
-    (push-str!
-      out
-      "    .popsection\n    .set .L_tl_abort_used_\\kind, 1\n    .endm\n")))
-
 (define (abort-site-suffix [kind : i64]) : String
   (cond
     [(= kind 1) "bounds"]
     [(= kind 2) "div_zero"]
     [(= kind 4) "shift"]
     [else "panic"]))
-
-(define (abort-site-handler [kind : i64]) : String
-  (cond
-    [(= kind 1) "tl_oob_abort_at"]
-    [(= kind 2) "tl_div_abort_at"]
-    [(= kind 4) "tl_shift_abort_at"]
-    [else "tl_panic_at"]))
 
 (define (print-inline-abort-site!
   [out : (&mut buf.ByteBufBuilder)]
@@ -1515,7 +1543,7 @@
     (push-str! out ", ")
     (push-i64! out row.loc)
     (push-str! out ", ")
-    (push-str! out (& (abort-site-handler row.kind)))
+    (push-str! out (& (be_debug.compiler-backend-abort-handler row.kind)))
     (push-nl! out)))
 
 (defstruct Win64UnwindPrintState
@@ -1814,7 +1842,7 @@
       (mark-symbol-name! interned (& fn-unit.symbol))
       (push-str!
         out
-        (if (mir_obj.mir-local-function? (& fn-unit.symbol))
+        (if fn-unit.local?
           ".section .text,\"xr\",discard,"
           ".section .text,\"xr\",one_only,"))
       (push-str! out (& fn-unit.symbol))
@@ -1824,12 +1852,13 @@
       (push-unquoted-sym! out (& fn-unit.symbol))
       (push-str! out "\",\"ax\",@progbits\n")]))
 
+;; Print `ins`, or return false if it has no text: no instruction encodes so.
 (define (print-mir-instr!
   [out : (&mut buf.ByteBufBuilder)]
   [ins : (& mir_obj.MirInstr)]
   [object-unit : (& mir_obj.MirObjectUnit)]
   [interned : (&mut name_map.Map)]
-  [fmt-arena : arena.Arena]) : unit
+  [fmt-arena : arena.Arena]) : bool
   (let
     [opcode : i64 (cast ins.op : i64)]
     (cond
@@ -1909,10 +1938,13 @@
                         (& (array-ref object-unit.fn-syms.slots sym-idx)))
                       "")]
                   (format-non-layout-instr ins (& sym-name) rip-disp)))]
+            (when (string.eq text "") (return false))
             (push-str! out "    ")
             (push-str! out (& text))
-            (push-nl! out)))])))
+            (push-nl! out)))])
+    true))
 
+;; Returns the index of the first instruction that has no text, or -1.
 (define (print-function!
   [out : (&mut buf.ByteBufBuilder)]
   [object-unit : (& u mir_obj.MirObjectUnit)]
@@ -1922,18 +1954,21 @@
   [interned : (&mut name_map.Map)]
   [inline-folds : (& i64_vec.Vec)]
   [uw : (&mut Win64UnwindPrintState)]
-  [fmt : arena.Arena]
-  [shared-object? : bool]) : unit
+  [fmt : arena.Arena]) : i64
   (let
     [coff : bool object-unit.coff]
     [cold-sec? : bool (mir_obj.mir-function-cold-section? object-unit fn-unit)]
     [cv-fn-count : i64 legacy.cv-fn-count]
+    [refused : i64 -1]
     (print-function-section! out coff fn-unit cold-sec? interned)
     (when
       (> fn-unit.align 1)
       (push-str! out "    .balign ")
       (push-i64! out fn-unit.align)
       (push-nl! out))
+    (when
+      (mir_obj.mir-function-line-0? object-unit fn-unit)
+      (push-str! out "    .loc 1 0 0\n"))
     (let
       [helper? : bool (>= fn-unit.helper 0)]
       [fn-sym : String
@@ -1959,17 +1994,16 @@
           (push-str! out (& fn-unit.readable-symbol))
           (push-nl! out))
         (when
-          (not
-            (or
-              (string.eq (& fn-sym) "__tl$c_entry")
-              (mir_obj.mir-local-function? (& fn-sym))))
+          (not fn-unit.local?)
           (push-str! out ".globl ")
           (push-str! out (& fn-sym))
           (push-nl! out)
           (when
             (and
               (not coff)
-              (string.is-string-prefix-at (& fn-sym) "tl_abort_thunk." 0))
+              (or
+                object-unit.shared-object
+                (string.is-string-prefix-at (& fn-sym) "tl_abort_thunk." 0)))
             (push-str! out ".hidden ")
             (push-str! out (& fn-sym))
             (push-nl! out)))
@@ -1994,6 +2028,11 @@
           (push-str! out ".globl ")
           (push-str! out fsym)
           (push-nl! out)
+          (when
+            object-unit.shared-object
+            (push-str! out ".hidden ")
+            (push-str! out fsym)
+            (push-nl! out))
           (unless
             coff
             (push-str! out "    .type ")
@@ -2271,12 +2310,14 @@
                           (push-str! out (& (array-ref block-labels ins.imm)))
                           (push-nl! out)]
                         [else
-                          (print-mir-instr!
-                            out
-                            (& ins)
-                            object-unit
-                            interned
-                            fmt)]))
+                          (unless
+                            (print-mir-instr!
+                              out
+                              (& ins)
+                              object-unit
+                              interned
+                              fmt)
+                            (when (< refused 0) (set! refused k)))]))
                     (when
                       dbg?
                       (print-debug-after!
@@ -2355,23 +2396,25 @@
         (print-backtrace-row!
           out
           coff
-          shared-object?
+          object-unit.shared-object
           (& object-unit.debug)
           (& dst)
           fn-idx
           (& fn-sym)
           fn-unit.function-section
-          cold-sec?)))))
+          cold-sec?)))
+    refused))
 
+;; Returns what `print-function!` does.
 (define (print-all-functions!
   [out : (&mut buf.ByteBufBuilder)]
   [chunks : (&mut str_vec.Vec)]
   [out-arena : arena.Arena]
   [object-unit : (& u mir_obj.MirObjectUnit)]
   [legacy : (& LegacyFacts)]
-  [interned : (&mut name_map.Map)]
-  [shared-object? : bool]) : unit
+  [interned : (&mut name_map.Map)]) : i64
   (let
+    [refused : i64 -1]
     [n : i64 object-unit.fn-units.len]
     [folds? : bool (> object-unit.fn-fold.len 0)]
     [is-fold : (__tl_dyn-array bool) (__tl_make-array bool n)]
@@ -2383,7 +2426,7 @@
         legacy.next-seh-end
         legacy.next-xdata-id)]
     (when
-      (and (> object-unit.fn-rows.len 0) (not legacy.has-abort-row-macro))
+      (> object-unit.fn-rows.len 0)
       (let
         [fsec-rows? : bool false]
         (for [i (iterator.range 0 n)]
@@ -2393,7 +2436,15 @@
               (and fu.function-section (> fu.row-count 0))
               (set! fsec-rows? true)
               (break))))
-        (print-abort-row-macro! out object-unit.coff fsec-rows?)))
+        (push-str!
+          out
+          (&
+            (be_debug.compiler-backend-abort-table-prefix
+              (if object-unit.coff
+                (be_state.CompilerBackendTarget.Windows)
+                (be_state.CompilerBackendTarget.Linux))
+              fsec-rows?
+              object-unit.shared-object)))))
     (for [i (iterator.range 0 n)]
       (set! (array-ref inline-folds i) (i64_vec.new)))
     ;; Pre-classify folded functions matching `mir-emit-all-functions-tracked!`.
@@ -2425,19 +2476,21 @@
               (= bucket pass)
               (let
                 [phase (arena.phase fmt)]
-                (print-function!
-                  out
-                  object-unit
-                  i
-                  fu
-                  legacy
-                  interned
-                  (& (array-ref inline-folds i))
-                  (&mut uw)
-                  fmt
-                  shared-object?)
+                [at : i64
+                  (print-function!
+                    out
+                    object-unit
+                    i
+                    fu
+                    legacy
+                    interned
+                    (& (array-ref inline-folds i))
+                    (&mut uw)
+                    fmt)]
+                (when (< refused 0) (set! refused at))
                 (arena.rewind-safe! phase))
-              (maybe-flush-chunk! out chunks out-arena))))))))
+              (maybe-flush-chunk! out chunks out-arena))))))
+    refused))
 
 ;; ---- Static data section & item printing ----------------------------------
 (define (align-log2 [alignment : i64]) : i64
@@ -2509,7 +2562,7 @@
       (push-str! out ".section .text,\"xr\",one_only,")
       (push-str! out key)
       (push-nl! out)]
-    [(Named name flags link)
+    [(Named name ty flags link)
       (push-str! out ".section ")
       (push-str! out name)
       (push-str! out ",\"")
@@ -2522,12 +2575,24 @@
         (begin
           (push-char! out 'a')
           (when (!= (bit-and flags 1) 0) (push-char! out 'w'))
-          (when (!= (bit-and flags 128) 0) (push-char! out 'o'))))
+          (when (!= (bit-and flags 128) 0) (push-char! out 'o'))
+          (when (!= (bit-and flags 1024) 0) (push-char! out 'T'))))
       (push-char! out '"')
-      (unless coff (push-str! out ",@progbits"))
+      (unless
+        coff
+        (push-str!
+          out
+          (cond
+            [(= ty 8) ",@nobits"]
+            [(= ty 14) ",@init_array"]
+            [else ",@progbits"])))
       (when
         (> (string.string-length link) 0)
-        (push-char! out ',')
+        (push-str!
+          out
+          (if coff
+            ",discard,"
+            ","))
         (push-str! out link))
       (push-nl! out)]))
 
@@ -2575,6 +2640,16 @@
         [(Global name)
           (mark-symbol-name! interned name)
           (push-str! out ".globl ")
+          (push-str! out name)
+          (push-nl! out)
+          (when
+            object-unit.shared-object
+            (push-str! out ".hidden ")
+            (push-str! out name)
+            (push-nl! out))]
+        [(Weak name)
+          (mark-symbol-name! interned name)
+          (push-str! out ".weak ")
           (push-str! out name)
           (push-nl! out)]
         [(Hidden name)
@@ -2699,14 +2774,15 @@
 ;; Print `object-unit` to deterministic AT&T assembly chunks mirroring
 ;; `mir-object-populate-reader!`: pre-debug -> leading data -> legacy-asm ->
 ;; MIR functions (warm, cold, helpers) -> post-debug -> 3-tier pruned data
-;; units. `trailers`, a shared object's abort tables, follow the functions.
+;; units.
 ;; Printer temporaries live in a short-lived scratch arena; only flushed
 ;; 512 KiB chunks and the returned `TextBuf` enter the caller arena.
-(define (mir-object-unit-print-asm-buf-with-mode
-  [object-unit : (& u mir_obj.MirObjectUnit)]
-  [shared-object? : bool]
-  [trailers : (& str)]) : text_buf.TextBuf
+;; An instruction that has no encoding has no text either: an error, as for an
+;; object.
+(define (mir-object-unit-print-asm-buf
+  [object-unit : (& u mir_obj.MirObjectUnit)]) : be_state.ResultCompilerBackendBuffer
   (let
+    [refused : i64 -1]
     [caller-arena : arena.Arena (arena.current)]
     [chunks : str_vec.Vec (str_vec.new)]
     [print-arena : arena.Arena (arena.make)]
@@ -2770,19 +2846,19 @@
             '\n')
           (push-nl! (&mut out))))
       ;; 3. MIR functions (pass 0 warm, pass 1 cold, pass 2 helpers).
-      (print-all-functions!
-        (&mut out)
-        (&mut chunks)
-        caller-arena
-        object-unit
-        (& legacy)
-        (&mut interned)
-        shared-object?)
+      (set!
+        refused
+        (print-all-functions!
+          (&mut out)
+          (&mut chunks)
+          caller-arena
+          object-unit
+          (& legacy)
+          (&mut interned)))
       ;; 4. Post-debug directives (Windows CodeView checksums).
       (when
         object-unit.coff
         (print-post-debug-windows! (&mut out) (& object-unit.debug)))
-      (push-str! (&mut out) trailers)
       ;; 5. Static data units (with optional 3-tier pruning).
       (print-all-data!
         (&mut out)
@@ -2795,19 +2871,29 @@
       ;; lint-allow: raw-arena-op
       (arena.set! caller-arena))
     (arena.destroy-safe! print-arena)
+    (when
+      (>= refused 0)
+      (let
+        [op : i64
+          (cast (array-ref object-unit.fn-instrs.slots refused).op : i64)]
+        (return
+          (Err
+            (box
+              (compiler_diagnostic.compiler-diagnostic-at-start
+                ""
+                (if (= op mir_obj.mir-op-sys)
+                  "mir: unencodable symbol access"
+                  (str_cat.str-cat
+                    "mir: unencodable instruction opcode "
+                    (string.int->string op)))))))))
     (let
       [tb : text_buf.TextBuf (text_buf.empty)]
       (for [i (iterator.range 0 chunks.len)]
         (set! tb (text_buf.append tb (replace! (array-ref chunks.slots i) ""))))
-      tb)))
+      (Ok tb))))
 
-(define (mir-object-unit-print-asm-buf
-  [object-unit : (& u mir_obj.MirObjectUnit)]) : text_buf.TextBuf
-  (mir-object-unit-print-asm-buf-with-mode object-unit false ""))
-
-(define (mir-object-unit-print-asm-with-mode
-  [object-unit : (& u mir_obj.MirObjectUnit)]
-  [shared-object? : bool]) : String
+;; The assembly of a unit that an object was made of, so it has text.
+(define (mir-object-unit-print-asm [object-unit : (& u mir_obj.MirObjectUnit)]) : String
   (let
     [caller-arena : arena.Arena (arena.current)]
     (with
@@ -2816,15 +2902,10 @@
         [rendered : String
           (in-arena
             tmp
-            (text_buf.render
-              (mir-object-unit-print-asm-buf-with-mode
-                object-unit
-                shared-object?
-                "")))]
+            (match (mir-object-unit-print-asm-buf object-unit)
+              [(Ok output) (text_buf.render output)]
+              [(Err diagnostic) (io.panic (deref diagnostic).message)]))]
         (in-arena caller-arena (string.copy (& rendered)))))))
-
-(define (mir-object-unit-print-asm [object-unit : (& u mir_obj.MirObjectUnit)]) : String
-  (mir-object-unit-print-asm-with-mode object-unit false))
 
 ;; ---- Opt-in TYPELISP_VERIFY_MIR_PRINT=1 verification hook -----------------
 (define (mir-verify-print-enabled?) : bool

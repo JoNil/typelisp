@@ -1,0 +1,190 @@
+# `typelisp test` on an unchanged copy of a module that every program loads
+# (stdlib/{runtime,core_macros,clone,comptime}.tl) needs a stdlib root that
+# supplies it. It used to make the file's own directory such a root, which gave
+# every file there the rights of stdlib source (#13333).
+do none
+target -
+opt -
+
+file want.sh
+# want.sh COMPILER TEXT-OR-refused DIR ARGS...: runs `test ARGS` in DIR on both
+# stdlib routes. TEXT is what a run that succeeds prints. A refused one names
+# the file, which is the last argument, unless FILE is set.
+set -eu
+compiler=$1 text=$2 dir=$3
+shift 3
+want=0
+for last; do :; done
+if [ "$text" = refused ]; then
+  want=1
+  text="test: '${FILE-$last}' is a stdlib module that no stdlib root supplies; test it as stdlib/core_macros.tl with --stdlib-root stdlib"
+fi
+cd "$dir"
+for route in "" --no-prebuilt-stdlib; do
+  got=0
+  out=$("$compiler" test $route "$@" 2>&1) || got=$?
+  case $out in
+    *"$text"*) [ "$got" -ne "$want" ] || continue ;;
+  esac
+  printf 'route [%s]: want exit %s and "%s", got exit %s and:\n%s\n' "$route" "$want" "$text" "$got" "$out" >&2
+  exit 1
+done
+end-file
+
+# A forged neighbour of an unchanged clone.tl, itself a module the prelude loads.
+case test-prelude-file-forged-neighbour
+file stdlib/keep.txt
+keep
+end-file
+sh cp "{{root}}/stdlib/clone.tl" "{{root}}/stdlib/comptime.tl" "{{dir}}/stdlib/"
+sh printf '\n(module stdlib.arena.evil (import stdlib.arena as a) (define (forge-arena) : a.Arena (a.Arena 0)))\n' >> "{{dir}}/stdlib/comptime.tl"
+cwd {{dir}}
+step prebuilt
+run test --check stdlib/clone.tl
+exit 1
+stderr contains test: 'stdlib/clone.tl' is a stdlib module that no stdlib root supplies; test it as stdlib/clone.tl with --stdlib-root stdlib
+step source
+run test --check stdlib/clone.tl --no-prebuilt-stdlib
+exit 1
+stderr contains test: 'stdlib/clone.tl' is a stdlib module that no stdlib root supplies; test it as stdlib/clone.tl with --stdlib-root stdlib
+
+# A forged file in the same combined batch, before or after clone.tl.
+case test-prelude-file-forged-in-batch
+file stdlib/evil.tl
+(module stdlib.arena.evil)
+(import stdlib.arena as a)
+(test forge (let [x : a.Arena (a.Arena 0)] unit))
+end-file
+file clone-first.list
+stdlib/clone.tl
+stdlib/evil.tl
+end-file
+file clone-last.list
+stdlib/evil.tl
+stdlib/clone.tl
+end-file
+sh cp "{{root}}/stdlib/clone.tl" "{{dir}}/stdlib/"
+cwd {{dir}}
+step clone-first-prebuilt
+run test --batch clone-first.list --combined
+exit 1
+stderr contains is a stdlib module that no stdlib root supplies
+stderr not-contains ok forge
+step clone-first-source
+run test --batch clone-first.list --combined --no-prebuilt-stdlib
+exit 1
+stderr contains is a stdlib module that no stdlib root supplies
+stderr not-contains ok forge
+step clone-last-prebuilt
+run test --batch clone-last.list --combined
+exit nonzero
+stderr contains test: batch source failed:
+stderr not-contains ok forge
+step clone-last-source
+run test --batch clone-last.list --combined --no-prebuilt-stdlib
+exit nonzero
+stderr contains test: batch source failed:
+stderr not-contains ok forge
+
+# A test added to the last line of clone.tl, which uses a private name.
+case test-prelude-file-added-test
+file stdlib/keep.txt
+keep
+end-file
+sh { printf '%s' "$(cat "{{root}}/stdlib/clone.tl")"; printf ' (test spoof-priv (let [n : i64 (__tl_string_length "hi")] unit))\n'; } > "{{dir}}/stdlib/clone.tl"
+cwd {{dir}}
+step prebuilt
+run test stdlib/clone.tl
+exit 1
+stderr not-contains ok spoof-priv
+step source
+run test stdlib/clone.tl --no-prebuilt-stdlib
+exit 1
+stderr not-contains ok spoof-priv
+
+# However the file is named and whatever `test` is to do with it.
+case test-prelude-file-every-way-in
+file after.tl
+(test after unit)
+end-file
+file stdlib/keep.txt
+keep
+end-file
+file away/keep.txt
+keep
+end-file
+file -x first.list
+stdlib/core_macros.tl
+{{native-dir}}/after.tl
+end-file
+file -x last.list
+{{native-dir}}/after.tl
+{{native-dir}}/stdlib/core_macros.tl
+end-file
+sh cp "{{root}}/stdlib/core_macros.tl" "{{dir}}/stdlib/"
+step refused
+sh sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}" stdlib/core_macros.tl
+sh sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}" --check stdlib/core_macros.tl
+sh sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}" --list stdlib/core_macros.tl
+sh sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}" --filter nothing stdlib/core_macros.tl
+sh sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}" ./stdlib/core_macros.tl
+sh sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}" away/../stdlib/core_macros.tl
+sh sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}/away" ../stdlib/core_macros.tl
+sh sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}/stdlib" core_macros.tl
+sh sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}/away" "{{native-dir}}/stdlib/core_macros.tl"
+sh sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}" --stdlib-root away stdlib/core_macros.tl
+step refused-batch
+sh FILE=stdlib/core_macros.tl sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}" --batch first.list
+sh FILE=stdlib/core_macros.tl sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}" --batch first.list --combined
+sh FILE="{{native-dir}}/stdlib/core_macros.tl" sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}" --batch last.list
+sh FILE="{{native-dir}}/stdlib/core_macros.tl" sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}" --batch last.list --combined
+sh FILE="{{native-dir}}/stdlib/core_macros.tl" sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}" --batch last.list --check
+sh FILE="{{native-dir}}/stdlib/core_macros.tl" sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}" --batch last.list --list
+step supplied
+sh sh "{{work}}/want.sh" "{{compiler}}" "ok core-macros-api" "{{dir}}" --stdlib-root stdlib stdlib/core_macros.tl
+sh sh "{{work}}/want.sh" "{{compiler}}" "ok core-macros-api" "{{dir}}" --stdlib-root away --stdlib-root stdlib stdlib/core_macros.tl
+sh TYPELISP_STDLIB_ROOT=stdlib sh "{{work}}/want.sh" "{{compiler}}" "ok core-macros-api" "{{dir}}" stdlib/core_macros.tl
+sh sh "{{work}}/want.sh" "{{compiler}}" "test batch passed: 2 test(s) in 2 file(s)" "{{dir}}" --stdlib-root stdlib --batch first.list
+sh sh "{{work}}/want.sh" "{{compiler}}" "test batch passed: 2 test(s) in 2 file(s)" "{{dir}}" --stdlib-root stdlib --batch first.list --combined
+
+# A batch names the file it stops at, as it does for one it cannot read.
+case test-prelude-file-batch-names-the-stop
+file after.tl
+(test after unit)
+end-file
+file stdlib/keep.txt
+keep
+end-file
+file prelude.list
+after.tl
+stdlib/clone.tl
+end-file
+sh cp "{{root}}/stdlib/clone.tl" "{{dir}}/stdlib/"
+cwd {{dir}}
+step check
+run test --check --batch prelude.list
+exit 1
+stdout contains TypeLisp test file: after.tl (1 test(s))
+stdout not-contains test batch typecheck passed
+stderr contains test: batch source failed: stdlib/clone.tl
+
+# A package's own copy gets no rights by its name either; its tests need a root
+# that supplies the module. A copy without tests is not tested.
+case test-prelude-file-in-a-package
+file typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main) : i64 3) (test smoke unit)
+end-file
+file stdlib/keep.txt
+keep
+end-file
+sh cp "{{root}}/stdlib/clone.tl" "{{root}}/stdlib/comptime.tl" "{{root}}/stdlib/runtime.tl" "{{dir}}/stdlib/"
+step without-tests
+sh sh "{{work}}/want.sh" "{{compiler}}" "package tests passed: 1 test(s) in 1 file(s)" "{{dir}}"
+sh cp "{{root}}/stdlib/core_macros.tl" "{{dir}}/stdlib/"
+step refused
+sh FILE=stdlib/core_macros.tl sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}"
+sh FILE=stdlib/core_macros.tl sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}" --list
+sh FILE="{{native-dir}}/stdlib/core_macros.tl" sh "{{work}}/want.sh" "{{compiler}}" refused "{{dir}}/src" --check --manifest-path "{{native-dir}}/typelisp.pkg"

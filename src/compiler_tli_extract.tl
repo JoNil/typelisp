@@ -762,7 +762,7 @@
   ;; call signatures that reached it (`tc-arena-store-call-node`).
   (arena-bucket-calls (__tl_dyn-array indices.Vec))
   ;; Per declaration: its row's `call-flow`.
-  (call-flow (__tl_dyn-array (Array i64 4)))
+  (call-flow (__tl_dyn-array (Array i64 5)))
   ;; Per plain graph node of a call signature: its type id. Per node: the
   ;; signature type ids of every call through a function value it reaches; -1
   ;; stands for the whole union or a node no call site typed.
@@ -1436,7 +1436,8 @@
     calls))
 
 ;; A new call-set row of the record for the buckets `buckets`: the record's
-;; type slot of every signature of each bucket.
+;; type slot of every signature of each bucket, and of `unit` for bucket -1:
+;; any function value.
 (define (tli-extract-call-set!
   [out : (&mut TliExtractModule)]
   [ctx : tc.TcContext]
@@ -1448,6 +1449,16 @@
     [row : indices.Vec (indices.new)]
     [slot : i64 (call_sets.len (& out.call-sets))]
     (for [k (iterator.range 0 (indices.len buckets))]
+      (when
+        (< (indices.get buckets k -1) 0)
+        (indices.push-ref!
+          (&mut row)
+          (tli-extract-call-type-slot!
+            out
+            ctx
+            roots
+            (ast.ty-node-push (& (ast.AstType.Unit)))))
+        (continue))
       (let
         [signatures : (& facts indices.Vec)
           (& (array-ref facts.arena-bucket-calls (indices.get buckets k -1)))]
@@ -1565,6 +1576,11 @@
 ;; store nothing where it would outlive an arena (`tc-arena-store-assume!`,
 ;; #11694), walking the uncollapsed query DAG so helpers and wrapping lambdas
 ;; export the indirect call buckets they actually reach without merging peers.
+;; Bucket -1 stands for every function value of the program: a root that
+;; reaches the whole union, as C code does that may call one back (#13226). The
+;; importing program asks those what bucket -1 asks, whether they store in a
+;; global; the union's own buckets, which it asks more, are named only for a root
+;; that was asked more.
 (define (tli-extract-assumed
   [ctx : tc.TcContext]
   [cnt : i64]
@@ -1588,24 +1604,46 @@
       [vis (__tl_make-array bool n)]
       [seen (__tl_make-array bool nb)]
       [lams (effect_words.new)]
+      [union (__tl_make-array bool (+ cnt 1))]
+      [any? false]
+      [whole? false]
       (tc.tc-arena-store-lambda-nodes! st (&mut lams))
       (for [i (iterator.range 0 lams.len)]
         (let
           [d (effect_words.get (& lams) i -1)]
           (when (and (>= d 0) (< d n)) (set! (array-ref lam d) true))))
-      (for [i (iterator.range 0 roots.len)]
-        (let
-          [r (effect_words.get (& roots) i 0)]
-          (when
-            (and
-              (>= r 0)
-              (< r n)
-              (or (>= r cnt) (!= (bit-and (array-ref facts.fnflow.ext r) 3) 0)))
-            (set! (array-ref vis r) true))))
-      (tc.tc-arena-store-reach! (& qg) (&mut vis) (& (__tl_make-array bool 0)))
+      (for [pass (iterator.range 0 2)]
+        (for [i (iterator.range 0 roots.len)]
+          (let
+            [node (effect_words.get (& roots) i 0)]
+            [global? (< node -1)]
+            [r
+              (if global?
+                (- -2 node)
+                node)]
+            (when
+              (or (< r 0) (and (< r cnt) (!= (array-ref facts.arena-any r) 0)))
+              (set! any? true))
+            (when
+              (and
+                (= global? (= pass 1))
+                (>= r 0)
+                (< r n)
+                (or
+                  (>= r cnt)
+                  (!= (bit-and (array-ref facts.fnflow.ext r) 3) 0)))
+              (set! (array-ref vis r) true))))
+        (tc.tc-arena-store-reach! (& qg) (&mut vis) (& union))
+        (when
+          (= pass 0)
+          (set! whole? (and (< cnt n) (array-ref vis cnt)))
+          (set! (array-ref union cnt) true)))
+      (when
+        (or any? (and (< cnt n) (array-ref vis cnt)))
+        (indices.push-ref! (&mut out) -1))
       (for [u (iterator.range cnt n)]
         (when
-          (and (array-ref vis u) (not (array-ref lam u)))
+          (and (array-ref vis u) (not (array-ref lam u)) (or whole? (!= u cnt)))
           (let
             [lo : i64 (- (tc.tc-arena-store-remap-node cnt (& rm) u) (+ cnt 2))]
             [hi : i64 (+ lo 1)]

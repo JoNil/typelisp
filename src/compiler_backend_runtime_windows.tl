@@ -1,8 +1,11 @@
 ;; compiler_backend_runtime_windows.tl - Windows backend runtime leaf emitter.
+(import compiler_abi as abi)
 (import compiler_backend_runtime_common as runtime_common)
-(import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_runtime_sanitize as sanitize)
+(import compiler_x64_mir_object as mir_obj)
 (import stdlib.str_cat_runtime as str_cat)
+(import stdlib.string)
+(import stdlib.text_buf)
 
 (define (compiler-backend-current-arena-load [dst : String]) : String
   (str_cat.str-cat "    movq %gs:0x28, " dst "\n"))
@@ -10,18 +13,12 @@
 (define (compiler-backend-current-arena-store [src : String]) : String
   (str_cat.str-cat "    movq " src ", %gs:0x28\n"))
 
-;; Offset in an arena segment header of the bound an inline bump allocation
-;; must stay below: the end of the committed part of the segment.
-(define (compiler-backend-runtime-usable-end-offset) : String
-  "64")
-
 (define (compiler-backend-runtime-fast-alloc-functions
   [size-reg : String]
   [next-reg : String]
   [profile : bool]) : String
   (runtime_common.compiler-backend-runtime-fast-alloc-functions
     (& (compiler-backend-current-arena-load "%r8"))
-    (& (compiler-backend-runtime-usable-end-offset))
     (& size-reg)
     (& next-reg)
     profile
@@ -31,81 +28,175 @@
   (runtime_common.compiler-backend-runtime-region-mark-functions
     (compiler-backend-current-arena-load "%rax")))
 
-(define (compiler-backend-runtime-base-data
+(define main-stack-reservation-message : String
+  "typelisp runtime: 1 GiB main-stack reservation failed\n")
+(define stack-overflow-message : String
+  "typelisp runtime: stack overflow\n")
+(define profile-tls-message : String
+  "typelisp runtime: profile TLS slot allocation failed\n")
+
+(define (compiler-backend-runtime-emit-data!
+  [sink : mir_obj.MirDataSinkHandle]
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
   [freestanding : bool]
-  [member? : bool]) : String
-  (str_cat.str-cat
-    (runtime_common.compiler-backend-runtime-common-data
-      features
-      member?
-      (runtime_common.compiler-backend-runtime-arena-poison-data
-        (runtime_common.compiler-backend-runtime-arena-debug-text?
-          features.arena-debug)))
-    (runtime_common.compiler-backend-runtime-null-arena-data
-      (and freestanding (not features.arena-debug)))
-    "    .section .rodata
-.L_tl_main_stack_reservation_msg:
-    .ascii \"typelisp runtime: 1 GiB main-stack reservation failed\\n\"
-    .set .L_tl_main_stack_reservation_msg_len, . - .L_tl_main_stack_reservation_msg
-.L_tl_stack_overflow_msg:
-    .ascii \"typelisp runtime: stack overflow\\n\"
-    .set .L_tl_stack_overflow_msg_len, . - .L_tl_stack_overflow_msg
-"
-    (if features.profile
-      ".L_tl_profile_tls_msg:
-    .ascii \"typelisp runtime: profile TLS slot allocation failed\\n\"
-    .set .L_tl_profile_tls_msg_len, . - .L_tl_profile_tls_msg
-"
-      "")
-    "
-    .section .bss
-    .balign 8
-.L_tl_main_stack_written:
-    .zero 8
-"
-    (if features.profile
-      "tl_profile_tls_offset:
-    .zero 4
-    .balign 8
-tl_profile_main_counters:
-    .zero 24
-"
-      "")
-    "\n"))
+  [member? : bool]) : unit
+  (runtime_common.compiler-backend-runtime-emit-poison-data! sink features)
+  (runtime_common.compiler-backend-runtime-emit-common-data!
+    sink
+    features
+    member?)
+  (runtime_common.compiler-backend-runtime-emit-null-arena!
+    sink
+    (and freestanding (not features.arena-debug))
+    false)
+  (runtime_common.compiler-backend-runtime-emit-message!
+    sink
+    ".L_tl_main_stack_reservation_msg"
+    (& main-stack-reservation-message))
+  (runtime_common.compiler-backend-runtime-emit-message!
+    sink
+    ".L_tl_stack_overflow_msg"
+    (& stack-overflow-message))
+  (when
+    features.profile
+    (runtime_common.compiler-backend-runtime-emit-message!
+      sink
+      ".L_tl_profile_tls_msg"
+      (& profile-tls-message)))
+  (runtime_common.compiler-backend-runtime-emit-bss!
+    sink
+    ".L_tl_main_stack_written"
+    8)
+  (when
+    features.profile
+    (runtime_common.compiler-backend-runtime-emit-bss!
+      sink
+      "tl_profile_tls_offset"
+      4)
+    (runtime_common.compiler-backend-runtime-emit-bss!
+      sink
+      "tl_profile_main_counters"
+      24)))
 
-(define (compiler-backend-runtime-data
-  [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
-  [freestanding : bool]) : String
+;; One instruction of a runtime function: `src` is its first source or its
+;; memory base.
+(define (runtime-instr!
+  [b : (&mut mir_obj.MirFnBuilder)]
+  [op : i64]
+  [width : i64]
+  [cc : i64]
+  [dst : i64]
+  [src : i64]
+  [imm : i64]) : unit
+  (mir_obj.mir-fn-builder-push-instr!
+    b
+    op
+    width
+    cc
+    dst
+    src
+    mir_obj.mir-no-reg
+    0
+    0
+    imm))
+
+;; `__chkstk` touches every page of the %rax bytes below its caller's %rsp.
+;; Callers keep %rax and the argument registers live across it, so it saves the
+;; two registers it uses and writes no other.
+(define (compiler-backend-runtime-windows-commit-stack-probe!
+  [sink : mir_obj.MirDataSinkHandle]
+  [function-section : bool]) : unit
   (let
-    [data (compiler-backend-runtime-base-data features freestanding false)]
-    (if (runtime_common.compiler-backend-runtime-features-leaf? features 64)
-      (sanitize.runtime-sanitize-data data)
-      data)))
+    [b (mir_obj.mir-fn-builder-with-capacity 19)]
+    [rax abi.compiler-reg-id-rax]
+    [rcx abi.compiler-reg-id-rcx]
+    [no-reg mir_obj.mir-no-reg]
+    [page : i64 4096]
+    [below : i64 2]
+    [loop-block : i64 1]
+    [done-block : i64 3]
+    [loop-name (mir_obj.mir-fn-builder-intern-sym! (&mut b) ".L_tl_ck_loop")]
+    [done-name (mir_obj.mir-fn-builder-intern-sym! (&mut b) ".L_tl_ck_done")]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (runtime-instr! (&mut b) mir_obj.mir-op-push-r 8 0 0 rcx 0)
+    (runtime-instr! (&mut b) mir_obj.mir-op-push-r 8 0 0 rax 0)
+    (runtime-instr! (&mut b) mir_obj.mir-op-mov-rr 8 0 rcx rax 0)
+    ;; Two saved registers and the return address separate us from the caller's
+    ;; %rsp.
+    (runtime-instr!
+      (&mut b)
+      mir_obj.mir-op-lea-idx
+      8
+      0
+      rax
+      abi.compiler-reg-id-rsp
+      24)
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (runtime-instr!
+      (&mut b)
+      mir_obj.mir-op-blk-label
+      0
+      0
+      0
+      0
+      (bit-or (shl loop-name 20) loop-block))
+    (runtime-instr! (&mut b) mir_obj.mir-op-cmp-ri 8 0 0 rcx page)
+    (runtime-instr! (&mut b) mir_obj.mir-op-jcc 0 below 0 0 done-block)
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (runtime-instr!
+      (&mut b)
+      mir_obj.mir-op-alu-ri
+      8
+      mir_obj.mir-alu-sub
+      rax
+      0
+      page)
+    (runtime-instr! (&mut b) mir_obj.mir-op-store-i 1 0 no-reg rax 0)
+    (runtime-instr!
+      (&mut b)
+      mir_obj.mir-op-alu-ri
+      8
+      mir_obj.mir-alu-sub
+      rcx
+      0
+      page)
+    (runtime-instr! (&mut b) mir_obj.mir-op-jmp 0 0 0 0 loop-block)
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (runtime-instr!
+      (&mut b)
+      mir_obj.mir-op-blk-label
+      0
+      0
+      0
+      0
+      (bit-or (shl done-name 20) done-block))
+    (runtime-instr!
+      (&mut b)
+      mir_obj.mir-op-alu-rr
+      8
+      mir_obj.mir-alu-sub
+      rax
+      rcx
+      0)
+    (runtime-instr! (&mut b) mir_obj.mir-op-store-i 1 0 no-reg rax 0)
+    (runtime-instr! (&mut b) mir_obj.mir-op-pop-r 8 0 rax 0 0)
+    (runtime-instr! (&mut b) mir_obj.mir-op-pop-r 8 0 rcx 0 0)
+    (runtime-instr! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
+    (mir_obj.mir-fn-builder-commit!
+      sink
+      "__chkstk"
+      function-section
+      false
+      1
+      (& b))))
 
-(define (compiler-backend-runtime-windows-stack-probe) : String
-  ;; Two saved registers and the return address separate us from the caller's RSP.
-  "    .globl __chkstk
-__chkstk:
-    pushq %rcx
-    pushq %rax
-    movq %rax, %rcx
-    leaq 24(%rsp), %rax
-.L_tl_ck_loop:
-    cmpq $4096, %rcx
-    jb .L_tl_ck_done
-    subq $4096, %rax
-    movb $0, (%rax)
-    subq $4096, %rcx
-    jmp .L_tl_ck_loop
-.L_tl_ck_done:
-    subq %rcx, %rax
-    movb $0, (%rax)
-    popq %rax
-    popq %rcx
-    ret
-
-")
+;; An object that holds the stack probe.
+(define (compiler-backend-runtime-windows-stack-probe-unit
+  [function-section : bool]) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    (compiler-backend-runtime-windows-commit-stack-probe! sink function-section)
+    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
 ;; The OS command line has at most 32767 UTF-16 code units. Its narrow UTF-8
 ;; copy plus 32768 pointers fits the 524288-byte boot pool. Decoding compacts
@@ -115,7 +206,6 @@ __chkstk:
   [init-null-arena : bool]
   [profile : bool]) : String
   (str_cat.str-cat
-    (compiler-backend-runtime-windows-stack-probe)
     "    .globl tl_setup_argv
 tl_setup_argv:
     pushq %rbp
@@ -270,13 +360,15 @@ _tl_start:
 "
       "")
     "    call tl_setup_argv
+    leaq .L_tl_null_arena(%rip), %rax
 "
     (if init-null-arena
-      "    movb $17, .L_tl_null_arena+48(%rip)
+      "    movq $-1, 24(%rax)
+    movb $17, 48(%rax)
+    movq %rax, 56(%rax)
 "
       "")
-    "    leaq .L_tl_null_arena(%rip), %rax
-    movq %rax, %gs:0x28
+    "    movq %rax, %gs:0x28
 "
     (if profile
       "    call TlsAlloc
@@ -312,7 +404,10 @@ _tl_start:
     call GetStdHandle
     movq %rax, %rcx
     leaq .L_tl_main_stack_reservation_msg(%rip), %rdx
-    movl $.L_tl_main_stack_reservation_msg_len, %r8d
+    movl $"
+    (string.int->string
+      (string.string-length (& main-stack-reservation-message)))
+    ", %r8d
     leaq .L_tl_main_stack_written(%rip), %r9
     movq $0, 32(%rsp)
     call WriteFile
@@ -320,18 +415,21 @@ _tl_start:
     call ExitProcess
 "
     (if profile
-      ".L_tl_profile_tls_failed:
+      (str_cat.str-cat
+        ".L_tl_profile_tls_failed:
     movl $-12, %ecx
     call GetStdHandle
     movq %rax, %rcx
     leaq .L_tl_profile_tls_msg(%rip), %rdx
-    movl $.L_tl_profile_tls_msg_len, %r8d
+    movl $"
+        (string.int->string (string.string-length (& profile-tls-message)))
+        ", %r8d
     leaq .L_tl_main_stack_written(%rip), %r9
     movq $0, 32(%rsp)
     call WriteFile
     movl $134, %ecx
     call ExitProcess
-"
+")
       "")
     "    .seh_endproc
 
@@ -362,7 +460,9 @@ _tl_start:
     call GetStdHandle
     movq %rax, %rcx
     leaq .L_tl_stack_overflow_msg(%rip), %rdx
-    movl $.L_tl_stack_overflow_msg_len, %r8d
+    movl $"
+    (string.int->string (string.string-length (& stack-overflow-message)))
+    ", %r8d
     leaq .L_tl_main_stack_written(%rip), %r9
     movq $0, 32(%rsp)
     call WriteFile
@@ -396,7 +496,7 @@ tl_boot_pool:
     xchgq %rbx, .L_tl_arena_spare(%rip)
     testq %rbx, %rbx
     jz .L_tl_arena_make_win_map
-    movq 24(%rbx), %rsi
+    movq 8(%rbx), %rsi
     subq %rbx, %rsi
     movq %rsi, 40(%rsp)
     jmp .L_tl_arena_make_win_ready
@@ -428,17 +528,20 @@ PREFIX_ready:
         "    movq $0, 48(%rbx)\n")
       "    movq %rbx, 56(%rbx)
     leaq 72(%rbx), %rcx
-    movq %rcx, 8(%rbx)
     movq %rcx, 16(%rbx)
     movq %rbx, %rsi
     addq $0x400000, %rsi
     movq %rsi, 64(%rbx)
-    movq %rbx, %rcx
+"
+      (if atomic?
+        "    movq $-1, 24(%rbx)\n"
+        "    movq %rsi, 24(%rbx)\n")
+      "    movq %rbx, %rcx
 "
       (if atomic?
         "    addq $0x4000000, %rcx\n"
         "    addq 40(%rsp), %rcx\n")
-      "    movq %rcx, 24(%rbx)\n"
+      "    movq %rcx, 8(%rbx)\n"
       (if arena-debug
         "    movq %rbx, %rcx
     call .L_tl_arena_debug_register_root
@@ -578,7 +681,6 @@ tl_arena_destroy:
       ".L_tl_arena_destroy_win_profile_done")
     (runtime_common.compiler-backend-runtime-arena-keep-spare
       "%rsi"
-      (& (compiler-backend-runtime-usable-end-offset))
       "0x400000"
       ".L_tl_arena_destroy_win_loop")
     "    movq %rsi, %rcx
@@ -855,12 +957,6 @@ UNLOCK    movq $1, %rdx
         ".L_tl_alloc_profile_win_fast_done"
         profile
         "%r8")]
-    [atomic-fast-profile : String
-      (runtime_common.compiler-backend-runtime-profile-alloc-account
-        "%r11"
-        ".L_tl_alloc_profile_win_atomic_fast_done"
-        profile
-        "%r8")]
     [atomic-locked-profile : String
       (runtime_common.compiler-backend-runtime-profile-alloc-account
         "%r11"
@@ -897,9 +993,9 @@ UNLOCK    movq $1, %rdx
     andq $-0x400000, %rsi
     addq %rbx, %rsi
     jc .L_tl_alloc_win_commit_fail
-    cmpq 24(%rbx), %rsi
+    cmpq 8(%rbx), %rsi
     jbe .L_tl_alloc_win_commit_end_ready
-    movq 24(%rbx), %rsi
+    movq 8(%rbx), %rsi
 .L_tl_alloc_win_commit_end_ready:
     movq 64(%rbx), %rcx
     cmpq %rcx, %rsi
@@ -912,6 +1008,9 @@ UNLOCK    movq $1, %rdx
     testq %rax, %rax
     jz .L_tl_alloc_win_commit_os_fail
     movq %rsi, 64(%rbx)
+    testb $1, 48(%rbx)
+    jnz .L_tl_alloc_win_commit_done
+    movq %rsi, 24(%rbx)
 .L_tl_alloc_win_commit_done:
     movq $1, %rax
     jmp .L_tl_alloc_win_commit_return
@@ -924,7 +1023,7 @@ UNLOCK    movq $1, %rdx
     movq %rax, 32(%rsp)
     movq %rsi, %r8
     subq 64(%rbx), %r8
-    movq 24(%rbx), %r9
+    movq 8(%rbx), %r9
     subq %rbx, %r9
     movq 48(%rbx), %rcx
     andq $1, %rcx
@@ -941,49 +1040,50 @@ UNLOCK    movq $1, %rdx
 
     .globl tl_alloc
 tl_alloc:
-    testq %rcx, %rcx
-    jnz .L_tl_alloc_win_size_ready
-    movq $1, %rcx
-.L_tl_alloc_win_size_ready:
+    cmpq $0x7fffffff, %rcx
+    ja .L_tl_alloc_win_large
+    cmpq $1, %rcx
+    adcq $7, %rcx
+    andq $-8, %rcx
+    movq %gs:0x28, %r8
+    movq 56(%r8), %r9
+    movq 16(%r9), %rax
+.L_tl_alloc_win_retry:
+    leaq (%rax,%rcx), %r10
+"
+      (runtime_common.compiler-backend-runtime-bump
+        ".L_tl_alloc_win"
+        "%r10"
+        ".L_tl_alloc_win_slow"
+        "%rcx"
+        profile
+        "%r8")
+      ".L_tl_alloc_win_large:
     addq $7, %rcx
     jc .L_tl_alloc_enter_abort
     andq $-8, %rcx
-    movq %rcx, %r11
     movq %gs:0x28, %r8
     movq 56(%r8), %r9
-    testq $1, 48(%r8)
-    jnz .L_tl_alloc_win_atomic
+.L_tl_alloc_win_slow:
+    movq %rcx, %r11
+    testb $16, 48(%r8)
+    jnz .L_tl_alloc_new_arena_entry
+    testb $1, 48(%r8)
+    jz .L_tl_alloc_win_ordinary_retry
+    movq %r8, %r9
+    jmp .L_tl_alloc_atomic_new_arena_entry
 .L_tl_alloc_win_ordinary_retry:
     movq 16(%r9), %r10
     movq %r10, %rax
     addq %r11, %r10
     jc .L_tl_alloc_enter_abort
-    cmpq 24(%r9), %r10
+    cmpq 8(%r9), %r10
     ja .L_tl_alloc_new_arena_entry
     cmpq 64(%r9), %r10
     ja .L_tl_alloc_commit_arena_entry
     movq %r10, 16(%r9)
 "
       fast-profile
-      "    ret
-.L_tl_alloc_win_atomic:
-    testb $16, 48(%r8)
-    jnz .L_tl_alloc_new_arena_entry
-    movq %r8, %r9
-    movq 56(%r9), %r8
-    movq 16(%r8), %rax
-.L_tl_alloc_win_atomic_cas:
-    movq %rax, %r10
-    addq %r11, %r10
-    jc .L_tl_alloc_enter_abort
-    cmpq 24(%r8), %r10
-    ja .L_tl_alloc_atomic_new_arena_entry
-    cmpq 64(%r8), %r10
-    ja .L_tl_alloc_atomic_new_arena_entry
-    lock cmpxchgq %r10, 16(%r8)
-    jne .L_tl_alloc_win_atomic_cas
-"
-      atomic-fast-profile
       "    ret
 .L_tl_alloc_commit_arena_entry:
     push %rbp
@@ -1023,7 +1123,7 @@ tl_alloc:
       "    movq %rax, %r10
     addq %r11, %r10
     jc .L_tl_alloc_atomic_abort_locked
-    cmpq 24(%r8), %r10
+    cmpq 8(%r8), %r10
     ja .L_tl_alloc_atomic_map
     cmpq 64(%r8), %r10
     ja .L_tl_alloc_atomic_commit
@@ -1066,9 +1166,9 @@ tl_alloc:
     movq 56(%r9), %r8
     movq %r8, 0(%rax)
     leaq 72(%rax), %r8
-    movq %r8, 8(%rax)
     movq %r8, 16(%rax)
-    movq %rcx, 24(%rax)
+    movq %rcx, 8(%rax)
+    movq $-1, 24(%rax)
     movq $0, 32(%rax)
     movq %r9, 40(%rax)
     movq $1, 48(%rax)
@@ -1100,10 +1200,7 @@ tl_alloc:
     jc .L_tl_alloc_abort
     movq %gs:0x28, %r8
     movq %r8, -48(%rbp)
-    leaq 72(%rax), %r8
-    movq %r8, 8(%rax)
-    movq %r8, 16(%rax)
-    movq %rcx, 24(%rax)
+    movq %rcx, 8(%rax)
     movq $0, 32(%rax)
     movq -48(%rbp), %r8
     testb $16, 48(%r8)
@@ -1124,7 +1221,8 @@ tl_alloc:
     movq -40(%rbp), %rdx
     addq %rax, %rdx
     movq %rdx, 64(%rax)
-    movq 8(%rax), %r8
+    movq %rdx, 24(%rax)
+    leaq 72(%rax), %r8
     movq %r8, %r10
     addq %r11, %r10
     jc .L_tl_alloc_abort
@@ -1221,7 +1319,7 @@ tl_alloc_aligned:
     movq 16(%r9), %r11
 "
       (win-aligned-round "%r11" "%rax" false)
-      "    cmpq 24(%r9), %r10
+      "    cmpq 8(%r9), %r10
     ja .L_tl_alloc_aligned_win_new_arena
     cmpq 64(%r9), %r10
     ja .L_tl_alloc_aligned_win_commit
@@ -1252,7 +1350,7 @@ tl_alloc_aligned:
 .L_tl_alloc_aligned_win_atomic_cas:
 "
       (win-aligned-round "%rax" "%r11" false)
-      "    cmpq 24(%r8), %r10
+      "    cmpq 8(%r8), %r10
     ja .L_tl_alloc_aligned_win_atomic_slow
     cmpq 64(%r8), %r10
     ja .L_tl_alloc_aligned_win_atomic_slow
@@ -1273,7 +1371,7 @@ tl_alloc_aligned:
           ".L_tl_alloc_aligned_win_atomic"
           true)
         (win-aligned-round "%rax" "%r11" true)
-        "    cmpq 24(%r8), %r10
+        "    cmpq 8(%r8), %r10
     ja .L_tl_alloc_aligned_win_atomic_map
     cmpq 64(%r8), %r10
     ja .L_tl_alloc_aligned_win_atomic_commit
@@ -1320,12 +1418,12 @@ tl_alloc_aligned:
     movq $0, 32(%rax)
     movq $0, 56(%rax)
     leaq 72(%rax), %rcx
-    movq %rcx, 8(%rax)
     movq -64(%rbp), %r10
-    movq %r10, 24(%rax)
+    movq %r10, 8(%rax)
     movq -48(%rbp), %r10
     addq %rax, %r10
     movq %r10, 64(%rax)
+    movq $-1, 24(%rax)
 "
         (win-aligned-round "%rcx" "%r11" true)
         "    movq %r10, 16(%rax)
@@ -1366,12 +1464,12 @@ tl_alloc_aligned:
     movq $0, 32(%rax)
     movq %rax, 56(%r8)
     leaq 72(%rax), %rcx
-    movq %rcx, 8(%rax)
     movq -64(%rbp), %r10
-    movq %r10, 24(%rax)
+    movq %r10, 8(%rax)
     movq -48(%rbp), %r10
     addq %rax, %r10
     movq %r10, 64(%rax)
+    movq %r10, 24(%rax)
 "
           (win-aligned-round "%rcx" "%r11" false)
           "    movq %r10, 16(%rax)
@@ -1433,10 +1531,10 @@ tl_region_reset:
     "    movq %r13, %r11
     movq 56(%r11), %r13
 .L_tl_region_reset_win_find:
-    movq 8(%r13), %rax
+    leaq 72(%r13), %rax
     cmpq %rax, %r12
     jb .L_tl_region_reset_win_next
-    movq 24(%r13), %rax
+    movq 8(%r13), %rax
     cmpq %rax, %r12
     jbe .L_tl_region_reset_win_found
 .L_tl_region_reset_win_next:
@@ -1511,6 +1609,9 @@ tl_region_reset:
     testq %rax, %rax
     jz .L_tl_region_reset_win_decommit_done
     movq %rbx, 64(%r13)
+    testb $1, 48(%r13)
+    jnz .L_tl_region_reset_win_decommit_done
+    movq %rbx, 24(%r13)
 .L_tl_region_reset_win_decommit_done:
     movq 40(%r13), %r11
     testq $1, 48(%r13)
@@ -1662,28 +1763,49 @@ tl_thread_entry_ptr:
 
 "))
 
-(define (compiler-backend-runtime-windows-backtrace-functions) : String
-  "    .globl tl_backtrace_map_begin
-tl_backtrace_map_begin:
-    leaq tl_backtrace_map_data_begin(%rip), %rax
-    ret
+(define (commit-address-getter!
+  [sink : mir_obj.MirDataSinkHandle]
+  [symbol : (& str)]
+  [data : (& str)]) : unit
+  (let
+    [b (mir_obj.mir-fn-builder-with-capacity 2)]
+    [data-sym (mir_obj.mir-fn-builder-intern-sym! (&mut b) data)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (runtime-instr!
+      (&mut b)
+      mir_obj.mir-op-lea-sym
+      8
+      0
+      abi.compiler-reg-id-rax
+      0
+      data-sym)
+    (runtime-instr! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
+    (mir_obj.mir-fn-builder-commit! sink symbol true false 1 (& b))))
 
-    .globl tl_backtrace_map_end
-tl_backtrace_map_end:
-    leaq tl_backtrace_map_data_end(%rip), %rax
-    ret
-
-    .globl tl_backtrace_string_begin
-tl_backtrace_string_begin:
-    leaq tl_backtrace_string_data_begin(%rip), %rax
-    ret
-
-    .globl tl_backtrace_string_end
-tl_backtrace_string_end:
-    leaq tl_backtrace_string_data_end(%rip), %rax
-    ret
-
-")
+;; The functions of an emitted runtime that are typed MIR. The rest is
+;; `compiler-backend-runtime-functions-for-executable`.
+(define (compiler-backend-runtime-windows-commit-functions!
+  [sink : mir_obj.MirDataSinkHandle]
+  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]) : unit
+  (when
+    features.backtrace
+    (commit-address-getter!
+      sink
+      "tl_backtrace_map_begin"
+      "tl_backtrace_map_data_begin")
+    (commit-address-getter!
+      sink
+      "tl_backtrace_map_end"
+      "tl_backtrace_map_data_end")
+    (commit-address-getter!
+      sink
+      "tl_backtrace_string_begin"
+      "tl_backtrace_string_data_begin")
+    (commit-address-getter!
+      sink
+      "tl_backtrace_string_end"
+      "tl_backtrace_string_data_end"))
+  (compiler-backend-runtime-windows-commit-stack-probe! sink true))
 
 ;; This is a standalone private runtime function body with its own Win64-local
 ;; volatile-register plan. Its XMM0-XMM3 uses cannot overlap allocator-assigned
@@ -1977,17 +2099,17 @@ tl_tlci_call_macro_entry:
 (define (compiler-backend-runtime-windows-alloc-tail-functions [profile : bool]) : String
   (runtime_common.compiler-backend-runtime-alloc-tail-function
     (& (compiler-backend-current-arena-load "%r8"))
-    (& (compiler-backend-runtime-usable-end-offset))
-    (& "%rcx")
-    (& "%rdx")
+    "%rcx"
+    "%rdx"
     false
     profile
-    (& ".L_tl_alloc_tail_commit")
-    ".L_tl_alloc_tail_commit:
-    cmpq 24(%r9), %r10
-    ja .L_tl_alloc_tail_fail
+    "    cmpq 64(%r9), %r10
+    jbe .L_tl_alloc_tail_committed
+    testb $1, 48(%r8)
+    jnz .L_tl_alloc_tail_fail
     movq %rdx, %rcx
     jmp tl_alloc
+.L_tl_alloc_tail_committed:
 "))
 
 ;; `tl_alloc_zeroed(bytes)`: the backend fuses an allocation and its zero fill
@@ -2003,14 +2125,10 @@ tl_tlci_call_macro_entry:
 "
     (runtime_common.compiler-backend-runtime-alloc-zeroed-function
       (& (compiler-backend-current-arena-load "%r8"))
-      (& (compiler-backend-runtime-usable-end-offset))
       (& "%rcx")
       true
       profile
       true
-      (& ".L_tl_alloc_zeroed_slow")
-      (& ".L_tl_alloc_zeroed_slow")
-      (& ".L_tl_alloc_zeroed_slow")
       ".L_tl_alloc_zeroed_slow:
     movq %rdx, %rcx
     pushq %rcx
@@ -2022,16 +2140,6 @@ tl_tlci_call_macro_entry:
     popq %rax
     ret
 ")))
-
-(define (compiler-backend-runtime-bundle [marked? : bool] [text : String]) : String
-  (if marked?
-    (runtime_prune.optional-bundle text)
-    text))
-
-(define (compiler-backend-runtime-fragment [marked? : bool] [text : String]) : String
-  (if marked?
-    (runtime_prune.optional-fragment text)
-    text))
 
 (define (compiler-backend-runtime-global-alloc
   [features : (& runtime_common.CompilerBackendRuntimeFeatures)]) : String
@@ -2047,44 +2155,28 @@ tl_tlci_call_macro_entry:
 
 (define (compiler-backend-runtime-functions-for-executable
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
-  [closed : bool]
   [freestanding : bool]) : String
   (let
     [profile : bool features.profile]
     [arena-debug : bool features.arena-debug]
     [sanitize? : bool
       (runtime_common.compiler-backend-runtime-features-leaf? features 64)]
-    [plain? : bool (and closed (not (or profile arena-debug)))]
     [init-null-arena : bool (and freestanding (not arena-debug))]
     [debug-text : bool
       (runtime_common.compiler-backend-runtime-arena-debug-text? arena-debug)]
     (str_cat.str-cat
-      (compiler-backend-runtime-bundle
-        closed
-        (compiler-backend-runtime-memcpy-functions))
-      (compiler-backend-runtime-fragment
-        closed
-        (compiler-backend-runtime-memchr-functions))
-      (compiler-backend-runtime-bundle
-        closed
-        (compiler-backend-runtime-array-zero-functions))
-      (compiler-backend-runtime-fragment
-        closed
-        (compiler-backend-runtime-mem-fill8-functions))
-      (compiler-backend-runtime-fragment
-        closed
-        (compiler-backend-runtime-tlci-entry-functions))
+      (compiler-backend-runtime-memcpy-functions)
+      (compiler-backend-runtime-memchr-functions)
+      (compiler-backend-runtime-array-zero-functions)
+      (compiler-backend-runtime-mem-fill8-functions)
+      (compiler-backend-runtime-tlci-entry-functions)
       (if features.tlci-macro-entry
         (compiler-backend-runtime-tlci-macro-entry-functions)
         "")
-      (compiler-backend-runtime-bundle
-        (and plain? (not sanitize?))
-        (if sanitize?
-          (sanitize.runtime-sanitize-windows-arena
-            (compiler-backend-runtime-windows-arena-functions
-              profile
-              debug-text))
-          (compiler-backend-runtime-windows-arena-functions profile debug-text)))
+      (if sanitize?
+        (sanitize.runtime-sanitize-windows-arena
+          (compiler-backend-runtime-windows-arena-functions profile debug-text))
+        (compiler-backend-runtime-windows-arena-functions profile debug-text))
       (if profile
         (runtime_common.compiler-backend-runtime-profile-functions true)
         "")
@@ -2092,17 +2184,15 @@ tl_tlci_call_macro_entry:
         (runtime_common.compiler-backend-runtime-startup-profile-functions true)
         "")
       (if features.alloc
-        (compiler-backend-runtime-bundle
-          plain?
-          (str_cat.str-cat
-            (compiler-backend-runtime-windows-alloc-functions-base
-              profile
-              debug-text)
-            (compiler-backend-runtime-windows-aligned-alloc-functions-base
-              profile
-              debug-text)
-            (compiler-backend-runtime-windows-alloc-zeroed-functions profile)
-            (compiler-backend-runtime-windows-alloc-tail-functions profile)))
+        (str_cat.str-cat
+          (compiler-backend-runtime-windows-alloc-functions-base
+            profile
+            debug-text)
+          (compiler-backend-runtime-windows-aligned-alloc-functions-base
+            profile
+            debug-text)
+          (compiler-backend-runtime-windows-alloc-zeroed-functions profile)
+          (compiler-backend-runtime-windows-alloc-tail-functions profile))
         "")
       (compiler-backend-runtime-global-alloc features)
       (if features.region-mark
@@ -2118,40 +2208,35 @@ tl_tlci_call_macro_entry:
             profile
             debug-text))
         "")
-      (compiler-backend-runtime-fragment
-        closed
-        (compiler-backend-runtime-windows-thread-functions profile))
-      (if features.backtrace
-        (compiler-backend-runtime-windows-backtrace-functions)
-        "")
+      (compiler-backend-runtime-windows-thread-functions profile)
       (if freestanding
         (compiler-backend-runtime-windows-libc-shim-functions
           features.startup-profile
           init-null-arena
           profile)
-        (compiler-backend-runtime-windows-stack-probe)))))
+        ""))))
 
-(define (compiler-backend-runtime-externs
-  [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]) : String
-  (str_cat.str-cat
-    "    .extern VirtualAlloc
-    .extern VirtualFree
-    .extern GetLastError
-    .extern ExitProcess
-    .extern ConvertThreadToFiber
-    .extern CreateFiberEx
-    .extern SwitchToFiber
-    .extern SetThreadStackGuarantee
-    .extern SetUnhandledExceptionFilter
-    .extern GetStdHandle
-    .extern WriteFile
-"
-    (if features.profile
-      "    .extern TlsAlloc
-"
-      "")
-    (if features.startup-profile
-      "    .extern QueryPerformanceCounter
-"
-      "")
-    ""))
+(define (compiler-backend-runtime-emit-externs!
+  [sink : mir_obj.MirDataSinkHandle]
+  [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]) : unit
+  (let
+    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    (for [name
+      (array
+        "VirtualAlloc"
+        "VirtualFree"
+        "GetLastError"
+        "ExitProcess"
+        "ConvertThreadToFiber"
+        "CreateFiberEx"
+        "SwitchToFiber"
+        "SetThreadStackGuarantee"
+        "SetUnhandledExceptionFilter"
+        "GetStdHandle"
+        "WriteFile")]
+      (mir_obj.mir-data-sink-push-extern! sink name))
+    (when features.profile (mir_obj.mir-data-sink-push-extern! sink "TlsAlloc"))
+    (when
+      features.startup-profile
+      (mir_obj.mir-data-sink-push-extern! sink "QueryPerformanceCounter"))
+    (runtime_common.compiler-backend-runtime-end-data! sink (NoSection) start)))

@@ -23,7 +23,8 @@ count >= 4 ^\.L[^ ]*_if_merge\.[0-9.]+:$
 count >= 4 ^[[:space:]]+j[a-z]+ \.L[^ ]*_if_merge\.[0-9.]+$
 metric backward-branches >= 1
 in fn _tl_jump_only_forward_diamond_probe
-count >= 3 ^[[:space:]]+j[a-z]+ \.L[^ ]*_if_merge\.[0-9.]+$
+count = 1 ^[[:space:]]+jmp \.L[^ ]*_if_merge\.10$
+count = 1 ^[[:space:]]+jmp \.L[^ ]*_if_merge\.13$
 in fn main
 metric self-loop-jmps >= 1
 
@@ -204,7 +205,8 @@ in fn _tl_alias_typed_word_atw_scan_ints
 narrow block-after:^\.L[A-Za-z0-9_.]*while_header\.0__rotate_land:$
 count = 3 ^[[:space:]]+movq (8)?\(%r[a-z0-9]+\), %r[a-z0-9]+$
 in fn _tl_alias_typed_word_atw_scan_ints
-narrow after:^\.L[A-Za-z0-9_.]*while_body\.1:$
+# The preheader jumps to the loop's head: the whole loop follows.
+narrow after:^[[:space:]]+jmp \.L[A-Za-z0-9_.]*_i1\.if_then\.0$
 count = 0 ^[[:space:]]+movq (8)?\(%r[a-z0-9]+\), %r[a-z0-9]+$
 count = 1 ^[[:space:]]+movq %r[a-z0-9]+, \(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
 match call (\.L_tl_abort_tl_oob_abort_at$|tl_abort_thunk\.o\.)
@@ -215,11 +217,12 @@ case alias-global-shift
 source tests/integration/alias_global_shift.tl
 in fn main
 not-contains _i3.while_body.1__bce_
-narrow ranges:^\.L[^ ]*_i3\.while_body\.1:$~^[[:space:]]+jns \.L
+narrow ranges:^\.L[^ ]*_i3\.while_body\.1__bg_ok:$~^[[:space:]]+jmp 
 not-contains _tl_alias_global_shift_al_vec(%rip)
 not-match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 count = 1 ^[[:space:]]+j(ae|b)[ ]
-count = 1 ^[[:space:]]+jae \.L[^ ]*__bg_slow$
+count = 1 ^[[:space:]]+jb \.L[^ ]*_i3\.while_body\.1__bg_ok$
+count = 1 ^[[:space:]]+jmp \.L[^ ]*_i3\.while_body\.1__bg_slow$
 count = 1 ^[[:space:]]+movq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 count = 1 ^[[:space:]]+movq %r[a-z0-9]+, 24\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
 count = 0 ^[[:space:]]+leaq[ ]
@@ -244,10 +247,11 @@ case vt-derived-stride
 source tests/integration/vt_derived_stride.tl
 in fn main
 not-contains _i4.while_body.1__bce_
-narrow ranges:^\.L[^ ]*_i4\.while_body\.1:$~^[[:space:]]+jl \.L
+narrow ranges:^\.L[^ ]*_i4\.if_merge\.5__bg_ok:$~^[[:space:]]+jmp 
 not-match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 count = 2 ^[[:space:]]+j(ae|b)[ ]
-count = 2 ^[[:space:]]+jae \.L[^ ]*__bg_slow$
+count = 1 ^[[:space:]]+jae \.L[^ ]*_i4\.while_body\.1__bg_slow$
+count = 1 ^[[:space:]]+jmp \.L[^ ]*_i4\.if_merge\.5__bg_slow$
 count = 1 ^[[:space:]]+movq 8\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 count = 1 ^[[:space:]]+movq %r[a-z0-9]+, 16\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
 match ^[[:space:]]+addq \$3, %r[a-z0-9]+$

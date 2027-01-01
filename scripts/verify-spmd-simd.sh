@@ -148,15 +148,11 @@ spmd_mode_expected_compile_diagnostic() {
     _prog=$1
     _mode=$2
     case "$_prog:$_mode:$3" in
-        tests/spmd/inline_helper_shadow_i64.tl:avx2:[012] | tests/spmd/inline_helper_shadow_i64.tl:avx512:[012] | \
-            tests/spmd/c114_spmd_sqrt_shadow.tl:avx2:[012] | tests/spmd/c114_spmd_sqrt_shadow.tl:avx512:[012])
+        tests/spmd/c114_spmd_sqrt_shadow.tl:avx2:[012] | tests/spmd/c114_spmd_sqrt_shadow.tl:avx512:[012])
             expected_diag="lower: SPMD foreach does not match a SIMD lowering pattern for this backend mode; use scalar or a contiguous map/zip body with supported array and uniform operands"
             ;;
         tests/spmd/varying_match_enum_helper_reject.tl:avx2:[012] | tests/spmd/varying_match_enum_helper_reject.tl:avx512:[012])
             expected_diag="lower: SPMD masked if does not support a SIMD varying enum match source outside a contiguous array lane"
-            ;;
-        tests/spmd/fixed_array_whole_use_keeps_array.tl:avx2:[012] | tests/spmd/fixed_array_whole_use_keeps_array.tl:avx512:[012])
-            expected_diag="lower: SPMD foreach does not match a SIMD lowering pattern for this backend mode; use scalar or a contiguous map/zip body with supported array and uniform operands"
             ;;
         tests/spmd/masked_cast_*_reject.tl:avx2:[012] | tests/spmd/masked_cast_*_reject.tl:avx512:[012])
             # masked_cast_<source>_<destination>_reject.tl: masked conversions

@@ -4008,6 +4008,21 @@
     [(or (Struct _) (StructArgs _ _)) (Inline 32 8)]
     [_ (Word)]))
 
+(define (opt-test-access-code [access : ir.CompilerIrMemAccess]) : i64
+  (match access
+    [(None) 0]
+    [(Read) 1]
+    [(Write (Pointer)) 2]
+    [(Write (Cell name)) (+ 5 name)]
+    [(Call) 3]
+    [(Exit) 4]
+    [(Barrier) (- 0 1)]))
+
+(define (opt-test-access-eq?
+  [a : ir.CompilerIrMemAccess]
+  [b : ir.CompilerIrMemAccess]) : bool
+  (= (opt-test-access-code a) (opt-test-access-code b)))
+
 (define (compiler-optimize-runtime-call-identity-self-test) : i64
   (let
     [generated-alloc : i64 (opt-test-symbol "tl_alloc")]
@@ -4046,14 +4061,14 @@
           cbi.compiler-builtin-id-tl-alloc)
         16]
       [(not
-          (ir.compiler-ir-effect-eq?
-            (ir.compiler-ir-instr-effect (& runtime-alloc))
-            MemoryWrite))
+          (opt-test-access-eq?
+            (ir.compiler-ir-runtime-mem-access cbi.compiler-builtin-id-tl-alloc)
+            (Write (Pointer))))
         3]
       [(not
-          (ir.compiler-ir-effect-eq?
-            (ir.compiler-ir-instr-effect (& hygienic-alloc))
-            Unknown))
+          (opt-test-access-eq?
+            (ir.compiler-ir-runtime-mem-access generated-alloc)
+            Call))
         4]
       [(match (opt.opt-aggregate-direct-alloc runtime-alloc)
           [(Some _ _ _) false]
@@ -4071,8 +4086,16 @@
           [(No) false]
           [(Some _) true])
         10]
-      [(not (opt.opt-licm-return-staging-instr? (& runtime-abort))) 11]
-      [(opt.opt-licm-return-staging-instr? (& hygienic-abort)) 12]
+      [(not
+          (opt-test-access-eq?
+            (ir.compiler-ir-instr-mem-access (& runtime-abort))
+            Exit))
+        11]
+      [(not
+          (opt-test-access-eq?
+            (ir.compiler-ir-instr-mem-access (& hygienic-abort))
+            Call))
+        12]
       [else 42])))
 
 (define (opt-spans-function-with-frame
@@ -7578,7 +7601,7 @@
   (let
     [indirect : ir.CompilerIrInstr (irt.instr "%7 = call* fn@callee() : i64")]
     [indirect-c : ir.CompilerIrInstr
-      (irt.instr "%8 = call_c* fn@extern_callee() : i64")]
+      (irt.instr "%8 = call_c* fn@extern_callee() : (-> i64)")]
     [direct-store : ir.CompilerIrInstr
       (ir.ir-instr-call-cabi-store-result
         (I64 0)
@@ -7594,7 +7617,8 @@
         Nil
         (ir.CompilerIrCAbiReturnSlotSeq
           (__tl_make-array ir.CompilerIrCAbiReturnSlot 0)
-          0))]
+          0)
+        (ir.ir-type-pack (Unit)))]
     [tail : ir.CompilerIrInstr (irt.instr "tailcall* fn@tail_callee() : i64")]
     (cond
       [(not (opt-indirect-call-def-is? indirect 7)) 1]
@@ -7619,7 +7643,7 @@
                   (irt.func
                     "function @indirect_c_def() -> i64 vars 9 {
                  entry:
-                   %8 = call_c* fn@extern_callee() : i64
+                   %8 = call_c* fn@extern_callee() : (-> i64)
                    return %8
                  }"))))))
         4]
@@ -7648,6 +7672,7 @@
             (profile_state.compiler-profile-state-new))
           (ast.ast-node-pool-reader-context-current)
           (ast.ast-node-pool-reader-type-segment-bases)
+          true
           8
           (& (ir.compiler-ir-param-seq-empty))
           (&mut nm)
@@ -7665,6 +7690,7 @@
             (profile_state.compiler-profile-state-new))
           (ast.ast-node-pool-reader-context-current)
           (ast.ast-node-pool-reader-type-segment-bases)
+          true
           1
           (& (ir.compiler-ir-param-seq-empty))
           (&mut nm)
@@ -41242,9 +41268,7 @@ tailcall pos_other() : i64"))]
 
 ;; R7: a word of a global aggregate is loop-invariant exactly when the body cannot
 ;; write the global. Its address always is. `tail` selects what else the body does:
-;; 0 nothing, 1 a copy back into the same global, 2 a call whose effects are unknown,
-;; 3 a call to the NON-RETURNING oob-abort helper -- which must read exactly
-;; like 0, because nothing it could do is observable on the continuing path.
+;; 0 nothing, 1 a copy back into the same global, 2 a call whose effects are unknown.
 (define (opt-licm-global-cell-load-blocks
   [symbols : OptLicmTestSymbols]
   [cell : i64]
@@ -41260,10 +41284,6 @@ tailcall pos_other() : i64"))]
           (opt-test-instrs-with-tail
             (opt-licm-loop-finish-instrs)
             (ir.ir-call 12 symbols.touch (Nil) (I64)))]
-        [(= tail 3)
-          (opt-test-instrs-with-tail
-            (opt-licm-loop-finish-instrs)
-            (ir.ir-call 12 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit)))]
         [else (opt-licm-loop-finish-instrs)])
       (ir.ir-gep 7 (GlobalAddr cell) (I64 0) (U8))
       (ir.CompilerIrInstr.Load 8 (Var 7) (I64)))
@@ -42340,10 +42360,6 @@ tailcall pos_other() : i64"))]
       (opt-licm-array-late-optimized-function
         (opt-licm-global-cell-load-blocks symbols global-cell 2))]
     [global-call (opt.opt-function-blocks global-call-func)]
-    [global-abort-func : ir.CompilerIrFunction
-      (opt-licm-array-late-optimized-function
-        (opt-licm-global-cell-load-blocks symbols global-cell 3))]
-    [global-abort (opt.opt-function-blocks global-abort-func)]
     [clean-summary : opt.OptLicmStoreSummary
       (opt-licm-summary-for-instr (irt.instr "%80 = add %1, %2 : i64"))]
     [store-summary : opt.OptLicmStoreSummary
@@ -42631,51 +42647,35 @@ tailcall pos_other() : i64"))]
               (ir.compiler-ir-label "loop"))
             1))
         141]
-      ;; A call to a NON-RETURNING trap helper does not: control never returns
-      ;; from it, so it can neither write the cell observably nor stand between
-      ;; the preheader copy and a use. The chain moves out exactly as in the
-      ;; call-free body (variant 0). The abort call itself stays put in the
-      ;; loop -- this is an invariance classification, not check motion.
+      ;; The runtime's aborts, and nothing else, are `Exit` by name.
       [(not
-          (opt.opt-verify-ok?
-            (& (opt.opt-verify-function (& global-abort-func)))))
-        142]
-      [(not
-          (=
-            (opt-count-gep-label-blocks
-              (ir.compiler-ir-block-list-view global-abort)
-              (ir.compiler-ir-label "entry"))
-            1))
-        143]
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view global-abort)
-              (ir.compiler-ir-label "entry"))
-            1))
-        144]
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view global-abort)
-              (ir.compiler-ir-label "loop"))
-            0))
-        145]
-      ;; The recognized non-returning set, pinned: the runtime trap helpers and
-      ;; nothing else.
-      [(not
-          (opt.opt-direct-call-noreturn? cbi.compiler-builtin-id-tl-oob-abort))
+          (opt-test-access-eq?
+            (opt.opt-direct-call-mem-access
+              cbi.compiler-builtin-id-tl-oob-abort)
+            (ir.CompilerIrMemAccess.Exit)))
         146]
       [(not
-          (opt.opt-direct-call-noreturn? cbi.compiler-builtin-id-tl-div-abort))
+          (opt-test-access-eq?
+            (opt.opt-direct-call-mem-access
+              cbi.compiler-builtin-id-tl-div-abort)
+            (ir.CompilerIrMemAccess.Exit)))
         147]
       [(not
-          (opt.opt-direct-call-noreturn? cbi.compiler-builtin-id-tl-shift-abort))
+          (opt-test-access-eq?
+            (opt.opt-direct-call-mem-access
+              cbi.compiler-builtin-id-tl-shift-abort)
+            (ir.CompilerIrMemAccess.Exit)))
         148]
       [(not
-          (opt.opt-direct-call-noreturn? cbi.compiler-builtin-id-tl-abort-label))
+          (opt-test-access-eq?
+            (opt.opt-direct-call-mem-access
+              cbi.compiler-builtin-id-tl-abort-label)
+            (ir.CompilerIrMemAccess.Exit)))
         149]
-      [(opt.opt-direct-call-noreturn? symbols.touch) 150]
+      [(opt-test-access-eq?
+          (opt.opt-direct-call-mem-access symbols.touch)
+          (ir.CompilerIrMemAccess.Exit))
+        150]
       [(not (opt.opt-licm-store-summary-clean? clean-summary)) 27]
       [(opt.opt-licm-store-summary-clean? store-summary) 28]
       [(not store-summary.header-or-unknown-store?) 29]
@@ -46638,7 +46638,7 @@ exit:
   simd-unroll-rejects-skipped-inputs
   (for [extra
     (array
-      "%9 = add %3, 1 : i64"
+      "%9 = sub %3, 1 : i64"
       "%9 = add %4, 1 : i64"
       "%9 = add %9, 1 : i64"
       "%7 = vector_add %6, %7 lanes 4 : i64")]
@@ -56417,13 +56417,15 @@ exit:
           check-sym)
         "trap-only bounds-check helper earns direct-call-clean memory-clean bit")
       (test.assert-true
-        (opt.opt-direct-call-noreturn? ext-trap)
-        "external noreturn summary stays classified as ControlFlow")
+        (opt-test-access-eq?
+          (opt.opt-direct-call-mem-access ext-trap)
+          (ir.CompilerIrMemAccess.Exit))
+        "external noreturn summary stays classified as `Exit`")
       (test.assert-true
-        (match (opt.opt-external-direct-call-effect ext-check)
-          [(MemoryRead) true]
+        (match (opt.opt-external-direct-call-mem-access ext-check)
+          [(Read) true]
           [_ false])
-        "external call-memory-0 trap-only helper without indirect calls classifies as MemoryRead")
+        "external call-memory-0 trap-only helper without indirect calls classifies as `Read`")
       (test.assert-true
         (opt.opt-verify-ok? (& (opt.opt-verify-function (& opt-fn))))
         "LICM output after unlocking trap-only helper verifies")
@@ -63107,17 +63109,17 @@ done:
       ;; Facts are pointer provenance, not memory contents: a store or a call
       ;; leaves the root in place (the load table, not the facts, is cleared).
       [(not (opt-alias-contains? stored 0 (Unique 1))) 8]
-      [(not (opt.opt-alias-instr-clears-all? (& (opt-alias-sample-store)))) 9]
+      [(not (ir.compiler-ir-instr-may-write? (& (opt-alias-sample-store)))) 9]
       [(not (opt-alias-contains? called 0 (Unique 1))) 10]
       [(not (opt-alias-absent? called 9)) 14]
-      [(not (opt.opt-alias-instr-clears-all? (& (opt-alias-sample-tail-call))))
+      [(not (ir.compiler-ir-instr-may-write? (& (opt-alias-sample-tail-call))))
         11]
       [(not (opt-alias-contains? copied 1 (Derived 0))) 12]
       [(not (opt-alias-absent? copied 2)) 13]
       ;; Each allocation opens a new epoch, so two roots stay distinguishable.
       [(not (opt-alias-contains? epochs 1 (Unique 2))) 15]
       [(not (opt-alias-contains? epochs 2 (Derived 0))) 16]
-      [(opt.opt-alias-instr-clears-all? (& (opt-alias-sample-binop))) 17]
+      [(ir.compiler-ir-instr-may-write? (& (opt-alias-sample-binop))) 17]
       [(not (opt-alias-contains? invalidated 0 (Invalidated))) 18]
       [(not (opt-alias-contains? seeded 0 (SharedRef))) 19]
       [(not (opt-alias-contains? seeded 1 (ExclusiveRef))) 20]
@@ -63867,7 +63869,7 @@ done:
      %9 = load %8 : i64"))
 
 ;; Canonical GLOBAL-base keys: the descriptor fetch group `gep &@g, 1` spends a
-;; fresh temp per copy, and a BoundsCheck (effect ControlFlow) sits between the
+;; fresh temp per copy, and a BoundsCheck (an `Exit`) sits between the
 ;; copies. The second load must fold to a Mov of the first.
 (define (opt-load-cse-global-canonical-gep-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
@@ -65894,7 +65896,7 @@ done:
       (opt-load-cse-barrier-blocked? (irt.instr "%9 = call* fn@touch() : i64"))]
     [extern-call : bool
       (opt-load-cse-barrier-blocked?
-        (irt.instr "%9 = call_c* fn@ffi_touch() : i64"))]
+        (irt.instr "%9 = call_c* fn@ffi_touch() : (-> i64)"))]
     [volatile-call : bool
       (opt-load-cse-barrier-blocked?
         (irt.instr "%9 = call tl_volatile_i64_load_ptr(%0) : i64"))]
@@ -67837,15 +67839,18 @@ done:
     (ir.compiler-ir-global-builder-to-seq builder)))
 
 ;; `call-mode`: 0 no call, 1 a direct RETURNING call to `gc_callee` (condition
-;; (c) then asks P18's table which cells that callee's row writes), 2 a call to
-;; the NON-RETURNING oob-abort helper (not a returning call at all -- nothing
-;; runs after it, so no callee write can reach a use), 3 an INDIRECT call,
+;; (c) then asks P18's table which cells that callee's row writes), 3 an INDIRECT call,
 ;; which may land on any function of the program and so refuses every cell,
 ;; 4 the same direct call as 1 in a body that does NOT loop, which is what
 ;; opt-global-cell-promotion-pays? declines for a call-bearing function.
-;; Every mode but 0 and 4 closes `body` into a loop.
+;; Modes 1 and 3 close `body` into a loop. In modes 2, 5 and 6 nothing loops, and
+;; `body` branches past block `stop`, which holds the call: 2 to the runtime's abort and
+;; 5 to `gc_callee`, both `never`; 6 to `gc_callee` that comes back.
 (define (opt-gc-test-reader-loops? [call-mode : i64]) : bool
-  (and (> call-mode 0) (not (= call-mode 4))))
+  (or (= call-mode 1) (= call-mode 3)))
+
+(define (opt-gc-test-reader-stops? [call-mode : i64]) : bool
+  (or (= call-mode 2) (= call-mode 5) (= call-mode 6)))
 
 (define (opt-gc-test-reader-call [symbols : OptGcTestSymbols] [call-mode : i64]) : ir.CompilerIrInstr
   (if (= call-mode 3)
@@ -67856,7 +67861,27 @@ done:
         cbi.compiler-builtin-id-tl-oob-abort
         symbols.callee)
       (One (Var 3))
-      (I64))))
+      (if (or (= call-mode 2) (= call-mode 5))
+        (Never)
+        (I64)))))
+
+(define (opt-gc-test-reader-exit [symbols : OptGcTestSymbols] [call-mode : i64]) : ir.CompilerIrBlockList
+  (cond
+    [(opt-gc-test-reader-stops? call-mode)
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "stop")
+          (if (= call-mode 6)
+            (opt-test-instrs
+              (opt-gc-test-reader-call symbols call-mode)
+              (irt.instr "jump exit"))
+            (opt-test-instrs (opt-gc-test-reader-call symbols call-mode))))
+        (irt.block "exit:
+             return %5"))]
+    [(opt-gc-test-reader-loops? call-mode)
+      (irt.blocks "exit:
+             return %5")]
+    [else (ir.compiler-ir-block-list-empty)]))
 
 (define (opt-gc-test-reader-tail
   [symbols : OptGcTestSymbols]
@@ -67864,6 +67889,8 @@ done:
   [call-mode : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs-with-tail
     (cond
+      [(opt-gc-test-reader-stops? call-mode)
+        (irt.instrs "branch %5, exit, stop")]
       [(> call-mode 0)
         (opt-test-instrs
           (opt-gc-test-reader-call symbols call-mode)
@@ -67891,10 +67918,7 @@ done:
   [store-k? : bool]
   [call-mode : i64]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks-with-tail
-    (if (opt-gc-test-reader-loops? call-mode)
-      (irt.blocks "exit:
-             return %5")
-      (ir.compiler-ir-block-list-empty))
+    (opt-gc-test-reader-exit symbols call-mode)
     (irt.block "entry:
          jump body")
     (ir.CompilerIrBlock.Block
@@ -68130,11 +68154,14 @@ done:
       [else 42])))
 
 ;; Same shape as opt-gc-test-plain-hoist-ok?, for the fixtures that keep a call
-;; and still hoist BOTH word cells: the NON-RETURNING oob-abort helper, and a
-;; returning callee whose mod-ref row names neither cell.
+;; and still hoist BOTH word cells: a callee that never returns, and a returning
+;; callee whose mod-ref row names neither cell. The call is at `call-at` in block
+;; `call-block`.
 (define (opt-gc-test-call-hoist-ok?
   [out : ir.CompilerIrFunction]
-  [callee : i64]) : i64
+  [callee : i64]
+  [call-block : i64]
+  [call-at : i64]) : i64
   (let
     [blocks (opt.opt-function-blocks out)]
     (cond
@@ -68147,7 +68174,7 @@ done:
       [(not (opt-gc-test-copies? (opt-gc-test-instr-at blocks 1 3) 13)) 6]
       ;; the call itself is untouched -- this is a classification, not check,
       ;; trap or call motion
-      [(match (opt-gc-test-instr-at blocks 1 10)
+      [(match (opt-gc-test-instr-at blocks call-block call-at)
           [(Call _ target _ _) (!= target callee)]
           [_ true])
         7]
@@ -68196,6 +68223,22 @@ done:
         (opt-test-instr-seq-prepend
           (Store target (I64 1) (I64))
           (irt.instrs "return 0"))))
+    Ordinary
+    false))
+
+;; `gc_callee` that sets gc_k and never comes back.
+(define (opt-gc-test-die-function [symbols : OptGcTestSymbols]) : ir.CompilerIrFunction
+  (Function
+    symbols.callee
+    (irt.params "x=%0:i64")
+    (Never)
+    2
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (opt-test-instrs
+          (ir.CompilerIrInstr.Store symbols.k (I64 1) (I64))
+          (irt.instr "%1 = call tl_oob_abort() : never"))))
     Ordinary
     false))
 
@@ -68355,6 +68398,11 @@ done:
 ;;                  while `gc_arr`, which nothing writes, still hoists
 ;;   N2 transitive  the callee sets nothing itself and calls `gc_writer`, which
 ;;                  sets gc_k -> same verdict as N1, read off the fixpoint's row
+;;   P4 never       the callee sets `gc_k` and never returns, and the reader does
+;;                  not loop -> both word cells hoist: no read runs after the call,
+;;                  and no copy has to survive it
+;;   N6 returns     P4's reader and callee, but the call comes back -> declined on
+;;                  price as N4 is
 ;;   N3 indirect    a CallIndirect may land anywhere -> nothing hoists, which is
 ;;                  exactly the v1 rule (fixture C of the test above pins the
 ;;                  same shape from the other side)
@@ -68414,6 +68462,30 @@ done:
               (opt-gc-test-callee-caller-function symbols)
               (opt-gc-test-writer-function symbols))))
         reader)]
+    ;; P4, N6: it sets `gc_k`, and only in N6 does it come back
+    [never-reader : ir.CompilerIrFunction
+      (opt-gc-test-reader-function symbols false 5)]
+    [out-never : ir.CompilerIrFunction
+      (opt-gc-entry-loads
+        (&
+          (opt-gc-test-summaries
+            symbols
+            (opt-gc-test-functions2
+              never-reader
+              (opt-gc-test-die-function symbols))))
+        never-reader)]
+    [back-reader : ir.CompilerIrFunction
+      (opt-gc-test-reader-function symbols false 6)]
+    [out-back : ir.CompilerIrFunction
+      (opt-gc-entry-loads
+        (&
+          (opt-gc-test-summaries
+            symbols
+            (opt-gc-test-functions2
+              back-reader
+              (opt-gc-test-callee-function symbols symbols.k))))
+        back-reader)]
+    [blocks-back (opt.opt-function-blocks out-back)]
     ;; N4: legal exactly as P2 is, and declined on price -- the reader does not
     ;; loop, so the copy would have to survive the call in a callee-saved
     ;; register for reads that run at most once per activation
@@ -68454,9 +68526,14 @@ done:
             11
             "gc_arr"))
         18]
-      [(not (= (opt-gc-test-call-hoist-ok? out-other symbols.callee) 42)) 2]
+      [(not (= (opt-gc-test-call-hoist-ok? out-other symbols.callee 1 10) 42))
+        2]
       [(not (= (opt-gc-test-arr-only-hoist-ok? out-k) 42)) 3]
       [(not (= (opt-gc-test-arr-only-hoist-ok? out-trans) 42)) 4]
+      [(not (= (opt-gc-test-call-hoist-ok? out-never symbols.callee 2 0) 42))
+        19]
+      [(!= (opt.opt-function-frame out-back) 13) 20]
+      [(not (= (opt-gc-test-block-instr-count blocks-back 0) 1)) 21]
       ;; N3 is untouched: same frame, no entry load, the cell still read in place
       [(!= (opt.opt-function-frame out-indirect) 13) 5]
       [(not (= (opt-gc-test-block-instr-count blocks-indirect 0) 1)) 6]
@@ -68629,7 +68706,9 @@ done:
           (=
             (opt-gc-test-call-hoist-ok?
               out-g
-              cbi.compiler-builtin-id-tl-oob-abort)
+              cbi.compiler-builtin-id-tl-oob-abort
+              2
+              0)
             42))
         55]
       ;; fixture F: second run is a no-op
@@ -73387,6 +73466,50 @@ done:
         (opt-test-symbol "read-raw")
         (irt.blocks checks)))))
 
+;; The checks left after a reset of two arrays that ends in a call of `callee` between
+;; its two stores when the length is wrong.
+(define (opt-le-reset-trap-checks [callee : String]) : i64
+  (opt-le-raw-test-checks
+    (str_cat.str-cat
+      "function @die() -> never vars 1 {
+           entry:
+             %0 = call die() : never
+           }
+           function @reset(n=%0:i64) -> unit vars 10 {
+           entry:
+             %1 = call tl_alloc(64) : u64
+             %2 = call tl_alloc(16) : (__tl_dyn-array i64)
+             %3 = gep %2, 0 : u8
+             store_ptr %3, %1 : u64
+             %4 = gep %2, 8 : u8
+             store_ptr %4, %0 : i64
+             store @raw-a, %2 : (__tl_dyn-array i64)
+             %5 = le %0, 8 : i64
+             branch %5, ready, trap
+           trap:
+             %6 = call "
+      callee
+      "() : never
+           ready:
+             %7 = call tl_alloc(16) : (__tl_dyn-array i64)
+             %8 = gep %7, 0 : u8
+             store_ptr %8, %1 : u64
+             %9 = gep %7, 8 : u8
+             store_ptr %9, %0 : i64
+             store @raw-b, %7 : (__tl_dyn-array i64)
+             return
+           }")
+    "entry:
+           %1 = gep &@raw-a, 1 : i64
+           %2 = load %1 : i64
+           bounds_check %0, %2 message \"first\"
+           %3 = gep &@raw-b, 1 : i64
+           %4 = load %3 : i64
+           bounds_check %0, %4 message \"second\"
+           return %0"))
+
+;; Only the runtime's abort may stand between the two stores of a reset. A function of
+;; the program that never returns could read both arrays while their lengths differ.
 (test
   len-eq-raw-reset-families
   (test.assert-i64-eq
@@ -73424,7 +73547,15 @@ done:
          bounds_check %0, %5 message \"second\"
          return %0")
     1
-    "raw resets separated by an abort guard update together on returning paths"))
+    "raw resets separated by an abort guard update together on returning paths")
+  (test.assert-i64-eq
+    (opt-le-reset-trap-checks "tl_oob_abort")
+    1
+    "the runtime's abort reads no array")
+  (test.assert-i64-eq
+    (opt-le-reset-trap-checks "die")
+    2
+    "a `never` function of the program keeps the second check"))
 
 (test
   len-eq-raw-mutable-descriptor
@@ -75123,9 +75254,9 @@ return 0" true)
           "runtime copies do not re-enter user code")
         (test.assert-true
           (and
-            (ir.compiler-ir-effect-eq?
-              (ir.compiler-ir-direct-call-effect-id generated)
-              Unknown)
+            (opt-test-access-eq?
+              (ir.compiler-ir-runtime-mem-access generated)
+              Call)
             (opt.opt-global-mod-ref-any?
               (opt.opt-global-mod-ref-external-mask generated false)))
           "a generated lookalike retains unknown re-entry effects")))))
@@ -75372,17 +75503,20 @@ return 0" true)
         [label
           (if matching?
             "a declaration linked to its own runtime spelling keeps the helper's proof"
-            "a runtime spelling linked elsewhere has the unknown external effect")]
+            "a runtime spelling linked elsewhere is a call that may write anything")]
         (test.assert-true
           (=
-            (ir.compiler-ir-effect-eq?
-              (opt.opt-direct-call-effect mark)
-              (ir.CompilerIrEffect.MemoryRead))
+            (opt-test-access-eq?
+              (opt.opt-direct-call-mem-access mark)
+              (ir.CompilerIrMemAccess.Read))
             matching?)
           (string.copy label))
         (test.assert-true
           (=
-            (opt.opt-direct-call-noreturn? cbi.compiler-builtin-id-tl-oob-abort)
+            (opt-test-access-eq?
+              (opt.opt-direct-call-mem-access
+                cbi.compiler-builtin-id-tl-oob-abort)
+              (ir.CompilerIrMemAccess.Exit))
             matching?)
           (string.copy label))
         (test.assert-true
@@ -75583,7 +75717,7 @@ return 0" true)
                     (opt.opt-global-mod-ref-call-mask (& cells) alias)
                     cell)
                   (< order 2))
-                "conflicting links join to the unknown effect in either order"))])))))
+                "conflicting links join to an unknown write in either order"))])))))
 
 (define (opt-test-external-entry
   [id : i64]
@@ -75681,15 +75815,15 @@ return 0" true)
             7
             "the inline table uses the first eligible memory seed")
           (test.assert-true
-            (match (opt.opt-external-direct-call-effect link)
-              [(MemoryRead) true]
+            (match (opt.opt-external-direct-call-mem-access link)
+              [(Read) true]
               [_ false])
             "effect lookup uses the last eligible memory value")
           (test.assert-true
-            (match (opt.opt-external-direct-call-effect writer)
-              [(Unknown) true]
+            (match (opt.opt-external-direct-call-mem-access writer)
+              [(Call) true]
               [_ false])
-            "an explicit global write excludes MemoryRead")
+            "an explicit global write excludes `Read`")
           (let
             [rows
               (opt.opt-build-program-summaries
@@ -75722,8 +75856,8 @@ return 0" true)
             (& externs)
             (&mut empty))
           (test.assert-true
-            (match (opt.opt-external-direct-call-effect link)
-              [(Unknown) true]
+            (match (opt.opt-external-direct-call-mem-access link)
+              [(Call) true]
               [_ false])
             "an empty program disables the previous effect lookup")
           (let
@@ -79374,6 +79508,7 @@ return 0" true)
         (profile_state.compiler-profile-state-new))
       (ast.ast-node-pool-reader-context-current)
       bases
+      true
       8
       (&
         (irt.params
@@ -79429,6 +79564,7 @@ return 0" true)
         (profile_state.compiler-profile-state-new))
       (ast.ast-node-pool-reader-context-current)
       (ast.ast-node-pool-reader-type-segment-bases)
+      true
       8
       (& (ir.compiler-ir-param-seq-empty))
       (&mut nm)
@@ -93209,7 +93345,7 @@ return
         "function @branch() -> unit vars 1 {\nentry:\n %0 = call make() : u64\nreturn\n}"
         "function @branch() -> unit vars 3 {\nentry:\n %1 = addr_of %0 storage 1 : i64\n%2 = call make([sret arg 0] %1) : u64\nreturn\n}"
         "function @branch() -> unit vars 5 {\nentry:\n %1 = addr_of %0 storage 1 : i64\n%4 = load &@make : i64\n%2 = call* %4([sret arg 0] %1) : u64\nreturn\n}"
-        "function @branch() -> unit vars 6 {\nentry:\n %1 = addr_of %0 storage 1 : i64\n%5 = load &@make : i64\n%2 = call_c* %5([sret arg 0] %1) : u64\nreturn\n}"
+        "function @branch() -> unit vars 6 {\nentry:\n %1 = addr_of %0 storage 1 : i64\n%5 = load &@make : i64\n%2 = call_c* %5([sret arg 0] %1) : (-> u64 u64)\nreturn\n}"
         "function @branch() -> unit vars 2 {\nentry:\n %0 = mov 0 : u64\n%1 = call make([sret arg 0] %0) : u64\nreturn\n}"
         "function @branch() -> unit vars 1 {\nentry:\n %0 = call make([sret arg 0] 0) : u64\nreturn\n}"
         "function @branch() -> unit vars 1 {\nentry:\n %0 = mov 0 : i64\n%0 = mov 1 : i64\nreturn\n}"
@@ -93220,7 +93356,7 @@ return
         "function @branch() -> unit vars 2 {\nentry:\n %0 = mov %1 : i64\n%0 = mov 1 : i64\nreturn\n}"
         "function @branch() -> unit vars 2 {\nentry:\n %1 = addr_of %0 storage -1 : i64\nreturn %2\n}"
         "function @branch(output=%0:u64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 24 output SretValue result u64 params (u64) source (-> SretValue) {\nentry:\n %1 = mov %2 : i64\nreturn 0\n}"
-        "function @branch() -> unit vars 7 {\nentry:\n %6 = load &@make : i64\n%0 = call_c* %6() : u64\nreturn\n}")]
+        "function @branch() -> unit vars 7 {\nentry:\n %6 = load &@make : i64\n%0 = call_c* %6() : (-> u64)\nreturn\n}")]
     [expected : (Array String 20)
       (array
         "Ok"
@@ -93306,10 +93442,10 @@ return
         "function @term() -> unit vars 1 {\nentry:\n%0 = mov 1 : i64\njump exit\n%0 = mov 2 : i64\nexit:\nreturn\n}"
         "function @term() -> unit vars 1 {\nentry:\n%0 = call stop() : never\nreturn\n}"
         "function @term(cb=%0:(-> never)) -> unit vars 2 {\nentry:\n%1 = call* %0() : never\nreturn\n}"
-        "function @term(cb=%0:(CFunc non-null (-> never))) -> unit vars 2 {\nentry:\n%1 = call_c* %0() : never\nreturn\n}"
+        "function @term(cb=%0:(CFunc non-null (-> never))) -> unit vars 2 {\nentry:\n%1 = call_c* %0() : (-> never)\nreturn\n}"
         "function @term() -> unit vars 1 {\nentry:\n%0 = call stop() : never\n}"
         "function @term(cb=%0:(-> never)) -> unit vars 2 {\nentry:\n%1 = call* %0() : never\n}"
-        "function @term(cb=%0:(CFunc non-null (-> never))) -> unit vars 2 {\nentry:\n%1 = call_c* %0() : never\n}"
+        "function @term(cb=%0:(CFunc non-null (-> never))) -> unit vars 2 {\nentry:\n%1 = call_c* %0() : (-> never)\n}"
         "function @term() -> unit vars 1 {\nentry:\n%0 = call resume() : unit\nreturn\n}"
         "function @term(c=%0:bool) -> unit vars 1 {\nentry:\nbranch %0, next, exit\nnext:\nexit:\nreturn\n}"
         "function @term() -> unit vars 0 {\nentry:\nreturn\nnext:\n}"
@@ -93471,7 +93607,7 @@ return
       (array
         "function @make(output=%0:u64) -> u64 vars 1 abi return-storage internal-leading arg 0 bytes 24 output SretValue result u64 params (u64) source (-> SretValue) {\nentry:\nreturn %0\n}\nfunction @proof() -> unit vars 5 {\nentry:\n%3 = addr_of %2 storage 3 : SretValue\n%4 = call make([sret arg 0] %3, 0) : u64\nreturn\n}"
         "function @proof(cb=%0:(CFunc non-null (-> SretValue))) -> unit vars 4 {\nentry:\n%2 = addr_of %1 storage 1 : i64\n%3 = call* %0([sret arg 0] %2) : u64\nreturn\n}"
-        "function @proof(cb=%0:u64) -> unit vars 4 {\nentry:\n%2 = addr_of %1 storage 1 : i64\n%3 = call_c* %0([sret arg 0] %2) : u64\nreturn\n}")]
+        "function @proof(cb=%0:u64) -> unit vars 4 {\nentry:\n%2 = addr_of %1 storage 1 : i64\n%3 = call_c* %0([sret arg 0] %2) : (-> u64 u64)\nreturn\n}")]
     [expected : (Array String 3)
       (array
         "function @proof: block entry instruction 1: optimizer verify: sret physical argument count differs from callee ABI"
@@ -93504,7 +93640,7 @@ return
       (array
         "function @make(output=%0:u64) -> u64 vars 1 abi return-storage internal-leading arg 0 bytes 24 output SretValue result u64 params (u64) source (-> SretValue) {\nentry:\nreturn %0\n}\nfunction @proof(p=%0:u64, cb=%1:u64) -> unit vars 4 {\nentry:\n%2 = mov 0 : i64\n%2 = mov 1 : i64\n%3 = call make([sret arg 0] %0) : u64\nreturn\n}"
         "function @proof(p=%0:u64, cb=%1:u64) -> unit vars 4 {\nentry:\n%2 = mov 0 : i64\n%2 = mov 1 : i64\n%3 = call* %1([sret arg 0] %0) : u64\nreturn\n}"
-        "function @proof(p=%0:u64, cb=%1:u64) -> unit vars 4 {\nentry:\n%2 = mov 0 : i64\n%2 = mov 1 : i64\n%3 = call_c* %1([sret arg 0] %0) : u64\nreturn\n}")]
+        "function @proof(p=%0:u64, cb=%1:u64) -> unit vars 4 {\nentry:\n%2 = mov 0 : i64\n%2 = mov 1 : i64\n%3 = call_c* %1([sret arg 0] %0) : (-> u64 u64)\nreturn\n}")]
     (for [i (iterator.range 0 (array-length cases))]
       (let
         [program
@@ -104601,7 +104737,7 @@ i0.cont:
                 9
                 (opt-reach-test-value only 2)
                 (opt-reach-test-two only)
-                (I64))
+                (ir.ir-type-pack (I64)))
               (ir.ir-tail-call-indirect
                 (opt-reach-test-value only 2)
                 (opt-reach-test-two only)
@@ -104619,7 +104755,8 @@ i0.cont:
                 (One (opt-reach-test-value only 1))
                 (ir.CompilerIrCAbiReturnSlotSeq
                   (__tl_make-array ir.CompilerIrCAbiReturnSlot 0)
-                  0))
+                  0)
+                (ir.ir-type-pack (Unit)))
               (ir.ir-instr-select
                 9
                 (opt-reach-test-value only 0)

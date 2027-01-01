@@ -195,7 +195,7 @@
     [(Ok _ _) unit]
     [(Err _ _) (io.panic "macro source rejected")])
   (when
-    (!= tc.tc-type-walk-job job.address)
+    (!= (deref tc.tc-worker).type-walk-job job.address)
     (io.panic "binding not restored after a macro expansion"))
   (canon-eq-expect-no-table "a macro check")
   (match (compiler-check-source
@@ -205,7 +205,7 @@
     [(Ok _ _) (io.panic "failing macro source checked")]
     [(Err _ _) unit])
   (when
-    (!= tc.tc-type-walk-job job.address)
+    (!= (deref tc.tc-worker).type-walk-job job.address)
     (io.panic "binding not restored after a failing macro expansion")))
 
 ;; A file-state reset releases the job's table; the next use allocates a
@@ -238,7 +238,9 @@
       (canon-eq-raw-dag 4 ast.AstType.I64))
     (tc.tc-type-walk-restore! inner)
     (tc.tc-type-walk-table-release! job-b)
-    (when (!= tc.tc-type-walk-job job.address) (io.panic "job A binding lost"))
+    (when
+      (!= (deref tc.tc-worker).type-walk-job job.address)
+      (io.panic "job A binding lost"))
     (when (!= (tc.tc-type-walk-table) address-a) (io.panic "job A table lost"))))
 
 ;; A check's job keeps no type-walk table once the check returns, even a
@@ -276,7 +278,7 @@
     [(Ok _ _) (io.panic "failing source checked")]
     [(Err _ _) unit])
   (when
-    (!= tc.tc-type-walk-job job.address)
+    (!= (deref tc.tc-worker).type-walk-job job.address)
     (io.panic "binding not restored after a failing check"))
   (canon-eq-expect-no-table "a failing check"))
 

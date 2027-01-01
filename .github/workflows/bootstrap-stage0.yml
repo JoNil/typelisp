@@ -305,8 +305,11 @@ jobs:
             if grep -Eq 'HTTP 4[0-9]{2}' "$err_file"; then
               return 1
             fi
+            if ! grep -q '[^[:space:]]' "$err_file"; then
+              return 0
+            fi
             grep -Eiq \
-              'EOF$|unexpected EOF|connection reset by peer|connection refused|i/o timeout|TLS handshake timeout|timeout awaiting response headers|context deadline exceeded|temporary failure in name resolution' \
+              'unexpected end of JSON input|parse error|empty GitHub API reply|EOF$|unexpected EOF|connection reset by peer|connection refused|i/o timeout|TLS handshake timeout|timeout awaiting response headers|context deadline exceeded|temporary failure in name resolution' \
               "$err_file"
           }
 
@@ -330,11 +333,27 @@ jobs:
             local err_file="$3"
             local page_json ids count
             : > "$err_file"
-            page_json=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100&page=1" 2>"$err_file") || return 2
-            ids=$(printf '%s' "$page_json" |
+            if ! page_json=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100&page=1" 2>"$err_file"); then
+              if ! grep -q '[^[:space:]]' "$err_file"; then
+                echo "empty GitHub API reply while resolving draft release $target_tag" > "$err_file"
+              fi
+              return 2
+            fi
+            case "$page_json" in
+              *[![:space:]]*) ;;
+              *)
+                echo "empty GitHub API reply while resolving draft release $target_tag" > "$err_file"
+                return 2
+                ;;
+            esac
+            if ! ids=$(printf '%s' "$page_json" |
               jq -r --arg tag "$target_tag" --arg url "$target_url" '
                 .[] | select(.tag_name == $tag and .draft == true and ($url == "" or .html_url == $url)) | .id
-              ') || return 1
+              ' 2>"$err_file"); then
+              cat "$err_file" >&2
+              echo "unexpected end of JSON input" > "$err_file"
+              return 2
+            fi
             if [ -z "$ids" ]; then
               return 1
             fi
@@ -404,6 +423,10 @@ jobs:
                 cat "$create_err" >&2
               fi
               draft_url=$(printf '%s\n' "$draft_url" | tail -n 1 | tr -d '\r')
+              case "$draft_url" in
+                https://*) ;;
+                *) draft_url="" ;;
+              esac
               lookup_attempt=1
               lookup_max=5
               while [ "$lookup_attempt" -le "$lookup_max" ]; do

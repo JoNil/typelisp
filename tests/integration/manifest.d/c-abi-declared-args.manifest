@@ -1,0 +1,4 @@
+# A C call places its arguments by the callee's declared parameters.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c_abi_declared_args|all|0,1,2|tests/integration/c_abi_declared_args.tl|42|-|-|benchmarks/c_abi_declared_args/baseline.c|-

@@ -100,7 +100,7 @@
           (+ position 1))))))
 
 (define (compiler-backend-extern-call-info-fixed-count [info : i64]) : i64
-  (- (/ info 4) 1))
+  (- (/ info 2) 1))
 
 ;; None for a runtime helper, which takes integer words.
 (define (compiler-backend-call-param-types-index
@@ -133,7 +133,7 @@
     [stack-idx : i64 (array-ref banks 3)]
     [is-float : bool (be_operand.compiler-backend-float-type? ty)]
     [private-memory-size : i64
-      (be_facts.compiler-backend-abi-memory-size-ref type-segment-bases ty)]
+      (compiler_ir_types.compiler-ir-abi-memory-size type-segment-bases ty)]
     (cond
       [(and
         (be_state.compiler-backend-target-sysv-aggregates? target convention)

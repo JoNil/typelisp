@@ -1,0 +1,224 @@
+# Portable Linux + Windows LSP regression tests for silent library edits:
+# - equal-size macro->function & barred->barrel swaps (completion-first and rename-first)
+# - workspace/symbol and tl/projectSearch freshness after silent edits
+# - failed-analysis observed disk-input retention (arity repair under E0103)
+# - optional .tlsd dictionary creation/removal
+# - silent workspace file deletion + return vs present-unreadable refusal
+do none
+target -
+opt -
+
+case lsp-silent-swap-completion-and-rename-orders
+file main.tl
+(import lib)
+(define (main) : i64 (lib.bar))
+end-file
+file other.tl
+(import lib.*)
+(define (main) : i64 (bar))
+end-file
+file lib.tl
+(module lib)
+(defmacro (bar) : i64 `42)
+(define (barred) : i64 42)
+(test one (if (= (bar) 42) unit unit))
+end-file
+file lib-swapped.src
+(module lib)
+  (define (bar) : i64 42) 
+(define (barrel) : i64 42)
+(test one (if (= (bar) 42) unit unit))
+end-file
+file run-session.sh
+set -eu
+compiler=$1
+dir=$2
+root=$3
+out=$4
+order=$5
+
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+
+wait_for() {
+  needle=$1
+  i=0
+  while [ "$i" -lt 400 ]; do
+    if [ -f "$out" ] && grep -Fq "$needle" "$out"; then
+      return 0
+    fi
+    sleep 0.05
+    i=$((i + 1))
+  done
+  printf 'timed out waiting for %s\n' "$needle" >&2
+  return 1
+}
+
+feed() {
+  frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+  wait_for '"id":1,'
+  frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import lib)\\n(define (main) : i64 (lib.bar))\\n\"}}}"
+  frame "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+  wait_for '"id":2,'
+  cp "$dir/lib-swapped.src" "$dir/lib.tl"
+  if [ "$order" = "completion-first" ]; then
+    frame "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":29}}}"
+    wait_for '"id":10,'
+    frame "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":26},\"newName\":\"newn\"}}"
+    wait_for '"id":11,'
+    frame "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":26},\"context\":{\"includeDeclaration\":true}}}"
+    wait_for '"id":12,'
+    frame '{"jsonrpc":"2.0","id":13,"method":"workspace/symbol","params":{"query":"barr"}}'
+    wait_for '"id":13,'
+    frame '{"jsonrpc":"2.0","id":14,"method":"tl/projectSearch","params":{"name":"barrel"}}'
+    wait_for '"id":14,'
+  else
+    frame "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":26},\"newName\":\"newn\"}}"
+    wait_for '"id":11,'
+    frame "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":29}}}"
+    wait_for '"id":10,'
+    frame "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":26},\"context\":{\"includeDeclaration\":true}}}"
+    wait_for '"id":12,'
+    frame '{"jsonrpc":"2.0","id":13,"method":"workspace/symbol","params":{"query":"barr"}}'
+    wait_for '"id":13,'
+  fi
+  frame '{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}'
+  wait_for '"id":99,'
+  frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+}
+
+: > "$out"
+feed | "$compiler" lsp >> "$out"
+cat "$out"
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+step completion-first
+exec bash "{{dir}}/run-session.sh" "{{compiler}}" "{{dir}}" "{{root-uri}}" "{{dir}}/comp-first.out" completion-first
+stderr empty
+stdout contains "id":10,"result":{"isIncomplete":false,"items":[{"label":"bar","kind":3,"detail":"function from lib"
+stdout contains "label":"barrel","kind":3,"detail":"function from lib"
+stdout not-contains "barred"
+stdout contains "id":11,"result":{"documentChanges":
+stdout contains /other.tl"
+stdout contains "id":13,"result":[{"name":"barrel"
+stdout contains "id":14,"result":{"success":true,"results":[{"uri":"{{root-uri}}/lib.tl","name":"barrel"}]}
+step rename-first
+sh printf '(module lib)\n(defmacro (bar) : i64 `42)\n(define (barred) : i64 42)\n(test one (if (= (bar) 42) unit unit))\n' > "{{dir}}/lib.tl"
+exec bash "{{dir}}/run-session.sh" "{{compiler}}" "{{dir}}" "{{root-uri}}" "{{dir}}/rename-first.out" rename-first
+stderr empty
+stdout contains "id":11,"result":{"documentChanges":
+stdout contains /other.tl"
+stdout contains "id":10,"result":{"isIncomplete":false,"items":[{"label":"bar","kind":3,"detail":"function from lib"
+stdout contains "label":"barrel","kind":3,"detail":"function from lib"
+stdout not-contains "barred"
+stdout contains "id":13,"result":[{"name":"barrel"
+
+case lsp-silent-arity-repair-tlsd-and-absent-unreadable
+file main.tl
+(import lib.*)
+(define (main) : i64 (bar))
+(define (x) : i64 )
+end-file
+file lib.tl
+(module lib)
+(include-str-lzss resource "data.tl")
+(defmacro (bar) : i64 `42)
+end-file
+file data.tl
+(define (payload) : i64 42)
+end-file
+file helper.tl
+(module helper)
+(define (id) : i64 99)
+end-file
+file run-edge.sh
+set -eu
+compiler=$1
+dir=$2
+root=$3
+out=$4
+
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+
+wait_for() {
+  needle=$1
+  i=0
+  while [ "$i" -lt 400 ]; do
+    if [ -f "$out" ] && grep -Fq "$needle" "$out"; then
+      return 0
+    fi
+    sleep 0.05
+    i=$((i + 1))
+  done
+  printf 'timed out waiting for %s\n' "$needle" >&2
+  return 1
+}
+
+feed() {
+  frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+  wait_for '"id":1,'
+  frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+  # 1. Partial importer with arity break and repair.
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import lib.*)\\n(define (main) : i64 (bar))\\n(define (x) : i64 )\\n\"}}}"
+  frame "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+  wait_for '"id":10,'
+  printf '(module lib)\n(include-str-lzss resource "data.tl")\n(defmacro (bar [x : i64]) : i64 `42)\n' > "$dir/lib.tl"
+  frame "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+  wait_for '"id":11,'
+  printf '(module lib)\n(include-str-lzss resource "data.tl")\n(define (bar) : i64 42)\n' > "$dir/lib.tl"
+  frame "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+  wait_for '"id":12,'
+  frame "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":22}}}"
+  wait_for '"id":13,'
+  # Fix main.tl syntax so rename/references work.
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"version\":2},\"contentChanges\":[{\"text\":\"(import lib.*)\\n(define (main) : i64 (bar))\\n\"}]}}"
+  frame "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+  wait_for '"id":20,'
+  # 2. Optional .tlsd dictionary appearing as directory triggers E0302 and removal recovers.
+  mkdir "$dir/lib.tlsd"
+  frame "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+  wait_for '"id":21,'
+  rmdir "$dir/lib.tlsd"
+  frame "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+  wait_for '"id":22,'
+  # 3. Warm semantic cache, then silently delete helper.tl -> references stay complete.
+  frame "{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":22},\"context\":{\"includeDeclaration\":true}}}"
+  wait_for '"id":30,'
+  rm "$dir/helper.tl"
+  frame "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":22},\"context\":{\"includeDeclaration\":true}}}"
+  wait_for '"id":31,'
+  # 4. Replace helper.tl with a directory (present-unreadable) -> references refuse (-32803).
+  mkdir "$dir/helper.tl"
+  frame "{\"jsonrpc\":\"2.0\",\"id\":32,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":22},\"context\":{\"includeDeclaration\":true}}}"
+  wait_for '"id":32,'
+  # 5. Restore helper.tl as a valid file -> references succeed again.
+  rmdir "$dir/helper.tl"
+  printf '(module helper)\n(define (id) : i64 99)\n' > "$dir/helper.tl"
+  frame "{\"jsonrpc\":\"2.0\",\"id\":33,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":22},\"context\":{\"includeDeclaration\":true}}}"
+  wait_for '"id":33,'
+  frame '{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}'
+  wait_for '"id":99,'
+  frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+}
+
+: > "$out"
+feed | "$compiler" lsp >> "$out"
+cat "$out"
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+exec bash "{{dir}}/run-edge.sh" "{{compiler}}" "{{dir}}" "{{root-uri}}" "{{dir}}/edge.out"
+stderr empty
+stdout contains "id":11,"result":{"success":false,"error":"macro call has too few arguments"}
+stdout contains "id":12,"result":{"success":false,"error":"parse: malformed function definition"}
+stdout contains "id":13,"result":{"uri":"{{root-uri}}/lib.tl"
+stdout contains "id":20,"result":{"success":true}
+stdout contains "id":21,"result":{"success":false
+stdout contains "id":22,"result":{"success":true}
+stdout contains "id":30,"result":[
+stdout contains "id":31,"result":[
+stdout contains "id":32,"error":{"code":-32803
+stdout contains "id":33,"result":[

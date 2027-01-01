@@ -9,9 +9,10 @@
 (import stdlib.string)
 (import stdlib.test)
 
-;; Every function goes to the object, the executable tail to its text.
+;; Every function goes to the object, and so do the entry of the executable and
+;; the three typed thread functions of the runtime.
 (test
-  backend-mir-sink-keeps-tail-text
+  backend-mir-sink-takes-program-entry
   (builtins.compiler-builtin-initialize-for-parse!)
   (let
     [bs
@@ -57,9 +58,10 @@ entry:
       [(Ok u)
         (test.assert-true
           (and
-            (= u.fn-units.len 2)
+            (= u.fn-units.len 6)
+            (string.eq (& (array-ref u.fn-units.slots 0).symbol) "_tl_start")
             (not (string.contains (& u.legacy-asm) "_tl_direct:"))
-            (string.contains (& u.legacy-asm) "_tl_start:")
-            (string.contains (& u.legacy-asm) "    call main\n"))
-          "the executable tail calls main alongside a direct MIR leaf")]
+            (not (string.contains (& u.legacy-asm) "_tl_start:"))
+            (not (string.contains (& u.legacy-asm) "    call main\n")))
+          "the entry comes first, before main and a direct MIR leaf")]
       [(Err _) (test.assert-true false "mixed MIR emission failed")])))

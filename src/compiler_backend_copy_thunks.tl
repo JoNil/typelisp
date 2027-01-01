@@ -334,6 +334,8 @@
       0
       0
       0)
+    (set! b.local? true)
+    (set! b.keep-shape? true)
     (mir_obj.mir-fn-builder-commit!
       sink
       (& (str_cat.str-cat "tl_copy_chunks_" (string.int->string index)))
@@ -343,7 +345,8 @@
       (& b))))
 
 ;; Commit the emission's thunks, in registration order. They have no debug
-;; function: no `.cfi`, `.loc` or backtrace row describes a thunk.
+;; function: under `--debug` an ELF thunk has only a line-0 row, without
+;; `.cfi` or a backtrace row.
 (define (compiler-backend-commit-copy-thunks!
   [state : be_state.CompilerBackendState]) : unit
   (let

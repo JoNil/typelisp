@@ -10,7 +10,8 @@
 ;; skipped. A line ending in `:` starts a block. Names are resolved the way the
 ;; hand-built fixtures resolve them: labels through `compiler-ir-label`,
 ;; symbols through `compiler-ir-test-symbol`, and nominal types through the
-;; intern pool. Types are rebuilt with the `ast-ty-*` constructors.
+;; intern pool, except the `__tl_internal_abi_` ones, which are the IR's own.
+;; Types are rebuilt with the `ast-ty-*` constructors.
 ;;
 ;; Where the renderer drops information, the reader picks the common case: a
 ;; shift's count type is its operand type, `branch` and `switch` read back as
@@ -223,6 +224,8 @@
     [(string.eq name "never") (Never)]
     [(string.eq name "Expr") (Expr)]
     [(string.eq name "ExprList") (ExprList)]
+    [(string.is-string-prefix-at name "__tl_internal_abi_" 0)
+      (Struct (ir.compiler-ir-symbol (string.copy name)))]
     [else (Struct (ci.intern (string.copy name)))]))
 
 (define (ir-text-type-id! [cur : (&mut cur IrTextCursor)]) : i64
@@ -927,7 +930,7 @@
               (if (ir-text-accept! cur "abi")
                 (ir-text-type! cur)
                 (Unit)))
-            (ir.ir-instr-call-indirect-c dst callee args ty)))]
+            (ir.ir-instr-call-indirect-c dst callee args (ir.ir-type-pack ty))))]
       [(string.eq op "phi")
         (let
           [inputs : ir.CompilerIrPhiInputSeq (ir-text-phi-inputs! cur)]
@@ -1073,7 +1076,10 @@
               base
               callee
               args
-              (ir-text-c-abi-slots! cur)))))]
+              (ir-text-c-abi-slots! cur)
+              (begin
+                (ir-text-expect! cur "abi")
+                (ir.ir-type-pack (ir-text-type! cur)))))))]
     [(string.eq op "tailcall")
       (let
         [name : i64 (ir-text-callee-symbol! cur)]
@@ -1530,9 +1536,9 @@
   %35 = syscall(60, %1)
   %36 = call ir_text_helper(%1, &@ir_text_g, fn@ir_text_helper) : i64
   %37 = call* %36() : unit abi (->  unit)
-  %38 = call_c* %36(true, false, unit, float-bits:4607182418800017408) : f64
+  %38 = call_c* %36(true, false, unit, float-bits:4607182418800017408) : (-> bool bool unit f64 f64)
   call_c_store ir_text_helper(%1) -> %3 [i64@0, f64@8]
-  call_c_store* %36([sret arg 0] %3, %1) -> %3 [i64@0]
+  call_c_store* %36([sret arg 0] %3, %1) -> %3 [i64@0] abi (-> u64 i64 unit)
   store @ir_text_g, &@ir_text_g : (__tl_dyn-array i64)
   %39 = phi [%1, entry], [%8, loop] : i64
   %40 = pack [%1, %5] : (Tuple i64 bool)

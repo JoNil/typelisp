@@ -1,5 +1,6 @@
-# AVX2 upper-state hygiene (gate stage2-regalloc-backend-asm-shape-gates). A
-# function that may write a 256-bit register clears the upper halves with
+# AVX2 and AVX-512 upper-state hygiene (gate
+# stage2-regalloc-backend-asm-shape-gates). A function that may write a 256-bit
+# or 512-bit register has no legacy SSE instruction and clears the upper halves with
 # `vzeroupper` before every returning call and before every `ret`, so legacy-SSE
 # code it returns or calls into (the scalar float backend, C code) carries no
 # false dependency on them. The one exception is a private SPMD helper whose
@@ -17,11 +18,12 @@ file vz.tl
 (define (heavy [x : f64]) : f64
   (+ (+ (+ (+ (+ (+ (+ x 1.0) 2.0) 3.0) 4.0) 5.0) 6.0) 7.0))
 
-;; Writes 256-bit registers, calls the helper, then calls C and returns.
+;; Writes 256-bit registers, calls the helper, then calls C and returns. The loop names its
+;; lane, or it would take in the helper's code.
 (define (scale [xs : (&mut xs (__tl_dyn-array f64))] [n : i64]) : f64
   (foreach
     ([i : i64 0 n])
-    (set! (array-ref xs i) (heavy (array-ref xs i))))
+    (let [_ (program-index)] (set! (array-ref xs i) (heavy (array-ref xs i)))))
   (+ (let [x : f64 (array-ref xs 0)] (unsafe (observe x))) 1.0))
 
 ;; Scalar float code only.
@@ -167,6 +169,17 @@ after ^_tl_vz_scale:$
 next-line ^[[:space:]]+push
 after ^[[:space:]]+vzeroupper$
 next-line ^[[:space:]]+call _tl___tl_spmd_ret_varying___tl_lambda_vz_scale_0$
+
+# Between those calls every instruction on an XMM register has its VEX form.
+case no-legacy-sse-beside-wide-vectors
+source {{work}}/vz.tl
+target linux-x86_64 windows-x86_64
+opt 0 2
+mode avx2 avx512
+in fn _tl_vz_scale
+count >= 1 ^[[:space:]]+vaddsd
+count >= 3 ^[[:space:]]+vzeroupper$
+count = 0 ^[[:space:]]+[a-uw-z][a-z0-9]*[[:space:]].*%xmm
 
 # The helper's varying result is live in %ymm0 at its `ret`.
 case vzeroupper-avx2-varying-return-keeps-ymm0

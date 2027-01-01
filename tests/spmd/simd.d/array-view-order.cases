@@ -1,7 +1,7 @@
-# A `foreach` packs the views of its fixed arrays in the order the body first
-# uses them (#12834, #12452). They came out in the order of the names' intern
-# ids, so a function or a path loaded before changed the assembly. Each array
-# has its own length, which is the bound its loop limit is compared with.
+# A `foreach` compares its limit with the lengths of its fixed arrays in the order
+# the body accesses them (#12834, #12452). They came in the order of the names'
+# intern ids, so a function or a path loaded before changed the assembly. Each
+# array has its own length.
 target -
 opt 0
 mode sse2 avx2 avx512
@@ -75,17 +75,17 @@ case array-view-order-alone
 source {{work}}/view_alone.tl
 do compile
 in fn _tl_view_alone_fill
-order $36, || $33, || $31, || $35, || $32, || $34,
+order $33, || $31, || $35, || $32, || $34, || $36,
 
 case array-view-order-after
 source {{work}}/view_after.tl
 do compile
 in fn _tl_view_after_fill
-order $36, || $33, || $31, || $35, || $32, || $34,
+order $33, || $31, || $35, || $32, || $34, || $36,
 
 case array-view-order-other
 source {{work}}/view_other.tl
 do compile
 in fn _tl_view_other_fill
-order $36, || $33, || $31, || $35, || $32, || $34,
+order $33, || $31, || $35, || $32, || $34, || $36,
 

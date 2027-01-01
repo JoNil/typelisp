@@ -2,6 +2,7 @@
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.vector)
+(import compiler_load)
 (import compiler_semantic_index)
 (import cli_option_core)
 (import lint_result_core)
@@ -62,11 +63,19 @@
   (LspLintCacheInvalid)
   (LspLintCacheReady lint_result_core.LintResult LspLintIdentity))
 
-;; Ordered URI set used by diagnostic publication. `len` is a persistent
-;; snapshot boundary: later appends may share spare slots, while growth copies
-;; into a larger buffer and leaves older snapshots intact.
+;; One external URI diagnostic payload owned by an open document. Retaining the
+;; serialized `publishDiagnostics` notification lets another open document
+;; restore its exact diagnostics when a sibling closes or stops reporting them.
+(defstruct LspDiagnosticUriEntry
+  (uri String)
+  (path String)
+  (payload String))
+
+;; Ordered external diagnostic set owned by an open document. `len` is a
+;; persistent snapshot boundary: later appends may share spare slots, while
+;; growth copies into a larger buffer and leaves older snapshots intact.
 (defstruct LspDiagnosticUris
-  (slots (__tl_dyn-array String))
+  (slots (__tl_dyn-array LspDiagnosticUriEntry))
   (len i64))
 
 (defstruct LspSemanticSnapshot
@@ -85,6 +94,7 @@
   ;; not be the target of a versioned WorkspaceEdit.
   (version i64)
   (diagnostic-uris LspDiagnosticUris)
+  (disk-inputs compiler_load.CompilerLoadDiskInputs)
   (decls lsp_decl_vec.Vec)
   (decls-valid bool)
   (outline String)
@@ -111,6 +121,7 @@
   (module String)
   (explicit-module bool)
   (overlay bool)
+  (absent bool)
   (decls lsp_decl_vec.Vec))
 
 ;; Hand-grown dense collections avoid two generated vector-family

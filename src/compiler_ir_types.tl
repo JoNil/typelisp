@@ -1264,7 +1264,9 @@
   (dst i64)
   (callee CompilerIrValue)
   (args CompilerIrCallArgs)
-  (ty ast.AstType))
+  ;; The physical C signature: its parameters place the arguments, and its result
+  ;; is what the call defines.
+  (signature CompilerIrType))
 
 (defstruct CompilerIrInstrCallCAbiStoreResultPayload
   (base CompilerIrValue)
@@ -1276,7 +1278,8 @@
   (base CompilerIrValue)
   (callee CompilerIrValue)
   (args CompilerIrCallArgs)
-  (slots CompilerIrCAbiReturnSlotSeq))
+  (slots CompilerIrCAbiReturnSlotSeq)
+  (signature CompilerIrType))
 
 ;; The imported descriptor owns a snapshot of the selected, checked TLCI row;
 ;; none of its fields is a mapped-image address or loader registry handle.
@@ -1797,8 +1800,13 @@
   [dst : i64]
   [callee : CompilerIrValue]
   [args : CompilerIrCallArgs]
-  [ty : ast.AstType]) : CompilerIrInstr
-  (CallIndirectC (box (CompilerIrInstrCallIndirectCPayload dst callee args ty))))
+  [signature : CompilerIrType]) : CompilerIrInstr
+  (CallIndirectC
+    (box (CompilerIrInstrCallIndirectCPayload dst callee args signature))))
+
+(define (compiler-ir-c-call-result
+  [payload : (& CompilerIrInstrCallIndirectCPayload)]) : ast.AstType
+  (compiler-ir-signature-result (ir-type-unpack (deref (& payload.signature)))))
 
 (define (compiler-ir-descriptor-pair-handle-type
   [kind : CompilerIrDescriptorPairKind]) : ast.AstType
@@ -1968,10 +1976,16 @@
   [base : CompilerIrValue]
   [callee : CompilerIrValue]
   [args : CompilerIrCallArgs]
-  [slots : CompilerIrCAbiReturnSlotSeq]) : CompilerIrInstr
+  [slots : CompilerIrCAbiReturnSlotSeq]
+  [signature : CompilerIrType]) : CompilerIrInstr
   (CallIndirectCAbiStoreResult
     (box
-      (CompilerIrInstrCallIndirectCAbiStoreResultPayload base callee args slots))))
+      (CompilerIrInstrCallIndirectCAbiStoreResultPayload
+        base
+        callee
+        args
+        slots
+        signature))))
 
 (define (compiler-ir-spmd-call-arg-seq-empty) : CompilerIrSpmdCallArgSeq
   (CompilerIrSpmdCallArgSeq (__tl_make-array CompilerIrSpmdCallArg 0) 0))
@@ -2352,7 +2366,7 @@
          (Call _ _ _ ty))
       (Some (ir-type-unpack ty))]
     [(CallIndirect payload) (Some (deref (& payload.ty)))]
-    [(CallIndirectC payload) (Some (deref (& payload.ty)))]
+    [(CallIndirectC payload) (Some (compiler-ir-c-call-result payload))]
     [(BinOp _ op _ _ ty)
       (Some (compiler-ir-binop-result-type (& op) (ir-type-unpack ty)))]
     [(MaskReduce _ _ _ _) (Some (Bool))]
@@ -3000,12 +3014,12 @@
           (compiler-ir-map-field ty ,@type-tail)
           (compiler-ir-map-field signature ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.CallIndirectC
-          (box (fields dst callee args ty)))
+          (box (fields dst callee args signature)))
         (ir-instr-call-indirect-c
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,address callee ,@use-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
-          (compiler-ir-map-field ty ,@type-tail))]
+          (compiler-ir-map-ir-type signature ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult
           (box (fields base name args slots)))
         (ir-instr-call-cabi-store-result
@@ -3014,12 +3028,13 @@
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-c-abi-slots slots ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.CallIndirectCAbiStoreResult
-          (box (fields base callee args slots)))
+          (box (fields base callee args slots signature)))
         (ir-instr-call-indirect-cabi-store-result
           (compiler-ir-map-use value ,address base ,@use-tail)
           (compiler-ir-map-use value ,address callee ,@use-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
-          (compiler-ir-map-c-abi-slots slots ,@type-tail))]
+          (compiler-ir-map-c-abi-slots slots ,@type-tail)
+          (compiler-ir-map-ir-type signature ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.SpmdCall
           (box (fields callee backend lanes active-mask args result origin)))
         (ir-instr-spmd-call-with-origin
@@ -5325,6 +5340,7 @@
   (name i64)
   (signature ast.AstType)
   (c-abi? bool)
+  (variadic? bool)
   (storage CompilerIrReturnStorage))
 
 (defstruct CompilerIrLane
@@ -5843,6 +5859,7 @@
   (and
     (= left.name right.name)
     (= left.c-abi? right.c-abi?)
+    (= left.variadic? right.variadic?)
     (ast.ast-type-eq-with-seg-bases?
       bases
       (deref (& left.signature))
@@ -5869,45 +5886,44 @@
     [(ast.AstType.CFunc inner _) (ast.ast-type-segment-bases-get bases inner)]
     [_ signature]))
 
-(define (compiler-ir-return-storage-internal-extern-matches?
+;; Whether the declared type of an extern and its return storage describe one
+;; physical signature. The type of a C extern leaves out the hidden pointer and
+;; keeps the source result; that of external data is a source `CFunc`.
+(define (compiler-ir-return-storage-extern-matches?
   [bases : i64]
   [signature : (& ast.AstType)]
   [decl : (& CompilerIrReturnStorageAbi)]) : bool
   (match signature
-    [(ast.AstType.Func phys-params phys-ret-id)
+    [(ast.AstType.CFunc source _)
+      (and
+        (compiler-ir-return-storage-c? decl)
+        (ast.ast-type-eq-with-seg-bases?
+          bases
+          (ast.ast-type-segment-bases-get bases source)
+          (deref (& decl.source-signature))))]
+    [(ast.AstType.Func params ret-id)
       (let
-        [phys-list : ast.AstTypeList
-          (ast.ast-type-list-from-store bases phys-params)]
-        [param-count : i64 (ast.ast-type-list-len (& phys-list))]
-        (if (or
-          (!= param-count (ast.ast-type-list-len (& decl.physical-params)))
-          (not
+        [hidden : i64
+          (if (compiler-ir-return-storage-c? decl)
+            1
+            0)]
+        [listed : ast.AstTypeList (ast.ast-type-list-from-store bases params)]
+        [ret : ast.AstType (ast.ast-type-segment-bases-get bases ret-id)]
+        (and
+          (= (+ listed.len hidden) decl.physical-params.len)
+          (ast.ast-type-eq-with-seg-bases?
+            bases
+            ret
+            (if (= hidden 1)
+              (deref (& decl.output))
+              (deref (& decl.physical-result))))
+          (all? [i (iterator.range 0 listed.len)]
             (ast.ast-type-eq-with-seg-bases?
               bases
-              (ast.ast-type-segment-bases-get bases phys-ret-id)
-              (deref (& decl.physical-result)))))
-          false
-          (let
-            [i : i64 0]
-            (while (< i param-count)
-              (unless
-                (ast.ast-type-eq-with-seg-bases?
-                  bases
-                  (ast.ast-type-segment-bases-get
-                    bases
-                    (ast.ast-type-list-get
-                      (& phys-list)
-                      i
-                      (ast.ast-type-id-fallback)))
-                  (ast.ast-type-segment-bases-get
-                    bases
-                    (ast.ast-type-list-get
-                      (& decl.physical-params)
-                      i
-                      (ast.ast-type-id-fallback))))
-                (return false))
-              (set! i (+ i 1)))
-            true)))]
+              (ast.ast-type-segment-bases-get bases (array-ref listed.slots i))
+              (ast.ast-type-segment-bases-get
+                bases
+                (array-ref decl.physical-params.slots (+ i hidden)))))))]
     [_ false]))
 
 (define (compiler-ir-return-storage-index-claims
@@ -5975,6 +5991,7 @@
                       name
                       (deref (& declaration.source-signature))
                       false
+                      false
                       (CompilerIrReturnStorage.Some
                         (box (clone-compiler-ir-return-storage-abi declaration))))))]
               [_
@@ -5984,6 +6001,7 @@
                   (CompilerIrReturnStorageDeclaration
                     name
                     (ast.AstType.Unit)
+                    false
                     false
                     (CompilerIrReturnStorage.None)))])])
         (set! i (+ i 1))))
@@ -6033,30 +6051,20 @@
                         [(> (string.string-length problem) 0)
                           (set! index.problem problem)
                           (return index)]
-                        [(ast.ast-extern-abi-c? (& abi))
-                          (when
-                            (or
-                              (not (compiler-ir-return-storage-c? decl))
-                              (not
-                                (ast.ast-type-eq-with-seg-bases?
-                                  bases
-                                  (compiler-ir-return-storage-foreign-signature
-                                    bases
-                                    signature)
-                                  (deref (& decl.source-signature)))))
-                            (set!
-                              index.problem
-                              "return-storage differs from foreign declaration"))]
-                        [(or
-                            (compiler-ir-return-storage-c? decl)
-                            (not
-                              (compiler-ir-return-storage-internal-extern-matches?
+                        [(not
+                            (and
+                              (=
+                                (ast.ast-extern-abi-c? (& abi))
+                                (compiler-ir-return-storage-c? decl))
+                              (compiler-ir-return-storage-extern-matches?
                                 bases
                                 (& signature)
                                 decl)))
                           (set!
                             index.problem
-                            "return-storage differs from internal extern declaration")]
+                            (if (ast.ast-extern-abi-c? (& abi))
+                              "return-storage differs from foreign declaration"
+                              "return-storage differs from internal extern declaration"))]
                         [else unit]))])
                 (let
                   [decl-signature : ast.AstType
@@ -6073,6 +6081,7 @@
                       name
                       decl-signature
                       (ast.ast-extern-abi-c? abi)
+                      (ast.ast-extern-abi-c-varargs? abi)
                       (clone-compiler-ir-return-storage storage))))))])
         (set! i (+ i 1))))
     index))
@@ -6106,6 +6115,7 @@
             ;; independently of the live producer's cursor.
             (deref (& item.signature))
             item.c-abi?
+            item.variadic?
             (clone-compiler-ir-return-storage (& item.storage))))
         (set! i (+ i 1))))
     out))
@@ -7548,30 +7558,47 @@
         (set! slot (bit-and (+ slot 1) mask)))))
   true)
 
-;; The block id `label` maps to in `slots`, or -1 when it has none.
+;; The block id `label` maps to in `slots`, or -1 when it has none. The slot of
+;; an out-of-range label has zero high bits, which no packable label looks for.
 (define (compiler-ir-label-id-find
   [slots : (& slots (__tl_dyn-array i64))]
   [labels : (& labels (__tl_dyn-array i64))]
   [label : i64]) : i64
   (when (= (array-length slots) 0) (return -1))
+  (unless
+    (compiler-ir-label-id-packable? label)
+    (return (compiler-ir-label-id-find-wide slots labels label)))
   (let
     [mask : i64 (- (array-length slots) 1)]
     [slot : i64 (compiler-ir-label-id-slot label mask)]
-    [packable? : bool (compiler-ir-label-id-packable? label)]
-    [want-hi : u64
-      (if packable?
-        (cast (+ label 1) : u64)
-        (cast 0 : u64))]
+    [want : u64 (cast (+ label 1) : u64)]
     (while true
       (let
         [entry : u64 (cast (array-ref slots slot) : u64)]
-        (when (= entry (cast 0 : u64)) (return -1))
         (when
-          (= (shr entry 32) want-hi)
-          (let
-            [id : i64
-              (- (cast (bit-and entry (cast 4294967295 : u64)) : i64) 1)]
-            (when (or packable? (= (array-ref labels id) label)) (return id))))
+          (= (shr entry 32) want)
+          (return (- (cast (bit-and entry (cast 4294967295 : u64)) : i64) 1)))
+        (when (= entry (cast 0 : u64)) (return -1))
+        (set! slot (bit-and (+ slot 1) mask)))))
+  -1)
+
+(define (compiler-ir-label-id-find-wide
+  [slots : (& slots (__tl_dyn-array i64))]
+  [labels : (& labels (__tl_dyn-array i64))]
+  [label : i64])
+  (:cold) : i64
+  (let
+    [mask : i64 (- (array-length slots) 1)]
+    [slot : i64 (compiler-ir-label-id-slot label mask)]
+    (while true
+      (let
+        [entry : i64 (array-ref slots slot)]
+        (when (= entry 0) (return -1))
+        (when
+          (and
+            (= (shr (cast entry : u64) 32) (cast 0 : u64))
+            (= (array-ref labels (- entry 1)) label))
+          (return (- entry 1)))
         (set! slot (bit-and (+ slot 1) mask)))))
   -1)
 
@@ -7815,6 +7842,22 @@
       externs.len)
     (set! builder.len externs.len)
     builder))
+
+;; What a call of an extern with `declared` parameters passes. The declared type
+;; leaves out a hidden result pointer of C and the tail of a variadic call.
+(define (compiler-ir-extern-passed-types
+  [type-segment-bases : i64]
+  [declared : ast.AstTypeList]
+  [abi : (& ast.AstExternAbi)]
+  [storage : (& CompilerIrReturnStorage)]) : ast.AstTypeList
+  (match abi
+    [(CVarargsTyped (Tuple passed))
+      (ast.ast-type-list-from-store type-segment-bases passed)]
+    [_
+      (match storage
+        [(Some physical)
+          (ast.ast-type-list-slice (& physical.physical-params) 0)]
+        [(None) declared])]))
 
 (define (compiler-ir-extern-seq-count
   [externs : (& externs CompilerIrExternSeq)]) : i64
@@ -8267,7 +8310,7 @@
         payload.dst
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+        (compiler-ir-clone-packed-type pools (deref (& payload.signature))))]
     [(CallCAbiStoreResult payload)
       (ir-instr-call-cabi-store-result
         (deref (& payload.base))
@@ -8279,7 +8322,8 @@
         (deref (& payload.base))
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (compiler-ir-clone-c-abi-slot-seq pools (& payload.slots)))]
+        (compiler-ir-clone-c-abi-slot-seq pools (& payload.slots))
+        (compiler-ir-clone-packed-type pools (deref (& payload.signature))))]
     [(SpmdCall payload)
       (match payload
         [(fields callee backend lanes active-mask args result origin)
@@ -8877,7 +8921,7 @@
         payload.dst
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (deref (& payload.ty)))]
+        (clone-compiler-ir-type (deref (& payload.signature))))]
     [(CallCAbiStoreResult payload)
       (ir-instr-call-cabi-store-result
         (deref (& payload.base))
@@ -8889,7 +8933,8 @@
         (deref (& payload.base))
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (clone-compiler-ir-c-abi-return-slot-seq (& payload.slots)))]
+        (clone-compiler-ir-c-abi-return-slot-seq (& payload.slots))
+        (clone-compiler-ir-type (deref (& payload.signature))))]
     [(SpmdCall payload)
       (ir-instr-spmd-call-with-origin
         payload.callee
@@ -9060,6 +9105,7 @@
     decl.name
     (deref (& decl.signature))
     decl.c-abi?
+    decl.variadic?
     (clone-compiler-ir-return-storage (& decl.storage))))
 
 (define (clone-compiler-ir-return-storage-index
@@ -9234,6 +9280,12 @@
       [(ci.intern-renderable-id? name-id) (ci.intern-str name-id)]
       [else (str_cat.str-cat "<id:" (string.int->string name-id) ">")])))
 
+;; A transport type of the IR spells what it carries, as a struct's size.
+(define (compiler-ir-nominal-render [name : i64]) : String
+  (if (compiler-ir-symbol-owned? name)
+    (compiler-ir-symbol-text name)
+    (ast.ast-nominal-name-id-display name)))
+
 (define (compiler-ir-type-render
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
@@ -9365,11 +9417,11 @@
           type-segment-bases
           (& (ast.ast-type-segment-bases-get type-segment-bases inner)))
         ")")]
-    [(or (Enum name) (Struct name)) (ast.ast-nominal-name-id-display name)]
+    [(or (Enum name) (Struct name)) (compiler-ir-nominal-render name)]
     [(or (EnumArgs name lifetimes) (StructArgs name lifetimes))
       (compiler-ir-nominal-lifetime-render
         structural-session
-        (ast.ast-nominal-name-id-display name)
+        (compiler-ir-nominal-render name)
         (& (ast.ast-lifetime-list-from-store type-segment-bases lifetimes)))]
     [(Var name) (compiler-ir-syntax-name-render structural-session name)]
     [(VarArgs name lifetimes)
@@ -9539,6 +9591,17 @@
     [(Two _) 2]
     [(Array values) (array-length values)]
     [(Sret sret) (array-length sret.values)]))
+
+(define (compiler-ir-call-arg [args : (& CompilerIrCallArgs)] [index : i64]) : CompilerIrValue
+  (match args
+    [(Nil) (Unit)]
+    [(One value) value]
+    [(Two pair)
+      (if (= index 0)
+        pair.first
+        pair.second)]
+    [(Array values) (array-ref values index)]
+    [(Sret sret) (array-ref sret.values index)]))
 
 (define (compiler-ir-spmd-backend-render [backend : CompilerIrSpmdBackend]) : String
   (match backend
@@ -10266,7 +10329,10 @@
         "("
         (compiler-ir-call-args-render (& p.args))
         ") : "
-        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
+        (ir-type-render
+          structural-session
+          type-segment-bases
+          (deref (& p.signature))))]
     [(CallCAbiStoreResult p)
       (str_cat.str-cat
         "  call_c_store "
@@ -10294,7 +10360,11 @@
           structural-session
           type-segment-bases
           (& p.slots))
-        "]")]
+        "] abi "
+        (ir-type-render
+          structural-session
+          type-segment-bases
+          (deref (& p.signature))))]
     [(TailCall name args ty)
       (compiler-ir-tail-call-render
         structural-session
@@ -10783,45 +10853,33 @@
             externs-sep-buf
             functions)))]))
 
-(defenum CompilerIrEffect
-  (Pure)
-  (MemoryRead)
-  (CpuProbe)
-  (MemoryWrite)
-  (ControlFlow)
-  (Unknown))
+;; Where a write lands.
+(defenum CompilerIrMemLoc
+  ;; The cell of the named global, and nothing else.
+  (Cell i64)
+  ;; The storage a pointer names. A cell only if the program took its address.
+  (Pointer))
 
-(define (compiler-ir-effect-eq? [a : CompilerIrEffect] [b : CompilerIrEffect]) : bool
-  (match a
-    [(Pure)
-      (match b
-        [(Pure) true]
-        [_ false])]
-    [(MemoryRead)
-      (match b
-        [(MemoryRead) true]
-        [_ false])]
-    [(CpuProbe)
-      (match b
-        [(CpuProbe) true]
-        [_ false])]
-    [(MemoryWrite)
-      (match b
-        [(MemoryWrite) true]
-        [_ false])]
-    [(ControlFlow)
-      (match b
-        [(ControlFlow) true]
-        [_ false])]
-    [(Unknown)
-      (match b
-        [(Unknown) true]
-        [_ false])]))
-
-(define (compiler-ir-effect-has-side-effect? [effect : CompilerIrEffect]) : bool
-  (match effect
-    [(or (Pure) (MemoryRead)) false]
-    [(or (CpuProbe) (MemoryWrite) (ControlFlow) (Unknown)) true]))
+;; What one instruction, or one callee, does to memory. This is the only list of
+;; instructions that write: a pass that moves or keeps a read asks here, and adds
+;; only what it knows about the location or the callee.
+(defenum CompilerIrMemAccess
+  ;; Neither reads nor writes, and the next instruction runs. `AddrOf` is one: it
+  ;; writes nothing, but it ends what its object held, so a pass that moves a read
+  ;; of an object down has to stop at it.
+  (None)
+  (Read)
+  (Write CompilerIrMemLoc)
+  ;; Runs code that is not here, which may read and write anything. Who knows the
+  ;; callee can say more.
+  (Call)
+  ;; No access of this thread moves over it, as it may order what other threads see.
+  ;; `cpuid` serializes; a system call may also read and write.
+  (Barrier)
+  ;; Control may leave for good: a check, a jump, a return, a call that never comes
+  ;; back. No later instruction of this activation sees a write, but what runs
+  ;; instead may read all that was written before.
+  (Exit))
 
 ;; Runtime call semantics are keyed by the source-symbol identities installed
 ;; alongside the active interner. Generated or hygienic symbols with identical
@@ -10859,17 +10917,18 @@
       (= name cbi.compiler-builtin-id-tl-div-abort)
       (= name cbi.compiler-builtin-id-tl-shift-abort))))
 
-(define (compiler-ir-direct-call-effect-id [name : i64]) : CompilerIrEffect
+;; What the runtime helper `name` does; `Call` for any other callee.
+(define (compiler-ir-runtime-mem-access [name : i64]) : CompilerIrMemAccess
   (cond
-    [(compiler-ir-runtime-memory-read-id? name) MemoryRead]
-    [(compiler-ir-runtime-memory-write-id? name) MemoryWrite]
-    [(compiler-ir-runtime-control-flow-id? name) ControlFlow]
-    [else Unknown]))
+    [(compiler-ir-runtime-memory-read-id? name) Read]
+    [(compiler-ir-runtime-memory-write-id? name) (Write (Pointer))]
+    [(compiler-ir-runtime-control-flow-id? name) Exit]
+    [else Call]))
 
-;; What an instruction does to memory. A tail call has the effect of its call: the
-;; callee's writes are this function's to its callers. A question about the rest of
-;; this activation has to leave it out itself, because nothing follows it here.
-(define (compiler-ir-instr-effect [instr : (& CompilerIrInstr)]) : CompilerIrEffect
+;; A tail call is a call: the callee's writes are this function's to its callers. A
+;; question about the rest of this activation has to leave it out itself, because
+;; nothing follows it here.
+(define (compiler-ir-instr-mem-access [instr : (& CompilerIrInstr)]) : CompilerIrMemAccess
   (match instr
     [(or (Mov _ _ _) (AddrOf _ _ _ _) (Lend _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _)
@@ -10878,30 +10937,44 @@
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _)
          (FloatMulAdd _) (TailMask _ _ _ _) (VectorConvert _) (Pack _ _ _)
          (Word _ _ _ _))
-      Pure]
+      None]
     [(or (Load _ _ _) (VectorLoad _ _ _ _ _) (PredicatedLoad _) (GatherLoad _)
          (EntryArgc _) (EntryArgv _) (EntryEnvp _))
-      MemoryRead]
-    [(or (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _) (Store _ _ _)
-         (VectorStore _) (PredicatedStore _))
-      MemoryWrite]
-    ;; Selector validation may call the standard nonreturning OOB abort path,
-    ;; but the valid path falls through like an ordinary instruction. Unknown
-    ;; keeps it effectful without classifying it as a CFG terminator.
-    [(or (VectorShuffle _) (Syscall _ _) (CallIndirect _) (CallIndirectC _)
-         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
-         (TailCallIndirect _ _ _))
-      Unknown]
-    [(or (CpuId _ _ _ _) (Xgetbv _ _)) CpuProbe]
+      Read]
+    [(Store name _ _) (Write (Cell name))]
+    [(or (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _) (VectorStore _)
+         (PredicatedStore _))
+      (Write (Pointer))]
     [(or (Call _ name _ _) (TailCall name _ _))
-      (compiler-ir-direct-call-effect-id name)]
-    [(or (BoundsCheck _ _ _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
-         (Return _) (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
-      ControlFlow]))
+      (if (or
+        (compiler-ir-runtime-control-flow-id? name)
+        (compiler-ir-instr-never-returns? instr))
+        Exit
+        Call)]
+    [(or (CallIndirect _) (CallIndirectC _))
+      (if (compiler-ir-instr-never-returns? instr)
+        Exit
+        Call)]
+    [(or (CpuId _ _ _ _) (Xgetbv _ _) (Syscall _ _)) Barrier]
+    [(or (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
+         (TailCallIndirect _ _ _))
+      Call]
+    ;; A shuffle by a selector checks it first.
+    [(or (VectorShuffle _) (BoundsCheck _ _ _) (Jump _) (Branch _ _ _)
+         (TotalEnumBranch _ _ _) (Return _) (Switch _ _ _ _ _)
+         (TotalEnumSwitch _ _ _ _ _))
+      Exit]))
+
+;; Whether memory may differ after `instr` for the rest of this activation, by its own
+;; write or by what it lets this thread see.
+(define (compiler-ir-instr-may-write? [instr : (& CompilerIrInstr)]) : bool
+  (match (compiler-ir-instr-mem-access instr)
+    [(or (Write _) (Call) (Barrier)) true]
+    [(or (None) (Read) (Exit)) false]))
 
 ;; Safe-language faults an instruction can raise. A pass that deletes, skips,
 ;; duplicates, reorders or runs an instruction once has to preserve them. This
-;; is orthogonal to `CompilerIrEffect`: a division is effect-free but can fault.
+;; is orthogonal to `CompilerIrMemAccess`: a division touches no memory but can fault.
 ;; Running out of stack is not a preserved fault, so `AddrOf` is `None` and an
 ;; unused object may be deleted. Both matches below are exhaustive on purpose: a
 ;; new instruction or operator does not compile until it has a fault row.
@@ -11227,6 +11300,7 @@
   (UnsupportedMap)
   (ForeachActive)
   (PrivateHelper)
+  (HelperSize)
   (NotLowered)
   (UnsupportedSource))
 
@@ -11318,6 +11392,7 @@
       [(UnsupportedMap) (UnsupportedMap)]
       [(ForeachActive) (ForeachActive)]
       [(PrivateHelper) (PrivateHelper)]
+      [(HelperSize) (HelperSize)]
       [(NotLowered) (NotLowered)]
       [(UnsupportedSource) (UnsupportedSource)])
     (clone-compiler-source-location (& item.primary))
@@ -12927,6 +13002,63 @@
       (compiler-ir-representation-abi-group-mask-from-name
         (compiler-ir-symbol-text name)))))
 
+;; The bytes of the struct behind an address of the physical type
+;; `__tl_internal_abi_mem_s<bytes>__<key>`, or 0 for any other type.
+(define (compiler-ir-abi-memory-size
+  [type-segment-bases : i64]
+  [ty : (& ast.AstType)]) : i64
+  (let
+    [name : i64
+      (compiler-ir-representation-owned-aggregate-name type-segment-bases ty)]
+    (when (< name 0) (return 0))
+    (let
+      [text : String (compiler-ir-symbol-text name)]
+      [prefix : String "__tl_internal_abi_mem_s"]
+      [at : i64 (string.string-length prefix)]
+      [size : i64 0]
+      (unless (string.is-string-prefix-at text prefix 0) (return 0))
+      (while (and
+        (< at (string.string-length text))
+        (>= (string.string-ref text at) '0')
+        (<= (string.string-ref text at) '9'))
+        (let
+          [digit : i64
+            (- (cast (string.string-ref text at) : i64) (cast '0' : i64))]
+          (when (> size (/ (- 9223372036854775807 digit) 10)) (return 0))
+          (set! size (+ (* size 10) digit))
+          (+= at 1)))
+      (if (and
+        (string.is-string-prefix-at text "__" at)
+        (> (string.string-length text) (+ at 2)))
+        size
+        0))))
+
+;; Which of these parameters of a C call are structs in memory: a bit for each of
+;; the first 63. The allocator prefers registers by it, so a later struct costs
+;; only a worse choice.
+(define (compiler-ir-c-memory-params
+  [type-segment-bases : i64]
+  [params : (& ast.AstTypeList)]) : i64
+  (let
+    [out : i64 0]
+    (for [index
+      (iterator.range
+        0
+        (if (< params.len 63)
+          params.len
+          63))]
+      (when
+        (>
+          (compiler-ir-abi-memory-size
+            type-segment-bases
+            (&
+              (ast.ast-type-segment-bases-get
+                type-segment-bases
+                (array-ref params.slots index))))
+          0)
+        (set! out (bit-or out (shl 1 index)))))
+    out))
+
 (define (compiler-ir-representation-internal-transport?
   [type-segment-bases : i64]
   [ty : (& ast.AstType)]) : bool
@@ -13368,7 +13500,7 @@
         type-segment-bases
         false
         index
-        (& payload.ty))]
+        (& (compiler-ir-c-call-result payload)))]
     [(FloatMulAdd payload)
       (compiler-ir-representation-collect-one-type!
         type-segment-bases
@@ -14156,6 +14288,39 @@
                     "\n"))))))))
     (text_buf.render buf)))
 
+;; Whether `instr` is a call that never comes back, by its result type. Nothing in
+;; this activation runs after it, so nothing here sees what the callee writes. The
+;; callee itself can still read whatever was written before.
+(define (compiler-ir-instr-never-returns? [instr : (& instr CompilerIrInstr)]) : bool
+  (match instr
+    [(Call _ _ _ ty) (ir-type-never? ty)]
+    [(TailCall _ _ (Never)) true]
+    [(CallIndirect payload)
+      (match (& payload.ty)
+        [(ast.AstType.Never) true]
+        [_ false])]
+    [(CallIndirectC payload)
+      (match (compiler-ir-c-call-result payload)
+        [(ast.AstType.Never) true]
+        [_ false])]
+    [_ false]))
+
+;; The late trap block of a TotalEnumSwitch, as the optimizer makes it:
+;; `call tl_oob_abort : unit; jump self`. It is a case of its own, and no call that
+;; `compiler-ir-instr-never-returns?` knows: with a `never` call it would be no loop,
+;; and the register allocator plans a function with one more loop differently.
+(define (compiler-ir-total-switch-trap-instrs?
+  [instrs : (& instrs CompilerIrInstrSeq)]
+  [label : i64]) : bool
+  (and
+    (= instrs.len 2)
+    (match (& (array-ref instrs.slots 0))
+      [(Call _ name _ _) (cbi.compiler-builtin-backend-tl-oob-abort-id? name)]
+      [_ false])
+    (match (& (array-ref instrs.slots 1))
+      [(Jump target) (= target label)]
+      [_ false])))
+
 ;; The instructions that end a block: control never reaches an instruction
 ;; after one, and every block ends in exactly one.
 (define (compiler-ir-instr-terminator? [instr : (& instr CompilerIrInstr)]) : bool
@@ -14164,16 +14329,7 @@
          (TailCall _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
          (TotalEnumSwitch _ _ _ _ _))
       true]
-    [(Call _ _ _ ty) (ir-type-never? ty)]
-    [(CallIndirect payload)
-      (match (& payload.ty)
-        [(ast.AstType.Never) true]
-        [_ false])]
-    [(CallIndirectC payload)
-      (match (& payload.ty)
-        [(ast.AstType.Never) true]
-        [_ false])]
-    [_ false]))
+    [_ (compiler-ir-instr-never-returns? instr)]))
 
 ;; Canonical IR-level CFG coldness analysis shared by the optimizer and backend.
 ;; Least fixed point over direct calls/tail calls to `is_cold` functions/externs

@@ -1,0 +1,193 @@
+# Portable Linux + Windows LSP regression tests for watched-file freshness,
+# multi-package external diagnostic ownership, and compaction safety.
+do none
+target -
+opt -
+
+case lsp-watched-file-repeated-edits-no-pkg
+file util.tl
+(define (two) : i64 2)
+end-file
+file main.tl
+(import util as u)
+(define (main) : i64 (u.two))
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import util as u)\\n(define (main) : i64 (u.two))\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(define (two) : i64 2)\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tl/patch\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\"},\"oldText\":\"(define (two) : i64 2)\",\"newText\":\"(define (three) : i64 3)\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{\"changes\":[{\"uri\":\"$root/util.tl\",\"type\":2}]}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"version\":2},\"contentChanges\":[{\"text\":\"(import util as u)\\n(define (main) : i64 (u.two))\\n\\n\"}]}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\",\"languageId\":\"typelisp\",\"version\":2,\"text\":\"(define (three) : i64 3)\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tl/patch\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\"},\"oldText\":\"(define (three) : i64 3)\",\"newText\":\"(define (two) : i64 2)\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{\"changes\":[{\"uri\":\"$root/util.tl\",\"type\":2}]}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"version\":3},\"contentChanges\":[{\"text\":\"(import util as u)\\n(define (main) : i64 (u.two))\\n\\n\\n\"}]}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\",\"languageId\":\"typelisp\",\"version\":3,\"text\":\"(define (two) : i64 2)\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tl/patch\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\"},\"oldText\":\"(define (two) : i64 2)\",\"newText\":\"(define (three) : i64 3)\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{\"changes\":[{\"uri\":\"$root/util.tl\",\"type\":2}]}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"version\":4},\"contentChanges\":[{\"text\":\"(import util as u)\\n(define (main) : i64 (u.two))\\n\\n\\n\\n\"}]}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+frame '{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "id":10,"result":{"success":true}
+stdout contains "id":20,"result":{"success":false,"error":"typecheck: unbound name u.two"}
+stdout contains "id":30,"result":{"success":true}
+stdout contains "id":40,"result":{"success":false,"error":"typecheck: unbound name u.two"}
+stdout contains "uri":"{{root-uri}}/main.tl","diagnostics":[],"version":3
+
+case lsp-watched-file-repeated-edits-package
+file typelisp.pkg
+(package (name "watched") (version "0.1.0") (kind "bin"))
+end-file
+file util.tl
+(define (two) : i64 2)
+end-file
+file other.tl
+(define (unrelated) : i64 1)
+end-file
+file main.tl
+(import util as u)
+(define (main) : i64 (u.two))
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import util as u)\\n(define (main) : i64 (u.two))\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/other.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(define (unrelated) : i64 1)\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":26}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(define (two) : i64 2)\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tl/patch\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\"},\"oldText\":\"(define (two) : i64 2)\",\"newText\":\"(define (three) : i64 3)\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{\"changes\":[{\"uri\":\"$root/util.tl\",\"type\":2}]}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"version\":2},\"contentChanges\":[{\"text\":\"(import util as u)\\n(define (main) : i64 (u.two))\\n\\n\"}]}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\",\"languageId\":\"typelisp\",\"version\":2,\"text\":\"(define (three) : i64 3)\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tl/patch\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\"},\"oldText\":\"(define (three) : i64 3)\",\"newText\":\"(define (two) : i64 2)\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"$root/util.tl\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{\"changes\":[{\"uri\":\"$root/util.tl\",\"type\":2}]}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"version\":3},\"contentChanges\":[{\"text\":\"(import util as u)\\n(define (main) : i64 (u.two))\\n\\n\\n\"}]}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":26}}}"
+frame '{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "id":10,"result":{"success":true}
+stdout contains "id":11,"result":{"isIncomplete":false,"items":[{"label":"two","kind":3,"detail":"function from util"
+stdout contains "id":20,"result":{"success":false,"error":"typecheck: unbound name u.two"}
+stdout contains "id":30,"result":{"success":true}
+stdout contains "id":31,"result":{"isIncomplete":false,"items":[{"label":"two","kind":3,"detail":"function from util"
+
+case lsp-multi-package-shared-dep-restore
+file ws/a/typelisp.pkg
+(package (name "alpha") (version "0.1.0") (kind bin) (cfg "alpha"))
+end-file
+file ws/b/typelisp.pkg
+(package (name "beta") (version "0.1.0") (kind bin) (cfg "beta"))
+end-file
+file ws/a/src/main.tl
+(import lib.*)
+(define (main) : i64 (bar))
+end-file
+file ws/b/src/main.tl
+(import lib.*)
+(define (main) : i64 (bar))
+end-file
+file roots/lib.tl
+(cfg alpha (define (bar) : i64 (+ 41 false)))
+(cfg beta (define (bar) : i64 (+ 42 true)))
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root/ws\",\"capabilities\":{}}}"
+frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/ws/a/src/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import lib.*)\\n(define (main) : i64 (bar))\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/ws/b/src/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import lib.*)\\n(define (main) : i64 (bar))\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$root/ws/b/src/main.tl\",\"version\":2},\"contentChanges\":[{\"text\":\"(define (main) : i64 1)\\n\"}]}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$root/ws/b/src/main.tl\",\"version\":3},\"contentChanges\":[{\"text\":\"(import lib.*)\\n(define (main) : i64 (bar))\\n\"}]}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"$root/ws/a/src/main.tl\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/ws/b/src/main.tl\"}}}"
+frame '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+run lsp --stdlib-root "{{native-dir}}/roots" < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "uri":"{{root-uri}}/ws/b/src/main.tl","diagnostics":[],"version":2
+stdout contains "uri":"{{root-uri}}/ws/a/src/main.tl","diagnostics":[]
+stdout not-contains "roots/lib.tl","diagnostics":[]
+stdout count = 2 "uri":"file:[^"]*/roots/lib[.]tl","diagnostics":\[\{"range":\{"start":\{"line":0,.*"code":"E0206"
+stdout count = 3 "uri":"file:[^"]*/roots/lib[.]tl","diagnostics":\[\{"range":\{"start":\{"line":1,.*"code":"E0206"
+stdout contains "id":2,"result":{"success":false
+
+case lsp-compaction-safety-single-and-sibling
+file util.tl
+(define (two) : i64 2)
+end-file
+file more.tl
+(define (different) : i64 999)
+end-file
+file main.tl
+(import util as u)
+(define (main) : i64 (u.two))
+end-file
+file other.tl
+(define (other) : i64 1)
+end-file
+file big.dat
+0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\",\"capabilities\":{}}}"
+frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import util as u)\\n(import more.*)\\n(define (main) : i64 (+ (u.two) (different)))\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"version\":2},\"contentChanges\":[{\"text\":\"(import util as u)\\n(define (main) : i64 (u.two))\\n\"}]}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/other.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(include-str payload \\\"big.dat\\\")\\n(define (other) : i64 1)\\n\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$root/other.tl\",\"version\":2},\"contentChanges\":[{\"text\":\"(define (other) : i64 1)\\n\"}]}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"},\"position\":{\"line\":1,\"character\":26}}}"
+frame '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|\\|/|g; s|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "id":2,"result":{"isIncomplete":false,"items":[{"label":"two","kind":3,"detail":"function from util"
+stdout contains "id":3,"result":null

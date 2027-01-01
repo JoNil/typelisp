@@ -1,0 +1,3 @@
+# Accesses of `&mut` holders in an array that stay valid beside each other (#13323).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+element_referents|all|0,1,2|tests/integration/element_referents.tl|42|-|-|-|-

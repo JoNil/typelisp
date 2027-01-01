@@ -1,10 +1,16 @@
 ;; Exercise the labels and relocations that can cross emitted helper fragments.
+(import compiler_backend_debug_tables as be_debug)
 (import compiler_backend_runtime_prune as prune)
+(import compiler_backend_state as be_state)
 (import compiler_str_cat as str_cat)
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.vector)
 (import (vector.vector String core) as root_vec)
+
+;; A bundle of one function.
+(define (fragment [body : String]) : String
+  (prune.optional-bundle (str_cat.str-cat "    .globl fragment\n" body)))
 
 (define (prune-roots [asm : String] [roots : (& root_vec.Vec)]) : String
   (let
@@ -26,21 +32,20 @@ user_export:
     .quad .L_tl_thunk
     .extern unused
 "
-        (prune.optional-fragment
+        (fragment
           ".globl tl_oob_abort_at
 \"__tl_arg_entry:9\":
 tl_oob_abort_at:
     call .L_tl_alloc16
     ret
 ")
-        (prune.optional-fragment "unused:
+        (fragment "unused:
     jmp other_unused
 ")
-        (prune.optional-fragment "other_unused:
+        (fragment "other_unused:
     jmp unused
 ")
-        (prune.optional-fragment
-          ".L_tl_thunk:
+        (fragment ".L_tl_thunk:
     call tl_oob_abort_at
     ret
 ")
@@ -79,129 +84,58 @@ tl_oob_abort_at:
   (let
     [program : String
       (str_cat.str-cat
-        "    .tl_abort_row f, .L_pc, .L_path, \"p.tl\", 4097, tl_oob_abort_at
-"
-        (prune.optional-fragment "tl_oob_abort_at:
+        (fragment "tl_oob_abort_at:
     ret
 ")
-        (prune.optional-fragment "tl_div_abort_at:
+        (fragment "tl_div_abort_at:
     ret
 ")
-        (prune.optional-fragment "tl_shift_abort_at:
+        (fragment "tl_shift_abort_at:
     ret
 ")
-        (prune.optional-fragment "tl_panic_at:
+        (fragment "tl_panic_at:
     ret
 ")
-        "    .irp kind, tl_oob_abort_at, tl_div_abort_at, tl_shift_abort_at, tl_panic_at
-    .ifdef .L_tl_abort_used_\\kind
-    jmp \\kind
-    .endif
-    .endr
-")]
+        (be_debug.compiler-backend-abort-table-trailer
+          (be_state.CompilerBackendTarget.Linux)
+          false
+          1
+          false
+          false
+          false))]
     [output : String (prune-text program)]
     (test.assert-true
       (string.contains (& output) "tl_oob_abort_at:\n")
-      "the abort row keeps its handler")
+      "the stub of the used kind keeps its handler")
     (test.assert-true
       (not (string.contains (& output) "tl_div_abort_at:\n"))
-      "the iteration list does not keep the division abort handler")
+      "an unused division abort handler goes")
     (test.assert-true
       (not (string.contains (& output) "tl_shift_abort_at:\n"))
-      "the iteration list does not keep the shift abort handler")
+      "an unused shift abort handler goes")
     (test.assert-true
       (not (string.contains (& output) "tl_panic_at:\n"))
-      "the iteration list does not keep the panic handler")))
-
-(test
-  compiler-backend-runtime-prune-literals
-  (let
-    [program : String
-      (str_cat.str-cat
-        "main:
-    leaq .L_tl_str_la(%rip), %rdi
-    leaq .L_tl_str_le(%rip), %rsi
-    ret
-    .section .rodata
-"
-        (prune.literal-begin)
-        ".L_tl_str_data_a:
-    .set .L_tl_str_data_b, .L_tl_str_data_a + 3
-    .ascii \"panic\"
-"
-        (prune.literal-unit-end)
-        ".L_tl_str_data_c:
-    .ascii \"dead\"
-"
-        (prune.literal-unit-end)
-        ".L_tl_str_data_d:
-    .set .L_tl_str_data_e, .L_tl_str_data_d + 2
-    .ascii \"overlap\"
-"
-        (prune.literal-unit-end)
-        "    .balign 8
-"
-        (prune.literal-begin)
-        ".L_tl_str_la:
-    .quad .L_tl_str_data_a
-    .quad 5
-.L_tl_str_lc:
-    .quad .L_tl_str_data_c
-    .quad 4
-.L_tl_str_le:
-    .quad .L_tl_str_data_e
-    .quad 5
-"
-        (prune.literal-end)
-        "    .text
-"
-        (prune.optional-fragment
-          "tl_dead_helper:
-    leaq .L_tl_str_lc(%rip), %rdi
-    ret
-"))]
-    [output : String (prune-text program)]
-    (test.assert-true
-      (string.contains (& output) ".L_tl_str_la:\n")
-      "a header named by live code remains")
-    (test.assert-true
-      (string.contains
-        (& output)
-        ".L_tl_str_data_a:\n    .set .L_tl_str_data_b, .L_tl_str_data_a + 3\n    .ascii \"panic\"\n")
-      "a live string keeps its whole suffix-shared run")
-    (test.assert-true
-      (string.contains
-        (& output)
-        ".L_tl_str_data_d:\n    .set .L_tl_str_data_e, .L_tl_str_data_d + 2\n    .ascii \"overlap\"\n")
-      "a string named through an interior label keeps its whole unit")
-    (test.assert-true
-      (not (string.contains (& output) ".L_tl_str_lc:"))
-      "a header named only by a dead helper is omitted")
-    (test.assert-true
-      (not (string.contains (& output) "\"dead\""))
-      "string data named only by a dead header is omitted")
-    (test.assert-true
-      (string.contains (& output) "    .balign 8\n")
-      "the alignment between the literal bundles remains")))
+      "an unused panic handler goes")))
 
 (test
   compiler-backend-runtime-prune-mid-stream-ranges
   (let
-    [dead-prefix : String (prune.optional-fragment "dead_pre:\n    ret\n")]
+    [dead-prefix : String (fragment "dead_pre:\n    ret\n")]
     [cold-a : String "cold_a:\n    movl $1, %eax\n    ret\n"]
-    [dead-mid : String
-      (prune.optional-fragment "dead_mid:\n    movl $99, %eax\n    ret\n")]
+    [dead-mid : String (fragment "dead_mid:\n    movl $99, %eax\n    ret\n")]
     [cold-b : String "cold_b:\n    movl $2, %eax\n    ret\n"]
     [warm-c : String "warm_c:\n    movl $3, %eax\n    ret\n"]
     [asm : String (str_cat.str-cat dead-prefix cold-a dead-mid cold-b warm-c)]
+    ;; The marker that opens a bundle stays.
+    [marker : i64 (string.string-length (& prune.bundle-begin))]
     [p-len : i64 (string.string-length (& dead-prefix))]
     [a-len : i64 (string.string-length (& cold-a))]
     [m-len : i64 (string.string-length (& dead-mid))]
     [b-len : i64 (string.string-length (& cold-b))]
     [a-start : i64 p-len]
     [a-end : i64 (+ a-start a-len)]
-    [m-start : i64 a-end]
-    [m-end : i64 (+ m-start m-len)]
+    [m-start : i64 (+ a-end marker)]
+    [m-end : i64 (+ a-end m-len)]
     [b-start : i64 m-end]
     [b-end : i64 (+ b-start b-len)]
     [starts : (__tl_dyn-array i64) (__tl_make-array a-start m-start b-start)]
@@ -221,11 +155,11 @@ tl_oob_abort_at:
       "unreachable mid-stream fragment is pruned")
     (test.assert-i64-eq
       (array-ref starts 0)
-      0
+      marker
       "cold_a start shifts by pruned prefix")
     (test.assert-i64-eq
       (array-ref ends 0)
-      a-len
+      (+ marker a-len)
       "cold_a end shifts by pruned prefix")
     (test.assert-i64-eq
       (array-ref starts 1)
@@ -237,11 +171,11 @@ tl_oob_abort_at:
       "cold range contained inside pruned mid-stream fragment collapses to empty")
     (test.assert-i64-eq
       (array-ref starts 2)
-      a-len
+      (+ (* 2 marker) a-len)
       "cold_b start shifts by both prefix and mid-stream pruned fragments")
     (test.assert-i64-eq
       (array-ref ends 2)
-      (+ a-len b-len)
+      (+ (* 2 marker) a-len b-len)
       "cold_b end aligns exactly before warm_c")
     (test.assert-true
       (string.contains (& pruned) (& warm-c))
@@ -255,9 +189,9 @@ tl_oob_abort_at:
     [program : String
       (str_cat.str-cat
         "main:\n    ret\n"
-        (prune.optional-fragment "mir_helper:\n    jmp mir_helper_dep\n")
-        (prune.optional-fragment "mir_helper_dep:\n    ret\n")
-        (prune.optional-fragment "dead_helper:\n    ret\n"))]
+        (fragment "mir_helper:\n    jmp mir_helper_dep\n")
+        (fragment "mir_helper_dep:\n    ret\n")
+        (fragment "dead_helper:\n    ret\n"))]
     [roots : root_vec.Vec (root_vec.new)]
     (root_vec.push-ref! (&mut roots) "mir_helper")
     (let
