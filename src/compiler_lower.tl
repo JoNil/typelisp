@@ -67003,6 +67003,190 @@
         (+= next 1)))
     helpers))
 
+;; Whether the expression ID only computes, so that another lane can do it again.
+(define (lower-lane-pure? [ctx : tc_core.TcContext] [id : i64]) : bool
+  (let
+    [expr : ast.AstExpr (lower-context-expr-get ctx id)]
+    (match (& expr)
+      [(or (Spanned _ _) (Literal _) (Var _) (Binary _ _ _) (Unary _ _)
+           (Cast _ _) (Ann _ _) (If _ _ _) (ArrayRef _ _) (SpmdProgramIndex)
+           (SpmdProgramCount) (SpmdBroadcast _ _) (SpmdShuffle _ _))
+        (let
+          [kids : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
+          (for [i (iterator.range 0 kids.len)]
+            (unless
+              (lower-lane-pure? ctx (ast.ast-expr-list-get (& kids) i 0))
+              (return false)))
+          true)]
+      [_ false])))
+
+;; Whether the expression ID, which is `lower-lane-pure?`, reads NAME.
+(define (lower-lane-reads? [ctx : tc_core.TcContext] [id : i64] [name : i64]) : bool
+  (let
+    [expr : ast.AstExpr (lower-context-expr-get ctx id)]
+    [kids : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
+    (match (& expr)
+      [(Var used) (return (= used name))]
+      [_ unit])
+    (for [i (iterator.range 0 kids.len)]
+      (when
+        (lower-lane-reads? ctx (ast.ast-expr-list-get (& kids) i 0) name)
+        (return true)))
+    false))
+
+;; The names that LOCALS has with expressions, where a `let` then binds NAME.
+(define (lower-lane-locals-hide
+  [ctx : tc_core.TcContext]
+  [locals : (& lower_i64_i64_map.Map)]
+  [name : i64]) : lower_i64_i64_map.Map
+  (let
+    [kept (lower_i64_i64_map.clone-map locals)]
+    [slot : i64 (lower_i64_i64_map.next-occupied locals 0)]
+    (while (< slot (lower_i64_i64_map.iter-end locals))
+      (match (lower_i64_i64_map.entry-at locals slot)
+        [(EntrySome local value)
+          (when
+            (and
+              (>= value 0)
+              (or (= local name) (lower-lane-reads? ctx value name)))
+            (lower_i64_i64_map.insert-ref! (&mut kept) local -1))]
+        [(EntryNone) unit])
+      (set! slot (lower_i64_i64_map.next-occupied locals (+ slot 1))))
+    kept))
+
+;; The body ID of a loop over INDEX in which the value of a shuffle has the expressions
+;; of the locals that it reads in their place, so that one lane can compute it for
+;; another. LOCALS has those that a lane can compute again. SHUFFLED: ID is in such a
+;; value. ROOT is the whole body.
+(define (lower-lane-values
+  [s : (& LowerSpmdScope)]
+  [root : i64]
+  [index : i64]
+  [locals : (& lower_i64_i64_map.Map)]
+  [shuffled : bool]
+  [budget : (&mut i64)]
+  [id : i64]) : i64
+  (let
+    [ctx : tc_core.TcContext (lower-spmd-scope-ctx s)]
+    [expr : ast.AstExpr (tc_core.tc-context-expr-get ctx id)]
+    [kids : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
+    [next : ast.AstExprList (ast.ast-expr-list-with-capacity kids.len)]
+    [changed : bool false]
+    [inner (lower_i64_i64_map.clone-map locals)]
+    (set! (deref budget) (- (deref budget) 1))
+    (when (< (deref budget) 0) (return id))
+    (match (& expr)
+      [(Var name)
+        (let
+          [value : i64 (lower_i64_i64_map.get-value-or locals name -1)]
+          (return
+            (if (and shuffled (>= value 0))
+              value
+              id)))]
+      [(or (Spanned _ _) (MacroExpansion _ _ _) (Literal _) (Binary _ _ _)
+           (Unary _ _) (Cast _ _) (Ann _ _) (If _ _ _) (Begin _) (Let _)
+           (ArrayRef _ _) (ArraySet _ _ _) (Set _ _) (Call _ _)
+           (SpmdBroadcast _ _) (SpmdShuffle _ _))
+        unit]
+      [_ (return id)])
+    (for [i (iterator.range 0 kids.len)]
+      (let
+        [kid : i64 (ast.ast-expr-list-get (& kids) i 0)]
+        [value : bool
+          (or
+            shuffled
+            (and
+              (= i 0)
+              (match (& expr)
+                [(SpmdShuffle _ _) true]
+                [_ false])))]
+        [new : i64 (lower-lane-values s root index (& inner) value budget kid)]
+        (when (!= new kid) (set! changed true))
+        (ast.ast-expr-list-push (&mut next) new)
+        (match (& expr)
+          [(Let let-box)
+            (match let-box
+              [(Let bindings _)
+                (when
+                  (< i (ast.ast-let-binding-list-len bindings))
+                  (match (ast.ast-let-binding-list-get
+                    bindings
+                    i
+                    (ast.ast-let-binding-fallback))
+                    [(Binding name maybe-ty _)
+                      (let
+                        [again : i64
+                          (if (or shuffled (not (lower-lane-pure? ctx kid)))
+                            -1
+                            (lower-lane-values
+                              s
+                              root
+                              index
+                              (& inner)
+                              true
+                              budget
+                              kid))]
+                        [writes : i64 lower-snapshot-scan-budget]
+                        (set!
+                          inner
+                          (if (= name index)
+                            (lower_i64_i64_map.with-capacity 8)
+                            (lower-lane-locals-hide ctx (& inner) name)))
+                        (when
+                          (and
+                            (>= again 0)
+                            (!= name index)
+                            (not
+                              (lower-snapshot-writes-root?
+                                ctx
+                                (lower-spmd-scope-type-env s)
+                                root
+                                name
+                                (&mut writes)
+                                false)))
+                          (lower_i64_i64_map.insert-ref!
+                            (&mut inner)
+                            name
+                            (match maybe-ty
+                              [(Some ty)
+                                (ast.ast-expr-ann-with-pools
+                                  (tc_core.tc-context-pools ctx)
+                                  again
+                                  (& ty))]
+                              [(No) again]))))]))])]
+          [_ unit])))
+    (if changed
+      (lower-context-expr-push-rewrite
+        ctx
+        id
+        (ast.ast-expr-with-child-ids expr (& next)))
+      id)))
+
+;; How many lanes the gangs of a loop must have whose body LOG is of: 0 if it does not
+;; observe them, and -1 if the lanes cannot run one after the other, as they do behind the
+;; gangs, or if nothing sets the width.
+(define (lower-gang-width
+  [mode : CompilerLowerMode]
+  [log : (& LowerSpmdAccessLog)]
+  [fold : (& vectorize.MaybeFold)]) : i64
+  (cond
+    [(= log.gang 0) 0]
+    [(or
+        log.imported
+        (>= log.computed-broadcast 0)
+        (and (> log.lanes 1) (>= log.one-gang 0)))
+      -1]
+    [(= log.lanes 1) 0]
+    [else
+      (match fold
+        [(Some step)
+          (let
+            [own : i64 (lower-simd-lanes-for-elem-type mode (& step.ty))]
+            (if (> own 0)
+              own
+              log.lanes))]
+        [(No) log.lanes])]))
+
 ;; Lower the loop as scalar code and put a gang loop in front of it. False if the
 ;; vectorizer does not cover the loop; STATE then stands where it stood before.
 (define (lower-foreach-gangs!
@@ -67017,11 +67201,22 @@
   (let
     [data (lower-state-box state)]
     [mode : CompilerLowerMode (lower-state-mode state)]
+    [budget : i64 lower-snapshot-scan-budget]
+    [body-id : i64
+      (lower-lane-values
+        (& binding.scope)
+        body-id
+        binding.index-id
+        (& (lower_i64_i64_map.with-capacity 8))
+        false
+        (&mut budget)
+        body-id)]
     [log : LowerSpmdAccessLog
       (lower-spmd-access-log (& binding.scope) state index body-id)]
-    ;; A body that observes the gang has no scalar loop to start from. A raw pointer may
-    ;; lead to an element that the body stores, and the IR doesn't tell it from a borrow.
-    (when (or (> log.gang 0) log.raw (deref data).terminated?) (return false))
+    [gang : i64 (lower-gang-width mode (& log) (& fold))]
+    ;; A raw pointer may lead to an element that the body stores, and the IR doesn't tell
+    ;; it from a borrow.
+    (when (or (< gang 0) log.raw (deref data).terminated?) (return false))
     (let
       [mark : LowerStateMark (lower-state-mark state)]
       [first-var : i64 (deref data).next-var]
@@ -67038,7 +67233,9 @@
         index-ty
         (lower-ir-copy-value (& start-value))
         (lower-ir-copy-value (& end-value))
-        1
+        (if (= gang 0)
+          1
+          gang)
         body-id
         true
         (& fold))
@@ -67086,7 +67283,8 @@
                 (not (lower-mode-sse2? mode))
                 (tc_core.tc-context-pools binding.scope.ctx)
                 helpers
-                fold))
+                fold
+                gang))
               [(Unsupported _) unit]
               [(HelperSize) (lower-spmd-note-helper-size! state)]
               [(Vectorized gang-loop)

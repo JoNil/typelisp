@@ -1753,7 +1753,9 @@
           [(Some v)
             (and (var-val? v vars) (= (elem-bytes (elem-of (& p.ty))) 4))]
           [(No) (= (elem-bytes (elem-of (& p.ty))) 8)])
-        (gp-arg-ok? (& p.active-lanes) vars))]
+        (match (& p.active-lanes)
+          [(Unit) true]
+          [_ (gp-arg-ok? (& p.active-lanes) vars)]))]
     [(VectorConvert p)
       (let
         [from : i64 (elem-of (& p.from))]
@@ -16709,7 +16711,8 @@
     [_ false]))
 
 ;; Abort unless every selector of the shuffle `ins` names an active lane. An
-;; inactive lane's selector is zero.
+;; inactive lane's selector is zero. With `Unit` for the active lanes, the code in front
+;; of it has compared the selectors.
 (define (shuffle-check!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -16720,6 +16723,9 @@
   [ii : i64]) : bool
   (match ins
     [(VectorShuffle p)
+      (match (& p.active-lanes)
+        [(Unit) (return true)]
+        [_ unit])
       (let
         [r : i64 ctx.s1]
         [z? : bool (= ctx.vw 64)]
