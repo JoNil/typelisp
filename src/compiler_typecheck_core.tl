@@ -353,8 +353,6 @@
   (macro-unsafe-scoped-saves (__tl_dyn-array TcTypeEnvScopedRuntimeSave))
   (macro-unsafe-scoped-len i64)
   (macro-origin i64)
-  ;; Macro expansions open around the current node, operands included.
-  (macro-code i64)
   (peel-saves (__tl_dyn-array TcMacroUnsafeSave))
   (peel-len i64)
   (probe-entries (__tl_dyn-array i64))
@@ -1069,7 +1067,6 @@
         (__tl_make-array TcTypeEnvScopedRuntimeSave 0)
         0
         -1
-        0
         (__tl_make-array TcMacroUnsafeSave 0)
         0
         (__tl_make-array i64 0)
@@ -41152,8 +41149,7 @@
   (scoped-index i64)
   ;; The CTFE splice occurrence a caller-origin entry restores, or -3.
   (ctfe-occurrence i64)
-  ;; The expansion origin path id to restore, or -2 when unchanged. -3 is a
-  ;; lambda's save, which opened no expansion.
+  ;; The expansion origin path id to restore, or -2 when unchanged.
   (prev-origin i64))
 
 (defstruct TcMacroUnsafeEnterResult
@@ -41255,7 +41251,6 @@
   [origin : i64]
   [from-prov? : bool]) : i64
   (unsafe
-    (set! (deref data).macro-code (+ (deref data).macro-code 1))
     (if (not (deref data).enabled)
       -2
       (let
@@ -41506,7 +41501,7 @@
       (unsafe
         (deref data).macro-unsafe-active)
       0)
-      (TcMacroUnsafeSave -1 -1 -1 0 false -1 0 false -1 -3 -3)
+      (TcMacroUnsafeSave -1 -1 -1 0 false -1 0 false -1 -3 -2)
       (let
         [prev-depth : i64
           (unsafe
@@ -41535,21 +41530,7 @@
           false
           -1
           -3
-          -3)))))
-
-;; Whether a name is checked as part of a macro expansion, template or operand.
-;; Expansion itself types operands before they are wrapped, and the main check
-;; decides about them afterwards. Lowering re-reads admitted code.
-(define (tc-macro-code? [ctx : TcContext]) : bool
-  (or
-    (>
-      (unsafe
-        (deref
-          (tc-unused-unsafe-state-view
-            (tc-job-state-unused-unsafe (tc-context-job-state ctx)))).macro-code)
-      0)
-    (macro-segmented-program-active? (tc-context-job-state ctx))
-    (= (tc-context-provider-id ctx) (ctfe_support.ctfe-provider-admitted))))
+          -2)))))
 
 (define (tc-macro-unsafe-leave! [ctx : TcContext] [save : TcMacroUnsafeSave]) : unit
   (match save
@@ -41568,14 +41549,6 @@
       (ctfe_support.ctfe-kinds-leave!
         (tc-context-shared-field ctx ctfe-int-kinds i64)
         ctfe-occurrence)
-      (when
-        (!= prev-origin -3)
-        (let
-          [data : (MutPtr TcUnusedUnsafeStateData)
-            (tc-unused-unsafe-state-ptr
-              (tc-job-state-unused-unsafe (tc-context-job-state ctx)))]
-          (unsafe
-            (set! (deref data).macro-code (- (deref data).macro-code 1)))))
       (when
         (>= prev-origin -1)
         (unsafe
@@ -51678,11 +51651,8 @@
         (match (tc-lookup-id env key)
           [(Ok ty) (tc-stdlib-string-helper-wrapper-type? base ty)]
           [(Err _) false])
-        ;; Expanded code also sees the helper that any module of the program
-        ;; loaded; code written in a module needs that module's own import.
         (and
           (= key base-id)
-          (tc-macro-code? ctx)
           (tc-stdlib-string-helper-declaration-wrapper?
             ctx
             (tc-context-symbols ctx)
@@ -88105,6 +88075,9 @@
   ;; A spelling query that records the newest free runtime binder.
   (Captures spec.SpecLocalScope (MutPtr i64))
   (SourceIds cis.InternStructuralSessionHandle i64 i64)
+  ;; The head of a directly written call of a bare string helper that only
+  ;; another module's import of stdlib.string provides.
+  (ForeignHelper TcContext TcTypeEnv (MutPtr i64))
   ;; One environment key (`tc-env-name-key-id`): a binder is told apart from
   ;; a same-spelled one by its hygiene identity, as scope lookup does.
   (Keys cis.InternStructuralSessionHandle i64))
@@ -88130,7 +88103,7 @@
   [bound : TcFreeVarBound]
   [name-id : i64]) : TcFreeVarBound
   (match query
-    [(or (Names _ _) (Captures _ _))
+    [(or (Names _ _) (Captures _ _) (ForeignHelper _ _ _))
       (match bound
         [(Names items)
           (Names (tc-string-list-add items (tc-env-key-name-text name-id)))]
@@ -88297,7 +88270,7 @@
   [bound : (& bound TcFreeVarBound)]
   [var-name : i64]) : bool
   (match query
-    [(or (Names _ _) (Captures _ _))
+    [(or (Names _ _) (Captures _ _) (ForeignHelper _ _ _))
       (tc-free-var-text-matches? query bound var-name false)]
     [(SourceIds session target-1 target-2)
       (tc-free-var-source-id-matches? session target-1 target-2 bound var-name)]
@@ -88313,12 +88286,53 @@
   [bound : (& bound TcFreeVarBound)]
   [expr-id : i64]
   [child-ids : (&mut child-ids ast.AstExprList)]) : bool
+  (match query
+    [(ForeignHelper ctx env found)
+      (when (tc-expansion-node? expr-bases expr-id) (return false))
+      (when (tc-foreign-helper? ctx env bound expr-id found) (return true))]
+    [_ unit])
   (tc-expr-uses-free-var-with?
     expr-bases
     (& (tc-expr-get-unspanned-bases expr-bases expr-id))
     query
     bound
     child-ids))
+
+;; Whether a macro or a quotation, not the module's own code, holds `id`.
+(define (tc-expansion-node? [expr-bases : i64] [id : i64]) : bool
+  (match (ast.ast-expr-segment-bases-get expr-bases id)
+    [(Spanned inner _) (tc-expansion-node? expr-bases inner)]
+    [(or (MacroExpansion _ _ _) (Quote _) (Quasiquote _)) true]
+    [_ false]))
+
+;; Whether `id` calls a bare string helper that neither `bound` nor the module
+;; binds: by the call's own lookup nothing claims the head, yet it is a builtin.
+(define (tc-foreign-helper?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [bound : (& bound TcFreeVarBound)]
+  [id : i64]
+  [found : (MutPtr i64)]) : bool
+  (let
+    [bases : i64 (tc-context-expr-bases ctx)]
+    [head : i64
+      (match (tc-expr-get-unspanned-bases bases id)
+        [(Call head _) head]
+        [_ (return false)])]
+    [callee (tc-expr-get-unspanned-bases bases head)]
+    [name : i64 (tc-expr-var-name-id bases (& callee))]
+    (unsafe
+      (ptr-write! found head))
+    (and
+      (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id? name)
+      (not (tc-expansion-node? bases head))
+      (match bound
+        [(Names names)
+          (not (tc-string-list-contains-ref names (ci.intern-str name)))]
+        [_ false])
+      (let
+        [info (tc-call-builtin-name-classify ctx env name -1)]
+        (and (= info.head -1) (!= info.arm 0))))))
 
 (define (tc-expr-list-range-uses-free-var?
   [expr-bases : i64]
@@ -88481,7 +88495,7 @@
   (match expr
     [(Var var-name)
       (match query
-        [(Names _ true) false]
+        [(or (Names _ true) (ForeignHelper _ _ _)) false]
         [(or (Names _ false) (Captures _ _))
           (tc-free-var-text-matches? query bound var-name true)]
         [(SourceIds session target-1 target-2)
@@ -92100,6 +92114,9 @@
         ;; Each module's environment is built once, in the job's persistent
         ;; module-environment cache, against this program's top environment.
         (tc-hygiene-reset-active-top-env! (tc-context-macro-state ctx) top-env)
+        (match (tc-foreign-helpers-ok ctx paths)
+          [(Err text) (return (Err (tc-top-env-err-box job-state text)))]
+          [(Ok) unit])
         (Ok
           (lambda ([decl-paths : (& ast.AstDeclPathList)]
             [arg : spec.SpecComptimeArg]) : ctfe_support.ResultCtfe
@@ -169024,6 +169041,76 @@
           (&mut tile)))]
     [_ Ok]))
 
+;; Directly written code sees a bare string helper through its own module's
+;; import only. Package code is not checked again, a macro body has the helpers
+;; without an import, and of a template only the instances count.
+(define (tc-foreign-helper-ok [ctx : TcContext] [decl : (& ast.AstDecl)]) : ResultTcUnit
+  (let
+    [params (ast.ast-param-list-new)]
+    [body : i64
+      (match decl
+        [(Unsafe inner) (return (tc-foreign-helper-ok ctx (& (deref inner))))]
+        [(DefFn _ _ own _ body _)
+          (set! params (ast.clone-ast-param-list own))
+          body]
+        [(Def _ _ _ body) body]
+        [_ (return Ok)])]
+    (when
+      (or
+        (tc-context-imports-stdlib-string? ctx)
+        (spec.spec-param-list-has-comptime? (& params))
+        (tc-tli-hydrated-context? ctx))
+      (return Ok))
+    (let
+      [module-env
+        (try
+          (tc-hygiene-definition-env-id-inner
+            ctx
+            (tc-context-module ctx)
+            (tc-context-module-id ctx)))]
+      [env (tc-hygiene-global-env module-env)]
+      [head : i64 -1]
+      [at
+        (unsafe
+          (ptr-addr-of head))]
+      [query : TcFreeVarQuery (ForeignHelper ctx env at)]
+      [bound (tc-free-var-bound-add-params (& query) (& params) (Names (Nil)))]
+      [ids : ast.AstExprList (ast.ast-expr-list-empty-shared)]
+      [bases : i64 (tc-context-expr-bases ctx)]
+      [hit? : bool
+        (tc-expr-id-uses-free-var-with?
+          bases
+          (& query)
+          (& bound)
+          body
+          (&mut ids))]
+      ;; No helper is a value, so the head alone gives the error.
+      (if hit?
+        (match (tc-expr-id ctx env head)
+          [(Err text) (Err (tc-unbound-finalize-located-error text))]
+          [(Ok _) Ok])
+        Ok))))
+
+;; The same before specialization puts values in the place of arguments.
+(define (tc-foreign-helpers-ok
+  [ctx : TcContext]
+  [paths : (& ast.AstDeclPathList)]) : ResultTcUnit
+  (match (tc-context-program ctx)
+    [(Program decls)
+      (let
+        [module : i64 cbi.compiler-builtin-id-fix-empty]
+        (for [index
+          (iterator.range 0 (ast.ast-decl-list-len (& (deref decls))))]
+          (let
+            [decl (ast.ast-decl-list-ref-borrowed (& (deref decls)) index)]
+            [name : String (tc-env-key-name-text module)]
+            [mctx (tc-context-with-module-id ctx (& name) module)]
+            (tc-context-set-decl-path-provenance! mctx paths index)
+            (match decl
+              [(Module next) (set! module next)]
+              [_ (try (tc-foreign-helper-ok mctx decl))])))
+        Ok)]))
+
 (define (tc-check-decl-with-global-env
   [ctx : TcContext]
   [top-env : TcTypeEnv]
@@ -169034,6 +169121,7 @@
   (tc-unbound-suggestion-snapshot-reset!)
   (let
     [_ (try (tc-sealed-module-ok ctx decl))]
+    [_ (try (tc-foreign-helper-ok ctx decl))]
     [js (tc-context-job-state ctx)]
     [prev (tc-macro-unsafe-enforcement-enter! js)]
     [pre
