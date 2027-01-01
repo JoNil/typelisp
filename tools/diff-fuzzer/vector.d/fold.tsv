@@ -1,6 +1,5 @@
 # item modes targets levels reason: see tools/diff-fuzzer/README.md. Regenerate with
 # scripts/run-diff-fuzzer.sh --campaign vector --write-expected
-reduce_lane_i64	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
 scan_all_bool	sse2	linux,windows	0,2	no-vector-ir
 scan_all_decided_bool	sse2	linux,windows	0,2	no-vector-ir
 scan_all_rare1_bool	sse2	linux,windows	0,2	no-vector-ir
