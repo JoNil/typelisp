@@ -318,8 +318,9 @@
 
 ;; The `.tl_abort_row` macro of printed assembly: the text form of the row that
 ;; `mir-emit-abort-row!` writes into an object. A row is 8 bytes: the return
-;; address, relative to its field, then `line << 12 | column`. A path header `1, path - .` sets the path of the rows
-;; after it (a row's return address is in another section, so it is never 1).
+;; address, relative to its field, then `line << 12 | column`. A path header
+;; `1, path - .` sets the path of the rows after it (a row's return address is in
+;; another section, so it is never 1).
 ;; Each path's rows get their own section that starts with its header, so a
 ;; header is paid once per path, not per row. The path's NUL-terminated bytes
 ;; are defined by the first row naming it; on ELF they sit in a mergeable
@@ -489,42 +490,76 @@
     [(= kind 4) "tl_shift_abort_at"]
     [else "tl_panic_at"]))
 
+;; One bound label of a table. A shared object's own
+;; bounds also take the names that `ld` gives an executable's.
+(define (compiler-backend-emit-bound!
+  [sink : mir_obj.MirDataSinkHandle]
+  [section : (& mir_obj.MirSectionSpec)]
+  [tier : i64]
+  [alignment : i64]
+  [linker-name : (& str)]
+  [name : (& str)]) : unit
+  (let
+    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    (when (> alignment 1) (mir_obj.mir-data-sink-push-align! sink alignment))
+    (unless
+      (string.eq linker-name "")
+      (mir_obj.mir-data-sink-push-hidden! sink linker-name)
+      (mir_obj.mir-data-sink-push-label! sink linker-name))
+    (unless (string.eq name "") (mir_obj.mir-data-sink-push-label! sink name))
+    (mir_obj.mir-data-sink-end-unit! sink section tier start)))
+
 ;; The bounds of the abort rows of a whole image. COFF orders contributions by
 ;; their $ suffix, so deduplicated COMDATs around the `.rdata$TLAS` rows mark
-;; them. ELF linkers define theirs, which no image exports.
+;; them. ELF linkers define theirs, which no image exports. A shared object's
+;; are its own (LOCAL-TABLE?), the end one behind every row.
 (define (compiler-backend-emit-abort-bounds!
   [sink : mir_obj.MirDataSinkHandle]
-  [target : be_state.CompilerBackendTarget]) : unit
-  (if (be_state.compiler-backend-target-coff? target)
-    (for [i (iterator.range 0 2)]
+  [target : be_state.CompilerBackendTarget]
+  [local-table? : bool]) : unit
+  (cond
+    [local-table?
       (let
-        [name : String
-          (if (= i 0)
-            "tl_abort_rows_begin"
-            "tl_abort_rows_end")]
-        [section : String
-          (if (= i 0)
-            ".rdata$TLAR"
-            ".rdata$TLAZ")]
+        [rows : mir_obj.MirSectionSpec (Named "tl_abort_sites" 1 130 ".text")]
+        (compiler-backend-emit-bound! sink (& rows) -1 4 "" ".L_tl_abort_table")
+        (compiler-backend-emit-bound!
+          sink
+          (& rows)
+          0
+          1
+          ""
+          ".L_tl_abort_table_end"))]
+    [(be_state.compiler-backend-target-coff? target)
+      (for [i (iterator.range 0 2)]
+        (let
+          [name : String
+            (if (= i 0)
+              "tl_abort_rows_begin"
+              "tl_abort_rows_end")]
+          [section : String
+            (if (= i 0)
+              ".rdata$TLAR"
+              ".rdata$TLAZ")]
+          [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+          (mir_obj.mir-data-sink-push-global! sink (& name))
+          (mir_obj.mir-data-sink-push-align! sink 4)
+          (mir_obj.mir-data-sink-push-label! sink (& name))
+          (mir_obj.mir-data-sink-push-word-const! sink 0 4)
+          (mir_obj.mir-data-sink-end-unit!
+            sink
+            (& (mir_obj.MirSectionSpec.Named section 1 0 name))
+            -1
+            start)))]
+    [else
+      (let
         [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
-        (mir_obj.mir-data-sink-push-global! sink (& name))
-        (mir_obj.mir-data-sink-push-align! sink 4)
-        (mir_obj.mir-data-sink-push-label! sink (& name))
-        (mir_obj.mir-data-sink-push-word-const! sink 0 4)
+        (mir_obj.mir-data-sink-push-hidden! sink "__start_tl_abort_sites")
+        (mir_obj.mir-data-sink-push-hidden! sink "__stop_tl_abort_sites")
         (mir_obj.mir-data-sink-end-unit!
           sink
-          (& (mir_obj.MirSectionSpec.Named section 1 0 name))
+          (& (mir_obj.MirSectionSpec.NoSection))
           -1
-          start)))
-    (let
-      [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
-      (mir_obj.mir-data-sink-push-hidden! sink "__start_tl_abort_sites")
-      (mir_obj.mir-data-sink-push-hidden! sink "__stop_tl_abort_sites")
-      (mir_obj.mir-data-sink-end-unit!
-        sink
-        (& (mir_obj.MirSectionSpec.NoSection))
-        -1
-        start))))
+          start))]))
 
 ;; Each object with abort rows defines the entry stub of every kind it
 ;; used and the lookup, all as deduplicated COMDATs: one copy of each reaches
@@ -611,9 +646,6 @@
               kind
               "\n")))))
     (str_cat.str-cat
-      (if local-table?
-        "    .pushsection tl_abort_sites,\"ao\",@progbits,.text\n.L_tl_abort_table_end:\n    .popsection\n"
-        "")
       stubs
       (if windows?
         (str_cat.str-cat
@@ -710,25 +742,6 @@
         "")
       "    .text\n")))
 
-;; One bound label of the backtrace map or its strings. A shared object's own
-;; bounds also take the names that `ld` gives an executable's.
-(define (compiler-backend-emit-backtrace-bound!
-  [sink : mir_obj.MirDataSinkHandle]
-  [section : (& mir_obj.MirSectionSpec)]
-  [tier : i64]
-  [alignment : i64]
-  [linker-name : (& str)]
-  [name : (& str)]) : unit
-  (let
-    [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
-    (when (> alignment 1) (mir_obj.mir-data-sink-push-align! sink alignment))
-    (unless
-      (string.eq linker-name "")
-      (mir_obj.mir-data-sink-push-hidden! sink linker-name)
-      (mir_obj.mir-data-sink-push-label! sink linker-name))
-    (unless (string.eq name "") (mir_obj.mir-data-sink-push-label! sink name))
-    (mir_obj.mir-data-sink-end-unit! sink section tier start)))
-
 ;; The labels around the backtrace map and its strings.
 ;; COFF orders contributions by their $ suffix across objects and archives.
 ;; The base subsection names mark the start of each table, before M rows
@@ -755,7 +768,7 @@
         [coff? (Named ".rdata$TLBTM" 1 0 "")]
         [shared-object (Named ".data.rel.ro.typelisp_backtrace" 1 3 "")]
         [else (Named "tl_backtrace_map_data" 1 130 ".text")])]
-    (compiler-backend-emit-backtrace-bound!
+    (compiler-backend-emit-bound!
       sink
       (& strings)
       -1
@@ -764,7 +777,7 @@
         "__start_tl_backtrace_string_data"
         "")
       "tl_backtrace_string_data_begin")
-    (compiler-backend-emit-backtrace-bound!
+    (compiler-backend-emit-bound!
       sink
       (& map)
       -1
@@ -775,14 +788,14 @@
       "tl_backtrace_map_data_begin")
     (cond
       [image?
-        (compiler-backend-emit-backtrace-bound!
+        (compiler-backend-emit-bound!
           sink
           (& (mir_obj.MirSectionSpec.Named ".rdata$TLBTZ" 1 0 ""))
           0
           8
           ""
           "tl_backtrace_map_data_end")
-        (compiler-backend-emit-backtrace-bound!
+        (compiler-backend-emit-bound!
           sink
           (& (mir_obj.MirSectionSpec.Named ".rdata$TLBSZ" 1 0 ""))
           0
@@ -790,14 +803,14 @@
           ""
           "tl_backtrace_string_data_end")]
       [shared-object
-        (compiler-backend-emit-backtrace-bound!
+        (compiler-backend-emit-bound!
           sink
           (& map)
           0
           1
           "__stop_tl_backtrace_map_data"
           "")
-        (compiler-backend-emit-backtrace-bound!
+        (compiler-backend-emit-bound!
           sink
           (& strings)
           0

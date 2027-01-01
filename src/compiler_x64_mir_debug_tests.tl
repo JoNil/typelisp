@@ -2028,6 +2028,7 @@ f:
           0))
       false
       false
+      false
       ".L_tl_null_arena")
     (let
       [unit-out (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
