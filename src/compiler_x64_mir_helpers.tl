@@ -63,6 +63,15 @@
   (shared-object? bool)
   (sectioned? bool))
 
+;; The register of integer argument `i`, below 4.
+(define (argument [target : (& HelperTarget)] [i : i64]) : i64
+  (abi.compiler-abi-gp-arg-register-id
+    (if target.windows?
+      (Windows)
+      (Linux))
+    (Platform)
+    i))
+
 (define (new-function) : mo.MirFnBuilder
   (let
     [b (mo.mir-fn-builder-with-capacity 32)]
@@ -153,11 +162,27 @@
 (define (compare! [b : (&mut mo.MirFnBuilder)] [reg : i64] [value : i64]) : unit
   (leaf.cmp! b mo.mir-op-cmp-ri 8 reg 0 value))
 
-(define (compare-regs! [b : (&mut mo.MirFnBuilder)] [a : i64] [c : i64]) : unit
-  (leaf.cmp! b mo.mir-op-cmp-rr 8 a c 0))
-
 (define (test! [b : (&mut mo.MirFnBuilder)] [width : i64] [reg : i64]) : unit
   (leaf.cmp! b mo.mir-op-test-rr width reg reg 0))
+
+;; Jump to `name` where `reg` has the relation `cc` to `value`.
+(define (jump-if!
+  [b : (&mut mo.MirFnBuilder)]
+  [reg : i64]
+  [cc : i64]
+  [value : i64]
+  [name : (& str)]) : unit
+  (compare! b reg value)
+  (jump! b cc name))
+
+(define (jump-if-regs!
+  [b : (&mut mo.MirFnBuilder)]
+  [reg : i64]
+  [cc : i64]
+  [other : i64]
+  [name : (& str)]) : unit
+  (leaf.cmp! b mo.mir-op-cmp-rr 8 reg other 0)
+  (jump! b cc name))
 
 ;; `mir-op-test-mi` has its index, here none, in `dst`.
 (define (test-mem!
@@ -344,8 +369,7 @@
   (label! b ".Ltl_memcpy_small_32")
   (small-copy! b 16 dst src count 0 1)
   (label! b ".Ltl_memcpy_above_16")
-  (compare! b count 32)
-  (jump! b below-equal ".Ltl_memcpy_small_32")
+  (jump-if! b count below-equal 32 ".Ltl_memcpy_small_32")
   (for [i (iterator.range 0 4)]
     (load!
       b
@@ -388,16 +412,13 @@
     [size-dispatch!
       (lambda ([b : (&mut mo.MirFnBuilder)]) : unit
         (begin
-          (compare! b rdx 1)
-          (jump! b equal ".Ltl_memcpy_one")
+          (jump-if! b rdx equal 1 ".Ltl_memcpy_one")
           (leaf.rr! b rcx rdx)
-          (compare! b rcx 64)
-          (jump! b below-equal ".Ltl_memcpy_small")))]
+          (jump-if! b rcx below-equal 64 ".Ltl_memcpy_small")))]
     (size-dispatch! b)
     (leaf.rr! b rax rdi)
     (leaf.alu! b mo.mir-op-alu-rr 8 mo.mir-alu-sub rax rsi 0)
-    (compare-regs! b rax rcx)
-    (jump! b below ".Ltl_memcpy_overlap")
+    (jump-if-regs! b rax below rcx ".Ltl_memcpy_overlap")
     (label! b ".Ltl_memcpy_fwd_bulk")
     (bulk-forward! b)
     (label! b ".Ltl_memcpy_overlap")
@@ -408,14 +429,10 @@
     (string! b 1 mo.mir-rep-movs-down)
     (ret! b)
     (label! b ".Ltl_memcpy_small")
-    (compare! b rcx 16)
-    (jump! b above ".Ltl_memcpy_above_16")
-    (compare! b rcx 8)
-    (jump! b above-equal ".Ltl_memcpy_small_16")
-    (compare! b rcx 4)
-    (jump! b above-equal ".Ltl_memcpy_small_8")
-    (compare! b rcx 2)
-    (jump! b above-equal ".Ltl_memcpy_small_4")
+    (jump-if! b rcx above 16 ".Ltl_memcpy_above_16")
+    (jump-if! b rcx above-equal 8 ".Ltl_memcpy_small_16")
+    (jump-if! b rcx above-equal 4 ".Ltl_memcpy_small_8")
+    (jump-if! b rcx above-equal 2 ".Ltl_memcpy_small_4")
     (test! b 8 rcx)
     (jump! b equal ".Ltl_memcpy_small_done")
     (one-byte-copy! b rdi rsi)
@@ -430,30 +447,33 @@
   (mo.mir-fn-builder-begin-block! b)
   (symbol! b mo.mir-op-label 0 0 name))
 
+;; Below `size` bytes go to `next`, else copy one block: forward from the two
+;; pointers, or the last one of the %rcx bytes that are left.
+(define (copy-block!
+  [b : (&mut mo.MirFnBuilder)]
+  [size : i64]
+  [backward? : bool]
+  [next : (& str)]) : unit
+  (jump-if! b rcx below size next)
+  (if backward?
+    (begin
+      (sub! b rcx size)
+      (copy-vectors! b (/ size 16) rcx))
+    (begin
+      (copy-vectors! b (/ size 16) no-reg)
+      (add! b rsi size)
+      (add! b rdi size)
+      (sub! b rcx size))))
+
 ;; The forward copy of Win64: blocks of 64, 32 and 16 bytes, then the rest.
 (define (windows-forward! [b : (&mut mo.MirFnBuilder)] [host? : bool]) : unit
   (label! b ".Ltl_memcpy_fwd_64")
-  (compare! b rcx 64)
-  (jump! b below ".Ltl_memcpy_fwd_32")
-  (copy-vectors! b 4 no-reg)
-  (add! b rsi 64)
-  (add! b rdi 64)
-  (sub! b rcx 64)
+  (copy-block! b 64 false ".Ltl_memcpy_fwd_32")
   (jump-always! b ".Ltl_memcpy_fwd_64")
   (label! b ".Ltl_memcpy_fwd_32")
-  (compare! b rcx 32)
-  (jump! b below ".Ltl_memcpy_fwd_16")
-  (copy-vectors! b 2 no-reg)
-  (add! b rsi 32)
-  (add! b rdi 32)
-  (sub! b rcx 32)
+  (copy-block! b 32 false ".Ltl_memcpy_fwd_16")
   (label! b ".Ltl_memcpy_fwd_16")
-  (compare! b rcx 16)
-  (jump! b below ".Ltl_memcpy_fwd_tail")
-  (copy-vectors! b 1 no-reg)
-  (add! b rsi 16)
-  (add! b rdi 16)
-  (sub! b rcx 16)
+  (copy-block! b 16 false ".Ltl_memcpy_fwd_tail")
   (label! b ".Ltl_memcpy_fwd_tail")
   (string! b 1 mo.mir-rep-movs)
   (end-frame! b host? ""))
@@ -464,16 +484,11 @@
       (lambda ([b : (&mut mo.MirFnBuilder)]) : unit
         (begin
           (label! b ".Ltl_memcpy_small")
-          (compare! b r8 1)
-          (jump! b equal ".Ltl_memcpy_one")
-          (compare! b r8 16)
-          (jump! b above ".Ltl_memcpy_above_16")
-          (compare! b r8 8)
-          (jump! b above-equal ".Ltl_memcpy_small_16")
-          (compare! b r8 4)
-          (jump! b above-equal ".Ltl_memcpy_small_8")
-          (compare! b r8 2)
-          (jump! b below ".Ltl_memcpy_small_done")
+          (jump-if! b r8 equal 1 ".Ltl_memcpy_one")
+          (jump-if! b r8 above 16 ".Ltl_memcpy_above_16")
+          (jump-if! b r8 above-equal 8 ".Ltl_memcpy_small_16")
+          (jump-if! b r8 above-equal 4 ".Ltl_memcpy_small_8")
+          (jump-if! b r8 below 2 ".Ltl_memcpy_small_done")
           (small-copy! b 2 rcx rdx r8 rax r9)
           (one-byte-copy! b rcx rdx)
           (small-classes! b rcx rdx r8 r9)))]
@@ -488,28 +503,17 @@
       (jump! b below-equal ".Ltl_memcpy_small"))
     (label! b ".Ltl_memcpy_setup")
     (begin-frame! b host? rcx rdx r8)
-    (compare-regs! b rdi rsi)
-    (jump! b below-equal ".Ltl_memcpy_fwd_64")
+    (jump-if-regs! b rdi below-equal rsi ".Ltl_memcpy_fwd_64")
     (leaf.rr! b r9 rsi)
     (add-reg! b r9 rcx)
-    (compare-regs! b rdi r9)
-    (jump! b above-equal ".Ltl_memcpy_fwd_64")
+    (jump-if-regs! b rdi above-equal r9 ".Ltl_memcpy_fwd_64")
     (label! b ".Ltl_memcpy_bwd_64")
-    (compare! b rcx 64)
-    (jump! b below ".Ltl_memcpy_bwd_32")
-    (sub! b rcx 64)
-    (copy-vectors! b 4 rcx)
+    (copy-block! b 64 true ".Ltl_memcpy_bwd_32")
     (jump-always! b ".Ltl_memcpy_bwd_64")
     (label! b ".Ltl_memcpy_bwd_32")
-    (compare! b rcx 32)
-    (jump! b below ".Ltl_memcpy_bwd_16")
-    (sub! b rcx 32)
-    (copy-vectors! b 2 rcx)
+    (copy-block! b 32 true ".Ltl_memcpy_bwd_16")
     (label! b ".Ltl_memcpy_bwd_16")
-    (compare! b rcx 16)
-    (jump! b below ".Ltl_memcpy_bwd_tail")
-    (sub! b rcx 16)
-    (copy-vectors! b 1 rcx)
+    (copy-block! b 16 true ".Ltl_memcpy_bwd_tail")
     (label! b ".Ltl_memcpy_bwd_tail")
     (test! b 8 rcx)
     (jump! b equal ".Ltl_memcpy_done")
@@ -523,8 +527,7 @@
       host?
       (small! b)
       (second-entry! b "tl_memcpy_fresh")
-      (compare! b r8 64)
-      (jump! b below-equal ".Ltl_memcpy_small")
+      (jump-if! b r8 below-equal 64 ".Ltl_memcpy_small")
       (begin-frame! b false rcx rdx r8)
       (jump-always! b ".Ltl_memcpy_fwd_64"))))
 
@@ -553,11 +556,9 @@
     (if target.windows?
       (begin
         (leave-if-empty! (&mut b) target.host? r8 done)
-        (compare-regs! (&mut b) rcx rdx)
-        (jump! (&mut b) below-equal ".Ltl_mem_copy_fwd_wide")
+        (jump-if-regs! (&mut b) rcx below-equal rdx ".Ltl_mem_copy_fwd_wide")
         (lea! (&mut b) rax rdx r8 0 0)
-        (compare-regs! (&mut b) rcx rax)
-        (jump! (&mut b) below ".Ltl_mem_copy_fwd_bytes")
+        (jump-if-regs! (&mut b) rcx below rax ".Ltl_mem_copy_fwd_bytes")
         ;; `tl_memcpy_fresh` copies forward, or a host's as memmove.
         (label! (&mut b) ".Ltl_mem_copy_fwd_wide")
         (symbol! (&mut b) mo.mir-op-jmp-sym 0 0 "tl_memcpy_fresh")
@@ -568,18 +569,15 @@
       (begin
         (leave-if-empty! (&mut b) false rdx done)
         (leaf.rr! (&mut b) rcx rdx)
-        (compare-regs! (&mut b) rdi rsi)
-        (jump! (&mut b) below-equal ".Ltl_mem_copy_fwd_wide")
+        (jump-if-regs! (&mut b) rdi below-equal rsi ".Ltl_mem_copy_fwd_wide")
         (leaf.rr! (&mut b) rax rsi)
         (add-reg! (&mut b) rax rdx)
-        (compare-regs! (&mut b) rdi rax)
-        (jump! (&mut b) above-equal ".Ltl_mem_copy_fwd_wide")
+        (jump-if-regs! (&mut b) rdi above-equal rax ".Ltl_mem_copy_fwd_wide")
         (label! (&mut b) ".Ltl_mem_copy_fwd_bytes")
         (string! (&mut b) 1 mo.mir-rep-movs)
         (return-empty! (&mut b) false done)
         (label! (&mut b) ".Ltl_mem_copy_fwd_wide")
-        (compare! (&mut b) rcx 8)
-        (jump! (&mut b) below ".Ltl_mem_copy_fwd_bytes")
+        (jump-if! (&mut b) rcx below 8 ".Ltl_mem_copy_fwd_bytes")
         (bulk-forward! (&mut b))))
     (commit! sink "tl_mem_copy_fwd" target (&mut b))))
 
@@ -589,10 +587,7 @@
   (let
     [b (new-function)]
     [done ".Ltl_mem_copy8_fwd_done"]
-    [count : i64
-      (if target.windows?
-        r8
-        rdx)]
+    [count : i64 (argument target 2)]
     [end : i64
       (if target.windows?
         rdx
@@ -605,11 +600,9 @@
     (if target.windows?
       (begin-frame! (&mut b) target.host? rcx rdx r8)
       (leaf.rr! (&mut b) rcx rdx))
-    (compare-regs! (&mut b) rdi rsi)
-    (jump! (&mut b) below-equal ".Ltl_mem_copy8_fwd_wide")
+    (jump-if-regs! (&mut b) rdi below-equal rsi ".Ltl_mem_copy8_fwd_wide")
     (lea! (&mut b) end rsi count 3 0)
-    (compare-regs! (&mut b) rdi end)
-    (jump! (&mut b) above-equal ".Ltl_mem_copy8_fwd_wide")
+    (jump-if-regs! (&mut b) rdi above-equal end ".Ltl_mem_copy8_fwd_wide")
     (label! (&mut b) ".Ltl_mem_copy8_fwd_loop")
     (load! (&mut b) 8 word rsi no-reg 0)
     (store! (&mut b) 8 word rdi no-reg 0)
@@ -639,23 +632,13 @@
   [target : (& HelperTarget)]) : unit
   (let
     [b (new-function)]
-    [data : i64
-      (if target.windows?
-        rcx
-        rdi)]
-    [count : i64
-      (if target.windows?
-        rdx
-        rsi)]
-    [byte : i64
-      (if target.windows?
-        r8
-        rdx)]
+    [data : i64 (argument target 0)]
+    [count : i64 (argument target 1)]
+    [byte : i64 (argument target 2)]
     (test! (&mut b) 8 count)
     (jump! (&mut b) less-equal ".Ltl_memchr_not_found")
     (clear! (&mut b) 8 rax)
-    (compare! (&mut b) count 16)
-    (jump! (&mut b) less ".Ltl_memchr_loop")
+    (jump-if! (&mut b) count less 16 ".Ltl_memchr_loop")
     (leaf.mov! (&mut b) mo.mir-op-mov-zx 1 r9 byte 0 0)
     (leaf.fp-ins! (&mut b) 4 mo.mir-fp-g2x 0 r9 0 0 0 0)
     (leaf.vop! (&mut b) vf.punpcklbw 0 0)
@@ -670,16 +653,14 @@
     (jump! (&mut b) not-equal ".Ltl_memchr_wide_found")
     (add! (&mut b) rax 16)
     (sub! (&mut b) r10 16)
-    (compare! (&mut b) r10 16)
-    (jump! (&mut b) above-equal ".Ltl_memchr_wide")
+    (jump-if! (&mut b) r10 above-equal 16 ".Ltl_memchr_wide")
     (test! (&mut b) 8 r10)
     (jump! (&mut b) equal ".Ltl_memchr_not_found")
     (label! (&mut b) ".Ltl_memchr_loop")
     (leaf.mem! (&mut b) mo.mir-op-cmp-mr 1 byte data rax 0 0 0)
     (jump! (&mut b) equal ".Ltl_memchr_found")
     (leaf.alu! (&mut b) mo.mir-op-inc 8 0 rax 0 0)
-    (compare-regs! (&mut b) rax count)
-    (jump! (&mut b) less ".Ltl_memchr_loop")
+    (jump-if-regs! (&mut b) rax less count ".Ltl_memchr_loop")
     (label! (&mut b) ".Ltl_memchr_not_found")
     (leaf.mov! (&mut b) mo.mir-op-mov-ri 8 rax 0 0 -1)
     (label! (&mut b) ".Ltl_memchr_found")
@@ -711,19 +692,11 @@
   (let
     [b (new-function)]
     [done ".Ltl_mem_fill8_done"]
-    [count : i64
-      (if target.windows?
-        rdx
-        rsi)]
+    [count : i64 (argument target 1)]
     (leave-if-empty! (&mut b) target.host? count done)
     (begin-fill! (&mut b) target)
     (leaf.rr! (&mut b) rcx count)
-    (leaf.rr!
-      (&mut b)
-      rax
-      (if target.windows?
-        r8
-        rdx))
+    (leaf.rr! (&mut b) rax (argument target 2))
     (string! (&mut b) 8 mo.mir-rep-stos)
     (end-fill! (&mut b) target)
     (if target.host?
@@ -744,12 +717,8 @@
     [fill ".Ltl_array_zero_fill"]
     [flags : i64 48]
     [segment : i64 56]
-    [count : i64
-      (if target.windows?
-        rdx
-        rsi)]
-    (compare! (&mut b) count 64)
-    (jump! (&mut b) below fill)
+    [count : i64 (argument target 1)]
+    (jump-if! (&mut b) count below 64 fill)
     (cond
       [target.host? (leaf.rr! (&mut b) r8 r15)]
       [target.windows? (load-gs! (&mut b) r8 no-reg 0x28)]
