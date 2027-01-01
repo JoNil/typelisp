@@ -19,6 +19,7 @@
 (import compiler_object_archive as archive)
 (import compiler_optimize as opt)
 (import compiler_profile_state as profile_state)
+(import compiler_runtime_module as runtime_module)
 (import compiler_x64_encode_vector_forms as vf)
 (import compiler_x64_mir_effects as fx)
 (import compiler_x64_mir_ipra as mir_ipra)
@@ -20103,6 +20104,31 @@ entry:
         (test.assert-true
           (string.eq (& mir-out) "80|")
           "crypto -O1 atomic red-zone copy returns exact value")))))
+
+(test
+  mir-runtime-module-thread-store-has-two-registers
+  ;; A stored constant takes the first scratch, so the store needs the other one.
+  (let
+    [src
+      "(define rt_current_arena : i64 0)
+(define (store-thread-word) (:cold) : i64
+  (set! rt_current_arena 5)
+  7)
+(define (main) : i64 (store-thread-word))"]
+    [_on : unit (runtime_module.set-compiling! true)]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    [stores : i64 0]
+    (runtime_module.set-compiling! false)
+    (for [k (iterator.range 0 u.fn-instrs.len)]
+      (let
+        [ins (& (array-ref u.fn-instrs.slots k))]
+        (when
+          (and
+            (= (cast ins.op : i64) mir_obj.mir-op-sys)
+            (= (cast ins.cc : i64) 6))
+          (+= stores 1)
+          (test.assert-true (!= ins.dst ins.src2) "a scratch beside the value"))))
+    (test.assert-i64-eq stores 1 "the store is one of a thread word")))
 
 (test
   mir-nonfp-residuals-group-store-tls-inline-agg-platform-group

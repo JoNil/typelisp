@@ -515,7 +515,6 @@
   (fn-tail mir_i64s.Vec)
   (abort-kinds i64)
   (label-base i64)
-  (pruned bool)
   (cold-syms sym_map.Map)
   (abort-thunks sym_map.Map)
   (lit-syms sym_map.Map)
@@ -611,7 +610,6 @@
         (mir_i64s.new)
         0
         0
-        false
         (sym_map.with-capacity 8)
         (sym_map.with-capacity 8)
         (sym_map.with-capacity 16)
@@ -2323,8 +2321,7 @@
               (< wp n)
               (set! units.len wp)
               (set! (deref ptr).fn-units units)
-              (set! (deref ptr).abort-kinds kinds)
-              (set! (deref ptr).pruned true))))))))
+              (set! (deref ptr).abort-kinds kinds))))))))
 
 (define (mir-data-sink-finish
   [handle : MirDataSinkHandle]
@@ -2363,7 +2360,6 @@
         (set! (deref ptr).fn-tail (mir_i64s.new))
         (set! (deref ptr).abort-kinds 0)
         (set! (deref ptr).label-base 0)
-        (set! (deref ptr).pruned false)
         (set!
           (deref ptr).lit-syms
           (in-arena (mir-data-sink-home-arena ptr) (sym_map.with-capacity 16)))
