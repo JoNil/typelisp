@@ -109398,7 +109398,14 @@
   (call-head-peeled i64)
   ;; Of each function the arena or spawn scan found used as a value:
   ;; `declaration` * the declaration count + the function.
-  (callback-refs effect_words.Vec))
+  (callback-refs effect_words.Vec)
+  ;; Deferred call-flow `.tli` assumptions, flushed after a body check clears
+  ;; calls (`tc-call-flow-assume-body!`): intrusive linked lists keyed by
+  ;; function key (`defer-fn-heads`) or call/cleanup site (`defer-site-heads`),
+  ;; 4 words per node in `defer-words`: (tag, target, trigger, next).
+  (defer-fn-heads tc_i64_i64_map.Map)
+  (defer-site-heads tc_i64_i64_map.Map)
+  (defer-words effect_words.Vec))
 
 ;; A collector that has scanned nothing.
 (define (tc-global-effect-collector
@@ -109465,6 +109472,9 @@
       0
       (effect_words.new)
       -1
+      (effect_words.new)
+      (tc_i64_i64_map.with-capacity 0)
+      (tc_i64_i64_map.with-capacity 0)
       (effect_words.new))))
 
 ;; A runtime global initializer checked once every body has supplied its
@@ -113212,15 +113222,13 @@
                         (let
                           [site : i64
                             (tc-context-semantic-id (deref ctx) cleanup)]
+                          [clean-at : i64
+                            (+ (shl (+ site 1) 24) collector.declaration)]
                           [held : i64
                             (tc-arena-store-origin! (deref ctx) collector init)]
-                          (tc-flow-add!
-                            collector
-                            (+ (shl (+ site 1) 24) collector.declaration)
-                            tc-flow-aliased
-                            ;; The body may store more in it.
+                          [mutated : i64
                             (bit-or
-                              (bit-or held tc-flow-seen)
+                              held
                               (bit-or
                                 (tc-flow-read!
                                   collector
@@ -113229,18 +113237,41 @@
                                 (tc-flow-read!
                                   collector
                                   collector.function
-                                  tc-flow-aliased))))
-                          (tc-flow-clean!
-                            (deref ctx)
+                                  tc-flow-aliased)))]
+                          (tc-flow-add!
                             collector
-                            (tc-flow-function (deref ctx) collector site)
-                            held
-                            (tc-global-effect-known-type
+                            clean-at
+                            tc-flow-aliased
+                            ;; The body may store more in it.
+                            (bit-or mutated tc-flow-seen))
+                          (when
+                            (!= (bit-and collector.selected tc-flow-seen) 0)
+                            (tc-flow-add! collector clean-at tc-flow-slot 1))
+                          (let
+                            [clean-fn : i64
+                              (tc-flow-function (deref ctx) collector site)]
+                            [clean-ask : i64
+                              (if (< clean-fn -1)
+                                (bit-or
+                                  mutated
+                                  (tc-arena-store-origin!
+                                    (deref ctx)
+                                    collector
+                                    site))
+                                mutated)]
+                            (tc-flow-clean!
                               (deref ctx)
                               collector
-                              site
-                              collector.bindings.len)
-                            init))
+                              clean-fn
+                              held
+                              clean-ask
+                              (tc-global-effect-known-type
+                                (deref ctx)
+                                collector
+                                site
+                                collector.bindings.len)
+                              init
+                              clean-at)))
                         (tc-global-effect-call-edge!
                           ctx
                           collector
@@ -113350,7 +113381,14 @@
                   (if (> collector.flowing 0)
                     (let
                       [o (tc-arena-store-origin! cx collector src)]
-                      (tc-flow-clean! cx collector cl o (No) -1))
+                      [clean-at : i64
+                        (+
+                          (shl (+ (tc-context-semantic-id cx src) 1) 24)
+                          collector.declaration)]
+                      (when
+                        (!= (bit-and collector.selected tc-flow-seen) 0)
+                        (tc-flow-add! collector clean-at tc-flow-slot 1))
+                      (tc-flow-clean! cx collector cl o o (No) -1 clean-at))
                     (tc-global-effect-add-call! collector node cl))))))
           (tc-global-effect-bind-push! collector snm (No) -1)
           (tc-global-effect-bind-index! collector inm)
@@ -114063,13 +114101,24 @@
                   0)]
               (when
                 (> cleanup 0)
-                (tc-flow-clean!
-                  (deref ctx)
-                  collector
-                  (- cleanup 1)
-                  (tc-arena-store-origin! (deref ctx) collector place)
-                  (No)
-                  place)))))
+                (let
+                  [o (tc-arena-store-origin! (deref ctx) collector place)]
+                  [clean-at : i64
+                    (+
+                      (shl (+ (tc-context-semantic-id (deref ctx) place) 1) 24)
+                      collector.declaration)]
+                  (when
+                    (!= (bit-and collector.selected tc-flow-seen) 0)
+                    (tc-flow-add! collector clean-at tc-flow-slot 1))
+                  (tc-flow-clean!
+                    (deref ctx)
+                    collector
+                    (- cleanup 1)
+                    o
+                    o
+                    (No)
+                    place
+                    clean-at))))))
         (set! next-id place)]
       [_ (tc-global-effect-scan-complex! ctx collector node span-id cur)])
     next-id))
@@ -114217,7 +114266,7 @@
         (let
           [cl (effect_words.get (& hs) i 0)]
           (if (> collector.flowing 0)
-            (tc-flow-clean! owner collector cl 1 (No) -1)
+            (tc-flow-clean! owner collector cl 1 1 (No) -1 -1)
             (tc-global-effect-add-call! collector index cl)))))
     (if (> collector.flowing 0)
       (let
@@ -114237,7 +114286,7 @@
           (if (= (tc-flow-parts owner ty false) 0)
             0
             1)]
-        (tc-flow-clean! owner collector cl field-val clean-ty -1))
+        (tc-flow-clean! owner collector cl field-val field-val clean-ty -1 -1))
       (let
         [ind collector.graph.indirect]
         [cl (tc-global-effect-callee owner (& (Var nm)) ind)]
@@ -119939,6 +119988,28 @@
         [_ (tc-flow-param-type ctx function index)])]
     [(No) (tc-flow-param-type ctx function index)]))
 
+;; The arena-store bucket node for a function value of type `ty`, or of `arity`.
+(define (tc-flow-value-node
+  [ctx : TcContext]
+  [indirect : i64]
+  [ty : ast.AstMaybeType]
+  [arity : i64]) : i64
+  (match ty
+    [(Some known)
+      (match (tc-type-strip-region-ref (& known))
+        [(Func params ret)
+          (let
+            [list : ast.AstTypeList (ast.ty-node-type-list params)]
+            (tc-arena-store-call-node-with-ret
+              ctx
+              indirect
+              (& list)
+              (& (ast.ty-node-get ret))
+              true
+              true))]
+        [_ indirect])]
+    [(No) (tc-arena-store-arity-call-node! ctx arity)]))
+
 ;; Whether some function that a value of type `ty`, or else of `arity`, can be
 ;; may store into a global, by the arena-store summary.
 (define (tc-flow-value-keeps?
@@ -119951,22 +120022,7 @@
     [indirect : i64
       (unsafe
         (deref state).count)]
-    [node : i64
-      (match ty
-        [(Some known)
-          (match (tc-type-strip-region-ref (& known))
-            [(Func params ret)
-              (let
-                [list : ast.AstTypeList (ast.ty-node-type-list params)]
-                (tc-arena-store-call-node-with-ret
-                  ctx
-                  indirect
-                  (& list)
-                  (& (ast.ty-node-get ret))
-                  true
-                  true))]
-            [_ indirect])]
-        [(No) (tc-arena-store-arity-call-node! ctx arity)])]
+    [node : i64 (tc-flow-value-node ctx indirect ty arity)]
     (tc-flow-node-keeps? ctx indirect node assume?)))
 
 ;; Whether effect-graph node `node` may store an allocation into a global, by
@@ -119990,21 +120046,110 @@
             (+ tli.tli-assumed-global tli.tli-assumed-chosen)))
         false))))
 
-;; Whether it matters here what an unfollowed function value given `held`, with
-;; what it captured, keeps: content of an arena made here or of a parameter's,
-;; what the innermost function allocates itself where its callers ask for that,
-;; or what the function value allocates where no type names the selected arena.
-;; Otherwise the arena-store queries, here or of the callers, answer for it.
-(define (tc-flow-asks? [c : (& c TcGlobalEffectCollector)] [held : i64]) : bool
-  (or
-    (!= (bit-and c.selected tc-flow-seen) 0)
-    (!=
-      (bit-and
+;; Which inputs (`held`, and `selected` where no type names it) make what an
+;; unfollowed function value or callee keeps matter here; 0 when none does.
+(define (tc-flow-ask-trigger [c : (& c TcGlobalEffectCollector)] [held : i64]) : i64
+  (bit-or
+    (if (!= (bit-and c.selected tc-flow-seen) 0)
+      c.selected
+      0)
+    (if (= (bit-and (tc-flow-entry c c.function) tc-flow-seen) 0)
+      (bit-and held (bit-not tc-flow-own))
+      (bit-or
         held
-        (if (= (bit-and (tc-flow-entry c c.function) tc-flow-seen) 0)
-          (bit-not tc-flow-own)
-          -1))
-      0)))
+        (if (!= (bit-and held tc-flow-own) 0)
+          tc-flow-seen
+          0)))))
+
+;; Push `(tag, target, trigger)` onto the intrusive list for `owner`, merging
+;; `trigger` into an existing `(tag, target)` entry.
+(define (tc-flow-defer-push!
+  [heads : (&mut heads tc_i64_i64_map.Map)]
+  [words : (&mut words effect_words.Vec)]
+  [owner : i64]
+  [tag : i64]
+  [target : i64]
+  [trigger : i64]) : unit
+  (let
+    [head : i64 (tc_i64_i64_map.get-value-or heads owner 0)]
+    [cur : i64 head]
+    (while (> cur 0)
+      (let
+        [base : i64 (* (- cur 1) 4)]
+        (when
+          (and
+            (= (array-ref words.slots base) tag)
+            (= (array-ref words.slots (+ base 1)) target))
+          (set!
+            (array-ref words.slots (+ base 2))
+            (bit-or (array-ref words.slots (+ base 2)) trigger))
+          (return unit))
+        (set! cur (array-ref words.slots (+ base 3)))))
+    (let
+      [next-id : i64 (+ (/ (effect_words.len words) 4) 1)]
+      (effect_words.push-ref! words tag)
+      (effect_words.push-ref! words target)
+      (effect_words.push-ref! words trigger)
+      (effect_words.push-ref! words head)
+      (tc_i64_i64_map.insert-ref! heads owner next-id))))
+
+;; Record a deferred call-flow `.tli` assumption on `c.function` (when
+;; `trigger != 0`, with `fn-tag`/`trigger`) and, when `site >= 0`, on `site`
+;; (with `site-tag`, gated later by the body check).
+(define (tc-flow-defer!
+  [ctx : TcContext]
+  [c : (&mut c TcGlobalEffectCollector)]
+  [site : i64]
+  [fn-tag : i64]
+  [site-tag : i64]
+  [target : i64]
+  [trigger : i64]) : unit
+  (when
+    (and
+      (= c.outside 0)
+      (!= c.subject -2)
+      (unsafe
+        (deref (tc-global-call-effects-ensure! ctx)).plain-split))
+    (when
+      (!= trigger 0)
+      (tc-flow-defer-push!
+        (&mut c.defer-fn-heads)
+        (&mut c.defer-words)
+        c.function
+        fn-tag
+        target
+        trigger))
+    (when
+      (>= site 0)
+      (tc-flow-defer-push!
+        (&mut c.defer-site-heads)
+        (&mut c.defer-words)
+        site
+        site-tag
+        target
+        -1))))
+
+;; Whether declaration `decl` is an unfollowed TypeLisp declaration (not a C
+;; extern).
+(define (tc-flow-unfollowed-typelisp? [ctx : TcContext] [decl : i64]) : bool
+  (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+    (tc-context-symbols ctx)
+    decl)
+    [(Extern _ _ _ metadata _)
+      (match (& (deref metadata))
+        [(Metadata (TypeLisp) _ _ _ _) true]
+        [_ false])]
+    [_ true]))
+
+;; Whether declaration `index` is an imported `Extern`.
+(define (tc-flow-extern-decl? [ctx : TcContext] [index : i64]) : bool
+  (and
+    (>= index 0)
+    (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+      (tc-context-symbols ctx)
+      index)
+      [(Extern _ _ _ _ _) true]
+      [_ false])))
 
 ;; Record what an unfollowed function value of known type `ty` (or `arity`),
 ;; given `held`, may keep of what it allocates in the selected arena, into
@@ -120013,6 +120158,7 @@
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
   [target : i64]
+  [site : i64]
   [ty : ast.AstMaybeType]
   [arity : i64]
   [held : i64]) : bool
@@ -120033,12 +120179,32 @@
                 (tc-flow-add! c target 0 (tc-flow-allocated c)))
               true)
             false)))]
-    [(tc-flow-value-keeps? ctx ty arity (tc-flow-asks? c held))
-      (when
-        (!= (bit-and c.selected tc-flow-seen) 0)
-        (tc-flow-add! c target 0 (tc-flow-allocated c)))
-      true]
-    [else false]))
+    [else
+      (let
+        [state : (MutPtr TcGlobalCallEffects)
+          (tc-global-call-effects-ensure! ctx)]
+        [indirect : i64
+          (unsafe
+            (deref state).count)]
+        [node : i64 (tc-flow-value-node ctx indirect ty arity)]
+        (if (tc-flow-node-keeps? ctx indirect node false)
+          (begin
+            (when
+              (!= (bit-and c.selected tc-flow-seen) 0)
+              (tc-flow-add! c target 0 (tc-flow-allocated c)))
+            true)
+          (begin
+            (let
+              [stores : i64 (+ tli.tli-assumed-global tli.tli-assumed-chosen)]
+              (tc-flow-defer!
+                ctx
+                c
+                site
+                stores
+                stores
+                node
+                (tc-flow-ask-trigger c held)))
+            false)))]))
 
 ;; Scan a `defdispatch` declaration's variants for call flow.
 (define (tc-flow-dispatch-scan!
@@ -120075,7 +120241,10 @@
                       owner
                       c
                       callee
-                      (bit-and wanted (- tc-flow-owner 1)))]
+                      (bit-and wanted (- tc-flow-owner 1))
+                      -1
+                      true
+                      true)]
                   (cond
                     [(= kind 1)
                       (for [role
@@ -120105,6 +120274,7 @@
                           owner
                           c
                           index
+                          -1
                           callee
                           (!= params 0)))])))))]))
     (set! c.selected selected)))
@@ -120117,6 +120287,7 @@
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
   [target : i64]
+  [site : i64]
   [decl : i64]
   [through? : bool]) : unit
   (when
@@ -120143,25 +120314,16 @@
             (tc-flow-add! c target tc-flow-foreign (tc-flow-allocated c)))
           ;; Of a C function that says all.
           (when
-            (and
-              (!= c.subject -2)
-              (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
-                (tc-context-symbols ctx)
-                decl)
-                [(Extern _ _ _ metadata _)
-                  (match (& (deref metadata))
-                    [(Metadata (TypeLisp) _ _ _ _) true]
-                    [_ false])]
-                [_ true]))
-            (tc-arena-store-assume!
-              state
-              decl
-              (+
-                tli.tli-assumed-global
-                tli.tli-assumed-chosen
-                (if through?
-                  tli.tli-assumed-argument
-                  0))))]
+            (and (!= c.subject -2) (tc-flow-unfollowed-typelisp? ctx decl))
+            (let
+              [stores : i64
+                (+
+                  tli.tli-assumed-global
+                  tli.tli-assumed-chosen
+                  (if through?
+                    tli.tli-assumed-argument
+                    0))]
+              (tc-flow-defer! ctx c site stores stores decl c.selected)))]
         [else unit]))))
 
 ;; Whether node `node` may store an allocation into a global, or `through?`
@@ -120368,14 +120530,39 @@
         unit))))
 
 ;; `tc-flow-kind!` of function `index`, which is called here with content `held`.
+;; Defers any `.tli` assumption until after the whole-body check clears calls.
 (define (tc-flow-run-kind!
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
   [index : i64]
-  [held : i64]) : i64
+  [held : i64]
+  [site : i64]
+  [direct? : bool]
+  [dispatch? : bool]) : i64
   (let
     [kind : i64 (tc-flow-kind! ctx c index)]
-    (when (tc-flow-asks? c held) (tc-flow-ask-row! ctx c index))
+    [trigger : i64 (tc-flow-ask-trigger c held)]
+    (when
+      (and (or (!= trigger 0) (>= site 0)) (= c.outside 0) (!= c.subject -2))
+      (cond
+        [(and
+            (>= index 0)
+            (= (tc-flow-get c index tc-flow-slot) tc-flow-unasked))
+          (tc-flow-defer! ctx c site 8 8 index trigger)]
+        [(and (= kind 1) (not (tc-flow-extern-decl? ctx index)))
+          (tc-flow-defer!
+            ctx
+            c
+            site
+            (if dispatch?
+              9
+              10)
+            (if direct?
+              9
+              10)
+            index
+            trigger)]
+        [else unit]))
     kind))
 
 ;; Call flow: take what the interface row of declaration `index` says it does.
@@ -120435,13 +120622,16 @@
         3))))
 
 ;; The innermost function cleans up `value` by calling function `cleanup`.
+;; `ask-value` includes what a `with` body may store into the binding.
 (define (tc-flow-clean!
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
   [cleanup : i64]
   [value : i64]
+  [ask-value : i64]
   [ty : ast.AstMaybeType]
-  [arg : i64]) : unit
+  [arg : i64]
+  [site : i64]) : unit
   (let
     [args : effect_words.Vec (effect_words.new)]
     ;; A function value: ask as for a call of one.
@@ -120450,18 +120640,24 @@
       (if (!= c.outside 0)
         (tc-flow-opaque! c c.function)
         (when
-          (tc-flow-value-call! ctx c c.function ty 1 value)
+          (tc-flow-value-call! ctx c c.function site ty 1 ask-value)
           (tc-flow-add! c c.function 0 value)))
       (return unit))
     (when (>= cleanup 0) (effect_words.push-ref! (&mut c.reads) cleanup))
     (effect_words.push-ref! (&mut args) value)
     (tc-flow-want! c cleanup (& args) 0)
-    (if (!= (tc-flow-run-kind! ctx c cleanup value) 1)
+    (if (!= (tc-flow-run-kind! ctx c cleanup ask-value site true false) 1)
       (if (!= c.outside 0)
         (tc-flow-opaque! c c.function)
         (begin
           (tc-flow-add! c c.function 0 value)
-          (tc-flow-unfollowed-decl! ctx c c.function cleanup (!= value 0))))
+          (tc-flow-unfollowed-decl!
+            ctx
+            c
+            c.function
+            site
+            cleanup
+            (!= ask-value 0))))
       (begin
         (for [role : i64 (array (cast 0 : i64) 1 tc-flow-foreign)]
           (let
@@ -120477,7 +120673,7 @@
             [(!= c.outside 0) (tc-flow-opaque! c c.function)]
             [(< arg 0)
               (when
-                (tc-flow-value-call! ctx c c.function ty 0 value)
+                (tc-flow-value-call! ctx c c.function site ty 0 ask-value)
                 (tc-flow-add! c c.function 0 value))]
             [else
               (let
@@ -120490,7 +120686,16 @@
                   [(begin
                     (tc-flow-want! c passed (& (effect_words.new)) value)
                     (and
-                      (= (tc-flow-run-kind! ctx c passed value) 1)
+                      (=
+                        (tc-flow-run-kind!
+                          ctx
+                          c
+                          passed
+                          ask-value
+                          site
+                          false
+                          false)
+                        1)
                       (= (tc-flow-read! c passed tc-flow-called) 0)))
                     (tc-flow-run!
                       c
@@ -120511,9 +120716,10 @@
                         ctx
                         c
                         c.function
+                        site
                         (tc-flow-callback-type ctx c cleanup 0 unwrapped)
                         0
-                        value)
+                        ask-value)
                       (tc-flow-add! c c.function 0 value))]))]))))))
 
 ;; What calls of each of the first `count` declarations do in any program, for
@@ -120876,7 +121082,11 @@
       (!= (bit-and c.selected tc-flow-seen) 0)
       (tc-flow-add! c at tc-flow-slot 1))
     (let
-      [kind : i64 (tc-flow-run-kind! ctx c function held)]
+      [call-held : i64
+        (if (and calls? (< function -1))
+          (bit-or held (tc-arena-store-origin! ctx c site))
+          held)]
+      [kind : i64 (tc-flow-run-kind! ctx c function call-held at true false)]
       (cond
         [(= kind 1) (tc-flow-run! c at function (& values) tc-flow-unknown)]
         [(= kind 2)
@@ -120892,7 +121102,7 @@
                 true)]
             [(>= function 0)
               (tc-flow-unfollowed! c at held true)
-              (tc-flow-unfollowed-decl! ctx c at function false)]
+              (tc-flow-unfollowed-decl! ctx c at at function false)]
             [builtin?
               (tc-flow-unfollowed!
                 c
@@ -120905,6 +121115,7 @@
                   (tc-flow-value-call!
                     ctx
                     c
+                    at
                     at
                     (tc-global-effect-known-type ctx c site c.bindings.len)
                     args.len
@@ -120957,7 +121168,18 @@
             [(begin
               (tc-flow-want! c passed (& (effect_words.new)) held)
               (and
-                (= (tc-flow-run-kind! ctx c passed held) 1)
+                (=
+                  (tc-flow-run-kind!
+                    ctx
+                    c
+                    passed
+                    (if (and calls? (< passed -1))
+                      (bit-or held (tc-arena-store-origin! ctx c arg))
+                      held)
+                    at
+                    false
+                    false)
+                  1)
                 (= (tc-flow-read! c passed tc-flow-called) 0)))
               (tc-flow-run!
                 c
@@ -120977,6 +121199,7 @@
                     (tc-flow-value-call!
                       ctx
                       c
+                      at
                       at
                       (tc-flow-callback-type ctx c function index arg)
                       0
@@ -166378,6 +166601,9 @@
       (tc-selected-normalize-body-once ctx store lease root return-type limits)))
   (let
     [flow : (MutPtr TcCallFlow) (tc-call-flow ctx)]
+    [mode : i64
+      (unsafe
+        (deref flow).moves)]
     [first : ownership_normalize.OwnershipNormalizeResult
       (tc-selected-normalize-body-once
         ctx
@@ -166387,44 +166613,46 @@
         (typed.TypedTypeId (typed.typed-handle-copy (& return-type.handle)))
         limits)]
     (match first
+      [(ownership_normalize.OwnershipNormalizeResult.Ok output)
+        (when
+          (>= mode 2)
+          (tc-call-flow-assume-body! ctx store (& output) flow mode))
+        (ownership_normalize.OwnershipNormalizeResult.Ok output)]
       [(ownership_normalize.OwnershipNormalizeResult.Err failure)
-        (let
-          [mode : i64
-            (unsafe
-              (deref flow).moves)]
-          (if (and (!= mode 0) (!= mode 4))
-            (ownership_normalize.OwnershipNormalizeResult.Err failure)
-            (let
-              ;; The body may fail only for moves its calls do not make, or make
-              ;; only if C code calls back a function value that keeps them.
-              [_ : unit
-                (unsafe
-                  (set!
-                    (deref flow).moves
-                    (if (= mode 0)
-                      1
-                      3)))]
-              [plain : ownership_normalize.OwnershipNormalizeResult
-                (tc-selected-normalize-body-once
-                  ctx
-                  store
-                  lease
-                  root
-                  return-type
-                  limits)]
+        (if (and (!= mode 0) (!= mode 4))
+          (ownership_normalize.OwnershipNormalizeResult.Err failure)
+          (let
+            ;; The body may fail only for moves its calls do not make, or make
+            ;; only if C code calls back a function value that keeps them.
+            [_ : unit
               (unsafe
-                (set! (deref flow).moves mode)
-                (match (& plain)
-                  [(ownership_normalize.OwnershipNormalizeResult.Ok _)
-                    (if (= mode 0)
-                      (set! (deref flow).failed true)
+                (set!
+                  (deref flow).moves
+                  (if (= mode 0)
+                    1
+                    3)))]
+            [plain : ownership_normalize.OwnershipNormalizeResult
+              (tc-selected-normalize-body-once
+                ctx
+                store
+                lease
+                root
+                return-type
+                limits)]
+            (unsafe
+              (set! (deref flow).moves mode)
+              (match (& plain)
+                [(ownership_normalize.OwnershipNormalizeResult.Ok output)
+                  (if (= mode 0)
+                    (set! (deref flow).failed true)
+                    (begin
                       (tc-arena-store-assume!
                         (tc-global-call-effects-ensure! ctx)
                         -1
-                        tli.tli-assumed-global))]
-                  [_ unit]))
-              plain)))]
-      [_ first])))
+                        tli.tli-assumed-global)
+                      (tc-call-flow-assume-body! ctx store output flow 3)))]
+                [_ unit]))
+            plain))])))
 
 (define (tc-selected-normalize-body-once
   [ctx : TcContext]
@@ -167161,17 +167389,7 @@
               (not (tc-call-flow-end? ctx cleanup))
               (or
                 (= mode 0)
-                (tc-call-flow-keeps?
-                  ctx
-                  (&mut facts)
-                  mode
-                  cleanup
-                  (No)
-                  (or
-                    (< site 0)
-                    (tc-call-flow-given?
-                      (& facts)
-                      (+ (shl (+ site 1) 24) facts.subject))))))
+                (tc-call-flow-keeps? ctx (&mut facts) mode cleanup (No))))
             (set! (array-ref out (+ (* 6 store.call-count) at)) 1)))))
     out))
 
@@ -167343,15 +167561,7 @@
                   (if (= functions 0)
                     (bit-not owners)
                     -1)]
-                [(tc-call-flow-passes?
-                    ctx
-                    c
-                    mode
-                    store
-                    node
-                    site
-                    callee
-                    functions)
+                [(tc-call-flow-passes? ctx c mode store node callee functions)
                   -1]
                 [else
                   (bit-and
@@ -167468,13 +167678,11 @@
   [c : (&mut c TcGlobalEffectCollector)]
   [mode : i64]
   [function : i64]
-  [ty : ast.AstMaybeType]
-  [assume? : bool]) : bool
+  [ty : ast.AstMaybeType]) : bool
   (if (= function -1)
-    (tc-flow-value-keeps? ctx ty 1 assume?)
+    (tc-flow-value-keeps? ctx ty 1 false)
     (let
       [kind : i64 (tc-flow-kind! ctx c function)]
-      (when assume? (tc-flow-ask-row! ctx c function))
       (when
         (or (!= kind 1) (!= (tc-flow-get c function tc-flow-called) 0))
         (return true))
@@ -167488,30 +167696,18 @@
           (return true)))
       false)))
 
-;; Whether the call or cleanup with flow key `site` may be given content of an
-;; arena: always, unless the scan found that it is not.
-(define (tc-call-flow-given? [c : (& c TcGlobalEffectCollector)] [site : i64]) : bool
-  (let
-    [given : i64 (tc-flow-get c site tc-flow-aliased)]
-    (or
-      (= given 0)
-      (!= (bit-and given (bit-not (bit-or tc-flow-own tc-flow-seen))) 0))))
-
 ;; Whether `callee` calls one of the parameters `functions` and was passed, at
-;; occurrence `node` with flow key `site`, one there that may keep what it is
-;; given.
+;; occurrence `node`, one there that may keep what it is given.
 (define (tc-call-flow-passes?
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
   [mode : i64]
   [store : (& store typed.TypedStore)]
   [node : i64]
-  [site : i64]
   [callee : i64]
   [functions : i64]) : bool
   (let
     [called : i64 (tc-call-flow-fact c mode callee tc-flow-called functions)]
-    [assume? : bool (tc-call-flow-given? c site)]
     (for [at
       (iterator.range
         0
@@ -167543,10 +167739,686 @@
                   (&
                     (array-ref
                       store.types
-                      (array-ref store.occurrences child).type.handle.index).value)))
-              assume?)
+                      (array-ref store.occurrences child).type.handle.index).value))))
             (return true)))))
     false))
+
+;; Whether `place` holds at least one lender in `owners` in `arena.rows`.
+(define (tc-call-flow-place-owner?
+  [arena : (& ownership_normalize.OwnershipNormalizedArena)]
+  [owners : (& (__tl_dyn-array i64))]
+  [place : i64]) : bool
+  (when (or (< place 0) (<= arena.words 0)) (return false))
+  (let
+    [base : i64 (* place arena.words)]
+    (when (> (+ base arena.words) (array-length arena.rows)) (return false))
+    (for [word (iterator.range 0 arena.words)]
+      (when
+        (!=
+          (bit-and (array-ref arena.rows (+ base word)) (array-ref owners word))
+          0)
+        (return true)))
+    false))
+
+;; Retained child node index of `node`'s `child`-th operand, or -1.
+(define (tc-call-flow-node-child
+  [output : (& ownership_normalize.OwnershipNormalizedBody)]
+  [store : (& store typed.TypedStore)]
+  [retained : (& (__tl_dyn-array i64))]
+  [node : i64]
+  [child : i64]) : i64
+  (let
+    [occ : i64 (cast (array-ref output.nodes node).handle.index : i64)]
+    [parent : (& store typed.TypedOccurrence)
+      (& (array-ref store.occurrences occ))]
+    (when (or (< child 0) (>= child parent.child-count)) (return -1))
+    (let
+      [slot : i64
+        (cast
+          (array-ref store.children (+ parent.child-start child)).handle.index
+          : i64)]
+      (if (and (>= slot 0) (< slot (array-length retained)))
+        (- (array-ref retained slot) 1)
+        -1))))
+
+;; Whether `node` sits inside an `in-arena` whose arena operand holds an owner
+;; lender in `owners`.
+(define (tc-call-flow-in-owner-arena?
+  [output : (& ownership_normalize.OwnershipNormalizedBody)]
+  [store : (& typed.TypedStore)]
+  [retained : (& (__tl_dyn-array i64))]
+  [parents : (& (__tl_dyn-array i64))]
+  [arena : (& ownership_normalize.OwnershipNormalizedArena)]
+  [owners : (& (__tl_dyn-array i64))]
+  [node : i64]) : bool
+  (let
+    [from : i64 node]
+    [at : i64 (array-ref parents node)]
+    (while (>= at 0)
+      (let
+        [in-arena? : bool
+          (match (& (array-ref output.nodes at).operation)
+            [(ownership_normalize.NormalizeOperation.Primitive
+                (typed.TypedPrimitive.Builtin code _))
+              (= code 116)]
+            [_ false])]
+        (when
+          (and
+            in-arena?
+            (!= (tc-call-flow-node-child output store retained at 0) from))
+          (let
+            [arena-node : i64
+              (tc-call-flow-node-child output store retained at 0)]
+            (return
+              (and
+                (>= arena-node 0)
+                (tc-call-flow-place-owner?
+                  arena
+                  owners
+                  (array-ref output.nodes arena-node).result-place))))))
+      (set! from at)
+      (set! at (array-ref parents at)))
+    false))
+
+;; Flush deferred `.tli` assumptions reachable from scanned function `start-fn`
+;; under caller-supplied active mask `start-active`.
+(define (tc-call-flow-flush-fn!
+  [ctx : TcContext]
+  [c : (&mut c TcGlobalEffectCollector)]
+  [state : (MutPtr TcGlobalCallEffects)]
+  [start-fn : i64]
+  [start-active : i64]
+  [skip-subject? : bool]
+  [seen : (&mut seen tc_i64_i64_map.Map)]) : unit
+  (let
+    [fns : effect_words.Vec (effect_words.new)]
+    [masks : effect_words.Vec (effect_words.new)]
+    [at : i64 0]
+    (effect_words.push-ref! (&mut fns) start-fn)
+    (effect_words.push-ref! (&mut masks) start-active)
+    (while (< at (effect_words.len (& fns)))
+      (let
+        [fn-key : i64 (effect_words.get (& fns) at 0)]
+        [active : i64 (effect_words.get (& masks) at 0)]
+        (+= at 1)
+        (when (and skip-subject? (= fn-key c.subject)) (continue))
+        (let
+          [prev : i64 (tc_i64_i64_map.get-value-or seen fn-key 0)]
+          [next : i64 (bit-or prev active)]
+          (when (= next prev) (continue))
+          (tc_i64_i64_map.insert-ref! seen fn-key next))
+        (let
+          [cur : i64
+            (tc_i64_i64_map.get-value-or (& c.defer-fn-heads) fn-key 0)]
+          [gate : i64 (bit-or active tc-flow-unknown)]
+          (while (> cur 0)
+            (let
+              [base : i64 (* (- cur 1) 4)]
+              [tag : i64 (array-ref c.defer-words.slots base)]
+              [target : i64 (array-ref c.defer-words.slots (+ base 1))]
+              [trigger : i64 (array-ref c.defer-words.slots (+ base 2))]
+              (set! cur (array-ref c.defer-words.slots (+ base 3)))
+              (when
+                (!= (bit-and trigger gate) 0)
+                (cond
+                  [(<= tag 7) (tc-arena-store-assume! state target tag)]
+                  [(= tag 8) (tc-flow-ask-row! ctx c target)]
+                  [(= tag 9)
+                    (effect_words.push-ref! (&mut fns) target)
+                    (effect_words.push-ref! (&mut masks) active)]
+                  [else
+                    (effect_words.push-ref! (&mut fns) target)
+                    (effect_words.push-ref! (&mut masks) -1)])))))))))
+
+;; Flush deferred `.tli` assumptions recorded at call or cleanup `site`.
+(define (tc-call-flow-flush-site!
+  [ctx : TcContext]
+  [c : (&mut c TcGlobalEffectCollector)]
+  [state : (MutPtr TcGlobalCallEffects)]
+  [site : i64]
+  [active : i64]
+  [seen : (&mut seen tc_i64_i64_map.Map)]) : unit
+  (let
+    [cur : i64 (tc_i64_i64_map.get-value-or (& c.defer-site-heads) site 0)]
+    (while (> cur 0)
+      (let
+        [base : i64 (* (- cur 1) 4)]
+        [tag : i64 (array-ref c.defer-words.slots base)]
+        [target : i64 (array-ref c.defer-words.slots (+ base 1))]
+        (set! cur (array-ref c.defer-words.slots (+ base 3)))
+        (cond
+          [(<= tag 7) (tc-arena-store-assume! state target tag)]
+          [(= tag 8) (tc-flow-ask-row! ctx c target)]
+          [(= tag 9)
+            (tc-call-flow-flush-fn! ctx c state target active true seen)]
+          [else (tc-call-flow-flush-fn! ctx c state target -1 true seen)])))))
+
+;; Record `.tli` assumptions directly for a callee/cleanup with no scanned site
+;; entry (generated occurrence, `mode == 2`, or mutated `with` cleanup).
+(define (tc-call-flow-assume-decl!
+  [ctx : TcContext]
+  [c : (&mut c TcGlobalEffectCollector)]
+  [state : (MutPtr TcGlobalCallEffects)]
+  [callee : i64]
+  [in-unnamed? : bool]
+  [through? : bool]
+  [active : i64]
+  [seen : (&mut seen tc_i64_i64_map.Map)]) : unit
+  (let
+    [kind : i64 (tc-flow-kind! ctx c callee)]
+    (cond
+      [(and
+          (>= callee 0)
+          (= (tc-flow-get c callee tc-flow-slot) tc-flow-unasked))
+        (tc-flow-ask-row! ctx c callee)]
+      [(and (= kind 1) (not (tc-flow-extern-decl? ctx callee)))
+        (tc-call-flow-flush-fn! ctx c state callee active true seen)]
+      [(and
+          in-unnamed?
+          (!= kind 1)
+          (>= callee 0)
+          (tc-flow-unfollowed-typelisp? ctx callee)
+          (not (tc-arena-store-stores? state c.graph.indirect callee through?)))
+        (tc-arena-store-assume!
+          state
+          callee
+          (+
+            tli.tli-assumed-global
+            tli.tli-assumed-chosen
+            (if through?
+              tli.tli-assumed-argument
+              0)))]
+      [else unit])))
+
+;; Direct fallback for an uncleared call node with no scanned site entry.
+(define (tc-call-flow-assume-call-fallback!
+  [ctx : TcContext]
+  [c : (&mut c TcGlobalEffectCollector)]
+  [state : (MutPtr TcGlobalCallEffects)]
+  [mode : i64]
+  [store : (& store typed.TypedStore)]
+  [occ : i64]
+  [record : i64]
+  [callee : i64]
+  [in-unnamed? : bool]
+  [active : i64]
+  [seen : (&mut seen tc_i64_i64_map.Map)]) : unit
+  (let
+    [call : (& store typed.TypedCall) (& (array-ref store.calls record))]
+    [indirect : i64 c.graph.indirect]
+    [signature : ast.AstType
+      (tc-type-strip-region-ref
+        (& (array-ref store.types call.signature.handle.index).value))]
+    (if (= callee indirect)
+      (let
+        [_ : bool
+          (tc-flow-value-keeps? ctx (Some signature) call.argument-count true)]
+        unit)
+      (begin
+        (tc-call-flow-assume-decl!
+          ctx
+          c
+          state
+          callee
+          in-unnamed?
+          false
+          active
+          seen)
+        (match (& signature)
+          [(Func params _)
+            (let
+              [functions : i64 0]
+              (for [at (iterator.range 0 (ast.ty-node-list-len params))]
+                (let
+                  [param : ast.AstType
+                    (ast.ty-node-get (ast.ty-node-list-get params at))]
+                  (when
+                    (!= (bit-and (tc-flow-parts ctx (& param) false) 2) 0)
+                    (set!
+                      functions
+                      (bit-or
+                        functions
+                        (ownership_normalize.normalize-operand-bit at))))))
+              (let
+                [called : i64
+                  (tc-call-flow-fact c mode callee tc-flow-called functions)]
+                (for [at
+                  (iterator.range
+                    0
+                    (if (= called 0)
+                      0
+                      (array-ref store.occurrences occ).child-count))]
+                  (unless
+                    (=
+                      (bit-and
+                        called
+                        (ownership_normalize.normalize-operand-bit at))
+                      0)
+                    (let
+                      [child : i64
+                        (cast
+                          (array-ref
+                            store.children
+                            (+ (array-ref store.occurrences occ).child-start at)).handle.index
+                          : i64)]
+                      [passed : i64
+                        (match (& (array-ref store.occurrences child).syntax)
+                          [(typed.TypedSyntax.Source expr)
+                            (tc-flow-function
+                              ctx
+                              c
+                              (tc-context-semantic-id ctx expr))]
+                          [(typed.TypedSyntax.Generated) -1])]
+                      (if (= passed -1)
+                        (let
+                          [_ : bool
+                            (tc-flow-value-keeps?
+                              ctx
+                              (Some
+                                (tc-type-strip-region-ref
+                                  (&
+                                    (array-ref
+                                      store.types
+                                      (array-ref store.occurrences child).type.handle.index).value)))
+                              1
+                              true)]
+                          unit)
+                        (tc-call-flow-assume-decl!
+                          ctx
+                          c
+                          state
+                          passed
+                          in-unnamed?
+                          false
+                          -1
+                          seen)))))))]
+          [_ unit])))))
+
+;; Record `.tli` assumed questions AFTER the single body check finishes, and
+;; ONLY for calls and cleanups that `output.lenders` could not clear.
+(define (tc-call-flow-assume-body!
+  [ctx : TcContext]
+  [store : (& store typed.TypedStore)]
+  [output : (& output ownership_normalize.OwnershipNormalizedBody)]
+  [flow : (MutPtr TcCallFlow)]
+  [mode : i64]) : unit
+  (let
+    [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
+    (unless
+      (unsafe
+        (deref state).plain-split)
+      (return unit))
+    (match (& output.lenders)
+      [(ownership_normalize.OwnershipNormalizedLenders.Clear) (return unit)]
+      [(ownership_normalize.OwnershipNormalizedLenders.Exhausted)
+        (let
+          [enclosing : i64 (arena.tl_arena_current)]
+          [facts : TcGlobalEffectCollector
+            (unsafe
+              (arena.tl_arena_set (deref flow).arena)
+              (deref flow).facts)]
+          [seen : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 0)]
+          (tc-call-flow-flush-fn!
+            ctx
+            (&mut facts)
+            state
+            facts.subject
+            -1
+            false
+            (&mut seen))
+          (unsafe
+            (set! (deref flow).facts facts)
+            (arena.tl_arena_set enclosing)))
+        (return unit)]
+      [(ownership_normalize.OwnershipNormalizedLenders.Gated arenas)
+        (when (= (array-length arenas) 0) (return unit))
+        (let
+          [lender-arena : (&
+            output
+            ownership_normalize.OwnershipNormalizedArena)
+            (& (array-ref arenas 0))]
+          [words : i64 lender-arena.words]
+          [owners : (__tl_dyn-array i64) (__tl_make-array i64 words)]
+          [any-owner? : bool false]
+          (for [id (iterator.range 0 (array-length lender-arena.lenders))]
+            (when
+              (!= (array-ref lender-arena.lenders id).kind 1)
+              (set! any-owner? true)
+              (set!
+                (array-ref owners (shr id 6))
+                (bit-or (array-ref owners (shr id 6)) (shl 1 (bit-and id 63))))))
+          (unless any-owner? (return unit))
+          (let
+            [node-count : i64 (array-length output.nodes)]
+            [retained : (__tl_dyn-array i64)
+              (__tl_make-array i64 store.occurrence-count)]
+            [parents : (__tl_dyn-array i64) (__tl_make-array i64 node-count)]
+            [enclosing : i64 (arena.tl_arena_current)]
+            [facts : TcGlobalEffectCollector
+              (unsafe
+                (arena.tl_arena_set (deref flow).arena)
+                (deref flow).facts)]
+            [seen : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 0)]
+            [indirect : i64 facts.graph.indirect]
+            (for [idx (iterator.range 0 node-count)]
+              (let
+                [occ : i64
+                  (cast (array-ref output.nodes idx).handle.index : i64)]
+                (when
+                  (and
+                    (>= occ 0)
+                    (< occ store.occurrence-count)
+                    (= (array-ref retained occ) 0))
+                  (set! (array-ref retained occ) (+ idx 1))))
+              (set! (array-ref parents idx) -1))
+            (for [idx (iterator.range 0 node-count)]
+              (for [child
+                (iterator.range 0 (array-ref output.nodes idx).child-count)]
+                (let
+                  [c-node : i64
+                    (tc-call-flow-node-child
+                      output
+                      store
+                      (& retained)
+                      idx
+                      child)]
+                  (when
+                    (and (>= c-node 0) (< c-node idx))
+                    (set! (array-ref parents c-node) idx)))))
+            ;; Calls and expression-attached temporary/`for-owned` cleanups.
+            (for [idx (iterator.range 0 node-count)]
+              (let
+                [node : (& output ownership_normalize.NormalizeNode)
+                  (& (array-ref output.nodes idx))]
+                [occ : i64 (cast node.handle.index : i64)]
+                (match (& node.operation)
+                  [(ownership_normalize.NormalizeOperation.Call
+                      _
+                      count
+                      _
+                      indirect?
+                      _
+                      record)
+                    (when
+                      (and (>= record 0) (< record store.call-count))
+                      (let
+                        [call : (& store typed.TypedCall)
+                          (& (array-ref store.calls record))]
+                        [callee : i64
+                          (tc-call-flow-callee ctx (& call.kind) indirect)]
+                        [construct? : bool
+                          (match (& call.kind)
+                            [(typed.TypedCallKind.Construct) true]
+                            [_ false])]
+                        (unless
+                          (or
+                            construct?
+                            (< callee 0)
+                            (tc-call-flow-end? ctx callee))
+                          (let
+                            [site : i64
+                              (tc-call-flow-site ctx (& facts) store occ)]
+                            [first : i64
+                              (if indirect?
+                                1
+                                0)]
+                            [live-args : i64 0]
+                            [callee-live? : bool
+                              (if indirect?
+                                (let
+                                  [cn : i64
+                                    (tc-call-flow-node-child
+                                      output
+                                      store
+                                      (& retained)
+                                      idx
+                                      0)]
+                                  (and
+                                    (>= cn 0)
+                                    (tc-call-flow-place-owner?
+                                      lender-arena
+                                      (& owners)
+                                      (array-ref output.nodes cn).result-place)))
+                                false)]
+                            [in-owner? : bool
+                              (tc-call-flow-in-owner-arena?
+                                output
+                                store
+                                (& retained)
+                                (& parents)
+                                lender-arena
+                                (& owners)
+                                idx)]
+                            [in-unnamed? : bool
+                              (and
+                                in-owner?
+                                (or
+                                  (= mode 2)
+                                  (< site 0)
+                                  (!=
+                                    (tc-flow-get (& facts) site tc-flow-slot)
+                                    0)))]
+                            (for [at (iterator.range first count)]
+                              (let
+                                [on : i64
+                                  (tc-call-flow-node-child
+                                    output
+                                    store
+                                    (& retained)
+                                    idx
+                                    at)]
+                                (when
+                                  (and
+                                    (>= on 0)
+                                    (tc-call-flow-place-owner?
+                                      lender-arena
+                                      (& owners)
+                                      (array-ref output.nodes on).result-place))
+                                  (let
+                                    [arg-idx : i64 (- at first)]
+                                    (set!
+                                      live-args
+                                      (bit-or
+                                        live-args
+                                        (if (< arg-idx 59)
+                                          (shl 1 arg-idx)
+                                          tc-flow-unknown)))))))
+                            (when
+                              (or (!= live-args 0) callee-live? in-unnamed?)
+                              (let
+                                [active : i64
+                                  (bit-or
+                                    live-args
+                                    (bit-or
+                                      (if in-unnamed?
+                                        tc-flow-seen
+                                        0)
+                                      (if callee-live?
+                                        tc-flow-unknown
+                                        0)))]
+                                (if (and
+                                  (>= site 0)
+                                  (>= mode 3)
+                                  (!=
+                                    (bit-and
+                                      (tc-flow-get (& facts) site 0)
+                                      tc-flow-seen)
+                                    0))
+                                  (tc-call-flow-flush-site!
+                                    ctx
+                                    (&mut facts)
+                                    state
+                                    site
+                                    active
+                                    (&mut seen))
+                                  (tc-call-flow-assume-call-fallback!
+                                    ctx
+                                    (&mut facts)
+                                    state
+                                    mode
+                                    store
+                                    occ
+                                    record
+                                    callee
+                                    in-unnamed?
+                                    active
+                                    (&mut seen)))))))))]
+                  [_
+                    (when
+                      (> (effect_words.len (& facts.defer-words)) 0)
+                      (match (& (array-ref store.occurrences occ).syntax)
+                        [(typed.TypedSyntax.Source expr)
+                          (let
+                            [expr-site : i64
+                              (+
+                                (shl (+ (tc-context-semantic-id ctx expr) 1) 24)
+                                facts.subject)]
+                            (when
+                              (!=
+                                (tc_i64_i64_map.get-value-or
+                                  (& facts.defer-site-heads)
+                                  expr-site
+                                  0)
+                                0)
+                              (let
+                                [live? : bool
+                                  (tc-call-flow-place-owner?
+                                    lender-arena
+                                    (& owners)
+                                    node.result-place)]
+                                [in-unnamed? : bool
+                                  (and
+                                    (!=
+                                      (tc-flow-get
+                                        (& facts)
+                                        expr-site
+                                        tc-flow-slot)
+                                      0)
+                                    (tc-call-flow-in-owner-arena?
+                                      output
+                                      store
+                                      (& retained)
+                                      (& parents)
+                                      lender-arena
+                                      (& owners)
+                                      idx))]
+                                (when
+                                  (or live? in-unnamed?)
+                                  (tc-call-flow-flush-site!
+                                    ctx
+                                    (&mut facts)
+                                    state
+                                    expr-site
+                                    (bit-or
+                                      (if live?
+                                        1
+                                        0)
+                                      (if in-unnamed?
+                                        tc-flow-seen
+                                        0))
+                                    (&mut seen))))))]
+                        [(typed.TypedSyntax.Generated) unit]))])))
+            ;; `with` and move-aware cleanups on binders.
+            (for [at (iterator.range 0 (array-length output.binders))]
+              (let
+                [nb : (& output ownership_normalize.NormalizeBinder)
+                  (& (array-ref output.binders at))]
+                [bidx : i64 (cast nb.handle.index : i64)]
+                (when
+                  (and (>= bidx 0) (< bidx store.binder-count))
+                  (let
+                    [binder : (& store typed.TypedBinder)
+                      (& (array-ref store.binders bidx))]
+                    [site : i64
+                      (match (& binder.kind)
+                        [(or (typed.TypedBinderKind.WithOwner cleanup)
+                             (typed.TypedBinderKind.MoveAwareOwner cleanup))
+                          (if (< cleanup 0)
+                            -1
+                            (tc-context-semantic-id ctx cleanup))]
+                        [_ -2])]
+                    (when
+                      (!= site -2)
+                      (let
+                        [clean-at : i64
+                          (if (< site 0)
+                            -1
+                            (+ (shl (+ site 1) 24) facts.subject))]
+                        [named : i64
+                          (if (< site 0)
+                            site
+                            (tc-flow-function ctx (&mut facts) site))]
+                        [cleanup : i64
+                          (if (>= named 0)
+                            named
+                            (let
+                              [handle : i64
+                                (tc-move-declared-cleanup-handle
+                                  ctx
+                                  (&
+                                    (array-ref
+                                      store.types
+                                      binder.type.handle.index).value))]
+                              (if (csym.compiler-symbols-handle-found? handle)
+                                (csym.compiler-symbol-handle-index handle)
+                                named)))]
+                        (unless
+                          (tc-call-flow-end? ctx cleanup)
+                          (let
+                            [binder-live? : bool
+                              (tc-call-flow-place-owner?
+                                lender-arena
+                                (& owners)
+                                nb.place)]
+                            [unnamed? : bool
+                              (and
+                                (>= clean-at 0)
+                                (!=
+                                  (tc-flow-get (& facts) clean-at tc-flow-slot)
+                                  0))]
+                            (when
+                              (or binder-live? unnamed?)
+                              (let
+                                [active : i64
+                                  (bit-or
+                                    (if binder-live?
+                                      1
+                                      0)
+                                    (if unnamed?
+                                      tc-flow-seen
+                                      0))]
+                                (if (and
+                                  (>= clean-at 0)
+                                  (!=
+                                    (tc_i64_i64_map.get-value-or
+                                      (& facts.defer-site-heads)
+                                      clean-at
+                                      0)
+                                    0))
+                                  (tc-call-flow-flush-site!
+                                    ctx
+                                    (&mut facts)
+                                    state
+                                    clean-at
+                                    active
+                                    (&mut seen))
+                                  (if (= cleanup -1)
+                                    (let
+                                      [_ : bool
+                                        (tc-flow-value-keeps? ctx (No) 1 true)]
+                                      unit)
+                                    (tc-call-flow-assume-decl!
+                                      ctx
+                                      (&mut facts)
+                                      state
+                                      cleanup
+                                      unnamed?
+                                      binder-live?
+                                      active
+                                      (&mut seen))))))))))))))
+            (unsafe
+              (set! (deref flow).facts facts)
+              (arena.tl_arena_set enclosing))))])))
 
 (define (tc-selected-normalization-failure
   [store : (&mut store typed.TypedStore)]
