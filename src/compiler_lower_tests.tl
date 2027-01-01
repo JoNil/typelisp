@@ -13596,7 +13596,7 @@
         (= (lower-test-count functions "f" (PredicatedLoad)) 0)
         (= (lower-test-count functions "f" (TailMask)) 0)
         ;; The load and the zero it is compared with.
-        (= (lower-test-function-vector-shape-count functions "f" lanes (U8)) 3)
+        (= (lower-test-function-vector-shape-count functions "f" lanes (U8)) 2)
         (> (lower-test-count functions "f" (Bounds)) 0))]
     [_ false]))
 
@@ -16014,7 +16014,7 @@
               session
               definition
               index
-              2))))
+              3))))
       (set!
         last
         (cis.intern-macro-local-identity-raw
