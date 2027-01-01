@@ -1576,23 +1576,24 @@
 ;; store nothing where it would outlive an arena (`tc-arena-store-assume!`,
 ;; #11694), walking the uncollapsed query DAG so helpers and wrapping lambdas
 ;; export the indirect call buckets they actually reach without merging peers.
-;; Bucket -1 stands for every function value of the program: a root that
-;; reaches the whole union, as C code does that may call one back (#13226). The
-;; importing program asks those what bucket -1 asks, whether they store in a
-;; global; the union's own buckets, which it asks more, are named only for a root
-;; that was asked more.
+;; Of bucket `b`, element `b + 1` is the mask of the stores asked about, 0 when
+;; not assumed. Bucket -1 stands for every function value of the program: a root
+;; that reaches the whole union, as C code does that may call one back (#13226).
+;; It is only asked about stores into a global: a stdlib function that stores
+;; through an argument would refuse programs that one file accepts. The union's
+;; own buckets are named only for a root whose check itself asked more than that.
 (define (tli-extract-assumed
   [ctx : tc.TcContext]
   [cnt : i64]
   [facts : (& facts TliExtractEffects)])
-  (:cold) : indices.Vec
+  (:cold) : (__tl_dyn-array i64)
   (let
     [st (tc.tc-global-call-effects-ensure! ctx)]
     [roots
       (unsafe
         (deref st).arena-assumed)]
-    [out (indices.new)]
-    (when (= (effect_words.len (& roots)) 0) (return out))
+    [none (__tl_make-array i64 0)]
+    (when (= (effect_words.len (& roots)) 0) (return none))
     (let
       [qg (tc.tc-arena-store-query-graph st)]
       [rm
@@ -1601,65 +1602,104 @@
       [nb (array-length facts.arena-bucket-calls)]
       [n (array-length qg.callers)]
       [lam (__tl_make-array bool n)]
-      [vis (__tl_make-array bool n)]
-      [seen (__tl_make-array bool nb)]
+      [out (__tl_make-array i64 (+ nb 1))]
       [lams (effect_words.new)]
       [union (__tl_make-array bool (+ cnt 1))]
-      [any? false]
-      [whole? false]
       (tc.tc-arena-store-lambda-nodes! st (&mut lams))
       (for [i (iterator.range 0 lams.len)]
         (let
           [d (effect_words.get (& lams) i -1)]
           (when (and (>= d 0) (< d n)) (set! (array-ref lam d) true))))
-      (for [pass (iterator.range 0 2)]
-        (for [i (iterator.range 0 roots.len)]
-          (let
-            [node (effect_words.get (& roots) i 0)]
-            [global? (< node -1)]
-            [r
-              (if global?
-                (- -2 node)
-                node)]
+      (for [bit
+        (array
+          tli.tli-assumed-global
+          tli.tli-assumed-argument
+          tli.tli-assumed-chosen)]
+        (let
+          [vis (__tl_make-array bool n)]
+          [whole? false]
+          (set! (array-ref union cnt) false)
+          (for [pass (iterator.range 0 2)]
+            (for [i (iterator.range 0 roots.len)]
+              (let
+                [entry (effect_words.get (& roots) i 0)]
+                [r (shr entry 3)]
+                ;; First the roots asked about more than one kind of store.
+                [more? (> (bit-and entry 7) tli.tli-assumed-argument)]
+                (when
+                  (or (= (bit-and entry bit) 0) (!= more? (= pass 0)))
+                  (continue))
+                (when
+                  (or
+                    (< r 0)
+                    (and (< r cnt) (!= (array-ref facts.arena-any r) 0)))
+                  (set! (array-ref out 0) tli.tli-assumed-global))
+                (when
+                  (and
+                    (>= r 0)
+                    (< r n)
+                    (or
+                      (>= r cnt)
+                      (!= (bit-and (array-ref facts.fnflow.ext r) 3) 0)))
+                  (set! (array-ref vis r) true))))
+            (tc.tc-arena-store-reach! (& qg) (&mut vis) (& union))
             (when
-              (or (< r 0) (and (< r cnt) (!= (array-ref facts.arena-any r) 0)))
-              (set! any? true))
+              (= pass 0)
+              (set! whole? (and (< cnt n) (array-ref vis cnt)))
+              (set! (array-ref union cnt) true)))
+          (when
+            (and (< cnt n) (array-ref vis cnt))
+            (set! (array-ref out 0) tli.tli-assumed-global))
+          (for [u (iterator.range cnt n)]
             (when
               (and
-                (= global? (= pass 1))
-                (>= r 0)
-                (< r n)
-                (or
-                  (>= r cnt)
-                  (!= (bit-and (array-ref facts.fnflow.ext r) 3) 0)))
-              (set! (array-ref vis r) true))))
-        (tc.tc-arena-store-reach! (& qg) (&mut vis) (& union))
-        (when
-          (= pass 0)
-          (set! whole? (and (< cnt n) (array-ref vis cnt)))
-          (set! (array-ref union cnt) true)))
-      (when
-        (or any? (and (< cnt n) (array-ref vis cnt)))
-        (indices.push-ref! (&mut out) -1))
-      (for [u (iterator.range cnt n)]
-        (when
-          (and (array-ref vis u) (not (array-ref lam u)) (or whole? (!= u cnt)))
-          (let
-            [lo : i64 (- (tc.tc-arena-store-remap-node cnt (& rm) u) (+ cnt 2))]
-            [hi : i64 (+ lo 1)]
-            (when (= u cnt) (set! lo 0) (set! hi nb))
-            (for [bi (iterator.range lo hi)]
-              (when
-                (and
-                  (>= bi 0)
-                  (< bi nb)
-                  (not (array-ref seen bi))
-                  (>
-                    (indices.len (& (array-ref facts.arena-bucket-calls bi)))
-                    0))
-                (set! (array-ref seen bi) true)
-                (indices.push-ref! (&mut out) bi))))))
+                (array-ref vis u)
+                (not (array-ref lam u))
+                (or whole? (!= u cnt)))
+              (let
+                [lo : i64
+                  (- (tc.tc-arena-store-remap-node cnt (& rm) u) (+ cnt 2))]
+                [hi : i64 (+ lo 1)]
+                (when (= u cnt) (set! lo 0) (set! hi nb))
+                (for [bi (iterator.range lo hi)]
+                  (when
+                    (and
+                      (>= bi 0)
+                      (< bi nb)
+                      (>
+                        (indices.len
+                          (& (array-ref facts.arena-bucket-calls bi)))
+                        0))
+                    (set!
+                      (array-ref out (+ bi 1))
+                      (bit-or (array-ref out (+ bi 1)) bit)))))))))
       out)))
+
+;; The record's `assumed-calls`: a new row for the buckets of each mask in
+;; `assumed`, so rows ascend and name a bucket once.
+(define (tli-extract-assumed-calls!
+  [out : (&mut TliExtractModule)]
+  [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
+  [facts : (& facts TliExtractEffects)]
+  [assumed : (& (__tl_dyn-array i64))])
+  (:cold) : (__tl_dyn-array i64)
+  (let
+    [calls : indices.Vec (indices.new)]
+    (for [mask (iterator.range 1 8)]
+      (let
+        [buckets : indices.Vec (indices.new)]
+        (for [at (iterator.range 0 (array-length (deref assumed)))]
+          (when
+            (= (array-ref (deref assumed) at) mask)
+            (indices.push-ref! (&mut buckets) (- at 1))))
+        (when
+          (> buckets.len 0)
+          (indices.push-ref!
+            (&mut calls)
+            (tli-extract-call-set! out ctx roots facts (& buckets)))
+          (indices.push-ref! (&mut calls) mask))))
+    (tli-extract-finish-vector i64 calls)))
 
 ;; The record's call-set row of declaration `index`, else -1. Declarations
 ;; that reach the same buckets share it.
@@ -3822,7 +3862,7 @@
   [path : String]
   [cfg-digest : (& (Array u8 32))]
   [package-name : (& str)]
-  [assumed : i64]
+  [assumed : (__tl_dyn-array i64)]
   [record : TliExtractModule])
   (:cold) : tli.TliModuleRecord
   (match record
@@ -4479,7 +4519,8 @@
             [(Err message) (io.panic message)]))))
     (lower.lower-canonical-path-memo-reset! lower-state)
     (let
-      [assumed : indices.Vec (tli-extract-assumed ctx decl-count (& facts))]
+      [assumed : (__tl_dyn-array i64)
+        (tli-extract-assumed ctx decl-count (& facts))]
       [roots
         (TliExtractRoots
           (string.contains (& target) "windows")
@@ -4516,9 +4557,9 @@
             (& companion.package-name)
             ;; The standard library names none: checking them again would
             ;; collect every program's whole arena-store graph.
-            (if (or is-stdlib (= (indices.len (& assumed)) 0))
-              -1
-              (tli-extract-call-set!
+            (if is-stdlib
+              (__tl_make-array i64 0)
+              (tli-extract-assumed-calls!
                 (&mut (array-ref records slot))
                 ctx
                 (& roots)
