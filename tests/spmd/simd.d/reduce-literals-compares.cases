@@ -1,0 +1,24 @@
+# Reductions of bare literals, 64-bit compares with every pair of edge values, ranges
+# nested in `init`, and indexes read before their array changes.
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+
+case reduce-literals-compares
+source tests/spmd/reduce_literals_compares.tl
+do link-run
+exit 42
+in stderr
+empty
+
+# A 64-bit index is read from its array and checked right in front of its load. Neither a
+# load of all indexes nor a buffer on the stack is left over.
+case reduce-gather-checks-each
+source tests/spmd/reduce_literals_compares.tl
+mode avx2
+opt 2
+in fn _tl_reduce_literals_compares_greatest_at
+narrow ranges:^[.]L[^ ]*_foreach_group_body[.][0-9]+:$~jmp [.]L[^ ]*_foreach_group_header
+count = 16 vpbroadcastq
+not-match vmovdqu
+not-match %rsp
