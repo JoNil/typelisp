@@ -118496,6 +118496,9 @@
 ;; (by both typing paths) queues it once. A hash collision only queues twice.
 (define (tc-arena-store-query! [ctx : TcContext] [query : TcArenaStoreQuery]) : unit
   (set! query.head (tc-expr-source-id ctx query.head))
+  (when
+    (< query.kind 2)
+    (set! query.function (tc-expr-source-id ctx query.function)))
   (set! query.argument (tc-expr-source-id ctx query.argument))
   (let
     [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
@@ -163885,6 +163888,11 @@
   ;; typed and variadic parameters). The checked walk of the expanded program is
   ;; the one that records each source binding's inlay hint; hints recorded while
   ;; expanding macros repeat that binding once per probing macro layer.
+  ;;
+  ;; A job outlives its program, and the nodes of the next one reuse the ids. The
+  ;; check of the expanded program drops the copies of helpers, but is not
+  ;; reached when the expansion fails.
+  (tc-spmd-helper-copies-clear! job-state)
   (let
     [inlay-state : TcInlayHintState (tc-job-state-inlay-hints job-state)]
     [inlay-enabled? : bool (tc-inlay-hint-enabled? inlay-state)]

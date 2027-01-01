@@ -2799,7 +2799,7 @@
 
 (define (tli-hydrate-project-macro!
   [facts : (&mut TliHydratedFacts)]
-  [dummy-body-id : i64]
+  [pools : ast.AstNodePoolContext]
   [decls : (&mut ast.AstDeclList)]
   [paths : (&mut ast.AstDeclPathList)]
   [modules : (&mut ast.AstDeclModuleList)]
@@ -2831,7 +2831,10 @@
           name-id
           (ast.AstMacroParamList pslots pcount)
           ret-ty
-          dummy-body-id)]
+          ;; The body is not in the interface.
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (ast.AstExpr.Literal (ast.AstLiteral.Unit))))]
       [identity-id : i64 (tli-hydrate-name (& row.identity))]
       [slot : i64 (macro_vec.len (& facts.macros))]
       (tli-hydrate-push-decl!
@@ -3093,7 +3096,6 @@
 (define (tli-hydrate-project-record-with-context!
   [facts : (&mut TliHydratedFacts)]
   [pools : ast.AstNodePoolContext]
-  [dummy-body-id : i64]
   [decls : (&mut ast.AstDeclList)]
   [paths : (&mut ast.AstDeclPathList)]
   [modules : (&mut ast.AstDeclModuleList)]
@@ -3293,7 +3295,7 @@
         (for [i (iterator.range 0 (array-length record.macros))]
           (tli-hydrate-project-macro!
             facts
-            dummy-body-id
+            pools
             decls
             paths
             modules
@@ -4346,7 +4348,6 @@
     [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
     [modules : ast.AstDeclModuleList (ast.ast-decl-module-list-new)]
     [out-seen : sym_i64_env.SymI64Env seen]
-    [dummy-body-id : i64 -1]
     [ready-count : i64 (tli_i64_vec.len (& multi.startup-order))]
     [defer : bool (< multi.projected-cursor facts.projection-end)]
     (for [pos (iterator.range multi.projected-cursor ready-count)]
@@ -4382,24 +4383,9 @@
                     (tli-hydrate-provenance-path
                       (array-ref multi.bundles.slots b-idx).is-stdlib
                       (& phys-path))))]
-              (when
-                (and
-                  (< dummy-body-id 0)
-                  (>
-                    (array-length
-                      (array-ref
-                        (array-ref multi.bundles.slots b-idx).records
-                        local).macros)
-                    0))
-                (set!
-                  dummy-body-id
-                  (ast.ast-node-pool-context-expr-push
-                    pools
-                    (ast.AstExpr.Literal (ast.AstLiteral.Unit)))))
               (tli-hydrate-project-record-with-context!
                 facts
                 pools
-                dummy-body-id
                 (&mut decls)
                 (&mut paths)
                 (&mut modules)
