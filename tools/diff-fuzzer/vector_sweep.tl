@@ -1688,7 +1688,7 @@
       (cross-form
         "shuffle_first"
         (types-wide)
-        "vector_shuffle:$T"
+        "splat:$T,vector_store:$T"
         "(set! $O (spmd-shuffle $B 0))"
         "(set! $O (array-ref b (- i (% i $W))))")]
     [54

@@ -83,15 +83,13 @@ contains fixed_array_gather_oob.tl:13:48: array index out of bounds: index=99 le
 case shuffle-opcodes
 source tests/integration/spmd_shuffle_simd.tl
 mode avx2 avx512
-contains vpermd
 if-mode avx2
 not-match %zmm[0-9]+|%k[0-7]
-# One test for the selectors of all lanes.
+contains vpermd
 contains vpmovmskb
-contains testl $-2139062144
 else
 contains vpermq
-contains vpcmpuq
+contains vpcmpq
 contains kortestb
 end-if
 
@@ -102,7 +100,8 @@ source benchmarks/spmd_shuffle/bench.tl
 mode avx2 avx512
 not-match vpermd|vpermq
 
-# The 65-element runtime fixture covers unrolled groups and the remainder.
+# The 65-element runtime fixture covers unrolled groups and the remainder. A gang
+# of the dynamic loop has one test for the selectors of all its lanes.
 case shuffle-unrolled-gangs
 source tests/integration/spmd_shuffle_simd.tl
 mode avx2
@@ -112,8 +111,9 @@ narrow labeled-block:__unroll_body:
 count = 4 ^[[:space:]]+vpaddq[ ]
 not-match vpermd
 in fn _tl_spmd_shuffle_simd_unrolled_dynamic
-narrow labeled-block:__unroll_body:
-count = 4 ^[[:space:]]+vpermd[ ]
+narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_next[.][0-9]+:$
+count = 1 ^[[:space:]]+vpermd[ ]
+count = 1 ^[[:space:]]+vpmovmskb[ ]
 
 # A three-lane partial gang with exactly sized value and selector arrays. SIMD
 # modes only: scalar has one-lane gangs, a different selector contract.

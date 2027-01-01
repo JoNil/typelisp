@@ -1,4 +1,4 @@
-;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; With `--cfg call` a loop has a `while`, so that it calls its helper. Without it the loop
 ;; takes in the helper's code.
 ;; #12808: the helpers and closures of a `defdispatch` variant have the variant's
 ;; SIMD mode, whatever the build's. Each kernel is dispatched twice: to AVX2 at
@@ -38,7 +38,14 @@
   (foreach
     ([i : i64 0 n])
     (let
-      [_ (cfg call (program-index) 0)]
+      [_
+        (cfg
+          call
+          (begin
+            (while (< (program-index) 0)
+              unit)
+            (program-index))
+          0)]
       (let
         [x : i64 (array-ref a i)]
         (set!
@@ -49,7 +56,14 @@
   (foreach
     ([i : i64 0 n])
     (let
-      [_ (cfg call (program-index) 0)]
+      [_
+        (cfg
+          call
+          (begin
+            (while (< (program-index) 0)
+              unit)
+            (program-index))
+          0)]
       (let
         [x : i64 (array-ref a i)]
         (set!
@@ -64,7 +78,14 @@
   (foreach
     ([i : i64 0 n])
     (let
-      [_ (cfg call (program-index) 0)]
+      [_
+        (cfg
+          call
+          (begin
+            (while (< (program-index) 0)
+              unit)
+            (program-index))
+          0)]
       (set! (array-ref out i) (nested-h (array-ref a i) 7)))))
 
 (define (closure! [out : (&mut (Slice i64))] [a : (& (Slice i64))] [n : i64]) : unit
@@ -74,7 +95,14 @@
         (foreach
           ([i : i64 0 k])
           (let
-            [_ (cfg call (program-index) 0)]
+            [_
+              (cfg
+                call
+                (begin
+                  (while (< (program-index) 0)
+                    unit)
+                  (program-index))
+                0)]
             (set! (array-ref o i) (varying-h (array-ref b i) 7)))))]
     (run out a 3)
     (run out a n)))

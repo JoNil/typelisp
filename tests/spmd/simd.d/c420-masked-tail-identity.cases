@@ -18,8 +18,8 @@ file issue_12413.tl
     (array-ref a 5)))
 end-file
 
-# Masked `i32` and `f32` lanes have no identity of their own width. The gang
-# modes reject the body instead of storing another width's identity.
+# A masked `i32` lane has the identity of its own width: index 13 is lane 1 of a
+# gang of 4, lane 5 of a gang of 8 and lane 13 of a gang of 16.
 file identity_i32.tl
 (define (f [a : (&mut (Slice i32))] [n : i64]) : unit
   (foreach ([i : i64 0 n])
@@ -28,6 +28,8 @@ file identity_i32.tl
   (let [a (make-array i32 14)] (f (&mut a) 16) (cast (array-ref a 13) : i64)))
 end-file
 
+# Masked `f32` lanes have no conversion from the identity. The gang modes reject
+# the body instead of storing another width's identity.
 file identity_f32.tl
 (define (f [a : (&mut (Slice f32))] [n : i64]) : unit
   (foreach ([i : i64 0 n])
@@ -71,12 +73,13 @@ exit 42
 in stderr
 empty
 
-case c420-masked-identity-i32-reject
+case c420-masked-identity-i32
 source {{work}}/identity_i32.tl
-mode avx2 avx512
-exit 1
+mode scalar sse2 avx2 avx512
+do link-run
+exit scalar=0 sse2=1 avx2=5 avx512=13
 in stderr
-contains SPMD numeric conversion from i64 to i32 is unsupported in masked control context
+empty
 
 case c420-masked-identity-f32-reject
 source {{work}}/identity_f32.tl

@@ -11,7 +11,7 @@ file c420_helper_gangs.tl
 (define (put [a : (&mut a (__tl_dyn-array i64))] [i : i64] [v : i64]) : unit
   (if (> v 40) (set! (array-ref a i) v) (set! (array-ref a i) (+ v 1))))
 (define (run [a : (&mut a (__tl_dyn-array i64))] [n : i64]) : unit
-  (foreach ([i : i64 0 n]) (put a i (+ i (cfg lane-identity (program-index) 40)))))
+  (foreach ([i : i64 0 n]) (put a i (+ i (cfg lane-identity (begin (while (< (program-index) 0) unit) (program-index)) 40)))))
 (define (main) : i64
   (let [a : (__tl_dyn-array i64) (__tl_make-array i64 9)] (run (&mut a) 9) (array-ref a 0)))
 end-file
@@ -324,7 +324,7 @@ if-mode avx512
 contains-any shift count out of range || tests/spmd/c420_helper_bounds.tl:119:24: array index out of bounds: index=13 length=13
 end-if
 
-# The loops stay in gangs. If the loop observes lane identity, it calls the helper,
+# The loops stay in gangs. If the loop has a `while`, it calls the helper,
 # which checks each gang.
 case c420-helper-bounds-gangs
 source {{work}}/c420_helper_gangs.tl

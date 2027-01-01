@@ -1,4 +1,4 @@
-;; With `--cfg call` a loop names its lane, so that it calls its helper. Without it the loop
+;; With `--cfg call` a loop has a `while`, so that it calls its helper. Without it the loop
 ;; takes in the helper's code.
 ;; Seven or more uniform f64 arguments of one foreach helper call reach %xmm6
 ;; and %xmm7, where varying arguments of the same call can live (#12513).
@@ -61,7 +61,14 @@
       (foreach
         ([i : i64 0 n])
         (let
-          [_ (cfg call (program-index) 0)]
+          [_
+            (cfg
+              call
+              (begin
+                (while (< (program-index) 0)
+                  unit)
+                (program-index))
+              0)]
           (set!
             (array-ref out i)
             (twice7
@@ -77,7 +84,14 @@
       (foreach
         ([i : i64 0 n])
         (let
-          [_ (cfg call (program-index) 0)]
+          [_
+            (cfg
+              call
+              (begin
+                (while (< (program-index) 0)
+                  unit)
+                (program-index))
+              0)]
           (set!
             (array-ref out i)
             (swap7
@@ -158,7 +172,14 @@
       (foreach
         ([i : i64 0 n])
         (let
-          [_ (cfg call (program-index) 0)]
+          [_
+            (cfg
+              call
+              (begin
+                (while (< (program-index) 0)
+                  unit)
+                (program-index))
+              0)]
           (set!
             (array-ref out i)
             (twice8
@@ -175,7 +196,14 @@
       (foreach
         ([i : i64 0 n])
         (let
-          [_ (cfg call (program-index) 0)]
+          [_
+            (cfg
+              call
+              (begin
+                (while (< (program-index) 0)
+                  unit)
+                (program-index))
+              0)]
           (set!
             (array-ref out i)
             (swap8
@@ -263,7 +291,14 @@
       (foreach
         ([i : i64 0 n])
         (let
-          [_ (cfg call (program-index) 0)]
+          [_
+            (cfg
+              call
+              (begin
+                (while (< (program-index) 0)
+                  unit)
+                (program-index))
+              0)]
           (set!
             (array-ref out i)
             (twice9
@@ -281,7 +316,14 @@
       (foreach
         ([i : i64 0 n])
         (let
-          [_ (cfg call (program-index) 0)]
+          [_
+            (cfg
+              call
+              (begin
+                (while (< (program-index) 0)
+                  unit)
+                (program-index))
+              0)]
           (set!
             (array-ref out i)
             (swap9

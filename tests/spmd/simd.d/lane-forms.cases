@@ -35,6 +35,29 @@ file loops.tl
     7))
 end-file
 
+# Each local uses the one before it twice. A compiler that writes a local's expression
+# out at every use needs 2^32 of them.
+file chain.tl
+(define (f [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let
+      [v0 (array-ref b i)]
+      [v1 (- (* v0 2) v0)] [v2 (- (* v1 2) v1)] [v3 (- (* v2 2) v2)] [v4 (- (* v3 2) v3)]
+      [v5 (- (* v4 2) v4)] [v6 (- (* v5 2) v5)] [v7 (- (* v6 2) v6)] [v8 (- (* v7 2) v7)]
+      [v9 (- (* v8 2) v8)] [v10 (- (* v9 2) v9)] [v11 (- (* v10 2) v10)] [v12 (- (* v11 2) v11)]
+      [v13 (- (* v12 2) v12)] [v14 (- (* v13 2) v13)] [v15 (- (* v14 2) v14)] [v16 (- (* v15 2) v15)]
+      [v17 (- (* v16 2) v16)] [v18 (- (* v17 2) v17)] [v19 (- (* v18 2) v18)] [v20 (- (* v19 2) v19)]
+      [v21 (- (* v20 2) v20)] [v22 (- (* v21 2) v21)] [v23 (- (* v22 2) v22)] [v24 (- (* v23 2) v23)]
+      [v25 (- (* v24 2) v24)] [v26 (- (* v25 2) v25)] [v27 (- (* v26 2) v26)] [v28 (- (* v27 2) v27)]
+      [v29 (- (* v28 2) v28)] [v30 (- (* v29 2) v29)] [v31 (- (* v30 2) v30)] [v32 (- (* v31 2) v31)]
+      (set! (array-ref d i) (+ v32 (spmd-shuffle v0 0))))))
+(define (main) : i64
+  (let [b (make-array i64 16)] [d (make-array i64 16)] [k : i64 0]
+    (while (< k 16) (set! (array-ref b k) (+ k 10)) (set! k (+ k 1)))
+    (f (&mut d) (& b) 16)
+    (array-ref d 3)))
+end-file
+
 case lane-forms
 source tests/spmd/lane_forms_gangs.tl
 do link-run
@@ -126,3 +149,8 @@ exit 1
 in stderr
 contains error[E0711]
 contains another lane of the SPMD gang may reach the element of this store
+
+case lane-forms-local-chain
+source {{work}}/chain.tl
+do link-run
+exit scalar=26 sse2=25 avx2=23 avx512=23

@@ -60,6 +60,58 @@ file c278_8405_shuffle_gather_direct.tl
     42))
 end-file
 
+file c278_8405_shuffle_gather_gangs.tl
+(define (direct
+  [tbl : (& tbl (__tl_dyn-array i32))]
+  [ks : (& ks (__tl_dyn-array i64))]
+  [out : (&mut out (__tl_dyn-array i32))]
+  [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref out i)
+      (array-ref tbl
+        (spmd-shuffle (array-ref ks i) (- (- (program-count) 1) (program-index)))))))
+(define (nested
+  [tbl : (& tbl (__tl_dyn-array i32))]
+  [ks : (& ks (__tl_dyn-array i64))]
+  [out : (&mut out (__tl_dyn-array i32))]
+  [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref out i)
+      (array-ref tbl
+        (+ (spmd-shuffle (array-ref ks i) (- (- (program-count) 1) (program-index))) 1)))))
+(define (width) : i64
+  (let [count (make-array i32 1)]
+    (foreach ([i : i64 0 1]) (set! (array-ref count i) (cast (program-count) : i32)))
+    (cast (array-ref count 0) : i64)))
+(define (main) : i64
+  (let
+    [tbl : (__tl_dyn-array i32) (__tl_make-array i32 33)]
+    [ks : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [out : (__tl_dyn-array i32) (__tl_make-array i32 32)]
+    [w : i64 (width)]
+    [k : i64 0]
+    (while (< k 33)
+      (set! (array-ref tbl k) (cast (+ (* k 11) 3) : i32))
+      (+= k 1))
+    (set! k 0)
+    (while (< k 32)
+      (set! (array-ref ks k) (% (+ (* k 5) 1) 32))
+      (+= k 1))
+    (direct (& tbl) (& ks) (&mut out) 32)
+    (set! k 0)
+    (while (< k 32)
+      (let [other : i64 (- (+ (* (/ k w) w) (- w 1)) (% k w))]
+        (when (!= (cast (array-ref out k) : i64) (+ (* (array-ref ks other) 11) 3)) (return 1)))
+      (+= k 1))
+    (nested (& tbl) (& ks) (&mut out) 32)
+    (set! k 0)
+    (while (< k 32)
+      (let [other : i64 (- (+ (* (/ k w) w) (- w 1)) (% k w))]
+        (when (!= (cast (array-ref out k) : i64) (+ (* (array-ref ks other) 11) 14)) (return 2)))
+      (+= k 1))
+    w))
+end-file
+
 file c278_8405_shuffle_gather_nested.tl
 (define (fill
   [tbl : (& tbl (__tl_dyn-array i32))]
@@ -201,24 +253,17 @@ in stderr
 contains lower: SPMD numeric conversion from f64 to i64 is unsupported
 end-if
 
-case c278-8405-shuffle-gather-direct-reject
-source {{work}}/c278_8405_shuffle_gather_direct.tl
-mode scalar avx2 avx512
-exit scalar=0 avx2=1 avx512=1
-if-mode avx2 avx512
+# Lane k of a gang takes the key of lane W - 1 - k, in full gangs.
+case c278-8405-shuffle-gather-gangs
+source {{work}}/c278_8405_shuffle_gather_gangs.tl
+do link-run
+mode scalar sse2 avx2 avx512
+opt 0 1 2
+exit scalar=1 sse2=4 avx2=8 avx512=16
 in stderr
-contains lower: SPMD spmd-shuffle requires scalar backend until SIMD shuffle lowering lands
-end-if
+empty
 
-case c278-8405-shuffle-gather-nested-reject
-source {{work}}/c278_8405_shuffle_gather_nested.tl
-mode scalar avx2 avx512
-exit scalar=0 avx2=1 avx512=1
-if-mode avx2 avx512
-in stderr
-contains lower: SPMD spmd-shuffle requires scalar backend until SIMD shuffle lowering lands
-end-if
-
+# The gang of index 16 has one lane, so it selects a lane that is not there.
 case c278-8405-shuffle-gather-direct-scalar-run
 source {{work}}/c278_8405_shuffle_gather_direct.tl
 do link-run
@@ -229,10 +274,10 @@ in stderr
 empty
 
 # The last of 17 lanes has a gang of its own, where the reversed slot is not active.
-case c278-8405-shuffle-gather-direct-sse2-trap
+case c278-8405-shuffle-gather-direct-trap
 source {{work}}/c278_8405_shuffle_gather_direct.tl
 do link-run
-mode sse2
+mode sse2 avx2 avx512
 opt 0 1 2
 exit 134
 in stderr
@@ -248,10 +293,10 @@ in stderr
 empty
 
 # The last of 17 lanes has a gang of its own, where the reversed slot is not active.
-case c278-8405-shuffle-gather-nested-sse2-trap
+case c278-8405-shuffle-gather-nested-trap
 source {{work}}/c278_8405_shuffle_gather_nested.tl
 do link-run
-mode sse2
+mode sse2 avx2 avx512
 opt 0 1 2
 exit 134
 in stderr

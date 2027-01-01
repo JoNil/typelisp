@@ -457,7 +457,10 @@ file c420_local_value.tl
   (foreach ([i : i64 0 n])
     (let [v (* (array-ref a i) 2)] (set! (array-ref d i) (spmd-shuffle v 0)))))
 (define (main) : i64
-  (let [a (make-array i64 8)] [d (make-array i64 8)] (f (&mut d) (& a) 8) (array-ref d 3)))
+  (let [a (make-array i64 8)] [d (make-array i64 8)] [k : i64 0]
+    (while (< k 8) (set! (array-ref a k) (+ k 10)) (set! k (+ k 1)))
+    (f (&mut d) (& a) 8)
+    (array-ref d 3)))
 end-file
 file c420_match_arm.tl
 (define (f [d : (&mut (Slice i64))] [a : (& (Slice i64))] [n : i64]) (:cold) : unit
@@ -773,16 +776,7 @@ exit avx512=10
 
 case c420-identity-broadcast-beside-local
 source {{work}}/c420_beside.tl
-mode scalar sse2
-exit scalar=34 sse2=33
-
-case c420-identity-broadcast-beside-local-reject
-source {{work}}/c420_beside.tl
-mode avx2 avx512
-do compile
-exit 1
-in stderr
-contains error[E0711]
+exit scalar=34 sse2=33 avx2=31 avx512=27
 
 case c420-identity-reduce-broadcast
 source {{work}}/c420_reduce_broadcast.tl
@@ -854,13 +848,9 @@ exit 1
 in stderr
 contains error[E0711]
 
-case c420-identity-local-value-reject
+case c420-identity-local-value
 source {{work}}/c420_local_value.tl
-mode sse2 avx2 avx512
-do compile
-exit 1
-in stderr
-contains error[E0711]
+exit scalar=26 sse2=24 avx2=20 avx512=20
 
 case c420-identity-match-arm-reject
 source {{work}}/c420_match_arm.tl
