@@ -730,7 +730,7 @@ for level in 0 1 2; do
                 fail "shared-object arithmetic fault wrote to stdout at $level$suffix"
             grep -Fx 'stack backtrace:' "$fault_case.fault.stderr" > /dev/null || \
                 fail "shared-object arithmetic fault printed no backtrace at $level$suffix"
-            grep -F "tl: $ROOT/tests/shared-object/backtrace_fault.tl:7:6: integer division or remainder error: dividend=42 divisor=0" \
+            grep -F "tl: $ROOT/tests/shared-object/backtrace_fault.tl:7:3: integer division or remainder error: dividend=42 divisor=0" \
                 "$fault_case.fault.stderr" > /dev/null || \
                 fail "shared-object arithmetic fault lost its source location at $level$suffix"
             grep -F "backtrace_fault.tl::fault at $ROOT/tests/shared-object/backtrace_fault.tl:7:3" \

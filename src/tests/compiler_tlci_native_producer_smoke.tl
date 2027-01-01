@@ -67,10 +67,9 @@
         session
         (ci.intern name)))))
 
-;; A native expansion rebuilds the parser's `Spanned` wrapper around every
-;; template node, exactly as the interpreted quote does, so every shape probe
-;; below reads a node through its wrappers. `producer-test-node-span` is the
-;; complementary reader: the wrapper the probes see through is itself asserted
+;; A template node can be a `Spanned` view, in a native expansion exactly as in
+;; the interpreted quote, so every shape probe below reads a node through its
+;; views. `producer-test-node-span` reads the span itself, which is asserted
 ;; where a template span is the point of the case. Refs #5212.
 (define (producer-test-expr-get
   [pools : (& pools ast.AstNodePoolContext)]
@@ -86,9 +85,9 @@
 (define (producer-test-node-span
   [pools : (& pools ast.AstNodePoolContext)]
   [node : i64]) : ast.AstSourceSpan
-  (match (ast.ast-node-pool-context-expr-get pools node)
-    [(Spanned _ span) span]
-    [_ (ast.ast-source-span 0 0 0 0)]))
+  (match (ast.ast-node-pool-context-expr-direct-span pools node)
+    [(Some span) span]
+    [(No) (ast.ast-source-span 0 0 0 0)]))
 
 (define (producer-test-node-span-at?
   [pools : (& pools ast.AstNodePoolContext)]
@@ -100,18 +99,9 @@
     (and
       (= (ast.ast-source-span-start-line span) line)
       (= (ast.ast-source-span-start-col span) col)
-      ;; Keep the legacy wrapper as a live oracle while #6329 migrates readers.
       ;; This fixture covers template-produced nodes, unquoted caller operands,
       ;; repeated splices, and both interpreted/package-native expansion routes.
-      (match (ast.ast-node-pool-context-expr-view-span pools node)
-        [(No) false]
-        [(Some sidecar-span)
-          (and
-            (ast.ast-source-span-eq? span sidecar-span)
-            (match (ast_tests.ast-node-pool-context-expr-span-oracle pools node)
-              [(CanonicalMatch) true]
-              [(ReSpanMatch) true]
-              [_ false]))]))))
+      (ast_tests.ast-node-pool-context-expr-span-oracle-ok? pools))))
 
 ;; An operand arrives from a parsed call site, so it carries its own span the
 ;; way a real macro argument does. That origin survives substitution: a
@@ -1217,15 +1207,14 @@
 (define (producer-test-foldlike-callee-ok?
   [pools : (& pools ast.AstNodePoolContext)]
   [callee : i64]) : bool
-  (match (ast.ast-node-pool-context-expr-get pools callee)
-    [(Spanned inner span)
-      (and
-        (> (ast.ast-source-span-start-line span) 0)
-        (> (ast.ast-source-span-start-col span) 0)
-        (match (producer-test-expr-get pools inner)
-          [(Var name) (= name (producer-test-name-id "foldlike"))]
-          [_ false]))]
-    [_ false]))
+  (let
+    [span : ast.AstSourceSpan (producer-test-node-span pools callee)]
+    (and
+      (> (ast.ast-source-span-start-line span) 0)
+      (> (ast.ast-source-span-start-col span) 0)
+      (match (producer-test-expr-get pools callee)
+        [(Var name) (= name (producer-test-name-id "foldlike"))]
+        [_ false]))))
 
 (define (producer-test-foldlike-result-ok?
   [pools : ast.AstNodePoolContext]

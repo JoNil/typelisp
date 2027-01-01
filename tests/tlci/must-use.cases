@@ -22,8 +22,8 @@ file discarded.tl
 (import compiler_typecheck_core as tc)
 (import compiler_specialize as spec)
 
-(define (discard-evaluation [expr : (& ast.AstExpr)] [env : (& ctfe.CtfeEnv)])
-  (ctfe.compiler-ctfe-eval expr env 1)
+(define (discard-evaluation [expr-id : i64] [env : (& ctfe.CtfeEnv)])
+  (ctfe.compiler-ctfe-eval-id expr-id env 1)
   unit)
 
 (define (discard-aux-lookup [rodata : (& (__tl_dyn-array u8))])
@@ -138,8 +138,8 @@ file handled.tl
 (import compiler_typecheck_core as tc)
 (import compiler_specialize as spec)
 
-(define (acknowledge-evaluation [expr : (& ast.AstExpr)] [env : (& ctfe.CtfeEnv)])
-  (let [_eval-result (ctfe.compiler-ctfe-eval expr env 1)]
+(define (acknowledge-evaluation [expr-id : i64] [env : (& ctfe.CtfeEnv)])
+  (let [_eval-result (ctfe.compiler-ctfe-eval-id expr-id env 1)]
     unit))
 
 (define (check-aux-lookup [rodata : (& (__tl_dyn-array u8))]) : i64

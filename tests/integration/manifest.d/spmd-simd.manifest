@@ -4,7 +4,7 @@
 inline_helper_composition|all|0,1,2|tests/integration/spmd_inline_helper_composition.tl|42|-|-|spmd_inline_helper_composition_provider.tl|-
 spmd_uniform_index_write|all|0,1,2|tests/integration/spmd_uniform_index_write.tl|42|-|-|-|stage-stdlib
 spmd_compact_scalar|all|-|tests/integration/spmd_compact_scalar.tl|42|-|-|-|-
-spmd_compact_overflow_trap|all|-|tests/integration/spmd_compact_overflow_trap.tl|134|-|-|-|expected-stderr:tl: $SRC:4:15: array index out of bounds: index=0 length=0\n
+spmd_compact_overflow_trap|all|-|tests/integration/spmd_compact_overflow_trap.tl|134|-|-|-|expected-stderr:tl: $SRC:3:3: array index out of bounds: index=0 length=0\n
 spmd_compact_destination_oob_trap|all|-|tests/integration/spmd_compact_destination_oob_trap.tl|134|-|-|-|expected-stderr:tl: $SRC:10:30: array index out of bounds: index=1 length=1\n
 spmd_foreach|all|-|tests/integration/spmd_foreach.tl|42|-|-|spmd_vec_support.tl|-
 spmd_gather_read|all|-|tests/integration/spmd_gather_read.tl|42|-|-|spmd_vec_support.tl|backend-mode:scalar

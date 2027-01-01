@@ -1641,15 +1641,9 @@
     [data-slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
       (compiler-semantic-fact-recorder-slot recorder)]
     [data (&mut (array-ref data-slot 0))]
-    [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
-    [owner : i64 (ast.ast-node-pool-context-expr-source-owner (& pools) body)]
-    [key : i64
-      (if (>= owner 0)
-        owner
-        body)]
     [existing : i64
-      (if (>= key 0)
-        (fact_index.get-value-or (& data.function-index) key -1)
+      (if (>= body 0)
+        (fact_index.get-value-or (& data.function-index) body -1)
         -1)]
     [identity : CompilerSemanticFactIdentity
       (if (< name 0)
@@ -1719,10 +1713,10 @@
             (clone-compiler-semantic-fact-type (& return-type))))
         (+= data.facts.function-count 1)
         (when
-          (>= key 0)
+          (>= body 0)
           (fact_index.insert-ref!
             (&mut data.function-index)
-            key
+            body
             data.current-function))))))
 
 (define (compiler-semantic-fact-set-result-use!
@@ -1834,8 +1828,8 @@
         0
         (if (and
           (>= path 0)
-          (match (tc.tc-context-expr-get ctx inner)
-            [(ast.AstExpr.Spanned _ span) (> span.start-line 0)]
+          (match (tc.tc-context-expr-direct-span ctx inner)
+            [(tc.TcMaybeAstSourceSpan.Some span) (> span.start-line 0)]
             [_ false]))
           CompilerSemanticFactProvenance.MacroArgument
           CompilerSemanticFactProvenance.Unknown)
@@ -1889,14 +1883,21 @@
 (define (compiler-semantic-fact-wrapper-contains?
   [ctx : tc.TcContext]
   [outer : i64]
-  [expression : i64]
-  [source-owner : i64]) : bool
+  [expression : i64]) : bool
   (let
     [inner : i64 (compiler-semantic-fact-wrapper-inner ctx outer)]
     (while (>= inner 0)
-      (when (or (= inner expression) (= inner source-owner)) (return true))
+      (when (= inner expression) (return true))
       (set! inner (compiler-semantic-fact-wrapper-inner ctx inner)))
     false))
+
+(define (compiler-semantic-fact-same-or-contained?
+  [ctx : tc.TcContext]
+  [outer : i64]
+  [expression : i64]) : bool
+  (or
+    (= outer expression)
+    (compiler-semantic-fact-wrapper-contains? ctx outer expression)))
 
 (define (compiler-semantic-fact-wrapper-result-index
   [ctx : tc.TcContext]
@@ -1931,11 +1932,7 @@
         (let
           [parent : i64
             (array-ref data.frames (- data.frame-count 1)).expression]
-          (if (compiler-semantic-fact-wrapper-contains?
-            ctx
-            parent
-            expression
-            (ast.ast-node-pool-context-expr-source-owner (& pools) expression))
+          (if (compiler-semantic-fact-wrapper-contains? ctx parent expression)
             (array-ref data.frames (- data.frame-count 1)).report-expression
             expression))
         expression)]
@@ -1960,55 +1957,41 @@
                   (match payload
                     [(or (ast.AstForeach.Foreach _ _ _ _ body)
                          (ast.AstForeach.Foreach2 _ _ _ _ _ _ _ _ body))
-                      (or
-                        (= expression body)
-                        (=
-                          (ast.ast-node-pool-context-expr-source-owner
-                            (& pools)
-                            expression)
-                          body))])]
+                      (compiler-semantic-fact-same-or-contained?
+                        ctx
+                        body
+                        expression)])]
                 [(ast.AstExpr.SpmdReduce payload)
                   (match payload
                     [(ast.AstSpmdReduce.Reduce _ _ _ _ _ _ value)
-                      (or
-                        (= expression value)
-                        (=
-                          (ast.ast-node-pool-context-expr-source-owner
-                            (& pools)
-                            expression)
-                          value))])]
+                      (compiler-semantic-fact-same-or-contained?
+                        ctx
+                        value
+                        expression)])]
                 [(ast.AstExpr.SpmdScan payload)
                   (match payload
                     [(ast.AstSpmdScan.Scan _ _ _ _ _ _ _ _ value body)
                       (or
-                        (= expression value)
-                        (= expression body)
-                        (=
-                          (ast.ast-node-pool-context-expr-source-owner
-                            (& pools)
-                            expression)
-                          value)
-                        (=
-                          (ast.ast-node-pool-context-expr-source-owner
-                            (& pools)
-                            expression)
-                          body))])]
+                        (compiler-semantic-fact-same-or-contained?
+                          ctx
+                          value
+                          expression)
+                        (compiler-semantic-fact-same-or-contained?
+                          ctx
+                          body
+                          expression))])]
                 [(ast.AstExpr.SpmdCompact payload)
                   (match payload
                     [(ast.AstSpmdCompact.Compact _ _ _ _ _ _ _ keep body)
                       (or
-                        (= expression keep)
-                        (= expression body)
-                        (=
-                          (ast.ast-node-pool-context-expr-source-owner
-                            (& pools)
-                            expression)
-                          keep)
-                        (=
-                          (ast.ast-node-pool-context-expr-source-owner
-                            (& pools)
-                            expression)
-                          body))])]
+                        (compiler-semantic-fact-same-or-contained?
+                          ctx
+                          keep
+                          expression)
+                        (compiler-semantic-fact-same-or-contained?
+                          ctx
+                          body
+                          expression))])]
                 [_ false])))))]
     [scope : i64
       (let
@@ -2710,22 +2693,6 @@
               [_ -1])))]
       [_ -2])))
 
-;; The source span of `expression`, or of the parser node that owns it: an
-;; operand may be checked through its unwrapped node.
-(define (compiler-semantic-fact-reborrow-span
-  [ctx : tc.TcContext]
-  [expression : i64]) : tc.TcMaybeAstSourceSpan
-  (match (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) expression)
-    [(tc.TcMaybeAstSourceSpan.Some span) (tc.TcMaybeAstSourceSpan.Some span)]
-    [(tc.TcMaybeAstSourceSpan.No)
-      (let
-        [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
-        [owner : i64
-          (ast.ast-node-pool-context-expr-source-owner (& pools) expression)]
-        (if (or (< owner 0) (= owner expression))
-          tc.TcMaybeAstSourceSpan.No
-          (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) owner)))]))
-
 ;; At each check of a listed call, record for every direct argument `(& r)`
 ;; or `(&mut r)` whether it can pass `r` itself: only when the call checked,
 ;; source code spells it and its callee reborrows. Runs for every checked
@@ -2740,7 +2707,9 @@
     [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
     (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) expression)
       [(ast.AstExpr.Call head args)
-        (match (compiler-semantic-fact-reborrow-span ctx expression)
+        (match (tc.tc-expr-id-maybe-span
+          (tc.tc-context-expr-bases ctx)
+          expression)
           [(tc.TcMaybeAstSourceSpan.Some span)
             (let
               [data-slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
@@ -2780,7 +2749,9 @@
                         (compiler-semantic-fact-reborrow-kind ctx env arg)]
                       (when
                         (>= kind -1)
-                        (match (compiler-semantic-fact-reborrow-span ctx arg)
+                        (match (tc.tc-expr-id-maybe-span
+                          (tc.tc-context-expr-bases ctx)
+                          arg)
                           [(tc.TcMaybeAstSourceSpan.Some arg-span)
                             (in-arena
                               data.owner
@@ -3234,8 +3205,6 @@
           expression
           -1))]
     [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
-    [source-owner : i64
-      (ast.ast-node-pool-context-expr-source-owner (& pools) expression)]
     [span : ast.AstSourceSpan
       (match (& frame.provenance)
         [(MacroArgument)
@@ -3325,14 +3294,7 @@
             frame.sequence-tail
             must-use
             (string.copy (& must-use-type)))]
-        (if (and (>= source-owner 0) (!= source-owner expression))
-          (let
-            [owner-fact : CompilerSemanticExpressionFact
-              (clone-compiler-semantic-expression-fact (& fact))]
-            (set! owner-fact.expression source-owner)
-            (compiler-semantic-fact-recorder-store! recorder fact)
-            (compiler-semantic-fact-recorder-store! recorder owner-fact))
-          (compiler-semantic-fact-recorder-store! recorder fact))))))
+        (compiler-semantic-fact-recorder-store! recorder fact)))))
 
 ;; The collector is opt-in at the import boundary as well as at runtime. The
 ;; ordinary CLI imports the checked pipeline without loading these records.
