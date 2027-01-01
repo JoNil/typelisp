@@ -1050,8 +1050,6 @@
         startup-profile
         extra-features
         63)]
-    [linux : String
-      (test_support.compiler-backend-test-runtime-functions false (& features))]
     [windows : String
       (test_support.compiler-backend-test-runtime-functions true (& features))]
     (test.assert-true

@@ -1480,8 +1480,8 @@
 ;; local-exec TLS and no exported internal symbol. The emission keeps the
 ;; executable code nearly everywhere else: a thread-local access is marked where
 ;; it is made, `tl_shared_object_init` takes the place of the executable entry
-;; point, `compiler-backend-shared-object-runtime` rewrites the runtime text, and
-;; the finished unit gets the rest (`compiler-backend-share-mir-object!`).
+;; point, the abort lookup is written for it, and the finished unit gets the rest
+;; (`compiler-backend-share-mir-object!`).
 (define (compiler-backend-shared-object-target-message
   [target : be_state.CompilerBackendTarget]) : String
   (str_cat.str-cat
