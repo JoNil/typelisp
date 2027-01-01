@@ -1969,40 +1969,6 @@
           (+= total (array-ref units.slots i).row-count))
         total))))
 
-;; Every symbol the surviving committed MIR functions of the sink at `address`
-;; (0: no sink) reference: explicit roots for closed-executable runtime pruning.
-(define (mir-data-sink-fn-syms-at [address : i64]) : mir_strings.Vec
-  (if (= address 0)
-    (mir_strings.new)
-    (unsafe
-      (let
-        [ptr : (MutPtr MirDataSinkData)
-          (mir-data-sink-ptr (MirDataSinkHandle address))]
-        (if (not (deref ptr).pruned)
-          (deref ptr).fn-syms
-          (let
-            [units : mir_fn_units.Vec (deref ptr).fn-units]
-            [instrs : mir_instrs.Vec (deref ptr).fn-instrs]
-            [syms : mir_strings.Vec (deref ptr).fn-syms]
-            [seen : (__tl_dyn-array bool) (__tl_make-array bool syms.len)]
-            [out : mir_strings.Vec (mir_strings.with-capacity syms.len)]
-            (for [u (iterator.range 0 units.len)]
-              (let
-                [fu (& (array-ref units.slots u))]
-                (for [k
-                  (iterator.range
-                    fu.instr-start
-                    (+ fu.instr-start fu.instr-len))]
-                  (let
-                    [s : i64 (mir-instr-sym (& (array-ref instrs.slots k)))]
-                    (when
-                      (and (>= s 0) (< s syms.len) (not (array-ref seen s)))
-                      (set! (array-ref seen s) true)
-                      (mir_strings.push-ref!
-                        (&mut out)
-                        (string.copy (& (array-ref syms.slots s)))))))))
-            out))))))
-
 (define (mir-prune-sym-byte? [byte : u8]) : bool
   (or
     (and (>= byte 65) (<= byte 90))
@@ -2103,9 +2069,7 @@
         (set! entry (array-ref next.slots (- entry 1)))))))
 
 (define (mir-prune-scan-text!
-  [data : (Ptr u8)]
-  [start : i64]
-  [limit : i64]
+  [text : (& str)]
   [labels : (& sym_map.Map)]
   [owners : (& mir_i64s.Vec)]
   [next : (& mir_i64s.Vec)]
@@ -2113,7 +2077,9 @@
   [work : (&mut mir_i64s.Vec)]) : unit
   (unsafe
     (let
-      [pos : i64 start]
+      [data : (Ptr u8) (string-data text)]
+      [limit : i64 (string.string-length text)]
+      [pos : i64 0]
       (while (< pos limit)
         (let
           [end : i64 (mir-prune-line-end data pos limit)]
@@ -2167,20 +2133,6 @@
           live
           work)))))
 
-(define (mir-prune-bundle-entry? [data : (Ptr u8)] [start : i64] [end : i64]) : bool
-  (or
-    (mir-prune-has-prefix? data start end "    .globl ")
-    (and
-      (or (= (- end start) 14) (= (- end start) 15))
-      (mir-prune-has-prefix? data start end ".L_tl_alloc")
-      (unsafe
-        (let
-          [d : u8 (ptr-read (ptr-offset data (- end 3)))]
-          (and
-            (>= d 48)
-            (<= d 57)
-            (= (ptr-read (ptr-offset data (- end 2))) 58)))))))
-
 ;; The symbol, an index in `syms`, by which others enter `fu` at a `mir-op-label`
 ;; that starts one of its blocks, or -1. It is as global as the function's own. Only
 ;; what the backend writes itself has one (`keep-shape?`).
@@ -2218,9 +2170,8 @@
 
 ;; Transitive dead-function pruning for `optional` MIR units in a closed
 ;; executable: roots are non-optional MIR functions, root static data items
-;; (optional-tier <= 0), and non-optional runtime text. Surviving units stay in
-;; place; dead optional units are removed, `abort-kinds` is recomputed over
-;; live units only, and `mir-data-sink-fn-syms-at` excludes dropped units.
+;; (optional-tier <= 0), and runtime text. Surviving units stay in place; dead
+;; optional units are removed, and `abort-kinds` is recomputed over live units only.
 (define (mir-prune-optional-functions! [address : i64] [legacy-asm : (& str)]) : unit
   (when (not (mir-data-sink-has-optional? address)) (return unit))
   (let
@@ -2237,66 +2188,12 @@
         [dunits : data_units.Vec (deref ptr).units]
         [ditems : data_items.Vec (deref ptr).items]
         [n : i64 units.len]
-        [data : (Ptr u8) (string-data legacy-asm)]
-        [length : i64 (string.string-length legacy-asm)]
-        ;; Collect the skip ranges (bundles) in `legacy-asm` and record bundle
-        ;; fragment ranges so chains through runtime text and MIR stay
-        ;; transitively live.
-        [skip-starts : mir_i64s.Vec (mir_i64s.new)]
-        [skip-ends : mir_i64s.Vec (mir_i64s.new)]
-        [opt-starts : mir_i64s.Vec (mir_i64s.new)]
-        [opt-ends : mir_i64s.Vec (mir_i64s.new)]
-        [pos : i64 0]
-        [open-kind : i64 0]
-        [open-start : i64 -1]
-        [bundle-start : i64 -1]
-        (while (< pos length)
-          (let
-            [end : i64 (mir-prune-line-end data pos length)]
-            (cond
-              [(and
-                (= open-kind 0)
-                (mir-prune-has-prefix?
-                  data
-                  pos
-                  end
-                  "# typelisp runtime bundle begin\n"))
-                (set! open-kind 2)
-                (set! open-start pos)
-                (set! bundle-start -1)]
-              [(and
-                (= open-kind 2)
-                (mir-prune-has-prefix?
-                  data
-                  pos
-                  end
-                  "# typelisp runtime bundle end\n"))
-                (when
-                  (>= bundle-start 0)
-                  (mir_i64s.push-ref! (&mut opt-starts) bundle-start)
-                  (mir_i64s.push-ref! (&mut opt-ends) end))
-                (mir_i64s.push-ref! (&mut skip-starts) open-start)
-                (mir_i64s.push-ref! (&mut skip-ends) end)
-                (set! open-kind 0)
-                (set! open-start -1)
-                (set! bundle-start -1)]
-              [(and (= open-kind 2) (mir-prune-bundle-entry? data pos end))
-                (when
-                  (>= bundle-start 0)
-                  (mir_i64s.push-ref! (&mut opt-starts) bundle-start)
-                  (mir_i64s.push-ref! (&mut opt-ends) pos))
-                (set! bundle-start pos)]
-              [else unit])
-            (set! pos end)))
-        (when (!= open-kind 0) (return unit))
         (let
-          [opt-count : i64 opt-starts.len]
-          [labels : sym_map.Map
-            (sym_map.with-capacity (+ (* n 2) (* opt-count 2)))]
-          [owners : mir_i64s.Vec (mir_i64s.with-capacity (+ n opt-count))]
-          [next : mir_i64s.Vec (mir_i64s.with-capacity (+ n opt-count))]
-          [live : (__tl_dyn-array bool) (__tl_make-array bool (+ n opt-count))]
-          [work : mir_i64s.Vec (mir_i64s.with-capacity (+ n opt-count))]
+          [labels : sym_map.Map (sym_map.with-capacity (* n 2))]
+          [owners : mir_i64s.Vec (mir_i64s.with-capacity n)]
+          [next : mir_i64s.Vec (mir_i64s.with-capacity n)]
+          [live : (__tl_dyn-array bool) (__tl_make-array bool n)]
+          [work : mir_i64s.Vec (mir_i64s.with-capacity n)]
           (for [i (iterator.range 0 n)]
             (let
               [fu (& (array-ref units.slots i))]
@@ -2345,28 +2242,6 @@
                         (&mut owners)
                         (&mut next)))))
                 (set! (array-ref live i) true))))
-          (for [f (iterator.range 0 opt-count)]
-            (let
-              [fp : i64 (array-ref opt-starts.slots f)]
-              [fe : i64 (array-ref opt-ends.slots f)]
-              (while (< fp fe)
-                (let
-                  [le : i64 (mir-prune-line-end data fp fe)]
-                  (when
-                    (and
-                      (> (- le fp) 2)
-                      (= (ptr-read (ptr-offset data (- le 2))) 58))
-                    (let
-                      [tok : (Tuple i64 i64) (mir-prune-token data fp le)]
-                      (when
-                        (= (tuple-ref tok 1) (- le 2))
-                        (mir-prune-index-hash!
-                          (tuple-ref tok 0)
-                          (+ n f)
-                          (&mut labels)
-                          (&mut owners)
-                          (&mut next)))))
-                  (set! fp le)))))
           ;; Root 1: non-optional MIR functions.
           (for [i (iterator.range 0 n)]
             (when
@@ -2406,62 +2281,26 @@
                         (&mut live)
                         (&mut work))]
                     [_ unit])))))
-          ;; Root 3: non-optional runtime text.
-          (let
-            [cur : i64 0]
-            (for [si (iterator.range 0 skip-starts.len)]
-              (let
-                [ss : i64 (array-ref skip-starts.slots si)]
-                [se : i64 (array-ref skip-ends.slots si)]
-                (when
-                  (< cur ss)
-                  (mir-prune-scan-text!
-                    data
-                    cur
-                    ss
-                    (& labels)
-                    (& owners)
-                    (& next)
-                    (&mut live)
-                    (&mut work)))
-                (set! cur se)))
-            (when
-              (< cur length)
-              (mir-prune-scan-text!
-                data
-                cur
-                length
-                (& labels)
-                (& owners)
-                (& next)
-                (&mut live)
-                (&mut work))))
-          ;; Transitive closure over optional MIR units and runtime fragments.
+          ;; Root 3: runtime text.
+          (mir-prune-scan-text!
+            legacy-asm
+            (& labels)
+            (& owners)
+            (& next)
+            (&mut live)
+            (&mut work))
+          ;; Transitive closure over optional MIR units.
           (while (> work.len 0)
             (set! work.len (- work.len 1))
-            (let
-              [node : i64 (array-ref work.slots work.len)]
-              (if (< node n)
-                (mir-prune-scan-unit!
-                  (& (array-ref units.slots node))
-                  (& instrs)
-                  (& syms)
-                  (& labels)
-                  (& owners)
-                  (& next)
-                  (&mut live)
-                  (&mut work))
-                (let
-                  [f : i64 (- node n)]
-                  (mir-prune-scan-text!
-                    data
-                    (array-ref opt-starts.slots f)
-                    (array-ref opt-ends.slots f)
-                    (& labels)
-                    (& owners)
-                    (& next)
-                    (&mut live)
-                    (&mut work))))))
+            (mir-prune-scan-unit!
+              (& (array-ref units.slots (array-ref work.slots work.len)))
+              (& instrs)
+              (& syms)
+              (& labels)
+              (& owners)
+              (& next)
+              (&mut live)
+              (&mut work)))
           ;; Compact surviving units in place and recompute live abort-kinds.
           (let
             [wp : i64 0]

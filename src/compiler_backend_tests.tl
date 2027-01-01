@@ -17917,27 +17917,6 @@ entry:
     externs))
 
 ;; --- Shared-object code model (#8257) ---------------------------------------
-(define (compiler-backend-shared-object-text [text : String]) : String
-  (match (be_data.compiler-backend-shared-object-runtime (& text))
-    [(Ok rewritten) rewritten]
-    [(Err message) (str_cat.str-cat "ERR " message)]))
-
-;; The rewrite of the runtime text refuses an access that is no load.
-(define (compiler-backend-shared-object-text-ok?) : bool
-  (and
-    (string.eq
-      (compiler-backend-shared-object-text
-        "    .globl tl_alloc\ntl_alloc:\n    movq %fs:tl_word@tpoff, %rax\n    .string \"movq %fs:tl_word@tpoff, \"\n    ret\n")
-      "    .globl tl_alloc\n    .hidden tl_alloc\ntl_alloc:\n    movq tl_word@gottpoff(%rip), %rax\n    movq %fs:(%rax), %rax\n    .string \"movq %fs:tl_word@tpoff, \"\n    ret\n")
-    (string.eq
-      (compiler-backend-shared-object-text
-        "tl_alloc:\n    movq %rdi, %fs:tl_current_arena@tpoff\n")
-      "ERR backend: no shared-object form for TLS access `movq %rdi, %fs:tl_current_arena@tpoff`")
-    (string.eq
-      (compiler-backend-shared-object-text
-        "tl_alloc:\n    cmpq $0, %fs:tl_current_arena@tpoff\n")
-      "ERR backend: no shared-object form for TLS access `cmpq $0, %fs:tl_current_arena@tpoff`")))
-
 ;; How a finished unit of one function, which makes `access` to the import
 ;; `ext_value`, and of one read-only table prints for a shared object.
 (define (compiler-backend-shared-object-unit-text [access : mir_obj.MirInstr]) : String
@@ -18864,7 +18843,6 @@ entry:
   backend-shared-object-code-model
   (unless
     (and
-      (compiler-backend-shared-object-text-ok?)
       (compiler-backend-shared-object-unit-ok?)
       (compiler-backend-unencodable-unit-ok?)
       (compiler-backend-shared-object-program-ok?)

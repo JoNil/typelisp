@@ -13,7 +13,6 @@
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_print as mir_print)
 (import compiler_x64_mir_shrink as mir_shrink)
-(import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
@@ -1948,18 +1947,7 @@
                                   [(and debug? target-policy.linux)
                                     "    .section .text.typelisp_runtime,\"ax\"\n"]
                                   [else ".text\n"])
-                                (if target-policy.shared-object
-                                  (match (be_data.compiler-backend-shared-object-runtime
-                                    (& runtime))
-                                    [(Ok text) text]
-                                    [(Err message)
-                                      (return
-                                        (Err
-                                          (box
-                                            (compiler_diagnostic.compiler-diagnostic-at-start
-                                              ""
-                                              message))))])
-                                  runtime)
+                                runtime
                                 (be_debug.compiler-backend-abort-table-trailer
                                   target
                                   target-policy.shared-object
@@ -2031,12 +2019,12 @@
                 (be_operand.compiler-backend-function-symbol-index index name)]
               (__tl_array-push!
                 hashes
-                (runtime_prune.fold-symbol-hash (& entry)))
+                (mir_obj.mir-prune-sym-hash (& entry)))
               (unless
                 (string.eq entry body)
                 (__tl_array-push!
                   hashes
-                  (runtime_prune.fold-symbol-hash (& body))))))]))
+                  (mir_obj.mir-prune-sym-hash (& body))))))]))
     hashes))
 
 (define (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-prepared-backend-state
@@ -2390,22 +2378,7 @@
               backend-state
               (& export-hashes)
               emit-entry)
-            (cond
-              [(be_state.compiler-backend-state-emission-target-policy
-                  backend-state).shared-object
-                (Ok final)]
-              ;; COFF retains its runtime fragments and unwind records.
-              [(and
-                  (be_state.compiler-backend-state-closed-executable?
-                    backend-state)
-                  (be_state.compiler-backend-target-elf? target))
-                (Ok
-                  (text_buf.append
-                    (text_buf.empty)
-                    (compiler-backend-closed-executable-finish
-                      backend-state
-                      (text_buf.render final))))]
-              [else (Ok final)]))]
+            (Ok final))]
         [(Err message)
           (let
             [owned-message : (Box compiler_diagnostic.CompilerDiagnostic)
@@ -2741,31 +2714,6 @@
             (and arg-entry-gate? (not coff?))
             (mir_shrink.take-image-arg-entries! sink export-hashes))
           (mir_shrink.merge-tails! sink opt-size? false))))))
-
-;; The closed program is the whole text, so only now are helper fragments
-;; known dead.
-;; A program linked against a prebuilt stdlib archive is not the whole text:
-;; archive members call runtime entry points (`tl_alloc16`, `tl_array_zero`,
-;; ...) this text never names, so every helper stays and the linker's section
-;; GC drops what no object references.
-(define (compiler-backend-closed-executable-finish
-  [backend-state : be_state.CompilerBackendState]
-  [asm : String]) : String
-  (if (be_state.compiler-backend-state-archive-runtime? backend-state)
-    asm
-    (let
-      [sink-addr : i64
-        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
-      ;; MIR functions reach helpers through object relocations, not text.
-      [mir-roots (mir_obj.mir-data-sink-fn-syms-at sink-addr)]
-      [empty-starts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-      [empty-ends : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-      (runtime_prune.prune-with-ranges!
-        asm
-        0
-        (&mut empty-starts)
-        (&mut empty-ends)
-        (& mir-roots)))))
 
 (define (compiler-backend-lower-mode-for-target
   [target : be_state.CompilerBackendTarget]
