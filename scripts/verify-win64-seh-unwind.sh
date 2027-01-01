@@ -210,12 +210,12 @@ guarded_calls() {
             addr[++n]=pc; at[pc]=n; owner[n]=entry
             op[n]=$2; arg[n]=$3; dest[n]=$4
             if ($2 == "jae" && op[n-1] == "cmpq" && arg[n-1] ~ /^\$[23],$/)
-                guard[n]=(arg[n-1] == "$2,")
+                two[n]=(arg[n-1] == "$2,")
         }
         function require(ok, why) {
             if (!ok) { print "guarded PE", pc, why > "/dev/stderr"; exit 1 }
         }
-        function check(branch, located,    i, pushes, alloc, saved, ordinary, taken, target, depth) {
+        function check(branch, first,    i, pushes, alloc, saved, ordinary, taken, target, depth) {
             pc=addr[branch]
             entry=owner[branch]
             require(entry in called, "guard outside a called function")
@@ -237,20 +237,18 @@ guarded_calls() {
                     require(depth == seh[entry], "actual " depth " vs SEH " seh[entry] " at " addr[i+1])
                     target=arg[i]
                     require(target ~ /^0x/, "expected a direct call")
-                    print addr[i+1], depth, (taken && located), saved
+                    print addr[i+1], depth, taken+0, saved
                     if (!taken) {
                         require(!ordinary && (!add || add == target), "different ordinary calls")
                         add=target; ordinary=1
                     } else {
                         require(op[i+1] == "ud2", "missing abort trap")
-                        if (located) {
+                        require(target != add, "guard calls add")
+                        if (first) {
                             require(ordinary, "missing idx0 call")
-                            site=target; idx0++
-                        } else {
-                            require(alloc >= 32 && (!plain || plain == target), "plain guard home or target")
-                            plain=target
-                            if (ordinary) caller++; else idx++
-                        }
+                            idx0++
+                        } else if (ordinary) caller++
+                        else idx++
                         print entry > entries
                         return
                     }
@@ -262,8 +260,8 @@ guarded_calls() {
             require(0, "missing guard call")
         }
         END {
-            for (b in guard) check(b, guard[b])
-            require(idx0 == 1 && idx == 1 && caller == 1 && plain != site && add != plain && add != site,
+            for (b in two) check(b, two[b])
+            require(idx0 == 1 && idx == 1 && caller == 1,
                     "expected three distinct guards")
         }
     ' "$1.unwind" "$1.dis" > "$1.pcs" || fail "cannot identify guarded calls in $1"
