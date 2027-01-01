@@ -7672,6 +7672,7 @@
             (profile_state.compiler-profile-state-new))
           (ast.ast-node-pool-reader-context-current)
           (ast.ast-node-pool-reader-type-segment-bases)
+          true
           8
           (& (ir.compiler-ir-param-seq-empty))
           (&mut nm)
@@ -7689,6 +7690,7 @@
             (profile_state.compiler-profile-state-new))
           (ast.ast-node-pool-reader-context-current)
           (ast.ast-node-pool-reader-type-segment-bases)
+          true
           1
           (& (ir.compiler-ir-param-seq-empty))
           (&mut nm)
@@ -79506,6 +79508,7 @@ return 0" true)
         (profile_state.compiler-profile-state-new))
       (ast.ast-node-pool-reader-context-current)
       bases
+      true
       8
       (&
         (irt.params
@@ -79561,6 +79564,7 @@ return 0" true)
         (profile_state.compiler-profile-state-new))
       (ast.ast-node-pool-reader-context-current)
       (ast.ast-node-pool-reader-type-segment-bases)
+      true
       8
       (& (ir.compiler-ir-param-seq-empty))
       (&mut nm)

@@ -282,6 +282,8 @@
   (color (__tl_dyn-array i64))
   (params ir.CompilerIrParamSeq)
   (gep-disp (__tl_dyn-array i64))
+  ;; The source variable of each one the register plan minted.
+  (origins regalloc.CompilerRegColorOrigins)
   ;; Loop depth of each planned block; empty when unknown (a SIMD plan).
   (loop-depths (__tl_dyn-array i64))
   ;; The function's vector width in bytes, or 0.
@@ -942,23 +944,11 @@
     [(Unit) (ir.CompilerIrValue.Unit)]
     [_ (deref v)]))
 
-(define (call-arg-at [args : (& ir.CompilerIrCallArgs)] [i : i64]) : ir.CompilerIrValue
-  (match args
-    [(One v) (copy-val v)]
-    [(Two p)
-      (if (= i 0)
-        (copy-val (& p.first))
-        (copy-val (& p.second)))]
-    [(Array vals) (copy-val (& (array-ref vals i)))]
-    [(Sret sret) (copy-val (& (array-ref sret.values i)))]
-    [(Nil) (ir.CompilerIrValue.Unit)]))
-
 ;; Place one argument of one GP word, or two for a group, at `cur` =
 ;; [register index, stack slot] as the legacy bank walk
 ;; (`compiler-backend-abi-bank-step!`) does. Returns the first word's code: code
 ;; Per-word argument/parameter placement code:
 ;;   <= -2   -> SysV memory-class stack block starting at slot (-2 - c)
-;;   -1      -> no word: the size and `(Unit)` marker of a C memory argument
 ;;   0..63   -> GP ABI argument register index c
 ;;   64..127 -> XMM ABI argument register index (c - 64)
 ;;   >= 128  -> stack slot index (c - 128)
@@ -983,7 +973,7 @@
 
 (define (private-mem-size [bases : i64] [sysv? : bool] [ty : (& ast.AstType)]) : i64
   (if sysv?
-    (bf.compiler-backend-abi-memory-size-ref bases ty)
+    (ir.compiler-ir-abi-memory-size bases ty)
     0))
 
 (define (pos-is-gp? [c : i64]) : bool
@@ -1113,21 +1103,18 @@
 ;; The type of an argument that no declaration states. A runtime helper takes
 ;; integer words.
 (define (arg-val-ty
-  [c-abi? : bool]
   [tys : (& (__tl_dyn-array i64))]
   [v : (& ir.CompilerIrValue)]) : i64
   (match v
     [(Var id)
       (let
         [t : i64 (pick (var-ok? id (array-length tys)) (array-ref tys id) 0)]
-        (pick (and (!= t 0) (or c-abi? (grp? t) (ty-f? t))) t 24))]
+        (pick (or (grp? t) (ty-f? t)) t 24))]
     [(F64 _) ty-f64]
-    [(Char _) (pick c-abi? 17 24)]
-    [(Bool _) (pick c-abi? 65 24)]
     [_ 24]))
 
 ;; What places the arguments of one call: its convention and the types of its
-;; physical parameters. An argument past `types` is placed by its own type.
+;; physical parameters. Where `types` is empty each argument's own type places it.
 (defstruct CallAbi
   (conv abi.CompilerCallConvention)
   (c-abi? bool)
@@ -1142,10 +1129,8 @@
 
 ;; One argument of a call, as `call-arg-next!` reads it.
 (defstruct CallArg
-  ;; Its index in the call, that of its parameter, and how many values it is.
+  ;; Its index in the call.
   (at i64)
-  (param i64)
-  (values i64)
   ;; The packed type it is passed as.
   (ty i64)
   ;; The bytes of a struct passed by value in memory, or 0.
@@ -1154,37 +1139,20 @@
   ;; words, and element 2 counts the stack words up to its end.
   (cur (Array i64 5)))
 
-;; A C struct in memory is three values in a call.
-(define (call-param-values [c-abi? : bool] [mem : i64]) : i64
-  (pick (and c-abi? (> mem 0)) 3 1))
-
 ;; The placement of a direct call: by the callee's declared parameters, or by the
-;; values where those do not cover the arguments, as in a variadic call.
+;; values where nothing declares it.
 (define (direct-call-abi
-  [bases : i64]
   [pi : bs.CompilerBackendProgramIndex]
   [name : i64]
   [args : (& ir.CompilerIrCallArgs)]) : CallAbi
   (let
-    [c-abi? : bool
-      (bo.compiler-backend-extern-call-info-c-abi?
-        (bo.compiler-backend-index-extern-call-info pi name))]
     [types : ast.AstTypeList
       (bc.compiler-backend-call-param-types-index name pi)]
-    [values : i64 types.len]
-    (when
-      c-abi?
-      (for [i (it.range 0 types.len)]
-        (let
-          [ty : ast.AstType
-            (ast.ast-type-segment-bases-get bases (array-ref types.slots i))]
-          (when
-            (> (bf.compiler-backend-abi-memory-size-ref bases (& ty)) 0)
-            (+= values 2)))))
     (CallAbi
       (regalloc.compiler-reg-direct-call-convention name)
-      c-abi?
-      (if (= values (ir.compiler-ir-call-args-count args))
+      (bo.compiler-backend-extern-call-info-c-abi?
+        (bo.compiler-backend-index-extern-call-info pi name))
+      (if (= types.len (ir.compiler-ir-call-args-count args))
         types
         (ast.ast-type-list-new))
       0)))
@@ -1207,7 +1175,7 @@
   (CallAbi (Internal) false (bc.compiler-backend-spmd-internal-arg-types p) 0))
 
 (define (call-arg-first [ca : (& CallAbi)]) : CallArg
-  (CallArg 0 -1 0 0 0 (array ca.start-reg 0 0 0 0)))
+  (CallArg -1 0 0 (array ca.start-reg 0 0 0 0)))
 
 ;; Moves `arg` to the next argument of the call. False after the last one.
 (define (call-arg-next!
@@ -1218,18 +1186,17 @@
   [args : (& ir.CompilerIrCallArgs)]
   [tys : (& (__tl_dyn-array i64))]
   [arg : (&mut CallArg)]) : bool
-  (+= arg.at arg.values)
-  (+= arg.param 1)
+  (+= arg.at 1)
   (when (>= arg.at (ir.compiler-ir-call-args-count args)) (return false))
   (let
     [conv : abi.CompilerCallConvention (call-convention ca)]
     [sysv? : bool (abi.compiler-abi-aggregate-eightbyte-classes? fa conv)]
-    (if (< arg.param ca.types.len)
+    (if (< arg.at ca.types.len)
       (let
         [ty : ast.AstType
           (ast.ast-type-segment-bases-get
             bases
-            (array-ref ca.types.slots arg.param))]
+            (array-ref ca.types.slots arg.at))]
         [t : i64
           (match (& ty)
             [(Char) (pick ca.c-abi? 17 33)]
@@ -1237,14 +1204,9 @@
         (set! arg.ty (pick (!= t 0) t 24))
         (set! arg.mem (private-mem-size bases sysv? (& ty))))
       (let
-        [value : ir.CompilerIrValue (call-arg-at args arg.at)]
-        (set! arg.ty (arg-val-ty ca.c-abi? tys (& value)))
-        (set!
-          arg.mem
-          (if ca.c-abi?
-            (ir.compiler-ir-call-args-c-memory-size args arg.at)
-            0))))
-    (set! arg.values (call-param-values ca.c-abi? arg.mem))
+        [value : ir.CompilerIrValue (ir.compiler-ir-call-arg args arg.at)]
+        (set! arg.ty (arg-val-ty tys (& value)))
+        (set! arg.mem 0)))
     (arg-step!
       (abi.compiler-abi-arg-banks-independent? fa conv)
       sysv?
@@ -1288,7 +1250,7 @@
       (or (= ptypes.len 0) (= ptypes.len ac))
       (all? [i (it.range 0 ac)]
         (let
-          [av : ir.CompilerIrValue (call-arg-at args i)]
+          [av : ir.CompilerIrValue (ir.compiler-ir-call-arg args i)]
           (val-ok? (& av) vars)))
       (all? [i (it.range 0 ptypes.len)]
         (let
@@ -1350,7 +1312,7 @@
     (val-ok? callee vars)
     (all? [i (it.range 0 (ir.compiler-ir-call-args-count args))]
       (let
-        [av : ir.CompilerIrValue (call-arg-at args i)]
+        [av : ir.CompilerIrValue (ir.compiler-ir-call-arg args i)]
         (val-ok? (& av) vars)))))
 
 ;; The byte size legacy's fast-alloc path serves for this call (the bump
@@ -1398,7 +1360,7 @@
     (when (= rt 0) (return false))
     (for [i (it.range 0 ac)]
       (let
-        [av : ir.CompilerIrValue (call-arg-at args i)]
+        [av : ir.CompilerIrValue (ir.compiler-ir-call-arg args i)]
         (unless (val-ok? (& av) vars) (return false))))
     (when
       (and
@@ -1418,7 +1380,7 @@
       (return
         (and (not tail?) (!= name cbi.compiler-builtin-id-tl-alloc-global))))
     (let
-      [ca : CallAbi (direct-call-abi bases pi name args)]
+      [ca : CallAbi (direct-call-abi pi name args)]
       (all? [i (it.range 0 ca.types.len)]
         (let
           [pt : ast.AstType
@@ -1512,7 +1474,7 @@
         (and
           (all? [i (it.range 0 ptypes.len)]
             (let
-              [av : ir.CompilerIrValue (call-arg-at (& args) i)]
+              [av : ir.CompilerIrValue (ir.compiler-ir-call-arg (& args) i)]
               [pt : ast.AstType
                 (ast.ast-type-segment-bases-get
                   bases
@@ -1572,7 +1534,7 @@
           (<= ac 7)
           (all? [k (it.range 0 ac)]
             (let
-              [av : ir.CompilerIrValue (call-arg-at args k)]
+              [av : ir.CompilerIrValue (ir.compiler-ir-call-arg args k)]
               (val-ok? (& av) vars)))))]
     [(or (EntryArgc d) (EntryArgv d) (EntryEnvp d)) (var-ok? d vars)]
     [(CpuId d l s _) (and (var-ok? d vars) (val-ok? l vars) (val-ok? s vars))]
@@ -1736,7 +1698,7 @@
       (and
         (var-ok? p.dst vars)
         (>= (elem-bytes (elem-of (& p.ty))) 4)
-        (ty-vw? (vec-ty p.lanes (& p.ty)))
+        (!= (vec-ty p.lanes (& p.ty)) 0)
         (vec-index-ok? (& p.base) (& p.index) vars)
         (or (= p.lane 0) (var-val? (& p.into) vars)))]
     [(VectorShuffle p)
@@ -2689,7 +2651,7 @@
     (or frame? (> tstack in-stack-args) (and has-mem-param? (> tstack 0)))
     (return false))
   (let
-    [ca : CallAbi (direct-call-abi bases pi name args)]
+    [ca : CallAbi (direct-call-abi pi name args)]
     (and
       ;; A C export of this program has C facts too, but its body is ours.
       (or
@@ -2730,7 +2692,7 @@
   [args : (& ir.CompilerIrCallArgs)]) : unit
   (for [k (it.range 0 (ir.compiler-ir-call-args-count args))]
     (let
-      [av : ir.CompilerIrValue (call-arg-at args k)]
+      [av : ir.CompilerIrValue (ir.compiler-ir-call-arg args k)]
       (mark-val! refs uses (& av)))))
 
 (define (note-call-dst!
@@ -2806,7 +2768,7 @@
     [arg : CallArg (call-arg-first ca)]
     (while (call-arg-next! bases fa pi ca args tys (&mut arg))
       (let
-        [av : ir.CompilerIrValue (call-arg-at args arg.at)]
+        [av : ir.CompilerIrValue (ir.compiler-ir-call-arg args arg.at)]
         (when (!= (vgrp? tys (& av)) (grp? arg.ty)) (return false))))
     true))
 
@@ -2815,7 +2777,7 @@
   [args : (& ir.CompilerIrCallArgs)]) : bool
   (all? [i (it.range 0 (ir.compiler-ir-call-args-count args))]
     (let
-      [av : ir.CompilerIrValue (call-arg-at args i)]
+      [av : ir.CompilerIrValue (ir.compiler-ir-call-arg args i)]
       (not (vgrp? tys (& av))))))
 
 ;; Fail closed unless every operand's word count matches what its instruction
@@ -2872,7 +2834,7 @@
                   fa
                   pi
                   tys
-                  (& (direct-call-abi bases pi name args))
+                  (& (direct-call-abi pi name args))
                   args)]
               [(CallIndirect p)
                 (and
@@ -2924,7 +2886,7 @@
                     fa
                     pi
                     tys
-                    (& (direct-call-abi bases pi p.name (& p.args)))
+                    (& (direct-call-abi pi p.name (& p.args)))
                     (& p.args)))]
               [(CallIndirectCAbiStoreResult p)
                 (and
@@ -3546,7 +3508,7 @@
                         bases
                         tp.abi
                         pi
-                        (& (direct-call-abi bases pi name args))
+                        (& (direct-call-abi pi name args))
                         args
                         (& tys))]
                     [ob : i64 (call-out-bytes tp.abi pi name st)]
@@ -3567,7 +3529,7 @@
                         bases
                         tp.abi
                         pi
-                        (& (direct-call-abi bases pi name args))
+                        (& (direct-call-abi pi name args))
                         args
                         (& tys))]
                     [fr : bool
@@ -3711,7 +3673,7 @@
                         bases
                         tp.abi
                         pi
-                        (& (direct-call-abi bases pi p.name (& p.args)))
+                        (& (direct-call-abi pi p.name (& p.args)))
                         (& p.args)
                         (& tys))]
                     ;; The result address waits above the arguments.
@@ -4555,11 +4517,11 @@
             (= (ir.compiler-ir-call-args-count args) 2))
             (let
               [hits : i64
-                (match (call-arg-at args 0)
+                (match (ir.compiler-ir-call-arg args 0)
                   [(Var id) (pick (= id d) 1 0)]
                   [_ 0])]
               [used-as-val? : bool
-                (match (call-arg-at args 1)
+                (match (ir.compiler-ir-call-arg args 1)
                   [(Var id) (= id d)]
                   [_ false])]
               (if (and (> hits 0) (not used-as-val?))
@@ -11128,7 +11090,7 @@
     (while (call-arg-next! ctx.bases fa pi ca args (& ctx.tys) (&mut arg))
       (let
         [p0 : i64 (array-ref arg.cur 3)]
-        [av : ir.CompilerIrValue (call-arg-at args arg.at)]
+        [av : ir.CompilerIrValue (ir.compiler-ir-call-arg args arg.at)]
         (match (& av)
           [(Var id)
             (when
@@ -11235,7 +11197,7 @@
       ctx
       fa
       pi
-      (& (direct-call-abi ctx.bases pi name args))
+      (& (direct-call-abi pi name args))
       args
       stack-base
       clob-gp
@@ -11261,7 +11223,7 @@
     (when (< fixed 0) (return unit))
     (let
       [al? : bool (abi.compiler-abi-varargs-vector-count-in-al? fa (Platform))]
-      [ca : CallAbi (direct-call-abi ctx.bases pi name args)]
+      [ca : CallAbi (direct-call-abi pi name args)]
       [arg : CallArg (call-arg-first (& ca))]
       [vecs : i64 0]
       (while (call-arg-next! ctx.bases fa pi (& ca) args (& ctx.tys) (&mut arg))
@@ -11422,7 +11384,7 @@
           (for [j (it.range 0 ac)]
             (when
               (!= j ai)
-              (match (call-arg-at args j)
+              (match (ir.compiler-ir-call-arg args j)
                 [(Var ov) (set! other (bit-or other (read-mask ctx ov)))]
                 [_ unit])))
           (when
@@ -11462,7 +11424,7 @@
           (match (& (array-ref ins.slots ci))
             [(Call _ name args _)
               (let
-                [ca : CallAbi (direct-call-abi ctx.bases pi name args)]
+                [ca : CallAbi (direct-call-abi pi name args)]
                 [arg : CallArg (call-arg-first (& ca))]
                 ;; A bump allocation's size is a constant: no Var to home.
                 (while (call-arg-next!
@@ -11473,7 +11435,7 @@
                   args
                   (& ctx.tys)
                   (&mut arg))
-                  (match (call-arg-at args arg.at)
+                  (match (ir.compiler-ir-call-arg args arg.at)
                     [(Var v)
                       (let
                         [p0 : i64 (array-ref arg.cur 3)]
@@ -11558,7 +11520,7 @@
   [args : (& c ir.CompilerIrCallArgs)]
   [count : i64]) : bool
   (let
-    [ptr-arg : ir.CompilerIrValue (call-arg-at args 0)]
+    [ptr-arg : ir.CompilerIrValue (ir.compiler-ir-call-arg args 0)]
     [size-opt? : bool
       (or
         (bs.compiler-backend-state-optimize-for-size? pi.backend-state)
@@ -11765,8 +11727,8 @@
         (not (bc.compiler-backend-volatile-op-load? (str.copy imem)))
         (= (ir.compiler-ir-call-args-count args) 2))
       (let
-        [ptr-arg : ir.CompilerIrValue (call-arg-at args 0)]
-        [val-arg : ir.CompilerIrValue (call-arg-at args 1)]
+        [ptr-arg : ir.CompilerIrValue (ir.compiler-ir-call-arg args 0)]
+        [val-arg : ir.CompilerIrValue (ir.compiler-ir-call-arg args 1)]
         [a : MirAddr (pointee! b ctx pi (& ptr-arg))]
         (when
           a.ok
@@ -12053,7 +12015,7 @@
           ctx.bases
           fa
           pi
-          (& (direct-call-abi ctx.bases pi name args))
+          (& (direct-call-abi pi name args))
           args
           (& ctx.tys))]
       [csym : String (bo.compiler-backend-call-symbol-index name plan pi)]
@@ -12268,7 +12230,7 @@
         ctx.bases
         fa
         pi
-        (& (direct-call-abi ctx.bases pi p.name (& p.args)))
+        (& (direct-call-abi pi p.name (& p.args)))
         (& p.args)
         (& ctx.tys))]
     [save-off : i64 (call-out-bytes-from fa (Platform) st)]
@@ -12378,7 +12340,7 @@
     [pm : ParMoves (par-new ac)]
     (for [i (it.range 1 ac)]
       (let
-        [av : ir.CompilerIrValue (call-arg-at args i)]
+        [av : ir.CompilerIrValue (ir.compiler-ir-call-arg args i)]
         (unless
           (par-add-val!
             (&mut pm)
@@ -12389,7 +12351,7 @@
             (resolve-val ctx (& av)))
           (return false))))
     (let
-      [num : ir.CompilerIrValue (call-arg-at args 0)]
+      [num : ir.CompilerIrValue (ir.compiler-ir-call-arg args 0)]
       (unless
         (par-add-val! (&mut pm) ctx 0 r-rax 24 (resolve-val ctx (& num)))
         (return false)))
@@ -12502,6 +12464,22 @@
         (ast.ast-source-span-start-col (deref span))))
     -1))
 
+;; The site of INS. The register plan renames a result to the variable that
+;; carries it inside a loop, while the site keeps the IR's name for it.
+(define (abort-instr-site
+  [entries : (& ir.CompilerSourceSpansInstrEntryList)]
+  [fname : i64]
+  [origins : (& regalloc.CompilerRegColorOrigins)]
+  [ins : (& ir.CompilerIrInstr)]) : ir.CompilerInstrSite
+  (let
+    [function : ir.CompilerIrSymbolId (ir.compiler-ir-symbol-typed-id fname)]
+    [at : i64 (- (ir.compiler-ir-instr-dst ins) origins.first)]
+    (if (and (>= at 0) (< at (array-length origins.sources)))
+      (ir.compiler-source-spans-instr-entry-list-lookup
+        entries
+        (Value function (- (array-ref origins.sources at) 1)))
+      (ir.compiler-source-spans-instr-entries-lookup-site entries function ins))))
+
 (define (abort-site-val!
   [sites : (&mut lmap.Map)]
   [key : i64]
@@ -12509,16 +12487,12 @@
   [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
   [linked? : bool]
   [fname : i64]
+  [origins : (& regalloc.CompilerRegColorOrigins)]
   [ins : (& ir.CompilerIrInstr)]) : i64
   (match (if linked?
-    (ir.compiler-source-spans-instr-entries-lookup-site
-      ispans
-      (ir.compiler-ir-symbol-typed-id fname)
-      ins)
-    (ir.compiler-source-spans-lookup-instr-site
-      spans
-      (ir.compiler-ir-symbol-typed-id fname)
-      ins))
+    (abort-instr-site ispans fname origins ins)
+    (match spans
+      [(Spans _ entries _ _) (abort-instr-site entries fname origins ins)]))
     [(Some loc) (abort-location-val loc.path-id (& loc.span))]
     [(UnsignedIndex loc)
       (lmap.insert-ref! sites (bit-not key) 1)
@@ -12562,6 +12536,7 @@
   [ispan-head : i64]
   [fname : i64]
   [seq : (& ir.CompilerIrBlockSeq)]
+  [origins : (& regalloc.CompilerRegColorOrigins)]
   [scan : (&mut ScanInfo)]
   [sb : (& (__tl_dyn-array i64))]
   [win? : bool]
@@ -12636,6 +12611,7 @@
                           ispans
                           linked?
                           fname
+                          origins
                           ins)
                         (abort-site-val!
                           (&mut m)
@@ -12644,6 +12620,7 @@
                           (& lazy-ispans)
                           linked?
                           fname
+                          origins
                           ins))))]
                 (match ins
                   [(BoundsCheck _ _ label)
@@ -14372,16 +14349,17 @@
       (addr-add-disp (sym-addr! b (& label)) (* row (pick (ty-vz? t) 64 32))))
     true))
 
-;; Lower the `MaskReduce` `ins`: whether all or any lanes are active.
-(define (vec-mask-reduce!
+;; Set the flags by whether all or any lanes of the `MaskReduce` `ins` are active, with
+;; `r` as scratch, and return the condition code of a yes, or -1. Only a mask
+;; that is not in an opmask register needs `r`.
+(define (vec-mask-flags!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
-  [ins : (& c ir.CompilerIrInstr)]) : bool
+  [ins : (& c ir.CompilerIrInstr)]
+  [r : i64]) : i64
   (match ins
-    [(MaskReduce d op src lanes)
+    [(MaskReduce _ op src lanes)
       (let
-        [dr : i64 (array-ref ctx.regs d)]
-        [r : i64 (pick (gp-reg? dr) dr ctx.s1)]
         [t : i64 (vec-of (& ctx.tys) src)]
         [k? : bool (ty-vk? t)]
         [m : i64
@@ -14392,7 +14370,7 @@
           (match op
             [(All) true]
             [(Any) false])]
-        (when (or (< r 0) (< m 0)) (return false))
+        (when (or (and (< r 0) (not k?)) (< m 0)) (return -1))
         (cond
           ;; `kortest` sets the carry flag for all ones.
           [k?
@@ -14410,10 +14388,26 @@
           [k? unit]
           [all? (cmp! b mo.mir-op-cmp-ri 4 r 0 (pick (ty-vy? t) -1 65535))]
           [else (cmp! b mo.mir-op-test-rr 4 r r 0)])
-        (alu! b mo.mir-op-setcc 1 (cond [(not all?) 5] [k? 2] [else 4]) r 0 0)
-        (mov! b mo.mir-op-mov-zx 1 r r 0 0)
-        (store-var! b ctx d r))]
-    [_ false]))
+        (cond [(not all?) 5] [k? 2] [else 4]))]
+    [_ -1]))
+
+;; Lower the `MaskReduce` `ins`: whether all or any lanes are active.
+(define (vec-mask-reduce!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [ins : (& c ir.CompilerIrInstr)]) : bool
+  (let
+    [d : i64 (ir.compiler-ir-instr-dst ins)]
+    [dr : i64 (array-ref ctx.regs d)]
+    [r : i64 (pick (gp-reg? dr) dr ctx.s1)]
+    [cc : i64
+      (if (< r 0)
+        -1
+        (vec-mask-flags! b ctx ins r))]
+    (when (< cc 0) (return false))
+    (alu! b mo.mir-op-setcc 1 cc r 0 0)
+    (mov! b mo.mir-op-mov-zx 1 r r 0 0)
+    (store-var! b ctx d r)))
 
 ;; The register holding vector or opmask var `v`: its home, or `x` loaded from
 ;; its slot. -1 for no such var.
@@ -16572,8 +16566,30 @@
     (br! b mo.mir-op-jcc-local 4 skip)
     skip))
 
+;; `d` = `into` with the element at `a` in lane `lane`, in 128 bits. The lanes behind it
+;; are zero.
+(define (vec-gather-sse!
+  [b : (&mut mo.MirFnBuilder)]
+  [t : i64]
+  [d : i64]
+  [into : i64]
+  [lane : i64]
+  [dword? : bool]
+  [a : MirAddr]) : unit
+  (let
+    [w : i64 (pick dword? 4 8)]
+    (when (= lane 0) (fp-load-addr! b w d a) (return unit))
+    (fp-load-addr! b w 1 a)
+    (vmov! b t d into)
+    (cond
+      [(or (not dword?) (= lane 2)) (vop! b vf.punpcklqdq d 1)]
+      [(= lane 1) (vop! b vf.punpckldq d 1)]
+      [else
+        (vimm! b vf.pslldq-i 1 1 12)
+        (vop3! b t vop-or el-i64 d d 1)])))
+
 ;; Lower the `GatherLoad` `ins`, one lane, into `d`: broadcast the element, then
-;; blend it into the lanes before it. The upper half of 512 bits has no blend by
+;; blend it into the lanes before it. SSE2 inserts it. The upper half of 512 bits has no blend by
 ;; immediate: the lower one moves up, then each element comes in at the top and
 ;; moves the rest down.
 (define (vec-gather!
@@ -16590,10 +16606,30 @@
         [z? : bool (>= p.lane half)]
         [first? : bool (= p.lane 0)]
         [elems : i64 (load-ptr! b ctx pi (& p.base) ctx.s2)]
-        [index : i64 (load-ptr! b ctx pi (& p.index) ctx.s1)]
+        [literal : opt64.Option (const-val (resolve-val ctx (& p.index)))]
+        [index : i64
+          (match literal
+            [(Some _) no-reg]
+            [(None) (load-ptr! b ctx pi (& p.index) ctx.s1)])]
+        [scale : i64 (pick (= index no-reg) 0 (pick dword? 2 3))]
+        [disp : i64
+          (match literal
+            [(Some n) (* n (elem-bytes (elem-of (& p.ty))))]
+            [(None) 0])]
         [into : i64 (pick first? 0 (vin! b ctx ins (& p.into)))]
         [x : i64 (pick first? d 1)]
         (when (or (< d 0) (< elems 0) (< index 0) (< into 0)) (return false))
+        (when
+          (= ctx.vw 16)
+          (vec-gather-sse!
+            b
+            (array-ref ctx.tys p.dst)
+            d
+            into
+            p.lane
+            dword?
+            (MirAddr true false elems index scale disp))
+          (return true))
         (vec-mem!
           b
           (pick z? mo.mir-fp-evex-width 32)
@@ -16602,7 +16638,7 @@
             [else (pick dword? vf.vpbroadcastd vf.vpbroadcastq)])
           x
           0
-          (MirAddr true false elems index (pick dword? 2 3) 0))
+          (MirAddr true false elems index scale disp))
         (cond
           [first? unit]
           [z?
@@ -16826,6 +16862,38 @@
   [cur : i64]) : i64
   (match (& (array-ref instrs.slots ii))
     [(Phi _ _ _) (+ ii 1)]
+    ;; A branch on lanes right after they are tested takes the flags. With no
+    ;; free register the test borrows %rax: the load that restores it keeps them.
+    [(MaskReduce d _ src _)
+      (let
+        [ins : (& c ir.CompilerIrInstr) (& (array-ref instrs.slots ii))]
+        [next : i64 (+ ii 1)]
+        [borrow? : bool
+          (and (< ctx.s1 0) (not (ty-vk? (vec-of (& ctx.tys) src))))]
+        (when
+          (and
+            (< next instrs.len)
+            (= (array-ref ctx.uses d) 1)
+            (or (not borrow?) (!= ctx.emerg-off no-slot)))
+          (match (& (array-ref instrs.slots next))
+            [(Branch (Var c) tl fl)
+              (when
+                (= c d)
+                (let
+                  [tb : i64 (lbl-blk ctx tl)]
+                  [fb : i64 (lbl-blk ctx fl)]
+                  (when borrow? (rsp-store-r! b r-rax ctx.emerg-off))
+                  (let
+                    [cc : i64
+                      (vec-mask-flags! b ctx ins (pick borrow? r-rax ctx.s1))]
+                    (when borrow? (rsp-load! b r-rax ctx.emerg-off))
+                    (when (or (< tb 0) (< fb 0) (< cc 0)) (return -1))
+                    (return
+                      (ok-next
+                        (emit-phi-br! b ctx pi seq tramps from-lbl cc tb fb cur)
+                        next)))))]
+            [_ unit]))
+        (ok-next (lower-vec! b ctx pi instrs ii) ii))]
     [(or (VectorLoad _ _ _ _ _) (Splat _ _ _ _) (VectorStore _) (VectorBinOp _)
          (VectorUnOp _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (TailMask _ _ _ _)
@@ -18473,6 +18541,7 @@
             (for [i (it.range 0 n)]
               (set! (array-ref out i) (array-ref gep-disp i)))
             out)
+          no-orig
           (__tl_make-array i64 0)
           vw))]))
 
@@ -18551,6 +18620,7 @@
           color
           (empty-params)
           (remap-gep-disp gep-disp (& origins) out-vars)
+          origins
           ps.loop-depths
           0)])))
 
@@ -18871,7 +18941,7 @@
           (match (& (array-ref ins.slots i))
             [(Call _ _ args _)
               (for [k (it.range 0 (ir.compiler-ir-call-args-count args))]
-                (match (call-arg-at args k)
+                (match (ir.compiler-ir-call-arg args k)
                   [(Var a) (+= (array-ref cargs a) 1)]
                   [_ unit]))]
             [_ unit]))))
@@ -18963,7 +19033,7 @@
                       [_ unit]))]
                 [(Call _ _ args _)
                   (for [ai (it.range 0 (ir.compiler-ir-call-args-count args))]
-                    (match (call-arg-at args ai)
+                    (match (ir.compiler-ir-call-arg args ai)
                       [(Var a)
                         (when
                           (and (var-ok? a vars) (= (array-ref dblk a) bi))
@@ -21701,7 +21771,7 @@
             bases
             fa
             pi
-            (& (direct-call-abi bases pi name args))
+            (& (direct-call-abi pi name args))
             args
             (& scan.var-tys))))]
     [(BinOp _ op _ (I64 _) _)
@@ -23536,6 +23606,7 @@
   [ipra-ctx : i64]
   [cur-scc : i64]
   [gep-disp : (& (__tl_dyn-array i64))]
+  [origins : (& regalloc.CompilerRegColorOrigins)]
   [fail-reason : (&mut i64)]) : opt64.Option
   (match use-blocks
     [(Array seq)
@@ -23935,6 +24006,7 @@
                         ispan-head
                         fname
                         seq
+                        origins
                         (&mut scan)
                         (& sb)
                         win?
@@ -24681,10 +24753,19 @@
                     (let
                       [col (__tl_make-array i64 (array-length o2p.color))]
                       [gd (__tl_make-array i64 (array-length o2p.gep-disp))]
+                      [minted : i64 (array-length o2p.origins.sources)]
+                      [origins
+                        (regalloc.compiler-reg-color-origins
+                          o2p.origins.first
+                          minted)]
                       (for [i (it.range 0 (array-length col))]
                         (set! (array-ref col i) (array-ref o2p.color i)))
                       (for [i (it.range 0 (array-length gd))]
                         (set! (array-ref gd i) (array-ref o2p.gep-disp i)))
+                      (for [i (it.range 0 minted)]
+                        (set!
+                          (array-ref origins.sources i)
+                          (array-ref o2p.origins.sources i)))
                       (unsafe
                         (ptr-write!
                           (int->ptr dst-slot : (MutPtr O2Plan))
@@ -24711,6 +24792,7 @@
                               (ir.clone-compiler-ir-param-seq params)
                               (empty-params))
                             gd
+                            origins
                             (__tl_make-array i64 0)
                             o2p.vec-bytes)))))))
               o2p)]))]))
@@ -25008,6 +25090,7 @@
               (__tl_make-array i64 0)
               (empty-params)
               (__tl_make-array i64 0)
+              (regalloc.compiler-reg-color-origins 0 0)
               (__tl_make-array i64 0)
               0)]
           [taken : O2Plan
@@ -25197,6 +25280,7 @@
                           ipra-ctx
                           cur-scc
                           (& wp.gep-disp)
+                          (& wp.origins)
                           (&mut fail-reason))])))))
               [(Some v) (Some v)]
               [(None) (None)])))])))

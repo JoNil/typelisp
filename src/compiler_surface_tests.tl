@@ -1743,11 +1743,6 @@
                                                       (ast.ast-source-span-start-line
                                                         hydrated-span)
                                                       4)
-                                                    (match (ast_tests.ast-node-pool-context-expr-span-oracle
-                                                      hydration.pools
-                                                      hydrated-sum)
-                                                      [(CanonicalMatch) true]
-                                                      [_ false])
                                                     (match (ast.ast-node-pool-context-expr-get
                                                       hydration.pools
                                                       hydrated-inner)
@@ -1775,10 +1770,19 @@
                                       (ast.ast-macro-param-list-len
                                         (& hydrated-params))
                                       1)
-                                    (match (ast_tests.ast-node-pool-context-expr-span-oracle
+                                    (match (ast.ast-node-pool-context-expr-get
                                       hydration.pools
                                       hydrated-macro-body)
-                                      [(ReSpanMatch) true]
+                                      [(Spanned hydrated-inner _)
+                                        (match (ast.ast-node-pool-context-expr-view-span
+                                          hydration.pools
+                                          hydrated-inner)
+                                          [(Some span)
+                                            (=
+                                              (ast.ast-source-span-start-line
+                                                span)
+                                              4)]
+                                          [_ false])]
                                       [_ false])
                                     (match (ast.ast-node-pool-context-expr-view-span
                                       hydration.pools

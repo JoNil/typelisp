@@ -67,5 +67,5 @@ do none
 run compile "{{root}}/tests/integration/macro_instruction_locations/projected.tl" --debug --dump-ir --opt-level 0 --stdlib-root "{{root}}/stdlib" --stdlib-root "{{root}}/src" -o "{{dir}}/projected.ir"
 in file {{dir}}/projected.ir
 capture outer ^  scope [0-9]+ function parent=-1 function=@outer.tl::outer/offset source=([0-9]+):23:3-23:13 at=entry:0$
-capture scope ^  scope ([0-9]+) let parent=[0-9]+ function=@main source={{outer}}:8:14-8:23 at=.*$
+capture scope ^  scope ([0-9]+) let parent=[0-9]+ function=@main source={{outer}}:7:4-9:20 at=.*$
 match ^  binding [0-9]+ scope={{scope}} name=address type=.* source={{outer}}:8:14-8:23$

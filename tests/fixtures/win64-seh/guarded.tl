@@ -1,5 +1,5 @@
-;; Direct Win64 build. The verifier distinguishes the located bounds check
-;; (length two) from the two unlocated checks (length three) after linking.
+;; Direct Win64 build. The verifier tells the written bounds check (length two)
+;; from the two a macro makes (length three). The linked image locates all three.
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.iterator)
@@ -16,8 +16,7 @@
     [n (add i)]
     (+ (array-ref (deref a) i) n)))
 
-;; Macro-generated bounds checks have no source location and call the
-;; Platform abort handler directly, requiring 32 bytes of home space.
+;; A bounds check made by a macro reports where the macro is used.
 (defmacro (checked) : Decls
   `(begin
     (define (idx [a : (& (Array i64 3))] [i : i64])

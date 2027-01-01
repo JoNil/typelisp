@@ -445,6 +445,8 @@
                     (if (< source-ref 0)
                       -2
                       source-ref)]
+                  ;; Lowering's own; a surface is encoded before it starts.
+                  [(Declaration) -2]
                   [_
                     (if (or (< module-ref 0) (< source-ref 0))
                       -2

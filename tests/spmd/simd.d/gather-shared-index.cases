@@ -1,0 +1,26 @@
+# Tables that share a computed index, with more lanes than there are free registers.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+case gather-shared-index
+source tests/spmd/gather_shared_index.tl
+do link-run
+exit 0
+stderr empty
+
+case gather-shared-index-gang
+source tests/spmd/gather_shared_index.tl
+do compile
+opt 0
+mode sse2 avx2 avx512
+in fn _tl_gather_shared_index_gangs
+contains foreach_gang_ready
+
+case gather-shared-index-trap
+source tests/spmd/gather_shared_index.tl
+do link-run
+args --cfg trap
+exit 134
+in stderr
+contains array index out of bounds: index=41 length=41

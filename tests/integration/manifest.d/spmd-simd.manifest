@@ -4,7 +4,7 @@
 inline_helper_composition|all|0,1,2|tests/integration/spmd_inline_helper_composition.tl|42|-|-|spmd_inline_helper_composition_provider.tl|-
 spmd_uniform_index_write|all|0,1,2|tests/integration/spmd_uniform_index_write.tl|42|-|-|-|stage-stdlib
 spmd_compact_scalar|all|-|tests/integration/spmd_compact_scalar.tl|42|-|-|-|-
-spmd_compact_overflow_trap|all|-|tests/integration/spmd_compact_overflow_trap.tl|134|-|-|-|expected-stderr:tl: array index out of bounds\n
+spmd_compact_overflow_trap|all|-|tests/integration/spmd_compact_overflow_trap.tl|134|-|-|-|expected-stderr:tl: $SRC:3:3: array index out of bounds: index=0 length=0\n
 spmd_compact_destination_oob_trap|all|-|tests/integration/spmd_compact_destination_oob_trap.tl|134|-|-|-|expected-stderr:tl: $SRC:10:30: array index out of bounds: index=1 length=1\n
 spmd_foreach|all|-|tests/integration/spmd_foreach.tl|42|-|-|spmd_vec_support.tl|-
 spmd_gather_read|all|-|tests/integration/spmd_gather_read.tl|42|-|-|spmd_vec_support.tl|backend-mode:scalar
@@ -38,6 +38,6 @@ spmd_foreach_active_first_fault|all|-|tests/integration/spmd_foreach_active.tl|1
 spmd_foreach_2d_order|all|-|tests/integration/spmd_foreach_2d.tl|0|y0=2\ny1=4\nx0=-1\nx1=2\n(2 -1)\n(2 0)\n(2 1)\n(3 -1)\n(3 0)\n(3 1)\ncount=6\n|1|-|stage-stdlib
 spmd_foreach_2d_row_major|all|-|tests/integration/spmd_foreach_2d.tl|0|0 -7 -6 -5 3 4 5 13 14 15\n|2|-|stage-stdlib
 spmd_foreach_2d_empty|all|-|tests/integration/spmd_foreach_2d.tl|0|y0=3\ny1=3\nx0=-9223372036854775808\nx1=9223372036854775807\ncount=0\ny0=-9223372036854775808\ny1=9223372036854775807\nx0=5\nx1=5\ncount=0\ny0=5\ny1=2\nx0=0\nx1=4\ncount=0\ny0=0\ny1=1\nx0=7\nx1=-7\ncount=0\n|3|-|stage-stdlib
-spmd_foreach_2d_outer_span_trap|all|-|tests/integration/spmd_foreach_2d.tl|134|y0=-9223372036854775808\ny1=9223372036854775807\nx0=0\nx1=1\n|4|-|stage-stdlib+expected-stderr:tl: array index out of bounds\n
-spmd_foreach_2d_inner_span_trap|all|-|tests/integration/spmd_foreach_2d.tl|134|y0=0\ny1=1\nx0=-9223372036854775808\nx1=9223372036854775807\n|5|-|stage-stdlib+expected-stderr:tl: array index out of bounds\n
-spmd_foreach_2d_product_trap|all|-|tests/integration/spmd_foreach_2d.tl|134|y0=0\ny1=4294967296\nx0=0\nx1=2147483648\n|6|-|stage-stdlib+expected-stderr:tl: array index out of bounds\n
+spmd_foreach_2d_outer_span_trap|all|-|tests/integration/spmd_foreach_2d.tl|134|y0=-9223372036854775808\ny1=9223372036854775807\nx0=0\nx1=1\n|4|-|stage-stdlib+expected-stderr:tl: $SRC:19:7: array index out of bounds: index=0 length=0\n
+spmd_foreach_2d_inner_span_trap|all|-|tests/integration/spmd_foreach_2d.tl|134|y0=0\ny1=1\nx0=-9223372036854775808\nx1=9223372036854775807\n|5|-|stage-stdlib+expected-stderr:tl: $SRC:19:7: array index out of bounds: index=0 length=0\n
+spmd_foreach_2d_product_trap|all|-|tests/integration/spmd_foreach_2d.tl|134|y0=0\ny1=4294967296\nx0=0\nx1=2147483648\n|6|-|stage-stdlib+expected-stderr:tl: $SRC:19:7: array index out of bounds: index=0 length=0\n

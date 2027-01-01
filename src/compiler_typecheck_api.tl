@@ -207,7 +207,7 @@
   [intern-state : (&mut ci.InternCompatState)]
   [job-state : tc_core.TcJobState])
   (:cold) : spec.ResultSpecProgramWithPaths
-  (if (not (spec.compiler-specialize-needed-with-pools (& expanded) pools))
+  (if (not (spec.compiler-specialize-needed? (& expanded)))
     (Ok expanded expanded-paths)
     (let
       [owner-context : spec.SpecOwnerContext
@@ -227,8 +227,7 @@
       (ci.intern-compat-state-install! intern-state)
       (match normalized-result
         [(Ok normalized normalized-paths)
-          (if (not
-            (spec.compiler-specialize-needed-with-pools (& normalized) pools))
+          (if (not (spec.compiler-specialize-needed? (& normalized)))
             (Ok normalized normalized-paths)
             (let
               [symbol-result : csym.ResultCompilerSymbolsDiagnostic

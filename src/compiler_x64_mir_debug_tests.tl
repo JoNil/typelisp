@@ -1405,11 +1405,11 @@ main main debug_parity.tl:17:3 | 17:3 17:6 17:14 17:16 17:19 17:31 17:33
 "]
     [stack-facts
       "_tl_caller caller debug_parity.tl:3:42 | 3:42 3:45
-_tl_pick pick debug_parity.tl:2:3 | 2:3 2:18 2:20 2:25 2:30 2:35 2:50 2:52 2:58 2:63
+_tl_pick pick debug_parity.tl:2:3 | 2:3 2:15 2:20 2:25 2:30 2:35 2:47 2:52 2:58 2:63
 main main debug_parity.tl:4:22 | 4:22 4:30
 "]
     [o1-facts
-      "_tl_debug_parity_checked debug_parity.tl::checked debug_parity.tl:31:3 | 31:3 32:14 32:23 32:25 33:14 33:23 33:25 34:12 34:20 35:10 37:8 37:12
+      "_tl_debug_parity_checked debug_parity.tl::checked debug_parity.tl:31:3 | 31:3 32:14 32:23 32:25 33:14 33:23 33:25 34:12 34:20 35:10 37:7 37:12
 _tl_debug_parity_clamp debug_parity.tl::clamp debug_parity.tl:11:3 | 11:3 14:13
 _tl_debug_parity_count_up debug_parity.tl::count-up debug_parity.tl:18:3 | 18:3 19:16 20:14 22:7 23:16 23:23 23:34 23:36 24:13 25:16 26:14
 _tl_debug_parity_die debug_parity.tl::die debug_parity.tl:29:3 | 29:3 29:8 29:16
@@ -2026,6 +2026,7 @@ f:
           false
           false
           0))
+      false
       false
       false
       ".L_tl_null_arena")

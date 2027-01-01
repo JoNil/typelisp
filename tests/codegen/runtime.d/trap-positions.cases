@@ -1,0 +1,82 @@
+# A trap names the line it was written on, at every level: in a function a macro
+# made (bounds, divide, shift, panic, view), for a node a macro built without one (the
+# line of the macro call), for a remainder the register allocator renamed (-O2),
+# in both copies of an unswitched loop, and in the function that stands for a
+# builtin used as a value (the line of its name).
+do none
+target -
+opt 0 1 2 s
+
+case trap-positions
+run build "{{root}}/tests/codegen/trap_positions.tl" --opt-level {{opt}} -o "{{dir}}/trap{{exe}}"
+exit 0
+step generated-bounds
+exec "{{dir}}/trap{{exe}}" 0 9
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:12:20: array index out of bounds: index=9 length=4$
+step generated-divide
+exec "{{dir}}/trap{{exe}}" 1 0
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:14:7: integer division or remainder error: dividend=7 divisor=0$
+step generated-shift
+exec "{{dir}}/trap{{exe}}" 2 64
+exit 129
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:16:7: shift count out of range: count=64 width=64$
+step generated-panic
+exec "{{dir}}/trap{{exe}}" 3 9
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:19:23: panic: boom$
+step made-node
+exec "{{dir}}/trap{{exe}}" 4 7
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:123:11: array index out of bounds: index=7 length=2$
+step first-remainder
+exec "{{dir}}/trap{{exe}}" 5 0
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:44:15: integer division or remainder error: dividend=70 divisor=0$
+step renamed-remainder
+exec "{{dir}}/trap{{exe}}" 5 6
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:50:15: integer division or remainder error: dividend=76 divisor=0$
+step unswitched-false
+exec "{{dir}}/trap{{exe}}" 6 3
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:86:20: integer division or remainder error: dividend=100 divisor=0$
+step unswitched-true
+exec "{{dir}}/trap{{exe}}" 7 3
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:86:20: integer division or remainder error: dividend=100 divisor=0$
+step unswitched-store
+exec "{{dir}}/trap{{exe}}" 7 5
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:87:38: array index out of bounds: index=8 length=8$
+step builtin-value
+exec "{{dir}}/trap{{exe}}" 8 5
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:132:22: array index out of bounds: index=5 length=2$
+step generated-view-from-zero
+exec "{{dir}}/trap{{exe}}" 9 9
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:103:21: array index out of bounds: index=9 length=8$
+step generated-view-start
+exec "{{dir}}/trap{{exe}}" 10 9
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:105:21: array index out of bounds: index=9 length=8$
+step generated-view-length
+exec "{{dir}}/trap{{exe}}" 10 7
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_positions[.]tl:105:21: array index out of bounds: index=2 length=1$

@@ -1,0 +1,73 @@
+# A gather whose index array or table is stored to by another path to the same array.
+target -
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+
+# The scalar loop has to run, as a gang would load all elements before it stores one.
+file gather_paths_table.tl
+(import stdlib.iterator)
+(defstruct Inner (pad i64) (a (__tl_dyn-array i64)))
+(defstruct Outer (pad i64) (y Inner))
+(define (run [t : (&mut t Outer)] [k : (& k (Slice i64))] [o : (&mut o (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 0 41])
+    (begin
+      (set! (array-ref (deref t).y.a i) (+ (array-ref k i) 1))
+      (set! (array-ref o i) (array-ref t.y.a (array-ref k i))))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 41)] [k : (Array i64 41) (make-array i64 41)] [o : (Array i64 41) (make-array i64 41)] [sum : i64 0]
+    (for [i (iterator.range 0 41)]
+      (set! (array-ref a i) (* i 100)) (set! (array-ref k i) (% (* i 3) 41)))
+    (let [t : Outer (Outer 0 (Inner 0 a))]
+      (run (&mut t) (& k) (&mut o)))
+    (for [i (iterator.range 0 41)] (set! sum (+ (* sum 31) (array-ref o i))))
+    (bit-and sum 127)))
+end-file
+
+# An index reads one element of the global array that the loop stores to, so the read
+# may not move in front of the loop.
+file gather_paths_hoisted.tl
+(import stdlib.iterator)
+(define G : (Array i64 41) (make-array i64 41))
+(define (run [k : (& k (Slice i64))] [w : (& w (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 0 41])
+    (set! (array-ref G i) (array-ref w (bit-and (+ (array-ref k i) (array-ref G 3)) 31)))))
+(define (twin [k : (& k (Slice i64))] [w : (& w (Slice i64))]) (:cold) : unit
+  (for [i (iterator.range 0 41)]
+    (set! (array-ref G i) (array-ref w (bit-and (+ (array-ref k i) (array-ref G 3)) 31)))))
+(define (hash [gang : bool]) : i64
+  (let [k : (Array i64 41) (make-array i64 41)] [w : (Array i64 41) (make-array i64 41)] [sum : i64 0]
+    (for [i (iterator.range 0 41)]
+      (set! (array-ref G i) (+ i 5)) (set! (array-ref k i) (% (* i 3) 41)) (set! (array-ref w i) (% (* i 11) 41)))
+    (if gang (run (& k) (& w)) (twin (& k) (& w)))
+    (for [i (iterator.range 0 41)] (set! sum (bit-and (+ (* sum 31) (array-ref G i)) 4294967295)))
+    sum))
+(define (main) : i64 (if (= (hash true) (hash false)) 0 1))
+end-file
+
+case gather-paths-hoisted
+source {{work}}/gather_paths_hoisted.tl
+do link-run
+exit 0
+stderr empty
+
+case gather-paths-index
+source tests/spmd/gather_paths.tl
+do link-run
+exit 0
+stderr empty
+in stdout
+order before 3816880408 || after 2068673546 || before32 3816880408 || after32 2068673546
+
+case gather-paths-table
+source {{work}}/gather_paths_table.tl
+do link-run
+mode scalar sse2
+exit 100
+
+case gather-paths-table-gang
+source {{work}}/gather_paths_table.tl
+do compile
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]

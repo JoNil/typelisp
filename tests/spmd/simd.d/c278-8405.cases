@@ -109,7 +109,7 @@ exit 42
 in stderr
 empty
 
-# A gather loads one element at a time.
+# A gather loads one element at a time. The scalar loop may call a helper, the gangs do not.
 case c278-8405-computed-gather-opcodes
 source tests/spmd/c278_8405_computed_gather.tl
 mode avx2 avx512
@@ -149,11 +149,13 @@ not-match call .*helper_bits_f32_slice
 in fn _tl_c278_8405_computed_gather_map_helper_slice_u32
 contains foreach_avx2_body
 match ^[[:space:]]+vpbroadcastd [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,4\), %ymm
-not-match call .*helper_slice_u32
+count = 1 call .*helper_slice_u32
+order foreach_tail_body.1: || computed_gather_helper_slice_u32
 in fn _tl_c278_8405_computed_gather_map_helper_buf_u64
 contains foreach_avx2_body
 match ^[[:space:]]+vpbroadcastq [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %ymm
-not-match call .*helper_buf_u64
+count = 1 call .*helper_buf_u64
+order foreach_tail_body.1: || computed_gather_helper_buf_u64
 in fn _tl_c278_8405_computed_gather_map_helper_buf_u64_borrow
 contains foreach_avx2_body
 match ^[[:space:]]+vpbroadcastq [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %ymm

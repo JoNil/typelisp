@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  38)
+  39)
 (define tli-header-size : i64
   144)
 
@@ -245,6 +245,16 @@
 
 (define tli-global-read-only : i64
   3)
+
+;; What an arena check asked of a function value (`assumed-calls`): whether it may
+;; store an allocation into a global, through an argument, a raw pointer or a
+;; capture, or into an arena its caller chose.
+(define tli-assumed-global : i64
+  1)
+(define tli-assumed-argument : i64
+  2)
+(define tli-assumed-chosen : i64
+  4)
 (define tli-fn-has-indirect-effects : i64
   32)
 (define tli-fn-has-inline-ir : i64
@@ -513,11 +523,13 @@
   (arena-call-types (__tl_dyn-array TliType))
   ;; Each distinct set of `arena-call-types` indices a summary reaches, once.
   (arena-call-sets (__tl_dyn-array (__tl_dyn-array i64)))
-  ;; The `arena-call-sets` row of the function values the library's arena
-  ;; checks took to store nothing where it would outlive an arena of its own,
-  ;; or -1 (#11694). It names at least one type; `unit` there means any function
-  ;; value, as C code called there may call back every one (#13226).
-  (assumed-call-set i64)
+  ;; The function values the library's arena checks took to store nothing where
+  ;; it would outlive an arena of its own (#11694): `arena-call-sets` rows,
+  ;; ascending, each followed by the mask of the stores those checks asked
+  ;; about: always `tli-assumed-global`, and `tli-assumed-argument` and
+  ;; `tli-assumed-chosen`. A row names at least one type; `unit` there means any
+  ;; function value, as C code called there may call back every one (#13226).
+  (assumed-calls (__tl_dyn-array i64))
   ;; The borrows of globals the library holds across calls of function values,
   ;; which may be the importing program's (#12551): of each, its
   ;; `global-write-sets` row, then the `arena-call-sets` row called or -1: any.

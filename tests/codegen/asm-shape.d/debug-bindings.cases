@@ -24,7 +24,7 @@ debug-bindings v1 locations=lowered
   location 1 at=entry:7 address %3
   binding 4 scope=0 name=seed type=t1(i64) param=1 source=path:2:3-8:30
   location 4 at=entry:7 value %1
-  scope 6 let parent=0 function=@main.tl::inspect source=path:2:15-2:38 at=entry:7
+  scope 6 let parent=0 function=@main.tl::inspect source=path:2:3-8:30 at=entry:7
   binding 7 scope=6 name=owner type=t2((Box i64)) param=-1 source=path:2:15-2:38
   location 7 at=entry:13 value %12
   location 7 at=entry:13 moved

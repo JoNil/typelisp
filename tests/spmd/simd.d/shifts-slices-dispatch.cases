@@ -30,7 +30,7 @@ match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains vpcmpgtq
 contains vpsllvq
-contains vpor
+contains vpxor
 contains %ymm
 in fn _tl_masked_if_shift_value_types_case_u64
 contains vpsllv
@@ -89,7 +89,7 @@ match call (\.L_tl_abort_tl_shift_abort_at|tl_shift_abort|tl_abort_thunk\.s\.)
 contains vpmovmskb
 contains vpcmpgtq
 contains vpsllvq
-contains vpor
+contains vpxor
 contains %ymm
 in fn _tl_map_shift_value_types_case_u64
 contains vpsllv

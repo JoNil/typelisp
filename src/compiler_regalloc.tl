@@ -16982,45 +16982,23 @@
   [abi : cabi.CompilerRegTargetAbi]
   [name : i64]
   [args : (& ir.CompilerIrCallArgs)]) : unit
-  (match args
-    [(Nil) unit]
-    [(One v0) (reg-ch-mark-arg! ch abi v0 0 0)]
-    [(Two pair)
-      (let
-        [m : i64 (bit-or (reg-ch-arg-bit abi 0) (reg-ch-arg-bit abi 1))]
-        (reg-ch-mark-arg! ch abi (& pair.first) 0 m)
-        (reg-ch-mark-arg! ch abi (& pair.second) 1 m))]
-    [(or (Array _) (Sret _))
-      (match (ir.compiler-ir-call-args-slice args)
-        [(Some vals)
-          (let
-            [m : i64 0]
-            [n : i64 (array-length vals)]
-            [in-regs : i64 n]
-            [internal? : bool
-              (cabi.compiler-abi-internal?
-                (compiler-reg-direct-call-convention name))]
-            [i : i64 0]
-            [ai : i64 0]
-            ;; A C struct in memory, three values, takes no register.
-            (unless
-              internal?
-              (for [index (iterator.range 0 n)]
-                (when
-                  (> (ir.compiler-ir-call-args-c-memory-size args index) 0)
-                  (-= in-regs 3))))
-            (for [reg (iterator.range 0 in-regs)]
-              (set! m (bit-or m (reg-ch-arg-bit abi reg))))
-            (while (< i n)
-              (if (and
-                (not internal?)
-                (> (ir.compiler-ir-call-args-c-memory-size args i) 0))
-                (+= i 3)
-                (begin
-                  (reg-ch-mark-arg! ch abi (& (array-ref vals i)) ai m)
-                  (+= i 1)
-                  (+= ai 1)))))]
-        [(None) unit])]))
+  (let
+    [count : i64 (ir.compiler-ir-call-args-count args)]
+    ;; A C struct in memory takes no register.
+    [structs : i64 (compiler-reg-c-memory-params name)]
+    [m : i64 0]
+    [ai : i64 0]
+    (for [i (iterator.range 0 count)]
+      (unless
+        (compiler-reg-c-memory-param? structs i)
+        (set! m (bit-or m (reg-ch-arg-bit abi ai)))
+        (+= ai 1)))
+    (set! ai 0)
+    (for [i (iterator.range 0 count)]
+      (unless
+        (compiler-reg-c-memory-param? structs i)
+        (reg-ch-mark-arg! ch abi (& (ir.compiler-ir-call-arg args i)) ai m)
+        (+= ai 1)))))
 
 (define (reg-ch-edge!
   [ch : (&mut ch CompilerRegCallHoleOcc)]
@@ -24961,12 +24939,30 @@
     (not (reg_i64_i64_map.contains? (& compiler-reg-nonfrozen-globals) name))))
 
 ;; The map grows in the facts arena, whatever arena the caller has current.
-(define (compiler-reg-add-platform-call-name! [name : i64]) : unit
+(define (compiler-reg-add-platform-call-name! [name : i64] [structs : i64]) : unit
   (when (= compiler-reg-call-facts-arena 0) (compiler-reg-clear-call-facts!))
   (in-arena
     (unsafe
       (arena.from-raw-handle compiler-reg-call-facts-arena))
-    (reg_i64_i64_map.insert-ref! (&mut compiler-reg-platform-call-names) name 1)))
+    (reg_i64_i64_map.insert-ref!
+      (&mut compiler-reg-platform-call-names)
+      name
+      structs)))
+
+;; The name of a C function that only the backend calls. An extern of that name
+;; states more.
+(define (compiler-reg-add-platform-link-name! [name : i64]) : unit
+  (unless
+    (reg_i64_i64_map.contains? (& compiler-reg-platform-call-names) name)
+    (compiler-reg-add-platform-call-name! name 0)))
+
+;; Which arguments of a direct call are C structs in memory
+;; (`compiler-ir-c-memory-params`).
+(define (compiler-reg-c-memory-params [name : i64]) : i64
+  (reg_i64_i64_map.get-value-or (& compiler-reg-platform-call-names) name 0))
+
+(define (compiler-reg-c-memory-param? [structs : i64] [index : i64]) : bool
+  (and (< index 63) (!= (bit-and structs (shl 1 index)) 0)))
 
 ;; Program indexing records a platform fact for every C extern alias and every
 ;; runtime helper the backend emits for the platform contract. Any other valid
@@ -28330,105 +28326,6 @@
           log))
       true)))
 
-(define (compiler-reg-arg-pref-args-at!
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [type-segment-bases : i64]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
-  [convention : cabi.CompilerCallConvention]
-  [pool : (& CompilerRegIdSeq)]
-  [args : (& ir.CompilerIrCallArgs)]
-  [start : i64]
-  [prefs : (&mut prefs (__tl_dyn-array i64))]
-  [parents : (& parents (__tl_dyn-array i64))]
-  [record? : bool]
-  [log : (&mut log reg_ids.Vec)]) : unit
-  ;; Positions count one GP register per argument up to the first argument
-  ;; where that stops holding (compiler-reg-arg-pref-stop?): preferences stop
-  ;; there.
-  (match args
-    [(Nil) unit]
-    [(One a)
-      (let
-        [_more : bool
-          (compiler-reg-arg-pref-one!
-            target-abi
-            type-segment-bases
-            types
-            representations
-            convention
-            pool
-            (& a)
-            start
-            prefs
-            parents
-            record?
-            log)]
-        unit)]
-    [(Two pair)
-      (when
-        (compiler-reg-arg-pref-one!
-          target-abi
-          type-segment-bases
-          types
-          representations
-          convention
-          pool
-          (& pair.first)
-          start
-          prefs
-          parents
-          record?
-          log)
-        (let
-          [_more : bool
-            (compiler-reg-arg-pref-one!
-              target-abi
-              type-segment-bases
-              types
-              representations
-              convention
-              pool
-              (& pair.second)
-              (+ start 1)
-              prefs
-              parents
-              record?
-              log)]
-          unit))]
-    [(or (Array _) (Sret _))
-      (match (ir.compiler-ir-call-args-slice args)
-        [(Some values)
-          (let
-            [i : i64 0]
-            [pos : i64 start]
-            [internal? : bool (cabi.compiler-abi-internal? convention)]
-            (while (< i (array-length values))
-              (if (and
-                (not internal?)
-                (> (ir.compiler-ir-call-args-c-memory-size args i) 0))
-                ;; A C struct in memory takes no register.
-                (+= i 3)
-                (begin
-                  (unless
-                    (compiler-reg-arg-pref-one!
-                      target-abi
-                      type-segment-bases
-                      types
-                      representations
-                      convention
-                      pool
-                      (& (array-ref values i))
-                      pos
-                      prefs
-                      parents
-                      record?
-                      log)
-                    (return unit))
-                  (+= i 1)
-                  (+= pos 1)))))]
-        [(None) unit])]))
-
 (define (compiler-reg-arg-pref-args!
   [target-abi : cabi.CompilerRegTargetAbi]
   [type-segment-bases : i64]
@@ -28437,23 +28334,47 @@
   [convention : cabi.CompilerCallConvention]
   [pool : (& CompilerRegIdSeq)]
   [args : (& ir.CompilerIrCallArgs)]
+  [start : i64]
+  [structs : i64]
   [prefs : (&mut prefs (__tl_dyn-array i64))]
   [parents : (& parents (__tl_dyn-array i64))]
   [record? : bool]
   [log : (&mut log reg_ids.Vec)]) : unit
-  (compiler-reg-arg-pref-args-at!
-    target-abi
-    type-segment-bases
-    types
-    representations
-    convention
-    pool
-    args
-    0
-    prefs
-    parents
-    record?
-    log))
+  ;; Positions count one GP register per argument up to the first argument
+  ;; where that stops holding (compiler-reg-arg-pref-stop?): preferences stop
+  ;; there. A C struct in memory takes no register.
+  (let
+    [pos : i64 start]
+    (for [i (iterator.range 0 (ir.compiler-ir-call-args-count args))]
+      (unless
+        (compiler-reg-c-memory-param? structs i)
+        (unless
+          (compiler-reg-arg-pref-one!
+            target-abi
+            type-segment-bases
+            types
+            representations
+            convention
+            pool
+            (& (ir.compiler-ir-call-arg args i))
+            pos
+            prefs
+            parents
+            record?
+            log)
+          (return unit))
+        (+= pos 1)))))
+
+;; Which arguments of a C function value's call are structs in memory.
+(define (compiler-reg-c-signature-structs
+  [type-segment-bases : i64]
+  [signature : ir.CompilerIrType]) : i64
+  (match (ir.ir-type-unpack signature)
+    [(Func params _)
+      (ir.compiler-ir-c-memory-params
+        type-segment-bases
+        (& (ast.ast-type-list-from-store type-segment-bases params)))]
+    [_ 0]))
 
 ;; Outgoing call instructions whose integer args are marshalled through ABI arg
 ;; registers. The callee/function-pointer operand of the indirect forms is NOT an
@@ -28472,7 +28393,7 @@
   [record? : bool]
   [log : (&mut log reg_ids.Vec)]) : unit
   (match instr
-    [(or (Call _ _ args _) (TailCall _ args _))
+    [(or (Call _ name args _) (TailCall name args _))
       (compiler-reg-arg-pref-args!
         target-abi
         type-segment-bases
@@ -28481,6 +28402,8 @@
         (compiler-reg-call-instr-convention instr)
         pool
         args
+        0
+        (compiler-reg-c-memory-params name)
         prefs
         parents
         record?
@@ -28494,6 +28417,10 @@
         (compiler-reg-call-instr-convention instr)
         pool
         (& payload.args)
+        0
+        (compiler-reg-c-signature-structs
+          type-segment-bases
+          (deref (& payload.signature)))
         prefs
         parents
         record?
@@ -28507,6 +28434,8 @@
         (compiler-reg-call-instr-convention instr)
         pool
         (& payload.args)
+        0
+        (compiler-reg-c-memory-params payload.name)
         prefs
         parents
         record?
@@ -28520,12 +28449,16 @@
         (compiler-reg-call-instr-convention instr)
         pool
         (& payload.args)
+        0
+        (compiler-reg-c-signature-structs
+          type-segment-bases
+          (deref (& payload.signature)))
         prefs
         parents
         record?
         log)]
     [(TailCallIndirect _ args _)
-      (compiler-reg-arg-pref-args-at!
+      (compiler-reg-arg-pref-args!
         target-abi
         type-segment-bases
         types
@@ -28534,12 +28467,13 @@
         pool
         args
         1
+        0
         prefs
         parents
         record?
         log)]
     [(CallIndirect payload)
-      (compiler-reg-arg-pref-args-at!
+      (compiler-reg-arg-pref-args!
         target-abi
         type-segment-bases
         types
@@ -28548,6 +28482,7 @@
         pool
         (& payload.args)
         1
+        0
         prefs
         parents
         record?

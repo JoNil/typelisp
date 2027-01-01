@@ -428,7 +428,6 @@ each u8 i8 u16 i16 u32 i32
 do link-run
 args --cfg cast-{{each}} --cfg loop-body
 opt 0 2
-mode scalar sse2
 exit 7
 in stderr
 empty
@@ -449,7 +448,6 @@ each u8 i8 u16 i16 u32 i32
 do link-run
 args --cfg cast-{{each}} --cfg loop-body --cfg short
 opt 0 2
-mode scalar sse2
 exit 7
 in stderr
 empty
@@ -470,7 +468,6 @@ each u8 i8 u16 i16 u32 i32
 do link-run
 args --cfg cast-{{each}} --cfg loop-widened
 opt 0 2
-mode scalar sse2
 exit 7
 in stderr
 empty
@@ -491,7 +488,6 @@ each u8 i8 u16 i16 u32 i32
 do link-run
 args --cfg cast-{{each}} --cfg loop-widened --cfg short
 opt 0 2
-mode scalar sse2
 exit 7
 in stderr
 empty
@@ -512,7 +508,6 @@ each u8 i8 u16 i16 u32 i32
 do link-run
 args --cfg cast-{{each}} --cfg loop-helper
 opt 0 2
-mode scalar sse2
 exit 7
 in stderr
 empty
@@ -533,7 +528,6 @@ each u8 i8 u16 i16 u32 i32
 do link-run
 args --cfg cast-{{each}} --cfg loop-helper --cfg short
 opt 0 2
-mode scalar sse2
 exit 7
 in stderr
 empty
@@ -547,42 +541,6 @@ opt 0 2
 exit 7
 in stderr
 empty
-
-case c420-index-cast-body-reject-{{each}}
-source tests/spmd/c420_index_casts.tl
-each u8 i8 u16 i16 u32 i32
-do compile
-args --cfg cast-{{each}} --cfg loop-body
-opt 0 2
-mode avx2 avx512
-exit nonzero
-in stderr
-contains error[E0711]
-contains use scalar backend; in an array index, use the i64 foreach index plus a literal offset, without a narrowing cast
-
-case c420-index-cast-widened-reject-{{each}}
-source tests/spmd/c420_index_casts.tl
-each u8 i8 u16 i16 u32 i32
-do compile
-args --cfg cast-{{each}} --cfg loop-widened
-opt 0 2
-mode avx2 avx512
-exit nonzero
-in stderr
-contains error[E0711]
-contains use scalar backend; in an array index, use the i64 foreach index plus a literal offset, without a narrowing cast
-
-case c420-index-cast-helper-reject-{{each}}
-source tests/spmd/c420_index_casts.tl
-each u8 i8 u16 i16 u32 i32
-do compile
-args --cfg cast-{{each}} --cfg loop-helper
-opt 0 2
-mode avx2 avx512
-exit nonzero
-in stderr
-contains error[E0711]
-contains lower: SPMD masked if does not support non-contiguous array indexes; use the i64 foreach index plus a literal offset, without a narrowing cast
 
 case c420-index-cast-body-store-reject-{{each}}
 source tests/spmd/c420_index_casts.tl
@@ -608,31 +566,18 @@ in stderr
 contains error[E0711]
 contains lower: SPMD masked if does not support non-contiguous array indexes; use the i64 foreach index plus a literal offset, without a narrowing cast
 
-# A negative index in arrays that a zero-extended one would fit. SSE2 runs these
-# loops as scalar code, where loads trap. Stores do not until #12533, so scalar
-# and SSE2 stores have no case here.
+# A negative index in arrays that a zero-extended one would fit. Loads trap. Stores
+# do not in scalar code until #12533, so scalar and SSE2 stores have no case here.
 case c420-index-cast-negative-load-{{each}}
 source tests/spmd/c420_index_casts.tl
 each i8 i16
 do link-run
 args --cfg cast-{{each}} --cfg loop-helper --cfg negative
 opt 0 2
-mode sse2
+mode sse2 avx2 avx512
 exit 134
 in stderr
 contains array index out of bounds
-
-case c420-index-cast-negative-reject-{{each}}
-source tests/spmd/c420_index_casts.tl
-each i8 i16
-do compile
-args --cfg cast-{{each}} --cfg loop-helper --cfg negative
-opt 0 2
-mode avx2 avx512
-exit nonzero
-in stderr
-contains error[E0711]
-contains lower: SPMD masked if does not support non-contiguous array indexes; use the i64 foreach index plus a literal offset, without a narrowing cast
 
 case c420-index-cast-negative-store-reject-{{each}}
 source tests/spmd/c420_index_casts.tl

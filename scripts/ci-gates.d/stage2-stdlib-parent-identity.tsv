@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-stdlib-parent-identity	4	all	stage2 stdlib parent path identity	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/stdlib-parent-identity.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks stdlib access against the file the host opens when a source or configured directory traverses a link and its parent.
