@@ -428,6 +428,14 @@
   (let
     [nothing : String ""]
     (when
+      (> object-unit.fn-fallbacks.len 0)
+      (let
+        [name : String
+          (string.copy (& (array-ref object-unit.fn-fallbacks.slots 0).symbol))]
+        [reason : String
+          (string.copy (& (array-ref object-unit.fn-fallbacks.slots 0).reason))]
+        (reject (str_cat.str-cat "typed MIR refused (" reason ")") (& name))))
+    (when
       (> (string.string-length (& object-unit.legacy-asm)) 0)
       (reject "assembly text" (& object-unit.legacy-asm)))
     (for [i (iterator.range 0 object-unit.units.len)]
@@ -436,7 +444,6 @@
         [_ (reject "data" (& nothing))]))
     (when
       (or
-        (> object-unit.fn-fallbacks.len 0)
         (> object-unit.fn-rows.len 0)
         (> object-unit.fn-fold.len 0)
         (> object-unit.fn-tail.len 0))
