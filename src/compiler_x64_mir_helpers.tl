@@ -746,14 +746,13 @@
     (ret! (&mut b))
     (set! b.optional optional?)
     (if target.host?
-      (begin
-        ;; A host enters with its own %r15 (`.L_tl_host_call`).
-        (commit! sink ".L_tl_array_zero" target (&mut b))
-        (let
-          [entry (new-function)]
-          (symbol! (&mut entry) mo.mir-op-lea-sym 8 r11 ".L_tl_array_zero")
-          (symbol! (&mut entry) mo.mir-op-jmp-sym 0 0 ".L_tl_host_call")
-          (commit! sink "tl_array_zero" target (&mut entry))))
+      ;; A host enters with its own %r15 (`.L_tl_host_call`).
+      (let
+        [entry (new-function)]
+        (symbol! (&mut entry) mo.mir-op-lea-sym 8 r11 ".L_tl_array_zero")
+        (symbol! (&mut entry) mo.mir-op-jmp-sym 0 0 ".L_tl_host_call")
+        (commit! sink "tl_array_zero" target (&mut entry))
+        (commit! sink ".L_tl_array_zero" target (&mut b)))
       (commit! sink "tl_array_zero" target (&mut b)))))
 
 ;; `tl_tlci_call_image_entry(entry, a, b)` and `tl_tlci_call_macro_entry(entry, ...)`
