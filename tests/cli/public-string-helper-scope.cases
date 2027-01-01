@@ -604,7 +604,7 @@ stderr contains error[E0201]: typecheck: unbound name string-length
 # Macro code that a phase checks a second time on its own: a comptime argument before
 # the whole program, and what the checks of foreach control flow read again.
 case string-helper-checked-apart
-each argument argument_and argument_generic argument_global
+each argument argument_and argument_generic argument_global generated_module generated_helper
 file other.tl
 (import stdlib.string)
 (define (size [s : (& str)]) : i64
@@ -647,6 +647,31 @@ file argument_global.tl
   (same (pad (string-length "Pair") 3)))
 (define (main) : i64
   g)
+end-file
+file made.tl
+(defmacro (boxed [T : type]) : Module
+  `(begin
+    (module made)
+    (define (pick [comptime n : i64] [x : ,T]) : i64
+      (+ n (string-length "Pair")))
+    (define (go [x : ,T]) : i64
+      (pick (string-length "Pair") x))))
+end-file
+file generated_module.tl
+(import other)
+(import made)
+(import (made.boxed i64) as boxed)
+(define (main) : i64
+  (- (+ (boxed.go 1) (boxed.pick 2 3)) 7))
+end-file
+file generated_helper.tl
+(import other)
+(defmacro (make) : Decls
+  `(define (string-length [_s : (& str)]) : i64
+    7))
+(define (main) : i64
+  (string-length "a"))
+(make)
 end-file
 step check-prebuilt
 run check "{{dir}}/{{each}}.tl" --stdlib-root "{{root}}/stdlib"
