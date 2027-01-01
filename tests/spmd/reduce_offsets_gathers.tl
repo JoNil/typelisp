@@ -34,6 +34,21 @@
 (define (sum-shifted [xs : (& (Slice i64))] [by : (& (Slice i64))] [end : i64]) : i64
   (spmd-reduce sum ([i : i64 0 end]) 0 (shl (array-ref xs i) (array-ref by i))))
 
+;; The element that the index array leads to is checked, but not used.
+(define (sum-checked
+  [xs : (& (Slice i64))]
+  [floats : (& (Slice f32))]
+  [at : (& (Slice i64))]
+  [end : i64]) : i64
+  (spmd-reduce
+    sum
+    ([i : i64 0 end])
+    0
+    (let
+      [x : i64 (array-ref xs i)]
+      [unused : f32 (array-ref floats (array-ref at i))]
+      x)))
+
 (define (main) : i64
   (let
     [narrow (make-array i32 100)]
@@ -71,4 +86,10 @@
         (set! s (+ s (shl (array-ref wide i) (array-ref by i)))))
       (when (= (cfg trap-shift 1 0) 1) (set! (array-ref by 77) 64))
       (when (!= (sum-shifted (& wide) (& by) 90) s) (set! result 4)))
+    (let
+      [s : i64 0]
+      (for [i (iterator.range 0 90)]
+        (set! s (+ s (array-ref wide i))))
+      (when (= (cfg trap-index 1 0) 1) (set! (array-ref at 77) 100))
+      (when (!= (sum-checked (& wide) (& floats) (& at) 90) s) (set! result 5)))
     result))

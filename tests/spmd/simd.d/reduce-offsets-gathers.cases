@@ -18,3 +18,12 @@ args --cfg trap-shift
 exit 129
 in stderr
 contains tests/spmd/reduce_offsets_gathers.tl:35:40: shift count out of range: count=64 width=64
+
+case reduce-unused-gather-traps
+source tests/spmd/reduce_offsets_gathers.tl
+do link-run
+args --cfg trap-index
+exit 134
+in stderr
+contains tests/spmd/reduce_offsets_gathers.tl:49:
+contains array index out of bounds: index=100 length=100
