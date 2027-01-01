@@ -507,8 +507,18 @@
         (&mut b))))
   (let
     [b (helpers.new-function)]
-    (helpers.store-tls! (&mut b) shared-object? rdi rax "tl_backtrace_stack_low")
-    (helpers.store-tls! (&mut b) shared-object? rsi rax "tl_backtrace_stack_high")
+    (helpers.store-tls!
+      (&mut b)
+      shared-object?
+      rdi
+      rax
+      "tl_backtrace_stack_low")
+    (helpers.store-tls!
+      (&mut b)
+      shared-object?
+      rsi
+      rax
+      "tl_backtrace_stack_high")
     (helpers.ret! (&mut b))
     (helpers.commit-blocks! sink "tl_backtrace_stack_set" sectioned? (&mut b))))
 

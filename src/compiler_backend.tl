@@ -2017,14 +2017,10 @@
                   name)]
               [body : String
                 (be_operand.compiler-backend-function-symbol-index index name)]
-              (__tl_array-push!
-                hashes
-                (mir_obj.mir-prune-sym-hash (& entry)))
+              (__tl_array-push! hashes (mir_obj.mir-prune-sym-hash (& entry)))
               (unless
                 (string.eq entry body)
-                (__tl_array-push!
-                  hashes
-                  (mir_obj.mir-prune-sym-hash (& body))))))]))
+                (__tl_array-push! hashes (mir_obj.mir-prune-sym-hash (& body))))))]))
     hashes))
 
 (define (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-prepared-backend-state
