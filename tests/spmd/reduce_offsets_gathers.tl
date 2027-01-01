@@ -46,7 +46,7 @@
     0
     (let
       [x : i64 (array-ref xs i)]
-      [unused : f32 (array-ref floats (array-ref at i))]
+      [_unused : f32 (array-ref floats (array-ref at i))]
       x)))
 
 (define (main) : i64
