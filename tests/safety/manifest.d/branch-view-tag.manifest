@@ -13,9 +13,14 @@ view_tag_lambda_if_reject|check-fail|tests/safety/view_tag_lambda_if_reject.tl|-
 view_tag_lambda_return_reject|check-fail|tests/safety/view_tag_lambda_return_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into return value; region value would escape
 view_tag_lambda_direct_reject|check-fail|tests/safety/view_tag_lambda_direct_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into lambda return value; region value would escape
 view_tag_try_carrier_reject|check-fail|tests/safety/view_tag_try_carrier_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into try's error exit; region value would escape
+view_tag_early_return_inner_lifetime_reject|check-fail|tests/safety/view_tag_early_return_inner_lifetime_reject.tl|-|error[E0206]: typecheck: macro operand typecheck failed: typecheck: return type mismatch
+view_tag_lambda_inner_lifetime_reject|check-fail|tests/safety/view_tag_lambda_inner_lifetime_reject.tl|-|error[E0206]: typecheck: lambda return type mismatch
+view_tag_try_inner_lifetime_reject|check-fail|tests/safety/view_tag_try_inner_lifetime_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into try's error exit; region value would escape
 view_tag_tuple_if_reject|check-fail|tests/safety/view_tag_tuple_if_reject.tl|-|error[E0206]: typecheck: tuple element type mismatch
 view_tag_annotation_reject|check-fail|tests/safety/view_tag_annotation_reject.tl|-|error[E0206]: typecheck: annotation type mismatch
 view_tag_array_elem_reject|check-fail|tests/safety/view_tag_array_elem_reject.tl|-|error[E0206]: typecheck: array elements must have same type
 view_tag_same_lifetime_ok|run-exit|tests/safety/view_tag_same_lifetime_ok.tl|40|-
 view_tag_local_multi_join_ok|run-exit|tests/safety/view_tag_local_multi_join_ok.tl|42|-
 view_tag_arena_ok|run-exit|tests/safety/view_tag_arena_ok.tl|7|-
+view_tag_copy_lifetime_return_ok|run-exit|tests/safety/view_tag_copy_lifetime_return_ok.tl|42|-
+view_tag_copy_lifetime_try_ok|run-exit|tests/safety/view_tag_copy_lifetime_try_ok.tl|42|-

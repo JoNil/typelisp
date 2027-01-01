@@ -17196,15 +17196,19 @@
                 next)]
             [(TcTryQueryCompatible operand-info return-info)
               (let
+                [carrier-regions : TcNameIdList
+                  (tc-type-outer-regions (& operand-ty))]
+                [error-ty : ast.AstType (tc-result-info-err-type operand-info)]
+                [allocated-error? : bool
+                  (tc-early-exit-allocated-payload? (& error-ty))]
                 [exit-regions : TcNameIdList
-                  (let
-                    [carrier-regions : TcNameIdList
-                      (tc-type-outer-regions (& operand-ty))]
-                    [error-ty : ast.AstType
-                      (tc-result-info-err-type operand-info)]
-                    (if (tc-early-exit-allocated-payload? (& error-ty))
-                      (tc-type-collect-regions-into error-ty carrier-regions)
-                      (tc-type-collect-regions (& error-ty))))]
+                  (if allocated-error?
+                    (tc-type-collect-regions-into error-ty carrier-regions)
+                    (tc-type-collect-regions (& error-ty)))]
+                [check-views? : bool
+                  (or
+                    (tc-type-contains-region-tag-ref? (& return-ty))
+                    (not (tc-type-copyable-ref? ctx (& error-ty))))]
                 (match (let
                   [regions : TcNameIdList exit-regions]
                   (if (tc-regions-have-scratch-body? regions)
@@ -17225,33 +17229,76 @@
                   [(ResultTcUnit.Err message)
                     (TcSelectedResult.Err message next)]
                   [(ResultTcUnit.Ok)
-                    (tc-selected-contextual-result
-                      ctx
-                      env
-                      (& expected)
-                      (tc-selected-try-publish
-                        ctx
-                        env
-                        operand-ty
-                        operand
-                        return-ty
-                        operand-info
-                        return-info
-                        syntax
-                        source
-                        (tc-selected-early-exit-flow
-                          ctx
-                          env
-                          inner-id
-                          exit-regions
-                          (or
-                            (tc-type-contains-any-region (& return-ty))
+                    (let
+                      [carrier-nonprog : TcNameIdList
+                        (tc-name-id-list-without-program carrier-regions)]
+                      [return-outer : TcNameIdList
+                        (tc-type-outer-regions (& return-ty))]
+                      (cond
+                        [(and
+                            allocated-error?
+                            (not (tc-name-id-list-empty? carrier-nonprog))
+                            (or
+                              check-views?
+                              (tc-regions-have-arena? env carrier-nonprog))
                             (not
-                              (tc-type-copyable-ref?
+                              (tc-region-list-can-flow-into
+                                env
+                                carrier-nonprog
+                                return-outer
+                                true))
+                            (not
+                              (and
+                                (tc-name-id-list-empty? return-outer)
+                                (tc-regions-all-atomic-arena-owners?
+                                  env
+                                  carrier-nonprog))))
+                          (TcSelectedResult.Err
+                            (tc-rich-escape-at-expr
+                              (tc-context-pools-ref (& ctx))
+                              inner-id
+                              (tc-region-store-escape-error "try's error exit")
+                              "function return type rejects this escaping value")
+                            next)]
+                        [(and
+                            (not (tc-never-type-ref? (& error-ty)))
+                            (not
+                              (tc-type-coercible?
                                 ctx
-                                (& (tc-result-info-err-type operand-info)))))
-                          "try's error exit"
-                          next)))]))])])]))
+                                env
+                                (& (tc-result-info-err-type return-info))
+                                (& error-ty))))
+                          (TcSelectedResult.Err
+                            (tc-type-mismatch-message-in-context
+                              ctx
+                              env
+                              (& error-ty)
+                              (& (tc-result-info-err-type return-info))
+                              "typecheck: try error type mismatch")
+                            next)]
+                        [else
+                          (tc-selected-contextual-result
+                            ctx
+                            env
+                            (& expected)
+                            (tc-selected-try-publish
+                              ctx
+                              env
+                              operand-ty
+                              operand
+                              return-ty
+                              operand-info
+                              return-info
+                              syntax
+                              source
+                              (tc-selected-early-exit-flow
+                                ctx
+                                env
+                                inner-id
+                                exit-regions
+                                check-views?
+                                "try's error exit"
+                                next)))]))]))])])]))
 
 (define (tc-selected-try-publish
   [ctx : TcContext]
@@ -49114,11 +49161,10 @@
   [owner : i64]) : bool
   (tc-region-list-contains-arena-owner? env (tc-type-collect-regions ty) owner))
 
-(define (tc-type-regions-all-atomic-arena-owners?
+(define (tc-regions-all-atomic-arena-owners?
   [env : TcTypeEnv]
-  [ty : ast.AstType]) : bool
+  [regions : TcNameIdList]) : bool
   (let
-    [regions : TcNameIdList (tc-type-collect-regions (& ty))]
     [cursor : TcNameIdList regions]
     [all-atomic : bool true]
     (while (and all-atomic (not (tc-name-id-list-empty? cursor)))
@@ -49127,6 +49173,22 @@
         (set! all-atomic false))
       (set! cursor (tc-name-id-list-rest cursor)))
     all-atomic))
+
+(define (tc-type-regions-all-atomic-arena-owners?
+  [env : TcTypeEnv]
+  [ty : ast.AstType]) : bool
+  (tc-regions-all-atomic-arena-owners? env (tc-type-collect-regions (& ty))))
+
+(define (tc-regions-have-arena? [env : TcTypeEnv] [regions : TcNameIdList]) : bool
+  (let
+    [cursor : TcNameIdList regions]
+    [found : bool false]
+    (while (and (not found) (not (tc-name-id-list-empty? cursor)))
+      (when
+        (tc-selected-arena-region? env (tc-name-id-list-head cursor))
+        (set! found true))
+      (set! cursor (tc-name-id-list-rest cursor)))
+    found))
 
 (define (tc-type-outer-region [ty : (& ty ast.AstType)]) : TcMaybeNameId
   (match ty
@@ -92994,47 +93056,99 @@
                               "typecheck: cleanup-required resource would escape with scope")
                             next)
                           (let
-                            [check-views? : bool
-                              (tc-selected-return-check-views?
+                            [view-move-out? : bool
+                              (tc-selected-return-view-move-out?
                                 ctx
                                 env
                                 (& next)
                                 (& return-ty)
                                 (& value-ty))]
-                            [flow-sink : (TcSelectedSink
-                              store
-                              lease
-                              intern
-                              bind)
-                              (tc-selected-early-exit-flow
-                                ctx
-                                env
-                                value-id
-                                regions
-                                check-views?
-                                "return value"
-                                next)]
-                            (if tc-atomic-arena-owner-seen?
-                              (match (tc-selected-with-unjoined-thread-users
-                                ctx
-                                env
-                                (tc-erased-func-thread-user-atomic-owners
+                            (if (and
+                              (not view-move-out?)
+                              (not
+                                (tc-type-coercible?
                                   ctx
                                   env
-                                  (& value-ty)
-                                  (& return-ty))
-                                typed.TypedSyntax.Generated
-                                (& source)
-                                (TcSelectedResult.Ok value-ty child flow-sink))
-                                [(TcSelectedResult.Err message after)
-                                  (TcSelectedResult.Err message after)]
-                                [(TcSelectedResult.Ok _ checked after)
+                                  (& return-ty)
+                                  (& value-ty))))
+                              (match (tc-ensure-region-value-can-flow-into
+                                env
+                                (& return-ty)
+                                (& value-ty)
+                                "return value")
+                                [(ResultTcUnit.Err message)
+                                  (TcSelectedResult.Err
+                                    (tc-rich-escape-at-expr
+                                      (tc-context-pools-ref (& ctx))
+                                      value-id
+                                      message
+                                      "function return type rejects this escaping value")
+                                    next)]
+                                [(ResultTcUnit.Ok)
+                                  (match (tc-expect-coercible-noting-shadow
+                                    ctx
+                                    env
+                                    (& value-ty)
+                                    (& return-ty)
+                                    "typecheck: return type mismatch")
+                                    [(ResultTcUnit.Err message)
+                                      (TcSelectedResult.Err message next)]
+                                    [(ResultTcUnit.Ok)
+                                      (tc-selected-return
+                                        child
+                                        syntax
+                                        source
+                                        next)])])
+                              (let
+                                [check-views? : bool
+                                  (and
+                                    (not view-move-out?)
+                                    (or
+                                      (tc-type-contains-region-tag-ref?
+                                        (& return-ty))
+                                      (not
+                                        (tc-type-copyable-ref? ctx (& value-ty)))))]
+                                [flow-sink : (TcSelectedSink
+                                  store
+                                  lease
+                                  intern
+                                  bind)
+                                  (tc-selected-early-exit-flow
+                                    ctx
+                                    env
+                                    value-id
+                                    regions
+                                    check-views?
+                                    "return value"
+                                    next)]
+                                (if tc-atomic-arena-owner-seen?
+                                  (match (tc-selected-with-unjoined-thread-users
+                                    ctx
+                                    env
+                                    (tc-erased-func-thread-user-atomic-owners
+                                      ctx
+                                      env
+                                      (& value-ty)
+                                      (& return-ty))
+                                    typed.TypedSyntax.Generated
+                                    (& source)
+                                    (TcSelectedResult.Ok
+                                      value-ty
+                                      child
+                                      flow-sink))
+                                    [(TcSelectedResult.Err message after)
+                                      (TcSelectedResult.Err message after)]
+                                    [(TcSelectedResult.Ok _ checked after)
+                                      (tc-selected-return
+                                        checked
+                                        syntax
+                                        source
+                                        after)])
                                   (tc-selected-return
-                                    checked
+                                    child
                                     syntax
                                     source
-                                    after)])
-                              (tc-selected-return child syntax source flow-sink))))])))])])])))
+                                    flow-sink))))))])))])])])))
 
 (define (tc-variant-constructor-type-for-handle
   [ctx : TcContext]
@@ -102707,16 +102821,37 @@
           [(ResultTcUnit.Ok)
             (if (or
               (not (tc-type-contains-any-region (& body-ty)))
-              (tc-type-regions-all-atomic-arena-owners? env body-ty))
+              (and
+                (not (tc-type-contains-region-tag-ref? (& ret)))
+                (tc-type-regions-all-atomic-arena-owners? env body-ty)))
               (ResultTcType.Ok (tc-contextual-result-type ret body-ty))
-              (match (tc-ensure-region-value-can-flow-into
-                env
-                (& ret)
-                (& body-ty)
-                "lambda return value")
-                [(ResultTcUnit.Ok)
-                  (ResultTcType.Ok (tc-contextual-result-type ret body-ty))]
-                [(ResultTcUnit.Err message) (ResultTcType.Err message)]))]
+              (let
+                [flow-result : ResultTcUnit
+                  (if (or
+                    (tc-type-contains-region-tag-ref? (& ret))
+                    (not (tc-type-copyable-ref? ctx (& body-ty)))
+                    (tc-regions-have-arena?
+                      env
+                      (tc-type-collect-names-into 0 (& body-ty) 2 Nil Nil)))
+                    (tc-ensure-region-value-can-flow-into
+                      env
+                      (& ret)
+                      (& body-ty)
+                      "lambda return value")
+                    ResultTcUnit.Ok)]
+                (match flow-result
+                  [(ResultTcUnit.Err message) (ResultTcType.Err message)]
+                  [(ResultTcUnit.Ok)
+                    (match (tc-expect-coercible-noting-shadow
+                      ctx
+                      env
+                      (& body-ty)
+                      (& ret)
+                      "typecheck: lambda return type mismatch")
+                      [(ResultTcUnit.Ok)
+                        (ResultTcType.Ok
+                          (tc-contextual-result-type ret body-ty))]
+                      [(ResultTcUnit.Err message) (ResultTcType.Err message)])])))]
           [(ResultTcUnit.Err text)
             (ResultTcType.Err
               (if (tc-type-names-lambda-own-lifetime? (& ret))
@@ -163782,26 +163917,21 @@
           (set! cur (tc-name-id-list-rest cur)))
         ok?))))
 
-(define (tc-selected-return-check-views?
+(define (tc-selected-return-view-move-out?
   [ctx : TcContext]
   [env : TcTypeEnv]
   [sink : (& sink (TcSelectedSink store lease intern bind))]
   [return-ty : (& return-ty ast.AstType)]
   [value-ty : (& value-ty ast.AstType)]) : bool
-  (and
-    (not
-      (match sink
-        [(TcSelectedSink.Capture cap)
-          (tc-selected-arena-view-move-out?
-            ctx
-            env
-            (& (deref (deref (deref cap)).store))
-            return-ty
-            value-ty)]
-        [_ (tc-selected-view-move-out? ctx env false return-ty value-ty)]))
-    (or
-      (tc-type-contains-any-region return-ty)
-      (not (tc-type-copyable-ref? ctx value-ty)))))
+  (match sink
+    [(TcSelectedSink.Capture cap)
+      (tc-selected-arena-view-move-out?
+        ctx
+        env
+        (& (deref (deref (deref cap)).store))
+        return-ty
+        value-ty)]
+    [_ (tc-selected-view-move-out? ctx env false return-ty value-ty)]))
 
 ;; Type identity for the ownership graph. `tc-type-eq` ignores region tags,
 ;; but a region-tagged view and an owned value are different occurrences;
