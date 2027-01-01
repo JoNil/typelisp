@@ -402,6 +402,10 @@
         (test.assert-true
           (= (string.contains (& printed) ".hidden second\n") shared?)
           "and hidden in a shared object")
+        ;; The object has none either: the round trip compares them.
+        (test.assert-false
+          (string.contains (& printed) ".size second,")
+          "a second entry has no size")
         (assert-roundtrip-identical! (& u) false "second-entry")))))
 
 (define (build-fold-and-entry-unit [coff : bool]) : mir_obj.MirObjectUnit

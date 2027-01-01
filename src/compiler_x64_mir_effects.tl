@@ -502,11 +502,11 @@
     (cast ins.src2 : i64)))
 
 ;; Whether `ins` reads (`rd`), writes (`wr`) or updates (`rw`) memory: its operand,
-;; a global's cell, the stack, the arena variable, a word of the thread
-;; block, or for `rep stos`, `rep movs` and `vmaskmovdqu` what %rdi and %rsi point
-;; to. `call-m` reports the read of its target, not
-;; the push of the return address. The words through which a shared object finds
-;; a symbol are left out: only the loader writes them.
+;; a global's cell, the stack, the arena variable, a word of the thread block, or
+;; for `rep stos`, `rep movs` and `vmaskmovdqu` what %rdi and %rsi point to.
+;; `call-m` reports the read of its target, not the push of the return address.
+;; The words through which a shared object finds a symbol are left out: only the
+;; loader writes them.
 (define (mir-instr-mem-access [ins : (& mo.MirInstr)]) : i64
   (cond
     [(vec? ins)

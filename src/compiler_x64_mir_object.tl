@@ -5159,6 +5159,8 @@
     (+ push-bytes sub-bytes)))
 
 ;; Give the symbol of a second entry, if `fn-unit` has one, its type and binding.
+;; It gets no size: with one, the DWARF of --debug would describe it as a
+;; function of its own, whose range overlaps that of `fn-unit`.
 (define (mir-declare-second-entry!
   [image : (&mut asm.Image)]
   [object-unit : (& u MirObjectUnit)]

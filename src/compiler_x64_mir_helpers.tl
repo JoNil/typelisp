@@ -126,14 +126,16 @@
         (set!
           (array-ref b.instrs.slots i).imm
           (block-named (& (deref b)) (array-ref b.instrs.slots i).imm)))))
+  (commit-blocks! sink symbol target.sectioned? b))
+
+;; Commit a function whose jumps have block indices.
+(define (commit-blocks!
+  [sink : mo.MirDataSinkHandle]
+  [symbol : (& str)]
+  [sectioned? : bool]
+  [b : (&mut mo.MirFnBuilder)]) : unit
   (set! b.keep-shape? true)
-  (mo.mir-fn-builder-commit!
-    sink
-    symbol
-    target.sectioned?
-    false
-    1
-    (& (deref b))))
+  (mo.mir-fn-builder-commit! sink symbol sectioned? false 1 (& (deref b))))
 
 ;; An instruction whose operand is the symbol `name`.
 (define (symbol!
@@ -722,7 +724,7 @@
     (cond
       [target.host? (leaf.rr! (&mut b) r8 r15)]
       [target.windows? (load-gs! (&mut b) r8 no-reg 0x28)]
-      [else (load-tls! (&mut b) target r8 "tl_current_arena")])
+      [else (load-tls! (&mut b) target.shared-object? r8 "tl_current_arena")])
     (test! (&mut b) 8 r8)
     (jump! (&mut b) equal fill)
     (test-mem! (&mut b) 1 r8 flags 17)
@@ -817,11 +819,15 @@
     1
     disp))
 
+;; The `imm` of a `mir-rip-reg` operand `disp` bytes into `name`.
+(define (sym-operand [b : (&mut mo.MirFnBuilder)] [name : (& str)] [disp : i64]) : i64
+  (+ (shl (+ (mo.mir-fn-builder-intern-sym! b name) 1) 32) disp))
+
 ;; Load (5) or store (6) the ELF thread-local `name`. In a shared object a store
 ;; overwrites %rax.
 (define (tls!
   [b : (&mut mo.MirFnBuilder)]
-  [target : (& HelperTarget)]
+  [shared-object? : bool]
   [cc : i64]
   [dst : i64]
   [src : i64]
@@ -835,17 +841,24 @@
     mo.mir-rip-reg
     src
     0
-    (if target.shared-object?
+    (if shared-object?
       4
       0)
-    (shl (+ (mo.mir-fn-builder-intern-sym! b name) 1) 32)))
+    (sym-operand b name 0)))
 
 (define (load-tls!
   [b : (&mut mo.MirFnBuilder)]
-  [target : (& HelperTarget)]
+  [shared-object? : bool]
   [dst : i64]
   [name : (& str)]) : unit
-  (tls! b target 5 dst no-reg name))
+  (tls! b shared-object? 5 dst no-reg name))
+
+(define (store-tls!
+  [b : (&mut mo.MirFnBuilder)]
+  [shared-object? : bool]
+  [src : i64]
+  [name : (& str)]) : unit
+  (tls! b shared-object? 6 no-reg src name))
 
 ;; The address of the thread's counters in %rcx, or a jump to `done` if it has
 ;; none.
@@ -881,7 +894,7 @@
             (label! (&mut b) (& done)))
           (load-tls!
             (&mut b)
-            target
+            target.shared-object?
             rax
             (& (str_cat.str-cat (string.copy name) "_bytes"))))
         (ret! (&mut b))
@@ -900,8 +913,8 @@
           (store! (&mut b) 8 rax rcx no-reg 16)
           (label! (&mut b) ".L_tl_profile_alloc_reset_peak_done"))
         (begin
-          (load-tls! (&mut b) target value live)
-          (tls! (&mut b) target 6 no-reg value peak)))
+          (load-tls! (&mut b) target.shared-object? value live)
+          (store-tls! (&mut b) target.shared-object? value peak)))
       (clear! (&mut b) 8 rax)
       (ret! (&mut b))
       (commit! sink "tl_profile_alloc_reset_peak" target (&mut b)))))
