@@ -40714,6 +40714,12 @@
                     true)]))]
           [(Func param-types declared-result)
             (let
+              ;; The declaration behind the name. The source spelling of an import
+              ;; finds no extern.
+              [callee-id : i64
+                (if (>= names.lookup-id 0)
+                  names.lookup-id
+                  names.source-id)]
               [call-result-ty : ast.AstType
                 (lower-call-declared-result-type
                   scope.ctx
@@ -40722,7 +40728,7 @@
               (match (lower-direct-call-param-types
                 scope.ctx
                 scope.type-env
-                names.source-id
+                callee-id
                 (& args)
                 (tc_core.tc-resolve-type-list
                   scope.ctx
@@ -40732,15 +40738,11 @@
                     scope.ctx
                     state
                     scope.env
-                    (if (>= names.lookup-id 0)
-                      names.lookup-id
-                      names.source-id))
+                    callee-id)
                     (lower-direct-c-abi-call
                       scope
                       state
-                      (if (>= names.lookup-id 0)
-                        names.lookup-id
-                        names.source-id)
+                      callee-id
                       names.lookup-id
                       name
                       args
