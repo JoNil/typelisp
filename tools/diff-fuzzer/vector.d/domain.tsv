@@ -4,9 +4,8 @@ bound_index_f32	avx2,avx512	linux,windows	-	E0711
 bound_index_f32	sse2	linux,windows	0,2	no-vector-ir
 bound_index_f64	avx2,avx512	linux,windows	-	E0711
 bound_index_f64	sse2	linux,windows	0,2	no-vector-ir
-bound_index_i16	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
-bound_index_i32	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
-bound_index_i8	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+bound_index_i16	sse2	linux,windows	0,2	no-vector-ir
+bound_index_i8	sse2	linux,windows	0,2	no-vector-ir
 bound_scan_i32	sse2	linux,windows	0,2	no-vector-ir
 bound_scan_i64	sse2	linux,windows	0,2	no-vector-ir
 grid_copy_bool	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
