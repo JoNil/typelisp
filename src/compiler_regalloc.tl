@@ -136,9 +136,11 @@
     (cast item.start : i64)
     (cast item.end : i64)))
 
+;; A word per variable, zero for one without a definition. Bits 0 to 5: one more
+;; than the tag of its type. Bits 8 to 63: the operand of the type, or if bit 6 is
+;; set the address of an `AstType`, for two operands or one above 56 bits.
 (defstruct CompilerRegVarTypesData
-  (present (__tl_dyn-array bool))
-  (items (__tl_dyn-array ast.AstType))
+  (items (__tl_dyn-array u64))
   ;; The census owner follows the already-ubiquitous type view through every
   ;; planning and rewrite path. Ordinary builds carry only its zero sentinel.
   (metrics profile_state.CompilerProfileMetrics))
@@ -147,12 +149,11 @@
   (address u64))
 
 (define (compiler-reg-var-types-new
-  [present : (__tl_dyn-array bool)]
-  [items : (__tl_dyn-array ast.AstType)]
+  [items : (__tl_dyn-array u64)]
   [metrics : profile_state.CompilerProfileMetrics]) : CompilerRegVarTypes
   (let
     [cell : (Box CompilerRegVarTypesData)
-      (box (CompilerRegVarTypesData present items metrics))]
+      (box (CompilerRegVarTypesData items metrics))]
     (CompilerRegVarTypes
       (unsafe
         (ptr-read (ptr-cast (ptr-addr-of cell) : (Ptr u64)))))))
@@ -171,23 +172,15 @@
             : u64))
         : (Ptr ,_T)))))
 
-(define (compiler-reg-var-types-present [types : CompilerRegVarTypes]) : (__tl_dyn-array
-    bool)
-  (compiler-reg-var-types-field types present (__tl_dyn-array bool)))
-
 (define (compiler-reg-var-types-items [types : CompilerRegVarTypes]) : (__tl_dyn-array
-    ast.AstType)
-  (compiler-reg-var-types-field types items (__tl_dyn-array ast.AstType)))
+    u64)
+  (compiler-reg-var-types-field types items (__tl_dyn-array u64)))
 
 (define (compiler-reg-var-types-metrics [types : CompilerRegVarTypes]) : profile_state.CompilerProfileMetrics
   (compiler-reg-var-types-field
     types
     metrics
     profile_state.CompilerProfileMetrics))
-
-(defenum CompilerRegMaybeType
-  (No)
-  (Some ast.AstType))
 
 ;; Authoritative assignment storage. Variable IDs define deterministic plan
 ;; order: iteration scans the dense `present` domain from low to high, while
@@ -1371,80 +1364,89 @@
       (+= index 1))
     found))
 
-(define (compiler-reg-float-type? [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(or (F64) (F32)) true]
-    [_ false]))
+;; Is the type of this `CompilerRegVarTypes` word one of `mask`?
+(defmacro (compiler-reg-word-in? [word : Expr] [mask : Expr]) : Expr
+  `(!= (bit-and (shr (cast ,mask : u64) (bit-and ,word 63)) 1) 0))
 
-(define (compiler-reg-scalar-type? [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    ;; `ElemPtr` for the optimizer, which asks this before the backend erases it.
-    [(or (I64) (I32) (I16) (I8) (U64) (ElemPtr _) (U32) (U16) (U8) (F64) (F32)
-         (Bool) (Char) (Func _ _) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _))
-      true]
-    [_ false]))
+(defmacro (compiler-reg-word-float? [word : Expr]) : Expr
+  `(compiler-reg-word-in? ,word 1536))
 
+;; Integers, floats, `Bool`, `Char`, `Func`, references and raw pointers, `ElemPtr`.
+(defmacro (compiler-reg-word-scalar? [word : Expr]) : Expr
+  `(compiler-reg-word-in? ,word 601497804798))
+
+;; A scalar or a handle.
 ;; Aggregate types represented as a single 8-byte handle (an arena/heap pointer
 ;; or a fat-string descriptor pointer). Their VALUES are register-sized, so a var
 ;; of one of these types can live in a callee-saved register exactly like a raw
 ;; pointer — the backend already moves them with a plain movq. Values whose
 ;; address is taken (AddrOf and Lend sources) stay on the stack via the memory
 ;; rule, so register homing here is safe. Zero-sized
-;; AstType.Expr/AstType.ExprList are excluded.
-(define (compiler-reg-handle-type? [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(or (Str) (Box _) (Array _ _) (DynArray _) (Enum _) (EnumArgs _ _)
-         (Struct _) (StructArgs _ _) (Var _) (VarArgs _ _))
-      true]
-    ;; Bare Slice has no runtime by-value representation; String is a 2-word
-    ;; register group.
-    [(or (Slice _) (String)) false]
-    [_ false]))
+;; AstType.Expr/AstType.ExprList are excluded. So are `Slice`, which has no by-value
+;; representation, and `String`, a two-word register group.
+(defmacro (compiler-reg-word-eligible? [word : Expr]) : Expr
+  `(compiler-reg-word-in? ,word 618438615038))
 
-(define (compiler-reg-register-eligible-type? [ty : (& ty ast.AstType)]) : bool
-  (if (compiler-reg-scalar-type? ty)
-    true
-    (compiler-reg-handle-type? ty)))
+;; Only `String`, references, nominal types and a `Region` of one can be a register
+;; group; most variables are neither.
+(defmacro (compiler-reg-word-maybe-group? [word : Expr]) : Expr
+  `(compiler-reg-word-in? ,word 4261421056))
+
+(define (compiler-reg-float-type? [ty : (& ast.AstType)]) : bool
+  (compiler-reg-word-float? (+ (ir.ir-type-ref-tag ty) 1)))
+
+(define (compiler-reg-register-eligible-type? [ty : (& ast.AstType)]) : bool
+  (compiler-reg-word-eligible? (+ (ir.ir-type-ref-tag ty) 1)))
+
+(define (compiler-reg-var-word [ty : ir.CompilerIrType]) : u64
+  (let
+    [tag : u64 (+ (ir.ir-type-tag ty) 1)]
+    (cond
+      [(and (= (bit-and ty.bits 1) 0) (!= ty.bits 0))
+        (bit-or (bit-or tag 64) (shl ty.bits 8))]
+      ;; A packed operand has 57 bits.
+      [(!= (shr ty.bits 63) 0)
+        (compiler-reg-var-word (ir.ir-type-pack-boxed (ir.ir-type-unpack ty)))]
+      [else (bit-or tag (shl (shr ty.bits 7) 8))])))
+
+(define (compiler-reg-word-type [word : u64]) : ir.CompilerIrType
+  (ir.CompilerIrType
+    (cond
+      [(= word 0) 0]
+      [(!= (bit-and word 64) 0) (shr word 8)]
+      [else
+        (bit-or (bit-or (shl (shr word 8) 7) 1) (shl (- (bit-and word 63) 1) 1))])))
 
 (define (compiler-reg-var-types-empty) : CompilerRegVarTypes
   (compiler-reg-var-types-new
-    (__tl_make-array bool 0)
-    (__tl_make-array ast.AstType 0)
+    (__tl_make-array u64 0)
     (compiler-reg-profile-metrics-new)))
 
 (define (compiler-reg-var-types-lookup
   [types : CompilerRegVarTypes]
-  [var : i64]) : CompilerRegMaybeType
+  [var : i64]) : u64
   (let
-    [present : (__tl_dyn-array bool) (compiler-reg-var-types-present types)]
-    [items : (__tl_dyn-array ast.AstType) (compiler-reg-var-types-items types)]
-    (if (or (< var 0) (>= var (array-length present)))
-      No
-      (if (not (array-ref present var))
-        No
-        (Some (owned_view.compiler-owned-element-view items var))))))
+    [items : (__tl_dyn-array u64) (compiler-reg-var-types-items types)]
+    (if (or (< var 0) (>= var (array-length items)))
+      0
+      (array-ref items var))))
 
-;; The type of an operand: a variable's definition, or what a literal is.
-(define (compiler-reg-value-type
-  [types : CompilerRegVarTypes]
-  [value : (& ir.CompilerIrValue)]) : CompilerRegMaybeType
-  (match value
-    [(Var id) (compiler-reg-var-types-lookup types id)]
-    [(or (GlobalAddr _) (Function _)) (Some (U64))]
-    [(I64 _) (Some (I64))]
-    [(Bool _) (Some (Bool))]
-    [(Char _) (Some (Char))]
-    [(F64 _) (Some (F64))]
-    [(String _) (Some (String))]
-    [(StrDesc _) (Some (Str))]
-    [(Bytes _) (Some (ast.ast-ty-dyn-array (& (U8))))]
-    [_ (No)]))
+(define (compiler-reg-var-type-eq?
+  [type-segment-bases : i64]
+  [a : u64]
+  [b : u64]) : bool
+  (or
+    (= a b)
+    (ast.ast-type-eq-with-seg-bases?
+      type-segment-bases
+      (ir.ir-type-unpack (compiler-reg-word-type a))
+      (ir.ir-type-unpack (compiler-reg-word-type b)))))
 
 ;; Dense builder update. Callers use this only for uniquely owned fixture or
 ;; rewrite accumulators; published plans are combined by
 ;; compiler-reg-var-types-merge, which copies its inputs. Synthetic IDs are
 ;; minted monotonically from the function watermark, so geometric growth makes
-;; a run of new IDs amortized linear while `present` keeps spare slots absent.
+;; a run of new IDs amortized linear.
 (define (compiler-reg-var-types-insert
   [types : CompilerRegVarTypes]
   [var : i64]
@@ -1452,37 +1454,31 @@
   (if (< var 0)
     types
     (let
-      [old-present : (__tl_dyn-array bool)
-        (compiler-reg-var-types-present types)]
-      [old-items : (__tl_dyn-array ast.AstType)
-        (compiler-reg-var-types-items types)]
-      [old-len : i64 (array-length old-present)]
+      [old-items : (__tl_dyn-array u64) (compiler-reg-var-types-items types)]
+      [old-len : i64 (array-length old-items)]
       (if (< var old-len)
         (begin
-          (set! (array-ref old-present var) true)
-          (set! (array-ref old-items var) ty)
+          (set!
+            (array-ref old-items var)
+            (compiler-reg-var-word (ir.ir-type-pack ty)))
           types)
         (let
           [grown : i64
             (if (< old-len 4)
               4
               (* old-len 2))]
-          [new-len : i64
-            (if (> (+ var 1) grown)
-              (+ var 1)
-              grown)]
-          [present : (__tl_dyn-array bool) (__tl_make-array bool new-len)]
-          [items : (__tl_dyn-array ast.AstType)
-            (__tl_make-array ast.AstType new-len)]
+          [items : (__tl_dyn-array u64)
+            (__tl_make-array
+              u64
+              (if (> (+ var 1) grown)
+                (+ var 1)
+                grown))]
           (for [index (iterator.range 0 old-len)]
-            (set! (array-ref present index) (array-ref old-present index))
-            (set!
-              (array-ref items index)
-              (owned_view.compiler-owned-element-view old-items index)))
-          (set! (array-ref present var) true)
-          (set! (array-ref items var) ty)
+            (set! (array-ref items index) (array-ref old-items index)))
+          (set!
+            (array-ref items var)
+            (compiler-reg-var-word (ir.ir-type-pack ty)))
           (compiler-reg-var-types-new
-            present
             items
             (compiler-reg-var-types-metrics types)))))))
 
@@ -1490,27 +1486,24 @@
   (ast.ast-ty-mut-ptr (& (U8))))
 
 (define (compiler-reg-var-type-array-set!
-  [present : (&mut present (__tl_dyn-array bool))]
-  [types : (&mut types (__tl_dyn-array ast.AstType))]
+  [types : (&mut types (__tl_dyn-array u64))]
   [var : i64]
-  [ty : ast.AstType]) : unit
+  [ty : ir.CompilerIrType]) : unit
   (unless
-    (or (< var 0) (>= var (array-length present)))
-    (set! (array-ref present var) true)
-    (set! (array-ref types var) ty)))
+    (or (< var 0) (>= var (array-length types)))
+    (set! (array-ref types var) (compiler-reg-var-word ty))))
 
 (define (compiler-reg-param-types-array!
   [params : (& ir.CompilerIrParamSeq)]
-  [present : (&mut present (__tl_dyn-array bool))]
-  [types : (&mut types (__tl_dyn-array ast.AstType))]) : unit
+  [types : (&mut types (__tl_dyn-array u64))]) : unit
   (for [position (iterator.range 0 params.len)]
     (match (ir.compiler-ir-param-seq-borrow params position)
-      [(Param _ ty id) (compiler-reg-var-type-array-set! present types id ty)])))
+      [(Param _ ty id)
+        (compiler-reg-var-type-array-set! types id (ir.ir-type-pack-ref ty))])))
 
 (define (compiler-reg-instr-def-type-array!
   [instr : (& ir.CompilerIrInstr)]
-  [present : (&mut present (__tl_dyn-array bool))]
-  [types : (&mut types (__tl_dyn-array ast.AstType))]) : unit
+  [types : (&mut types (__tl_dyn-array u64))]) : unit
   (let
     [dst : i64 (ir.compiler-ir-instr-dst instr)]
     (when
@@ -1518,35 +1511,32 @@
       (match instr
         [(or (AddrOf _ _ _ _) (Lend _ _ _) (Gep _ _ _ _))
           (compiler-reg-var-type-array-set!
-            present
             types
             dst
-            (compiler-reg-addr-of-result-type))]
+            (ir.ir-type-pack (compiler-reg-addr-of-result-type)))]
+        [(or (Cast _ _ _ ty) (Bitcast _ _ _ ty) (Call _ _ _ ty))
+          (compiler-reg-var-type-array-set! types dst ty)]
         [_
           ;; Indirect calls can define a register group even if the body never
           ;; projects a word (for example, when forwarding the whole result).
           (match (ir.compiler-ir-instr-dst-type-borrowed instr)
-            [(Some ty) (compiler-reg-var-type-array-set! present types dst ty)]
+            [(Some ty)
+              (compiler-reg-var-type-array-set! types dst (ir.ir-type-pack ty))]
             [(No) unit])]))))
 
 (define (compiler-reg-instr-seq-types-array!
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [present : (&mut present (__tl_dyn-array bool))]
-  [types : (&mut types (__tl_dyn-array ast.AstType))]) : unit
+  [types : (&mut types (__tl_dyn-array u64))]) : unit
   (let
     [slots (& instrs.slots)]
     [count : i64 instrs.len]
     (for [index (iterator.range 0 count)]
-      (compiler-reg-instr-def-type-array!
-        (& (array-ref slots index))
-        present
-        types))
+      (compiler-reg-instr-def-type-array! (& (array-ref slots index)) types))
     unit))
 
 (define (compiler-reg-block-list-types-array!
   [blocks : (& ir.CompilerIrBlockList)]
-  [present : (&mut present (__tl_dyn-array bool))]
-  [types : (&mut types (__tl_dyn-array ast.AstType))]) : unit
+  [types : (&mut types (__tl_dyn-array u64))]) : unit
   (match blocks
     [(Array seq)
       (let
@@ -1554,7 +1544,7 @@
         (for [i (iterator.range 0 count)]
           (match (ir.compiler-ir-block-seq-borrow seq i)
             [(Block _ instrs)
-              (compiler-reg-instr-seq-types-array! (& instrs) present types)])))]))
+              (compiler-reg-instr-seq-types-array! (& instrs) types)])))]))
 
 (define (compiler-reg-function-var-types-with-representations-and-metrics
   [func : (& ir.CompilerIrFunction)]
@@ -1562,15 +1552,10 @@
   (match func
     [(Function _ params _ vars blocks _ _)
       (let
-        [present : (__tl_dyn-array bool) (__tl_make-array bool vars)]
-        [types : (__tl_dyn-array ast.AstType)
-          (__tl_make-array ast.AstType vars)]
-        (compiler-reg-param-types-array! (& params) (&mut present) (&mut types))
-        (compiler-reg-block-list-types-array!
-          (& blocks)
-          (&mut present)
-          (&mut types))
-        (compiler-reg-var-types-new present types metrics))]))
+        [types : (__tl_dyn-array u64) (__tl_make-array u64 vars)]
+        (compiler-reg-param-types-array! (& params) (&mut types))
+        (compiler-reg-block-list-types-array! (& blocks) (&mut types))
+        (compiler-reg-var-types-new types metrics))]))
 
 (define (compiler-reg-function-var-types-with-representations
   [func : (& ir.CompilerIrFunction)]) : CompilerRegVarTypes
@@ -1824,9 +1809,12 @@
             [(or (BitAnd) (BitOr) (BitXor))
               (match (& l)
                 [(Var lv)
-                  (match (compiler-reg-var-types-lookup types lv)
-                    [(Some lt) (compiler-reg-ext-info (& lt))]
-                    [(No) (compiler-reg-ext-info-ir ty)])]
+                  (let
+                    [word : u64 (compiler-reg-var-types-lookup types lv)]
+                    (compiler-reg-ext-info-ir
+                      (if (= word 0)
+                        ty
+                        (compiler-reg-word-type word))))]
                 [(I64 _) 49152]
                 [_ 0])]
             [_ (compiler-reg-ext-info-ir ty)])]
@@ -6216,23 +6204,18 @@
   [set : live.CompilerLiveI64Set]
   [handles-ok? : bool]) : live.CompilerLiveI64Set
   (let
-    [present : (__tl_dyn-array bool) (compiler-reg-var-types-present types)]
-    [items : (__tl_dyn-array ast.AstType) (compiler-reg-var-types-items types)]
-    [index : i64 0]
+    [items : (__tl_dyn-array u64) (compiler-reg-var-types-items types)]
     [out : live.CompilerLiveI64Set set]
-    (while (< index (array-length present))
-      (if (or
-        (not (array-ref present index))
-        (if handles-ok?
-          (let
-            [ty (owned_view.compiler-owned-element-view items index)]
-            (compiler-reg-register-eligible-type? ty))
-          (let
-            [ty (owned_view.compiler-owned-element-view items index)]
-            (compiler-reg-scalar-type? ty))))
-        unit
-        (set! out (live.compiler-live-set-insert out index)))
-      (set! index (+ index 1)))
+    (for [index (iterator.range 0 (array-length items))]
+      (let
+        [word : u64 (array-ref items index)]
+        (unless
+          (or
+            (= word 0)
+            (if handles-ok?
+              (compiler-reg-word-eligible? word)
+              (compiler-reg-word-scalar? word)))
+          (set! out (live.compiler-live-set-insert out index)))))
     out))
 
 (define (compiler-reg-ineligible-params
@@ -7375,9 +7358,11 @@
 (define (compiler-reg-call-arg-float?
   [value : (& ir.CompilerIrValue)]
   [types : CompilerRegVarTypes]) : bool
-  (match (compiler-reg-value-type types value)
-    [(Some ty) (compiler-reg-float-type? ty)]
-    [(No) false]))
+  (match value
+    [(Var id)
+      (compiler-reg-word-float? (compiler-reg-var-types-lookup types id))]
+    [(F64 _) true]
+    [_ false]))
 
 ;; A call argument may have any home: typed MIR moves the arguments of a call
 ;; into place in one parallel move over integer and XMM registers and stack
@@ -7428,13 +7413,13 @@
       (let
         [id : i64 (array-ref args.slots i)]
         (when
-          (match (compiler-reg-var-types-lookup types id)
-            [(Some ty)
-              (compiler-reg-type-register-group?
-                type-segment-bases
-                representations
-                (& ty))]
-            [(No) true])
+          (or
+            (= (compiler-reg-var-types-lookup types id) 0)
+            (compiler-reg-var-register-group?
+              type-segment-bases
+              types
+              representations
+              id))
           (set! out (live.compiler-live-set-insert out id)))))
     out))
 
@@ -7632,24 +7617,18 @@
     [count : i64 (compiler-reg-interval-seq-count intervals)]
     [out : CompilerRegIntervalSeq
       (compiler-reg-interval-seq-with-capacity count)]
-    [present : (__tl_dyn-array bool) (compiler-reg-var-types-present types)]
-    [type-items : (__tl_dyn-array ast.AstType)
-      (compiler-reg-var-types-items types)]
-    [type-len : i64 (array-length present)]
     (for [index (iterator.range 0 count)]
       (let
         [interval : CompilerRegInterval
           (compiler-reg-interval-seq-ref intervals index)]
         [var : i64 interval.var]
+        [word : u64 (compiler-reg-var-types-lookup types var)]
         (when
           (and
-            (>= var 0)
-            (< var type-len)
-            (array-ref present var)
+            (!= word 0)
             (not (live.compiler-live-set-contains? ineligible var)))
           (let
-            [is-float : bool
-              (compiler-reg-float-type? (& (array-ref type-items var)))]
+            [is-float : bool (compiler-reg-word-float? word)]
             (when
               (if want-float
                 is-float
@@ -8230,13 +8209,12 @@
 ;; and 0 for GP. Two vars may share a register when their classes are equal and
 ;; not -1.
 (define (compiler-reg-register-class [types : CompilerRegVarTypes] [var : i64]) : i64
-  (match (compiler-reg-var-types-lookup types var)
-    [(Some ty)
-      (cond
-        [(not (compiler-reg-register-eligible-type? ty)) (- 0 1)]
-        [(compiler-reg-float-type? ty) 1]
-        [else 0])]
-    [(No) (- 0 1)]))
+  (let
+    [word : u64 (compiler-reg-var-types-lookup types var)]
+    (cond
+      [(not (compiler-reg-word-eligible? word)) (- 0 1)]
+      [(compiler-reg-word-float? word) 1]
+      [else 0])))
 
 (define (compiler-reg-assignment-table-location-conflicts-from?
   [assignments : CompilerRegAssignmentTable]
@@ -8925,14 +8903,13 @@
                 index))
             (set!
               (array-ref int-ok index)
-              (match (compiler-reg-var-types-lookup type-info index)
-                [(Some ty)
-                  (if (and
-                    (compiler-reg-scalar-type? ty)
-                    (not (compiler-reg-float-type? ty)))
-                    1
-                    0)]
-                [(No) 0]))
+              (let
+                [word : u64 (compiler-reg-var-types-lookup type-info index)]
+                (if (and
+                  (compiler-reg-word-scalar? word)
+                  (not (compiler-reg-word-float? word)))
+                  1
+                  0)))
             (+= index 1))
           (let
             [_fill : i64
@@ -13498,20 +13475,6 @@
   ;; (`compiler-reg-remat-cell?`).
   (cells-clean bool))
 
-;; A descriptor HANDLE: the pointer word a `(__tl_dyn-array T)` value is,
-;; whose target is the {data, len} pair. `OptLoadLocField`'s `header?`.
-(define (compiler-reg-invariant-handle-type? [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(DynArray _) true]
-    [_ false]))
-
-;; A `&`/`&mut` reference parameter or local: dereferenceable, and its target is
-;; a struct/aggregate, not a payload buffer.
-(define (compiler-reg-invariant-reference-type? [ty : (& ast.AstType)]) : bool
-  (match ty
-    [(or (Ref _ _) (MutRef _ _)) true]
-    [_ false]))
-
 ;; The static type a DATA word is loaded at. Only these become element roots, so
 ;; a `len` word (i64) can never be mistaken for a buffer pointer.
 (define (compiler-reg-invariant-raw-pointer-type? [ty : (& ast.AstType)]) : bool
@@ -13528,13 +13491,6 @@
          (MutPtr _) (Func _ _))
       true]
     [_ false]))
-
-(define (compiler-reg-invariant-var-type
-  [types : CompilerRegVarTypes]
-  [var : i64]) : ast.AstType
-  (match (compiler-reg-var-types-lookup types var)
-    [(Some ty) ty]
-    [(No) (Unit)]))
 
 (define (compiler-reg-invariant-array-at
   [items : (& items (__tl_dyn-array i64))]
@@ -13595,12 +13551,12 @@
         (match base
           [(Var b)
             (let
-              [base-ty : ast.AstType (compiler-reg-invariant-var-type types b)]
-              [header? : bool (compiler-reg-invariant-handle-type? base-ty)]
-              [word-base? : bool
-                (or
-                  header?
-                  (compiler-reg-invariant-reference-type? (& base-ty)))]
+              [word : u64 (compiler-reg-var-types-lookup types b)]
+              ;; A descriptor handle: the pointer word of a `(__tl_dyn-array T)`,
+              ;; whose target is the {data, len} pair.
+              [header? : bool (= (bit-and word 63) 23)]
+              ;; Or a `Ref` or `MutRef`, whose target is an aggregate and no buffer.
+              [word-base? : bool (compiler-reg-word-in? word 209715200)]
               (if word-base?
                 (match offset
                   [(I64 _)
@@ -14604,17 +14560,13 @@
 (define (compiler-reg-loop-split-type-ok?
   [type-info : CompilerRegVarTypes]
   [group-vars : (& group-vars live.CompilerLiveI64Set)]
-  [var : i64]) : CompilerRegMaybeType
-  (if (live.compiler-live-set-contains? group-vars var)
-    No
-    (match (compiler-reg-var-types-lookup type-info var)
-      [(Some ty)
-        (if (and
-          (compiler-reg-register-eligible-type? ty)
-          (not (compiler-reg-float-type? ty)))
-          (Some ty)
-          No)]
-      [(No) No])))
+  [var : i64]) : bool
+  (let
+    [word : u64 (compiler-reg-var-types-lookup type-info var)]
+    (and
+      (not (live.compiler-live-set-contains? group-vars var))
+      (compiler-reg-word-eligible? word)
+      (not (compiler-reg-word-float? word)))))
 
 ;; A loop region (one loop block) is clobber-free for caller-saved registers iff it
 ;; contains no instruction of the call family (compiler-reg-call-instr?), SPMD
@@ -14918,15 +14870,22 @@
       (> (compiler-reg-cold-call-predecessor-count seq join-label (- 0 1)) 1)
       (> (compiler-reg-cold-call-predecessor-count seq join-label call-block) 0))))
 
-(define (compiler-reg-cold-call-protectable-type?
+(define (compiler-reg-cold-call-protectable-var?
   [type-segment-bases : i64]
   [representations : (& ir.CompilerIrRepresentationIndex)]
-  [ty : (& ast.AstType)]) : bool
-  (and
-    (compiler-reg-register-eligible-type? ty)
-    (not (compiler-reg-float-type? ty))
-    (not
-      (compiler-reg-type-register-group? type-segment-bases representations ty))))
+  [types : CompilerRegVarTypes]
+  [var : i64]) : bool
+  (let
+    [word : u64 (compiler-reg-var-types-lookup types var)]
+    (and
+      (compiler-reg-word-eligible? word)
+      (not (compiler-reg-word-float? word))
+      (not
+        (compiler-reg-var-register-group?
+          type-segment-bases
+          types
+          representations
+          var)))))
 
 ;; Fill `selected` in ascending var-id order.  Returning cap+1 means either the
 ;; bounded budget was exceeded or a live GP register-group could not be carried
@@ -14949,27 +14908,23 @@
         (live.compiler-live-set-contains? live-after v)
         (not (live.compiler-live-set-contains? defs v))
         (not (live.compiler-live-set-contains? memory-vars v)))
-        (match (compiler-reg-var-types-lookup type-info v)
-          [(Some ty)
-            (if (compiler-reg-cold-call-protectable-type?
-              type-segment-bases
-              representations
-              (& ty))
-              (begin
-                (if (< count (array-length selected))
-                  (set! (array-ref selected count) v)
-                  unit)
-                (+= count 1))
-              ;; XMM-family values retain their real call masks; values
-              ;; that are not register-eligible already have stack homes.
-              ;; A GP register group would be exposed by the ignored mask,
-              ;; but this first form has only one-word carriers.
-              (if (and
-                (compiler-reg-register-eligible-type? ty)
-                (not (compiler-reg-float-type? ty)))
-                (set! unsafe true)
-                unit))]
-          [(No) unit])
+        (if (compiler-reg-cold-call-protectable-var?
+          type-segment-bases
+          representations
+          type-info
+          v)
+          (begin
+            (if (< count (array-length selected))
+              (set! (array-ref selected count) v)
+              unit)
+            (+= count 1))
+          ;; XMM-family values retain their real call masks; values
+          ;; that are not register-eligible already have stack homes.
+          ;; A GP register group would be exposed by the ignored mask,
+          ;; but this first form has only one-word carriers.
+          (when
+            (= (compiler-reg-register-class type-info v) 0)
+            (set! unsafe true)))
         unit))
     (if unsafe
       (+ (array-length selected) 1)
@@ -15007,12 +14962,12 @@
     (for [i (iterator.range 0 selected-count)]
       (let
         [v : i64 (array-ref selected i)]
-        (match (compiler-reg-var-types-lookup type-info v)
-          [(Some ty)
-            (set!
-              (array-ref out w)
-              (compiler-reg-carrier-store-mov (+ temp-start i) v ty))]
-          [(No) unit])
+        (set!
+          (array-ref out w)
+          (compiler-reg-carrier-store-mov
+            (+ temp-start i)
+            v
+            (compiler-reg-caller-save-var-type type-info v)))
         (+= w 1)))
     (set!
       (array-ref out w)
@@ -15021,12 +14976,12 @@
     (for [i (iterator.range 0 selected-count)]
       (let
         [v : i64 (array-ref selected i)]
-        (match (compiler-reg-var-types-lookup type-info v)
-          [(Some ty)
-            (set!
-              (array-ref out w)
-              (compiler-reg-carrier-reload-mov v (+ temp-start i) ty))]
-          [(No) unit])
+        (set!
+          (array-ref out w)
+          (compiler-reg-carrier-reload-mov
+            v
+            (+ temp-start i)
+            (compiler-reg-caller-save-var-type type-info v)))
         (+= w 1)))
     (for [i (iterator.range 1 old-count)]
       (set!
@@ -15565,13 +15520,7 @@
             (and
               (or (= k 1) (and with-csr? (= k 2)))
               (not (live.compiler-live-set-contains? inelig v))
-              (match (compiler-reg-var-types-lookup ti v)
-                [(No) false]
-                [(Some ty)
-                  (compiler-reg-cold-call-protectable-type?
-                    tsb
-                    representations
-                    (& ty))]))
+              (compiler-reg-cold-call-protectable-var? tsb representations ti v))
             (set! (array-ref flags v) true)
             (when (= k 2) (set! (array-ref csr v) true))
             (+= cnt 1)))))
@@ -22757,18 +22706,13 @@
     (live.compiler-live-set-contains? (& p.group-vars) v)
     (live.compiler-live-set-contains? (& p.vector-and-mask-vars) v))
     0
-    (match (compiler-reg-var-types-lookup ti v)
-      [(Some ty)
-        (cond
-          [(compiler-reg-cold-call-protectable-type? tsb representations (& ty))
-            1]
-          [(and
-              (compiler-reg-float-type? (& ty))
-              (not
-                (live.compiler-live-set-contains? (& p.storage-identity-vars) v)))
-            2]
-          [else 0])]
-      [(No) 0])))
+    (cond
+      [(compiler-reg-cold-call-protectable-var? tsb representations ti v) 1]
+      [(and
+          (compiler-reg-word-float? (compiler-reg-var-types-lookup ti v))
+          (not (live.compiler-live-set-contains? (& p.storage-identity-vars) v)))
+        2]
+      [else 0])))
 
 ;; Prepare per-bank state (`bank` 0 = GP, 1 = caller-saved XMM: Linux xmm2 on,
 ;; without xmm14/15 if `reserve?`, Win64 xmm2..5) and populate `reg-in-plan`,
@@ -23648,9 +23592,7 @@
           (>= var 0)
           (< var n)
           (= (array-ref root-has-remat var) 0)
-          (match (compiler-reg-loop-split-type-ok? type-info group-vars var)
-            [(Some _) true]
-            [(No) false])
+          (compiler-reg-loop-split-type-ok? type-info group-vars var)
           (compiler-reg-assignment-table-is-spill? assignments var))
           (begin
             (set!
@@ -23759,9 +23701,7 @@
             (match (& (array-ref loc-items v))
               [(Spill _) true]
               [_ false])
-            (match (compiler-reg-loop-split-type-ok? type-info group-vars v)
-              [(Some _) true]
-              [(No) false]))
+            (compiler-reg-loop-split-type-ok? type-info group-vars v))
           (compiler-reg-interval-seq-append!
             (&mut spilled)
             (CompilerRegInterval
@@ -23829,12 +23769,7 @@
                   (let
                     [rr : i64 (compiler-reg-call-region-root parents n v)]
                     (and (!= rr v) (> (array-ref cand rr) 0)))
-                  (match (compiler-reg-loop-split-type-ok?
-                    type-info
-                    group-vars
-                    v)
-                    [(Some _) true]
-                    [(No) false]))
+                  (compiler-reg-loop-split-type-ok? type-info group-vars v))
                 (set!
                   (array-ref cand v)
                   (array-ref cand (compiler-reg-call-region-root parents n v)))
@@ -25294,13 +25229,27 @@
   [types : CompilerRegVarTypes]
   [representations : (& ir.CompilerIrRepresentationIndex)]
   [var : i64]) : bool
-  (match (compiler-reg-var-types-lookup types var)
-    [(Some ty)
-      (compiler-reg-type-register-group-has-sse?
+  (compiler-reg-type-register-group-has-sse?
+    type-segment-bases
+    representations
+    (&
+      (ir.ir-type-unpack
+        (compiler-reg-word-type (compiler-reg-var-types-lookup types var))))))
+
+;; `compiler-reg-type-register-group?` of a variable.
+(define (compiler-reg-var-register-group?
+  [type-segment-bases : i64]
+  [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
+  [var : i64]) : bool
+  (let
+    [word : u64 (compiler-reg-var-types-lookup types var)]
+    (and
+      (compiler-reg-word-maybe-group? word)
+      (compiler-reg-type-register-group?
         type-segment-bases
         representations
-        (& ty))]
-    [(No) false]))
+        (& (ir.ir-type-unpack (compiler-reg-word-type word)))))))
 
 ;; Array-view form of the seed below: same ascending-id visit order, indexed
 ;; instead of walked.
@@ -25310,9 +25259,8 @@
   [representations : (& ir.CompilerIrRepresentationIndex)]
   [set : (& live.CompilerLiveI64Set)]) : live.CompilerLiveI64Set
   (let
-    [present : (__tl_dyn-array bool) (compiler-reg-var-types-present types)]
-    [items : (__tl_dyn-array ast.AstType) (compiler-reg-var-types-items types)]
-    [count : i64 (array-length present)]
+    [items : (__tl_dyn-array u64) (compiler-reg-var-types-items types)]
+    [count : i64 (array-length items)]
     [cap-words : i64
       (let
         [wc : i64 (shr (+ count 63) 6)]
@@ -25324,11 +25272,12 @@
     (for [index (iterator.range 0 count)]
       (when
         (and
-          (array-ref present index)
-          (compiler-reg-type-register-group?
+          (compiler-reg-word-maybe-group? (array-ref items index))
+          (compiler-reg-var-register-group?
             type-segment-bases
+            types
             representations
-            (& (array-ref items index))))
+            index))
         (compiler-reg-bit-builder-set! (&mut buf) cap-words index)))
     (compiler-reg-bit-builder-freeze (& buf))))
 
@@ -28279,13 +28228,11 @@
     (cabi.compiler-abi-arg-banks-independent? target-abi convention)
     (match value
       [(Var id)
-        (match (compiler-reg-var-types-lookup types id)
-          [(Some ty)
-            (compiler-reg-type-register-group?
-              type-segment-bases
-              representations
-              (& ty))]
-          [(No) false])]
+        (compiler-reg-var-register-group?
+          type-segment-bases
+          types
+          representations
+          id)]
       [_ false])))
 
 ;; Records the preference of a GP arg `value` at position `pos`; TRUE when the
@@ -31700,15 +31647,9 @@
 
 (define (compiler-reg-var-types-has-float? [types : CompilerRegVarTypes]) : bool
   (let
-    [present : (__tl_dyn-array bool) (compiler-reg-var-types-present types)]
-    [items : (__tl_dyn-array ast.AstType) (compiler-reg-var-types-items types)]
-    [n : i64 (array-length present)]
-    (for [i (iterator.range 0 n)]
-      (when
-        (and
-          (array-ref present i)
-          (compiler-reg-float-type? (& (array-ref items i))))
-        (return true)))
+    [items : (__tl_dyn-array u64) (compiler-reg-var-types-items types)]
+    (for [i (iterator.range 0 (array-length items))]
+      (when (compiler-reg-word-float? (array-ref items i)) (return true)))
     false))
 
 (define (compiler-reg-interval-index-empty) : CompilerRegIntervalIndex
@@ -33836,24 +33777,15 @@
   [types : CompilerRegVarTypes]
   [flags : (&mut flags (__tl_dyn-array bool))]) : unit
   (let
-    [present : (__tl_dyn-array bool) (compiler-reg-var-types-present types)]
-    [items : (__tl_dyn-array ast.AstType) (compiler-reg-var-types-items types)]
+    [items : (__tl_dyn-array u64) (compiler-reg-var-types-items types)]
     [limit : i64
-      (if (< (array-length present) (array-length flags))
-        (array-length present)
+      (if (< (array-length items) (array-length flags))
+        (array-length items)
         (array-length flags))]
     (for [index (iterator.range 0 limit)]
-      (when
-        (array-ref present index)
-        (set!
-          (array-ref flags index)
-          (or
-            (let
-              [ty (owned_view.compiler-owned-element-view items index)]
-              (compiler-reg-scalar-type? ty))
-            (let
-              [ty (owned_view.compiler-owned-element-view items index)]
-              (compiler-reg-handle-type? ty))))))))
+      (set!
+        (array-ref flags index)
+        (compiler-reg-word-eligible? (array-ref items index))))))
 
 ;; Mark every variable with a final liveness interval. Combined with direct IR
 ;; uses/defs below, this distinguishes real values (including dead emitted defs)
@@ -33868,26 +33800,6 @@
       (if (and (>= var 0) (< var (array-length references)))
         (set! (array-ref references var) true)
         unit))))
-
-;; Per-var AstType array for the coloring walk's same-type sharing guard.
-;; Every colorable var has a types-list entry (compiler-reg-color-flags only
-;; sets its flag from one), so the walk never reads an unwritten element.
-(define (compiler-reg-color-var-tys
-  [types : CompilerRegVarTypes]
-  [tys : (&mut tys (__tl_dyn-array ast.AstType))]) : unit
-  (let
-    [present : (__tl_dyn-array bool) (compiler-reg-var-types-present types)]
-    [items : (__tl_dyn-array ast.AstType) (compiler-reg-var-types-items types)]
-    [limit : i64
-      (if (< (array-length present) (array-length tys))
-        (array-length present)
-        (array-length tys))]
-    (for [index (iterator.range 0 limit)]
-      (when
-        (array-ref present index)
-        (set!
-          (array-ref tys index)
-          (owned_view.compiler-owned-element-view items index))))))
 
 (define (compiler-reg-vector-elem-size [ty : (& ast.AstType)]) : i64
   (match ty
@@ -34380,8 +34292,8 @@
   [var : i64]
   [slot-ends : (& (__tl_dyn-array i64))]
   [slot-has-scalar : (& (__tl_dyn-array bool))]
-  [slot-tys : (& (__tl_dyn-array ast.AstType))]
-  [ty : (& ast.AstType)]
+  [slot-tys : (& (__tl_dyn-array u64))]
+  [ty : u64]
   [var-phi-dst-block : (& (__tl_dyn-array i64))]
   [var-phi-in-block : (& (__tl_dyn-array i64))]
   [slot-phi-dst-block : (& (__tl_dyn-array i64))]
@@ -34409,10 +34321,10 @@
           (and
             (> (array-length slot-has-scalar) 0)
             (not (array-ref slot-has-scalar index)))
-          (ast.ast-type-eq-with-seg-bases?
+          (compiler-reg-var-type-eq?
             type-segment-bases
-            (owned_view.compiler-owned-element-view slot-tys index)
-            (deref ty))))
+            (array-ref slot-tys index)
+            ty)))
       (return index)))
   used)
 
@@ -34456,10 +34368,10 @@
   [ineligible : (& ineligible live.CompilerLiveI64Set)]
   [colorable : (& (__tl_dyn-array bool))]
   [group-colorable : (& (__tl_dyn-array bool))]
-  [var-tys : (& (__tl_dyn-array ast.AstType))]
+  [var-tys : CompilerRegVarTypes]
   [slot-ends : (&mut (__tl_dyn-array i64))]
   [slot-has-scalar : (&mut slot-has-scalar (__tl_dyn-array bool))]
-  [slot-tys : (__tl_dyn-array ast.AstType)]
+  [slot-tys : (__tl_dyn-array u64)]
   [var-phi-dst-block : (& (__tl_dyn-array i64))]
   [var-phi-in-block : (& (__tl_dyn-array i64))]
   [slot-phi-dst-block : (&mut slot-phi-dst-block (__tl_dyn-array i64))]
@@ -34568,8 +34480,7 @@
                 var))))
           unit
           (let
-            [ty : ast.AstType
-              (owned_view.compiler-owned-element-view var-tys var)]
+            [ty : u64 (compiler-reg-var-types-lookup var-tys var)]
             [found : i64
               (compiler-reg-color-find-slot
                 type-segment-bases
@@ -34577,7 +34488,7 @@
                 (& slot-ends)
                 (& slot-has-scalar)
                 (& slot-tys)
-                (& ty)
+                ty
                 var-phi-dst-block
                 var-phi-in-block
                 (& slot-phi-dst-block)
@@ -36671,7 +36582,7 @@
   [blocks : (& ir.CompilerIrBlockList)]
   [vars : i64]
   [eligible : (& eligible (__tl_dyn-array bool))]
-  [var-tys : (& (__tl_dyn-array ast.AstType))]
+  [var-tys : CompilerRegVarTypes]
   [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
   [phi-def : (& phi-def (__tl_dyn-array bool))]) : (__tl_dyn-array i64)
   (let
@@ -36734,22 +36645,22 @@
                                     (array-ref eligible root)
                                     (not (array-ref phi-def root))
                                     (<= (array-ref def-count root) 1)
-                                    (ast.ast-type-eq-with-seg-bases?
+                                    (compiler-reg-var-type-eq?
                                       type-segment-bases
-                                      (owned_view.compiler-owned-element-view
+                                      (compiler-reg-var-types-lookup
                                         var-tys
                                         dst)
-                                      (owned_view.compiler-owned-element-view
+                                      (compiler-reg-var-types-lookup
                                         var-tys
                                         src-var))
                                     (or
                                       (= root src-var)
-                                      (ast.ast-type-eq-with-seg-bases?
+                                      (compiler-reg-var-type-eq?
                                         type-segment-bases
-                                        (owned_view.compiler-owned-element-view
+                                        (compiler-reg-var-types-lookup
                                           var-tys
                                           dst)
-                                        (owned_view.compiler-owned-element-view
+                                        (compiler-reg-var-types-lookup
                                           var-tys
                                           root))))
                                   (let
@@ -36965,7 +36876,7 @@
   [web-next : (&mut web-next (__tl_dyn-array i64))]
   [web-size : (&mut (__tl_dyn-array i64))]
   [eligible : (& (__tl_dyn-array bool))]
-  [var-tys : (& (__tl_dyn-array ast.AstType))]
+  [var-tys : CompilerRegVarTypes]
   [ep-starts : (& (__tl_dyn-array i64))]
   [ep-ends : (& (__tl_dyn-array i64))]
   [wit-a : (& wit-a (__tl_dyn-array i64))]
@@ -36999,14 +36910,14 @@
           (array-ref eligible other)
           (>= (array-ref web-end root) 0)
           (>= (array-ref web-end other) 0)
-          (ast.ast-type-eq-with-seg-bases?
+          (compiler-reg-var-type-eq?
             type-segment-bases
-            (owned_view.compiler-owned-element-view var-tys root)
-            (owned_view.compiler-owned-element-view var-tys later))
-          (ast.ast-type-eq-with-seg-bases?
+            (compiler-reg-var-types-lookup var-tys root)
+            (compiler-reg-var-types-lookup var-tys later))
+          (compiler-reg-var-type-eq?
             type-segment-bases
-            (owned_view.compiler-owned-element-view var-tys root)
-            (owned_view.compiler-owned-element-view var-tys other)))]
+            (compiler-reg-var-types-lookup var-tys root)
+            (compiler-reg-var-types-lookup var-tys other)))]
       ;; The pre-M-B3 rule, unchanged: `later` still virgin, and the web's
       ;; running maximum end strictly before its start (or the Mov touch).
       [monotone : bool
@@ -37073,7 +36984,7 @@
   [web-next : (&mut web-next (__tl_dyn-array i64))]
   [web-size : (&mut (__tl_dyn-array i64))]
   [eligible : (& (__tl_dyn-array bool))]
-  [var-tys : (& (__tl_dyn-array ast.AstType))]
+  [var-tys : CompilerRegVarTypes]
   [ep-starts : (& (__tl_dyn-array i64))]
   [ep-ends : (& (__tl_dyn-array i64))]
   [wit-a : (& wit-a (__tl_dyn-array i64))]
@@ -37188,7 +37099,7 @@
   [web-next : (&mut web-next (__tl_dyn-array i64))]
   [web-size : (&mut (__tl_dyn-array i64))]
   [eligible : (& (__tl_dyn-array bool))]
-  [var-tys : (& (__tl_dyn-array ast.AstType))]
+  [var-tys : CompilerRegVarTypes]
   [ep-starts : (& (__tl_dyn-array i64))]
   [ep-ends : (& (__tl_dyn-array i64))]
   [wit-a : (& wit-a (__tl_dyn-array i64))]
@@ -37232,7 +37143,7 @@
   [web-next : (&mut web-next (__tl_dyn-array i64))]
   [web-size : (&mut (__tl_dyn-array i64))]
   [eligible : (& (__tl_dyn-array bool))]
-  [var-tys : (& (__tl_dyn-array ast.AstType))]
+  [var-tys : CompilerRegVarTypes]
   [ep-starts : (& (__tl_dyn-array i64))]
   [ep-ends : (& (__tl_dyn-array i64))]
   [wit-a : (& wit-a (__tl_dyn-array i64))]
@@ -37336,7 +37247,7 @@
   [web-next : (&mut web-next (__tl_dyn-array i64))]
   [web-size : (&mut (__tl_dyn-array i64))]
   [eligible : (& (__tl_dyn-array bool))]
-  [var-tys : (& (__tl_dyn-array ast.AstType))]
+  [var-tys : CompilerRegVarTypes]
   [ep-starts : (& (__tl_dyn-array i64))]
   [ep-ends : (& (__tl_dyn-array i64))]
   [wit-a : (& wit-a (__tl_dyn-array i64))]
@@ -37401,7 +37312,7 @@
   [web-next : (__tl_dyn-array i64)]
   [web-size : (__tl_dyn-array i64)]
   [eligible : (& (__tl_dyn-array bool))]
-  [var-tys : (& (__tl_dyn-array ast.AstType))]
+  [var-tys : CompilerRegVarTypes]
   [ep-starts : (& (__tl_dyn-array i64))]
   [ep-ends : (& (__tl_dyn-array i64))]
   [wit-a : (& (__tl_dyn-array i64))]
@@ -37544,7 +37455,7 @@
   [blocks : (& ir.CompilerIrBlockList)]
   [vars : i64]
   [slot-eligible : (& slot-eligible (__tl_dyn-array bool))]
-  [var-tys : (& (__tl_dyn-array ast.AstType))]
+  [var-tys : CompilerRegVarTypes]
   [hull-starts : (& hull-starts (__tl_dyn-array i64))]
   [has-ep-live? : bool]
   [cached-ep-live : (& live.CompilerFunctionLiveness)]) : (__tl_dyn-array i64)
@@ -38106,14 +38017,8 @@
                             (&mut addressed)
                             (ir.compiler-ir-instr-seq-borrow instrs index)))]))]))
             (compiler-reg-spmd-wide-param-references! params (&mut references)))]
-        [var-tys : (__tl_dyn-array ast.AstType)
-          (__tl_make-array ast.AstType vars)]
-        [slot-tys : (__tl_dyn-array ast.AstType)
-          (__tl_make-array ast.AstType slots)]
-        [_typed : unit
-          (compiler-reg-color-var-tys
-            (compiler-reg-plan-types plan)
-            (&mut var-tys))]
+        [var-tys : CompilerRegVarTypes (compiler-reg-plan-types plan)]
+        [slot-tys : (__tl_dyn-array u64) (__tl_make-array u64 slots)]
         [param-floor : i64
           (compiler-reg-color-param-pins
             params
@@ -38244,10 +38149,10 @@
                           (live.compiler-live-set-contains? ineligible i)
                           (live.compiler-live-set-contains? ineligible a)
                           (not
-                            (ast.ast-type-eq-with-seg-bases?
+                            (compiler-reg-var-type-eq?
                               type-segment-bases
-                              (deref (& (array-ref var-tys i)))
-                              (deref (& (array-ref var-tys a)))))))
+                              (compiler-reg-var-types-lookup var-tys i)
+                              (compiler-reg-var-types-lookup var-tys a)))))
                       (set! (array-ref alias i) (- 0 1))))))
               alias)
             (__tl_make-array i64 0))]
@@ -38259,7 +38164,7 @@
               blocks
               vars
               slot-eligible
-              (& var-tys)
+              var-tys
               hull-starts
               has-ep-live?
               cached-ep-live))]
@@ -38327,7 +38232,7 @@
             ineligible
             (& colorable)
             (& group-eligible)
-            (& var-tys)
+            var-tys
             (&mut slot-ends)
             (&mut slot-has-scalar)
             slot-tys
@@ -39014,43 +38919,24 @@
   [extra : CompilerRegVarTypes]
   [base : CompilerRegVarTypes]) : CompilerRegVarTypes
   (let
-    [extra-present : (__tl_dyn-array bool)
-      (compiler-reg-var-types-present extra)]
-    [extra-items : (__tl_dyn-array ast.AstType)
-      (compiler-reg-var-types-items extra)]
-    [base-present : (__tl_dyn-array bool) (compiler-reg-var-types-present base)]
-    [base-items : (__tl_dyn-array ast.AstType)
-      (compiler-reg-var-types-items base)]
-    (if (= (array-length extra-present) 0)
+    [extra-items : (__tl_dyn-array u64) (compiler-reg-var-types-items extra)]
+    [base-items : (__tl_dyn-array u64) (compiler-reg-var-types-items base)]
+    (if (= (array-length extra-items) 0)
       base
       (let
-        [size : i64
-          (if (> (array-length extra-present) (array-length base-present))
-            (array-length extra-present)
-            (array-length base-present))]
-        [present : (__tl_dyn-array bool) (__tl_make-array bool size)]
-        [items : (__tl_dyn-array ast.AstType)
-          (__tl_make-array ast.AstType size)]
-        [index : i64 0]
-        (while (< index (array-length base-present))
-          (set! (array-ref present index) (array-ref base-present index))
-          (set!
-            (array-ref items index)
-            (owned_view.compiler-owned-element-view base-items index))
-          (set! index (+ index 1)))
-        (set! index 0)
-        (while (< index (array-length extra-present))
-          (when
-            (array-ref extra-present index)
-            (set! (array-ref present index) true)
-            (set!
-              (array-ref items index)
-              (owned_view.compiler-owned-element-view extra-items index)))
-          (set! index (+ index 1)))
-        (compiler-reg-var-types-new
-          present
-          items
-          (compiler-reg-var-types-metrics base))))))
+        [items : (__tl_dyn-array u64)
+          (__tl_make-array
+            u64
+            (if (> (array-length extra-items) (array-length base-items))
+              (array-length extra-items)
+              (array-length base-items)))]
+        (for [index (iterator.range 0 (array-length base-items))]
+          (set! (array-ref items index) (array-ref base-items index)))
+        (for [index (iterator.range 0 (array-length extra-items))]
+          (let
+            [word : u64 (array-ref extra-items index)]
+            (when (!= word 0) (set! (array-ref items index) word))))
+        (compiler-reg-var-types-new items (compiler-reg-var-types-metrics base))))))
 
 (define (compiler-reg-plan-with-call-save-rewrite
   [plan : CompilerRegPlan]
@@ -39097,11 +38983,8 @@
   [types : CompilerRegVarTypes]
   [best : i64]) : i64
   (let
-    [present : (__tl_dyn-array bool) (compiler-reg-var-types-present types)]
-    [index : i64 (- (array-length present) 1)]
-    (while (if (< index 0)
-      false
-      (not (array-ref present index)))
+    [index : i64 (- (array-length (compiler-reg-var-types-items types)) 1)]
+    (while (and (>= index 0) (= (compiler-reg-var-types-lookup types index) 0))
       (-= index 1))
     (if (>= index best)
       (+ index 1)
@@ -39146,17 +39029,6 @@
       (set! (array-ref dst i) (array-ref src i))
       unit)
     (compiler-reg-copy-i64-array! dst src (+ i 1))))
-
-(define (compiler-reg-copy-ast-type-array!
-  [dst : (&mut dst (__tl_dyn-array ast.AstType))]
-  [src : (__tl_dyn-array ast.AstType)]
-  [i : i64]) : unit
-  (unless
-    (>= i (array-length src))
-    (if (< i (array-length dst))
-      (set! (array-ref dst i) (owned_view.compiler-owned-element-view src i))
-      unit)
-    (compiler-reg-copy-ast-type-array! dst src (+ i 1))))
 
 (define (compiler-reg-copy-interval-seq-array!
   [dst : (&mut dst (__tl_dyn-array CompilerRegIntervalSeq))]
@@ -39251,8 +39123,7 @@
   [starts : (&mut starts (__tl_dyn-array i64))]
   [ends : (&mut ends (__tl_dyn-array i64))]
   [segments : (&mut segments (__tl_dyn-array CompilerRegIntervalSeq))]
-  [present : (&mut present (__tl_dyn-array bool))]
-  [types : (&mut types (__tl_dyn-array ast.AstType))]
+  [types : (&mut types (__tl_dyn-array u64))]
   [requirement : (& requirement CompilerRegScratchRequirement)]) : unit
   (let
     [var : i64 requirement.var]
@@ -39267,11 +39138,10 @@
         (compiler-reg-interval-seq-prepend
           (CompilerRegInterval var lo hi)
           (& (compiler-reg-interval-seq-empty))))
-      (set! (array-ref present var) true)
       (set!
         (array-ref types var)
         (match requirement.constraint.register-class
-          [(Gp) (ast.AstType.I64)])))))
+          [(Gp) (compiler-reg-var-word (ir.ir-type-pack (I64)))])))))
 
 ;; The bounded early model contains scratch demands that may require an ordinary
 ;; value to move or spill. Most scratch remains late-only because preserving a
@@ -39383,8 +39253,7 @@
   [starts : (&mut starts (__tl_dyn-array i64))]
   [ends : (&mut ends (__tl_dyn-array i64))]
   [segments : (&mut segments (__tl_dyn-array CompilerRegIntervalSeq))]
-  [present : (&mut present (__tl_dyn-array bool))]
-  [types : (&mut types (__tl_dyn-array ast.AstType))]
+  [types : (&mut types (__tl_dyn-array u64))]
   [scratch-excluded : (&mut scratch-excluded (__tl_dyn-array CompilerRegIdSeq))]) : unit
   (let
     [requirement : CompilerRegScratchRequirement
@@ -39399,7 +39268,6 @@
       starts
       ends
       segments
-      present
       types
       requirement)
     (set! (array-ref scratch-excluded var) requirement.constraint.excluded)
@@ -39423,8 +39291,7 @@
   [starts : (&mut starts (__tl_dyn-array i64))]
   [ends : (&mut ends (__tl_dyn-array i64))]
   [segments : (&mut segments (__tl_dyn-array CompilerRegIntervalSeq))]
-  [present : (&mut present (__tl_dyn-array bool))]
-  [types : (&mut types (__tl_dyn-array ast.AstType))]
+  [types : (&mut types (__tl_dyn-array u64))]
   [scratch-weights : (&mut scratch-weights (__tl_dyn-array i64))]
   [scratch-excluded : (&mut scratch-excluded (__tl_dyn-array CompilerRegIdSeq))]) : CompilerRegScratchFillState
   (let
@@ -39449,7 +39316,6 @@
                 starts
                 ends
                 segments
-                present
                 types
                 scratch-excluded)
               ;; Each non-fixed requirement contributes one demand
@@ -39476,8 +39342,7 @@
   [starts : (&mut starts (__tl_dyn-array i64))]
   [ends : (&mut ends (__tl_dyn-array i64))]
   [segments : (&mut segments (__tl_dyn-array CompilerRegIntervalSeq))]
-  [present : (&mut present (__tl_dyn-array bool))]
-  [types : (&mut types (__tl_dyn-array ast.AstType))]
+  [types : (&mut types (__tl_dyn-array u64))]
   [scratch-weights : (&mut scratch-weights (__tl_dyn-array i64))]
   [scratch-excluded : (&mut scratch-excluded (__tl_dyn-array CompilerRegIdSeq))]) : CompilerRegScratchFillState
   (match blocks
@@ -39501,7 +39366,6 @@
                 starts
                 ends
                 segments
-                present
                 types
                 scratch-weights
                 scratch-excluded)
@@ -39541,9 +39405,7 @@
               (compiler-reg-make-i64-filled out-vars -1)]
             [segments : (__tl_dyn-array CompilerRegIntervalSeq)
               (__tl_make-array CompilerRegIntervalSeq out-vars)]
-            [present : (__tl_dyn-array bool) (__tl_make-array bool out-vars)]
-            [types : (__tl_dyn-array ast.AstType)
-              (__tl_make-array ast.AstType out-vars)]
+            [types : (__tl_dyn-array u64) (__tl_make-array u64 out-vars)]
             [scratch-weights : (__tl_dyn-array i64)
               (__tl_make-array i64 scratch-count)]
             [scratch-excluded : (__tl_dyn-array CompilerRegIdSeq)
@@ -39555,9 +39417,7 @@
               (compiler-reg-assignment-table-copy-with-capacity
                 assignment-view
                 out-vars)]
-            [base-present : (__tl_dyn-array bool)
-              (compiler-reg-var-types-present base-types)]
-            [base-items : (__tl_dyn-array ast.AstType)
+            [base-items : (__tl_dyn-array u64)
               (compiler-reg-var-types-items base-types)]
             (compiler-reg-fill-interval-seq-array! (&mut segments) 0)
             (compiler-reg-copy-i64-array! (&mut starts) base-index.starts 0)
@@ -39566,9 +39426,8 @@
               (&mut segments)
               base-index.segments
               0)
-            (for [bi (iterator.range 0 (array-length base-present))]
-              (set! (array-ref present bi) (array-ref base-present bi)))
-            (compiler-reg-copy-ast-type-array! (&mut types) base-items 0)
+            (for [bi (iterator.range 0 (array-length base-items))]
+              (set! (array-ref types bi) (array-ref base-items bi)))
             (compiler-reg-early-scratch-fill-blocks!
               assignment-view
               assignments
@@ -39581,14 +39440,12 @@
               (&mut starts)
               (&mut ends)
               (&mut segments)
-              (&mut present)
               (&mut types)
               (&mut scratch-weights)
               (&mut scratch-excluded))
             (CompilerRegEarlyScratchModel
               (CompilerRegIntervalIndex starts ends segments)
               (compiler-reg-var-types-new
-                present
                 types
                 (compiler-reg-var-types-metrics base-types))
               assignments
@@ -39795,9 +39652,8 @@
 (define (compiler-reg-caller-save-var-type
   [type-info : CompilerRegVarTypes]
   [var : i64]) : ast.AstType
-  (match (compiler-reg-var-types-lookup type-info var)
-    [(Some ty) ty]
-    [(No) (I64)]))
+  (ir.ir-type-unpack
+    (compiler-reg-word-type (compiler-reg-var-types-lookup type-info var))))
 
 ;; ---------------------------------------------------------------------------
 ;; M-G2b backend realization of the per-call-region split: the backend's

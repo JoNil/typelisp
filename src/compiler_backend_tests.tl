@@ -17255,11 +17255,10 @@ entry:
   (be_state.compiler-backend-program-collections-new))
 
 (define (compiler-backend-global-type-table-ok?) : bool
-  (match (regalloc.compiler-reg-value-type
-    (compiler-backend-global-compare-types)
-    (& (GlobalAddr (ci.intern "g_cap"))))
-    [(Some (U64)) true]
-    [_ false]))
+  (not
+    (regalloc.compiler-reg-call-arg-float?
+      (& (GlobalAddr (ci.intern "g_cap")))
+      (compiler-backend-global-compare-types))))
 
 (define (compiler-backend-program-index-build-with-profile-state
   [type-segment-bases : i64]

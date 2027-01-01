@@ -32881,9 +32881,11 @@ tailcall pos_other() : i64"))]
       (opt.opt-global-cell-word-type? (& elem))
       (opt.opt-global-cell-word-type? (& word)))
     (same
-      "compiler-reg-scalar-type?"
-      (reg.compiler-reg-scalar-type? (& elem))
-      (reg.compiler-reg-scalar-type? (& word)))
+      "compiler-reg-word-scalar?"
+      (reg.compiler-reg-word-scalar?
+        (reg.compiler-reg-var-word (ir.ir-type-pack elem)))
+      (reg.compiler-reg-word-scalar?
+        (reg.compiler-reg-var-word (ir.ir-type-pack word))))
     (width
       "opt-switch-type-tag"
       (opt.opt-switch-type-tag (& elem))
@@ -32894,8 +32896,10 @@ tailcall pos_other() : i64"))]
       (opt.opt-copy-call-elem-width (& word)))
     (same
       "allocator scalar"
-      (reg.compiler-reg-scalar-type? (& elem))
-      (reg.compiler-reg-scalar-type? (& word)))))
+      (reg.compiler-reg-word-scalar?
+        (reg.compiler-reg-var-word (ir.ir-type-pack elem)))
+      (reg.compiler-reg-word-scalar?
+        (reg.compiler-reg-var-word (ir.ir-type-pack word))))))
 
 (test
   opt-verify-address-taken-storage
