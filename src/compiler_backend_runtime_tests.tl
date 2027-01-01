@@ -651,9 +651,9 @@
       (test.assert-true
         (and
           (= (string.string-length (& linux-ordinary-alloc)) 6474)
-          (= (hash.string-key (& linux-ordinary-alloc)) 128309362)
+          (= (hash.string-key (& linux-ordinary-alloc)) 1655171476)
           (= (string.string-length (& linux-profile-ordinary-alloc)) 13199)
-          (= (hash.string-key (& linux-profile-ordinary-alloc)) 520882780)
+          (= (hash.string-key (& linux-profile-ordinary-alloc)) 902950819)
           (= (string.string-length (& windows-ordinary-alloc)) 13047)
           (= (hash.string-key (& windows-ordinary-alloc)) 1669828630)
           (= (string.string-length (& windows-profile-ordinary-alloc)) 21331)
@@ -785,7 +785,7 @@
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& linux-full-functions)
-          ".L_tl_arena_mmap:\n    movl $3, %edx\n    movl $0x22, %r10d\n    movq $-1, %r8\n    xorl %r9d, %r9d\n    movl $9, %eax\n    syscall")
+          ".L_tl_arena_mmap:\n    xorl %edi, %edi\n    movl $3, %edx\n    movl $0x22, %r10d\n    movq $-1, %r8\n    xorl %r9d, %r9d\n    movl $9, %eax\n    syscall")
         "Linux arena mmap passes fd -1")
       (test.assert-true
         (compiler-backend-runtime-test-contains?

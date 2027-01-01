@@ -242,6 +242,7 @@ tl_alloc:
     ja .L_tl_arena_map_round
     movl $0x4000000, %esi
 .L_tl_arena_mmap:
+    xorl %edi, %edi
     movl $3, %edx
     movl $0x22, %r10d
     movq $-1, %r8
@@ -304,7 +305,6 @@ tl_alloc:
 .L_tl_arena_map_grow:
     movl $0x4000000, %eax
     subq %rdi, %rcx
-    xorl %edi, %edi
     cmpq $0x2000000, %rcx
     jae .L_tl_arena_map_len
     leaq (%rcx,%rcx), %rax

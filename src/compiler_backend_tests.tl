@@ -17650,7 +17650,7 @@ entry:
       "tl_arena_make_atomic:\n"
       "    movq %fs:tl_current_arena@tpoff, %r8\n"
       ".L_tl_arena_map_chunk:\n    movq 8(%rdi), %rcx\n    testq %rcx, %rcx\n    jnz .L_tl_arena_map_grow\n    cmpq $0x4000000, %rsi\n    ja .L_tl_arena_map_round\n    movl $0x4000000, %esi\n"
-      ".L_tl_arena_map_grow:\n    movl $0x4000000, %eax\n    subq %rdi, %rcx\n    xorl %edi, %edi\n    cmpq $0x2000000, %rcx\n    jae .L_tl_arena_map_len\n    leaq (%rcx,%rcx), %rax\n"
+      ".L_tl_arena_map_grow:\n    movl $0x4000000, %eax\n    subq %rdi, %rcx\n    cmpq $0x2000000, %rcx\n    jae .L_tl_arena_map_len\n    leaq (%rcx,%rcx), %rax\n"
       ".L_tl_arena_map_len:\n    cmpq %rax, %rsi\n    cmovbq %rax, %rsi\n    jbe .L_tl_arena_mmap\n.L_tl_arena_map_round:\n    addq $4095, %rsi\n    jc .L_tl_alloc_abort\n    andq $-4096, %rsi\n    jmp .L_tl_arena_mmap\n"
       "    leaq 64(%r11), %rsi\n    addq %rdi, %rsi\n"
       "    popq %rdx\n    movq %fs:tl_current_arena@tpoff, %r8\n    leaq (%rax,%rsi), %rcx\n"
