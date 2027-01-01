@@ -77805,11 +77805,11 @@
               env
               (tc-context-expr-get ctx func-id)
               message)]
-          (match result
+          (match (& result)
             [(Ok ty)
-              (tc-body-type-fact-record! (tc-context-body-state ctx) func-id ty)
-              (Ok ty)]
-            [(Err unbound) (tc-ctfe-helper-callee ctx env func-id unbound)]))
+              (tc-body-type-fact-record! (tc-context-body-state ctx) func-id ty)]
+            [(Err _) unit])
+          result)
         (tc-ctfe-helper-callee ctx env func-id message))]))
 
 ;; Only compile-time helpers may supply a missing callee in a checked body.
@@ -129015,71 +129015,118 @@
     head))
 
 ;; The key of operand EXPR-ID's value. Unless it is a literal, the operand is
-;; checked in the caller's scope ENV and evaluated from the facts that check
-;; recorded, so its integer widths and call targets are the program's own. WANT
-;; is the parameter's type, resolved where the macro is defined; a syntax
-;; operand has none. A typed operand must also pass capture's own check, which
-;; a reused module skips. An error raised by the evaluation comes first: it may
-;; be the author's `comptime-error`.
+;; evaluated from the facts of a check in the caller's scope ENV, so its integer
+;; widths and call targets are the program's own. WANT is the parameter's type,
+;; resolved where the macro is defined; a syntax operand has none. A typed
+;; operand must also pass capture's own check, which a reused module skips. An
+;; error raised by the evaluation comes first: it may be the author's
+;; `comptime-error`.
+;;
+;; OPERANDS gets the operand the macro receives: a literal or syntax operand as
+;; written, and another typed one as its value, which means the same in the
+;; macro's output as here.
 (define (macro-identity-key-value
   [ctx : TcContext]
   [env : TcTypeEnv]
   [want : ast.AstMaybeType]
   [expr-id : i64]
+  [operands : (&mut operands ast.AstExprList)]
   [fuel : i64]) : spec.ResultGenKey
-  (match (match (ast.ast-expr-segment-bases-get-unspanned
-    (tc-context-expr-bases ctx)
-    expr-id)
-    [(Literal _)
-      (ctfe_support.compiler-ctfe-eval-id expr-id (& (tc-ctfe-env ctx)) fuel)]
-    [_
+  (let
+    [literal? : bool
+      (match (ast.ast-expr-segment-bases-get-unspanned
+        (tc-context-expr-bases ctx)
+        expr-id)
+        [(Literal _) true]
+        [_ false])]
+    [check : TcCtfeCheck (TcCtfeCheck (I64) 0 (No) 0 "")]
+    (unless
+      literal?
       (let
         [kinds : i64 0]
         [state : TcMacroState (tc-context-macro-state ctx)]
         [journal-mark : i64 (tc-dotted-macro-journal-start! state)]
         [observer : TcSemanticObserver (tc-discarding-errors-enter! ctx env)]
-        [check : TcCtfeCheck
+        (set!
+          check
           (match (tc-ctfe-comptime-run ctx env expr-id want (&mut kinds))
             [(Ok ty) (TcCtfeCheck ty kinds (Some ty) 0 "")]
-            [(Err message) (TcCtfeCheck (I64) 0 (No) 0 message)])]
+            [(Err message) (TcCtfeCheck (I64) 0 (No) 0 message)]))
         (tc-discarding-errors-exit! ctx env observer)
         (tc-dotted-macro-journal-restore-to! state journal-mark)
-        (tc-context-publish-newer-pools! ctx)
-        (let
-          [typed? : bool
-            (match check.ty
-              [(Some _) true]
-              [(No) false])]
-          [result (tc-ctfe-comptime-eval-check ctx expr-id want check fuel)]
-          [raised? : bool
-            (match (& result)
-              [(Err _) typed?]
-              [_ false])]
-          (match want
-            [(Some ty)
-              (unless
-                raised?
-                (try
-                  (macro-check-operand-with-resolved
-                    ctx
-                    env
-                    (& ty)
+        (tc-context-publish-newer-pools! ctx)))
+    (let
+      [typed? : bool
+        (match check.ty
+          [(Some _) true]
+          [(No) false])]
+      [result
+        (if literal?
+          (ctfe_support.compiler-ctfe-eval-id
+            expr-id
+            (& (tc-ctfe-env ctx))
+            fuel)
+          (tc-ctfe-comptime-eval-check ctx expr-id want check fuel))]
+      [raised? : bool
+        (match (& result)
+          [(Err _) typed?]
+          [_ false])]
+      (match want
+        [(Some ty)
+          (unless
+            raised?
+            (try
+              (macro-check-operand-with-resolved ctx env (& ty) expr-id false)))]
+        [(No) unit])
+      (match result
+        [(Ok value next-fuel)
+          (let
+            [key : String
+              (match (& value)
+                [(String text _) (spec.spec-string-key text)]
+                [(I64 n) (str_cat.str-cat "i64:" (string.int->string n))]
+                [_
+                  (return
+                    (Err
+                      (macro-operand-diag-box
+                        (tc-context-pools-ref (& ctx))
+                        expr-id
+                        "typecheck: Module macro identity key expression must evaluate to String or i64")))])]
+            (ast.ast-expr-list-push
+              operands
+              (match want
+                [(Some ty)
+                  (if literal?
                     expr-id
-                    false)))]
-            [(No) unit])
-          result))])
-    [(Ok value next-fuel)
+                    (macro-value-operand ctx (& value) (& ty) expr-id))]
+                [(No) expr-id]))
+            (Ok key next-fuel))]
+        [(Err diag) (Err diag)]))))
+
+;; The computed VALUE as syntax at operand EXPR-ID's place in the source. An
+;; integer literal takes its type from its place, so an `ann` keeps type TY.
+(define (macro-value-operand
+  [ctx : TcContext]
+  [value : (& ctfe_support.CompilerCtfeValue)]
+  [ty : (& ast.AstType)]
+  [expr-id : i64]) : i64
+  (let
+    [literal : i64
+      (tc-context-expr-push-cell-addresses
+        (tc-context-expr-cell-address-live ctx)
+        (tc-context-type-cell-address-live ctx)
+        (Literal (ctfe_support.ctfe-value-to-literal-for-type value ty)))]
+    [typed : i64
       (match value
-        [(String text _) (Ok (spec.spec-string-key (& text)) next-fuel)]
-        [(Name text _) (Ok (spec.spec-string-key (& text)) next-fuel)]
-        [(I64 n) (Ok (str_cat.str-cat "i64:" (string.int->string n)) next-fuel)]
-        [_
-          (Err
-            (macro-operand-diag-box
-              (tc-context-pools-ref (& ctx))
-              expr-id
-              "typecheck: Module macro identity key expression must evaluate to String or i64"))])]
-    [(Err diag) (Err diag)]))
+        [(I64 _)
+          (ast.ast-expr-ann-with-pools (tc-context-pools ctx) literal ty)]
+        [_ literal])]
+    (match (tc-expr-id-maybe-span-with-pools
+      (tc-context-pools-ref (& ctx))
+      expr-id)
+      [(Some span)
+        (ast.ast-expr-source-view-with-pools (tc-context-pools ctx) typed span)]
+      [(No) typed])))
 
 ;; A cons cell's key is `cons:<n>:`, its head's key (n bytes) and then its
 ;; tail's key. The head's length prefix makes the encoding injective without
@@ -129192,29 +129239,69 @@
     [(No) true]
     [(Some _) false]))
 
+;; Whether operand EXPR-ID is a plain name without a binding in ENV. It has no
+;; value, and one lookup costs less than the failed checks that would say so.
+(define (macro-identity-unbound-name?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr-id : i64]) : bool
+  (match (ast.ast-expr-segment-bases-get-unspanned
+    (tc-context-expr-bases ctx)
+    expr-id)
+    [(Var raw-name)
+      (let
+        [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
+        (if (tc-source-dotted-name? ctx name)
+          false
+          (let
+            [state : TcMacroState (tc-context-macro-state ctx)]
+            [journal-mark : i64 (tc-dotted-macro-journal-start! state)]
+            [observer : TcSemanticObserver
+              (tc-discarding-errors-enter! ctx env)]
+            [unbound? : bool
+              (match (tc-var-binding-after-local-field-check-mode
+                ctx
+                env
+                name
+                false)
+                [(ResultTcBinding.Err _) true]
+                [_ false])]
+            (tc-discarding-errors-exit! ctx env observer)
+            (tc-dotted-macro-journal-restore-to! state journal-mark)
+            unbound?)))]
+    [_ false]))
+
 (define (macro-identity-key-param-expr
   [ctx : TcContext]
   [want : ast.AstMaybeType]
   [expr-id : i64]
   [env : TcTypeEnv]
+  [operands : (&mut operands ast.AstExprList)]
   [fuel : i64]
   [call-expr : (& ast.AstExpr)]) : spec.ResultGenKey
-  (match (macro-identity-key-value ctx env want expr-id fuel)
-    [(Ok key next-fuel) (Ok key next-fuel)]
-    [(Err diag)
+  (unless
+    (and
       (match want
-        [(Some _) (Err diag)]
-        [(No)
-          (let
-            [sexpr-owner : MacroSexprOwner
-              (macro-sexpr-owner-with-pools
-                (tc-context-pools ctx)
-                (tc-context-structural-session ctx))]
-            (macro-identity-key-syntax-expr
-              (& sexpr-owner)
-              (tc-context-expr-get ctx expr-id)
-              call-expr
-              fuel))])]))
+        [(No) true]
+        [(Some _) false])
+      (macro-identity-unbound-name? ctx env expr-id))
+    (match (macro-identity-key-value ctx env want expr-id operands fuel)
+      [(Ok key next-fuel) (return (Ok key next-fuel))]
+      [(Err diag)
+        (match want
+          [(Some _) (return (Err diag))]
+          [(No) unit])]))
+  (ast.ast-expr-list-push operands expr-id)
+  (let
+    [sexpr-owner : MacroSexprOwner
+      (macro-sexpr-owner-with-pools
+        (tc-context-pools ctx)
+        (tc-context-structural-session ctx))]
+    (macro-identity-key-syntax-expr
+      (& sexpr-owner)
+      (tc-context-expr-get ctx expr-id)
+      call-expr
+      fuel)))
 
 (define (macro-identity-key-param-exprs-at
   [ctx : TcContext]
@@ -129223,6 +129310,7 @@
   [index : i64]
   [end : i64]
   [env : TcTypeEnv]
+  [operands : (&mut operands ast.AstExprList)]
   [fuel : i64]
   [call-expr : (& ast.AstExpr)]) : spec.ResultGenKey
   (if (>= index end)
@@ -129232,6 +129320,7 @@
       want
       (ast.ast-expr-list-get exprs index 0)
       env
+      operands
       fuel
       call-expr)
       [(Ok head-key head-fuel)
@@ -129242,6 +129331,7 @@
           (+ index 1)
           end
           env
+          operands
           head-fuel
           call-expr)
           [(Ok tail tail-fuel)
@@ -129301,6 +129391,7 @@
   [type-kinds : ast.AstMacroTypeKindList]
   [head-id : i64]
   [env : TcTypeEnv]
+  [operands : (&mut operands ast.AstExprList)]
   [fuel : i64]
   [call-expr : (& ast.AstExpr)]) : spec.ResultGenKey
   (cond
@@ -129317,6 +129408,7 @@
               param-name
               (& type-kinds)
               head-id))]
+        (ast.ast-expr-list-push operands head-id)
         (Ok
           (str_cat.str-cat
             "type_"
@@ -129333,6 +129425,7 @@
         fallback-module-id
         head-id)
         [(Ok module _)
+          (ast.ast-expr-list-push operands head-id)
           (Ok
             (str_cat.str-cat "module_" (spec.spec-string-key (& module)))
             fuel)]
@@ -129347,6 +129440,7 @@
           ty)
         head-id
         env
+        operands
         fuel
         call-expr)]))
 
@@ -129385,6 +129479,7 @@
   [param-index : i64]
   [arg-index : i64]
   [env : TcTypeEnv]
+  [operands : (&mut operands ast.AstExprList)]
   [fuel : i64]
   [call-expr : (& ast.AstExpr)]) : spec.ResultGenKey
   (let
@@ -129428,6 +129523,7 @@
                     ai
                     args.len
                     env
+                    operands
                     cur-fuel
                     call-expr)
                     [(Ok part next-fuel)
@@ -129460,6 +129556,7 @@
                     ai
                     next-ai
                     env
+                    operands
                     cur-fuel
                     call-expr)
                     [(Ok head-key head-fuel)
@@ -129500,6 +129597,7 @@
                   type-kinds
                   head-id
                   env
+                  operands
                   cur-fuel
                   call-expr)
                   [(Ok head-key head-fuel)
@@ -129532,6 +129630,8 @@
   [params : (& ast.AstMacroParamList)]
   [args : (& ast.AstExprList)]
   [env : TcTypeEnv]
+  [is-module : bool]
+  [operands : (&mut operands ast.AstExprList)]
   [call-expr : (& ast.AstExpr)]) : spec.ResultGenKey
   (match (macro-identity-key-params-at
     ctx
@@ -129548,13 +129648,76 @@
     0
     0
     env
+    operands
     (tc-context-comptime-fuel ctx)
     call-expr)
     [(Ok arg-key fuel)
       (Ok
-        (str_cat.str-cat definition-module ":" macro-name "(" arg-key ")")
+        (str_cat.str-cat
+          definition-module
+          ":"
+          macro-name
+          "("
+          arg-key
+          ")"
+          (if is-module
+            (macro-computed-operands-key ctx args operands)
+            ""))
         fuel)]
     [(Err diag) (Err diag)]))
+
+;; Which of ARGS are computed integers in OPERANDS. A module that exists already
+;; is reused by its identity alone, and the same integer written as a literal is
+;; other syntax; a Decls macro's output is always compared.
+(define (macro-computed-operands-key
+  [ctx : TcContext]
+  [args : (& ast.AstExprList)]
+  [operands : (& ast.AstExprList)]) : String
+  (let
+    [out : String ""]
+    (for [index (iterator.range 0 operands.len)]
+      (let
+        [operand : i64 (ast.ast-expr-list-get operands index 0)]
+        (when
+          (and
+            (!= operand (ast.ast-expr-list-get args index 0))
+            (match (ast.ast-expr-segment-bases-get-unspanned
+              (tc-context-expr-bases ctx)
+              operand)
+              [(Ann _ _) true]
+              [_ false]))
+          (let
+            [separator : String
+              (if (= (string.string-length (& out)) 0)
+                ", computed operand "
+                " ")]
+            (set!
+              out
+              (str_cat.str-cat out separator (string.int->string (+ index 1))))))))
+    out))
+
+;; Whether another call passed IDENTITY's values, with an integer written as a
+;; literal in one of the two calls and computed in the other.
+(define (macro-identity-written-otherwise?
+  [state : TcMacroState]
+  [identity : (& str)]) : bool
+  (let
+    [data : TcMacroIdentityStateData (tc-macro-identity-state-data state)]
+    [end : i64 (string.string-length identity)]
+    (while (and (> end 0) (!= (string.string-ref identity (- end 1)) ')'))
+      (set! end (- end 1)))
+    (for [index (iterator.range 0 data.count)]
+      (let
+        [other (& (array-ref data.keys index))]
+        (when
+          (and
+            (not (string.eq other identity))
+            (tc-string-prefix? other (string.substring identity 0 end)))
+          (return true))))
+    false))
+
+(define (macro-operand-form-note) : String
+  "if an integer operand is a literal in one call and computed in the other, write it the same way in both")
 
 (define (macro-decls-generated-key [identity : (& str)]) : String
   (str_cat.str-cat "decls:" (string.copy identity)))
@@ -130456,10 +130619,25 @@
       [else
         (SpliceAdmissionError
           (let
-            [diag : cdiag.CompilerDiagnostic
+            [integer? : bool
+              (let
+                [found? : bool false]
+                (for [start
+                  (iterator.range 0 (- (string.string-length identity) 3))]
+                  (when
+                    (string.eq (string.substring identity start 4) "i64:")
+                    (set! found? true)))
+                found?)]
+            [conflict : cdiag.CompilerDiagnostic
               (spec.gen-incompatible-diag
                 (macro-generated-decls-splice-first-item wrapped)
                 (macro-decls-generated-key identity))]
+            [diag : cdiag.CompilerDiagnostic
+              (if integer?
+                (cdiag.compiler-diagnostic-with-note
+                  conflict
+                  (macro-operand-form-note))
+                conflict)]
             [located : cdiag.CompilerDiagnostic
               (tc-expr-id-diag
                 pools
@@ -152641,6 +152819,8 @@
                               params
                               expanded-args
                               global-env
+                              true
+                              (&mut (ast.ast-expr-list-with-capacity args.len))
                               call-expr)
                               [(Ok identity _)
                                 (macro-find-generated-identity-module-in
@@ -152884,13 +153064,14 @@
         (str_cat.str-cat "import " (ast.ast-nominal-name-id-display alias)))]))
 
 (define (macro-module-conflict
+  [ctx : TcContext]
   [call-expr : (& ast.AstExpr)]
   [identity : (& str)]
   [module : (& str)]
   [name-id : i64]
   [place : (& str)]) : ResultMacroDeclExpansion
-  (Err
-    (box
+  (let
+    [diag : cdiag.CompilerDiagnostic
       (cdiag.compiler-diagnostic-with-note
         (ctfe_support.ctfe-diagnostic-at-expr
           (MacroOutput)
@@ -152906,7 +153087,14 @@
             (str_cat.str-cat "module `"))
           module
           "` differs from "
-          place)))))
+          place))]
+    (Err
+      (box
+        (if (macro-identity-written-otherwise?
+          (tc-context-macro-state ctx)
+          identity)
+          (cdiag.compiler-diagnostic-with-note diag (macro-operand-form-note))
+          diag)))))
 
 (define (macro-generated-place [place-id : i64] [line : i64]) : String
   (if (< line 0)
@@ -152960,6 +153148,7 @@
             [else
               (return
                 (macro-module-conflict
+                  ctx
                   call-expr
                   identity
                   (& module)
@@ -152993,6 +153182,7 @@
               (!= content digest)
               (return
                 (macro-module-conflict
+                  ctx
                   call-expr
                   identity
                   (& module)
@@ -153002,6 +153192,7 @@
               (and added? present? (not hydrated?))
               (return
                 (macro-module-conflict
+                  ctx
                   call-expr
                   identity
                   (& module)
@@ -153012,6 +153203,7 @@
               (and hydrated? present?)
               (return
                 (macro-module-conflict
+                  ctx
                   call-expr
                   identity
                   (& module)
@@ -153059,6 +153251,7 @@
       (and hydrated? shared? (>= new-flat-import 0))
       (return
         (macro-module-conflict
+          ctx
           call-expr
           identity
           (& module)
@@ -153589,6 +153782,8 @@
                           (macro-decl-module-display definition-module)]
                         [macro-display : String
                           (macro-decl-name-display macro-name definition-module)]
+                        [operands : ast.AstExprList
+                          (ast.ast-expr-list-with-capacity expanded-args.len)]
                         (match (macro-module-identity
                           call-ctx
                           orig-decls
@@ -153599,6 +153794,8 @@
                           params
                           expanded-args
                           global-env
+                          is-module
+                          (&mut operands)
                           call-expr)
                           [(Ok identity _)
                             (when
@@ -153711,7 +153908,7 @@
                                     ret
                                     body
                                     0
-                                    expanded-args
+                                    operands
                                     bare-call-id
                                     call-expr)]
                                 (tc-unused-unsafe-probe! call-ctx pm -1)

@@ -4,7 +4,7 @@
     (define (answer) : i64
       ,n)))
 
-(import (emit 128) as first)
+(import (emit (+ 64 64)) as first)
 (import (emit
   (cast
     (match 0

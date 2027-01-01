@@ -1,3 +1,5 @@
+;; One value, but other syntax in the output: the literal takes its type from
+;; its place and the computed operand keeps the parameter's.
 (defmacro (emit [n : u8]) : Module
   `(begin
     (module demo.generated)
