@@ -50786,42 +50786,6 @@
             (Some (I64))
             (lower-spmd-var-expr pools start-name-id)))))))
 
-;; Lower the reduction as a scalar loop with a gang loop in front of it. The accumulator,
-;; or -1 if the vectorizer does not cover the loop; STATE then stands where it stood.
-(define (lower-reduce-gangs!
-  [binding : LowerSpmdForeachBinding]
-  [state : LowerState]
-  [op : ast.AstReduceOp]
-  [index : (& index str)]
-  [index-ty : ast.AstType]
-  [ty : ast.AstType]
-  [start-id : i64]
-  [end-id : i64]
-  [init-id : i64]
-  [value-id : i64]) : i64
-  (when (deref (lower-state-box state)).terminated? (return -1))
-  (let
-    [mark : LowerStateMark (lower-state-mark state)]
-    (match (lower-spmd-range binding.scope state (& ty) start-id end-id init-id)
-      [(Ok range)
-        (let
-          [acc : i64 (lower-spmd-hold-value state range.init (& ty))]
-          [value : i64 (lower-fresh-var-id state)]
-          (when
-            (lower-foreach-gangs!
-              binding
-              state
-              index
-              index-ty
-              range.start
-              range.end
-              value-id
-              (Some (vectorize.Fold op acc value ty)))
-            (return acc)))]
-      [(Err _) unit])
-    (lower-state-rewind! state mark)
-    -1))
-
 ;; A reduction runs in gangs if the vectorizer covers its value, and else in the scalar
 ;; loop that is also the tail of the gangs. Both fold the value into one accumulator.
 (define (lower-spmd-reduce
@@ -50849,25 +50813,36 @@
         [acc-ty : ast.AstType (tc_core.tc-type-without-regions value-ty)]
         [simd? : bool (lower-mode-simd? (lower-state-mode state))]
         [scope : LowerSpmdScope (LowerSpmdScope ctx env type-env)]
+        [binding : LowerSpmdForeachBinding
+          (LowerSpmdForeachBinding scope index-id)]
+        [range
+          (try
+            (lower-spmd-range scope state (& acc-ty) start-id end-id init-id))]
+        [acc : i64 (lower-spmd-hold-value range.state range.init (& acc-ty))]
+        [fold : vectorize.MaybeFold
+          (Some
+            (vectorize.Fold
+              op
+              acc
+              (lower-fresh-var-id range.state)
+              (deref (& acc-ty))))]
         [lanes : i64 1]
         (when
           simd?
+          (when
+            (lower-foreach-gangs!
+              binding
+              range.state
+              index
+              index-ty
+              range.start
+              range.end
+              value-id
+              fold)
+            (return (Ok (Expr range.state (Var acc) acc-ty))))
           (let
-            [acc : i64
-              (lower-reduce-gangs!
-                (LowerSpmdForeachBinding scope index-id)
-                state
-                op
-                index
-                index-ty
-                (deref (& acc-ty))
-                start-id
-                end-id
-                init-id
-                value-id)]
             [log : LowerSpmdAccessLog
-              (lower-spmd-access-log (& scope) state index value-id)]
-            (when (>= acc 0) (return (Ok (Expr state (Var acc) acc-ty))))
+              (lower-spmd-access-log (& scope) range.state index value-id)]
             (when
               (>= log.computed-broadcast 0)
               (return
@@ -50887,28 +50862,24 @@
                     (lower-state-mode state)
                     (& acc-ty))]
                 (when (> own 0) (set! lanes own))))))
-        (lower-spmd-select! state (CompilerFallback) (ReductionValueShape) 1)
-        (let
-          [range
-            (try
-              (lower-spmd-range scope state (& acc-ty) start-id end-id init-id))]
-          [acc : i64 (lower-spmd-hold-value range.state range.init (& acc-ty))]
-          [value-var : i64 (lower-fresh-var-id range.state)]
-          (match (try
-            (lower-scalar-foreach-loop
-              (LowerSpmdForeachBinding scope index-id)
-              range.state
-              index
-              index-ty
-              range.start
-              range.end
-              lanes
-              value-id
-              false
-              (&
-                (vectorize.MaybeFold.Some
-                  (vectorize.Fold op acc value-var (deref (& acc-ty)))))))
-            [(Expr s _ _) (Ok (Expr s (Var acc) acc-ty))])))]
+        (lower-spmd-select!
+          range.state
+          (CompilerFallback)
+          (ReductionValueShape)
+          1)
+        (match (try
+          (lower-scalar-foreach-loop
+            binding
+            range.state
+            index
+            index-ty
+            range.start
+            range.end
+            lanes
+            value-id
+            false
+            (& fold)))
+          [(Expr s _ _) (Ok (Expr s (Var acc) acc-ty))]))]
     [(Err message) (Err (lower-err-at-id (& ctx) value-id message))]))
 
 (define (lower-spmd-scan-scaffold
