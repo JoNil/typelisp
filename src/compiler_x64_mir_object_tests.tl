@@ -610,7 +610,7 @@ entry_fn:
           (be_state.compiler-backend-state-set-closed-link! bs-mir true))
         (let
           [mir-out
-            (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+            (match (test_support.emit-program-mir-object
               bs-mir
               pools
               prog
@@ -4224,7 +4224,7 @@ sib_empty_base:
             (ci.intern-compat-state-capture-active))]
         (be_state.compiler-backend-state-set-opt-level! bs 2)
         (be_state.compiler-backend-state-set-scalar-registers-enabled! bs true)
-        (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+        (match (test_support.emit-program-mir-object
           bs
           pools
           prog
@@ -4447,7 +4447,7 @@ sib_empty_base:
                   true)
                 (let
                   [ou
-                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                    (match (test_support.emit-program-mir-object
                       bs
                       pools
                       prog

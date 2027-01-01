@@ -869,7 +869,7 @@
                 (be_state.compiler-backend-state-set-closed-link! bs-mir true)
                 (let
                   [mir-out
-                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                    (match (test_support.emit-program-mir-object
                       bs-mir
                       pools
                       opt-prog
@@ -974,7 +974,7 @@
               fn-sec)
             (let
               [win-out
-                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                (match (test_support.emit-program-mir-object
                   bs-win
                   pools
                   prog
@@ -1076,7 +1076,7 @@
               (be_state.compiler-backend-state-set-closed-link! bs-mir true)
               (let
                 [mir-out
-                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  (match (test_support.emit-program-mir-object
                     bs-mir
                     pools
                     opt-prog
@@ -1374,7 +1374,7 @@
             (ir.compiler-ir-extern-seq-empty)
             (ir.CompilerIrReturnStorageAuthority.None))]
         [mir-out
-          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+          (match (test_support.emit-program-mir-object
             bs-mir
             pools
             prog
@@ -1389,9 +1389,9 @@
         [assembled
           (unwrap-object (mir_obj.mir-object-unit-assemble (& mir-out) false))]
         (test.assert-i64-eq
-          mir-out.fn-units.len
-          10
-          "all 3 leaf IR functions plus main, the entry, two memory helpers and three thread functions must emit via MIR")
+          (test_support.functions-beside-runtime-module (& mir-out))
+          11
+          "all 3 leaf IR functions plus main, the entry, three memory helpers and three thread functions must emit via MIR")
         (let
           [_mk (fs.mkdir-status "target")]
           [_mk2 (fs.mkdir-status "target/exp")]
@@ -1590,7 +1590,7 @@
               (be_state.compiler-backend-state-set-closed-link! bs-mir true)
               (let
                 [mir-lin
-                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  (match (test_support.emit-program-mir-object
                     bs-mir
                     pools
                     opt-prog
@@ -1602,7 +1602,8 @@
                     ps)
                     [(Ok u) u]
                     [(Err _) (io.panic "linux mir folding emit failed")])]
-                [fn-cnt mir-lin.fn-units.len]
+                [fn-cnt
+                  (test_support.functions-beside-runtime-module (& mir-lin))]
                 [obj-lin
                   (unwrap-object
                     (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
@@ -1656,7 +1657,7 @@
               (be_state.compiler-backend-state-set-opt-level! bs-win 2)
               (let
                 [mir-win
-                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  (match (test_support.emit-program-mir-object
                     bs-win
                     pools
                     opt-prog
@@ -1778,7 +1779,7 @@
                     opt-lvl)
                   (let
                     [mir-lin
-                      (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                      (match (test_support.emit-program-mir-object
                         bs-mir
                         pools
                         opt-prog
@@ -1790,18 +1791,19 @@
                         ps)
                         [(Ok u) u]
                         [(Err _) (io.panic "linux mir framed emit failed")])]
-                    [fn-cnt mir-lin.fn-units.len]
+                    [fn-cnt
+                      (test_support.functions-beside-runtime-module (& mir-lin))]
                     [obj-mir
                       (unwrap-object
                         (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
                     (if (= opt-lvl 1)
                       (test.assert-true
                         (>= fn-cnt 14)
-                        "framed/calling/phi/alloc/tailcall/indirect functions plus main, the entry and two memory helpers must route through -O1 MIR")
+                        "framed/calling/phi/alloc/tailcall/indirect functions plus main, the entry and three memory helpers must route through -O1 MIR")
                       (test.assert-i64-eq
                         fn-cnt
-                        16
-                        "-O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, the program entry, two memory helpers and three thread functions through MIR"))
+                        17
+                        "-O2 routes the framed, indirect-call functions, the entry of `seven` as a value, main, the program entry, three memory helpers and three thread functions through MIR"))
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -1826,7 +1828,7 @@
                     opt-lvl)
                   (let
                     [mir-win
-                      (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                      (match (test_support.emit-program-mir-object
                         bs-win
                         pools
                         opt-prog
@@ -1954,7 +1956,7 @@
             (be_state.compiler-backend-state-set-opt-level! bs-mir opt-lvl)
             (let
               [u
-                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                (match (test_support.emit-program-mir-object
                   bs-mir
                   pools
                   opt-prog
@@ -2082,7 +2084,7 @@
         (ir.CompilerIrFunctionAbi.Ordinary)
         false))
     (be_state.compiler-backend-state-set-opt-level! state 1)
-    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+    (match (test_support.emit-program-mir-object
       state
       (ast.ast-node-pool-reader-context-current)
       (ir.CompilerIrProgram.Program
@@ -2132,9 +2134,9 @@
       [u (mixed-phi-object state target)]
       [asm (& u.legacy-asm)]
       (test.assert-i64-eq
-        u.fn-units.len
+        (test_support.functions-beside-runtime-module (& u))
         (if (= i 0)
-          8
+          9
           10)
         "typed function, main, the runtime's helpers, and the Linux entry and thread functions or the Win64 stack probe")
       (test.assert-true
@@ -2238,7 +2240,7 @@
               (be_state.compiler-backend-state-set-closed-link! st true)
               (let
                 [u
-                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  (match (test_support.emit-program-mir-object
                     st
                     pools
                     opt-prog
@@ -2334,7 +2336,7 @@
                   fn-sec)
                 (let
                   [u
-                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                    (match (test_support.emit-program-mir-object
                       st
                       pools
                       opt-prog
@@ -3096,7 +3098,7 @@
               [bytes : String
                 (let
                   [u
-                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                    (match (test_support.emit-program-mir-object
                       bst
                       pools
                       opt-prog
@@ -3576,7 +3578,7 @@
               (be_state.compiler-backend-state-set-opt-level! bst 1)
               (let
                 [u
-                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  (match (test_support.emit-program-mir-object
                     bst
                     pools
                     opt-prog
@@ -3659,7 +3661,7 @@
               (be_state.compiler-backend-state-set-opt-level! bst 1)
               (let
                 [u
-                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  (match (test_support.emit-program-mir-object
                     bst
                     pools
                     opt-prog
@@ -3701,7 +3703,7 @@
             (be_state.compiler-backend-state-set-opt-level! bst 1)
             (let
               [u
-                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                (match (test_support.emit-program-mir-object
                   bst
                   pools
                   opt-prog
@@ -4195,7 +4197,7 @@
               (be_state.compiler-backend-state-set-opt-level! bs-mir 1)
               (let
                 [u
-                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  (match (test_support.emit-program-mir-object
                     bs-mir
                     pools
                     opt-prog
@@ -4321,7 +4323,7 @@
             (ir.compiler-ir-extern-seq-empty)
             (ir.CompilerIrReturnStorageAuthority.None))]
         [u
-          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+          (match (test_support.emit-program-mir-object
             bs-mir
             pools
             prog
@@ -5159,7 +5161,7 @@
               (be_state.compiler-backend-state-set-closed-link! st true)
               (let
                 [u
-                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  (match (test_support.emit-program-mir-object
                     st
                     pools
                     opt-prog
@@ -5252,7 +5254,7 @@
             (be_state.compiler-backend-state-set-closed-link! st true)
             (let
               [u
-                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                (match (test_support.emit-program-mir-object
                   st
                   pools
                   opt-prog
@@ -6108,7 +6110,7 @@ entry:
     [prog (ir-text-program text true)]
     (be_state.compiler-backend-state-set-opt-level! st lvl)
     (be_state.compiler-backend-state-set-closed-link! st true)
-    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+    (match (test_support.emit-program-mir-object
       st
       (ast.ast-node-pool-reader-context-current)
       prog
@@ -6150,7 +6152,7 @@ entry:
     (be_state.compiler-backend-state-set-opt-level! st lvl)
     (be_state.compiler-backend-state-set-optimize-for-size! st (= lvl 3))
     (be_state.compiler-backend-state-set-closed-link! st closed?)
-    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+    (match (test_support.emit-program-mir-object
       st
       (ast.ast-node-pool-reader-context-current)
       prog
@@ -6176,7 +6178,7 @@ entry:
         (ci.intern-compat-state-capture-active))]
     [prog (ir-text-program text false)]
     (be_state.compiler-backend-state-set-opt-level! st lvl)
-    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+    (match (test_support.emit-program-mir-object
       st
       (ast.ast-node-pool-reader-context-current)
       prog
@@ -6337,7 +6339,7 @@ entry:
             (be_state.compiler-backend-state-set-closed-link! st true)
             (let
               [u
-                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                (match (test_support.emit-program-mir-object
                   st
                   (ast.ast-node-pool-reader-context-current)
                   opt-prog
@@ -14043,7 +14045,7 @@ entry:
     (be_state.compiler-backend-state-set-closed-link! st true)
     (link-run-object
       (&
-        (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+        (match (test_support.emit-program-mir-object
           st
           pools
           prog
@@ -15981,7 +15983,7 @@ entry:
           (be_state.compiler-backend-state-set-closed-link! bs-mir (!= k 1))
           (let
             [u
-              (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+              (match (test_support.emit-program-mir-object
                 bs-mir
                 pools
                 prog
@@ -17746,7 +17748,7 @@ bad:
             (be_state.compiler-backend-state-set-closed-link! st true)
             (let
               [u
-                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                (match (test_support.emit-program-mir-object
                   st
                   (ast.ast-node-pool-reader-context-current)
                   opt-prog
@@ -19219,7 +19221,7 @@ entry:
     (be_state.compiler-backend-state-set-shared-object-code-model! st true)
     (let
       [u
-        (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+        (match (test_support.emit-program-mir-object
           st
           (ast.ast-node-pool-reader-context-current)
           prog
@@ -20204,7 +20206,7 @@ entry:
                 true)
               (let
                 [u
-                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  (match (test_support.emit-program-mir-object
                     st
                     (ast.ast-node-pool-reader-context-current)
                     opt-prog
@@ -20324,7 +20326,7 @@ entry:
       (be_state.compiler-backend-state-set-shared-object-code-model! st true)
       (let
         [u
-          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+          (match (test_support.emit-program-mir-object
             st
             (ast.ast-node-pool-reader-context-current)
             prog
@@ -20388,7 +20390,7 @@ entry:
               (be_state.compiler-backend-state-set-opt-level! st 2)
               (let
                 [u
-                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  (match (test_support.emit-program-mir-object
                     st
                     (ast.ast-node-pool-reader-context-current)
                     opt-prog
@@ -20475,7 +20477,7 @@ entry:
     (be_state.compiler-backend-state-set-shared-object-code-model! st true)
     (let
       [u
-        (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+        (match (test_support.emit-program-mir-object
           st
           (ast.ast-node-pool-reader-context-current)
           prog
@@ -22086,7 +22088,7 @@ _tl_start:
                         true))
                     (let
                       [u
-                        (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                        (match (test_support.emit-program-mir-object
                           st
                           (ast.ast-node-pool-reader-context-current)
                           opt-prog
@@ -22617,7 +22619,7 @@ _tl_start:
             (be_state.compiler-backend-state-set-closed-link! st true)
             (let
               [u
-                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                (match (test_support.emit-program-mir-object
                   st
                   (ast.ast-node-pool-reader-context-current)
                   opt-prog
@@ -23146,7 +23148,7 @@ c392_exit:
         (ci.intern-compat-state-capture-active))]
     (be_state.compiler-backend-state-set-opt-level! st 0)
     (be_state.compiler-backend-state-set-closed-link! st true)
-    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+    (match (test_support.emit-program-mir-object
       st
       (ast.ast-node-pool-reader-context-current)
       (cell-splat-program 18)

@@ -11,20 +11,57 @@
 (import compiler_backend_runtime_windows as runtime_windows)
 (import compiler_backend_state as be_state)
 (import compiler_builtin_ids as cbi)
+(import compiler_driver_core)
 (import compiler_ir_types)
 (import compiler_lower)
+(import compiler_profile_state as profile_state)
 (import compiler_str_cat as str_cat)
 (import compiler_x64_mir_entry as mir_entry)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_print as mir_print)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.text_buf)
+
+;; A test that emits a Linux program without the driver needs the runtime module
+;; first. Compiling it leaves the caller's compiler state as it was.
+(define (need-runtime-module!) : unit
+  (compiler_driver_core.compiler-driver-prepare-runtime-module!))
+
+;; The MIR object of a whole program.
+(define (emit-program-mir-object
+  [backend-state : be_state.CompilerBackendState]
+  [pools : compiler_ast_types.AstNodePoolContext]
+  [program : compiler_ir_types.CompilerIrProgram]
+  [target : be_state.CompilerBackendTarget]
+  [mode : be_state.CompilerBackendMode]
+  [spans : compiler_ir_types.CompilerSourceSpans]
+  [emit-entry : bool]
+  [crt-entry : bool]
+  [profile-state : profile_state.CompilerProfileState]) : mir_obj.ResultMirObjectUnit
+  (need-runtime-module!)
+  (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+    backend-state
+    pools
+    program
+    target
+    mode
+    spans
+    emit-entry
+    crt-entry
+    profile-state))
 
 ;; The typed MIR functions of the Linux runtime, printed.
 (define (compiler-backend-test-linux-mir-runtime
   [features : (& runtime_common.CompilerBackendRuntimeFeatures)]) : String
+  (compiler-backend-test-linux-mir-runtime-for features false))
+
+(define (compiler-backend-test-linux-mir-runtime-for
+  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]
+  [shared-object? : bool]) : String
+  (need-runtime-module!)
   (let
     [sink (mir_obj.mir-data-sink-new false false)]
     (mir_entry.commit-linux-runtime!
@@ -32,6 +69,7 @@
       features
       false
       false
+      shared-object?
       false
       ".L_tl_null_arena")
     (mir_print.mir-object-unit-print-asm
@@ -48,8 +86,8 @@
     (mir_print.mir-object-unit-print-asm
       (& (mir_obj.mir-data-sink-finish sink (text_buf.empty))))))
 
-;; The functions of an executable's runtime: those that are text, then the typed
-;; ones, printed.
+;; The functions of an executable's runtime, printed: on Windows those that are
+;; text, then the typed ones.
 (define (compiler-backend-test-runtime-functions
   [windows? : bool]
   [features : (& runtime_common.CompilerBackendRuntimeFeatures)]) : String
@@ -59,16 +97,37 @@
         features
         true)
       (compiler-backend-test-windows-mir-runtime features))
-    (str_cat.str-cat
-      (runtime_linux.compiler-backend-runtime-functions-for-executable
-        features
-        false
-        false)
-      (compiler-backend-test-linux-mir-runtime features))))
+    (compiler-backend-test-linux-mir-runtime features)))
+
+;; Whether the runtime module defines `symbol`.
+(define (runtime-module-symbol? [symbol : (& str)]) : bool
+  (for [prefix
+    (array
+      ".L_rt_"
+      ".L_tl_alloc"
+      "tl_alloc"
+      "tl_arena_"
+      "tl_region_mark"
+      "tl_region_reset")]
+    (when (string.is-string-prefix-at symbol prefix 0) (return true)))
+  false)
+
+;; The functions of `object-unit` but for those of the runtime module.
+(define (functions-beside-runtime-module
+  [object-unit : (& mir_obj.MirObjectUnit)]) : i64
+  (let
+    [count : i64 0]
+    (for [f (iterator.range 0 object-unit.fn-units.len)]
+      (unless
+        (runtime-module-symbol?
+          (& (array-ref object-unit.fn-units.slots f).symbol))
+        (+= count 1)))
+    count))
 
 (define (compiler-backend-lower-source-for-target
   [src : String]
   [target : be_state.CompilerBackendTarget]) : compiler_lower.ResultCompilerLower
+  (need-runtime-module!)
   (when
     (compiler_lower.lower-resetting-entry-in-live-session?)
     (return
@@ -90,6 +149,7 @@
 (define (compiler-backend-lower-source-for-target-in-session
   [src : String]
   [target : be_state.CompilerBackendTarget]) : compiler_lower.ResultCompilerLower
+  (need-runtime-module!)
   (let
     [request : compiler_lower.CompilerLowerRequest
       (compiler_lower.compiler-lower-request
@@ -208,6 +268,7 @@
   [backend-state : be_state.CompilerBackendState]
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
   [externs : compiler_ir_types.CompilerIrExternSeq]) : be_state.ResultBackendRuntimePlan
+  (need-runtime-module!)
   (let
     [collections : be_state.CompilerBackendProgramCollections
       (be_state.compiler-backend-program-collections-new)]
@@ -373,6 +434,7 @@
   [features : (& runtime_common.CompilerBackendRuntimeFeatures)]
   [freestanding : bool]
   [member? : bool]) : String
+  (need-runtime-module!)
   (let
     [unit-out
       (compiler-backend-runtime-data-unit target features freestanding member?)]

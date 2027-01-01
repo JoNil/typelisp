@@ -1634,6 +1634,7 @@
     (and a-enabled b-disabled a-unchanged a-reused a-disabled b-enabled)))
 
 (define (compiler-driver-reader-context-smoke-main [level : i64]) : i64
+  (driver.compiler-driver-prepare-runtime-module!)
   (cbi.compiler-builtin-reset!)
   (cbi.compiler-builtin-initialize-for-parse!)
   (unless (compiler-driver-construction-arena-scope-ok?) (return 2))

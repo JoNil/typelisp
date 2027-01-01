@@ -175,7 +175,8 @@
           (test.assert-true
             (=
               (string.contains (& asm) (& anchor))
-              (!= (bit-and mask (shl 1 which)) 0))
+              ;; The arena module fills memory with leaf 4.
+              (or (= which 4) (!= (bit-and mask (shl 1 which)) 0)))
             "only selected runtime leaves are emitted"))))))
 
 (test

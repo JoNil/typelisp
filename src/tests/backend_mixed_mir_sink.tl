@@ -1,6 +1,6 @@
 (import compiler_ast_types as ast)
-(import compiler_backend as backend)
 (import compiler_backend_state as state)
+(import compiler_backend_test_support as test_support)
 (import compiler_builtin_ids as builtins)
 (import compiler_intern as intern)
 (import compiler_ir_text as irt)
@@ -41,7 +41,7 @@ entry:
         Ordinary
         false))
     (state.compiler-backend-state-set-opt-level! bs 1)
-    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+    (match (test_support.emit-program-mir-object
       bs
       (ast.ast-node-pool-reader-context-current)
       (Program
@@ -58,7 +58,7 @@ entry:
       [(Ok u)
         (test.assert-true
           (and
-            (= u.fn-units.len 8)
+            (= (test_support.functions-beside-runtime-module (& u)) 9)
             (string.eq (& (array-ref u.fn-units.slots 0).symbol) "_tl_start")
             (not (string.contains (& u.legacy-asm) "_tl_direct:"))
             (not (string.contains (& u.legacy-asm) "_tl_start:"))
