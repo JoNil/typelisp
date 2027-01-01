@@ -3990,7 +3990,6 @@
                       (let
                         [now : i64 (fresh-var! g)]
                         [same : i64 (fresh-var! g)]
-                        [at : i64 (fresh-var! g)]
                         [own : ir.CompilerIrValue
                           (lane-number! g (copy-value (& index)))]
                         [first : ir.CompilerIrValue

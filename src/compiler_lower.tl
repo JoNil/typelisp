@@ -67065,6 +67065,39 @@
         (return true)))
     false))
 
+;; Whether the expression ID shuffles lanes.
+(define (lower-lane-shuffles? [ctx : tc_core.TcContext] [id : i64]) : bool
+  (let
+    [expr : ast.AstExpr (lower-context-expr-get ctx id)]
+    [kids : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
+    (match (& expr)
+      [(SpmdShuffle _ _) (return true)]
+      [_ unit])
+    (for [i (iterator.range 0 kids.len)]
+      (when
+        (lower-lane-shuffles? ctx (ast.ast-expr-list-get (& kids) i 0))
+        (return true)))
+    false))
+
+;; How much of ROOM the expression ID leaves, at one for each expression in it, or less
+;; than 0.
+(define (lower-lane-room [ctx : tc_core.TcContext] [id : i64] [room : i64]) : i64
+  (let
+    [expr : ast.AstExpr (lower-context-expr-get ctx id)]
+    [kids : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
+    [left : i64 (- room 1)]
+    (for [i (iterator.range 0 kids.len)]
+      (when (< left 0) (return left))
+      (set!
+        left
+        (lower-lane-room ctx (ast.ast-expr-list-get (& kids) i 0) left)))
+    left))
+
+;; How large the expression of a local may be that a shuffled value takes in its place. One
+;; that reads another local twice doubles it.
+(define lower-lane-value-size : i64
+  64)
+
 ;; The names that LOCALS has with expressions, where a `let` then binds NAME.
 (define (lower-lane-locals-hide
   [ctx : tc_core.TcContext]
@@ -67167,6 +67200,9 @@
                           (and
                             (>= again 0)
                             (!= name index)
+                            (>=
+                              (lower-lane-room ctx again lower-lane-value-size)
+                              0)
                             (not
                               (lower-snapshot-writes-root?
                                 ctx
@@ -67234,13 +67270,15 @@
     [mode : CompilerLowerMode (lower-state-mode state)]
     [budget : i64 lower-snapshot-scan-budget]
     [body-id : i64
-      (lower-lane-values
-        (& binding.scope)
-        body-id
-        binding.index-id
-        (& (lower_i64_i64_map.with-capacity 8))
-        false
-        (&mut budget)
+      (if (lower-lane-shuffles? binding.scope.ctx body-id)
+        (lower-lane-values
+          (& binding.scope)
+          body-id
+          binding.index-id
+          (& (lower_i64_i64_map.with-capacity 8))
+          false
+          (&mut budget)
+          body-id)
         body-id)]
     [log : LowerSpmdAccessLog
       (lower-spmd-access-log (& binding.scope) state index body-id)]
