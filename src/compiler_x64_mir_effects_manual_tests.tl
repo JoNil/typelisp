@@ -3,8 +3,6 @@
 ;; Intel manual (volume 2, "Instruction Operand Encoding" and "Flags Affected")
 ;; says of each opcode in them. Neither MIR's opcodes nor the rows of the vector
 ;; form table are.
-(import compiler_backend_program_data as be_data)
-(import compiler_diagnostic as cdiag)
 (import compiler_linux_asm_layout as asm)
 (import compiler_linux_asm_reader as reader)
 (import compiler_linux_asm_symbols as sym)
@@ -19,7 +17,6 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
-(import stdlib.text_buf)
 (import stdlib.vector as vec)
 (import (vec.vector String core) as strings)
 (import (vec.vector i64 core) as ints)
@@ -1047,9 +1044,8 @@
       [(Err reason) (test.assert-string-eq reason "" "emit")])
     (image-facts (&mut image))))
 
-;; What the text printed for `ins` assembles to, for a shared object after the
-;; pass that changes how it finds `sym` and the arena variable.
-(define (text-facts [ins : (& mo.MirInstr)] [coff? : bool] [shared? : bool]) : Facts
+;; What the text printed for `ins` assembles to.
+(define (text-facts [ins : (& mo.MirInstr)] [coff? : bool]) : Facts
   (let
     [text : String
       (str_cat.str-cat
@@ -1060,16 +1056,6 @@
       (if coff?
         (reader.new-windows-reader)
         (reader.new-reader))]
-    (when
-      shared?
-      (match (be_data.compiler-backend-shared-object-assembly
-        (string.copy (& text)))
-        [(Ok out) (set! text (text_buf.render out))]
-        [(Err diag)
-          (test.assert-string-eq
-            (cdiag.compiler-diagnostic-message (& (deref diag)))
-            ""
-            "shared object")]))
     (match (reader.parse-final! (&mut source) (& text))
       [(Ok _) unit]
       [(Err reason) (test.assert-string-eq reason "" "assemble")])
@@ -1135,30 +1121,37 @@
                   (string.int->string flags))]
               (assert-facts
                 (& ins)
-                (text-facts (& ins) windows? shared?)
+                (text-facts (& ins) windows?)
                 (str_cat.str-cat (string.copy (& name)) ", text"))
-              ;; A shared object is always made from text.
-              (unless
-                shared?
-                (assert-facts
-                  (& ins)
-                  (direct-facts (& ins) windows? false)
-                  name)))))))))
+              (assert-facts (& ins) (direct-facts (& ins) windows? false) name))))))))
 
 (test
-  x64-mir-effects-shared-object-externs-match-manual
-  ;; An extern's address or value comes by a word of the loader's.
-  (for [ins
-    (array
-      (mk mo.mir-op-lea-sym 8 0 3 0 0 0 0 0)
-      (mk mo.mir-op-load-sym 8 0 3 0 0 0 0 0)
-      (mk mo.mir-op-lea-idx 8 0 3 mo.mir-rip-reg mo.mir-no-reg 0 0 0)
-      (mk mo.mir-op-load 8 0 3 mo.mir-rip-reg mo.mir-no-reg 0 0 0))]
-    (for [shared? (array false true)]
-      (assert-facts
-        (& ins)
-        (text-facts (& ins) false shared?)
-        (mir_print.format-non-layout-instr (& ins) "sym" 0)))))
+  x64-mir-effects-symbol-accesses-match-manual
+  ;; A shared object (`flags` 4) finds an import and a thread-local by a word of
+  ;; the loader's: one MIR instruction can be two.
+  (for [shared (array (cast 0 : i64) 4)]
+    (for [reg (array (cast 1 : i64) 3 7 12 13)]
+      (for [ins
+        (array
+          (mk mo.mir-op-lea-sym 8 0 reg 0 0 0 shared 0)
+          (mk mo.mir-op-load-sym 8 0 reg 0 0 0 shared 0)
+          (mk mo.mir-op-lea-idx 8 0 reg mo.mir-rip-reg mo.mir-no-reg 0 shared 0)
+          (mk mo.mir-op-load 8 0 reg mo.mir-rip-reg mo.mir-no-reg 0 shared 0)
+          (mk mo.mir-op-sys 8 5 reg mo.mir-rip-reg 0 0 shared 0)
+          (mk mo.mir-op-sys 8 6 0 mo.mir-rip-reg reg 0 shared 0)
+          (mk mo.mir-op-sys 8 7 reg mo.mir-rip-reg 0 0 shared 0))]
+        (let
+          [text : String (mir_print.format-non-layout-instr (& ins) "sym" 0)]
+          ;; `sym` is the first symbol: index 0 in `imm`, or plus one above a
+          ;; displacement.
+          (when
+            (= (cast ins.src1 : i64) mo.mir-rip-reg)
+            (set! ins.imm (shl 1 32)))
+          (assert-facts
+            (& ins)
+            (text-facts (& ins) false)
+            (str_cat.str-cat (string.copy (& text)) ", text"))
+          (assert-facts (& ins) (direct-facts (& ins) false false) text))))))
 
 (test
   x64-mir-effects-flags-a-branch-can-reuse

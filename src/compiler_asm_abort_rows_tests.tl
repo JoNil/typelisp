@@ -32,7 +32,7 @@
         (state.CompilerBackendTarget.Linux))]
     [rows (text_buf.empty)]
     [sink (mir_obj.mir-data-sink-new windows? false)]
-    (be_debug.compiler-backend-emit-abort-bounds! sink target)
+    (be_debug.compiler-backend-emit-abort-bounds! sink target false)
     (for [i (iterator.range 0 count)]
       (text_buf.append!
         rows

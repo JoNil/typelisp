@@ -2061,17 +2061,13 @@
 
 ;; --- Shared-object code model (#8257) ---------------------------------------
 ;; A Linux shared object needs object code with no text relocation, no
-;; local-exec TLS and no exported internal symbol. The emission keeps the
-;; executable code everywhere else, so the model is applied by one pass over
-;; the finished assembly (`compiler-backend-shared-object-assembly`) plus
-;; one emission change the pass cannot make: `tl_shared_object_init` takes
-;; the place of the executable entry point.
-;; The register a TLS store borrows under the shared-object code model, by
-;; enclosing function, or "" for none. An initial-exec store reaches the
-;; variable through its GOT offset, which must be loaded into a register first.
-;; Each runtime helper that stores TLS names a register dead at its stores.
-;; Generated code stores TLS only through the current-arena store builtin,
-;; which is lowered at a call site, where %rax is call-clobbered.
+;; local-exec TLS and no exported internal symbol. The typed functions and data
+;; are emitted so (`compiler-backend-share-mir-object!`); the runtime that is
+;; still text is rewritten here.
+;; The register a TLS store or compare of the runtime text borrows, by enclosing
+;; function, or "" for none. An initial-exec store reaches the variable through
+;; its GOT offset, which must be loaded into a register first. Each function
+;; that stores TLS names a register dead at its stores.
 (define (compiler-backend-shared-object-tls-scratch
   [function : (& function str)]
   [symbol : (& symbol str)]) : String
@@ -2080,39 +2076,31 @@
       "%rax"
       "%r11")
     (cond
-      [(or
-          (string.eq function "tl_alloc")
-          (string.eq function "tl_arena_set")
-          (string.eq function "tl_backtrace_stack_set"))
+      [(or (string.eq function "tl_alloc") (string.eq function "tl_arena_set"))
         "%rax"]
       [(string.eq function "tl_alloc_global") "%r11"]
       [(string.eq function "tl_region_reset") "%rbx"]
-      [(string.eq function "tl_thread_init") "%rdi"]
-      [(string.is-string-prefix-at function "tl_" 0) ""]
-      [else "%rax"])))
+      [else ""])))
 
 (defenum CompilerBackendSharedObjectLine
   (:must-use)
   (Ok String)
   (Err String))
 
-;; The symbol between PREFIX and `@tpoff` in OPERAND, or "".
-(define (compiler-backend-shared-object-tls-symbol
-  [operand : (& operand str)]
-  [prefix : (& prefix str)]) : String
+;; The symbol of OPERAND `%fs:symbol@tpoff`, or "".
+(define (compiler-backend-shared-object-tls-symbol [operand : (& operand str)]) : String
   (let
     [length : i64 (string.string-length operand)]
-    [prefix-length : i64 (string.string-length prefix)]
     (if (and
-      (string.is-string-prefix-at operand prefix 0)
-      (> length (+ prefix-length 6))
+      (string.is-string-prefix-at operand "%fs:" 0)
+      (> length 10)
       (string.is-string-prefix-at operand "@tpoff" (- length 6)))
-      (string.substring operand prefix-length (- length (+ prefix-length 6)))
+      (string.substring operand 4 (- length 10))
       "")))
 
 ;; One instruction line holding `@tpoff`, rewritten from local-exec to
-;; initial-exec: a load reads the GOT offset into its own destination, an
-;; offset immediate becomes the GOT word, and a store borrows SCRATCH.
+;; initial-exec: a load reads the GOT offset into its own destination, and a
+;; store or compare borrows a scratch register.
 (define (compiler-backend-shared-object-tls-line
   [line : (& line str)]
   [function : (& function str)]) : CompilerBackendSharedObjectLine
@@ -2141,11 +2129,9 @@
                 (+ comma 1)
                 (- (string.string-length (& text)) (+ comma 1)))))]
         [load-symbol : String
-          (compiler-backend-shared-object-tls-symbol (& source) "%fs:")]
+          (compiler-backend-shared-object-tls-symbol (& source))]
         [store-symbol : String
-          (compiler-backend-shared-object-tls-symbol (& dest) "%fs:")]
-        [offset-symbol : String
-          (compiler-backend-shared-object-tls-symbol (& source) "$")]
+          (compiler-backend-shared-object-tls-symbol (& dest))]
         (cond
           [(and
               (string.eq mnemonic "movq")
@@ -2222,18 +2208,6 @@
                     ", %fs:("
                     scratch
                     ")"))))]
-          [(and
-              (or (string.eq mnemonic "movq") (string.eq mnemonic "addq"))
-              (> (string.string-length (& offset-symbol)) 0)
-              (string.is-string-prefix-at dest "%" 0))
-            (Ok
-              (str_cat.str-cat
-                "    "
-                mnemonic
-                " "
-                offset-symbol
-                "@gottpoff(%rip), "
-                dest))]
           [else (Err unsupported)])))))
 
 ;; The first offset in [START, END) of TEXT that is not a space or tab.
@@ -2251,102 +2225,6 @@
       (+= index 1))
     index))
 
-;; Whether the line [START, END) of TEXT, from its first non-blank byte, is a
-;; `.quad` whose operand is not an integer: an address the loader relocates.
-(define (compiler-backend-shared-object-relocated-word?
-  [text : (& text str)]
-  [start : i64]
-  [end : i64]) : bool
-  (if (string.is-string-prefix-at text ".quad " start)
-    (let
-      [index : i64
-        (compiler-backend-shared-object-skip-blank text (+ start 6) end)]
-      [numeric : bool (< index end)]
-      (when
-        (and (< index end) (= (string.char-at text index) '-'))
-        (+= index 1))
-      (when (string.is-string-prefix-at text "0x" index) (+= index 2))
-      (set! numeric (< index end))
-      (while (and numeric (< index end))
-        (let
-          [c : char (string.char-at text index)]
-          (unless
-            (or
-              (and (>= c '0') (<= c '9'))
-              (and (>= c 'a') (<= c 'f'))
-              (and (>= c 'A') (<= c 'F'))
-              (= c ' ')
-              (= c '\t'))
-            (set! numeric false)))
-        (+= index 1))
-      (not numeric))
-    false))
-
-;; What the line of TEXT whose first non-blank byte is at START does to the
-;; current section: 0 nothing, 1 select a writable or code section, 2 select a
-;; read-only data section, 3 push a section, 4 pop one. A push of a read-only
-;; section is 5. Every prefix tested holds no newline, so no match crosses the
-;; line's end.
-;; Where the section name of the `.section`/`.pushsection` directive whose
-;; first byte is at START of TEXT begins, past an opening quote (a sectioned
-;; object quotes each `.rodata.<label>`), or -1 for any other line.
-(define (compiler-backend-shared-object-section-name-start
-  [text : (& text str)]
-  [start : i64]) : i64
-  (let
-    [name-start : i64
-      (cond
-        [(string.is-string-prefix-at text ".pushsection " start) (+ start 13)]
-        [(string.is-string-prefix-at text ".section " start) (+ start 9)]
-        [else -1])]
-    (if (and
-      (>= name-start 0)
-      (string.is-string-prefix-at text "\"" name-start))
-      (+ name-start 1)
-      name-start)))
-
-(define (compiler-backend-shared-object-section-kind
-  [text : (& text str)]
-  [start : i64]) : i64
-  (let
-    [push : bool (string.is-string-prefix-at text ".pushsection " start)]
-    [name-start : i64
-      (compiler-backend-shared-object-section-name-start text start)]
-    (cond
-      [(>= name-start 0)
-        (let
-          [read-only : bool
-            (string.is-string-prefix-at text ".rodata" name-start)]
-          (cond [(and push read-only) 5] [push 3] [read-only 2] [else 1]))]
-      [(string.is-string-prefix-at text ".popsection" start) 4]
-      [(or
-          (string.is-string-prefix-at text ".text" start)
-          (string.is-string-prefix-at text ".data" start)
-          (string.is-string-prefix-at text ".bss" start))
-        1]
-      [else 0])))
-
-;; Whether the section directive whose first byte is at START of TEXT selects
-;; code: a `.text` directive, or a `.section`/`.pushsection` of a `.text*`
-;; section such as the runtime's `.text.typelisp_runtime`.
-(define (compiler-backend-shared-object-text-section?
-  [text : (& text str)]
-  [start : i64]) : bool
-  (or
-    (string.is-string-prefix-at text ".text" start)
-    (string.is-string-prefix-at text ".section .text" start)
-    (string.is-string-prefix-at text ".pushsection .text" start)))
-
-;; The directive that replaces a moved read-only section directive whose first
-;; byte is at START of TEXT: the same kind (a push stays a push, so its
-;; `.popsection` still matches), now writable for the loader's relocations.
-(define (compiler-backend-shared-object-moved-section
-  [text : (& text str)]
-  [start : i64]) : String
-  (if (string.is-string-prefix-at text ".pushsection " start)
-    "    .pushsection .data.rel.ro,\"aw\",@progbits"
-    "    .section .data.rel.ro,\"aw\",@progbits"))
-
 ;; Whether the line [START, END) of TEXT mentions a local-exec TLS offset.
 (define (compiler-backend-shared-object-tls-line?
   [text : (& text str)]
@@ -2361,309 +2239,68 @@
         (set! at (string.index-of-byte text (+ at 1) (cast 64 : u8)))))
     found))
 
-;; The extern symbol TEXT reads rip-relatively on the line [START, END) when
-;; it names one in EXTERNS, else "".
-(define (compiler-backend-shared-object-extern-reference
-  [text : (& text str)]
-  [start : i64]
-  [end : i64]
-  [externs : (& externs backend_string_i64_map.Map)]) : String
+;; TEXT, the runtime assembly, for a shared object: every `.globl` symbol is also
+;; `.hidden`, so the object exports nothing until #8194's export policy names a
+;; symbol, and every local-exec TLS access becomes initial-exec
+;; (`compiler-backend-shared-object-tls-line`), so the object links into a DSO
+;; marked static-TLS. Unchanged runs are copied whole.
+(define (compiler-backend-shared-object-runtime [text : (& str)]) : CompilerBackendSharedObjectLine
   (let
-    [open : i64 (string.index-of-byte text start (cast 40 : u8))]
-    [found : String ""]
-    (while (and (>= open 0) (< open end) (= (string.string-length (& found)) 0))
-      (when
-        (string.is-string-prefix-at text "(%rip)" open)
-        (let
-          [first : i64 open]
-          [scanning : bool true]
-          (while (and scanning (> first start))
-            (let
-              [c : char (string.char-at text (- first 1))]
-              (if (or
-                (and (>= c 'a') (<= c 'z'))
-                (and (>= c 'A') (<= c 'Z'))
-                (and (>= c '0') (<= c '9'))
-                (= c '_')
-                (= c '.'))
-                (-= first 1)
-                (set! scanning false))))
-          ;; In symbol@modifier(%rip) the token is a relocation modifier.
-          (when
-            (and
-              (< first open)
-              (or (= first start) (!= (string.char-at text (- first 1)) '@')))
-            (let
-              [symbol : String (string.substring text first (- open first))]
-              (when
-                (backend_string_i64_map.contains?
-                  externs
-                  (string.copy (& symbol)))
-                (set! found symbol))))))
-      (set! open (string.index-of-byte text (+ open 1) (cast 40 : u8))))
-    found))
-
-;; One instruction line reading extern SYMBOL rip-relatively, rewritten to
-;; reach it through the GOT: the symbol may be defined in another object of
-;; the process, so its address is the GOT word, not a link-time constant.
-(define (compiler-backend-shared-object-extern-line
-  [line : (& line str)]
-  [symbol : (& symbol str)]
-  [function : (& function str)]) : CompilerBackendSharedObjectLine
-  (let
-    [text : String (string.trim line)]
-    [space : i64 (string.index-of-byte (& text) 0 (cast 32 : u8))]
-    [comma : i64 (string.index-of-byte (& text) 0 (cast 44 : u8))]
-    [unsupported : String
-      (str_cat.str-cat
-        "backend: no shared-object form for extern access `"
-        text
-        "` in "
-        function)]
-    (if (or (< space 0) (< comma space))
-      (Err unsupported)
-      (let
-        [mnemonic : String (string.substring (& text) 0 space)]
-        [source : String
-          (string.trim
-            (& (string.substring (& text) (+ space 1) (- comma (+ space 1)))))]
-        [dest : String
-          (string.trim
-            (&
-              (string.substring
-                (& text)
-                (+ comma 1)
-                (- (string.string-length (& text)) (+ comma 1)))))]
-        [rip-symbol : String (str_cat.str-cat symbol "(%rip)")]
-        (cond
-          [(not
-              (and
-                (string.eq source rip-symbol)
-                (string.is-string-prefix-at dest "%" 0)))
-            (Err unsupported)]
-          [(string.eq mnemonic "leaq")
-            (Ok (str_cat.str-cat "    movq " symbol "@GOTPCREL(%rip), " dest))]
-          [(string.eq mnemonic "movq")
-            (Ok
-              (str_cat.str-cat
-                "    movq "
-                symbol
-                "@GOTPCREL(%rip), "
-                dest
-                "\n    movq ("
-                dest
-                "), "
-                dest))]
-          [else (Err unsupported)])))))
-
-;; TEXT, a whole executable-model assembly, under the shared-object code
-;; model:
-;; - every `.globl` symbol is also `.hidden`, so the object exports nothing
-;;   until #8194's export policy names a symbol;
-;; - every local-exec TLS access becomes initial-exec
-;;   (`compiler-backend-shared-object-tls-line`), so the object links into a
-;;   DSO marked static-TLS;
-;; - a rip-relative read of an `.extern` symbol goes through the GOT, since
-;;   the symbol may live in another object of the process;
-;; - a read-only data run holding a relocated word moves to `.data.rel.ro`, which
-;;   the loader writes once before RELRO seals it.
-;; A relocated word left in `.text` would be a text relocation; that is an
-;; error here rather than a link failure later. Lines are scanned in place and
-;; unchanged runs are copied whole, so the pass allocates per edit, not per
-;; line.
-(define (compiler-backend-shared-object-assembly [text : String]) : be_state.ResultCompilerBackendBuffer
-  (let
-    [length : i64 (string.string-length (& text))]
-    [moved : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [moved-count : i64 0]
-    [chunk-start : i64 -1]
-    [chunk-relocated : bool false]
-    [pushed-text : (__tl_dyn-array bool) (__tl_make-array bool 0)]
-    [depth : i64 0]
-    [in-text : bool true]
-    [externs : backend_string_i64_map.Map
-      (backend_string_i64_map.with-capacity 16)]
-    [error : String ""]
+    [length : i64 (string.string-length text)]
+    [out : text_buf.TextBuf (text_buf.empty)]
+    [copied : i64 0]
+    [function : String ""]
     [start : i64 0]
-    ;; Pass 1: record the directive of each read-only run that holds a
-    ;; relocated word, and refuse a relocated word in `.text`.
-    (while (and (< start length) (= (string.string-length (& error)) 0))
+    (while (< start length)
       (let
-        [newline : i64 (string.index-of-byte (& text) start (cast 10 : u8))]
+        [newline : i64 (string.index-of-byte text start (cast 10 : u8))]
         [end : i64
           (if (< newline 0)
             length
             newline)]
-        [first : i64
-          (compiler-backend-shared-object-skip-blank (& text) start end)]
-        [kind : i64
-          (compiler-backend-shared-object-section-kind (& text) first)]
-        (when
-          (string.is-string-prefix-at (& text) ".extern " first)
-          (backend_string_i64_map.insert-ref!
-            (&mut externs)
-            (string.trim
-              (& (string.substring (& text) (+ first 8) (- end (+ first 8)))))
-            1))
+        [first : i64 (compiler-backend-shared-object-skip-blank text start end)]
         (cond
-          [(> kind 0)
-            (when
-              (and (>= chunk-start 0) chunk-relocated)
-              (__tl_array-push! moved chunk-start)
-              (+= moved-count 1))
-            (set! chunk-start -1)
-            (set! chunk-relocated false)
-            (cond
-              [(= kind 4)
-                (if (> depth 0)
-                  (begin
-                    (-= depth 1)
-                    (set! in-text (array-ref pushed-text depth)))
-                  (set! in-text true))]
-              [else
-                (when
-                  (or (= kind 3) (= kind 5))
-                  (if (< depth (array-length pushed-text))
-                    (set! (array-ref pushed-text depth) in-text)
-                    (__tl_array-push! pushed-text in-text))
-                  (+= depth 1))
+          [(string.is-string-prefix-at text ".globl " first)
+            (set!
+              out
+              (text_buf.append
+                (text_buf.append
+                  (text_buf.append
+                    out
+                    (string.substring text copied (- end copied)))
+                  "\n    .hidden ")
+                (string.substring text (+ first 7) (- end (+ first 7)))))
+            (set! copied end)]
+          [(and
+              (= first start)
+              (> end (+ start 1))
+              (!= (string.char-at text start) '.')
+              (= (string.char-at text (- end 1)) ':'))
+            (set! function (string.substring text start (- (- end start) 1)))]
+          ;; Only an instruction is rewritten; a `.string` or `.ascii`
+          ;; directive may spell `@tpoff` as data.
+          [(and
+              (< first end)
+              (!= (string.char-at text first) '.')
+              (compiler-backend-shared-object-tls-line? text first end))
+            (match (compiler-backend-shared-object-tls-line
+              (& (string.substring text start (- end start)))
+              (& function))
+              [(Ok rewritten)
                 (set!
-                  in-text
-                  (compiler-backend-shared-object-text-section? (& text) first))
-                (when (or (= kind 2) (= kind 5)) (set! chunk-start start))])]
-          [(compiler-backend-shared-object-relocated-word? (& text) first end)
-            (cond
-              [(>= chunk-start 0) (set! chunk-relocated true)]
-              [in-text
-                (set!
-                  error
-                  (str_cat.str-cat
-                    "backend: shared-object code model leaves a relocated word in .text: "
-                    (string.substring (& text) first (- end first))))]
-              [else unit])]
+                  out
+                  (text_buf.append
+                    (text_buf.append
+                      out
+                      (string.substring text copied (- start copied)))
+                    rewritten))
+                (set! copied end)]
+              [(Err message) (return (Err message))])]
           [else unit])
         (set! start (+ end 1))))
-    (when
-      (and (>= chunk-start 0) chunk-relocated)
-      (__tl_array-push! moved chunk-start)
-      (+= moved-count 1))
-    (if (> (string.string-length (& error)) 0)
-      (Err (box (compiler_diagnostic.compiler-diagnostic-at-start "" error)))
-      ;; Pass 2: copy unchanged runs and rewrite the marked lines.
-      (let
-        [out : text_buf.TextBuf (text_buf.empty)]
-        [copied : i64 0]
-        [next-moved : i64 0]
-        [function : String ""]
-        (set! start 0)
-        (while (and (< start length) (= (string.string-length (& error)) 0))
-          (let
-            [newline : i64 (string.index-of-byte (& text) start (cast 10 : u8))]
-            [end : i64
-              (if (< newline 0)
-                length
-                newline)]
-            [first : i64
-              (compiler-backend-shared-object-skip-blank (& text) start end)]
-            ;; The extern an instruction reads rip-relatively, or "".
-            [extern-symbol : String
-              (if (and
-                (< first end)
-                (not (= (string.char-at (& text) first) '.')))
-                (compiler-backend-shared-object-extern-reference
-                  (& text)
-                  first
-                  end
-                  (& externs))
-                "")]
-            (cond
-              [(and
-                (< next-moved moved-count)
-                (= (array-ref moved next-moved) start))
-                (+= next-moved 1)
-                (set!
-                  out
-                  (text_buf.append
-                    (text_buf.append
-                      out
-                      (string.substring (& text) copied (- start copied)))
-                    (compiler-backend-shared-object-moved-section
-                      (& text)
-                      first)))
-                (set! copied end)]
-              [(string.is-string-prefix-at (& text) ".globl " first)
-                (set!
-                  out
-                  (text_buf.append
-                    (text_buf.append
-                      (text_buf.append
-                        out
-                        (string.substring (& text) copied (- end copied)))
-                      "\n    .hidden ")
-                    (string.substring
-                      (& text)
-                      (compiler-backend-shared-object-skip-blank
-                        (& text)
-                        (+ first 7)
-                        end)
-                      (-
-                        end
-                        (compiler-backend-shared-object-skip-blank
-                          (& text)
-                          (+ first 7)
-                          end)))))
-                (set! copied end)]
-              [(and
-                  (= first start)
-                  (> end (+ start 1))
-                  (not (= (string.char-at (& text) start) '.'))
-                  (= (string.char-at (& text) (- end 1)) ':'))
-                (set!
-                  function
-                  (string.substring (& text) start (- (- end start) 1)))]
-              ;; Only an instruction is rewritten; a `.string` or `.ascii`
-              ;; directive may spell `@tpoff` as data.
-              [(and
-                  (< first end)
-                  (not (= (string.char-at (& text) first) '.'))
-                  (compiler-backend-shared-object-tls-line? (& text) first end))
-                (match (compiler-backend-shared-object-tls-line
-                  (& (string.substring (& text) start (- end start)))
-                  (& function))
-                  [(Ok rewritten)
-                    (set!
-                      out
-                      (text_buf.append
-                        (text_buf.append
-                          out
-                          (string.substring (& text) copied (- start copied)))
-                        rewritten))
-                    (set! copied end)]
-                  [(Err message) (set! error message)])]
-              [(> (string.string-length (& extern-symbol)) 0)
-                (match (compiler-backend-shared-object-extern-line
-                  (& (string.substring (& text) start (- end start)))
-                  (& extern-symbol)
-                  (& function))
-                  [(Ok rewritten)
-                    (set!
-                      out
-                      (text_buf.append
-                        (text_buf.append
-                          out
-                          (string.substring (& text) copied (- start copied)))
-                        rewritten))
-                    (set! copied end)]
-                  [(Err message) (set! error message)])]
-              [else unit])
-            (set! start (+ end 1))))
-        (if (> (string.string-length (& error)) 0)
-          (Err
-            (box (compiler_diagnostic.compiler-diagnostic-at-start "" error)))
-          (Ok
-            (text_buf.append
-              out
-              (string.substring (& text) copied (- length copied)))))))))
+    (Ok
+      (text_buf.render
+        (text_buf.append out (string.substring text copied (- length copied)))))))
 
 (define (compiler-backend-emit-program-prefix!
   [type-segment-bases : i64]

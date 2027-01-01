@@ -31,6 +31,7 @@
       features
       false
       false
+      false
       ".L_tl_null_arena")
     (mir_print.mir-object-unit-print-asm
       (& (mir_obj.mir-data-sink-finish sink (text_buf.empty))))))
