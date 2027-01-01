@@ -1662,6 +1662,7 @@
       (match (& (array-ref data i))
         [(Align size) (mir_obj.mir-data-sink-push-align! sink size)]
         [(Label name) (mir_obj.mir-data-sink-push-label! sink name)]
+        [(Zero size) (mir_obj.mir-data-sink-push-zero! sink size)]
         [(WordConst value width)
           (mir_obj.mir-data-sink-push-word-const! sink value width)]
         [(WordSymbol name addend width)
@@ -1675,11 +1676,7 @@
         (mir_obj.mir-data-sink-finish
           sink
           (text_buf.append (text_buf.empty) legacy))]
-      (backend.compiler-backend-print-mir-pic
-        (be_state.compiler-backend-state-new
-          (ci.intern-compat-state-capture-active))
-        target
-        (&mut unit-out)))))
+      (backend.compiler-backend-print-mir-pic (&mut unit-out)))))
 
 (define (compiler-backend-pic-final-layout-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -1735,16 +1732,17 @@
         (mir_obj.MirDataItem.WordSymbol ".L_a" 0 8)
         (mir_obj.MirDataItem.Align 8)
         (mir_obj.MirDataItem.Label ".L_next")
+        (mir_obj.MirDataItem.Zero 16)
         (mir_obj.MirDataItem.WordSymbol ".L_b" 0 8))))
     [(Ok output)
       (and
         (string.eq
           (& output.fixups)
-          "typelisp-pic-fixups v1\ndata 8 .L_slots .L_a\ndata 24 .L_slots .L_b\ndata 40 .L_slots .L_a\ndata 48 .L_next .L_b\n")
+          "typelisp-pic-fixups v1\ndata 8 .L_slots .L_a\ndata 24 .L_slots .L_b\ndata 40 .L_slots .L_a\ndata 64 .L_next .L_b\n")
         (asm-has?
           output.asm
           ".L_slots:\n    .quad 0\n    .quad 1\n    .quad 0\n    .long 9\n    .long 0\n    .quad 0\n"
-          ".L_next:\n    .quad 0\n"))]
+          ".L_next:\n    .zero 16\n    .quad 0\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-pic-invalid-slot-rejected?
@@ -5089,36 +5087,18 @@ entry:
       (=
         (ir.compiler-ir-representation-abi-group-mask bases (& empty-group-key))
         -1)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& memory24)) 24)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& memory9)) 9)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& bad-memory)) 0)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref
-          bases
-          (& overflow-memory))
-        0)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& ordinary)) 0)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref
-          bases
-          (& empty-memory-key))
-        0)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref
-          bases
-          (& nondigit-memory))
-        0)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref
-          bases
-          (& negative-memory))
-        0)
+      (= (ir.compiler-ir-abi-memory-size bases (& memory24)) 24)
+      (= (ir.compiler-ir-abi-memory-size bases (& memory9)) 9)
+      (= (ir.compiler-ir-abi-memory-size bases (& bad-memory)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& overflow-memory)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& ordinary)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& empty-memory-key)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& nondigit-memory)) 0)
+      (= (ir.compiler-ir-abi-memory-size bases (& negative-memory)) 0)
       (=
         (ir.compiler-ir-representation-abi-group-mask bases (& source-group))
         -1)
-      (=
-        (be_facts.compiler-backend-abi-memory-size-ref bases (& source-memory))
-        0)
+      (= (ir.compiler-ir-abi-memory-size bases (& source-memory)) 0)
       (not
         (reg_tests.compiler-reg-private-memory-type?
           bases
@@ -5204,7 +5184,7 @@ entry:
         memory24-name)
       (= (ir.compiler-ir-representation-abi-group-mask bases (& group0)) 0)
       (= (ir.compiler-ir-representation-abi-group-mask bases (& group2)) 2)
-      (= (be_facts.compiler-backend-abi-memory-size-ref bases (& memory24)) 24)
+      (= (ir.compiler-ir-abi-memory-size bases (& memory24)) 24)
       (be_facts.compiler-backend-group-type? bases index group0)
       (be_facts.compiler-backend-group-type? bases index group2)
       (= (compiler-backend-group-word-count bases index (deref (& group0))) 2)
@@ -7748,8 +7728,7 @@ entry:
     false
     false
     (profile_state.compiler-profile-state-new))
-    [(Ok unit-out)
-      (backend.compiler-backend-print-mir-pic state target (&mut unit-out))]
+    [(Ok unit-out) (backend.compiler-backend-print-mir-pic (&mut unit-out))]
     [(Err diag) (Err diag)]))
 
 (define (compiler-backend-explicit-state-pic-result-ok?
@@ -17948,128 +17927,182 @@ entry:
     externs))
 
 ;; --- Shared-object code model (#8257) ---------------------------------------
-;; The assembly pass alone, on text shaped like executable-model output.
 (define (compiler-backend-shared-object-text [text : String]) : String
-  (match (be_data.compiler-backend-shared-object-assembly text)
-    [(Ok buf) (text_buf.render buf)]
-    [(Err diag)
-      (str_cat.str-cat
-        "ERR "
-        (cdiag.compiler-diagnostic-message (& (deref diag))))]))
+  (match (be_data.compiler-backend-shared-object-runtime (& text))
+    [(Ok rewritten) rewritten]
+    [(Err message) (str_cat.str-cat "ERR " message)]))
 
-(define (compiler-backend-shared-object-pass-ok?) : bool
-  (let
-    [rewritten : String
-      (compiler-backend-shared-object-text
-        "    .text
-    .globl tl_arena_set
-tl_arena_set:
-    movq %rdi, %fs:tl_current_arena@tpoff
-    ret
-    .globl tl_region_reset
-tl_region_reset:
-    movq %fs:tl_current_arena@tpoff, %r8
-    movq $0, %fs:tl_current_arena@tpoff
-    xorq %rbx, %rbx
-    ret
-tl_thread_init:
-    leaq 4080(%rax), %rsi
-    movq %rsi, %fs:tl_current_arena@tpoff
-    ret
-tl_thread_local_word_addr:
-    movq %fs:0, %rax
-    addq $tl_thread_local_word@tpoff, %rax
-    ret
-    .extern tl_ext_entry
-user_fn:
-    movq %rdi, %fs:tl_current_arena@tpoff
-    movq tl_ext_entry(%rip), %r8
-    leaq tl_ext_entry(%rip), %rdi
-    call tl_ext_entry
-    leaq .L_local(%rip), %rax
-    .pushsection .data.rel.ro,\"aw\",@progbits
-.L_site:
-    .quad .L_tl_str_data_0
-    .popsection
-    ret
-    .section .rodata
-.L_tl_str_data_0:
-    .string \"movq %fs:tl_current_arena@tpoff, \"
-.L_tl_str_0:
-    .quad .L_tl_str_data_0
-    .quad 12
-    .section .rodata
-    .balign 8
-.L_mask:
-    .quad 0x8000000000000000
-    .quad -1
-    .section .data.rel.ro.typelisp_backtrace,\"aw\",@progbits
-    .quad user_fn
-    .data
-    .quad .+8
-")]
-    (and
-      (asm-has?
-        rewritten
-        "    .globl tl_arena_set\n    .hidden tl_arena_set\n"
-        "    .globl tl_region_reset\n    .hidden tl_region_reset\n"
-        ;; A store borrows the function's named scratch register.
-        "tl_arena_set:\n    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n"
-        "    movq tl_current_arena@gottpoff(%rip), %r8\n    movq %fs:(%r8), %r8\n"
-        "    movq tl_current_arena@gottpoff(%rip), %rbx\n    movq $0, %fs:(%rbx)\n    xorq %rbx, %rbx\n"
-        "tl_thread_init:\n    leaq 4080(%rax), %rsi\n    movq tl_current_arena@gottpoff(%rip), %rdi\n    movq %rsi, %fs:(%rdi)\n"
-        "    addq tl_thread_local_word@gottpoff(%rip), %rax\n"
-        ;; Generated code stores TLS only at a call site, where %rax is free.
-        "user_fn:\n    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n"
-        ;; An extern is read through the GOT; a call keeps its PLT form.
-        "    movq tl_ext_entry@GOTPCREL(%rip), %r8\n    movq (%r8), %r8\n"
-        "    movq tl_ext_entry@GOTPCREL(%rip), %rdi\n"
-        "    call tl_ext_entry\n"
-        "    leaq .L_local(%rip), %rax\n"
-        ;; Only the read-only run holding an address moves.
-        "    .section .data.rel.ro,\"aw\",@progbits\n.L_tl_str_data_0:\n"
-        "    .section .rodata\n    .balign 8\n.L_mask:\n"
-        "    .section .data.rel.ro.typelisp_backtrace,\"aw\",@progbits\n    .quad user_fn\n"
-        ;; Data that spells `@tpoff` is not code.
-        "    .string \"movq %fs:tl_current_arena@tpoff, \"\n"
-        "    .data\n    .quad .+8\n")
-      (asm-lacks? rewritten "%fs:tl_current_arena@tpoff, %r8" "$tl_" "ERR"))))
-
-;; The pass refuses what it cannot make position-independent rather than
-;; leaving a link failure for later.
-(define (compiler-backend-shared-object-pass-refusals-ok?) : bool
+;; The rewrite of the runtime text refuses an access it has no register for.
+(define (compiler-backend-shared-object-text-ok?) : bool
   (and
+    (string.eq
+      (compiler-backend-shared-object-text
+        "    .globl tl_alloc\ntl_alloc:\n    movq %fs:tl_word@tpoff, %rax\n    .string \"movq %fs:tl_word@tpoff, \"\n    ret\n")
+      "    .globl tl_alloc\n    .hidden tl_alloc\ntl_alloc:\n    movq tl_word@gottpoff(%rip), %rax\n    movq %fs:(%rax), %rax\n    .string \"movq %fs:tl_word@tpoff, \"\n    ret\n")
     (string.eq
       (compiler-backend-shared-object-text
         "tl_mystery:\n    movq %rdi, %fs:tl_current_arena@tpoff\n")
       "ERR backend: no shared-object scratch register for TLS store `movq %rdi, %fs:tl_current_arena@tpoff` in tl_mystery")
     (string.eq
       (compiler-backend-shared-object-text
-        "user_fn:\n    movq %rax, %fs:tl_current_arena@tpoff\n")
-      "ERR backend: no shared-object scratch register for TLS store `movq %rax, %fs:tl_current_arena@tpoff` in user_fn")
+        "tl_alloc:\n    movq %rax, %fs:tl_current_arena@tpoff\n")
+      "ERR backend: no shared-object scratch register for TLS store `movq %rax, %fs:tl_current_arena@tpoff` in tl_alloc")
     (string.eq
       (compiler-backend-shared-object-text
-        "user_fn:\n    cmpq $0, %fs:tl_current_arena@tpoff\n")
-      "ERR backend: no shared-object form for TLS access `cmpq $0, %fs:tl_current_arena@tpoff` in user_fn")
+        "tl_alloc:\n    cmpq $0, %fs:tl_current_arena@tpoff\n")
+      "ERR backend: no shared-object form for TLS access `cmpq $0, %fs:tl_current_arena@tpoff` in tl_alloc")))
+
+;; How a finished unit of one function, which makes `access` to the import
+;; `ext_value`, and of one read-only table prints for a shared object.
+(define (compiler-backend-shared-object-unit-text [access : mir_obj.MirInstr]) : String
+  (let
+    [state
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-emission-target-policy!
+      state
+      (be_state.compiler-backend-target-policy-for-code-model
+        (be_state.CompilerBackendTarget.Linux)
+        true))
+    (let
+      [sink
+        (mir_obj.mir-data-sink-attach!
+          state
+          (be_state.CompilerBackendTarget.Linux))]
+      [b (mir_obj.mir-fn-builder-new)]
+      [sid : i64
+        (mir_obj.mir-fn-builder-intern-sym!
+          (&mut b)
+          (if (= (cast access.op : i64) mir_obj.mir-op-sys)
+            "tl_word"
+            "ext_value"))]
+      (when
+        (= (cast access.src1 : i64) mir_obj.mir-rip-reg)
+        (+= access.imm (shl (+ sid 1) 32)))
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        (cast access.op : i64)
+        (cast access.width : i64)
+        (cast access.cc : i64)
+        (cast access.dst : i64)
+        (cast access.src1 : i64)
+        (cast access.src2 : i64)
+        (cast access.scale : i64)
+        (cast access.flags : i64)
+        access.imm)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-ret
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-commit! sink "user_fn" false false 1 (& b))
+      (let
+        [start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+        (mir_obj.mir-data-sink-push-extern! sink "ext_value")
+        (mir_obj.mir-data-sink-push-global! sink "table")
+        (mir_obj.mir-data-sink-push-label! sink "table")
+        (mir_obj.mir-data-sink-push-word-symbol! sink "user_fn" 0 8)
+        (mir_obj.mir-data-sink-end-unit! sink (& (Rodata)) 0 start))
+      (match (backend.compiler-backend-finish-mir-object
+        state
+        sink
+        (Ok (text_buf.empty)))
+        [(Ok unit-out)
+          (match (mir_print.mir-object-unit-print-asm-buf (& unit-out))
+            [(Ok output) (text_buf.render output)]
+            [(Err diag)
+              (let
+                [message : String
+                  (cdiag.compiler-diagnostic-message (& (deref diag)))]
+                (match (mir_obj.mir-object-unit-assemble (& unit-out) false)
+                  [(Err reason)
+                    (str_cat.str-cat
+                      (if (string.eq reason message)
+                        "ERR both "
+                        "ERR text ")
+                      message)]
+                  [(Ok _) (str_cat.str-cat "ERR text only " message)]))])]
+        [(Err diag)
+          (str_cat.str-cat
+            "ERR "
+            (cdiag.compiler-diagnostic-message (& (deref diag))))]))))
+
+;; An instruction that has no encoding is an error of the whole unit in text as
+;; in an object, never a line that is missing: here a thread-local store of the
+;; register that finds the variable, and a load into no register.
+(define (compiler-backend-unencodable-unit-ok?) : bool
+  (and
     (string.eq
-      (compiler-backend-shared-object-text
-        "    .extern tl_ext\nuser_fn:\n    addq tl_ext(%rip), %rax\n")
-      "ERR backend: no shared-object form for extern access `addq tl_ext(%rip), %rax` in user_fn")
+      (compiler-backend-shared-object-unit-text
+        (mir_obj.MirInstr
+          (cast mir_obj.mir-op-sys : u8)
+          (cast 8 : u8)
+          (cast 6 : u8)
+          (cast mir_obj.mir-no-reg : u8)
+          (cast mir_obj.mir-rip-reg : u8)
+          (cast 0 : u8)
+          (cast 0 : u8)
+          (cast 4 : u8)
+          0))
+      "ERR both mir: unencodable symbol access")
     (string.eq
-      (compiler-backend-shared-object-text
-        "    .text\nuser_fn:\n    jmp .L_end\n.L_site:\n    .quad .L_tl_str_data_0\n.L_end:\n")
-      "ERR backend: shared-object code model leaves a relocated word in .text: .quad .L_tl_str_data_0")
-    ;; A named code section is code too, so the same word there is refused.
-    (string.eq
-      (compiler-backend-shared-object-text
-        "    .section .text.typelisp_runtime,\"ax\"\ntl_fn:\n    .quad tl_alloc\n")
-      "ERR backend: shared-object code model leaves a relocated word in .text: .quad tl_alloc")
-    ;; A pushed read-only run that holds an address moves as a push, so its
-    ;; `.popsection` still returns to the code it interrupted.
-    (string.eq
-      (compiler-backend-shared-object-text
-        "    .text\nuser_fn:\n    .pushsection .rodata\n.L_site:\n    .quad .L_tl_str_data_0\n    .popsection\n    ret\n")
-      "    .text\nuser_fn:\n    .pushsection .data.rel.ro,\"aw\",@progbits\n.L_site:\n    .quad .L_tl_str_data_0\n    .popsection\n    ret\n")))
+      (compiler-backend-shared-object-unit-text
+        (mir_obj.MirInstr
+          (cast mir_obj.mir-op-load : u8)
+          (cast 8 : u8)
+          (cast 0 : u8)
+          (cast mir_obj.mir-no-reg : u8)
+          (cast 3 : u8)
+          (cast mir_obj.mir-no-reg : u8)
+          (cast 0 : u8)
+          (cast 0 : u8)
+          0))
+      (str_cat.str-cat
+        "ERR both mir: unencodable instruction opcode "
+        (string.int->string mir_obj.mir-op-load)))))
+
+;; An import is reached through the GOT, or refused.
+(define (compiler-backend-shared-object-unit-ok?) : bool
+  (let
+    [access
+      (lambda ([op : i64] [width : i64] [src1 : i64] [imm : i64]) : mir_obj.MirInstr
+        (mir_obj.MirInstr
+          (cast op : u8)
+          (cast width : u8)
+          (cast 0 : u8)
+          (cast 3 : u8)
+          (cast src1 : u8)
+          (cast mir_obj.mir-no-reg : u8)
+          (cast 0 : u8)
+          (cast 0 : u8)
+          imm))]
+    (and
+      (asm-has?
+        (compiler-backend-shared-object-unit-text
+          (access mir_obj.mir-op-lea-sym 8 0 0))
+        ".globl user_fn\n.hidden user_fn\n"
+        "    movq ext_value@GOTPCREL(%rip), %rbx\n    ret\n"
+        ".section .data.rel.ro,\"aw\",@progbits\n"
+        ".globl table\n.hidden table\n")
+      (asm-has?
+        (compiler-backend-shared-object-unit-text
+          (access mir_obj.mir-op-load 8 mir_obj.mir-rip-reg 0))
+        "    movq ext_value@GOTPCREL(%rip), %rbx\n    movq (%rbx), %rbx\n    ret\n")
+      (string.eq
+        (compiler-backend-shared-object-unit-text
+          (access mir_obj.mir-op-load 4 mir_obj.mir-rip-reg 0))
+        "ERR backend: no shared-object form for extern access `movl ext_value(%rip), %ebx` in user_fn")
+      (string.eq
+        (compiler-backend-shared-object-unit-text
+          (access mir_obj.mir-op-load 8 mir_obj.mir-rip-reg 8))
+        "ERR backend: no shared-object form for extern access `movq ext_value+8(%rip), %rbx` in user_fn"))))
 
 (define (compiler-backend-shared-object-probe-source) : String
   "(import stdlib.string)
@@ -18127,9 +18160,9 @@ user_fn:
       (has
         "tl_shared_object_init:\n    subq $8, %rsp\n    call "
         "    .globl tl_alloc\n    .hidden tl_alloc\n"
-        ".globl main\n    .hidden main\n"
+        ".globl main\n.hidden main\n"
         "tl_current_arena@gottpoff(%rip)"
-        "    .section .data.rel.ro,\"aw\",@progbits\n")
+        ".section .data.rel.ro,\"aw\",@progbits\n")
       (lacks "_tl_start" "@tpoff" "jmp *.L"))
     (match (compiler-backend-shared-object-program-asm
       (be_state.CompilerBackendTarget.Windows))
@@ -18145,7 +18178,7 @@ user_fn:
       (be_state.compiler-backend-target-policy-new
         (be_state.CompilerBackendTarget.Linux)).shared-object)))
 
-;; Every TLS store a Linux runtime helper makes, under the shared-object code
+;; Every TLS store that the text of the Linux runtime makes, under the shared-object code
 ;; model, for one feature set. compiler-backend-shared-object-tls-scratch names
 ;; each helper's scratch register by hand: each pin below is a store with the
 ;; instructions that show its register dead there (overwritten, or the helper
@@ -18169,15 +18202,13 @@ user_fn:
         63)]
     [rewritten : String
       (compiler-backend-shared-object-text
-        (str_cat.str-cat
-          (be_data.compiler-backend-runtime-functions-for-target
-            (be_state.CompilerBackendTarget.Linux)
-            features
-            false
-            false
-            false
-            false)
-          (test_support.compiler-backend-test-linux-mir-runtime (& features))))]
+        (be_data.compiler-backend-runtime-functions-for-target
+          (be_state.CompilerBackendTarget.Linux)
+          features
+          false
+          false
+          false
+          false))]
     (and
       (asm-has?
         rewritten
@@ -18185,13 +18216,7 @@ user_fn:
         "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n    ret\n.L_tl_arena_set_null:"
         "    leaq .L_tl_global_aggregate_arena(%rip), %rbx\n    movq tl_current_arena@gottpoff(%rip), %r11\n    movq %rbx, %fs:(%r11)\n    call tl_alloc\n"
         "    call tl_alloc\n    movq tl_current_arena@gottpoff(%rip), %r11\n    movq %r13, %fs:(%r11)\n    addq $40, %rsp\n"
-        "    movq tl_current_arena@gottpoff(%rip), %rbx\n    movq %r9, %fs:(%rbx)\n    xorq %rbx, %rbx\n"
-        "    movq tl_current_arena@gottpoff(%rip), %rdi\n    movq %rsi, %fs:(%rdi)\n    ret\n")
-      (or
-        (not backtrace)
-        (asm-has?
-          rewritten
-          "tl_backtrace_stack_set:\n    movq tl_backtrace_stack_low@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n    movq tl_backtrace_stack_high@gottpoff(%rip), %rax\n    movq %rsi, %fs:(%rax)\n    ret\n"))
+        "    movq tl_current_arena@gottpoff(%rip), %rbx\n    movq %r9, %fs:(%rbx)\n    xorq %rbx, %rbx\n")
       (or
         (not profile)
         (asm-has?
@@ -18200,13 +18225,9 @@ user_fn:
           "    movq tl_profile_alloc_live_bytes@gottpoff(%rip), %rax\n    subq %r11, %fs:(%rax)\n"))
       (=
         (test_support.compiler-backend-string-count rewritten ", %fs:(")
-        (+
-          (if backtrace
-            8
-            6)
-          (if profile
-            74
-            0)))
+        (if profile
+          79
+          5))
       (asm-lacks? rewritten "@tpoff" "ERR"))))
 
 (test
@@ -18854,8 +18875,9 @@ entry:
   backend-shared-object-code-model
   (unless
     (and
-      (compiler-backend-shared-object-pass-ok?)
-      (compiler-backend-shared-object-pass-refusals-ok?)
+      (compiler-backend-shared-object-text-ok?)
+      (compiler-backend-shared-object-unit-ok?)
+      (compiler-backend-unencodable-unit-ok?)
       (compiler-backend-shared-object-program-ok?)
       (compiler-backend-shared-object-runtime-ok? false false false)
       (compiler-backend-shared-object-runtime-ok? true false false)
@@ -22071,7 +22093,7 @@ entry:
         "entry:
            switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0 : i64
          c0:
-           %1 = call_c* %0(%0, 16384, unit) : (-> __tl_internal_abi_mem_s16384__Wide i64)
+           %1 = call_c* %0(%0) : (-> __tl_internal_abi_mem_s16384__Wide i64)
            return %1
          c1:
            return 1

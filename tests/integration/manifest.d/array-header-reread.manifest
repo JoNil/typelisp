@@ -1,0 +1,3 @@
+# Array headers read again after something may have replaced the array.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+array_header_reread|all|0,1,2,s|tests/integration/array_header_reread.tl|42|-|-|-|-
