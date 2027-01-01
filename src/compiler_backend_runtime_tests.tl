@@ -6,6 +6,7 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_str_cat as str_cat)
+(import compiler_x64_mir_entry as mir_entry)
 (import compiler_x64_mir_helpers as mir_helpers)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_print as mir_print)
@@ -1071,3 +1072,47 @@
   (compiler-backend-runtime-test-fallthroughs true false false false)
   (compiler-backend-runtime-test-fallthroughs true false true false)
   (compiler-backend-runtime-test-fallthroughs true true true true))
+
+(test
+  compiler-backend-runtime-compact-alloc-selection
+  ;; A build for size takes the small allocator only for a plain runtime. Only
+  ;; the others have `alloc-dirty`, as their `tl_alloc_zeroed` claims the block.
+  (test_support.need-runtime-module!)
+  (for [mode (iterator.range 0 8)]
+    (let
+      [features
+        (runtime_common.CompilerBackendRuntimeFeatures
+          true
+          true
+          true
+          (= mode 2)
+          (= mode 3)
+          false
+          (= mode 4)
+          (= mode 5)
+          (if (= mode 6)
+            95
+            31))]
+      [sink (mir_obj.mir-data-sink-new false false)]
+      (mir_entry.commit-linux-runtime!
+        sink
+        (& features)
+        ;; Mode 7 is the runtime of the archive.
+        (!= mode 7)
+        (!= mode 1)
+        false
+        false
+        ".L_tl_null_arena")
+      (let
+        [text : String
+          (mir_print.mir-object-unit-print-asm
+            (& (mir_obj.mir-data-sink-finish sink (text_buf.empty))))]
+        [compact? : bool (not (string.contains (& text) ".L_rt_alloc_dirty:"))]
+        (test.assert-true
+          (string.contains (& text) "\ntl_alloc_zeroed:\n")
+          "tl_alloc_zeroed")
+        (test.assert-true
+          (= compact? (or (= mode 0) (= mode 7)))
+          (str_cat.str-cat
+            "the allocator for size, mode "
+            (string.int->string mode)))))))
