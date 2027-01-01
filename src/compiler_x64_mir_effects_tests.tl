@@ -894,8 +894,8 @@
 
 (test
   x64-mir-effects-thread-locals-in-shared-object
-  ;; A store finds its variable by %rax, which the instruction does not name; a
-  ;; load or an address does by its own result.
+  ;; The store of the arena finds its variable by %rax, which the instruction does
+  ;; not name, another store by `dst`, a load or an address by its own result.
   (for [shared (array (cast 0 : i64) 4)]
     (let
       [thread-local
@@ -909,6 +909,7 @@
             (+ 0x880 (shr shared 2)))
           (tuple (thread-local 5 3 0) 8)
           (tuple (thread-local 6 0 7) (shr shared 2))
+          (tuple (thread-local 6 9 7) (shl shared 7))
           (tuple (thread-local 7 3 0) 8))]
         (let
           [ins : mo.MirInstr (tuple-ref case 0)]
@@ -933,10 +934,10 @@
             (=
               (string.eq (mir_print.format-non-layout-instr (& ins) "sym" 0) "")
               (not valid?))
-            "a store of %rax prints only outside a shared object")
+            "a store of the register it overwrites prints only outside a shared object")
           (test.assert-true
             (= (tuple-ref (mo.mir-tls-code (& ins)) 1).valid valid?)
-            "a store of %rax encodes only outside a shared object"))))))
+            "a store of the register it overwrites encodes only outside a shared object"))))))
 
 (test
   x64-mir-effects-spot-general-rows
@@ -1072,8 +1073,8 @@
       (mk mo.mir-op-sys 8 6 no-reg mo.mir-rip-reg 9 0 0 0x100000000)
       "movq %r9, %fs:sym@tpoff | %r9 >")
     (spot-reads
-      (mk mo.mir-op-sys 8 6 no-reg mo.mir-rip-reg 9 0 4 0x100000000)
-      "movq sym@gottpoff(%rip), %rax\n    movq %r9, %fs:(%rax) | %r9 > %rax")
+      (mk mo.mir-op-sys 8 6 1 mo.mir-rip-reg 9 0 4 0x100000000)
+      "movq sym@gottpoff(%rip), %rcx\n    movq %r9, %fs:(%rcx) | %r9 > %rcx")
     (for [dst (array (cast 0 : i64) 9)]
       (spot-reads
         (mk mo.mir-op-sys 8 7 dst mo.mir-rip-reg no-reg 0 0 0x100000000)

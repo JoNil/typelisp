@@ -848,12 +848,13 @@
   [name : (& str)]) : unit
   (tls! b shared-object? 5 dst no-reg name))
 
+;; In a shared object it overwrites %rax.
 (define (store-tls!
   [b : (&mut mo.MirFnBuilder)]
   [shared-object? : bool]
   [src : i64]
   [name : (& str)]) : unit
-  (tls! b shared-object? 6 no-reg src name))
+  (tls! b shared-object? 6 rax src name))
 
 ;; The address of the thread's counters in %rcx, or a jump to `done` if it has
 ;; none.

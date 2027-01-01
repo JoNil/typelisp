@@ -1153,7 +1153,7 @@
           (mk mo.mir-op-lea-idx 8 0 reg mo.mir-rip-reg mo.mir-no-reg 0 shared 0)
           (mk mo.mir-op-load 8 0 reg mo.mir-rip-reg mo.mir-no-reg 0 shared 0)
           (mk mo.mir-op-sys 8 5 reg mo.mir-rip-reg 0 0 shared 0)
-          (mk mo.mir-op-sys 8 6 0 mo.mir-rip-reg reg 0 shared 0)
+          (mk mo.mir-op-sys 8 6 2 mo.mir-rip-reg reg 0 shared 0)
           (mk mo.mir-op-sys 8 7 reg mo.mir-rip-reg 0 0 shared 0))]
         (let
           [text : String (mir_print.format-non-layout-instr (& ins) "sym" 0)]

@@ -240,9 +240,10 @@
 ;; = load and store of the current arena (`mir-emit-tls-arena!`). On ELF, 5 loads
 ;; a thread-local variable into `dst`, 6 stores `src2` in it and 7 takes its
 ;; address in `dst`; `src1` is `mir-rip-reg`, `imm` names the variable and has no
-;; offset. On Win64, `mir-sys-load-gs` loads `%gs:imm(src1)`, a word of the thread
-;; block, into `dst`; `src1` is a register that holds an offset into the block, or
-;; absent, and `flags` is 1, as in `mir-emit-tls-arena!`.
+;; offset. `dst` of 6 is a register other than `src2` that the store overwrites in
+;; a shared object. On Win64, `mir-sys-load-gs` loads `%gs:imm(src1)`, a word of
+;; the thread block, into `dst`; `src1` is a register that holds an offset into
+;; the block, or absent, and `flags` is 1, as in `mir-emit-tls-arena!`.
 (define mir-op-sys : i64
   59)
 (define mir-sys-load-gs : i64
@@ -4339,8 +4340,9 @@
 ;; The one or two machine instructions that load (`sys` cc 3 and 5), store (4
 ;; and 6) or address (7) a thread-local. `flags` bit 2, set for a shared object,
 ;; reads its offset from a word the loader fills in: a load and an address in
-;; their own result register, a store in %rax (`mir-fixed-writes`). The store
-;; writes %rax before it reads its value, which hence must not be there.
+;; their own result register, a store in %rax (4, `mir-fixed-writes`) or `dst` (6).
+;; The store writes that one before it reads its value, which hence must not be
+;; there.
 (define (mir-tls-code [ins : (& MirInstr)]) : (Tuple MirCode MirCode)
   (let
     [cc : i64 (cast ins.cc : i64)]
@@ -4378,13 +4380,15 @@
         ;; movq sym@gottpoff(%rip), base; movq %fs:(base), dst  /  src, %fs:(base)
         (let
           [base : i64
-            (if store?
+            (if (= cc 4)
               rax
-              reg)]
+              (cast ins.dst : i64))]
           (mir-code-mem! (&mut first) 8 0 0x8b base false -1 mir-no-reg 0 0)
           (mir-code-byte! (&mut second) 0x64)
           (mir-code-mem! (&mut second) 8 0 opcode reg false base mir-no-reg 0 0)
-          (when (and store? (= reg rax)) (set! second.valid false)))]
+          (when
+            (or (> base 15) (and store? (= reg base)))
+            (set! second.valid false)))]
       [else
         ;; movq %fs:sym@tpoff, dst  /  src, %fs:sym@tpoff, or %gs:0x28
         (set! first (mir-tls-absolute-code opcode reg win64?))

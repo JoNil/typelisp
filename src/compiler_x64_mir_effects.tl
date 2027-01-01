@@ -339,13 +339,16 @@
 (define (mir-fixed-writes [ins : (& mo.MirInstr)]) : i64
   (bit-or
     (array-ref op-rows (row-of ins)).writes
-    ;; In a shared object a thread-local store finds the variable by %rax
-    ;; (`mir-tls-code`).
-    (if (and
-      (= (cast ins.op : i64) mo.mir-op-sys)
-      (or (= (cast ins.cc : i64) 4) (= (cast ins.cc : i64) 6)))
-      (shr (bit-and (cast ins.flags : i64) 4) 2)
-      0)))
+    ;; In a shared object a thread-local store finds the variable by %rax or by
+    ;; `dst` (`mir-tls-code`).
+    (cond
+      [(or
+          (!= (cast ins.op : i64) mo.mir-op-sys)
+          (= (bit-and (cast ins.flags : i64) 4) 0))
+        0]
+      [(= (cast ins.cc : i64) 4) 1]
+      [(= (cast ins.cc : i64) 6) (role-bit wr wr (cast ins.dst : i64))]
+      [else 0])))
 
 ;; The registers whose value `ins` takes: also of a zero idiom its source, and of
 ;; a merging opmask the old result. Not `dst` where it writes only some of its

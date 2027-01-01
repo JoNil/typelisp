@@ -746,8 +746,14 @@
     [(= (string.string-length also) 0) (str_cat.str-cat "v" text)]
     [else (str_cat.str-cat "v" text ", " also)]))
 
-;; The text of `mir-tls-code` for register `reg`.
-(define (tls-text [cc : i64] [flags : i64] [reg : i64] [symbol : (& str)]) : String
+;; The text of `mir-tls-code` for register `reg`, where a shared object's store
+;; overwrites `scratch`.
+(define (tls-text
+  [cc : i64]
+  [flags : i64]
+  [reg : i64]
+  [scratch : i64]
+  [symbol : (& str)]) : String
   (let
     [store? : bool (or (= cc 4) (= cc 6))]
     [shared? : bool (!= (bit-and flags 4) 0)]
@@ -755,7 +761,7 @@
     [name : String (reg-name reg 8)]
     [base : String
       (if store?
-        "%rax"
+        (reg-name scratch 8)
         (string.copy (& name)))]
     [word : String
       (str_cat.str-cat
@@ -772,7 +778,11 @@
           (string.eq name "")
           (> cc 7)
           (and shared? win64?)
-          (and shared? store? (string.eq name "%rax")))
+          (and
+            shared?
+            (or
+              (string.eq (& base) "")
+              (and store? (string.eq (& name) (& base))))))
         ""]
       [(= cc 7)
         (str_cat.str-cat
@@ -792,7 +802,7 @@
           (& base)
           "\n    "
           (if store?
-            (line2 "movq" name "%fs:(%rax)")
+            (line2 "movq" name (str_cat.str-cat "%fs:(" base ")"))
             (line2 "movq" (str_cat.str-cat "%fs:(" base ")") name)))]
       [store? (line2 "movq" name place)]
       [else (line2 "movq" place name)])))
@@ -1089,7 +1099,7 @@
           [(= cc 2) "xgetbv"]
           [(= cc 3)
             (let
-              [load : String (tls-text cc flags 0 "tl_current_arena")]
+              [load : String (tls-text cc flags 0 0 "tl_current_arena")]
               (if (string.eq load "")
                 ""
                 (str_cat.str-cat
@@ -1097,7 +1107,7 @@
                   "\n    testb $16, 48(%rax)\n    cmovzq 40(%rax), %rax\n    movq 40(%rax), %rax")))]
           [(= cc 4)
             (let
-              [store : String (tls-text cc flags src1 "tl_current_arena")]
+              [store : String (tls-text cc flags src1 0 "tl_current_arena")]
               [reg : String (reg-name src1 8)]
               (if (= (string.string-length (& store)) 0)
                 ""
@@ -1114,8 +1124,8 @@
                   reg
                   "\n    "
                   store)))]
-          [(= cc 6) (tls-text cc flags src2 sym-name)]
-          [(or (= cc 5) (= cc 7)) (tls-text cc flags dst sym-name)]
+          [(= cc 6) (tls-text cc flags src2 dst sym-name)]
+          [(or (= cc 5) (= cc 7)) (tls-text cc flags dst dst sym-name)]
           [(and (= cc mir_obj.mir-sys-load-gs) (mir_obj.mir-load-gs-valid? ins))
             (line2
               "movq"
