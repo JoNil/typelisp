@@ -8,6 +8,7 @@
 (import compiler_object_archive as object)
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as archive_core)
+(import linker_coff_unwind_rows as unwind_rows)
 (import compiler_ast_types as ast)
 (import compiler_backend_program_data as be_data)
 (import compiler_backend_runtime_common as common)
@@ -987,7 +988,30 @@
       shared)
     (when (= shared 0) (archive-failure "no crypto member in the archives"))))
 
+;; MSVC's linker refuses a member whose unwind rows do not ascend.
+(define (verify-unwind-rows! [path : (& str)]) : unit
+  (let
+    [bytes (read-owned-archive path)]
+    [decoded (decode-staged-archive (Windows) path (& bytes))]
+    (for [i (iterator.range 0 (array-length decoded.members))]
+      (let
+        [m (& (array-ref decoded.members i))]
+        [problem (unwind_rows.problem (archive.member-payload (& decoded) m))]
+        (unless
+          (string.eq (& problem) "")
+          (archive-failure
+            (str_cat.str-cat
+              (string.copy path)
+              ": "
+              (string.copy (archive.member-name (& decoded) m))
+              ": "
+              problem)))))))
+
 (define (main) : i64
+  (when
+    (and (= (io.arg-count) 3) (string.eq (io.arg 1) "--verify-unwind-rows"))
+    (verify-unwind-rows! (& (io.arg 2)))
+    (return 0))
   (when
     (and (= (io.arg-count) 5) (string.eq (io.arg 1) "--verify-archives"))
     (verify-archives!

@@ -43,6 +43,7 @@
         (try
           (resolve.apply-fields! image i (&mut values) (&mut (array-ref raw i)))))
       (try (unwind.generate! unwind-state image (&mut raw)))
+      (unwind.sort-rows! image (& values))
       (try (cv.generate! codeview-state image (& values) (&mut raw)))
       (object.serialize image (& values) raw archive?))))
 

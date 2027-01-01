@@ -28,6 +28,7 @@
 (import compiler_x64_mir_shrink as mir_shrink)
 (import compiler_x64_mir_wrap as wrap)
 (import linker_coff_object_reader as coff)
+(import linker_coff_unwind_rows as unwind_rows)
 (import linker_elf_object_reader as elf_reader)
 (import linker_elf_static as elf_link)
 (import linker_pe_manifest as manifest)
@@ -25537,3 +25538,34 @@ _tl_start:
   (match (io.try-write-file path bytes)
     [(OkIoUnit) unit]
     [(ErrIoUnit e) (io.panic (io.error-message e))]))
+
+;; One `.pdata` holds the unwind rows of typed functions and of the runtime that
+;; is still text, which lies ahead of them.
+(test
+  mir-windows-unwind-rows-ascend
+  (let
+    [src
+      "(import stdlib.io as io)
+(define (sum [a : i64] [b : i64]) (:cold) : i64
+  (+ (io.arg-count) (+ a b)))
+(define (main) : i64
+  (begin
+    (io.println \"sum\")
+    (sum 20 21)))
+"]
+    (for [lvl (iterator.range 0 4)]
+      (let
+        [u (src-unit (& src) (be_state.CompilerBackendTarget.Windows) lvl)]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        [framed : i64 0]
+        (for [i (iterator.range 0 u.fn-units.len)]
+          (when
+            (>= (array-ref u.fn-units.slots i).seh-push-count 0)
+            (+= framed 1)))
+        (test.assert-true (> framed 0) "typed functions with a frame")
+        (test.assert-true
+          (string.contains (& u.legacy-asm) ".pushsection .pdata")
+          "text functions with a frame")
+        (test.assert-true
+          (string.eq (& (unwind_rows.problem (& obj.bytes))) "")
+          "the rows ascend")))))

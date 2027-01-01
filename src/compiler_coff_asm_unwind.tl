@@ -4,11 +4,14 @@
 ;; UNWIND_INFO and RUNTIME_FUNCTION rows are appended to their sections.
 (import compiler_linux_asm_directives as dir)
 (import compiler_linux_asm_layout as asm)
+(import compiler_linux_asm_resolve as resolve)
 (import compiler_linux_asm_symbols as sym)
 (import compiler_x64_encode_operands as op)
 (import stdlib.byte_buf_core as buf)
+(import stdlib.eq)
 (import stdlib.string)
 (import stdlib.iterator)
+(import stdlib.sort)
 (import stdlib.vector)
 
 (defstruct Action
@@ -292,3 +295,87 @@
         (pad4! x)
         (set! (array-ref image.items.slots p.xdata).size x.len))))
   (Ok unit))
+
+;; A RUNTIME_FUNCTION row: the function's start and the row's first relocation.
+(defstruct Row
+  (section i64)
+  (start i64)
+  (first i64))
+
+(stdlib.eq.gen Row)
+
+(import (vector.vector asm.Rela core) as relas)
+(import (vector.vector Row) as rows)
+(import (sort.vec Row) as row_sort)
+
+(define (row [values : (& resolve.Values)] [s : (& asm.Section)] [first : i64]) : Row
+  (let
+    [r (& (array-ref s.relocations.slots first))]
+    (match r.target
+      [(Named id)
+        (Row
+          (array-ref values.items id).section
+          (+ (array-ref values.items id).offset r.addend)
+          first)]
+      [(SectionAddress id) (Row id r.addend first)]
+      [(AbsoluteZero) (Row resolve.absolute r.addend first)])))
+
+(define (row-before? [a : (& Row)] [b : (& Row)]) : bool
+  (if (= a.section b.section)
+    (< a.start b.start)
+    (< a.section b.section)))
+
+;; Whether section `id` has only rows of three image-relative addresses each,
+;; which no label names.
+(define (plain-rows?
+  [s : (& asm.Section)]
+  [id : i64]
+  [values : (& resolve.Values)]) : bool
+  (let
+    [n : i64 s.relocations.len]
+    (when (or (!= (% n 3) 0) (!= s.size (* 4 n))) (return false))
+    (for [j (iterator.range 0 n)]
+      (let
+        [r (& (array-ref s.relocations.slots j))]
+        (when (or (!= r.ty 3) (!= r.offset (* 4 j))) (return false))))
+    (for [i (iterator.range 0 (array-length values.items))]
+      (when (= (array-ref values.items i).section id) (return false)))
+    true))
+
+;; Order the rows of each `.pdata` by function start, which MSVC's linker
+;; requires of an object (LNK1223). Typed functions, text and `.seh_*` directives
+;; add their rows at different times. The addresses are still relocations, so
+;; moving those moves the rows.
+(define (sort-rows! [image : (&mut asm.Image)] [values : (& resolve.Values)]) : unit
+  (for [i (iterator.range 0 image.items.len)]
+    (let
+      [s (&mut (array-ref image.items.slots i))]
+      [n : i64 s.relocations.len]
+      (when
+        (and (> n 3) (string.eq (& s.name) ".pdata"))
+        (let
+          [j : i64 3]
+          (while (and
+            (< (+ j 2) n)
+            (not
+              (row-before?
+                (& (row values (& (deref s)) j))
+                (& (row values (& (deref s)) (- j 3))))))
+            (+= j 3))
+          (when
+            (and (< (+ j 2) n) (plain-rows? (& (deref s)) i values))
+            (let
+              [order : rows.Vec (rows.with-capacity (/ n 3))]
+              [sorted : relas.Vec (relas.with-capacity n)]
+              (for [k (iterator.range 0 (/ n 3))]
+                (rows.push-ref! (&mut order) (row values (& (deref s)) (* 3 k))))
+              (row_sort.sort! (&mut order) row-before?)
+              (for [k (iterator.range 0 n)]
+                (let
+                  [r : asm.Rela
+                    (array-ref
+                      s.relocations.slots
+                      (+ (array-ref order.slots (/ k 3)).first (% k 3)))]
+                  (set! r.offset (* 4 k))
+                  (relas.push-ref! (&mut sorted) r)))
+              (set! s.relocations sorted))))))))

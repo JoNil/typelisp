@@ -1,7 +1,9 @@
 (import compiler_assemble_windows_x64 as asm)
 (import compiler_object_coff as coff)
 (import compiler_object_layout as layout)
+(import linker_coff_unwind_rows as unwind_rows)
 (import stdlib.byte_buf_core as buf)
+(import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.io)
@@ -150,6 +152,67 @@ ret
               (set! found true))
             (+= i (+ aux 1))))
         (test.assert-true found "section definition")))))
+
+(test
+  windows-assembler-sorts-unwind-rows
+  (let
+    [text : String
+      ".text
+.seh_proc a
+a:
+pushq %rdi
+.seh_pushreg %rdi
+.seh_endprologue
+popq %rdi
+ret
+.seh_endproc
+.seh_proc b
+b:
+.seh_endprologue
+ret
+.seh_endproc
+.Lc:
+nop
+ret
+.Lc_end:
+.section .xdata,\"dr\"
+.p2align 2
+.Lleaf:
+.byte 1,0,0,0
+.section .pdata,\"dr\"
+.rva .Lc, .Lc_end, .Lleaf
+"]
+    [obj (assemble (& text))]
+    [pdata (header (& obj) ".pdata" false)]
+    [p (layout.compiler-object-layout-u32-at (& obj) (+ pdata 20))]
+    ;; `a` is three bytes, `b` one. `c`, whose row the text spells out, is last,
+    ;; though its unwind information is first.
+    [expected : (Array i64 9) (array 0 3 4 3 4 12 4 6 0)]
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u32-at (& obj) (+ pdata 16))
+      36
+      "three runtime functions")
+    (for [i (iterator.range 0 9)]
+      (test.assert-i64-eq
+        (layout.compiler-object-layout-u32-at (& obj) (+ p (* 4 i)))
+        (array-ref expected i)
+        "start, end and unwind information of a row"))
+    (test.assert-true
+      (string.eq (& (unwind_rows.problem (& obj))) "")
+      "the rows ascend")
+    ;; A label names a row, so the rows of this section stay where they are.
+    (test.assert-true
+      (string.eq
+        (&
+          (unwind_rows.problem
+            (&
+              (assemble
+                (&
+                  (str_cat.str-cat
+                    (string.copy (& text))
+                    "label:\n.rva a, b, .Lleaf\n"))))))
+        "the .pdata rows do not ascend")
+      "a labelled row keeps its place")))
 
 (test
   windows-assembler-inline-relocation-addends
