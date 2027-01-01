@@ -7708,11 +7708,11 @@ ok:
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [text
-      "extern @ct symbol \"ct\" : (-> Words24 i64 i64 i64 i64) abi c
+      "extern @ct symbol \"ct\" : (-> __tl_internal_abi_mem_s24__Words i64 i64 i64 i64) abi c
 extern @plain symbol \"plain\" : (-> i64 i64 i64 i64 i64) abi c
 function @stacked(p=%0:(Ptr i64), b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, x=%6:i64, y=%7:i64, z=%8:i64) -> i64 vars 9 {
 entry:
-  tailcall ct(%0, 24, unit, %6, %7, %8) : i64
+  tailcall ct(%0, %6, %7, %8) : i64
 }
 function @words(p=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, x=%6:i64, y=%7:i64, z=%8:i64) -> i64 vars 9 {
 entry:

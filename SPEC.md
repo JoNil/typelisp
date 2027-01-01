@@ -1553,6 +1553,13 @@ parsed by user programs, and direct runtime observation of identity metadata
 is rejected. Generated identities always use canonical module identities,
 never import aliases or source-relative paths.
 
+An integer or `String` operand of a `: Module` or `: Decls` macro is evaluated
+at its call site, and the macro body receives its value as an `Expr`. An
+integer literal stays a literal, which takes its type from its place in the
+output. A computed integer has the parameter's type, so an output place of
+another integer type needs a `cast`. The two are different arguments even when
+their values are equal.
+
 The checker knows the thread and synchronization operations and the generated
 vectors by the modules their generators declare: `stdlib.thread.generated.*`
 belongs to `thread.handle`, `stdlib.sync.channel.generated.*` to `sync.channel`,

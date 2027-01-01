@@ -7843,6 +7843,22 @@
     (set! builder.len externs.len)
     builder))
 
+;; What a call of an extern with `declared` parameters passes. The declared type
+;; leaves out a hidden result pointer of C and the tail of a variadic call.
+(define (compiler-ir-extern-passed-types
+  [type-segment-bases : i64]
+  [declared : ast.AstTypeList]
+  [abi : (& ast.AstExternAbi)]
+  [storage : (& CompilerIrReturnStorage)]) : ast.AstTypeList
+  (match abi
+    [(CVarargsTyped (Tuple passed))
+      (ast.ast-type-list-from-store type-segment-bases passed)]
+    [_
+      (match storage
+        [(Some physical)
+          (ast.ast-type-list-slice (& physical.physical-params) 0)]
+        [(None) declared])]))
+
 (define (compiler-ir-extern-seq-count
   [externs : (& externs CompilerIrExternSeq)]) : i64
   externs.len)
@@ -9264,6 +9280,12 @@
       [(ci.intern-renderable-id? name-id) (ci.intern-str name-id)]
       [else (str_cat.str-cat "<id:" (string.int->string name-id) ">")])))
 
+;; A transport type of the IR spells what it carries, as a struct's size.
+(define (compiler-ir-nominal-render [name : i64]) : String
+  (if (compiler-ir-symbol-owned? name)
+    (compiler-ir-symbol-text name)
+    (ast.ast-nominal-name-id-display name)))
+
 (define (compiler-ir-type-render
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
@@ -9395,11 +9417,11 @@
           type-segment-bases
           (& (ast.ast-type-segment-bases-get type-segment-bases inner)))
         ")")]
-    [(or (Enum name) (Struct name)) (ast.ast-nominal-name-id-display name)]
+    [(or (Enum name) (Struct name)) (compiler-ir-nominal-render name)]
     [(or (EnumArgs name lifetimes) (StructArgs name lifetimes))
       (compiler-ir-nominal-lifetime-render
         structural-session
-        (ast.ast-nominal-name-id-display name)
+        (compiler-ir-nominal-render name)
         (& (ast.ast-lifetime-list-from-store type-segment-bases lifetimes)))]
     [(Var name) (compiler-ir-syntax-name-render structural-session name)]
     [(VarArgs name lifetimes)
@@ -9570,23 +9592,16 @@
     [(Array values) (array-length values)]
     [(Sret sret) (array-length sret.values)]))
 
-;; The size of the struct that argument `index` of a C call passes by value in
-;; memory, or 0. Lowering writes one as three values: its address, its size and
-;; `(Unit)`; no other C argument is `(Unit)`.
-(define (compiler-ir-call-args-c-memory-size
-  [args : (& CompilerIrCallArgs)]
-  [index : i64]) : i64
-  (match (compiler-ir-call-args-slice args)
-    [(Some values)
-      (if (>= (+ index 2) (array-length values))
-        0
-        (match (& (array-ref values (+ index 2)))
-          [(Unit)
-            (match (& (array-ref values (+ index 1)))
-              [(I64 size) size]
-              [_ 0])]
-          [_ 0]))]
-    [(None) 0]))
+(define (compiler-ir-call-arg [args : (& CompilerIrCallArgs)] [index : i64]) : CompilerIrValue
+  (match args
+    [(Nil) (Unit)]
+    [(One value) value]
+    [(Two pair)
+      (if (= index 0)
+        pair.first
+        pair.second)]
+    [(Array values) (array-ref values index)]
+    [(Sret sret) (array-ref sret.values index)]))
 
 (define (compiler-ir-spmd-backend-render [backend : CompilerIrSpmdBackend]) : String
   (match backend
@@ -11110,6 +11125,18 @@
 (defstruct CompilerSourceLocation
   (path-id i64)
   (span ast.AstSourceSpan))
+
+;; The site of an SPMD lane-selector check. It names no file, so the abort is a
+;; bare one: a vector shuffle has no selector to report, and every backend mode
+;; prints the same text.
+(define (compiler-source-location-lane-selector) : CompilerSourceLocation
+  (CompilerSourceLocation 0 (ast.ast-source-span 0 0 0 0)))
+
+;; The site `--verify-ir` gives a trap in a body that came from a `.tli`: the
+;; interface stores no positions, so the abort is a bare one. This is a gap, not
+;; a rule: a position in the interface would replace it.
+(define (compiler-source-location-imported) : CompilerSourceLocation
+  (CompilerSourceLocation 0 (ast.ast-source-span 0 0 0 0)))
 
 (defenum CompilerMaybeSourceLocation
   (No)
@@ -12986,6 +13013,63 @@
       -1
       (compiler-ir-representation-abi-group-mask-from-name
         (compiler-ir-symbol-text name)))))
+
+;; The bytes of the struct behind an address of the physical type
+;; `__tl_internal_abi_mem_s<bytes>__<key>`, or 0 for any other type.
+(define (compiler-ir-abi-memory-size
+  [type-segment-bases : i64]
+  [ty : (& ast.AstType)]) : i64
+  (let
+    [name : i64
+      (compiler-ir-representation-owned-aggregate-name type-segment-bases ty)]
+    (when (< name 0) (return 0))
+    (let
+      [text : String (compiler-ir-symbol-text name)]
+      [prefix : String "__tl_internal_abi_mem_s"]
+      [at : i64 (string.string-length prefix)]
+      [size : i64 0]
+      (unless (string.is-string-prefix-at text prefix 0) (return 0))
+      (while (and
+        (< at (string.string-length text))
+        (>= (string.string-ref text at) '0')
+        (<= (string.string-ref text at) '9'))
+        (let
+          [digit : i64
+            (- (cast (string.string-ref text at) : i64) (cast '0' : i64))]
+          (when (> size (/ (- 9223372036854775807 digit) 10)) (return 0))
+          (set! size (+ (* size 10) digit))
+          (+= at 1)))
+      (if (and
+        (string.is-string-prefix-at text "__" at)
+        (> (string.string-length text) (+ at 2)))
+        size
+        0))))
+
+;; Which of these parameters of a C call are structs in memory: a bit for each of
+;; the first 63. The allocator prefers registers by it, so a later struct costs
+;; only a worse choice.
+(define (compiler-ir-c-memory-params
+  [type-segment-bases : i64]
+  [params : (& ast.AstTypeList)]) : i64
+  (let
+    [out : i64 0]
+    (for [index
+      (iterator.range
+        0
+        (if (< params.len 63)
+          params.len
+          63))]
+      (when
+        (>
+          (compiler-ir-abi-memory-size
+            type-segment-bases
+            (&
+              (ast.ast-type-segment-bases-get
+                type-segment-bases
+                (array-ref params.slots index))))
+          0)
+        (set! out (bit-or out (shl 1 index)))))
+    out))
 
 (define (compiler-ir-representation-internal-transport?
   [type-segment-bases : i64]

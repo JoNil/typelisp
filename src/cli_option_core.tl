@@ -32,7 +32,7 @@
 (import (vector.vector String) as cli_svec)
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_opt_level as opt_level)
-(cfg (not windows) (import host_fs_link as link))
+(import host_fs_link as link)
 
 (defstruct CliArgs
   (framed cli_svec.Vec)
@@ -476,6 +476,26 @@
 (define (compiler-invocation-path [path : (& str)] [cwd : (& str)]) : String
   (native_tools.compiler-invocation-path path cwd))
 
+(define (compiler-stdlib-path [path : (& str)] [cwd : (& str)]) : String
+  (let
+    [canonical (compiler-invocation-path path cwd)]
+    (unless
+      (and
+        (string.contains path "..")
+        (cli_svec.contains? (& (cli-path-components path)) ".."))
+      (return canonical))
+    (if (fs.path-absolute? path)
+      (link.verified-path path canonical)
+      (link.verified-path (& (fs.path-join cwd path)) canonical))))
+
+(define (compiler-stdlib-root [path : (& str)] [cwd : (& str)]) : String
+  (let
+    [root (compiler-stdlib-path path cwd)]
+    (cond
+      [(not (string.eq root "")) root]
+      [(fs.path-absolute? path) (string.copy path)]
+      [else (fs.path-join cwd path)])))
+
 ;; The part of normalized absolute `path` below `root`, or "" when `root`
 ;; does not hold it.
 (define (cli-path-below-root [root : (& str)] [path : (& str)] [cwd : (& str)])
@@ -693,7 +713,7 @@
     [fallback : String
       (if (= (string.string-length (& root)) 0)
         ""
-        (compiler-invocation-path (& root) (& cwd)))]
+        (compiler-stdlib-root (& root) (& cwd)))]
     [command : String
       (if (> (io.arg-count) 1)
         (io.arg 1)
