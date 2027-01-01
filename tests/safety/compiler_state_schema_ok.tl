@@ -4,6 +4,7 @@
 ;; the insertion. Each check returns its own code; all passing exits 42.
 (import compiler_state_schema as state_schema)
 (import stdlib.hash)
+(import stdlib.string)
 
 (defstruct Probe
   (address i64))

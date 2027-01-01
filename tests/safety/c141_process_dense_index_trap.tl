@@ -1,6 +1,7 @@
 ;; #7769: dense borrowed argv reads stop at the live length, not the grown
 ;; capacity, so a stale index past the last entry panics.
 (import stdlib.process_borrowed as pb)
+(import stdlib.string)
 
 (define (main) : i64
   (let

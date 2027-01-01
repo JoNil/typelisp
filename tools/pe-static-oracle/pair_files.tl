@@ -6,6 +6,7 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.fs)
 (import stdlib.io)
+(import stdlib.string)
 
 (define (publish-staged
   [dir : (& str)]

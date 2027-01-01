@@ -1,0 +1,14 @@
+[
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"${{TMP_URI}}","capabilities":{}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl","languageId":"typelisp","version":1,"text":"(import other)\n(defenum Shape (Circle i64) (Rect i64 i64))\n(defstruct Point (alpha i64) (beta i64))\n(define (shape [n : i64]) : Shape (Circle n))\n(define (point [n : i64]) : Point (Point n n))\n(define (open [n : i64]) : i64 n)\n(define (close [_n : i64]) : unit unit)\n(define (pad [comptime n : i64] [x : i64]) : i64 (+ x n))\n(define (variant) : i64\n  (begin\n    (when true (return (match (shape (string-length \"Pair\")) [(Circle radius) radius] [(Rect a b) (+ a b)])))\n    1))\n(define (field) : i64\n  (begin\n    (when true (return (point (string-length \"Pair\")).alpha))\n    1))\n(define (resource) : i64\n  (begin\n    (when true (return (with ([held (open (string-length \"Pair\")) close]) (+ held 1))))\n    1))\n(define (argument) : i64\n  (begin\n    (when true (return (pad (string-length \"Pair\") 3)))\n    1))\n"}}},
+  {"jsonrpc":"2.0","id":2,"method":"tl/check","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"}}},
+  {"jsonrpc":"2.0","id":3,"method":"textDocument/references","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":1,"character":16},"context":{"includeDeclaration":true}}},
+  {"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":1,"character":16},"newName":"Round"}},
+  {"jsonrpc":"2.0","id":5,"method":"textDocument/hover","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":10,"character":78}}},
+  {"jsonrpc":"2.0","id":6,"method":"textDocument/references","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":2,"character":18},"context":{"includeDeclaration":true}}},
+  {"jsonrpc":"2.0","id":7,"method":"textDocument/hover","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":14,"character":54}}},
+  {"jsonrpc":"2.0","id":8,"method":"textDocument/hover","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":18,"character":77}}},
+  {"jsonrpc":"2.0","id":9,"method":"textDocument/definition","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":18,"character":77}}},
+  {"jsonrpc":"2.0","id":10,"method":"shutdown","params":null},
+  {"jsonrpc":"2.0","method":"exit","params":null}
+]
