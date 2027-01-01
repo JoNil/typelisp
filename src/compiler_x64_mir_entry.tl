@@ -70,9 +70,11 @@
 (define (sym-operand [b : (&mut mo.MirFnBuilder)] [name : (& str)] [disp : i64]) : i64
   (+ (shl (+ (mo.mir-fn-builder-intern-sym! b name) 1) 32) disp))
 
-;; Access thread-local `name` by the `sys` sub-op `cc`.
+;; Access thread-local `name` by the `sys` sub-op `cc`. In a shared object a
+;; store overwrites %rax.
 (define (tls!
   [b : (&mut mo.MirFnBuilder)]
+  [shared-object? : bool]
   [cc : i64]
   [dst : i64]
   [src : i64]
@@ -86,14 +88,24 @@
     mo.mir-rip-reg
     src
     0
-    0
+    (if shared-object?
+      4
+      0)
     (sym-operand b name 0)))
 
-(define (load-tls! [b : (&mut mo.MirFnBuilder)] [dst : i64] [name : (& str)]) : unit
-  (tls! b 5 dst no-reg name))
+(define (load-tls!
+  [b : (&mut mo.MirFnBuilder)]
+  [shared-object? : bool]
+  [dst : i64]
+  [name : (& str)]) : unit
+  (tls! b shared-object? 5 dst no-reg name))
 
-(define (store-tls! [b : (&mut mo.MirFnBuilder)] [src : i64] [name : (& str)]) : unit
-  (tls! b 6 no-reg src name))
+(define (store-tls!
+  [b : (&mut mo.MirFnBuilder)]
+  [shared-object? : bool]
+  [src : i64]
+  [name : (& str)]) : unit
+  (tls! b shared-object? 6 no-reg src name))
 
 (define (adjust-stack! [b : (&mut mo.MirFnBuilder)] [alu : i64] [bytes : i64]) : unit
   (leaf.alu! b mo.mir-op-alu-ri 8 alu rsp 0 bytes))
@@ -229,23 +241,16 @@
     [stack : i64 0x40000000]
     (unless
       (bs.compiler-backend-runtime-tail-arena-debug? tail)
-      (let
-        [flags : i64
-          (sym-operand
-            (&mut b)
-            (if (bs.compiler-backend-state-external-runtime? st)
-              "__tl_null_arena"
-              ".L_tl_null_arena")
-            48)]
-        (leaf.mem-imm!
+      (begin
+        (lea-sym!
           (&mut b)
-          mo.mir-op-store-i
-          1
-          mo.mir-rip-reg
-          no-reg
-          0
-          flags
-          17)))
+          rax
+          (if (bs.compiler-backend-state-external-runtime? st)
+            "__tl_null_arena"
+            ".L_tl_null_arena"))
+        (leaf.mem-imm! (&mut b) mo.mir-op-store-i 8 rax no-reg 0 24 -1)
+        (leaf.mem-imm! (&mut b) mo.mir-op-store-i 1 rax no-reg 0 48 17)
+        (leaf.mem! (&mut b) mo.mir-op-store-r 8 no-reg rax rax 0 0 56)))
     (when
       (bs.compiler-backend-runtime-tail-startup-profile? tail)
       (emit-startup-tick! (&mut b)))
@@ -269,10 +274,10 @@
       (load-imm! (&mut b) rdx 3)
       (syscall! (&mut b) mprotect)
       (on-error! (&mut b) (+ abort 1))
-      (when debug? (store-tls! (&mut b) r8 "tl_backtrace_stack_low"))
+      (when debug? (store-tls! (&mut b) false r8 "tl_backtrace_stack_low"))
       (lea! (&mut b) rax r8 stack)
       (leaf.alu! (&mut b) mo.mir-op-alu-ri 8 mo.mir-alu-and rax 0 -16)
-      (when debug? (store-tls! (&mut b) rax "tl_backtrace_stack_high"))
+      (when debug? (store-tls! (&mut b) false rax "tl_backtrace_stack_high"))
       (leaf.rr! (&mut b) rsp rax)
       (when debug? (load-imm! (&mut b) abi.compiler-reg-id-rbp 0))
       (leaf.emit-init-calls! (&mut b) bases tp st pi globals)
@@ -429,7 +434,10 @@
 ;; The native entry and each clone worker install a fresh zeroed TLS mapping.
 ;; Place the thread pointer at the last 16-byte boundary inside the 4096-byte
 ;; mapping. Negative TPOFF words precede it, and FS:0 holds the self pointer.
-(define (emit-thread-init! [b : (&mut mo.MirFnBuilder)] [null-arena : (& str)]) : unit
+(define (emit-thread-init!
+  [b : (&mut mo.MirFnBuilder)]
+  [shared-object? : bool]
+  [null-arena : (& str)]) : unit
   (let
     [abort : i64 (+ b.block-starts.len 2)]
     [arch-prctl : i64 158]
@@ -442,7 +450,7 @@
     (syscall! b arch-prctl)
     (on-error! b abort)
     (lea-sym! b rsi null-arena)
-    (store-tls! b rsi "tl_current_arena")
+    (store-tls! b shared-object? rsi "tl_current_arena")
     (ret! b)
     (mo.mir-fn-builder-begin-block! b)
     (exit-abort! b)))
@@ -495,7 +503,10 @@
 
 ;; The bounds of the backtrace map and its strings, which the linker defines,
 ;; and those of the thread's stack.
-(define (commit-backtrace! [sink : mo.MirDataSinkHandle] [sectioned? : bool]) : unit
+(define (commit-backtrace!
+  [sink : mo.MirDataSinkHandle]
+  [shared-object? : bool]
+  [sectioned? : bool]) : unit
   (let
     [names
       (array
@@ -526,13 +537,13 @@
   (for [name (array "tl_backtrace_stack_low" "tl_backtrace_stack_high")]
     (let
       [b (new-function 2)]
-      (load-tls! (&mut b) rax name)
+      (load-tls! (&mut b) shared-object? rax name)
       (ret! (&mut b))
       (commit! sink (& (str_cat.str-cat name "_get")) sectioned? (&mut b))))
   (let
     [b (new-function 3)]
-    (store-tls! (&mut b) rdi "tl_backtrace_stack_low")
-    (store-tls! (&mut b) rsi "tl_backtrace_stack_high")
+    (store-tls! (&mut b) shared-object? rdi "tl_backtrace_stack_low")
+    (store-tls! (&mut b) shared-object? rsi "tl_backtrace_stack_high")
     (ret! (&mut b))
     (commit! sink "tl_backtrace_stack_set" sectioned? (&mut b))))
 
@@ -543,6 +554,7 @@
   [sink : mo.MirDataSinkHandle]
   [features : (& runtime_common.CompilerBackendRuntimeFeatures)]
   [closed : bool]
+  [shared-object? : bool]
   [sectioned? : bool]
   [null-arena : (& str)]) : unit
   (let
@@ -557,14 +569,14 @@
     [init (new-function 19)]
     [word (new-function 2)]
     [clone (new-function 33)]
-    (emit-thread-init! (&mut init) null-arena)
+    (emit-thread-init! (&mut init) shared-object? null-arena)
     (set! init.optional optional?)
     (commit! sink "tl_thread_init" sectioned? (&mut init))
-    (tls! (&mut word) 7 rax no-reg "tl_thread_local_word")
+    (tls! (&mut word) shared-object? 7 rax no-reg "tl_thread_local_word")
     (ret! (&mut word))
     (set! word.optional optional?)
     (commit! sink "tl_thread_local_word_addr" sectioned? (&mut word))
     (emit-clone! (&mut clone))
     (set! clone.optional optional?)
     (commit! sink "tl_linux_clone" sectioned? (&mut clone))
-    (when features.backtrace (commit-backtrace! sink sectioned?))))
+    (when features.backtrace (commit-backtrace! sink shared-object? sectioned?))))

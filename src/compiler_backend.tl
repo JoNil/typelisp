@@ -1479,10 +1479,10 @@
 ;; --- Shared-object code model (#8257) ---------------------------------------
 ;; A Linux shared object needs object code with no text relocation, no
 ;; local-exec TLS and no exported internal symbol. The emission keeps the
-;; executable code everywhere else, so the model is applied by one pass over
-;; the finished assembly (`compiler-backend-shared-object-assembly`) plus
-;; one emission change the pass cannot make: `tl_shared_object_init` takes
-;; the place of the executable entry point.
+;; executable code nearly everywhere else: a thread-local access is marked where
+;; it is made, `tl_shared_object_init` takes the place of the executable entry
+;; point, `compiler-backend-shared-object-runtime` rewrites the runtime text, and
+;; the finished unit gets the rest (`compiler-backend-share-mir-object!`).
 (define (compiler-backend-shared-object-target-message
   [target : be_state.CompilerBackendTarget]) : String
   (str_cat.str-cat
@@ -1822,6 +1822,7 @@
                     (& runtime-features)
                     (be_state.compiler-backend-state-closed-executable?
                       backend-state)
+                    target-policy.shared-object
                     archive-runtime?
                     ".L_tl_null_arena"))
                 (cfg
@@ -1926,16 +1927,14 @@
                                 (mir_obj.mir-prune-optional-functions!
                                   sink
                                   (& runtime))))]
-                          [kinds : i64
-                            (if target-policy.shared-object
-                              0
-                              (mir_obj.mir-data-sink-abort-kinds sink))]
+                          [kinds : i64 (mir_obj.mir-data-sink-abort-kinds sink)]
                           [_abort-bounds : unit
                             (when
                               (!= kinds 0)
                               (be_debug.compiler-backend-emit-abort-bounds!
                                 (mir_obj.mir-data-sink-from-address sink)
-                                target))]
+                                target
+                                target-policy.shared-object))]
                           [buf : text_buf.TextBuf
                             (text_buf.append
                               (text_buf.empty)
@@ -1946,10 +1945,21 @@
                                   [(and debug? target-policy.linux)
                                     "    .section .text.typelisp_runtime,\"ax\"\n"]
                                   [else ".text\n"])
-                                runtime
+                                (if target-policy.shared-object
+                                  (match (be_data.compiler-backend-shared-object-runtime
+                                    (& runtime))
+                                    [(Ok text) text]
+                                    [(Err message)
+                                      (return
+                                        (Err
+                                          (box
+                                            (compiler_diagnostic.compiler-diagnostic-at-start
+                                              ""
+                                              message))))])
+                                  runtime)
                                 (be_debug.compiler-backend-abort-table-trailer
                                   target
-                                  false
+                                  target-policy.shared-object
                                   kinds
                                   debug?
                                   backtrace?
@@ -2439,6 +2449,109 @@
         crt-entry
         profile-state))))
 
+;; Whether `data-unit` holds the 8-byte address of a symbol, which the loader of a
+;; shared object relocates.
+(define (compiler-backend-relocated-unit?
+  [unit-in : (& mir_obj.MirObjectUnit)]
+  [data-unit : (& mir_obj.MirDataUnit)]) : bool
+  (for [i
+    (iterator.range
+      data-unit.item-start
+      (+ data-unit.item-start data-unit.item-len))]
+    (match (& (array-ref unit-in.items.slots i))
+      [(WordSymbol _ _ 8) (return true)]
+      [_ unit]))
+  false)
+
+;; The finished unit under the shared-object code model. Read-only data that
+;; holds an address moves to `.data.rel.ro`, which the loader writes once before
+;; RELRO seals it. An import may be defined in another object of the process, so
+;; its address, or an 8-byte value there, is loaded through the GOT; any other
+;; access to one is an error, which this returns.
+(define (compiler-backend-share-mir-object!
+  [unit-out : (&mut mir_obj.MirObjectUnit)]) : String
+  (let
+    [imports : backend_string_i64_map.Map
+      (backend_string_i64_map.with-capacity 16)]
+    (for [i (iterator.range 0 unit-out.units.len)]
+      (let
+        [moves? : bool
+          (match (& (array-ref unit-out.units.slots i).section)
+            [(or (Rodata) (ElfSectionedRodata _)) true]
+            [(Named name _ _ _) (string.eq name ".rodata")]
+            [_ false])]
+        (when
+          (and
+            moves?
+            (compiler-backend-relocated-unit?
+              unit-out
+              (& (array-ref unit-out.units.slots i))))
+          (set!
+            (array-ref unit-out.units.slots i).section
+            (mir_obj.MirSectionSpec.Named ".data.rel.ro" 1 3 "")))))
+    (for [i (iterator.range 0 unit-out.items.len)]
+      (match (& (array-ref unit-out.items.slots i))
+        [(Extern name)
+          (backend_string_i64_map.insert-ref!
+            (&mut imports)
+            (string.copy name)
+            1)]
+        [_ unit]))
+    (when (= (backend_string_i64_map.len (& imports)) 0) (return ""))
+    (for [f (iterator.range 0 unit-out.fn-units.len)]
+      (let
+        [start : i64 (array-ref unit-out.fn-units.slots f).instr-start]
+        [end : i64 (+ start (array-ref unit-out.fn-units.slots f).instr-len)]
+        (for [i (iterator.range start end)]
+          (let
+            [ins : mir_obj.MirInstr (array-ref unit-out.fn-instrs.slots i)]
+            [op : i64 (cast ins.op : i64)]
+            [id : i64 (mir_obj.mir-instr-sym (& ins))]
+            [disp : i64
+              (if (= (cast ins.src1 : i64) mir_obj.mir-rip-reg)
+                (mir_obj.mir-instr-disp ins)
+                0)]
+            (when
+              (and
+                (>= id 0)
+                (!= op mir_obj.mir-op-call-sym)
+                (!= op mir_obj.mir-op-jmp-sym)
+                (!= op mir_obj.mir-op-label)
+                (backend_string_i64_map.contains-borrowed?
+                  (& imports)
+                  (& (array-ref unit-out.fn-syms.slots id))))
+              (set! ins.flags (cast 4 : u8))
+              (when
+                (or (not (mir_obj.mir-got-access? (& ins))) (!= disp 0))
+                (return
+                  (str_cat.str-cat
+                    "backend: no shared-object form for extern access `"
+                    (mir_print.format-non-layout-instr
+                      (& (array-ref unit-out.fn-instrs.slots i))
+                      (& (array-ref unit-out.fn-syms.slots id))
+                      disp)
+                    "` in "
+                    (& (array-ref unit-out.fn-units.slots f).symbol))))
+              (set! (array-ref unit-out.fn-instrs.slots i) ins))))))
+    ""))
+
+(define (compiler-backend-finish-mir-object
+  [backend-state : be_state.CompilerBackendState]
+  [sink : mir_obj.MirDataSinkHandle]
+  [emitted : be_state.ResultCompilerBackendBuffer]) : mir_obj.ResultMirObjectUnit
+  (match (mir_obj.mir-data-sink-detach-and-finish backend-state sink emitted)
+    [(Ok unit-out)
+      (let
+        [problem : String
+          (if unit-out.shared-object
+            (compiler-backend-share-mir-object! (&mut unit-out))
+            "")]
+        (if (string.eq problem "")
+          (Ok unit-out)
+          (Err
+            (box (compiler_diagnostic.compiler-diagnostic-at-start "" problem)))))]
+    [(Err diagnostic) (Err diagnostic)]))
+
 (define (compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
   [backend-state : be_state.CompilerBackendState]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -2451,7 +2564,7 @@
   [profile-state : profile_state.CompilerProfileState]) : mir_obj.ResultMirObjectUnit
   (let
     [sink (mir_obj.mir-data-sink-attach! backend-state target)]
-    (mir_obj.mir-data-sink-detach-and-finish
+    (compiler-backend-finish-mir-object
       backend-state
       sink
       (compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
@@ -2475,115 +2588,6 @@
       (be_state.compiler-backend-stream-state-ptr stream)]
     (unsafe
       (set! (deref data).assembly-home-arena home))))
-
-(define (compiler-backend-shared-object-mir-trailers
-  [backend-state : be_state.CompilerBackendState]
-  [target : be_state.CompilerBackendTarget]
-  [unit-out : (& mir_obj.MirObjectUnit)]) : String
-  (let
-    [debug? : bool (be_state.compiler-backend-state-debug-info? backend-state)]
-    [kinds : i64 0]
-    (for [i (iterator.range 0 unit-out.fn-rows.len)]
-      (set! kinds (bit-or kinds (array-ref unit-out.fn-rows.slots i).kind)))
-    (be_debug.compiler-backend-abort-table-trailer
-      target
-      true
-      kinds
-      debug?
-      debug?
-      false)))
-
-(define (compiler-backend-print-mir-asm-buf
-  [backend-state : be_state.CompilerBackendState]
-  [target : be_state.CompilerBackendTarget]
-  [unit-out : (& u mir_obj.MirObjectUnit)]) : be_state.ResultCompilerBackendBuffer
-  (if (be_state.compiler-backend-state-shared-object-code-model? backend-state)
-    (let
-      [caller-arena : arena.Arena (arena.current)]
-      [caller-handle : i64 (arena.raw-handle caller-arena)]
-      [tmp : arena.Arena (arena.make)]
-      [tmp-handle : i64 (arena.raw-handle tmp)]
-      (unsafe
-        (arena.set! tmp))
-      (let
-        [trailers : String
-          (compiler-backend-shared-object-mir-trailers
-            backend-state
-            target
-            unit-out)]
-        [res : be_state.ResultCompilerBackendBuffer
-          (be_data.compiler-backend-shared-object-assembly
-            (text_buf.render
-              (mir_print.mir-object-unit-print-asm-buf-with-mode
-                unit-out
-                true
-                (& trailers))))]
-        (unsafe
-          (arena.set! caller-arena))
-        (let
-          [out : be_state.ResultCompilerBackendBuffer
-            (match res
-              [(Ok buf)
-                (let
-                  [rendered : String
-                    (in-arena
-                      (unsafe
-                        (arena.from-raw-handle tmp-handle))
-                      (text_buf.render buf))]
-                  (be_state.ResultCompilerBackendBuffer.Ok
-                    (text_buf.append
-                      (text_buf.empty)
-                      (string.copy (& rendered)))))]
-              [(Err diag)
-                (be_state.ResultCompilerBackendBuffer.Err
-                  (in-arena
-                    (unsafe
-                      (arena.from-raw-handle caller-handle))
-                    (box
-                      (compiler_diagnostic.compiler-diagnostic-copy
-                        (deref diag)))))])]
-          (unsafe
-            (arena.tl_arena_destroy tmp-handle))
-          out)))
-    (be_state.ResultCompilerBackendBuffer.Ok
-      (mir_print.mir-object-unit-print-asm-buf unit-out))))
-
-(define (compiler-backend-print-mir-asm
-  [backend-state : be_state.CompilerBackendState]
-  [target : be_state.CompilerBackendTarget]
-  [unit-out : (& u mir_obj.MirObjectUnit)]) : be_state.ResultCompilerBackend
-  (let
-    [caller-arena : arena.Arena (arena.current)]
-    [caller-handle : i64 (arena.raw-handle caller-arena)]
-    [tmp : arena.Arena (arena.make)]
-    [tmp-handle : i64 (arena.raw-handle tmp)]
-    (unsafe
-      (arena.set! tmp))
-    (let
-      [res : be_state.ResultCompilerBackend
-        (match (compiler-backend-print-mir-asm-buf
-          backend-state
-          target
-          unit-out)
-          [(Ok buf) (be_state.ResultCompilerBackend.Ok (text_buf.render buf))]
-          [(Err diag) (be_state.ResultCompilerBackend.Err diag)])]
-      (unsafe
-        (arena.set! caller-arena))
-      (let
-        [out : be_state.ResultCompilerBackend
-          (match res
-            [(Ok rendered)
-              (be_state.ResultCompilerBackend.Ok (string.copy (& rendered)))]
-            [(Err diag)
-              (be_state.ResultCompilerBackend.Err
-                (in-arena
-                  (unsafe
-                    (arena.from-raw-handle caller-handle))
-                  (box
-                    (compiler_diagnostic.compiler-diagnostic-copy (deref diag)))))])]
-        (unsafe
-          (arena.tl_arena_destroy tmp-handle))
-        out))))
 
 (define (compiler-backend-emit-program-mir-object-pic-with-pools-and-crt-and-profile-state-backend-state
   [backend-state : be_state.CompilerBackendState]
@@ -2630,7 +2634,7 @@
                 emit-entry)
               (Ok buf)]
             [(Err diag) (Err diag)])]
-        (mir_obj.mir-data-sink-detach-and-finish backend-state sink peep-res)))))
+        (compiler-backend-finish-mir-object backend-state sink peep-res)))))
 
 (define (compiler-backend-emit-program-mir-asm-buf-with-pools-and-crt-and-profile-state-backend-state
   [backend-state : be_state.CompilerBackendState]
@@ -2670,10 +2674,7 @@
         [res : be_state.ResultCompilerBackendBuffer
           (match emitted
             [(Ok unit-out)
-              (compiler-backend-print-mir-asm-buf
-                backend-state
-                target
-                (& unit-out))]
+              (mir_print.mir-object-unit-print-asm-buf (& unit-out))]
             [(Err diagnostic)
               (be_state.ResultCompilerBackendBuffer.Err
                 (in-arena
@@ -3031,8 +3032,6 @@
 
 ;; Print UNIT-OUT with every pointer slot zero, and the fixups that fill them.
 (define (compiler-backend-print-mir-pic
-  [backend-state : be_state.CompilerBackendState]
-  [target : be_state.CompilerBackendTarget]
   [unit-out : (&mut mir_obj.MirObjectUnit)]) : be_state.ResultCompilerBackendPic
   (match (with-scratch (compiler-backend-pic-fixups unit-out))
     [(Ok slots fixups)
@@ -3040,13 +3039,12 @@
         (set!
           (array-ref unit-out.items.slots (array-ref slots i))
           (WordConst 0 8)))
-      (match (compiler-backend-print-mir-asm backend-state target unit-out)
-        [(Ok text)
-          (Ok
-            (be_state.CompilerBackendPicOutput
-              (str_cat.str-cat compiler-backend-pic-asm-prefix text)
-              fixups))]
-        [(Err diag) (Err diag)])]
+      (Ok
+        (be_state.CompilerBackendPicOutput
+          (str_cat.str-cat
+            compiler-backend-pic-asm-prefix
+            (mir_print.mir-object-unit-print-asm unit-out))
+          fixups))]
     [(ExternalSymbol symbol)
       (Err
         (compiler-backend-pic-error

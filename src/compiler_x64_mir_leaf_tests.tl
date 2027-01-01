@@ -5508,7 +5508,7 @@ entry:
                   ": "
                   (string.copy check)))]))])
     (arena.destroy-safe! scratch)
-    (be_debug.compiler-backend-emit-abort-bounds! sink target)
+    (be_debug.compiler-backend-emit-abort-bounds! sink target false)
     (mir_obj.mir-data-sink-finish
       sink
       (text_buf.append
@@ -5898,7 +5898,7 @@ entry:
             [(Some _) unit]
             [(None) (io.panic "Linux abort span-index probe missed MIR")]))])
     (arena.destroy-safe! scratch)
-    (be_debug.compiler-backend-emit-abort-bounds! sink target)
+    (be_debug.compiler-backend-emit-abort-bounds! sink target false)
     (mir_obj.mir-data-sink-finish
       sink
       (text_buf.append
@@ -19184,8 +19184,8 @@ entry:
   mir-shared-object-precheck-and-extern-global-got
   ;; Under the shared-object code model, MIR admits ordinary functions and
   ;; materializes extern global addresses via width-8 `mir-op-lea-sym` instead
-  ;; of direct RIP-relative symbol loads/stores/ALU so the shared-object pass
-  ;; rewrites them to `@GOTPCREL(%rip)`.
+  ;; of direct RIP-relative symbol loads/stores/ALU, which the finished unit
+  ;; takes from `@GOTPCREL(%rip)`.
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [text
@@ -19273,25 +19273,19 @@ entry:
         (>= lea-ext-count 3)
         "shared-object extern global loads/stores/addrof materialize via lea-sym")
       (let
-        [asm : String
-          (match (backend.compiler-backend-print-mir-asm
-            st
-            (be_state.CompilerBackendTarget.Linux)
-            (& u))
-            [(Ok s) s]
-            [(Err d) (io.panic (deref d).message)])]
+        [asm : String (mir_print.mir-object-unit-print-asm (& u))]
         (test.assert-true
           (string.contains (& asm) "ext_val@GOTPCREL(%rip)")
-          "shared-object finalizer rewrites ext_val lea-sym to GOTPCREL")
+          "a shared object takes the address of ext_val from the GOT")
         (test.assert-true
           (string.contains (& asm) "ext_i32@GOTPCREL(%rip)")
-          "shared-object finalizer rewrites ext_i32 lea-sym to GOTPCREL")
+          "a shared object takes the address of ext_i32 from the GOT")
         (test.assert-true
           (not (string.contains (& asm) "ext_val(%rip)"))
-          "no raw RIP-relative ext_val access survives shared-object pass")
+          "a shared object has no RIP-relative access to ext_val")
         (test.assert-true
           (not (string.contains (& asm) "ext_i32(%rip)"))
-          "no raw RIP-relative ext_i32 access survives shared-object pass")))))
+          "a shared object has no RIP-relative access to ext_i32")))))
 
 ;; Wide-stride Gep (16-byte String): in-place shift for dying/dest-home index,
 ;; deferred stack AddrOf base fold into `lea`, and live-index preservation.
@@ -20221,13 +20215,7 @@ entry:
                     (profile_state.compiler-profile-state-new))
                     [(Ok u) u]
                     [(Err d) (io.panic (deref d).message)])]
-                [so-asm
-                  (match (backend.compiler-backend-print-mir-asm
-                    st
-                    (be_state.CompilerBackendTarget.Linux)
-                    (& u))
-                    [(Ok asm) asm]
-                    [(Err d) (io.panic (deref d).message)])]
+                [so-asm (mir_print.mir-object-unit-print-asm (& u))]
                 (test.assert-true
                   (>= (unit-fn-frame (& u) "tls_roundtrip") 0)
                   "shared-object admits MIR tls_roundtrip")
@@ -20347,13 +20335,7 @@ entry:
             (profile_state.compiler-profile-state-new))
             [(Ok u) u]
             [(Err d) (io.panic (deref d).message)])]
-        [so-asm
-          (match (backend.compiler-backend-print-mir-asm
-            st
-            (be_state.CompilerBackendTarget.Linux)
-            (& u))
-            [(Ok asm) asm]
-            [(Err d) (io.panic (deref d).message)])]
+        [so-asm (mir_print.mir-object-unit-print-asm (& u))]
         (test.assert-true
           (>= (unit-fn-frame (& u) "so_store_ext_str") 0)
           "shared-object admits extern String global Store")
@@ -20417,13 +20399,7 @@ entry:
                     (profile_state.compiler-profile-state-new))
                     [(Ok u) u]
                     [(Err d) (io.panic (deref d).message)])]
-                [asm
-                  (match (backend.compiler-backend-print-mir-asm
-                    st
-                    (be_state.CompilerBackendTarget.Linux)
-                    (& u))
-                    [(Ok asm) asm]
-                    [(Err d) (io.panic (deref d).message)])]
+                [asm (mir_print.mir-object-unit-print-asm (& u))]
                 (test.assert-true
                   (>= (unit-fn-frame (& u) "fill_all") 0)
                   "fill_all emitted via MIR")
@@ -20615,13 +20591,7 @@ entry:
       (test.assert-true saw-cmp? "so_fp_cmp_spill lowered via MIR")
       (test.assert-true saw-store? "so_fp_store lowered via MIR")
       (let
-        [asm : String
-          (match (backend.compiler-backend-print-mir-asm
-            st
-            (be_state.CompilerBackendTarget.Linux)
-            (& u))
-            [(Ok s) s]
-            [(Err d) (io.panic (deref d).message)])]
+        [asm : String (mir_print.mir-object-unit-print-asm (& u))]
         (test.assert-true
           (string.contains (& asm) "ext_fa@GOTPCREL(%rip)")
           "PIC FP extern ext_fa rewrites to GOTPCREL")

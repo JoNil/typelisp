@@ -178,9 +178,9 @@
     [header : String
       ".L_tl_global_aggregate_arena:
     .quad 0
-    .quad .L_tl_global_aggregate_storage
-    .quad .L_tl_global_aggregate_storage
     .quad .L_tl_global_aggregate_storage_end
+    .quad .L_tl_global_aggregate_storage
+    .quad -1
     .quad 0
     .quad .L_tl_global_aggregate_arena
     .quad 1
@@ -650,14 +650,14 @@
           "disabled Windows allocator debug emits no arena-debug hooks"))
       (test.assert-true
         (and
-          (= (string.string-length (& linux-ordinary-alloc)) 7653)
-          (= (hash.string-key (& linux-ordinary-alloc)) 2024673371)
-          (= (string.string-length (& linux-profile-ordinary-alloc)) 14033)
-          (= (hash.string-key (& linux-profile-ordinary-alloc)) 359894728)
-          (= (string.string-length (& windows-ordinary-alloc)) 13874)
-          (= (hash.string-key (& windows-ordinary-alloc)) 1137779280)
-          (= (string.string-length (& windows-profile-ordinary-alloc)) 21820)
-          (= (hash.string-key (& windows-profile-ordinary-alloc)) 1216622535))
+          (= (string.string-length (& linux-ordinary-alloc)) 6474)
+          (= (hash.string-key (& linux-ordinary-alloc)) 1655171476)
+          (= (string.string-length (& linux-profile-ordinary-alloc)) 13199)
+          (= (hash.string-key (& linux-profile-ordinary-alloc)) 902950819)
+          (= (string.string-length (& windows-ordinary-alloc)) 13047)
+          (= (hash.string-key (& windows-ordinary-alloc)) 1669828630)
+          (= (string.string-length (& windows-profile-ordinary-alloc)) 21331)
+          (= (hash.string-key (& windows-profile-ordinary-alloc)) 822999976))
         "ordinary tl_alloc assembly matches the reviewed base/profile payloads")
       (test.assert-true
         (and
@@ -785,7 +785,7 @@
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& linux-full-functions)
-          ".L_tl_arena_mmap:\n    movl $3, %edx\n    movl $0x22, %r10d\n    movq $-1, %r8\n    xorl %r9d, %r9d\n    movl $9, %eax\n    syscall")
+          ".L_tl_arena_mmap:\n    xorl %edi, %edi\n    movl $3, %edx\n    movl $0x22, %r10d\n    movq $-1, %r8\n    xorl %r9d, %r9d\n    movl $9, %eax\n    syscall")
         "Linux arena mmap passes fd -1")
       (test.assert-true
         (compiler-backend-runtime-test-contains?

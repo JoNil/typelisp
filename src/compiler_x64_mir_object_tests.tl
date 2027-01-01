@@ -4462,9 +4462,7 @@ sib_empty_base:
                   [obj
                     (unwrap-object
                       (mir_obj.mir-object-unit-assemble (& ou) false))]
-                  [asm-text
-                    (text_buf.render
-                      (mir_print.mir-object-unit-print-asm-buf (& ou)))]
+                  [asm-text (mir_print.mir-object-unit-print-asm (& ou))]
                   (test.assert-true
                     (>= ou.fn-units.len 39)
                     "wave-tiled O2 MIR emitted >32 functions across wave boundary")

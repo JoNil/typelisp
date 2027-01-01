@@ -32,6 +32,17 @@
   [profile : CompilerAllocationProfile]) : i64
   (bit-and profile.word (bit-not 1)))
 
+;; Bytes bumped in one segment: its cursor less the first byte after the
+;; header. The null arena has a zero cursor and holds nothing.
+(define (compiler-allocation-profile-segment-bump-bytes [segment : i64]) : i64
+  (let
+    [cursor : i64
+      (unsafe
+        (ptr-read (ptr-offset (int->ptr segment : (Ptr i64)) 2)))]
+    (if (= cursor 0)
+      0
+      (- cursor (+ segment (cfg windows 72 64))))))
+
 ;; Return the allocator-accounted live payload owned by one arena root. This is
 ;; the same bump-byte quantity used by `tl_profile_alloc_live`, restricted to a
 ;; named owner. It walks arena segments, never compiler objects, and allocates
@@ -63,26 +74,14 @@
       [used : i64 0]
       [cursor : i64 active]
       (while (not (= cursor 0))
-        (+=
-          used
-          (-
-            (unsafe
-              (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 2)))
-            (unsafe
-              (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 1)))))
+        (+= used (compiler-allocation-profile-segment-bump-bytes cursor))
         (set!
           cursor
           (unsafe
             (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 0)))))
       (set! cursor retired)
       (while (not (= cursor 0))
-        (+=
-          used
-          (-
-            (unsafe
-              (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 2)))
-            (unsafe
-              (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 1)))))
+        (+= used (compiler-allocation-profile-segment-bump-bytes cursor))
         (set!
           cursor
           (unsafe
@@ -138,23 +137,19 @@
           (while (not (= cursor 0))
             (let
               [segment-used : i64
-                (-
-                  (unsafe
-                    (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 2)))
-                  (unsafe
-                    (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 1))))]
+                (compiler-allocation-profile-segment-bump-bytes cursor)]
               [committed-end : i64
                 (cfg
                   windows
                   (unsafe
                     (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 8)))
                   (unsafe
-                    (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 3))))]
+                    (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 1))))]
               [segment-committed : i64 (- committed-end cursor)]
               [segment-reserved : i64
                 (-
                   (unsafe
-                    (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 3)))
+                    (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 1)))
                   cursor)]
               (if (> segment-used 0)
                 (+= used segment-used)
@@ -174,23 +169,19 @@
           (while (not (= cursor 0))
             (let
               [segment-used : i64
-                (-
-                  (unsafe
-                    (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 2)))
-                  (unsafe
-                    (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 1))))]
+                (compiler-allocation-profile-segment-bump-bytes cursor)]
               [committed-end : i64
                 (cfg
                   windows
                   (unsafe
                     (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 8)))
                   (unsafe
-                    (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 3))))]
+                    (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 1))))]
               [segment-committed : i64 (- committed-end cursor)]
               [segment-reserved : i64
                 (-
                   (unsafe
-                    (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 3)))
+                    (ptr-read (ptr-offset (int->ptr cursor : (Ptr i64)) 1)))
                   cursor)]
               (if (> segment-used 0)
                 (+= used segment-used)

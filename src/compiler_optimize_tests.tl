@@ -46636,7 +46636,7 @@ exit:
   simd-unroll-rejects-skipped-inputs
   (for [extra
     (array
-      "%9 = add %3, 1 : i64"
+      "%9 = sub %3, 1 : i64"
       "%9 = add %4, 1 : i64"
       "%9 = add %9, 1 : i64"
       "%7 = vector_add %6, %7 lanes 4 : i64")]

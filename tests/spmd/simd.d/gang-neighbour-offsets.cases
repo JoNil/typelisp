@@ -1,0 +1,158 @@
+# Unrolled gangs of a loop that reads elements next to the index: every offset is part
+# of the displacement from one pointer per array. All element sizes, offsets on both
+# sides, and every remainder length are compared with a scalar loop.
+target -
+
+file neighbours.tl
+(define (blur-u8 [o : (&mut (Slice u8))] [a : (& (Slice u8))] [n : i64]) : unit
+  (foreach ([i : i64 3 n])
+    (set! (array-ref o i)
+      (+ (- (array-ref a (- i 3)) (array-ref a (+ i 1))) (+ (array-ref a i) (array-ref a (+ i 5)))))))
+(define (check-u8 [n : i64]) : bool
+  (let [a (make-array u8 330)] [o (make-array u8 330)] [k : i64 0]
+    (while (< k 330)
+      (set! (array-ref a k) (cast (bit-and (* k 29) 63) : u8))
+      (set! (array-ref o k) (cast 7 : u8))
+      (set! k (+ k 1)))
+    (blur-u8 (&mut o) (& a) n)
+    (set! k 0)
+    (while (< k 330)
+      (let [want : u8
+          (if (and (>= k 3) (< k n))
+            (+ (- (array-ref a (- k 3)) (array-ref a (+ k 1))) (+ (array-ref a k) (array-ref a (+ k 5))))
+            (cast 7 : u8))]
+        (when (!= (array-ref o k) want) (return false)))
+      (set! k (+ k 1)))
+    true))
+(define (blur-i16 [o : (&mut (Slice i16))] [a : (& (Slice i16))] [n : i64]) : unit
+  (foreach ([i : i64 3 n])
+    (set! (array-ref o i)
+      (+ (- (array-ref a (- i 3)) (array-ref a (+ i 1))) (+ (array-ref a i) (array-ref a (+ i 5)))))))
+(define (check-i16 [n : i64]) : bool
+  (let [a (make-array i16 330)] [o (make-array i16 330)] [k : i64 0]
+    (while (< k 330)
+      (set! (array-ref a k) (cast (bit-and (* k 29) 63) : i16))
+      (set! (array-ref o k) (cast 7 : i16))
+      (set! k (+ k 1)))
+    (blur-i16 (&mut o) (& a) n)
+    (set! k 0)
+    (while (< k 330)
+      (let [want : i16
+          (if (and (>= k 3) (< k n))
+            (+ (- (array-ref a (- k 3)) (array-ref a (+ k 1))) (+ (array-ref a k) (array-ref a (+ k 5))))
+            (cast 7 : i16))]
+        (when (!= (array-ref o k) want) (return false)))
+      (set! k (+ k 1)))
+    true))
+(define (blur-i32 [o : (&mut (Slice i32))] [a : (& (Slice i32))] [n : i64]) : unit
+  (foreach ([i : i64 3 n])
+    (set! (array-ref o i)
+      (+ (- (array-ref a (- i 3)) (array-ref a (+ i 1))) (+ (array-ref a i) (array-ref a (+ i 5)))))))
+(define (check-i32 [n : i64]) : bool
+  (let [a (make-array i32 330)] [o (make-array i32 330)] [k : i64 0]
+    (while (< k 330)
+      (set! (array-ref a k) (cast (bit-and (* k 29) 63) : i32))
+      (set! (array-ref o k) (cast 7 : i32))
+      (set! k (+ k 1)))
+    (blur-i32 (&mut o) (& a) n)
+    (set! k 0)
+    (while (< k 330)
+      (let [want : i32
+          (if (and (>= k 3) (< k n))
+            (+ (- (array-ref a (- k 3)) (array-ref a (+ k 1))) (+ (array-ref a k) (array-ref a (+ k 5))))
+            (cast 7 : i32))]
+        (when (!= (array-ref o k) want) (return false)))
+      (set! k (+ k 1)))
+    true))
+(define (blur-i64 [o : (&mut (Slice i64))] [a : (& (Slice i64))] [n : i64]) : unit
+  (foreach ([i : i64 3 n])
+    (set! (array-ref o i)
+      (+ (- (array-ref a (- i 3)) (array-ref a (+ i 1))) (+ (array-ref a i) (array-ref a (+ i 5)))))))
+(define (check-i64 [n : i64]) : bool
+  (let [a (make-array i64 330)] [o (make-array i64 330)] [k : i64 0]
+    (while (< k 330)
+      (set! (array-ref a k) (cast (bit-and (* k 29) 63) : i64))
+      (set! (array-ref o k) (cast 7 : i64))
+      (set! k (+ k 1)))
+    (blur-i64 (&mut o) (& a) n)
+    (set! k 0)
+    (while (< k 330)
+      (let [want : i64
+          (if (and (>= k 3) (< k n))
+            (+ (- (array-ref a (- k 3)) (array-ref a (+ k 1))) (+ (array-ref a k) (array-ref a (+ k 5))))
+            (cast 7 : i64))]
+        (when (!= (array-ref o k) want) (return false)))
+      (set! k (+ k 1)))
+    true))
+(define (blur-f32 [o : (&mut (Slice f32))] [a : (& (Slice f32))] [n : i64]) : unit
+  (foreach ([i : i64 3 n])
+    (set! (array-ref o i)
+      (+ (- (array-ref a (- i 3)) (array-ref a (+ i 1))) (+ (array-ref a i) (array-ref a (+ i 5)))))))
+(define (check-f32 [n : i64]) : bool
+  (let [a (make-array f32 330)] [o (make-array f32 330)] [k : i64 0]
+    (while (< k 330)
+      (set! (array-ref a k) (cast (bit-and (* k 29) 63) : f32))
+      (set! (array-ref o k) (cast 7 : f32))
+      (set! k (+ k 1)))
+    (blur-f32 (&mut o) (& a) n)
+    (set! k 0)
+    (while (< k 330)
+      (let [want : f32
+          (if (and (>= k 3) (< k n))
+            (+ (- (array-ref a (- k 3)) (array-ref a (+ k 1))) (+ (array-ref a k) (array-ref a (+ k 5))))
+            (cast 7 : f32))]
+        (when (!= (array-ref o k) want) (return false)))
+      (set! k (+ k 1)))
+    true))
+(define (blur-f64 [o : (&mut (Slice f64))] [a : (& (Slice f64))] [n : i64]) : unit
+  (foreach ([i : i64 3 n])
+    (set! (array-ref o i)
+      (+ (- (array-ref a (- i 3)) (array-ref a (+ i 1))) (+ (array-ref a i) (array-ref a (+ i 5)))))))
+(define (check-f64 [n : i64]) : bool
+  (let [a (make-array f64 330)] [o (make-array f64 330)] [k : i64 0]
+    (while (< k 330)
+      (set! (array-ref a k) (cast (bit-and (* k 29) 63) : f64))
+      (set! (array-ref o k) (cast 7 : f64))
+      (set! k (+ k 1)))
+    (blur-f64 (&mut o) (& a) n)
+    (set! k 0)
+    (while (< k 330)
+      (let [want : f64
+          (if (and (>= k 3) (< k n))
+            (+ (- (array-ref a (- k 3)) (array-ref a (+ k 1))) (+ (array-ref a k) (array-ref a (+ k 5))))
+            (cast 7 : f64))]
+        (when (!= (array-ref o k) want) (return false)))
+      (set! k (+ k 1)))
+    true))
+(define (main) : i64
+  (let [n : i64 3]
+    (while (< n 325)
+      (when (not (check-u8 n)) (return 1))
+      (when (not (check-i16 n)) (return 2))
+      (when (not (check-i32 n)) (return 3))
+      (when (not (check-i64 n)) (return 4))
+      (when (not (check-f32 n)) (return 5))
+      (when (not (check-f64 n)) (return 6))
+      (set! n (+ n 1)))
+    42))
+end-file
+
+case neighbours-run
+source {{work}}/neighbours.tl
+do link-run
+mode scalar sse2 avx2 avx512
+opt 0 1 2 s
+exit 42
+in stderr
+empty
+
+case neighbours-shape
+source {{work}}/neighbours.tl
+mode avx2
+opt 2
+in fn _tl_neighbours_blur_f32
+narrow labeled-block:__unroll_body:
+match -12\(%r[a-z0-9]+,%r[a-z0-9]+,4\)
+match 20\(%r[a-z0-9]+,%r[a-z0-9]+,4\)
+match 84\(%r[a-z0-9]+,%r[a-z0-9]+,4\)
+not-contains leaq
