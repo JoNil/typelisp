@@ -12,13 +12,38 @@
 (import stdlib.string)
 
 (defstruct Named
-  (name (& program str)))
+  (name (& program str))
+  (other (& program str)))
 
 (define greeting : Named
-  (Named "hello"))
+  (Named "hello" "world"))
 
 (define (static-producer [_ : i64]) : (& program str)
   greeting.name)
+
+(define (static-pair-producer [_ : i64]) : (Tuple
+    (& program str)
+    (& program str))
+  (tuple greeting.name greeting.other))
+
+(define (use-pair-producer
+  [f : (-> i64 (Tuple (& h str) (& g str)))]
+  [_h : (& h HS)]
+  [_g : (& g HS)]) : i64
+  (let
+    [p (f 0)]
+    (+
+      (string.string-length (tuple-ref p 0))
+      (string.string-length (tuple-ref p 1)))))
+
+(defstruct CovPair
+  (:lifetimes x y)
+  (a (& x V))
+  (b (& y V)))
+
+(defstruct ContraCmp
+  (:lifetimes x y)
+  (f (-> (& x V) (& y V) i64)))
 
 (define (read-v [v : (& a V)]) : i64
   (match v
@@ -123,4 +148,14 @@
         (match v
           [(A s) (deref s.n)]
           [_ 0]))]
-    (+ r1 r2 r3 r4 r5 r6)))
+    [r7 : i64
+      (let
+        [h (HS (V.A (S (box 2) 1)))]
+        [g (HS (V.A (S (box 3) 1)))]
+        [pp (use-pair-producer static-pair-producer (& h) (& g))]
+        [cp1 : (CovPair h h) (CovPair (& h.v) (& h.v))]
+        [cp2 : (CovPair h g) cp1]
+        [cc1 : (ContraCmp g g) (ContraCmp sum-same)]
+        [cc2 : (ContraCmp h g) cc1]
+        (+ pp (read-v cp2.b) (cc2.f (& h.v) (& g.v))))]
+    (+ r1 r2 r3 r4 r5 r6 r7)))

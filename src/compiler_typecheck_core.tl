@@ -57539,38 +57539,55 @@
     (TcVarianceInvariant)
     (tc-nominal-lifetime-variance-at ctx name-id index Nil)))
 
-(define (tc-nominal-lifetime-args-coercible-at?
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [name-id : i64]
-  [expected : (& expected ast.AstLifetimeList)]
-  [actual : (& actual ast.AstLifetimeList)]
-  [index : i64]) : bool
-  (if (>= index (ast.ast-lifetime-list-len expected))
-    true
-    (and
-      (tc-lifetime-coercible-for-variance?
-        env
-        (tc-nominal-lifetime-coercion-variance-at ctx name-id index)
-        (ast.ast-lifetime-list-get expected index (ast.ast-lifetime-fallback))
-        (ast.ast-lifetime-list-get actual index (ast.ast-lifetime-fallback)))
-      (tc-nominal-lifetime-args-coercible-at?
-        ctx
-        env
-        name-id
-        expected
-        actual
-        (+ index 1)))))
-
 (define (tc-nominal-lifetime-args-coercible?
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name-id : i64]
   [expected : (& expected ast.AstLifetimeList)]
   [actual : (& actual ast.AstLifetimeList)]) : bool
-  (and
-    (= (ast.ast-lifetime-list-len expected) (ast.ast-lifetime-list-len actual))
-    (tc-nominal-lifetime-args-coercible-at? ctx env name-id expected actual 0)))
+  (let
+    [n : i64 (ast.ast-lifetime-list-len expected)]
+    (when (!= n (ast.ast-lifetime-list-len actual)) (return false))
+    (for [i (iterator.range 0 n)]
+      (let
+        [vi : TcVariance
+          (tc-nominal-lifetime-coercion-variance-at ctx name-id i)]
+        [ei : i64
+          (ast.ast-lifetime-list-get expected i (ast.ast-lifetime-fallback))]
+        [ai : i64
+          (ast.ast-lifetime-list-get actual i (ast.ast-lifetime-fallback))]
+        (unless
+          (tc-lifetime-coercible-for-variance? env vi ei ai)
+          (return false))
+        (let
+          [ci : i64 (tc-variance-code vi)]
+          (when
+            (and (!= ci 0) (not (tc-program-lifetime-id? ai)))
+            (for [j (iterator.range 0 i)]
+              (let
+                [aj : i64
+                  (ast.ast-lifetime-list-get
+                    actual
+                    j
+                    (ast.ast-lifetime-fallback))]
+                [ej : i64
+                  (ast.ast-lifetime-list-get
+                    expected
+                    j
+                    (ast.ast-lifetime-fallback))]
+                (when
+                  (and (= ai aj) (!= ei ej))
+                  (let
+                    [cj : i64
+                      (tc-variance-code
+                        (tc-nominal-lifetime-coercion-variance-at ctx name-id j))]
+                    (when
+                      (and
+                        (!= cj 0)
+                        (not
+                          (or (and (= ci 1) (= cj 1)) (and (= ci 2) (= cj 2)))))
+                      (return false))))))))))
+    true))
 
 (define (tc-type-list-coercible-at?
   [ctx : TcContext]
@@ -57815,7 +57832,7 @@
         (or
           (= 0 (bit-and flags ast.ast-type-flag-has-func))
           (= 0 (bit-and flags ast.ast-type-flag-has-region))
-          (tc-type-loans-kept-mode? ctx expected actual invariant?))))))
+          (tc-type-loans-kept-mode? ctx expected actual invariant? false))))))
 
 (define (tc-coercion-equal?
   [ctx : TcContext]
@@ -57829,15 +57846,75 @@
   [actual : (& actual ast.AstType)]) : bool
   (tc-coercion-equal-mode? ctx expected actual true))
 
+(define (tc-coercion-ignorable-region-tag? [lt : i64]) : bool
+  (or (= lt (tc-unconstrained-lifetime-id)) (tc-generated-arena-brand-id? lt)))
+
 ;; Region-insensitive equality identifies callbacks whose declarations
-;; disagree on a loan. Check each pair of callbacks the equal shapes share.
-;; Crossing a mutable reference or mutable raw pointer switches to invariant
-;; checking for its entire referent.
+;; disagree on a loan or nested region tag. Check each pair of callbacks the
+;; equal shapes share. Inside a callback signature (`in-func?`), compare every
+;; nested `Region` layer directly (skipping unconstrained/generated arena tags);
+;; outside, outer region tags are value allocation tags. Crossing a mutable
+;; reference or mutable raw pointer switches to invariant checking for its
+;; entire referent.
 (define (tc-type-loans-kept-mode?
   [ctx : TcContext]
   [expected : (& expected ast.AstType)]
   [actual : (& actual ast.AstType)]
-  [invariant? : bool]) : bool
+  [invariant? : bool]
+  [in-func? : bool]) : bool
+  (when
+    in-func?
+    (match expected
+      [(Region elt ein)
+        (when
+          (tc-coercion-ignorable-region-tag? elt)
+          (return
+            (tc-type-loans-kept-mode?
+              ctx
+              (& (ast.ty-node-get ein))
+              actual
+              invariant?
+              true)))
+        (return
+          (match actual
+            [(Region alt ain)
+              (if (tc-coercion-ignorable-region-tag? alt)
+                (tc-type-loans-kept-mode?
+                  ctx
+                  expected
+                  (& (ast.ty-node-get ain))
+                  invariant?
+                  true)
+                (and
+                  (= elt alt)
+                  (tc-type-loans-kept-mode?
+                    ctx
+                    (& (ast.ty-node-get ein))
+                    (& (ast.ty-node-get ain))
+                    invariant?
+                    true)))]
+            [_
+              (and
+                (not invariant?)
+                (tc-type-loans-kept-mode?
+                  ctx
+                  (& (ast.ty-node-get ein))
+                  actual
+                  false
+                  true))]))]
+      [_
+        (match actual
+          [(Region alt ain)
+            (return
+              (and
+                (tc-coercion-ignorable-region-tag? alt)
+                (tc-type-loans-kept-mode?
+                  ctx
+                  expected
+                  (& (ast.ty-node-get ain))
+                  invariant?
+                  true)))]
+          [_ unit])]))
   (let
     [want : ast.AstType (tc-type-strip-region-ref expected)]
     [got : ast.AstType (tc-type-strip-region-ref actual)]
@@ -57858,12 +57935,14 @@
                   ctx
                   actual-params
                   expected-params
-                  invariant?)
+                  invariant?
+                  true)
                 (tc-type-loans-kept-mode?
                   ctx
                   (& (ast.ty-node-get expected-ret))
                   (& (ast.ty-node-get actual-ret))
-                  invariant?)))]
+                  invariant?
+                  true)))]
           [_ true])]
       [(Tuple actual-elems)
         (match (& want)
@@ -57872,7 +57951,8 @@
               ctx
               expected-elems
               actual-elems
-              invariant?)]
+              invariant?
+              in-func?)]
           [_ true])]
       [(or (Array actual-elem _) (DynArray actual-elem) (Slice actual-elem)
            (Box actual-elem) (Ref _ actual-elem) (Ptr actual-elem)
@@ -57886,7 +57966,8 @@
               ctx
               (& (ast.ty-node-get expected-elem))
               (& (ast.ty-node-get actual-elem))
-              invariant?)]
+              invariant?
+              in-func?)]
           [_ true])]
       [(or (MutRef _ actual-elem) (MutPtr actual-elem))
         (match (& want)
@@ -57895,7 +57976,8 @@
               ctx
               (& (ast.ty-node-get expected-elem))
               (& (ast.ty-node-get actual-elem))
-              true)]
+              true
+              in-func?)]
           [_ true])]
       [_ true])))
 
@@ -57903,14 +57985,16 @@
   [ctx : TcContext]
   [expected : i64]
   [actual : i64]
-  [invariant? : bool]) : bool
+  [invariant? : bool]
+  [in-func? : bool]) : bool
   (for [index (iterator.range 0 (ast.ty-node-list-len expected))]
     (unless
       (tc-type-loans-kept-mode?
         ctx
         (& (ast.ty-node-get (ast.ty-node-list-get expected index)))
         (& (ast.ty-node-get (ast.ty-node-list-get actual index)))
-        invariant?)
+        invariant?
+        in-func?)
       (return false)))
   true)
 
@@ -57923,7 +58007,10 @@
   (let
     [code : i64 (tc-variance-code var)]
     (when
-      (and (!= code 0) (not (tc-name-id-list-contains exc alt)))
+      (and
+        (!= code 0)
+        (not (tc-program-lifetime-id? alt))
+        (not (tc-name-id-list-contains exc alt)))
       (ast.ast-lifetime-list-push out elt)
       (ast.ast-lifetime-list-push out alt)
       (ast.ast-lifetime-list-push out code))))
@@ -58232,22 +58319,9 @@
   [env : TcTypeEnv]
   [expected : (& expected ast.AstType)]
   [actual : (& actual ast.AstType)]) : bool
-  ;; Region-insensitive equality cannot prove the ownership or nested-region
-  ;; contract of a callback with differing region tags. Reuse the structural
-  ;; conversion in that case.
-  (if (and
-    (or
-      (ast.ty-node-shallow-ref-eq? expected actual)
-      (let
-        [bases (ast.ast-node-pool-reader-type-segment-bases)]
-        [flags
-          (bit-or
-            (ast.ast-type-ref-flags bases expected)
-            (ast.ast-type-ref-flags bases actual))]
-        (or
-          (= 0 (bit-and flags ast.ast-type-flag-has-func))
-          (= 0 (bit-and flags ast.ast-type-flag-has-region)))))
-    (tc-coercion-equal? ctx expected actual))
+  ;; Region-insensitive equality cannot prove the ownership contract of
+  ;; a nested callback. Reuse the structural conversion in that case.
+  (if (tc-coercion-equal? ctx expected actual)
     true
     (match expected
       [(Func expected-params expected-ret)
