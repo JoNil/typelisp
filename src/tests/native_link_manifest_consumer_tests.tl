@@ -199,3 +199,28 @@ windows-x86_64\tEmptyProbe\tfunction\t\talways
       (test.assert-true
         (and (= state.rows.len 0) (= state.dlls.len 0) (= filtered.rows.len 0))
         "unresolved providers emit no imports"))))
+
+(test
+  native-link-pe-srw-lock-providers-are-kernel32
+  (let
+    [state (pe.new)]
+    [g (graph.new)]
+    [names : (Array String 2)
+      (array "AcquireSRWLockExclusive" "ReleaseSRWLockExclusive")]
+    (for [i (iterator.range 0 (array-length names))]
+      (let
+        [name (& (array-ref names i))]
+        (test.assert-true
+          (match (pe.builtin! (&mut g) (&mut state) name)
+            [(Ok) true]
+            [_ false])
+          "SRW lock resolves from kernel32")))
+    (test.assert-true (not state.needs-host) "SRW locks stay internal")
+    (test.assert-i64-eq state.rows.len 2 "two SRW imports emitted")
+    (test.assert-i64-eq state.dlls.len 1 "one DLL for both SRW imports")
+    (test.assert-true
+      (and
+        (string.eq (& (array-ref state.dlls.slots 0)) "kernel32.dll")
+        (= (array-ref state.rows.slots 0).dll 0)
+        (= (array-ref state.rows.slots 1).dll 0))
+      "SRW locks name kernel32.dll")))

@@ -485,10 +485,6 @@ assert_macro_profile_counts \
 # entry separator, alongside the explicit `unless` in the fixture and
 # the file registry guard that checks table publication before acquire.
 CORE_UNLESS_CALLS=6
-if [ "$NL_HOST_OS" = windows ]; then
-    # The stdin and print lock's semaphore call must succeed, or stdlib.io panics.
-    CORE_UNLESS_CALLS=7
-fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/unless 2 \
     "$CORE_UNLESS_CALLS" "$CORE_UNLESS_CALLS" "$ROW_COUNT"
