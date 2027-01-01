@@ -8665,6 +8665,7 @@
       (let
         [place : ast.AstExpr (tc-context-expr-get ctx place-id)]
         [result : ResultTcType (tc-ptr-addr-of-expr ctx env (& place))]
+        (tc-declaration-note-place! ctx env place-id)
         (when
           (match (& sink)
             [(TcSelectedSink.Query) true]
@@ -30403,6 +30404,30 @@
           (tc-declaration-note-identity! ctx use identity))
         (tc-declaration-note-identity! ctx use known)))))
 
+;; `tc-declaration-note!` for the root of the place USE, which was typed without
+;; its expression.
+(define (tc-declaration-note-place!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [use : i64]) : unit
+  (when
+    (tc-declaration-noted? ctx use)
+    (let
+      [inner : i64 (tc-context-span-wrapper-inner (& ctx) use)]
+      (when (>= inner 0) (return (tc-declaration-note-place! ctx env inner))))
+    (match (tc-context-expr-get ctx use)
+      [(or (StructGet place _) (TupleRef place _) (ArrayRef place _)
+           (MacroExpansion place _ _) (Ann place _))
+        (tc-declaration-note-place! ctx env place)]
+      [(Var name)
+        (unless
+          (tc-name-lexically-bound-id? env name)
+          (let
+            [_binding : ResultTcBinding
+              (tc-var-binding-lookup-mode ctx env name false use)]
+            unit))]
+      [_ unit])))
+
 ;; Whether typing USE notes its declaration: only a check whose program is
 ;; lowered does, and lowering's own queries do not.
 (define (tc-declaration-noted? [ctx : TcContext] [use : i64]) : bool
@@ -30573,6 +30598,21 @@
               record.source-name-id)]
           [_ name])]
       [(No) name])))
+
+;; Whether NAME is the record of a use of a declaration, and so no local.
+(define (tc-declaration-name-id?
+  [session : cis.InternStructuralSessionHandle]
+  [name : i64]) : bool
+  (and
+    (>= name (ci.intern-structural-key-base))
+    (match (cis.intern-structural-session-macro-global-record-for-raw
+      session
+      name)
+      [(Some record)
+        (match record.role
+          [(Declaration) true]
+          [_ false])]
+      [(No) false])))
 
 ;; Record the declaration of the cleanup hook with lookup key KEY
 ;; (`tc-cleanup-field-helper-name`): the type's declaration names it, no use.
@@ -40905,14 +40945,15 @@
         name-id
         (str_cat.str-cat "<id:" (string.int->string name-id) ">"))]))
 
-(define (tc-hygiene-name-text-id [name-id : i64]) : String
+(define (tc-active-structural-session) : cis.InternStructuralSessionHandle
   (let
     [intern-state : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
-    [session : cis.InternStructuralSessionHandle
-      (cis.intern-structural-session-handle-from-source-names
-        (ci.intern-source-name-session-handle-from-state intern-state))]
-    (tc-hygiene-name-text-id-for-session session name-id)))
+    (cis.intern-structural-session-handle-from-source-names
+      (ci.intern-source-name-session-handle-from-state intern-state))))
+
+(define (tc-hygiene-name-text-id [name-id : i64]) : String
+  (tc-hygiene-name-text-id-for-session (tc-active-structural-session) name-id))
 
 (define (tc-hygiene-global-name [name : String]) : String
   (str_cat.str-cat (ci.intern-macro-global-prefix) name))
@@ -88457,8 +88498,7 @@
     [(Keys session _)
       (match bound
         [(Keys items)
-          (Keys
-            (tc-name-id-list-add items (tc-env-name-key-id session name-id)))]
+          (Keys (tc-name-id-list-add items (tc-free-var-key session name-id)))]
         [_ bound])]))
 
 (define (tc-free-var-bound-add-ref
@@ -88540,12 +88580,18 @@
             (= node scope.head))))]
     [_ false]))
 
-;; Reads of a dotted path also name its root. A set! target is exact.
+;; Reads of a dotted path also name its root. A set! target is exact. A recorded
+;; declaration is no local, whatever local has its spelling.
 (define (tc-free-var-text-matches?
   [query : (& query TcFreeVarQuery)]
   [bound : (& bound TcFreeVarBound)]
   [var-name : i64]
   [read? : bool]) : bool
+  (when
+    (and
+      (>= var-name (ci.intern-structural-key-base))
+      (tc-declaration-name-id? (tc-active-structural-session) var-name))
+    (return false))
   (match bound
     [(Names items)
       (let
@@ -88578,13 +88624,22 @@
         [(SourceIds bound-ids) (not (tc-name-id-list-contains bound-ids sid))]
         [_ true]))))
 
+;; The key that tells one binder from another: a recorded declaration keeps its
+;; identity, since an entry declaration's environment key is a bare name.
+(define (tc-free-var-key
+  [session : cis.InternStructuralSessionHandle]
+  [name-id : i64]) : i64
+  (if (tc-declaration-name-id? session name-id)
+    name-id
+    (tc-env-name-key-id session name-id)))
+
 ;; The environment key of the binder `var-name` reads: the name itself, or the
 ;; root of a dotted field path (`p.items` reads `p`), in the name's own
 ;; hygiene namespace.
 (define (tc-free-var-root-key
   [session : cis.InternStructuralSessionHandle]
   [var-name : i64]) : i64
-  (tc-env-name-key-id
+  (tc-free-var-key
     session
     (if (>= (tc-dotted-name-first-dot-id session var-name) 0)
       (tc-dotted-name-with-source-id
@@ -88613,10 +88668,7 @@
     [(SourceIds session target-1 target-2)
       (tc-free-var-source-id-matches? session target-1 target-2 bound var-name)]
     [(Keys session target)
-      (tc-free-var-key-matches?
-        target
-        bound
-        (tc-env-name-key-id session var-name))]))
+      (tc-free-var-key-matches? target bound (tc-free-var-key session var-name))]))
 
 (define (tc-expr-id-uses-free-var-with?
   [expr-bases : i64]
@@ -89198,7 +89250,7 @@
 ;; two source-name ids matched in a single walk and the bound set is keyed by
 ;; source-name id (the exact id form of the string-keyed set for the dot-free
 ;; target texts the compat prescan uses).
-;; Whether `expr` reads the binder whose environment key is `key` where
+;; Whether `expr` reads the binder whose `tc-free-var-key` is `key` where
 ;; `params` does not shadow it. Unlike the spelling walks, a macro's hygienic
 ;; binder and a caller's binder of the same spelling stay distinct.
 (define (tc-expr-uses-free-key?

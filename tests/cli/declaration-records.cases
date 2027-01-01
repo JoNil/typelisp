@@ -275,3 +275,140 @@ step bare-helpers
 run compile "{{dir}}/bare.tl" --no-entry --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/bare.s"
 exec sh -c '! grep -E "(call|jmp) +_tl_stdlib_string" "$1"' sh "{{dir}}/bare.s"
 exit 0
+
+# A local that only shares its name with another module's declaration is another
+# thing: a lambda that uses the declaration does not capture the local, whose
+# storage may be gone or may not be captured at all. A name a macro binds does not
+# hide the captured local that the macro's operand names.
+case declaration-records-same-named-local
+file lib.tl
+(module lib)
+(define count : i64 7)
+(define (step [x : i64]) : i64 (+ x 100))
+(defmacro (plus-none [e : Expr]) : Expr
+  `(let [v : i64 77] (+ ,e (* 0 v))))
+end-file
+file ended.tl
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.string)
+(import lib)
+(define (big [n : i64]) : String
+  (if (= n 0)
+    "0123456789abcdef"
+    (let [s : String (big (- n 1))] (string.append s s))))
+(define (main) : i64
+  (let
+    [owner (arena.make)]
+    [count : String (in-arena owner (big 20))]
+    (io.println "{}" (string.string-length count))
+    (arena.destroy-safe! owner)
+    (let [f (lambda () : i64 (+ lib.count 1))] (if (= (f) 8) 42 1))))
+end-file
+file refused.tl
+(import lib)
+(import lib.step as far)
+(define (use-step [step : (& i64)]) : (-> i64 i64)
+  (lambda ([x : i64]) : i64 (far x)))
+(define (use-count [count : (& str)]) : (-> i64 i64)
+  (lambda ([x : i64]) : i64 (+ x lib.count)))
+(define (main) : i64
+  (let
+    [n : i64 1]
+    (if (and (= ((use-step (& n)) 5) 105) (= ((use-count "abc") 5) 12)) 42 1)))
+end-file
+file hidden.tl
+(import lib)
+(define v : i64 1000)
+(define (main) : i64
+  (let
+    [v : i64 5]
+    [f (lambda () : i64 (lib.plus-none v))]
+    (if (= (f) 5) 42 1)))
+end-file
+step local-of-an-ended-arena
+run run "{{dir}}/ended.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+step local-that-no-lambda-captures
+run run "{{dir}}/refused.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+step local-with-a-macro-binders-name
+run run "{{dir}}/hidden.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+
+# A borrow of another module's global outlives the frame, so a call that passes it
+# stays a tail call, and deep recursion keeps one frame.
+case declaration-records-tail-borrow
+file lib.tl
+(module lib)
+(define count : i64 7)
+(define pair : (Tuple i64 i64) (tuple 1 7))
+end-file
+file renamed.tl
+(import lib.count as far)
+(define (down [n : i64] [p : (& i64)]) : i64
+  (if (= n 0) (deref p) (down (- n 1) (& far))))
+(define (main) : i64 (if (= (down 30000000 (& far)) 7) 42 1))
+end-file
+file selected.tl
+(import lib.count)
+(define (even [n : i64] [p : (& i64)]) : i64
+  (if (= n 0) (deref p) (odd (- n 1) (& count))))
+(define (odd [n : i64] [p : (& i64)]) : i64
+  (if (= n 0) (deref p) (even (- n 1) (& count))))
+(define (main) : i64 (if (= (even 30000000 (& count)) 7) 42 1))
+end-file
+file qualified.tl
+(import lib)
+(define (down [n : i64] [p : (& i64)]) : i64
+  (if (= n 0) (deref p) (down (- n 1) (& (tuple-ref lib.pair 1)))))
+(define (main) : i64 (if (= (down 30000000 (& lib.count)) 7) 42 1))
+end-file
+step tail-borrow-renamed
+run run "{{dir}}/renamed.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+step tail-borrow-selected
+run run "{{dir}}/selected.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+step tail-borrow-qualified
+run run "{{dir}}/qualified.tl" --target {{host-target}} --opt-level {{opt}}
+exit 42
+
+# A `foreach` in a scalar build passes its index to a package's callable. Another
+# module's global of the index's name is uniform, whoever spells it.
+case declaration-records-lane-index
+file lanes/typelisp.pkg
+(package (name "lanes") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file lanes/src/lib.tl
+(module lanes)
+(define (shift [x : i64] [by : i64])
+  (:spmd-callable
+    (specialization (lanes 8) (args varying uniform) (result varying) (index-param 0)))
+  : i64
+  (+ x by))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (lanes "../lanes")))
+end-file
+file app/src/other.tl
+(define i : i64 3)
+(defmacro (get-i) : Expr
+  `i)
+end-file
+file app/src/main.tl
+(import lanes.src.lib as l)
+(import other)
+(define (main) : i64
+  (let
+    [a : (Array i64 9) (array 0 0 0 0 0 0 0 0 0)]
+    [b : (Array i64 9) (array 0 0 0 0 0 0 0 0 0)]
+    (foreach ([i : i64 0 9]) (set! (array-ref a i) (l.shift i other.i)))
+    (foreach ([i : i64 0 9]) (set! (array-ref b i) (l.shift i (other.get-i))))
+    (if (and (= (array-ref a 8) 11) (= (array-ref b 8) 11)) 42 1)))
+end-file
+step lane-index
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --backend-mode scalar --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42

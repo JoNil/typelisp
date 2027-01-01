@@ -88,11 +88,9 @@
   (str_cat.str-cat
     "(module dep)\n(define (right [x : i64]) : i64 x)\n(define (wrong [x : i64]) : i64 (+ x 1))\n(module app)\n(import dep as m)\n(define (apply [f : (-> i64 i64)]) : i64 (f 1))\n(define (get) : i64\n  "
     use
-    ")\n(module main)\n(define (main) : i64 0)\n"))
+    ")\n(define total : i64 0)\n(define row : (Array i64 2) (array 1 2))\n(defstruct Pair (a i64) (b i64))\n(module main)\n(define (main) : i64 0)\n"))
 
-;; The error names PLACE in the program, where USE starts at 8:3. The tree keeps
-;; no place for a name that is an argument, so its error names the body of the
-;; function around it.
+;; The error names PLACE in the program, where USE starts at 8:3.
 (define (agreement-test-check [use : (& str)] [place : (& str)]) : unit
   (let
     [source : String (agreement-test-program use)]
@@ -121,4 +119,44 @@
 
 (test
   lowered-value-reads-the-recorded-declaration
-  (agreement-test-check "(apply m.right)" "8:3"))
+  (agreement-test-check "(let [f : (-> i64 i64) m.right] (+ (f 1) 1))" "8:26"))
+
+;; SOURCE builds from its records, and without them stops at the use of NAME.
+(define (agreement-test-stops [source : (& str)] [name : (& str)]) : unit
+  (let
+    [unrecorded : String (agreement-test-error source false)]
+    (test.assert-string-eq
+      (& (agreement-test-error source true))
+      ""
+      (string.copy source))
+    (test.assert-true
+      (string.contains
+        (& unrecorded)
+        (&
+          (str_cat.str-cat
+            "internal error: typecheck recorded no declaration for `"
+            name
+            "`")))
+      (str_cat.str-cat source (string.copy (& unrecorded))))))
+
+(test
+  lowered-places-and-constructors-need-a-record
+  (agreement-test-stops
+    (agreement-test-program "(begin (set! total 1) 1)")
+    "total")
+  (agreement-test-stops
+    (agreement-test-program "(begin (set! (array-ref row 0) 1) 1)")
+    "row")
+  (agreement-test-stops (agreement-test-program "(deref (& total))") "total")
+  (agreement-test-stops
+    (agreement-test-program "(unsafe (ptr-read (ptr-addr-of total)))")
+    "total")
+  (agreement-test-stops
+    (agreement-test-program "(let [pair : Pair (Pair 1 2)] pair.a)")
+    "Pair"))
+
+(test
+  lowered-function-valued-global-needs-a-record
+  (agreement-test-stops
+    "(module app)\n(define (step [x : i64]) : i64 x)\n(define hook : (-> i64 i64) step)\n(module main)\n(define (main) : i64 0)\n"
+    "step"))
