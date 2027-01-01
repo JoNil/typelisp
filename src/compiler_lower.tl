@@ -54687,6 +54687,24 @@
             [(No) lower-spmd-any]))]
       [_ lower-spmd-any])))
 
+;; The type of the elements of a fixed array TY, or of one that TY refers to.
+(define (lower-fixed-array-lane-type
+  [ctx : tc_core.TcContext]
+  [ty : ast.AstType]) : ast.AstMaybeType
+  (match (tc_core.tc-type-strip-region ty)
+    [(Array elem _)
+      (Some
+        (tc_core.tc-type-without-regions (tc_core.tc-context-type-get ctx elem)))]
+    [(or (Ref _ inner) (MutRef _ inner))
+      (match (tc_core.tc-type-strip-region
+        (tc_core.tc-context-type-get ctx inner))
+        [(Array elem _)
+          (Some
+            (tc_core.tc-type-without-regions
+              (tc_core.tc-context-type-get ctx elem)))]
+        [_ (No)])]
+    [_ (No)]))
+
 ;; Log every array access of the body ID, and return the marks of what it reads. B
 ;; maps a local array to its variable and any other name the body binds to its mark.
 (define (lower-spmd-log-accesses!
@@ -54871,6 +54889,19 @@
             [(ArraySet _ _ value)
               ;; A varying index is the loop's.
               (when (< mark lower-spmd-any) (set! log.effect call))
+              ;; The name of a fixed array shows its elements, too.
+              (when
+                (and (< lanes 0) (>= base 0))
+                (match (lower-fixed-array-lane-type
+                  ctx
+                  (lower-spmd-type ctx (lower-spmd-scope-type-env s) arr-box))
+                  [(Some elem)
+                    (set!
+                      lanes
+                      (lower-simd-lanes-for-elem
+                        (lower-clone-mode (& log.mode))
+                        elem))]
+                  [(No) unit]))
               (when
                 (or
                   (< lanes 0)

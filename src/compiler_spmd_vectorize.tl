@@ -152,7 +152,8 @@
 
 ;; An access of a gang body, in the order of the text. MASKED: under a branch. DATA is
 ;; -1 for a load from PLACE, which is the same in every lane. ACROSS is the variable of a
-;; load that takes the gang's element of another lane, or -1.
+;; load that may take the gang's element of another lane, or -1, and it is SCATTERED if it
+;; may take any other element, too.
 (defstruct Access
   (data i64)
   (place Place)
@@ -161,7 +162,8 @@
   (offset i64)
   (store bool)
   (masked bool)
-  (across i64))
+  (across i64)
+  (scattered bool))
 
 ;; The lanes of a load that VALUE still has: no store to an array that may be the one
 ;; behind DATA came after it. One array can have several data pointers.
@@ -1945,7 +1947,8 @@
       offset
       false
       (not (runs-always? g))
-      -1))
+      -1
+      false))
   (for [i (iterator.range 0 g.loads.len)]
     (let
       [old : Loaded (array-ref g.loads.slots i)]
@@ -1987,7 +1990,8 @@
         offset
         true
         (not (runs-always? g))
-        -1))
+        -1
+        false))
     (match (gang-access! g data shift offset ty)
       [(No)
         (give-up! g "an access that the guard does not hold")
@@ -2088,8 +2092,9 @@
           (if (and
             (>= a.across 0)
             (= a.data b.data)
-            (= a.shift b.shift)
-            (= a.offset b.offset))
+            (< b.shift 0)
+            (= b.offset 0)
+            (or a.scattered (and (< a.shift 0) (= a.offset 0))))
             (unless
               (held? g a.across)
               (i64_vec.push-ref! (&mut g.held) a.across))
@@ -2626,7 +2631,7 @@
         [var : i64 (fresh-var! g)]
         (access_vec.push-ref!
           (&mut g.accesses)
-          (Access data (Place Unit 0) true -1 0 false false -1))
+          (Access data (Place Unit 0) true -1 0 false false -1 false))
         (Uniform (uniform! g var (Load var at (deref ty)))))]))
 
 ;; The elements of DATA at the index AT, lanes of FROM that the gang has compared with
@@ -2647,7 +2652,20 @@
   (mark-used! g data)
   (access_vec.push-ref!
     (&mut g.accesses)
-    (Access data (Place Unit 0) true -1 0 false (not (runs-always? g)) -1))
+    (Access
+      data
+      (Place Unit 0)
+      true
+      -1
+      0
+      false
+      (not (runs-always? g))
+      ;; A loop that asks for its lanes is defined by its gangs, which load before they
+      ;; store.
+      (if (> g.loop.gang 0)
+        g.across
+        -1)
+      true))
   ;; Each lane is checked right in front of its load: many branches in a row are slow.
   (unless
     (and
@@ -2846,7 +2864,7 @@
 ;; a gang has.
 (define (checked-pick? [g : (& Gangs)] [lane : (& ir.CompilerIrValue)]) : bool
   (match lane
-    [(I64 n) (return (and (>= n 0) (< n g.lanes)))]
+    [(I64 n) (when (and (>= n 0) (< n g.lanes)) (return true))]
     [_ unit])
   (for [i (iterator.range 0 g.checks.len)]
     (let
@@ -2875,7 +2893,8 @@
       offset
       false
       (not (runs-always? g))
-      g.across)))
+      g.across
+      false)))
 
 ;; The element of one lane, in all of them.
 (define (load-picked!
@@ -2998,7 +3017,7 @@
     (return (unsupported! g "elements narrower than the gang's lanes")))
   (access_vec.push-ref!
     (&mut g.accesses)
-    (Access data (Place Unit 0) true -1 0 false false -1))
+    (Access data (Place Unit 0) true -1 0 false false -1 false))
   (let
     [lanes : i64 (register-lanes g ty)]
     [first : i64 g.values.len]
@@ -3050,7 +3069,7 @@
           (return (unsupported! g "a load from a place with no known home")))
         (access_vec.push-ref!
           (&mut g.accesses)
-          (Access -1 place true -1 0 false false -1))
+          (Access -1 place true -1 0 false false -1 false))
         (Uniform (uniform! g var (Load var at (deref ty)))))]
     [(PickedElement data shift offset lane bytes)
       (if (= bytes (lane-bytes ty))
@@ -3768,14 +3787,18 @@
                           (lane-number! g (copy-value (& index)))]
                         [first : ir.CompilerIrValue
                           (scalar! g Sub (copy-value (& index)) own)]
+                        [from : ir.CompilerIrValue
+                          (Var
+                            (key_map.get-value-or
+                              (& addresses)
+                              (var-of (& address))
+                              -1))]
                         [lane : ir.CompilerIrValue
-                          (lane-number!
-                            g
-                            (Var
-                              (key_map.get-value-or
-                                (& addresses)
-                                (var-of (& address))
-                                -1)))]
+                          (lane-number! g (copy-value (& from)))]
+                        [home : ir.CompilerIrValue
+                          (scalar! g Sub from (copy-value (& lane)))]
+                        [near : i64 (fresh-var! g)]
+                        [held : i64 (fresh-var! g)]
                         (emit! g (Load now (copy-value (& address)) ty))
                         (let
                           [old : ir.CompilerIrValue
@@ -3786,7 +3809,19 @@
                               (& ty))]
                           [kept : ir.CompilerIrValue
                             (load-one-lane! g (& firsts) lane (& word))]
-                          (emit! g (ir.ir-binop same Eq kept first (I64)))
+                          ;; The element is of this gang, and its lane has stored.
+                          (emit!
+                            g
+                            (ir.ir-binop
+                              near
+                              Eq
+                              home
+                              (copy-value (& first))
+                              (I64)))
+                          (emit! g (ir.ir-binop held Eq kept first (I64)))
+                          (emit!
+                            g
+                            (ir.ir-binop same And (Var near) (Var held) (Bool)))
                           (emit!
                             g
                             (ir.ir-instr-select
