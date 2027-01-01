@@ -16052,7 +16052,7 @@
       [session-b : cis.InternStructuralSessionHandle
         (cis.intern-structural-session-handle-from-source-names
           (ci.intern-source-name-session-handle-from-state intern-b))]
-      [identities : (__tl_dyn-array i64) (__tl_make-array i64 25)]
+      [identities : (__tl_dyn-array i64) (__tl_make-array i64 23)]
       [ok : bool true]
       (set!
         (array-ref identities 0)
@@ -16080,57 +16080,51 @@
         (compiler-lower-private-identity-raw session-a SpmdReduceAccumulator))
       (set!
         (array-ref identities 8)
-        (compiler-lower-private-identity-raw session-a SpmdReduceEnd))
-      (set!
-        (array-ref identities 9)
         (compiler-lower-private-identity-raw session-a SpmdReduceValue))
       (set!
-        (array-ref identities 10)
+        (array-ref identities 9)
         (compiler-lower-private-identity-raw session-a SpmdReduceCurrent))
       (set!
-        (array-ref identities 11)
+        (array-ref identities 10)
         (compiler-lower-private-identity-raw session-a SpmdReduceStart))
       (set!
-        (array-ref identities 12)
-        (compiler-lower-private-identity-raw session-a SpmdReduceUniform))
-      (set!
-        (array-ref identities 13)
+        (array-ref identities 11)
         (compiler-lower-private-identity-raw session-a SpmdScanAccumulator))
       (set!
-        (array-ref identities 14)
+        (array-ref identities 12)
         (compiler-lower-private-identity-raw session-a SpmdScanEnd))
       (set!
-        (array-ref identities 15)
+        (array-ref identities 13)
         (compiler-lower-private-identity-raw session-a SpmdScanValue))
       (set!
-        (array-ref identities 16)
+        (array-ref identities 14)
         (compiler-lower-private-identity-raw session-a (WhileExit 1)))
       (set!
-        (array-ref identities 17)
+        (array-ref identities 15)
         (compiler-lower-private-identity-raw session-a (WhileHeader 1)))
       (set!
-        (array-ref identities 18)
+        (array-ref identities 16)
         (compiler-lower-private-identity-raw session-a (SpmdDomainBound 1)))
       (set!
-        (array-ref identities 19)
+        (array-ref identities 17)
         (compiler-lower-private-identity-raw session-a (SpmdDomainBound 3)))
       (set!
-        (array-ref identities 20)
+        (array-ref identities 18)
         (compiler-lower-private-identity-raw session-a SpmdRowIndex))
       (set!
-        (array-ref identities 21)
+        (array-ref identities 19)
         (compiler-lower-private-identity-raw session-a SpmdRowStart))
       (set!
-        (array-ref identities 22)
+        (array-ref identities 20)
         (compiler-lower-private-identity-raw session-a (SpmdRowView 0)))
       (set!
-        (array-ref identities 23)
+        (array-ref identities 21)
         (compiler-lower-private-identity-raw session-a (SpmdRowView 2)))
       (set!
-        (array-ref identities 24)
+        (array-ref identities 22)
         (compiler-lower-private-identity-raw session-a LoopTarget))
-      (for [left (iterator.range 0 25)]
-        (for [right (iterator.range (+ left 1) 25)]
+      (for [left (iterator.range 0 23)]
+        (for [right (iterator.range (+ left 1) 23)]
           (when
             (= (array-ref identities left) (array-ref identities right))
             (set! ok false))))
@@ -16152,8 +16146,8 @@
           (compiler-lower-private-identity-raw session-a (CleanupHidden 2048))]
         [collision-b : i64
           (compiler-lower-private-identity-raw session-a (CleanupHidden 2560))]
-        [other-session-uniform : i64
-          (compiler-lower-private-identity-raw session-b SpmdReduceUniform)]
+        [other-session-start : i64
+          (compiler-lower-private-identity-raw session-b SpmdReduceStart)]
         [former-collision-key : cis.InternStructuralKey
           (cis.intern-structural-session-key
             session-a
@@ -16171,13 +16165,13 @@
         (when (= high-owner-a high-owner-b) (set! ok false))
         (when (= collision-a collision-b) (set! ok false))
         (when
-          (= other-session-uniform (array-ref identities 12))
+          (= other-session-start (array-ref identities 10))
           (set! ok false))
         ;; This is the structural counterpart of the old kind-16/value-0
         ;; versus kind-0/value-1 collision. The malformed marker recipe is a
         ;; separate record and fails typed decoding.
         (when
-          (= former-collision-raw (array-ref identities 12))
+          (= former-collision-raw (array-ref identities 10))
           (set! ok false))
         (unless
           (compiler-lower-private-record-missing?
@@ -16195,12 +16189,12 @@
           (compiler-lower-private-record-missing?
             (cis_tests.intern-structural-session-lower-private-record-for-raw
               session-b
-              (array-ref identities 12)))
+              (array-ref identities 10)))
           (set! ok false))
         (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
-          (array-ref identities 12))
-          [(Some (SpmdReduceUniform)) unit]
+          (array-ref identities 10))
+          [(Some (SpmdReduceStart)) unit]
           [_ (set! ok false)])
         (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
@@ -16210,33 +16204,33 @@
           [_ (set! ok false)])
         (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
-          (array-ref identities 16))
+          (array-ref identities 14))
           [(Some (WhileExit ordinal)) (unless (= ordinal 1) (set! ok false))]
           [_ (set! ok false)])
         (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
-          (array-ref identities 19))
+          (array-ref identities 17))
           [(Some (SpmdDomainBound ordinal))
             (unless (= ordinal 3) (set! ok false))]
           [_ (set! ok false)])
         (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
-          (array-ref identities 20))
+          (array-ref identities 18))
           [(Some (SpmdRowIndex)) unit]
           [_ (set! ok false)])
         (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
-          (array-ref identities 21))
+          (array-ref identities 19))
           [(Some (SpmdRowStart)) unit]
           [_ (set! ok false)])
         (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
-          (array-ref identities 23))
+          (array-ref identities 21))
           [(Some (SpmdRowView ordinal)) (unless (= ordinal 2) (set! ok false))]
           [_ (set! ok false)])
         (match (cis_tests.intern-structural-session-lower-private-record-for-raw
           session-a
-          (array-ref identities 24))
+          (array-ref identities 22))
           [(Some (LoopTarget)) unit]
           [_ (set! ok false)])
         (for [index (iterator.range 0 700)]
