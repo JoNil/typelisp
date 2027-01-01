@@ -17,6 +17,20 @@ file first_element.tl
     (+ (* 4 (array-ref o 1)) (array-ref o 15))))
 end-file
 
+file loops.tl
+(define (shuffled [a : (& (Slice i32))] [b : (& (Slice i32))] [s : (& (Slice i64))] [o : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (spmd-shuffle (+ (array-ref a i) (array-ref b i)) (array-ref s i)))))
+(define (shifted [a : (& (Slice i64))] [s : (& (Slice i64))] [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref o i) (array-ref a (+ i (array-ref s (program-index)))))))
+(define (main) : i64
+  (let [a (make-array i32 24)] [b (make-array i32 24)] [s (make-array i64 24)] [o (make-array i32 24)] [p (make-array i64 24)]
+    (shuffled (& a) (& b) (& s) (&mut o) 16)
+    (shifted (& s) (& s) (&mut p) 16)
+    7))
+end-file
+
 case lane-forms
 source tests/spmd/lane_forms_gangs.tl
 do link-run
@@ -25,12 +39,38 @@ in stderr
 empty
 
 # Each of the loops runs in gangs: 13 with stores or a sum, and groups of gangs for 3 sums.
+# On SSE2 a store in some of the lanes is slower than the scalar loop, which takes over.
 case lane-forms-gangs
 source tests/spmd/lane_forms_gangs.tl
 opt 1
 mode sse2 avx2 avx512
 in fn _tl_lane_forms_gangs_run
+if-mode sse2
+count = 15 ^[.]L[^ ]*_foreach_(avx2|avx512_mask|group)_body[.][0-9]+:
+end-if
+if-mode avx2 avx512
 count = 16 ^[.]L[^ ]*_foreach_(avx2|avx512_mask|group)_body[.][0-9]+:
+end-if
+
+# The sum is shuffled, and not each of its parts.
+case lane-forms-one-permute
+source {{work}}/loops.tl
+mode avx2
+opt 2
+in fn _tl_loops_shuffled
+narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_next[.][0-9]+:$
+count = 1 vpermd
+count = 1 vpmovmskb
+
+# The offsets don't change, so each index is a scalar sum and not read back from a buffer.
+case lane-forms-offsets
+source {{work}}/loops.tl
+mode sse2 avx2
+opt 2
+in fn _tl_loops_shifted
+narrow ranges:^[.]L[^ ]*_foreach_avx2_body[.][0-9]+:$~^[.]L[^ ]*_foreach_gang_next[.][0-9]+:$
+not-match vpaddq|paddq
+not-match movdqu [^,]*, [^,]*%rsp
 
 case lane-forms-kept
 source tests/spmd/lane_forms_trap.tl
