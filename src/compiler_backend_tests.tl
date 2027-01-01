@@ -1637,38 +1637,96 @@
             [(Err _) false])))]
     [(Err _) false]))
 
+;; The PIC output of LEGACY text and one unit of DATA items in SECTION.
+(define (compiler-backend-test-pic-unit
+  [target : be_state.CompilerBackendTarget]
+  [legacy : String]
+  [section : mir_obj.MirSectionSpec]
+  [data : (& (Slice mir_obj.MirDataItem))]) : be_state.ResultCompilerBackendPic
+  (let
+    [sink
+      (mir_obj.mir-data-sink-new
+        (be_state.compiler-backend-target-coff? target)
+        false)]
+    [start (mir_obj.mir-data-sink-begin-unit sink)]
+    (for [i (iterator.range 0 (array-length data))]
+      (match (& (array-ref data i))
+        [(Align size) (mir_obj.mir-data-sink-push-align! sink size)]
+        [(Label name) (mir_obj.mir-data-sink-push-label! sink name)]
+        [(WordConst value width)
+          (mir_obj.mir-data-sink-push-word-const! sink value width)]
+        [(WordSymbol name addend width)
+          (mir_obj.mir-data-sink-push-word-symbol! sink name addend width)]
+        [(WordDiff name base width)
+          (mir_obj.mir-data-sink-push-word-diff! sink name base width)]
+        [_ (io.panic "no such item in a PIC test")]))
+    (mir_obj.mir-data-sink-end-unit! sink (& section) 0 start)
+    (let
+      [unit-out
+        (mir_obj.mir-data-sink-finish
+          sink
+          (text_buf.append (text_buf.empty) legacy))]
+      (backend.compiler-backend-print-mir-pic
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))
+        target
+        (&mut unit-out)))))
+
 (define (compiler-backend-pic-final-layout-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (let
-    [rodata
-      (if (be_state.compiler-backend-target-elf? target)
-        ".section .rodata\n"
-        ".section .rdata,\"dr\"\n")]
-    [text
-      (str_cat.str-cat
-        ".text\n.L_target:\n    ret\n"
-        rodata
-        "    .asciz \"\"\n    .asciz \"a\\000b\"\n    .balign 8\n"
-        ".L_slot:\n    .quad .L_target\n.L_second_slot:\n    .quad .L_target\n"
-        ".L_end:\n    .long .L_end - .L_slot\n")]
-    (match (backend.compiler-backend-pic-asm (& text) target)
-      [(Ok output)
-        (and
-          (string.eq
-            (& output.fixups)
-            "typelisp-pic-fixups v1\nrodata 8 .L_slot .L_target\nrodata 16 .L_second_slot .L_target\n")
-          (asm-has?
-            output.asm
-            ".L_slot:\n    .quad 0\n.L_second_slot:\n    .quad 0\n"
-            ".L_end:\n    .long .L_end - .L_slot\n"))]
-      [(Err _) false])))
+  (match (compiler-backend-test-pic-unit
+    target
+    ".text\n.L_target:\n    ret\n"
+    (Rodata)
+    (&
+      (array
+        (mir_obj.MirDataItem.WordConst 0 1)
+        (mir_obj.MirDataItem.Align 8)
+        (mir_obj.MirDataItem.Label ".L_slot")
+        (mir_obj.MirDataItem.WordSymbol ".L_target" 0 8)
+        (mir_obj.MirDataItem.Label ".L_second_slot")
+        (mir_obj.MirDataItem.WordSymbol ".L_target" 0 8)
+        (mir_obj.MirDataItem.Label ".L_end")
+        (mir_obj.MirDataItem.WordDiff ".L_end" ".L_slot" 4))))
+    [(Ok output)
+      (and
+        (string.eq
+          (& output.fixups)
+          "typelisp-pic-fixups v1\nrodata 8 .L_slot .L_target\nrodata 16 .L_second_slot .L_target\n")
+        (string.is-string-prefix-at
+          (& output.asm)
+          ".text\n.L_tl_pic_image_base:\n"
+          0)
+        (asm-has?
+          output.asm
+          ".L_slot:\n    .quad 0\n.L_second_slot:\n    .quad 0\n"
+          ".L_end:\n    .long .L_end - .L_slot\n"))]
+    [(Err _) false]))
 
 ;; One label's run holds several slots, with other words and bytes between them.
 (define (compiler-backend-pic-shared-label-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-pic-asm
-    ".data\n.L_a:\n    .byte 1\n.L_b:\n    .byte 2,3,4,5,6,7,8\n.L_slots:\n    .quad .L_a\n    .quad 1\n    .quad .L_b\n    .byte 9,0,0,0,0,0,0,0\n    .quad .L_a\n    .balign 8\n.L_next:\n    .quad .L_b\n"
-    target)
+  (match (compiler-backend-test-pic-unit
+    target
+    ""
+    (Data)
+    (&
+      (array
+        (mir_obj.MirDataItem.Label ".L_a")
+        (mir_obj.MirDataItem.WordConst 1 1)
+        (mir_obj.MirDataItem.Label ".L_b")
+        (mir_obj.MirDataItem.WordConst 2 1)
+        (mir_obj.MirDataItem.Align 8)
+        (mir_obj.MirDataItem.Label ".L_slots")
+        (mir_obj.MirDataItem.WordSymbol ".L_a" 0 8)
+        (mir_obj.MirDataItem.WordConst 1 8)
+        (mir_obj.MirDataItem.WordSymbol ".L_b" 0 8)
+        (mir_obj.MirDataItem.WordConst 9 4)
+        (mir_obj.MirDataItem.WordConst 0 4)
+        (mir_obj.MirDataItem.WordSymbol ".L_a" 0 8)
+        (mir_obj.MirDataItem.Align 8)
+        (mir_obj.MirDataItem.Label ".L_next")
+        (mir_obj.MirDataItem.WordSymbol ".L_b" 0 8))))
     [(Ok output)
       (and
         (string.eq
@@ -1676,14 +1734,15 @@
           "typelisp-pic-fixups v1\ndata 8 .L_slots .L_a\ndata 24 .L_slots .L_b\ndata 40 .L_slots .L_a\ndata 48 .L_next .L_b\n")
         (asm-has?
           output.asm
-          ".L_slots:\n    .quad 0\n    .quad 1\n    .quad 0\n    .byte 9,0,0,0,0,0,0,0\n    .quad 0\n"
+          ".L_slots:\n    .quad 0\n    .quad 1\n    .quad 0\n    .long 9\n    .long 0\n    .quad 0\n"
           ".L_next:\n    .quad 0\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-pic-invalid-slot-rejected?
   [target : be_state.CompilerBackendTarget]
-  [text : (& str)]) : bool
-  (match (backend.compiler-backend-pic-asm text target)
+  [legacy : String]
+  [data : (& (Slice mir_obj.MirDataItem))]) : bool
+  (match (compiler-backend-test-pic-unit target legacy (Data) data)
     [(Ok _) false]
     [(Err diag)
       (asm-has?
@@ -1695,24 +1754,62 @@
   (and
     (compiler-backend-pic-final-layout-ok? target)
     (compiler-backend-pic-shared-label-ok? target)
+    ;; Not aligned.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .byte 0\n.L_slot:\n    .quad .L_target\n")
+      ""
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 1)
+          (mir_obj.MirDataItem.Label ".L_slot")
+          (mir_obj.MirDataItem.WordSymbol ".L_target" 0 8))))
+    ;; An addend.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .quad .L_target+8\n")
+      ""
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 8)
+          (mir_obj.MirDataItem.Label ".L_slot")
+          (mir_obj.MirDataItem.WordSymbol ".L_target" 8 8))))
+    ;; Too narrow.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .long .L_target\n")
+      ""
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 8)
+          (mir_obj.MirDataItem.Label ".L_slot")
+          (mir_obj.MirDataItem.WordSymbol ".L_target" 0 4))))
+    ;; No label of its own.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .quad 0\n    .balign 8\n    .quad .L_target\n")
+      ""
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 8)
+          (mir_obj.MirDataItem.Align 8)
+          (mir_obj.MirDataItem.WordSymbol ".L_target" 0 8))))
+    ;; Assembly text has no items to patch.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .quad  .L_target\n")
+      ".data\n.L_slot:\n    .quad .L_target\n"
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_target")
+          (mir_obj.MirDataItem.WordConst 0 8))))
+    ;; In code.
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".text\n.L_target:\n    .quad .L_target\n")))
+      ".text\n.L_target:\n    .quad .L_target\n"
+      (&
+        (array
+          (mir_obj.MirDataItem.Label ".L_slot")
+          (mir_obj.MirDataItem.WordConst 0 8))))))
 
 (define (compiler-backend-pic-ok?) : bool
   (and
@@ -2083,10 +2180,9 @@
               false)
               [(Ok asm)
                 (and
-                  (asm-has? asm ".text\n")
                   (asm-lacks? asm ".globl _tl_start\n" "_tl_start:\n")
-                  (or
-                    (string.contains source "(main")
+                  (if (string.contains source "(main")
+                    (asm-has? asm ".section \".text.")
                     (asm-lacks? asm "main:\n")))]
               [(Err _) false]))]
         (lower.compiler-lower-arena-state-release!
@@ -6254,7 +6350,7 @@ entry:
               spans
               (be_state.CompilerBackendTarget.Linux)
               false)
-            (has ".text\n" "main:\n")
+            (has ".section \".text." "main:\n")
             (lacks ".globl _tl_start\n" "_tl_start:\n"))]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
@@ -6467,7 +6563,7 @@ entry:
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
-  win64-unwind-lowering-associates-discard-comdat-and-guards-ifdef-xdata
+  win64-unwind-lowering-shares-the-record-of-a-discard-comdat
   (let
     [state
       (be_state.compiler-backend-state-new
@@ -6479,16 +6575,14 @@ entry:
       "    pushq %rbp\n    subq $64, %rsp\n    leaq 64(%rsp), %rbp\n    ud2\n"]
     [text : String
       (str_cat.str-cat
-        "    .ifdef .L_tl_abort_table\n"
         "    .section .text,\"xr\",discard,tl_abort_lookup\n"
         "    .globl tl_abort_lookup\n"
         "    .seh_proc tl_abort_lookup\n"
         "tl_abort_lookup:\n"
         pro
         "    .text\n"
-        "    .endif\n"
-        "    .seh_proc after_ifdef\n"
-        "after_ifdef:\n"
+        "    .seh_proc after_lookup\n"
+        "after_lookup:\n"
         pro)]
     [lowered : String
       (be_unwind.compiler-backend-win64-lower-unwind
@@ -6498,20 +6592,18 @@ entry:
     (test.assert-owned-string-eq
       lowered
       (str_cat.str-cat
-        "    .ifdef .L_tl_abort_table\n"
         "    .section .text,\"xr\",discard,tl_abort_lookup\n"
         "    .globl tl_abort_lookup\n"
         "tl_abort_lookup:\n"
         plain-pro
-        ".L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_0:\n    .byte 1, 10, 3, 69\n    .byte 10, 3    # UWOP_SET_FPREG %rbp, 64\n    .byte 5, 114    # UWOP_ALLOC_SMALL 64\n    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n    .byte 0, 0\n    .popsection\n"
-        "    .pushsection .pdata,\"dr\",associative,tl_abort_lookup\n    .rva tl_abort_lookup, .L_tl_seh_end_0, .L_tl_xdata_0\n    .popsection\n"
+        ".L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\",discard,__tl_xdata_010a03450a03057201500000\n    .globl __tl_xdata_010a03450a03057201500000\n    .p2align 2\n__tl_xdata_010a03450a03057201500000:\n    .byte 1, 10, 3, 69\n    .byte 10, 3    # UWOP_SET_FPREG %rbp, 64\n    .byte 5, 114    # UWOP_ALLOC_SMALL 64\n    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n    .byte 0, 0\n    .popsection\n"
+        "    .pushsection .pdata,\"dr\",associative,tl_abort_lookup\n    .rva tl_abort_lookup, .L_tl_seh_end_0, __tl_xdata_010a03450a03057201500000\n    .popsection\n"
         "    .text\n"
-        "    .endif\n"
-        "after_ifdef:\n"
+        "after_lookup:\n"
         plain-pro
-        ".L_tl_seh_end_1:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_1:\n    .byte 1, 10, 3, 69\n    .byte 10, 3    # UWOP_SET_FPREG %rbp, 64\n    .byte 5, 114    # UWOP_ALLOC_SMALL 64\n    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n    .byte 0, 0\n    .popsection\n"
-        "    .pushsection .pdata,\"dr\"\n    .rva after_ifdef, .L_tl_seh_end_1, .L_tl_xdata_1\n    .popsection\n")
-      "discard COMDAT gets associative .pdata and .ifdef xdata is not published to unconditional callers")
+        ".L_tl_seh_end_1:\n"
+        "    .pushsection .pdata,\"dr\"\n    .rva after_lookup, .L_tl_seh_end_1, __tl_xdata_010a03450a03057201500000\n    .popsection\n")
+      "a discard COMDAT gets associative .pdata, and a later function reuses its record")
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
@@ -7649,7 +7741,7 @@ entry:
     false
     (profile_state.compiler-profile-state-new))
     [(Ok unit-out)
-      (backend.compiler-backend-print-mir-pic state target (& unit-out))]
+      (backend.compiler-backend-print-mir-pic state target (&mut unit-out))]
     [(Err diag) (Err diag)]))
 
 (define (compiler-backend-explicit-state-pic-result-ok?
@@ -13392,7 +13484,7 @@ entry:
           "    .macro .tl_abort_row fn, pc, path, text, location, kind\n    .ifndef \\path\n    .pushsection .rodata.str1.1,\"aMS\",@progbits,1\n\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n"
           ":\n    .tl_abort_row "
           ", .L_tl_abort_path_l"
-          "    .section .text..L_tl_abort_\\kind,\"ax\",@progbits\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
+          "    .section .text..L_tl_abort_tl_div_abort_at,\"ax\",@progbits\n.L_tl_abort_tl_div_abort_at:\n    jmp tl_site_tl_div_abort_at\n"
           "    jb 2b\n    je 5f\n    cmpq $2, %rdi\n    je 8f\n    leaq -4(%r10,%rdi), %rdi\n    addq $4, %r10\n    cmpq %rax, %rdi\n    jne 2b\n4:\n"
           "    movq (%rdi), %rax\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8(%rdi)\n    call *%r11\n"
           "5:\n    movslq (%r10), %rdi\n    addq %r10, %rdi\n    movq %rdi, 0(%rsp)\n")
@@ -13413,7 +13505,7 @@ entry:
           ".L_tl_abort_table:\n    .endif\n    .ifndef .L_tl_abort_head\\fn\n.L_tl_abort_head\\fn:\n    .long 1, \\path - .\n    .set .L_tl_abort_is\\path\\fn, 1\n    .endif\n    .ifdef .L_tl_abort_is\\path\\fn\n    .long \\pc - ., \\location\n    .set .L_tl_abort_row\\pc, 1\n    .endif\n    .ifndef .L_tl_abort_row\\pc\n    .long 2, \\path - ., \\pc - ., \\location\n    .endif\n"
           "    cmpq $2, %rcx\n    je 8f\n"
           "8:\n    movslq 4(%r10), %rcx\n    leaq 4(%r10,%rcx), %rcx\n    addq $12, %r10\n    cmpq %rax, %rcx\n    jne 2b\n    movslq -12(%r10), %rax\n    leaq -12(%r10,%rax), %rax\n    movq %rax, 32(%rsp)\n    jmp 4b\n"
-          "    .section .text\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
+          "    .section .text\n.L_tl_abort_tl_div_abort_at:\n    jmp tl_site_tl_div_abort_at\n"
           "    movq (%rcx), %rax\n"
           "    movq %r10, 8(%rcx)\n"
           "    movq %rcx, 32(%rsp)\n")
