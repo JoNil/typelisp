@@ -819,6 +819,49 @@
             unit])))
     first))
 
+;; The lanes of TY in BUFFER, which were stored one by one. Each is put into its register
+;; on its own: a load of them all would wait until the last store is in the cache.
+(define (from-single-stores!
+  [g : (&mut Gangs)]
+  [buffer : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : i64
+  (let
+    [first : i64 g.values.len]
+    [lanes : i64 (register-lanes g ty)]
+    (when
+      (or (< (lane-bytes ty) 4) (< (lane-bytes ty) g.bytes))
+      (return (from-buffer! g buffer ty)))
+    (for [part (iterator.range 0 (registers g ty))]
+      (let
+        [into : ir.CompilerIrValue Unit]
+        (for [lane (iterator.range 0 lanes)]
+          (match (checked.buffer-access
+            (deref buffer)
+            g.lanes
+            (+ (* part lanes) lane)
+            1
+            (No)
+            (lane-bytes ty))
+            [(Some access)
+              (let
+                [var : i64 (fresh-var! g)]
+                (emit!
+                  g
+                  (ir.ir-instr-gather-load
+                    var
+                    (deref (checked.access-data (& access)))
+                    into
+                    (deref (checked.access-first (& access)))
+                    lane
+                    lanes
+                    (deref ty)))
+                (set! into (Var var)))]
+            [(No)
+              (give-up! g "a lane outside its buffer")
+              unit]))
+        (add-value! g into)))
+    first))
+
 ;; Put the registers AT with lanes of TY in memory.
 (define (to-buffer! [g : (&mut Gangs)] [at : i64] [ty : (& ast.AstType)]) : ir.CompilerIrValue
   (let
@@ -885,6 +928,12 @@
       (let
         [each : i64 (scalars! g at from to)]
         (when (< (lane-bytes to) g.bytes) (return each))
+        ;; Its scalar loop is faster than the way through memory.
+        (match (& g.loop.backend)
+          [(Sse2)
+            (give-up! g "lanes that change their width")
+            (return each)]
+          [_ unit])
         ;; The vector is loaded right after its lanes are stored one by one, which stalls.
         ;; A scalar loop folds wider lanes faster than that.
         (when
@@ -898,7 +947,7 @@
           [buffer : ir.CompilerIrValue (buffer! g to)]
           (for [lane (iterator.range 0 g.lanes)]
             (store-one-lane! g (& buffer) lane (value-at g (+ each lane)) to))
-          (from-buffer! g (& buffer) to)))]))
+          (from-single-stores! g (& buffer) to)))]))
 
 ;; COUNT registers of FROM from AT on, two by two, as half as many of TO.
 (define (join!
@@ -927,6 +976,13 @@
 
 ;; The mask of the whole gang from those of its COUNT parts from AT on.
 (define (join-masks! [g : (&mut Gangs)] [at : i64] [count : i64]) : ir.CompilerIrValue
+  (match (& g.loop.backend)
+    [(Sse2)
+      ;; Its scalar loop is faster than such a mask for small elements.
+      (when
+        (and (> count 1) (< g.bytes 4))
+        (give-up! g "a mask of lanes that are wider than the gang's"))]
+    [_ unit])
   (while (> count 1)
     (set! at (join! g at count (& (ast.AstType.Bool)) (& (ast.AstType.Bool))))
     (set! count (/ count 2)))
@@ -2295,6 +2351,13 @@
   (match (block-mask g)
     [(Some _) (return (unsupported! g "a gather in a part of the lanes"))]
     [(No) unit])
+  ;; The scalar loop of SSE2 is as fast for smaller elements.
+  (match (& g.loop.backend)
+    [(Sse2)
+      (when
+        (< (lane-bytes ty) 4)
+        (return (unsupported! g "a gather of small elements")))]
+    [_ unit])
   (set! g.scalar-tail true)
   (mark-used! g data)
   (access_vec.push-ref!
@@ -2311,12 +2374,8 @@
     [check : EachCheck (start-check! g (& (take-waiting! g)))]
     [bytes : i64 (lane-bytes ty)]
     [narrow : bool (< bytes g.bytes)]
-    [inserts : bool
-      (match (& g.loop.backend)
-        [(Sse2) (>= bytes 2)]
-        [_ (>= bytes 4)])]
     (when
-      (and inserts (not narrow))
+      (and (>= bytes 4) (not narrow))
       (let
         [value : i64 (insert-lanes! g data (& check) (& indexes) ty)]
         (finish-check! g (& check) at from)
@@ -2397,6 +2456,13 @@
             (set! indexes.elements (Some access))
             (return indexes)]
           [(No) unit]))
+      ;; The scalar loop of SSE2 is faster than two lanes that go through memory.
+      (match (& g.loop.backend)
+        [(Sse2)
+          (when
+            (= (lane-bytes from) 8)
+            (give-up! g "an index of 64 bits that the gang computes"))]
+        [_ unit])
       (set! indexes.buffer (to-buffer! g at from)))
     (scalars_vec.push-ref! (&mut g.scalars) indexes)
     indexes))
@@ -3098,6 +3164,7 @@
       [(Some fold)
         (when
           (= block (- (array-length g.loop.blocks) 1))
+          (check-waiting! g)
           (fold-gang! g fold)
           (return unit))]
       [(No) unit])

@@ -1,0 +1,4 @@
+# Each variadic C call states the types it passes (#13363).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c_abi_variadic_call_shapes|all|0,1,2|tests/integration/c_abi_variadic_call_shapes.tl|42|-|-|c_abi_variadic_call_shapes_dep.tl benchmarks/c_abi_variadic_call_shapes/baseline.c|-

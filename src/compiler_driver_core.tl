@@ -3551,24 +3551,17 @@
                               (match route
                                 [(Pic)
                                   (match (compiler_backend.compiler-backend-print-mir-pic
-                                    backend-state
-                                    emit-target
-                                    (& unit-out))
+                                    (&mut unit-out))
                                     [(Ok output) (Pic output)]
                                     [(Err diagnostic) (Err diagnostic)])]
-                                [(Assembly)
-                                  (match (compiler_backend.compiler-backend-print-mir-asm
-                                    backend-state
-                                    emit-target
-                                    (& unit-out))
-                                    [(Ok asm) (Assembly asm)]
-                                    [(Err diagnostic) (Err diagnostic)])]
                                 [_
-                                  (match (compiler_backend.compiler-backend-print-mir-asm-buf
-                                    backend-state
-                                    emit-target
+                                  (match (mir_print.mir-object-unit-print-asm-buf
                                     (& unit-out))
-                                    [(Ok buf) (Buffer buf)]
+                                    [(Ok output)
+                                      (match route
+                                        [(Assembly)
+                                          (Assembly (text_buf.render output))]
+                                        [_ (Buffer output)])]
                                     [(Err diagnostic) (Err diagnostic)])])])]
                         [(Err diagnostic)
                           (Err
@@ -3905,30 +3898,6 @@
     crt-entry
     closed-executable)
     [(Emitted (Assembly output) advisories) (Ok output advisories)]
-    [(Emitted (Err diagnostic) advisories) (Err diagnostic advisories)]
-    [_ (io.panic "compiler driver: unexpected emit result")]))
-
-(define (compiler-driver-emit-lowered-result-buffer-with-level-mode-and-entry
-  [input-path : (& str)]
-  [lowered : ResultCompilerDriverLowered]
-  [target : be_state.CompilerBackendTarget]
-  [has-target : bool]
-  [mode : be_state.CompilerBackendMode]
-  [opt-level : i64]
-  [emit-entry : bool]
-  [closed-executable : bool]) : ResultCompilerDriverBuffer
-  (match (compiler-driver-emit-lowered-result
-    (CompilerDriverOutputRoute.Buffer)
-    input-path
-    lowered
-    target
-    has-target
-    mode
-    opt-level
-    emit-entry
-    false
-    closed-executable)
-    [(Emitted (Buffer output) advisories) (Ok output advisories)]
     [(Emitted (Err diagnostic) advisories) (Err diagnostic advisories)]
     [_ (io.panic "compiler driver: unexpected emit result")]))
 
@@ -5381,7 +5350,9 @@
       cfgs
       (ci.intern-borrowed-explicit-arena "closed-executable-image"))))
 
-(define (compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
+;; The assembly of a file as a buffer, or the unit that prints it (`route`).
+(define (compiler-driver-state-emit-file-with-target-roots-level-mode-and-cfg
+  [route : CompilerDriverOutputRoute]
   [state : (&mut CompilerDriverState)]
   [input-path : (& str)]
   [target : be_state.CompilerBackendTarget]
@@ -5390,7 +5361,7 @@
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]
-  [emit-entry : bool]) : ResultCompilerDriverBuffer
+  [emit-entry : bool]) : CompilerDriverEmitted
   (let
     [target-cfgs : sym_i64_env.SymI64Env
       (compiler-driver-state-target-cfgs state target cfgs)]
@@ -5409,7 +5380,8 @@
     ;; installed table, and nothing between parse and emission invalidates
     ;; it. Builtin id values are spelling-derived and identical across
     ;; states, so the backend reads valid ids whichever job parsed last.
-    (compiler-driver-emit-lowered-result-buffer-with-level-mode-and-entry
+    (compiler-driver-emit-lowered-result
+      route
       input-path
       lowered
       target
@@ -5417,11 +5389,37 @@
       mode
       opt-level
       emit-entry
+      false
       (compiler-driver-closed-executable-image?
         target
         opt-level
         cfgs
         emit-entry))))
+
+(define (compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
+  [state : (&mut CompilerDriverState)]
+  [input-path : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [has-target : bool]
+  [stdlib-roots : svec.Vec]
+  [opt-level : i64]
+  [mode : be_state.CompilerBackendMode]
+  [cfgs : sym_i64_env.SymI64Env]
+  [emit-entry : bool]) : ResultCompilerDriverBuffer
+  (match (compiler-driver-state-emit-file-with-target-roots-level-mode-and-cfg
+    (CompilerDriverOutputRoute.Buffer)
+    state
+    input-path
+    target
+    has-target
+    stdlib-roots
+    opt-level
+    mode
+    cfgs
+    emit-entry)
+    [(Emitted (Buffer output) advisories) (Ok output advisories)]
+    [(Emitted (Err diagnostic) advisories) (Err diagnostic advisories)]
+    [_ (io.panic "compiler driver: unexpected emit result")]))
 
 (define (compiler-driver-state-emit-file-pic-with-target-roots-level-mode-and-cfg
   [state : (&mut CompilerDriverState)]

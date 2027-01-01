@@ -280,14 +280,9 @@
             obj.raw-bytes.len)
           "typed-witness"))
       "the generated macro's literal belongs to the typed data sink")
-    ;; Win64 unwind records still use .byte. Check the literal directives
-    ;; and the actual payload independently of those records.
     (test.assert-true
-      (and
-        (not (string.contains (& obj.legacy-asm) ".ascii"))
-        (not (string.contains (& obj.legacy-asm) ".string"))
-        (not (string.contains (& obj.legacy-asm) "typed-witness")))
-      "the export does not serialize literal bytes into residual assembly")
+      (string.eq (& obj.legacy-asm) "")
+      "an export without abort sites leaves no assembly text to parse")
     (test.assert-true
       (and
         (>=

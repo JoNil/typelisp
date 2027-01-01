@@ -99,8 +99,8 @@ exit 0
 stdout is 27720 checks, 0 failures
 stderr empty
 
-# SSE2 has no packed multiply for the 64-bit index of one form, and leaves gathers behind
-# a condition of each lane to the scalar loop.
+# SSE2 leaves these to the scalar loop: elements of 8 and 16 bits, a 64-bit index that the
+# loop computes, and gathers behind a condition of each lane.
 case gather-lanes-gangs
 source tests/spmd/gather_lanes.tl
 do compile
@@ -108,7 +108,7 @@ opt 0
 mode sse2 avx2 avx512
 if-mode sse2
 in asm
-count = 156 foreach_gang_ready[.0-9]*:$
+count = 82 foreach_gang_ready[.0-9]*:$
 end-if
 if-mode avx2 avx512
 in asm
@@ -162,6 +162,15 @@ exit 134
 in stderr
 contains gather_trap_stored.tl:5:
 contains array index out of bounds: index=20 length=20
+
+case gather-lanes-trap-stored-gang
+source {{work}}/gather_trap_stored.tl
+do compile
+opt 0
+mode sse2 avx2 avx512
+in fn _tl_gather_trap_stored_run
+contains foreach_gang_ready
+contains foreach_gang_restore
 
 case gather-lanes-trap-masked
 source {{work}}/gather_trap_masked.tl

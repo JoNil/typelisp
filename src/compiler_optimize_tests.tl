@@ -7672,6 +7672,7 @@
             (profile_state.compiler-profile-state-new))
           (ast.ast-node-pool-reader-context-current)
           (ast.ast-node-pool-reader-type-segment-bases)
+          true
           8
           (& (ir.compiler-ir-param-seq-empty))
           (&mut nm)
@@ -7689,6 +7690,7 @@
             (profile_state.compiler-profile-state-new))
           (ast.ast-node-pool-reader-context-current)
           (ast.ast-node-pool-reader-type-segment-bases)
+          true
           1
           (& (ir.compiler-ir-param-seq-empty))
           (&mut nm)
@@ -46636,7 +46638,7 @@ exit:
   simd-unroll-rejects-skipped-inputs
   (for [extra
     (array
-      "%9 = add %3, 1 : i64"
+      "%9 = sub %3, 1 : i64"
       "%9 = add %4, 1 : i64"
       "%9 = add %9, 1 : i64"
       "%7 = vector_add %6, %7 lanes 4 : i64")]
@@ -79506,6 +79508,7 @@ return 0" true)
         (profile_state.compiler-profile-state-new))
       (ast.ast-node-pool-reader-context-current)
       bases
+      true
       8
       (&
         (irt.params
@@ -79561,6 +79564,7 @@ return 0" true)
         (profile_state.compiler-profile-state-new))
       (ast.ast-node-pool-reader-context-current)
       (ast.ast-node-pool-reader-type-segment-bases)
+      true
       8
       (& (ir.compiler-ir-param-seq-empty))
       (&mut nm)
